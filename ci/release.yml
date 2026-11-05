@@ -1,4 +1,4 @@
-# Release pipeline (1-8): auto-tagging on the default branch, then a tag pipeline that
+# Release pipeline: auto-tagging on the default branch, then a tag pipeline that
 # packages, signs and publishes. Full flow, human setup and verification steps:
 # docs/dev/release-process.md.
 #

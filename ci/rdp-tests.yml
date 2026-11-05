@@ -1,4 +1,4 @@
-# RDP interop tests (7-2): runs the `transitus-rdp` end-to-end tests
+# RDP interop tests: runs the `transitus-rdp` end-to-end tests
 # (crates/transitus-rdp/tests/rdp_e2e.rs) against real RDP servers started as a job service, and
 # builds that test-server image. `scripts/rdp-e2e.sh` runs the same tests locally with Docker.
 #
@@ -17,7 +17,7 @@
 #   - the tests run one at a time (they share the servers' sessions)
 #
 # --- Image and digest pin ------------------------------------------------------------------------
-# The service image is pinned by digest (security.md section 9, ci/linux/build-image.md), never by
+# The service image is pinned by digest (docs/dev/ci-security.md Image pinning, ci/linux/build-image.md), never by
 # a floating tag. `rdp-image:xrdp` builds and pushes it on a merge request that changes the
 # Dockerfile and prints the digest; copy it into CI_RDP_XRDP_IMAGE in the same merge request, so
 # rdp-interop tests the new image before the merge (nothing builds images after a merge).

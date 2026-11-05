@@ -10,7 +10,7 @@
     },
     "args": {
       "disposition": "false positive",
-      "reason": "command-line parsing of the 15-10 test release server's own flags (--dist, --manifest, --version, --key-dir, --fault, ...); a test tool that only builds with the transitus-update e2e-test-hooks feature, listens on loopback only and is never packaged. Every value is checked before use: plain asset names, a key directory outside packaging/keys, a version parsed as SemVer; and the process.exec tree test in transitus-script host/system.rs re-running its own test binary as a helper (test module only)",
+      "reason": "command-line parsing of the update test release server's own flags (--dist, --manifest, --version, --key-dir, --fault, ...); a test tool that only builds with the transitus-update e2e-test-hooks feature, listens on loopback only and is never packaged. Every value is checked before use: plain asset names, a key directory outside packaging/keys, a version parsed as SemVer; and the process.exec tree test in transitus-script host/system.rs re-running its own test binary as a helper (test module only)",
       "files": {
         "crates/transitus-script/src/host/system.rs": 1,
         "crates/transitus-update/src/bin/update-e2e-server.rs": 1

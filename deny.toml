@@ -1,6 +1,6 @@
 # This section is considered when running `cargo deny check advisories`.
 #
-# 1-9 audit note (cargo-deny 0.20.2, matching ci/linux/Dockerfile's CARGO_DENY_VERSION):
+# Audit note (cargo-deny 0.20.2, matching ci/linux/Dockerfile's CARGO_DENY_VERSION):
 # https://embarkstudios.github.io/cargo-deny/checks/advisories/cfg.html (checked 2026-09-28)
 # confirms the 0.19+ schema: `vulnerability`, `notice` and `severity-threshold` were all removed
 # and now unconditionally emit an error - there is no config point to soften a vulnerability
@@ -12,13 +12,13 @@
 # silently loosen this policy by changing its default. `version` is documented as "no longer
 # used" in 0.20.x, so it is not set - it would be a no-op.
 #
-# 11-1 correction: `unsound` was NOT removed - like `unmaintained` it became a scope, but its
+# `unsound` was NOT removed - like `unmaintained` it became a scope, but its
 # documented default is `workspace` (only direct dependencies of workspace crates fail), so a
-# transitive unsound advisory (lru via iced, since cleared by vendor/cryoglyph, 14-2) passed
+# transitive unsound advisory (lru via iced, since cleared by vendor/cryoglyph) passed
 # silently. `unsound = "all"` below makes every unsound advisory fail;
 # accepted ones carry an `ignore` with a reason, like vulnerabilities.
 #
-# 5-1 note: RUSTSEC-2023-0071 (rsa, Marvin timing side-channel) is a real vulnerability advisory
+# Note: RUSTSEC-2023-0071 (rsa, Marvin timing side-channel) is a real vulnerability advisory
 # with no fixed upstream version; ignoring it was explicitly approved by the user. Drop the
 # ignore (`unused-ignored-advisory` will flag it) once rsa ships a fix. Keep the id in sync with
 # `fuzz/deny.toml`, which ignores the same advisory (as it does the zbus split-crate notices below).
@@ -34,8 +34,8 @@ targets = [
     "aarch64-unknown-linux-gnu",
 ]
 
-# 4-1 note: the ttf-parser ignore below is an unmaintained-crate notice (not a vulnerability)
-# for a transitive dependency of iced 0.14, which D24 pins. It cannot be removed while iced stays
+# Note: the ttf-parser ignore below is an unmaintained-crate notice (not a vulnerability)
+# for a transitive dependency of iced 0.14, which the workspace pins. It cannot be removed while iced stays
 # on 0.14: iced_graphics/iced_wgpu/iced_tiny_skia depend on cosmic-text 0.15, which depends on
 # fontdb 0.23, which depends on ttf-parser (no 0.15.x or 0.23.x patch exists; fontdb 0.24 and
 # cosmic-text 0.16+ are semver-incompatible with iced 0.14 and would need a [patch]). Turning
@@ -51,7 +51,7 @@ targets = [
 [advisories]
 ignore = [
     { id = "RUSTSEC-2023-0071", reason = "rsa: no fix upstream; needed by russh for RSA host key verification and RSA user-key signing, and by the RA2 VNC security type; the client signs locally and verifies server signatures, and RA2 decrypts a single server-supplied ciphertext per connection with a fresh blinded key, so no decryption oracle is offered to a network attacker" },
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; iced 0.14 (pinned, D24) needs cosmic-text 0.15 -> fontdb 0.23 -> ttf-parser, and winit 0.30 sctk-adwaita -> ab_glyph -> ttf-parser; fontdb 0.24 drops it but no iced 0.14 compatible cosmic-text uses it, so it needs the iced migration" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained; iced 0.14 (pinned) needs cosmic-text 0.15 -> fontdb 0.23 -> ttf-parser, and winit 0.30 sctk-adwaita -> ab_glyph -> ttf-parser; fontdb 0.24 drops it but no iced 0.14 compatible cosmic-text uses it, so it needs the iced migration" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant merged into zbus 6; zbus 5 (iced 0.14 via mundy, ashpd, keyring secret-service) still depends on it; unmaintained notice only" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names merged into zbus 6; zbus 5 (iced 0.14 via mundy, ashpd, keyring secret-service) still depends on it; unmaintained notice only" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive merged into zbus 6; zbus 5 (iced 0.14 via mundy, ashpd, keyring secret-service) still depends on it; unmaintained notice only" },
@@ -74,7 +74,7 @@ allow = [
     "ISC",
     "Zlib",
     "Unicode-3.0",
-    # 4-1 (iced 0.14's dependency tree): BSL-1.0 (clipboard-win, error-code) and CC0-1.0
+    # iced 0.14's dependency tree: BSL-1.0 (clipboard-win, error-code) and CC0-1.0
     # (hexf-parse) are permissive and compatible with this project's MIT license.
     "BSL-1.0",
     "CC0-1.0",
@@ -84,7 +84,7 @@ allow = [
 allow = ["MPL-2.0"]
 crate = "serialport"
 
-# 53-09: sspi's `network_client` (required by ironrdp-mstsgu, the RD Gateway transport) picks a
+# sspi's `network_client` (required by ironrdp-mstsgu, the RD Gateway transport) picks a
 # free local port with portpicker, released under the Unlicense (OSI approved, public domain
 # dedication). Scoped to that crate; about.toml accepts it for the same crate only.
 [[licenses.exceptions]]

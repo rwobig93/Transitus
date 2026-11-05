@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# FTP and FTPS interop test for the FTP client (21-16, crates/transitus-ftp/tests/ftp_e2e.rs).
+# FTP and FTPS interop test for the FTP client (crates/transitus-ftp/tests/ftp_e2e.rs).
 #
 # Starts real vsftpd and ProFTPD servers inside a Debian/Ubuntu container and runs the ignored
 # tests against each server and mode: list, stat, upload and download with checksums, resume,

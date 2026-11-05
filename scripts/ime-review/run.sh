@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# IME review runner for Linux desktops (12-58): prints the input method environment, writes it
+# IME review runner for Linux desktops: prints the input method environment, writes it
 # with a results template to a new output folder and starts the app with the IME trace on.
 # The steps and the expected results are in docs/dev/ime-review.md; the Windows counterpart is
 # scripts/ime-review/run.ps1.

@@ -2,10 +2,10 @@
 #
 # Transitus Linux CI image: Rust toolchain + iced system deps + packaging tools.
 # Built and pushed manually/on schedule (see ci/linux/build-image.md), not part of the
-# application pipeline itself. 1-4/1-7/1-8 pin consumers by digest, not by floating tag.
+# application pipeline itself. Consumers are pinned by digest, not by floating tag.
 #
-# Base: Ubuntu 22.04 (glibc 2.35) via Microsoft Container Registry, not Docker Hub (D15,
-# no official Rust image is permitted off Docker Hub). Ubuntu 22.04 rather than 24.04 so
+# Base: Ubuntu 22.04 (glibc 2.35) via Microsoft Container Registry, not Docker Hub:
+# no official Rust image is permitted off Docker Hub. Ubuntu 22.04 rather than 24.04 so
 # AppImages and portable tarballs built in this image link against an older glibc and stay
 # runnable on user systems that have not upgraded to 24.04's glibc 2.39 yet.
 ARG BASE_IMAGE=mcr.microsoft.com/devcontainers/base:ubuntu-22.04
@@ -66,7 +66,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 #   task needs to actually open a window (e.g. an xvfb smoke test), add runtime (non -dev)
 #   packages then.
 # - xz-utils: cargo-cyclonedx ships as .tar.xz.
-# - file: gap discovered by 1-7 while verifying the AppImage packager end-to-end - appimagetool
+# - file: gap discovered while verifying the AppImage packager end-to-end - appimagetool
 #   refused to run at all ("file command is missing but required") without the `file(1)`
 #   utility on PATH (observed with the continuous build; not re-checked for the pinned
 #   APPIMAGETOOL_TAG release, so `file` stays).
@@ -165,13 +165,13 @@ RUN set -eux; \
 # GitLab's Docker executor typically runs job containers as root and creates /builds itself,
 # so this image keeps the default root user rather than adding a build user - matching most
 # published CI base images (e.g. rust:slim) and avoiding UID-mapping friction against a
-# runner-provisioned /builds mount. Full runner/token hardening is owned by 1-9.
+# runner-provisioned /builds mount. Full runner/token hardening is not done here.
 
 WORKDIR /work
 
-# --- Appended by 1-7 (packaging): cargo-about, for `xtask third-party-notices` / `xtask
+# --- Appended for packaging: cargo-about, for `xtask third-party-notices` / `xtask
 # package <kind>` to generate THIRD-PARTY-NOTICES from the workspace's Rust dependency tree.
-# 1-3's original tool list did not include it (a gap flagged by 1-7, not present in the base
+# The original tool list did not include it (a gap, not present in the base
 # image this block was appended to); added here rather than in the ARG/checksum blocks above
 # so the addition is a single self-contained diff. Same pinned, checksum-verified
 # prebuilt-binary pattern as nextest/cargo-deny/cargo-audit/git-cliff/cargo-cyclonedx above:
@@ -188,7 +188,7 @@ RUN set -eux; \
     install -Dm755 "/tmp/cargo-about-${CARGO_ABOUT_VERSION}-x86_64-unknown-linux-musl/cargo-about" /usr/local/cargo/bin/cargo-about; \
     rm -rf /tmp/cargo-about.tar.gz "/tmp/cargo-about-${CARGO_ABOUT_VERSION}-x86_64-unknown-linux-musl"
 
-# --- Appended by 1-8 (release pipeline): minisign and glab, for ci/release.yml's
+# --- Appended for the release pipeline: minisign and glab, for ci/release.yml's
 # sign-manifest (minisign -S/-V) and publish-release (minisign -V, glab release create) jobs.
 # Neither was in the image before this item. Same pinned, checksum-verified prebuilt-binary
 # pattern as the tools above, no from-source builds.
@@ -222,7 +222,7 @@ RUN set -eux; \
     install -Dm755 /tmp/glab/bin/glab /usr/local/bin/glab; \
     rm -rf /tmp/glab.tar.gz /tmp/glab
 
-# --- Appended by 2-7 (smart card service): libpcsclite-dev and softhsm2, for
+# --- Appended for the smart card service: libpcsclite-dev and softhsm2, for
 # transitus-smartcard's build (the `pcsc` crate links libpcsclite via pkg-config on Linux) and
 # its own SoftHSM2-backed PKCS#11 test (crates/transitus-smartcard/tests/softhsm.rs). Unpinned
 # apt packages, matching this Dockerfile's existing apt-get block above (no version/checksum
@@ -262,7 +262,7 @@ RUN set -eux; \
 ENV TRANSITUS_PYTHON=/opt/python/bin/python3 \
     TRANSITUS_REQUIRE_PYTHON=1
 
-# --- Appended by 5-13 (FIDO security keys): libudev-dev, for transitus-ssh's CTAP2-over-HID
+# --- Appended for FIDO security keys: libudev-dev, for transitus-ssh's CTAP2-over-HID
 # backend. ctap-hid-fido2 3.6.0 forces hidapi's `linux-static-hidraw` feature, whose build
 # script compiles hidapi's C hidraw backend and links libudev via pkg-config (no pure-Rust
 # hidapi backend can be selected through ctap-hid-fido2). Unpinned apt package, matching the

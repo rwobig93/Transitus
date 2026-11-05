@@ -1,4 +1,4 @@
-# FTP interop tests (21-16): runs the `transitus-ftp` end-to-end tests
+# FTP interop tests: runs the `transitus-ftp` end-to-end tests
 # (crates/transitus-ftp/tests/ftp_e2e.rs) against real vsftpd and ProFTPD servers.
 # `scripts/ftp-e2e.sh` runs the same thing locally with Docker; IIS FTP stays a manual check.
 #

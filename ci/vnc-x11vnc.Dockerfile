@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 #
-# x11vnc test server for the transitus-rfb interop jobs (7-10, ci/vnc-interop.yml).
+# x11vnc test server for the transitus-rfb interop jobs (ci/vnc-interop.yml).
 #
 # CI-INTERNAL ONLY: never run this image outside a pipeline network and never publish it
 # publicly. The password below is a TEST-ONLY value baked into the image on purpose; it

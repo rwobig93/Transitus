@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# OpenSSH interop test for the SFTP client (5-7, crates/transitus-ssh/tests/sftp_e2e.rs).
+# OpenSSH interop test for the SFTP client (crates/transitus-ssh/tests/sftp_e2e.rs).
 #
 # Starts a real OpenSSH sshd (with its stock sftp-server) inside a Debian container and runs the
 # ignored test against it: upload and download with checksums verified on the server, replacing

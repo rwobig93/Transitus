@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 #
-# RDP test servers for the transitus-rdp interop jobs (7-2, ci/rdp-tests.yml).
+# RDP test servers for the transitus-rdp interop jobs (ci/rdp-tests.yml).
 #
 # CI-INTERNAL ONLY: never run this image outside a pipeline network (or a local loopback-bound
 # test run) and never publish it publicly. The account below is a TEST-ONLY value baked into the
@@ -17,7 +17,7 @@
 # pins by digest (see ci/rdp-tests.yml).
 ARG BASE_IMAGE=mcr.microsoft.com/mirror/docker/library/ubuntu:24.04@sha256:c35e29c9450151419d9448b0fd75374fec4fff364a27f176fb458d472dfc9e54
 
-# 7-11: xrdp serves a redirected smart card reader on a socket of its own protocol, which only
+# Smart card: xrdp serves a redirected smart card reader on a socket of its own protocol, which only
 # xrdp's own client library speaks (sesman/chansrv/pcsc/xrdp_pcsc.c, Apache-2.0, not packaged
 # by Ubuntu; the system libpcsclite refuses the socket). It is built here from the source of
 # the xrdp release Ubuntu ships, pinned by hash, with a stand-in for the one xrdp helper it uses.
@@ -50,8 +50,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # xrdp + xorgxrdp: the server under test on 3389; xvfb + freerdp2-shadow-x11 + winpr-utils: the
 # NLA server on 3390 and the tool that writes its SAM file; x11-xserver-utils: xsetroot (paints
 # the root windows so the desktops are not uniformly black); openssl: the certificates; xclip +
-# fuse3: the clipboard and shared-drive probes of the channel tests (7-4, .xsession below);
-# pcsc-tools: the smart card probe (7-11).
+# fuse3: the clipboard and shared-drive probes of the channel tests (.xsession below);
+# pcsc-tools: the smart card probe.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         xrdp xorgxrdp xserver-xorg-core dbus-x11 x11-xserver-utils \
@@ -59,7 +59,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # The xrdp session: paints the desktop, then probes the channels for
-# crates/transitus-rdp/tests/rdp_channels_e2e.rs (7-4). Clipboard: text the client offers as
+# crates/transitus-rdp/tests/rdp_channels_e2e.rs. Clipboard: text the client offers as
 # `to-server:X` is read (a paste on the server) and copied back as `echo:X`. Drive (xrdp mounts
 # redirected drives with FUSE under ~/thinclient_drives, only when the container has /dev/fuse):
 # in a drive holding `probe-request`, it lists the drive, reads `inside.txt`, tries the
@@ -80,7 +80,7 @@ while sleep 1; do
             echo "escape:"; cat "${drive}escape/secret.txt" 2>/dev/null || echo "refused"
         } > "${drive}probe-result.tmp" && mv "${drive}probe-result.tmp" "${drive}probe-result"
     done
-    # Smart card (7-11): once xrdp serves a redirected reader (~/.pcsc<display>/pcscd.comm),
+    # Smart card: once xrdp serves a redirected reader (~/.pcsc<display>/pcscd.comm),
     # list the readers and send a VERIFY with the virtual test card's PIN (1234) through xrdp's
     # client library, then copy the result to the clipboard as `scard:...`.
     for socket in "$HOME"/.pcsc*/pcscd.comm; do

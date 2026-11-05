@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# RemoteFX tile decode timing across release profile variants (31-15).
+# RemoteFX tile decode timing across release profile variants.
 #
 # Builds crates/transitus-rdp/tests/rfx_decode_timing.rs once per variant (a build time is printed
 # for each), then runs the ignored timing test of every variant in turn, PASSES times, so a slow

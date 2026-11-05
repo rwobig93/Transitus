@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Real-KDC gssapi-with-mic end-to-end test for 5-10 (crates/transitus-ssh/tests/kerberos_e2e.rs).
+# Real-KDC gssapi-with-mic end-to-end test (crates/transitus-ssh/tests/kerberos_e2e.rs).
 #
 # Builds a throwaway MIT krb5 KDC and an OpenSSH server with GSSAPI inside a Debian container,
 # gets a ticket for a test user and runs the ignored test against it. Nothing here touches the

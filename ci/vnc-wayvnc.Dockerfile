@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 #
-# wayvnc test server for the transitus-rfb interop jobs (7-10, ci/vnc-interop.yml).
+# wayvnc test server for the transitus-rfb interop jobs (ci/vnc-interop.yml).
 #
 # CI-INTERNAL ONLY: never run this image outside a pipeline network and never publish it
 # publicly. The user name, password and TLS key below are TEST-ONLY values generated or baked

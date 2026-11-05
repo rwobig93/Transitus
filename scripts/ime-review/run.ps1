@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-	IME review runner for Windows (12-58): prints the input method environment, writes it with a
+	IME review runner for Windows: prints the input method environment, writes it with a
 	results template to a new output folder and starts the app with the IME trace on.
 
 .DESCRIPTION

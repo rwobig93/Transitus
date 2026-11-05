@@ -18,7 +18,7 @@ include:
 # instead of relying on an untagged/default runner that may not exist on this self-managed
 # instance.
 #
-# 1-9 audit note on the template's own analyzer image: it does not use $CI_LINUX_IMAGE (it is
+# Audit note on the template's own analyzer image: it does not use $CI_LINUX_IMAGE (it is
 # a GitLab-managed job, not one of ours) and is not pinned by digest. Its image reference is
 # built from `$SECURE_ANALYZERS_PREFIX/secrets:$SECRETS_ANALYZER_VERSION$SECRET_DETECTION_IMAGE_SUFFIX`
 # (confirmed 2026-09-28 against `Jobs/Secret-Detection.gitlab-ci.yml` on

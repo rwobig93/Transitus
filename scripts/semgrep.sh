@@ -66,7 +66,7 @@ tar -xzf "$work/rules.tar.gz" -C "$work"
 rules="$work/semgrep-rules-${rules_commit}"
 
 echo "--- semgrep $(semgrep --version)"
-# Rule directories cover the sets of the 11-1 review (rust, dockerfile security and correctness,
+# Rule directories cover the sets of the security review (rust, dockerfile security and correctness,
 # python, javascript, secrets); the dockerfile best-practice style rules are left out. Findings do
 # not fail the scan here; the gate below compares them to the baseline.
 semgrep scan \

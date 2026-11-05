@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Local run of the VNC interop cases of ci/vnc-interop.yml (7-10) against the same servers, for
+# Local run of the VNC interop cases of ci/vnc-interop.yml against the same servers, for
 # the ignored `vnc_e2e` test in crates/transitus-rfb/tests/live_server.rs.
 #
 # Builds ci/vnc-x11vnc.Dockerfile, ci/vnc-wayvnc.Dockerfile and ci/vnc-tigervnc.Dockerfile, pulls the pinned TigerVNC image
 # (digest read from ci/vnc-interop.yml), publishes every server port on 127.0.0.1 only, runs
 # each case the CI job runs (same environment contract) and then each case forced to one
 # encoding per server, and prints a pass/fail line per case,
-# then the two split-screen cases of transitus-app (7-6) against TigerVNC and x11vnc.
+# then the two split-screen cases of transitus-app against TigerVNC and x11vnc.
 # The images are built with --load so they reach the local daemon under the buildx docker-container
 # driver too. A container that is not running three seconds after start is removed and started once
 # more (the retry is logged); a second failure aborts the run.

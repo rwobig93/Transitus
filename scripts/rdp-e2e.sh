@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# RDP interop test for the RDP client core (7-2, crates/transitus-rdp/tests/rdp_e2e.rs).
+# RDP interop test for the RDP client core (crates/transitus-rdp/tests/rdp_e2e.rs).
 #
 # Builds the test-server image (ci/rdp-xrdp.Dockerfile: xrdp with TLS only on 3389, the FreeRDP
 # shadow server with NLA on 3390), runs it with both ports published on loopback only, and runs
@@ -8,7 +8,7 @@
 # credentials, and a killed link that reconnects with backoff up to the limit. The container is
 # removed afterwards.
 #
-# Then the channel tests (7-4, crates/transitus-rdp/tests/rdp_channels_e2e.rs): a clipboard text
+# Then the channel tests (crates/transitus-rdp/tests/rdp_channels_e2e.rs): a clipboard text
 # round trip with xrdp, and a shared folder xrdp sees without anything beside it. The container
 # gets /dev/fuse, CAP_SYS_ADMIN and no seccomp/AppArmor profile (Docker's default seccomp profile
 # blocks the mount) because xrdp mounts redirected drives with FUSE.

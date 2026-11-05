@@ -1,4 +1,4 @@
-# Scheduled fuzzing (3-5, 7-10, 9-5, 12-3, merged into one job by 16-1): runs every cargo-fuzz
+# Scheduled fuzzing in one job: runs every cargo-fuzz
 # target of fuzz/ for a fixed, short time per target on scheduled pipelines only, and fails the
 # pipeline on any crash, per-input timeout or memory-limit hit. The job logic lives in
 # `cargo xtask fuzz` (xtask/src/commands/fuzz.rs: seed/work corpus split,
@@ -27,7 +27,7 @@
 #                        minutes for tool install and the sanitizer build (russh and IronRDP wire
 #                        crates make a cold build the longest; under 1 with a warm cache). Keep
 #                        23 x FUZZ_SECONDS + 15 minutes at or below the job timeout, and the
-#                        timeout at or below 60 minutes (16-1 budget). Raise it for a weekly deep
+#                        timeout at or below 60 minutes. Raise it for a weekly deep
 #                        run by setting FUZZ_SECONDS on a dedicated pipeline schedule and
 #                        raising the timeout with it.
 #   job timeout   60m    hard stop for the whole job (install + build + 23 x FUZZ_SECONDS). Past

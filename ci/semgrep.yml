@@ -1,12 +1,12 @@
-# Semgrep OSS SAST for the Rust workspace (12-6). GitLab's own Semgrep analyzer does not route
-# `.rs` files, so its template is not included (16-1); this job runs Semgrep OSS directly over the
+# Semgrep OSS SAST for the Rust workspace. GitLab's own Semgrep analyzer does not route
+# `.rs` files, so its template is not included; this job runs Semgrep OSS directly over the
 # whole tree (Rust, CI Dockerfiles, the Python client, JavaScript examples, secrets) on every
 # merge request (`.mr_job`, ci/quality.yml; not on `main`, tags or schedules), and fails on any
 # finding that is not in the triaged baseline
 # ci/semgrep-baseline.json (ci/semgrep-baseline.md, docs/dev/ci-security.md).
 # `bash scripts/semgrep.sh` runs the same steps locally (`--docker` on a host without Semgrep).
 #
-# Pins (security.md section 9): the image by digest, the rules as the semgrep-rules repository at
+# Pins (docs/dev/ci-security.md, Image pinning): the image by digest, the rules as the semgrep-rules repository at
 # a fixed commit with the tarball SHA-256 checked by the script - never a floating registry
 # ruleset, so a rule change cannot fail a pipeline unannounced. Metrics are off and the rules come
 # from GitHub, never from semgrep.dev, so no source or telemetry is sent to a third party.

@@ -1,4 +1,4 @@
-# Commit-lint pipeline (item 1-5): enforces this workspace's Conventional Commits header
+# Commit-lint pipeline: enforces this workspace's Conventional Commits header
 # format (`type(scope)!: subject`, D1: `!` is the only breaking-change signal honored - see
 # `xtask/src/commands/commit_lint.rs`) on every commit of a merge request.
 #

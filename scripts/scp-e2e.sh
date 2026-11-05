@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# OpenSSH interop test and benchmark for the SCP client (5-12, crates/transitus-ssh/tests/scp_e2e.rs).
+# OpenSSH interop test and benchmark for the SCP client (crates/transitus-ssh/tests/scp_e2e.rs).
 #
 # Starts a real OpenSSH sshd inside a Debian container (its stock `scp` is the legacy sink and
 # source the client talks to) and checks both directions against the real `scp -O` client:

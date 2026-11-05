@@ -1,4 +1,4 @@
-# VNC interop tests (7-10): runs the `transitus-rfb` end-to-end tests against real VNC servers
+# VNC interop tests: runs the `transitus-rfb` end-to-end tests against real VNC servers
 # started as job services, and builds the three test-server images of our own.
 #
 # Servers (all CI-internal, test-only credentials, never exposed outside the job network):
@@ -10,7 +10,7 @@
 #             5902 None (head 2, the second output of a two-head sway)
 #
 # --- Contract with the transitus-rfb tests (they live in crates/transitus-rfb/tests/) --------
-# The tests are owned by 7-5/7-8/7-9. This file only runs them, so they must honour:
+# This file only runs the tests, so they must honour:
 #   - marked `#[ignore]` (plain `cargo xtask test` never starts a server) and named with the
 #     substring `vnc_e2e` (VNC_TEST_FILTER below); the job fails if no test matches the filter,
 #     so a rename cannot silently turn the job into a no-op
@@ -37,7 +37,7 @@
 #     the forced-encoding test runs once per listed encoding; list only what the server can send
 #
 # --- Images and digest pins ---------------------------------------------------------------------
-# Every service image is pinned by digest (security.md section 9, ci/linux/build-image.md), never
+# Every service image is pinned by digest (docs/dev/ci-security.md Image pinning, ci/linux/build-image.md), never
 # by a floating tag. The three own images are built and pushed by `vnc-image:*` below (kaniko,
 # the `.image_build` template in ci/linux-image.yml); those jobs run automatically on a merge
 # request that changes the matching Dockerfile and print the pushed digest. Copy the printed

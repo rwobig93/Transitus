@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end update test between two real builds (15-10): Linux (tarball, AppImage, deb) and, in
+# End-to-end update test between two real builds: Linux (tarball, AppImage, deb) and, in
 # Git Bash, the Windows portable zip. `scripts/update-e2e/run.ps1` runs the Windows side on top of
 # this script and adds the optional per-user MSI case.
 #

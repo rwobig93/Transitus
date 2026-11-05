@@ -1,4 +1,4 @@
-# Packaging pipeline (1-7): builds every package kind (MSI/zip on the Windows shell runner,
+# Packaging pipeline: builds every package kind (MSI/zip on the Windows shell runner,
 # deb/AppImage/tarball on the Linux Docker runner) and uploads each artifact plus its
 # `SHA256SUMS.<kind>` line. Every job drives `cargo xtask package <kind>` through
 # scripts/xtask.sh/.ps1, matching ci/quality.yml's convention of never duplicating

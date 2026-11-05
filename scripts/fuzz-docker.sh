@@ -8,7 +8,7 @@
 #   scripts/fuzz-docker.sh run [xtask fuzz args...]   e.g. run --target ssh_proxy --seconds 300
 #   scripts/fuzz-docker.sh check                      cargo +nightly check of the fuzz crate (all targets)
 #   scripts/fuzz-docker.sh test                       fuzz crate unit tests (corpus and regression replay)
-#   scripts/fuzz-docker.sh seeds                      regenerate the protocol seed corpora (12-3)
+#   scripts/fuzz-docker.sh seeds                      regenerate the protocol seed corpora
 #   scripts/fuzz-docker.sh replay <target> <file...>  run one target once per file (a saved crash or timeout),
 #                                                     report PASS or FAIL per file, exit non-zero if any failed
 #

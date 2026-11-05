@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smart card redirection interop test (7-11, crates/transitus-rdp/tests/rdp_smartcard_e2e.rs).
+# Smart card redirection interop test (crates/transitus-rdp/tests/rdp_smartcard_e2e.rs).
 #
 # Builds the xrdp test image (ci/rdp-xrdp.Dockerfile) and runs it, then runs the test on Linux
 # in the CI Rust image sharing the server container's network: pcscd with vsmartcard's vpcd

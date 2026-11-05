@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Runs the end-to-end update test between two real builds on Windows (15-10): the portable zip, and
+Runs the end-to-end update test between two real builds on Windows: the portable zip, and
 with -Msi a per-user MSI.
 
 .DESCRIPTION

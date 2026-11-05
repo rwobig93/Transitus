@@ -89,6 +89,8 @@ struct RunSnapshot {
     progress: Option<RunProgress>,
     /// The lines of the output.
     output_lines: usize,
+    /// What started the run, when a trigger did.
+    trigger: Option<String>,
 }
 
 impl RunSnapshot {
@@ -106,6 +108,7 @@ impl RunSnapshot {
             result: record.result.clone(),
             progress: record.progress.clone(),
             output_lines: record.log_len(),
+            trigger: record.trigger.as_ref().map(strings::trigger_kind_label),
         }
     }
 
@@ -119,7 +122,7 @@ impl RunSnapshot {
             || strings::SCRIPT_RUN_STILL_RUNNING.to_owned(),
             LocalTime::format,
         );
-        vec![
+        let mut facts = vec![
             (strings::SCRIPT_RUN_SCRIPT, self.name.clone()),
             (strings::SCRIPT_RUN_NUMBER, format!("#{}", self.number)),
             (
@@ -135,7 +138,11 @@ impl RunSnapshot {
                 strings::SCRIPT_RUN_RESULT,
                 strings::script_run_result(self.state).to_owned(),
             ),
-        ]
+        ];
+        if let Some(trigger) = &self.trigger {
+            facts.push((strings::SCRIPT_RUN_TRIGGER, trigger.clone()));
+        }
+        facts
     }
 
     /// The verdict the script gave, which Info and none leave out.

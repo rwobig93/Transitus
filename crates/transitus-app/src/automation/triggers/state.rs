@@ -64,7 +64,6 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    #[allow(dead_code, reason = "written when a triggered run ends")]
     pub fn failed(reason: &str) -> Self {
         Self::Failed {
             reason: Self::bounded(reason),
@@ -77,7 +76,8 @@ impl Outcome {
         }
     }
 
-    fn bounded(reason: &str) -> String {
+    /// `reason` cut to the length the state keeps.
+    pub fn bounded(reason: &str) -> String {
         reason.chars().take(MAX_REASON_LEN).collect()
     }
 }
@@ -175,7 +175,6 @@ impl TriggerStateStore {
     }
 
     /// Sets how the last start of `key` ended; nothing happens for a trigger that never started.
-    #[allow(dead_code, reason = "written when a triggered run ends")]
     pub fn record_outcome(&mut self, key: &TriggerKey, outcome: Outcome) {
         if let Some(record) = self.records.get_mut(key) {
             record.outcome = Some(outcome);

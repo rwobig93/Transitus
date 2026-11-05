@@ -5725,6 +5725,39 @@ pub fn trigger_skip_reason(reason: crate::automation::triggers::SkipReason) -> &
     }
 }
 
+/// The trigger that started a run, in words ("First unlock of the day").
+pub fn trigger_kind_label(trigger: &transitus_core::model::TriggerKindId) -> String {
+    let id = trigger.as_str();
+    if let Some(time) = id.strip_prefix("daily_at:") {
+        return format!("Every day at {time}");
+    }
+    match id {
+        "app_start" => "App start",
+        "first_unlock_of_day" => "First unlock of the day",
+        "every_unlock" => "Every unlock",
+        "on_vault_lock" => "Vault lock",
+        "every" => "On a schedule",
+        _ => "Trigger",
+    }
+    .to_owned()
+}
+
+/// Marks a run that a trigger started, in the run history: "Automatic - first unlock of the day".
+pub fn trigger_run_label(trigger: &transitus_core::model::TriggerKindId) -> String {
+    let kind = trigger_kind_label(trigger);
+    let mut chars = kind.chars();
+    let lowered: String = chars
+        .next()
+        .map(|first| first.to_lowercase().chain(chars).collect())
+        .unwrap_or_default();
+    format!("Automatic - {lowered}")
+}
+
+/// Why a triggered run is recorded as failed when its log has no error line.
+pub const TRIGGER_RUN_FAILED: &str = "The script stopped with an error";
+/// How a triggered run that was cancelled is recorded.
+pub const TRIGGER_RUN_CANCELLED: &str = "The run was cancelled";
+
 // Script windows (properties and run result)
 
 pub const SCRIPT_WINDOW_CLOSE: &str = "Close";
@@ -5751,6 +5784,7 @@ pub const SCRIPT_RUN_FINISHED_AT: &str = "Finished";
 pub const SCRIPT_RUN_STILL_RUNNING: &str = "Still running";
 pub const SCRIPT_RUN_DURATION: &str = "Duration";
 pub const SCRIPT_RUN_RESULT: &str = "Result";
+pub const SCRIPT_RUN_TRIGGER: &str = "Started by";
 pub const SCRIPT_RUN_OUTPUT: &str = "Output";
 pub const SCRIPT_RUN_NO_OUTPUT: &str = "No output";
 pub const SCRIPT_RUN_COPY: &str = "Copy output";

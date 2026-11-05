@@ -16,6 +16,7 @@ use chrono::Local;
 use transitus_core::model::{ScriptIdentity, ScriptSettings, SettingsStamp};
 
 pub mod events;
+pub mod failures;
 pub mod gate;
 pub mod launch;
 pub mod planner;
@@ -24,6 +25,7 @@ pub mod skip;
 pub mod state;
 
 pub use events::TriggerEvents;
+pub use failures::TriggeredFailure;
 pub use gate::{Admission, ScriptPresence, TriggerGate, TriggerScripts};
 pub use launch::{BoundTrigger, TriggerLaunch, TriggerRuns, VaultNeeds};
 pub use planner::{DueRun, Now, TriggerEvent, TriggerHistory, TriggerPlanner};
@@ -152,6 +154,13 @@ impl TriggerHub {
     pub fn record_start(&mut self, key: &TriggerKey) {
         if let Some(state) = &mut self.state {
             state.record_start(key, Local::now());
+        }
+    }
+
+    /// Notes how the last run of the trigger `key` ended.
+    pub fn record_outcome(&mut self, key: &TriggerKey, outcome: state::Outcome) {
+        if let Some(state) = &mut self.state {
+            state.record_outcome(key, outcome);
         }
     }
 

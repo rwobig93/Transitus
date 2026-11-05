@@ -149,7 +149,10 @@ async fn a_required_parameter_with_a_saved_default_starts_unattended_with_it() {
     let record = rig
         .trigger_record("find.lua", TriggerKind::AppStart)
         .expect("the start is noted");
-    assert_eq!((record.attempts, record.outcome), (1, None));
+    assert_eq!(
+        (record.attempts, record.outcome),
+        (1, Some(TriggerOutcome::Succeeded))
+    );
     assert!(rig.opened.is_empty(), "no result window opens by itself");
 }
 
@@ -284,4 +287,123 @@ fn a_skip_outcome_reads_back_as_its_reason() {
         SkipReason::from_id(&reason),
         Some(SkipReason::VaultLockedAtRun)
     );
+}
+
+const AUTO_WINDOW: &str = "result_window = \"auto\"\n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_triggered_run_never_opens_its_result_window_but_the_same_script_by_hand_does() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("a.lua", &lua("", AUTO_WINDOW, "print('x')"));
+
+    let (launch, _) = rig.trigger("a.lua", TriggerKind::AppStart);
+    assert!(matches!(launch, TriggerLaunch::Started(_)), "{launch:?}");
+    let (succeeded, _) = rig.finished().await;
+    assert!(succeeded);
+    assert_eq!(rig.opened, [], "a triggered run opens nothing");
+
+    let _ = rig.run("a.lua");
+    let (succeeded, _) = rig.finished().await;
+    assert!(succeeded);
+    assert_eq!(rig.opened, [RunId(2)], "a run by hand still opens it");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_triggered_run_is_labelled_with_its_trigger_in_the_history() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("a.lua", "print('x')");
+    rig.write("b.lua", "print('y')");
+
+    let _ = rig.trigger("a.lua", TriggerKind::FirstUnlockOfDay);
+    let _ = rig.finished().await;
+    let _ = rig.run("b.lua");
+    let _ = rig.finished().await;
+
+    let triggered = rig.panel().run(RunId(1)).expect("run").trigger.clone();
+    assert_eq!(triggered, Some(TriggerKind::FirstUnlockOfDay.id()));
+    assert_eq!(rig.panel().run(RunId(2)).expect("run").trigger, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_triggered_run_is_noted_as_failed_and_reported_with_its_run_and_reason() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("bad.lua", "error('boom')");
+
+    let _ = rig.trigger("bad.lua", TriggerKind::EveryUnlock);
+    let (succeeded, _) = rig.finished().await;
+
+    assert!(!succeeded);
+    let [failure] = &rig.triggered_failures[..] else {
+        panic!("{:?}", rig.triggered_failures);
+    };
+    assert_eq!(failure.run, Some(RunId(1)));
+    assert_eq!(failure.identity, identity("bad.lua"));
+    assert_eq!(failure.trigger, TriggerKind::EveryUnlock.id());
+    assert!(failure.reason.contains("boom"), "{}", failure.reason);
+    let record = rig
+        .trigger_record("bad.lua", TriggerKind::EveryUnlock)
+        .expect("noted");
+    assert_eq!(
+        record.outcome,
+        Some(TriggerOutcome::Failed {
+            reason: failure.reason.clone()
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_successful_triggered_run_is_noted_and_reports_nothing() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("ok.lua", "print('fine')");
+
+    let _ = rig.trigger("ok.lua", TriggerKind::EveryUnlock);
+    let (succeeded, _) = rig.finished().await;
+
+    assert!(succeeded);
+    assert_eq!(rig.triggered_failures, []);
+    assert_eq!(
+        rig.trigger_record("ok.lua", TriggerKind::EveryUnlock)
+            .and_then(|record| record.outcome),
+        Some(TriggerOutcome::Succeeded)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_by_hand_that_fails_reports_no_triggered_failure() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("bad.lua", "error('boom')");
+
+    let _ = rig.run("bad.lua");
+    let (succeeded, _) = rig.finished().await;
+
+    assert!(!succeeded);
+    assert_eq!(rig.triggered_failures, []);
+}
+
+#[test]
+fn skips_report_nothing_and_a_refused_launch_reports_a_failure_without_a_run() {
+    let mut automation = Automation::default();
+    let kind = TriggerKind::EveryUnlock;
+    for reason in [
+        SkipReason::AlreadyRunning,
+        SkipReason::PausedByUser,
+        SkipReason::PolicyOff,
+        SkipReason::VaultLockedAtRun,
+    ] {
+        automation.settle_trigger(due("a.lua", kind), &TriggerLaunch::Skipped(reason));
+    }
+    assert_eq!(automation.take_refused_triggers(), []);
+
+    automation.settle_trigger(
+        due("a.lua", kind),
+        &TriggerLaunch::Refused("it needs a value for `folder`".to_owned()),
+    );
+    let [refused] = &automation.take_refused_triggers()[..] else {
+        panic!("one refusal");
+    };
+    assert_eq!(refused.run, None);
+    assert_eq!(refused.identity, identity("a.lua"));
+    assert_eq!(refused.trigger, kind.id());
+    assert!(refused.reason.contains("`folder`"));
+    assert_eq!(automation.take_refused_triggers(), [], "handed over once");
 }

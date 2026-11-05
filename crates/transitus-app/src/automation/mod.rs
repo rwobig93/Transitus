@@ -94,10 +94,12 @@ use self::python::{GuiPython, ServedApi, current_exe_dir};
 use self::script_windows::draft::SettingsStore;
 use self::script_windows::secrets::{HostVault, SecretVault};
 use self::tab_needs::{TabNeeds, TabNeedsCache};
+use self::triggers::TriggerKey;
 use self::triggers::planner::Now as TriggerNow;
+use self::triggers::state::Outcome as TriggerOutcome;
 use self::triggers::{
     Admission, BoundTrigger, DueRun, ScriptPresence, SkipReason, TriggerEvent, TriggerGate,
-    TriggerHub, TriggerLaunch, TriggerRuns, TriggerScripts, VaultNeeds,
+    TriggerHub, TriggerLaunch, TriggerRuns, TriggerScripts, TriggeredFailure, VaultNeeds,
 };
 use crate::dialogs::home::DialogOwner;
 use crate::panels::Panels;
@@ -106,7 +108,7 @@ use crate::panels::send_sink::SendTabs;
 use crate::rdp_session::RdpSessions;
 use crate::session::Sessions;
 use crate::session_lock::{UnlockHub, VaultSlot};
-use crate::strings;
+use crate::strings::{self, ScriptRunState};
 use crate::widgets::progress_ring;
 use crate::widgets::script_hold::ScriptHold;
 use crate::window_modes::WindowModes;
@@ -181,6 +183,8 @@ pub struct Outcome {
     pub attempted_from_panel: bool,
     /// A run ended whose result window opens by itself: open it without taking focus.
     pub open_run: Option<RunId>,
+    /// A triggered run ended in failure: tell the user, quietly.
+    pub triggered_failure: Option<TriggeredFailure>,
 }
 
 impl Outcome {
@@ -190,6 +194,7 @@ impl Outcome {
             connect: None,
             attempted_from_panel: false,
             open_run: None,
+            triggered_failure: None,
         }
     }
 
@@ -281,6 +286,8 @@ pub struct Automation {
     triggers_forbidden: Arc<AtomicBool>,
     /// The runs the triggers started, or are about to.
     trigger_runs: TriggerRuns,
+    /// Triggered launches that were refused, until [`Self::take_refused_triggers`] hands them over.
+    refused_triggers: Vec<TriggeredFailure>,
     /// What a due run must pass to start.
     trigger_gate: TriggerGate,
     /// The script each run under way runs, whoever started it.
@@ -331,6 +338,7 @@ impl Default for Automation {
             triggers: TriggerHub::default(),
             triggers_forbidden,
             trigger_runs: TriggerRuns::default(),
+            refused_triggers: Vec::new(),
             trigger_gate,
             running_scripts: HashMap::new(),
             #[cfg(test)]
@@ -660,6 +668,7 @@ impl Automation {
         match self.try_spawn(name, args, origin) {
             Ok((id, cancel)) => {
                 panel.started(id, name.to_owned(), cancel);
+                panel.set_trigger(id, due.trigger.clone());
                 // Nobody asked for this run, so its result window never opens by itself.
                 self.opens_result.insert(id, ResultWindow::Never);
                 self.triggers.record_start(&due.key());
@@ -685,12 +694,18 @@ impl Automation {
         match launch {
             TriggerLaunch::Started(_) | TriggerLaunch::Binding => {}
             // The reason may quote a default value, so it stays out of the log.
-            TriggerLaunch::Refused(_) => {
+            TriggerLaunch::Refused(reason) => {
                 tracing::warn!(
                     script = %due.identity,
                     trigger = %due.trigger,
                     "a trigger did not start a script run"
                 );
+                self.refused_triggers.push(TriggeredFailure {
+                    run: None,
+                    identity: due.identity.clone(),
+                    trigger: due.trigger.clone(),
+                    reason: TriggerOutcome::bounded(reason),
+                });
             }
             TriggerLaunch::Skipped(reason) if reason.is_recorded() => {
                 tracing::info!(
@@ -716,6 +731,11 @@ impl Automation {
             }
             TriggerLaunch::NeedsVault => self.triggers.hold(due),
         }
+    }
+
+    /// The launches the triggers made that were refused since the last call.
+    pub fn take_refused_triggers(&mut self) -> Vec<TriggeredFailure> {
+        std::mem::take(&mut self.refused_triggers)
     }
 
     /// Whether the vault is unlocked now.
@@ -963,21 +983,28 @@ impl Automation {
             }
             Message::Event(Event::Run(id, event)) => {
                 let finished = matches!(event, RunEvent::Finished { .. });
+                let mut ended = EndedRun::of(&event);
                 if let Some(panel) = panel {
                     // What the run reported last is kept before it is marked finished.
                     if finished {
                         self.run_updates(panel);
                     }
                     panel.on_run_event(id, event);
+                    if finished && let Some(record) = panel.run(id) {
+                        ended = EndedRun::of_record(record);
+                    }
                 }
                 if finished {
-                    self.run_ended(id);
+                    let trigger = self.run_ended(id);
+                    let triggered_failure =
+                        trigger.and_then(|key| self.triggered_run_ended(id, key, ended));
                     // Decided now, so a changed setting applies to the next end.
                     let opens = self.opens_result.remove(&id).is_some_and(|window| {
                         self.result_window.opens(window == ResultWindow::Auto)
                     });
                     return Outcome {
                         open_run: opens.then_some(id),
+                        triggered_failure,
                         ..Outcome::of(Task::none())
                     };
                 }
@@ -1669,10 +1696,11 @@ impl Automation {
             .collect()
     }
 
-    /// Stops taking updates for run `id`, which ended, and lets go of the tab it held.
-    fn run_ended(&mut self, id: RunId) {
+    /// Stops taking updates for run `id`, which ended, and lets go of the tab it held; the
+    /// trigger that started it, when one did.
+    fn run_ended(&mut self, id: RunId) -> Option<TriggerKey> {
         self.holds.release_run(id);
-        self.trigger_runs.ended(id);
+        let trigger = self.trigger_runs.ended(id);
         self.running_scripts.remove(&id);
         let keys: Vec<RunKey> = self
             .run_keys
@@ -1684,6 +1712,39 @@ impl Automation {
             self.run_keys.remove(&key);
             self.unregister_run(&key);
         }
+        trigger
+    }
+
+    /// Notes how run `id`, which the trigger `key` started, ended, and returns the failure the
+    /// user is told about. A cancelled run is noted as failed but is not told about.
+    fn triggered_run_ended(
+        &mut self,
+        id: RunId,
+        key: TriggerKey,
+        ended: EndedRun,
+    ) -> Option<TriggeredFailure> {
+        let outcome = match ended.state {
+            ScriptRunState::Failed => TriggerOutcome::failed(
+                ended
+                    .error
+                    .as_deref()
+                    .filter(|line| !line.trim().is_empty())
+                    .unwrap_or(strings::TRIGGER_RUN_FAILED),
+            ),
+            ScriptRunState::Cancelled => TriggerOutcome::failed(strings::TRIGGER_RUN_CANCELLED),
+            ScriptRunState::Succeeded | ScriptRunState::Running => TriggerOutcome::Succeeded,
+        };
+        let failure = match (&outcome, ended.state) {
+            (TriggerOutcome::Failed { reason }, ScriptRunState::Failed) => Some(TriggeredFailure {
+                run: Some(id),
+                identity: key.identity.clone(),
+                trigger: key.kind.clone(),
+                reason: reason.clone(),
+            }),
+            _ => None,
+        };
+        self.triggers.record_outcome(&key, outcome);
+        failure
     }
 
     fn unregister_run(&self, key: &RunKey) {
@@ -1704,6 +1765,32 @@ fn invoking_tab(windows: &WindowModes) -> Option<api::TabId> {
         .filter_map(|window| windows.workspace(window))
         .find_map(|workspace| workspace.active_tab())
         .map(|tab| api::TabId(tab.id().get()))
+}
+
+/// How a run ended, as far as the trigger state and the failure notice need it.
+struct EndedRun {
+    state: ScriptRunState,
+    /// The last error line of its log.
+    error: Option<String>,
+}
+
+impl EndedRun {
+    /// From the end event alone, for a run the history does not hold.
+    fn of(event: &RunEvent) -> Self {
+        let state = match event {
+            RunEvent::Finished { succeeded: true } => ScriptRunState::Succeeded,
+            RunEvent::Finished { succeeded: false } => ScriptRunState::Failed,
+            RunEvent::Line(..) => ScriptRunState::Running,
+        };
+        Self { state, error: None }
+    }
+
+    fn of_record(record: &history::RunRecord) -> Self {
+        Self {
+            state: record.state,
+            error: record.error_line().map(str::to_owned),
+        }
+    }
 }
 
 /// Reports the end of a run's thread when dropped, so a run that panics still ends (as failed)

@@ -301,6 +301,11 @@ impl ScriptsPanel {
         self.history.start(id, name, cancel);
     }
 
+    /// Notes that `trigger` started run `id`.
+    pub fn set_trigger(&mut self, id: RunId, trigger: transitus_core::model::TriggerKindId) {
+        self.history.set_trigger(id, trigger);
+    }
+
     /// How often a clock on show moves.
     pub const TICK: Duration = Duration::from_secs(1);
 

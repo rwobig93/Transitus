@@ -83,7 +83,16 @@ impl ScriptsPanel {
                     .on_press_maybe((!run.cancel_requested).then_some(Message::Cancel(run.id))),
             );
         }
-        item.into()
+        match &run.trigger {
+            Some(trigger) => column![
+                item,
+                text(strings::trigger_run_label(trigger))
+                    .size(TEXT_SIZE)
+                    .style(crate::theme::secondary_text)
+            ]
+            .into(),
+            None => item.into(),
+        }
     }
 }
 
@@ -128,6 +137,37 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_triggered_run_names_its_trigger_below_its_item() {
+        let clock = ManualRunClock::new();
+        let mut panel = panel_at(&clock);
+        start(&mut panel, 1, "one.lua");
+        start(&mut panel, 2, "two.lua");
+        panel.set_trigger(
+            RunId(1),
+            transitus_core::model::TriggerKind::FirstUnlockOfDay.id(),
+        );
+
+        let shown = texts(panel.runs_view());
+
+        let label = "Automatic - first unlock of the day".to_owned();
+        assert_eq!(shown.iter().filter(|text| **text == label).count(), 1);
+        let two = shown
+            .iter()
+            .position(|text| text.ends_with("two.lua"))
+            .expect("two");
+        let one = shown
+            .iter()
+            .position(|text| text.ends_with("one.lua"))
+            .expect("one");
+        assert!(two < one, "{shown:?}");
+        assert_eq!(
+            shown.iter().position(|text| *text == label),
+            Some(one + 4),
+            "the label follows the item of the triggered run: {shown:?}"
+        );
     }
 
     #[test]

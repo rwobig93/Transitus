@@ -5246,6 +5246,7 @@ mod tests {
                 strings::DESC_TITLE_BAR,
                 strings::DESC_TOOLTIP_DELAY,
                 strings::DESC_CONNECT_BAR_CHORD,
+                strings::DESC_GRAPHICS_BACKEND,
                 strings::DESC_WINDOW_MEMORY,
             ]
         );
@@ -7411,8 +7412,9 @@ mod tests {
         /// the Updates section in Notify mode.
         const CONTROLS: [(SettingsSection, usize); 14] = [
             // Theme, window mode and title bar lists, the tooltip delay field with its Apply button,
-            // the connect bar shortcut list and the switch of every kind of dialog window.
-            (SettingsSection::Appearance, 6 + ChildKind::ALL.len()),
+            // the connect bar shortcut list, the graphics backend list and the switch of every kind
+            // of dialog window.
+            (SettingsSection::Appearance, 7 + ChildKind::ALL.len()),
             // The local API switch, the script folder field with its Browse and Apply buttons, the
             // result window list and the built-in scripts, built-in script runs and pause switches.
             (SettingsSection::Automation, 8),

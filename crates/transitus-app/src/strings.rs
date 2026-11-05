@@ -6991,6 +6991,10 @@ pub const TAB_MENU_CLOSE_LEFT: &str = "Close tabs to the left";
 pub const TAB_MENU_CLOSE_OTHERS: &str = "Close other tabs";
 /// Why Properties is off: shown in place of the shortcut of a disabled item.
 pub const TAB_MENU_PROPERTIES_QUICK: &str = "Quick connections are not saved sessions";
+/// The tab menu entry that moves the tab into a window of its own.
+pub const TAB_MENU_MOVE_TO_NEW_WINDOW: &str = "Move to new window";
+/// Why Move to new window is off: the tab already is alone in its window.
+pub const TAB_MENU_MOVE_ONLY_TAB: &str = "The only tab of its window";
 /// Shown when Reconnect cannot read the saved session again because it was deleted.
 pub const TAB_MENU_SESSION_GONE: &str =
     "The saved session no longer exists, so Reconnect used the settings the tab opened with";

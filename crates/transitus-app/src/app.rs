@@ -1734,6 +1734,10 @@ impl App {
                     && !matches!(found.content(), workspace::Content::Placeholder { .. }),
             )
             .allowing(
+                TabAction::MoveToNewWindow,
+                self.windows.can_move_to_new_window(tab),
+            )
+            .allowing(
                 TabAction::Send(KeyCombo::CtrlAltDel),
                 !held && (self.rdp.can_send_keys(tab) || vnc.is_some_and(VncTab::can_send_keys)),
             )
@@ -1776,6 +1780,10 @@ impl App {
                 }
                 Task::none()
             }
+            TabAction::MoveToNewWindow => self
+                .windows
+                .move_tab_to_new_window(tab)
+                .map(Message::Windows),
             TabAction::Properties => {
                 let saved = self
                     .find_tab(tab)

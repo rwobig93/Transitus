@@ -1009,7 +1009,7 @@ impl WindowModes {
         for event in events {
             match event {
                 workspace::Event::TabDraggedOut { tab, .. } => {
-                    tasks.push(self.tab_dragged_out(id, tab));
+                    tasks.push(self.move_tab_to_new_window(tab));
                 }
                 workspace::Event::RemoteDisplay {
                     event: remote_display::Event::ToggleFullscreen,
@@ -1029,19 +1029,38 @@ impl WindowModes {
         Task::batch(tasks)
     }
 
-    fn tab_dragged_out(&mut self, source: window::Id, tab: TabId) -> Task<Message> {
-        let is_main = source == self.main;
-        let Some(workspace) = self.workspace_mut(source) else {
-            return Task::none();
+    /// Whether tab `tab` can move to a new window: a secondary window's only tab already lives
+    /// alone in one, while the main window may give away its last tab and stays open, empty.
+    pub fn can_move_to_new_window(&self, tab: TabId) -> bool {
+        if self.shutting_down {
+            return false;
+        }
+        let Some(source) = self.find_tab(tab) else {
+            return false;
         };
-        if !is_main && workspace.tabs().count() <= 1 {
+        source == self.main
+            || self
+                .workspace(source)
+                .is_some_and(|workspace| workspace.tabs().count() > 1)
+    }
+
+    /// Moves tab `tab` into a new window, keeping its content and id; nothing closes or
+    /// reconnects.
+    pub fn move_tab_to_new_window(&mut self, tab: TabId) -> Task<Message> {
+        if !self.can_move_to_new_window(tab) {
             return Task::none();
         }
-        let Some(detached) = workspace.detach_tab(tab) else {
+        let Some(source) = self.find_tab(tab) else {
+            return Task::none();
+        };
+        let Some(detached) = self
+            .workspace_mut(source)
+            .and_then(|workspace| workspace.detach_tab(tab))
+        else {
             return Task::none();
         };
         let (window, _, task) = self.open_workspace_window(|target| target.attach_tab(detached));
-        tracing::debug!(?source, ?window, "tab dragged out into a new window");
+        tracing::debug!(?source, ?window, "tab moved into a new window");
         if !self.fullscreen.contains(&source) {
             return task;
         }
@@ -1295,7 +1314,7 @@ impl WindowModes {
         };
         let first = workspace.tabs().next().map(Tab::id);
         match first.filter(|_| workspace.tabs().count() >= 2) {
-            Some(tab) => self.tab_dragged_out(self.main, tab),
+            Some(tab) => self.move_tab_to_new_window(tab),
             None => Task::none(),
         }
     }
@@ -2097,6 +2116,78 @@ mod tests {
         assert_eq!(h.modes.registry().len(), 2, "the main window stays");
     }
 
+    #[test]
+    fn a_menu_move_gives_the_same_tab_a_new_window_and_closes_nothing() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        h.open_session("router", "s1");
+        let moved = h.open_session("switch", "s2").tab;
+        h.modes.take_events();
+
+        assert!(h.modes.can_move_to_new_window(moved));
+        let _ = h.modes.move_tab_to_new_window(moved);
+
+        let new = h.modes.find_tab(moved).expect("the tab is somewhere");
+        assert_ne!(new, main);
+        assert!(!h.modes.workspace(main).expect("main").contains_tab(moved));
+        assert_eq!(h.modes.live_tracker().live(), 2);
+        assert!(h.closed_sessions().is_empty());
+        assert!(!h.modes.can_move_to_new_window(moved), "alone there now");
+    }
+
+    #[test]
+    fn the_only_tab_of_a_secondary_window_cannot_move_to_a_new_window() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        h.open_session("a", "s1");
+        let tab = h.open_session("b", "s2").tab;
+        h.drag_out(main, tab);
+        let window = h.modes.find_tab(tab).expect("moved");
+        h.opened(window);
+
+        assert!(!h.modes.can_move_to_new_window(tab));
+        let _ = h.modes.move_tab_to_new_window(tab);
+
+        assert_eq!(h.modes.find_tab(tab), Some(window));
+        assert_eq!(h.modes.registry().len(), 2);
+    }
+
+    #[test]
+    fn the_last_tab_of_the_main_window_moves_and_main_stays_open_with_an_empty_tile() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        let tab = h.open_session("only", "s1").tab;
+
+        assert!(h.modes.can_move_to_new_window(tab));
+        let _ = h.modes.move_tab_to_new_window(tab);
+
+        let new = h.modes.find_tab(tab).expect("moved");
+        assert_ne!(new, main);
+        let workspace = h
+            .modes
+            .main_workspace()
+            .expect("main still has a workspace");
+        assert_eq!(workspace.tabs().count(), 0);
+        assert_eq!(workspace.tile_count(), 1);
+        assert!(h.modes.registry().contains(main));
+        assert_eq!(h.modes.registry().len(), 2);
+    }
+
+    #[test]
+    fn a_prompt_owned_by_a_moved_tab_is_drawn_by_its_new_window() {
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        h.open_session("a", "s1");
+        let tab = h.open_session("b", "s2").tab;
+        assert_eq!(h.modes.window_for(DialogOwner::Tab(tab)), main);
+
+        let _ = h.modes.move_tab_to_new_window(tab);
+
+        let new = h.modes.find_tab(tab).expect("moved");
+        assert_eq!(h.modes.window_for(DialogOwner::Tab(tab)), new);
+        assert_ne!(new, main);
+    }
+
     // ---- Session-list mode ----
 
     #[test]
@@ -2836,6 +2927,34 @@ mod tests {
         assert_eq!(heard(&stays_heard), [Entered, Left]);
         assert_eq!(heard(&joined_heard), [Joined, Left]);
         assert_eq!(heard(&moved_heard), [Entered, Left], "not its window");
+    }
+
+    #[test]
+    fn a_menu_move_out_of_a_full_screen_window_tells_the_tab_it_left_full_screen() {
+        use FullscreenChange::{Entered, Left};
+
+        let mut h = Harness::new(WindowMode::Central);
+        let main = h.modes.main_window();
+        let display = RemoteDisplay::blank();
+        let id = display.id();
+        let (placement, _) =
+            h.modes
+                .open_session("desk", None, Content::RemoteDisplay(Box::new(display)));
+        let log = std::sync::Arc::default();
+        assert!(
+            h.modes
+                .attach_chrome(placement.tab, Box::new(Heard(std::sync::Arc::clone(&log))))
+        );
+        h.open_session("other", "s1");
+        h.send(Message::Workspace(
+            main,
+            workspace::Message::RemoteDisplay(remote_display::Message::toggle_fullscreen(id)),
+        ));
+
+        let _ = h.modes.move_tab_to_new_window(placement.tab);
+
+        assert_ne!(h.modes.find_tab(placement.tab), Some(main));
+        assert_eq!(*log.lock().expect("heard"), [Entered, Left]);
     }
 
     #[test]

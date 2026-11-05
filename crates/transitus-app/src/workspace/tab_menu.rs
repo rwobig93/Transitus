@@ -27,6 +27,8 @@ pub enum TabAction {
     Disconnect,
     Reconnect,
     Properties,
+    /// Moves the tab into a window of its own.
+    MoveToNewWindow,
     Close,
     CloseRight,
     CloseLeft,
@@ -37,10 +39,11 @@ pub enum TabAction {
 
 impl TabAction {
     /// The actions in the order the menu lists them; Send action follows Reconnect as a submenu.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Disconnect,
         Self::Reconnect,
         Self::Properties,
+        Self::MoveToNewWindow,
         Self::Close,
         Self::CloseRight,
         Self::CloseLeft,
@@ -60,9 +63,12 @@ impl TabAction {
             Self::CloseRight => order[at + 1..].to_vec(),
             Self::CloseLeft => order[..at].to_vec(),
             Self::CloseOthers => order.iter().copied().filter(|id| *id != tab).collect(),
-            Self::Disconnect | Self::Reconnect | Self::Properties | Self::Close | Self::Send(_) => {
-                Vec::new()
-            }
+            Self::Disconnect
+            | Self::Reconnect
+            | Self::Properties
+            | Self::MoveToNewWindow
+            | Self::Close
+            | Self::Send(_) => Vec::new(),
         }
     }
 
@@ -71,6 +77,7 @@ impl TabAction {
             Self::Disconnect => strings::TAB_MENU_DISCONNECT,
             Self::Reconnect => strings::TAB_MENU_RECONNECT,
             Self::Properties => strings::TAB_MENU_PROPERTIES,
+            Self::MoveToNewWindow => strings::TAB_MENU_MOVE_TO_NEW_WINDOW,
             Self::Close => strings::TAB_MENU_CLOSE,
             Self::CloseRight => strings::TAB_MENU_CLOSE_RIGHT,
             Self::CloseLeft => strings::TAB_MENU_CLOSE_LEFT,
@@ -83,6 +90,7 @@ impl TabAction {
     fn disabled_reason(self) -> Option<&'static str> {
         match self {
             Self::Properties => Some(strings::TAB_MENU_PROPERTIES_QUICK),
+            Self::MoveToNewWindow => Some(strings::TAB_MENU_MOVE_ONLY_TAB),
             Self::Disconnect
             | Self::Reconnect
             | Self::Close
@@ -101,6 +109,7 @@ pub struct TabMenuState {
     disconnect: bool,
     reconnect: bool,
     properties: bool,
+    move_to_new_window: bool,
     close: bool,
     close_right: bool,
     close_left: bool,
@@ -116,6 +125,7 @@ impl Default for TabMenuState {
             disconnect: false,
             reconnect: false,
             properties: false,
+            move_to_new_window: false,
             close: true,
             close_right: false,
             close_left: false,
@@ -133,6 +143,7 @@ impl TabMenuState {
             TabAction::Disconnect => self.disconnect = allowed,
             TabAction::Reconnect => self.reconnect = allowed,
             TabAction::Properties => self.properties = allowed,
+            TabAction::MoveToNewWindow => self.move_to_new_window = allowed,
             TabAction::Close => self.close = allowed,
             TabAction::CloseRight => self.close_right = allowed,
             TabAction::CloseLeft => self.close_left = allowed,
@@ -147,6 +158,7 @@ impl TabMenuState {
             TabAction::Disconnect => self.disconnect,
             TabAction::Reconnect => self.reconnect,
             TabAction::Properties => self.properties,
+            TabAction::MoveToNewWindow => self.move_to_new_window,
             TabAction::Close => self.close,
             TabAction::CloseRight => self.close_right,
             TabAction::CloseLeft => self.close_left,
@@ -374,12 +386,43 @@ mod tests {
                     false,
                     Some(strings::TAB_MENU_PROPERTIES_QUICK)
                 ),
+                item(
+                    strings::TAB_MENU_MOVE_TO_NEW_WINDOW,
+                    false,
+                    Some(strings::TAB_MENU_MOVE_ONLY_TAB)
+                ),
                 item(strings::TAB_MENU_CLOSE, true, None),
                 item(strings::TAB_MENU_CLOSE_RIGHT, false, None),
                 item(strings::TAB_MENU_CLOSE_LEFT, false, None),
                 item(strings::TAB_MENU_CLOSE_OTHERS, false, None),
             ]
         );
+    }
+
+    #[test]
+    fn move_to_new_window_follows_properties_and_its_state_decides_whether_it_is_on() {
+        let mut menu = TabMenu::default();
+        menu.open_at(tab(1), Point::ORIGIN);
+        menu.set_allowed(TabMenuState::default().allowing(TabAction::MoveToNewWindow, true));
+
+        let rows = shown(&menu, tab(1));
+
+        let at = rows
+            .iter()
+            .position(|row| {
+                *row == item(
+                    strings::TAB_MENU_PROPERTIES,
+                    false,
+                    Some(strings::TAB_MENU_PROPERTIES_QUICK),
+                )
+            })
+            .expect("Properties");
+        assert_eq!(
+            rows[at + 1],
+            item(strings::TAB_MENU_MOVE_TO_NEW_WINDOW, true, None)
+        );
+        assert_eq!(rows[at + 2], item(strings::TAB_MENU_CLOSE, true, None));
+        assert!(!TabMenuState::default().enabled(TabAction::MoveToNewWindow));
     }
 
     #[test]
@@ -395,7 +438,9 @@ mod tests {
 
         assert_eq!(
             rows,
-            [false, false, false, false, false, true, false, false, false]
+            [
+                false, false, false, false, false, false, true, false, false, false
+            ]
         );
     }
 
@@ -432,7 +477,7 @@ mod tests {
             .collect();
         assert_eq!(
             enabled,
-            [false, false, false, false, true, false, false, false]
+            [false, false, false, false, false, true, false, false, false]
         );
     }
 

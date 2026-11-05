@@ -30,6 +30,8 @@ pub enum Target {
     Update,
     /// The main window split into two tiles side by side.
     MainTiled,
+    /// The main window with an update pill and a script failures pill in the status bar.
+    StatusPills,
     /// The main window with session colors on the session tree and the tabs.
     SessionColor,
     /// The main window with the extensibility drawer open.
@@ -105,6 +107,12 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario::new(
         "main-tiled",
         Target::MainTiled,
+        MAIN_SIZE,
+        ThemeChoice::Dark,
+    ),
+    Scenario::new(
+        "status-pills",
+        Target::StatusPills,
         MAIN_SIZE,
         ThemeChoice::Dark,
     ),
@@ -241,6 +249,7 @@ mod tests {
     fn the_tiled_and_color_scenarios_are_selectable_by_name() {
         for (name, target) in [
             ("main-tiled", Target::MainTiled),
+            ("status-pills", Target::StatusPills),
             ("session-color", Target::SessionColor),
         ] {
             let request = Request::parse(&format!("/tmp,{name}"), None).unwrap();

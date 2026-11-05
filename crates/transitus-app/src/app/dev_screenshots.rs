@@ -32,6 +32,8 @@ use self::run::{RESULTS_FILE, Step, TICK, WindowProbe, write_png};
 use self::scenario::{Request, Scenario, Target};
 pub use self::update_offer::update_fixture;
 use super::{App, Message as AppMessage};
+use crate::automation::panel::RunId;
+use crate::automation::triggers::TriggeredFailure;
 use crate::panels::command_panel::CommandPanel;
 use crate::session::spec::SessionKey;
 use crate::session_lock::VaultAtStart;
@@ -204,6 +206,11 @@ impl App {
                 self.screenshot_open_tabs(fixture::TILED_LAYOUT);
                 (Some(self.windows.main_window()), Task::none())
             }
+            Target::StatusPills => {
+                self.screenshot_open_tabs(fixture::MAIN_LAYOUT);
+                let offered = self.screenshot_seed_pills();
+                (Some(self.windows.main_window()), offered)
+            }
             Target::SessionColor => {
                 self.screenshot_save_colors();
                 self.screenshot_open_tabs(fixture::COLORED_LAYOUT);
@@ -266,6 +273,26 @@ impl App {
     /// default a tab without a session would get.
     pub(super) fn screenshot_tab_states(&self) -> HashMap<TabId, ConnState> {
         self.screenshot_tabs.clone()
+    }
+
+    /// Announces the update offer and records two failed automatic script runs, so the status
+    /// bar shows the update pill and a "2 script failures" pill.
+    fn screenshot_seed_pills(&mut self) -> Task<AppMessage> {
+        use transitus_core::model::{ScriptIdentity, TriggerKind};
+
+        let offer = updates::Message::Event(transitus_update::UpdateEvent::StateChanged(
+            update_offer::offer(),
+        ));
+        let offered = self.route(AppMessage::Updates(offer));
+        for number in 1..=2 {
+            self.record_trigger_failures(Some(TriggeredFailure {
+                run: Some(RunId(number)),
+                identity: ScriptIdentity::parse("nightly.lua").expect("script identity"),
+                trigger: TriggerKind::FirstUnlockOfDay.id(),
+                reason: "the script stopped with an error".to_owned(),
+            }));
+        }
+        offered
     }
 
     /// Saves the colors of the `session-color` scenario on the fixture sessions, as the session
@@ -427,6 +454,36 @@ mod tests {
             statuses,
             [TabStatus::Active, TabStatus::Changed, TabStatus::Active]
         );
+    }
+
+    #[test]
+    fn status_pills_shows_the_update_pill_and_two_script_failures() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let scenario = SCENARIOS
+            .iter()
+            .find(|scenario| scenario.target == Target::StatusPills)
+            .expect("status-pills scenario");
+
+        let data = dir.path().join("update-data");
+        std::fs::create_dir_all(&data).expect("data dir");
+        std::fs::write(data.join("portable"), b"").expect("marker");
+        let paths = AppPaths::resolve_from(&data).expect("portable paths");
+        app.updates.attach_fixture(update_fixture(), &paths);
+
+        let (window, _) = app.screenshot_open(scenario).expect("opens");
+
+        assert_eq!(app.trigger_failures.unread(), 2);
+        let texts = crate::credential_origin::probe::texts(app.status_bar(window, true));
+        assert!(
+            texts.contains(&crate::strings::trigger_failures_pill(2)),
+            "{texts:?}"
+        );
+        let transitus_update::UpdateStatus::Available { info, .. } = update_offer::offer() else {
+            panic!("the fixture offers an update");
+        };
+        let pill = crate::strings::update_available_indicator(&info.version);
+        assert!(texts.contains(&pill), "{texts:?}");
     }
 
     #[test]

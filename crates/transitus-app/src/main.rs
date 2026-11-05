@@ -21,6 +21,7 @@ mod failure_detail;
 mod file_browser;
 mod files;
 mod import_export;
+mod key_strokes;
 mod keyboard_layout;
 mod keymap;
 mod layout;

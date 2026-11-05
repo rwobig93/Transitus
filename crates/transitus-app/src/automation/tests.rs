@@ -706,11 +706,12 @@ async fn a_button_invoked_by_the_api_types_into_a_vnc_tab() {
             "only the answered call typed"
         );
     }
-    let refused = invoke_with(display, 0, none(), &mut h).expect_err("RDP takes no text");
-    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+    // An RDP tab takes text like a VNC tab, once it is connected; this one never was.
+    let refused = invoke_with(display, 0, none(), &mut h).expect_err("RDP is not connected");
+    assert_eq!(refused.kind, ErrorKind::Unavailable);
     assert_eq!(
         refused.message,
-        strings::button_bars_refusal(crate::panels::button_gate::Reason::Rdp)
+        strings::button_bars_refusal(crate::panels::button_gate::Reason::NotConnected)
     );
 }
 

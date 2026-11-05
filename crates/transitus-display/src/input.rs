@@ -43,6 +43,39 @@ impl Scancode {
     pub const L: Self = Self::new(0x26);
     pub const END: Self = Self::extended(0x4F);
     pub const DELETE: Self = Self::extended(0x53);
+    pub const ENTER: Self = Self::new(0x1C);
+    pub const BACKSPACE: Self = Self::new(0x0E);
+    pub const SPACE: Self = Self::new(0x39);
+    pub const INSERT: Self = Self::extended(0x52);
+    pub const HOME: Self = Self::extended(0x47);
+    pub const PAGE_UP: Self = Self::extended(0x49);
+    pub const PAGE_DOWN: Self = Self::extended(0x51);
+    pub const UP: Self = Self::extended(0x48);
+    pub const DOWN: Self = Self::extended(0x50);
+    pub const LEFT: Self = Self::extended(0x4B);
+    pub const RIGHT: Self = Self::extended(0x4D);
+
+    /// The key of a letter `a` to `z` (either case) by its position on a US keyboard.
+    pub fn letter(letter: char) -> Option<Self> {
+        // Set 1 make codes run along the keyboard rows.
+        const ROWS: [(&str, u8); 3] =
+            [("qwertyuiop", 0x10), ("asdfghjkl", 0x1E), ("zxcvbnm", 0x2C)];
+        let lower = letter.to_ascii_lowercase();
+        ROWS.iter().find_map(|(row, first)| {
+            let at = row.find(lower)?;
+            Some(Self::new(first + u8::try_from(at).ok()?))
+        })
+    }
+
+    /// The function key `F1` to `F12`.
+    pub const fn function(number: u8) -> Option<Self> {
+        match number {
+            1..=10 => Some(Self::new(0x3A + number)),
+            11 => Some(Self::new(0x57)),
+            12 => Some(Self::new(0x58)),
+            _ => None,
+        }
+    }
 
     pub const fn new(code: u8) -> Self {
         Self {
@@ -487,6 +520,19 @@ mod tests {
     use super::*;
 
     const KEY_C: Scancode = Scancode::new(0x2E);
+
+    #[test]
+    fn letters_and_function_keys_have_their_set_1_codes() {
+        assert_eq!(Scancode::letter('c'), Some(KEY_C));
+        assert_eq!(Scancode::letter('L'), Some(Scancode::L));
+        assert_eq!(Scancode::letter('q'), Some(Scancode::new(0x10)));
+        assert_eq!(Scancode::letter('m'), Some(Scancode::new(0x32)));
+        assert_eq!(Scancode::letter('1'), None);
+        assert_eq!(Scancode::function(1), Some(Scancode::new(0x3B)));
+        assert_eq!(Scancode::function(10), Some(Scancode::new(0x44)));
+        assert_eq!(Scancode::function(12), Some(Scancode::new(0x58)));
+        assert_eq!(Scancode::function(13), None);
+    }
 
     fn press(scancode: Scancode, text: Option<char>) -> LocalInput {
         LocalInput::KeyPressed {

@@ -4301,6 +4301,7 @@ pub fn line_ending_label(ending: transitus_core::broadcast::LineEnding) -> &'sta
 }
 
 pub const COMMAND_VNC_MARK: &str = "VNC";
+pub const COMMAND_RDP_MARK: &str = "RDP";
 
 pub fn command_blocked(reason: crate::vnc::input::Refusal) -> String {
     use crate::vnc::input::Refusal;
@@ -4312,13 +4313,13 @@ pub fn command_blocked(reason: crate::vnc::input::Refusal) -> String {
     }
 }
 
-/// The confirmation of a send to `targets` sessions, `vnc` of them VNC tabs.
-pub fn command_confirm(targets: usize, vnc: usize) -> String {
+/// The confirmation of a send to `targets` sessions, `desktops` of them VNC or RDP tabs.
+pub fn command_confirm(targets: usize, desktops: usize) -> String {
     let question = format!("Send to {targets} sessions?");
-    if vnc == 0 {
+    if desktops == 0 {
         question
     } else {
-        format!("{question} {VNC_TYPED_KEYS_HINT}")
+        format!("{question} {DESKTOP_TYPED_KEYS_HINT}")
     }
 }
 
@@ -4335,24 +4336,27 @@ pub fn command_delete_group_confirm(name: &str) -> String {
     format!("Delete the group \"{name}\"?")
 }
 
-pub const VNC_TYPED_KEYS_HINT: &str = "VNC tabs receive typed keys";
+pub const DESKTOP_TYPED_KEYS_HINT: &str = "VNC and RDP tabs receive typed keys";
 
-/// Why typed text or keys did not reach a VNC tab.
-pub fn vnc_send_refused(reason: crate::vnc::input::Refusal) -> String {
+/// Why typed text or keys did not reach a VNC or RDP tab (`rdp`).
+pub fn desktop_send_refused(rdp: bool, reason: crate::vnc::input::Refusal) -> String {
     use crate::vnc::input::Refusal;
+    let tab = if rdp { "RDP" } else { "VNC" };
     match reason {
-        Refusal::NotConnected => "The VNC tab is not connected".to_owned(),
-        Refusal::ViewOnly => "The VNC tab is view only".to_owned(),
-        Refusal::QueueFull => "The VNC tab's input is full or the text is too long".to_owned(),
+        Refusal::NotConnected => format!("The {tab} tab is not connected"),
+        Refusal::ViewOnly => format!("The {tab} tab is view only"),
+        Refusal::QueueFull => format!("The {tab} tab's input is full or the text is too long"),
         Refusal::Held => SEND_TAB_BUSY.to_owned(),
     }
 }
 
-/// Characters of a send that have no key on a VNC desktop and were left out.
-pub fn vnc_keys_skipped(skipped: usize) -> String {
+/// Characters of a send that have no key on a remote desktop and were left out.
+pub fn desktop_keys_skipped(skipped: usize) -> String {
     match skipped {
-        1 => "1 character has no key and was not typed on VNC tabs".to_owned(),
-        skipped => format!("{skipped} characters have no key and were not typed on VNC tabs"),
+        1 => "1 character has no key and was not typed on VNC or RDP tabs".to_owned(),
+        skipped => {
+            format!("{skipped} characters have no key and were not typed on VNC or RDP tabs")
+        }
     }
 }
 
@@ -4676,7 +4680,7 @@ pub fn button_bars_refusal(reason: crate::panels::button_gate::Reason) -> &'stat
     match reason {
         Reason::NoTab => "No tab is open",
         Reason::NotConnected => "The focused tab is not connected",
-        Reason::Rdp => "The focused tab is an RDP desktop, which takes no text or script commands",
+        Reason::Rdp => "The focused tab is an RDP desktop, which takes no script commands",
         Reason::Files => {
             "The focused tab is a file manager, which takes no text or script commands"
         }
@@ -4794,12 +4798,12 @@ pub fn button_bars_send_to_label(choice: &crate::panels::button_bar_panel::SendC
     }
 }
 
-pub fn button_bars_confirm_title(button: &str, sessions: usize, vnc: usize) -> String {
+pub fn button_bars_confirm_title(button: &str, sessions: usize, desktops: usize) -> String {
     let question = format!("Send {button} to {sessions} sessions?");
-    if vnc == 0 {
+    if desktops == 0 {
         question
     } else {
-        format!("{question} {VNC_TYPED_KEYS_HINT}")
+        format!("{question} {DESKTOP_TYPED_KEYS_HINT}")
     }
 }
 

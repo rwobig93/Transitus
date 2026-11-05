@@ -51,6 +51,7 @@
 
 pub mod channels;
 pub mod gateway;
+pub mod keys;
 pub mod monitor_picker;
 pub mod prompt;
 pub mod retry;
@@ -2170,6 +2171,7 @@ impl Entry {
             awaiting_start: self.waiting.is_some(),
             gateway_refused: self.gateway_refused,
             clock: self.connection.clock().copied(),
+            input: self.session.as_ref().map(RdpSession::input),
         }
     }
 

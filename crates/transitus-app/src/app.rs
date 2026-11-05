@@ -4780,7 +4780,7 @@ mod tests {
     use crate::session::spec::SessionKey;
     use crate::session_lock::VaultSlot;
 
-    fn app_in(dir: &tempfile::TempDir, locked: LockedFields) -> App {
+    pub(super) fn app_in(dir: &tempfile::TempDir, locked: LockedFields) -> App {
         let loaded = SettingsModel::load(dir.path());
         let settings = SettingsModel::from_resolved(
             dir.path().to_owned(),
@@ -6978,6 +6978,56 @@ mod tests {
         assert_eq!(buttons(&app, main), 0, "the OS bar is back");
         assert_eq!(buttons(&app, properties), 0);
         assert_eq!(app.windows.registry().title_bar(), TitleBarStyle::Native);
+    }
+
+    /// Per caption button (minimize, maximize, close), the pixels in its face that differ from
+    /// the bar's background in `window` rendered on the software renderer.
+    fn caption_ink(app: &App, window: window::Id, size: iced::Size<u32>) -> [usize; 3] {
+        use crate::panels::row_cues::paint::render;
+
+        let theme = app.theme(window);
+        let image = render(app.view(window), &theme, size, theme.palette().background);
+        let right = size.width - crate::style::BORDER.ceil() as u32;
+        let background = image.rgb(right - 120, 12);
+        let mut ink = [0; 3];
+        for (index, count) in ink.iter_mut().enumerate() {
+            let from = right - 120 + 40 * index as u32;
+            for y in 6..26 {
+                for x in from + 4..from + 36 {
+                    if image.rgb(x, y) != background {
+                        *count += 1;
+                    }
+                }
+            }
+        }
+        ink
+    }
+
+    #[test]
+    fn the_caption_buttons_are_painted_in_the_main_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let ink = caption_ink(&app, main, iced::Size::new(1440, 900));
+        assert!(ink.iter().all(|count| *count > 0), "main: {ink:?}");
+    }
+
+    #[test]
+    fn the_caption_buttons_are_painted_in_a_workspace_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        pick_mode(&mut app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        let files = crate::workspace::Content::Files(Box::new(crate::files::FilesTab::new(
+            "alice@files:22",
+            "SFTP",
+            std::sync::Arc::new(crate::file_browser::OsFs),
+            None,
+        )));
+        let (placement, _) = app.windows.open_session("files", None, files);
+        assert_ne!(placement.window, app.windows.main_window());
+        let ink = caption_ink(&app, placement.window, iced::Size::new(900, 600));
+        assert!(ink.iter().all(|count| *count > 0), "workspace: {ink:?}");
     }
 
     #[test]

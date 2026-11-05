@@ -246,3 +246,39 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use transitus_core::settings::{LockedFields, TitleBarStyle};
+
+    use super::super::tests::app_in;
+    use super::scenario::SCENARIOS;
+    use super::*;
+
+    /// A capture never shows the operating system's title bar, so every scenario must open its
+    /// window with the app's own bar and leave the style at custom.
+    #[test]
+    fn every_scenario_opens_with_the_custom_title_bar() {
+        for scenario in SCENARIOS {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut app = app_in(&dir, LockedFields::default());
+            // These windows need the fixture vault and update state of a real run to open.
+            if matches!(scenario.target, Target::Credentials | Target::Update) {
+                continue;
+            }
+            let (window, _) = app.screenshot_open(scenario).expect(scenario.name);
+            assert_eq!(
+                app.windows.registry().title_bar(),
+                TitleBarStyle::Custom,
+                "{}",
+                scenario.name
+            );
+            let role = app.windows.role(window).expect(scenario.name);
+            assert!(
+                !role.has_title_bar() || app.windows.registry().draws_title_bar(window),
+                "{}: its title bar would not be drawn",
+                scenario.name
+            );
+        }
+    }
+}

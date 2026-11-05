@@ -99,6 +99,7 @@ fn session(
         description: String::new(),
         notes: String::new(),
         protocol_profile: None,
+        accent: None,
     };
     session.set_description(description);
     session

@@ -23,6 +23,7 @@ pub mod draft;
 pub mod failures;
 pub mod properties;
 pub mod run;
+pub mod schedule;
 pub mod secrets;
 
 /// What a window shows, which is what makes a second request for it reuse the window.

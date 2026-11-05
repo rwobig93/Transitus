@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use iced::widget::tooltip::Position;
 use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length};
 use transitus_script::host::{BuiltinLibrary, LibraryScript};
@@ -13,10 +14,12 @@ use super::{
     ScriptsPanel, TEXT_SIZE,
 };
 use crate::automation::caps::ScriptCaps;
+use crate::automation::triggers::{Suppressed, TriggerSummary};
 use crate::strings;
 use crate::style;
 use crate::widgets::filter_select::filter_select;
 use crate::widgets::key_button::key_button;
+use crate::widgets::named_button::{tip, tip_element};
 use crate::widgets::selection_cue::marked;
 use crate::widgets::ui::{ButtonKind, Collapsible};
 
@@ -62,6 +65,15 @@ struct ScriptRow<'a> {
     builtin: bool,
     prompt_all: bool,
     selected: bool,
+    /// The script runs by itself.
+    auto: Option<AutoMarker>,
+}
+
+/// The marker of a script that runs by itself, with the tooltip that lists its triggers.
+struct AutoMarker {
+    tip: String,
+    /// The triggers do not run now: the policy or the user's pause holds them back.
+    muted: bool,
 }
 
 impl<'a> ScriptRow<'a> {
@@ -81,6 +93,26 @@ impl<'a> ScriptRow<'a> {
         .width(Length::Fill)
         .style(pick.style())
         .on_press(Message::SelectScript(name()));
+        let title: Element<'a, Message> = match self.auto {
+            Some(AutoMarker {
+                tip: summary,
+                muted,
+            }) => {
+                let look: fn(&iced::Theme) -> text::Style = if muted {
+                    crate::theme::secondary_text
+                } else {
+                    text::primary
+                };
+                let marker = text(strings::SCRIPTS_AUTO_MARKER)
+                    .size(SMALL_TEXT_SIZE)
+                    .style(look);
+                row![title, tip(marker, tip_element(&summary), Position::Bottom)]
+                    .spacing(GAP)
+                    .align_y(Alignment::Center)
+                    .into()
+            }
+            None => title.into(),
+        };
         let mut buttons = row![
             ButtonKind::Secondary
                 .compact(strings::SCRIPTS_LIST_RUN_DEFAULTS)
@@ -117,6 +149,15 @@ impl ScriptsPanel {
             .any(|(script, caps)| script.name == name && caps.has_parameters())
     }
 
+    /// The marker for a script that has a switched-on trigger.
+    fn auto_marker(&self, caps: &ScriptCaps) -> Option<AutoMarker> {
+        let suppressed = Suppressed::of(self.triggers_locked, self.triggers_paused);
+        TriggerSummary::of(caps.triggers(), suppressed).map(|tip| AutoMarker {
+            tip,
+            muted: suppressed.is_some(),
+        })
+    }
+
     /// The contents of `folder` of `scripts`: its subfolders, each folding under its header, then
     /// its scripts.
     fn folder_items<'a>(
@@ -148,6 +189,7 @@ impl ScriptsPanel {
                 builtin,
                 prompt_all: self.can_prompt_all(&script.name),
                 selected: self.selected.as_deref() == Some(script.name.as_str()),
+                auto: self.auto_marker(&scripts[at].1),
             }
             .view()
         }));
@@ -400,6 +442,83 @@ mod tests {
     }
 
     #[test]
+    fn a_script_with_a_trigger_shows_a_marker_with_its_triggers_and_one_without_does_not() {
+        use transitus_core::model::{ScriptTriggers, TriggerKind, TriggerSpec};
+
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = ScriptsPanel::default();
+        let read = panel.set_library(
+            dir.path(),
+            vec![
+                library_script(dir.path(), "auto.lua", "print('x')\n"),
+                library_script(dir.path(), "plain.lua", "print('x')\n"),
+            ],
+        );
+        panel.update(read.load());
+        let triggers = ScriptTriggers::new(vec![
+            TriggerSpec::new(TriggerKind::FirstUnlockOfDay),
+            TriggerSpec::new(TriggerKind::DailyAt {
+                hour: 8,
+                minute: 30,
+            }),
+        ]);
+        let at = panel
+            .library
+            .iter()
+            .position(|(script, _)| script.name == "auto.lua")
+            .expect("listed");
+        let caps = std::mem::take(&mut panel.library[at].1);
+        panel.library[at].1 = caps.with_triggers(triggers);
+
+        let shown = texts(panel.library_view());
+        assert_eq!(
+            shown
+                .iter()
+                .filter(|text| text.as_str() == strings::SCRIPTS_AUTO_MARKER)
+                .count(),
+            1,
+            "only the scheduled script is marked: {shown:?}"
+        );
+        let marker = panel.auto_marker(&panel.library[at].1).expect("marker");
+        assert_eq!(marker.tip, "Runs: first unlock of the day, daily 08:30");
+        assert!(!marker.muted);
+        let plain = 1 - at;
+        assert!(panel.auto_marker(&panel.library[plain].1).is_none());
+    }
+
+    #[test]
+    fn the_marker_is_muted_with_the_reason_while_triggers_are_paused_and_the_policy_wins() {
+        use transitus_core::model::{ScriptTriggers, TriggerKind, TriggerSpec};
+
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = ScriptsPanel::default();
+        let read = panel.set_library(
+            dir.path(),
+            vec![library_script(dir.path(), "auto.lua", "print('x')\n")],
+        );
+        panel.update(read.load());
+        let caps =
+            std::mem::take(&mut panel.library[0].1).with_triggers(ScriptTriggers::new(vec![
+                TriggerSpec::new(TriggerKind::EveryUnlock),
+            ]));
+        panel.library[0].1 = caps;
+
+        let running = panel.auto_marker(&panel.library[0].1).expect("marker");
+        panel.set_triggers_paused(true, false);
+        let paused = panel.auto_marker(&panel.library[0].1).expect("marker");
+        panel.set_triggers_paused(true, true);
+        let policy = panel.auto_marker(&panel.library[0].1).expect("marker");
+
+        assert!(!running.muted && paused.muted && policy.muted);
+        assert!(
+            paused.tip.contains("Pause automatic runs"),
+            "{}",
+            paused.tip
+        );
+        assert!(policy.tip.contains("administrator"), "{}", policy.tip);
+    }
+
+    #[test]
     fn prompt_all_is_enabled_only_for_a_script_with_parameters() {
         let dir = tempfile::tempdir().expect("dir");
         let scripts = vec![
@@ -473,6 +592,7 @@ mod tests {
                 builtin: false,
                 prompt_all: true,
                 selected: false,
+                auto: None,
             }
             .view()
         };

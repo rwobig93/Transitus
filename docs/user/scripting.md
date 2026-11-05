@@ -533,6 +533,25 @@ A `secret` parameter takes no default. Under **Vault secret** you can bind it to
 - A secret that does not exist or does not allow the script fails the run before it starts, naming the parameter and the secret
 - Under the administrator's `ForbidScriptSecrets` policy ([policy reference](../admin/policy-reference.md)) the **Vault secret** control is off with the reason, and no binding is read: a required bound parameter fails the run and an optional one is left without a value
 
+#### Run a script by itself
+
+The **Schedule** section at the end of **Properties** says when a script runs without you. It is saved with the rest of your choices for the script, and only library and built-in scripts take it
+
+| Row | Runs |
+| --- | --- |
+| **On app start** | Once, shortly after Transitus starts |
+| **First unlock of the day** | On the first vault unlock of a calendar day |
+| **Every unlock** | On every vault unlock |
+| **On vault lock** | Every time the vault locks. A script that reads the vault is skipped, because the vault is already locked |
+| **Daily at** | At a local time `HH:MM`. **Add schedule** adds up to 3 times; **Also run when Transitus starts later that day** runs a missed time at the next start, wake or tick of the same day |
+| **Every** | Every 5 to 1440 minutes while Transitus is running |
+
+- A time or interval that cannot be used is explained under the rows and **Save** stays off until it is fixed
+- Under the rows the window shows when each trigger last ran and how it ended, and warns when a trigger cannot work: a required parameter without a default (set one under **Behaviors**), a script that reads the vault and so waits for the next unlock, automatic runs paused, built-in scripts not allowed to run
+- A script with a switched-on trigger shows **Auto** beside its name in the Scripts panel; its tooltip lists the triggers. The marker is dimmed while automatic runs are paused or turned off
+- **Pause automatic runs** (check box in the Scripts panel header, same setting as **Settings > Automation**) stops every trigger at once. Events that pass while paused are not made up afterwards
+- Under the administrator's `ForbidScriptTriggers` policy ([policy reference](../admin/policy-reference.md)) the rows are off and **Pause automatic runs** is locked on
+
 #### Where the choices are kept
 
 The choices of every script are in `script-settings.toml` in the config folder (see [Where files live](settings.md#where-files-live)), under each script's [identity](#the-scripts-identity). **Properties** writes it and every run reads it when it starts, in the window and in `transitus-cli run-script`. You can also edit it by hand:

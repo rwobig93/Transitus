@@ -515,6 +515,7 @@ impl App {
             .set_script_secrets_forbidden(app.settings.effective().forbid_script_secrets);
         app.automation
             .set_triggers_forbidden(app.settings.effective().forbid_script_triggers);
+        app.apply_pause_script_triggers();
         app.automation.set_unlock_hub(app.session_lock.unlock_hub());
         // Before `open`, which lists the scripts with the state set here.
         let _ = app.apply_builtin_scripts();
@@ -1025,6 +1026,7 @@ impl App {
                     .set_script_secrets_forbidden(self.settings.effective().forbid_script_secrets);
                 self.automation
                     .set_triggers_forbidden(self.settings.effective().forbid_script_triggers);
+                self.apply_pause_script_triggers();
                 self.escape_policy.set(self.settings.escape_policy());
                 self.session_lock
                     .set_idle_minutes(self.settings.effective().vault_idle_lock_minutes);
@@ -1328,6 +1330,7 @@ impl App {
                     .task
                     .map(move |message| Message::ScriptWindow(window, message));
                 if updated.settings_saved {
+                    self.automation.triggers_changed();
                     // The Scripts panel reads the saved choices again for its rows and details.
                     let refresh = Message::Automation(automation::Message::Panel(
                         automation::panel::Message::Refresh,
@@ -1549,6 +1552,13 @@ impl App {
                 // The setting is the one the Settings row edits; the panel follows it.
                 self.settings.save_builtin_scripts(enabled);
                 return self.apply_builtin_scripts();
+            }
+            Message::Automation(automation::Message::Panel(
+                automation::panel::Message::TriggersPausedToggled(paused),
+            )) => {
+                // The setting is the one the Settings row edits; the panel follows it.
+                self.settings.save_pause_script_triggers(paused);
+                self.apply_pause_script_triggers();
             }
             Message::Automation(message) => {
                 let outcome = self.automation.update(
@@ -3780,13 +3790,32 @@ impl App {
         relisted
     }
 
+    /// Pauses or resumes the script triggers as the settings say, the admin policy winning over
+    /// the user's choice; the Scripts panel's check box shows the same state. Idempotent.
+    fn apply_pause_script_triggers(&mut self) {
+        let effective = self.settings.effective();
+        let locked = effective.forbid_script_triggers;
+        let chosen = effective.pause_script_triggers;
+        self.automation.set_triggers_paused(chosen || locked);
+        if let Some(panel) = self
+            .panels
+            .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
+        {
+            panel.set_triggers_paused(chosen, locked);
+        }
+    }
+
     /// Opens the properties window of library script `name`, or brings it forward when one is
     /// open. A script the panel does not list opens nothing.
     fn open_script_properties(&mut self, name: String) -> Task<Message> {
         let Some(details) = self.scripts_panel().and_then(|panel| panel.details(&name)) else {
             return Task::none();
         };
+        let schedule = self
+            .automation
+            .schedule_context(details.caps.identity.as_ref());
         let window = PropertiesWindow::new(name.clone(), details)
+            .with_schedule(schedule)
             .with_store(self.automation.settings_store())
             .with_secrets(self.automation.secret_vault());
         let shown = ScriptWindow::Properties(Box::new(window));
@@ -6760,6 +6789,78 @@ mod tests {
 
         let _ = app.update(Message::SessionLock(session_lock::Message::Tick));
         assert_eq!(due_scripts(&mut app), ["daily.lua daily_at:00:00"]);
+    }
+
+    fn started_runs(app: &App) -> Vec<String> {
+        app.scripts_panel().expect("panel").run_names()
+    }
+
+    fn toggle_pause(app: &mut App, paused: bool) {
+        let _ = app.update(Message::Automation(automation::Message::Panel(
+            automation::panel::Message::TriggersPausedToggled(paused),
+        )));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pausing_triggers_stops_the_next_run_and_the_settings_row_and_drawer_agree() {
+        use transitus_core::model::TriggerKind;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scripts = dir.path().join("scripts");
+        std::fs::create_dir_all(&scripts).expect("library");
+        std::fs::write(scripts.join("a.lua"), "print('a')").expect("script");
+        let mut app = app_with_triggers(&dir, &[("a.lua", TriggerKind::FirstUnlockOfDay)]);
+
+        toggle_pause(&mut app, true);
+        assert!(app.settings.effective().pause_script_triggers);
+        assert!(app.automation.triggers_paused());
+        assert_eq!(
+            app.scripts_panel().expect("panel").triggers_paused(),
+            (true, false)
+        );
+        app.automation.trigger_event(TriggerEvent::VaultUnlocked);
+        let _ = app.update(Message::SessionLock(session_lock::Message::Activity));
+        assert!(started_runs(&app).is_empty(), "paused: nothing starts");
+
+        // The Settings row flips it back; the drawer follows.
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::PauseScriptTriggersToggled(false),
+        ));
+        assert!(!app.automation.triggers_paused());
+        assert_eq!(
+            app.scripts_panel().expect("panel").triggers_paused(),
+            (false, false)
+        );
+        app.automation.trigger_event(TriggerEvent::VaultUnlocked);
+        let _ = app.update(Message::SessionLock(session_lock::Message::Activity));
+        assert_eq!(
+            started_runs(&app),
+            ["a.lua"],
+            "resumed: the next unlock runs"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_policy_keeps_triggers_paused_whatever_the_user_chose() {
+        use transitus_core::model::TriggerKind;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scripts = dir.path().join("scripts");
+        std::fs::create_dir_all(&scripts).expect("library");
+        std::fs::write(scripts.join("a.lua"), "print('a')").expect("script");
+        let mut app = app_with_triggers(&dir, &[("a.lua", TriggerKind::FirstUnlockOfDay)]);
+        app.settings.set_forbid_script_triggers_for_test(true);
+        app.apply_pause_script_triggers();
+
+        assert!(!app.settings.effective().pause_script_triggers);
+        assert!(app.automation.triggers_paused(), "paused by the policy");
+        assert_eq!(
+            app.scripts_panel().expect("panel").triggers_paused(),
+            (false, true),
+            "the drawer shows the lock"
+        );
+        toggle_pause(&mut app, false);
+        assert!(app.automation.triggers_paused(), "still paused");
     }
 
     fn manage(app: &mut App) -> Task<Message> {

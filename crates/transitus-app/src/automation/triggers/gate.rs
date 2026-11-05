@@ -61,10 +61,15 @@ impl TriggerGate {
         }
     }
 
-    /// Pauses (`true`) or resumes every trigger from the next due run on.
-    #[cfg(test)]
-    pub fn set_paused(&self, paused: bool) {
-        self.paused.store(paused, Ordering::Relaxed);
+    /// Pauses (`true`) or resumes every trigger from the next due run on; returns whether they
+    /// were paused before.
+    pub fn set_paused(&self, paused: bool) -> bool {
+        self.paused.swap(paused, Ordering::Relaxed)
+    }
+
+    /// Whether the user's pause is on.
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
     }
 
     /// Whether `due` may start now, the switches read now. A built-in script is held to the

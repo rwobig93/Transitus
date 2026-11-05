@@ -64,6 +64,7 @@ fn window(vault: Arc<dyn SecretVault>) -> PropertiesWindow {
         grant: GrantStatus::Manifest,
         error: None,
         pending: false,
+        needs_vault: false,
     };
     PropertiesWindow::new(
         "backup.lua".to_owned(),

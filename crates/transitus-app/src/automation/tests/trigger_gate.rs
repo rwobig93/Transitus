@@ -80,11 +80,11 @@ async fn a_pause_drops_what_came_due_without_a_record_a_notice_or_a_later_start(
     let mut rig = Rig::new(no_tab());
     rig.write("first.lua", "print('first')");
     rig.with_triggers(&["first.lua"], TriggerKind::FirstUnlockOfDay);
-    rig.automation.trigger_gate.set_paused(true);
+    rig.automation.set_triggers_paused(true);
     let t0 = Instant::now();
 
     let _ = rig.fire(TriggerEvent::VaultUnlocked, t0);
-    rig.automation.trigger_gate.set_paused(false);
+    rig.automation.set_triggers_paused(false);
     let _ = rig.pump(t0 + STAGGER * 10);
 
     assert!(rig.nothing_started(), "not queued for later");
@@ -98,6 +98,62 @@ async fn a_pause_drops_what_came_due_without_a_record_a_notice_or_a_later_start(
         rig.panel().run_names(),
         ["first.lua"],
         "the day was not used up"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pausing_empties_the_queue_but_not_the_run_under_way_and_resuming_replays_nothing() {
+    let mut rig = Rig::new(no_tab());
+    for script in ["a.lua", "b.lua"] {
+        rig.write(script, "print('x')");
+    }
+    rig.with_triggers(&["a.lua", "b.lua"], TriggerKind::FirstUnlockOfDay);
+    let t0 = Instant::now();
+
+    let _ = rig.fire(TriggerEvent::VaultUnlocked, t0);
+    assert_eq!(rig.panel().run_names(), ["a.lua"], "b.lua waits its turn");
+    rig.automation.set_triggers_paused(true);
+    assert!(rig.automation.triggers_paused());
+    let _ = rig.pump(t0 + STAGGER);
+    assert_eq!(
+        rig.panel().run_names(),
+        ["a.lua"],
+        "the run under way stays and the queued one is gone"
+    );
+
+    rig.automation.set_triggers_paused(false);
+    let _ = rig.pump(t0 + STAGGER * 2);
+    assert_eq!(rig.panel().run_names(), ["a.lua"], "nothing is replayed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn triggers_saved_from_a_properties_window_change_what_the_planner_works_from() {
+    use transitus_core::model::ScriptEntry;
+
+    use crate::automation::script_windows::draft::SettingsStore;
+    use crate::automation::triggers::TriggerKey;
+
+    let mut rig = Rig::new(no_tab());
+    rig.write("a.lua", "print('a')");
+    let settings = ScriptSettings::in_config_dir(rig.h.dir.path());
+    let key = TriggerKey::new(identity("a.lua"), TriggerKind::EveryUnlock.id());
+    assert!(rig.automation.planned_triggers().is_empty());
+
+    let scheduled = ScriptEntry {
+        triggers: ScriptTriggers::new(vec![TriggerSpec::new(TriggerKind::EveryUnlock)]),
+        ..ScriptEntry::default()
+    };
+    settings.save(&identity("a.lua"), &scheduled).expect("save");
+    rig.automation.triggers_changed();
+    assert!(rig.automation.planned_triggers().contains(&key));
+
+    settings
+        .save(&identity("a.lua"), &ScriptEntry::default())
+        .expect("save");
+    rig.automation.triggers_changed();
+    assert!(
+        rig.automation.planned_triggers().is_empty(),
+        "a removed trigger is no longer planned"
     );
 }
 

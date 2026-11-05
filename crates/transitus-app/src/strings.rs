@@ -5520,6 +5520,16 @@ pub const SCRIPTS_ALLOW_BUILTIN_RUNS: &str = "Allow running built-in scripts";
 pub const LABEL_BUILTIN_RUNS: &str = "Built-in script runs";
 pub const DESC_BUILTIN_RUNS: &str = "Lets button bar buttons and transitus-cli run the built-in scripts. When off, those runs fail with a message; the scripts drawer is not affected";
 
+// Pausing automatic script runs
+
+/// The label of the settings row.
+pub const LABEL_PAUSE_TRIGGERS: &str = "Pause automatic runs";
+pub const DESC_PAUSE_TRIGGERS: &str = "Stops every script from running by itself: at app start, on unlock or lock, at a set time or at an interval. Runs you start and button bar buttons are not affected, and runs already under way finish. Events that happen while paused are not made up afterwards, so a first unlock of the day that passes while paused is lost until another one qualifies. An administrator policy can turn automatic runs off for everyone";
+/// The label of the check box in the Scripts drawer that flips the same setting.
+pub const SCRIPTS_PAUSE_TRIGGERS: &str = "Pause automatic runs";
+pub const SCRIPTS_PAUSE_TRIGGERS_TIP: &str = "Stop scripts from running by themselves until this is cleared; runs you start are not affected";
+pub const SCRIPTS_TRIGGERS_LOCKED_TIP: &str = "An administrator turned automatic script runs off";
+
 pub fn scripts_builtin_copied(destination: &Path) -> String {
     format!("Copied to {}", destination.display())
 }
@@ -5775,6 +5785,134 @@ pub fn trigger_run_label(trigger: &transitus_core::model::TriggerKindId) -> Stri
 pub const TRIGGER_RUN_FAILED: &str = "The script stopped with an error";
 /// How a triggered run that was cancelled is recorded.
 pub const TRIGGER_RUN_CANCELLED: &str = "The run was cancelled";
+
+// Script triggers: the Schedule section of the properties window and the drawer marker
+
+pub const SCRIPT_PROPS_SCHEDULE: &str = "Schedule";
+pub const SCHEDULE_APP_START: &str = "On app start";
+pub const SCHEDULE_FIRST_UNLOCK: &str = "First unlock of the day";
+pub const SCHEDULE_EVERY_UNLOCK: &str = "Every unlock";
+pub const SCHEDULE_VAULT_LOCK: &str = "On vault lock";
+pub const SCHEDULE_DAILY: &str = "Daily at";
+pub const SCHEDULE_TIME_HINT: &str = "HH:MM";
+pub const SCHEDULE_CATCH_UP: &str = "Also run when Transitus starts later that day";
+pub const SCHEDULE_REMOVE: &str = "Remove";
+pub const SCHEDULE_EVERY: &str = "Every";
+pub const SCHEDULE_MINUTES_HINT: &str = "Minutes";
+pub const SCHEDULE_EVERY_UNIT: &str = "minutes while Transitus is running";
+pub const SCHEDULE_ADD: &str = "Add schedule";
+pub const SCHEDULE_NO_RUN: &str = "No automatic run yet";
+pub const SCHEDULE_LOCKED: &str = "An administrator turned automatic script runs off, so these choices cannot change and nothing runs by itself";
+pub const SCHEDULE_ERR_TIME: &str = "A daily time needs the form HH:MM, for example 08:30";
+pub const SCHEDULE_ERR_INTERVAL_NUMBER: &str = "Run every needs a whole number of minutes";
+pub const SCHEDULE_ERR_INTERVAL_LOW: &str = "Run every needs 5 minutes or more";
+pub const SCHEDULE_ERR_INTERVAL_HIGH: &str = "Run every allows at most 1440 minutes (one day)";
+pub const SCHEDULE_PAUSED: &str = "Automatic runs are paused (Pause automatic runs in Settings or in the Scripts panel), so none of these run until you resume them";
+pub const SCHEDULE_WAITS_FOR_VAULT: &str =
+    "This script reads the vault, so its automatic runs wait until the vault is unlocked";
+pub const SCHEDULE_LOCK_SKIPS: &str = "This script reads the vault, which is already locked when On vault lock fires, so that run is skipped";
+pub const SCHEDULE_SECRETS_OFF: &str = "An administrator policy stops scripts from reading vault secrets, so this script's automatic runs cannot use its secret parameters";
+pub const SCHEDULE_BUILTIN_OFF: &str = "Running built-in scripts is turned off (Built-in script runs in Settings), so automatic runs of this script are skipped";
+/// The drawer tooltip prefix of a script that runs by itself.
+pub const SCHEDULE_DRAWER_RUNS: &str = "Runs";
+
+/// Why a set of triggers is refused, in words.
+pub fn schedule_error(error: transitus_core::model::TriggersError) -> &'static str {
+    use transitus_core::model::TriggersError;
+    match error {
+        TriggersError::TooMany => "A script has at most 8 triggers",
+        TriggersError::Duplicate => {
+            "Each kind can be used once, and each daily time once (up to 3 daily times)"
+        }
+        TriggersError::BadTime => SCHEDULE_ERR_TIME,
+        TriggersError::BadInterval => SCHEDULE_ERR_INTERVAL_LOW,
+        TriggersError::BadDelay => "A start delay is longer than 10 minutes",
+    }
+}
+
+pub fn schedule_param_needs_default(name: &str) -> String {
+    format!(
+        "Parameter {name} is required and has no default, so an automatic run cannot start; set a default under Behaviors"
+    )
+}
+
+pub fn schedule_param_needs_secret(name: &str) -> String {
+    format!(
+        "Parameter {name} needs a vault secret and has none bound, so an automatic run cannot start; bind one under Behaviors"
+    )
+}
+
+/// A trigger in a few lower case words, for a tooltip or a sentence.
+pub fn trigger_phrase(kind: &transitus_core::model::TriggerKind) -> String {
+    use transitus_core::model::TriggerKind;
+    match kind {
+        TriggerKind::AppStart => "app start".to_owned(),
+        TriggerKind::FirstUnlockOfDay => "first unlock of the day".to_owned(),
+        TriggerKind::EveryUnlock => "every unlock".to_owned(),
+        TriggerKind::OnVaultLock => "vault lock".to_owned(),
+        TriggerKind::DailyAt { hour, minute } => format!("daily {hour:02}:{minute:02}"),
+        TriggerKind::Every { minutes } => format!("every {minutes} min"),
+    }
+}
+
+/// How a trigger's last run ended, in words; `None` has not reported.
+pub fn schedule_outcome(outcome: Option<&crate::automation::triggers::state::Outcome>) -> String {
+    use crate::automation::triggers::SkipReason;
+    use crate::automation::triggers::state::Outcome;
+    match outcome {
+        None => "started, no result yet".to_owned(),
+        Some(Outcome::Succeeded) => "Succeeded".to_owned(),
+        Some(Outcome::Failed { reason }) => format!("Failed - {reason}"),
+        Some(Outcome::Skipped { reason }) => match SkipReason::from_id(reason) {
+            Some(reason) => format!("Skipped - {}", trigger_skip_short(reason)),
+            None => "Skipped".to_owned(),
+        },
+    }
+}
+
+fn trigger_skip_short(reason: crate::automation::triggers::SkipReason) -> &'static str {
+    use crate::automation::triggers::SkipReason;
+    match reason {
+        SkipReason::PolicyOff => "turned off by your administrator",
+        SkipReason::PausedByUser => "automatic runs were paused",
+        SkipReason::VaultLockedAtRun => "vault was locked",
+        SkipReason::BuiltinNotAllowed => "built-in script runs are off",
+        SkipReason::AlreadyRunning => "the script was still running",
+        SkipReason::ScriptMissing => "the script file is gone",
+        SkipReason::EngineUnavailable => "scripts could not run",
+    }
+}
+
+/// The tooltip of the marker on a script that runs by itself: the triggers in `list`, and why
+/// they do not run now.
+pub fn scripts_trigger_tip(
+    list: &str,
+    suppressed: Option<crate::automation::triggers::Suppressed>,
+) -> String {
+    use crate::automation::triggers::Suppressed;
+    match suppressed {
+        None => format!("{SCHEDULE_DRAWER_RUNS}: {list}"),
+        Some(Suppressed::Policy) => format!(
+            "{SCHEDULE_DRAWER_RUNS}: {list} - off, your administrator turned automatic runs off"
+        ),
+        Some(Suppressed::Paused) => {
+            format!("{SCHEDULE_DRAWER_RUNS}: {list} - paused, Pause automatic runs is on")
+        }
+    }
+}
+
+/// The marker on a script of the Scripts list that runs by itself.
+pub const SCRIPTS_AUTO_MARKER: &str = "Auto";
+
+/// One line of the last-run block: `phrase` names the trigger, `when` is a local time.
+pub fn schedule_last_run(phrase: &str, when: &str, outcome: &str) -> String {
+    let mut chars = phrase.chars();
+    let phrase = chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect::<String>())
+        .unwrap_or_default();
+    format!("{phrase} - last ran {when}: {outcome}")
+}
 
 // Script windows (properties and run result)
 

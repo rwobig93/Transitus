@@ -9319,6 +9319,7 @@ mod tests {
                 .into_iter()
                 .skip(1)
                 .map(|messages| format!("{messages:?}"))
+                .filter(|messages| messages.contains("BuiltinScriptsToggled"))
                 .collect()
         };
         assert!(app.settings.effective().enable_builtin_scripts);

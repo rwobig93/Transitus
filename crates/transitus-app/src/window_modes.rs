@@ -297,6 +297,13 @@ impl WindowModes {
         }
     }
 
+    /// Writes the main workspace's layout now, for a close that skips the usual save.
+    pub fn save_layout_now(&mut self) {
+        if let Some(workspace) = &mut self.main_workspace {
+            workspace.persist_now();
+        }
+    }
+
     // ---- Queries ----
 
     pub fn mode(&self) -> WindowMode {

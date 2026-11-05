@@ -447,10 +447,13 @@ fn a_restart_request_is_carried_out_after_the_service_stopped() {
     let started = Rc::new(Cell::new(0));
     let counted = Rc::clone(&started);
 
-    rig.exit.finish(move |_| {
-        counted.set(counted.get() + 1);
-        relaunch::RestartOutcome::Started { supervised: true }
-    });
+    rig.exit.finish(
+        move |_| {
+            counted.set(counted.get() + 1);
+            relaunch::RestartOutcome::Started { supervised: true }
+        },
+        || panic!("no graphics device loss"),
+    );
 
     assert_eq!(started.get(), 1);
     assert_eq!(rig.control.shutdowns(), 1);
@@ -460,8 +463,10 @@ fn a_restart_request_is_carried_out_after_the_service_stopped() {
 fn closing_the_app_normally_stops_the_service_without_a_restart() {
     let rig = Rig::new();
 
-    rig.exit
-        .finish(|_| panic!("closing the main window must not restart"));
+    rig.exit.finish(
+        |_| panic!("closing the main window must not restart"),
+        || panic!("no graphics device loss"),
+    );
 
     assert_eq!(rig.control.shutdowns(), 1);
 }

@@ -68,10 +68,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use iced::theme::Mode;
-use iced::widget::{column, mouse_area, space, stack};
+use iced::widget::tooltip::Position;
+use iced::widget::{column, mouse_area, row, space, stack};
 use iced::{Element, Length, Subscription, Task, system, window};
 use transitus_core::logging::GraphicsSignals;
 use transitus_core::model::SessionId;
@@ -107,6 +108,7 @@ use crate::dialogs::{vault_manager, vault_setup, vault_unlock};
 use crate::failure_detail::{self, FailureDetail, FailureDetails, Origin};
 use crate::file_browser::{FileCache, HostEvent};
 use crate::files::{self, FileSessions};
+use crate::gpu_relaunch::{GpuRelaunch, RelaunchGuard};
 use crate::import_export::picker::{FilePicker, FileRequest, NativePicker, PickKind};
 use crate::import_export::{self, ImportExportWindow};
 use crate::layout;
@@ -124,6 +126,7 @@ use crate::panels::{self, PanelHost, Panels, Slot};
 use crate::rdp_session::tab::TabAction as RdpTabAction;
 use crate::rdp_session::{self, RdpSessions};
 use crate::remote_profiles::ProfileInputs;
+use crate::render_health::{HealthEvent, RecoverySnapshot, RelaunchReason, RenderHealth};
 use crate::session::connect::ConnectionState;
 use crate::session::sftp::SessionSftp;
 use crate::session::spec::saved_session_id;
@@ -135,6 +138,7 @@ use crate::session_lock::{
 use crate::session_warnings::{self, SessionWarningWindows};
 use crate::settings_screen::{self, SettingsModel, SettingsRequest};
 use crate::strings;
+use crate::style;
 use crate::theme::{self, ThemeCatalog};
 use crate::theme_store::ThemeStore;
 use crate::title_bar::{self, TitleBar};
@@ -149,7 +153,7 @@ use crate::widgets::failure_panel::FailureReport;
 use crate::widgets::focus_ops::unfocus_all;
 use crate::widgets::focus_report::focus_report;
 use crate::widgets::gpu_probe::GpuProbe;
-use crate::widgets::named_button::TipDelay;
+use crate::widgets::named_button::{TipDelay, tip, tip_element};
 use crate::widgets::terminal::{Fonts, InputConfig, TerminalTheme};
 use crate::widgets::ui::{Pill, PillKind};
 use crate::window_modes::{self, ModeDecision, WindowModes};
@@ -250,6 +254,10 @@ pub enum Message {
     ScriptsTick,
     /// Moves the pulse of the application name's glow while an update is on offer.
     GlowTick(iced::time::Instant),
+    /// Once per second: reads what the renderer rebuilds report (`render_health`).
+    RenderHealthTick(iced::time::Instant),
+    /// The renderer is gone for good: close without asking and start Transitus again.
+    RelaunchAfterGpuLoss(RelaunchReason),
     /// The screenshot run (dev-only `screenshots` feature, `dev_screenshots`).
     #[cfg(feature = "screenshots")]
     Screenshot(dev_screenshots::Message),
@@ -276,6 +284,8 @@ pub enum Message {
 const TOOLBAR_CONNECT_ID: &str = "toolbar-connect-input";
 /// How many backups the session store keeps of each session.
 const SESSION_BACKUPS: usize = 5;
+/// How often the renderer's rebuild state is read: a few atomic loads and one log summary.
+const RENDER_HEALTH_POLL: Duration = Duration::from_secs(1);
 
 /// Who asked for a connect.
 #[derive(Clone, Copy)]
@@ -375,8 +385,9 @@ pub struct App {
     /// the workspace instead of the View button.
     view_menu_by_chord: bool,
     /// What the renderer's log lines say about the graphics device; no log means it never changes.
-    #[allow(dead_code)]
     graphics: GraphicsSignals,
+    /// Whether the display was rebuilt after a lost graphics device or runs without one.
+    render_health: RenderHealth,
     /// The screenshot run, when the environment asks for one.
     #[cfg(feature = "screenshots")]
     screenshots: Option<dev_screenshots::Run>,
@@ -551,10 +562,16 @@ impl App {
         };
         #[cfg(not(feature = "screenshots"))]
         let capture = Task::none();
+        RelaunchGuard::in_dir(paths.data_dir()).record_start(SystemTime::now());
+        let after_reset = match GpuRelaunch::attempt_in(std::env::args_os()) {
+            0 => Task::none(),
+            _ => app.after_gpu_reset_start(),
+        };
         (
             app,
             Task::batch([
                 open,
+                after_reset,
                 system_mode,
                 system_motion,
                 panels_ready,
@@ -568,6 +585,20 @@ impl App {
                 vault_requests,
             ]),
         )
+    }
+
+    /// The start after a graphics device loss: the saved tabs are reopened without the offer
+    /// banner, and the user is told why. Unsaved editor changes could not be saved without
+    /// drawing and are gone.
+    fn after_gpu_reset_start(&mut self) -> Task<Message> {
+        let main = self.windows.main_window();
+        let restore = self.update(Message::Windows(window_modes::Message::Workspace(
+            main,
+            workspace::Message::RestoreAccepted,
+        )));
+        self.sessions
+            .notify(strings::RESTARTED_AFTER_GPU_RESET.to_owned());
+        restore
     }
 
     /// Starts the update service. A screenshot run gets the fixture service instead, so nothing is
@@ -677,6 +708,7 @@ impl App {
             view_menu: ContextMenuState::new(layout::VIEW_BUTTON),
             view_menu_by_chord: false,
             graphics: GraphicsSignals::default(),
+            render_health: RenderHealth::new(),
             #[cfg(feature = "screenshots")]
             screenshots: None,
             #[cfg(test)]
@@ -1199,6 +1231,8 @@ impl App {
                     .set_reduced_motion(motion.is_reduced(), &mut self.windows);
             }
             Message::GlowTick(now) => self.glow.tick(now),
+            Message::RenderHealthTick(now) => return self.observe_render_health(now),
+            Message::RelaunchAfterGpuLoss(reason) => return self.relaunch_after_gpu_loss(reason),
             // A properties, credentials or profiles window's own close button asks about unsaved
             // changes first, as the OS close button does.
             Message::Windows(window_modes::Message::TitleBar(
@@ -2557,7 +2591,7 @@ impl App {
                         self.status_bar(window, false),
                     )))
                 } else {
-                    self.warnings_pill(window)
+                    self.status_pills(window)
                         .map(|pill| Element::from(layout::warnings_strip(pill)))
                 };
                 let content = column![
@@ -2811,7 +2845,7 @@ impl App {
             .to_owned();
         layout::StatusBar::new(status)
             .session(self.session_segment(window))
-            .warnings(self.warnings_pill(window))
+            .warnings(self.status_pills(window))
             .update(self.updates.status_pill(Message::Updates))
             .into()
     }
@@ -2912,7 +2946,7 @@ impl App {
         // The connect bar takes the room up to the icon buttons on the right (at most its
         // width), in both modes. Settings is the last of them, next to the window controls.
         let toolbar_pill = self
-            .warnings_pill(self.windows.main_window())
+            .status_pills(self.windows.main_window())
             .filter(|_| !status_visible);
         let right = layout::button_group(
             [profile_editors::toolbar().map(Message::ProfileEditors)]
@@ -3041,7 +3075,84 @@ impl App {
             self.connect_tick_subscription(),
             self.scripts_tick_subscription(),
             self.glow_subscription(),
+            iced::time::every(RENDER_HEALTH_POLL).map(Message::RenderHealthTick),
         ])
+    }
+
+    /// Reads what the renderer rebuilds report and acts on what changed.
+    fn observe_render_health(&mut self, now: iced::time::Instant) -> Task<Message> {
+        let events = self.render_health.observe(
+            now,
+            &RecoverySnapshot::current(),
+            &self.graphics.snapshot(),
+        );
+        self.apply_health_events(events)
+    }
+
+    fn apply_health_events(&mut self, events: Vec<HealthEvent>) -> Task<Message> {
+        let mut tasks = Vec::new();
+        for event in events {
+            match event {
+                HealthEvent::Rebuilt { adapter } => {
+                    tracing::info!(
+                        adapter,
+                        "the display was rebuilt after a graphics device loss"
+                    );
+                    crate::console::forget_gpu_loss();
+                    self.sessions.notify(strings::RENDERER_REBUILT.to_owned());
+                }
+                HealthEvent::EnteredDegraded => {
+                    tracing::warn!("no graphics device; drawing in software until one returns");
+                    crate::console::forget_gpu_loss();
+                }
+                HealthEvent::LeftDegraded => {
+                    tracing::info!("a graphics device is back; the software renderer is done");
+                }
+                HealthEvent::NeedsRelaunch(reason) => {
+                    tasks.push(Task::done(Message::RelaunchAfterGpuLoss(reason)));
+                }
+            }
+        }
+        self.render_health.publish();
+        Task::batch(tasks)
+    }
+
+    /// Ends the loop without the exit question, which a dead renderer could not draw, after
+    /// saving the layout; `updates::finish_exit` starts Transitus again.
+    fn relaunch_after_gpu_loss(&mut self, reason: RelaunchReason) -> Task<Message> {
+        tracing::error!(%reason, "the display cannot be recovered; restarting Transitus");
+        self.windows.save_layout_now();
+        updates::ExitSlot::process().request_gpu_relaunch();
+        let main = self.windows.main_window();
+        Task::batch([
+            self.windows.close_window(main).map(Message::Windows),
+            iced::exit(),
+        ])
+    }
+
+    /// The pill that says the display runs without a graphics device; `None` otherwise.
+    fn no_graphics_pill(&self) -> Option<Element<'_, Message>> {
+        self.render_health.is_degraded().then(|| {
+            tip(
+                Pill::new(PillKind::Warning, strings::NO_GRAPHICS_PILL).view(),
+                tip_element(strings::NO_GRAPHICS_PILL_TIP),
+                Position::Left,
+            )
+        })
+    }
+
+    /// The pills at the right end of a status bar: no graphics device, then the warnings of the
+    /// active tab of `window`.
+    fn status_pills(&self, window: window::Id) -> Option<Element<'_, Message>> {
+        match (self.no_graphics_pill(), self.warnings_pill(window)) {
+            (Some(graphics), Some(warnings)) => Some(
+                row![graphics, warnings]
+                    .spacing(style::SPACE_XS)
+                    .align_y(iced::Alignment::Center)
+                    .into(),
+            ),
+            (graphics, warnings) => graphics.or(warnings),
+        }
     }
 
     /// Whether the glow pulses: an update is on offer and the OS allows motion.
@@ -4455,6 +4566,145 @@ mod tests {
             .expect("main workspace")
             .open_terminal("Terminal 1", None, terminal);
         app
+    }
+
+    // ---- Renderer health and relaunch ----
+
+    fn health_app(dir: &tempfile::TempDir) -> App {
+        let mut app = app_in(dir, LockedFields::default());
+        // Not the process-wide recovery state, which other tests and the real renderer share.
+        app.render_health = RenderHealth::starting_at(&RecoverySnapshot::default());
+        app
+    }
+
+    fn observe_at(
+        app: &mut App,
+        start: std::time::Instant,
+        secs: u64,
+        recovery: &RecoverySnapshot,
+    ) -> Task<Message> {
+        let events = app.render_health.observe(
+            start + std::time::Duration::from_secs(secs),
+            recovery,
+            &transitus_core::logging::GraphicsSnapshot::default(),
+        );
+        app.apply_health_events(events)
+    }
+
+    #[test]
+    fn a_rebuilt_display_adds_exactly_one_notice_and_no_pill() {
+        use transitus_gpu_recovery::Outcome;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = health_app(&dir);
+        let start = std::time::Instant::now();
+        let mut recovery = RecoverySnapshot {
+            loss_generation: 1,
+            ..RecoverySnapshot::default()
+        };
+        let _ = observe_at(&mut app, start, 0, &recovery);
+        assert_eq!(app.sessions.prompt_count(), 0, "a loss alone says nothing");
+
+        recovery.outcome_version = 1;
+        recovery.outcome = Some(Outcome::Rebuilt {
+            backend: "Dx12".into(),
+            adapter: "GPU".into(),
+        });
+        let _ = observe_at(&mut app, start, 1, &recovery);
+        let _ = observe_at(&mut app, start, 2, &recovery);
+        let _ = observe_at(&mut app, start, 3, &recovery);
+
+        assert_eq!(app.sessions.prompt_count(), 1);
+        assert!(app.no_graphics_pill().is_none());
+    }
+
+    #[test]
+    fn the_no_graphics_pill_shows_only_while_degraded() {
+        use transitus_gpu_recovery::Outcome;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = health_app(&dir);
+        let start = std::time::Instant::now();
+        assert!(app.no_graphics_pill().is_none());
+
+        let mut recovery = RecoverySnapshot {
+            loss_generation: 1,
+            outcome_version: 1,
+            outcome: Some(Outcome::Degraded {
+                backend: "tiny-skia".into(),
+            }),
+        };
+        let _ = observe_at(&mut app, start, 0, &recovery);
+        assert!(app.no_graphics_pill().is_some());
+        assert_eq!(
+            app.sessions.prompt_count(),
+            0,
+            "degraded is a pill, not a notice"
+        );
+
+        recovery.outcome_version = 2;
+        recovery.outcome = Some(Outcome::Rebuilt {
+            backend: "Dx12".into(),
+            adapter: "GPU".into(),
+        });
+        let _ = observe_at(&mut app, start, 5, &recovery);
+        assert!(app.no_graphics_pill().is_none());
+        // Leave the shared flag as the other tests expect it.
+        assert!(RenderHealth::shaders_available());
+    }
+
+    #[test]
+    fn relaunching_after_a_gpu_loss_closes_without_the_exit_question_and_sets_the_exit_slot() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = health_app(&dir);
+        let main = app.windows.main_window();
+        let live = crate::widgets::terminal::Terminal::interim(app.escape_policy.clone());
+        app.windows
+            .workspace_mut(main)
+            .expect("main workspace")
+            .open_terminal("Live", Some("live-session".into()), live);
+
+        let _ = app.update(Message::RelaunchAfterGpuLoss(RelaunchReason::RebuildGaveUp));
+
+        assert!(
+            app.windows.pending_exit().is_none(),
+            "no question: a dead renderer cannot draw it"
+        );
+        assert!(updates::ExitSlot::process().gpu_relaunch_requested());
+    }
+
+    #[test]
+    fn a_start_after_a_gpu_reset_restores_the_saved_tabs_without_an_offer_and_says_so() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        {
+            let mut earlier = app_in(&dir, LockedFields::default());
+            earlier.windows.load_persisted(dir.path());
+            for key in ["saved-1", "saved-2"] {
+                let _ = earlier.windows.open_session(
+                    "remote",
+                    Some(key.into()),
+                    workspace::Content::Placeholder { kind: "x".into() },
+                );
+            }
+        }
+        let mut app = app_in(&dir, LockedFields::default());
+        app.windows.load_persisted(dir.path());
+
+        let _ = app.after_gpu_reset_start();
+
+        let main = app.windows.main_window();
+        let keys: Vec<Option<&str>> = app
+            .windows
+            .workspace(main)
+            .expect("main workspace")
+            .tabs()
+            .map(workspace::Tab::session)
+            .collect();
+        assert!(
+            keys.contains(&Some("saved-1")) && keys.contains(&Some("saved-2")),
+            "{keys:?}"
+        );
+        assert_eq!(app.sessions.prompt_count(), 1, "the notice");
     }
 
     fn background(app: &App) -> Color {

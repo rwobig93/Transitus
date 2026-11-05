@@ -840,6 +840,12 @@ impl Sessions {
         self.prompts.notice(text);
     }
 
+    /// How many prompt dialogs and notices wait.
+    #[cfg(test)]
+    pub fn prompt_count(&self) -> usize {
+        self.prompts.len()
+    }
+
     /// Whether a prompt dialog is waiting.
     pub fn has_prompt(&self) -> bool {
         !self.prompts.is_empty()

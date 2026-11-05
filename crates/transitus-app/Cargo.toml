@@ -128,6 +128,8 @@ transitus-core = { version = "0.1.0", path = "../transitus-core" }
 transitus-display = { version = "0.1.0", path = "../transitus-display" }
 # Settings > Import and export: native export files.
 transitus-import = { version = "0.1.0", path = "../transitus-import" }
+# Renderer rebuild state the app reads (render_health).
+transitus-gpu-recovery = { version = "0.1.0", path = "../transitus-gpu-recovery" }
 # FTP and FTPS file-manager tabs (`files::ftp`).
 transitus-ftp = { version = "0.1.0", path = "../transitus-ftp" }
 # Local shell tabs (`session::transports`): the user's shell on a pseudo terminal.

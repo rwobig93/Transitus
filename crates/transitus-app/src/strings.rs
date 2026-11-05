@@ -7090,6 +7090,14 @@ pub fn startup_data_dirs_failed(reason: &str) -> String {
 
 pub const GPU_LOST_EXIT: &str = "The graphics driver was reset or updated and Transitus had to close. Start it again; your tabs are offered at the next start.";
 
+// Renderer health: a rebuilt display, no graphics device, a restart after a driver reset.
+pub const RENDERER_REBUILT: &str =
+    "The graphics driver was reset. Transitus rebuilt its display; your sessions kept running.";
+pub const NO_GRAPHICS_PILL: &str = "No graphics device - drawing in software";
+pub const NO_GRAPHICS_PILL_TIP: &str = "Transitus lost its graphics device and is drawing without one. Terminals and remote displays stay blank until it comes back; your sessions keep running.";
+pub const WAITING_FOR_GRAPHICS_DEVICE: &str = "Waiting for the graphics device";
+pub const RESTARTED_AFTER_GPU_RESET: &str = "Transitus restarted after the graphics driver was reset. Your tabs were reopened and are reconnecting; unsaved editor changes were lost.";
+
 pub fn startup_panic(details: &str) -> String {
     format!("Transitus hit an unexpected error and has to stop: {details}")
 }

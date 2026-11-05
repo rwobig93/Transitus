@@ -31,6 +31,7 @@ pub mod resize_grip;
 pub mod script_hold;
 pub mod section_card;
 pub mod selection_cue;
+pub mod shader_placeholder;
 pub mod tab_strip;
 pub mod terminal;
 pub mod text_measure;

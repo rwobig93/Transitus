@@ -7195,6 +7195,7 @@ dependencies = [
  "transitus-core",
  "transitus-display",
  "transitus-ftp",
+ "transitus-gpu-recovery",
  "transitus-import",
  "transitus-local",
  "transitus-proto",

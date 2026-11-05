@@ -1562,6 +1562,16 @@ impl Workspace {
     /// Writes the layout if it changed. Paused while a restore offer is open or a tab is being
     /// dragged. A failed save is reported and retried on the next change.
     fn persist(&mut self) {
+        self.persist_layout(false);
+    }
+
+    /// Writes the layout now even if it looks unchanged, for a close that cannot wait for the
+    /// usual save. The pause of a restore offer or a drag still holds.
+    pub fn persist_now(&mut self) {
+        self.persist_layout(true);
+    }
+
+    fn persist_layout(&mut self, force: bool) {
         if self.persistence.offer.is_some() || self.drag.as_ref().is_some_and(TabDrag::is_active) {
             return;
         }
@@ -1569,7 +1579,7 @@ impl Workspace {
             return;
         };
         let snapshot = SavedLayout::capture(&self.tiling);
-        if self.persistence.saved.as_ref() == Some(&snapshot) {
+        if !force && self.persistence.saved.as_ref() == Some(&snapshot) {
             return;
         }
         match store.save(&snapshot) {
@@ -3641,6 +3651,27 @@ mod tests {
         assert!(kinds.contains(&"rdp"), "unknown kinds become placeholders");
         assert!(relaunched.take_events().contains(&Event::LayoutRestored));
         assert_eq!(relaunched.tiling.splits()[0].ratio, 0.3);
+    }
+
+    #[test]
+    fn persist_now_writes_an_unchanged_layout_but_not_while_an_offer_is_open() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut workspace = arranged(dir.path());
+        let file = dir.path().join("workspace-layout.toml");
+        std::fs::remove_file(&file).expect("the layout was saved");
+
+        workspace.persist();
+        assert!(!file.exists(), "an unchanged layout is skipped");
+        workspace.persist_now();
+        assert!(
+            file.exists(),
+            "persist_now does not look at the change check"
+        );
+
+        std::fs::remove_file(&file).expect("saved again");
+        workspace.persistence.offer = Some(SavedLayout::capture(&workspace.tiling));
+        workspace.persist_now();
+        assert!(!file.exists(), "the offer pause holds");
     }
 
     #[test]

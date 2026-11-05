@@ -10,6 +10,7 @@
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::gpu_relaunch::GpuRelaunch;
 use crate::strings;
 use crate::updates::check_cli;
 
@@ -160,9 +161,22 @@ impl GpuLossGuard {
     }
 }
 
-/// What happens once the event loop is gone after a lost graphics device.
+/// Forgets a lost graphics device that was recovered from, so a later unrelated panic is reported
+/// as what it is.
+pub fn forget_gpu_loss() {
+    GPU_LOSS_SEEN.store(false, Ordering::Relaxed);
+}
+
+/// What happens once the event loop is gone after a lost graphics device: Transitus starts
+/// again (the loop guard allows that once in a row), else the user is told.
 pub fn after_gpu_loss_exit() {
-    Notice::show(strings::GPU_LOST_EXIT);
+    match GpuRelaunch::relaunch_this_process() {
+        Ok(()) => tracing::info!("restarting after the graphics device loss"),
+        Err(reason) => {
+            tracing::error!("not restarting after the graphics device loss: {reason}");
+            Notice::show(strings::GPU_LOST_EXIT);
+        }
+    }
 }
 
 /// Where a message for the user goes.

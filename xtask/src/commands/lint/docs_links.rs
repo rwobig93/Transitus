@@ -4,7 +4,10 @@
 //! 1. every relative link resolves to an existing file or directory,
 //! 2. every `#anchor` matches a heading slug of the target page (lowercase, characters outside
 //!    `[a-z0-9 _-]` dropped, spaces to `-`, repeated headings get `-1`, `-2`),
-//! 3. every `docs/**/*.md` page is linked from `docs/README.md` (the other roots are exempt).
+//! 3. every `docs/**/*.md` page is linked from `docs/README.md` (the other roots are exempt),
+//! 4. every screenshot link names a scenario of the app, every PNG under
+//!    `docs/assets/screenshots/` is linked from some page and the screenshots in
+//!    [`REQUIRED_SCREENSHOTS`] are linked at least once.
 //!
 //! Third-party and generated directories (`vendor`, `target`, `node_modules`, `temp`, `.claude`
 //! and `tests/fixtures`) are skipped.
@@ -22,6 +25,14 @@ use walkdir::WalkDir;
 
 const INDEX: &str = "docs/README.md";
 
+const SCREENSHOT_DIR: &str = "docs/assets/screenshots";
+
+/// The scenario table of the app; its `Scenario::new("name", ...)` rows name the screenshots.
+const SCENARIO_SOURCE: &str = "crates/transitus-app/src/app/dev_screenshots/scenario.rs";
+
+/// Screenshots that some page must show.
+const REQUIRED_SCREENSHOTS: [&str; 3] = ["main-tiled", "status-pills", "session-color"];
+
 /// Directories walked recursively for Markdown pages. Only `docs` is subject to the index rule.
 const ROOTS: [&str; 5] = ["docs", "builtin-scripts", "fuzz", "scripts", "ci"];
 
@@ -29,6 +40,8 @@ const ROOTS: [&str; 5] = ["docs", "builtin-scripts", "fuzz", "scripts", "ci"];
 const EXCLUDED_DIRS: [&str; 5] = ["vendor", "target", "node_modules", "temp", ".claude"];
 
 static CODE_SPAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`[^`]*`").expect("valid regex"));
+static SCENARIO_ROW: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"Scenario::new\(\s*"([^"]+)""#).expect("valid regex"));
 static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\]\(([^)]+)\)").expect("valid regex"));
 static LINK_TITLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"[ \t]+".*$"#).expect("valid regex"));
@@ -263,6 +276,73 @@ impl DocsLinkCheck {
             }
         }
         findings.extend(Self::unindexed(pages));
+        findings.extend(self.screenshot_findings(pages));
+        findings
+    }
+
+    /// The scenario names in [`SCENARIO_SOURCE`], or `None` when the checkout has no such file.
+    fn scenario_names(&self) -> Option<HashSet<String>> {
+        let text = fs::read_to_string(self.root.join(SCENARIO_SOURCE)).ok()?;
+        Some(
+            SCENARIO_ROW
+                .captures_iter(&text)
+                .map(|row| row[1].to_owned())
+                .collect(),
+        )
+    }
+
+    /// Findings about screenshots: links to a name that is no scenario, PNG files no page links
+    /// and required screenshots no page links. Nothing is checked in a checkout without
+    /// `docs/assets/screenshots/`.
+    fn screenshot_findings(&self, pages: &BTreeMap<String, String>) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(self.root.join(SCREENSHOT_DIR)) else {
+            return Vec::new();
+        };
+        let scenarios = self.scenario_names();
+        let mut findings = Vec::new();
+        let mut linked = HashSet::<String>::new();
+        for (page, text) in pages {
+            let dir = page.rsplit_once('/').map_or(".", |(dir, _)| dir);
+            for link in MarkdownPage(text).links() {
+                if link.is_external() {
+                    continue;
+                }
+                let Some(resolved) = normalise(&format!("{dir}/{}", link.file_part())) else {
+                    continue;
+                };
+                let Some(file) = resolved.strip_prefix(&format!("{SCREENSHOT_DIR}/")) else {
+                    continue;
+                };
+                let name = file.strip_suffix(".png").unwrap_or(file);
+                if scenarios
+                    .as_ref()
+                    .is_some_and(|known| !known.contains(name))
+                {
+                    findings.push(format!(
+                        "{page}:{}: screenshot {file} is no scenario name",
+                        link.line
+                    ));
+                }
+                linked.insert(name.to_owned());
+            }
+        }
+        let mut files: Vec<String> = entries
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|file| file.ends_with(".png"))
+            .collect();
+        files.sort();
+        for file in files {
+            if !linked.contains(file.trim_end_matches(".png")) {
+                findings.push(format!("{SCREENSHOT_DIR}/{file}: linked from no page"));
+            }
+        }
+        for name in REQUIRED_SCREENSHOTS {
+            if !linked.contains(name) {
+                findings.push(format!(
+                    "{SCREENSHOT_DIR}/{name}.png: required screenshot is linked from no page"
+                ));
+            }
+        }
         findings
     }
 
@@ -460,6 +540,86 @@ mod tests {
         let tree = Tree::clean();
         tree.write("builtin-scripts/extra/NOTES.md", "# Notes\n");
         assert_eq!(tree.findings(), Vec::<String>::new());
+    }
+
+    /// A tree with every required screenshot and a scenario table naming them plus `main-dark`,
+    /// all linked from `docs/guide.md`.
+    fn screenshot_tree() -> Tree {
+        let tree = Tree::clean();
+        let names = ["main-dark", "main-tiled", "status-pills", "session-color"];
+        let mut guide = String::from("# Guide\n\n");
+        let mut rows = String::new();
+        for name in names {
+            tree.write(&format!("{SCREENSHOT_DIR}/{name}.png"), "png");
+            guide.push_str(&format!("![{name}](assets/screenshots/{name}.png)\n"));
+            rows.push_str(&format!("Scenario::new(\n    \"{name}\",\n"));
+        }
+        tree.write("docs/guide.md", &guide);
+        tree.write(SCENARIO_SOURCE, &rows);
+        tree
+    }
+
+    #[test]
+    fn a_fully_linked_screenshot_set_passes() {
+        assert_eq!(screenshot_tree().findings(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_link_to_a_missing_screenshot_fails() {
+        let tree = screenshot_tree();
+        let guide = fs::read_to_string(tree.0.path().join("docs/guide.md")).unwrap();
+        tree.write(
+            "docs/guide.md",
+            &format!("{guide}![gone](assets/screenshots/gone.png)\n"),
+        );
+        assert_eq!(
+            tree.findings(),
+            [
+                "docs/guide.md:7: missing target assets/screenshots/gone.png",
+                "docs/guide.md:7: screenshot gone.png is no scenario name"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_link_to_a_png_that_is_no_scenario_fails() {
+        let tree = screenshot_tree();
+        tree.write("docs/assets/screenshots/extra.png", "png");
+        let guide = fs::read_to_string(tree.0.path().join("docs/guide.md")).unwrap();
+        tree.write(
+            "docs/guide.md",
+            &format!("{guide}![extra](assets/screenshots/extra.png)\n"),
+        );
+        assert_eq!(
+            tree.findings(),
+            ["docs/guide.md:7: screenshot extra.png is no scenario name"]
+        );
+    }
+
+    #[test]
+    fn a_png_no_page_links_fails() {
+        let tree = screenshot_tree();
+        tree.write("docs/assets/screenshots/orphan.png", "png");
+        assert_eq!(
+            tree.findings(),
+            ["docs/assets/screenshots/orphan.png: linked from no page"]
+        );
+    }
+
+    #[test]
+    fn a_required_screenshot_without_a_link_fails() {
+        let tree = screenshot_tree();
+        tree.write(
+            "docs/guide.md",
+            "# Guide\n\n![a](assets/screenshots/main-dark.png)\n![b](assets/screenshots/main-tiled.png)\n![c](assets/screenshots/status-pills.png)\n",
+        );
+        assert_eq!(
+            tree.findings(),
+            [
+                "docs/assets/screenshots/session-color.png: linked from no page",
+                "docs/assets/screenshots/session-color.png: required screenshot is linked from no page"
+            ]
+        );
     }
 
     #[test]

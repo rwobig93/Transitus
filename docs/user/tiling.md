@@ -27,7 +27,7 @@ The workspace in the middle of the window holds your open sessions. It is divide
 
 A tab is named after its session. Press Escape to cancel a drag. A tile with more tabs than fit scrolls its tab bar with the mouse wheel or the scrollbar, and the selected tab is brought into view
 
-![A tile with its tab bar: three session tabs above the terminal](../assets/screenshots/main-dark.png)
+![Two tiles side by side in the main window: the left tile has the build-02 and web-01 tabs with build-02 selected and focused, the right tile has the db-01 tab](../assets/screenshots/main-tiled.png)
 
 ## Tab menu
 

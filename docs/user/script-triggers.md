@@ -58,6 +58,8 @@ An automatic run is unattended: nobody is there to answer it
 
 A run that fails is marked failed in the run history like any other run. It also adds to the **script failures** pill in the status bar, such as **2 script failures**. The pill counts failures you have not seen in this session. A run that could not start because a required parameter had no value counts as a failure too
 
+![The status bar at the bottom of the main window with the red 2 script failures pill beside the Update 0.1.0 available pill](../assets/screenshots/status-pills.png)
+
 1. Click the pill. The count clears and **Failed automatic runs** opens, with one entry per failed run: the script, the trigger, when it failed and why
 2. Click an entry to open that run, with its output. A failure that never started a run opens the script's **Properties**, where **Schedule** explains what to fix. A run that has dropped out of the run history shows **Run no longer available**
 3. Fix the cause, often a missing default or an expired token, and run the script by hand to check it

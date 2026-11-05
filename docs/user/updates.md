@@ -25,6 +25,8 @@ The check itself only finds out that a newer version exists. Nothing is download
 
 The update state is a pill at the right end of the status bar, drawn on top of the status text, so the text keeps its width and the pill hides what lies under it. When the active session has warnings, their pill sits just left of it and stays clear. Click the pill, or reach it with **Tab** (it comes after the warnings pill) and press **Enter**, to open the update window. The pill states the state in words as well as color: the primary color for a new version, the success color for an update that is ready (a downloaded package, a restart to finish, an install that waits), the warning color for a failure and the running color while a download or install is under way. With the status bar hidden the pill is not shown, and the glowing application name in the title bar still points to the update
 
+![The status bar with the Update 0.1.0 available pill at its right end, next to a 2 script failures pill](../assets/screenshots/status-pills.png)
+
 | Pill | Meaning | Choose it to |
 | --- | --- | --- |
 | `Update X available` | A newer version exists | See the details and install |

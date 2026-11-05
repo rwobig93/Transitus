@@ -16,7 +16,7 @@ The status bar at the bottom of the window shows the active tab's session on one
 
 For a one-off connection without saving anything, use the [connect bar](#connect-bar) at the top of the window
 
-![The Sessions panel with folders and saved SSH, Telnet, RDP and VNC sessions, next to an open SSH terminal tab](../assets/screenshots/main-dark.png)
+![The Sessions panel with the Lab and Production folders and saved SSH, Telnet, RDP and VNC sessions, next to an open SSH terminal tab](../assets/screenshots/main-dark.png)
 
 ## Connect bar
 
@@ -95,6 +95,8 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Encryption | FTP | **FTPS, explicit TLS (AUTH TLS)** (default), **FTPS, implicit TLS** or **None (plain FTP)**, which the FTP tab warns about. A port still at the default follows the choice (21 or 990) |
 | Username | FTP | The sign-in name. Empty uses the user name of the credential |
 | Passive mode | FTP | On by default; works through NAT and most firewalls |
+
+![The main window with a color on the db-01 and web-01 tabs, as a bar along the top edge of each tab, and a matching dot before the protocol label of the two sessions in the Sessions panel](../assets/screenshots/session-color.png)
 
 An administrator policy can lock the connect-through choice (when it manages the app-wide proxy) and the RDP sharing fields. Locked fields are shown read-only. While the proxy is locked, a session's own jump host, and one its protocol profile provides, is ignored when it connects and only the administrator's proxy applies. A lock judges the value a session ends up with, so a setting a protocol profile turns on that the administrator forbids does not reach the session, see [Locks and protocol profiles](../admin/policy-reference.md#locks-and-protocol-profiles)
 

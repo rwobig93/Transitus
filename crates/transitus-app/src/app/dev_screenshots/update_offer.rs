@@ -1,6 +1,7 @@
 //! The update service of a screenshot run: idle, so nothing is ever checked or downloaded, until
 //! the `update` scenario announces [`offer`] the way the real service would. The running version
-//! is the build's own, so Settings shows it as usual.
+//! is a fixed fictional release one minor version below the offer, because the build's own is
+//! `0.0.0-dev` outside a packaged release.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,6 +33,9 @@ pub fn update_fixture() -> Arc<dyn UpdateControl> {
     Arc::new(FixtureService)
 }
 
+/// The version a screenshot run pretends to be.
+const RUNNING: Version = Version::new(1, 3, 2);
+
 /// The update the `update` scenario shows: the next minor version, with notes and a size.
 pub fn offer() -> UpdateStatus {
     let running = running();
@@ -50,8 +54,9 @@ pub fn offer() -> UpdateStatus {
     }
 }
 
-fn running() -> Version {
-    transitus_core::build_info::release_version()
+/// The running version every screen of a screenshot run shows.
+pub fn running() -> Version {
+    RUNNING
 }
 
 /// Answers every command and changes nothing.
@@ -117,4 +122,26 @@ impl UpdateControl for FixtureService {
     }
 
     fn shutdown(&self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_running_version_is_a_release_one_minor_below_the_offer() {
+        let UpdateStatus::Available { info, .. } = offer() else {
+            panic!("the fixture offers an update");
+        };
+
+        assert_eq!(info.running, running());
+        assert!(
+            running().pre.is_empty(),
+            "a release number, not a dev build"
+        );
+        assert_ne!(running(), Version::new(0, 0, 0));
+        assert_eq!(info.version.major, running().major);
+        assert_eq!(info.version.minor, running().minor + 1);
+        assert_eq!(FixtureService.running_version(), running());
+    }
 }

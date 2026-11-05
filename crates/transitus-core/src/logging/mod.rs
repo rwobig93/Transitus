@@ -72,6 +72,6 @@ pub mod graphics;
 pub mod init;
 pub mod secret;
 
-pub use graphics::{GraphicsSignals, GraphicsSnapshot};
+pub use graphics::{AdapterSummary, GraphicsSignals, GraphicsSnapshot};
 pub use init::{InitError, LogHandle, init};
 pub use secret::Secret;

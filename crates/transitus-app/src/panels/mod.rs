@@ -736,6 +736,19 @@ impl<M: Send + 'static> Panels<M> {
         self.sync()
     }
 
+    /// Closes the open drawer, if any; focus on it returns to the workspace.
+    pub fn close_drawer(&mut self) -> Task<M> {
+        self.dock.close_drawer();
+        self.persist();
+        self.sync()
+    }
+
+    /// The bottom panel shown as the open drawer.
+    #[cfg(test)]
+    pub fn open_drawer_panel(&self) -> Option<&PanelId> {
+        self.dock.drawer()
+    }
+
     /// Gives the keys to the visible panel `id` because something in it is being used (a name
     /// field was opened): the panel's control already holds the cursor, so unlike F6 the panel
     /// is not asked to place one. Does nothing for a panel that is not shown.

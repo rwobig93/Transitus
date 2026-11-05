@@ -297,6 +297,13 @@ impl Default for GraphicsSignals {
 }
 
 impl GraphicsSignals {
+    /// Detached signals that report `adapter` as the selected one and never change after that.
+    pub fn with_adapter(adapter: AdapterSummary) -> Self {
+        let signals = Self::default();
+        lock(&signals.shared.state).adapter = Some(adapter);
+        signals
+    }
+
     /// Bumped on every change of the snapshot.
     pub fn version(&self) -> u64 {
         self.shared.version.load(Ordering::Relaxed)
@@ -744,6 +751,23 @@ mod tests {
         });
 
         assert_eq!(count(&rig.capture.text(), "same line"), 1000);
+    }
+
+    #[test]
+    fn signals_built_with_an_adapter_report_it_and_stay_quiet() {
+        let adapter = AdapterSummary {
+            name: "Example".to_owned(),
+            backend: "Dx12".to_owned(),
+            device_type: "DiscreteGpu".to_owned(),
+            driver: String::new(),
+            driver_info: String::new(),
+        };
+        let signals = GraphicsSignals::with_adapter(adapter.clone());
+
+        let snapshot = signals.snapshot();
+        assert_eq!(snapshot.adapter, Some(adapter));
+        assert_eq!(snapshot.consecutive_present_failures, 0);
+        assert!(!snapshot.device_lost_suspected);
     }
 
     #[test]

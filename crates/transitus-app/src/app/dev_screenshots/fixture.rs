@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use transitus_core::logging::Secret;
+use transitus_core::logging::{AdapterSummary, Secret};
 use transitus_core::model::{
     Folder, FolderId, ProtocolConfig, RdpSessionConfig, Session, SessionAccent, SessionId,
     SshAuthMethod, SshSessionConfig, TelnetSessionConfig, TerminalSettings, VncSessionConfig,
@@ -266,6 +266,23 @@ fn sessions() -> Vec<Session> {
             }),
         ),
     ]
+}
+
+/// The fake sessions without any color, which every scenario but `session-color` shows.
+pub fn plain_sessions() -> Vec<Session> {
+    sessions()
+}
+
+/// The graphics adapter the Graphics setting names in a screenshot: a fictional hardware one, so
+/// the image does not depend on the machine that captured it.
+pub fn graphics_adapter() -> AdapterSummary {
+    AdapterSummary {
+        name: "Example Graphics Adapter".to_owned(),
+        backend: "Dx12".to_owned(),
+        device_type: "DiscreteGpu".to_owned(),
+        driver: String::new(),
+        driver_info: String::new(),
+    }
 }
 
 /// The fake sessions as the `session-color` scenario shows them: the ones in [`COLORS`] colored.

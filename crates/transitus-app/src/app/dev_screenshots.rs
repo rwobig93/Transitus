@@ -33,7 +33,7 @@ use self::scenario::{Request, Scenario, Target};
 pub use self::update_offer::update_fixture;
 use super::{App, Message as AppMessage};
 use crate::automation::panel::RunId;
-use crate::automation::triggers::TriggeredFailure;
+use crate::automation::triggers::{TriggerFailures, TriggeredFailure};
 use crate::panels::command_panel::CommandPanel;
 use crate::session::spec::SessionKey;
 use crate::session_lock::VaultAtStart;
@@ -42,6 +42,7 @@ use crate::updates;
 use crate::widgets::terminal::Terminal;
 use crate::windows::WindowRole;
 use crate::workspace::{ConnState, Message as WorkspaceMessage, TabId, TabSignal, Workspace};
+use transitus_core::logging::GraphicsSignals;
 
 /// Embedded in every build with this feature, so a scan of a binary tells whether it has the
 /// hook (`tests/update_hooks_release_guard.rs`).
@@ -54,6 +55,12 @@ pub enum Message {
     Tick,
     /// The window just asked for.
     Captured(window::Screenshot),
+}
+
+/// The graphics signals of a screenshot run: a fictional hardware adapter, whatever the capture
+/// machine draws with.
+pub fn graphics_signals() -> GraphicsSignals {
+    GraphicsSignals::with_adapter(fixture::graphics_adapter())
 }
 
 /// A request in the environment starts a run: the fake profile is seeded into the portable
@@ -190,6 +197,7 @@ impl App {
         &mut self,
         scenario: &Scenario,
     ) -> Result<(window::Id, Task<AppMessage>), &'static str> {
+        let reset = self.screenshot_reset();
         let theme = if self.settings.effective().theme == scenario.theme {
             Task::none()
         } else {
@@ -212,7 +220,7 @@ impl App {
                 (Some(self.windows.main_window()), offered)
             }
             Target::SessionColor => {
-                self.screenshot_save_colors();
+                self.screenshot_save_colors(fixture::colored_sessions());
                 self.screenshot_open_tabs(fixture::COLORED_LAYOUT);
                 (Some(self.windows.main_window()), Task::none())
             }
@@ -252,19 +260,36 @@ impl App {
         let window = window.ok_or("the window did not open")?;
         // A capture shows the window the user works in, so it has the keyboard focus.
         let focus = window::gain_focus(window);
-        Ok((window, Task::batch([theme, open, focus])))
+        Ok((window, Task::batch([reset, theme, open, focus])))
     }
 
-    /// Opens the fixture's terminal tabs in the main window, once.
+    /// Puts everything a scenario can change back to what a fresh run shows - no tabs and one
+    /// tile, no drawer, no update offer, no script failures, no session colors - so a scenario
+    /// looks the same whether it runs alone or after the others.
+    fn screenshot_reset(&mut self) -> Task<AppMessage> {
+        let main = self.windows.main_window();
+        let policy = self.escape_policy.clone();
+        if let Some(workspace) = self.windows.workspace_mut(main) {
+            let tracker = workspace.live_tracker().clone();
+            *workspace = Workspace::with_tracker(policy, tracker);
+        }
+        self.screenshot_tabs.clear();
+        self.trigger_failures = TriggerFailures::default();
+        self.screenshot_save_colors(fixture::plain_sessions());
+        let drawer = self.panels.close_drawer();
+        let idle = updates::Message::Event(transitus_update::UpdateEvent::StateChanged(
+            transitus_update::UpdateStatus::Idle { last_check: None },
+        ));
+        Task::batch([drawer, self.route(AppMessage::Updates(idle))])
+    }
+
+    /// Opens the fixture's terminal tabs in the main window, which [`screenshot_reset`] emptied.
     fn screenshot_open_tabs(&mut self, layout: fixture::Layout) {
         let main = self.windows.main_window();
         let policy = self.escape_policy.clone();
         let Some(workspace) = self.windows.workspace_mut(main) else {
             return;
         };
-        if workspace.tabs().count() > 0 {
-            return;
-        }
         let states = open_fixture_tabs(workspace, &policy, layout);
         self.screenshot_tabs.extend(states);
     }
@@ -295,22 +320,23 @@ impl App {
         offered
     }
 
-    /// Saves the colors of the `session-color` scenario on the fixture sessions, as the session
-    /// editor does; the tree and the open tabs pick them up from the store.
-    fn screenshot_save_colors(&self) {
+    /// Saves `sessions` (the fixture sessions with or without the colors of the `session-color`
+    /// scenario), as the session editor does; the tree and the open tabs pick them up from the
+    /// store.
+    fn screenshot_save_colors(&self, sessions: Vec<Session>) {
         let Some(dir) = self.sessions.data_dir() else {
             return;
         };
-        if let Err(err) = save_colors(dir) {
+        if let Err(err) = save_colors(dir, &sessions) {
             tracing::error!(error = %err, "the session colors could not be saved");
         }
     }
 }
 
-fn save_colors(dir: &Path) -> Result<(), String> {
+fn save_colors(dir: &Path, sessions: &[Session]) -> Result<(), String> {
     let store = TypedStore::<Session>::open(dir, 1).map_err(|err| err.to_string())?;
-    for session in fixture::colored_sessions() {
-        store.save(&session).map_err(|err| err.to_string())?;
+    for session in sessions {
+        store.save(session).map_err(|err| err.to_string())?;
     }
     Ok(())
 }
@@ -517,12 +543,129 @@ mod tests {
         }
 
         let dir = tempfile::tempdir().expect("tempdir");
-        save_colors(dir.path()).expect("saved");
+        save_colors(dir.path(), &fixture::colored_sessions()).expect("saved");
         let store = TypedStore::<Session>::open(dir.path(), 1).expect("store");
         for (id, accent) in fixture::COLORS {
             let loaded = store.load(id).expect("session");
             let loaded = loaded.value();
             assert_eq!(loaded.accent, Some(accent));
         }
+    }
+
+    #[test]
+    fn the_graphics_row_names_a_fictional_hardware_adapter() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.graphics = graphics_signals();
+
+        let line = app.graphics_in_use().expect("an adapter is named");
+
+        assert!(line.contains("Example Graphics Adapter"), "{line}");
+        assert!(!line.contains("software"), "{line}");
+    }
+
+    #[test]
+    fn plain_sessions_are_saved_without_the_colors_a_color_run_left() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        save_colors(dir.path(), &fixture::colored_sessions()).expect("colored");
+        save_colors(dir.path(), &fixture::plain_sessions()).expect("plain");
+
+        let store = TypedStore::<Session>::open(dir.path(), 1).expect("store");
+        for (id, _) in fixture::COLORS {
+            assert_eq!(store.load(id).expect("session").value().accent, None);
+        }
+    }
+
+    /// What a main-window capture shows of the state the scenarios share.
+    #[derive(Debug, PartialEq)]
+    struct SharedState {
+        titles: Vec<String>,
+        tiles: usize,
+        focused_tile_first: bool,
+        drawer: bool,
+        failures: usize,
+        update_pill: bool,
+    }
+
+    fn shared_state(app: &App, window: window::Id) -> SharedState {
+        let main = app.windows.main_window();
+        let workspace = app.windows.workspace(main).expect("main workspace");
+        let texts = crate::credential_origin::probe::texts(app.status_bar(window, true));
+        SharedState {
+            titles: workspace.tabs().map(|tab| tab.title().to_owned()).collect(),
+            tiles: workspace.tile_count(),
+            focused_tile_first: workspace.visible_tabs().next().is_some(),
+            drawer: app.panels.open_drawer_panel().is_some(),
+            failures: app.trigger_failures.unread(),
+            update_pill: texts.iter().any(|text| text.contains("1.4.0")),
+        }
+    }
+
+    fn app_with_update_fixture(dir: &tempfile::TempDir) -> App {
+        let mut app = app_in(dir, LockedFields::default());
+        let data = dir.path().join("update-data");
+        std::fs::create_dir_all(&data).expect("data dir");
+        std::fs::write(data.join("portable"), b"").expect("marker");
+        let paths = AppPaths::resolve_from(&data).expect("portable paths");
+        app.updates.attach_fixture(update_fixture(), &paths);
+        app
+    }
+
+    /// A plain run opens the scenarios one after the other in one app; each main-window
+    /// scenario must come out as it does in a run of its own.
+    #[test]
+    fn each_scenario_starts_from_a_defined_state_whatever_ran_before() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut sequence = app_with_update_fixture(&dir);
+        let mut seen = Vec::new();
+        for scenario in SCENARIOS {
+            let Ok((window, _)) = sequence.screenshot_open(scenario) else {
+                continue;
+            };
+            if window == sequence.windows.main_window() {
+                seen.push((scenario.name, shared_state(&sequence, window)));
+            }
+        }
+        assert!(seen.len() >= 6, "the main-window scenarios ran: {seen:?}");
+
+        for (name, state) in seen {
+            let alone_dir = tempfile::tempdir().expect("tempdir");
+            let mut alone = app_with_update_fixture(&alone_dir);
+            let scenario = SCENARIOS
+                .iter()
+                .find(|scenario| scenario.name == name)
+                .expect("scenario");
+            let (window, _) = alone.screenshot_open(scenario).expect(name);
+            assert_eq!(state, shared_state(&alone, window), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_scenarios_show_their_own_tiles_drawer_and_pills() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_update_fixture(&dir);
+        let by_name = |name: &str| {
+            SCENARIOS
+                .iter()
+                .find(|scenario| scenario.name == name)
+                .expect(name)
+        };
+        let mut state = |name: &str| {
+            let (window, _) = app.screenshot_open(by_name(name)).expect(name);
+            shared_state(&app, window)
+        };
+
+        let drawer = state("extensibility-drawer");
+        let tiled = state("main-tiled");
+        let pills = state("status-pills");
+        let color = state("session-color");
+
+        assert!(drawer.drawer && drawer.tiles == 1);
+        assert!(!tiled.drawer && tiled.tiles == 2, "{tiled:?}");
+        assert!(!pills.drawer && pills.tiles == 1 && pills.failures == 2 && pills.update_pill);
+        assert!(
+            !color.drawer && color.failures == 0 && !color.update_pill,
+            "{color:?}"
+        );
     }
 }

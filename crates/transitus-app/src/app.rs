@@ -454,6 +454,9 @@ impl App {
         #[cfg(feature = "screenshots")]
         {
             app.screenshots = screenshots;
+            if app.screenshots.is_some() {
+                app.graphics = dev_screenshots::graphics_signals();
+            }
         }
         if let Some(problem) = vault.problem {
             app.sessions.notify(strings::vault_open_failed(&problem));

@@ -1,6 +1,6 @@
 # Contributing to Transitus
 
-Audience: developers opening a merge request against this repository
+Audience: developers
 
 This page covers the commit message format this project enforces and how to set up the local git hook that checks it before a commit is even created; for the broader developer toolchain (build, test, lint, package), see [`docs/dev/`](docs/dev/)
 
@@ -53,12 +53,8 @@ lefthook install
 
 from the repository root - after that, a malformed commit message is rejected at commit time instead of only being caught later in CI
 
-This local hook is a convenience, not the enforcement mechanism: this GitLab instance's tier is not confirmed, and server-side push rules that could otherwise reject a bad commit message on the server are only available on paid tiers, so they are not relied on here - the `commit-lint:linux` CI job on the merge request pipeline is what actually gates a merge
+This local hook is a convenience, not the enforcement mechanism: server-side push rules, which could reject a bad commit message on the server, are a paid-tier GitLab feature and are not used - the `commit-lint:linux` CI job on the merge request pipeline is what actually gates a merge
 
-## Running the full quality pipeline locally
+## Checks before you push
 
-`cargo xtask ci` runs the same fmt-check, lint, test and deny stages as the merge request pipeline's lint, test and deny jobs, in the same order, stopping at the first failure:
-
-```bash
-cargo xtask ci
-```
+The checks to run before a push, the code conventions and the documentation rules are in [Contributing, developer guide](docs/dev/contributing.md)

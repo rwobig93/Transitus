@@ -1,6 +1,6 @@
 # Build, test and package
 
-Audience: developers who build Transitus from source, run its checks, or produce packages
+Audience: developers
 
 Transitus is a Cargo workspace. Everything repeatable - formatting, lint, tests, license checks, packaging, versioning - lives in `cargo xtask`, so a developer and the CI pipeline run the same code. [`scripts/xtask.sh`](../../scripts/xtask.sh) and [`scripts/xtask.ps1`](../../scripts/xtask.ps1) are thin wrappers around it
 
@@ -129,7 +129,7 @@ These are not part of `cargo xtask ci`. Each script documents its options in its
 | [`scripts/fuzz-docker.sh`](../../scripts/fuzz-docker.sh) | Builds, tests and runs the cargo-fuzz targets in the CI Rust container, for hosts without Linux, see [Fuzzing](../../fuzz/README.md) |
 | [`scripts/semgrep.sh`](../../scripts/semgrep.sh) | The Semgrep scan against its triaged baseline, see [CI security](ci-security.md) |
 | [`scripts/ci-lint.sh`](../../scripts/ci-lint.sh) | Validates the working tree's GitLab CI files with the project's CI lint API, which `glab ci lint` cannot do for unpushed changes under `ci/` |
-| [`scripts/mr-pipeline-watch.sh`](../../scripts/mr-pipeline-watch.sh), [`scripts/worktree-land.sh`](../../scripts/worktree-land.sh) | Orchestration helpers: wait for the pipeline of a merge request and list its failed jobs, and cherry-pick the commits of an agent worktree onto the current branch (a dry run without `--yes`) |
+| [`scripts/mr-pipeline-watch.sh`](../../scripts/mr-pipeline-watch.sh), [`scripts/worktree-land.sh`](../../scripts/worktree-land.sh) | Orchestration helpers: wait for the pipeline of a merge request and list its failed jobs, and cherry-pick the commits of a secondary worktree onto the current branch (a dry run without `--yes`) |
 
 To try the terminal widget without a connection, run the app with `TRANSITUS_DEV_TERMINAL_DEMO=1`. `TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1` opens a remote display demo panel
 
@@ -248,7 +248,7 @@ scripts/clean-storage.sh --apply --all-target # also `cargo clean` the whole tar
 | Object | Removed by default | Kept |
 | --- | --- | --- |
 | `target/*/incremental` | Yes | Everything else in `target/` unless `--all-target` |
-| Volumes `transitus-*` | Stale ones, such as a per-phase `transitus-p8-target` or a per-worktree `transitus-linux-target-<hash>` or `transitus-fuzz-target-<hash>` not used by a container, and the legacy shared `transitus-linux-target` and `transitus-fuzz-target` | The defaults the scripts use (the shared `transitus-linux-target-cargo`, `transitus-fuzz-cargo`, `transitus-fuzz-rustup`, `transitus-krb5-target`, `transitus-scp-target`, `transitus-sftp-target`) unless `--include-defaults`; volumes a container uses |
+| Volumes `transitus-*` | Stale ones, such as a per-worktree `transitus-linux-target-<hash>` or `transitus-fuzz-target-<hash>` not used by a container, and the legacy shared `transitus-linux-target` and `transitus-fuzz-target` | The defaults the scripts use (the shared `transitus-linux-target-cargo`, `transitus-fuzz-cargo`, `transitus-fuzz-rustup`, `transitus-krb5-target`, `transitus-scp-target`, `transitus-sftp-target`) unless `--include-defaults`; volumes a container uses |
 | Images `transitus-*:*` and `registry.gitlab.wobig.tech/applications/transitus/*` | Local `:local`, `:flake` and `-perf` tags and unpinned registry tags | Images pinned by digest in `.gitlab-ci.yml` or `ci/*.yml`; images a container uses |
 | Docker build cache | Yes | Left alone with `--only` |
 

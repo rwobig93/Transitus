@@ -21,6 +21,7 @@ mod gateway;
 mod profiles;
 mod retry;
 mod tunnel;
+mod webauthn;
 
 const STORE_BACKUPS: usize = 5;
 

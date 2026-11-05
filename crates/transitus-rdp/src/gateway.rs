@@ -30,7 +30,8 @@
 //! # Limits
 //!
 //! The gateway's device redirection flags turn the clipboard and the shared folder off for that
-//! connection ([`GatewayLimits`]); smart cards stay, as RD Gateway never includes them. The
+//! connection ([`GatewayLimits`]); "disable all" also turns WebAuthn redirection off. Smart cards
+//! stay, as RD Gateway never includes them. The
 //! gateway's idle timeout is not enforced. `ironrdp-mstsgu` still asserts on some gateway
 //! packets: the connect runs on a task of its own and the established tunnel on the library's
 //! task, so a malformed packet fails the connect or ends the stream, never the session thread.
@@ -180,6 +181,8 @@ impl GatewayCredentials {
 pub struct GatewayLimits {
     pub clipboard_off: bool,
     pub drive_off: bool,
+    /// WebAuthn redirection: only "disable all device redirection" turns it off.
+    pub webauthn_off: bool,
 }
 
 impl GatewayLimits {
@@ -193,6 +196,7 @@ impl GatewayLimits {
             return Self {
                 clipboard_off: true,
                 drive_off: true,
+                webauthn_off: true,
             };
         }
         if flags & REDIR_ENABLE_ALL != 0 {
@@ -201,12 +205,13 @@ impl GatewayLimits {
         Self {
             clipboard_off: flags & REDIR_DISABLE_CLIPBOARD != 0,
             drive_off: flags & REDIR_DISABLE_DRIVE != 0,
+            webauthn_off: false,
         }
     }
 
     /// Whether anything is turned off.
     pub fn any(self) -> bool {
-        self.clipboard_off || self.drive_off
+        self.clipboard_off || self.drive_off || self.webauthn_off
     }
 }
 

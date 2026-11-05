@@ -5302,6 +5302,59 @@ pub const EDITOR_RDP_SMARTCARD_WARNING: &str = "The server can use the card in t
 pub const RDP_SMARTCARD_SHARED_WARNING: &str = "A local smart card reader is redirected: the \
      server can use the card in it.";
 
+// --- RDP WebAuthn redirection ---
+
+pub const RDP_WEBAUTHN_ALLOW_TITLE: &str = "Allow a security key request?";
+pub const RDP_WEBAUTHN_ALLOW: &str = "Allow";
+pub const RDP_WEBAUTHN_DENY: &str = "Deny";
+pub const RDP_WEBAUTHN_PIN_TITLE: &str = "Security key PIN";
+pub const RDP_WEBAUTHN_PIN_PLACEHOLDER: &str = "PIN";
+pub const RDP_WEBAUTHN_PIN_SUBMIT: &str = "Continue";
+pub const RDP_WEBAUTHN_UNAVAILABLE_WARNING: &str = "WebAuthn redirection is on for this session, but this computer cannot use a security key \
+     for it";
+pub const RDP_WEBAUTHN_UNSUPPORTED_WARNING: &str =
+    "The server sent a security key request that this Windows version cannot answer";
+pub const RDP_GATEWAY_WEBAUTHN_OFF_WARNING: &str =
+    "The RD Gateway turned off security key redirection for this connection";
+
+pub fn rdp_webauthn_allow_intro(session: &str, host: &str) -> String {
+    format!("The session {session} on {host} asks to use a security key or Windows Hello here")
+}
+
+pub fn rdp_webauthn_site(rp_id: &str) -> String {
+    format!("Website: {rp_id}")
+}
+
+pub fn rdp_webauthn_operation(register: bool) -> &'static str {
+    if register {
+        "Request: register a new passkey"
+    } else {
+        "Request: sign in"
+    }
+}
+
+pub fn rdp_webauthn_allow_timeout(seconds: u64) -> String {
+    format!("No answer within {seconds} seconds counts as Deny")
+}
+
+pub fn rdp_webauthn_pin_intro(rp_id: &str, retries: u32) -> String {
+    format!(
+        "Enter the PIN of your security key for {rp_id}. {retries} attempts left before it locks"
+    )
+}
+
+pub fn rdp_webauthn_status(rp_id: &str) -> String {
+    format!("Security key requested by {rp_id}")
+}
+
+pub fn rdp_webauthn_touch_status(rp_id: &str) -> String {
+    format!("Touch your security key for {rp_id}")
+}
+
+pub fn rdp_webauthn_site_blocked(rp_id: &str) -> String {
+    format!("Blocked a sign-in request for {rp_id}: your administrator does not allow this site")
+}
+
 /// A stored reader that is not attached now.
 pub fn editor_rdp_smartcard_missing(reader: &str) -> String {
     format!("{reader} (not attached)")

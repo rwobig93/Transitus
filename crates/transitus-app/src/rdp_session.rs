@@ -55,6 +55,7 @@ pub mod monitor_picker;
 pub mod prompt;
 pub mod retry;
 pub mod tab;
+pub mod webauthn;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -73,7 +74,9 @@ use transitus_core::model::{
     ProxyChoice, RdpBarPosition, RdpChannelGate, RdpChannelSettings, RdpMonitorChoice, RdpSecurity,
     RdpSettings, RemoteDesktopUiSettings, Session, SessionId,
 };
-use transitus_core::settings::{EffectiveSettings, LockedFields, ProxyMode, Tightened};
+use transitus_core::settings::{
+    EffectiveSettings, LockedFields, ProxyMode, SiteAllowlist, Tightened,
+};
 use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_display::{
     ClipboardError, DesktopSurfaces, DisplayRequest, KeyCombo, KeyboardLayout, Monitor,
@@ -93,6 +96,10 @@ use self::monitor_picker::{MonitorPicker, MonitorSetup};
 use self::prompt::{AccountRequest, GatewayAsk, Outcome, PromptQueue, TrustAsk, TrustReply};
 use self::retry::{Retargeted, SavedRetry};
 use self::tab::{RdpTab, SharedSnapshot, Snapshot, TabAction};
+use self::webauthn::{
+    AppWebAuthnPrompter, BackendSource, PolicySiteFilter, WebAuthnAsk, WebAuthnStatus,
+    WebAuthnWiring,
+};
 use crate::credential_origin::{InheritedCredentialPolicy, InheritedUse, Transport};
 use crate::dialogs;
 use crate::dialogs::home::DialogOwner;
@@ -471,6 +478,8 @@ pub enum Message {
     StartDue { tab: TabId, generation: u64 },
     /// A session asks about an untrusted server certificate.
     Trust(TrustAsk),
+    /// A session thread asks about, or reports, a WebAuthn ceremony.
+    WebAuthn(WebAuthnAsk),
     /// The dialogs.
     Prompt(prompt::Message),
     /// A connect whose credential needs no dialog.
@@ -605,6 +614,8 @@ struct Entry {
     keyboard_layout: u32,
     /// Clipboard and shared folder (7-4), set when the session starts.
     channels: TabChannels,
+    /// The ceremony in progress and the sites the administrator's list refused.
+    webauthn: WebAuthnStatus,
     /// The gates a policy change made stricter while this session held what they forbid; shown
     /// as warnings until the next connect, which resolves the policy again.
     tightened: Vec<Tightened>,
@@ -634,6 +645,14 @@ pub struct RdpSessions {
     gateway_trust: Option<Arc<CertificateTrust>>,
     trust_asks: mpsc::UnboundedSender<TrustAsk>,
     asks: Option<mpsc::UnboundedReceiver<TrustAsk>>,
+    /// WebAuthn questions and reports of the session threads, and their receiver until the
+    /// prompt task takes it.
+    webauthn_asks: mpsc::UnboundedSender<WebAuthnAsk>,
+    webauthn_rx: Option<mpsc::UnboundedReceiver<WebAuthnAsk>>,
+    /// Finds the platform's authenticator access (tests replace it).
+    webauthn_backend: BackendSource,
+    /// The administrator's WebAuthn site list as of the latest connect.
+    sites: Option<SiteAllowlist>,
     /// The buttons of the tab bodies, and their receiver until the prompt task takes it.
     tab_actions: mpsc::UnboundedSender<(TabId, TabAction)>,
     tab_action_rx: Option<mpsc::UnboundedReceiver<(TabId, TabAction)>>,
@@ -673,6 +692,7 @@ impl fmt::Debug for RdpSessions {
 impl Default for RdpSessions {
     fn default() -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
+        let (webauthn_asks, webauthn_rx) = mpsc::unbounded_channel();
         let (tab_actions, tab_action_rx) = mpsc::unbounded_channel();
         Self {
             data_dir: None,
@@ -681,6 +701,10 @@ impl Default for RdpSessions {
             gateway_trust: None,
             trust_asks: tx,
             asks: Some(rx),
+            webauthn_asks,
+            webauthn_rx: Some(webauthn_rx),
+            webauthn_backend: transitus_rdp::channels::webauthn::platform_backend,
+            sites: None,
             tab_actions,
             tab_action_rx: Some(tab_action_rx),
             prompts: PromptQueue::default(),
@@ -753,11 +777,15 @@ impl RdpSessions {
             .asks
             .take()
             .map(|rx| Task::run(stream(rx), Message::Trust));
+        let webauthn = self
+            .webauthn_rx
+            .take()
+            .map(|rx| Task::run(stream(rx), Message::WebAuthn));
         let tabs = self
             .tab_action_rx
             .take()
             .map(|rx| Task::run(stream(rx), |(tab, action)| Message::Tab(tab, action)));
-        Task::batch(asks.into_iter().chain(tabs))
+        Task::batch(asks.into_iter().chain(webauthn).chain(tabs))
     }
 
     /// Whether a prompt dialog is waiting.
@@ -821,6 +849,7 @@ impl RdpSessions {
     /// Keeps the settings a connect reads, as of this connect.
     fn remember_policy(&mut self, effective: &EffectiveSettings, locked: &LockedFields) {
         self.gate = effective.rdp_channels;
+        self.sites.clone_from(&effective.rdp_webauthn_sites);
         self.proxy.clone_from(&effective.proxy);
         self.locked_proxy = locked.proxy;
     }
@@ -835,6 +864,7 @@ impl RdpSessions {
             return None;
         }
         self.gate = effective.rdp_channels;
+        self.sites.clone_from(&effective.rdp_webauthn_sites);
         self.proxy.clone_from(&effective.proxy);
         let target = self.quick_target(request, request.port_typed, &effective.proxy)?;
         Some(self.ask_account(target, None, false))
@@ -1191,6 +1221,7 @@ impl RdpSessions {
         }
         let generation = entry.generation;
         let known_size = entry.request.is_some() || entry.monitors.is_some();
+        self.prompts.end_webauthn(tab);
         self.entries.insert(tab, entry);
         let started = if known_size {
             self.start(tab, windows)
@@ -1240,6 +1271,9 @@ impl RdpSessions {
             self.prompts.notice(notice);
         }
         let retry = self.saved_retry(tab, settings);
+        let webauthn_backend = self.webauthn_backend;
+        let sites = self.sites.clone();
+        let webauthn_asks = self.webauthn_asks.clone();
         let Some(entry) = self.entries.get_mut(&tab) else {
             return Effects::none();
         };
@@ -1278,7 +1312,30 @@ impl RdpSessions {
             .as_ref()
             .map(|setup| MultiMonitor::new(setup.layout.clone(), setup.span));
         config.channels = channel_config;
+        let mut channels = channels;
+        channels.redirect_webauthn(
+            &mut config.channels,
+            WebAuthnWiring {
+                backend: webauthn_backend,
+                prompter: Arc::new(AppWebAuthnPrompter::new(
+                    webauthn_asks.clone(),
+                    tab,
+                    entry.generation,
+                    target.title.clone(),
+                )),
+                remote_host: target.host.clone(),
+                sites: sites.map(|sites| {
+                    Arc::new(PolicySiteFilter::new(
+                        sites,
+                        webauthn_asks,
+                        tab,
+                        entry.generation,
+                    )) as Arc<dyn transitus_rdp::channels::webauthn::SiteFilter>
+                }),
+            },
+        );
         entry.channels = channels;
+        entry.webauthn = WebAuthnStatus::default();
         entry.tightened.clear();
         // The gateway account goes into the leg the session (and its reconnects) dials with.
         let gateway_account = entry.gateway_account.take();
@@ -1581,6 +1638,9 @@ impl RdpSessions {
     /// Forgets the tab's session: its thread and connection end now.
     pub fn close(&mut self, tab: TabId) {
         self.entries.remove(&tab);
+        // Its session is gone: questions it waits on are answered as denied or cancelled.
+        self.prompts.end_webauthn(tab);
+        self.prompts.prune();
     }
 
     // ---- Updates ----
@@ -1595,7 +1655,10 @@ impl RdpSessions {
                 // A session that gave up on its certificate question (timeout) takes the
                 // dialog down with it.
                 self.prompts.prune();
-                self.on_event(tab, generation, event, windows)
+                let effects = self.on_event(tab, generation, event, windows);
+                // A ceremony that ended takes its questions down with it.
+                self.prompts.prune();
+                effects
             }
             Message::Ended { tab, generation } => {
                 self.prompts.prune();
@@ -1605,7 +1668,9 @@ impl RdpSessions {
                 entry.connection.pump_ended();
                 entry.session = None;
                 entry.channels.release(None);
+                entry.webauthn.finished();
                 entry.sync_chrome(tab);
+                self.prompts.end_webauthn(tab);
                 Effects {
                     task: Task::none(),
                     windows: self.close_monitor_windows(tab, windows),
@@ -1623,6 +1688,7 @@ impl RdpSessions {
                 self.prompts.ask_trust(ask);
                 Effects::task(focus_input())
             }
+            Message::WebAuthn(ask) => self.on_webauthn(ask),
             Message::Connect(direct) => {
                 let DirectConnect {
                     request,
@@ -1712,6 +1778,58 @@ impl RdpSessions {
                 Effects::none()
             }
         }
+    }
+
+    /// A question or report of a tab's WebAuthn ceremony.
+    fn on_webauthn(&mut self, ask: WebAuthnAsk) -> Effects {
+        match ask {
+            WebAuthnAsk::Allow(ask) => {
+                if !self.entries.contains_key(&ask.tab) {
+                    ask.reply.send(false);
+                    return Effects::none();
+                }
+                self.prompts.ask_webauthn(ask);
+                return Effects::task(focus_input());
+            }
+            WebAuthnAsk::Pin(ask) => {
+                if !self.entries.contains_key(&ask.tab) {
+                    ask.reply.send(None);
+                    return Effects::none();
+                }
+                self.prompts.ask_webauthn_pin(ask);
+                return Effects::task(focus_input());
+            }
+            WebAuthnAsk::Touch {
+                tab,
+                generation,
+                rp_id,
+                ..
+            } => {
+                if let Some(entry) = self.current(tab, generation) {
+                    entry.webauthn.touch(&rp_id);
+                    entry.sync_chrome(tab);
+                }
+            }
+            WebAuthnAsk::Done { tab, generation } => {
+                if let Some(entry) = self.current(tab, generation) {
+                    entry.webauthn.finished();
+                    entry.sync_chrome(tab);
+                }
+                self.prompts.end_webauthn_pin(tab);
+            }
+            WebAuthnAsk::Refused {
+                tab,
+                generation,
+                rp_id,
+            } => {
+                if let Some(entry) = self.current(tab, generation)
+                    && entry.webauthn.refused(&rp_id)
+                {
+                    entry.sync_chrome(tab);
+                }
+            }
+        }
+        Effects::none()
     }
 
     /// The entry of `tab` if `generation` is its current session.
@@ -1838,10 +1956,18 @@ impl RdpSessions {
                     return Effects::task(entry.channels.offered(session, tab, generation));
                 }
             }
-            // WebAuthn is not offered to servers yet, so no ceremony reports a status.
-            RdpEvent::WebAuthnRequested { .. }
-            | RdpEvent::WebAuthnFinished
-            | RdpEvent::WebAuthnUnsupported => {}
+            RdpEvent::WebAuthnRequested { rp_id, .. } => {
+                entry.webauthn.requested(&rp_id);
+                entry.sync_chrome(tab);
+            }
+            RdpEvent::WebAuthnFinished => {
+                entry.webauthn.finished();
+                entry.sync_chrome(tab);
+            }
+            RdpEvent::WebAuthnUnsupported => {
+                entry.channels.note_webauthn_unsupported();
+                entry.sync_chrome(tab);
+            }
         }
         Effects::none()
     }
@@ -1856,6 +1982,7 @@ impl RdpSessions {
         windows: &mut WindowModes,
     ) -> Effects {
         self.gate = effective.rdp_channels;
+        self.sites.clone_from(&effective.rdp_webauthn_sites);
         match event {
             workspace::Event::RemoteDisplay { tab, event } => self.on_display(tab, event, windows),
             workspace::Event::TabClosed { tab, .. } => {
@@ -2126,6 +2253,7 @@ impl Entry {
             group: None,
             keyboard_layout,
             channels: TabChannels::default(),
+            webauthn: WebAuthnStatus::default(),
             tightened: Vec::new(),
             first_frame: false,
             auth_failed: false,
@@ -2226,6 +2354,13 @@ impl Entry {
         if let Some((width, height, scale)) = self.desktop {
             parts.push(strings::rdp_desktop(width, height, scale));
         }
+        if let Some((rp_id, touch)) = self.webauthn.current() {
+            parts.push(if touch {
+                strings::rdp_webauthn_touch_status(rp_id)
+            } else {
+                strings::rdp_webauthn_status(rp_id)
+            });
+        }
         if let Some(setup) = &self.monitors {
             parts.push(strings::rdp_on_monitors(setup.layout.len(), setup.span));
         }
@@ -2278,6 +2413,21 @@ impl Entry {
         if limited.drive_off {
             warnings.push(Cow::Borrowed(strings::RDP_GATEWAY_DRIVE_OFF_WARNING));
         }
+        if limited.webauthn_off {
+            warnings.push(Cow::Borrowed(strings::RDP_GATEWAY_WEBAUTHN_OFF_WARNING));
+        }
+        if self.channels.webauthn_unavailable() {
+            warnings.push(Cow::Borrowed(strings::RDP_WEBAUTHN_UNAVAILABLE_WARNING));
+        }
+        if self.channels.webauthn_unsupported() {
+            warnings.push(Cow::Borrowed(strings::RDP_WEBAUTHN_UNSUPPORTED_WARNING));
+        }
+        warnings.extend(
+            self.webauthn
+                .blocked()
+                .iter()
+                .map(|rp_id| Cow::Owned(strings::rdp_webauthn_site_blocked(rp_id))),
+        );
         warnings.extend(
             self.tightened
                 .iter()

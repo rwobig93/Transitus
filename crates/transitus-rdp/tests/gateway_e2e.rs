@@ -241,6 +241,7 @@ async fn the_gateways_redirection_flags_reach_the_connection() {
     let off = |clipboard_off, drive_off| GatewayLimits {
         clipboard_off,
         drive_off,
+        webauthn_off: clipboard_off && drive_off,
     };
     for (flags, limits) in [
         (REDIR_DISABLE_CLIPBOARD, off(true, false)),
@@ -637,6 +638,7 @@ async fn gateway_e2e_a_gateway_that_disables_the_clipboard_leaves_the_channel_of
         Some(GatewayLimits {
             clipboard_off: true,
             drive_off: false,
+            ..GatewayLimits::default()
         })
     );
     // With the channel attached the answer would be NotReady or an offer taken.

@@ -21,7 +21,11 @@
 //!   keeps its reader too.
 //! - **RD Gateway limits:** a gateway may turn the clipboard and the shared folder off for its
 //!   connection ([`TabChannels::limit`]); they stay off for the tab's session, with a standing
-//!   warning each. Smart cards are never turned off.
+//!   warning each. A gateway that disables all device redirection also turns WebAuthn off. Smart
+//!   cards are never turned off.
+//! - **WebAuthn ([`TabChannels::redirect_webauthn`]):** off by default; the server's browser
+//!   signs in with a local authenticator after the Allow question, unless the user turned it off
+//!   and no policy forces it.
 //!
 //! Directions that are off are refused again by `transitus_rdp` itself. Clipboard text is never
 //! logged.
@@ -35,9 +39,12 @@ use transitus_core::settings::Tightened;
 use transitus_display::{
     ClipboardBridge, ClipboardContent, ClipboardError, KeyEvent, RemoteInputEvent, Scancode,
 };
-use transitus_rdp::{ChannelConfig, DriveShare, GatewayLimits, RdpSession, SmartCardShare};
+use transitus_rdp::{
+    ChannelConfig, DriveShare, GatewayLimits, RdpSession, SmartCardShare, WebAuthnRedirect,
+};
 
 use super::Message;
+use super::webauthn::WebAuthnWiring;
 use crate::strings;
 use crate::workspace::TabId;
 
@@ -56,6 +63,14 @@ pub struct TabChannels {
     smartcard: bool,
     /// 7-12: the session turns NLA off to sign in with the card.
     card_sign_in: bool,
+    /// WebAuthn requests of the server go to a local authenticator.
+    webauthn: bool,
+    /// Every WebAuthn request asks the user first.
+    webauthn_prompt: bool,
+    /// The session asked for WebAuthn but this computer has no authenticator access for it.
+    webauthn_unavailable: bool,
+    /// The server sent requests this computer cannot answer.
+    webauthn_unsupported: bool,
     /// What an RD Gateway turned off that the session would have shared.
     gateway_off: GatewayLimits,
     bridge: ClipboardBridge,
@@ -239,6 +254,8 @@ impl TabChannels {
             card_sign_in: smartcard
                 .as_ref()
                 .is_some_and(SmartCardShare::signs_in_without_nla),
+            webauthn: allowed.webauthn,
+            webauthn_prompt: allowed.webauthn_prompt,
             ..Self::default()
         };
         let config = ChannelConfig {
@@ -248,6 +265,48 @@ impl TabChannels {
             webauthn: None,
         };
         (config, channels, notice)
+    }
+
+    /// Registers WebAuthn redirection in `config` when the session has it on: the platform's
+    /// authenticator access, the Allow question when it is on, and the administrator's site
+    /// list. Without an authenticator on this computer redirection stays off (a standing
+    /// warning). A session with WebAuthn off never asks for the backend.
+    pub fn redirect_webauthn(&mut self, config: &mut ChannelConfig, wiring: WebAuthnWiring) {
+        if !self.webauthn {
+            return;
+        }
+        let Some(backend) = (wiring.backend)() else {
+            self.webauthn = false;
+            self.webauthn_unavailable = true;
+            return;
+        };
+        let mut redirect = WebAuthnRedirect::new(backend, wiring.prompter, wiring.remote_host)
+            .with_prompt(self.webauthn_prompt);
+        if let Some(sites) = wiring.sites {
+            redirect = redirect.with_site_filter(sites);
+        }
+        config.webauthn = Some(redirect);
+    }
+
+    /// Whether the server's WebAuthn requests go to a local authenticator.
+    #[cfg(test)]
+    pub fn redirects_webauthn(&self) -> bool {
+        self.webauthn
+    }
+
+    /// Whether the session wanted WebAuthn but this computer cannot provide it.
+    pub fn webauthn_unavailable(&self) -> bool {
+        self.webauthn_unavailable
+    }
+
+    /// The server sent WebAuthn requests this computer cannot answer.
+    pub fn note_webauthn_unsupported(&mut self) {
+        self.webauthn_unsupported = true;
+    }
+
+    /// Whether the server sent WebAuthn requests this computer cannot answer.
+    pub fn webauthn_unsupported(&self) -> bool {
+        self.webauthn_unsupported
     }
 
     /// Whether a local folder is shared (a standing warning).
@@ -286,6 +345,10 @@ impl TabChannels {
             self.drive_read_only = false;
             self.gateway_off.drive_off = true;
         }
+        if limits.webauthn_off && self.webauthn {
+            self.webauthn = false;
+            self.gateway_off.webauthn_off = true;
+        }
     }
 
     /// What an RD Gateway turned off that this session would have shared (standing warnings).
@@ -300,6 +363,8 @@ impl TabChannels {
             Tightened::RdpDrive => self.drive,
             Tightened::RdpSmartCard => self.smartcard,
             Tightened::RdpSmartCardSignIn => self.card_sign_in,
+            Tightened::RdpWebAuthn | Tightened::RdpWebAuthnSites => self.webauthn,
+            Tightened::RdpWebAuthnPrompt => self.webauthn && !self.webauthn_prompt,
             _ => false,
         }
     }

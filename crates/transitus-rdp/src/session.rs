@@ -771,7 +771,9 @@ impl Attempt for RdpDriver {
                 ready.store(true, Ordering::Release);
                 Ok(Vec::new())
             })),
-            self.webauthn.as_ref(),
+            self.webauthn
+                .as_ref()
+                .filter(|_| !gateway_limits.is_some_and(|limits| limits.webauthn_off)),
         );
         let mut connector = target.connector(
             ClientConnector::new(

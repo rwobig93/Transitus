@@ -526,6 +526,7 @@ mod tests {
         let limited = GatewayLimits {
             clipboard_off: true,
             drive_off: true,
+            ..GatewayLimits::default()
         };
         assert_eq!(
             offered(&mut channels, limited),

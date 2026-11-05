@@ -3697,6 +3697,15 @@ pub fn trigger_failures_pill(count: usize) -> String {
     }
 }
 pub const TRIGGER_FAILURES_TIP: &str = "Automatic script runs failed. Click to review";
+pub const TRIGGER_FAILURES_TITLE: &str = "Failed automatic runs";
+pub const TRIGGER_FAILURES_EMPTY: &str = "No failed automatic runs";
+pub const TRIGGER_FAILURES_RUN_GONE: &str = "Run no longer available";
+pub const TRIGGER_FAILURES_CLOSE: &str = "Close";
+
+/// The title of the failed automatic runs window.
+pub fn trigger_failures_window_title() -> String {
+    format!("{TRIGGER_FAILURES_TITLE} - {APP_NAME}")
+}
 pub const SESSION_WARNINGS_TITLE: &str = "Warnings for this session";
 pub const SESSION_WARNINGS_CLOSE: &str = "Close";
 /// The title of the warnings window of the tab titled `tab`.
@@ -6051,6 +6060,7 @@ pub const WINDOW_SESSION_WARNINGS: &str = "Session warnings";
 pub const WINDOW_LOG_FORMAT_HELP: &str = "Log file name help";
 pub const WINDOW_KEYMAPS: &str = "Keyboard shortcuts";
 pub const WINDOW_SEND_OPTIONS: &str = "Send text options";
+pub const WINDOW_TRIGGER_FAILURES: &str = "Failed automatic runs";
 
 pub fn window_memory_label(not_remembered: usize) -> String {
     match not_remembered {

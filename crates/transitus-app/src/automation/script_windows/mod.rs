@@ -20,6 +20,7 @@ use super::panel::{RunId, ScriptsPanel};
 use crate::strings;
 
 pub mod draft;
+pub mod failures;
 pub mod properties;
 pub mod run;
 pub mod secrets;

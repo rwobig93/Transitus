@@ -155,6 +155,9 @@ pub enum WindowRole {
     /// (`dialogs::profile_editors::send_options`); at most one is open. The OS or the title bar
     /// closes it directly.
     SendOptions,
+    /// The failed automatic script runs (`automation::script_windows::failures`); at most one is
+    /// open. The OS or the title bar closes it directly.
+    TriggerFailures,
 }
 
 impl WindowRole {
@@ -183,6 +186,7 @@ impl WindowRole {
             Self::LogFormatHelp => Some(ChildKind::LogFormatHelp),
             Self::Keymaps => Some(ChildKind::Keymaps),
             Self::SendOptions => Some(ChildKind::SendOptions),
+            Self::TriggerFailures => Some(ChildKind::TriggerFailures),
             Self::Main | Self::Workspace | Self::RemoteMonitor => None,
         }
     }
@@ -1503,6 +1507,7 @@ mod tests {
             WindowRole::LogFormatHelp,
             WindowRole::Keymaps,
             WindowRole::SendOptions,
+            WindowRole::TriggerFailures,
         ];
         for role in titled {
             assert!(

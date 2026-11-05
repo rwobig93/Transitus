@@ -267,6 +267,8 @@ pub enum Message {
     SessionWarnings(window::Id, session_warnings::Message),
     /// The content of the session log file name help window.
     LogFormatHelp(window::Id, log_format_help::Message),
+    /// The content of the failed automatic runs window.
+    TriggerFailures(window::Id, script_windows::failures::Message),
     /// The View menu entry: opens the keyboard shortcuts window, or closes it when it is open.
     ToggleKeymaps,
     /// The content of the keyboard shortcuts window.
@@ -1370,6 +1372,19 @@ impl App {
             }
             Message::SendOptions(window, send_options::Message::Close) => {
                 if self.windows.role(window) == Some(WindowRole::SendOptions) {
+                    return self.windows.close_window(window).map(Message::Windows);
+                }
+                return Task::none();
+            }
+            Message::TriggerFailures(_, script_windows::failures::Message::OpenRun(run)) => {
+                return self.open_script_run(run);
+            }
+            Message::TriggerFailures(
+                _,
+                script_windows::failures::Message::OpenProperties(script),
+            ) => return self.open_script_properties(script),
+            Message::TriggerFailures(window, script_windows::failures::Message::Close) => {
+                if self.windows.role(window) == Some(WindowRole::TriggerFailures) {
                     return self.windows.close_window(window).map(Message::Windows);
                 }
                 return Task::none();
@@ -2717,6 +2732,17 @@ impl App {
                 ChildWindows::frame(slim, shown)
             }
             // The window's own keys keep Tab inside it.
+            Some(WindowRole::TriggerFailures) => {
+                let rows =
+                    script_windows::failures::FailuresWindow::rows(&self.trigger_failures, |run| {
+                        self.scripts_panel()
+                            .is_some_and(|panel| panel.run(run).is_some())
+                    });
+                let shown = script_windows::failures::FailuresWindow::view(&rows)
+                    .map(move |message| Message::TriggerFailures(window, message));
+                ChildWindows::frame(slim, shown)
+            }
+            // The window's own keys keep Tab inside it.
             Some(WindowRole::LogFormatHelp) => {
                 let help = LogFormatHelp::view()
                     .map(move |message| Message::LogFormatHelp(window, message));
@@ -2864,7 +2890,10 @@ impl App {
 
     /// Opens the window that lists the failed automatic runs, or brings it forward.
     fn open_trigger_failures(&mut self) -> Task<Message> {
-        Task::none()
+        if let Some(window) = self.open_window_of(WindowRole::TriggerFailures) {
+            return self.windows.focus_window(window).map(Message::Windows);
+        }
+        self.open_child(ChildKind::TriggerFailures).1
     }
 
     /// The status bar content of `window`: the panels notice when `notice` (the main window
@@ -8484,6 +8513,89 @@ mod tests {
             app.open_script_run_keeping_focus(RunId(99)).units() == 0
                 && script_windows_of(&app, role) == windows,
             "a run the panel does not list opens nothing"
+        );
+    }
+
+    fn trigger_failure_windows(app: &App) -> Vec<window::Id> {
+        script_windows_of(app, WindowRole::TriggerFailures)
+    }
+
+    #[test]
+    fn the_failures_pill_opens_one_failures_window_and_asking_again_only_focuses_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.record_trigger_failures(Some(triggered_failure(1)));
+        assert!(trigger_failure_windows(&app).is_empty());
+
+        let opened = app.update(Message::TriggerFailuresPillClicked);
+        let windows = trigger_failure_windows(&app);
+        assert_eq!(windows.len(), 1);
+        assert!(opened.units() > 0, "a window is requested");
+        assert_eq!(app.trigger_failures.unread(), 0, "the click reads them");
+        assert_eq!(
+            app.title(windows[0]),
+            strings::trigger_failures_window_title()
+        );
+        drop(app.view(windows[0]));
+        assert!(!app.modal_open(), "a window, not a modal");
+
+        app.record_trigger_failures(Some(triggered_failure(2)));
+        let again = app.update(Message::TriggerFailuresPillClicked);
+        assert_eq!(trigger_failure_windows(&app), windows, "no second window");
+        assert_eq!(again.units(), 1, "the open one is focused");
+
+        let _ = app.update(Message::TriggerFailures(
+            windows[0],
+            script_windows::failures::Message::Close,
+        ));
+        assert!(closing(&app, windows[0]));
+    }
+
+    #[test]
+    fn an_entry_opens_the_window_of_its_own_run_and_a_run_that_is_gone_opens_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let run = with_script_and_run(&mut app);
+        app.record_trigger_failures(Some(triggered_failure(99)));
+        app.record_trigger_failures(Some(triggered_failure(run.0)));
+        let _ = app.update(Message::TriggerFailuresPillClicked);
+        let window = trigger_failure_windows(&app)[0];
+
+        let rows = script_windows::failures::FailuresWindow::rows(&app.trigger_failures, |id| {
+            app.scripts_panel()
+                .is_some_and(|panel| panel.run(id).is_some())
+        });
+        let targets: Vec<_> = rows.iter().map(|row| row.target.clone()).collect();
+        assert_eq!(
+            targets,
+            [
+                script_windows::failures::Target::Run(run),
+                script_windows::failures::Target::RunGone
+            ],
+            "newest first"
+        );
+
+        let _ = app.update(Message::TriggerFailures(
+            window,
+            script_windows::failures::Message::OpenRun(run),
+        ));
+        let opened = script_windows_of(&app, WindowRole::ScriptRun);
+        assert_eq!(opened.len(), 1, "the entry's run");
+        assert_eq!(app.title(opened[0]), strings::script_run_title(3, "a.lua"));
+        assert_eq!(
+            trigger_failure_windows(&app),
+            [window],
+            "the failures window stays"
+        );
+
+        let _ = app.update(Message::TriggerFailures(
+            window,
+            script_windows::failures::Message::OpenRun(RunId(99)),
+        ));
+        assert_eq!(
+            script_windows_of(&app, WindowRole::ScriptRun),
+            opened,
+            "a run the history lost opens nothing"
         );
     }
 

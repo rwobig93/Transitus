@@ -406,7 +406,7 @@ mod tests {
 
     impl ThemedButtonGuard {
         /// The source files in which every button must be themed.
-        const FILES: [(&'static str, &'static str); 14] = [
+        const FILES: [(&'static str, &'static str); 15] = [
             (
                 "profile_editors/shell.rs",
                 include_str!("../../dialogs/profile_editors/shell.rs"),
@@ -462,6 +462,10 @@ mod tests {
             (
                 "automation/prompt/field.rs",
                 include_str!("../../automation/prompt/field.rs"),
+            ),
+            (
+                "automation/script_windows/failures.rs",
+                include_str!("../../automation/script_windows/failures.rs"),
             ),
         ];
 

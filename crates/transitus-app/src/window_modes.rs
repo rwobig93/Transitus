@@ -1144,7 +1144,8 @@ impl WindowModes {
             | WindowRole::SessionWarnings
             | WindowRole::LogFormatHelp
             | WindowRole::Keymaps
-            | WindowRole::SendOptions => {
+            | WindowRole::SendOptions
+            | WindowRole::TriggerFailures => {
                 self.children.remember(&closed);
                 Task::none()
             }
@@ -1264,6 +1265,7 @@ impl WindowModes {
             Some(WindowRole::LogFormatHelp) => strings::log_format_help_window_title(),
             Some(WindowRole::Keymaps) => strings::keymaps_window_title(),
             Some(WindowRole::SendOptions) => strings::send_options_window_title(),
+            Some(WindowRole::TriggerFailures) => strings::trigger_failures_window_title(),
             Some(WindowRole::Main) | None => main_window_title(),
         }
     }

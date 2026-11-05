@@ -8,11 +8,6 @@
 //! - [`TriggerHub`] ties them to the user's trigger settings and queues the runs that are due
 //!   for whoever starts them.
 
-#![allow(
-    dead_code,
-    reason = "parts are read only once the launcher is wired in"
-)]
-
 use std::collections::VecDeque;
 use std::path::Path;
 use std::time::Instant;
@@ -21,16 +16,20 @@ use chrono::Local;
 use transitus_core::model::{ScriptIdentity, ScriptSettings, SettingsStamp};
 
 pub mod events;
+pub mod gate;
 pub mod launch;
 pub mod planner;
+pub mod queue;
 pub mod skip;
 pub mod state;
 
 pub use events::TriggerEvents;
+pub use gate::{Admission, ScriptPresence, TriggerGate, TriggerScripts};
 pub use launch::{BoundTrigger, TriggerLaunch, TriggerRuns, VaultNeeds};
 pub use planner::{DueRun, Now, TriggerEvent, TriggerHistory, TriggerPlanner};
+pub use queue::TriggerQueue;
 pub use skip::SkipReason;
-pub use state::{TriggerKey, TriggerRecord, TriggerStateStore};
+pub use state::{TriggerKey, TriggerStateStore};
 
 /// The most due runs kept while nothing starts them.
 const MAX_QUEUED: usize = 256;
@@ -52,6 +51,8 @@ pub struct TriggerHub {
     /// The settings file as the planner's configuration was read from it.
     stamp: SettingsStamp,
     due: VecDeque<DueRun>,
+    /// The admitted runs waiting to start.
+    queue: TriggerQueue,
 }
 
 impl Default for TriggerHub {
@@ -62,6 +63,7 @@ impl Default for TriggerHub {
             settings: None,
             stamp: SettingsStamp::default(),
             due: VecDeque::new(),
+            queue: TriggerQueue::default(),
         }
     }
 }
@@ -110,6 +112,32 @@ impl TriggerHub {
         self.due.drain(..).collect()
     }
 
+    /// Queues `run`, which the gate admitted at `now`.
+    pub fn enqueue(&mut self, run: DueRun, now: Instant) {
+        self.queue.push(run, now);
+    }
+
+    /// The next queued run to start at `now` with `in_flight` triggered runs under way; the
+    /// runs of triggers removed from the settings are dropped first.
+    pub fn next_to_start(&mut self, now: Instant, in_flight: usize) -> Option<DueRun> {
+        if self.queue.is_empty() {
+            return None;
+        }
+        self.refresh_config();
+        self.queue.next(now, in_flight)
+    }
+
+    /// A run taken with [`Self::next_to_start`] started (or is reading its secrets) at `now`.
+    pub fn started_one(&mut self, now: Instant) {
+        self.queue.started(now);
+    }
+
+    /// The run of `key` did not start for a reason that may pass: a daily time is offered
+    /// again on the next tick.
+    pub fn retry_later(&mut self, key: &TriggerKey) {
+        self.planner.forget_handout(key);
+    }
+
     /// Whether a script reads the vault, so its runs wait for an unlock.
     pub fn set_needs_vault(&mut self, needs_vault: impl Fn(&ScriptIdentity) -> bool + 'static) {
         self.planner.set_needs_vault(needs_vault);
@@ -135,7 +163,8 @@ impl TriggerHub {
     }
 
     /// What the trigger `key` last did.
-    pub fn record(&self, key: &TriggerKey) -> Option<&TriggerRecord> {
+    #[cfg(test)]
+    pub fn record(&self, key: &TriggerKey) -> Option<&state::TriggerRecord> {
         self.state.as_ref()?.get(key)
     }
 
@@ -143,6 +172,7 @@ impl TriggerHub {
     /// unlock.
     pub fn drop_waiting(&mut self) {
         self.due.clear();
+        self.queue.clear();
         self.planner.drop_held();
     }
 
@@ -158,6 +188,7 @@ impl TriggerHub {
         self.stamp = stamp;
         let loaded = settings.load();
         self.planner.set_config(loaded.all_triggered());
+        self.queue.retain(&self.planner.keys());
     }
 }
 

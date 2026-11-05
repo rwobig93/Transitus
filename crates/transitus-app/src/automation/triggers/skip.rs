@@ -46,11 +46,19 @@ impl SkipReason {
         }
     }
 
+    #[allow(
+        dead_code,
+        reason = "a stored skip is shown in words by the run history"
+    )]
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|reason| reason.id() == id)
     }
 
     /// The reason in plain words.
+    #[allow(
+        dead_code,
+        reason = "a stored skip is shown in words by the run history"
+    )]
     pub fn text(self) -> &'static str {
         strings::trigger_skip_reason(self)
     }
@@ -66,9 +74,10 @@ impl SkipReason {
         )
     }
 
-    /// Whether a daily time is offered again on the next tick: the reason may be gone by then.
+    /// Whether a daily time is offered again on the next tick, because the run still going may
+    /// have ended by then. A pause does not retry: what came due while paused is dropped.
     pub fn retries(self) -> bool {
-        matches!(self, Self::PausedByUser | Self::AlreadyRunning)
+        self == Self::AlreadyRunning
     }
 
     /// The outcome stored for the skip.

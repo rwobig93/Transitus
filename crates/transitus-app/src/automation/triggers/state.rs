@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Local, NaiveDate};
@@ -38,10 +38,6 @@ impl LocalDay {
         Self(time.date_naive())
     }
 
-    pub fn date(self) -> NaiveDate {
-        self.0
-    }
-
     fn parse(text: &str) -> Option<Self> {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").ok().map(Self)
     }
@@ -53,18 +49,10 @@ impl fmt::Display for LocalDay {
     }
 }
 
-/// The local time, injectable so tests control the date.
+/// The local time, which tests set.
+#[cfg(test)]
 pub trait DayClock {
     fn now(&self) -> DateTime<Local>;
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SystemDayClock;
-
-impl DayClock for SystemDayClock {
-    fn now(&self) -> DateTime<Local> {
-        Local::now()
-    }
 }
 
 /// How a started trigger run ended.
@@ -76,6 +64,7 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    #[allow(dead_code, reason = "written when a triggered run ends")]
     pub fn failed(reason: &str) -> Self {
         Self::Failed {
             reason: Self::bounded(reason),
@@ -128,7 +117,8 @@ pub struct TriggerStateStore {
 
 impl TriggerStateStore {
     /// The state file in `dir` (`{data}/automation`).
-    pub fn path_in(dir: &Path) -> PathBuf {
+    #[cfg(test)]
+    pub fn path_in(dir: &Path) -> std::path::PathBuf {
         dir.join(STATE_FILE)
     }
 
@@ -138,10 +128,6 @@ impl TriggerStateStore {
         let store = SingletonStore::open(dir, STATE_FILE, NO_BACKUPS)?;
         let records = Self::read(&store);
         Ok(Self { store, records })
-    }
-
-    pub fn path(&self) -> &Path {
-        self.store.path()
     }
 
     pub fn get(&self, key: &TriggerKey) -> Option<&TriggerRecord> {
@@ -189,6 +175,7 @@ impl TriggerStateStore {
     }
 
     /// Sets how the last start of `key` ended; nothing happens for a trigger that never started.
+    #[allow(dead_code, reason = "written when a triggered run ends")]
     pub fn record_outcome(&mut self, key: &TriggerKey, outcome: Outcome) {
         if let Some(record) = self.records.get_mut(key) {
             record.outcome = Some(outcome);
@@ -197,6 +184,7 @@ impl TriggerStateStore {
     }
 
     /// Drops every record of `identity`.
+    #[allow(dead_code, reason = "clears the state of a script that is gone")]
     pub fn forget_script(&mut self, identity: &ScriptIdentity) {
         let before = self.records.len();
         self.records.retain(|key, _| &key.identity != identity);
@@ -207,6 +195,7 @@ impl TriggerStateStore {
 
     /// Drops the records of scripts that are not in `existing`, so deleted or renamed scripts
     /// leave nothing behind.
+    #[allow(dead_code, reason = "clears the state of scripts that are gone")]
     pub fn prune<'a>(&mut self, existing: impl IntoIterator<Item = &'a ScriptIdentity>) {
         let existing: BTreeSet<&ScriptIdentity> = existing.into_iter().collect();
         let before = self.records.len();

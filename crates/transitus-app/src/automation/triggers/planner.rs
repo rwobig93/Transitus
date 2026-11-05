@@ -137,15 +137,7 @@ impl TriggerPlanner {
             })
             .filter(|(_, specs)| !specs.is_empty())
             .collect();
-        let live: BTreeSet<TriggerKey> = self
-            .config
-            .iter()
-            .flat_map(|(identity, specs)| {
-                specs
-                    .iter()
-                    .map(|spec| TriggerKey::new(identity.clone(), spec.kind.id()))
-            })
-            .collect();
+        let live = self.keys();
         self.pending.retain(|run| live.contains(&run.key()));
         self.interval_ran.retain(|key, _| live.contains(key));
         self.edge_ran.retain(|key, _| live.contains(key));
@@ -160,11 +152,30 @@ impl TriggerPlanner {
         }
     }
 
+    /// Every enabled trigger of the configuration.
+    pub fn keys(&self) -> BTreeSet<TriggerKey> {
+        self.config
+            .iter()
+            .flat_map(|(identity, specs)| {
+                specs
+                    .iter()
+                    .map(|spec| TriggerKey::new(identity.clone(), spec.kind.id()))
+            })
+            .collect()
+    }
+
+    /// Forgets that the daily time of `key` was handed out today, so the next tick offers it
+    /// again; other triggers are not affected.
+    pub fn forget_handout(&mut self, key: &TriggerKey) {
+        self.daily_handed_out.remove(key);
+    }
+
     /// Drops the runs held for the next unlock.
     pub fn drop_held(&mut self) {
         self.pending.clear();
     }
 
+    #[cfg(test)]
     pub fn set_vault(&mut self, vault: VaultState) {
         self.vault = vault;
     }

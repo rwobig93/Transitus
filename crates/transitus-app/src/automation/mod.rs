@@ -65,12 +65,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::Task;
 use tokio::sync::mpsc;
 use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, ScriptHooks};
-use transitus_core::model::{ScriptSettings, SessionId};
+use transitus_core::model::{ScriptIdentity, ScriptSettings, SessionId};
 use transitus_core::profiles::PolicyBaseline;
 use transitus_core::settings::{EffectiveSettings, LockedFields, ResultWindowSetting};
 use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host, RunKey};
@@ -96,8 +96,8 @@ use self::script_windows::secrets::{HostVault, SecretVault};
 use self::tab_needs::{TabNeeds, TabNeedsCache};
 use self::triggers::planner::Now as TriggerNow;
 use self::triggers::{
-    BoundTrigger, DueRun, SkipReason, TriggerEvent, TriggerHub, TriggerLaunch, TriggerRuns,
-    VaultNeeds,
+    Admission, BoundTrigger, DueRun, ScriptPresence, SkipReason, TriggerEvent, TriggerGate,
+    TriggerHub, TriggerLaunch, TriggerRuns, TriggerScripts, VaultNeeds,
 };
 use crate::dialogs::home::DialogOwner;
 use crate::panels::Panels;
@@ -281,6 +281,10 @@ pub struct Automation {
     triggers_forbidden: Arc<AtomicBool>,
     /// The runs the triggers started, or are about to.
     trigger_runs: TriggerRuns,
+    /// What a due run must pass to start.
+    trigger_gate: TriggerGate,
+    /// The script each run under way runs, whoever started it.
+    running_scripts: HashMap<RunId, ScriptIdentity>,
     /// Every run the triggers made due, as `<script> <trigger>`, for the app's tests.
     #[cfg(test)]
     seen_triggers: Vec<String>,
@@ -289,6 +293,13 @@ pub struct Automation {
 impl Default for Automation {
     fn default() -> Self {
         let (events, rx) = mpsc::unbounded_channel();
+        let builtin_runs = Arc::new(AtomicBool::new(true));
+        let triggers_forbidden = Arc::new(AtomicBool::new(false));
+        let trigger_gate = TriggerGate::new(
+            triggers_forbidden.clone(),
+            Arc::new(AtomicBool::new(false)),
+            builtin_runs.clone(),
+        );
         Self {
             events,
             events_rx: Some(rx),
@@ -316,10 +327,12 @@ impl Default for Automation {
             result_window: ResultWindowSetting::default(),
             opens_result: HashMap::new(),
             builtin_enabled: true,
-            builtin_runs: Arc::new(AtomicBool::new(true)),
+            builtin_runs,
             triggers: TriggerHub::default(),
-            triggers_forbidden: Arc::new(AtomicBool::new(false)),
+            triggers_forbidden,
             trigger_runs: TriggerRuns::default(),
+            trigger_gate,
+            running_scripts: HashMap::new(),
             #[cfg(test)]
             seen_triggers: Vec::new(),
         }
@@ -459,9 +472,6 @@ impl Automation {
             due.iter()
                 .map(|run| format!("{} {}", run.identity, run.trigger)),
         );
-        if self.triggers_forbidden.load(Ordering::Relaxed) {
-            return Vec::new();
-        }
         due
     }
 
@@ -471,20 +481,58 @@ impl Automation {
         std::mem::take(&mut self.seen_triggers)
     }
 
-    /// Starts the runs the triggers made due. The task delivers the script secrets bound to a
-    /// run's parameters once they are read; the run starts then.
+    /// Queues the runs the triggers made due that the gate admits and starts the ones whose
+    /// turn it is. The task delivers the script secrets bound to a run's parameters once they
+    /// are read; the run starts then.
     pub fn pump_triggers(&mut self, panels: &mut Panels<crate::app::Message>) -> Task<Message> {
-        let due = self.take_due_triggers();
-        if due.is_empty() {
-            return Task::none();
+        self.pump_triggers_at(Instant::now(), panels)
+    }
+
+    fn pump_triggers_at(
+        &mut self,
+        now: Instant,
+        panels: &mut Panels<crate::app::Message>,
+    ) -> Task<Message> {
+        for due in self.take_due_triggers() {
+            match self.admit_trigger(&due) {
+                Admission::Start => self.triggers.enqueue(due, now),
+                Admission::Skip(reason) => {
+                    self.settle_trigger(due, &TriggerLaunch::Skipped(reason))
+                }
+            }
         }
         let Some(panel) = panels.host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id()) else {
             return Task::none();
         };
-        Task::batch(
-            due.into_iter()
-                .map(|run| self.launch_triggered(run, panel).1),
-        )
+        let mut tasks = Vec::new();
+        while let Some(due) = self
+            .triggers
+            .next_to_start(now, self.trigger_runs.in_flight())
+        {
+            // Asked again: the policy, a pause or a run by hand may have come while it waited.
+            if let Admission::Skip(reason) = self.admit_trigger(&due) {
+                self.settle_trigger(due, &TriggerLaunch::Skipped(reason));
+                continue;
+            }
+            let (launch, task) = self.launch_triggered(due, panel);
+            if matches!(launch, TriggerLaunch::Started(_) | TriggerLaunch::Binding) {
+                self.triggers.started_one(now);
+            }
+            tasks.push(task);
+        }
+        Task::batch(tasks)
+    }
+
+    /// What the gate says about `due` now.
+    fn admit_trigger(&self, due: &DueRun) -> Admission {
+        let scripts = LiveScripts {
+            library: self.library.as_ref(),
+            builtin: &self.builtin,
+            scripts: self.scripts.as_deref(),
+            running: &self.running_scripts,
+            trigger_runs: &self.trigger_runs,
+        };
+        self.trigger_gate.admit(due, &scripts)
     }
 
     /// Settles the parameters of the due run `due` without asking anyone and starts it
@@ -644,15 +692,26 @@ impl Automation {
                     "a trigger did not start a script run"
                 );
             }
-            TriggerLaunch::Skipped(reason) => {
+            TriggerLaunch::Skipped(reason) if reason.is_recorded() => {
                 tracing::info!(
                     script = %due.identity,
                     trigger = %due.trigger,
                     reason = reason.id(),
                     "a trigger skipped a script run"
                 );
-                if reason.is_recorded() {
-                    self.triggers.record_skip(&due.key(), *reason);
+                self.triggers.record_skip(&due.key(), *reason);
+            }
+            // These come and go (a daily time still running retries every tick), so they are
+            // not worth more than a debug line.
+            TriggerLaunch::Skipped(reason) => {
+                tracing::debug!(
+                    script = %due.identity,
+                    trigger = %due.trigger,
+                    reason = reason.id(),
+                    "a trigger skipped a script run"
+                );
+                if reason.retries() {
+                    self.triggers.retry_later(&due.key());
                 }
             }
             TriggerLaunch::NeedsVault => self.triggers.hold(due),
@@ -1494,6 +1553,7 @@ impl Automation {
             .declared(scripts.registry(), &path)
             .map(|declared| declared.result_window())
             .unwrap_or_default();
+        let identity = Self::identities_of(library, &self.builtin).identify(&path);
         let id = RunId(self.next_run);
         self.next_run += 1;
         let cancel = CancelToken::new();
@@ -1532,6 +1592,9 @@ impl Automation {
         }
         self.run_keys.insert(key, id);
         self.opens_result.insert(id, result_window);
+        if let Some(identity) = identity {
+            self.running_scripts.insert(id, identity);
+        }
         Ok((id, cancel))
     }
 
@@ -1610,6 +1673,7 @@ impl Automation {
     fn run_ended(&mut self, id: RunId) {
         self.holds.release_run(id);
         self.trigger_runs.ended(id);
+        self.running_scripts.remove(&id);
         let keys: Vec<RunKey> = self
             .run_keys
             .iter()
@@ -1684,6 +1748,33 @@ impl LogSink for PanelLog {
         let _ = self
             .events
             .send(Event::Run(self.run, RunEvent::Line(line.0, line.1)));
+    }
+}
+
+/// The scripts as the trigger gate sees them, read when it asks.
+struct LiveScripts<'a> {
+    library: Option<&'a ScriptLibrary>,
+    builtin: &'a BuiltinLibrary,
+    scripts: Option<&'a ScriptHost>,
+    running: &'a HashMap<RunId, ScriptIdentity>,
+    trigger_runs: &'a TriggerRuns,
+}
+
+impl TriggerScripts for LiveScripts<'_> {
+    fn presence(&self, identity: &ScriptIdentity) -> ScriptPresence {
+        let (Some(library), Some(scripts)) = (self.library, self.scripts) else {
+            return ScriptPresence::NoEngine;
+        };
+        match self.builtin.resolve_in(library, identity.as_str()) {
+            Err(_) => ScriptPresence::Missing,
+            Ok(path) if scripts.registry().resolve(&path).is_err() => ScriptPresence::NoEngine,
+            Ok(_) => ScriptPresence::Ready,
+        }
+    }
+
+    fn is_running(&self, identity: &ScriptIdentity) -> bool {
+        self.running.values().any(|running| running == identity)
+            || self.trigger_runs.is_reading(identity)
     }
 }
 

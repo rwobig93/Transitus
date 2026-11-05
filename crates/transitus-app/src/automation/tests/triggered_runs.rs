@@ -56,7 +56,7 @@ impl Rig {
         &self,
         script: &str,
         kind: TriggerKind,
-    ) -> Option<crate::automation::triggers::TriggerRecord> {
+    ) -> Option<crate::automation::triggers::state::TriggerRecord> {
         let key = TriggerKey::new(identity(script), kind.id());
         self.automation.triggers.record(&key).cloned()
     }

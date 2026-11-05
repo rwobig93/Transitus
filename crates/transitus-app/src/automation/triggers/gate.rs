@@ -1,0 +1,231 @@
+//! Whether a due run may start: the one rule for the administrator's policy, the user's pause,
+//! built-in scripts, scripts that are gone and runs that would overlap.
+//!
+//! The switches are shared flags read on every call, as the button bars' built-in gate reads
+//! its own, so a policy reload or a changed setting applies to the next due run without a
+//! restart.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use transitus_core::model::ScriptIdentity;
+use transitus_script::host::BuiltinRunGate;
+
+use super::planner::DueRun;
+use super::skip::SkipReason;
+
+/// What a due run may do now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    Start,
+    Skip(SkipReason),
+}
+
+/// Where a script stands for a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptPresence {
+    Ready,
+    Missing,
+    /// No engine runs it.
+    NoEngine,
+}
+
+/// What the gate needs to know of the scripts.
+pub trait TriggerScripts {
+    fn presence(&self, identity: &ScriptIdentity) -> ScriptPresence;
+    /// Whether a run of `identity` is under way, whoever started it.
+    fn is_running(&self, identity: &ScriptIdentity) -> bool;
+}
+
+/// The switches a due run must pass.
+#[derive(Clone, Debug)]
+pub struct TriggerGate {
+    /// The administrator's policy turns triggers off; it wins over the user's pause.
+    forbidden: Arc<AtomicBool>,
+    /// The user paused every trigger.
+    paused: Arc<AtomicBool>,
+    /// Built-in scripts may run through a gated entry point.
+    builtin_runs: Arc<AtomicBool>,
+}
+
+impl TriggerGate {
+    pub fn new(
+        forbidden: Arc<AtomicBool>,
+        paused: Arc<AtomicBool>,
+        builtin_runs: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            forbidden,
+            paused,
+            builtin_runs,
+        }
+    }
+
+    /// Pauses (`true`) or resumes every trigger from the next due run on.
+    #[cfg(test)]
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
+    }
+
+    /// Whether `due` may start now, the switches read now. A built-in script is held to the
+    /// same rule as a button bar's hook.
+    pub fn admit(&self, due: &DueRun, scripts: &dyn TriggerScripts) -> Admission {
+        let identity = &due.identity;
+        let skip = if self.forbidden.load(Ordering::Relaxed) {
+            SkipReason::PolicyOff
+        } else if self.paused.load(Ordering::Relaxed) {
+            SkipReason::PausedByUser
+        } else if BuiltinRunGate::new(self.builtin_runs.load(Ordering::Relaxed))
+            .check(identity.as_str())
+            .is_err()
+        {
+            SkipReason::BuiltinNotAllowed
+        } else {
+            match scripts.presence(identity) {
+                ScriptPresence::Missing => SkipReason::ScriptMissing,
+                ScriptPresence::NoEngine => SkipReason::EngineUnavailable,
+                ScriptPresence::Ready if scripts.is_running(identity) => SkipReason::AlreadyRunning,
+                ScriptPresence::Ready => return Admission::Start,
+            }
+        };
+        Admission::Skip(skip)
+    }
+}
+
+#[cfg(test)]
+mod trigger_gate {
+    use std::collections::BTreeSet;
+    use std::time::Duration;
+
+    use transitus_core::model::TriggerKind;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Scripts {
+        missing: BTreeSet<String>,
+        no_engine: BTreeSet<String>,
+        running: BTreeSet<String>,
+    }
+
+    impl TriggerScripts for Scripts {
+        fn presence(&self, identity: &ScriptIdentity) -> ScriptPresence {
+            if self.missing.contains(identity.as_str()) {
+                ScriptPresence::Missing
+            } else if self.no_engine.contains(identity.as_str()) {
+                ScriptPresence::NoEngine
+            } else {
+                ScriptPresence::Ready
+            }
+        }
+
+        fn is_running(&self, identity: &ScriptIdentity) -> bool {
+            self.running.contains(identity.as_str())
+        }
+    }
+
+    struct Switches {
+        forbidden: Arc<AtomicBool>,
+        paused: Arc<AtomicBool>,
+        builtin_runs: Arc<AtomicBool>,
+    }
+
+    impl Switches {
+        fn open() -> Self {
+            Self {
+                forbidden: Arc::new(AtomicBool::new(false)),
+                paused: Arc::new(AtomicBool::new(false)),
+                builtin_runs: Arc::new(AtomicBool::new(true)),
+            }
+        }
+
+        fn gate(&self) -> TriggerGate {
+            TriggerGate::new(
+                self.forbidden.clone(),
+                self.paused.clone(),
+                self.builtin_runs.clone(),
+            )
+        }
+    }
+
+    fn due(script: &str) -> DueRun {
+        DueRun {
+            identity: ScriptIdentity::parse(script).expect("identity"),
+            trigger: TriggerKind::EveryUnlock.id(),
+            cause: TriggerKind::EveryUnlock,
+            needs_vault: false,
+            not_before: Duration::ZERO,
+        }
+    }
+
+    fn set(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn each_reason_is_given_for_its_own_cause_and_a_ready_script_starts() {
+        let switches = Switches::open();
+        let gate = switches.gate();
+        let scripts = Scripts {
+            missing: set(&["gone.lua"]),
+            no_engine: set(&["odd.lua"]),
+            running: set(&["busy.lua"]),
+        };
+
+        assert_eq!(gate.admit(&due("ok.lua"), &scripts), Admission::Start);
+        assert_eq!(
+            gate.admit(&due("gone.lua"), &scripts),
+            Admission::Skip(SkipReason::ScriptMissing)
+        );
+        assert_eq!(
+            gate.admit(&due("odd.lua"), &scripts),
+            Admission::Skip(SkipReason::EngineUnavailable)
+        );
+        assert_eq!(
+            gate.admit(&due("busy.lua"), &scripts),
+            Admission::Skip(SkipReason::AlreadyRunning),
+            "a script that is running already is not started twice"
+        );
+        assert_eq!(
+            gate.admit(&due("builtin:linux/a.lua"), &scripts),
+            Admission::Start
+        );
+        switches.builtin_runs.store(false, Ordering::Relaxed);
+        assert_eq!(
+            gate.admit(&due("builtin:linux/a.lua"), &scripts),
+            Admission::Skip(SkipReason::BuiltinNotAllowed)
+        );
+        assert_eq!(
+            gate.admit(&due("ok.lua"), &scripts),
+            Admission::Start,
+            "the built-in switch leaves library scripts alone"
+        );
+    }
+
+    #[test]
+    fn a_switch_flipped_between_two_calls_changes_the_answer_and_the_policy_wins_over_the_pause() {
+        let switches = Switches::open();
+        let gate = switches.gate();
+        let scripts = Scripts::default();
+
+        assert_eq!(gate.admit(&due("ok.lua"), &scripts), Admission::Start);
+        switches.paused.store(true, Ordering::Relaxed);
+        assert_eq!(
+            gate.admit(&due("ok.lua"), &scripts),
+            Admission::Skip(SkipReason::PausedByUser)
+        );
+        switches.forbidden.store(true, Ordering::Relaxed);
+        assert_eq!(
+            gate.admit(&due("ok.lua"), &scripts),
+            Admission::Skip(SkipReason::PolicyOff),
+            "paused and forbidden reads as the policy"
+        );
+        switches.paused.store(false, Ordering::Relaxed);
+        assert_eq!(
+            gate.admit(&due("ok.lua"), &scripts),
+            Admission::Skip(SkipReason::PolicyOff)
+        );
+        switches.forbidden.store(false, Ordering::Relaxed);
+        assert_eq!(gate.admit(&due("ok.lua"), &scripts), Admission::Start);
+    }
+}

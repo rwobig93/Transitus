@@ -29,11 +29,22 @@
 //!
 //! # Dragging a tab out
 //!
-//! Releasing a dragged tab outside its window (the workspace's `TabDraggedOut`) moves the tab,
-//! with its live content, into a new workspace window. Dragging out the only tab of a workspace
-//! window does nothing (it would only recreate the same window). The new window opens at the
-//! platform's default position: iced reports the pointer only inside a window, so the drop
-//! point on the desktop is unknown. Dropping onto another existing window is not supported.
+//! Releasing a dragged tab outside its window (the workspace's `TabDraggedOut`, with the last
+//! pointer position) moves the tab, with its live content, where [`WindowModes::drop_spot`]
+//! says: into the main or workspace window under the pointer, else into a new workspace window
+//! opened under the pointer. A release back over its own window, under a modal dialog or after
+//! Escape moves nothing. The window under the pointer is found from the positions windows
+//! report ([`WindowRegistry::window_at`]); Wayland reports none, so there every drop opens a
+//! new window that the compositor places, and the tab menu's Move to window is the way into
+//! another window. The rules are [`WindowModes::move_tab`]'s, shared with the tab menu: the
+//! only tab of a workspace window does not move to a new window (it would only recreate the
+//! same window) but may move into another window, which closes the emptied one; the main
+//! window may give away its last tab and stays open with an empty tile.
+//!
+//! While the pointer is outside, the source workspace says in words where the tab would go and
+//! the window it would move into outlines its workspace (`DropCues`). On Windows the target
+//! gets no pointer events during the drag, so the cues follow the source's pointer. A drop that
+//! would be ignored or refused shows no cue.
 //!
 //! # Full screen
 //!

@@ -28,13 +28,17 @@ The main window always exists, because without it there would be no way to open 
 
 Both modes can have extra windows, which look the same in either mode. Each has its own tabs and tiles, a title made of its active tab's title and the app name, and a status bar with the same session segment as the main window for its active tab:
 
-- Drag a tab out of any window and release it outside: the tab, with its live connection, moves into a new window at the platform's default position. Dragging out the only tab of an extra window does nothing, because it would only recreate the same window
-- Dropping a tab onto another existing window is not supported
+- Drag a tab out of any window and release it over the desktop: the tab, with its live connection, moves into a new window. On Windows and X11 the new window opens under the pointer; on Wayland the system places it
+- Release a dragged tab over another Transitus window to move it into that window, as a new tab of its focused tile. Nothing reconnects
+- While a tab is outside its window, a label in that window says where the tab goes when you release it, and the window it would move into is outlined with a label of its own. Releasing it back over its own window moves nothing, and Escape cancels the drag
+- The tab menu does the same without dragging: **Move to new window**, and **Move to window**, which lists the other windows that hold tabs, most recently used first. Use it from the keyboard, or on Wayland, where a tab cannot be dropped onto another window (see [Known limits](#known-limits))
+- The only tab of an extra window cannot move to a new window, because it would only recreate the same window, but it can move into another window: the emptied extra window then closes
+- The main window can give away its last tab, to a new window or another window: it stays open with an empty tile
 - Closing an extra window, or closing its last tab, closes its tabs and ends their connections
 
 Windows that show one monitor of an [RDP or VNC desktop](remote-desktop.md) are separate again: switching modes never touches them
 
-Ctrl+Alt+Enter in an RDP or VNC desktop puts its window, main or extra, in full screen, and every remote desktop tab in that window shows **Exit full screen** on its action bar, also a tab opened there later. **Exit full screen** or Ctrl+Alt+Enter again returns the window to its normal size, and a tab dragged out of a full-screen window moves into a normal one. See [Leave full screen](remote-desktop.md#leave-full-screen)
+Ctrl+Alt+Enter in an RDP or VNC desktop puts its window, main or extra, in full screen, and every remote desktop tab in that window shows **Exit full screen** on its action bar, also a tab opened there later. **Exit full screen** or Ctrl+Alt+Enter again returns the window to its normal size, and a tab moved to another window follows that window: it shows **Exit full screen** there only while that window is in full screen. See [Leave full screen](remote-desktop.md#leave-full-screen)
 
 The settings and session properties windows open centered over the main window, at the size you last gave that kind of window, also after a restart. All session properties windows share one size: the last one you close sets it
 
@@ -97,4 +101,5 @@ Only the main window's workspace is saved and offered for restore. Extra windows
 
 ## Known limits
 
-- Dropping a dragged tab onto an existing window is not supported, and the position of a new window cannot follow the pointer
+- Wayland places new windows itself and does not tell Transitus where its other windows are, so a dragged tab always opens a new window there. Use **Move to window** in the tab menu to move a tab into another window
+- Where two windows overlap, a tab dropped on the overlap goes to the one used most recently, which may not be the one in front

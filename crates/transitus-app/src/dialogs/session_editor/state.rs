@@ -327,12 +327,12 @@ impl EditorState {
 #[cfg(test)]
 mod tests {
     use transitus_core::model::{
-        CredentialRef, FolderId, ProtocolConfig, ProxyRef, SessionId, SshAuthMethod,
+        CredentialRef, FolderId, ProtocolConfig, ProxyRef, SessionAccent, SessionId, SshAuthMethod,
         SshConfigProfile, SshConfigProfileId,
     };
     use transitus_core::storage::TypedStore;
 
-    use super::super::form::{FieldId, FieldPolicy};
+    use super::super::form::{ErrorKind, FieldId, FieldPolicy, FormError};
     use super::super::general::JumpDraft;
     use super::super::protocol_tabs::{ProtocolEdit, SerialEdit, SshEdit};
     use super::super::store::test_support::*;
@@ -570,6 +570,132 @@ mod tests {
         let saved = stored(&dir, sw.id);
         assert_eq!(saved.name, "renamed");
         assert_eq!(saved.tags, vec!["scripted".to_owned()], "read-modify-write");
+    }
+
+    #[test]
+    fn a_script_retag_survives_a_save_that_leaves_the_tags_field_alone() {
+        let lab = folder("Lab", None);
+        let mut sw = ssh_session("sw", lab.id, "10.0.0.1");
+        sw.tags = vec!["old".to_owned()];
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+        assert_eq!(state.form().general().tags_text, "old");
+        let mut retagged = sw.clone();
+        retagged.tags = vec!["scripted".to_owned(), "a,b".to_owned()];
+        save_session(&store, &retagged);
+
+        state.edit(Edit::Description("edited".to_owned()));
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+
+        assert_eq!(stored(&dir, sw.id).tags, retagged.tags);
+    }
+
+    #[test]
+    fn editing_the_tags_field_saves_the_parsed_tags_over_a_concurrent_retag() {
+        let lab = folder("Lab", None);
+        let sw = ssh_session("sw", lab.id, "10.0.0.1");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+        let mut retagged = sw.clone();
+        retagged.tags = vec!["scripted".to_owned()];
+        save_session(&store, &retagged);
+
+        state.edit(Edit::Tags(" Lab, core ,, LAB ".to_owned()));
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+
+        assert_eq!(
+            stored(&dir, sw.id).tags,
+            vec!["Lab".to_owned(), "core".to_owned()]
+        );
+    }
+
+    #[test]
+    fn clearing_the_tags_field_removes_the_tags() {
+        let lab = folder("Lab", None);
+        let mut sw = ssh_session("sw", lab.id, "10.0.0.1");
+        sw.tags = vec!["old".to_owned()];
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+
+        state.edit(Edit::Tags(String::new()));
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+
+        assert!(stored(&dir, sw.id).tags.is_empty());
+    }
+
+    #[test]
+    fn an_invalid_tag_blocks_the_save_and_is_reported_on_the_tags_row() {
+        let lab = folder("Lab", None);
+        let mut sw = ssh_session("sw", lab.id, "10.0.0.1");
+        sw.tags = vec!["old".to_owned()];
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+
+        state.edit(Edit::Tags(format!("ok, {}", "x".repeat(65))));
+
+        assert_eq!(state.save(&store), SaveOutcome::Blocked);
+        assert_eq!(
+            state.errors(),
+            vec![FormError::new(
+                FieldId::Tags,
+                ErrorKind::Tags(transitus_core::model::TagError::TooLong)
+            )]
+        );
+        assert_eq!(stored(&dir, sw.id).tags, vec!["old".to_owned()]);
+    }
+
+    #[test]
+    fn choosing_a_color_saves_it_and_none_clears_it() {
+        let lab = folder("Lab", None);
+        let sw = ssh_session("sw", lab.id, "10.0.0.1");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+
+        state.edit(Edit::Accent(Some(SessionAccent::Orange)));
+        assert!(state.form().is_dirty());
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+        assert_eq!(stored(&dir, sw.id).accent, Some(SessionAccent::Orange));
+
+        let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+        assert_eq!(state.form().general().accent, Some(SessionAccent::Orange));
+        state.edit(Edit::Accent(None));
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+        assert_eq!(stored(&dir, sw.id).accent, None);
+    }
+
+    #[test]
+    fn a_script_recolor_survives_a_save_that_leaves_the_color_row_alone() {
+        let lab = folder("Lab", None);
+        let sw = ssh_session("sw", lab.id, "10.0.0.1");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+        let mut recolored = sw.clone();
+        recolored.accent = Some(SessionAccent::Pink);
+        save_session(&store, &recolored);
+
+        state.edit(Edit::Description("edited".to_owned()));
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+
+        assert_eq!(stored(&dir, sw.id).accent, Some(SessionAccent::Pink));
+    }
+
+    #[test]
+    fn a_new_session_takes_the_chosen_color() {
+        let lab = folder("Lab", None);
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[]);
+        let mut state = open_new(&store, Some(lab.id), FieldPolicy::default());
+        state.edit(Edit::Name("fresh".to_owned()));
+        state.edit(Edit::Host("10.0.0.9".to_owned()));
+        state.edit(Edit::Accent(Some(SessionAccent::Gray)));
+
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+
+        let ids = TypedStore::<transitus_core::model::Session>::open(dir.path(), 1)
+            .expect("open")
+            .list()
+            .expect("list");
+        assert_eq!(ids.len(), 1);
+        assert_eq!(stored(&dir, ids[0]).accent, Some(SessionAccent::Gray));
     }
 
     #[test]

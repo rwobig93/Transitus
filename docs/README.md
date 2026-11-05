@@ -54,6 +54,7 @@ Start with the [Quickstart](user/quickstart.md) for your first connection, then 
 | [Kerberos](admin/kerberos.md) | Single sign-on for SSH |
 | [Smart cards on Linux](admin/smartcard-linux.md) | pcscd and polkit setup |
 | [RDP smart card sign-in](admin/rdp-smartcard-sign-in.md) | Signing in to RDP servers with a card |
+| [RDP WebAuthn redirection](admin/rdp-webauthn-redirection.md) | Security keys and Windows Hello inside RDP sessions: policies, the Allow prompt, the site list |
 | [RD Gateway](admin/rdp-gateway.md) | Hand out an RD Gateway, and its proxy, firewall, certificate and Kerberos needs |
 
 Policy comes from the registry key `HKLM\Software\Policies\Transitus` on Windows and `/etc/transitus/policy.d/*.toml` on Linux. See [Settings](user/settings.md#administrator-policy)
@@ -74,6 +75,7 @@ Policy comes from the registry key `HKLM\Software\Policies\Transitus` on Windows
 | [Update end-to-end test](../scripts/update-e2e/README.md) | Local release check: two real builds, a loopback release server, every install type and the failure cases |
 | [Linux runner](dev/linux-runner.md) | Pruning this project's stale volumes on the shared Linux docker runner |
 | [Smart card SSH manual checks](dev/smartcard-ssh-manual-checks.md) | Hardware verification steps |
+| [RDP WebAuthn manual checks](dev/webauthn-rdp-manual-checks.md) | Security keys and Windows Hello over RDP, per host kind |
 | [IME review](dev/ime-review.md) | CJK input method checks per platform, with the IME trace |
 | [Fuzzing](../fuzz/README.md) | Running and extending the fuzz targets |
 
@@ -85,8 +87,6 @@ These parts exist in the code but are not available from the app yet, or are onl
 | --- | --- |
 | Export and import | The window (**Settings > Import and export**) and `transitus-cli export` and `import` work on the encrypted file; scripts can write an export (`export.write`, without credentials) but no script import call exists. PuTTY host keys are added only when you tick **Trust these host keys** in the window ([Import and export](user/import-export.md)) |
 | SCP | Transfers cannot resume: one that stops starts over. A device without SFTP and without a POSIX shell gets a panel with typed remote paths only ([SCP](user/sftp.md#scp)) |
-| Sessions | No tag editor, and no per-session tab or tree color (terminal colors come from [color profiles](user/profiles.md#color-profiles)) |
 | File sessions | FTP active mode works only without a jump host or proxy ([FTP and FTPS sessions](user/sftp.md#ftp-and-ftps-sessions)) |
-| RDP and VNC | RDP tabs are not reached by the send panel or button bars |
-| Accessibility | High contrast is detected on Windows and on Linux desktops with the portal or GNOME setting only, and a change is noticed at the next system theme change; no keyboard focus traversal for buttons, and some workspace shortcuts are also sent to the remote program. No screen-reader support, because iced 0.14 has no AccessKit integration ([iced #552](https://github.com/iced-rs/iced/issues/552), [PR #3111](https://github.com/iced-rs/iced/pull/3111)). Transitus makes no claim of conformance to any accessibility standard |
+| Accessibility | High contrast is detected on Windows and on Linux desktops with the portal or GNOME setting only, and a change is noticed within a few seconds while System + contrast is the chosen theme; the remote action bar and the answer buttons of a terminal prompt are pointer-only (the tab menu and the prompt shortcuts do the same), and the full-screen monitor windows send every key except Ctrl+Alt+Enter to the remote program. No screen-reader support, because iced 0.14 has no AccessKit integration ([iced #552](https://github.com/iced-rs/iced/issues/552), [PR #3111](https://github.com/iced-rs/iced/pull/3111)). Transitus makes no claim of conformance to any accessibility standard |
 | Languages | English only. User-facing text is kept in one module so a translation framework can be added later; no translation is shipped |

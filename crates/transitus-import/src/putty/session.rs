@@ -198,6 +198,7 @@ impl SessionMapper {
             terminal.keepalive_profile = Some(ProfileChoice::Use(profile.id));
         }
         let mut session = Session {
+            accent: None,
             id: SessionId(IDS.id("session", name)),
             name: name.to_owned(),
             folder: Some(self.folder),

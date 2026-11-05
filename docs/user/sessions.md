@@ -59,6 +59,8 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | --- | --- | --- |
 | Name | all | Shown in the tree. At most 128 characters, no control characters |
 | Description | all | One line about the session. Hovering the session in the Sessions panel shows its name and host on the first line and the description on a second one. Line breaks are turned into spaces |
+| Tags | all | Comma-separated labels the Sessions panel search and the connect bar match. Spaces around a tag are dropped, a repeat that differs only in case is dropped, at most 32 tags of up to 64 characters, no control characters. Scripts follow the same rules through the [automation API](scripting.md) |
+| Color | all | **None** or one of Red, Orange, Yellow, Green, Teal, Blue, Purple, Pink and Gray, chosen from the buttons of the row. The color is saved with the session, exported and imported with it, and set through the [automation API](scripting.md) as `accent`. A tab of a session with a color has a bar of that color along its top edge, and the session has a dot of it before its protocol label in the Sessions panel. Hovering the tab or the session names the color. Changing the color updates open tabs at once. In a high-contrast theme the bar and the dot are drawn in the text color instead, and only the name tells the color. Tabs opened by the connect bar for a host that is not a saved session have no color |
 | Folder | all | **/ (Root)** or a folder that exists, shown by its path such as `/Lab/Core` |
 | Protocol | all | SSH, Telnet, Serial, RDP, VNC, SFTP, SCP or FTP |
 | Protocol profile | all | **Default** or a profile of the session's protocol. The session inherits every setting it does not set itself from it. See [Inherited settings](#inherited-settings) |
@@ -93,8 +95,6 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Encryption | FTP | **FTPS, explicit TLS (AUTH TLS)** (default), **FTPS, implicit TLS** or **None (plain FTP)**, which the FTP tab warns about. A port still at the default follows the choice (21 or 990) |
 | Username | FTP | The sign-in name. Empty uses the user name of the credential |
 | Passive mode | FTP | On by default; works through NAT and most firewalls |
-
-Tags exist on sessions and are searched by the tree, but the dialog has no field for them yet. Scripts can set them through the [automation API](scripting.md)
 
 An administrator policy can lock the connect-through choice (when it manages the app-wide proxy) and the RDP sharing fields. Locked fields are shown read-only. While the proxy is locked, a session's own jump host, and one its protocol profile provides, is ignored when it connects and only the administrator's proxy applies. A lock judges the value a session ends up with, so a setting a protocol profile turns on that the administrator forbids does not reach the session, see [Locks and protocol profiles](../admin/policy-reference.md#locks-and-protocol-profiles)
 
@@ -213,6 +213,8 @@ With a key chosen, only that key is offered and Transitus never falls back to an
 Some cards show their keys only after the PIN is entered, so **Choose key...** cannot list them. For such a card type the key id (the PKCS#11 `CKA_ID` in hex, such as `01` as shown by `pkcs11-tool --list-objects` after login) or the key label, or both, in **Key id (hex) or label** under the picker, and the card's token label when several cards are connected; the editor marks an id that is not hex. Typing replaces the fingerprint of a picked key. When connecting, if no key listed without the PIN matches, Transitus asks for the card's PIN right away, before the server is offered any key, and uses the key only when exactly one key on the card matches. No match, several matches, a wrong PIN or several connected cards without a token label end the smart card attempt with a message naming the key, never a guess. The public half of the key must also be readable after login, from a public key object or certificate on the card, or from the key itself (RSA keys always qualify); an EC key with neither cannot be used this way. In the picker such a key shows as "looked up after the PIN". This applies to PKCS#11 modules; keys in the Windows certificate store are always listed without a PIN
 
 Transitus remembers the signature counter of every security key in `ssh/fido-counters` in the data folder. A key whose counter does not increase between uses (a cloned key or a replayed signature) is refused, also after a restart. Delete a line from that file only after you knowingly reset or replaced a key. If the file ever fills up (10,000 keys), signing with keys it has not seen yet is refused rather than forgetting older ones
+
+WebAuthn redirection, which lets a website inside a session use your security key, exists for RDP only (see [Security keys and Windows Hello](remote-desktop.md#security-keys-and-windows-hello)); SSH sign-in with a security key uses the `sk-*` keys above and works over agent forwarding through the system agent
 
 ### Host keys
 

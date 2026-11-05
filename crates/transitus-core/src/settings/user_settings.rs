@@ -85,6 +85,21 @@ pub enum ConnectBarChord {
     Off,
 }
 
+/// Which graphics backend the renderer tries: the platform's automatic order, one backend, or
+/// a software adapter only. A value this build does not know loads as [`Self::Auto`], so a file
+/// written by a newer build still opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GraphicsBackend {
+    Direct3D12,
+    Vulkan,
+    OpenGl,
+    Software,
+    #[default]
+    #[serde(other)]
+    Auto,
+}
+
 /// Whether the result window of a finished script run opens by itself: as the script says (the
 /// default), always, or never. No admin policy governs it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -559,6 +574,11 @@ pub struct UserSettings {
     /// without it loads as on.
     #[serde(default = "default_allow_builtin_script_runs")]
     pub allow_builtin_script_runs: bool,
+    /// The graphics backend the renderer tries first; applies from the next start. No admin
+    /// policy governs it, and an export never carries it. A file written without it, or with a
+    /// value this build does not know, loads as [`GraphicsBackend::Auto`].
+    #[serde(default)]
+    pub graphics_backend: GraphicsBackend,
     pub schema_version: u32,
 }
 
@@ -664,6 +684,7 @@ impl Default for UserSettings {
             ssh_host_key: SshHostKeySettings::default(),
             windows_not_remembered: BTreeSet::new(),
             allow_builtin_script_runs: default_allow_builtin_script_runs(),
+            graphics_backend: GraphicsBackend::default(),
             schema_version: Self::SCHEMA_VERSION,
         }
     }
@@ -1811,6 +1832,7 @@ mod tests {
             },
             windows_not_remembered: BTreeSet::from(["settings".to_owned(), "later".to_owned()]),
             allow_builtin_script_runs: false,
+            graphics_backend: GraphicsBackend::Vulkan,
             schema_version: UserSettings::SCHEMA_VERSION,
         };
 
@@ -1885,6 +1907,7 @@ mod tests {
             },
             windows_not_remembered: BTreeSet::new(),
             allow_builtin_script_runs: false,
+            graphics_backend: GraphicsBackend::Software,
             schema_version: UserSettings::SCHEMA_VERSION,
         };
         store.save(&settings).expect("save");

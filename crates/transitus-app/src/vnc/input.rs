@@ -20,6 +20,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::key_strokes::{KeySink, type_pieces};
 use transitus_core::button_bar::{KeyToken, Piece};
 use transitus_display::input::WHEEL_UNITS_PER_NOTCH;
 use transitus_display::{KeyEvent, PointerButton, RemoteInputEvent, Scancode};
@@ -77,12 +78,7 @@ pub struct KeyStrokes {
 impl KeyStrokes {
     pub fn from_pieces(pieces: &[Piece<'_>]) -> Self {
         let mut strokes = Self::default();
-        for piece in pieces {
-            match piece {
-                Piece::Text(text) => strokes.text(text),
-                Piece::Key(key) => strokes.key(*key),
-            }
-        }
+        strokes.skipped = type_pieces(&mut strokes, pieces);
         strokes
     }
 
@@ -93,26 +89,6 @@ impl KeyStrokes {
     /// How many characters had no key to press.
     pub fn skipped(&self) -> usize {
         self.skipped
-    }
-
-    fn text(&mut self, text: &str) {
-        let mut chars = text.chars().peekable();
-        while let Some(c) = chars.next() {
-            match c {
-                '\r' => {
-                    // CR LF is one Enter, as a line ending is.
-                    chars.next_if_eq(&'\n');
-                    self.tap(RETURN);
-                }
-                '\n' => self.tap(RETURN),
-                '\t' => self.tap(TAB),
-                '\x1b' => self.tap(ESCAPE),
-                '\x08' => self.tap(BACKSPACE),
-                // Unicode keysyms cover the whole range, but servers read the basic plane.
-                c if !c.is_control() && u32::from(c) <= 0xFFFF => self.tap(char_keysym(c)),
-                _ => self.skipped += 1,
-            }
-        }
     }
 
     /// A key token: Ctrl+letter (and NUL, which is Ctrl+Space) hold Control around the key.
@@ -157,6 +133,21 @@ impl KeyStrokes {
     fn tap(&mut self, keysym: u32) {
         self.event(true, keysym);
         self.event(false, keysym);
+    }
+}
+
+impl KeySink for KeyStrokes {
+    fn character(&mut self, c: char) -> bool {
+        // Unicode keysyms cover the whole range, but servers read the basic plane.
+        let typed = !c.is_control() && u32::from(c) <= 0xFFFF;
+        if typed {
+            self.tap(char_keysym(c));
+        }
+        typed
+    }
+
+    fn token(&mut self, key: KeyToken) {
+        self.key(key);
     }
 }
 

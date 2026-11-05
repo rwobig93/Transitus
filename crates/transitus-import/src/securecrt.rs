@@ -347,6 +347,7 @@ impl Collector {
         self.report(&label, mapped.unmapped)?;
         let entities = &mut self.bundle.entities;
         let mut session = Session {
+            accent: None,
             id: SessionId::random(),
             name,
             folder: Some(folder),

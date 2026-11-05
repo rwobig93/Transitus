@@ -413,11 +413,11 @@ impl GroupSend {
         prefs.needs_confirmation(self.plans.len())
     }
 
-    /// How many of the sessions are VNC tabs.
-    fn vnc(&self) -> usize {
+    /// How many of the sessions are VNC or RDP tabs.
+    fn desktops(&self) -> usize {
         self.plans
             .iter()
-            .filter(|plan| plan.kind == TabKind::Vnc)
+            .filter(|plan| plan.kind != TabKind::Terminal)
             .count()
     }
 
@@ -1324,12 +1324,12 @@ impl ButtonBarPanel {
         }
     }
 
-    /// Adds to the notice that characters had no key on a VNC tab.
+    /// Adds to the notice that characters had no key on a VNC or RDP tab.
     fn note_skipped(&mut self, skipped: usize) {
         if skipped == 0 {
             return;
         }
-        let note = strings::vnc_keys_skipped(skipped);
+        let note = strings::desktop_keys_skipped(skipped);
         self.notice = Some(match self.notice.take() {
             Some(notice) => format!("{notice}; {note}"),
             None => note,
@@ -1401,9 +1401,12 @@ impl ButtonBarPanel {
                 .write_with(|bytes| sink.send(plan.tab, bytes))
                 .then_some(0)
                 .ok_or_else(|| SendError::Failed(strings::BUTTON_BARS_SEND_FAILED.to_owned())),
-            TabKind::Vnc => resolved
+            TabKind::Vnc | TabKind::Rdp => resolved
                 .write_pieces_with(|pieces| sink.type_pieces(plan.tab, pieces))
-                .map_err(|refusal| SendError::Failed(strings::vnc_send_refused(refusal))),
+                .map_err(|refusal| {
+                    let rdp = plan.kind == TabKind::Rdp;
+                    SendError::Failed(strings::desktop_send_refused(rdp, refusal))
+                }),
         }
     }
 
@@ -1704,7 +1707,7 @@ impl ButtonBarPanel {
             .text(strings::button_bars_confirm_title(
                 &pending.button,
                 pending.send.plans.len(),
-                pending.send.vnc(),
+                pending.send.desktops(),
             ))
             .button(cancel)
             .button(PopupButton::new(
@@ -3509,7 +3512,7 @@ mod tests {
         assert!(sink.typed.borrow().is_empty());
         assert_eq!(
             panel.notice.as_deref(),
-            Some(strings::vnc_send_refused(Refusal::ViewOnly).as_str())
+            Some(strings::desktop_send_refused(false, Refusal::ViewOnly).as_str())
         );
     }
 
@@ -3532,11 +3535,11 @@ mod tests {
 
         let _ = panel.update(Message::Pressed(0), &sink);
 
-        let asked = panel.pending.as_ref().expect("asks first").send.vnc();
+        let asked = panel.pending.as_ref().expect("asks first").send.desktops();
         assert_eq!(asked, 1);
         assert!(
             strings::button_bars_confirm_title("Ping", 2, asked)
-                .contains(strings::VNC_TYPED_KEYS_HINT)
+                .contains(strings::DESKTOP_TYPED_KEYS_HINT)
         );
         let _ = panel.update(Message::Confirmed, &sink);
         assert_eq!(sink.written_to(TabId::test(1)), b"ping\r");
@@ -3545,6 +3548,47 @@ mod tests {
         assert_eq!(typed.len(), 1);
         assert_eq!(typed[0].0, TabId::test(2));
         assert_eq!(typed_text(&typed[0].1), "ping\r");
+    }
+
+    #[test]
+    fn a_group_of_a_terminal_a_vnc_and_an_rdp_tab_reaches_all_three() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        set_threshold(&dir, 1);
+        let ids = [
+            SessionId::random(),
+            SessionId::random(),
+            SessionId::random(),
+        ];
+        let mut rdp = vnc_member(3, "win", ids[2]);
+        rdp.focus = FocusKind::Rdp;
+        let members = [
+            member(1, "sw1", ids[0], true),
+            vnc_member(2, "desk", ids[1]),
+            rdp,
+        ];
+        let mut panel = group_panel(
+            &dir,
+            vec![bar("Diag", &[("Ping", send("ping\r"))])],
+            &members,
+            &ids,
+        );
+        let sink = Recorder::with_sessions(members.to_vec());
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        let asked = panel.pending.as_ref().expect("asks first").send.desktops();
+        assert_eq!(asked, 2, "both desktops count towards the warning");
+        let _ = panel.update(Message::Confirmed, &sink);
+        assert_eq!(sink.written_to(TabId::test(1)), b"ping\r");
+        let typed = sink.typed.borrow();
+        let tabs: Vec<_> = typed.iter().map(|(tab, _)| *tab).collect();
+        assert_eq!(tabs, [TabId::test(2), TabId::test(3)]);
+        assert_eq!(typed_text(&typed[1].1), "ping\r");
+        assert_eq!(
+            panel.notice.as_deref(),
+            Some("Sent to 3 sessions"),
+            "no tab of the group takes no text"
+        );
     }
 
     #[test]
@@ -4860,22 +4904,36 @@ mod tests {
     }
 
     #[test]
-    fn an_rdp_tab_greys_out_text_and_tab_bound_scripts_but_not_the_others() {
+    fn a_connected_rdp_tab_takes_text_but_greys_out_tab_bound_scripts() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let panel = gated_panel(&dir, Some(focused(FocusKind::Rdp, false)));
+        let panel = gated_panel(&dir, Some(focused(FocusKind::Rdp, true)));
 
         assert_eq!(
             refused(&panel),
             [
-                refusal("Ping", Reason::Rdp),
                 refusal("bound.lua", Reason::Rdp),
                 refusal("typing.lua", Reason::Rdp),
             ]
         );
         assert_eq!(
             enabled_labels(&panel),
-            ["any.lua", "free.lua", "unknown.lua"],
-            "scripts that need no tab, any tab or have unknown needs stay enabled"
+            ["Ping", "any.lua", "free.lua", "unknown.lua"],
+            "text, and scripts that need no tab, any tab or have unknown needs stay enabled"
+        );
+    }
+
+    #[test]
+    fn an_rdp_tab_that_is_not_connected_refuses_text_with_that_reason() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let panel = gated_panel(&dir, Some(focused(FocusKind::Rdp, false)));
+
+        assert_eq!(
+            refused(&panel),
+            [
+                refusal("Ping", Reason::NotConnected),
+                refusal("bound.lua", Reason::Rdp),
+                refusal("typing.lua", Reason::Rdp),
+            ]
         );
     }
 
@@ -4953,7 +5011,7 @@ mod tests {
         let mut panel = gated_panel(&dir, Some(focused(FocusKind::Rdp, false)));
         panel.set_tab_needs(Arc::default());
 
-        assert_eq!(refused(&panel), [refusal("Ping", Reason::Rdp)]);
+        assert_eq!(refused(&panel), [refusal("Ping", Reason::NotConnected)]);
     }
 
     #[test]
@@ -4967,9 +5025,13 @@ mod tests {
         let _ = panel.update(Message::Pressed(0), &sink);
         assert_eq!(
             panel.notice.as_deref(),
-            Some(strings::button_bars_refusal(Reason::Rdp))
+            Some(strings::button_bars_refusal(Reason::NotConnected))
         );
         let _ = panel.update(Message::Pressed(1), &sink);
+        assert_eq!(
+            panel.notice.as_deref(),
+            Some(strings::button_bars_refusal(Reason::Rdp))
+        );
 
         assert!(sink.written().is_empty());
         assert!(hooks.0.borrow().is_empty(), "the script did not start");
@@ -5014,7 +5076,7 @@ mod tests {
 
         assert_eq!(
             invoke(TabId::test(4), 0),
-            Some(InvokeError::Refused(Reason::Rdp))
+            Some(InvokeError::Refused(Reason::NotConnected))
         );
         assert_eq!(
             invoke(TabId::test(4), 1),
@@ -5039,8 +5101,8 @@ mod tests {
         assert_eq!(panel.hook_names(), ["a.lua", "b.lua"]);
     }
 
-    /// A panel whose "Send to" is a group of the saved session of `member` and of an RDP tab
-    /// called `desk`, with `member` open.
+    /// A panel whose "Send to" is a group of the saved session of `member` and of a file manager
+    /// tab called `desk`, with `member` open.
     fn mixed_group_panel(dir: &tempfile::TempDir, member: &ActiveSession) -> ButtonBarPanel {
         let rdp_session = SessionId::random();
         let mut panel = group_panel(
@@ -5057,7 +5119,8 @@ mod tests {
     }
 
     #[test]
-    fn a_group_with_one_rdp_and_one_ssh_member_enables_text_and_names_the_skipped_member() {
+    fn a_group_with_one_file_manager_and_one_ssh_member_enables_text_and_names_the_skipped_member()
+    {
         let dir = tempfile::tempdir().expect("tempdir");
         let ssh = member(2, "sw2", SessionId::random(), true);
         let mut panel = mixed_group_panel(&dir, &ssh);

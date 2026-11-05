@@ -72,6 +72,7 @@ use transitus_display::{
 };
 use transitus_proto::transport::{ErrorKind, TransportState};
 
+use crate::channels::webauthn::{self, OperationKind, WebAuthnHub, WebAuthnOutput};
 use crate::channels::{Channels, ClipboardCommand, ClipboardFailure};
 use crate::config::{RdpConfig, Target};
 use crate::credssp::run_credssp;
@@ -143,6 +144,17 @@ pub enum RdpEvent {
     /// failure that follows (an authentication failure) needs the gateway account, not the
     /// server's.
     GatewaySignInRefused,
+    /// A WebAuthn ceremony of the server for the website `rp_id` started (it waits for the
+    /// Allow question or the authenticator) until [`RdpEvent::WebAuthnFinished`].
+    WebAuthnRequested {
+        rp_id: String,
+        kind: OperationKind,
+    },
+    /// The WebAuthn ceremony ended (answered, refused, cancelled or lost with the connection).
+    WebAuthnFinished,
+    /// The server sends WebAuthn requests this client cannot answer (on Windows: hash-only
+    /// requests while webauthn.dll's channel plugin cannot load). Sent once per session.
+    WebAuthnUnsupported,
 }
 
 /// What a connection negotiated.
@@ -174,6 +186,49 @@ enum Command {
     Input(Vec<RemoteInputEvent>),
     Display(DisplayRequest),
     Clipboard(ClipboardCommand),
+}
+
+/// Sends input to a session without owning it. Clones reach the same session.
+#[derive(Clone, Debug)]
+pub struct RdpInput {
+    commands: mpsc::Sender<Command>,
+}
+
+impl RdpInput {
+    /// A handle to nothing, and what it was sent: for tests of code that types into a session.
+    pub fn detached() -> (Self, InputProbe) {
+        let (commands, received) = mpsc::channel(COMMAND_CAPACITY);
+        (Self { commands }, InputProbe(received))
+    }
+
+    /// Queues `events`; false when the queue is full or the session ended.
+    pub fn send(&self, events: Vec<RemoteInputEvent>) -> bool {
+        self.commands.try_send(Command::Input(events)).is_ok()
+    }
+}
+
+impl PartialEq for RdpInput {
+    fn eq(&self, other: &Self) -> bool {
+        self.commands.same_channel(&other.commands)
+    }
+}
+
+impl Eq for RdpInput {}
+
+/// What a [`RdpInput::detached`] handle was sent.
+pub struct InputProbe(mpsc::Receiver<Command>);
+
+impl InputProbe {
+    /// The events of every send so far, in order.
+    pub fn sent(&mut self) -> Vec<Vec<RemoteInputEvent>> {
+        let mut sent = Vec::new();
+        while let Ok(command) = self.0.try_recv() {
+            if let Command::Input(events) = command {
+                sent.push(events);
+            }
+        }
+        sent
+    }
 }
 
 /// A running RDP session. See the module docs.
@@ -277,6 +332,13 @@ impl RdpSession {
             },
             event_rx,
         ))
+    }
+
+    /// A handle that sends input to this session from elsewhere, for as long as it runs.
+    pub fn input(&self) -> RdpInput {
+        RdpInput {
+            commands: self.commands.clone(),
+        }
     }
 
     /// Sends input to the server; false when the queue is full or the session ended.
@@ -727,6 +789,8 @@ struct RdpDriver {
     active: Option<Active>,
     /// Clipboard and drive (7-4), smart card (7-11).
     channels: Channels,
+    /// WebAuthn redirection, across the session's connections; `None` when it is off.
+    webauthn: Option<WebAuthnHub>,
     /// The server the live connection goes to.
     target: Target,
     route: Route,
@@ -752,11 +816,15 @@ impl Attempt for RdpDriver {
         let gateway_limits = connection.gateway_limits();
         let display_control = Arc::new(AtomicBool::new(false));
         let ready = display_control.clone();
-        let drdynvc =
+        let drdynvc = webauthn::dynamic_channels(
             DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(move |_caps| {
                 ready.store(true, Ordering::Release);
                 Ok(Vec::new())
-            }));
+            })),
+            self.webauthn
+                .as_ref()
+                .filter(|_| !gateway_limits.is_some_and(|limits| limits.webauthn_off)),
+        );
         let mut connector = target.connector(
             ClientConnector::new(
                 self.config
@@ -843,6 +911,7 @@ impl RdpDriver {
     ) -> Self {
         Self {
             channels: Channels::new(&config.channels),
+            webauthn: WebAuthnHub::for_channels(&config.channels),
             target: Target::saved(&config),
             config,
             dialer,
@@ -1134,6 +1203,17 @@ impl RdpDriver {
                         Err(err) => return Ended::Lost(err),
                     }
                 }
+                // WebAuthn answers that completed after the user's answer or the authenticator.
+                output = next_webauthn(&mut self.webauthn) => match output {
+                    WebAuthnOutput::Response { channel_id, response } => {
+                        let frame = webauthn::response_frame(&mut active.stage, channel_id, response);
+                        Ok(frame.map(ActiveStageOutput::ResponseFrame).into_iter().collect())
+                    }
+                    WebAuthnOutput::Event(event) => {
+                        cx.emit(event).await;
+                        Ok(Vec::new())
+                    }
+                },
                 () = sleep_until(resize_due), if resize_due.is_some() => {
                     match cx.negotiator.take_due(Instant::now()) {
                         Some(layout) => encode_layout(active, layout),
@@ -1269,6 +1349,10 @@ impl Driver for RdpDriver {
         if !matches!(ended, Ended::Redirected(_)) {
             self.route.clear();
         }
+        // A WebAuthn ceremony belongs to the connection that carried it.
+        if let Some(event) = self.webauthn.as_mut().and_then(WebAuthnHub::cancel_all) {
+            cx.emit(event).await;
+        }
         ended
     }
 
@@ -1340,6 +1424,14 @@ async fn reactivation_step(
             return sequence.step(&pdu, reader.last_read_at(), buf);
         }
         early.push(pdu.to_vec());
+    }
+}
+
+/// The next WebAuthn answer or event; never resolves when WebAuthn is off.
+async fn next_webauthn(hub: &mut Option<WebAuthnHub>) -> WebAuthnOutput {
+    match hub {
+        Some(hub) => hub.next().await,
+        None => std::future::pending().await,
     }
 }
 

@@ -21,6 +21,7 @@ mod gateway;
 mod profiles;
 mod retry;
 mod tunnel;
+mod webauthn;
 
 const STORE_BACKUPS: usize = 5;
 
@@ -36,6 +37,7 @@ fn windows() -> WindowModes {
 
 fn saved(protocol: ProtocolConfig) -> Session {
     Session {
+        accent: None,
         id: SessionId::random(),
         name: "win-desk".into(),
         folder: Some(FolderId::random()),

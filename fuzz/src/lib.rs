@@ -72,6 +72,8 @@ pub mod socks5_wire;
 pub mod forward;
 /// The smart card IOCTL decoder of transitus-rdp.
 pub mod rdp_smartcard;
+/// The WebAuthn request guard of transitus-rdp and the `rdp_webauthn_decode` harness.
+pub mod rdp_webauthn;
 /// `transitus_ssh::transfer`, reduced to the remote-name sanitizer.
 pub mod transfer;
 /// `transitus_ssh::x11`, reduced to the wire format, display discovery and error type.

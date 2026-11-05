@@ -143,6 +143,8 @@ impl ProtocolUnits for RdpProtocolProfile {
                 clipboard,
                 drive,
                 smartcard,
+                webauthn,
+                webauthn_prompt,
                 action_bar_position,
                 gateway,
             } = self.rdp.clone();
@@ -155,6 +157,8 @@ impl ProtocolUnits for RdpProtocolProfile {
                 clipboard,
                 drive,
                 smartcard,
+                webauthn,
+                webauthn_prompt,
             };
             config.action_bar = self.remote_desktop.action_bar;
         }

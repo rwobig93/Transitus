@@ -874,6 +874,7 @@ fn quick_session(
         QuickProtocol::Vnc => return Err(SpecError::Unsupported("VNC")),
     };
     let typed = Session {
+        accent: None,
         id: SessionId::random(),
         name: request.title(),
         folder: None,
@@ -1134,6 +1135,7 @@ mod resolving_lookup_tests {
     /// An SSH session that sets nothing but its host and `proxy`.
     fn ssh(name: &str, proxy: Option<ProxyChoice>) -> Session {
         Session {
+            accent: None,
             id: SessionId::random(),
             name: name.into(),
             folder: None,
@@ -1607,6 +1609,7 @@ mod tests {
 
     fn ssh_session(name: &str, proxy: Option<ProxyRef>) -> Session {
         Session {
+            accent: None,
             id: SessionId::random(),
             name: name.into(),
             folder: Some(FolderId::random()),
@@ -2240,6 +2243,7 @@ mod tests {
                         reader: "Reader 0".into(),
                         sign_in_without_nla: true,
                     }),
+                    ..RdpChannelSettings::default()
                 },
                 RdpMonitorChoice {
                     on_monitors: true,
@@ -2286,6 +2290,7 @@ mod tests {
                         reader: "Reader 1".into(),
                         sign_in_without_nla: false,
                     }),
+                    ..RdpChannelSettings::default()
                 },
                 RdpMonitorChoice::default(),
             ),

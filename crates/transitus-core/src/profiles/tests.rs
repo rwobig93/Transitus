@@ -14,6 +14,7 @@ use crate::storage::{SingletonStore, TypedStore};
 
 fn session(name: &str, protocol: ProtocolConfig, terminal: TerminalSettings) -> Session {
     Session {
+        accent: None,
         id: SessionId::random(),
         name: name.to_owned(),
         folder: Some(FolderId::random()),

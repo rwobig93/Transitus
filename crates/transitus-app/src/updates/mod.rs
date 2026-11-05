@@ -77,8 +77,7 @@ use transitus_update::{
 pub use activity::OpenWork;
 pub use control::UpdateControl;
 use dialog::UpdateUi;
-use exit::ExitSlot;
-pub use exit::finish_exit;
+pub use exit::{ExitSlot, finish_exit};
 #[cfg(test)]
 pub use view::INDICATOR_ID;
 pub use view::{GlowPulse, Offer};

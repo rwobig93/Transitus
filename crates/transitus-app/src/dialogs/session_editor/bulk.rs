@@ -203,6 +203,8 @@ impl BulkForm {
         let only = |kind: ProtocolKind| self.kinds == [kind];
         match field {
             FieldId::Name
+            | FieldId::Tags
+            | FieldId::Accent
             | FieldId::Notes
             | FieldId::Protocol
             | FieldId::TerminalCopyOnSelect
@@ -273,6 +275,8 @@ impl BulkForm {
             | FieldId::RdpDriveReadOnly
             | FieldId::RdpSmartCard
             | FieldId::RdpSmartCardSignIn
+            | FieldId::RdpWebAuthn
+            | FieldId::RdpWebAuthnPrompt
             | FieldId::RdpActionBar
             | FieldId::RdpActionBarPosition
             | FieldId::RdpGateway
@@ -594,6 +598,10 @@ impl BulkForm {
                 FieldId::RdpSmartCard => {
                     protocols.rdp.smartcard.clone_from(&typed.rdp.smartcard);
                 }
+                FieldId::RdpWebAuthn => protocols.rdp.webauthn = typed.rdp.webauthn,
+                FieldId::RdpWebAuthnPrompt => {
+                    protocols.rdp.webauthn_prompt = typed.rdp.webauthn_prompt;
+                }
                 FieldId::RdpSmartCardSignIn => {
                     protocols.rdp.smartcard_sign_in = typed.rdp.smartcard_sign_in;
                 }
@@ -601,6 +609,8 @@ impl BulkForm {
                 FieldId::FtpUsername => protocols.ftp.username.clone_from(&typed.ftp.username),
                 FieldId::FtpPassive => protocols.ftp.passive = typed.ftp.passive,
                 FieldId::Name
+                | FieldId::Tags
+                | FieldId::Accent
                 | FieldId::Notes
                 | FieldId::Protocol
                 | FieldId::ForwardBinds
@@ -1888,6 +1898,57 @@ mod tests {
         ]);
         assert!(!mixed.applies_to_all(FieldId::RdpActionBar));
         assert!(!mixed.applies_to_all(FieldId::VncActionBar));
+    }
+
+    #[test]
+    fn the_webauthn_rows_set_every_rdp_session_and_leave_the_untouched_ones_alone() {
+        let lab = folder("Lab", None);
+        let sessions: Vec<Session> = ["a", "b", "c"]
+            .into_iter()
+            .map(|name| {
+                let mut session = of_kind(ProtocolKind::Rdp, lab.id);
+                session.id = SessionId::random();
+                session.name = name.to_owned();
+                session
+            })
+            .collect();
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &sessions);
+        let channels = |id| match stored(dir.path(), id).protocol {
+            ProtocolConfig::Rdp(config) => {
+                (config.channels.webauthn, config.channels.webauthn_prompt)
+            }
+            other => panic!("rdp, found {other:?}"),
+        };
+        let mut bulk = form(&sessions);
+        assert!(bulk.applies_to_all(FieldId::RdpWebAuthn));
+        assert!(bulk.applies_to_all(FieldId::RdpWebAuthnPrompt));
+
+        store.save_bulk(&bulk).expect("valid");
+        for session in &sessions {
+            assert_eq!(channels(session.id), (None, None), "leave changes none");
+        }
+
+        bulk.edit(Edit::Protocol(ProtocolEdit::Rdp(RdpEdit::WebAuthn(true))))
+            .expect("redirection");
+        store.save_bulk(&bulk).expect("valid");
+        for session in &sessions {
+            assert_eq!(channels(session.id), (Some(true), None), "{}", session.name);
+        }
+
+        bulk.edit(Edit::Protocol(ProtocolEdit::Rdp(RdpEdit::WebAuthnPrompt(
+            false,
+        ))))
+        .expect("prompt");
+        store.save_bulk(&bulk).expect("valid");
+        for session in &sessions {
+            assert_eq!(channels(session.id), (Some(true), Some(false)));
+        }
+
+        bulk.edit(reset(FieldId::RdpWebAuthnPrompt)).expect("reset");
+        store.save_bulk(&bulk).expect("valid");
+        for session in &sessions {
+            assert_eq!(channels(session.id), (Some(true), None));
+        }
     }
 
     #[test]

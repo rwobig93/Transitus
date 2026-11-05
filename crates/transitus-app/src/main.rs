@@ -20,7 +20,9 @@ mod dialogs;
 mod failure_detail;
 mod file_browser;
 mod files;
+mod gpu_relaunch;
 mod import_export;
+mod key_strokes;
 mod keyboard_layout;
 mod keymap;
 mod layout;
@@ -37,6 +39,7 @@ mod rdp_session;
 mod remote_attempts;
 mod remote_profiles;
 mod remote_prompt;
+mod render_health;
 mod reserved_keys;
 mod run_script;
 mod session;
@@ -52,6 +55,7 @@ mod title_bar;
 mod updates;
 mod viewer;
 mod vnc;
+mod watchdog;
 mod widgets;
 mod window_modes;
 mod window_state;
@@ -60,13 +64,25 @@ mod workspace;
 
 use std::process::ExitCode;
 
-use console::{ConsoleFlags, PanicReport, ParentConsole, StartupFailure};
+use console::{ConsoleFlags, GpuLossGuard, PanicReport, ParentConsole, StartupFailure};
 use transitus_core::build_info::VersionFlag;
-use transitus_core::logging;
+use transitus_core::logging::{self, GraphicsSignals};
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
-    self, EffectiveSettings, LockedFields, LogLevel, PolicyIssue, SettingsError,
+    self, EffectiveSettings, GraphicsBackend, LockedFields, LogLevel, PolicyIssue, SettingsError,
 };
+use transitus_gpu_recovery::backend::{BackendChoice, BackendPlan};
+
+/// The renderer's choice for a setting.
+fn backend_choice(setting: GraphicsBackend) -> BackendChoice {
+    match setting {
+        GraphicsBackend::Auto => BackendChoice::Auto,
+        GraphicsBackend::Direct3D12 => BackendChoice::Direct3D12,
+        GraphicsBackend::Vulkan => BackendChoice::Vulkan,
+        GraphicsBackend::OpenGl => BackendChoice::OpenGl,
+        GraphicsBackend::Software => BackendChoice::Software,
+    }
+}
 
 /// Resolves the app's directories and creates them.
 fn prepare_paths() -> Result<AppPaths, String> {
@@ -121,11 +137,11 @@ fn main() -> ExitCode {
 
     // Keep the guard alive: it flushes buffered log lines when dropped.
     let startup_level = startup_log_level(settings::load_effective(paths.config_dir()));
-    let _log_guard = match logging::init(paths.log_dir(), startup_level) {
-        Ok((guard, _handle)) => Some(guard),
+    let (_log_guard, graphics) = match logging::init(paths.log_dir(), startup_level) {
+        Ok((guard, handle)) => (Some(guard), handle.graphics()),
         Err(err) => {
             eprintln!("transitus: logging is disabled: {err}");
-            None
+            (None, GraphicsSignals::default())
         }
     };
 
@@ -155,12 +171,19 @@ fn main() -> ExitCode {
     // The vault, when one exists: unlocked through the keyring if its slot is keyring-backed,
     // otherwise the window asks for its master password.
     let vault = session_lock::VaultAtStart::open(&paths.vault_dir());
-    match app::run(paths, vault) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
+    let plan = BackendPlan::for_this_process(backend_choice(settings::load_graphics_backend(
+        paths.config_dir(),
+    )));
+    tracing::info!(attempts = ?plan.attempts(), "graphics backend order");
+    BackendPlan::set_global(plan);
+    watchdog::UiWatchdog::spawn();
+    match GpuLossGuard::run(|| app::run(paths, vault, graphics)) {
+        Some(Ok(())) => ExitCode::SUCCESS,
+        Some(Err(err)) => {
             StartupFailure::report(&err.to_string());
             ExitCode::FAILURE
         }
+        None => ExitCode::from(console::EXIT_GPU_LOST),
     }
 }
 
@@ -169,6 +192,19 @@ mod tests {
     use transitus_core::settings::{AdminPolicy, UserSettings, resolve_settings};
 
     use super::*;
+
+    #[test]
+    fn every_setting_maps_to_its_own_choice() {
+        for (setting, choice) in [
+            (GraphicsBackend::Auto, BackendChoice::Auto),
+            (GraphicsBackend::Direct3D12, BackendChoice::Direct3D12),
+            (GraphicsBackend::Vulkan, BackendChoice::Vulkan),
+            (GraphicsBackend::OpenGl, BackendChoice::OpenGl),
+            (GraphicsBackend::Software, BackendChoice::Software),
+        ] {
+            assert_eq!(backend_choice(setting), choice);
+        }
+    }
 
     fn resolved(
         policy: &AdminPolicy,

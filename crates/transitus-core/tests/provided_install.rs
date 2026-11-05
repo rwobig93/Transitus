@@ -37,6 +37,7 @@ fn installed_provided_profiles_are_listed_and_resolved_by_stores_opened_afterwar
     );
 
     let session = Session {
+        accent: None,
         id: SessionId::random(),
         name: "s".to_owned(),
         folder: None,

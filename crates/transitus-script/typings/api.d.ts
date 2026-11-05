@@ -265,6 +265,8 @@ export interface CreateProfileRequest {
 }
 
 export interface CreateSessionRequest {
+	/** The color marking the session's tabs and row in the session tree: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`; none when absent. */
+	accent?: SessionAccent | null;
 	/** One line summarising the session; line breaks are replaced by spaces when saved. */
 	description?: string;
 	/** The folder to save the session in; top level when absent. */
@@ -1013,6 +1015,10 @@ export interface RdpChannelOverrides {
 	drive?: RdpDriveShareChoice | null;
 	/** The one local smart card reader the server may use (7-11); absent inherits (none). */
 	smartcard?: RdpSmartCardShareChoice | null;
+	/** Redirect WebAuthn requests of the server to this computer's Windows Hello or security keys; absent inherits (off). The admin policy can forbid it. */
+	webauthn?: boolean | null;
+	/** Ask the user to allow or deny every redirected WebAuthn request; absent inherits (on). The admin policy can force it on. */
+	webauthn_prompt?: boolean | null;
 }
 
 /** RDP display negotiation as a session stores it (7-2); a unit left out inherits. The resolution always follows the window. */
@@ -1066,6 +1072,10 @@ export interface RdpOverrides {
 	scale?: RdpScale | null;
 	security?: RdpSecurity | null;
 	smartcard?: RdpSmartCardShareChoice | null;
+	/** Redirect the server's WebAuthn requests to this computer's Windows Hello or security keys. Off by default; the admin policy can forbid it. */
+	webauthn?: boolean | null;
+	/** Ask the user to allow or deny each redirected WebAuthn request. The prompt shows the site and the remote host; no answer in time denies. On by default; the admin policy can force it on. */
+	webauthn_prompt?: boolean | null;
 }
 
 /** The defaults of RDP sessions. */
@@ -1129,6 +1139,10 @@ export interface RdpSettings {
 	scale: RdpScale;
 	security: RdpSecurity;
 	smartcard: RdpSmartCardShareChoice;
+	/** Redirect the server's WebAuthn requests to this computer's Windows Hello or security keys. Off by default; the admin policy can forbid it. */
+	webauthn: boolean;
+	/** Ask the user to allow or deny each redirected WebAuthn request. The prompt shows the site and the remote host; no answer in time denies. On by default; the admin policy can force it on. */
+	webauthn_prompt: boolean;
 }
 
 /** A local smart card reader redirected to an RDP server (7-11), by its PC/SC name. */
@@ -1417,6 +1431,8 @@ export interface SerialSessionConfig {
 
 /** A saved session. */
 export interface Session {
+	/** The color marking the session's tabs and row in the session tree: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`. Left out while the session has none. On `sessions.update`, absent clears it like every other field. */
+	accent?: SessionAccent | null;
 	/** One line summarising the session; line breaks are replaced by spaces when saved. */
 	description?: string;
 	/** The folder holding the session; null at the top level. */
@@ -1433,6 +1449,18 @@ export interface Session {
 	scripts_read_blocked?: boolean | null;
 	tags: string[];
 }
+
+/** The color a session is marked with on its tabs and in the session tree: a named color of a fixed palette rather than a free color, so every one can be drawn readably on each theme. Stored and exchanged by its lower-case name. */
+export type SessionAccent =
+	| "red"
+	| "orange"
+	| "yellow"
+	| "green"
+	| "teal"
+	| "blue"
+	| "purple"
+	| "pink"
+	| "gray";
 
 /** Id of a saved session. */
 export type SessionId = string;

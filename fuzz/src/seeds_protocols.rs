@@ -3,11 +3,12 @@
 //!
 //! `cargo test --manifest-path fuzz/Cargo.toml --lib -- --ignored write_protocol_seeds`
 //! regenerates `fuzz/corpus/{ssh_known_hosts,ssh_proxy,ssh_socks,ssh_x11,transfer_names,
-//! telnet_session,rdp_smartcard_decode,ftp_listing,scp_ls}/` (`write_ftp_seeds` and
-//! `write_scp_ls_seed_corpus` write the last two alone). The seeds are the vectors of the unit
-//! tests of the parsers (`known_hosts.rs`, `proxy.rs`, `forward/socks.rs`, `x11/`,
-//! `transfer/paths.rs`, the telnet `iac` and `negotiate` tests, `smartcard/decode.rs`,
-//! transitus-ftp `listing.rs` and `reply.rs`, `scp/shellfs/parse.rs`) laid out in each
+//! telnet_session,rdp_smartcard_decode,rdp_webauthn_decode,ftp_listing,scp_ls}/`
+//! (`write_webauthn_seeds`, `write_ftp_seeds` and `write_scp_ls_seed_corpus` write one alone).
+//! The seeds are the vectors of the unit tests of the parsers (`known_hosts.rs`, `proxy.rs`,
+//! `forward/socks.rs`, `x11/`, `transfer/paths.rs`, the telnet `iac` and `negotiate` tests,
+//! `smartcard/decode.rs`, transitus-ftp `listing.rs` and `reply.rs`, `scp/shellfs/parse.rs`; for
+//! `rdp_webauthn_decode` the MS-RDPEWA example requests in `rdp_webauthn.rs`) laid out in each
 //! target's input format. The always-on `protocol_corpora_replay_cleanly` test runs them, and
 //! every saved reproducer under `fuzz/regressions/<target>/`, through the harnesses. It also
 //! replays the committed `import_*` corpora (copies of the `transitus-import` fixtures, not
@@ -23,7 +24,8 @@ use crate::rdp_smartcard_decode::wrap;
 use crate::ssh_known_hosts::SEED_KEY_LINE;
 use crate::{
     ftp_listing, import_native, import_putty, import_remmina, import_securecrt,
-    import_securecrt_xml, import_ssh_config, rdp_smartcard, rdp_smartcard_decode, scp_ls,
+    import_securecrt_xml, import_ssh_config, rdp_smartcard, rdp_smartcard_decode, rdp_webauthn,
+    scp_ls,
     ssh_known_hosts, ssh_proxy, ssh_socks, ssh_x11, telnet_session, transfer_names,
 };
 
@@ -887,6 +889,14 @@ fn write_rdp_smartcard_seeds() {
     raw("raw_garbage", &[0xFF; 80]);
 }
 
+// rdp_webauthn_decode
+
+fn write_rdp_webauthn_seeds() {
+    for (name, seed) in rdp_webauthn::seeds() {
+        write_seed("rdp_webauthn_decode", name, &seed);
+    }
+}
+
 // ftp_listing
 
 fn write_ftp_listing_seeds() {
@@ -1112,6 +1122,7 @@ fn write_protocol_seeds() {
     write_transfer_names_seeds();
     write_telnet_seeds();
     write_rdp_smartcard_seeds();
+    write_rdp_webauthn_seeds();
     write_ftp_listing_seeds();
     write_scp_ls_seeds();
 }
@@ -1126,6 +1137,12 @@ fn write_ftp_seeds() {
 #[ignore = "regenerates the committed scp_ls seed corpus"]
 fn write_scp_ls_seed_corpus() {
     write_scp_ls_seeds();
+}
+
+#[test]
+#[ignore = "regenerates the committed rdp_webauthn_decode seed corpus"]
+fn write_webauthn_seeds() {
+    write_rdp_webauthn_seeds();
 }
 
 /// Feeds every file in `dir` to `run`.
@@ -1158,6 +1175,7 @@ fn protocol_corpora_replay_cleanly() {
             "rdp_smartcard_decode",
             rdp_smartcard_decode::run as fn(&[u8]),
         ),
+        ("rdp_webauthn_decode", rdp_webauthn::run as fn(&[u8])),
         ("import_native", import_native::run as fn(&[u8])),
         ("import_securecrt", import_securecrt::run as fn(&[u8])),
         (

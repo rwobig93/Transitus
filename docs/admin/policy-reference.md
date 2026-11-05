@@ -41,6 +41,9 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | RDP drive redirection | `RdpDriveRedirection` (DWORD) | `rdp_drive_redirection` | `0` or `1`, `false` or `true` | allowed |
 | RDP smart card redirection | `RdpSmartCardRedirection` (DWORD) | `rdp_smartcard_redirection` | `0` or `1`, `false` or `true` | allowed |
 | RDP smart card sign-in without NLA | `RdpSmartCardNlaFallback` (DWORD) | `rdp_smartcard_nla_fallback` | `0` or `1`, `false` or `true` | allowed |
+| RDP WebAuthn redirection | `RdpWebAuthnRedirection` (DWORD) | `rdp_webauthn_redirection` | `0` or `1`, `false` or `true` | allowed |
+| RDP WebAuthn request prompt | `RdpWebAuthnPrompt` (DWORD) | `rdp_webauthn_prompt` | `1` or `true` forces the prompt, `0` or `false` leaves it to each session | each session decides |
+| RDP WebAuthn allowed sites | `RdpWebAuthnAllowedSites` (string) | `rdp_webauthn_allowed_sites` | host names, comma-separated string on Windows, array of strings in TOML | every site allowed |
 | RDP sessions without NLA (TLS only) | `RdpAllowTlsOnly` (DWORD) | `rdp_allow_tls_only` | `0` or `1`, `false` or `true` | allowed |
 | SSH port forwarding | `SshPortForwarding` (DWORD) | `ssh_port_forwarding` | `0` or `1`, `false` or `true` | allowed |
 | SSH forwards beyond loopback | `SshNonLoopbackBinds` (DWORD) | `ssh_non_loopback_binds` | `0` or `1`, `false` or `true` | allowed, with the forward's own opt-in |
@@ -79,6 +82,8 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | PKCS#11 module | Locks the smart card module used for SSH smart card authentication to this path. On Windows a present but empty value locks auto-discovery | Yes, applies to the next connection |
 | RDP clipboard, drive redirection, smart card redirection | `0` turns that RDP channel off in every session and locks the per-session option off | Yes |
 | RDP smart card sign-in without NLA | `0` forbids it. See [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md) | Yes |
+| RDP WebAuthn redirection | `0` turns it off in every session and locks the per-session option off. See [rdp-webauthn-redirection.md](rdp-webauthn-redirection.md) | Yes |
+| RDP WebAuthn request prompt | `1` asks the user before every request and locks the per-session option on | Yes |
 | RDP sessions without NLA (TLS only) | `0` forbids them: the session editor locks the choice to NLA, scripts cannot save a TLS-only session and a stored TLS-only session is refused at connect time. See [rdp-nla-policy.md](rdp-nla-policy.md) | Yes |
 | SSH port forwarding, forwards beyond loopback, agent forwarding, X11 forwarding | `0` forbids that forwarding: a session connects without it and says so, the session editor locks it, scripts cannot turn it on. `1` leaves the choice to each session. See [ssh-forwarding-policy.md](ssh-forwarding-policy.md) | Yes |
 | Local shell sessions | `0` forbids local shells: no example session, bare `localhost` keeps its network meaning, a saved local shell refuses to open and scripts and the automation API refuse them. SSH to `localhost` is not affected. See [local-shell-policy.md](local-shell-policy.md) | Yes |
@@ -126,6 +131,22 @@ Sessions take settings they do not set themselves from [protocol profiles](../us
 - One invalid id rejects the whole list: it is reported under **Administrator policy problems** and the setting stays unmanaged, so the list is never applied in part. Repeated ids count once
 - An empty list (a blank string, or `[]`) is valid and allows no profile, so every SSH connection is refused, jump hosts included. Use it only on purpose
 - It combines with `SshForbidLegacyAlgorithms`: a profile must be listed and not legacy when both are set
+
+### Allowed WebAuthn sites
+
+`RdpWebAuthnAllowedSites` (Windows) and `rdp_webauthn_allowed_sites` (Linux) limit which websites a Remote Desktop server may ask the user's security key or Windows Hello to sign in to. The server chooses the site of every request, so a compromised server could otherwise ask for any site. A request for another site is answered with access denied without a prompt and without reaching the key, and one line in the log records the refused site and the remote host. See [RDP WebAuthn redirection](rdp-webauthn-redirection.md) for the whole feature
+
+| Entry | Matches |
+| --- | --- |
+| `login.example.com` | that host only |
+| `*.example.com` | `a.example.com` and `a.b.example.com`, not `example.com` itself and not `evilexample.com` |
+
+- Windows: one `REG_SZ` with the entries separated by commas, for example `login.example.com,*.corp.example`
+- Linux: `rdp_webauthn_allowed_sites = ["login.example.com", "*.corp.example"]`
+- Entries are not case sensitive and a trailing dot is ignored. List the bare domain as its own entry when it should match too
+- A host name has at least two labels, and a wildcard is only valid at the start with at least two labels after it, so `*.com` is invalid. Write an international name in punycode. A scheme, port, path, address or space makes an entry invalid
+- An invalid entry is ignored and reported under **Administrator policy problems**, and the other entries still apply. A list with no valid entry, a blank value and `[]` all allow no site. A list with more than 256 entries is refused as a whole
+- Requests that name no site, such as listing the credentials of every site, are refused while a list is set
 
 ### Proxy values
 

@@ -12,9 +12,14 @@
 //!
 //! Detection degrades silently: a missing tool, a failed call or an unreadable answer means
 //! [`SystemContrast::Normal`]. It is read at start, whenever the OS light/dark mode changes and
-//! whenever the theme choice changes; there is no push notification for the high-contrast flag
-//! itself, so toggling it while the app runs shows up at the next of those events.
+//! whenever the theme choice changes. There is no push notification for the high-contrast flag
+//! itself, so while the choice is `SystemHighContrast` a [`ContrastWatch`] reads it again every
+//! few seconds, and a toggle made while the app runs shows up within that time.
 
+use std::time::Duration;
+
+use iced::Subscription;
+use iced::time::Instant;
 use transitus_core::settings::ThemeChoice;
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -58,6 +63,13 @@ impl SystemContrast {
         }
     }
 
+    /// Takes a reading made by the watch; whether it differs from what the app has.
+    pub fn adopt(&mut self, read: Self) -> bool {
+        let changed = *self != read;
+        *self = read;
+        changed
+    }
+
     /// Brings `self` up to date for `choice`: asks the OS only for
     /// [`ThemeChoice::SystemHighContrast`], otherwise resets to [`Self::Normal`].
     pub fn refresh(&mut self, choice: ThemeChoice) {
@@ -71,6 +83,39 @@ impl SystemContrast {
         } else {
             Self::Normal
         };
+    }
+}
+
+/// When the app asks the OS for the high-contrast flag again while it runs: only for the choice
+/// that follows it (the opt-in rule), on a timer, since the OS sends no notification.
+pub struct ContrastWatch;
+
+impl ContrastWatch {
+    /// Windows answers from the process itself; Linux starts tools, so it asks less often.
+    #[cfg(windows)]
+    pub const INTERVAL: Duration = Duration::from_secs(2);
+    #[cfg(not(windows))]
+    pub const INTERVAL: Duration = Duration::from_secs(10);
+
+    /// Whether the flag is watched for `choice`.
+    pub fn active(choice: ThemeChoice) -> bool {
+        choice == ThemeChoice::SystemHighContrast
+    }
+
+    /// The ticks on which to read the flag again; none unless the watch is [`Self::active`].
+    pub fn subscription(choice: ThemeChoice) -> Subscription<Instant> {
+        if Self::active(choice) {
+            iced::time::every(Self::INTERVAL)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    /// Reads the OS off the UI thread (the Linux tools may take their time limit to answer).
+    pub async fn read() -> SystemContrast {
+        tokio::task::spawn_blocking(SystemContrast::detect)
+            .await
+            .unwrap_or_default()
     }
 }
 
@@ -172,6 +217,35 @@ mod tests {
             SystemContrast::HighLight
         });
         assert_eq!(contrast, SystemContrast::HighLight);
+    }
+
+    #[test]
+    fn a_reading_is_news_only_when_it_differs() {
+        let mut contrast = SystemContrast::Normal;
+        assert!(!contrast.adopt(SystemContrast::Normal));
+        assert!(contrast.adopt(SystemContrast::HighDark));
+        assert_eq!(contrast, SystemContrast::HighDark);
+        assert!(!contrast.adopt(SystemContrast::HighDark));
+        assert!(contrast.adopt(SystemContrast::Normal), "turned off again");
+    }
+
+    #[test]
+    fn only_the_choice_that_follows_the_os_is_watched() {
+        for choice in [
+            ThemeChoice::Dark,
+            ThemeChoice::Light,
+            ThemeChoice::System,
+            ThemeChoice::HighContrastDark,
+            ThemeChoice::HighContrastLight,
+        ] {
+            assert!(!ContrastWatch::active(choice), "{choice:?}");
+            assert_eq!(ContrastWatch::subscription(choice).units(), 0, "{choice:?}");
+        }
+        assert!(ContrastWatch::active(ThemeChoice::SystemHighContrast));
+        assert_eq!(
+            ContrastWatch::subscription(ThemeChoice::SystemHighContrast).units(),
+            1
+        );
     }
 
     /// Calls the real OS. The answer depends on the machine, so this only proves the call works

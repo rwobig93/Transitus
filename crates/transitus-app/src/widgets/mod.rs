@@ -1,5 +1,6 @@
 //! Reusable custom widgets. Each widget lives in its own module, declared with one line here.
 
+pub mod accent_dot;
 pub mod action_bar;
 pub mod annotated;
 pub mod chord_guard;
@@ -12,6 +13,7 @@ pub mod failure_panel;
 pub mod filter_select;
 pub mod focus_ops;
 pub mod focus_report;
+pub mod gpu_probe;
 pub mod hover_row;
 pub mod icon;
 pub mod key_button;
@@ -22,6 +24,8 @@ pub mod key_value_rows;
 pub mod menu_key;
 pub mod named_button;
 pub mod pane_keys;
+#[cfg(test)]
+mod plain_buttons;
 pub mod progress_ring;
 pub mod protocol_tag;
 pub mod readonly_text;
@@ -30,6 +34,7 @@ pub mod resize_grip;
 pub mod script_hold;
 pub mod section_card;
 pub mod selection_cue;
+pub mod shader_placeholder;
 pub mod tab_strip;
 pub mod terminal;
 pub mod text_measure;

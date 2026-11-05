@@ -167,7 +167,7 @@ impl fmt::Display for ProtocolKind {
 /// takes back to the inherited value through [`ProtocolEdit::Reset`]. The other SSH tab units
 /// (the forwards, X11, the smart card key and the algorithms) keep drafts of their own shape and
 /// reset through `SshForm::reset` too.
-const UNIT_FIELDS: [FieldId; 32] = [
+const UNIT_FIELDS: [FieldId; 34] = [
     FieldId::SshUsername,
     FieldId::SshAuthMethod,
     FieldId::SshDelegation,
@@ -194,6 +194,8 @@ const UNIT_FIELDS: [FieldId; 32] = [
     FieldId::RdpClipboard,
     FieldId::RdpDrive,
     FieldId::RdpSmartCard,
+    FieldId::RdpWebAuthn,
+    FieldId::RdpWebAuthnPrompt,
     FieldId::RdpActionBar,
     FieldId::RdpActionBarPosition,
     FieldId::RdpGateway,
@@ -685,6 +687,10 @@ pub enum RdpEdit {
     SmartCardReader(Option<String>),
     /// 7-12: sign in with the redirected card at the server's sign-in screen, NLA off.
     SmartCardSignIn(bool),
+    /// Redirect the server's WebAuthn requests to this computer's keys.
+    WebAuthn(bool),
+    /// Ask before each redirected WebAuthn request.
+    WebAuthnPrompt(bool),
     /// Show the action bar over the remote desktop.
     ActionBar(bool),
     /// The edge of the remote desktop the action bar sits on.
@@ -710,6 +716,8 @@ impl RdpEdit {
             Self::DriveReadOnly(_) => FieldId::RdpDriveReadOnly,
             Self::SmartCardReader(_) => FieldId::RdpSmartCard,
             Self::SmartCardSignIn(_) => FieldId::RdpSmartCardSignIn,
+            Self::WebAuthn(_) => FieldId::RdpWebAuthn,
+            Self::WebAuthnPrompt(_) => FieldId::RdpWebAuthnPrompt,
             Self::ActionBar(_) => FieldId::RdpActionBar,
             Self::ActionBarPosition(_) => FieldId::RdpActionBarPosition,
             Self::GatewayMode(_) => FieldId::RdpGateway,
@@ -1021,6 +1029,10 @@ pub struct RdpForm {
     /// 7-12: sign in with that reader's card at the server's sign-in screen (NLA off for this
     /// session); off by default and only offered with a reader.
     pub smartcard_sign_in: bool,
+    /// Redirect WebAuthn requests to this computer's keys (off by default).
+    pub webauthn: Unit<bool>,
+    /// Ask before each redirected request (on by default).
+    pub webauthn_prompt: Unit<bool>,
     /// The action bar over the remote desktop.
     pub action_bar: Unit<bool>,
     /// The edge of the remote desktop the action bar sits on; the left one by default.
@@ -1052,6 +1064,8 @@ impl RdpForm {
             drive: DriveForm::from_config(&channels.drive),
             smartcard: Unit::new(reader),
             smartcard_sign_in: sign_in,
+            webauthn: Unit::new(channels.webauthn),
+            webauthn_prompt: Unit::new(channels.webauthn_prompt),
             action_bar: Unit::new(config.action_bar),
             action_bar_position: Unit::new(config.action_bar_position),
             gateway: GatewayForm::from_config(config.gateway.as_ref()),
@@ -1085,6 +1099,8 @@ impl RdpForm {
             }
             RdpEdit::SmartCardReader(reader) => self.smartcard.set(reader),
             RdpEdit::SmartCardSignIn(on) => self.smartcard_sign_in = on,
+            RdpEdit::WebAuthn(on) => self.webauthn.set(on),
+            RdpEdit::WebAuthnPrompt(on) => self.webauthn_prompt.set(on),
             RdpEdit::ActionBar(on) => self.action_bar.set(on),
             RdpEdit::ActionBarPosition(position) => self.action_bar_position.set(position),
             edit => self.gateway.edit(edit),
@@ -1102,6 +1118,8 @@ impl RdpForm {
                 self.smartcard.reset();
                 self.smartcard_sign_in = false;
             }
+            FieldId::RdpWebAuthn => self.webauthn.reset(),
+            FieldId::RdpWebAuthnPrompt => self.webauthn_prompt.reset(),
             FieldId::RdpActionBar => self.action_bar.reset(),
             FieldId::RdpActionBarPosition => self.action_bar_position.reset(),
             FieldId::RdpGateway => self.gateway.mode.reset(),
@@ -1180,6 +1198,12 @@ impl RdpForm {
                 }),
                 None => RdpShare::Off,
             });
+        }
+        if policy.allows(FieldId::RdpWebAuthn) {
+            channels.webauthn = self.webauthn.stored();
+        }
+        if policy.allows(FieldId::RdpWebAuthnPrompt) {
+            channels.webauthn_prompt = self.webauthn_prompt.stored();
         }
         if policy.allows(FieldId::RdpActionBar) {
             config.action_bar = self.action_bar.stored();
@@ -2062,6 +2086,7 @@ fn rdp_view<'a>(
         .push(rdp_channel_rows(fields, form))
         .push(rdp_smartcard_rows(fields, form, &context.smartcard_readers))
         .push(rdp_smartcard_sign_in_rows(fields, form))
+        .push(rdp_webauthn_rows(fields, form))
         .push(action_bar_row(
             fields,
             FieldId::RdpActionBar,
@@ -2547,6 +2572,91 @@ fn rdp_smartcard_sign_in_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Ele
         ));
     }
     rows.into()
+}
+
+/// The WebAuthn rows of the RDP tab: redirection, and under it the request prompt, which only
+/// matters while redirection is on. An administrator who forbids redirection locks the first row
+/// off, and one who requires the prompt locks the second on.
+fn rdp_webauthn_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, Message> {
+    let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
+    let rows = UnitRows::new(fields);
+    let group = fields.form.resolution().effective().rdp.as_ref();
+    let inherited_redirect =
+        rows.inherited(group, RdpSettings::builtin, |s| &s.webauthn, |r| r.webauthn);
+    let inherited_prompt = rows.inherited(
+        group,
+        RdpSettings::builtin,
+        |s| &s.webauthn_prompt,
+        |r| r.webauthn_prompt,
+    );
+    let redirect_locked = fields.form.field_state(FieldId::RdpWebAuthn) == RowState::AdminLocked;
+    let prompt_locked =
+        fields.form.field_state(FieldId::RdpWebAuthnPrompt) == RowState::AdminLocked;
+    let redirect_on = !redirect_locked && *form.webauthn.shown(&inherited_redirect.value);
+    let prompt_on = prompt_locked || *form.webauthn_prompt.shown(&inherited_prompt.value);
+
+    let mut redirect_notes = vec![strings::EDITOR_RDP_WEBAUTHN_HELP];
+    if cfg!(target_os = "linux") {
+        redirect_notes.push(strings::EDITOR_RDP_WEBAUTHN_LINUX);
+    }
+    if redirect_locked {
+        redirect_notes.push(strings::EDITOR_RDP_WEBAUTHN_LOCKED);
+    }
+    let redirect_state = state(
+        form.webauthn.is_set(),
+        strings::vnc_yes_no(inherited_redirect.value),
+        &inherited_redirect.source,
+    );
+    let mut column = column![fields.noted_unit_toggle_row(
+        FieldId::RdpWebAuthn,
+        strings::EDITOR_RDP_WEBAUTHN,
+        &redirect_notes,
+        &redirect_state,
+        strings::vnc_yes_no(redirect_on).to_owned(),
+        redirect_on,
+        move |on| rdp(RdpEdit::WebAuthn(on)),
+    )]
+    .spacing(ROW_GAP);
+
+    let mut prompt_notes = vec![strings::EDITOR_RDP_WEBAUTHN_PROMPT_HELP];
+    if prompt_locked {
+        prompt_notes.push(strings::EDITOR_RDP_WEBAUTHN_PROMPT_LOCKED);
+    }
+    let prompt_state = state(
+        form.webauthn_prompt.is_set(),
+        strings::vnc_yes_no(inherited_prompt.value),
+        &inherited_prompt.source,
+    );
+    // A bulk edit cannot know whether each session redirects, so it keeps the row usable.
+    let prompt_usable = redirect_on || fields.is_bulk();
+    let prompt_shown = strings::vnc_yes_no(prompt_on).to_owned();
+    column = column.push(if prompt_usable {
+        fields.noted_unit_toggle_row(
+            FieldId::RdpWebAuthnPrompt,
+            strings::EDITOR_RDP_WEBAUTHN_PROMPT,
+            &prompt_notes,
+            &prompt_state,
+            prompt_shown,
+            prompt_on,
+            move |on| rdp(RdpEdit::WebAuthnPrompt(on)),
+        )
+    } else {
+        fields.toggle_row(
+            FieldId::RdpWebAuthnPrompt,
+            strings::EDITOR_RDP_WEBAUTHN_PROMPT,
+            &prompt_notes,
+            prompt_shown,
+            prompt_on,
+            None::<fn(bool) -> Message>,
+        )
+    });
+    let editable = fields.form.field_state(FieldId::RdpWebAuthnPrompt) == RowState::Editable;
+    if editable && prompt_usable && !prompt_on && !fields.unchanged(FieldId::RdpWebAuthnPrompt) {
+        column = column.push(framed(
+            text(strings::EDITOR_RDP_WEBAUTHN_PROMPT_OFF_WARNING).style(text::danger),
+        ));
+    }
+    column.into()
 }
 
 fn telnet_view<'a>(fields: &FieldView<'_>, form: &TelnetForm) -> Element<'a, Message> {
@@ -3894,6 +4004,76 @@ mod tests {
         saved.settings().channels()
     }
 
+    #[test]
+    fn the_webauthn_row_writes_on_and_reset_writes_none() {
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored_rdp()));
+        assert!(!forms.rdp.webauthn.is_set());
+        assert_eq!(saved_rdp(&forms, stored_rdp()).channels.webauthn, None);
+
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::WebAuthn(true)));
+        let saved = saved_rdp(&forms, stored_rdp());
+        assert_eq!(saved.channels.webauthn, Some(true));
+        assert!(saved.settings().webauthn);
+
+        let mut reopened = ProtocolForms::from_config(&ProtocolConfig::Rdp(saved.clone()));
+        assert_eq!(reopened.rdp.webauthn.stored(), Some(true));
+        reopened.edit(ProtocolEdit::Reset(FieldId::RdpWebAuthn));
+        assert_eq!(saved_rdp(&reopened, saved).channels.webauthn, None);
+    }
+
+    #[test]
+    fn a_locked_webauthn_row_keeps_the_stored_value() {
+        let mut stored = stored_rdp();
+        stored.channels.webauthn = Some(true);
+        let policy = FieldPolicy::locking([FieldId::RdpWebAuthn]);
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::WebAuthn(false)));
+
+        let mut config = ProtocolConfig::Rdp(stored.clone());
+        forms.apply(&mut config, &policy);
+
+        assert_eq!(config, ProtocolConfig::Rdp(stored.clone()));
+        forms.edit(ProtocolEdit::Reset(FieldId::RdpWebAuthn));
+        let mut config = ProtocolConfig::Rdp(stored.clone());
+        forms.apply(&mut config, &policy);
+        assert_eq!(
+            config,
+            ProtocolConfig::Rdp(stored),
+            "a reset does not unlock it"
+        );
+    }
+
+    #[test]
+    fn the_prompt_row_defaults_on_and_writes_off_and_reset_writes_none() {
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored_rdp()));
+        assert!(!forms.rdp.webauthn_prompt.is_set());
+        let saved = saved_rdp(&forms, stored_rdp());
+        assert_eq!(saved.channels.webauthn_prompt, None);
+        assert!(saved.settings().webauthn_prompt, "built in: ask");
+
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::WebAuthnPrompt(false)));
+        let saved = saved_rdp(&forms, stored_rdp());
+        assert_eq!(saved.channels.webauthn_prompt, Some(false));
+        assert!(!saved.settings().webauthn_prompt);
+
+        forms.edit(ProtocolEdit::Reset(FieldId::RdpWebAuthnPrompt));
+        assert_eq!(saved_rdp(&forms, saved).channels.webauthn_prompt, None);
+    }
+
+    #[test]
+    fn a_locked_prompt_row_keeps_the_stored_value() {
+        let mut stored = stored_rdp();
+        stored.channels.webauthn_prompt = Some(false);
+        let policy = FieldPolicy::locking([FieldId::RdpWebAuthnPrompt]);
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
+        forms.edit(ProtocolEdit::Rdp(RdpEdit::WebAuthnPrompt(true)));
+
+        let mut config = ProtocolConfig::Rdp(stored.clone());
+        forms.apply(&mut config, &policy);
+
+        assert_eq!(config, ProtocolConfig::Rdp(stored));
+    }
+
     /// 7-4: a new folder is only saved once its warning was accepted; editing the folder again
     /// needs a new acceptance; a stored folder does not ask again.
     #[test]
@@ -4584,6 +4764,8 @@ mod tests {
             (Rdp, rdp(RdpEdit::Clipboard(ClipboardSharing::Both))),
             (Rdp, rdp(RdpEdit::DriveFolder(String::new()))),
             (Rdp, rdp(RdpEdit::SmartCardReader(None))),
+            (Rdp, rdp(RdpEdit::WebAuthn(false))),
+            (Rdp, rdp(RdpEdit::WebAuthnPrompt(true))),
             (Rdp, rdp(RdpEdit::ActionBar(true))),
             (Rdp, rdp(RdpEdit::ActionBarPosition(RdpBarPosition::Left))),
             (Rdp, rdp(RdpEdit::GatewayMode(GatewayMode::None))),
@@ -5165,6 +5347,151 @@ mod tests {
             let shown = tab_texts(&set, &context);
             assert!(!shown.contains(&wanted));
             assert!(shown.contains(&strings::EDITOR_RESET_INHERITED.to_owned()));
+        }
+
+        fn rdp_profile_with(webauthn: Option<bool>, prompt: Option<bool>) -> RdpProtocolProfile {
+            RdpProtocolProfile {
+                rdp: RdpOverrides {
+                    webauthn,
+                    webauthn_prompt: prompt,
+                    ..RdpOverrides::default()
+                },
+                ..RdpProtocolProfile::empty("Desks".into())
+            }
+        }
+
+        fn stops(form: &SessionForm, context: &EditorContext) -> usize {
+            Ui::new(view(&FieldView::new(form, &[]), form, context))
+                .focusables()
+                .len()
+        }
+
+        #[test]
+        fn the_webauthn_rows_show_what_a_profile_gives_and_the_prompt_waits_for_redirection() {
+            let (dir, _store) = store_with(&[], &[]);
+            let profile = rdp_profile_with(Some(true), Some(false));
+            ProfileStore::<RdpProtocolProfile>::open(dir.path())
+                .expect("open")
+                .save(&profile)
+                .expect("save");
+            let context = context_in(dir.path());
+            let mut inheriting = session_of(ProtocolKind::Rdp, Some(profile.id));
+            inheriting.set_parents(context.parents.clone());
+
+            let shown = tab_texts(&inheriting, &context);
+
+            assert_eq!(
+                shown
+                    .iter()
+                    .filter(|text| **text == caption("Yes", "Desks"))
+                    .count(),
+                1,
+                "{shown:?}"
+            );
+            assert_eq!(
+                shown
+                    .iter()
+                    .filter(|text| **text == caption("No", "Desks"))
+                    .count(),
+                1,
+                "the prompt row: {shown:?}"
+            );
+            for label in [
+                strings::EDITOR_RDP_WEBAUTHN,
+                strings::EDITOR_RDP_WEBAUTHN_PROMPT,
+            ] {
+                assert!(shown.contains(&label.to_owned()), "{label}: {shown:?}");
+            }
+
+            let mut plain = session_of(ProtocolKind::Rdp, None);
+            plain.set_parents(context.parents.clone());
+            let off = stops(&plain, &context);
+            assert_eq!(
+                stops(&inheriting, &context),
+                off + 1,
+                "the prompt box is only usable while redirection is on"
+            );
+            plain
+                .edit(Edit::Protocol(ProtocolEdit::Rdp(RdpEdit::WebAuthn(true))))
+                .expect("on");
+            assert_eq!(
+                stops(&plain, &context),
+                off + 2,
+                "the prompt box and the reset of the row just set"
+            );
+        }
+
+        #[test]
+        fn turning_the_prompt_off_shows_the_caution_and_a_locked_row_shows_its_reason() {
+            let context = EditorContext::default();
+            let mut form = session_of(ProtocolKind::Rdp, None);
+            let rdp = |edit| Edit::Protocol(ProtocolEdit::Rdp(edit));
+            form.edit(rdp(RdpEdit::WebAuthn(true))).expect("on");
+            let warning = strings::EDITOR_RDP_WEBAUTHN_PROMPT_OFF_WARNING.to_owned();
+            assert!(!tab_texts(&form, &context).contains(&warning));
+
+            form.edit(rdp(RdpEdit::WebAuthnPrompt(false)))
+                .expect("prompt");
+            assert!(tab_texts(&form, &context).contains(&warning));
+
+            let mut session = ssh_session("core", FolderId::random(), "10.0.0.1");
+            session.protocol = blank_config(ProtocolKind::Rdp);
+            if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+                config.channels.webauthn = Some(true);
+                config.channels.webauthn_prompt = Some(false);
+            }
+            let policy = FieldPolicy::locking([FieldId::RdpWebAuthnPrompt]);
+            let mut locked = SessionForm::from_session(&session, policy);
+            let shown = tab_texts(&locked, &context);
+            assert!(
+                shown.contains(&strings::EDITOR_RDP_WEBAUTHN_PROMPT_LOCKED.to_owned()),
+                "{shown:?}"
+            );
+            assert!(
+                !shown.contains(&warning),
+                "no caution for a prompt that is forced on"
+            );
+            assert_eq!(
+                locked.field_state(FieldId::RdpWebAuthnPrompt),
+                RowState::AdminLocked
+            );
+            assert!(locked.edit(rdp(RdpEdit::WebAuthnPrompt(false))).is_err());
+
+            let forbidden =
+                SessionForm::from_session(&session, FieldPolicy::locking([FieldId::RdpWebAuthn]));
+            let shown = tab_texts(&forbidden, &context);
+            assert!(
+                shown.contains(&strings::EDITOR_RDP_WEBAUTHN_LOCKED.to_owned()),
+                "{shown:?}"
+            );
+        }
+
+        #[test]
+        fn both_webauthn_units_saved_in_an_rdp_profile_reach_a_session_that_leaves_them_unset() {
+            let mut profile = RdpProtocolProfile::empty("Desks".into());
+            let mut form = SessionForm::for_profile(&profile, FieldPolicy::default());
+            let rdp = |edit| Edit::Protocol(ProtocolEdit::Rdp(edit));
+            form.edit(rdp(RdpEdit::WebAuthn(true)))
+                .expect("redirection");
+            form.edit(rdp(RdpEdit::WebAuthnPrompt(false)))
+                .expect("prompt");
+            form.write_profile(&mut profile);
+            assert_eq!(profile.rdp.webauthn, Some(true));
+            assert_eq!(profile.rdp.webauthn_prompt, Some(false));
+
+            let (dir, _store) = store_with(&[], &[]);
+            ProfileStore::<RdpProtocolProfile>::open(dir.path())
+                .expect("open")
+                .save(&profile)
+                .expect("save");
+            let context = context_in(dir.path());
+            let mut session = session_of(ProtocolKind::Rdp, Some(profile.id));
+            session.set_parents(context.parents.clone());
+
+            let shown = tab_texts(&session, &context);
+
+            assert!(shown.contains(&caption("Yes", "Desks")), "{shown:?}");
+            assert!(shown.contains(&caption("No", "Desks")), "{shown:?}");
         }
     }
 }

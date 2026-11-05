@@ -185,6 +185,7 @@ fn telnet_spec(server: &TelnetServer) -> ConnectSpec {
 
 fn serial_spec() -> ConnectSpec {
     let session = Session {
+        accent: None,
         id: SessionId::random(),
         name: "console".into(),
         folder: Some(FolderId::random()),
@@ -442,6 +443,7 @@ async fn serial_connects_passes_bytes_and_shows_reconnecting_after_an_unplug() {
 
 fn saved(name: &str, protocol: ProtocolConfig) -> Session {
     Session {
+        accent: None,
         id: SessionId::random(),
         name: name.into(),
         folder: Some(FolderId::random()),

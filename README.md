@@ -21,7 +21,7 @@ Transitus is a pre-1.0 project: breaking changes are possible, and some features
 - **Stay current.** Transitus checks for new releases, glows its name in the title bar when one waits and installs only after verifying the project's signature. See [Updates](docs/user/updates.md)
 - **Safe by default.** Remote programs cannot read your clipboard or window title, hyperlinks and multi-line pastes ask first, unknown server identities need your confirmation, and secrets are kept out of logs. See [Sessions](docs/user/sessions.md#what-the-remote-host-may-do-to-your-terminal) for the defaults, including that clipboard write (OSC 52) is allowed unless you change it
 
-Transitus is English only and makes no claim of accessibility-standard conformance; buttons are not reachable by keyboard focus traversal. Details are in [Known limits](docs/README.md#known-limits)
+Transitus is English only and makes no claim of accessibility-standard conformance. Details are in [Known limits](docs/README.md#known-limits)
 
 ## Install
 

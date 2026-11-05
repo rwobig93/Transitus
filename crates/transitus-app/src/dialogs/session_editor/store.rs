@@ -636,6 +636,7 @@ pub mod test_support {
 
     pub fn ssh_session(name: &str, folder: FolderId, host: &str) -> Session {
         Session {
+            accent: None,
             id: SessionId::random(),
             name: name.to_owned(),
             folder: Some(folder),

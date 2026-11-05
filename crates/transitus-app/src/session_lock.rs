@@ -875,6 +875,7 @@ impl SessionLock {
             }
             Message::Activity => self.touch_at(Instant::now()),
             Message::SessionEvent(event) => {
+                crate::watchdog::Heartbeat::process().pause();
                 self.on_session_event(event);
             }
             Message::Lock => self.lock(),

@@ -261,6 +261,8 @@ impl Layer {
                 set(&mut c.channels.clipboard, &rdp.clipboard);
                 set(&mut c.channels.drive, &rdp.drive);
                 set(&mut c.channels.smartcard, &rdp.smartcard);
+                set(&mut c.channels.webauthn, &rdp.webauthn);
+                set(&mut c.channels.webauthn_prompt, &rdp.webauthn_prompt);
                 set(&mut c.action_bar_position, &rdp.action_bar_position);
                 set(&mut c.gateway, &rdp.gateway);
                 set(&mut c.action_bar, &self.remote_desktop.action_bar);

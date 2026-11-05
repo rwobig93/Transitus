@@ -59,6 +59,7 @@ fn start(reader: &str) -> (RdpSession, mpsc::Receiver<RdpEvent>) {
         clipboard: ClipboardSharing::FromRemote,
         drive: None,
         smartcard: Some(SmartCardShare::new(reader)),
+        webauthn: None,
     };
     let env = SessionEnv {
         dialer: Dialer::tcp(host, port),

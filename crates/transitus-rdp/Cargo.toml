@@ -31,6 +31,11 @@ ironrdp-graphics = "0.11.0"
 ironrdp-mstsgu = { version = "0.1.0", default-features = false }
 ironrdp-pdu = "0.11.0"
 ironrdp-rdpdr = "0.9.0"
+# WebAuthn redirection (MS-RDPEWA, `channels::webauthn`): only its CBOR codec and request and
+# response types (`pdu`). The channel processor is our own so one request guard sees every
+# request whatever the backend; the crate's `RdpewaClient` answers GET_CREDENTIALS and
+# GET_AUTHENTICATOR_LIST itself and hides the raw request the Windows plugin backend needs.
+ironrdp-rdpewa = "0.2.0"
 ironrdp-rdpsnd = "0.11.0"
 ironrdp-session = "0.13.0"
 # 7-3: `ChannelFlags` for the multi-monitor layout PDU (encode_dvc_messages); already in the tree.
@@ -41,6 +46,8 @@ ironrdp-tokio = "0.12.0"
 # Server certificate validation: the OS trust store, then the pinned fingerprints. `ring` is the
 # crypto provider of every rustls config this crate builds (always passed explicitly).
 rustls-platform-verifier = "0.7.1"
+# The WebAuthn request guard compares sha256(clientDataJSON) with the CTAP clientDataHash.
+sha2 = "0.11.0"
 thiserror = "2.0.21"
 tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
@@ -60,11 +67,20 @@ zeroize = "1.9.0"
 # (openat2/openat with O_NOFOLLOW, mkdirat, unlinkat, renameat), without unsafe code.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1.1.5", features = ["fs"] }
+# WebAuthn redirection on Linux (`channels::webauthn::linux`): the server's CTAP2 requests go to a
+# USB security key over our own CTAPHID transport.
+transitus-fido = { version = "0.1.0", path = "../transitus-fido" }
 
 # The same on Windows: names opened relative to an open folder handle (NtCreateFile with
 # RootDirectory, FILE_OPEN_REPARSE_POINT), deleted, renamed and listed through handles.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_SystemServices", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+# WebAuthn redirection on Windows (`channels::webauthn::windows`): webauthn.dll loaded as a DVC
+# client plugin (the path mstsc takes; it serves hosts that send only the clientDataHash), and the
+# public WebAuthn API for hosts that send clientDataJSON when the plugin cannot load. Their COM
+# and FFI code is unsafe; the workspace `unsafe_code = "deny"` covers this repo's crates only.
+ironrdp-dvc-com-plugin = "0.3.0"
+ironrdp-rdpewa-native = "0.2.0"
 
 [dev-dependencies]
 base64ct = { version = "1.8.3", features = ["alloc"] }
@@ -79,3 +95,5 @@ tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt", "rt-
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 # 7-12: the PIN log scan captures every tracing event of the test process.
 tracing-subscriber = "0.3.23"
+# The Linux WebAuthn backend is built and tested on every platform, against a fake security key.
+transitus-fido = { version = "0.1.0", path = "../transitus-fido" }

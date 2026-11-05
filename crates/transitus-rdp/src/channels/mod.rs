@@ -1,6 +1,7 @@
 //! RDP virtual channels (7-4): clipboard text over CLIPRDR ([`clipboard`]) and one local folder
 //! as a drive over RDPDR ([`drive`]); one local smart card reader over RDPDR too
-//! ([`smartcard`], 7-11). Every channel is off unless the session turns it on
+//! ([`smartcard`], 7-11); WebAuthn requests over the `WebAuthN_Channel` dynamic channel
+//! ([`webauthn`]). Every channel is off unless the session turns it on
 //! ([`ChannelConfig`]), and a channel that is off is not offered to the server at all.
 //!
 //! # IronRDP channel crates (2026-10 release train, read 2026-10)
@@ -28,6 +29,7 @@
 pub mod clipboard;
 pub mod drive;
 pub mod smartcard;
+pub mod webauthn;
 
 use std::collections::HashMap;
 
@@ -56,6 +58,7 @@ use self::drive::DriveBackend;
 pub use self::drive::{DriveShare, DriveShareError};
 use self::smartcard::{Reply, SmartCardRedirect};
 pub use self::smartcard::{SMARTCARD_DEVICE_ID, SmartCardShare};
+pub use self::webauthn::WebAuthnRedirect;
 use crate::error::RdpError;
 use crate::gateway::GatewayLimits;
 use crate::session::RdpEvent;
@@ -82,6 +85,9 @@ pub struct ChannelConfig {
     pub drive: Option<DriveShare>,
     /// The one local smart card reader redirected (7-11).
     pub smartcard: Option<SmartCardShare>,
+    /// WebAuthn requests of the server's browser go to the local authenticator ([`webauthn`]);
+    /// without it the client has no `WebAuthN_Channel` listener and the server cannot open one.
+    pub webauthn: Option<WebAuthnRedirect>,
 }
 
 /// The RDPDR backend of a connection: the shared folder and the smart card reader, whichever
@@ -512,6 +518,7 @@ mod tests {
                 "Reader",
                 std::sync::Arc::new(NoService),
             )),
+            webauthn: None,
         });
         let everything = (true, Some((true, true)));
         assert_eq!(offered(&mut channels, GatewayLimits::default()), everything);
@@ -519,6 +526,7 @@ mod tests {
         let limited = GatewayLimits {
             clipboard_off: true,
             drive_off: true,
+            ..GatewayLimits::default()
         };
         assert_eq!(
             offered(&mut channels, limited),

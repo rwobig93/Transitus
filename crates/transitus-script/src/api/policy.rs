@@ -149,6 +149,8 @@ fn locked(field: LockedSessionField) -> ApiError {
         LockedSessionField::RdpDrive => "RDP drive redirection",
         LockedSessionField::RdpSmartCard => "RDP smart card redirection",
         LockedSessionField::RdpSmartCardSignIn => "RDP smart card sign-in without NLA",
+        LockedSessionField::RdpWebAuthn => "RDP WebAuthn redirection",
+        LockedSessionField::RdpWebAuthnPrompt => "RDP WebAuthn request prompt",
         LockedSessionField::RdpTlsOnly => "RDP without NLA",
         LockedSessionField::SshPortForwarding => "SSH port forwarding",
         LockedSessionField::SshNonLoopbackBinds => "SSH forwards beyond loopback",
@@ -211,6 +213,7 @@ mod tests {
 
     fn rdp(channels: RdpChannelSettings, proxy: Option<ProxyRef>) -> Session {
         Session {
+            accent: None,
             id: SessionId::random(),
             name: "desk".into(),
             folder: Some(FolderId::random()),
@@ -515,6 +518,45 @@ mod tests {
         assert_eq!(
             denied.message,
             "RDP drive redirection is locked by the administrator policy"
+        );
+    }
+
+    #[test]
+    fn a_locked_webauthn_redirection_and_prompt_refuse_their_changes_by_name() {
+        let policy = SessionPolicy::new(LockedFields {
+            rdp_webauthn_redirection: true,
+            rdp_webauthn_prompt: true,
+            ..LockedFields::default()
+        });
+        let stored = rdp(RdpChannelSettings::default(), None);
+        let redirecting = RdpChannelSettings {
+            webauthn: true,
+            ..RdpChannelSettings::default()
+        };
+        let silent = RdpChannelSettings {
+            webauthn_prompt: false,
+            ..RdpChannelSettings::default()
+        };
+
+        let redirect = policy
+            .check(&no_profiles(), Some(&stored), &rdp(redirecting, None))
+            .expect_err("redirection is locked");
+        let prompt = policy
+            .check(&no_profiles(), Some(&stored), &rdp(silent, None))
+            .expect_err("the prompt is locked");
+
+        assert_eq!(
+            redirect.message,
+            "RDP WebAuthn redirection is locked by the administrator policy"
+        );
+        assert_eq!(
+            prompt.message,
+            "RDP WebAuthn request prompt is locked by the administrator policy"
+        );
+        assert!(
+            policy
+                .check(&no_profiles(), Some(&stored), &stored.clone())
+                .is_ok()
         );
     }
 

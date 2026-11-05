@@ -75,6 +75,7 @@ fn redirection_flags_turn_off_the_clipboard_and_the_drive_only() {
     let off = |clipboard_off, drive_off| GatewayLimits {
         clipboard_off,
         drive_off,
+        webauthn_off: clipboard_off && drive_off,
     };
     assert_eq!(limits(None), off(false, false));
     assert_eq!(limits(Some(0)), off(false, false));

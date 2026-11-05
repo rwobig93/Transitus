@@ -334,6 +334,30 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="RdpWebAuthnRedirection" class="Machine" displayName="$(string.RdpWebAuthnRedirection)" explainText="$(string.RdpWebAuthnRedirection_Help)" key="Software\Policies\Transitus" valueName="RdpWebAuthnRedirection">
+      <parentCategory ref="Transitus_RemoteDesktop" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="RdpWebAuthnPrompt" class="Machine" displayName="$(string.RdpWebAuthnPrompt)" explainText="$(string.RdpWebAuthnPrompt_Help)" key="Software\Policies\Transitus" valueName="RdpWebAuthnPrompt">
+      <parentCategory ref="Transitus_RemoteDesktop" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+    </policy>
+    <policy name="RdpWebAuthnAllowedSites" class="Machine" displayName="$(string.RdpWebAuthnAllowedSites)" explainText="$(string.RdpWebAuthnAllowedSites_Help)" presentation="$(presentation.RdpWebAuthnAllowedSites)" key="Software\Policies\Transitus">
+      <parentCategory ref="Transitus_RemoteDesktop" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <elements>
+        <text id="RdpWebAuthnAllowedSites_Value" valueName="RdpWebAuthnAllowedSites" required="true" maxLength="4096" />
+      </elements>
+    </policy>
     <policy name="RdpSmartCardNlaFallback" class="Machine" displayName="$(string.RdpSmartCardNlaFallback)" explainText="$(string.RdpSmartCardNlaFallback_Help)" key="Software\Policies\Transitus" valueName="RdpSmartCardNlaFallback">
       <parentCategory ref="Transitus_RemoteDesktop" />
       <supportedOn ref="SUPPORTED_Transitus" />

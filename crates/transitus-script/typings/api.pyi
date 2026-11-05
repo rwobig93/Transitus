@@ -273,6 +273,8 @@ class CreateProfileRequest(TypedDict):
 	"""The profile to store, of the same `kind`; it gets a new id and the current schema version, so `id` and `schema_version` may be left out and are ignored when sent."""
 
 class CreateSessionRequest(TypedDict):
+	accent: NotRequired[SessionAccent | None]
+	"""The color marking the session's tabs and row in the session tree: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`; none when absent."""
 	description: NotRequired[str]
 	"""One line summarising the session; line breaks are replaced by spaces when saved."""
 	folder: NotRequired[FolderId | None]
@@ -1452,6 +1454,10 @@ class RdpChannelOverrides(TypedDict):
 	"""The one local folder the server may use as a drive; absent inherits (none)."""
 	smartcard: NotRequired[RdpSmartCardShareChoice | None]
 	"""The one local smart card reader the server may use (7-11); absent inherits (none)."""
+	webauthn: NotRequired[bool | None]
+	"""Redirect WebAuthn requests of the server to this computer's Windows Hello or security keys; absent inherits (off). The admin policy can forbid it."""
+	webauthn_prompt: NotRequired[bool | None]
+	"""Ask the user to allow or deny every redirected WebAuthn request; absent inherits (on). The admin policy can force it on."""
 
 class RdpDisplayOverrides(TypedDict):
 	"""RDP display negotiation as a session stores it (7-2); a unit left out inherits. The resolution always follows the window."""
@@ -1505,6 +1511,10 @@ class RdpOverrides(TypedDict):
 	scale: NotRequired[RdpScale | None]
 	security: NotRequired[RdpSecurity | None]
 	smartcard: NotRequired[RdpSmartCardShareChoice | None]
+	webauthn: NotRequired[bool | None]
+	"""Redirect the server's WebAuthn requests to this computer's Windows Hello or security keys. Off by default; the admin policy can forbid it."""
+	webauthn_prompt: NotRequired[bool | None]
+	"""Ask the user to allow or deny each redirected WebAuthn request. The prompt shows the site and the remote host; no answer in time denies. On by default; the admin policy can force it on."""
 
 class RdpProtocolProfile(TypedDict):
 	"""The defaults of RDP sessions."""
@@ -1563,6 +1573,10 @@ class RdpSettings(TypedDict):
 	scale: RdpScale
 	security: RdpSecurity
 	smartcard: RdpSmartCardShareChoice
+	webauthn: bool
+	"""Redirect the server's WebAuthn requests to this computer's Windows Hello or security keys. Off by default; the admin policy can forbid it."""
+	webauthn_prompt: bool
+	"""Ask the user to allow or deny each redirected WebAuthn request. The prompt shows the site and the remote host; no answer in time denies. On by default; the admin policy can force it on."""
 
 class RdpSmartCardShare(TypedDict):
 	"""A local smart card reader redirected to an RDP server (7-11), by its PC/SC name."""
@@ -1834,6 +1848,8 @@ class SerialSessionConfig(TypedDict):
 class Session(TypedDict):
 	"""A saved session."""
 
+	accent: NotRequired[SessionAccent | None]
+	"""The color marking the session's tabs and row in the session tree: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`. Left out while the session has none. On `sessions.update`, absent clears it like every other field."""
 	description: NotRequired[str]
 	"""One line summarising the session; line breaks are replaced by spaces when saved."""
 	folder: NotRequired[FolderId | None]
@@ -1849,6 +1865,9 @@ class Session(TypedDict):
 	scripts_read_blocked: NotRequired[bool | None]
 	"""True when the session does not let scripts, the command line or the API read its tabs' text: `tabs.read_screen`, `read_scrollback`, `read_text`, `wait_for` and `run_command` fail with `permission_denied`. Left out while scripts may read. On `sessions.update`, absent keeps what is stored; `false` lifts the block and needs an attended run."""
 	tags: list[str]
+
+# The color a session is marked with on its tabs and in the session tree: a named color of a fixed palette rather than a free color, so every one can be drawn readably on each theme. Stored and exchanged by its lower-case name.
+SessionAccent: TypeAlias = Literal["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "gray"]
 
 # Id of a saved session.
 SessionId: TypeAlias = str
@@ -2394,7 +2413,7 @@ class TransitusSessions:
 		"""One saved session, as stored: a setting the session leaves out inherits from its protocol profile and is absent here, and an explicit `"direct"`, `"none"` or `[]` is overridden to nothing."""
 	def get_effective(self, *, id: SessionId) -> EffectiveSession:
 		"""A saved session's settings as a connect resolves them: every unit taken from the session itself, its protocol profile or the default profile of its protocol, or the built-in baseline, with the layer each value came from. Credentials are vault ids, never secrets."""
-	def create(self, *, description: str = ..., folder: FolderId | None = ..., name: str, notes: str = ..., protocol: ProtocolConfig, protocol_profile: ProfileId | None = ..., scripts_read_blocked: bool = ..., tags: builtins.list[str] = ...) -> Session:
+	def create(self, *, accent: SessionAccent | None = ..., description: str = ..., folder: FolderId | None = ..., name: str, notes: str = ..., protocol: ProtocolConfig, protocol_profile: ProfileId | None = ..., scripts_read_blocked: bool = ..., tags: builtins.list[str] = ...) -> Session:
 		"""Saves a new session in an existing folder or at the top level; a setting left out inherits from the session's protocol profile, and a setting an admin policy locks cannot be turned on, directly or through the profile."""
 	def update(self, *, session: Session) -> Session:
 		"""Replaces a saved session; fields an admin policy locks must stay unchanged, directly or through the protocol profile, and `allow_cleartext_credential` cannot be turned on from a script."""

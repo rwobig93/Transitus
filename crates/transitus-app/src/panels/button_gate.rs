@@ -1,7 +1,7 @@
 //! Which button bar buttons the tab the bar acts on can take, and why when it cannot.
 //!
 //! The bar acts on the visible focused tab of any kind. A text button needs a connected
-//! terminal, local shell or VNC tab. A script button is refused only when the script acts on its
+//! terminal, local shell, VNC or RDP tab. A script button is refused only when the script acts on its
 //! own tab (see [`ScriptTabNeeds`]) and the focused tab cannot serve it; a script that needs no
 //! tab, may use any tab or whose needs are unknown is never refused here, since a run still
 //! reports what it cannot do. [`ButtonGate`] is the one rule behind the greyed-out buttons, a
@@ -14,6 +14,7 @@ use transitus_core::variables::{DateTime, SessionContext};
 use super::button_bar_panel::ActiveSession;
 use super::send_sink::{SendTabs, TabKind};
 use crate::automation::tab_needs::{ScriptTabNeeds, TabNeeds};
+use crate::rdp_session::tab::RdpTab;
 use crate::session::status_bar::Protocol;
 use crate::window_modes::WindowModes;
 use crate::workspace::{Content, Tab};
@@ -27,7 +28,7 @@ pub enum FocusKind {
     LocalShell,
     /// A VNC desktop: key events.
     Vnc,
-    /// An RDP desktop, which takes neither text nor script commands.
+    /// An RDP desktop: input events, but no script commands.
     Rdp,
     /// A file manager.
     Files,
@@ -41,7 +42,8 @@ impl FocusKind {
         match self {
             Self::Terminal | Self::LocalShell => Some(TabKind::Terminal),
             Self::Vnc => Some(TabKind::Vnc),
-            Self::Rdp | Self::Files | Self::Other => None,
+            Self::Rdp => Some(TabKind::Rdp),
+            Self::Files | Self::Other => None,
         }
     }
 
@@ -90,8 +92,8 @@ pub struct GroupReach {
 }
 
 impl ActiveSession {
-    /// The tab `tab` as the bar's target, for a tab that is no terminal session and no VNC
-    /// desktop; `session` is the saved session it was connected from.
+    /// The tab `tab` as the bar's target, for a tab that is no terminal session and no desktop
+    /// with its own state; `session` is the saved session it was connected from.
     pub fn of_tab(tab: &Tab, session: Option<SessionId>) -> Self {
         Self {
             tab: tab.id(),
@@ -108,10 +110,17 @@ impl ActiveSession {
         }
     }
 
+    /// The RDP tab `tab` as the bar's target; connected while it takes typed input.
+    pub fn from_rdp(tab: &Tab, rdp: &RdpTab, session: Option<SessionId>) -> Self {
+        Self {
+            connected: rdp.refusal().is_none(),
+            ..Self::of_tab(tab, session)
+        }
+    }
+
     /// How text is written to the tab, or why it cannot be now.
     pub fn text_kind(&self) -> Result<TabKind, Reason> {
         let kind = self.focus.text_kind().ok_or(match self.focus {
-            FocusKind::Rdp => Reason::Rdp,
             FocusKind::Files => Reason::Files,
             _ => Reason::Other,
         })?;

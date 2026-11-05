@@ -43,8 +43,12 @@ hmac = "0.13.0"
 ironrdp-core = "0.3.1"
 ironrdp-pdu = "0.11.0"
 ironrdp-rdpdr = "0.9.0"
-russh = { version = "0.64.1", default-features = false, features = ["des", "flate2", "ring", "rsa"] }
+# `rdp_webauthn_decode`: the request guard (`channels/webauthn/guard.rs`) needs only the MS-RDPEWA
+# codec (sans-IO; it pulls ironrdp-dvc and ironrdp-svc, not the session crates) and sha2.
+ironrdp-rdpewa = "0.2.0"
+russh ={ version = "0.64.1", default-features = false, features = ["des", "flate2", "ring", "rsa"] }
 sha1 = "0.11.0"
+sha2 = "0.11.0"
 tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tracing = "0.1.44"
 transitus-core = { path = "../crates/transitus-core" }
@@ -212,6 +216,16 @@ bench = false
 [[bin]]
 name = "rdp_smartcard_decode"
 path = "fuzz_targets/rdp_smartcard_decode.rs"
+test = false
+doc = false
+bench = false
+
+# --- MS-RDPEWA request guard (transitus-rdp `channels/webauthn/guard.rs` by path; scheduled by
+# ci/fuzz.yml; input format in src/rdp_webauthn.rs)
+
+[[bin]]
+name = "rdp_webauthn_decode"
+path = "fuzz_targets/rdp_webauthn_decode.rs"
 test = false
 doc = false
 bench = false

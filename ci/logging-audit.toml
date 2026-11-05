@@ -17,6 +17,9 @@ ironrdp-connector = "0.12.0"
 ironrdp-core = "0.3.1"
 ironrdp-displaycontrol = "0.10.0"
 ironrdp-dvc = "0.10.0"
+# 2026-11-04 (Windows only): debug and trace lines carry channel names, ids, sizes and COM errors;
+# no request or answer bytes. CONTENT_LOGGING_TARGETS caps it at INFO.
+ironrdp-dvc-com-plugin = "0.3.0"
 ironrdp-egfx = "0.5.0"
 ironrdp-error = "0.2.1"
 ironrdp-graphics = "0.11.0"
@@ -24,6 +27,12 @@ ironrdp-mstsgu = "0.1.0"
 ironrdp-pdu = "0.11.0"
 ironrdp-rdpdr = "0.9.0"
 ironrdp-rdpei = "0.3.0"
+# 2026-11-04: debug and warn lines carry command ids, channel ids and static error text only; its
+# `pdu` module (the only part transitus-rdp uses) does not log.
+ironrdp-rdpewa = "0.2.0"
+# 2026-11-04 (Windows only): INFO lines name the rpId before every ceremony (backend.rs:300, :364);
+# WARN lines carry static error texts and HRESULTs. SITE_LOGGING_TARGETS caps it at WARN.
+ironrdp-rdpewa-native = "0.2.0"
 ironrdp-rdpsnd = "0.11.0"
 ironrdp-session = "0.13.0"
 ironrdp-svc = "0.10.0"

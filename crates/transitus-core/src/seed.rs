@@ -77,6 +77,7 @@ impl ExampleSeed {
             }
         }
         let example = Session {
+            accent: None,
             id: SessionId::random(),
             name: text.name.to_owned(),
             folder: None,
@@ -126,6 +127,7 @@ mod tests {
 
     fn unrelated() -> Session {
         Session {
+            accent: None,
             id: SessionId::random(),
             name: "other".into(),
             folder: None,

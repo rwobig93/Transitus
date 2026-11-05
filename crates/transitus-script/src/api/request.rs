@@ -10,7 +10,9 @@ use std::time::Duration;
 use regex::{Regex, RegexBuilder};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
-use transitus_core::model::{ButtonBarId, FolderId, ProtocolConfig, ProtocolProfileId, SessionId};
+use transitus_core::model::{
+    ButtonBarId, FolderId, ProtocolConfig, ProtocolProfileId, SessionAccent, SessionId,
+};
 use transitus_core::variables::REDACTED;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -86,6 +88,10 @@ pub struct CreateSessionRequest {
     #[serde(default)]
     #[schemars(with = "Option<ProfileIdSchema>")]
     pub protocol_profile: Option<ProtocolProfileId>,
+    /// The color marking the session's tabs and row in the session tree: `red`, `orange`,
+    /// `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`; none when absent.
+    #[serde(default)]
+    pub accent: Option<SessionAccent>,
     /// True to keep scripts, the command line and the API from reading the text of the
     /// session's tabs; scripts may read when absent.
     #[serde(default)]

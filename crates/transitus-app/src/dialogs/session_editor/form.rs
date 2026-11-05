@@ -12,8 +12,8 @@
 //! a save changes.
 
 use transitus_core::model::{
-    CredentialRef, FolderId, ProtocolConfig, ProtocolProfileId, Session, SessionId,
-    TerminalSettings,
+    CredentialRef, FolderId, ProtocolConfig, ProtocolProfileId, Session, SessionAccent, SessionId,
+    TagError, TerminalSettings,
 };
 use transitus_core::profiles::{Effective, PolicyBaseline};
 use transitus_core::settings::{
@@ -41,6 +41,10 @@ pub enum FieldId {
     // General tab
     Name,
     Description,
+    /// The comma-separated tags of the session.
+    Tags,
+    /// The color marking the session on its tabs and in the tree.
+    Accent,
     Notes,
     Folder,
     Protocol,
@@ -121,6 +125,9 @@ pub enum FieldId {
     RdpSmartCard,
     // RDP smart card sign-in without NLA (7-12)
     RdpSmartCardSignIn,
+    // RDP WebAuthn redirection and its request prompt
+    RdpWebAuthn,
+    RdpWebAuthnPrompt,
     /// The remote action bar over the display.
     RdpActionBar,
     /// The edge of the display the remote action bar sits on.
@@ -144,6 +151,8 @@ impl FieldId {
             self,
             Self::Name
                 | Self::Description
+                | Self::Tags
+                | Self::Accent
                 | Self::Notes
                 | Self::Folder
                 | Self::Protocol
@@ -205,12 +214,14 @@ pub enum EditorMode {
 }
 
 impl EditorMode {
-    /// The rows a profile has no use for: it names no host, device, folder or notes of its own,
+    /// The rows a profile has no use for: it names no host, device, folder, tags, color or notes of its own,
     /// and the profile shell supplies its name; whether scripts may read a tab is the session's
-    /// own choice, never inherited. (A profile has no tags either.)
-    pub const PROFILE_HIDDEN: [FieldId; 7] = [
+    /// own choice, never inherited.
+    pub const PROFILE_HIDDEN: [FieldId; 9] = [
         FieldId::Name,
         FieldId::Description,
+        FieldId::Tags,
+        FieldId::Accent,
         FieldId::Notes,
         FieldId::Folder,
         FieldId::Host,
@@ -293,6 +304,8 @@ impl FieldPolicy {
                 LockedSessionField::RdpDrive => FieldId::RdpDrive,
                 LockedSessionField::RdpSmartCard => FieldId::RdpSmartCard,
                 LockedSessionField::RdpSmartCardSignIn => FieldId::RdpSmartCardSignIn,
+                LockedSessionField::RdpWebAuthn => FieldId::RdpWebAuthn,
+                LockedSessionField::RdpWebAuthnPrompt => FieldId::RdpWebAuthnPrompt,
                 LockedSessionField::RdpTlsOnly => FieldId::RdpNla,
                 LockedSessionField::SshPortForwarding => FieldId::Forwarding,
                 LockedSessionField::SshNonLoopbackBinds => FieldId::ForwardBinds,
@@ -358,6 +371,7 @@ impl FieldPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
     Name(NameError),
+    Tags(TagError),
     FolderMissing,
     /// Another session in the same folder already has this name.
     NameTaken,
@@ -425,6 +439,10 @@ pub enum Edit {
     Name(String),
     /// The one-line description; line breaks and other control characters become spaces.
     Description(String),
+    /// The tags as typed, comma-separated.
+    Tags(String),
+    /// The color of the session; `None` marks nothing.
+    Accent(Option<SessionAccent>),
     Notes(String),
     /// The folder to save the session in; `None` is the top level.
     Folder(Option<FolderId>),
@@ -473,6 +491,8 @@ impl Edit {
         match self {
             Self::Name(_) => FieldId::Name,
             Self::Description(_) => FieldId::Description,
+            Self::Tags(_) => FieldId::Tags,
+            Self::Accent(_) => FieldId::Accent,
             Self::Notes(_) => FieldId::Notes,
             Self::Folder(_) => FieldId::Folder,
             Self::Kind(_) => FieldId::Protocol,
@@ -785,6 +805,8 @@ impl SessionForm {
                     .map(|c| if c.is_control() { ' ' } else { c })
                     .collect();
             }
+            Edit::Tags(value) => self.general.tags_text = value,
+            Edit::Accent(accent) => self.general.accent = accent,
             Edit::Notes(value) => self.general.notes = value,
             Edit::Folder(folder) => self.general.folder = folder,
             Edit::Kind(kind) => {
@@ -880,6 +902,7 @@ impl SessionForm {
 /// A session of `kind` that sets nothing yet.
 pub(super) fn blank_record(id: SessionId, kind: ProtocolKind) -> Session {
     Session {
+        accent: None,
         id,
         name: String::new(),
         folder: None,

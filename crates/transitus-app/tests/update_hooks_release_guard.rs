@@ -12,6 +12,9 @@ const MARKER: &[u8] = b"TRANSITUS-E2E-UPDATE-HOOKS-ENABLED";
 /// The marker `app::dev_screenshots::MARKER` embeds.
 const SCREENSHOTS_MARKER: &[u8] = b"TRANSITUS-DEV-SCREENSHOTS-ENABLED";
 
+/// The marker `widgets::gpu_probe::fault::MARKER` embeds.
+const GPU_FAULT_MARKER: &[u8] = b"TRANSITUS-DEV-GPU-FAULT-ENABLED";
+
 fn contains_marker(bytes: &[u8], marker: &[u8]) -> bool {
     bytes.windows(marker.len()).any(|window| window == marker)
 }
@@ -35,6 +38,17 @@ fn the_gui_binary_carries_the_screenshot_marker_only_in_a_screenshots_build() {
         contains_marker(&binary, SCREENSHOTS_MARKER),
         cfg!(feature = "screenshots"),
         "a default build must not contain the screenshot hook"
+    );
+}
+
+#[test]
+fn the_gui_binary_carries_the_gpu_fault_marker_only_in_a_fault_injection_build() {
+    let binary = std::fs::read(env!("CARGO_BIN_EXE_transitus")).expect("the built binary");
+
+    assert_eq!(
+        contains_marker(&binary, GPU_FAULT_MARKER),
+        cfg!(feature = "gpu-fault-injection"),
+        "a default build must not contain the GPU fault injection"
     );
 }
 

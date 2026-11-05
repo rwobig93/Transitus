@@ -249,6 +249,7 @@ impl<'a> Collector<'a> {
         };
         let folder = self.folder_for(&mapped.group);
         let mut session = Session {
+            accent: None,
             id: SessionId(IDS.id("session", &mapped.key)),
             name: mapped.name,
             folder: Some(folder),

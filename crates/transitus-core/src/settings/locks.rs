@@ -21,6 +21,10 @@ pub enum LockedSessionField {
     RdpDrive,
     RdpSmartCard,
     RdpSmartCardSignIn,
+    /// Changing RDP WebAuthn redirection.
+    RdpWebAuthn,
+    /// Changing the WebAuthn request prompt.
+    RdpWebAuthnPrompt,
     /// Running an RDP session without NLA; only a change to TLS only counts, so a session can
     /// always be saved with NLA.
     RdpTlsOnly,
@@ -37,12 +41,14 @@ pub enum LockedSessionField {
 }
 
 impl LockedSessionField {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 13] = [
         Self::Proxy,
         Self::RdpClipboard,
         Self::RdpDrive,
         Self::RdpSmartCard,
         Self::RdpSmartCardSignIn,
+        Self::RdpWebAuthn,
+        Self::RdpWebAuthnPrompt,
         Self::RdpTlsOnly,
         Self::SshPortForwarding,
         Self::SshNonLoopbackBinds,
@@ -58,6 +64,8 @@ impl LockedSessionField {
             Self::RdpDrive => locked.rdp_drive_redirection,
             Self::RdpSmartCard => locked.rdp_smartcard_redirection,
             Self::RdpSmartCardSignIn => locked.rdp_smartcard_nla_fallback,
+            Self::RdpWebAuthn => locked.rdp_webauthn_redirection,
+            Self::RdpWebAuthnPrompt => locked.rdp_webauthn_prompt,
             Self::RdpTlsOnly => locked.rdp_allow_tls_only,
             Self::SshPortForwarding => locked.ssh_port_forwarding,
             Self::SshNonLoopbackBinds => locked.ssh_non_loopback_binds,
@@ -230,6 +238,10 @@ impl Facts {
             LockedSessionField::RdpSmartCardSignIn => {
                 sign_in(&self.channels) != sign_in(&old.channels)
             }
+            LockedSessionField::RdpWebAuthn => self.channels.webauthn != old.channels.webauthn,
+            LockedSessionField::RdpWebAuthnPrompt => {
+                self.channels.webauthn_prompt != old.channels.webauthn_prompt
+            }
             LockedSessionField::RdpTlsOnly => {
                 self.security == RdpSecurity::TlsOnly && old.security != RdpSecurity::TlsOnly
             }
@@ -287,6 +299,7 @@ mod tests {
         proxy: Option<ProxyRef>,
     ) -> Session {
         Session {
+            accent: None,
             id: SessionId::random(),
             name: "desk".into(),
             folder: Some(FolderId::random()),
@@ -321,6 +334,8 @@ mod tests {
             rdp_drive_redirection: true,
             rdp_smartcard_redirection: true,
             rdp_smartcard_nla_fallback: true,
+            rdp_webauthn_redirection: true,
+            rdp_webauthn_prompt: true,
             rdp_allow_tls_only: true,
             ssh_port_forwarding: true,
             ssh_non_loopback_binds: true,
@@ -382,6 +397,20 @@ mod tests {
                     ..LockedFields::default()
                 },
                 LockedSessionField::RdpSmartCardSignIn,
+            ),
+            (
+                LockedFields {
+                    rdp_webauthn_redirection: true,
+                    ..LockedFields::default()
+                },
+                LockedSessionField::RdpWebAuthn,
+            ),
+            (
+                LockedFields {
+                    rdp_webauthn_prompt: true,
+                    ..LockedFields::default()
+                },
+                LockedSessionField::RdpWebAuthnPrompt,
             ),
             (
                 LockedFields {
@@ -460,6 +489,14 @@ mod tests {
             (
                 LockedSessionField::RdpSmartCard,
                 rdp(channels_with(|c| c.smartcard = card(false)), None),
+            ),
+            (
+                LockedSessionField::RdpWebAuthn,
+                rdp(channels_with(|c| c.webauthn = true), None),
+            ),
+            (
+                LockedSessionField::RdpWebAuthnPrompt,
+                rdp(channels_with(|c| c.webauthn_prompt = false), None),
             ),
             (
                 LockedSessionField::RdpTlsOnly,
@@ -782,6 +819,8 @@ mod tests {
                 clipboard: Some(ClipboardSharing::Both),
                 drive: Some(RdpShare::Off),
                 smartcard: Some(RdpShare::Off),
+                webauthn: Some(false),
+                webauthn_prompt: Some(true),
             },
             Some(RdpSecurity::Nla),
         );

@@ -196,13 +196,21 @@ fn a_security_mode_the_policy_forbids_stops_the_retries_with_the_policy_text() {
 
 #[test]
 fn edits_that_need_the_user_stop_the_retries() {
-    let changes: [(Edit, &str); 3] = [
+    let changes: [(Edit, &str); 5] = [
         (
             |config| config.credential = Some(CredentialRef::random().into()),
             strings::RDP_RETRY_STOP_CREDENTIAL,
         ),
         (
             |config| config.channels.clipboard = Some(ClipboardSharing::Off),
+            strings::RDP_RETRY_STOP_CHANNELS,
+        ),
+        (
+            |config| config.channels.webauthn = Some(true),
+            strings::RDP_RETRY_STOP_CHANNELS,
+        ),
+        (
+            |config| config.channels.webauthn_prompt = Some(false),
             strings::RDP_RETRY_STOP_CHANNELS,
         ),
         // The host alone: the endpoint stop comes after the checks above.

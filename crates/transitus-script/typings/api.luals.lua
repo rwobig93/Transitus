@@ -208,6 +208,7 @@
 ---@field profile NewProfile # The profile to store, of the same `kind`; it gets a new id and the current schema version, so `id` and `schema_version` may be left out and are ignored when sent.
 
 ---@class CreateSessionRequest
+---@field accent? SessionAccent # The color marking the session's tabs and row in the session tree: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`; none when absent.
 ---@field description? string # One line summarising the session; line breaks are replaced by spaces when saved.
 ---@field folder? FolderId # The folder to save the session in; top level when absent.
 ---@field name string
@@ -1228,6 +1229,8 @@
 ---@field clipboard? VncClipboard # Clipboard text directions; absent inherits (both).
 ---@field drive? RdpDriveShareChoice # The one local folder the server may use as a drive; absent inherits (none).
 ---@field smartcard? RdpSmartCardShareChoice # The one local smart card reader the server may use (7-11); absent inherits (none).
+---@field webauthn? boolean # Redirect WebAuthn requests of the server to this computer's Windows Hello or security keys; absent inherits (off). The admin policy can forbid it.
+---@field webauthn_prompt? boolean # Ask the user to allow or deny every redirected WebAuthn request; absent inherits (on). The admin policy can force it on.
 
 --- RDP display negotiation as a session stores it (7-2); a unit left out inherits. The resolution always follows the window.
 ---@class RdpDisplayOverrides
@@ -1265,6 +1268,8 @@
 ---@field scale? RdpScale
 ---@field security? RdpSecurity
 ---@field smartcard? RdpSmartCardShareChoice
+---@field webauthn? boolean # Redirect the server's WebAuthn requests to this computer's Windows Hello or security keys. Off by default; the admin policy can forbid it.
+---@field webauthn_prompt? boolean # Ask the user to allow or deny each redirected WebAuthn request. The prompt shows the site and the remote host; no answer in time denies. On by default; the admin policy can force it on.
 
 --- The defaults of RDP sessions.
 ---@class RdpProtocolProfile
@@ -1310,6 +1315,8 @@
 ---@field scale RdpScale
 ---@field security RdpSecurity
 ---@field smartcard RdpSmartCardShareChoice
+---@field webauthn boolean # Redirect the server's WebAuthn requests to this computer's Windows Hello or security keys. Off by default; the admin policy can forbid it.
+---@field webauthn_prompt boolean # Ask the user to allow or deny each redirected WebAuthn request. The prompt shows the site and the remote host; no answer in time denies. On by default; the admin policy can force it on.
 
 --- A local smart card reader redirected to an RDP server (7-11), by its PC/SC name.
 ---@class RdpSmartCardShare
@@ -1516,6 +1523,7 @@
 
 --- A saved session.
 ---@class Session
+---@field accent? SessionAccent # The color marking the session's tabs and row in the session tree: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`. Left out while the session has none. On `sessions.update`, absent clears it like every other field.
 ---@field description? string # One line summarising the session; line breaks are replaced by spaces when saved.
 ---@field folder? FolderId # The folder holding the session; null at the top level.
 ---@field id SessionId
@@ -1525,6 +1533,9 @@
 ---@field protocol_profile? ProfileId # The protocol profile the session inherits from, of the session's protocol (a `protocol_<name>` profile, built-in or stored); null inherits from the default profile of that protocol.
 ---@field scripts_read_blocked? boolean # True when the session does not let scripts, the command line or the API read its tabs' text: `tabs.read_screen`, `read_scrollback`, `read_text`, `wait_for` and `run_command` fail with `permission_denied`. Left out while scripts may read. On `sessions.update`, absent keeps what is stored; `false` lifts the block and needs an attended run.
 ---@field tags string[]
+
+--- The color a session is marked with on its tabs and in the session tree: a named color of a fixed palette rather than a free color, so every one can be drawn readably on each theme. Stored and exchanged by its lower-case name.
+---@alias SessionAccent "red"|"orange"|"yellow"|"green"|"teal"|"blue"|"purple"|"pink"|"gray"
 
 --- Id of a saved session.
 ---@alias SessionId string

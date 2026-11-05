@@ -5,11 +5,14 @@ use std::path::Path;
 
 use tracing::Level;
 use tracing_appender::non_blocking::WorkerGuard;
+use tracing_subscriber::Layer as _;
 use tracing_subscriber::Registry;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::reload;
 use tracing_subscriber::util::{SubscriberInitExt, TryInitError};
+
+use super::graphics::{GraphicsMonitor, GraphicsSignals};
 
 /// Prefix shared by every rotated log file, so a caller (or [`init`] itself) can identify
 /// this crate's log files in `log_dir` without needing to know `tracing-appender`'s internal
@@ -33,6 +36,11 @@ const LOG_FILE_PREFIX: &str = "transitus";
 /// - `tungstenite`, `tokio_tungstenite`: the RD Gateway WebSocket (`ironrdp-mstsgu` 0.1.0,
 ///   tungstenite 0.29.0) traces every frame with its payload in hex (`protocol/frame/mod.rs:228`,
 ///   `:257`, trace): the gateway's NTLM extended-auth tokens and the tunnelled RDP bytes.
+/// - `ironrdp_dvc_com_plugin`: webauthn.dll as the WebAuthn channel plugin (0.3.0). Its debug and
+///   trace lines carry channel names, ids, sizes and COM errors only, no request or answer bytes;
+///   capped anyway because it bridges the WebAuthn channel's content.
+///
+/// [`SITE_LOGGING_TARGETS`] are capped at WARN for the same reason.
 ///
 /// `ci/logging-audit.toml` records the audited crate versions and `cargo xtask lint` fails when
 /// the lock differs, so re-audit this list on every sspi, IronRDP, picky or tungstenite upgrade.
@@ -43,7 +51,16 @@ const CONTENT_LOGGING_TARGETS: &[&str] = &[
     "ironrdp_session::x224",
     "tungstenite",
     "tokio_tungstenite",
+    "ironrdp_dvc_com_plugin",
 ];
+
+/// Targets whose INFO events name the website a WebAuthn ceremony signs in to, capped at WARN:
+/// Transitus logs the rpId at DEBUG at most.
+///
+/// - `ironrdp_rdpewa_native`: the public webauthn.dll API backend (0.2.0) logs `rp_id` at INFO
+///   before every MakeCredential and GetAssertion (`backend.rs:300`, `:364`); its WARN lines
+///   carry static error texts and HRESULTs only.
+const SITE_LOGGING_TARGETS: &[&str] = &["ironrdp_rdpewa_native"];
 
 /// Graphics targets that flood the default INFO log, each capped at WARN so warnings and errors
 /// still reach a bug report. The adapter, format and settings lines come from `iced_wgpu`, which
@@ -56,15 +73,16 @@ const CONTENT_LOGGING_TARGETS: &[&str] = &[
 /// - `wgpu_core`: device and adapter bookkeeping; no events measured on DX12.
 const NOISY_TARGETS: &[&str] = &["wgpu_hal", "naga", "wgpu_core"];
 
-/// The filter that applies [`CONTENT_LOGGING_TARGETS`] (INFO) and [`NOISY_TARGETS`] (WARN); every
-/// other target passes.
+/// The filter that applies [`CONTENT_LOGGING_TARGETS`] (INFO), [`SITE_LOGGING_TARGETS`] and
+/// [`NOISY_TARGETS`] (WARN); every other target passes.
 fn content_guard() -> Targets {
     let capped = CONTENT_LOGGING_TARGETS
         .iter()
         .map(|target| (*target, LevelFilter::INFO))
         .chain(
-            NOISY_TARGETS
+            SITE_LOGGING_TARGETS
                 .iter()
+                .chain(NOISY_TARGETS)
                 .map(|target| (*target, LevelFilter::WARN)),
         );
     capped.fold(
@@ -80,6 +98,7 @@ fn content_guard() -> Targets {
 /// [`LogHandle::set_level`] hook.
 pub struct LogHandle {
     reload: reload::Handle<LevelFilter, Registry>,
+    graphics: GraphicsSignals,
 }
 
 impl LogHandle {
@@ -89,6 +108,11 @@ impl LogHandle {
         self.reload
             .modify(|filter| *filter = LevelFilter::from_level(level))
             .map_err(InitError::Reload)
+    }
+
+    /// What the renderer's log lines say about the graphics device.
+    pub fn graphics(&self) -> GraphicsSignals {
+        self.graphics.clone()
     }
 }
 
@@ -181,20 +205,24 @@ fn build_subscriber(
     let (non_blocking, guard) = tracing_appender::non_blocking(appender);
 
     let (filter, reload_handle) = reload::Layer::new(LevelFilter::from_level(level));
+    let graphics = GraphicsMonitor::new(non_blocking.clone());
     let fmt_layer = tracing_subscriber::fmt::layer()
         .with_writer(non_blocking)
-        .with_ansi(false);
+        .with_ansi(false)
+        .with_filter(graphics.repeat_guard());
 
     let subscriber = Registry::default()
         .with(filter)
         .with(content_guard())
-        .with(fmt_layer);
+        .with(fmt_layer)
+        .with(graphics.layer());
 
     Ok((
         subscriber,
         guard,
         LogHandle {
             reload: reload_handle,
+            graphics: graphics.signals(),
         },
     ))
 }
@@ -515,6 +543,36 @@ mod tests {
             assert!(!contents.contains(dropped), "{dropped} reached the log");
         }
         for kept in ["hal-warn-probe", "adapter-info-probe", "app-info-probe"] {
+            assert!(contents.contains(kept), "{kept} is missing from the log");
+        }
+        let _ = fs::remove_dir_all(&log_dir);
+    }
+
+    /// The public WebAuthn API backend names the website at INFO; at any level only its warnings
+    /// pass. The channel plugin's debug lines stay below the log too.
+    #[test]
+    fn webauthn_backend_targets_keep_the_site_out_of_the_log() {
+        let log_dir = unique_log_dir("webauthn-guard");
+        let (subscriber, guard, _handle) =
+            build_subscriber(&log_dir, Level::TRACE).expect("build_subscriber should succeed");
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(target: "ironrdp_rdpewa_native", "rpid-info-probe");
+            tracing::debug!(target: "ironrdp_rdpewa_native::backend", "native-debug-probe");
+            tracing::warn!(target: "ironrdp_rdpewa_native::backend", "native-warn-probe");
+            tracing::debug!(target: "ironrdp_dvc_com_plugin::worker", "plugin-debug-probe");
+            tracing::info!(target: "ironrdp_dvc_com_plugin", "plugin-info-probe");
+        });
+        drop(guard);
+
+        let contents = read_log_contents(&log_dir);
+        for dropped in [
+            "rpid-info-probe",
+            "native-debug-probe",
+            "plugin-debug-probe",
+        ] {
+            assert!(!contents.contains(dropped), "{dropped} reached the log");
+        }
+        for kept in ["native-warn-probe", "plugin-info-probe"] {
             assert!(contents.contains(kept), "{kept} is missing from the log");
         }
         let _ = fs::remove_dir_all(&log_dir);

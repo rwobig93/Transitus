@@ -273,6 +273,7 @@ fn what_the_gateway_turned_off_stays_off_with_a_warning_each() {
             gateway_limits: Some(GatewayLimits {
                 clipboard_off: true,
                 drive_off: true,
+                ..GatewayLimits::default()
             }),
         }),
     );

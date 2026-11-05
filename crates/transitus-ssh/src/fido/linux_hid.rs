@@ -6,8 +6,10 @@
 //! devices (systemd 244+); older systems need the vendor's udev rule.
 //!
 //! ctap-hid-fido2 is synchronous and may block until the user touches the key, so every call
-//! runs on tokio's blocking pool; a panic inside the library (it `expect`s on hidapi
-//! initialisation) surfaces as [`FidoError::Backend`] instead of unwinding into the session.
+//! runs on tokio's blocking pool through [`transitus_fido::run_blocking`]; a panic inside the
+//! library (it `expect`s on hidapi initialisation) surfaces as [`FidoError::Backend`] instead of
+//! unwinding into the session. Device enumeration and the CTAP status mapping come from
+//! `transitus-fido`.
 //! Its stdout logging and keep-alive messages are disabled so no CTAP traffic is ever printed.
 //!
 //! Limits: CTAP2 only - U2F/CTAP1-only keys are not supported by ctap-hid-fido2's assertion
@@ -19,8 +21,10 @@ use ctap_hid_fido2::fidokey::credential_management::credential_management_params
 use ctap_hid_fido2::fidokey::get_assertion::get_assertion_params::Assertion;
 use ctap_hid_fido2::fidokey::get_info::InfoOption;
 use ctap_hid_fido2::public_key::PublicKeyType;
-use ctap_hid_fido2::{FidoKeyHid, HidInfo, LibCfg};
+use ctap_hid_fido2::{FidoKeyHid, HidParam, LibCfg};
 use transitus_core::logging::Secret;
+use transitus_fido::hid::HidDeviceInfo;
+use transitus_fido::run_blocking;
 use zeroize::Zeroizing;
 
 use super::{
@@ -82,12 +86,24 @@ impl FidoAuthenticator for HidAuthenticator {
     }
 }
 
-async fn run_blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, FidoError> + Send + 'static,
-) -> Result<T, FidoError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| FidoError::Backend("the HID worker failed".into()))?
+impl From<transitus_fido::FidoError> for FidoError {
+    fn from(err: transitus_fido::FidoError) -> Self {
+        use transitus_fido::FidoError as Transport;
+        match err {
+            Transport::NoDevice => Self::NoDevice,
+            Transport::NoCredential => Self::NoCredential,
+            Transport::PinRequired => Self::PinRequired,
+            Transport::PinInvalid => Self::PinInvalid,
+            Transport::PinBlocked => Self::PinBlocked,
+            Transport::PinNotSet => Self::PinNotSet,
+            Transport::Cancelled => Self::Cancelled,
+            Transport::Timeout => Self::Timeout,
+            Transport::Backend(message) => Self::Backend(message),
+            other @ (Transport::Ctap(_) | Transport::Protocol(_)) => {
+                Self::Backend(other.to_string())
+            }
+        }
+    }
 }
 
 fn config() -> LibCfg {
@@ -98,17 +114,17 @@ fn config() -> LibCfg {
     config
 }
 
-fn devices() -> Vec<HidInfo> {
-    ctap_hid_fido2::get_fidokey_devices()
+fn devices() -> Result<Vec<HidDeviceInfo>, FidoError> {
+    Ok(transitus_fido::hid::list_devices()?)
 }
 
-fn open(device: &HidInfo) -> Result<FidoKeyHid, FidoError> {
-    FidoKeyHid::new(std::slice::from_ref(&device.param), &config())
-        .map_err(|err| FidoError::Backend(format!("cannot open {}: {err}", device.product_string)))
+fn open(device: &HidDeviceInfo) -> Result<FidoKeyHid, FidoError> {
+    FidoKeyHid::new(&[HidParam::Path(device.path.clone())], &config())
+        .map_err(|err| FidoError::Backend(format!("cannot open {}: {err}", device.product)))
 }
 
 fn blocking_assertion(request: &OwnedRequest) -> Result<AssertionResponse, FidoError> {
-    let devices = devices();
+    let devices = devices()?;
     let device = match devices.as_slice() {
         [] => return Err(FidoError::NoDevice),
         [only] => open(only)?,
@@ -133,7 +149,10 @@ fn blocking_assertion(request: &OwnedRequest) -> Result<AssertionResponse, FidoE
 
 /// With several authenticators connected, returns the first one that recognises the key
 /// handle in a silent (no touch) probe, as OpenSSH does.
-fn select_device(devices: &[HidInfo], request: &OwnedRequest) -> Result<FidoKeyHid, FidoError> {
+fn select_device(
+    devices: &[HidDeviceInfo],
+    request: &OwnedRequest,
+) -> Result<FidoKeyHid, FidoError> {
     for info in devices {
         let Ok(device) = open(info) else { continue };
         let args = GetAssertionArgsBuilder::new(&request.application, &request.message)
@@ -157,7 +176,7 @@ fn to_response(assertion: Assertion) -> AssertionResponse {
 }
 
 fn blocking_resident_keys(pin: Option<&str>) -> Result<Vec<ResidentKey>, FidoError> {
-    let devices = devices();
+    let devices = devices()?;
     if devices.is_empty() {
         return Err(FidoError::NoDevice);
     }
@@ -200,7 +219,7 @@ fn blocking_resident_keys(pin: Option<&str>) -> Result<Vec<ResidentKey>, FidoErr
                     user.display_name.clone(),
                     credential.public_key_credential_descriptor.id.clone(),
                     requires_uv,
-                    info.product_string.clone(),
+                    info.product.clone(),
                 ) {
                     Ok(key) => keys.push(key),
                     Err(err) => tracing::warn!(error = %err, "skipping unreadable resident key"),
@@ -211,24 +230,10 @@ fn blocking_resident_keys(pin: Option<&str>) -> Result<Vec<ResidentKey>, FidoErr
     Ok(keys)
 }
 
-/// Maps a ctap-hid-fido2 error onto [`FidoError`]. The library reports CTAP status codes as
-/// messages starting with `0xNN`.
+/// Maps a ctap-hid-fido2 error onto [`FidoError`]. The library reports CTAP statuses as messages
+/// starting with `0xNN`.
 fn map_error(err: impl std::fmt::Display) -> FidoError {
-    let message = err.to_string();
-    let status = message
-        .split(|c: char| c.is_whitespace())
-        .find_map(|word| word.strip_prefix("0x").or_else(|| word.strip_prefix("0X")))
-        .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-    match status {
-        Some(0x2D) => FidoError::Cancelled,
-        Some(0x2E) => FidoError::NoCredential,
-        Some(0x2F | 0x3A) => FidoError::Timeout,
-        Some(0x31 | 0x33) => FidoError::PinInvalid,
-        Some(0x32 | 0x34) => FidoError::PinBlocked,
-        Some(0x35) => FidoError::PinNotSet,
-        Some(0x36) => FidoError::PinRequired,
-        _ => FidoError::Backend(message),
-    }
+    transitus_fido::FidoError::from_message(&err.to_string()).into()
 }
 
 #[cfg(test)]

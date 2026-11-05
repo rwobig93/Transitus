@@ -517,6 +517,7 @@ fn an_invalid_username_keeps_the_form_and_says_why() {
 
 fn session(credential: Option<CredentialRef>, proxy: Option<ProxyRef>) -> Session {
     Session {
+        accent: None,
         id: SessionId::random(),
         name: "s".to_owned(),
         folder: Some(FolderId::random()),

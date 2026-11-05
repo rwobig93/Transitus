@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use iced::widget::{container, text};
 use iced::{Element, Length, Task};
+use transitus_core::model::SessionAccent;
 use transitus_core::tab_title::{Placeholder, TabLabel, TabTitle, TitleContext};
 
 use super::Message;
@@ -391,6 +392,8 @@ pub struct Tab {
     bell: bool,
     /// The send panel's current targets include the tab.
     broadcast_member: bool,
+    /// The color of the saved session the tab shows; never saved with the layout.
+    accent: Option<SessionAccent>,
     /// The tab showed new output while in the background.
     changed: bool,
     /// What the app last reported about the tab's session.
@@ -424,6 +427,7 @@ impl Tab {
             label: TabLabel::default(),
             bell: false,
             broadcast_member: false,
+            accent: None,
             changed: false,
             signal: TabSignal::default(),
             overlay: None,
@@ -520,6 +524,15 @@ impl Tab {
 
     pub fn set_broadcast_member(&mut self, member: bool) {
         self.broadcast_member = member;
+    }
+
+    /// The color the tab's session is marked with, drawn as a bar on the tab.
+    pub fn accent(&self) -> Option<SessionAccent> {
+        self.accent
+    }
+
+    pub fn set_accent(&mut self, accent: Option<SessionAccent>) {
+        self.accent = accent;
     }
 
     /// Whether the tab showed new output in the background and has not been shown since.

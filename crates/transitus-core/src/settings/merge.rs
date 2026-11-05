@@ -11,9 +11,10 @@ use crate::paths::AppPaths;
 use super::policy::AdminPolicy;
 use super::provided_profiles::ProvidedProfiles;
 use super::script_library::ScriptLibrarySetting;
+use super::site_allowlist::SiteAllowlist;
 use super::user_settings::{
-    ConnectBarChord, LogLevel, Osc52Policy, ProxyMode, ResultWindowSetting, SshHostKeySettings,
-    ThemeChoice, TitleBarStyle, UpdateMode, UserSettings, WindowMode,
+    ConnectBarChord, GraphicsBackend, LogLevel, Osc52Policy, ProxyMode, ResultWindowSetting,
+    SshHostKeySettings, ThemeChoice, TitleBarStyle, UpdateMode, UserSettings, WindowMode,
 };
 
 /// Update check interval used when no admin policy sets one (10-1).
@@ -101,6 +102,9 @@ pub struct EffectiveSettings {
     pub enable_builtin_scripts: bool,
     /// Which RDP virtual channels sessions may use (7-4); only an admin policy restricts it.
     pub rdp_channels: RdpChannelGate,
+    /// The sites RDP WebAuthn requests may name; `None` (no administrator list) allows every
+    /// site, a list with no valid entry allows none.
+    pub rdp_webauthn_sites: Option<SiteAllowlist>,
     /// What SSH sessions may forward (port forwarding, binds beyond loopback, agent, X11); only
     /// an admin policy restricts it.
     pub ssh_forwarding_gate: SshForwardingGate,
@@ -161,6 +165,8 @@ pub struct EffectiveSettings {
     /// Whether button bar buttons and the command line may run a built-in script. Only the user
     /// sets it.
     pub allow_builtin_script_runs: bool,
+    /// The graphics backend the renderer tries first, from the next start. Only the user sets it.
+    pub graphics_backend: GraphicsBackend,
 }
 
 impl EffectiveSettings {
@@ -193,6 +199,10 @@ pub struct LockedFields {
     pub rdp_smartcard_redirection: bool,
     /// The admin policy forbids smart card sign-in without NLA (7-12), likewise.
     pub rdp_smartcard_nla_fallback: bool,
+    /// The admin policy turned RDP WebAuthn redirection off, likewise.
+    pub rdp_webauthn_redirection: bool,
+    /// The admin policy forces the WebAuthn request prompt on, likewise.
+    pub rdp_webauthn_prompt: bool,
     /// The admin policy forbids RDP sessions without NLA, likewise.
     pub rdp_allow_tls_only: bool,
     /// The admin policy forbids SSH port forwarding, likewise.
@@ -313,12 +323,16 @@ pub fn resolve_settings(
     let rdp_drive_off = policy.rdp_drive_redirection == Some(false);
     let rdp_smartcard_off = policy.rdp_smartcard_redirection == Some(false);
     let rdp_smartcard_nla_fallback_off = policy.rdp_smartcard_nla_fallback == Some(false);
+    let rdp_webauthn_off = policy.rdp_webauthn_redirection == Some(false);
+    let rdp_webauthn_prompt_forced = policy.rdp_webauthn_prompt == Some(true);
     let rdp_tls_only_off = policy.rdp_allow_tls_only == Some(false);
     let rdp_channels = RdpChannelGate {
         clipboard: !rdp_clipboard_off,
         drive_redirection: !rdp_drive_off,
         smartcard_redirection: !rdp_smartcard_off,
         smartcard_nla_fallback: !rdp_smartcard_nla_fallback_off,
+        webauthn_redirection: !rdp_webauthn_off,
+        webauthn_prompt_forced: rdp_webauthn_prompt_forced,
         tls_only: !rdp_tls_only_off,
     };
 
@@ -401,6 +415,10 @@ pub fn resolve_settings(
             script_result_window: user.unwrap_or(default).script_result_window,
             enable_builtin_scripts: user.unwrap_or(default).enable_builtin_scripts,
             rdp_channels,
+            rdp_webauthn_sites: policy
+                .rdp_webauthn_allowed_sites
+                .as_deref()
+                .map(|entries| SiteAllowlist::parse(entries).0),
             ssh_forwarding_gate,
             local_shells_allowed: !local_shells_off,
             ssh_port_knocking: !ssh_port_knocking_off,
@@ -421,6 +439,7 @@ pub fn resolve_settings(
             provided_protocol_profiles: policy.protocol_profiles.clone(),
             windows_not_remembered: user.unwrap_or(default).windows_not_remembered.clone(),
             allow_builtin_script_runs: user.unwrap_or(default).allow_builtin_script_runs,
+            graphics_backend: user.unwrap_or(default).graphics_backend,
         },
         LockedFields {
             theme: theme_locked,
@@ -436,6 +455,8 @@ pub fn resolve_settings(
             rdp_drive_redirection: rdp_drive_off,
             rdp_smartcard_redirection: rdp_smartcard_off,
             rdp_smartcard_nla_fallback: rdp_smartcard_nla_fallback_off,
+            rdp_webauthn_redirection: rdp_webauthn_off,
+            rdp_webauthn_prompt: rdp_webauthn_prompt_forced,
             rdp_allow_tls_only: rdp_tls_only_off,
             ssh_port_forwarding: ssh_port_forwarding_off,
             ssh_non_loopback_binds: ssh_non_loopback_binds_off,
@@ -514,6 +535,7 @@ mod tests {
             ssh_host_key: SshHostKeySettings::default(),
             windows_not_remembered: BTreeSet::from(["profiles".to_owned()]),
             allow_builtin_script_runs: false,
+            graphics_backend: GraphicsBackend::Vulkan,
             schema_version: UserSettings::SCHEMA_VERSION,
         }
     }
@@ -1038,6 +1060,38 @@ mod tests {
         assert!(effective.rdp_channels.smartcard_redirection && !locked.rdp_smartcard_redirection);
         assert!(effective.rdp_channels.tls_only && !locked.rdp_allow_tls_only);
 
+        // WebAuthn redirection: `false` forbids and locks, `true` or absent allows.
+        let policy = AdminPolicy {
+            rdp_webauthn_redirection: Some(false),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert!(!effective.rdp_channels.webauthn_redirection);
+        assert!(locked.rdp_webauthn_redirection);
+        assert!(!effective.rdp_channels.webauthn_prompt_forced && !locked.rdp_webauthn_prompt);
+        let policy = AdminPolicy {
+            rdp_webauthn_redirection: Some(true),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert!(effective.rdp_channels.webauthn_redirection && !locked.rdp_webauthn_redirection);
+
+        // The prompt switch is the other way round: only `true` forces and locks it.
+        let policy = AdminPolicy {
+            rdp_webauthn_prompt: Some(true),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert!(effective.rdp_channels.webauthn_prompt_forced);
+        assert!(locked.rdp_webauthn_prompt);
+        assert!(effective.rdp_channels.webauthn_redirection && !locked.rdp_webauthn_redirection);
+        let policy = AdminPolicy {
+            rdp_webauthn_prompt: Some(false),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert!(!effective.rdp_channels.webauthn_prompt_forced && !locked.rdp_webauthn_prompt);
+
         // The TLS-only switch likewise: `true` allows and locks nothing, `false` forbids.
         let policy = AdminPolicy {
             rdp_allow_tls_only: Some(true),
@@ -1270,6 +1324,35 @@ mod tests {
             let (effective, locked) = resolve_settings(&policy, None, &default);
             assert_eq!(effective.forbid_script_secrets, forbidden);
             assert_eq!(locked.forbid_script_secrets, managed);
+        }
+    }
+
+    #[test]
+    fn the_webauthn_site_list_restricts_only_when_the_policy_sets_one() {
+        let default = UserSettings::default();
+        let (effective, _) = resolve_settings(&AdminPolicy::default(), None, &default);
+        assert_eq!(
+            effective.rdp_webauthn_sites, None,
+            "no list, no restriction"
+        );
+
+        let sites = |entries: &[&str]| {
+            let policy = AdminPolicy {
+                rdp_webauthn_allowed_sites: Some(
+                    entries.iter().map(|entry| (*entry).to_owned()).collect(),
+                ),
+                ..AdminPolicy::default()
+            };
+            resolve_settings(&policy, None, &default)
+                .0
+                .rdp_webauthn_sites
+                .expect("a list")
+        };
+        let list = sites(&["login.example.com", "*.corp.example", "https://bad.example"]);
+        assert!(list.allows("login.example.com") && list.allows("a.corp.example"));
+        assert!(!list.allows("bad.example") && !list.allows("corp.example"));
+        for none in [sites(&[]), sites(&["*", "*.com"])] {
+            assert!(!none.allows("login.example.com"), "fail closed");
         }
     }
 

@@ -572,6 +572,7 @@ mod tests {
 
     fn session(protocol: ProtocolConfig, terminal: TerminalSettings) -> Session {
         Session {
+            accent: None,
             id: SessionId::random(),
             name: "sw".to_owned(),
             folder: Some(FolderId::random()),

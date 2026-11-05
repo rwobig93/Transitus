@@ -701,6 +701,109 @@ async fn ftp_settings_with_an_injected_user_name_are_refused_on_create_and_updat
     assert_eq!(stored.protocol, created_protocol(&created));
 }
 
+#[tokio::test]
+async fn tags_over_the_editor_limits_are_refused_on_create_and_update_and_stored_ones_are_kept() {
+    let f = fixture();
+    let too_many: Vec<String> = (0..33).map(|n| format!("t{n}")).collect();
+    for (what, tags) in [
+        ("a comma", json!(["a,b"])),
+        ("a control character", json!(["a\nb"])),
+        ("an empty tag", json!(["  "])),
+        ("a long tag", json!(["x".repeat(65)])),
+        ("too many", json!(too_many)),
+    ] {
+        let refused = f
+            .call(
+                "sessions.create",
+                json!({ "name": "t", "tags": tags, "protocol": ssh_protocol() }),
+            )
+            .await
+            .expect_err(what);
+        assert_eq!(refused.kind, ErrorKind::InvalidRequest, "{what}");
+    }
+    assert!(f.api.store().sessions(None).expect("sessions").is_empty());
+
+    let created = f
+        .call(
+            "sessions.create",
+            json!({ "name": "t", "tags": [" lab ", "LAB", "core"], "protocol": ssh_protocol() }),
+        )
+        .await
+        .expect("clean tags");
+    assert_eq!(created["tags"], json!(["lab", "core"]));
+
+    let mut edited = created.clone();
+    edited["tags"] = json!(["bad,tag"]);
+    let refused = f
+        .call("sessions.update", json!({ "session": edited }))
+        .await
+        .expect_err("a comma");
+    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+
+    let id: SessionId = serde_json::from_value(created["id"].clone()).expect("id");
+    let gui_store = TypedStore::<domain::Session>::open(f.dir.path(), 1).expect("store");
+    let mut legacy = gui_store.load(id).expect("load").into_value();
+    legacy.tags = vec!["a,b".to_owned()];
+    gui_store.save(&legacy).expect("save");
+    let mut same = created.clone();
+    same["tags"] = json!(["a,b"]);
+    same["name"] = json!("renamed");
+    f.call("sessions.update", json!({ "session": same }))
+        .await
+        .expect("stored tags are not judged again");
+}
+
+#[tokio::test]
+async fn an_accent_is_stored_and_returned_and_an_unknown_name_is_refused() {
+    let f = fixture();
+    let created = f
+        .call(
+            "sessions.create",
+            json!({ "name": "a", "accent": "teal", "protocol": ssh_protocol() }),
+        )
+        .await
+        .expect("a known color");
+    assert_eq!(created["accent"], json!("teal"));
+    let id: SessionId = serde_json::from_value(created["id"].clone()).expect("id");
+    assert_eq!(
+        f.api.store().session(id).expect("session").accent,
+        Some(domain::SessionAccent::Teal)
+    );
+
+    let plain = f
+        .call(
+            "sessions.create",
+            json!({ "name": "b", "protocol": ssh_protocol() }),
+        )
+        .await
+        .expect("no color");
+    assert!(plain.get("accent").is_none(), "left out while unset");
+
+    let unknown = f
+        .call(
+            "sessions.create",
+            json!({ "name": "c", "accent": "magenta", "protocol": ssh_protocol() }),
+        )
+        .await
+        .expect_err("an unknown color");
+    assert_eq!(unknown.kind, ErrorKind::InvalidRequest);
+
+    let mut changed = created.clone();
+    changed["accent"] = json!("magenta");
+    let refused = f
+        .call("sessions.update", json!({ "session": changed }))
+        .await
+        .expect_err("an unknown color on update");
+    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+
+    let mut cleared = created.clone();
+    cleared.as_object_mut().expect("object").remove("accent");
+    f.call("sessions.update", json!({ "session": cleared }))
+        .await
+        .expect("cleared");
+    assert_eq!(f.api.store().session(id).expect("session").accent, None);
+}
+
 fn knock_protocol(steps: Value) -> Value {
     let mut protocol = ssh_protocol();
     protocol["options"] = json!({ "knock": steps });

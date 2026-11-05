@@ -1,0 +1,176 @@
+# Vendored iced_wgpu 0.14.0 (crates.io, MIT, iced-rs, git 3997291f), patched in via
+# `[patch.crates-io]` in the root Cargo.toml. Keep until the iced migration (iced stays on 0.14,
+# D24): remove this directory and the patch entry once the iced in use registers a device-lost
+# callback and no longer panics in `present` on a lost device (wgpu 27 `SurfaceTexture::present`
+# and its discard panic; wgpu#10821), together with vendor/iced_winit.
+#
+# Why: wgpu 27 drops `DeviceLost` errors silently and iced never registers
+# `Device::set_device_lost_callback`, so nothing tells iced that the device is gone; a frame
+# acquired before the loss then panics the UI thread when it is presented or dropped.
+#
+# Changes against the published crate (everything else is the crates.io source as published;
+# src/ and README.md are verbatim apart from the files below; LICENSE is iced's MIT licence
+# from the iced 0.14.0 package, which iced_wgpu does not ship):
+#   - src/engine.rs: `Engine::new` registers `transitus_gpu_recovery::install_loss_callback`
+#     with a shared `lost` flag; `is_lost()` and `confirm_lost()` (polls once when a call failed
+#     but the callback has not run yet, as after `Device::destroy`)
+#   - src/window/compositor.rs `present`: returns `Lost` before acquiring on a lost device;
+#     maps `Other` to `Lost` when the device is lost; catches a panic in `Renderer::present` or
+#     `SurfaceTexture::present` only when the device turns out to be lost; a frame of a lost
+#     device is destroyed and released with `transitus_gpu_recovery::release_dead_frame` (no
+#     panic, no leak, and the surface can be dropped later; wgpu#10821)
+#   - src/lib.rs `Renderer::screenshot`: returns a blank image on a lost device instead of
+#     panicking when mapping the read-back buffer
+#   - src/window/compositor.rs `with_backend`: tries the attempts of `transitus_gpu_recovery::backend::BackendPlan` in
+#     order (each with its own instance and surface; `Compositor::request` takes
+#     `force_fallback_adapter`) instead of `Backends::all()` with a hardware adapter only, and
+#     warns when the adapter is a software one
+#   - this file: the `transitus-gpu-recovery` dependency; this header replaces cargo's
+#     generated one
+# Reviewed and left unchanged: `create_surface(..).expect("Create surface")` (instance-level,
+# independent of the device); `.expect("non-empty write")` (buffer.rs) and the text `Render
+# text` expects (sizes and atlas state, not the device); the RwLock `expect`s (primitive
+# storage, text atlas, MSAA targets) can only be poisoned by a panic caught above, which means
+# the device is lost, `present` returns before drawing from then on and the engine is replaced
+# by the rebuild in vendor/iced_winit.
+# Cargo.lock, Cargo.toml.orig and .cargo_vcs_info.json of the package are omitted.
+
+[package]
+edition = "2024"
+name = "iced_wgpu"
+version = "0.14.0"
+authors = ["Héctor Ramón Jiménez <hector@hecrj.dev>"]
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "A renderer for iced on top of wgpu"
+homepage = "https://iced.rs"
+readme = "README.md"
+keywords = [
+    "gui",
+    "ui",
+    "graphics",
+    "interface",
+    "widgets",
+]
+categories = ["gui"]
+license = "MIT"
+repository = "https://github.com/iced-rs/iced"
+
+[package.metadata.docs.rs]
+rustdoc-args = [
+    "--cfg",
+    "docsrs",
+]
+all-features = true
+
+[features]
+default = ["wgpu/default"]
+geometry = [
+    "iced_graphics/geometry",
+    "lyon",
+]
+image = ["iced_graphics/image"]
+strict-assertions = []
+svg = [
+    "iced_graphics/svg",
+    "resvg/text",
+]
+web-colors = ["iced_graphics/web-colors"]
+webgl = ["wgpu/webgl"]
+
+[lib]
+name = "iced_wgpu"
+path = "src/lib.rs"
+
+[dependencies.bitflags]
+version = "2.0"
+
+[dependencies.bytemuck]
+version = "1.0"
+features = ["derive"]
+
+[dependencies.cryoglyph]
+version = "0.1"
+
+[dependencies.futures]
+version = "0.3"
+features = [
+    "std",
+    "async-await",
+]
+default-features = false
+
+[dependencies.glam]
+version = "0.25"
+
+[dependencies.guillotiere]
+version = "0.6"
+
+[dependencies.iced_debug]
+version = "0.14.0"
+
+[dependencies.iced_graphics]
+version = "0.14.0"
+
+[dependencies.log]
+version = "0.4"
+
+[dependencies.lyon]
+version = "1.0"
+optional = true
+
+[dependencies.resvg]
+version = "0.45"
+optional = true
+
+[dependencies.rustc-hash]
+version = "2.0"
+
+[dependencies.thiserror]
+version = "2"
+
+[dependencies.transitus-gpu-recovery]
+version = "0.1.0"
+path = "../../crates/transitus-gpu-recovery"
+
+[dependencies.wgpu]
+version = "27.0"
+features = [
+    "std",
+    "wgsl",
+]
+default-features = false
+
+[lints.clippy]
+default_trait_access = "deny"
+filter_map_next = "deny"
+from_over_into = "deny"
+large-enum-variant = "allow"
+manual_let_else = "deny"
+map-entry = "allow"
+match-wildcard-for-single-variants = "deny"
+needless_borrow = "deny"
+new_without_default = "deny"
+redundant-closure-for-method-calls = "deny"
+result_large_err = "allow"
+semicolon_if_nothing_returned = "deny"
+trivially-copy-pass-by-ref = "deny"
+type-complexity = "allow"
+unused_async = "deny"
+useless_conversion = "deny"
+
+[lints.rust]
+missing_docs = "deny"
+unsafe_code = "deny"
+unused_results = "deny"
+
+[lints.rust.rust_2018_idioms]
+level = "deny"
+priority = -1
+
+[lints.rustdoc]
+broken_intra_doc_links = "forbid"

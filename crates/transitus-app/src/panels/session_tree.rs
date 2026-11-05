@@ -89,7 +89,7 @@ mod model;
 mod quick_connect;
 mod repo;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -102,7 +102,7 @@ use iced::widget::{
 use iced::{
     Alignment, Element, Font, Length, Point, Subscription, Task, Theme, event, mouse, time, window,
 };
-use transitus_core::model::{FolderId, Session, SessionId};
+use transitus_core::model::{FolderId, Session, SessionAccent, SessionId};
 use transitus_core::settings::UserSettings;
 use transitus_script::api::Event;
 
@@ -119,6 +119,7 @@ use super::{PanelHost, PanelId, Slot};
 use crate::dialogs::popup::{self, Popup, PopupButton};
 use crate::dialogs::session_editor::SessionInfo;
 use crate::style;
+use crate::widgets::accent_dot::accent_dot;
 use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
 use crate::widgets::hover_row::hover_row;
 use crate::widgets::icon::Icon;
@@ -570,6 +571,27 @@ impl SessionTree {
         } else {
             Vec::new()
         }
+    }
+
+    /// The color the session `id` is marked with.
+    pub fn accent_of(&self, id: SessionId) -> Option<SessionAccent> {
+        self.model.session(id)?.accent
+    }
+
+    /// Whether the sessions have loaded.
+    pub fn is_loaded(&self) -> bool {
+        matches!(self.load, LoadState::Ready { .. })
+    }
+
+    /// Shows `sessions` as the loaded tree, as if the stores had been read.
+    #[cfg(test)]
+    pub(crate) fn show_sessions(
+        &mut self,
+        folders: Vec<transitus_core::model::Folder>,
+        sessions: Vec<Session>,
+    ) {
+        self.model.replace_all(folders, sessions);
+        self.load = LoadState::Ready { skipped: 0 };
     }
 
     /// Sets how the folders start: with [`FolderMode::Remember`] it reads which folders the last
@@ -1961,21 +1983,27 @@ impl SessionTree {
                     .into()
             }
             NodeId::Session(id) => match self.model.session(id) {
-                Some(session) => row![
-                    ProtocolTag::new(strings::protocol_label(&session.protocol))
-                        .selected(selected)
-                        .view(),
-                    text(session.name.as_str())
-                        .size(TEXT_SIZE)
-                        .wrapping(text::Wrapping::None),
-                    text(model::host_of(session))
-                        .size(SMALL_TEXT_SIZE)
-                        .style(move |theme: &Theme| secondary_in_row(theme, selected))
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(GAP)
-                .align_y(Alignment::Center)
-                .into(),
+                Some(session) => widget::Row::new()
+                    .extend(session.accent.map(|accent| accent_dot(accent, selected)))
+                    .push(
+                        ProtocolTag::new(strings::protocol_label(&session.protocol))
+                            .selected(selected)
+                            .view(),
+                    )
+                    .push(
+                        text(session.name.as_str())
+                            .size(TEXT_SIZE)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .push(
+                        text(model::host_of(session))
+                            .size(SMALL_TEXT_SIZE)
+                            .style(move |theme: &Theme| secondary_in_row(theme, selected))
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .spacing(GAP)
+                    .align_y(Alignment::Center)
+                    .into(),
                 None => space::horizontal().into(),
             },
         };
@@ -2202,6 +2230,7 @@ const fn folder_icon(expanded: bool) -> Icon {
 struct RowTip {
     title: String,
     description: Option<String>,
+    accent: Option<String>,
 }
 
 impl RowTip {
@@ -2216,11 +2245,14 @@ impl RowTip {
             description: Some(session.description.trim())
                 .filter(|description| !description.is_empty())
                 .map(str::to_owned),
+            accent: session.accent.map(strings::session_accent_tip),
         }
     }
 
     fn lines(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.title.as_str()).chain(self.description.as_deref())
+        std::iter::once(self.title.as_str())
+            .chain(self.description.as_deref())
+            .chain(self.accent.as_deref())
     }
 
     /// `row` with the tip shown while the pointer rests on it.
@@ -2428,6 +2460,36 @@ mod tests {
             .filter(|row| matches!(row.node, NodeId::Folder(_)))
             .map(|row| folder_icon(row.expanded))
             .collect()
+    }
+
+    #[test]
+    fn a_session_with_a_color_shows_a_named_dot_and_a_search_leaves_it_with_its_row() {
+        use crate::widgets::accent_dot::AccentMark;
+
+        let mut marked = test_support::root_session("marked", "10.0.0.1", &[]);
+        marked.accent = Some(SessionAccent::Teal);
+        let plain = test_support::root_session("plain", "10.0.0.2", &[]);
+        let mut h = Harness::new(&[], &[marked.clone(), plain]);
+        let teal = AccentMark {
+            accent: SessionAccent::Teal,
+            name: "Color: Teal".to_owned(),
+        };
+
+        assert_eq!(
+            collect::<AccentMark, Message>(h.tree.content()),
+            std::slice::from_ref(&teal),
+            "one dot, on the colored session only"
+        );
+        assert_eq!(
+            RowTip::of(&marked).lines().last(),
+            Some("Color: Teal"),
+            "the tip names the color"
+        );
+
+        let _ = h.tree.update(Message::SearchChanged("plain".to_owned()));
+        assert!(collect::<AccentMark, Message>(h.tree.content()).is_empty());
+        let _ = h.tree.update(Message::SearchChanged("marked".to_owned()));
+        assert_eq!(collect::<AccentMark, Message>(h.tree.content()), [teal]);
     }
 
     #[test]

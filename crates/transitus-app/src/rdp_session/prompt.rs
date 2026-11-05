@@ -27,12 +27,14 @@ use std::fmt;
 use iced::Element;
 use iced::widget::{column, row, space, text};
 use transitus_core::logging::Secret;
+use transitus_rdp::channels::webauthn::OperationKind;
 use transitus_rdp::{CertificateRole, TrustDecision, TrustProblem, UntrustedCertificate};
 use zeroize::Zeroizing;
 
 use super::RdpTarget;
 use super::gateway::GatewayAccount;
 use super::monitor_picker::{self, MonitorPicker};
+use super::webauthn::{AllowAsk, PinAsk, timeout_seconds};
 use crate::dialogs::ModalKeys;
 use crate::dialogs::home::DialogOwner;
 use crate::remote_prompt::{
@@ -49,6 +51,8 @@ use crate::workspace::TabId;
 pub const INPUT_ID: &str = "rdp-prompt-input";
 /// Longest certificate name shown, in characters.
 const MAX_NAME: usize = 300;
+/// Longest website shown, in characters (a host name is at most 253).
+const MAX_RP_ID: usize = 253;
 
 /// The one-shot answer to a certificate question, cloneable so it can travel in a message.
 pub type TrustReply = Reply<TrustDecision>;
@@ -108,6 +112,15 @@ enum Pending {
     Trust {
         ask: TrustAsk,
     },
+    /// A WebAuthn request of the server waits for Allow or Deny.
+    WebAuthnAllow {
+        ask: AllowAsk,
+    },
+    /// The security key asks for its PIN; the draft is wiped when the dialog ends.
+    WebAuthnPin {
+        ask: PinAsk,
+        pin: Zeroizing<String>,
+    },
     Notice(String),
 }
 
@@ -125,6 +138,10 @@ pub enum Message {
     Dismiss,
     /// The monitor choice of the account dialog (7-3).
     Monitors(monitor_picker::Message),
+    /// Allow the WebAuthn request on screen (Deny is `Cancel`).
+    AllowWebAuthn,
+    /// The typed security key PIN: never printed, see `Debug`.
+    Pin(String),
 }
 
 impl fmt::Debug for Message {
@@ -139,6 +156,8 @@ impl fmt::Debug for Message {
             Self::Trust(decision) => f.debug_tuple("Trust").field(decision).finish(),
             Self::Dismiss => f.write_str("Dismiss"),
             Self::Monitors(message) => f.debug_tuple("Monitors").field(message).finish(),
+            Self::AllowWebAuthn => f.write_str("AllowWebAuthn"),
+            Self::Pin(_) => f.write_str("Pin(<redacted>)"),
         }
     }
 }
@@ -237,12 +256,68 @@ impl PromptQueue {
         self.items.push_back(Pending::Notice(text));
     }
 
+    /// Queues the Allow question of a WebAuthn request.
+    pub fn ask_webauthn(&mut self, ask: AllowAsk) {
+        self.items.push_back(Pending::WebAuthnAllow { ask });
+    }
+
+    /// Queues the security key PIN question of a WebAuthn ceremony.
+    pub fn ask_webauthn_pin(&mut self, ask: PinAsk) {
+        self.items.push_back(Pending::WebAuthnPin {
+            ask,
+            pin: Zeroizing::new(String::new()),
+        });
+    }
+
+    /// Withdraws every WebAuthn question of `tab` (its session is gone): Allow questions are
+    /// answered as denied, PIN questions as cancelled.
+    pub fn end_webauthn(&mut self, tab: TabId) {
+        self.items.retain(|item| match item {
+            Pending::WebAuthnAllow { ask } if ask.tab == tab => {
+                ask.reply.send(false);
+                false
+            }
+            Pending::WebAuthnPin { ask, .. } if ask.tab == tab => {
+                ask.reply.send(None);
+                false
+            }
+            _ => true,
+        });
+    }
+
+    /// Withdraws the PIN question of `tab` (its ceremony ended), answered as cancelled.
+    pub fn end_webauthn_pin(&mut self, tab: TabId) {
+        self.items.retain(|item| match item {
+            Pending::WebAuthnPin { ask, .. } if ask.tab == tab => {
+                ask.reply.send(None);
+                false
+            }
+            _ => true,
+        });
+    }
+
+    /// How many WebAuthn questions are queued (tests).
+    #[cfg(test)]
+    pub fn webauthn_pending(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item,
+                    Pending::WebAuthnAllow { .. } | Pending::WebAuthnPin { .. }
+                )
+            })
+            .count()
+    }
+
     /// The tabs a dialog waits on: an account dialog for an open tab, or a certificate
     /// question its session still waits for.
     pub fn tabs_waiting(&self) -> impl Iterator<Item = TabId> + '_ {
         self.items.iter().filter_map(|item| match item {
             Pending::Account { request, .. } => request.tab,
             Pending::Trust { ask } => (!ask.reply.is_closed()).then_some(ask.tab),
+            Pending::WebAuthnAllow { ask } => (!ask.reply.is_closed()).then_some(ask.tab),
+            Pending::WebAuthnPin { ask, .. } => (!ask.reply.is_closed()).then_some(ask.tab),
             Pending::Notice(_) => None,
         })
     }
@@ -254,6 +329,8 @@ impl PromptQueue {
                 request.tab.map_or(DialogOwner::Recent, DialogOwner::Tab)
             }
             Pending::Trust { ask } => DialogOwner::Tab(ask.tab),
+            Pending::WebAuthnAllow { ask } => DialogOwner::Tab(ask.tab),
+            Pending::WebAuthnPin { ask, .. } => DialogOwner::Tab(ask.tab),
             Pending::Notice(_) => DialogOwner::Recent,
         })
     }
@@ -269,6 +346,8 @@ impl PromptQueue {
     pub fn prune(&mut self) {
         self.items.retain(|item| match item {
             Pending::Trust { ask, .. } => !ask.reply.is_closed(),
+            Pending::WebAuthnAllow { ask } => !ask.reply.is_closed(),
+            Pending::WebAuthnPin { ask, .. } => !ask.reply.is_closed(),
             _ => true,
         });
     }
@@ -364,6 +443,26 @@ impl PromptQueue {
                     return Outcome::Cancelled { request };
                 }
             }
+            (Pending::WebAuthnAllow { ask }, Message::AllowWebAuthn) => {
+                ask.reply.send(true);
+                self.items.pop_front();
+            }
+            (Pending::WebAuthnAllow { ask }, Message::Cancel | Message::Dismiss) => {
+                ask.reply.send(false);
+                self.items.pop_front();
+            }
+            (Pending::WebAuthnPin { pin, .. }, Message::Pin(value)) => {
+                *pin = Zeroizing::new(value);
+            }
+            (Pending::WebAuthnPin { ask, pin }, Message::Submit) if !pin.is_empty() => {
+                ask.reply
+                    .send(Some(Secret::new(std::mem::take(&mut **pin))));
+                self.items.pop_front();
+            }
+            (Pending::WebAuthnPin { ask, .. }, Message::Cancel | Message::Dismiss) => {
+                ask.reply.send(None);
+                self.items.pop_front();
+            }
             (_, Message::Cancel | Message::Dismiss) => {
                 self.items.pop_front();
             }
@@ -394,6 +493,12 @@ impl PromptQueue {
                 self.forbid_changed_update,
             )
             .keys(Message::Trust),
+            Pending::WebAuthnAllow { .. } => {
+                ModalKeys::new("webauthn-allow").cancel(Message::Cancel)
+            }
+            Pending::WebAuthnPin { .. } => ModalKeys::new("webauthn-pin")
+                .cancel(Message::Cancel)
+                .default_action(Message::Submit),
             Pending::Notice(_) => ModalKeys::new("notice")
                 .cancel(Message::Dismiss)
                 .default_action(Message::Dismiss),
@@ -415,6 +520,8 @@ impl PromptQueue {
                 self.forbid_changed_update,
             )
             .view(INPUT_ID, Message::Trust),
+            Pending::WebAuthnAllow { ask } => allow_view(ask),
+            Pending::WebAuthnPin { ask, pin } => pin_view(ask, pin),
             Pending::Notice(notice) => column![
                 text(notice.as_str()),
                 row![
@@ -430,6 +537,69 @@ impl PromptQueue {
         let keys = self.front_keys()?;
         Some(remote_prompt::dialog(body, self.items.len() - 1, keys))
     }
+}
+
+/// The Allow question: only the session, its saved host and the website are shown. Deny holds the
+/// focus, so Enter never allows.
+fn allow_view(ask: &AllowAsk) -> Element<'_, Message> {
+    let request = &ask.request;
+    let register = request.kind == OperationKind::MakeCredential;
+    let rp_id = clean_remote_text(&request.rp_id, MAX_RP_ID);
+    column![
+        WindowHeader::new(strings::RDP_WEBAUTHN_ALLOW_TITLE),
+        text(strings::rdp_webauthn_allow_intro(
+            &clean_remote_text(&ask.session, MAX_NAME),
+            &clean_remote_text(&request.remote_host, MAX_NAME),
+        )),
+        text(strings::rdp_webauthn_site(&rp_id)),
+        text(strings::rdp_webauthn_operation(register)).size(13),
+        text(strings::rdp_webauthn_allow_timeout(timeout_seconds(
+            request.timeout
+        )))
+        .size(13),
+        ButtonRow::new()
+            .push(
+                ButtonKind::Primary
+                    .button(strings::RDP_WEBAUTHN_DENY)
+                    .id(INPUT_ID)
+                    .on_press(Message::Cancel),
+            )
+            .push(
+                ButtonKind::Secondary
+                    .button(strings::RDP_WEBAUTHN_ALLOW)
+                    .on_press(Message::AllowWebAuthn),
+            ),
+    ]
+    .spacing(8)
+    .into()
+}
+
+/// The security key PIN question.
+fn pin_view<'a>(ask: &PinAsk, pin: &str) -> Element<'a, Message> {
+    let rp_id = clean_remote_text(&ask.rp_id, MAX_RP_ID);
+    let submit = ButtonKind::Primary.button(strings::RDP_WEBAUTHN_PIN_SUBMIT);
+    column![
+        WindowHeader::new(strings::RDP_WEBAUTHN_PIN_TITLE),
+        text(strings::rdp_webauthn_pin_intro(&rp_id, ask.retries)).size(13),
+        style::text_field(strings::RDP_WEBAUTHN_PIN_PLACEHOLDER, pin)
+            .id(INPUT_ID)
+            .secure(true)
+            .on_input(Message::Pin)
+            .on_submit(Message::Submit),
+        ButtonRow::new()
+            .push(
+                ButtonKind::Secondary
+                    .button(strings::PROMPT_CANCEL)
+                    .on_press(Message::Cancel),
+            )
+            .push(if pin.is_empty() {
+                submit
+            } else {
+                submit.on_press(Message::Submit)
+            }),
+    ]
+    .spacing(8)
+    .into()
 }
 
 /// Whether the account dialog has what it needs: a user name (unless the smart card signs in)

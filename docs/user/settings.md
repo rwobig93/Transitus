@@ -75,8 +75,8 @@ Transitus ships a dark theme (neutral near-black with grey text and one blue acc
 
 | System | How high contrast is detected | Not detected |
 | --- | --- | --- |
-| Windows | The high-contrast flag, with the scheme's window color deciding dark or light | Switching high contrast while Transitus runs is noticed at the next change of the system light or dark mode or of this setting, not at once |
-| Linux | The desktop portal `org.freedesktop.appearance contrast` setting through `gdbus`, else GNOME's `org.gnome.desktop.a11y.interface high-contrast` through `gsettings`; dark or light follows the system light or dark mode | A desktop with neither tool or neither setting (nothing happens, the theme stays as for Follow system) |
+| Windows | The high-contrast flag, with the scheme's window color deciding dark or light | Switching high contrast while Transitus runs is noticed within about 2 seconds, with no restart and without changing this setting |
+| Linux | The desktop portal `org.freedesktop.appearance contrast` setting through `gdbus`, else GNOME's `org.gnome.desktop.a11y.interface high-contrast` through `gsettings`; dark or light follows the system light or dark mode | A desktop with neither tool or neither setting (nothing happens, the theme stays as for Follow system). A change made while Transitus runs is noticed within about 10 seconds |
 | Other systems | Not detected | Always behaves like Follow system |
 
 ![The custom theme editor with the name, the color fields and a live preview of a sample section and the 16 terminal colors](../assets/screenshots/theme-editor.png)

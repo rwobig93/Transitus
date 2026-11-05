@@ -109,6 +109,7 @@ use crate::files::{self, FileSessions};
 use crate::import_export::picker::{FilePicker, FileRequest, NativePicker, PickKind};
 use crate::import_export::{self, ImportExportWindow};
 use crate::layout;
+use crate::os_contrast::ContrastWatch;
 use crate::os_contrast::SystemContrast;
 use crate::os_motion::SystemMotion;
 use crate::panels::button_bar_panel::{self, ActiveSession, ButtonBarPanel};
@@ -187,6 +188,10 @@ pub enum Message {
     SystemThemeMode(Mode),
     /// The OS reduced-motion setting was read; blinking terminal text follows it.
     SystemMotion(SystemMotion),
+    /// The watch of the OS high-contrast flag ticked.
+    ContrastTick,
+    /// The OS high-contrast flag was read by the watch.
+    SystemContrastRead(SystemContrast),
     /// The session editor of a session properties window, and that window's close button.
     SessionProperties(window::Id, session_editor::Message),
     /// The bulk editor of a bulk properties window, and that window's close button.
@@ -1186,6 +1191,18 @@ impl App {
                 self.system_motion = motion;
                 self.sessions
                     .set_reduced_motion(motion.is_reduced(), &mut self.windows);
+            }
+            Message::ContrastTick => {
+                if ContrastWatch::active(self.settings.effective().theme) {
+                    return Task::perform(ContrastWatch::read(), Message::SystemContrastRead);
+                }
+            }
+            Message::SystemContrastRead(read) => {
+                // A reading that finished after the choice changed is stale.
+                if ContrastWatch::active(self.settings.effective().theme) {
+                    // The views resolve the theme on every draw, so the new value is all it takes.
+                    self.system_contrast.adopt(read);
+                }
             }
             Message::GlowTick(now) => self.glow.tick(now),
             // A properties, credentials or profiles window's own close button asks about unsaved
@@ -3052,6 +3069,8 @@ impl App {
         // The workspaces drop their own shortcuts under a modal (`WindowModes::set_modal`).
         Subscription::batch([
             system::theme_changes().map(Message::SystemThemeMode),
+            ContrastWatch::subscription(self.settings.effective().theme)
+                .map(|_| Message::ContrastTick),
             self.panels_subscription(),
             windows::scoped(self.connect_bar.subscription(), self.windows.main_window())
                 .map(|(_, message)| Message::ConnectBar(message)),
@@ -4562,6 +4581,46 @@ mod tests {
             None,
         );
         assert_eq!(app.active_theme().id, expected.id);
+    }
+
+    #[test]
+    fn a_changed_os_contrast_reading_updates_the_theme_only_while_it_is_followed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let watching =
+            |app: &App| ContrastWatch::subscription(app.settings.effective().theme).units();
+        assert_eq!(watching(&app), 0, "no polling for the default choice");
+
+        let _ = app.update(Message::Settings(settings_screen::Message::ThemeSelected(
+            ThemeChoice::SystemHighContrast,
+        )));
+        assert_eq!(watching(&app), 1);
+        let _ = app.update(Message::SystemContrastRead(SystemContrast::Normal));
+        let normal = app.active_theme().id.clone();
+
+        let _ = app.update(Message::SystemContrastRead(SystemContrast::HighDark));
+        assert_eq!(app.system_contrast, SystemContrast::HighDark);
+        let high = app.active_theme().id.clone();
+        assert_ne!(high, normal, "the theme follows the new reading");
+
+        let _ = app.update(Message::SystemContrastRead(SystemContrast::HighDark));
+        assert_eq!(
+            app.active_theme().id,
+            high,
+            "an unchanged reading changes nothing"
+        );
+
+        let _ = app.update(Message::Settings(settings_screen::Message::ThemeSelected(
+            ThemeChoice::Dark,
+        )));
+        assert_eq!(watching(&app), 0);
+        let _ = app.update(Message::SystemContrastRead(SystemContrast::HighLight));
+        assert_eq!(
+            app.system_contrast,
+            SystemContrast::Normal,
+            "a reading that arrives after opting out is dropped"
+        );
+        assert_eq!(app.active_theme().id, theme::DARK_ID);
     }
 
     #[test]

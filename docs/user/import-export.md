@@ -108,7 +108,7 @@ See [Export and import from the command line](../cli-scheduling.md#export-and-im
 
 The file carries these settings, from **Settings**: the theme, the connect bar shortcut, the tooltip delay, the confirm-connect threshold, the update mode and background update checks, the vault idle lock and the screen lock and sleep switch, the session log retention and log file name, the OSC 52 policy, the app-wide proxy (kind, host, port, user name, SOCKS version and the vault credential it refers to) and the three SSH host key choices. The terminal input options, tab text and remote action bar are not settings any more: they are in the [protocol default profiles](profiles.md), which travel with the **Protocol profiles**
 
-These are never in the file: the custom theme (it names a local theme file), the window mode and title bar, the log level, the PKCS#11 module path, the script library folder (paths and start-up behavior of this computer), the local automation API switch (a security setting) and any value an administrator sets. A setting an administrator manages is not changed by an import, and the import result lists it as left alone
+These are never in the file: the custom theme (it names a local theme file), the window mode and title bar, the log level, the graphics backend, the PKCS#11 module path, the script library folder (paths and start-up behavior of this computer), the local automation API switch (a security setting) and any value an administrator sets. A setting an administrator manages is not changed by an import, and the import result lists it as left alone
 
 ## Importing
 

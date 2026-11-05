@@ -107,6 +107,7 @@ Always start xtask through the alias or the wrappers: they build it into `target
 | PKCS#11 smart card | SoftHSM2 | Set `TRANSITUS_REQUIRE_SOFTHSM=1` to fail instead of skipping |
 | Python runner and CLI | Python 3.11 or newer | Point `TRANSITUS_PYTHON` at an interpreter; `TRANSITUS_REQUIRE_PYTHON=1` fails instead of skipping |
 | GPU pixel tests in `transitus-app` | A wgpu adapter (WARP works on Windows) | `#[ignore]`: `cargo test -p transitus-app -- --ignored gpu_render` |
+| GPU device loss in `transitus-app` | A wgpu adapter (WARP works on Windows) | `#[ignore]`: `cargo test -p transitus-app -- --ignored gpu_loss`. Includes the check that the Software backend plan returns a CPU adapter |
 | Real-server interop | Docker | [`scripts/`](../../scripts/): `sftp-e2e.sh`, `scp-e2e.sh`, `kerberos-e2e.sh`, `ftp-e2e.sh` (vsftpd and ProFTPD, plain and explicit FTPS; IIS FTP is checked manually), `rdp-e2e.sh`, `rdp-smartcard-e2e.sh`, `vnc-e2e.sh`, `builtin-scripts-e2e.sh` (the built-in sysadmin scripts against pinned RHEL, Debian, Ubuntu and SUSE containers through `docker exec`; the `lvm` and `docker` lanes need `--privileged` and run once per release, see [its README](../../builtin-scripts/tests/e2e/README.md)). Not part of `cargo xtask ci` |
 | Python client | Python, optionally Docker | [`scripts/python-client-tests.sh`](../../scripts/python-client-tests.sh) (`--docker`) |
 | Lua and JavaScript examples | Built `transitus-cli` | [`scripts/script-examples-smoke.sh`](../../scripts/script-examples-smoke.sh) |
@@ -180,9 +181,19 @@ TRANSITUS_DEV_GPU_FAULT=idle:10 cargo run --bin transitus --features gpu-fault-i
 ```
 
 - `idle:<secs>` destroys the device from a thread between frames: the window stops drawing and the log shows the `rendering stopped` line
+- `hang:<secs>` blocks the UI thread for that long once, ten seconds after the start: after about 20 seconds the watchdog shows its restart box (Yes restarts with the tabs restored, No keeps the process and the window continues after the sleep). The watchdog stays quiet while a debugger is attached
 - `present:<secs>` destroys it inside the first frame prepared after that time, the path that panics in wgpu 27 (best seen with `WGPU_BACKEND=dx12`): the window closes, then a message box appears, and the process exits with code 76
 - Every window holds an invisible 1x1 probe (`widgets/gpu_probe.rs`) that counts devices and prepared frames
 - The feature is listed in `dev-only-features` of the root `Cargo.toml` like `screenshots`, and the release guard fails when a default binary carries its marker `TRANSITUS-DEV-GPU-FAULT-ENABLED`
+
+### GPU device loss manual check
+
+On a Windows machine with a desktop session, with sessions open and an RDP tab connected
+
+1. Find the display adapter with `pnputil /enum-devices /class Display`
+2. Reset it from an elevated prompt with `pnputil /restart-device "<instance id>"`, or disable and enable it in Device Manager. With the Graphics Tools optional feature installed, `dxcap -forcetdr` forces a timeout detection and recovery instead
+3. The window keeps its tabs: it rebuilds its display within a few seconds and shows the notice, and terminals and the remote display draw again. With the adapter disabled the pill says there is no graphics device until it comes back
+4. Run it once with `WGPU_BACKEND=dx12` and once with `WGPU_BACKEND=vulkan`, because the two backends fail differently
 
 ## API documentation
 

@@ -5633,9 +5633,68 @@ pub fn script_props_extra(allows: &str, count: usize) -> String {
     format!("Also {allows}: {count}")
 }
 
-/// A parameter's default value.
-pub fn script_props_default(value: &str) -> String {
-    format!("Default: {value}")
+/// The default a parameter's declaration gives it.
+pub fn script_props_declared_default(value: &str) -> String {
+    format!("Declared default: {value}")
+}
+
+// Script properties window: a parameter's default and vault secret
+
+pub const SCRIPT_PROPS_DEFAULT_VALUE: &str = "Default value";
+pub const SCRIPT_PROPS_CLEAR_DEFAULT: &str = "Clear";
+pub const SCRIPT_PROPS_NO_DEFAULT_ASKS: &str = "No default, so a run asks for a value";
+pub const SCRIPT_PROPS_NO_DEFAULT_REFUSED: &str =
+    "No default, so a run that is not given a value does not start";
+pub const SCRIPT_PROPS_VAULT_SECRET: &str = "Vault secret";
+pub const SCRIPT_PROPS_SECRET_NAME: &str = "Script secret name";
+pub const SCRIPT_PROPS_UNLOCK_TO_CHOOSE: &str = "Unlock vault to choose";
+pub const SCRIPT_PROPS_NO_VAULT: &str =
+    "There is no vault yet, so there are no script secrets to choose from";
+pub const SCRIPT_PROPS_SECRETS_FORBIDDEN: &str =
+    "Your administrator does not allow scripts to use script secrets";
+pub const SCRIPT_PROPS_SECRET_HELP: &str = "Only the secret's name is saved here. A run reads the secret from the vault, so it must list this script under Credentials. When a run asks for every value, its form shows the binding, and a value typed there is used for that run only";
+pub const SCRIPT_PROPS_ALLOW: &str = "Allow";
+
+/// The script secrets cannot be listed although the vault is unlocked.
+pub fn script_props_secrets_failed(error: &str) -> String {
+    format!("The script secrets cannot be listed: {error}")
+}
+
+/// The typed text is not a script secret name.
+pub fn script_props_secret_name_invalid(error: &str) -> String {
+    format!("Not a script secret name: {error}")
+}
+
+/// The bound script secret is not in the unlocked vault.
+pub fn script_props_secret_missing(name: &str) -> String {
+    format!("The vault has no script secret named {name}")
+}
+
+/// The bound script secret does not list this script, so runs cannot read it.
+pub fn script_props_secret_not_allowed(name: &str) -> String {
+    format!("{name} does not list this script under Credentials, so runs cannot read it")
+}
+
+/// The button that adds this script to a script secret's allowed list.
+pub fn script_props_allow(name: &str) -> String {
+    format!("Allow this script to use {name}")
+}
+
+/// The title of the question before a script is added to a secret's allowed list.
+pub fn script_props_allow_title(name: &str) -> String {
+    format!("Allow this script to use {name}?")
+}
+
+/// The question before `script` is added to the allowed list of the script secret `name`.
+pub fn script_props_allow_question(script: &str, name: &str) -> String {
+    format!(
+        "{script} will be able to read the script secret {name} on every run. This widens who can read the secret; its value stays as it is"
+    )
+}
+
+/// Adding this script to a secret's allowed list failed.
+pub fn script_props_allow_failed(name: &str, error: &str) -> String {
+    format!("{name} was not changed: {error}")
 }
 
 // Script windows (properties and run result)

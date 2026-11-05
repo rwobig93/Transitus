@@ -36,6 +36,7 @@
 //! cannot press anything.
 
 mod draft;
+pub(crate) mod field;
 mod view;
 
 #[cfg(test)]
@@ -50,6 +51,7 @@ use transitus_script::api::{ApiError, CallOrigin, ErrorKind, RunKey, UiAnswer, U
 
 use self::draft::Draft;
 pub use self::draft::Edit;
+pub(crate) use self::draft::{Entry, Standing};
 use super::host::Answer;
 use crate::dialogs::{self, home::DialogOwner};
 use crate::strings;

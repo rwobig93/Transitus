@@ -24,6 +24,7 @@ use transitus_core::button_bar::HookArg;
 mod bound_secrets;
 mod builtin_scripts;
 mod parameters;
+mod properties_secrets;
 mod read_text;
 mod result_window;
 mod run_command;

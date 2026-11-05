@@ -3681,7 +3681,8 @@ impl App {
             return Task::none();
         };
         let window = PropertiesWindow::new(name.clone(), details)
-            .with_store(self.automation.settings_store());
+            .with_store(self.automation.settings_store())
+            .with_secrets(self.automation.secret_vault());
         let shown = ScriptWindow::Properties(Box::new(window));
         self.open_script_window(
             Subject::Script(name),

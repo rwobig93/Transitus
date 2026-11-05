@@ -2,14 +2,17 @@
 //! (banner, title, message, buttons). Every string a script supplied goes through
 //! [`PlainText::clean`] on its way in.
 
-use iced::widget::{Column, column, container, row, space, text, text_editor};
+use iced::widget::{Column, column, container, row, space, text};
 use iced::{Element, Length};
 use transitus_script::api::{
-    CallOrigin, ChecklistRequest, ChooseRequest, ConfirmRequest, FormChoice, FormField,
-    FormFieldType, FormRequest, InputRequest, PlainText, SecretRequest, SelectRequest, UiPrompt,
+    CallOrigin, ChecklistRequest, ChooseRequest, ConfirmRequest, FormField, FormFieldType,
+    FormRequest, InputRequest, PlainText, SecretRequest, SelectRequest, UiPrompt,
 };
 
-use super::draft::{Draft, Edit, Entry, FILTER_FROM, Standing};
+use super::draft::{Draft, Entry, FILTER_FROM, Standing};
+use super::field::{
+    self, FocusSlot, error_line, labelled, pick_kind, plain, secret_control, text_control,
+};
 use super::{FOCUS_ID, Item, Message};
 use crate::dialogs::ModalKeys;
 use crate::dialogs::secret_field::SecretField;
@@ -23,7 +26,6 @@ use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
 const DIALOG_WIDTH: f32 = 540.0;
 const BODY_MAX_HEIGHT: f32 = 420.0;
-const EDITOR_HEIGHT: f32 = 120.0;
 const PADDING: f32 = 16.0;
 /// The longest script name the banner shows, in characters.
 const MAX_BANNER_LABEL: usize = 60;
@@ -41,30 +43,8 @@ pub(super) fn banner_text(origin: &CallOrigin) -> String {
     strings::script_prompt_banner(&format!("{shown}{cut}"))
 }
 
-fn plain(text: &str) -> String {
-    PlainText::clean(text, false)
-}
-
 fn plain_lines(text: &str) -> String {
     PlainText::clean(text, true)
-}
-
-/// A label the script gave, or `fallback`.
-fn labelled(label: Option<&str>, fallback: &str) -> String {
-    label
-        .map(plain)
-        .filter(|label| !label.trim().is_empty())
-        .unwrap_or_else(|| plain(fallback))
-}
-
-/// Hands out the focus id once.
-#[derive(Default)]
-struct FocusSlot(bool);
-
-impl FocusSlot {
-    fn take(&mut self) -> bool {
-        !std::mem::replace(&mut self.0, true)
-    }
 }
 
 /// What a kind of question draws: its content, which scrolls, and its buttons.
@@ -143,15 +123,6 @@ fn cancel_button<'a>(focus: bool) -> Element<'a, Message> {
         button.id(FOCUS_ID).into()
     } else {
         button.into()
-    }
-}
-
-/// The look of a pick row: the picked one is emphasised.
-fn pick_kind(picked: bool) -> ButtonKind {
-    if picked {
-        ButtonKind::Primary
-    } else {
-        ButtonKind::Secondary
     }
 }
 
@@ -285,15 +256,15 @@ fn select<'a>(
 }
 
 fn checklist<'a>(request: &'a ChecklistRequest, flags: &[bool], can_accept: bool) -> Parts<'a> {
-    let mut focus = FocusSlot::default();
+    let mut focus = FocusSlot::new(FOCUS_ID);
     let mut list = Column::new().spacing(style::SPACE_XS);
     for (index, (option, checked)) in request.options.iter().zip(flags).enumerate() {
         let enabled = option.disabled != Some(true);
         let mut check = key_check(*checked)
             .label(labelled(option.label.as_deref(), &option.value))
             .on_toggle_maybe(enabled.then_some(move |on| Message::Toggle(index, on)));
-        if enabled && focus.take() {
-            check = check.id(FOCUS_ID);
+        if enabled && let Some(id) = focus.take() {
+            check = check.id(id);
         }
         let mut entry = column![check];
         if let Some(description) = option.description.as_deref().map(plain) {
@@ -328,55 +299,12 @@ fn checklist<'a>(request: &'a ChecklistRequest, flags: &[bool], can_accept: bool
     Parts {
         content: content.into(),
         buttons: ButtonRow::new()
-            .push(cancel_button(!focus.0))
+            .push(cancel_button(!focus.is_taken()))
             .push(accept_button(
                 strings::SCRIPT_PROMPT_OK.to_owned(),
                 can_accept,
             ))
             .into(),
-    }
-}
-
-/// The typing control of a text entry: a line, or an editor for several.
-fn text_control<'a>(
-    index: usize,
-    entry: &'a Entry,
-    placeholder: &str,
-    focus: bool,
-) -> Element<'a, Message> {
-    match entry {
-        Entry::Lines(content) => {
-            let mut editor = text_editor(content)
-                .placeholder(placeholder.to_owned())
-                .on_action(move |action| Message::Edit(index, Edit::Editor(action)))
-                .style(style::text_editor)
-                .height(Length::Fixed(EDITOR_HEIGHT));
-            if focus {
-                editor = editor.id(FOCUS_ID);
-            }
-            editor.into()
-        }
-        Entry::Text(value) => {
-            let mut field = style::text_field(placeholder, value)
-                .on_input(move |text| Message::Edit(index, Edit::Text(text)));
-            if focus {
-                field = field.id(FOCUS_ID);
-            }
-            field.into()
-        }
-        _ => space().into(),
-    }
-}
-
-fn error_line<'a>(standing: &Standing) -> Option<Element<'a, Message>> {
-    match standing {
-        Standing::Invalid(message) => Some(
-            text(plain(message))
-                .size(style::TEXT_SM)
-                .style(text::danger)
-                .into(),
-        ),
-        Standing::Ready(_) | Standing::Missing => None,
     }
 }
 
@@ -393,7 +321,12 @@ fn input<'a>(request: &'a InputRequest, draft: &'a Draft, can_accept: bool) -> P
         .as_deref()
         .map(plain)
         .unwrap_or_default();
-    content = content.push(text_control(0, entry, &placeholder, true));
+    content = content.push(text_control(
+        entry,
+        &placeholder,
+        |edit| Message::Edit(0, edit),
+        Some(FOCUS_ID),
+    ));
     if let Some(error) = error_line(&entry.standing(field)) {
         content = content.push(error);
     }
@@ -406,18 +339,6 @@ fn input<'a>(request: &'a InputRequest, draft: &'a Draft, can_accept: bool) -> P
                 can_accept,
             ))
             .into(),
-    }
-}
-
-/// A masked secret field that is never shown in clear; `index` is the entry it edits.
-fn secret_control<'a>(index: usize, typed: &'a SecretField, focus: bool) -> Element<'a, Message> {
-    let field = typed
-        .masked("")
-        .on_input(move |text| Message::Edit(index, Edit::Secret(text)));
-    if focus {
-        field.id(FOCUS_ID).into()
-    } else {
-        field.into()
     }
 }
 
@@ -439,10 +360,14 @@ fn secret<'a>(
         request.label.as_deref(),
         strings::SCRIPT_PROMPT_SECRET,
     )));
-    content = content.push(secret_control(0, typed, true));
+    content = content.push(secret_control(
+        typed,
+        |edit| Message::Edit(0, edit),
+        Some(FOCUS_ID),
+    ));
     if let Some(again) = again {
         content = content.push(text(strings::SCRIPT_PROMPT_SECRET_AGAIN));
-        content = content.push(secret_control(1, again, false));
+        content = content.push(secret_control(again, |edit| Message::Edit(1, edit), None));
     }
     if let Some(error) = standing.as_ref().and_then(error_line) {
         content = content.push(error);
@@ -461,7 +386,7 @@ fn secret<'a>(
 }
 
 fn form<'a>(request: &'a FormRequest, entries: &'a [Entry], can_accept: bool) -> Parts<'a> {
-    let mut focus = FocusSlot::default();
+    let mut focus = FocusSlot::new(FOCUS_ID);
     let mut content = Column::new().spacing(style::SPACE_MD);
     for (index, (field, entry)) in request.fields.iter().zip(entries).enumerate() {
         content = content.push(field_view(index, field, entry, &mut focus));
@@ -470,7 +395,7 @@ fn form<'a>(request: &'a FormRequest, entries: &'a [Entry], can_accept: bool) ->
     Parts {
         content: content.into(),
         buttons: ButtonRow::new()
-            .push(cancel_button(!focus.0))
+            .push(cancel_button(!focus.is_taken()))
             .push(accept_button(submit, can_accept))
             .into(),
     }
@@ -486,23 +411,13 @@ fn field_view<'a>(
     let heading =
         strings::script_prompt_field(&labelled(field.label.as_deref(), &field.name), required);
     let mut block = Column::new().spacing(style::SPACE_XS);
-    let control: Element<'a, Message> = match (field.field_type, entry) {
-        (FormFieldType::Boolean, Entry::Check(checked)) => {
-            let mut check = key_check(*checked)
-                .label(heading.clone())
-                .on_toggle(move |on| Message::Edit(index, Edit::Check(on)));
-            if focus.take() {
-                check = check.id(FOCUS_ID);
-            }
-            check.into()
-        }
-        (FormFieldType::Choice, Entry::Pick(picked)) => {
-            choice_rows(index, field, picked.as_deref(), focus)
-        }
-        (FormFieldType::Multichoice, Entry::Many(flags)) => many_rows(index, field, flags, focus),
-        (FormFieldType::Secret, Entry::Secret(typed)) => secret_control(index, typed, focus.take()),
-        _ => text_control(index, entry, "", focus.take()),
-    };
+    let control = field::control(
+        field,
+        entry,
+        heading.clone(),
+        move |edit| Message::Edit(index, edit),
+        focus,
+    );
     if field.field_type != FormFieldType::Boolean {
         block = block.push(text(heading));
     }
@@ -517,52 +432,4 @@ fn field_view<'a>(
         block = block.push(secret_note());
     }
     block.into()
-}
-
-fn choice_label(choice: &FormChoice) -> String {
-    labelled(choice.label.as_deref(), &choice.value)
-}
-
-fn choice_rows<'a>(
-    index: usize,
-    field: &'a FormField,
-    picked: Option<&str>,
-    focus: &mut FocusSlot,
-) -> Element<'a, Message> {
-    let mut list = Column::new().spacing(style::SPACE_XS);
-    for choice in field.choices.iter().flatten() {
-        let is_picked = picked == Some(choice.value.as_str());
-        let mut row = key_button(marked(
-            text(choice_label(choice)),
-            is_picked,
-            DEFAULT_TEXT_SIZE,
-        ))
-        .width(Length::Fill)
-        .style(pick_kind(is_picked).style())
-        .on_press(Message::Edit(index, Edit::Pick(choice.value.clone())));
-        if focus.take() {
-            row = row.id(FOCUS_ID);
-        }
-        list = list.push(row);
-    }
-    list.into()
-}
-
-fn many_rows<'a>(
-    index: usize,
-    field: &'a FormField,
-    flags: &[bool],
-    focus: &mut FocusSlot,
-) -> Element<'a, Message> {
-    let mut list = Column::new().spacing(style::SPACE_XS);
-    for (at, (choice, checked)) in field.choices.iter().flatten().zip(flags).enumerate() {
-        let mut check = key_check(*checked)
-            .label(choice_label(choice))
-            .on_toggle(move |on| Message::Edit(index, Edit::Toggle(at, on)));
-        if focus.take() {
-            check = check.id(FOCUS_ID);
-        }
-        list = list.push(check);
-    }
-    list.into()
 }

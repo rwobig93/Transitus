@@ -61,7 +61,6 @@ pub mod script_windows;
 pub mod tab_needs;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -70,7 +69,7 @@ use std::time::Duration;
 use iced::Task;
 use tokio::sync::mpsc;
 use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, ScriptHooks};
-use transitus_core::model::{ScriptIdentity, ScriptSecretName, ScriptSettings, SessionId};
+use transitus_core::model::{ScriptSettings, SessionId};
 use transitus_core::profiles::PolicyBaseline;
 use transitus_core::settings::{EffectiveSettings, LockedFields, ResultWindowSetting};
 use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host, RunKey};
@@ -92,6 +91,7 @@ use self::parameters::{
 use self::prompt::ScriptPrompts;
 use self::python::{GuiPython, ServedApi, current_exe_dir};
 use self::script_windows::draft::SettingsStore;
+use self::script_windows::secrets::{HostVault, SecretVault};
 use self::tab_needs::{TabNeeds, TabNeedsCache};
 use crate::dialogs::home::DialogOwner;
 use crate::panels::Panels;
@@ -246,6 +246,8 @@ pub struct Automation {
     /// The administrator forbids scripts to use script secrets; given to the API when it opens
     /// and whenever it changes.
     script_secrets_forbidden: bool,
+    /// The same policy for the Properties windows, which follow it while they are open.
+    secrets_policy: Arc<AtomicBool>,
     /// Where the host asks for the vault's unlock dialog; read when the host is built.
     unlock: Option<UnlockHub>,
     /// The declared parameters read from the library scripts, for the button bar editor.
@@ -287,6 +289,7 @@ impl Default for Automation {
             prompts: ScriptPrompts::default(),
             scrollback_cap: None,
             script_secrets_forbidden: false,
+            secrets_policy: Arc::new(AtomicBool::new(false)),
             unlock: None,
             script_params: ParamCache::default(),
             tab_needs: TabNeedsCache::default(),
@@ -314,6 +317,7 @@ impl Automation {
     /// policy says; applies to the open API at once, and to the API [`Self::open`] opens.
     pub fn set_script_secrets_forbidden(&mut self, forbidden: bool) {
         self.script_secrets_forbidden = forbidden;
+        self.secrets_policy.store(forbidden, Ordering::Relaxed);
         if let Some(api) = &self.api {
             api.set_script_secrets_forbidden(forbidden);
         }
@@ -878,27 +882,11 @@ impl Automation {
         Ok(declared)
     }
 
-    /// Adds `script` to the allowed list of the script secret `name` under the admin policy, as
-    /// [`GuiHost::grant_script_secret`] does; resolves with whether it was added. `script` must
-    /// be the identity the host derived from the script file ([`Self::script_identities`]),
-    /// never one read from the settings file.
-    #[allow(
-        dead_code,
-        reason = "the parameter settings of the Properties window call it"
-    )]
-    pub fn grant_script_secret(
-        &self,
-        name: ScriptSecretName,
-        script: ScriptIdentity,
-    ) -> impl Future<Output = Result<bool, GrantError>> + Send + 'static {
-        let host = self.host.clone();
-        let forbidden = self.script_secrets_forbidden;
-        async move {
-            match host {
-                Some(host) => host.grant_script_secret(&name, &script, forbidden).await,
-                None => Err(GrantError::NoVault),
-            }
-        }
+    /// The vault as the Properties windows read it, under the admin policy as it changes; `None`
+    /// before [`Self::open`].
+    pub fn secret_vault(&self) -> Option<Arc<dyn SecretVault>> {
+        let host = self.host.clone()?;
+        Some(Arc::new(HostVault::new(host, self.secrets_policy.clone())))
     }
 
     /// Where a Properties window saves the user's choices for a script; `None` before

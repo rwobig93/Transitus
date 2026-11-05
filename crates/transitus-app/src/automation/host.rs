@@ -595,6 +595,16 @@ impl GuiHost {
         self
     }
 
+    /// The vault the script secrets are read from.
+    pub fn vault_slot(&self) -> &VaultSlot {
+        &self.vault
+    }
+
+    /// Where the unlock dialog is asked for, when anyone can answer.
+    pub fn unlock_hub(&self) -> Option<&UnlockHub> {
+        self.unlock.as_ref()
+    }
+
     /// The board the runs' progress and results are posted to.
     pub fn board(&self) -> &RunBoard {
         &self.board

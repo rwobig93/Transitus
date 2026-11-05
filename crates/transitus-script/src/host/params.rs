@@ -67,6 +67,18 @@ impl From<&DefaultValue> for FormValue {
     }
 }
 
+impl From<&FormValue> for DefaultValue {
+    fn from(value: &FormValue) -> Self {
+        match value {
+            FormValue::Bool(value) => Self::Bool(*value),
+            FormValue::Integer(value) => Self::Integer(*value),
+            FormValue::Number(value) => Self::Float(*value),
+            FormValue::Text(value) => Self::Text(value.clone()),
+            FormValue::List(values) => Self::List(values.clone()),
+        }
+    }
+}
+
 /// A user default or secret binding that was not applied, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StaleOverride {
@@ -1245,6 +1257,25 @@ type = "secret"
 
         fn stale_names(applied: &AppliedSettings) -> Vec<&str> {
             applied.stale.iter().map(|s| s.name.as_str()).collect()
+        }
+
+        #[test]
+        fn every_form_value_is_stored_as_the_default_value_it_reads_back_as() {
+            for value in [
+                FormValue::Bool(true),
+                FormValue::Integer(-4),
+                FormValue::Number(2.5),
+                FormValue::Text("/srv".into()),
+                FormValue::List(vec!["a".into(), "b".into()]),
+            ] {
+                let stored = DefaultValue::from(&value);
+                assert_eq!(FormValue::from(&stored), value, "{stored:?}");
+            }
+            assert_eq!(
+                DefaultValue::from(&FormValue::Number(3.0)),
+                DefaultValue::Float(3.0),
+                "a number stays a number"
+            );
         }
 
         #[test]

@@ -1,0 +1,6 @@
+total 8
+drwxr-xr-x    2 0        0             40 Nov  5 10:00 dir
+-rw-r--r--    1 0        0              5 Jan  1  2020 two  spaces
+lrwxrwxrwx    1 0        0              7 Dec 31 23:59 l -> /etc
+-rw-------    1 1000     1000           1 Feb 29  2024  lead
+-rw-r--r--    1 0        0              1 Jan  1  2020 what?

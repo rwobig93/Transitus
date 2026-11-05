@@ -5,7 +5,7 @@
 # `fuzz/regressions/<target>/` replay) so a developer runs exactly what CI runs; this file only
 # installs the tools and calls it. Fuzz project, seed corpora and input formats: fuzz/README.md.
 #
-# Targets (21, one after the other; `xtask fuzz` runs every one even when an earlier one fails):
+# Targets (22, one after the other; `xtask fuzz` runs every one even when an earlier one fails):
 #   terminal    vt_parser, grid_ops
 #   rfb         rfb_hextile, rfb_zrle, rfb_tight, rfb_desktop_layout
 #   import      import_native, import_securecrt, import_securecrt_xml, import_putty,
@@ -14,21 +14,22 @@
 #               only, never the Argon2 key derivation)
 #   protocols   ssh_known_hosts, ssh_proxy, ssh_socks, ssh_x11, transfer_names (transitus-ssh),
 #               telnet_session (transitus-telnet), rdp_smartcard_decode (transitus-rdp),
-#               scp_parser, ftp_listing (transitus-ftp listing and reply readers)
+#               scp_parser, scp_ls (the SCP shell file system's `ls` reader), ftp_listing
+#               (transitus-ftp listing and reply readers)
 # A new target in fuzz/Cargo.toml must be added to the script below, or it is never scheduled.
 # Local equivalent (on a Windows host use `scripts/fuzz-docker.sh run --target <name> ...`):
 #   bash scripts/xtask.sh fuzz --target vt_parser --target grid_ops ... --seconds 120
 #
 # --- Tuning knobs (job variables below; xtask flags in parentheses) --------------------------
-#   FUZZ_SECONDS  120    fuzzing time per target (`--seconds`, libFuzzer -max_total_time). 21
-#                        targets run one after the other, so 42 minutes of fuzzing; add about 8
+#   FUZZ_SECONDS  120    fuzzing time per target (`--seconds`, libFuzzer -max_total_time). 22
+#                        targets run one after the other, so 44 minutes of fuzzing; add about 8
 #                        minutes for tool install and the sanitizer build (russh and IronRDP wire
 #                        crates make a cold build the longest; under 1 with a warm cache). Keep
-#                        21 x FUZZ_SECONDS + 15 minutes at or below the job timeout, and the
+#                        22 x FUZZ_SECONDS + 15 minutes at or below the job timeout, and the
 #                        timeout at or below 60 minutes (16-1 budget). Raise it for a weekly deep
 #                        run by setting FUZZ_SECONDS on a dedicated pipeline schedule and
 #                        raising the timeout with it.
-#   job timeout   60m    hard stop for the whole job (install + build + 21 x FUZZ_SECONDS). Past
+#   job timeout   60m    hard stop for the whole job (install + build + 22 x FUZZ_SECONDS). Past
 #                        it the job is killed mid-run and reports a timeout instead of a fuzz
 #                        result.
 #   per input     10 s   `--timeout`: libFuzzer fails a single input that runs longer (a hang or a
@@ -120,7 +121,7 @@ fuzz:scheduled:
       --target import_putty --target import_remmina --target import_ssh_config
       --target ssh_known_hosts --target ssh_proxy --target ssh_socks --target ssh_x11
       --target transfer_names --target telnet_session --target rdp_smartcard_decode
-      --target scp_parser --target ftp_listing
+      --target scp_parser --target scp_ls --target ftp_listing
       --toolchain "$FUZZ_TOOLCHAIN" --seconds "$FUZZ_SECONDS"
   artifacts:
     when: on_failure

@@ -9,12 +9,15 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use transitus_ssh::scp::ScpShellFs;
 use transitus_ssh::scp::wire::RemoteShell;
+use transitus_ssh::sftp::{EntryKind, mode};
 
 /// What an SCP server run ended with.
 pub struct ScpRun {
@@ -83,6 +86,13 @@ pub struct ScpServer {
     pub exit_status: u32,
     /// What answers the shell check.
     pub shell: FakeShell,
+    /// The commands of the POSIX shell for the client's shell file system (`ScpShellFs`);
+    /// `None` answers them like a shell that has none of them.
+    pub tools: Option<FakeTools>,
+    /// When set, every `ls` of a folder prints exactly these bytes.
+    pub hostile_ls: Option<Arc<Vec<u8>>>,
+    /// Permission bits set by `chmod` (the files on disk keep theirs), by remote path.
+    pub modes: Arc<Mutex<HashMap<String, u32>>>,
 }
 
 impl ScpServer {
@@ -95,7 +105,22 @@ impl ScpServer {
             finish: Finish::InOrder,
             exit_status: 0,
             shell: FakeShell::Posix,
+            tools: None,
+            hostile_ls: None,
+            modes: Arc::default(),
         }
+    }
+
+    /// Answers the commands of the client's shell file system with `tools`.
+    pub fn with_tools(mut self, tools: FakeTools) -> Self {
+        self.tools = Some(tools);
+        self
+    }
+
+    /// Makes every `ls` of a folder print `bytes`.
+    pub fn hostile_listing(mut self, bytes: impl Into<Vec<u8>>) -> Self {
+        self.hostile_ls = Some(Arc::new(bytes.into()));
+        self
     }
 
     pub fn with_shell(mut self, shell: FakeShell) -> Self {
@@ -103,9 +128,13 @@ impl ScpServer {
         self
     }
 
-    /// Whether `command` is for this server: `scp` or the client's shell check.
+    /// Whether `command` is for this server: `scp`, the client's shell check or a command of its
+    /// shell file system.
     pub fn handles(command: &str) -> bool {
-        command.starts_with("scp ") || command == RemoteShell::PROBE
+        command.starts_with("scp ")
+            || command == RemoteShell::PROBE
+            || command == ScpShellFs::TOOLS_PROBE
+            || command.starts_with(SHELL_PREFIX)
     }
 
     pub fn stalling(mut self) -> Self {
@@ -143,6 +172,12 @@ impl ScpServer {
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
+        if command == ScpShellFs::TOOLS_PROBE || command.starts_with(SHELL_PREFIX) {
+            let (stdout, run) = self.shell_command(command);
+            let _ = stream.write_all(&stdout).await;
+            let _ = stream.shutdown().await;
+            return run;
+        }
         if command == RemoteShell::PROBE {
             let (stdout, stderr, status) = self.shell.probe_answer();
             let _ = stream.write_all(stdout).await;
@@ -547,4 +582,449 @@ pub fn shell_split(command: &str) -> Vec<String> {
         words.push(word);
     }
     words
+}
+
+/// How every command of the client's shell file system starts.
+const SHELL_PREFIX: &str = "export LC_ALL=C; ";
+
+/// The `ls` of the fake shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FakeLs {
+    /// GNU coreutils: takes `-b` and `--time-style`.
+    Gnu,
+    /// Busybox: takes neither, prints names as they are with `?` for control characters, and
+    /// text times.
+    Busybox,
+}
+
+/// The programs of the fake POSIX shell, for the client's shell file system. `mkdir`, `rm`,
+/// `rmdir` and `mv` are always there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FakeTools {
+    pub ls: Option<FakeLs>,
+    pub chmod: bool,
+}
+
+impl FakeTools {
+    pub const GNU: Self = Self {
+        ls: Some(FakeLs::Gnu),
+        chmod: true,
+    };
+    pub const BUSYBOX: Self = Self {
+        ls: Some(FakeLs::Busybox),
+        chmod: true,
+    };
+
+    fn has(self, tool: &str) -> bool {
+        match tool {
+            "ls" => self.ls.is_some(),
+            "chmod" => self.chmod,
+            "mkdir" | "rm" | "rmdir" | "mv" => true,
+            _ => false,
+        }
+    }
+}
+
+/// What a fake shell command printed and how it ended.
+type ShellRun = (Vec<u8>, ScpRun);
+
+fn shell_ok(stdout: impl Into<Vec<u8>>) -> ShellRun {
+    (
+        stdout.into(),
+        ScpRun {
+            status: 0,
+            stderr: None,
+        },
+    )
+}
+
+fn shell_fail(status: u32, stderr: impl Into<String>) -> ShellRun {
+    (
+        Vec::new(),
+        ScpRun {
+            status,
+            stderr: Some(format!("{}\n", stderr.into())),
+        },
+    )
+}
+
+impl ScpServer {
+    /// Runs one command of the client's shell file system the way a POSIX shell with
+    /// [`ScpServer::tools`] would, against the files under the root (which is also the home
+    /// folder). Only the command shapes the client builds are understood.
+    fn shell_command(&self, command: &str) -> ShellRun {
+        let Some(tools) = self.tools else {
+            return shell_fail(127, "sh: 1: not found");
+        };
+        if command == ScpShellFs::TOOLS_PROBE {
+            let found: String = ["ls", "mkdir", "rmdir", "rm", "mv", "chmod"]
+                .into_iter()
+                .filter(|tool| tools.has(tool))
+                .map(|tool| format!("{tool}\n"))
+                .collect();
+            return shell_ok(found);
+        }
+        let rest = &command[SHELL_PREFIX.len()..];
+        if let Some(cd) = rest.strip_prefix("unset CDPATH; ") {
+            let words = shell_split(cd);
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            return match words.as_slice() {
+                ["cd", "--", path, "&&", "pwd", "-P"] => match self.resolve(path) {
+                    Some((remote, local)) if local.is_dir() => shell_ok(format!("{remote}\n")),
+                    _ => shell_fail(2, format!("sh: 1: cd: can't cd to {path}")),
+                },
+                _ => shell_fail(2, "sh: 1: Syntax error"),
+            };
+        }
+        let words = shell_split(rest);
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        match words.as_slice() {
+            ["TZ=UTC0", "ls", options @ .., "--", path] => match tools.ls {
+                Some(flavour) => self.ls(flavour, &options.join(" "), path),
+                None => shell_fail(127, "sh: 1: ls: not found"),
+            },
+            ["mkdir", "--", path] => self.mkdir(path),
+            ["rm", "--", path] => self.rm(path),
+            ["rmdir", "--", path] => self.rmdir(path),
+            ["chmod", "--", bits, path] if tools.chmod => self.chmod(bits, path),
+            [
+                "if",
+                "test",
+                "-e",
+                target,
+                "||",
+                "test",
+                "-L",
+                again,
+                ";",
+                "then",
+                "echo",
+                mark,
+                ";",
+                "else",
+                "mv",
+                "--",
+                from,
+                to,
+                ";",
+                "fi",
+            ] if target == again && again == to => self.mv_unless_taken(from, to, mark),
+            [tool, ..] => shell_fail(127, format!("sh: 1: {tool}: not found")),
+            [] => shell_ok(Vec::new()),
+        }
+    }
+
+    /// The normalized remote path and its local path, relative paths from the root; `None`
+    /// for one that climbs out of it.
+    fn resolve(&self, remote: &str) -> Option<(String, PathBuf)> {
+        let mut parts: Vec<&str> = Vec::new();
+        for part in remote.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    parts.pop()?;
+                }
+                other => parts.push(other),
+            }
+        }
+        let mut local = self.root.to_path_buf();
+        local.extend(&parts);
+        Some((format!("/{}", parts.join("/")), local))
+    }
+
+    fn mode_of(&self, remote: &str, meta: &std::fs::Metadata) -> u32 {
+        let default = if meta.is_dir() {
+            0o755
+        } else if meta.is_symlink() {
+            0o777
+        } else {
+            0o644
+        };
+        self.modes
+            .lock()
+            .unwrap()
+            .get(remote)
+            .copied()
+            .unwrap_or(default)
+    }
+
+    fn ls(&self, flavour: FakeLs, options: &str, path: &str) -> ShellRun {
+        let accepted: &[&str] = match flavour {
+            FakeLs::Gnu => &[
+                "-lAnb --time-style=+%s",
+                "-lAnb",
+                "-lAn",
+                "-1Apq",
+                "-ldnLb --time-style=+%s",
+                "-ldnLb",
+                "-ldnL",
+                "-1dLpq",
+            ],
+            FakeLs::Busybox => &["-lAn", "-ldnL"],
+        };
+        if !accepted.contains(&options) {
+            return shell_fail(
+                1,
+                "ls: unrecognized option\nBusyBox v1.36.1 multi-call binary.\n\nUsage: ls [-1AaCxdLHRFplinshrSXvctu] [FILE]...",
+            );
+        }
+        let style = LineStyle {
+            names_only: options.starts_with("-1"),
+            epoch: options.contains("--time-style"),
+            escape: options.contains('b'),
+            flavour,
+        };
+        let describe = options.starts_with("-ld") || options.starts_with("-1d");
+        let missing = || {
+            shell_fail(
+                2,
+                format!("ls: cannot access '{path}': No such file or directory"),
+            )
+        };
+        let Some((remote, local)) = self.resolve(path) else {
+            return missing();
+        };
+        let Ok(meta) = std::fs::metadata(&local) else {
+            return missing();
+        };
+        if describe {
+            return shell_ok(self.ls_line(style, &remote, path, &meta, None));
+        }
+        if !meta.is_dir() {
+            return shell_fail(2, format!("ls: cannot access '{path}': Not a directory"));
+        }
+        if let Some(bytes) = &self.hostile_ls {
+            return shell_ok(bytes.to_vec());
+        }
+        let mut entries: Vec<_> = match std::fs::read_dir(&local) {
+            Ok(entries) => entries.filter_map(Result::ok).collect(),
+            Err(err) => {
+                return shell_fail(2, format!("ls: cannot open directory '{path}': {err}"));
+            }
+        };
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        let mut out = if style.names_only {
+            String::new()
+        } else {
+            "total 0\n".to_owned()
+        };
+        for entry in entries {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            let target = meta
+                .is_symlink()
+                .then(|| std::fs::read_link(entry.path()).ok())
+                .flatten()
+                .map(|target| target.to_string_lossy().into_owned());
+            let child = format!("{}/{name}", remote.trim_end_matches('/'));
+            out.push_str(&self.ls_line(style, &child, &name, &meta, target));
+        }
+        shell_ok(out)
+    }
+
+    /// One line of `ls` output for the entry at `remote`, shown as `shown`.
+    fn ls_line(
+        &self,
+        style: LineStyle,
+        remote: &str,
+        shown: &str,
+        meta: &std::fs::Metadata,
+        link: Option<String>,
+    ) -> String {
+        let shown_name = |name: &str| -> String {
+            if style.escape {
+                gnu_escape(name)
+            } else {
+                name.chars()
+                    .map(|c| if c.is_control() { '?' } else { c })
+                    .collect()
+            }
+        };
+        if style.names_only {
+            let slash = if meta.is_dir() { "/" } else { "" };
+            return format!("{}{slash}\n", shown_name(shown));
+        }
+        let kind = if meta.is_symlink() {
+            EntryKind::Symlink
+        } else if meta.is_dir() {
+            EntryKind::Dir
+        } else {
+            EntryKind::File
+        };
+        let perm = mode::symbolic(kind, self.mode_of(remote, meta));
+        let size = if meta.is_dir() { 4096 } else { meta.len() };
+        let seconds = meta
+            .modified()
+            .ok()
+            .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_secs());
+        let arrow = link.map_or_else(String::new, |target| format!(" -> {}", shown_name(&target)));
+        if style.epoch {
+            return format!(
+                "{perm} 1 1000 1000 {size} {seconds} {}{arrow}\n",
+                shown_name(shown)
+            );
+        }
+        let (year, month, day) = civil_date(seconds);
+        let months = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let owner = if style.flavour == FakeLs::Busybox {
+            "0        0"
+        } else {
+            "0 0"
+        };
+        format!(
+            "{perm}    1 {owner} {size:>12} {} {day:>2}  {year} {}{arrow}\n",
+            months[month as usize - 1],
+            shown_name(shown)
+        )
+    }
+
+    fn mkdir(&self, path: &str) -> ShellRun {
+        let failed =
+            |why: &str| shell_fail(1, format!("mkdir: cannot create directory '{path}': {why}"));
+        let Some((_, local)) = self.resolve(path) else {
+            return failed("Permission denied");
+        };
+        match std::fs::create_dir(&local) {
+            Ok(()) => shell_ok(Vec::new()),
+            Err(err) => failed(&io_text(&err)),
+        }
+    }
+
+    fn rm(&self, path: &str) -> ShellRun {
+        let failed = |why: &str| shell_fail(1, format!("rm: cannot remove '{path}': {why}"));
+        let Some((remote, local)) = self.resolve(path) else {
+            return failed("No such file or directory");
+        };
+        match std::fs::symlink_metadata(&local) {
+            Err(_) => failed("No such file or directory"),
+            Ok(meta) if meta.is_dir() => failed("Is a directory"),
+            Ok(_) => match std::fs::remove_file(&local) {
+                Ok(()) => {
+                    self.modes.lock().unwrap().remove(&remote);
+                    shell_ok(Vec::new())
+                }
+                Err(err) => failed(&io_text(&err)),
+            },
+        }
+    }
+
+    fn rmdir(&self, path: &str) -> ShellRun {
+        let failed = |why: &str| shell_fail(1, format!("rmdir: failed to remove '{path}': {why}"));
+        let Some((remote, local)) = self.resolve(path) else {
+            return failed("No such file or directory");
+        };
+        let has_entries =
+            || std::fs::read_dir(&local).is_ok_and(|mut entries| entries.next().is_some());
+        match std::fs::symlink_metadata(&local) {
+            Err(_) => failed("No such file or directory"),
+            Ok(meta) if !meta.is_dir() => failed("Not a directory"),
+            Ok(_) if has_entries() => failed("Directory not empty"),
+            Ok(_) => match std::fs::remove_dir(&local) {
+                Ok(()) => {
+                    self.modes.lock().unwrap().remove(&remote);
+                    shell_ok(Vec::new())
+                }
+                Err(err) => failed(&io_text(&err)),
+            },
+        }
+    }
+
+    fn chmod(&self, bits: &str, path: &str) -> ShellRun {
+        let Ok(bits) = u32::from_str_radix(bits, 8) else {
+            return shell_fail(1, format!("chmod: invalid mode: '{bits}'"));
+        };
+        match self.resolve(path) {
+            Some((remote, local)) if local.exists() => {
+                self.modes.lock().unwrap().insert(remote, bits);
+                shell_ok(Vec::new())
+            }
+            _ => shell_fail(
+                1,
+                format!("chmod: cannot access '{path}': No such file or directory"),
+            ),
+        }
+    }
+
+    fn mv_unless_taken(&self, from: &str, to: &str, mark: &str) -> ShellRun {
+        let failed =
+            |why: &str| shell_fail(1, format!("mv: cannot move '{from}' to '{to}': {why}"));
+        let (Some((old, source)), Some((new, target))) = (self.resolve(from), self.resolve(to))
+        else {
+            return failed("Permission denied");
+        };
+        if std::fs::symlink_metadata(&target).is_ok() {
+            return shell_ok(format!("{mark}\n"));
+        }
+        match std::fs::rename(&source, &target) {
+            Ok(()) => {
+                let mut modes = self.modes.lock().unwrap();
+                if let Some(bits) = modes.remove(&old) {
+                    modes.insert(new, bits);
+                }
+                shell_ok(Vec::new())
+            }
+            Err(err) => failed(&io_text(&err)),
+        }
+    }
+}
+
+/// How the fake `ls` writes one line.
+#[derive(Clone, Copy)]
+struct LineStyle {
+    names_only: bool,
+    epoch: bool,
+    escape: bool,
+    flavour: FakeLs,
+}
+
+/// The error text a C library gives for `err`.
+fn io_text(err: &std::io::Error) -> String {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => "No such file or directory".into(),
+        std::io::ErrorKind::AlreadyExists => "File exists".into(),
+        std::io::ErrorKind::PermissionDenied => "Permission denied".into(),
+        _ => err.to_string(),
+    }
+}
+
+/// A name as GNU `ls -b` prints it in the C locale: `\` and spaces escaped, every byte that is
+/// not printable ASCII as three octal digits.
+pub fn gnu_escape(name: &str) -> String {
+    let mut out = String::new();
+    for byte in name.bytes() {
+        match byte {
+            b'\\' => out.push_str("\\\\"),
+            b' ' => out.push_str("\\ "),
+            b'\n' => out.push_str("\\n"),
+            b'\t' => out.push_str("\\t"),
+            0x21..=0x7e => out.push(char::from(byte)),
+            other => out.push_str(&format!("\\{other:03o}")),
+        }
+    }
+    out
+}
+
+/// `(year, month, day)` (UTC) of `seconds` since the epoch.
+fn civil_date(seconds: u64) -> (i64, u32, u32) {
+    let days = i64::try_from(seconds / 86_400).unwrap_or(0) + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = u32::try_from(day_of_year - (153 * shifted_month + 2) / 5 + 1).unwrap_or(1);
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let month = u32::try_from(month).unwrap_or(1);
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year, month, day)
 }

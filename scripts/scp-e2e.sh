@@ -11,6 +11,10 @@
 #   3. afterwards the real `scp -O -r -p` client downloads what our client uploaded and this script
 #      compares checksums, file lists and modification times.
 #
+# The sshd config has no `Subsystem sftp` line, so the server refuses SFTP like a device without
+# it; a second test checks the shell file system there (list, mkdir, rename, chmod, rmdir, rm
+# through bash and GNU coreutils, with names that need quoting).
+#
 # The test also transfers a big file each way and prints `scp-bench:` lines; the script copies
 # them to the summary at the end (no pass/fail threshold). Nothing here touches the host: it all
 # lives in the container.
@@ -123,7 +127,7 @@ export TRANSITUS_SCP_E2E=1 \
     TRANSITUS_SCP_E2E_BENCH_MIB="${SCP_E2E_BENCH_MIB:-64}"
 
 cd "${SRC}"
-cargo test --locked -p transitus-ssh --test scp_e2e -- --ignored --nocapture | tee "${work}/test.log"
+cargo test --locked -p transitus-ssh --test scp_e2e -- --ignored --nocapture --test-threads 1 | tee "${work}/test.log"
 
 # 3. The real client downloads what our client uploaded.
 real_scp "${TEST_USER}@localhost:${home}/scp-e2e/data.bin" "${work}/data.bin"

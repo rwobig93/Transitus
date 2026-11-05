@@ -3,10 +3,11 @@
 //!
 //! `cargo test --manifest-path fuzz/Cargo.toml --lib -- --ignored write_protocol_seeds`
 //! regenerates `fuzz/corpus/{ssh_known_hosts,ssh_proxy,ssh_socks,ssh_x11,transfer_names,
-//! telnet_session,rdp_smartcard_decode,ftp_listing}/` (`write_ftp_seeds` writes the last one
-//! alone). The seeds are the vectors of the unit tests of the parsers (`known_hosts.rs`,
-//! `proxy.rs`, `forward/socks.rs`, `x11/`, `transfer/paths.rs`, the telnet `iac` and `negotiate`
-//! tests, `smartcard/decode.rs`, transitus-ftp `listing.rs` and `reply.rs`) laid out in each
+//! telnet_session,rdp_smartcard_decode,ftp_listing,scp_ls}/` (`write_ftp_seeds` and
+//! `write_scp_ls_seed_corpus` write the last two alone). The seeds are the vectors of the unit
+//! tests of the parsers (`known_hosts.rs`, `proxy.rs`, `forward/socks.rs`, `x11/`,
+//! `transfer/paths.rs`, the telnet `iac` and `negotiate` tests, `smartcard/decode.rs`,
+//! transitus-ftp `listing.rs` and `reply.rs`, `scp/shellfs/parse.rs`) laid out in each
 //! target's input format. The always-on `protocol_corpora_replay_cleanly` test runs them, and
 //! every saved reproducer under `fuzz/regressions/<target>/`, through the harnesses. It also
 //! replays the committed `import_*` corpora (copies of the `transitus-import` fixtures, not
@@ -22,8 +23,8 @@ use crate::rdp_smartcard_decode::wrap;
 use crate::ssh_known_hosts::SEED_KEY_LINE;
 use crate::{
     ftp_listing, import_native, import_putty, import_remmina, import_securecrt,
-    import_securecrt_xml, import_ssh_config, rdp_smartcard, rdp_smartcard_decode, ssh_known_hosts,
-    ssh_proxy, ssh_socks, ssh_x11, telnet_session, transfer_names,
+    import_securecrt_xml, import_ssh_config, rdp_smartcard, rdp_smartcard_decode, scp_ls,
+    ssh_known_hosts, ssh_proxy, ssh_socks, ssh_x11, telnet_session, transfer_names,
 };
 
 /// Same key as in `transitus-ssh/src/hostkey.rs` tests (RSA 1024, a legal but weak size).
@@ -1009,6 +1010,98 @@ fn write_ftp_listing_seeds() {
     write_seed(target, "reply_line_too_long", &long);
 }
 
+// scp_ls
+
+fn write_scp_ls_seeds() {
+    let target = "scp_ls";
+    // Header byte: the `ls` form in bits 0-1 (0 GNU, 1 BSD escaped, 2 plain, 3 names only).
+    let seed = |name: &str, form: u8, lines: &[&str]| {
+        write_seed(target, name, &moded(form, lines.join("\n").as_bytes()));
+    };
+    seed(
+        "gnu",
+        0,
+        &[
+            "total 24",
+            "drwxr-xr-x. 2 1000 1000 4096 1793859710 sub\\ dir",
+            "-rw-r--r--+ 1 1000 1000 12 1793859711 a\\ b.txt",
+            "-rwsr-sr-t 1 0 0 7 1 it's",
+            "lrwxrwxrwx 1 1000 1000 6 1793859713 link\\ ->\\ x -> target",
+            "-rw-r--r-- 1 1000 1000 3 1793859714 \\303\\251t\\303\\251",
+            "crw-rw-rw- 1 0 0 1, 3 1793859715 null",
+            "-rw-r--r-- 1 1000 1000 1 -5 old",
+            "",
+        ],
+    );
+    seed(
+        "gnu_hostile",
+        0,
+        &[
+            "-rw-r--r-- 1 0 0 1 1 new\\nline",
+            "-rw-r--r-- 1 0 0 1 1 \\033[2Jclear",
+            "-rw-r--r-- 1 0 0 1 1 ..",
+            "-rw-r--r-- 1 0 0 1 1 a\\057b",
+            "-rw-r--r-- 1 0 0 1 1 bad\\escape",
+            "-rw-r--r-- 1 0 0 1 1 \\377\\376",
+            "-?????????? ? ? ? ? ? broken",
+            "lrwxrwxrwx 1 0 0 1 1 a -> b -> c",
+            "-rw-r--r-- 1 0 0 99999999999999999999999 1 big",
+            "",
+        ],
+    );
+    seed(
+        "bsd",
+        1,
+        &[
+            "total 0",
+            "-rw-r--r--@ 1 501 20 0 Nov  1 09:30 a b",
+            "-rw-r--r--  1 501 20 0 Nov  1 09:30 q\\\"x\\\\y",
+            "crw-rw-rw-  1 0 0 0x3000002 Nov  1 09:30 tty",
+            "-rw-r--r--  1 0 0 1 Feb 29  2024 leap",
+            "",
+        ],
+    );
+    seed(
+        "busybox",
+        2,
+        &[
+            "total 8",
+            "drwxr-xr-x    2 0        0             40 Nov  5 10:00 dir",
+            "-rw-r--r--    1 0        0              5 Jan  1  2020 two  spaces",
+            "lrwxrwxrwx    1 0        0              7 Dec 31 23:59 l -> /etc",
+            "-rw-------    1 1000     1000           1 Feb 29  2024  lead",
+            "-rw-r--r--    1 0        0              1 Jan  1  2020 what?",
+            "",
+        ],
+    );
+    seed(
+        "plain_split_name",
+        2,
+        &[
+            "-rw-r--r-- 1 0 0 1 Jan  1  2020 before",
+            "-rw-r--r-- 1 0 0 1 Jan  1  2020 keep",
+            "rest",
+            "-rw-r--r-- 1 0 0 1 Feb 30  2020 day",
+            "-rw-r--r-- 1 0 0 1 Jan  1 24:00 hour",
+            "",
+        ],
+    );
+    seed("names_only", 3, &["dir/", "file", "-x", "what?", "", ""]);
+    seed(
+        "stat_gnu",
+        0,
+        &["drwxr-x--- 3 0 0 60 1793859710 /a\\ b/./c"],
+    );
+    seed("round_trip_name", 0, &["it's a \u{e9} \\ name"]);
+    let mut raw = moded(2, b"-rw-r--r-- 1 0 0 1 Jan  1  2020 \x1b[31mred\n");
+    raw.extend_from_slice(b"-rw-r--r-- 1 0 0 1 Jan  1  2020 caf\xe9\n");
+    write_seed(target, "plain_raw_bytes", &raw);
+    let mut long = moded(0, b"-rw-r--r-- 1 0 0 1 1 ");
+    long.extend(std::iter::repeat_n(b'a', 24 * 1024));
+    long.extend_from_slice(b"\n-rw-r--r-- 1 0 0 1 1 ok\n");
+    write_seed(target, "line_too_long", &long);
+}
+
 #[test]
 #[ignore = "regenerates the committed seed corpus"]
 fn write_protocol_seeds() {
@@ -1020,12 +1113,19 @@ fn write_protocol_seeds() {
     write_telnet_seeds();
     write_rdp_smartcard_seeds();
     write_ftp_listing_seeds();
+    write_scp_ls_seeds();
 }
 
 #[test]
 #[ignore = "regenerates the committed ftp_listing seed corpus"]
 fn write_ftp_seeds() {
     write_ftp_listing_seeds();
+}
+
+#[test]
+#[ignore = "regenerates the committed scp_ls seed corpus"]
+fn write_scp_ls_seed_corpus() {
+    write_scp_ls_seeds();
 }
 
 /// Feeds every file in `dir` to `run`.
@@ -1068,6 +1168,7 @@ fn protocol_corpora_replay_cleanly() {
         ("import_remmina", import_remmina::run as fn(&[u8])),
         ("import_ssh_config", import_ssh_config::run as fn(&[u8])),
         ("ftp_listing", ftp_listing::run as fn(&[u8])),
+        ("scp_ls", scp_ls::run as fn(&[u8])),
     ] {
         let seeds = replay(&root.join("corpus").join(target), run);
         assert!(seeds > 0, "no seeds found for {target}");

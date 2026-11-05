@@ -29,10 +29,12 @@ use common::password_registry;
 use russh::keys::PublicKey;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
+use transitus_core::model::TransferMode;
 use transitus_ssh::client::{SshClient, SshConnectConfig};
 use transitus_ssh::prompt::NoPrompter;
 use transitus_ssh::pty::SessionRequest;
-use transitus_ssh::scp::{ScpBackend, ScpOptions};
+use transitus_ssh::scp::{ScpBackend, ScpOptions, prepare_transfers};
+use transitus_ssh::sftp::{EntryKind, FsAbilities, RemoteFs, SftpError};
 use transitus_ssh::transfer::{
     ConflictPolicy, TransferJob, TransferOptions, TransferProtocol, TransferQueue, TransferRequest,
     TransferState,
@@ -109,22 +111,18 @@ fn mtime(path: &Path) -> u64 {
         .as_secs()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs an OpenSSH server; run scripts/scp-e2e.sh"]
-async fn scp_interoperates_with_openssh_scp() {
+/// The authenticated client of the test server, or `None` when `TRANSITUS_SCP_E2E=1` is unset.
+async fn connect() -> Option<SshClient> {
     if env("TRANSITUS_SCP_E2E").as_deref() != Some("1") {
         eprintln!("TRANSITUS_SCP_E2E=1 not set; skipping the OpenSSH SCP test");
-        return;
+        return None;
     }
     let host = env("TRANSITUS_SCP_E2E_HOST").unwrap_or_else(|| "localhost".into());
     let port = env("TRANSITUS_SCP_E2E_PORT").map_or(22, |port| port.parse().expect("port"));
     let user = env("TRANSITUS_SCP_E2E_USER").expect("TRANSITUS_SCP_E2E_USER");
     let key_file = env("TRANSITUS_SCP_E2E_HOST_KEY_FILE").expect("TRANSITUS_SCP_E2E_HOST_KEY_FILE");
-    let bench_mib: usize =
-        env("TRANSITUS_SCP_E2E_BENCH_MIB").map_or(64, |value| value.parse().expect("bench size"));
     let host_key = PublicKey::from_openssh(&std::fs::read_to_string(key_file).expect("host key"))
         .expect("host key parses");
-
     let mut client = SshClient::connect(
         SshConnectConfig::new(host, port, user),
         Arc::new(PinnedHostKeys::new([host_key])),
@@ -135,6 +133,17 @@ async fn scp_interoperates_with_openssh_scp() {
         .authenticate(&password_registry("hunter2"), Arc::new(NoPrompter))
         .await
         .expect("authenticate");
+    Some(client)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs an OpenSSH server; run scripts/scp-e2e.sh"]
+async fn scp_interoperates_with_openssh_scp() {
+    let Some(client) = connect().await else {
+        return;
+    };
+    let bench_mib: usize =
+        env("TRANSITUS_SCP_E2E_BENCH_MIB").map_or(64, |value| value.parse().expect("bench size"));
     let queue = TransferQueue::current();
     Arc::new(ScpBackend::over_client(&client, ScpOptions::default()).unwrap()).register(&queue);
     let local = tempfile::tempdir().unwrap();
@@ -497,5 +506,112 @@ async fn scp_interoperates_with_openssh_scp() {
 
     // The script downloads `data.bin`, `tree` and `big.bin` with the real scp; leave them.
     remote(&client, &format!("rm -f '{work}'/it* '{work}'/photo*")).await;
+    client.disconnect().await.expect("disconnect");
+}
+
+/// The shell file system of an SCP session against OpenSSH's shell and GNU coreutils, on a
+/// server whose sshd has no `sftp` subsystem: list, mkdir, rename, chmod, rmdir and rm with
+/// names that need quoting, checked on the server itself.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs an OpenSSH server; run scripts/scp-e2e.sh"]
+async fn the_shell_file_system_works_on_openssh_without_sftp() {
+    let Some(client) = connect().await else {
+        return;
+    };
+    let queue = TransferQueue::current();
+    let setup = prepare_transfers(
+        &client,
+        TransferMode::SftpWithScpFallback,
+        &queue,
+        ScpOptions::default(),
+    )
+    .await
+    .expect("transfers");
+    assert!(setup.fell_back, "the server must refuse the sftp subsystem");
+    let fs = setup.shell_fs.expect("a shell file system with SCP");
+    assert_eq!(fs.check().await, Ok(FsAbilities::ALL));
+
+    let home = fs.canonicalize(".").await.expect("home");
+    assert_eq!(home, remote(&client, "pwd -P").await.trim());
+    let work = format!("{home}/scp-shellfs");
+    remote(&client, &format!("rm -rf '{work}'")).await;
+    fs.create_dir(&work).await.expect("mkdir");
+    // A name with a newline, made on the server: left out of the listing, never misread.
+    remote(
+        &client,
+        &format!("touch '{work}/split' \"$(printf '{work}/new\\nline')\""),
+    )
+    .await;
+
+    let names = [
+        "sp ace",
+        "quo'te",
+        "dq\"uote",
+        "back\\slash",
+        "glob*?[x]",
+        "dollar$(touch pwned)",
+        "-dash",
+        "\u{e9}t\u{e9}",
+    ];
+    for name in names {
+        let path = format!("{work}/{name}");
+        fs.create_dir(&path).await.expect(name);
+        fs.set_permissions(&path, 0o750).await.expect(name);
+        let stat = fs.stat(&path).await.expect(name).expect(name);
+        assert_eq!(
+            (stat.kind, stat.mode),
+            (EntryKind::Dir, Some(0o750)),
+            "{name}"
+        );
+    }
+    let mut listed: Vec<String> = fs
+        .list(&work)
+        .await
+        .expect("list")
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect();
+    listed.sort();
+    let mut expected: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+    expected.push("split".to_owned());
+    expected.sort();
+    assert_eq!(listed, expected);
+
+    let moved = format!("{work}/moved 'dir'");
+    fs.rename(&format!("{work}/sp ace"), &moved)
+        .await
+        .expect("rename");
+    assert!(matches!(
+        fs.rename(&format!("{work}/quo'te"), &moved).await,
+        Err(SftpError::Exists(_))
+    ));
+    assert_eq!(
+        remote(&client, &format!("ls -A '{work}/quo'\\''te' | wc -l"))
+            .await
+            .trim(),
+        "0",
+        "nothing moved into the existing folder"
+    );
+    for name in names.iter().filter(|name| **name != "sp ace") {
+        fs.remove_dir(&format!("{work}/{name}")).await.expect(name);
+    }
+    fs.remove_dir(&moved).await.expect("rmdir");
+    fs.remove_file(&format!("{work}/split")).await.expect("rm");
+    assert!(
+        fs.remove_dir(&work).await.is_err(),
+        "still holds the newline name"
+    );
+    assert_eq!(
+        remote(
+            &client,
+            &format!("ls -A '{work}' | wc -l; ls -A '{home}' | grep -c pwned")
+        )
+        .await
+        .split_whitespace()
+        .collect::<Vec<_>>(),
+        ["2", "0"],
+        "only the newline name is left, and nothing ran"
+    );
+    remote(&client, &format!("rm -rf '{work}'")).await;
     client.disconnect().await.expect("disconnect");
 }

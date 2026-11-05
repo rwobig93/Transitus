@@ -12,6 +12,9 @@
 //!   does it on an authenticated [`SshClient`], and tests plug in their own;
 //! - [`prepare_transfers`] applies the session's [`TransferMode`]: SFTP, SCP, or SFTP with SCP
 //!   only when the server refuses the SFTP subsystem. It never falls back in any other case.
+//! - [`ScpShellFs`] lists and changes the server's files with POSIX shell commands (`ls`,
+//!   `mkdir`, `mv`, `rm`, `rmdir`, `chmod`) on the same connection, so a server without SFTP
+//!   can still be browsed when it has such a shell; SCP itself has no listing.
 //!
 //! # Hardening
 //!
@@ -47,6 +50,7 @@
 
 mod exec;
 mod shell;
+mod shellfs;
 mod sink;
 mod source;
 mod space;
@@ -64,6 +68,7 @@ pub use wire::SinkLimits;
 use wire::{CommandFlags, ProtocolError, display_safe};
 
 pub use exec::SshExecConnector;
+pub use shellfs::{ScpShellFs, ShellFsUnavailable};
 
 use crate::BoxFuture;
 use crate::client::SshClient;
@@ -186,6 +191,12 @@ impl ScpBackend {
 
     pub fn options(&self) -> &ScpOptions {
         &self.options
+    }
+
+    /// The server's file system over shell commands on this backend's connection, sharing its
+    /// shell check. Nothing is sent until it is used; [`ScpShellFs::check`] says whether it can.
+    pub fn shell_fs(&self) -> ScpShellFs {
+        ScpShellFs::sharing(self.connector.clone(), self.commands.shell_check())
     }
 
     /// Makes `queue` run its [`TransferProtocol::Scp`] jobs with this backend (replacing any
@@ -345,6 +356,9 @@ pub struct TransferSetup {
     /// The SCP backend, when SCP was registered. Its [`DestinationProbe`] is the only way to
     /// ask whether a path exists on a server that has no SFTP.
     pub scp: Option<Arc<ScpBackend>>,
+    /// With SCP, the server's file system over its shell, for browsing without SFTP. Nothing
+    /// has been sent yet: [`ScpShellFs::check`] says whether it can be used.
+    pub shell_fs: Option<Arc<ScpShellFs>>,
 }
 
 /// Registers the transfer backend the session's [`TransferMode`] asks for on `queue`.
@@ -386,6 +400,7 @@ async fn open_sftp(client: &SshClient, queue: &TransferQueue) -> Result<Transfer
         fell_back: false,
         sftp: Some(sftp),
         scp: None,
+        shell_fs: None,
     })
 }
 
@@ -401,6 +416,7 @@ fn register_scp(
         protocol: TransferProtocol::Scp,
         fell_back,
         sftp: None,
+        shell_fs: Some(Arc::new(backend.shell_fs())),
         scp: Some(backend),
     })
 }

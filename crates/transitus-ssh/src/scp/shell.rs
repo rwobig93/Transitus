@@ -6,6 +6,7 @@
 //! answer is kept for the connection. No answer, a refused command or anything but the exact
 //! POSIX reply counts as [`RemoteShell::Other`], which refuses such paths: fail closed.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::AsyncReadExt;
@@ -20,13 +21,30 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 /// Bytes of the check's output read; the POSIX reply is far shorter.
 const CHECK_OUTPUT_LIMIT: u64 = 256;
 
+/// The answer to the shell check of one connection, asked for at most once and shared by
+/// everything that runs commands there.
+#[derive(Clone, Default)]
+pub(super) struct ShellCheck(Arc<OnceCell<RemoteShell>>);
+
+impl ShellCheck {
+    /// The connection's shell, asking `connector` the first time.
+    pub(super) async fn shell(&self, connector: &dyn ScpConnector) -> RemoteShell {
+        *self.0.get_or_init(|| ask(connector)).await
+    }
+}
+
 /// Builds `scp -t` and `scp -f` command lines for one connection.
 #[derive(Default)]
 pub(super) struct CommandLines {
-    shell: OnceCell<RemoteShell>,
+    shell: ShellCheck,
 }
 
 impl CommandLines {
+    /// The shell check these command lines use, for other commands on the same connection.
+    pub(super) fn shell_check(&self) -> ShellCheck {
+        self.shell.clone()
+    }
+
     /// `scp -t` into `directory`.
     pub(super) async fn sink(
         &self,
@@ -52,7 +70,7 @@ impl CommandLines {
     /// The shell to quote `path` for: only a path that needs quoting is worth asking about.
     async fn shell_for(&self, connector: &dyn ScpConnector, path: &str) -> RemoteShell {
         match RemoteShell::Other.quote(path) {
-            Err(ProtocolError::NeedsPosixShell) => *self.shell.get_or_init(|| ask(connector)).await,
+            Err(ProtocolError::NeedsPosixShell) => self.shell.shell(connector).await,
             _ => RemoteShell::Other,
         }
     }

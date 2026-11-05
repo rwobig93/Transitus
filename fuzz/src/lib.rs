@@ -8,6 +8,7 @@
 pub mod bundle_check;
 pub mod grid_ops;
 pub mod reader;
+pub mod scp_ls;
 pub mod scp_parser;
 pub mod vt_parser;
 
@@ -16,6 +17,11 @@ pub mod vt_parser;
 /// rule; its `wire_sources_are_self_contained` test keeps it that way in `cargo xtask ci`.
 #[path = "../../crates/transitus-ssh/src/scp/wire/mod.rs"]
 pub mod scp_wire;
+
+/// The `ls` output reader of transitus-ssh's SCP shell file system, compiled in by path. It is
+/// std only by rule; its `parse_sources_are_self_contained` test keeps it so in `cargo xtask ci`.
+#[path = "../../crates/transitus-ssh/src/scp/shellfs/parse.rs"]
+pub mod scp_ls_parser;
 
 pub mod ftp_listing;
 /// The FTP listing and reply readers of transitus-ftp, compiled in by path. Both files are std

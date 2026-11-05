@@ -225,3 +225,13 @@ path = "fuzz_targets/ftp_listing.rs"
 test = false
 doc = false
 bench = false
+
+# --- `ls` output reader of the SCP shell file system (transitus-ssh `scp/shellfs/parse.rs` by
+# path; scheduled by ci/fuzz.yml)
+
+[[bin]]
+name = "scp_ls"
+path = "fuzz_targets/scp_ls.rs"
+test = false
+doc = false
+bench = false

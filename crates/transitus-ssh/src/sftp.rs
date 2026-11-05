@@ -162,9 +162,44 @@ pub enum WriteMode {
     At(u64),
 }
 
+/// Which changes a [`RemoteFs`] can make on its server, so a browser offers only what works.
+/// Listing, stat and the transfers are always there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FsAbilities {
+    /// [`RemoteFs::create_dir`].
+    pub create_dir: bool,
+    /// [`RemoteFs::rename`].
+    pub rename: bool,
+    /// [`RemoteFs::remove_file`] and [`RemoteFs::remove_dir`].
+    pub remove: bool,
+    /// [`RemoteFs::set_permissions`].
+    pub set_permissions: bool,
+}
+
+impl FsAbilities {
+    pub const ALL: Self = Self {
+        create_dir: true,
+        rename: true,
+        remove: true,
+        set_permissions: true,
+    };
+
+    pub const NONE: Self = Self {
+        create_dir: false,
+        rename: false,
+        remove: false,
+        set_permissions: false,
+    };
+}
+
 /// The file operations of a (remote) file system. Paths are POSIX paths as text; relative paths
 /// are relative to the session's start directory.
 pub trait RemoteFs: Send + Sync {
+    /// The changes this file system can make; every one unless it says otherwise.
+    fn abilities(&self) -> FsAbilities {
+        FsAbilities::ALL
+    }
+
     /// The absolute form of `path`; `"."` is the start directory (usually the home directory).
     fn canonicalize<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<String, SftpError>>;
 

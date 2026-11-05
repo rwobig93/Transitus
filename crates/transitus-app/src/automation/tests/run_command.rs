@@ -576,6 +576,14 @@ async fn a_program_that_asks_for_the_secret_again_refuses_it_and_is_interrupted(
 
     let task = ui.start(params, origin);
     let refused = ui.finish(task).await.expect_err("refused");
+    // The call ends before the Ctrl-C reaches the remote, and the next run learns its prompt
+    // from the cursor row: wait until the shell has answered the Ctrl-C with its prompt.
+    ui.until(|ui| {
+        let screen = ui.screen(tab);
+        let screen = screen.trim_end();
+        screen.ends_with('$') && screen.contains("^C")
+    })
+    .await;
     let written = transport.written();
     let after = ui.run(command(tab, "echo again")).await;
     remote.abort();

@@ -5,11 +5,14 @@ use std::path::Path;
 
 use tracing::Level;
 use tracing_appender::non_blocking::WorkerGuard;
+use tracing_subscriber::Layer as _;
 use tracing_subscriber::Registry;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::reload;
 use tracing_subscriber::util::{SubscriberInitExt, TryInitError};
+
+use super::graphics::{GraphicsMonitor, GraphicsSignals};
 
 /// Prefix shared by every rotated log file, so a caller (or [`init`] itself) can identify
 /// this crate's log files in `log_dir` without needing to know `tracing-appender`'s internal
@@ -80,6 +83,7 @@ fn content_guard() -> Targets {
 /// [`LogHandle::set_level`] hook.
 pub struct LogHandle {
     reload: reload::Handle<LevelFilter, Registry>,
+    graphics: GraphicsSignals,
 }
 
 impl LogHandle {
@@ -89,6 +93,11 @@ impl LogHandle {
         self.reload
             .modify(|filter| *filter = LevelFilter::from_level(level))
             .map_err(InitError::Reload)
+    }
+
+    /// What the renderer's log lines say about the graphics device.
+    pub fn graphics(&self) -> GraphicsSignals {
+        self.graphics.clone()
     }
 }
 
@@ -181,20 +190,24 @@ fn build_subscriber(
     let (non_blocking, guard) = tracing_appender::non_blocking(appender);
 
     let (filter, reload_handle) = reload::Layer::new(LevelFilter::from_level(level));
+    let graphics = GraphicsMonitor::new(non_blocking.clone());
     let fmt_layer = tracing_subscriber::fmt::layer()
         .with_writer(non_blocking)
-        .with_ansi(false);
+        .with_ansi(false)
+        .with_filter(graphics.repeat_guard());
 
     let subscriber = Registry::default()
         .with(filter)
         .with(content_guard())
-        .with(fmt_layer);
+        .with(fmt_layer)
+        .with(graphics.layer());
 
     Ok((
         subscriber,
         guard,
         LogHandle {
             reload: reload_handle,
+            graphics: graphics.signals(),
         },
     ))
 }

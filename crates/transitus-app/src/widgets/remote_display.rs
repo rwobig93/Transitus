@@ -53,6 +53,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use iced::keyboard::key::Code;
+use iced::widget::Stack;
 use iced::widget::shader::{self, Shader};
 use iced::{Element, Length, Rectangle, Size, keyboard, mouse, window};
 use transitus_display::{
@@ -62,7 +63,9 @@ use transitus_display::{
 
 use pipeline::{Area, CursorLayer, DisplayPrimitive, ObservedScale};
 
+use crate::render_health::RenderHealth;
 use crate::reserved_keys::Reserved;
+use crate::widgets::shader_placeholder;
 
 /// Redraws requested while waiting for the renderer to report its scale factor.
 const SCALE_PROBES: u8 = 3;
@@ -432,7 +435,18 @@ impl RemoteDisplay {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        Shader::new(RemoteDisplayWidget { display: self })
+        self.view_with(RenderHealth::shaders_available())
+    }
+
+    /// [`Self::view`] for a renderer that can (`shaders`) or cannot draw shader primitives. The
+    /// shader stays either way, so the area and the size reported to the session do not change.
+    fn view_with(&self, shaders: bool) -> Element<'_, Message> {
+        let display = Shader::new(RemoteDisplayWidget { display: self })
+            .width(Length::Fill)
+            .height(Length::Fill);
+        Stack::new()
+            .push(display)
+            .push(shader_placeholder::layer(shaders))
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
@@ -773,6 +787,20 @@ mod tests {
 
     fn released(scancode: Scancode) -> RemoteInputEvent {
         RemoteInputEvent::Key(KeyEvent::new(Some(scancode), None, false))
+    }
+
+    #[test]
+    fn without_shaders_the_display_says_it_waits_for_the_graphics_device() {
+        use crate::panels::focus_probe::Probe;
+
+        let display = display(8, 8);
+        let waiting = |shaders| {
+            Probe::new(display.view_with(shaders))
+                .texts()
+                .contains(&crate::strings::WAITING_FOR_GRAPHICS_DEVICE.to_owned())
+        };
+        assert!(waiting(false));
+        assert!(!waiting(true), "with shaders the view is unchanged");
     }
 
     /// The "Alt+Tab away and back" sequence through the display: the window loses focus with

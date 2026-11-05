@@ -41,9 +41,9 @@ pub use script_library::{ScriptLibraryProblem, ScriptLibrarySetting};
 pub use system_proxy::{BypassList, BypassRule, ProxyUrlError, SystemProxy};
 pub use tightening::{PolicyTightening, Tightened};
 pub use user_settings::{
-    ConnectBarChord, LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode, ResultWindowSetting,
-    SshHostKeySettings, TerminalInputSettings, ThemeChoice, TimeWindow, TimeWindowError,
-    TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
+    ConnectBarChord, GraphicsBackend, LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode,
+    ResultWindowSetting, SshHostKeySettings, TerminalInputSettings, ThemeChoice, TimeWindow,
+    TimeWindowError, TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
 };
 
 use std::io;
@@ -72,6 +72,17 @@ pub enum SettingsError {
 /// [`crate::paths::AppPaths::config_dir`]).
 pub fn open_store(data_root: &Path) -> io::Result<SingletonStore<UserSettings>> {
     SingletonStore::open(data_root, SETTINGS_FILE_NAME, MAX_SETTINGS_BACKUPS)
+}
+
+/// The user's graphics backend choice, read before the effective settings are resolved so the
+/// renderer can start with it; [`GraphicsBackend::Auto`] when the file is missing or unreadable.
+pub fn load_graphics_backend(data_root: &Path) -> GraphicsBackend {
+    open_store(data_root)
+        .ok()
+        .and_then(|store| store.load().ok())
+        .map_or_else(GraphicsBackend::default, |loaded| {
+            loaded.into_value().graphics_backend
+        })
 }
 
 /// Loads [`UserSettings`] from `data_root` and the platform [`AdminPolicy`],
@@ -106,6 +117,57 @@ pub fn load_effective(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_graphics_backend_round_trips_through_the_settings_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = open_store(dir.path()).expect("open store");
+        for backend in [
+            GraphicsBackend::Auto,
+            GraphicsBackend::Direct3D12,
+            GraphicsBackend::Vulkan,
+            GraphicsBackend::OpenGl,
+            GraphicsBackend::Software,
+        ] {
+            store
+                .save(&UserSettings {
+                    graphics_backend: backend,
+                    ..UserSettings::default()
+                })
+                .expect("save");
+            assert_eq!(load_graphics_backend(dir.path()), backend);
+        }
+    }
+
+    #[test]
+    fn an_unknown_graphics_backend_loads_as_automatic_and_a_missing_one_too() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(load_graphics_backend(dir.path()), GraphicsBackend::Auto);
+
+        let store = open_store(dir.path()).expect("open store");
+        store
+            .save(&UserSettings {
+                graphics_backend: GraphicsBackend::Vulkan,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let path = dir.path().join(SETTINGS_FILE_NAME);
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("graphics_backend = \"vulkan\""), "{text}");
+        std::fs::write(
+            &path,
+            text.replace(
+                "graphics_backend = \"vulkan\"",
+                "graphics_backend = \"metal-9\"",
+            ),
+        )
+        .expect("write");
+        assert_eq!(load_graphics_backend(dir.path()), GraphicsBackend::Auto);
+        assert_eq!(
+            store.load().expect("load").into_value().graphics_backend,
+            GraphicsBackend::Auto
+        );
+    }
 
     #[test]
     fn load_effective_falls_back_to_defaults_when_no_settings_file_exists() {

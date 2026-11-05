@@ -11,6 +11,8 @@
 //!    the service, a few seconds at most).
 //! 2. When "Restart now" was chosen, [`relaunch::restart_into_new`] starts the new version and
 //!    watches it (15-5); it blocks until that is settled, so the windows are already gone.
+//! 3. After an unrecoverable graphics device loss, Transitus is started again with its saved tabs
+//!    (`gpu_relaunch`), instead of the restart of step 2.
 //!
 //! # The MSI handoff
 //!
@@ -34,6 +36,8 @@ struct ExitState {
     restart: Option<AppPaths>,
     /// The package msiexec reads, kept open until the process ends.
     installer: Option<MsiHandoff>,
+    /// Set when the renderer is gone for good: start Transitus again once the loop is over.
+    gpu_relaunch: bool,
 }
 
 /// The state shared between the running app and the code after its loop. Clones share it.
@@ -63,6 +67,16 @@ impl ExitSlot {
         self.lock().restart = Some(paths);
     }
 
+    /// After the loop: start Transitus again because the graphics device cannot be recovered.
+    pub fn request_gpu_relaunch(&self) {
+        self.lock().gpu_relaunch = true;
+    }
+
+    #[cfg(test)]
+    pub fn gpu_relaunch_requested(&self) -> bool {
+        self.lock().gpu_relaunch
+    }
+
     /// Keeps `handoff` alive until the process ends.
     pub fn keep_installer(&self, handoff: MsiHandoff) {
         self.lock().installer = Some(handoff);
@@ -73,15 +87,28 @@ impl ExitSlot {
         self.lock().restart.is_some()
     }
 
-    /// Stops the service, then starts the new version when a restart was requested. `restart` is
+    /// Stops the service, then starts Transitus again after a graphics device loss
+    /// (`after_gpu_loss`), or starts the new version when a restart was requested. `restart` is
     /// [`relaunch::restart_into_new`] in production. Runs once: the slot is empty afterwards.
-    pub fn finish(&self, restart: impl FnOnce(&AppPaths) -> RestartOutcome) {
-        let (control, paths) = {
+    pub fn finish(
+        &self,
+        restart: impl FnOnce(&AppPaths) -> RestartOutcome,
+        after_gpu_loss: impl FnOnce(),
+    ) {
+        let (control, paths, gpu_relaunch) = {
             let mut state = self.lock();
-            (state.control.take(), state.restart.take())
+            (
+                state.control.take(),
+                state.restart.take(),
+                std::mem::take(&mut state.gpu_relaunch),
+            )
         };
         if let Some(control) = control {
             control.shutdown();
+        }
+        if gpu_relaunch {
+            after_gpu_loss();
+            return;
         }
         let Some(paths) = paths else {
             return;
@@ -110,7 +137,10 @@ impl ExitSlot {
 /// Called by `app::run` when the GUI loop has ended: shuts the update service down and carries
 /// out a requested restart. See the module docs.
 pub fn finish_exit() {
-    ExitSlot::process().finish(relaunch::restart_into_new);
+    ExitSlot::process().finish(
+        relaunch::restart_into_new,
+        crate::console::after_gpu_loss_exit,
+    );
 }
 
 #[cfg(test)]
@@ -133,10 +163,13 @@ mod tests {
         slot.attach(control.clone());
         let started = Cell::new(0);
 
-        slot.finish(|_| {
-            started.set(started.get() + 1);
-            RestartOutcome::Started { supervised: true }
-        });
+        slot.finish(
+            |_| {
+                started.set(started.get() + 1);
+                RestartOutcome::Started { supervised: true }
+            },
+            || panic!("no graphics device loss"),
+        );
 
         assert_eq!(control.shutdowns(), 1);
         assert_eq!(started.get(), 0, "closing the window is not a restart");
@@ -151,11 +184,17 @@ mod tests {
         slot.request_restart(paths(&dir));
         let seen = Cell::new(None);
 
-        slot.finish(|given| {
-            seen.set(Some((control.shutdowns(), given.data_dir().to_owned())));
-            RestartOutcome::Started { supervised: false }
-        });
-        slot.finish(|_| panic!("a second finish must not restart again"));
+        slot.finish(
+            |given| {
+                seen.set(Some((control.shutdowns(), given.data_dir().to_owned())));
+                RestartOutcome::Started { supervised: false }
+            },
+            || panic!("no graphics device loss"),
+        );
+        slot.finish(
+            |_| panic!("a second finish must not restart again"),
+            || panic!("no graphics device loss"),
+        );
 
         let (shutdowns_before_restart, data_dir) = seen.take().expect("restart ran");
         assert_eq!(shutdowns_before_restart, 1, "the service stops first");
@@ -169,8 +208,35 @@ mod tests {
         let slot = ExitSlot::default();
         slot.request_restart(paths(&dir));
 
-        slot.finish(|_| RestartOutcome::NotStarted(relaunch::RelaunchError::NotSwapInstall));
+        slot.finish(
+            |_| RestartOutcome::NotStarted(relaunch::RelaunchError::NotSwapInstall),
+            || panic!("no graphics device loss"),
+        );
 
         assert!(!slot.restart_requested());
+    }
+
+    #[test]
+    fn a_gpu_relaunch_stops_the_service_first_runs_once_and_replaces_the_update_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let control = Arc::new(FakeControl::default());
+        let slot = ExitSlot::default();
+        slot.attach(control.clone());
+        slot.request_restart(paths(&dir));
+        slot.request_gpu_relaunch();
+        assert!(slot.gpu_relaunch_requested());
+        let relaunched = Cell::new(None);
+
+        slot.finish(
+            |_| panic!("the update restart yields to the relaunch"),
+            || relaunched.set(Some(control.shutdowns())),
+        );
+        slot.finish(
+            |_| RestartOutcome::LeftAsIs,
+            || panic!("a second finish must not relaunch again"),
+        );
+
+        assert_eq!(relaunched.get(), Some(1), "after the service stopped");
+        assert!(!slot.gpu_relaunch_requested());
     }
 }

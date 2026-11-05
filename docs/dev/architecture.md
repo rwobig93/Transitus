@@ -22,6 +22,7 @@ Transitus is a Rust workspace: an [iced](https://iced.rs) 0.14 GUI (`transitus`)
 | `crates/transitus-script` | Automation API model, script host with Lua (Luau) and JavaScript (QuickJS) engines, out-of-process Python runner, local JSON-RPC server |
 | `crates/transitus-import` | Native encrypted export and import, and the SecureCRT, PuTTY, Remmina and OpenSSH config importers |
 | `crates/transitus-update` | Self-update: release feed client, signed manifest and minisign verification, resumable download, per install type install (MSI, portable, AppImage, deb download), rollback and health, `UpdateService` and its persisted state |
+| `crates/transitus-gpu-recovery` | Process-wide graphics device loss and renderer rebuild state (`DeviceLoss`, `Rebuild` outcomes and requests) and `RebuildPolicy` (surface recovery limit, backoff, storm limit) and `BackendPlan` (the ordered graphics backend attempts: hardware first, then a software adapter), shared by the vendored iced crates and the app |
 | `crates/transitus-app` | The `transitus` GUI binary |
 | `crates/transitus-cli` | The `transitus-cli` binary and library: `run-script` (headless or forwarded to a running app), `forget-host`, `export`, `import` and `vault unattended` |
 | `xtask/`, `scripts/` | Build, test, package, version and release logic, and thin shell wrappers |
@@ -29,6 +30,7 @@ Transitus is a Rust workspace: an [iced](https://iced.rs) 0.14 GUI (`transitus`)
 | `packaging/` | Per-format package assets, the pinned Python runtime manifest, the minisign public keys |
 | `fuzz/` | cargo-fuzz targets. Its own workspace, outside `cargo xtask ci` |
 | `vendor/cryoglyph` | cryoglyph 0.1.0 (iced's text renderer) with `lru` 0.18.2, to clear RUSTSEC-2026-0253, until iced depends on a release that has it (see `Cargo.toml`) |
+| `vendor/iced_wgpu`, `vendor/iced_winit` | iced_wgpu 0.14.0 and iced_winit 0.14.1 with device-loss handling: a lost device is reported to `transitus-gpu-recovery` instead of panicking in `present`, and the renderer is rebuilt for every open window without closing it. `iced_wgpu` also tries the backends of the `BackendPlan` in order, so a failing one falls through to the next and a software adapter comes before tiny-skia Each `Cargo.toml` header lists the changes and when to remove them |
 | `examples/` | Lua, JavaScript and Python examples and the pure-Python `transitus` client package |
 | `docs/` | User, admin and developer documentation |
 

@@ -46,6 +46,9 @@ use crate::rollback_prompt::{NativePrompt, RollbackPrompt};
 /// The internal flag of the MSI relaunch helper (first argument), followed by the install
 /// record path and the installed executable.
 pub const INSTALLER_HELPER_FLAG: &str = "--relaunch-after-installer";
+/// The internal flag of a restart after a graphics device loss, `--after-gpu-reset=<attempt>`.
+/// It describes one start only, so a relaunch never carries it along.
+pub const AFTER_GPU_RESET_FLAG: &str = "--after-gpu-reset";
 /// Directory under `{data}/updates` holding the helper copies, one per launch.
 pub const HELPER_DIR_NAME: &str = "relaunch";
 /// How long the helper waits for msiexec before giving up without a relaunch.
@@ -98,7 +101,8 @@ impl LaunchSpec {
 }
 
 /// The arguments of this process for a relaunch: without the program name and without the
-/// internal flags ([`ROLLBACK_FLAG`], [`INSTALLER_HELPER_FLAG`] and its two values).
+/// internal flags ([`ROLLBACK_FLAG`], [`INSTALLER_HELPER_FLAG`] and its two values,
+/// [`AFTER_GPU_RESET_FLAG`] with or without a `=value`).
 pub fn original_args() -> Vec<OsString> {
     without_internal_flags(std::env::args_os())
 }
@@ -116,9 +120,22 @@ pub fn without_internal_flags(args: impl IntoIterator<Item = OsString>) -> Vec<O
             args.next();
             continue;
         }
+        if is_after_gpu_reset(&arg) {
+            continue;
+        }
         kept.push(arg);
     }
     kept
+}
+
+fn is_after_gpu_reset(arg: &OsStr) -> bool {
+    let Some(arg) = arg.to_str() else {
+        return false;
+    };
+    arg == AFTER_GPU_RESET_FLAG
+        || arg
+            .strip_prefix(AFTER_GPU_RESET_FLAG)
+            .is_some_and(|rest| rest.starts_with('='))
 }
 
 // ---- spawning ----------------------------------------------------------------------------------

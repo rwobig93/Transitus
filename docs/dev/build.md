@@ -107,6 +107,7 @@ Always start xtask through the alias or the wrappers: they build it into `target
 | PKCS#11 smart card | SoftHSM2 | Set `TRANSITUS_REQUIRE_SOFTHSM=1` to fail instead of skipping |
 | Python runner and CLI | Python 3.11 or newer | Point `TRANSITUS_PYTHON` at an interpreter; `TRANSITUS_REQUIRE_PYTHON=1` fails instead of skipping |
 | GPU pixel tests in `transitus-app` | A wgpu adapter (WARP works on Windows) | `#[ignore]`: `cargo test -p transitus-app -- --ignored gpu_render` |
+| GPU device loss in `transitus-app` | A wgpu adapter (WARP works on Windows) | `#[ignore]`: `cargo test -p transitus-app -- --ignored gpu_loss`. Includes the check that the Software backend plan returns a CPU adapter |
 | Real-server interop | Docker | [`scripts/`](../../scripts/): `sftp-e2e.sh`, `scp-e2e.sh`, `kerberos-e2e.sh`, `ftp-e2e.sh` (vsftpd and ProFTPD, plain and explicit FTPS; IIS FTP is checked manually), `rdp-e2e.sh`, `rdp-smartcard-e2e.sh`, `vnc-e2e.sh`, `builtin-scripts-e2e.sh` (the built-in sysadmin scripts against pinned RHEL, Debian, Ubuntu and SUSE containers through `docker exec`; the `lvm` and `docker` lanes need `--privileged` and run once per release, see [its README](../../builtin-scripts/tests/e2e/README.md)). Not part of `cargo xtask ci` |
 | Python client | Python, optionally Docker | [`scripts/python-client-tests.sh`](../../scripts/python-client-tests.sh) (`--docker`) |
 | Lua and JavaScript examples | Built `transitus-cli` | [`scripts/script-examples-smoke.sh`](../../scripts/script-examples-smoke.sh) |
@@ -170,6 +171,29 @@ cargo xtask screenshots --output docs/images    # somewhere else
 - The feature is listed in `dev-only-features` of the root `Cargo.toml`: `cargo xtask lint` fails when a manifest enables it outside `[dev-dependencies]`, `xtask package` and the release builds never pass it, and `release-guard` fails when a default binary carries its marker `TRANSITUS-DEV-SCREENSHOTS-ENABLED`
 - The app refuses to run a request outside portable mode, so a run never touches a real profile. Run it by hand from a staged folder with `TRANSITUS_DEV_SCREENSHOT=<directory>,<scenario or all>` (and `TRANSITUS_DEV_SCREENSHOT_SCALE`) in a build with the feature
 - The images in `docs/assets/screenshots/` are the output of `cargo xtask screenshots --scale 2 --output <directory>`, copied under the same names (the scenario names) and linked relatively from the README and `docs/user/`. Regenerate and recopy them after a visible GUI change, open every PNG to check that only fictional `*.example.test` content shows, and keep the set small (about 1.5 MB at present, no LFS): run `oxipng -o 4 --strip safe` over them when it is installed. Remote desktop shots (RDP, VNC, the full-screen action bar) have no scenario because they need a live peer
+
+## Reproducing a lost graphics device
+
+A driver update or reset can take the graphics device away from a running window. Reproduce it without admin rights in a build with the dev-only `gpu-fault-injection` feature
+
+```bash
+TRANSITUS_DEV_GPU_FAULT=idle:10 cargo run --bin transitus --features gpu-fault-injection
+```
+
+- `idle:<secs>` destroys the device from a thread between frames: the window stops drawing and the log shows the `rendering stopped` line
+- `hang:<secs>` blocks the UI thread for that long once, ten seconds after the start: after about 20 seconds the watchdog shows its restart box (Yes restarts with the tabs restored, No keeps the process and the window continues after the sleep). The watchdog stays quiet while a debugger is attached
+- `present:<secs>` destroys it inside the first frame prepared after that time, the path that panics in wgpu 27 (best seen with `WGPU_BACKEND=dx12`): the window closes, then a message box appears, and the process exits with code 76
+- Every window holds an invisible 1x1 probe (`widgets/gpu_probe.rs`) that counts devices and prepared frames
+- The feature is listed in `dev-only-features` of the root `Cargo.toml` like `screenshots`, and the release guard fails when a default binary carries its marker `TRANSITUS-DEV-GPU-FAULT-ENABLED`
+
+### GPU device loss manual check
+
+On a Windows machine with a desktop session, with sessions open and an RDP tab connected
+
+1. Find the display adapter with `pnputil /enum-devices /class Display`
+2. Reset it from an elevated prompt with `pnputil /restart-device "<instance id>"`, or disable and enable it in Device Manager. With the Graphics Tools optional feature installed, `dxcap -forcetdr` forces a timeout detection and recovery instead
+3. The window keeps its tabs: it rebuilds its display within a few seconds and shows the notice, and terminals and the remote display draw again. With the adapter disabled the pill says there is no graphics device until it comes back
+4. Run it once with `WGPU_BACKEND=dx12` and once with `WGPU_BACKEND=vulkan`, because the two backends fail differently
 
 ## API documentation
 

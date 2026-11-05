@@ -5812,6 +5812,23 @@ pub fn result_window_label(setting: transitus_core::settings::ResultWindowSettin
         ResultWindowSetting::Never => "Never open",
     }
 }
+pub const LABEL_GRAPHICS_BACKEND: &str = "Graphics";
+pub const DESC_GRAPHICS_BACKEND: &str = "The graphics backend Transitus draws with. Automatic tries Direct3D 12, Vulkan and OpenGL in turn on Windows (Vulkan and OpenGL on Linux) and then a software renderer. Pick one backend or Software to work around a graphics driver problem. The WGPU_BACKEND environment variable overrides this setting";
+pub const NOTE_GRAPHICS_RESTART: &str = "Takes effect after a restart";
+pub fn graphics_backend_label(backend: transitus_core::settings::GraphicsBackend) -> &'static str {
+    use transitus_core::settings::GraphicsBackend;
+    match backend {
+        GraphicsBackend::Auto => "Automatic",
+        GraphicsBackend::Direct3D12 => "Direct3D 12",
+        GraphicsBackend::Vulkan => "Vulkan",
+        GraphicsBackend::OpenGl => "OpenGL",
+        GraphicsBackend::Software => "Software",
+    }
+}
+pub const GRAPHICS_SOFTWARE_ADAPTER: &str = "a software adapter, so drawing is slow";
+pub fn graphics_in_use(backend: &str, adapter: &str) -> String {
+    format!("Drawing with {adapter} ({backend})")
+}
 pub const SCRIPT_LIBRARY_PICK_TITLE: &str = "Choose the script folder";
 pub const LOCAL_API_ENABLE: &str = "Let scripts and command-line tools drive this app";
 pub const LOCAL_API_ALREADY_RUNNING: &str = "The local automation API is already served by another running Transitus instance, which scripts and command-line tools will reach instead";
@@ -7142,6 +7159,17 @@ pub const STARTUP_TITLE: &str = "Transitus";
 pub fn startup_data_dirs_failed(reason: &str) -> String {
     format!("Transitus cannot set up its data directories: {reason}")
 }
+
+pub const GPU_LOST_EXIT: &str = "The graphics driver was reset or updated and Transitus had to close. Start it again; your tabs are offered at the next start.";
+
+// Renderer health: a rebuilt display, no graphics device, a restart after a driver reset.
+pub const RENDERER_REBUILT: &str =
+    "The graphics driver was reset. Transitus rebuilt its display; your sessions kept running.";
+pub const NO_GRAPHICS_PILL: &str = "No graphics device - drawing in software";
+pub const NO_GRAPHICS_PILL_TIP: &str = "Transitus lost its graphics device and is drawing without one. Terminals and remote displays stay blank until it comes back; your sessions keep running.";
+pub const WAITING_FOR_GRAPHICS_DEVICE: &str = "Waiting for the graphics device";
+pub const UI_STALLED_PROMPT: &str = "Transitus stopped responding. This can happen after a graphics driver update. Restart Transitus now? Your tabs are reopened after the restart.";
+pub const RESTARTED_AFTER_GPU_RESET: &str = "Transitus restarted after the graphics driver was reset. Your tabs were reopened and are reconnecting; unsaved editor changes were lost.";
 
 pub fn startup_panic(details: &str) -> String {
     format!("Transitus hit an unexpected error and has to stop: {details}")

@@ -680,20 +680,21 @@ mod tests {
     fn active_and_inactive_tabs_differ_by_the_contrast_floor_in_every_built_in_theme() {
         for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
-            let fill = |active| match tab_style(&theme, active, false, false, TabStatus::Neutral)
-                .background
-            {
-                Some(iced::Background::Color(color)) => color,
-                other => panic!("tab fill is a color, got {other:?}"),
-            };
+            for status in STATUSES {
+                let fill = |active| match tab_style(&theme, active, false, false, status).background
+                {
+                    Some(iced::Background::Color(color)) => color,
+                    other => panic!("tab fill is a color, got {other:?}"),
+                };
 
-            let ratio = fill(true).relative_contrast(fill(false));
+                let ratio = fill(true).relative_contrast(fill(false));
 
-            assert!(
-                ratio >= crate::theme::floor::TAB,
-                "{}: active vs inactive tab fill {ratio:.2}",
-                app_theme.id
-            );
+                assert!(
+                    ratio >= crate::theme::floor::TAB,
+                    "{} {status:?}: active vs inactive tab fill {ratio:.2}",
+                    app_theme.id
+                );
+            }
         }
     }
 

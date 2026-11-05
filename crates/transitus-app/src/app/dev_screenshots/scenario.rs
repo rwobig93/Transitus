@@ -28,6 +28,10 @@ pub enum Target {
     Credentials,
     /// The update window.
     Update,
+    /// The main window split into two tiles side by side.
+    MainTiled,
+    /// The main window with session colors on the session tree and the tabs.
+    SessionColor,
     /// The main window with the extensibility drawer open.
     ExtensibilityDrawer,
 }
@@ -95,6 +99,18 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario::new(
         "extensibility-drawer",
         Target::ExtensibilityDrawer,
+        MAIN_SIZE,
+        ThemeChoice::Dark,
+    ),
+    Scenario::new(
+        "main-tiled",
+        Target::MainTiled,
+        MAIN_SIZE,
+        ThemeChoice::Dark,
+    ),
+    Scenario::new(
+        "session-color",
+        Target::SessionColor,
         MAIN_SIZE,
         ThemeChoice::Dark,
     ),
@@ -218,6 +234,18 @@ mod tests {
                 Request::parse("/tmp,all", Some(scale)),
                 Err(RequestError::BadScale(_))
             ));
+        }
+    }
+
+    #[test]
+    fn the_tiled_and_color_scenarios_are_selectable_by_name() {
+        for (name, target) in [
+            ("main-tiled", Target::MainTiled),
+            ("session-color", Target::SessionColor),
+        ] {
+            let request = Request::parse(&format!("/tmp,{name}"), None).unwrap();
+            assert_eq!(request.scenarios.len(), 1, "{name}");
+            assert_eq!(request.scenarios[0].target, target, "{name}");
         }
     }
 

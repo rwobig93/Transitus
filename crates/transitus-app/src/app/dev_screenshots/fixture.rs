@@ -6,14 +6,16 @@ use std::path::Path;
 
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    Folder, FolderId, ProtocolConfig, RdpSessionConfig, Session, SessionId, SshAuthMethod,
-    SshSessionConfig, TelnetSessionConfig, TerminalSettings, VncSessionConfig,
+    Folder, FolderId, ProtocolConfig, RdpSessionConfig, Session, SessionAccent, SessionId,
+    SshAuthMethod, SshSessionConfig, TelnetSessionConfig, TerminalSettings, VncSessionConfig,
 };
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{self, UserSettings};
 use transitus_core::storage::TypedStore;
 use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
 use uuid::Uuid;
+
+use crate::workspace::ConnState;
 
 /// The backups the stores keep, as the session tree's own.
 const MAX_BACKUPS: usize = 5;
@@ -48,25 +50,77 @@ lrwxrwxrwx 1 deploy deploy   26 Oct 14 09:30 \x1b[1;36mcurrent\x1b[0m -> release
 \x1b[1;32mdeploy@web-01\x1b[0m:\x1b[1;34m~\x1b[0m$ ";
 
 /// What a tab opened for the screenshots shows.
+#[derive(Clone, Copy)]
 pub struct FixtureTab {
     pub title: &'static str,
     pub text: &'static str,
+    /// How far the tab's session got; a connected tab reads as a live one.
+    pub connection: ConnState,
+    /// The tab shows new output it has not shown in view yet.
+    pub changed: bool,
+    /// The saved session the tab belongs to, which gives it the session's color.
+    pub session: Option<SessionId>,
 }
 
-/// The terminal tabs of the main window; the last one is the active one.
-pub const TABS: [FixtureTab; 3] = [
-    FixtureTab {
-        title: "db-01",
-        text: "\x1b[1;32mdba@db-01\x1b[0m:\x1b[1;34m~\x1b[0m$ ",
-    },
-    FixtureTab {
-        title: "build-02",
-        text: "\x1b[1;32mci@build-02\x1b[0m:\x1b[1;34m~\x1b[0m$ ",
-    },
-    FixtureTab {
-        title: "web-01",
-        text: TRANSCRIPT,
-    },
+impl FixtureTab {
+    const fn live(title: &'static str, text: &'static str) -> Self {
+        Self {
+            title,
+            text,
+            connection: ConnState::Live,
+            changed: false,
+            session: None,
+        }
+    }
+
+    const fn changed(self) -> Self {
+        Self {
+            changed: true,
+            ..self
+        }
+    }
+
+    const fn of(self, session: SessionId) -> Self {
+        Self {
+            session: Some(session),
+            ..self
+        }
+    }
+}
+
+const DB_01: SessionId = SessionId(Uuid::from_u128(0x2003));
+const WEB_02: SessionId = SessionId(Uuid::from_u128(0x2002));
+
+const DB_01_TAB: FixtureTab =
+    FixtureTab::live("db-01", "\x1b[1;32mdba@db-01\x1b[0m:\x1b[1;34m~\x1b[0m$ ");
+const BUILD_02_TAB: FixtureTab = FixtureTab::live(
+    "build-02",
+    "\x1b[1;32mci@build-02\x1b[0m:\x1b[1;34m~\x1b[0m$ ",
+)
+.changed();
+const WEB_01_TAB: FixtureTab = FixtureTab::live("web-01", TRANSCRIPT);
+
+/// The tiles of a window and the tabs in each, left to right; the last tab of a tile is its
+/// active one.
+pub type Layout = &'static [&'static [FixtureTab]];
+
+/// The terminal tabs of the main window: connected, the middle one with new output.
+pub const MAIN_LAYOUT: Layout = &[&[DB_01_TAB, BUILD_02_TAB, WEB_01_TAB]];
+
+/// Two tiles side by side, the left one holding two tabs.
+pub const TILED_LAYOUT: Layout = &[&[BUILD_02_TAB, WEB_01_TAB], &[DB_01_TAB]];
+
+/// Tabs of saved sessions, two of which carry a session color (see [`COLORS`]); the third has none.
+pub const COLORED_LAYOUT: Layout = &[&[
+    DB_01_TAB.of(DB_01),
+    BUILD_02_TAB.of(WEB_02),
+    WEB_01_TAB.of(EDITED_SESSION),
+]];
+
+/// The colors the `session-color` scenario saves on its sessions.
+pub const COLORS: [(SessionId, SessionAccent); 2] = [
+    (EDITED_SESSION, SessionAccent::Teal),
+    (DB_01, SessionAccent::Orange),
 ];
 
 fn folder(id: FolderId, name: &str, parent: Option<FolderId>) -> Folder {
@@ -214,6 +268,17 @@ fn sessions() -> Vec<Session> {
     ]
 }
 
+/// The fake sessions as the `session-color` scenario shows them: the ones in [`COLORS`] colored.
+pub fn colored_sessions() -> Vec<Session> {
+    let mut sessions = sessions();
+    for session in &mut sessions {
+        session.accent = COLORS
+            .iter()
+            .find_map(|(id, accent)| (*id == session.id).then_some(*accent));
+    }
+    sessions
+}
+
 /// Writes the fake sessions, folders and settings into the app's directories. Settings keep the
 /// defaults except the background update check, which would reach for the network.
 pub fn seed(paths: &AppPaths) -> Result<(), String> {
@@ -307,9 +372,31 @@ mod tests {
     }
 
     #[test]
+    fn the_color_scenario_colors_two_sessions_with_different_colors_and_leaves_one_plain() {
+        let colored: Vec<_> = colored_sessions()
+            .into_iter()
+            .filter_map(|session| session.accent.map(|accent| (session.id, accent)))
+            .collect();
+        assert_eq!(colored, COLORS.to_vec());
+        assert_ne!(COLORS[0].1, COLORS[1].1);
+        let plain = COLORED_LAYOUT[0]
+            .iter()
+            .filter(|tab| {
+                !tab.session
+                    .is_some_and(|id| colored.iter().any(|(c, _)| *c == id))
+            })
+            .count();
+        assert_eq!(plain, 1, "one open tab has no color");
+        assert!(
+            sessions().iter().all(|session| session.accent.is_none()),
+            "the other scenarios show no colors"
+        );
+    }
+
+    #[test]
     fn the_transcript_and_tabs_name_no_real_host() {
         assert!(!TRANSCRIPT.contains("@gmail") && !TRANSCRIPT.contains("password"));
-        assert_eq!(TABS.last().map(|tab| tab.text), Some(TRANSCRIPT));
+        assert_eq!(MAIN_LAYOUT[0].last().map(|tab| tab.text), Some(TRANSCRIPT));
     }
 
     #[test]

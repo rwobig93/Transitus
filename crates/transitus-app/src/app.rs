@@ -403,6 +403,9 @@ pub struct App {
     /// The screenshot run, when the environment asks for one.
     #[cfg(feature = "screenshots")]
     screenshots: Option<dev_screenshots::Run>,
+    /// The connection state the screenshot fixture gave its tabs, which have no session.
+    #[cfg(feature = "screenshots")]
+    screenshot_tabs: HashMap<TabId, workspace::ConnState>,
     /// How often [`App::after_windows_changed`] ran, for tests of what skips it.
     #[cfg(test)]
     window_passes: usize,
@@ -724,6 +727,8 @@ impl App {
             render_health: RenderHealth::new(),
             #[cfg(feature = "screenshots")]
             screenshots: None,
+            #[cfg(feature = "screenshots")]
+            screenshot_tabs: HashMap::new(),
             #[cfg(test)]
             window_passes: 0,
         };
@@ -2226,11 +2231,14 @@ impl App {
                 .filter(|(_, spec)| self.sessions.waits_on(spec))
                 .map(|(tab, _)| tab),
         );
-        let files: HashMap<TabId, workspace::ConnState> = self
+        #[cfg_attr(not(feature = "screenshots"), allow(unused_mut))]
+        let mut files: HashMap<TabId, workspace::ConnState> = self
             .windows
             .files_tabs()
             .map(|(tab, files)| (tab, files.conn_state()))
             .collect();
+        #[cfg(feature = "screenshots")]
+        files.extend(self.screenshot_tab_states());
         let signal = |tab| workspace::TabSignal {
             connection: self
                 .sessions

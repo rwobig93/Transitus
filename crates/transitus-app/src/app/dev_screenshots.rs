@@ -16,10 +16,16 @@ mod run;
 mod scenario;
 mod update_offer;
 
+use std::collections::HashMap;
+use std::path::Path;
 use std::time::Instant;
 
+use iced::widget::pane_grid::Axis;
 use iced::{Task, window};
+use transitus_core::model::Session;
 use transitus_core::paths::AppPaths;
+use transitus_core::storage::TypedStore;
+use transitus_term::security_gate::SharedEscapePolicy;
 
 pub use self::run::Run;
 use self::run::{RESULTS_FILE, Step, TICK, WindowProbe, write_png};
@@ -27,11 +33,13 @@ use self::scenario::{Request, Scenario, Target};
 pub use self::update_offer::update_fixture;
 use super::{App, Message as AppMessage};
 use crate::panels::command_panel::CommandPanel;
+use crate::session::spec::SessionKey;
 use crate::session_lock::VaultAtStart;
 use crate::settings_screen;
 use crate::updates;
 use crate::widgets::terminal::Terminal;
 use crate::windows::WindowRole;
+use crate::workspace::{ConnState, Message as WorkspaceMessage, TabId, TabSignal, Workspace};
 
 /// Embedded in every build with this feature, so a scan of a binary tells whether it has the
 /// hook (`tests/update_hooks_release_guard.rs`).
@@ -189,7 +197,16 @@ impl App {
         };
         let (window, open) = match scenario.target {
             Target::Main => {
-                self.screenshot_open_tabs();
+                self.screenshot_open_tabs(fixture::MAIN_LAYOUT);
+                (Some(self.windows.main_window()), Task::none())
+            }
+            Target::MainTiled => {
+                self.screenshot_open_tabs(fixture::TILED_LAYOUT);
+                (Some(self.windows.main_window()), Task::none())
+            }
+            Target::SessionColor => {
+                self.screenshot_save_colors();
+                self.screenshot_open_tabs(fixture::COLORED_LAYOUT);
                 (Some(self.windows.main_window()), Task::none())
             }
             Target::Settings => {
@@ -220,17 +237,19 @@ impl App {
                 (self.update_window(), Task::batch([offered, open]))
             }
             Target::ExtensibilityDrawer => {
-                self.screenshot_open_tabs();
+                self.screenshot_open_tabs(fixture::MAIN_LAYOUT);
                 let open = self.panels.open_drawer(&CommandPanel::panel_id());
                 (Some(self.windows.main_window()), open)
             }
         };
         let window = window.ok_or("the window did not open")?;
-        Ok((window, Task::batch([theme, open])))
+        // A capture shows the window the user works in, so it has the keyboard focus.
+        let focus = window::gain_focus(window);
+        Ok((window, Task::batch([theme, open, focus])))
     }
 
     /// Opens the fixture's terminal tabs in the main window, once.
-    fn screenshot_open_tabs(&mut self) {
+    fn screenshot_open_tabs(&mut self, layout: fixture::Layout) {
         let main = self.windows.main_window();
         let policy = self.escape_policy.clone();
         let Some(workspace) = self.windows.workspace_mut(main) else {
@@ -239,12 +258,73 @@ impl App {
         if workspace.tabs().count() > 0 {
             return;
         }
-        for tab in fixture::TABS {
-            let mut terminal = Terminal::interim(policy.clone());
-            terminal.feed(tab.text.as_bytes());
-            workspace.open_terminal(tab.title, None, terminal);
+        let states = open_fixture_tabs(workspace, &policy, layout);
+        self.screenshot_tabs.extend(states);
+    }
+
+    /// The connection state the fixture gave `tab`, which the signal sync keeps instead of the
+    /// default a tab without a session would get.
+    pub(super) fn screenshot_tab_states(&self) -> HashMap<TabId, ConnState> {
+        self.screenshot_tabs.clone()
+    }
+
+    /// Saves the colors of the `session-color` scenario on the fixture sessions, as the session
+    /// editor does; the tree and the open tabs pick them up from the store.
+    fn screenshot_save_colors(&self) {
+        let Some(dir) = self.sessions.data_dir() else {
+            return;
+        };
+        if let Err(err) = save_colors(dir) {
+            tracing::error!(error = %err, "the session colors could not be saved");
         }
     }
+}
+
+fn save_colors(dir: &Path) -> Result<(), String> {
+    let store = TypedStore::<Session>::open(dir, 1).map_err(|err| err.to_string())?;
+    for session in fixture::colored_sessions() {
+        store.save(&session).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+/// Opens `layout` in an empty `workspace` the way the live actions do: a split of the focused
+/// tile for every tile after the first, then each tab in the focused tile. The first tile ends
+/// up focused. Returns the connection state of every tab, also pushed as the tabs' signal, and
+/// marks the tabs with new output.
+fn open_fixture_tabs(
+    workspace: &mut Workspace,
+    policy: &SharedEscapePolicy,
+    layout: fixture::Layout,
+) -> HashMap<TabId, ConnState> {
+    let first = workspace.focused_pane();
+    let mut states = HashMap::new();
+    let mut changed = Vec::new();
+    for (index, tab_set) in layout.iter().enumerate() {
+        if index > 0 {
+            let pane = workspace.focused_pane();
+            let _ = workspace.update(WorkspaceMessage::Split(pane, Axis::Vertical));
+        }
+        for tab in *tab_set {
+            let mut terminal = Terminal::interim(policy.clone());
+            terminal.feed(tab.text.as_bytes());
+            let session = tab.session.map(|id| SessionKey::Saved(id).to_string());
+            let id = workspace.open_terminal(tab.title, session, terminal);
+            states.insert(id, tab.connection);
+            if tab.changed {
+                changed.push(id);
+            }
+        }
+    }
+    workspace.set_tab_signals(|id| TabSignal {
+        connection: states.get(&id).copied().unwrap_or_default(),
+        prompting: false,
+    });
+    for id in changed {
+        workspace.mark_changed(id);
+    }
+    let _ = workspace.update(WorkspaceMessage::Focus(first));
+    states
 }
 
 #[cfg(test)]
@@ -279,6 +359,113 @@ mod tests {
                 "{}: its title bar would not be drawn",
                 scenario.name
             );
+        }
+    }
+
+    fn fixture_workspace(layout: fixture::Layout) -> (Workspace, Vec<TabId>) {
+        let policy = SharedEscapePolicy::default();
+        let mut workspace = Workspace::new(policy.clone());
+        open_fixture_tabs(&mut workspace, &policy, layout);
+        let ids = workspace.tabs().map(|tab| tab.id()).collect();
+        (workspace, ids)
+    }
+
+    fn status_of(workspace: &Workspace, id: TabId) -> crate::theme::TabStatus {
+        workspace
+            .tabs()
+            .find(|tab| tab.id() == id)
+            .expect("tab")
+            .status()
+    }
+
+    #[test]
+    fn the_main_fixture_tabs_read_as_connected_sessions_with_one_showing_new_output() {
+        use crate::theme::TabStatus;
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::named_button::ControlName;
+        use crate::widgets::terminal::TerminalTheme;
+
+        let (workspace, ids) = fixture_workspace(fixture::MAIN_LAYOUT);
+
+        let statuses: Vec<_> = ids.iter().map(|id| status_of(&workspace, *id)).collect();
+        assert_eq!(
+            statuses,
+            [TabStatus::Active, TabStatus::Changed, TabStatus::Active]
+        );
+        let names: Vec<_> =
+            collect::<ControlName, WorkspaceMessage>(workspace.view(TerminalTheme::default()))
+                .into_iter()
+                .map(|name| name.name)
+                .collect();
+        for hint in [
+            crate::strings::TAB_STATUS_ACTIVE_HINT,
+            crate::strings::TAB_STATUS_CHANGED_HINT,
+        ] {
+            assert!(names.iter().any(|name| name == hint), "{hint}: {names:?}");
+        }
+    }
+
+    #[test]
+    fn the_signal_sync_keeps_the_fixture_connection_of_tabs_without_a_session() {
+        use crate::theme::TabStatus;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let workspace = app.windows.workspace_mut(main).expect("main workspace");
+        let existing: Vec<_> = workspace.tabs().map(|tab| tab.id()).collect();
+        for id in existing {
+            workspace.close_tab(id);
+        }
+
+        app.screenshot_open_tabs(fixture::MAIN_LAYOUT);
+        let _ = app.refresh_tab_status();
+
+        let workspace = app.windows.workspace_mut(main).expect("main workspace");
+        let statuses: Vec<_> = workspace.tabs().map(|tab| tab.status()).collect();
+        assert_eq!(
+            statuses,
+            [TabStatus::Active, TabStatus::Changed, TabStatus::Active]
+        );
+    }
+
+    #[test]
+    fn main_tiled_opens_two_tiles_with_the_left_one_focused() {
+        let policy = SharedEscapePolicy::default();
+        let mut workspace = Workspace::new(policy.clone());
+        let first = workspace.focused_pane();
+
+        open_fixture_tabs(&mut workspace, &policy, fixture::TILED_LAYOUT);
+
+        assert_eq!(workspace.tile_count(), 2);
+        assert_eq!(workspace.focused_pane(), first, "the left tile has focus");
+        assert_eq!(workspace.tabs().count(), 3);
+        let titles: Vec<_> = workspace
+            .visible_tabs()
+            .map(|tab| tab.title().to_owned())
+            .collect();
+        assert_eq!(titles, ["web-01", "db-01"], "one active tab in each tile");
+    }
+
+    #[test]
+    fn session_color_tabs_belong_to_the_colored_sessions_and_the_colors_are_saved() {
+        let (workspace, _) = fixture_workspace(fixture::COLORED_LAYOUT);
+        let keys: Vec<_> = workspace
+            .tabs()
+            .filter_map(|tab| crate::session::spec::saved_session_id(tab.session()?))
+            .collect();
+        assert_eq!(keys.len(), 3, "every tab is a saved session");
+        for (id, _) in fixture::COLORS {
+            assert!(keys.contains(&id), "a tab for the colored session");
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        save_colors(dir.path()).expect("saved");
+        let store = TypedStore::<Session>::open(dir.path(), 1).expect("store");
+        for (id, accent) in fixture::COLORS {
+            let loaded = store.load(id).expect("session");
+            let loaded = loaded.value();
+            assert_eq!(loaded.accent, Some(accent));
         }
     }
 }

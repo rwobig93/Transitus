@@ -533,6 +533,12 @@ impl Automation {
         self.triggers.event(event, TriggerNow::system());
     }
 
+    /// Feeds `event` to the triggers as of `now`, for the app's tests that move the clock.
+    #[cfg(test)]
+    pub fn trigger_event_at(&mut self, event: TriggerEvent, now: TriggerNow) {
+        self.triggers.event(event, now);
+    }
+
     /// The runs the triggers made due since the last call.
     fn take_due_triggers(&mut self) -> Vec<DueRun> {
         let due = self.triggers.take_due();

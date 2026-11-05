@@ -69,7 +69,10 @@ impl Rig {
 
 /// A rig whose vault holds the script secret `netbox` for `login.lua`, locked when `locked`,
 /// with an unlock hub whose requests the returned receiver sees.
-fn rig_with_vault(dir: &Path, locked: bool) -> (Rig, VaultSlot, mpsc::UnboundedReceiver<()>) {
+pub(super) fn rig_with_vault(
+    dir: &Path,
+    locked: bool,
+) -> (Rig, VaultSlot, mpsc::UnboundedReceiver<()>) {
     let slot = vault_with(dir, &[("netbox", TOKEN, "login.lua")]);
     if locked {
         lock(&slot);
@@ -82,7 +85,7 @@ fn rig_with_vault(dir: &Path, locked: bool) -> (Rig, VaultSlot, mpsc::UnboundedR
 }
 
 /// `login.lua`, whose required secret parameter is bound to `netbox`.
-fn write_bound_login(rig: &Rig) {
+pub(super) fn write_bound_login(rig: &Rig) {
     rig.write(
         "login.lua",
         &lua("", PASSWORD, "print(transitus.args.password)"),

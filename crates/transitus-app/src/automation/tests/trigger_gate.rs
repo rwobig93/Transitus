@@ -13,7 +13,7 @@ use crate::automation::triggers::queue::STAGGER;
 
 impl Rig {
     /// Gives each of `scripts` one trigger of `kind` in the settings.
-    fn with_triggers(&self, scripts: &[&str], kind: TriggerKind) {
+    pub(super) fn with_triggers(&self, scripts: &[&str], kind: TriggerKind) {
         let settings = ScriptSettings::in_config_dir(self.h.dir.path());
         for script in scripts {
             settings

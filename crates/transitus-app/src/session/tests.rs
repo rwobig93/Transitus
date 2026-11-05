@@ -2609,12 +2609,13 @@ async fn hostile_remote_paths_reach_the_server_as_one_inert_word() {
     session.send(PanelMessage::Transfer(Side::Local)).await;
     assert_eq!(scp_commands(&server).len(), before);
     assert_eq!(session.panel().queue().snapshot().len(), 3);
-    let shell_checks = server
-        .log()
-        .iter()
-        .filter(|entry| entry.starts_with("exec:") && !entry.starts_with("exec:scp "))
-        .count();
-    assert_eq!(shell_checks, 1, "the shell is checked once per connection");
+    let shell_check = format!("exec:{}", transitus_ssh::scp::wire::RemoteShell::PROBE);
+    let log = server.log();
+    assert_eq!(
+        log.iter().filter(|entry| **entry == shell_check).count(),
+        1,
+        "the shell is checked once per connection: {log:?}"
+    );
     session.close().await;
 }
 

@@ -23,6 +23,8 @@ pub mod key_value_rows;
 pub mod menu_key;
 pub mod named_button;
 pub mod pane_keys;
+#[cfg(test)]
+mod plain_buttons;
 pub mod progress_ring;
 pub mod protocol_tag;
 pub mod readonly_text;

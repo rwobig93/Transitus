@@ -1,9 +1,13 @@
 //! The Markdown link check of `xtask lint`, `xtask pre-push` and `xtask docs-links`. Over
-//! `README.md`, `CONTRIBUTING.md` and every `docs/**/*.md` page it checks that
+//! `README.md`, `CONTRIBUTING.md`, every `docs/**/*.md` page and the Markdown files under
+//! `builtin-scripts/`, `fuzz/`, `scripts/` and `ci/` it checks that
 //! 1. every relative link resolves to an existing file or directory,
 //! 2. every `#anchor` matches a heading slug of the target page (lowercase, characters outside
 //!    `[a-z0-9 _-]` dropped, spaces to `-`, repeated headings get `-1`, `-2`),
-//! 3. every `docs/**/*.md` page is linked from `docs/README.md`.
+//! 3. every `docs/**/*.md` page is linked from `docs/README.md` (the other roots are exempt).
+//!
+//! Third-party and generated directories (`vendor`, `target`, `node_modules`, `temp`, `.claude`
+//! and `tests/fixtures`) are skipped.
 //!
 //! Links inside fenced code blocks and inline code spans are ignored, as are `http(s)` and
 //! `mailto` links.
@@ -17,6 +21,12 @@ use std::sync::LazyLock;
 use walkdir::WalkDir;
 
 const INDEX: &str = "docs/README.md";
+
+/// Directories walked recursively for Markdown pages. Only `docs` is subject to the index rule.
+const ROOTS: [&str; 5] = ["docs", "builtin-scripts", "fuzz", "scripts", "ci"];
+
+/// Directory names never entered: third-party, generated or scratch content.
+const EXCLUDED_DIRS: [&str; 5] = ["vendor", "target", "node_modules", "temp", ".claude"];
 
 static CODE_SPAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`[^`]*`").expect("valid regex"));
 static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\]\(([^)]+)\)").expect("valid regex"));
@@ -161,18 +171,43 @@ impl DocsLinkCheck {
         Ok(())
     }
 
-    /// The text of `README.md`, `CONTRIBUTING.md` and every `docs/**/*.md` page, by
+    /// Whether the walk skips `entry`: an excluded directory or a `tests/fixtures` directory.
+    fn is_excluded(entry: &walkdir::DirEntry) -> bool {
+        if !entry.file_type().is_dir() {
+            return false;
+        }
+        let name = entry.file_name().to_string_lossy();
+        EXCLUDED_DIRS.contains(&name.as_ref())
+            || (name == "fixtures"
+                && entry
+                    .path()
+                    .parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|parent| parent == "tests"))
+    }
+
+    /// The text of `README.md`, `CONTRIBUTING.md` and every Markdown page under [`ROOTS`], by
     /// repository-relative path.
     fn pages(&self) -> Result<BTreeMap<String, String>> {
         let mut paths = vec!["README.md".to_owned(), "CONTRIBUTING.md".to_owned()];
-        for entry in WalkDir::new(self.root.join("docs")) {
-            let entry = entry.context("failed to walk docs/")?;
-            if entry.file_type().is_file()
-                && entry.path().extension().is_some_and(|ext| ext == "md")
+        for root in ROOTS {
+            let dir = self.root.join(root);
+            if root != "docs" && !dir.is_dir() {
+                continue;
+            }
+            for entry in WalkDir::new(&dir)
+                .into_iter()
+                .filter_entry(|entry| !Self::is_excluded(entry))
             {
-                let relative = entry.path().strip_prefix(&self.root)?;
-                let parts: Vec<_> = relative.iter().map(|part| part.to_string_lossy()).collect();
-                paths.push(parts.join("/"));
+                let entry = entry.with_context(|| format!("failed to walk {root}/"))?;
+                if entry.file_type().is_file()
+                    && entry.path().extension().is_some_and(|ext| ext == "md")
+                {
+                    let relative = entry.path().strip_prefix(&self.root)?;
+                    let parts: Vec<_> =
+                        relative.iter().map(|part| part.to_string_lossy()).collect();
+                    paths.push(parts.join("/"));
+                }
             }
         }
         paths
@@ -390,6 +425,51 @@ mod tests {
             "docs/README.md",
             "# Docs\n\n- [Guide](guide.md)\n- [Extra](dev/../dev/extra.md#extra)\n",
         );
+        assert_eq!(tree.findings(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_broken_link_in_a_scripts_readme_fails() {
+        let tree = Tree::clean();
+        tree.write("scripts/tool/README.md", "# Tool\n\n[Gone](gone.md)\n");
+        assert_eq!(
+            tree.findings(),
+            ["scripts/tool/README.md:3: missing target gone.md"]
+        );
+    }
+
+    #[test]
+    fn a_valid_link_from_ci_into_docs_passes() {
+        let tree = Tree::clean();
+        tree.write("ci/README.md", "# CI\n\n[Guide](../docs/guide.md#setup)\n");
+        assert_eq!(tree.findings(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_missing_anchor_in_the_fuzz_readme_fails() {
+        let tree = Tree::clean();
+        tree.write("fuzz/README.md", "# Fuzz\n\n[Bad](#nowhere)\n");
+        assert_eq!(
+            tree.findings(),
+            ["fuzz/README.md:3: no heading #nowhere in fuzz/README.md"]
+        );
+    }
+
+    #[test]
+    fn pages_outside_docs_need_no_index_entry() {
+        let tree = Tree::clean();
+        tree.write("builtin-scripts/extra/NOTES.md", "# Notes\n");
+        assert_eq!(tree.findings(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn third_party_and_generated_directories_are_ignored() {
+        let tree = Tree::clean();
+        let broken = "# X\n\n[Gone](gone.md)\n";
+        tree.write("fuzz/target/doc/README.md", broken);
+        tree.write("vendor/README.md", broken);
+        tree.write("scripts/vendor/README.md", broken);
+        tree.write("ci/tests/fixtures/README.md", broken);
         assert_eq!(tree.findings(), Vec::<String>::new());
     }
 }

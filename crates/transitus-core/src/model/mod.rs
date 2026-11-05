@@ -19,6 +19,7 @@ mod rdp_gateway;
 mod resolve;
 mod script_secret;
 mod script_settings;
+mod script_triggers;
 mod session;
 mod ssh_config_profile;
 mod ssh_options;
@@ -80,6 +81,7 @@ pub use script_settings::{
     AskSetting, DefaultValue, LoadedSettings, ParamOverride, ScriptEntry, ScriptResultWindow,
     ScriptSettings, ScriptSettingsError, SettingsStamp,
 };
+pub use script_triggers::{ScriptTriggers, TriggerKind, TriggerKindId, TriggerSpec, TriggersError};
 pub use session::{
     ClipboardSharing, RdpChannelGate, RdpChannelOverrides, RdpChannelSettings, RdpDriveShare,
     RdpMonitorChoice, RdpMonitorChoiceError, RdpSmartCardShare,

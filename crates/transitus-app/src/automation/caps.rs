@@ -977,6 +977,7 @@ exec = [\"ping\"]",
                     secret: None,
                 })
                 .collect(),
+            ..ScriptEntry::default()
         };
         let script = Script::new(Path::new("script"), source);
 

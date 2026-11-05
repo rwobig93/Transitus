@@ -33,6 +33,7 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 
 use super::script_secret::{ScriptIdentity, ScriptSecretName};
+use super::script_triggers::ScriptTriggers;
 use crate::storage::{AtomicWriteError, AtomicWriter, FileLock, LockError, ensure_private_dir};
 
 /// When a run asks for parameter values; the script's own `ask` key, overridden.
@@ -108,6 +109,13 @@ pub struct ScriptEntry {
     pub result_window: Option<ScriptResultWindow>,
     #[serde(default, rename = "parameter", skip_serializing_if = "Vec::is_empty")]
     pub parameters: Vec<ParamOverride>,
+    /// When the script runs by itself.
+    #[serde(
+        default,
+        rename = "trigger",
+        skip_serializing_if = "ScriptTriggers::is_empty"
+    )]
+    pub triggers: ScriptTriggers,
 }
 
 impl ScriptEntry {
@@ -116,6 +124,7 @@ impl ScriptEntry {
         self.ask.is_none()
             && self.result_window.is_none()
             && self.parameters.iter().all(ParamOverride::is_empty)
+            && self.triggers.is_empty()
     }
 
     pub fn parameter(&self, name: &str) -> Option<&ParamOverride> {
@@ -283,6 +292,10 @@ impl ScriptSettings {
         change(&mut entry);
         entry.compact();
         entry.check().map_err(invalid)?;
+        entry
+            .triggers
+            .validate()
+            .map_err(|err| invalid(err.to_string()))?;
         if !entry.is_empty() {
             entries.insert(identity.clone(), entry);
         }
@@ -312,6 +325,22 @@ impl ScriptSettings {
         }
         AtomicWriter::write(&self.file, text.as_bytes())?;
         Ok(())
+    }
+
+    /// Replaces the triggers of `identity`; the other choices stay. Only library and built-in
+    /// scripts take triggers: a script file outside the library has no stable place to run from.
+    pub fn set_triggers(
+        &self,
+        identity: &ScriptIdentity,
+        triggers: ScriptTriggers,
+    ) -> Result<(), ScriptSettingsError> {
+        if identity.is_file() && !triggers.is_empty() {
+            return Err(ScriptSettingsError::Invalid {
+                path: self.file.clone(),
+                message: "only library and built-in scripts take triggers".to_owned(),
+            });
+        }
+        self.update(identity, |entry| entry.triggers = triggers)
     }
 
     fn render(entries: &BTreeMap<ScriptIdentity, ScriptEntry>) -> Result<String, String> {
@@ -422,6 +451,20 @@ impl LoadedSettings {
         self.entries.as_ref().err().map(String::as_str)
     }
 
+    /// The triggers of `identity`; none when there are none or the file is invalid.
+    pub fn triggers(&self, identity: &ScriptIdentity) -> ScriptTriggers {
+        self.for_script(identity).triggers
+    }
+
+    /// Every library or built-in script with at least one enabled trigger, in identity order.
+    pub fn all_triggered(&self) -> impl Iterator<Item = (&ScriptIdentity, &ScriptTriggers)> {
+        self.entries
+            .iter()
+            .flat_map(|entries| entries.iter())
+            .filter(|(identity, entry)| !identity.is_file() && entry.triggers.has_enabled())
+            .map(|(identity, entry)| (identity, &entry.triggers))
+    }
+
     /// The choices for `identity`; empty when there are none or the file is invalid.
     pub fn for_script(&self, identity: &ScriptIdentity) -> ScriptEntry {
         self.entries
@@ -436,6 +479,7 @@ impl LoadedSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{TriggerKind, TriggerSpec};
 
     struct Lab {
         dir: tempfile::TempDir,
@@ -493,6 +537,10 @@ mod tests {
                 with_default("dry", DefaultValue::Bool(true)),
                 with_default("tags", DefaultValue::List(vec!["a".into(), "b".into()])),
             ],
+            triggers: ScriptTriggers::new(vec![
+                TriggerSpec::new(TriggerKind::FirstUnlockOfDay),
+                TriggerSpec::new(TriggerKind::OnVaultLock),
+            ]),
         }
     }
 
@@ -747,5 +795,109 @@ mod tests {
             .update(&id("a.lua"), |entry| entry.ask = Some(AskSetting::Always))
             .expect("save");
         assert_ne!(lab.settings().stamp(), missing);
+    }
+
+    #[test]
+    fn a_file_written_before_triggers_loads_with_none() {
+        let lab = Lab::new();
+        lab.write("version = 1\n[[script]]\nid = \"a.lua\"\nask = \"never\"\n");
+        let loaded = lab.settings().load();
+        assert_eq!(loaded.problem(), None);
+        assert!(loaded.triggers(&id("a.lua")).is_empty());
+        assert_eq!(loaded.all_triggered().count(), 0);
+
+        // A script without triggers writes no trigger key.
+        lab.settings()
+            .update(&id("a.lua"), |entry| entry.ask = Some(AskSetting::Always))
+            .expect("save");
+        assert!(!lab.text().contains("trigger"), "{}", lab.text());
+    }
+
+    #[test]
+    fn an_unknown_trigger_kind_keeps_the_parameter_defaults() {
+        let lab = Lab::new();
+        lab.write(
+            "version = 1\n[[script]]\nid = \"a.lua\"\n\
+             [[script.parameter]]\nname = \"folder\"\ndefault = \"/srv\"\n\
+             [[script.trigger]]\nkind = \"on_full_moon\"\n\
+             [[script.trigger]]\nkind = \"every_unlock\"\n",
+        );
+        let loaded = lab.settings().load();
+        assert_eq!(loaded.problem(), None);
+        let entry = loaded.for_script(&id("a.lua"));
+        assert_eq!(
+            entry.parameter("folder").and_then(|p| p.default.clone()),
+            Some(DefaultValue::Text("/srv".into()))
+        );
+        assert_eq!(entry.triggers.specs().len(), 1);
+    }
+
+    #[test]
+    fn set_triggers_keeps_other_choices_and_the_entry_while_triggers_remain() {
+        let lab = Lab::new();
+        let script = id("a.lua");
+        let triggers = ScriptTriggers::new(vec![TriggerSpec::new(TriggerKind::OnVaultLock)]);
+        lab.settings()
+            .set_triggers(&script, triggers.clone())
+            .expect("set");
+        lab.settings()
+            .update(&script, |entry| entry.ask = Some(AskSetting::Never))
+            .expect("ask");
+        // Clearing every other choice keeps the record because triggers remain.
+        lab.settings()
+            .update(&script, |entry| {
+                entry.ask = None;
+                entry.parameter_mut("x");
+            })
+            .expect("clear");
+        let loaded = lab.settings().load();
+        assert_eq!(loaded.triggers(&script), triggers);
+        assert!(
+            lab.text().contains("kind = \"on_vault_lock\""),
+            "{}",
+            lab.text()
+        );
+        assert_eq!(loaded.all_triggered().count(), 1);
+
+        lab.settings()
+            .set_triggers(&script, ScriptTriggers::default())
+            .expect("clear triggers");
+        assert!(!lab.settings().file().exists());
+    }
+
+    #[test]
+    fn set_triggers_refuses_bad_triggers_and_file_scripts() {
+        let lab = Lab::new();
+        let twice = ScriptTriggers::new(vec![
+            TriggerSpec::new(TriggerKind::AppStart),
+            TriggerSpec::new(TriggerKind::AppStart),
+        ]);
+        let result = lab.settings().set_triggers(&id("a.lua"), twice);
+        assert!(matches!(result, Err(ScriptSettingsError::Invalid { .. })));
+
+        let one = ScriptTriggers::new(vec![TriggerSpec::new(TriggerKind::AppStart)]);
+        let file = id("file:C:/scripts/a.lua");
+        let result = lab.settings().set_triggers(&file, one);
+        assert!(matches!(result, Err(ScriptSettingsError::Invalid { .. })));
+        assert!(!lab.settings().file().exists());
+    }
+
+    #[test]
+    fn all_triggered_lists_only_scripts_with_an_enabled_trigger() {
+        let lab = Lab::new();
+        let mut off = TriggerSpec::new(TriggerKind::EveryUnlock);
+        off.enabled = false;
+        lab.settings()
+            .set_triggers(&id("off.lua"), ScriptTriggers::new(vec![off]))
+            .expect("off");
+        lab.settings()
+            .set_triggers(
+                &id("builtin:on.lua"),
+                ScriptTriggers::new(vec![TriggerSpec::new(TriggerKind::EveryUnlock)]),
+            )
+            .expect("on");
+        let loaded = lab.settings().load();
+        let listed: Vec<_> = loaded.all_triggered().map(|(i, _)| i.to_string()).collect();
+        assert_eq!(listed, ["builtin:on.lua"]);
     }
 }

@@ -16,7 +16,7 @@ See [Known limits](docs/README.md#known-limits) for what is missing
 - **Organise:** nested [folders](docs/user/folders.md), [protocol profiles](docs/user/profiles.md#protocol-profiles) and [tabs and tiles](docs/user/tiling.md)
 - **Transfer files:** an [SFTP, SCP and FTP file browser](docs/user/sftp.md) with a resumable transfer queue
 - **Work faster:** [send one line to several sessions](docs/user/broadcast.md) and click [button bars](docs/user/button-bars.md)
-- **Read terminal output:** [scrollback](docs/user/sessions.md#cursor-and-scrollback), logging and [highlight profiles](docs/user/highlighting.md)
+- **Read terminal output:** [scrollback](docs/user/terminal-behaviour.md#cursor-and-scrollback), logging and [highlight profiles](docs/user/highlighting.md)
 - **Keep secrets safe:** an encrypted [credential vault](docs/user/vault.md) and an [encrypted export file](docs/user/import-export.md)
 - **Automate:** [Lua, JavaScript and Python scripts](docs/user/scripting.md) and a [command-line client](docs/user/cli-and-scheduler.md) for cron and Task Scheduler
 - **Stay current:** signature-verified [updates](docs/user/updates.md)

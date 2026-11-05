@@ -436,7 +436,7 @@ No prose, no exhaustive file listings.
 - docs/user/script-examples.md, docs/user/cli-reference.md - scripting examples and Python client; CLI usage, exit codes, cron and Task Scheduler
 - docs/user/inventory-sync-reference.md - reference for the inventory sync scripts: parameters, token sources, manifest, tree, ownership, output
 - docs/README.md - docs index (users, admins, developers) and the known-limits table of unwired features; keep it in step when a feature gets wired into the app
-- docs/user/ - end-user guides, one per topic (sessions, remote-desktop, folders, profiles, highlighting, tiling, window-modes, broadcast, button-bars, sftp, forwarding, x11-forwarding, scripting, cli-and-scheduler, import-export, vault, settings, updates, builtin-scripts)
+- docs/user/ - end-user guides, one per topic (sessions, ssh-authentication, terminal-behaviour, remote-desktop, folders, profiles, highlighting, tiling, window-modes, broadcast, button-bars, sftp, forwarding, x11-forwarding, scripting, cli-and-scheduler, import-export, vault, settings, updates, builtin-scripts)
 - docs/user/inventory-sync.md - how-to for the NetBox/Nautobot sync examples (GUI, CLI, cron/systemd/Task Scheduler); reference is docs/user/inventory-sync-reference.md
 - cliff.toml - git-cliff changelog config (bump logic authoritative in `xtask/src/commands/version.rs`)
 - .claude/memories/repo/ - repo specific memories; keep to a minimum, context must provide long term benefit

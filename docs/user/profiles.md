@@ -1,10 +1,10 @@
 # Profiles
 
-Audience: end users who reuse terminal colors, highlight rules, keepalive behaviour, SSH algorithm choices, button bars and per-protocol defaults across sessions
+Audience: users
 
 A profile is a named, reusable set of options. Transitus has six kinds: color, highlight, keepalive, SSH algorithms, button bar and protocol. You create them in the **Profiles** window. A protocol profile holds the defaults of everything a session of one protocol can leave unset, including which color, highlight, keepalive and SSH algorithm profile it uses. See [Protocol profiles](#protocol-profiles)
 
-## Status
+## What each profile does
 
 | Profile | Can be created and edited | Used when a session connects |
 | --- | --- | --- |
@@ -118,27 +118,24 @@ An [administrator's locks](../admin/policy-reference.md#locks-and-protocol-profi
 
 ### Terminal settings
 
-An SSH, Telnet or Serial profile sets **Cursor blinks** and **Blinking text** (both on unless a profile or session turns them off) and **Scrollback lines** (10,000, at most 100,000, 0 keeps no history) for its sessions, next to the color, highlight and keepalive profiles and **Logging**. A session that sets neither inherits them, and the default profile of a protocol decides for every session that names no other profile. A change saved in a profile reaches the open tabs that inherit it at once, and a smaller scrollback removes the oldest history of those tabs. While a session is disconnected its cursor is drawn as a hollow box and does not blink; after a reconnect it is solid again and blinks as configured. The settings are explained in [Cursor and scrollback](sessions.md#cursor-and-scrollback) and [Blinking text](sessions.md#blinking-text)
+An SSH, Telnet or Serial profile sets **Cursor blinks** and **Blinking text** (both on unless a profile or session turns them off) and **Scrollback lines** (10,000, at most 100,000, 0 keeps no history) for its sessions, next to the color, highlight and keepalive profiles and **Logging**. A session that sets neither inherits them, and the default profile of a protocol decides for every session that names no other profile. A change saved in a profile reaches the open tabs that inherit it at once, and a smaller scrollback removes the oldest history of those tabs. While a session is disconnected its cursor is drawn as a hollow box and does not blink; after a reconnect it is solid again and blinks as configured. The settings are explained in [Cursor and scrollback](terminal-behaviour.md#cursor-and-scrollback) and [Blinking text](terminal-behaviour.md#blinking-text)
 
 ## After upgrading
 
-The first time a version with protocol profiles starts on an install that already has sessions, it moves the install over once, before anything else loads. Transitus shows a notice that names the folder with a copy of what was there. The move changes how settings are stored, not how any session connects
+The first start of a version with protocol profiles on an install that already has sessions moves the install over once. A notice names the folder with a copy of what was there. The move changes how settings are stored, not how any session connects
 
-- Copy: `pre-protocol-profiles-<date>T<time>Z`, in the backups folder of Settings under **File system**. It holds the `sessions` and `profiles` folders and `settings.toml` as they were
-- Every protocol gets an empty profile called **Default**, and it becomes the default
-- A session setting that equals the built-in value, such as port 22, no jump host or an empty list of forwards, becomes unset so it inherits. A setting stays on the session wherever unsetting it could change how the session connects, such as a user name
-- The default color, highlight, keepalive and SSH algorithm profile of each kind move into the **Default** profile of the protocols that use them, and into every other profile of those protocols that set none. The old per-kind default no longer exists
-- What used to be under **Settings** and is now per protocol moves into the default profiles: copy on select, confirm multiline paste and wheel as arrows into SSH, Telnet and Serial, the tab text into all protocols, the remote action bar into RDP and VNC, and transcript logging on into SSH, Telnet and Serial. Only values that differ from the built-in value are written. A logging default an administrator manages stays with the administrator
-- A fresh install only gets the empty **Default** profiles, with no copy and no notice
+- The copy is `pre-protocol-profiles-<date>T<time>Z`, in the backups folder of Settings under **File system**. It holds the `sessions` and `profiles` folders and `settings.toml` as they were
+- Every protocol gets an empty profile called **Default**. A session setting that equals the built-in value, such as port 22, becomes unset so it inherits; a setting that could change how the session connects, such as a user name, stays on the session
+- The default color, highlight, keepalive and SSH algorithm profiles, and the per-protocol options that used to be under **Settings** (copy on select, confirm multiline paste, wheel as arrows, tab text, remote action bar, transcript logging), move into the **Default** profiles. A logging default an administrator manages stays with the administrator
+- If a step fails, the notice says so and sessions work as before; Transitus tries again at the next start
+- A fresh install gets only the empty **Default** profiles, with no copy and no notice
 
-If a step fails, the notice says so and that sessions work as before; Transitus tries again at the next start
+After the move:
 
-What to expect afterwards:
-
-- A downgrade is not supported, because older versions cannot read the upgraded session files. To go back, close Transitus, replace the `sessions` and `profiles` folders in the data folder (and `settings.toml` in the configuration folder) with the ones in the copy, then start the older version. Starting this version on those files again repeats the upgrade
-- A session's own **Logging** choice (on or off for this session) is now honoured. It was stored before but never read, so a session set to **On** that did not log before now does, and a session set to **Off** stops logging even where logging is on by default
-- Scripts and API clients that create a session with no credential, no connect through or no port forwards now leave them unset, so they inherit the ones of the default profile of the protocol. To keep a session on its own, say `"none"` for the credential, `"direct"` for the proxy or `[]` for the forwards, see [Scripting](scripting.md#session-settings)
-- Sessions imported from SecureCRT, PuTTY, Remmina or an OpenSSH config leave the settings that equal the built-in values unset, so they inherit as well. Export files from older versions keep every value they hold, see [Import and export](import-export.md)
+- A downgrade is not supported. To go back, close Transitus, replace the `sessions` and `profiles` folders in the data folder (and `settings.toml` in the configuration folder) with the ones in the copy, then start the older version
+- A session's own **Logging** choice is honoured: **On** logs even where logging is off by default, **Off** stops logging even where it is on by default
+- Scripts and API clients that create a session with no credential, no connect through or no port forwards leave them unset, so they inherit from the default profile. To keep a session on its own, say `"none"` for the credential, `"direct"` for the proxy or `[]` for the forwards, see [Scripting](scripting.md#session-settings)
+- Sessions imported from SecureCRT, PuTTY, Remmina or an OpenSSH config leave the settings that equal the built-in values unset, so they inherit as well
 
 ## SSH algorithm profiles
 
@@ -152,7 +149,7 @@ New sessions use the built-in **Modern** set. Old network gear sometimes offers 
 - Transitus never falls back from a strict profile to a weaker one. A connection that fails stays failed
 - Key exchange extension markers (`ext-info`, strict key exchange) are always added by Transitus and cannot be listed
 - The legacy host key algorithm `ssh-rsa` (SHA-1) is only offered to a server while the SSH host key setting allows legacy host key algorithms (refused by default). Otherwise it is left out of the offer, and a profile that lists nothing else fails with a message naming the profile
-- **Modern** offers the OpenSSH host certificate algorithms (`ssh-ed25519-cert-v01@openssh.com`, the three `ecdsa-sha2-nistp*-cert-v01@openssh.com` forms and `rsa-sha2-512-cert-v01@openssh.com` and `rsa-sha2-256-cert-v01@openssh.com`) ahead of the plain host key algorithms, like OpenSSH. A server with a certified host key is accepted when a trusted `@cert-authority` line signed it ([host keys](sessions.md#host-keys)); without such a line you get the usual unknown host dialog for its key
+- **Modern** offers the OpenSSH host certificate algorithms (`ssh-ed25519-cert-v01@openssh.com`, the three `ecdsa-sha2-nistp*-cert-v01@openssh.com` forms and `rsa-sha2-512-cert-v01@openssh.com` and `rsa-sha2-256-cert-v01@openssh.com`) ahead of the plain host key algorithms, like OpenSSH. A server with a certified host key is accepted when a trusted `@cert-authority` line signed it ([host keys](ssh-authentication.md#host-keys)); without such a line you get the usual unknown host dialog for its key
 - An administrator can forbid every profile that allows legacy algorithms, or limit sessions to a list of profiles ([policy](../admin/policy-reference.md#allowed-ssh-profiles)). A session whose profile is not allowed does not connect and says so; it never switches to another profile
 
 Pick a profile per session on the SSH tab (**Algorithm profile**). While the row is inherited it shows the profile the session's protocol profile sets, and **Reset to inherited** takes a chosen one back. Each problem the editor finds is shown next to the entry it is about: an unknown name, one that cannot be negotiated, a duplicate, or an empty list
@@ -192,3 +189,9 @@ A profile is drawn exactly as you set it, even when its text is hard to read. If
 | A profile save is refused and names a lock | The profile turns on something the administrator forbids, such as agent forwarding | Leave that setting off, or ask your administrator |
 | A session does not use what its profile sets | It sets that row itself, or it names another profile | Choose **Reset to inherited** on the row, or check the **Protocol profile** row |
 | "The protocol profile was not found, using the default" | The session names a profile that no longer exists | Choose another profile or **Default** on the session |
+
+## Next steps
+
+- [Sessions](sessions.md#inherited-settings) to see how a session inherits from a profile
+- [Highlighting](highlighting.md) to build the rules a highlight profile holds
+- [Settings](settings.md#protocol-defaults) for the protocol defaults

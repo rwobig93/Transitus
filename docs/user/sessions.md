@@ -1,6 +1,6 @@
 # Sessions
 
-Audience: end users who save connections and open them as terminal tabs
+Audience: users
 
 A session is a saved connection: a name, a protocol (SSH, Telnet, serial, local shell, RDP, VNC, SFTP, SCP or FTP), the address and the protocol's options. Sessions live in folders or at the root of the [session tree](folders.md) and open as tabs in the workspace. This page covers creating and editing sessions, the terminal protocols, [local shells](#local-shell) and [file sessions](#file-sessions); RDP and VNC are in [Remote desktop](remote-desktop.md)
 
@@ -10,7 +10,7 @@ A session is a saved connection: a name, a protocol (SSH, Telnet, serial, local 
 2. Enter a name, a host and choose **SSH** as the protocol. The port starts at 22
 3. Choose **Save**
 4. Double-click the session in the tree. A tab opens and asks for your user name
-5. Accept the host key if it is the first connection to that host (see [Host keys](#host-keys)), then answer the password or passphrase prompt
+5. Accept the host key if it is the first connection to that host (see [Host keys](ssh-authentication.md#host-keys)), then answer the password or passphrase prompt
 
 The status bar at the bottom of the window shows the active tab's session on one line, with the connection state, a **Details** button when there are port forwards or a server banner to read, and, at the far right, a warning-colored pill such as **2 Warnings for this session** when the session has warnings (see [Warnings you may see](#warnings-you-may-see)). The session is connected when it reads **Connected**
 
@@ -68,11 +68,11 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Credential | all | A vault credential, **None**, or inherited from the protocol profile. Listed by name while the vault is unlocked, as `Credential` plus the start of its id while it is locked. **Manage credentials...** below the list opens the credential manager to add or change one. See [Vault](vault.md#manage-credentials) and [Inherited credentials](#inherited-credentials) |
 | Allow sending this credential over an unencrypted connection | FTP, VNC | Off unless the protocol profile turns it on. Only decides about a credential that comes from a profile. See [Inherited credentials](#inherited-credentials) |
 | Connect through | all but Serial | **Nothing (connect directly)**, **Another session** (a jump host), **HTTP proxy** or **SOCKS proxy**, or inherited from the protocol profile. See [Jump hosts and proxies](#jump-hosts-and-proxies) |
-| Connect timeout (seconds), Connect attempts | all but Serial and Local shell | How long one attempt to connect may take (1 to 300 seconds) and how many attempts are made in total (1 to 20), with a 2 second pause between attempts. The built-in values are 10 seconds and 3 attempts for SSH, SFTP and SCP, 15 and 3 for Telnet and FTP, 30 and 5 for RDP and VNC. For RDP and VNC the attempts also limit how often a lost connection is reconnected. Both are inherited from the protocol profile until you set them, and **Reset to inherited** takes a value off the session again. An RDP session saved with the earlier **Reconnect attempts** keeps that number as its connect attempts, and 0 (reconnecting off) becomes 1 |
-| User name | SSH, SFTP, SCP | The name to sign in with, at most 255 bytes. Empty uses the credential's name or asks when you connect. Can be inherited from the protocol profile. See [User name](#user-name) |
-| Authentication | SSH, SFTP, SCP | Password, Public key, SSH agent or Keyboard interactive. This is the method tried first when no credential is chosen. While a credential is chosen the row is inactive and shows "Set by the credential": the credential decides the method (see [Authentication](#authentication)). The stored choice is kept and applies again when you clear the credential |
+| Connect timeout (seconds), Connect attempts | all but Serial and Local shell | How long one attempt to connect may take (1 to 300 seconds) and how many attempts are made in total (1 to 20), with a 2 second pause between attempts. The built-in values are 10 seconds and 3 attempts for SSH, SFTP and SCP, 15 and 3 for Telnet and FTP, 30 and 5 for RDP and VNC. For RDP and VNC the attempts also limit how often a lost connection is reconnected. Both are inherited from the protocol profile until you set them, and **Reset to inherited** takes a value off the session again. |
+| User name | SSH, SFTP, SCP | The name to sign in with, at most 255 bytes. Empty uses the credential's name or asks when you connect. Can be inherited from the protocol profile. See [User name](ssh-authentication.md#user-name) |
+| Authentication | SSH, SFTP, SCP | Password, Public key, SSH agent or Keyboard interactive. This is the method tried first when no credential is chosen. While a credential is chosen the row is inactive and shows "Set by the credential": the credential decides the method (see [Authentication](ssh-authentication.md#authentication)). The stored choice is kept and applies again when you clear the credential |
 | Algorithm profile | SSH, SFTP, SCP | A saved [SSH algorithm profile](profiles.md), inherited from the protocol profile until you choose one. With none set anywhere the session uses the built-in **Modern** set |
-| Custom algorithms | SSH, SFTP, SCP | An algorithm set stored on the session that replaces the profile. See [Algorithms and legacy equipment](#algorithms-and-legacy-equipment) |
+| Custom algorithms | SSH, SFTP, SCP | An algorithm set stored on the session that replaces the profile. See [Algorithms and legacy equipment](ssh-authentication.md#algorithms-and-legacy-equipment) |
 | Kerberos delegation | SSH, SFTP, SCP | Lets the server use your Kerberos ticket. Off by default; turn it on only for hosts you trust. The ticket goes to the destination server only, never to jump hosts |
 | Port knocking | SSH, SFTP, SCP | **Inherit**, **No knock** or **Custom sequence**: the connection attempts sent to the server before the connection starts. Inherited from the protocol profile until you set it, and **Reset to inherited** takes the value off the session again. See [Port knocking](#port-knocking) |
 | File transfer | SSH | **SFTP** (default), **SCP**, or **SFTP, SCP when there is no SFTP**. See [SFTP](sftp.md#scp) |
@@ -80,16 +80,16 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | Color profile | SSH, Telnet, Serial | A saved [color profile](profiles.md#color-profiles) for this session's terminal colors, or **No profile** to follow the app theme. Inherited from the protocol profile until you choose |
 | Highlight profile | SSH, Telnet, Serial | A saved or built-in [highlight profile](highlighting.md), or **No profile**. Inherited from the protocol profile until you choose |
 | Keepalive profile | SSH, Telnet | A saved [keepalive profile](profiles.md#keepalive-profiles), or **No profile**. Inherited from the protocol profile until you choose |
-| Logging | SSH, Telnet, Serial | **Off for this session** or **On for this session**, or inherited. See [Session logging](#session-logging) |
-| Cursor blinks | SSH, Telnet, Serial | On by default. Whether the cursor blinks while the program in the terminal has not chosen a cursor of its own. Inherited from the protocol profile until you set it, and **Reset to inherited** takes the value off the session again. See [Cursor and scrollback](#cursor-and-scrollback) |
-| Blinking text | SSH, Telnet, Serial | On by default. Whether text a program marks as blinking (SGR 5 and 6) and highlight rules that blink are shown and hidden about twice a second, or drawn steadily. Also steady while the operating system asks for reduced motion. Inherited from the protocol profile until you set it, and **Reset to inherited** takes the value off the session again. See [Blinking text](#blinking-text) |
-| Scrollback lines | SSH, Telnet, Serial | How many lines of history a tab keeps: 10,000 by default, at most 100,000 (or less when the administrator [caps it](../admin/terminal-scrollback-policy.md)), and 0 keeps none. Inherited from the protocol profile until you set it, and **Reset to inherited** takes the value off the session again. See [Cursor and scrollback](#cursor-and-scrollback) |
-| Copy on select, Confirm multiline paste, Wheel as arrows | SSH, Telnet, Serial | The terminal input options, inherited from the protocol profile until you set them. See [Keys and clipboard](#keys-and-clipboard) |
+| Logging | SSH, Telnet, Serial | **Off for this session** or **On for this session**, or inherited. See [Session logging](terminal-behaviour.md#session-logging) |
+| Cursor blinks | SSH, Telnet, Serial | On by default. Whether the cursor blinks while the program in the terminal has not chosen a cursor of its own. Inherited from the protocol profile until you set it, and **Reset to inherited** takes the value off the session again. See [Cursor and scrollback](terminal-behaviour.md#cursor-and-scrollback) |
+| Blinking text | SSH, Telnet, Serial | On by default. Whether text a program marks as blinking (SGR 5 and 6) and highlight rules that blink are shown and hidden about twice a second, or drawn steadily. Also steady while the operating system asks for reduced motion. Inherited from the protocol profile until you set it, and **Reset to inherited** takes the value off the session again. See [Blinking text](terminal-behaviour.md#blinking-text) |
+| Scrollback lines | SSH, Telnet, Serial | How many lines of history a tab keeps: 10,000 by default, at most 100,000 (or less when the administrator [caps it](../admin/terminal-scrollback-policy.md)), and 0 keeps none. Inherited from the protocol profile until you set it, and **Reset to inherited** takes the value off the session again. See [Cursor and scrollback](terminal-behaviour.md#cursor-and-scrollback) |
+| Copy on select, Confirm multiline paste, Wheel as arrows | SSH, Telnet, Serial | The terminal input options, inherited from the protocol profile until you set them. See [Keys and clipboard](terminal-behaviour.md#keys-and-clipboard) |
 | Scripts may read this tab | SSH, Telnet, Serial, Local shell | On by default. Off keeps this session's screen, history and command output from scripts, the command line and the automation API, whatever their scopes; sending input, your own panels and copying still work. The session's own choice: never inherited, and protocol profiles do not have it. See [Sessions scripts may not read](scripting.md#sessions-scripts-may-not-read) |
 | Remote action bar | RDP, VNC | Shows the key buttons on the left edge of the desktop. See [Remote desktop](remote-desktop.md#send-ctrlaltdel-and-other-keys-windows-keeps) |
 | Remote action bar position | RDP | Left (default), Top, Right or Bottom edge of the desktop. Inherited from the RDP profile until you set it, and **Reset to inherited** takes it off the session again. See [Move the remote action bar](remote-desktop.md#move-the-remote-action-bar) |
 | RD Gateway | RDP | **None**, or **Custom** with a gateway host, port (443 by default) and who signs in to it: the session's own credential, **Ask at connect** or a vault entry. A custom gateway cannot be combined with the session's own jump host or proxy. Inherited from the RDP profile until you set it. |
-| Show in tab | all | What the session's tab shows: **Session name**, **Name + host title** and **Host title** (SSH, Telnet and Serial), or **Template**, or inherited from the protocol profile. See [Tab text](#tab-text) |
+| Show in tab | all | What the session's tab shows: **Session name**, **Name + host title** and **Host title** (SSH, Telnet and Serial), or **Template**, or inherited from the protocol profile. See [Tab text](terminal-behaviour.md#tab-text) |
 | Notes | all | Free-form text of any length, kept with the session, at the bottom of the **General** tab. Enter starts a new line and Tab moves on to the next field. It is not shown in the tree or on tabs and is not searched |
 | Device, Baud rate, Data bits, Parity, Stop bits, Flow control | Serial | For example `COM3` or `/dev/ttyUSB0`, 115200 |
 | Encryption | FTP | **FTPS, explicit TLS (AUTH TLS)** (default), **FTPS, implicit TLS** or **None (plain FTP)**, which the FTP tab warns about. A port still at the default follows the choice (21 or 990) |
@@ -172,70 +172,7 @@ When you close and reopen Transitus, a saved tab layout is offered for restore: 
 
 ## SSH
 
-### User name
-
-An SSH, SFTP or SCP session can store a user name (the **User name** row of its SSH tab). Transitus signs in with it and does not ask. Without one, a vault credential with a username (see [Vault](vault.md#manage-credentials)) is used. Otherwise Transitus asks when you connect and remembers the name until you close Transitus. A session used as a jump host signs in to its own hop with its saved name; hops without one use the name of the connection. A Telnet session's jump hosts always use the remembered or typed name, not the Telnet credential
-
-Transitus uses the first of these:
-
-1. The user name saved in the session or inherited from its protocol profile (or the `user@` typed in the connect bar)
-2. The username of the session's vault credential, read at every connect, so a changed username applies to the next connect
-3. The name you typed for this session earlier in this run
-4. The user name prompt
-
-If the credential is in a locked vault, Transitus first asks you to unlock it. If you skip, it goes on with 3 or 4. Connections started by a script never ask to unlock. A name you type is never saved to the credential or the session; change the credential in the credential manager instead
-
-### Authentication
-
-Transitus first asks the server which methods it accepts, then tries the method that comes first, then the others in this order: public key, Kerberos (`gssapi-with-mic`), keyboard interactive, password. Which method comes first:
-
-- With a vault credential chosen, the credential decides, whatever **Authentication** says: an SSH key or key file reference tries public key first, a password tries password first, then keyboard interactive, where the stored password answers the server's password question. Further questions, such as a one-time code, still appear as dialogs
-- Without a credential, or when the credential cannot be read (it was deleted, or you skip unlocking the vault), the session's **Authentication** method comes first
-- A jump host follows the same rules with its own saved session's credential and **Authentication**
-
-Every source available on your machine is used:
-
-| Method | Sources, in order |
-| --- | --- |
-| Public key | The vault credential's key (so many agent keys cannot use up the server's attempts first), the SSH agent and the default key files `~/.ssh/id_ed25519`, `id_ecdsa` and `id_rsa`, security keys (`~/.ssh/id_ed25519_sk`, `id_ecdsa_sk`), smart cards (Windows CNG, or PKCS#11 when a module path is set under [Settings](settings.md)) |
-| Kerberos | The system ticket (SSPI on Windows, the system GSSAPI library on Linux) |
-| Keyboard interactive | The vault credential's password for the server's password question, then dialogs |
-| Password | The vault credential's password, then a password prompt |
-
-Passphrases, PINs, security key touches and keyboard-interactive questions appear as dialogs over the window. Without an unlocked vault, saved credentials cannot be read and Transitus asks for the password instead (see [Vault](vault.md)). For the platform setup of Kerberos and smart cards see the admin pages [Kerberos](../admin/kerberos.md) and [Smart card on Linux](../admin/smartcard-linux.md)
-
-#### Choosing a smart card key
-
-By default every key on every connected card is tried in turn. To sign in with one key, open the SSH tab of the session editor and press **Choose key...** next to **Smart card key (optional)**. Transitus reads the keys on the cards (never asking for a PIN) and lists them as token, key label and the start of the SHA256 fingerprint. **Any key** goes back to trying every key. **Refresh keys** reads the cards again after you plug one in
-
-With a key chosen, only that key is offered and Transitus never falls back to another card key. If the card is not connected, or the key is gone, the connection report says "the chosen smart card key was not found" and the other sign-in methods go on. A stored choice whose card is absent stays in the list marked "not present", so you can see and keep it. Listing keys on Linux needs the PKCS#11 module path under [Settings](settings.md); the same module is used when connecting. A key is chosen by its token label, key label and fingerprint together, so a card re-issued with a new key under the same labels is not used until you choose it again. A jump host signs in with the key chosen in its own saved session
-
-Some cards show their keys only after the PIN is entered, so **Choose key...** cannot list them. For such a card type the key id (the PKCS#11 `CKA_ID` in hex, such as `01` as shown by `pkcs11-tool --list-objects` after login) or the key label, or both, in **Key id (hex) or label** under the picker, and the card's token label when several cards are connected; the editor marks an id that is not hex. Typing replaces the fingerprint of a picked key. When connecting, if no key listed without the PIN matches, Transitus asks for the card's PIN right away, before the server is offered any key, and uses the key only when exactly one key on the card matches. No match, several matches, a wrong PIN or several connected cards without a token label end the smart card attempt with a message naming the key, never a guess. The public half of the key must also be readable after login, from a public key object or certificate on the card, or from the key itself (RSA keys always qualify); an EC key with neither cannot be used this way. In the picker such a key shows as "looked up after the PIN". This applies to PKCS#11 modules; keys in the Windows certificate store are always listed without a PIN
-
-Transitus remembers the signature counter of every security key in `ssh/fido-counters` in the data folder. A key whose counter does not increase between uses (a cloned key or a replayed signature) is refused, also after a restart. Delete a line from that file only after you knowingly reset or replaced a key. If the file ever fills up (10,000 keys), signing with keys it has not seen yet is refused rather than forgetting older ones
-
-WebAuthn redirection, which lets a website inside a session use your security key, exists for RDP only (see [Security keys and Windows Hello](remote-desktop.md#security-keys-and-windows-hello)); SSH sign-in with a security key uses the `sk-*` keys above and works over agent forwarding through the system agent
-
-### Host keys
-
-Transitus keeps its own known hosts file (`ssh/known_hosts` in the data folder) and also reads your OpenSSH `~/.ssh/known_hosts`, which it never writes to
-
-| Situation | What happens |
-| --- | --- |
-| Unknown host | A dialog shows the key type and SHA256 fingerprint. **Reject**, **Accept once** or **Accept and remember**. Compare the fingerprint with one from the server's administrator first |
-| Host certificate from a trusted `@cert-authority` | Accepted if the certificate is valid for the host |
-| Changed host key | The connection is refused. To trust the new key, verify it out of band and type its SHA256 fingerprint into the dialog. A host that now offers a key of a different type than before is treated as changed |
-| Revoked key (`@revoked`) | Refused, no override |
-
-An administrator can remove the option to accept a changed key altogether ([policy](../admin/changed-identity-policy.md)). Administrator policy can also refuse unknown host keys without a prompt, refuse servers that lack strict key exchange, and forbid legacy host key algorithms (DSA, short RSA keys, SHA-1 `ssh-rsa`). Changed policy and your own choices apply to the sessions that start after you save in Settings, new tabs and reconnects, with no restart; a tab that is already connected keeps what it connected with ([settings](../admin/policy-reference.md)). You can set the same three choices yourself under **SSH host keys** in [Settings](settings.md#settings-window); a value the administrator sets is shown there as locked and wins
-
-The host key dialog works from the keyboard. **Reject** has focus when it opens, Enter presses whichever button has focus, and Escape rejects from anywhere. Enter does nothing while no button has focus. To accept, press Tab to **Accept once** or **Accept and remember** and press Enter or Space on it. On a changed host key **Close** has focus when it opens, Escape closes the dialog, and Tab moves to **Override** (Shift+Tab to the fingerprint field, where Enter does nothing). Replacing the stored key takes typing the new fingerprint, Tab to the **Override** button and a press on it. The same keys work in the other dialogs: Escape cancels (a session or profile editor with unsaved changes asks first), Enter runs the default action such as Save or Connect, and Tab and Shift+Tab move between fields and buttons
-
-### Algorithms and legacy equipment
-
-New sessions use the **Modern** algorithm set. Old network gear that only offers legacy algorithms needs an [algorithm profile](profiles.md) that explicitly allows them. A connection never falls back to a weaker set on its own, and a session that negotiates a legacy algorithm shows a warning in its warnings pill. If an administrator forbids legacy profiles or lists the allowed ones, a session with any other profile (jump hosts included) fails to start and the tab says which policy refused it
-
-To give one session its own algorithms without creating a profile, tick **Custom algorithms** on the SSH tab. The four lists (key exchange, host key, ciphers, MACs) start as a copy of the profile that applies to the session, one name per line in order of preference, a **Compression** choice (**None**, **Zlib** for plain `zlib`, or **Both** for `zlib@openssh.com` first and then `zlib`; uncompressed always stays acceptable) and the **Allow legacy algorithms** opt-in. **None** and **Both** are saved as the old on/off value, so an older Transitus still reads the file; a session saved with **Zlib** cannot be read by a build that predates the choice. The custom set wins over the profile; unticking it applies the profile again. Each problem is shown under its list in the same words as the profile editor, and the session cannot be saved until they are fixed. Administrator policy on algorithms is checked when the session connects, not in this dialog: a custom set that allows legacy algorithms is refused like a legacy profile, and when the administrator lists the allowed profiles a custom set is refused unless the list names it. A session used as a jump host connects to it with its own custom set too. **Kerberos delegation** applies when the session connects, to that server only (never to a jump host, even when the jump host's own session has it on)
+Signing in, host keys and algorithms for legacy equipment are in [SSH sign-in and host keys](ssh-authentication.md). The connection options that apply before and while an SSH, SFTP or SCP session is open follow
 
 ### Warnings you may see
 
@@ -252,7 +189,7 @@ Sessions use the [keepalive profile](profiles.md#keepalive-profiles) their proto
 - **Another session** connects through that saved session first, like OpenSSH `ProxyJump`. A filter box narrows the list by name or host. The jump host can itself have a jump host, so a chain can have several hops, and each hop verifies its own host key. A loop is refused
 - **HTTP proxy** and **SOCKS proxy** connect through a proxy server. Enter its host and port (defaults 8080 and 1080), an optional user name, and an optional vault credential holding the password. The password is never stored in the session; only the credential is referenced. An HTTP proxy is sent Basic authentication only: a proxy that requires NTLM or Negotiate (Kerberos) is not supported, and the connection fails as authentication required. A SOCKS proxy has a version: **SOCKS 5** (default), **SOCKS 4a** or **SOCKS 4**. SOCKS 4 and 4a send a user name but no password, so a credential is refused for them. The user name is at most 255 bytes without control characters
 
-A hop can also come from the [protocol profile](profiles.md#connection-settings), and **Nothing (connect directly)** on the session overrides it. An RDP session uses either a jump host or proxy or an [RD Gateway](remote-desktop.md#rd-gateway), never both. A chain of more than 16 hops is refused. A proxy stored by an earlier version opens in these fields and saves unchanged. Switching between the two proxy kinds keeps the host, port and user name
+A hop can also come from the [protocol profile](profiles.md#connection-settings), and **Nothing (connect directly)** on the session overrides it. An RDP session uses either a jump host or proxy or an [RD Gateway](remote-desktop.md#rd-gateway), never both. A chain of more than 16 hops is refused. Switching between the two proxy kinds keeps the host, port and user name
 
 ### Port knocking
 
@@ -290,7 +227,6 @@ Only the host this computer connects to is knocked:
 An administrator can [forbid port knocking](../admin/ssh-port-knocking-policy.md). The group then shows the **Locked** badge and the stored sequence read-only, saving a new or changed sequence is refused, scripts cannot add or change one, and no knock is sent: the warnings of the tab say "Port knocking is turned off by your administrator". A stored sequence stays on the session and is sent again when the policy is removed
 
 The sequence is stored in clear text in the session or profile file, like the host name, and is not a vault secret. A [native export](import-export.md) is sealed by its passphrase. Transitus never writes the ports to its logs. The bulk editor changes the sequence as a whole and offers it when every selected session has the same protocol, SSH, SFTP or SCP
-
 ## Telnet
 
 Telnet sends everything, including passwords, unencrypted. A warning that cannot be dismissed stays in the warnings pill. Transitus negotiates echo, suppress-go-ahead, binary, window size and terminal type. The status bar shows whether the server echoes your input. Use Telnet only on trusted networks, or through a jump host
@@ -318,130 +254,7 @@ SFTP, SCP and FTP sessions are saved for file transfers rather than a terminal. 
 
 ## Terminal behaviour
 
-### Keys and clipboard
-
-| Action | Keys |
-| --- | --- |
-| Copy the selection | Ctrl+Shift+C or Ctrl+Insert |
-| Paste | Ctrl+Shift+V or Shift+Insert, or middle click |
-| Scroll history by page | Shift+PageUp and Shift+PageDown |
-| Select cells, a block, a word, a line | Drag, Alt+drag, double click, triple click |
-| Open a link | Ctrl+click, then confirm |
-| Context menu | Right-click, or the Menu key (at the cursor) |
-| Scrollbar | Appears at the right edge once output has scrolled off the top; drag the thumb, or click the track to jump the thumb there. The wheel and Shift+PageUp and Shift+PageDown still work, and it is hidden on the alternate screen, for example in `vim` |
-| Cancel a running paste | Escape |
-
-A paste that is still being sent when a dialog opens pauses ("Paused while a dialog is open") and carries on when the dialog closes, so nothing is typed into a session behind a dialog. Selecting text also sets the primary selection on Linux. Copy on select to the normal clipboard is off until you turn on **Copy on select** on the session or in its [protocol profile](profiles.md#protocol-profiles). A paste that contains a line break opens a review popup over the window first, because without bracketed paste each line runs as it is pasted. The popup shows the text in a scrollable field you can edit before it is sent. **Cancel** is selected, so Enter and Escape send nothing; choose **Paste** with the mouse, or Tab to it and press Enter or Space. Enter inside the field is a line break. The checkbox **Ask before pasting text with line breaks** turns the question off (or back on) at once, whether you then paste or cancel, and the same switch is the **Confirm multiline paste** row. The checkbox saves its answer on the session when the session sets that row, and otherwise on its protocol profile (the default profile of the protocol unless the session names another), so the other tabs on that profile follow it at once. With no stored profile to save it in, it changes that tab only. Text that holds invisible or direction-control characters says how many and offers **Remove them**, since the field shows them as they are. Text over 256 KiB is shown, not edited, and is pasted as it is. The popup appears over the window that holds the tab, and RDP and VNC tabs do not use it. Pasted control characters are removed again from whatever you send, so pasted or typed text cannot end bracketed paste early. Pastes over 16 MiB are refused. How much history a tab keeps is set by **Scrollback lines**, see [Cursor and scrollback](#cursor-and-scrollback)
-
-The context menu offers **Copy** (disabled while nothing is selected), **Paste**, **Select all**, **Clear scrollback** (disabled while there is none) and, over a link, **Open link**. **Paste** opens the same review as the keys do, and **Open link** asks the same question as Ctrl+click, showing the real address. **Select all** takes the whole history and screen up to the last line with text; **Clear scrollback** drops the history and keeps the screen. When the program in the terminal has turned on mouse reporting (an editor or a multiplexer, for example), right-click goes to that program as before: hold Shift and right-click to open the menu. Shift+F10 is also sent to the program; the Menu key is not, so it opens the menu below the cursor. Remote desktop tabs (RDP and VNC) keep sending right-click to the remote desktop
-
-Dragging a selection above or below the terminal scrolls the history, faster the further the pointer is from the edge, and stops when you release or move back inside
-
-On the alternate screen (full-screen programs such as `less` or `vim`) the mouse wheel sends cursor keys unless the program tracks the mouse. A program can turn this off or on itself (xterm alternate scroll, mode 1007); until it does, Transitus sends them unless **Wheel as arrows** is off for the session or its protocol profile. A sideways wheel or touchpad swipe reaches only programs that track the mouse
-
-### Cursor and scrollback
-
-The **Cursor blinks**, **Blinking text** and **Scrollback lines** rows are in the Terminal group of the session editor (SSH, Telnet and Serial sessions), next to **Logging**. Like those rows they inherit from the [protocol profile](profiles.md#protocol-profiles) of the session until you set them, and a row that is set has a **Reset to inherited** button. The bulk editor offers them when every selected session is an SSH, Telnet or Serial session
-
-| Setting | Built-in value | Range |
-| --- | --- | --- |
-| Cursor blinks | On | On or off |
-| Blinking text | On | On or off |
-| Scrollback lines | 10,000 | 0 to 100,000 |
-
-- **Cursor blinks**. A program in the terminal can still choose its own cursor style (an editor does, for example) and that choice wins while the program runs. `CSI 0 SP q` returns to the setting. The blinking redraws the terminal about twice a second while it has the focus and the cursor is visible, so switch it off where you want the window to stay idle. A session or profile that never set the row now blinks. To keep a steady cursor everywhere, turn **Cursor blinks** off in the default profile of each protocol
-- **Blinking text**. See [Blinking text](#blinking-text)
-- **Scrollback lines**. The number of lines of history a tab keeps above the screen. A line that wraps counts once. 0 keeps no history. The editor refuses a number above 100,000, and a value above it that comes from a file or a script is used as 100,000. A tab also keeps its history within a memory cap that grows with the line count: 32 MiB up to 10,000 lines, then more, up to 256 MiB at 100,000 lines. Whichever limit is reached first drops the oldest lines. An administrator can [cap the history](../admin/terminal-scrollback-policy.md) of every tab: the row then says "Limited to N lines by your administrator", the editors refuse a larger number (a larger value already stored stays and is used up to the cap), and open tabs follow when settings are saved, dropping the oldest lines at once when the cap is below what they hold
-- **When a change applies**. A value the session sets applies when its tab connects or reconnects. A value saved in a protocol profile in the Profiles window also reaches the open tabs that inherit it at once; a change a script makes to a profile applies when a tab connects or reconnects. A smaller limit removes the oldest history, scrolls the view to the newest output and clears the selection
-
-### Blinking text
-
-Text a program marks as blinking (SGR 5 and 6, for example `printf '\e[5mblink\e[0m'`) is shown and hidden on the rhythm of the blinking cursor, about twice a second. Only the letters disappear: the cell background and an underline or strike-through stay. A highlight rule that sets the blink style blinks the same way, see [Highlighting](highlighting.md#rules). The terminal redraws on that rhythm only while a blinking cell is on screen; a terminal with none requests no extra redraws
-
-Text is drawn steadily when **Blinking text** is off for the session (or its [protocol profile](profiles.md#protocol-profiles)), and while the operating system asks for reduced motion. The cursor blink is a separate setting and does not follow the system motion setting. A change to **Blinking text** applies like the other terminal rows: when the tab connects or reconnects, and at once for a value saved in a profile
-
-Reduced motion is read when Transitus starts and whenever the system light or dark mode changes, never while drawing, so a change to the system setting shows up at the next of those events:
-
-| System | Where it is read | Reduced motion means |
-| --- | --- | --- |
-| Windows | The client area animations setting (Settings > Accessibility > Visual effects > Animation effects) | Animation effects are off |
-| Linux | The desktop portal key `org.freedesktop.appearance reduced-motion`, else GNOME `org.gnome.desktop.interface enable-animations` through `gdbus` and `gsettings` | The portal reports reduced motion, or GNOME animations are off. A missing tool, a missing session bus or an unreadable answer counts as motion allowed |
-
-Other systems are not detected; turn **Blinking text** off there
-
-### What the remote host may do to your terminal
-
-Programs on the remote side can send escape sequences. Transitus gates the ones that touch your machine:
-
-| Action | Default | Configurable |
-| --- | --- | --- |
-| Write to your clipboard (OSC 52) | Allowed. Text that is not UTF-8 or holds control characters other than tab and line breaks asks first | Yes: Settings, Allow / Ask / Deny |
-| Read your clipboard (OSC 52) | Denied | No |
-| Report the window title (`CSI 20 t`, `CSI 21 t`) | Denied | No |
-| Replies to terminal queries (DECRQSS, color queries) | Only validated, length-limited replies | No |
-| Open a hyperlink (OSC 8) | Asks first, shows the real target, only `http`, `https` and `mailto` | No |
-
-Clipboard write is allowed by default so remote editors can copy to your clipboard. If you work on hosts you do not trust, set **Clipboard write** to **Ask** or **Deny** under **Terminal escape sequences** in [Settings](settings.md#settings-window). An administrator can lock this setting
-
-### Session logging
-
-Transcript logging is off by default. Each session chooses under **Logging** in the Terminal group of the session editor: **Off for this session** or **On for this session**. Until it chooses, the session inherits the **Logging** row of its [protocol profile](profiles.md#protocol-profiles), which is off unless you turn it on, for example in the default profile of SSH, Telnet or Serial to log every session of that protocol. A session set to **Off** never logs, even when its profile has logging on, and a session set to **On** logs even when its profile has it off. Logs are written to `session-logs` in the data folder as plain text, one file per session and local day named `{date}_{session}.log` (for example `2026-10-30_core-sw1.log`), rotated at 16 MiB. Every connection to the session on the same day appends to that file, and each connection begins with a separator line such as `--- 2026-10-30T14:02:11+01:00 | core-sw1 | ssh admin@10.0.0.1:22 ---` (a reconnect writes another one, and a session still connected at local midnight continues in the next day's file after one). A number like `-2` is added to a name only while another open log holds it, for example the same session open in two tabs at once. The name is built from the session's own values (name, host, port, protocol, user, folder) and the local date and time; text that is not safe in a file name becomes `_`, and `.log` is always the ending. [Log file names](#log-file-names) lists the tokens and how to choose another name. A transcript is not redacted: it contains everything the host printed, including anything echoed. Old transcripts are kept until you delete them, unless you set **Delete logs older than** under **File system** in [Settings](settings.md#file-system), which permanently removes `.log` files older than that many days each time Transitus starts. An administrator can force logging off for every session, whatever the session or its profile chooses, or make logging the starting value that profiles and sessions may still change ([policy](../admin/policy-reference.md#what-each-setting-does))
-
-#### Log file names
-
-**Log file name** under **File system** in [Settings](settings.md#file-system) replaces the default `{date}_{session}.log` with a format of your own; its **i** button opens a window with common formats to copy. A format is text with tokens in braces:
-
-| Token | Becomes |
-| --- | --- |
-| `{date}` | The local date, `YYYY-MM-DD` |
-| `{time}` | The local time, `HHMMSS` |
-| `{year}`, `{month}`, `{day}` | Parts of the local date: four digits, then two each |
-| `{hour}`, `{minute}`, `{second}` | Parts of the local time, two digits each, 00 to 23 for the hour |
-| `{session}` | The session name |
-| `{host}` | The host name or address |
-| `{protocol}` | `ssh`, `sftp`, `scp`, `ftp`, `ftps`, `telnet`, `serial` or `local` |
-| `{folder}` | The folder holding the saved session; empty for a session at the top level or one not saved |
-| `{user}` | The login name; empty when it is asked for after connecting, and always for Telnet |
-| `{port}` | The port number; empty for serial and local sessions |
-
-- `.log` is added when the format does not end in it, and slashes, `:` and the other characters a file name cannot hold are refused
-- A token with no value is left out together with the `_` next to it, so `{session}_{user}.log` gives `core-sw1.log` when no login is known
-- Connections whose names come out the same append to one file. A format with `{time}` therefore makes one file per connection, and one without a date keeps a single file per session across days
-- A session still connected when the local day changes moves on to the next day's file only when the format has `{date}`, `{year}`, `{month}` or `{day}`
-- A format that cannot make a name for a session, such as `{user}.log` for a session without a known login, gives that session the default name
-
-### Tab text
-
-Each session chooses what its tab shows, with **Show in tab** in the **Tab text** group of the General tab. Until it chooses, it inherits the choice of its [protocol profile](profiles.md#protocol-profiles), which starts as **Name + host title**; **Reset to inherited** returns to it
-
-| Choice | The tab shows |
-| --- | --- |
-| Session name | The session's saved name |
-| Name + host title | The name, then the title the remote host set, in a quieter style (the name alone until the host sets one) |
-| Host title | The title the remote host set, usually the prompt such as `admin@core:~`; the session name until the host sets one |
-| Template | Your own text, filled from the session's properties |
-
-RDP, VNC and file sessions have no host title, so they offer **Session name** and **Template** only
-
-A template is up to 200 characters. These placeholders are replaced with the session's values
-
-| Placeholder | Value |
-| --- | --- |
-| `{session}` | The saved session name |
-| `{host}` | The host or device as saved in the session (an IP address if you typed one; the device for a serial session) |
-| `{port}` | The port, empty for a serial session |
-| `{user}` | The user name the connection uses, empty when none is known |
-| `{protocol}` | `ssh`, `telnet`, `serial`, `rdp`, `vnc`, `sftp`, `scp`, `ftp` or `ftps` |
-| `{folder}` | The name of the folder that holds the session, empty at the root |
-| `{title}` | The title the remote host set |
-
-- Write `{{` and `}}` for a literal brace
-- A value that is not known is shown empty, and a template that ends up empty shows the session name
-- Examples: `{user}@{host}:{port}` shows `admin@10.0.0.1:22`, and `{session} ({title})` shows the name followed by the host title in brackets
-- Control characters and text direction marks are removed from every value, and the tab shows at most 100 characters
-- A tab title never contains a secret and never asks a question, so `{vault:..}`, `{prompt:..}`, `{key:..}`, `{date}`, `{time}` and any other name are refused. **Save** is refused while the template is empty or invalid, and the row names the placeholder or position that is wrong
-- A choice made on a session is applied when a tab connects or reconnects, and does not relabel tabs that are already open. A tab text saved in a protocol profile also updates the open tabs that inherit it. The window title, the send panel, button bar `{session}` and scripts keep using the session name
-- No administrator policy governs the tab text
+Keys and the clipboard, cursor and scrollback, blinking text, what the remote host may do, session logging and tab text are in [Terminal behaviour](terminal-behaviour.md)
 
 ## Why did my session close?
 
@@ -456,7 +269,7 @@ SSH, Telnet and FTP tabs, and the status line of SFTP, SCP and FTP file-manager 
 | The server could not be reached | There is no route to the address (`host unreachable`, `network unreachable`) | Check your network connection and the address |
 | The server did not answer in time | The connect timeout passed (`timed out after`) | Check that the server is online and that a firewall does not drop the traffic. Raise the connect timeout for a slow link |
 | The server refused the sign-in | The user name, password or key was refused | Check the credentials. A refused sign-in is not tried again by itself |
-| The server's host key was not accepted | The key differs from the stored one, or you rejected it | Check that it is the right server before connecting again. See [Host keys](#host-keys) |
+| The server's host key was not accepted | The key differs from the stored one, or you rejected it | Check that it is the right server before connecting again. See [Host keys](ssh-authentication.md#host-keys) |
 | The server ended the session: *reason* | The server sent a disconnect with its own words | Follow the reason, for example a maintenance notice |
 | The server stopped answering | A file session's keepalive got no reply for too many tries | Check the network. **Reconnect** in the status line |
 
@@ -475,3 +288,10 @@ When none of these fits, the tab shows the error as it came. The log and the sta
 | The connection times out after a port knock | The server did not open the port: a step has the wrong port, order or protocol, or the pause after the last step is too short for the firewall | Check each step against the firewall's rule, then lengthen the pause after the last step |
 | The tab fails with "The port knock is not valid" | The stored sequence breaks a limit, for example after the session file was edited or a script wrote it | Open the session and fix the sequence in the **Port knocking** group; the message names the step |
 | Warning "does not support strict key exchange" | The server is vulnerable to Terrapin | Update the server's SSH software |
+
+## Next steps
+
+- [SSH sign-in and host keys](ssh-authentication.md) for authentication, smart cards and host key questions
+- [Terminal behaviour](terminal-behaviour.md) for keys, scrollback, logging and tab text
+- [Protocol profiles](profiles.md#protocol-profiles) to share settings across sessions
+- [SFTP file browser](sftp.md) and [Remote desktop](remote-desktop.md) for the other session types

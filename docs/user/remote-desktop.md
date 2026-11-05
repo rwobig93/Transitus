@@ -1,6 +1,6 @@
 # Remote desktop: RDP and VNC
 
-Audience: end users who open Windows or Linux desktops over RDP or VNC
+Audience: users
 
 RDP and VNC sessions open as a tab that shows the remote desktop. They use the same session tree, tabs and tiles as terminal sessions, but they are not terminals: the SFTP panel does not reach them, and the [multi-session send panel](broadcast.md) and [button bars](button-bars.md) reach both VNC and RDP tabs, except for script buttons that act on their own tab, which do not reach RDP tabs
 
@@ -248,3 +248,9 @@ For a server with several screens, **Split screens** shows one screen per window
 | Linux: the key is not detected | The key is not plugged in, or its `/dev/hidraw` node is not readable by you | Replug the key and check `ls -l /dev/hidraw*`; systemd 244 and later grants the signed-in user access |
 | Windows: the tab warns that this Windows version cannot answer a security key request | The server sends only a hash of the request and this Windows version cannot answer that kind | Update Windows, or use a server that sends the full request |
 | VNC says the server does not offer the security type | The session pins a type the server lacks | Set **Strongest available**, or the type the server offers |
+
+## Next steps
+
+- [Sessions](sessions.md) for jump hosts, proxies and the other protocols
+- [Tabs and tiles](tiling.md) to arrange desktops beside terminals
+- [Credential vault](vault.md) to store the account you sign in with

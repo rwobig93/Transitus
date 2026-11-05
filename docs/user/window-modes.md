@@ -1,6 +1,6 @@
 # Window modes
 
-Audience: end users who choose between one window with tabs and tiles, or one window per session
+Audience: users
 
 Transitus has two ways to lay out your sessions. In Central mode everything is in the main window, like SecureCRT. In Session list mode the main window lists your sessions and each connected session gets its own window
 
@@ -31,7 +31,7 @@ Both modes can have extra windows, which look the same in either mode. Each has 
 - Drag a tab out of any window and release it over the desktop: the tab, with its live connection, moves into a new window. On Windows and X11 the new window opens under the pointer; on Wayland the system places it
 - Release a dragged tab over another Transitus window to move it into that window, as a new tab of its focused tile. Nothing reconnects
 - While a tab is outside its window, a label in that window says where the tab goes when you release it, and the window it would move into is outlined with a label of its own. Releasing it back over its own window moves nothing, and Escape cancels the drag
-- The tab menu does the same without dragging: **Move to new window**, and **Move to window**, which lists the other windows that hold tabs, most recently used first. Use it from the keyboard, or on Wayland, where a tab cannot be dropped onto another window (see [Known limits](#known-limits))
+- The tab menu does the same without dragging: **Move to new window**, and **Move to window**, which lists the other windows that hold tabs, most recently used first. Use it from the keyboard, or on Wayland, where a tab cannot be dropped onto another window (see [Window placement on Wayland and overlapping windows](#window-placement-on-wayland-and-overlapping-windows))
 - The only tab of an extra window cannot move to a new window, because it would only recreate the same window, but it can move into another window: the emptied extra window then closes
 - The main window can give away its last tab, to a new window or another window: it stays open with an empty tile
 - Closing an extra window, or closing its last tab, closes its tabs and ends their connections
@@ -99,7 +99,12 @@ Each of these kinds has a tick in the **Windows** card under **Appearance** in [
 
 Only the main window's workspace is saved and offered for restore. Extra windows are not saved and are closed when you exit
 
-## Known limits
+## Window placement on Wayland and overlapping windows
 
 - Wayland places new windows itself and does not tell Transitus where its other windows are, so a dragged tab always opens a new window there. Use **Move to window** in the tab menu to move a tab into another window
 - Where two windows overlap, a tab dropped on the overlap goes to the one used most recently, which may not be the one in front
+
+## Next steps
+
+- [Tabs and tiles](tiling.md) to arrange sessions in the main window
+- [Settings](settings.md) to choose the window mode

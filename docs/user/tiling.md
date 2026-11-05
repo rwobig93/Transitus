@@ -1,6 +1,6 @@
 # Tabs and tiles
 
-Audience: end users who work with several sessions side by side
+Audience: users
 
 The workspace in the middle of the window holds your open sessions. It is divided into tiles, and each tile has its own tab bar and shows its active tab. One tile with several tabs behaves like a normal tabbed window; several tiles show several sessions at once
 
@@ -39,7 +39,7 @@ Right-click any tab, not only the active one, to open its menu: **Disconnect**, 
 - **Close tabs to the right**, **Close tabs to the left** and **Close other tabs** close the other tabs of the same tile only, without asking, and end their connections like **Close**. Each is greyed out when the tile has no tab on that side or no other tab
 - The menu works from the keyboard too: press F6 to leave the terminal, Tab to the tab, then the Menu key or Shift+F10. Up and Down move, Enter chooses and Escape closes it. In the terminal itself Shift+F10 still goes to the program
 
-What a tab shows is chosen per session or in a protocol profile, and is applied when the tab connects or reconnects. The choices are the session name; the name followed by the title the program in the terminal set, in a lighter style (for example `router - user@host:~`, the default); that title alone, which is the session name until the program sets one; or a template filled from the session's properties. Remote desktop tabs have no program title, so they show the name or a template. See [Tab text](sessions.md#tab-text). The text is cut to fit the tab; hover over the tab to read all of it. The saved layout, the send panel, button bars, scripts and window titles keep using the session name, and program titles are never saved
+What a tab shows is chosen per session or in a protocol profile, and is applied when the tab connects or reconnects. The choices are the session name; the name followed by the title the program in the terminal set, in a lighter style (for example `router - user@host:~`, the default); that title alone, which is the session name until the program sets one; or a template filled from the session's properties. Remote desktop tabs have no program title, so they show the name or a template. See [Tab text](terminal-behaviour.md#tab-text). The text is cut to fit the tab; hover over the tab to read all of it. The saved layout, the send panel, button bars, scripts and window titles keep using the session name, and program titles are never saved
 
 A tab in the background that rings the terminal bell shows a leading `!`. It goes away when you switch to the tab. There is no sound. A tab that is a target of [multi-session send](broadcast.md) shows a `»` after its title
 
@@ -78,15 +78,20 @@ The layout of the main window is saved after every change to `workspace-layout.t
 
 Restoring reconnects VNC tabs too, each in its own tile and position. The layout stores only which session or `host:port` a tab belongs to and, for a split VNC tab, the position and size of the monitors it was split over, never a password. Each restored tab connects like a new one, so it asks for an unknown or changed server identity or for a missing password in its own tab. A tab whose saved session was deleted, is no longer a VNC session, or cannot be resolved stays a placeholder and a notice names it
 
-## Known limits
+## Keyboard and focus
 
 - The workspace, toolbar and panel shortcuts (including Ctrl+Tab and Ctrl+Shift+T, which tmux and vim bind) are reserved: a focused terminal or a remote desktop that has the keyboard does not send them to the remote side, so those keys cannot be typed into the session. Ctrl+Shift+C and Ctrl+Shift+V still copy and paste. Only the full-screen monitor windows of a remote desktop send every key except Ctrl+Alt+Enter, see [Remote desktop](remote-desktop.md#keyboard)
 - Buttons, including those in the tab bar and tile headers, take keyboard focus: Tab and Shift+Tab move between them and Enter or Space press the focused one. Two kinds are pointer-only: the remote action bar over a desktop, whose keys are also in the tab menu, and the answer buttons of a terminal prompt, which Esc (decline) and Ctrl+Shift+Enter (accept) answer
-- High-contrast themes exist (see [Theme](settings.md#theme)). Transitus makes no claim of conformance to an accessibility standard
-- Screen readers cannot read the window: the GUI toolkit (iced 0.14) has no AccessKit integration, so no control exposes a name, role or state to the system. This is tracked upstream in [iced issue #552](https://github.com/iced-rs/iced/issues/552) and [PR #3111](https://github.com/iced-rs/iced/pull/3111)
+- Screen readers, high-contrast detection and conformance are covered in [Known limits](../README.md#known-limits)
 
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | "Content of type ... is not available in this version" | The saved layout holds a tab kind this version cannot show, for example a tab saved by a newer version, or a VNC tab whose saved session no longer exists | Close the tab and reconnect from the session tree |
+
+## Next steps
+
+- [Window modes](window-modes.md) to choose one window or one window per session
+- [Send to several sessions](broadcast.md) to type into many tabs at once
+- [Sessions](sessions.md) to open and reconnect sessions

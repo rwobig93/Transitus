@@ -1,6 +1,6 @@
 # Quickstart: your first connection
 
-Audience: end users who have just installed Transitus and want to open a first session
+Audience: users
 
 This page takes you from the first start to a connected terminal, a file transfer, a remote desktop and a saved password, in a few minutes. Each step links to the full guide for that task
 
@@ -39,7 +39,7 @@ Every keyboard shortcut is listed in **View** > **Keyboard shortcuts**
 4. Double-click the session. A tab opens and asks for your user name
 5. If this is the first connection to that host, compare the host key it shows with the one the server's administrator gave you, then accept it. Answer the password or passphrase prompt
 
-Done when the status bar reads **Connected**. More: [Connect over SSH](sessions.md#quickstart-connect-over-ssh), [Host keys](sessions.md#host-keys)
+Done when the status bar reads **Connected**. More: [Connect over SSH](sessions.md#quickstart-connect-over-ssh), [Host keys](ssh-authentication.md#host-keys)
 
 ## 4. Connect without saving: the connect bar
 
@@ -87,7 +87,7 @@ Done when the connection signs in without a password prompt. More: [Credential v
 
 Done when the row reads `hello.lua - finished`. More: [Scripting](scripting.md), [Built-in scripts](builtin-scripts.md), [Command line and scheduled runs](cli-and-scheduler.md)
 
-## If something does not work
+## Troubleshooting
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |

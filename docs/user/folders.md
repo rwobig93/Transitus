@@ -1,6 +1,6 @@
 # Folders and the session tree
 
-Audience: end users who organise and find their saved sessions
+Audience: users
 
 The Sessions panel, docked on the left, shows your saved sessions in nested folders and at the root. The panel also has a search box; the [connect bar](sessions.md#connect-bar) in the toolbar opens a connection that is not saved
 
@@ -106,3 +106,9 @@ Each session and folder is one TOML file in the data folder: `sessions/<id>.toml
 | "No sessions yet. Create a session or folder to start." | The tree is empty | Choose **New session** or **New folder** |
 | "The session store is not available" | The data folder cannot be opened | Check permissions on the data folder |
 | "N files could not be read and are not shown" | Hand-edited or damaged session files | Fix or remove the named files; backups are in the `.backups` folder |
+
+## Next steps
+
+- [Sessions](sessions.md) to create and edit a session
+- [Profiles](profiles.md#protocol-profiles) to set defaults for a whole protocol
+- [Import and export](import-export.md) to bring sessions in or back them up

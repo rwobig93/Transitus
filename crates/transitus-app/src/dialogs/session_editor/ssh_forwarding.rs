@@ -25,18 +25,18 @@ use transitus_core::profiles::protocol::FieldSource;
 use super::Message;
 use super::fields::{Choice, FieldView, ROW_GAP, UnitState, check_line, choice_list, note};
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
-use super::general::credential_options;
+use super::general::credential_choices;
 use super::inherit::Inherited;
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
 use super::store::EditorContext;
 use super::unit::{Unit, UnitRows};
+use crate::session_lock::CredentialName;
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
 use crate::widgets::ui::{ButtonKind, SectionHeader};
 
-/// The most forwards one session may carry.
-pub const MAX_FORWARDS: usize = 32;
+pub use crate::session::forwards::MAX_FORWARDS;
 
 /// The kinds of port forward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,7 +102,7 @@ pub struct ForwardRow {
 }
 
 impl ForwardRow {
-    fn new(kind: ForwardKind) -> Self {
+    pub fn new(kind: ForwardKind) -> Self {
         Self {
             kind,
             bind_addr: kind.default_bind().to_owned(),
@@ -180,7 +180,7 @@ impl ForwardRow {
     }
 
     /// The forward to store, or the first thing wrong with the row.
-    fn spec(&self) -> Result<PortForwardSpec, ForwardProblem> {
+    pub fn spec(&self) -> Result<PortForwardSpec, ForwardProblem> {
         let bind_port = match self.bind_port.trim() {
             "" => 0,
             text => text.parse().map_err(|_| ForwardProblem::BindPort)?,
@@ -221,6 +221,28 @@ impl ForwardRow {
             return Err(ForwardProblem::NeedsAllow);
         }
         Ok(spec)
+    }
+
+    /// The forward to start, or the first thing wrong with the row; `loopback_only` is the
+    /// administrator's ban on listening beyond this machine.
+    pub fn check(&self, loopback_only: bool) -> Result<PortForwardSpec, ForwardProblem> {
+        if loopback_only && self.exposed() {
+            return Err(ForwardProblem::NonLoopbackForbidden);
+        }
+        self.spec()
+    }
+
+    pub fn apply(&mut self, edit: RowEdit) {
+        match edit {
+            RowEdit::Kind(kind) => self.set_kind(kind),
+            RowEdit::BindAddr(value) => self.bind_addr = value,
+            RowEdit::BindPort(value) => self.bind_port = value,
+            RowEdit::TargetHost(value) => self.target_host = value,
+            RowEdit::TargetPort(value) => self.target_port = value,
+            RowEdit::AllowNonLoopback(on) => self.allow_non_loopback = on,
+            RowEdit::SocksAuth(on) => self.socks_auth = on,
+            RowEdit::SocksCredential(credential) => self.credential = credential,
+        }
     }
 
     fn set_kind(&mut self, kind: ForwardKind) {
@@ -402,16 +424,7 @@ impl ForwardingForm {
             }
             ForwardingEdit::Row(index, edit) => {
                 if let Some(row) = self.forwards.as_mut().and_then(|rows| rows.get_mut(index)) {
-                    match edit {
-                        RowEdit::Kind(kind) => row.set_kind(kind),
-                        RowEdit::BindAddr(value) => row.bind_addr = value,
-                        RowEdit::BindPort(value) => row.bind_port = value,
-                        RowEdit::TargetHost(value) => row.target_host = value,
-                        RowEdit::TargetPort(value) => row.target_port = value,
-                        RowEdit::AllowNonLoopback(on) => row.allow_non_loopback = on,
-                        RowEdit::SocksAuth(on) => row.socks_auth = on,
-                        RowEdit::SocksCredential(credential) => row.credential = credential,
-                    }
+                    row.apply(edit);
                 }
             }
             ForwardingEdit::Override(inherited) => {
@@ -455,8 +468,7 @@ impl ForwardingForm {
         let mut errors = Vec::new();
         let mut accepted: Vec<PortForwardSpec> = Vec::new();
         for (row, draft) in self.rows().iter().enumerate() {
-            let problem = match draft.spec() {
-                _ if loopback_only && draft.exposed() => Some(ForwardProblem::NonLoopbackForbidden),
+            let problem = match draft.check(loopback_only) {
                 Err(problem) => Some(problem),
                 Ok(spec) if accepted.iter().any(|earlier| collide(earlier, &spec)) => {
                     Some(ForwardProblem::Duplicate)
@@ -520,6 +532,16 @@ impl ForwardingForm {
 
 fn message(edit: ForwardingEdit) -> Message {
     Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Forwarding(edit))))
+}
+
+/// The edit of a forward row that `message` (a message of [`forward_view`]) carries.
+pub fn row_edit_of(message: Message) -> Option<RowEdit> {
+    match message {
+        Message::Edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Forwarding(
+            ForwardingEdit::Row(_, edit),
+        )))) => Some(edit),
+        _ => None,
+    }
 }
 
 /// `inherited`, or `value` from the built-in baseline for a form that resolves no SSH extras.
@@ -656,7 +678,13 @@ fn forwards_view<'a>(
                 _ => None,
             })
             .collect();
-        list = list.push(forward_view(index, context, draft, &problems));
+        list = list.push(forward_view(
+            index,
+            &context.credentials,
+            draft,
+            &problems,
+            true,
+        ));
     }
     let add = ButtonKind::Secondary
         .button(strings::EDITOR_FORWARD_ADD)
@@ -668,11 +696,24 @@ fn forwards_view<'a>(
     list.push(footer).into()
 }
 
-fn forward_view<'a>(
-    index: usize,
-    context: &EditorContext,
+/// A forward row to fill in outside a session form (the live forwards window): the same fields
+/// and messages as the session editor's rows, without the button that drops the row.
+pub fn forward_row_view<'a>(
+    credentials: &[CredentialName],
     draft: &ForwardRow,
     problems: &[ForwardProblem],
+) -> Element<'a, Option<RowEdit>> {
+    forward_view(0, credentials, draft, problems, false).map(row_edit_of)
+}
+
+/// One forward row as a card of fields. `removable` adds the button that drops the row from the
+/// list; the live forwards window edits a single row that is not part of a list.
+pub fn forward_view<'a>(
+    index: usize,
+    credentials: &[CredentialName],
+    draft: &ForwardRow,
+    problems: &[ForwardProblem],
+    removable: bool,
 ) -> Element<'a, Message> {
     let edit = move |edit: RowEdit| message(ForwardingEdit::Row(index, edit));
     let kind = draft.kind;
@@ -745,7 +786,7 @@ fn forward_view<'a>(
             block = block
                 .push(text(strings::EDITOR_FORWARD_SOCKS_CREDENTIAL).size(12))
                 .push(choice_list(
-                    credential_options(context, draft.credential),
+                    credential_choices(credentials, draft.credential),
                     Some(&draft.credential),
                     move |value| edit(RowEdit::SocksCredential(value)),
                 ))
@@ -759,11 +800,13 @@ fn forward_view<'a>(
                 .style(text::danger),
         );
     }
-    block = block.push(
-        ButtonKind::Secondary
-            .button(strings::EDITOR_FORWARD_REMOVE)
-            .on_press(message(ForwardingEdit::Remove(index))),
-    );
+    if removable {
+        block = block.push(
+            ButtonKind::Secondary
+                .button(strings::EDITOR_FORWARD_REMOVE)
+                .on_press(message(ForwardingEdit::Remove(index))),
+        );
+    }
     container(block)
         .padding(8)
         .width(Length::Fill)

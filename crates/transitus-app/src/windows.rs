@@ -145,6 +145,9 @@ pub enum WindowRole {
     /// The standing warnings of one session, in a window of its own (`session_warnings`); one per
     /// tab. The OS or the title bar closes it directly.
     SessionWarnings,
+    /// The forwards of one connected SSH session, to add and stop (`dialogs::live_forwards`); one
+    /// per tab. The OS or the title bar closes it directly.
+    LiveForwards,
     /// The session log file name formats and tokens (`dialogs::log_format_help`); at most one is
     /// open. The OS or the title bar closes it directly.
     LogFormatHelp,
@@ -180,6 +183,7 @@ impl WindowRole {
             Self::ScriptProperties => Some(ChildKind::ScriptProperties),
             Self::ScriptRun => Some(ChildKind::ScriptRun),
             Self::SessionWarnings => Some(ChildKind::SessionWarnings),
+            Self::LiveForwards => Some(ChildKind::LiveForwards),
             Self::LogFormatHelp => Some(ChildKind::LogFormatHelp),
             Self::Keymaps => Some(ChildKind::Keymaps),
             Self::SendOptions => Some(ChildKind::SendOptions),
@@ -1500,6 +1504,7 @@ mod tests {
             WindowRole::ScriptProperties,
             WindowRole::ScriptRun,
             WindowRole::SessionWarnings,
+            WindowRole::LiveForwards,
             WindowRole::LogFormatHelp,
             WindowRole::Keymaps,
             WindowRole::SendOptions,

@@ -37,6 +37,14 @@ Saving is blocked while a row has a problem, and the message appears under that 
 - Every warning stays in the warnings pill until the tab is closed
 - Disconnecting stops every forward and closes its listeners. **Reconnect** starts them again on the new connection
 
+## Changing forwards while connected
+
+Open **Details** in the status bar of a connected SSH tab and choose **Forwards...**. The window lists the running forwards, each with a **Stop** button, and has a form to add one with the same fields as the session dialog: kind, listen address and port, destination, **Allow connections from other machines** and the SOCKS login credential. Enter adds the forward and Escape closes the window
+
+- A change applies to the current connection only and is not saved to the session. **Reconnect** starts the saved forwards again, and a forward you added or stopped here is back to what the session stores
+- A forward you add follows the same rules as a saved one: the administrator policy can forbid port forwarding or listening beyond loopback, a SOCKS login is read from the vault without asking, and a session carries at most 32 forwards. The window shows the lock and turns **Add forward** off when the policy forbids forwarding, and shows the reason under the form when a forward cannot start
+- The window closes when the tab disconnects or is closed
+
 ## How forwards behave
 
 - **Loopback by default.** Local and dynamic forwards listen on `127.0.0.1` unless the row says otherwise. Listening on other addresses needs **Allow connections from other machines** on that row and is refused when the administrator policy forbids it. When it is allowed, the session shows a warning that the forward is reachable from other machines
@@ -57,7 +65,3 @@ A dynamic forward with **Require a SOCKS user name and password** asks the progr
 - The forward does not start, and the status bar warns with the reason, when no credential is chosen, the vault is locked, the entry was deleted, is not a Password entry or has no username. Unlock the vault and reconnect to start it. The other forwards of the session start as usual
 - A forward that requires a login is never started open
 - The vault asks before deleting an entry that a forward uses, see [the credential manager](vault.md#manage-credentials)
-
-## Limits
-
-- There is no panel to add or remove forwards while a session is connected

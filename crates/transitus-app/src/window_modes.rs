@@ -1142,6 +1142,7 @@ impl WindowModes {
             | WindowRole::ScriptProperties
             | WindowRole::ScriptRun
             | WindowRole::SessionWarnings
+            | WindowRole::LiveForwards
             | WindowRole::LogFormatHelp
             | WindowRole::Keymaps
             | WindowRole::SendOptions => {
@@ -1259,7 +1260,9 @@ impl WindowModes {
                 strings::secondary_window_title(None)
             }
             // The app titles it from the tab it shows (`App::title`).
-            Some(WindowRole::SessionWarnings) => strings::secondary_window_title(None),
+            Some(WindowRole::SessionWarnings | WindowRole::LiveForwards) => {
+                strings::secondary_window_title(None)
+            }
             Some(WindowRole::Update) => strings::update_window_title(),
             Some(WindowRole::LogFormatHelp) => strings::log_format_help_window_title(),
             Some(WindowRole::Keymaps) => strings::keymaps_window_title(),

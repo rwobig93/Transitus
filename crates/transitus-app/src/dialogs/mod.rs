@@ -47,6 +47,7 @@ pub mod folder_picker;
 pub mod home;
 pub mod keymaps;
 pub mod keys;
+pub mod live_forwards;
 pub mod log_format_help;
 pub mod paste_review;
 pub mod popup;

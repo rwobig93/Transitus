@@ -95,6 +95,7 @@ use crate::chrome_keys::{self, Chord};
 use crate::dialogs::close_held::{self, PendingClose};
 use crate::dialogs::folder_picker::{self, FolderPicker};
 use crate::dialogs::keymaps::{self, KeymapsWindow};
+use crate::dialogs::live_forwards::{self, LiveForwardWindows};
 use crate::dialogs::log_format_help::{self, LogFormatHelp};
 use crate::dialogs::paste_review::{self, Answer, PasteReviews};
 use crate::dialogs::profile_editors::send_options::{self, SendOptions};
@@ -260,6 +261,10 @@ pub enum Message {
     OpenSessionWarnings(TabId),
     /// The content of a session warnings window.
     SessionWarnings(window::Id, session_warnings::Message),
+    /// Opens the forwards window of a connected SSH tab, or brings the open one forward.
+    OpenLiveForwards(TabId),
+    /// The content of a live forwards window.
+    LiveForwards(window::Id, live_forwards::Message),
     /// The content of the session log file name help window.
     LogFormatHelp(window::Id, log_format_help::Message),
     /// The View menu entry: opens the keyboard shortcuts window, or closes it when it is open.
@@ -331,6 +336,7 @@ pub struct App {
     script_windows: ScriptWindows,
     /// The session warnings windows, one per tab.
     session_warning_windows: SessionWarningWindows,
+    live_forward_windows: LiveForwardWindows,
     /// The "move to folder" picker, a modal over the main window while a move waits for its
     /// answer.
     folder_picker: Option<MovePicker>,
@@ -648,6 +654,7 @@ impl App {
             failure_details: FailureDetails::default(),
             script_windows: ScriptWindows::default(),
             session_warning_windows: SessionWarningWindows::default(),
+            live_forward_windows: LiveForwardWindows::default(),
             folder_picker: None,
             file_picker: NativePicker::shared(),
             sftp: SftpHost::default(),
@@ -709,6 +716,7 @@ impl App {
             self.sync_theme_editor_window(),
             self.sync_update_window(),
             self.sync_session_warning_windows(),
+            self.sync_live_forward_windows(),
             self.sync_paste_reviews(),
             self.sync_modal_keyboard(),
         ])
@@ -1307,6 +1315,13 @@ impl App {
                     return self.windows.close_window(window).map(Message::Windows);
                 }
                 return Task::none();
+            }
+            Message::OpenLiveForwards(tab) => {
+                self.session_details = None;
+                return self.open_live_forwards(tab);
+            }
+            Message::LiveForwards(window, message) => {
+                return self.update_live_forwards(window, message);
             }
             Message::LogFormatHelp(_, log_format_help::Message::Copy(format)) => {
                 return iced::clipboard::write(format);
@@ -2217,6 +2232,8 @@ impl App {
         });
         self.session_warning_windows
             .retain_open(|window| windows.role(window) == Some(WindowRole::SessionWarnings));
+        self.live_forward_windows
+            .retain_open(|window| windows.role(window) == Some(WindowRole::LiveForwards));
         // The toolbar holds the keyboard like a focused panel does.
         self.windows
             .set_panel_focus(self.panels.holds_keyboard() || self.toolbar_has_focus());
@@ -2668,6 +2685,25 @@ impl App {
                     .map(move |message| Message::SessionWarnings(window, message));
                 ChildWindows::frame(slim, shown)
             }
+            // Empty while closing; the window's own keys keep Tab inside it.
+            Some(WindowRole::LiveForwards) => {
+                let credentials = self.session_lock.credential_names();
+                let active = self
+                    .live_forward_windows
+                    .tab(window)
+                    .map(|tab| self.sessions.forwards(tab))
+                    .unwrap_or_default();
+                let context = live_forwards::Context {
+                    active: &active,
+                    gate: self.settings.effective().ssh_forwarding_gate,
+                    credentials: &credentials,
+                };
+                let shown = self
+                    .live_forward_windows
+                    .view(window, &context)
+                    .map(move |message| Message::LiveForwards(window, message));
+                ChildWindows::frame(slim, shown)
+            }
             // The window's own keys keep Tab inside it.
             Some(WindowRole::LogFormatHelp) => {
                 let help = LogFormatHelp::view()
@@ -2996,6 +3032,14 @@ impl App {
                     || self.windows.title(window),
                     |tab| strings::session_warnings_window_title(tab.title()),
                 ),
+            Some(WindowRole::LiveForwards) => self
+                .live_forward_windows
+                .tab(window)
+                .and_then(|tab| self.find_tab(tab))
+                .map_or_else(
+                    || self.windows.title(window),
+                    |tab| strings::live_forwards_window_title(tab.title()),
+                ),
             _ => self.windows.title(window),
         }
     }
@@ -3215,19 +3259,25 @@ impl App {
         window: window::Id,
         base: Element<'a, Message>,
     ) -> Element<'a, Message> {
-        let Some(details) = self
-            .session_details_in(window)
-            .and_then(|tab| self.session_details_of(tab))
-        else {
+        let Some(tab) = self.session_details_in(window) else {
             return base;
         };
-        let popup = popup::Popup::new(
+        let Some(details) = self.session_details_of(tab) else {
+            return base;
+        };
+        let mut popup = popup::Popup::new(
             status_bar::DETAILS_POPUP,
             strings::SESSION_DETAILS_TITLE,
             Message::CloseSessionDetails,
         )
-        .body(details.view())
-        .button(
+        .body(details.view());
+        if self.sessions.is_connected(tab) && self.sessions.forward_control(tab).is_some() {
+            popup = popup.button(popup::PopupButton::new(
+                strings::SESSION_DETAILS_OPEN_FORWARDS,
+                Message::OpenLiveForwards(tab),
+            ));
+        }
+        let popup = popup.button(
             popup::PopupButton::new(strings::SESSION_DETAILS_CLOSE, Message::CloseSessionDetails)
                 .safe(),
         );
@@ -3632,6 +3682,107 @@ impl App {
             .windows()
             .filter(|&(_, tab)| {
                 self.windows.find_tab(tab).is_none() || self.session_warnings_of(tab).is_empty()
+            })
+            .map(|(window, _)| window)
+            .collect();
+        Task::batch(
+            gone.into_iter()
+                .map(|window| self.windows.close_window(window).map(Message::Windows)),
+        )
+    }
+
+    /// The live forwards window of `tab`, unless it is closing.
+    fn live_forwards_window(&self, tab: TabId) -> Option<window::Id> {
+        let registry = self.windows.registry();
+        self.live_forward_windows.windows_for(tab).find(|&id| {
+            registry
+                .info(id)
+                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
+        })
+    }
+
+    /// Opens the forwards window of `tab`, or brings it forward when one is open; only a tab
+    /// whose SSH connection is up has one.
+    fn open_live_forwards(&mut self, tab: TabId) -> Task<Message> {
+        if let Some(window) = self.live_forwards_window(tab) {
+            return self.windows.focus_window(window).map(Message::Windows);
+        }
+        if !self.sessions.is_connected(tab) || self.sessions.forward_control(tab).is_none() {
+            return Task::none();
+        }
+        let (window, open) = self.open_child(ChildKind::LiveForwards);
+        self.live_forward_windows.open(window, tab);
+        open
+    }
+
+    /// Carries out what a forwards window asks for; the session answers later and the answer
+    /// goes back to the window.
+    fn update_live_forwards(
+        &mut self,
+        window: window::Id,
+        message: live_forwards::Message,
+    ) -> Task<Message> {
+        let gate = self.settings.effective().ssh_forwarding_gate;
+        let Some(shown) = self.live_forward_windows.get_mut(window) else {
+            return Task::none();
+        };
+        let tab = shown.tab();
+        let reply = move |message| Message::LiveForwards(window, message);
+        match shown.update(message, gate) {
+            live_forwards::Action::None => Task::none(),
+            live_forwards::Action::Close => self.windows.close_window(window).map(Message::Windows),
+            live_forwards::Action::Add(spec) => match self.sessions.add_forward(tab, spec) {
+                Ok(answer) => Task::perform(
+                    async move {
+                        answer
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err(strings::SESSION_FORWARD_NOT_CONNECTED.to_owned())
+                            })
+                            .map(drop)
+                    },
+                    move |result| reply(live_forwards::Message::Added(result)),
+                ),
+                Err(error) => {
+                    self.live_forward_result(window, live_forwards::Message::Added(Err(error)))
+                }
+            },
+            live_forwards::Action::Stop(key) => match self.sessions.remove_forward(tab, key) {
+                Ok(answer) => Task::perform(
+                    async move {
+                        answer.await.unwrap_or_else(|_| {
+                            Err(strings::SESSION_FORWARD_NOT_CONNECTED.to_owned())
+                        })
+                    },
+                    move |result| reply(live_forwards::Message::Stopped(result)),
+                ),
+                Err(error) => {
+                    self.live_forward_result(window, live_forwards::Message::Stopped(Err(error)))
+                }
+            },
+        }
+    }
+
+    /// Hands the window an outcome that is already known.
+    fn live_forward_result(
+        &mut self,
+        window: window::Id,
+        message: live_forwards::Message,
+    ) -> Task<Message> {
+        let gate = self.settings.effective().ssh_forwarding_gate;
+        if let Some(shown) = self.live_forward_windows.get_mut(window) {
+            shown.update(message, gate);
+        }
+        Task::none()
+    }
+
+    /// Closes the forwards window of a tab that is gone or no longer connected.
+    fn sync_live_forward_windows(&mut self) -> Task<Message> {
+        let gone: Vec<window::Id> = self
+            .live_forward_windows
+            .windows()
+            .filter(|&(_, tab)| {
+                self.windows.find_tab(tab).is_none() || !self.sessions.is_connected(tab)
             })
             .map(|(window, _)| window)
             .collect();

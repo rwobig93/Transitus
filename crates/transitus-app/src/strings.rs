@@ -3714,6 +3714,19 @@ pub fn session_warnings_window_title(tab: &str) -> String {
     format!("Warnings - {tab}")
 }
 
+pub const LIVE_FORWARDS_TITLE: &str = "Forwards of this connection";
+pub const LIVE_FORWARDS_NOTE: &str =
+    "Changes apply to the current connection only and are not saved to the session";
+pub const LIVE_FORWARDS_NONE: &str = "No forwards are running";
+pub const LIVE_FORWARDS_STOP: &str = "Stop";
+pub const LIVE_FORWARDS_ADD_HEADING: &str = "Add a forward";
+pub const LIVE_FORWARDS_CLOSE: &str = "Close";
+pub const SESSION_DETAILS_OPEN_FORWARDS: &str = "Forwards...";
+
+pub fn live_forwards_window_title(tab: &str) -> String {
+    format!("Forwards - {tab}")
+}
+
 /// The server refused or failed the `sftp` subsystem; the session itself stays up.
 pub fn session_sftp_unavailable(reason: &str) -> String {
     format!("SFTP is not available on this server: {reason}")
@@ -4007,7 +4020,7 @@ pub fn knock_invalid(reason: &transitus_core::model::KnockError) -> String {
     format!("The port knock is not valid: {reason}")
 }
 
-const fn forwarding_denied(feature: ForwardingFeature) -> &'static str {
+pub const fn forwarding_denied(feature: ForwardingFeature) -> &'static str {
     match feature {
         ForwardingFeature::PortForwarding => "Port forwarding is turned off by your administrator",
         ForwardingFeature::AgentForwarding => {
@@ -5900,6 +5913,7 @@ pub const WINDOW_FAILURE_DETAIL: &str = "Failure details";
 pub const WINDOW_SCRIPT_PROPERTIES: &str = "Script properties";
 pub const WINDOW_SCRIPT_RUN: &str = "Script results";
 pub const WINDOW_SESSION_WARNINGS: &str = "Session warnings";
+pub const WINDOW_LIVE_FORWARDS: &str = "Forwards";
 pub const WINDOW_LOG_FORMAT_HELP: &str = "Log file name help";
 pub const WINDOW_KEYMAPS: &str = "Keyboard shortcuts";
 pub const WINDOW_SEND_OPTIONS: &str = "Send text options";

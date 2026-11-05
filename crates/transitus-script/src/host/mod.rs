@@ -63,7 +63,9 @@ pub use identity::ScriptIdentities;
 pub use library::{ImportError, ImportHooks, LibraryScript, ScriptLibrary};
 pub use limits::{Budget, Limits, Stop};
 pub use log::{FileLog, LogSink, LogStream, MemoryLog, RunLog};
-pub use params::{AskMode, ParamError, Parameters, Resolved, ResultWindow};
+pub use params::{
+    AppliedSettings, AskMode, ParamError, Parameters, Resolved, ResultWindow, StaleOverride,
+};
 pub use registry::{Dispatch, EngineRegistry, ExternalRun, ExternalRunner};
 pub use run::{RunOrigin, RunRequest, ScriptHost};
 pub use secrets::RunSecrets;

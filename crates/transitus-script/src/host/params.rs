@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde::de::value::{Error as DeError, MapAccessDeserializer, StrDeserializer};
 use serde::de::{self, Deserializer, IntoDeserializer, MapAccess, Visitor};
 use transitus_core::button_bar::HookArg;
+use transitus_core::model::{AskSetting, DefaultValue, ScriptEntry, ScriptResultWindow};
 
 use super::capabilities::{PARAMETERS_MARKER, marked_block};
 use crate::api::{ApiError, FormChoice, FormField, FormFieldType, FormValue};
@@ -31,6 +32,52 @@ pub enum ResultWindow {
     /// The result window opens only when the user asks for it.
     #[default]
     Never,
+}
+
+impl From<AskSetting> for AskMode {
+    fn from(setting: AskSetting) -> Self {
+        match setting {
+            AskSetting::Missing => Self::Missing,
+            AskSetting::Always => Self::Always,
+            AskSetting::Never => Self::Never,
+        }
+    }
+}
+
+impl From<ScriptResultWindow> for ResultWindow {
+    fn from(setting: ScriptResultWindow) -> Self {
+        match setting {
+            ScriptResultWindow::Auto => Self::Auto,
+            ScriptResultWindow::Never => Self::Never,
+        }
+    }
+}
+
+impl From<&DefaultValue> for FormValue {
+    fn from(value: &DefaultValue) -> Self {
+        match value {
+            DefaultValue::Bool(value) => Self::Bool(*value),
+            DefaultValue::Integer(value) => Self::Integer(*value),
+            DefaultValue::Float(value) => Self::Number(*value),
+            DefaultValue::Text(value) => Self::Text(value.clone()),
+            DefaultValue::List(values) => Self::List(values.clone()),
+        }
+    }
+}
+
+/// A user default that was not applied, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaleOverride {
+    pub name: String,
+    pub reason: String,
+}
+
+/// Parameters with the user's settings for the script applied.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppliedSettings {
+    pub parameters: Parameters,
+    /// Defaults dropped because the declaration no longer accepts them.
+    pub stale: Vec<StaleOverride>,
 }
 
 enum RawChoice {
@@ -247,6 +294,67 @@ impl Parameters {
     /// The parameter names, in declaration order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.fields.iter().map(|field| field.name.as_str())
+    }
+
+    /// The names of the secret parameters, in declaration order.
+    pub fn secret_names(&self) -> impl Iterator<Item = &str> {
+        self.fields
+            .iter()
+            .filter(|field| field.field_type == FormFieldType::Secret)
+            .map(|field| field.name.as_str())
+    }
+
+    /// The declaration of the parameter `name`.
+    pub fn field(&self, name: &str) -> Option<&FormField> {
+        self.fields.iter().find(|field| field.name == name)
+    }
+
+    /// These parameters with the user's choices in `entry` applied: `ask` and `result_window`
+    /// where set, and each chosen default in place of the declared one. A default that does not
+    /// fit its declaration (the parameter is gone, is a secret, or the value fails the checks of
+    /// [`FormField::check_answer`]) is left out and listed in [`AppliedSettings::stale`], so a
+    /// script edit never makes the script unrunnable. A user default ranks below `--arg`, button
+    /// arguments and form answers, as the declared default does.
+    pub fn with_settings(&self, entry: &ScriptEntry) -> AppliedSettings {
+        let mut applied = self.clone();
+        let mut stale = Vec::new();
+        if let Some(ask) = entry.ask {
+            applied.ask = ask.into();
+        }
+        if let Some(result_window) = entry.result_window {
+            applied.result_window = result_window.into();
+        }
+        for chosen in &entry.parameters {
+            let Some(default) = &chosen.default else {
+                continue;
+            };
+            let name = chosen.name.clone();
+            let Some(field) = applied.fields.iter_mut().find(|field| field.name == name) else {
+                stale.push(StaleOverride {
+                    name,
+                    reason: "the script no longer declares this parameter".to_owned(),
+                });
+                continue;
+            };
+            if field.field_type == FormFieldType::Secret {
+                stale.push(StaleOverride {
+                    name,
+                    reason: "a secret parameter takes no default".to_owned(),
+                });
+                continue;
+            }
+            match field.check_answer(&FormValue::from(default)) {
+                Ok(value) => field.default = Some(value),
+                Err(err) => stale.push(StaleOverride {
+                    name,
+                    reason: err.message,
+                }),
+            }
+        }
+        AppliedSettings {
+            parameters: applied,
+            stale,
+        }
     }
 
     /// The declarations as form fields, in declaration order.
@@ -1039,6 +1147,189 @@ default = ["a", "c"]
                 HookArg::new(name, "v").is_ok(),
                 "`{name}` differs from a button argument name"
             );
+        }
+    }
+
+    mod settings {
+        use super::*;
+        use transitus_core::model::ParamOverride;
+
+        const DECLARED: &str = r#"
+[[parameter]]
+name = "folder"
+type = "string"
+required = true
+pattern = "^/"
+max_length = 8
+[[parameter]]
+name = "count"
+type = "integer"
+default = 3
+min = 1
+max = 9
+[[parameter]]
+name = "mode"
+type = "choice"
+choices = ["fast", "safe"]
+default = "safe"
+[[parameter]]
+name = "token"
+type = "secret"
+"#;
+
+        fn entry(name: &str, default: DefaultValue) -> ScriptEntry {
+            ScriptEntry {
+                parameters: vec![ParamOverride {
+                    name: name.into(),
+                    default: Some(default),
+                    secret: None,
+                }],
+                ..ScriptEntry::default()
+            }
+        }
+
+        fn text(value: &str) -> DefaultValue {
+            DefaultValue::Text(value.into())
+        }
+
+        fn stale_names(applied: &AppliedSettings) -> Vec<&str> {
+            applied.stale.iter().map(|s| s.name.as_str()).collect()
+        }
+
+        #[test]
+        fn a_user_default_replaces_the_declared_one_below_arguments_and_answers() {
+            let declared = params(DECLARED);
+            let applied = declared.with_settings(&entry("count", DefaultValue::Integer(7)));
+            assert!(applied.stale.is_empty());
+            let effective = applied.parameters;
+
+            let none = BTreeMap::new();
+            let args = |resolved: Resolved| resolved.args.get("count").cloned();
+            let base = map(&[("folder", "/x")]);
+            assert_eq!(
+                args(effective.resolve(&base, None).unwrap()).as_deref(),
+                Some("7")
+            );
+            assert_eq!(
+                args(declared.resolve(&base, None).unwrap()).as_deref(),
+                Some("3")
+            );
+
+            let provided = map(&[("folder", "/x"), ("count", "5")]);
+            assert_eq!(
+                args(effective.resolve(&provided, None).unwrap()).as_deref(),
+                Some("5")
+            );
+
+            let answers = BTreeMap::from([
+                ("folder".to_owned(), FormValue::Text("/x".into())),
+                ("count".to_owned(), FormValue::Integer(2)),
+            ]);
+            assert_eq!(
+                args(effective.resolve(&none, Some(&answers)).unwrap()).as_deref(),
+                Some("2")
+            );
+        }
+
+        #[test]
+        fn a_default_the_declaration_refuses_is_stale_and_the_declared_default_stays() {
+            let declared = params(DECLARED);
+            let refused = [
+                ("count", DefaultValue::Integer(10)),
+                ("count", DefaultValue::Integer(0)),
+                ("count", text("3")),
+                ("mode", text("slow")),
+                ("folder", text("no-slash")),
+                ("folder", text("/too-long-for-it")),
+                ("ghost", text("x")),
+                ("token", text("hunter2")),
+            ];
+            for (name, value) in refused {
+                let applied = declared.with_settings(&entry(name, value.clone()));
+                assert_eq!(stale_names(&applied), [name], "{name} {value:?}");
+                assert_eq!(applied.parameters, declared, "{name} {value:?}");
+            }
+        }
+
+        #[test]
+        fn a_float_default_fits_a_number_and_an_integer_field() {
+            let declared = params(
+                "[[parameter]]\nname = \"ratio\"\ntype = \"number\"\n\
+                 [[parameter]]\nname = \"n\"\ntype = \"integer\"\n",
+            );
+            let applied = declared.with_settings(&entry("ratio", DefaultValue::Integer(2)));
+            assert!(applied.stale.is_empty());
+            assert_eq!(
+                applied.parameters.field("ratio").unwrap().default,
+                Some(FormValue::Number(2.0))
+            );
+            let applied = declared.with_settings(&entry("n", DefaultValue::Float(2.5)));
+            assert_eq!(stale_names(&applied), ["n"]);
+        }
+
+        #[test]
+        fn a_user_default_satisfies_a_required_parameter_for_needs_form() {
+            let declared = params(
+                "ask = \"missing\"\n[[parameter]]\nname = \"folder\"\ntype = \"string\"\nrequired = true\n",
+            );
+            let none = BTreeMap::new();
+            assert!(declared.needs_form(&none));
+
+            let applied = declared.with_settings(&entry("folder", text("/srv")));
+            assert!(!applied.parameters.needs_form(&none));
+            let resolved = applied.parameters.resolve(&none, None).unwrap();
+            assert!(resolved.missing.is_empty());
+            assert_eq!(resolved.args["folder"], "/srv");
+
+            let stale = declared.with_settings(&entry("folder", text("")));
+            assert_eq!(stale_names(&stale), ["folder"]);
+            assert!(stale.parameters.needs_form(&none));
+        }
+
+        #[test]
+        fn ask_and_result_window_overrides_apply() {
+            let declared = params(DECLARED);
+            assert_eq!(declared.ask(), AskMode::Missing);
+            assert_eq!(declared.result_window(), ResultWindow::Never);
+
+            let applied = declared.with_settings(&ScriptEntry {
+                ask: Some(AskSetting::Always),
+                result_window: Some(ScriptResultWindow::Auto),
+                ..ScriptEntry::default()
+            });
+            assert_eq!(applied.parameters.ask(), AskMode::Always);
+            assert_eq!(applied.parameters.result_window(), ResultWindow::Auto);
+            assert!(applied.parameters.needs_form(&BTreeMap::new()));
+        }
+
+        #[test]
+        fn a_required_parameter_without_a_value_still_fails_under_ask_never() {
+            let declared =
+                params("[[parameter]]\nname = \"folder\"\ntype = \"string\"\nrequired = true\n");
+            let applied = declared.with_settings(&ScriptEntry {
+                ask: Some(AskSetting::Never),
+                ..ScriptEntry::default()
+            });
+            assert!(matches!(
+                applied.parameters.resolve(&BTreeMap::new(), None),
+                Err(ParamError::Missing { .. })
+            ));
+        }
+
+        #[test]
+        fn an_empty_entry_changes_nothing() {
+            let declared = params(DECLARED);
+            let applied = declared.with_settings(&ScriptEntry::default());
+            assert_eq!(applied.parameters, declared);
+            assert!(applied.stale.is_empty());
+        }
+
+        #[test]
+        fn field_and_secret_names_describe_the_declarations() {
+            let declared = params(DECLARED);
+            assert_eq!(declared.secret_names().collect::<Vec<_>>(), ["token"]);
+            assert_eq!(declared.field("count").unwrap().name, "count");
+            assert!(declared.field("ghost").is_none());
         }
     }
 }

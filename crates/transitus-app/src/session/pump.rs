@@ -37,6 +37,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
+use transitus_proto::attempts::Attempt;
 use transitus_proto::lifecycle::{ConnectionLifecycle, TaskProbe};
 use transitus_proto::transport::{TransportEvent, TransportState};
 use transitus_ssh::events::SshEvent;
@@ -300,14 +301,16 @@ impl Pump {
         let (resize_tx, resize_rx) = watch::channel(None);
         let task_probe = lifecycle.task_probe();
         let data = lifecycle.take_data_rx();
-        // The lifecycle is already running and may have changed state before this
-        // subscription: the state read after subscribing is sent first, so nothing is missed.
+        // The lifecycle is already running and may have changed state or begun an attempt before
+        // this subscription: what is read after subscribing is sent first, so nothing is missed.
         let events = lifecycle.subscribe_events();
         let initial = lifecycle.state();
+        let attempt = lifecycle.attempt();
         let lifecycle = Arc::new(lifecycle);
 
         let output = OutputTask {
             initial: Some(initial),
+            attempt,
             data,
             events: Some(events),
             ssh: ssh_events,
@@ -377,6 +380,8 @@ impl Drop for Pump {
 struct OutputTask {
     /// The lifecycle state when the pump subscribed, sent before any event.
     initial: Option<TransportState>,
+    /// The attempt of the first connect when the pump subscribed, sent before the state.
+    attempt: Option<Attempt>,
     data: Option<mpsc::Receiver<Vec<u8>>>,
     events: Option<broadcast::Receiver<TransportEvent>>,
     ssh: Option<broadcast::Receiver<SshEvent>>,
@@ -425,6 +430,13 @@ impl OutputTask {
     /// Forwards everything until the data channel closes (true) or the pump is cancelled or
     /// the UI is gone (false).
     async fn run_until_ended(&mut self) -> bool {
+        if let Some(attempt) = self.attempt.take()
+            && !self
+                .send(PumpEvent::Transport(TransportEvent::Attempt(attempt)))
+                .await
+        {
+            return false;
+        }
         if let Some(state) = self.initial.take()
             && !self
                 .send(PumpEvent::Transport(TransportEvent::StateChanged(state)))

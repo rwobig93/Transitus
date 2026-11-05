@@ -293,6 +293,8 @@ impl SessionConnection {
     pub fn on_event(&mut self, event: &TransportEvent) -> bool {
         match event {
             TransportEvent::StateChanged(state) => self.on_state(*state),
+            // The pump sends the attempt it read on subscribing, which the events may repeat.
+            TransportEvent::Attempt(attempt) if self.attempt == Some(*attempt) => false,
             TransportEvent::Attempt(attempt) => {
                 self.attempt = Some(*attempt);
                 self.signing_in = None;
@@ -1102,6 +1104,30 @@ mod tests {
             "back to the attempt's limit"
         );
         assert_eq!(clock.stage(), ConnectStage::Attempt { attempt: 3, of: 3 });
+    }
+
+    #[test]
+    fn an_attempt_received_again_keeps_its_clock_and_the_sign_in() {
+        let t0 = Instant::now();
+        let secs = Duration::from_secs;
+        let mut c = SessionConnection::new().with_timeout(Some(secs(10)));
+        c.on_event(&attempt(1));
+        c.sync_clock(t0, false);
+
+        c.on_event(&attempt(1));
+        assert!(!c.sync_clock(t0 + secs(2), false), "the same clock");
+        assert_eq!(
+            c.clock().map(|clock| clock.label(t0 + secs(3))).as_deref(),
+            Some("Attempt 1 of 3 - 3.0s / 10s")
+        );
+
+        c.signing_in(secs(20));
+        c.on_event(&attempt(1));
+        c.sync_clock(t0 + secs(4), false);
+        assert_eq!(
+            c.clock().map(|clock| clock.stage()),
+            Some(ConnectStage::SigningIn)
+        );
     }
 
     #[test]

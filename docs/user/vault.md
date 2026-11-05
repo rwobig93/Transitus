@@ -1,6 +1,6 @@
 # Credential vault
 
-Audience: end users who want to create a vault, keep passwords and keys in it, and know how it protects them
+Audience: users
 
 The vault is Transitus's encrypted store for passwords, SSH private keys with their passphrases, and references to key files. Sessions never hold a secret: a session only stores the id of a vault entry, and the secret is read when a connection needs it
 
@@ -28,7 +28,7 @@ The manager opens in a window of its own, centered over the main window and open
 
 | Action | What it does |
 | --- | --- |
-| **New** | Adds an entry. Give it a name, optionally the **Username** to sign in with, and choose its kind: **Password**, **SSH key** or **Key file reference**. A session using the entry signs in with its username: SSH skips the user name prompt, RDP connects without a connect dialog (the dialog opens, filled in, only when the credential has no password) and VNC uses it when the session has no username of its own (see [User name](sessions.md#user-name)). A name typed at connect is never saved to the entry |
+| **New** | Adds an entry. Give it a name, optionally the **Username** to sign in with, and choose its kind: **Password**, **SSH key** or **Key file reference**. A session using the entry signs in with its username: SSH skips the user name prompt, RDP connects without a connect dialog (the dialog opens, filled in, only when the credential has no password) and VNC uses it when the session has no username of its own (see [User name](ssh-authentication.md#user-name)). A name typed at connect is never saved to the entry |
 | **Edit** | Changes the selected entry's name, username or secret. Empty the **Username** field to remove the username. The stored secret is never shown: leave a secret field empty to keep it, or type a new one to replace it |
 | **Rename** | Changes only the name |
 | **Delete** | Asks first, naming the entry and what still uses it: saved sessions (as their credential, their proxy's or the SOCKS login of one of their dynamic forwards), protocol profiles (as their credential, hop or forward credential), the default proxy, the administrator's proxy, button bars (`{vault:...}` or `{vault-user:...}` in a button) and library scripts (a `vault` permission). A place Transitus could not read is named as not checked, never counted as unused. Those keep pointing at the entry and no longer find it. Deleting removes the entry's temporary files, its backups and then its file, so a failed delete leaves the entry in the list to try again |
@@ -89,7 +89,7 @@ A wrong password shows `Wrong password` with the number of failed attempts. Ther
 
 When a connection needs a stored credential while the vault is locked, the dialog opens first. In this dialog the button that leaves the vault locked reads **Enter credentials instead** (Escape does the same): the vault stays locked and the connection asks for its own login, which is used for that connection only:
 
-- An SSH session asks when it reads the credential: when it connects, when it reconnects and for a jump host that uses a stored credential. After **Unlock** it signs in with the stored credential, which also decides the sign-in method (see [Authentication](sessions.md#authentication)); after **Enter credentials instead** it signs in as if no credential were chosen, with the session's **Authentication** method first, and asks for the password when it needs one
+- An SSH session asks when it reads the credential: when it connects, when it reconnects and for a jump host that uses a stored credential. After **Unlock** it signs in with the stored credential, which also decides the sign-in method (see [Authentication](ssh-authentication.md#authentication)); after **Enter credentials instead** it signs in as if no credential were chosen, with the session's **Authentication** method first, and asks for the password when it needs one
 - An RDP or VNC session asks when you connect it from the session tree, when you reconnect it from its bar, its tab menu or its failure panel, and when it is restored from a saved layout. It connects once the dialog closes, with the stored password or, after **Enter credentials instead**, asking for it. It asks again at every reconnect, also right after leaving the vault locked
 - An SFTP or FTP tab asks when it reads the stored login, at its first connect and at every reconnect; after **Enter credentials instead** it asks for the sign-in
 - After leaving the vault locked, an SSH, SFTP or FTP connection does not ask again for a minute and goes straight to its password prompt
@@ -236,10 +236,16 @@ The app's vault is the `vault` folder in the data folder (`data\vault` next to t
 | `The vault is locked or not available` from a button or script | The vault is locked or does not exist, or you skipped the unlock a button asked for | Choose **Vault: locked** in the toolbar and unlock it, then click again. A button asks to unlock by itself; a script that clicks a button does not |
 | `The credential vault could not be opened, so Transitus runs without it: ...` | `vault.toml` is unreadable or from a newer version | Restore the vault folder from a backup, or use the newer version |
 | A keyring vault shows **Vault: locked** after start | The system keyring did not give the key (locked, not running, or the entry is gone) | Unlock the keyring and choose **Vault: locked**, then **Unlock** |
-| **Unlock the credential vault** says the vault has no key slot this window can open | The vault only has the [unattended slot](#unattended-unlock) used by headless runs | Not yet fixable in the window |
+| **Unlock the credential vault** says the vault has no key slot this window can open | The vault only has the [unattended slot](#unattended-unlock) used by headless runs | Not fixable in the window |
 | `A credential the button uses is not in the vault` | The `{vault:id}` or `{vault-user:id}` id is unknown | Pick the credential again in the button bar editor |
 | `A credential the button uses has no username` | A `{vault-user:id}` names a credential without a username | Add a **Username** to the credential |
 | Exit code 8, `the vault is not turned on for unattended use` | Unattended unlock is off, or the master password changed since it was turned on | Run `transitus-cli vault unattended enable` as the account the job runs as |
 | Exit code 8, `this account holds no unattended key for this vault` | Unattended unlock was turned on by another account, or its key was removed from the keyring | Run `transitus-cli vault unattended disable`, then `enable`, as the account the job runs as |
 | Exit code 8, `the OS keyring of this account is not reachable` | A Windows task without a stored password, or no unlocked Secret Service for a Linux job | See [Where it works](#where-it-works) |
 | Exit code 8, `wrong master password` from `enable` or `disable` | The master password was mistyped | Run the command again; nothing was changed |
+
+## Next steps
+
+- [SSH sign-in](ssh-authentication.md#authentication) for how a session uses a credential
+- [Import and export](import-export.md) to move credentials in an encrypted file
+- [Scripting](scripting.md) for scripts that use vault secrets

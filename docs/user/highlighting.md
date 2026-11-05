@@ -1,10 +1,10 @@
 # Highlighting
 
-Audience: end users who want matching text in terminal output colored, for example `down`, `error` or an IP address on network gear
+Audience: users
 
 A highlight profile is an ordered list of rules. Each rule is a regular expression plus the colors and style to give the text it matches. Highlighting is an overlay: it changes how text is drawn and never the text itself, so copying and selecting give you the original output
 
-## Status
+## How highlighting is chosen
 
 You can create, edit and test highlight profiles. A terminal session (SSH, Telnet, Serial) highlights with the profile chosen in its **Highlight profile** row. While the row is inherited it uses the highlight profile set by the session's [protocol profile](profiles.md#protocol-profiles), which is the default profile of the protocol unless the session names another. That setting starts as **No profile**, so nothing is highlighted until you choose a profile. Nothing is highlighted either when the chosen profile has been deleted. Transitus also ships [built-in profiles](#built-in-profiles). They are read-only, and nothing is highlighted until you choose one in a session or in a protocol profile. A highlight profile you save, and a change of the highlight profile of a protocol profile, reach tabs that are already open at once
 
@@ -88,7 +88,7 @@ Rules are tried in list order. Where two rules match the same text, the earlier 
 
 A match never spans a line break: rules look at one line of output at a time
 
-A rule with **Blink** ticked (or whose stored style includes `BLINK`, from a script or an imported profile) is shown and hidden like text a program marks as blinking, and follows the same switches: the **Blinking text** row of the session or its [protocol profile](profiles.md#protocol-profiles), and the system reduced-motion setting. See [Blinking text](sessions.md#blinking-text)
+A rule with **Blink** ticked (or whose stored style includes `BLINK`, from a script or an imported profile) is shown and hidden like text a program marks as blinking, and follows the same switches: the **Blinking text** row of the session or its [protocol profile](profiles.md#protocol-profiles), and the system reduced-motion setting. See [Blinking text](terminal-behaviour.md#blinking-text)
 
 ### Palette and role colors
 
@@ -102,7 +102,7 @@ A rule color can be one of three kinds:
 
 Palette and role colors are taken from the tab's terminal palette when the text is drawn, so they change with the session's color profile and with a high-contrast theme without editing the rule. A palette number above 15 is refused when the profile is saved, naming the rule. In the editor, type `ansi:9` or `role:danger` in the **Text** or **Background** field; the swatch and the test box show such a color with the standard xterm palette, and hovering the swatch says that it follows the color profile
 
-A profile that uses only RGB colors and no [capture group](#capture-groups) is saved as `schema_version = 1`, which older Transitus builds read. A profile with any palette or role color, even in a disabled rule, is saved as `schema_version = 2`, which older builds cannot read: they log that the file is newer than they support and use its newest backup they can read, or leave the profile out of the list. Older builds also refuse it in an import. Do not edit such a profile in an older build, or the older copy replaces it
+A profile that uses only RGB colors and no [capture group](#capture-groups) is saved as `schema_version = 1`. A profile with any palette or role color, even in a disabled rule, is saved as `schema_version = 2`
 
 ### Capture groups
 
@@ -113,7 +113,7 @@ A rule normally colors all of the text its pattern matches. A rule with a group 
 - Overlaps between rules resolve as before, by list order, using the group's text
 - Group 0 is refused (it means the whole match: leave the group out), and so is a group the pattern does not have, with a message such as `rule 2: group 3 does not exist, the pattern has 2 groups`. At most group 32 can be used
 
-A profile with a group on any rule is saved as `schema_version = 2`, like a profile with a [palette or role color](#palette-and-role-colors), so older builds cannot read it
+A profile with a group on any rule is saved as `schema_version = 2`, like a profile with a [palette or role color](#palette-and-role-colors)
 
 ## Limits and warnings
 
@@ -138,3 +138,8 @@ The editor warns when a profile reaches 80 percent of a limit, because every rul
 | A rule never matches in a session | The rule did not compile and was skipped | Open the profile in the editor, where the rule shows its error |
 | Save and Delete are missing on a profile | It is a built-in profile, which is read-only | Choose **Duplicate** and edit the copy |
 | Colors are hard to read | The terminal color profile or theme has a mid-tone background | Duplicate the built-in profile and recolor it |
+
+## Next steps
+
+- [Profiles](profiles.md) to assign a highlight profile to a protocol
+- [Terminal behaviour](terminal-behaviour.md) for the other terminal options

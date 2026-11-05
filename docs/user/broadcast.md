@@ -1,6 +1,6 @@
 # Send to several sessions
 
-Audience: end users who run the same command on several terminal sessions at once
+Audience: users
 
 The **Send to sessions** panel, one of the tabs along the bottom of the window, has one input box that sends a line, or raw text, to several open terminal tabs. It reaches SSH, Telnet and serial tabs, and VNC and RDP tabs, which receive keystrokes rather than lines
 
@@ -127,3 +127,9 @@ Scripts can do the same through the `broadcast.send` call of the [automation API
 | An error message under the input in raw mode | A `{` or `}` is not part of a `{key:NAME}` token | Fix the text, or write `{{` or `}}` for a literal brace |
 | "Only tabs of saved sessions can be saved in a group; none of the targets is one" | Every target came from quick connect | Save those hosts as sessions first |
 | "The send panel's settings could not be read or saved" | `command-panel.toml` is unreadable or the folder is not writable | Check the config folder |
+
+## Next steps
+
+- [Button bars](button-bars.md) to send saved strings with one click
+- [Scripting](scripting.md) to send from a script
+- [Tabs and tiles](tiling.md) to arrange the targets

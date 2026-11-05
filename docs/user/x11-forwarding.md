@@ -1,6 +1,6 @@
 # X11 forwarding
 
-Audience: end users who want to run graphical programs on an SSH host and see their windows on their own desktop
+Audience: users
 
 X11 forwarding is off by default and is turned on per session. When it is on, a graphical program started in the SSH session opens its window on your local screen
 
@@ -68,3 +68,8 @@ The answer is not remembered: the next connection asks again. If your administra
 | Warning "does not support the SECURITY extension" | Untrusted mode is not available on this X server | Use an X server with the extension, or choose trusted mode if you fully trust the host |
 | Warning that the server refused X11 forwarding | The host has `X11Forwarding no` in its `sshd_config` | Ask the host administrator to enable it |
 | Program says "Can't open display" | The host has no `xauth` installed, or `DISPLAY` was not set by the host | Install `xauth` on the host and check `echo $DISPLAY` inside the session |
+
+## Next steps
+
+- [Forwarding](forwarding.md) for port and agent forwarding
+- [Sessions](sessions.md#warnings-you-may-see) for the warnings X11 problems raise

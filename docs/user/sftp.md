@@ -1,6 +1,6 @@
 # SFTP file browser
 
-Audience: end users who copy files to and from SSH servers
+Audience: users
 
 Each connected SSH session can open a two-pane file browser: your computer on the left, the server on the right, with a queue of transfers beside them. It reuses the session's connection, so it never asks for a password again. An SFTP or SCP session opens the same browser as a tab of its own, with no terminal ([File-manager sessions](#file-manager-sessions))
 
@@ -242,3 +242,9 @@ The right-hand side is a box for a remote path instead of a listing. **This comp
 | "Cannot change the permissions: ..." | The server refused | Check ownership on the server |
 | "Cannot delete: ..." | The folder is too big, or it holds your home folder | Delete it in parts, or pick a folder inside it |
 | "Deleted N of M items ..., then stopped" | The server refused one item | See the reason in the notice. What was removed stays removed and the rest is still there |
+
+## Next steps
+
+- [Forwarding](forwarding.md) to tunnel ports through the same connection
+- [Sessions](sessions.md#file-sessions) to save SFTP, SCP and FTP sessions
+- [Credential vault](vault.md) to store the sign-in

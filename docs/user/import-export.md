@@ -1,8 +1,8 @@
 # Import and export
 
-Audience: end users who move sessions between Transitus installs or bring them over from SecureCRT, PuTTY, Remmina or an OpenSSH config
+Audience: users
 
-## Status
+## Overview
 
 Export and import work from **Settings > Import and export**, in one window with an **Export** and an **Import** tab. The Transitus-to-Transitus file also has a [command-line form](#command-line) for backups and moves from a script or a scheduler, with credentials only through [unattended unlock](vault.md#unattended-unlock). There is no script API call for either direction
 
@@ -178,3 +178,9 @@ The file is refused when it is not text, has a line that does not start with a k
 | Export says the vault is locked | The vault locked (idle time, screen lock or sleep) after the window opened | Unlock it, or untick **Credentials**, and export again |
 | No save dialog appears on Linux | The desktop has no XDG desktop portal for file choosers, and `zenity` is not installed either | Install your desktop's portal package (for example `xdg-desktop-portal-gtk` or `xdg-desktop-portal-kde`) or `zenity`. The Debian package recommends one of them, so `apt install` normally pulls it in |
 | Imported sessions ask for a user name | **Import user names** was not ticked, or the source holds no name (or a refused one, which the preview reports) | Import again with **Import user names** ticked, or enter it when you connect |
+
+## Next steps
+
+- [Credential vault](vault.md) for the credentials an export can carry
+- [Settings](settings.md#where-files-live) for the folders to back up
+- [Command line reference](cli-reference.md) for exports from a script or scheduler

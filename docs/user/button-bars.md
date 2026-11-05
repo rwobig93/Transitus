@@ -1,6 +1,6 @@
 # Button bars
 
-Audience: end users who send the same commands to a session with one click
+Audience: users
 
 A button bar is a named row of buttons in the **Button bars** panel, which opens from its tab at the bottom of the window. A button either sends a string to the active session, or runs a script from your script library
 
@@ -8,7 +8,7 @@ Switch on **Close on action** in the panel header to close the panel after a but
 
 The panel header holds **Use default**, **Export**, **Import** and **Edit bars...**. Below it the **Choose a bar** list is followed by **Make default** and **Edit bar** for the shown bar. The buttons of the bar run down the panel and continue in further columns to the right when the panel is too short; a scroll bar at the bottom reaches the columns that do not fit
 
-## Status
+## How bars are made
 
 Bars are created and managed with **Edit bars...** (see [Managing bars](#managing-bars)), or come into Transitus by **Import**, from text on the clipboard in the format shown below, and leave by **Export**. The buttons of a bar are edited in the same dialog (see [Editing the buttons of a bar](#editing-the-buttons-of-a-bar)) or come from an import. Scripts can list bars and click their buttons on a given tab through the [automation API](scripting.md) (`button_bars.invoke`) but cannot create bars. A script answers the `{prompt:...}` questions of a button through the `answers` parameter of `button_bars.invoke`, an object of answers by prompt label (at most 16, each label and value at most 256 bytes with no control characters), and no dialog is shown. A prompt it leaves unanswered fails with an invalid request error naming the labels unless the call sets `use_defaults` to true, which gives it its default; an answer for a label the button does not ask is an invalid request error too. An unknown bar, button or tab is `not_found`, and a tab that is not connected is `unavailable`. A button the tab cannot take (see [When buttons are disabled](#when-buttons-are-disabled)) is an invalid request error naming the reason, or `permission_denied` for a script that lacks `tabs:local` on a local shell tab. The first chunk of the string is written at once, also while a dialog is open; the pieces after a `{delay:...}` wait for the dialog to close
 
@@ -160,7 +160,7 @@ A **Run script** row lists its arguments below the script choice. **Add argument
 - A value is at most 256 bytes and holds no control characters. It is passed as typed: `{host}`, `{vault:...}` and other tokens are not expanded and nothing is asked per click
 - A name that looks like a credential (for example `password`, `token`, `secret`, `passphrase`, `api_key` or `pin`) is refused. Keep secrets in the [vault](vault.md) and have the script read them from there
 
-The rules are checked while you type and again when a bar is loaded or imported. A bar that breaks one is refused as a whole, like a bad string. Switching a row to **Send text** drops its arguments. An older Transitus version that reads a bar with arguments ignores them
+The rules are checked while you type and again when a bar is loaded or imported. A bar that breaks one is refused as a whole, like a bad string. Switching a row to **Send text** drops its arguments.
 
 ## Ask for values when pressed
 
@@ -170,7 +170,7 @@ Tick **Ask for values when pressed** on a **Run script** row to have the button 
 - An argument that does not fit its declaration (a number that is not a number, a value that is not one of the `choices`) is refused when you press the button, with a notice in the bar naming the parameter, before any form opens
 - A `secret` parameter is typed into the form and never comes from an argument
 - Whether or not it asks, the script runs bound to the tab the button was pressed in, also when another tab is active, see [Tab binding](scripting.md#tab-binding)
-- Switching a row to **Send text** clears the box. The flag is stored as `hook_ask = true` next to the action; a bar without it has no such line, and a bar that sets it on a **Send text** button is refused as a whole, like a bad string. An older Transitus version ignores it and runs the script at once
+- Switching a row to **Send text** clears the box. The flag is stored as `hook_ask = true` next to the action; a bar without it has no such line, and a bar that sets it on a **Send text** button is refused as a whole, like a bad string.
 
 ## What a button string can contain
 
@@ -211,3 +211,9 @@ A credential without a password (an SSH key) or without a username reports `A cr
 | "Button N (label): The text is not valid: ..." when saving | The text of that button has a mistake | Fix the text the message names |
 | "Button N (label): The script ... is not in the script library" when saving | The script was removed or renamed | Pick another script, or put it back in the scripts folder and return to the profile editors window |
 | "Not imported: button ... runs the script hook ..., which is not available" | The script is not in the library | Put it in the scripts folder, press **Refresh** in the Scripts panel, then import again |
+
+## Next steps
+
+- [Send to several sessions](broadcast.md) to reach many tabs at once
+- [Scripting](scripting.md) for the scripts a button can run
+- [Profiles](profiles.md) to share a bar between sessions

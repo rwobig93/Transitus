@@ -1,6 +1,6 @@
 # Updates
 
-Audience: people who use Transitus and want to know how it is updated
+Audience: users
 
 Transitus looks for new stable releases by itself, shows a notice in the status bar when one exists and installs it when you say so. Every update is checked against the project's signature before anything is installed, and your sessions and settings stay where they are. An administrator can turn updates off or set the schedule ([admin policy](../admin/update-check-policy.md))
 
@@ -142,3 +142,8 @@ For a copy Transitus cannot update itself, or when updates are turned off
 - Release notes come from the signed manifest and are shown as plain text
 - Updates follow your system proxy settings unless a proxy is set in Transitus, and an administrator's proxy policy wins over both
 - Downloads, the update state and Windows Installer logs are in the `updates` folder of the data folder ([where files live](settings.md#where-files-live)). Transitus logs are in `logs`
+
+## Next steps
+
+- [Settings](settings.md#updates) to choose notify or automatic mode
+- [Update check policy](../admin/update-check-policy.md) if your administrator manages updates

@@ -1,10 +1,10 @@
 # Forwarding: ports, X11 and agent
 
-Audience: end users who tunnel TCP ports or graphical programs through SSH
+Audience: users
 
 Transitus forwards local, remote and dynamic (SOCKS5) ports, X11 and the SSH agent over an SSH connection. Each session stores its choices on the **SSH** tab of the session dialog, and they apply every time the session connects
 
-## Status
+## Supported forwards
 
 | Feature | Set in the session dialog | Used when connecting |
 | --- | --- | --- |
@@ -67,3 +67,9 @@ A dynamic forward with **Require a SOCKS user name and password** asks the progr
 - The forward does not start, and the status bar warns with the reason, when no credential is chosen, the vault is locked, the entry was deleted, is not a Password entry or has no username. Unlock the vault and reconnect to start it. The other forwards of the session start as usual
 - A forward that requires a login is never started open
 - The vault asks before deleting an entry that a forward uses, see [the credential manager](vault.md#manage-credentials)
+
+## Next steps
+
+- [X11 forwarding](x11-forwarding.md) to run graphical programs
+- [Sessions](sessions.md#jump-hosts-and-proxies) for jump hosts and proxies
+- [SSH forwarding policy](../admin/ssh-forwarding-policy.md) if forwarding is blocked for you

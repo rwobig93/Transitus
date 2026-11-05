@@ -62,7 +62,7 @@ use std::process::ExitCode;
 
 use console::{ConsoleFlags, PanicReport, ParentConsole, StartupFailure};
 use transitus_core::build_info::VersionFlag;
-use transitus_core::logging;
+use transitus_core::logging::{self, GraphicsSignals};
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
     self, EffectiveSettings, LockedFields, LogLevel, PolicyIssue, SettingsError,
@@ -121,11 +121,11 @@ fn main() -> ExitCode {
 
     // Keep the guard alive: it flushes buffered log lines when dropped.
     let startup_level = startup_log_level(settings::load_effective(paths.config_dir()));
-    let _log_guard = match logging::init(paths.log_dir(), startup_level) {
-        Ok((guard, _handle)) => Some(guard),
+    let (_log_guard, graphics) = match logging::init(paths.log_dir(), startup_level) {
+        Ok((guard, handle)) => (Some(guard), handle.graphics()),
         Err(err) => {
             eprintln!("transitus: logging is disabled: {err}");
-            None
+            (None, GraphicsSignals::default())
         }
     };
 
@@ -155,7 +155,7 @@ fn main() -> ExitCode {
     // The vault, when one exists: unlocked through the keyring if its slot is keyring-backed,
     // otherwise the window asks for its master password.
     let vault = session_lock::VaultAtStart::open(&paths.vault_dir());
-    match app::run(paths, vault) {
+    match app::run(paths, vault, graphics) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             StartupFailure::report(&err.to_string());

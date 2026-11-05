@@ -73,6 +73,7 @@ use std::time::SystemTime;
 use iced::theme::Mode;
 use iced::widget::{column, mouse_area, space};
 use iced::{Element, Length, Subscription, Task, system, window};
+use transitus_core::logging::GraphicsSignals;
 use transitus_core::model::SessionId;
 use transitus_core::paths::AppPaths;
 use transitus_core::profiles::PolicyBaseline;
@@ -372,6 +373,9 @@ pub struct App {
     /// Whether the open View menu was opened by its chord, so closing it returns the keyboard to
     /// the workspace instead of the View button.
     view_menu_by_chord: bool,
+    /// What the renderer's log lines say about the graphics device; no log means it never changes.
+    #[allow(dead_code)]
+    graphics: GraphicsSignals,
     /// The screenshot run, when the environment asks for one.
     #[cfg(feature = "screenshots")]
     screenshots: Option<dev_screenshots::Run>,
@@ -383,7 +387,11 @@ pub struct App {
 impl App {
     /// Loads the settings and themes, and opens the main window (with the vault unlock dialog
     /// over it when the vault waits for its master password).
-    pub fn boot(paths: &AppPaths, vault: VaultAtStart) -> (Self, Task<Message>) {
+    pub fn boot(
+        paths: &AppPaths,
+        vault: VaultAtStart,
+        graphics: GraphicsSignals,
+    ) -> (Self, Task<Message>) {
         #[cfg(feature = "screenshots")]
         let (screenshots, vault) = dev_screenshots::begin(paths, vault);
         let settings = SettingsModel::load(paths.config_dir());
@@ -404,6 +412,7 @@ impl App {
         let window_notice = window_states.load(paths.config_dir());
         let (mut app, open) = Self::with_parts(settings, themes, vault.vault, window_states);
         app.settings.set_paths(paths.clone());
+        app.graphics = graphics;
         #[cfg(feature = "screenshots")]
         {
             app.screenshots = screenshots;
@@ -666,6 +675,7 @@ impl App {
             session_details: None,
             view_menu: ContextMenuState::new(layout::VIEW_BUTTON),
             view_menu_by_chord: false,
+            graphics: GraphicsSignals::default(),
             #[cfg(feature = "screenshots")]
             screenshots: None,
             #[cfg(test)]
@@ -4373,7 +4383,7 @@ impl App {
 }
 
 /// Starts the GUI and blocks until it exits.
-pub fn run(paths: AppPaths, vault: VaultAtStart) -> iced::Result {
+pub fn run(paths: AppPaths, vault: VaultAtStart, graphics: GraphicsSignals) -> iced::Result {
     // The system font scan takes about a second; overlap it with window and GPU start-up.
     Fonts::prewarm();
     // iced may call the boot function more than once in principle, but `Vault` cannot be
@@ -4386,7 +4396,7 @@ pub fn run(paths: AppPaths, vault: VaultAtStart) -> iced::Result {
                 .unwrap_or_else(PoisonError::into_inner)
                 .take()
                 .unwrap_or_default();
-            App::boot(&paths, vault)
+            App::boot(&paths, vault, graphics.clone())
         },
         App::update,
         App::view,

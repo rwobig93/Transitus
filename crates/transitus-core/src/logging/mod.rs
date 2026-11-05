@@ -58,6 +58,9 @@
 //! dumps do not flood the default INFO log; the measurements are documented on the cap list
 //! in `init`.
 //!
+//! Repeated WARN and ERROR lines of the graphics crates are rate limited too, and a failing
+//! renderer is summarised in one line and exposed to the app (`graphics`).
+//!
 //! # Log directory resolution
 //!
 //! [`init::init`] accepts an already-resolved log directory path rather than deriving one
@@ -65,8 +68,10 @@
 //! resolution (`AppPaths`, added later by a parallel item). Callers are expected to pass
 //! the log directory defined by that convention once it exists.
 
+pub mod graphics;
 pub mod init;
 pub mod secret;
 
+pub use graphics::{GraphicsSignals, GraphicsSnapshot};
 pub use init::{InitError, LogHandle, init};
 pub use secret::Secret;

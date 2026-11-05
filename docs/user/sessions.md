@@ -214,6 +214,8 @@ Some cards show their keys only after the PIN is entered, so **Choose key...** c
 
 Transitus remembers the signature counter of every security key in `ssh/fido-counters` in the data folder. A key whose counter does not increase between uses (a cloned key or a replayed signature) is refused, also after a restart. Delete a line from that file only after you knowingly reset or replaced a key. If the file ever fills up (10,000 keys), signing with keys it has not seen yet is refused rather than forgetting older ones
 
+WebAuthn redirection, which lets a website inside a session use your security key, exists for RDP only (see [Security keys and Windows Hello](remote-desktop.md#security-keys-and-windows-hello)); SSH sign-in with a security key uses the `sk-*` keys above and works over agent forwarding through the system agent
+
 ### Host keys
 
 Transitus keeps its own known hosts file (`ssh/known_hosts` in the data folder) and also reads your OpenSSH `~/.ssh/known_hosts`, which it never writes to

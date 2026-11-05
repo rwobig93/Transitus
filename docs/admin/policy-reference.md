@@ -82,7 +82,7 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | PKCS#11 module | Locks the smart card module used for SSH smart card authentication to this path. On Windows a present but empty value locks auto-discovery | Yes, applies to the next connection |
 | RDP clipboard, drive redirection, smart card redirection | `0` turns that RDP channel off in every session and locks the per-session option off | Yes |
 | RDP smart card sign-in without NLA | `0` forbids it. See [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md) | Yes |
-| RDP WebAuthn redirection | `0` turns it off in every session and locks the per-session option off | Yes |
+| RDP WebAuthn redirection | `0` turns it off in every session and locks the per-session option off. See [rdp-webauthn-redirection.md](rdp-webauthn-redirection.md) | Yes |
 | RDP WebAuthn request prompt | `1` asks the user before every request and locks the per-session option on | Yes |
 | RDP sessions without NLA (TLS only) | `0` forbids them: the session editor locks the choice to NLA, scripts cannot save a TLS-only session and a stored TLS-only session is refused at connect time. See [rdp-nla-policy.md](rdp-nla-policy.md) | Yes |
 | SSH port forwarding, forwards beyond loopback, agent forwarding, X11 forwarding | `0` forbids that forwarding: a session connects without it and says so, the session editor locks it, scripts cannot turn it on. `1` leaves the choice to each session. See [ssh-forwarding-policy.md](ssh-forwarding-policy.md) | Yes |
@@ -134,7 +134,7 @@ Sessions take settings they do not set themselves from [protocol profiles](../us
 
 ### Allowed WebAuthn sites
 
-`RdpWebAuthnAllowedSites` (Windows) and `rdp_webauthn_allowed_sites` (Linux) limit which websites a Remote Desktop server may ask the user's security key or Windows Hello to sign in to. The server chooses the site of every request, so a compromised server could otherwise ask for any site. A request for another site is answered with access denied without a prompt and without reaching the key, and one line in the log records the refused site and the remote host
+`RdpWebAuthnAllowedSites` (Windows) and `rdp_webauthn_allowed_sites` (Linux) limit which websites a Remote Desktop server may ask the user's security key or Windows Hello to sign in to. The server chooses the site of every request, so a compromised server could otherwise ask for any site. A request for another site is answered with access denied without a prompt and without reaching the key, and one line in the log records the refused site and the remote host. See [RDP WebAuthn redirection](rdp-webauthn-redirection.md) for the whole feature
 
 | Entry | Matches |
 | --- | --- |

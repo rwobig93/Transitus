@@ -70,6 +70,8 @@ A session inherits each of these from its [protocol profile](profiles.md#protoco
 | Shared folder | None | One local folder, shared with the server as a drive. See below |
 | Read-only (the server cannot change files) | Off | On lets the server read the folder but change nothing. Needs a shared folder |
 | Smart card reader | None | One local reader, redirected to the server. **Refresh readers** lists the readers again without closing the editor. See below |
+| Security keys and Windows Hello (WebAuthn) | Off | Lets websites and apps in the remote session use this computer's security keys and Windows Hello. See [Security keys and Windows Hello](#security-keys-and-windows-hello) |
+| Ask me before each request | On | Shows an Allow prompt before each security key request reaches your key. Only used while the row above is on. An administrator can force it on |
 | Remote action bar | On | The key buttons on an edge of the desktop, see [above](#send-ctrlaltdel-and-other-keys-windows-keeps) |
 | Remote action bar position | Left | Which edge of the desktop the bar sits on: Left, Top, Right or Bottom. Inherited from the RDP profile until you set it |
 | RD Gateway | None | Connect through an RD Gateway: **Custom** takes the gateway host, its port (443 by default) and **Ask at connect**, a vault entry or the session's own credential as the gateway sign-in. The gateway and a jump host or proxy cannot be combined |
@@ -107,13 +109,31 @@ Transitus checks the server certificate against your operating system's trust st
 
 If a pinned server presents a different certificate later, you get a changed-certificate prompt with both fingerprints. An administrator can remove the option to accept a changed identity ([policy](../admin/changed-identity-policy.md))
 
-### Clipboard, shared folder and smart card
+### Clipboard, shared folder, smart card and security keys
 
-The clipboard is shared both ways unless the session turns it off; the folder and the reader are shared only when the session says so. An administrator can turn each of the three off for every session
+The clipboard is shared both ways unless the session turns it off; the folder, the reader and security keys are shared only when the session says so. An administrator can turn each of them off for every session
 
 - **Clipboard** exchanges plain text only, in the directions you pick. Files are never copied through the clipboard. Text is limited to 16 MiB. A paste shortcut (Ctrl+V, Ctrl+Shift+V or Shift+Insert) in the remote desktop waits a moment for what you copied locally to reach the server, so it pastes the current text
 - **Shared folder** makes one folder visible to the server as a drive. The server, and anyone signed in on it, can read, change and delete every file in that folder and its subfolders while the session is connected, so share a folder made for this. A whole disk cannot be shared, links inside the folder are refused (on Windows and Linux no symbolic link, junction or mount point inside the folder is followed, even one that stays inside it; a folder on a network share follows the file server's own link rules, so share a local folder), and you must confirm the share in the dialog. A standing warning shows while a folder is shared. With **Read-only** the drive is shown to the server as a read-only volume and Transitus refuses every request that would create, write, overwrite, rename, delete or change the attributes of a file there, while reading and listing work as usual; changing a read-only share back to read and write asks you to confirm it again. The drive shows the server the real size and free space of the disk that holds the folder (the space available to you, so quotas count), refreshed every few seconds; where that cannot be read, it shows a fixed 1 TiB disk with 512 GiB free
 - **Smart card reader** lets the server use the card in that reader. A reader plugged in after you opened the session editor appears after **Refresh readers**; a saved reader that is not attached stays selectable and is marked as not attached. The server asks for the PIN itself, and a server that tries wrong PINs can block the card. Redirect a reader only to a server you trust. Smart card sign-in through NLA is not supported; the session can instead turn NLA off for itself to sign in at the server's own screen, which shows a warning. See [RDP smart card sign-in](../admin/rdp-smartcard-sign-in.md) for the administrator's view
+
+#### Security keys and Windows Hello
+
+With **Security keys and Windows Hello (WebAuthn)** on, a website or app inside the remote session, such as the browser on the server, can sign in or register a passkey with a security key or, on Windows, Windows Hello on this computer. It serves the sign-ins inside the session, not the Remote Desktop sign-in itself, which still uses NLA and the session's credential
+
+| This computer | What the server can use |
+| --- | --- |
+| Windows | Security keys and Windows Hello, through Windows' own WebAuthn component, the one Remote Desktop Connection uses. Windows shows its own security dialog for PIN and touch |
+| Linux | USB security keys. PIN and touch prompts appear in the tab. The key's `/dev/hidraw` node must be readable by you, which systemd's uaccess rule grants to the signed-in user |
+
+- **The server must allow it.** It needs Windows 10 1809 or later, or Windows Server 2019 or later, and its policy "Do not allow WebAuthn redirection" must not be enabled
+- **The server picks the website.** A server you do not trust could ask your key to sign in to any site; only your touch limits it. Turn the row on only for servers you trust. An administrator can limit the sites with an allowlist
+- **Allow prompt.** While **Ask me before each request** is on, each request first shows a dialog in the tab with the session, the remote host and the full website name, and the registration or sign-in it is for. **Deny** has the focus, so pressing Enter does not allow it, and no answer within the request timeout counts as Deny. Keep the prompt on: without it, a request reaches your key as soon as the server sends it, and the editor warns about it. An administrator can force the prompt on
+- While a request runs, the status bar says which website asked for your key. On Linux it then asks for the key's PIN when the key needs one and says when to touch it
+- A request for a site your administrator does not allow is refused without asking, and the tab says so once per site
+- A gateway that turns off all device redirection turns this off too, with a warning in the tab
+
+SSH, VNC, Telnet, serial and FTP sessions have no WebAuthn redirection. See [RDP WebAuthn redirection](../admin/rdp-webauthn-redirection.md) for the administrator's view
 
 ### Several monitors
 
@@ -149,7 +169,7 @@ A server behind a Remote Desktop Connection Broker can answer the connection by 
 
 ### Limits
 
-- Only the clipboard, one shared folder and one smart card reader can be configured for redirection
+- Only the clipboard, one shared folder, one smart card reader and security keys can be configured for redirection
 - An [RD Gateway](#rd-gateway) cannot be combined with a jump host, a proxy or an app-wide custom proxy
 - RD Gateways that offer only RPC over HTTP (Windows Server 2008 R2 and older) are not supported; the gateway must offer its HTTP transport (WebSocket or the two HTTP channels)
 - Smart card and pluggable (PAA) sign-in to an RD Gateway are not supported
@@ -158,7 +178,9 @@ A server behind a Remote Desktop Connection Broker can answer the connection by 
 - The graphics pipeline extension (EGFX, H.264) is not offered; the server draws with RemoteFX or plain bitmaps
 - Sound from the server is not played
 - Smart card readers with a PIN pad cannot verify a PIN on the reader
-- Files cannot be copied through the clipboard (see [Clipboard](#clipboard-shared-folder-and-smart-card))
+- Security keys on Linux are USB only: no NFC or Bluetooth keys, no keys that speak only the older U2F protocol, and no Windows Hello
+- Servers that send only a hash of the request to sign depend on Windows' own component on Windows; if it cannot answer, the tab warns that this Windows version cannot answer the request
+- Files cannot be copied through the clipboard (see [Clipboard](#clipboard-shared-folder-smart-card-and-security-keys))
 
 ## VNC
 
@@ -222,4 +244,7 @@ For a server with several screens, **Split screens** shows one screen per window
 | RDP tab shows **Sign-in failed** | The server refused the user name, the password or the account's access | Choose **Edit credentials** and type the correct password. Update the vault entry in the credential manager if it is wrong there |
 | Pasting into the remote desktop does nothing | Clipboard is Off, or an administrator turned it off | Enable a direction in the session, if policy allows |
 | Shared folder is not shared, with a notice | The folder is gone, is not a folder, or is a whole disk | Pick another folder |
+| No security key prompt appears in the remote session | The row is off in the session, an administrator turned it off, or the server does not allow WebAuthn redirection | Turn on **Security keys and Windows Hello (WebAuthn)** in the session, check the warnings pill, and ask the server administrator to allow redirection (the policy "Do not allow WebAuthn redirection" must not be enabled) |
+| Linux: the key is not detected | The key is not plugged in, or its `/dev/hidraw` node is not readable by you | Replug the key and check `ls -l /dev/hidraw*`; systemd 244 and later grants the signed-in user access |
+| Windows: the tab warns that this Windows version cannot answer a security key request | The server sends only a hash of the request and this Windows version cannot answer that kind | Update Windows, or use a server that sends the full request |
 | VNC says the server does not offer the security type | The session pins a type the server lacks | Set **Strongest available**, or the type the server offers |

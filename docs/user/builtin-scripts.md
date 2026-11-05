@@ -12,7 +12,7 @@ The package carries a read-only `builtin-scripts` folder next to the program (wh
 
 - The **Scripts** panel lists them in a **Built-in** group below your own scripts. **Run (Defaults)** and **Run (Prompt All)** work as for your own scripts
 - **Copy to my library** copies one script to `sysadmin/` in your script folder, where you can edit it and run it from your own list
-- `transitus-cli run-script builtin:linux/<script>.py` runs one from the command line, see [Built-in scripts](cli-and-scheduler.md#built-in-scripts)
+- `transitus-cli run-script builtin:linux/<script>.py` runs one from the command line, see [Built-in scripts](cli-reference.md#built-in-scripts)
 - A build run from the source tree has no `builtin-scripts` folder, so the group is absent
 
 Python scripts need the [local automation API](scripting.md#the-local-automation-api) to be on
@@ -359,6 +359,6 @@ The tests run the real command lines in containers and the rest against recorded
 ## See also
 
 - [Scripting](scripting.md) for parameters, capabilities and tab binding
-- [Command line and scheduled runs](cli-and-scheduler.md#built-in-scripts) for `builtin:` names and `--tab`
+- [Command line and scheduled runs](cli-reference.md#built-in-scripts) for `builtin:` names and `--tab`
 - [Deployment](../admin/deployment.md#built-in-scripts) for where the folder lands
 - [Built-in scripts: developer guide](../../builtin-scripts/README.md) to add a script and run its tests

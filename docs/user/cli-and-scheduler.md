@@ -1,12 +1,14 @@
-# Command line and scheduled runs
+# Run scripts from the command line and on a schedule
 
-Audience: end users who run Transitus scripts without the window, from a terminal, cron or Windows Task Scheduler
+Audience: users
 
-`transitus-cli run-script` runs a Lua, JavaScript or Python [script](scripting.md) without opening the Transitus window. Transitus has no scheduler of its own: cron or Task Scheduler start the runs, and the CLI gives them exit codes and a log file to report back with. The full guide is [Run scripts from the command line and on a schedule](cli-reference.md); this page is the short version
+Run a Transitus script without opening the window, once from a terminal or on a schedule with cron or Windows Task Scheduler. `transitus-cli run-script` runs a Lua, JavaScript or Python [script](scripting.md) and reports back with an exit code and an optional log file. Transitus has no scheduler of its own: cron or Task Scheduler start the runs
 
 ## Quickstart
 
-1. Save `hello.lua`
+Prerequisites: Transitus installed. `transitus-cli` sits next to the `transitus` program: `/usr/bin` for the deb, the install folder on Windows (per-user installs: `%LOCALAPPDATA%\Programs\Transitus`, per-machine: `C:\Program Files\Transitus`), the archive root for the portable zip and tarball
+
+1. Save this script as `hello.lua`
 
    ```lua
    -- transitus:capabilities
@@ -20,111 +22,97 @@ Audience: end users who run Transitus scripts without the window, from a termina
    transitus-cli run-script hello.lua
    ```
 
-3. Read the result. The output is what the script printed, and the exit code is `0` on success
+   The output is what the script printed
 
-`transitus-cli` is installed next to `transitus`. The GUI program accepts the same command line, so `transitus --run-script hello.lua` does the same without opening a window
+   ```text
+   sessions: 12
+   ```
+
+3. Check how it ended
+
+   ```bash
+   echo $?
+   ```
+
+   `0` means success; the other codes are listed in [Exit codes](cli-reference.md#exit-codes). In PowerShell, read `$LASTEXITCODE` instead
+
+The GUI program accepts the same command line, for when only `transitus` is at hand: `transitus --run-script hello.lua` does the same without opening a window
 
 On Windows `transitus.exe` is a GUI program: starting it opens no console window. `--version`, `--run-script`, `--check-for-updates` and `--rollback-update` still print to the console you typed them in, and redirected output (`> out.txt`, a pipe) works. cmd.exe and PowerShell do not wait for a GUI program, so the prompt returns at once and the exit code is not available to the next command. To wait for it, use `start /wait transitus --check-for-updates` in cmd.exe or `Start-Process -Wait -PassThru transitus -ArgumentList '--check-for-updates'` in PowerShell and read `ExitCode`. For scripts, `transitus-cli run-script` is a console program and behaves like any other command
 
-## Where the script runs
+## Find the right option
 
-| Situation | What happens |
+The [command line reference](cli-reference.md) holds the full text for each of these
+
+| You want to | Read |
 | --- | --- |
-| Transitus is running and its local API is on | The script drives the running app over the local API, including its open tabs. Vault entries can be listed but no secret is read |
-| Transitus is not running, the local API is off, or you pass `--headless` or `--data-dir` | The script runs headless on your saved sessions, folders, profiles and button bars. No tab can be opened. The vault only with [unattended unlock](vault.md#unattended-unlock) turned on for the account |
+| Know whether the run drives the open window or runs headless | [Where a script runs](cli-reference.md#where-a-script-runs) |
+| Act on one open tab | [Bind a run to a tab](cli-reference.md#bind-a-run-to-a-tab) |
+| Pass values to a script | [Script parameters](cli-reference.md#script-parameters) |
+| Run a script installed with Transitus | [Built-in scripts](cli-reference.md#built-in-scripts) |
+| Stop a scheduled script from waiting for an answer | [When a run asks questions](cli-reference.md#when-a-run-asks-questions) |
+| Branch on the result in a wrapper | [Exit codes](cli-reference.md#exit-codes) |
+| Keep a log of each run | [Logs](cli-reference.md#logs) |
+| Schedule a backup | [Export and import from the command line](cli-reference.md#export-and-import-from-the-command-line) |
+| Let a scheduled job use the vault | [Unattended vault unlock](cli-reference.md#unattended-vault-unlock) |
+| Forget a changed server identity | [Forget a server's stored identity](cli-reference.md#forget-a-servers-stored-identity) |
 
-Use the same build of `transitus-cli` and the running Transitus: a newer CLI cannot forward a run to an older running Transitus (it fails with exit code 5), so restart Transitus after updating
+## Schedule a run with cron (Linux)
 
-Headless runs apply the same administrator policy as the window, and take a lock on the store so that two headless runs never write at once. A headless run opens the vault only when [unattended unlock](vault.md#unattended-unlock) is turned on for the account it runs as; a headless run has no tab to type a stored password into, so `export --with-credentials` is what uses it today
+1. Open your crontab
 
-## Questions in scripts
+   ```bash
+   crontab -e
+   ```
 
-A script can ask you something with `transitus.ui`. The question appears in the running Transitus window when you started the run from a terminal. A scheduled run, a run with `--non-interactive` or `--detach`, and every headless run never shows a question: the script gets the question's `default`, or fails with `unavailable` when it has none. Give every question of a scheduled script a default. See [When a run asks questions](cli-reference.md#when-a-run-asks-questions)
+2. Add a line; this one runs the script every night at 02:00 and logs to the Transitus log folder
 
-## Script parameters
+   ```text
+   0 2 * * * /usr/bin/transitus-cli run-script "$HOME/scripts/nightly-import.lua" --timeout 900 --log "$HOME/.local/share/Transitus/logs/nightly-import.log"
+   ```
 
-When a script declares its parameters, `--arg` values are checked before it starts: a value that does not fit ends the run with code 2 and names the parameter, declared defaults are filled in, and a missing required value is reported with the `--arg name=value` that gives it. `--ask` shows the parameters you did not pass as a form in the running Transitus window
+3. After the first run, check the end of the log
 
-```bash
-transitus-cli run-script backup.lua --ask --arg retries=5
-```
+   ```bash
+   tail -n 3 ~/.local/share/Transitus/logs/nightly-import.log
+   ```
 
-It needs a terminal and a running Transitus, so it cannot be used for scheduled runs. See [Script parameters](cli-reference.md#script-parameters)
+   The last line contains `exit 0 (success)` when the run worked
 
-The choices saved in a script's **Properties** window apply here too ([Change how a script behaves](scripting.md#change-how-a-script-behaves)): your defaults rank below `--arg`, and a `secret` parameter bound to a script secret is read before the script starts, with [unattended unlock](vault.md#unattended-unlock) in a headless run and never by asking. A run forwarded to the running Transitus cannot read a binding, so a required bound parameter fails it
+The job runs as your user, with your saved sessions. Use the full path of `transitus-cli`; cron's `PATH` is short
 
-## Bind a run to a tab
+## Schedule a run with Windows Task Scheduler
 
-A script acts only on the tab its run is bound to. From the command line that is the tab `--tab` names, by tab id or by the exact name of a saved session open in one tab; without `--tab` the script can act on no tab, unless its manifest lists `tabs:any`. A scheduled job passes `--tab` on its command line too
+1. Open PowerShell as the user whose sessions the script uses
 
-```bash
-transitus-cli run-script show-version.lua --tab "core-sw1"
-```
+2. Create the task; this one runs the script every night at 02:00 whether you are signed in or not, without storing your Windows password
 
-See [Bind a run to a tab](cli-reference.md#bind-a-run-to-a-tab) and [Tab binding](scripting.md#tab-binding)
+   ```powershell
+   $cli = "$env:LOCALAPPDATA\Programs\Transitus\transitus-cli.exe"
+   $action = New-ScheduledTaskAction -Execute $cli -Argument 'run-script C:\Scripts\nightly-import.lua --headless --timeout 900 --log C:\Scripts\nightly-import.log'
+   $trigger = New-ScheduledTaskTrigger -Daily -At 2am
+   $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType S4U
+   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
+   Register-ScheduledTask -TaskName 'Transitus nightly import' -Action $action -Trigger $trigger -Principal $principal -Settings $settings
+   ```
 
-`transitus-cli` does not show the progress or the result a script reports, and a command line run never locks its tab. Its writes to a tab that a run started in Transitus holds fail with `tab_busy`, see [While a script runs](scripting.md#while-a-script-runs)
+   Use `C:\Program Files\Transitus\transitus-cli.exe` for a per-machine install
 
-## Built-in scripts
+3. Run it once now and read the result
 
-The scripts installed with Transitus run by name with the `builtin:` prefix, with the same `--arg`, `--tab` and `--non-interactive` options as any script
+   ```powershell
+   Start-ScheduledTask -TaskName 'Transitus nightly import'
+   (Get-ScheduledTaskInfo -TaskName 'Transitus nightly import').LastTaskResult
+   ```
 
-```bash
-transitus-cli run-script builtin:linux/01-lvm-expand.py --tab "web01" --arg target=/var
-```
+   `0` is success; any other value is one of the [exit codes](cli-reference.md#exit-codes). `267009` means the task is still running
 
-While **Settings > Automation > Allow running built-in scripts** is off, this fails with exit code 6 and a message, with or without a running Transitus
+A task that runs while you are not signed in (`S4U`) only has access to local resources and cannot rely on the Windows Credential Manager, so it passes `--headless` rather than trying to reach a Transitus window it may not be able to authenticate to. Keep `--timeout` below the task's execution time limit: Task Scheduler ends a task that runs too long without letting the CLI clean up. Such a task also cannot use [unattended vault unlock](cli-reference.md#unattended-vault-unlock): a task that needs the vault stores the account's password (**Run whether user is logged on or not** without **Do not store password**)
 
-See [Built-in scripts](cli-reference.md#built-in-scripts)
 
-## Options and exit codes
+## Next steps
 
-| Option | What it does |
-| --- | --- |
-| `--arg KEY=VALUE` | Passes an argument to the script (`transitus.args.KEY`). Names that look like credentials are refused |
-| `--ask` | Ask for the declared parameters `--arg` did not give, in a form in the running Transitus window |
-| `--tab TAB` | Bind the run to one open tab of the running Transitus, by tab id or session name |
-| `--headless`, `--data-dir DIR` | Run headless, optionally on another store |
-| `--timeout SECONDS` | Stop the run after this long. Default 3600, at most 86400 |
-| `--lock-wait SECONDS` | Wait for another headless run to finish with the store |
-| `--log FILE` | Append the output, framed by one line per run, to a file |
-| `--detach` | Start in the background and return at once |
-| `--non-interactive` | Never ask the user: script questions get their default answer or fail. Implied by `--detach` and by a run that does not start from a terminal |
-
-| Code | Meaning |
-| --- | --- |
-| `0` | Success |
-| `1` | The script failed |
-| `2` | Usage error |
-| `3` | Timed out |
-| `4` | Store busy |
-| `5` | Connection to the running Transitus failed |
-| `6` | Refused by policy: a Python script while the local API is off, a `builtin:` script while **Allow running built-in scripts** is off, `import --apply-settings` while Transitus runs, or `vault unattended enable` as root or when the administrator forbids it |
-| `7` | Internal error |
-| `8` | Vault unavailable: no vault, unattended unlock off, forbidden by the administrator or not usable by this account, or a wrong master password |
-| `130` | Interrupted |
-
-## Forget a server's identity
-
-`transitus-cli forget-host --protocol ssh|rdp|vnc|ftps HOST [--port PORT]` lists the stored SSH host key, RDP or FTPS certificate pin or VNC identity of one server, and `--yes` removes it, so the next connection asks about the identity again. It works while Transitus runs. The port defaults to the protocol's own (22, 3389, 5900, 21); give `--port` when the session uses another one. Your OpenSSH `~/.ssh/known_hosts` is only reported, never edited. Exit codes: `0` success or nothing to remove, `2` usage error, `4` store busy, `7` unreadable store. See [Forget a server's stored identity](cli-reference.md#forget-a-servers-stored-identity)
-
-## Export and import
-
-`transitus-cli export FILE --passphrase-stdin` writes the encrypted export file, and `transitus-cli import FILE --passphrase-stdin` shows what it would add (add `--apply` to import it). The passphrase is the first line of standard input, for example `< passphrase-file`, never an argument. Credentials are exported only with `--with-credentials` and [unattended unlock](vault.md#unattended-unlock) turned on, never imported, and `--apply-settings` is refused while Transitus runs. Exit codes: `0` success, `2` usage error or a wrong passphrase, `4` store busy, `6` refused, `7` store error, `8` vault unavailable. See [Export and import from the command line](cli-reference.md#export-and-import-from-the-command-line) and [Import and export](import-export.md#command-line)
-
-```bash
-transitus-cli export /backup/transitus.txexport --passphrase-stdin --force < ~/.config/transitus-passphrase
-transitus-cli import /backup/transitus.txexport --passphrase-stdin --apply < ~/.config/transitus-passphrase
-```
-
-## Unattended vault unlock
-
-`transitus-cli vault unattended enable` lets the headless runs of the account it runs as open the vault without a prompt, after a warning: any program running as that account can then read every credential, so use a dedicated account. `status` exits with `0` only when it is on and usable here, which makes it a check for a scheduled job, and `disable` turns it off. Changing the master password also turns it off. See [Unattended unlock](vault.md#unattended-unlock) and [Unattended vault unlock](cli-reference.md#unattended-vault-unlock)
-
-```bash
-transitus-cli vault unattended status
-```
-
-## Schedule it
-
-The guide has copy-paste setups: [cron on Linux](cli-reference.md#schedule-a-run-with-cron-linux) and [Task Scheduler on Windows](cli-reference.md#schedule-a-run-with-windows-task-scheduler). Never put a password, token or other secret on the command line or in a task definition
+- [Command line reference](cli-reference.md): every option, exit code and the troubleshooting table
+- [Scripting](scripting.md): what a script may do, its manifest and its parameters
+- [Sync sessions from NetBox or Nautobot](inventory-sync.md): a complete scheduled job
+- Never put a password, token or other secret on the command line or in a task definition, see [Credentials](cli-reference.md#credentials)

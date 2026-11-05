@@ -138,7 +138,7 @@ $LASTEXITCODE
 
 ## Run on a schedule
 
-Transitus has no scheduler: cron, a `systemd --user` timer or Task Scheduler starts `transitus-cli`. The generic parts are in [Schedule a run with cron](cli-reference.md#schedule-a-run-with-cron-linux) and [Schedule a run with Windows Task Scheduler](cli-reference.md#schedule-a-run-with-windows-task-scheduler). A scheduled run has nobody to answer a question, so it needs one of these for the token:
+Transitus has no scheduler: cron, a `systemd --user` timer or Task Scheduler starts `transitus-cli`. The generic parts are in [Schedule a run with cron](cli-and-scheduler.md#schedule-a-run-with-cron-linux) and [Schedule a run with Windows Task Scheduler](cli-and-scheduler.md#schedule-a-run-with-windows-task-scheduler). A scheduled run has nobody to answer a question, so it needs one of these for the token:
 
 | Token | What the scheduled run needs |
 | --- | --- |
@@ -190,7 +190,7 @@ systemctl --user enable --now transitus-netbox-sync.timer
 
 ### Windows Task Scheduler
 
-Build the action with the paths of your install, then register the task as in [Schedule a run with Windows Task Scheduler](cli-reference.md#schedule-a-run-with-windows-task-scheduler):
+Build the action with the paths of your install, then register the task as in [Schedule a run with Windows Task Scheduler](cli-and-scheduler.md#schedule-a-run-with-windows-task-scheduler):
 
 ```powershell
 $cli = "$env:LOCALAPPDATA\Programs\Transitus\transitus-cli.exe"

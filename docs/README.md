@@ -12,6 +12,8 @@ Start with the [Quickstart](user/quickstart.md) for your first connection, then 
 | --- | --- |
 | [Quickstart](user/quickstart.md) | Your first connection, file browser, remote desktop, credential and script |
 | [Sessions](user/sessions.md) | Create, edit and open sessions of every protocol |
+| [SSH sign-in and host keys](user/ssh-authentication.md) | User name, authentication methods, smart cards, host keys and legacy algorithms |
+| [Terminal behaviour](user/terminal-behaviour.md) | Keys and clipboard, scrollback, blinking text, logging and tab text |
 | [Remote desktop](user/remote-desktop.md) | RDP and VNC security, clipboard, shared folder, monitors |
 | [Folders and the session tree](user/folders.md) | Organise, search, move and quick connect |
 
@@ -47,10 +49,14 @@ Start with the [Quickstart](user/quickstart.md) for your first connection, then 
 
 | Page | Covers |
 | --- | --- |
-| [Scripting](user/scripting.md) | Lua, JavaScript and Python scripts, capabilities, the API |
+| [Scripting](user/scripting.md) | Lua, JavaScript and Python scripts, parameters, properties |
+| [Script API reference](user/scripting-api.md) | Every `transitus` call a script can make |
+| [Ask the user from a script](user/scripting-dialogs.md) | The `transitus.ui` dialogs |
+| [Secrets in scripts](user/scripting-secrets.md) | Secret handles and script secrets |
+| [Script capabilities and tab binding](user/scripting-capabilities.md) | The manifest, tab binding, the tab lock, the grants file |
 | [Script examples and the Python client](user/script-examples.md) | Worked examples and the `transitus` Python package |
-| [Command line and scheduled runs](user/cli-and-scheduler.md) | Short guide to `transitus-cli`, exit codes, cron and Task Scheduler |
-| [Command line reference](user/cli-reference.md) | Every option, parameter, exit code and scheduler setup |
+| [Run scripts from the command line and on a schedule](user/cli-and-scheduler.md) | First run, cron and Task Scheduler |
+| [Command line reference](user/cli-reference.md) | Every option, parameter, exit code and log format |
 | [Built-in scripts](user/builtin-scripts.md) | Ready-made sysadmin scripts for SSH tabs |
 | [Sync sessions from NetBox or Nautobot](user/inventory-sync.md) | Run the inventory sync scripts, store the token, schedule them |
 | [Inventory sync conventions](user/inventory-sync-reference.md) | Parameters, token sources, folder tree and ownership rules |

@@ -1,46 +1,12 @@
-# Run scripts from the command line and on a schedule
+# Command line reference
 
-Audience: users who run Transitus scripts from a terminal, cron or Windows Task Scheduler
+Audience: users
 
-`transitus-cli run-script` runs a Lua (`.lua`, `.luau`), JavaScript (`.js`, `.mjs`) or Python (`.py`) script without opening the Transitus window. When Transitus is running, the script drives it and its changes show up at once; otherwise the script runs headless against your saved sessions. Exit codes and a log file make it fit for cron and Task Scheduler, which start the runs: Transitus has no scheduler of its own
+Every option, parameter, exit code and log format of `transitus-cli`, the program that runs Transitus scripts without the window. When Transitus is running, a script drives it and its changes show up at once; otherwise the script runs headless against your saved sessions. For a first run and the cron and Task Scheduler setups, start with [Run scripts from the command line and on a schedule](cli-and-scheduler.md)
 
 `transitus-cli forget-host` clears a server's stored identity, see [Forget a server's stored identity](#forget-a-servers-stored-identity). `transitus-cli export` and `transitus-cli import` write and read the encrypted export file, see [Export and import from the command line](#export-and-import-from-the-command-line). `transitus-cli vault unattended` turns the opt-in unattended vault unlock of headless runs on and off, see [Unattended vault unlock](#unattended-vault-unlock)
 
-The scripts themselves, their capability manifests and the API they call are described in [Script examples and the Python client](script-examples.md)
-
-## Quickstart: run a script once
-
-Prerequisites: Transitus installed. `transitus-cli` sits next to the `transitus` program: `/usr/bin` for the deb, the install folder on Windows (per-user installs: `%LOCALAPPDATA%\Programs\Transitus`, per-machine: `C:\Program Files\Transitus`), the archive root for the portable zip and tarball
-
-1. Save this script as `hello.lua`
-
-   ```lua
-   -- transitus:capabilities
-   -- api = ["sessions:read"]
-   print("sessions: " .. #transitus.sessions.list())
-   ```
-
-2. Run it
-
-   ```bash
-   transitus-cli run-script hello.lua
-   ```
-
-   The output is what the script printed
-
-   ```text
-   sessions: 12
-   ```
-
-3. Check how it ended
-
-   ```bash
-   echo $?
-   ```
-
-   `0` means success; the other codes are listed in [Exit codes](#exit-codes). In PowerShell, read `$LASTEXITCODE` instead
-
-The GUI program accepts the same command line, for when only `transitus` is at hand: `transitus --run-script hello.lua` behaves exactly like `transitus-cli run-script hello.lua` and exits without opening a window
+The scripts themselves are described in [Scripting](scripting.md), with worked examples in [Script examples and the Python client](script-examples.md)
 
 ## Where a script runs
 
@@ -198,58 +164,6 @@ done: 1 created in folder Imported
 
 Timestamps are UTC. Argument names are logged, values are not. What a script prints is logged as it is, so keep secrets out of `print`
 
-## Schedule a run with cron (Linux)
-
-1. Open your crontab
-
-   ```bash
-   crontab -e
-   ```
-
-2. Add a line; this one runs the script every night at 02:00 and logs to the Transitus log folder
-
-   ```text
-   0 2 * * * /usr/bin/transitus-cli run-script "$HOME/scripts/nightly-import.lua" --timeout 900 --log "$HOME/.local/share/Transitus/logs/nightly-import.log"
-   ```
-
-3. After the first run, check the end of the log
-
-   ```bash
-   tail -n 3 ~/.local/share/Transitus/logs/nightly-import.log
-   ```
-
-   The last line contains `exit 0 (success)` when the run worked
-
-The job runs as your user, with your saved sessions. Use the full path of `transitus-cli`; cron's `PATH` is short
-
-## Schedule a run with Windows Task Scheduler
-
-1. Open PowerShell as the user whose sessions the script uses
-
-2. Create the task; this one runs the script every night at 02:00 whether you are signed in or not, without storing your Windows password
-
-   ```powershell
-   $cli = "$env:LOCALAPPDATA\Programs\Transitus\transitus-cli.exe"
-   $action = New-ScheduledTaskAction -Execute $cli -Argument 'run-script C:\Scripts\nightly-import.lua --headless --timeout 900 --log C:\Scripts\nightly-import.log'
-   $trigger = New-ScheduledTaskTrigger -Daily -At 2am
-   $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType S4U
-   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
-   Register-ScheduledTask -TaskName 'Transitus nightly import' -Action $action -Trigger $trigger -Principal $principal -Settings $settings
-   ```
-
-   Use `C:\Program Files\Transitus\transitus-cli.exe` for a per-machine install
-
-3. Run it once now and read the result
-
-   ```powershell
-   Start-ScheduledTask -TaskName 'Transitus nightly import'
-   (Get-ScheduledTaskInfo -TaskName 'Transitus nightly import').LastTaskResult
-   ```
-
-   `0` is success; any other value is one of the [exit codes](#exit-codes). `267009` means the task is still running
-
-A task that runs while you are not signed in (`S4U`) only has access to local resources and cannot rely on the Windows Credential Manager, so it passes `--headless` rather than trying to reach a Transitus window it may not be able to authenticate to. Keep `--timeout` below the task's execution time limit: Task Scheduler ends a task that runs too long without letting the CLI clean up. Such a task also cannot use [unattended vault unlock](#unattended-vault-unlock): a task that needs the vault stores the account's password (**Run whether user is logged on or not** without **Do not store password**)
-
 ## Run in the background
 
 `--detach` starts the same run as a background process and returns at once with code `0`, printing the process id and the log file. The background run writes to `--log FILE`, or to `transitus-cli.log` in the Transitus log folder (`%LOCALAPPDATA%\Transitus\logs` on Windows, `~/.local/share/Transitus/logs` on Linux, `data/logs` for portable installs). Its exit code is not reported anywhere but the log, so schedulers that track the result should run without `--detach`
@@ -371,7 +285,7 @@ Never put a password, token or other secret on the command line, in a task defin
 
 A secret a job reads from a file, such as an `auth_file` API token, the passphrase file of `export --passphrase-stdin` or anything else a script reads by path, must be permission gated or otherwise protected: readable only by the account that runs the job (`chmod 600` on Linux, a Windows ACL that grants only that account read access with inheritance removed, for example `icacls FILE /inheritance:r /grant:r "ACCOUNT:R"`). Keep it outside shared, synced and world-readable folders, and out of the script folder and any repository. The inventory sync examples read their API token from a script secret or from such a file, see [Sync sessions from NetBox or Nautobot](inventory-sync.md)
 
-Scripts reference vault entries by id instead of carrying secrets. A run against a running Transitus can list the entries but never read a secret: run scripts that type stored passwords from the Scripts panel. A headless Lua or JavaScript run reads a secret only with [unattended unlock](#unattended-vault-unlock) turned on for the account it runs as; it gets a handle that only `tabs.send_text` accepts, and a headless run has no tab, so today `export --with-credentials` is what uses it. Python scripts never get a credential: credentials never travel over the local API
+Scripts reference vault entries by id instead of carrying secrets. A run against a running Transitus can list the entries but never read a secret: run scripts that type stored passwords from the Scripts panel. A headless Lua or JavaScript run reads a secret only with [unattended unlock](#unattended-vault-unlock) turned on for the account it runs as; it gets a handle that only `tabs.send_text` accepts, and a headless run has no tab, so `export --with-credentials` is the command that uses it. Python scripts never get a credential: credentials never travel over the local API
 
 [Script secrets](scripting.md#script-secrets), such as the API token of an inventory system, are the exception: they do travel over the local API, to a script that holds `secrets:read` or `secrets:write`, lists the secret's name in its manifest and that the secret allows. That holds for Lua, JavaScript and Python, headless or forwarded to a running Transitus:
 

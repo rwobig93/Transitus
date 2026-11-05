@@ -1,9 +1,205 @@
 //! Script triggers: what makes a script run by itself.
+//!
+//! - [`state`] is what the triggers remember between runs of the app;
+//! - [`planner`] decides which triggers are due after an event;
+//! - [`events`] turns the app's own changes into those events;
+//! - [`TriggerHub`] ties them to the user's trigger settings and queues the runs that are due
+//!   for whoever starts them.
 
 #![allow(
     dead_code,
     reason = "parts are read only once the launcher is wired in"
 )]
 
+use std::collections::VecDeque;
+use std::path::Path;
+use std::time::Instant;
+
+use transitus_core::model::{ScriptSettings, SettingsStamp};
+
+pub mod events;
 pub mod planner;
 pub mod state;
+
+pub use events::TriggerEvents;
+pub use planner::{DueRun, Now, TriggerEvent, TriggerHistory, TriggerPlanner};
+pub use state::TriggerStateStore;
+
+/// The most due runs kept while nothing starts them.
+const MAX_QUEUED: usize = 256;
+
+/// No history: every trigger counts as never having run.
+struct NoHistory;
+
+impl TriggerHistory for NoHistory {
+    fn record(&self, _key: &state::TriggerKey) -> Option<&state::TriggerRecord> {
+        None
+    }
+}
+
+/// The planner with its state file and the user's trigger settings.
+pub struct TriggerHub {
+    planner: TriggerPlanner,
+    state: Option<TriggerStateStore>,
+    settings: Option<ScriptSettings>,
+    /// The settings file as the planner's configuration was read from it.
+    stamp: SettingsStamp,
+    due: VecDeque<DueRun>,
+}
+
+impl Default for TriggerHub {
+    fn default() -> Self {
+        Self {
+            planner: TriggerPlanner::new(Instant::now()),
+            state: None,
+            settings: None,
+            stamp: SettingsStamp::default(),
+            due: VecDeque::new(),
+        }
+    }
+}
+
+impl TriggerHub {
+    /// Starts taking events: triggers are read from `settings` and the run state is kept in
+    /// `state_dir`.
+    pub fn open(&mut self, settings: ScriptSettings, state_dir: &Path) {
+        self.state = match TriggerStateStore::open(state_dir) {
+            Ok(state) => Some(state),
+            Err(err) => {
+                tracing::warn!(error = %err, "the trigger state could not be opened");
+                None
+            }
+        };
+        self.settings = Some(settings);
+        self.stamp = SettingsStamp::default();
+        self.refresh_config();
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.settings.is_some()
+    }
+
+    /// Handles `event`; the runs that come due are queued. Events are dropped until
+    /// [`Self::open`].
+    pub fn event(&mut self, event: TriggerEvent, now: Now) {
+        if !self.is_open() {
+            return;
+        }
+        self.refresh_config();
+        let history: &dyn TriggerHistory = match &self.state {
+            Some(state) => state,
+            None => &NoHistory,
+        };
+        for run in self.planner.plan(event, now, history) {
+            if self.due.len() == MAX_QUEUED {
+                self.due.pop_front();
+            }
+            self.due.push_back(run);
+        }
+    }
+
+    /// The runs that came due and were not taken yet, oldest first.
+    pub fn take_due(&mut self) -> Vec<DueRun> {
+        self.due.drain(..).collect()
+    }
+
+    /// Reads the triggers again when the settings file changed.
+    fn refresh_config(&mut self) {
+        let Some(settings) = &self.settings else {
+            return;
+        };
+        let stamp = settings.stamp();
+        if stamp == self.stamp {
+            return;
+        }
+        self.stamp = stamp;
+        let loaded = settings.load();
+        self.planner.set_config(loaded.all_triggered());
+    }
+}
+
+#[cfg(test)]
+mod trigger_events_hub {
+    use transitus_core::model::{ScriptIdentity, ScriptTriggers, TriggerKind, TriggerSpec};
+
+    use super::*;
+    use crate::session_lock::VaultState;
+
+    fn id(text: &str) -> ScriptIdentity {
+        ScriptIdentity::parse(text).expect("identity")
+    }
+
+    fn hub_with(dir: &tempfile::TempDir, scripts: &[(&str, TriggerKind)]) -> TriggerHub {
+        let settings = ScriptSettings::in_config_dir(dir.path());
+        for (script, kind) in scripts {
+            settings
+                .set_triggers(
+                    &id(script),
+                    ScriptTriggers::new(vec![TriggerSpec::new(*kind)]),
+                )
+                .expect("triggers");
+        }
+        let mut hub = TriggerHub::default();
+        hub.open(settings, &dir.path().join("automation"));
+        hub
+    }
+
+    fn run_all(hub: &mut TriggerHub, events: Vec<TriggerEvent>) -> Vec<(String, TriggerEvent)> {
+        let mut seen = Vec::new();
+        for event in events {
+            hub.event(event, Now::system());
+            seen.extend(
+                hub.take_due()
+                    .into_iter()
+                    .map(|run| (run.identity.to_string(), event)),
+            );
+        }
+        seen
+    }
+
+    #[test]
+    fn a_start_with_an_unlocked_vault_makes_app_start_and_first_unlock_due_in_order() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut hub = hub_with(
+            &dir,
+            &[
+                ("start.lua", TriggerKind::AppStart),
+                ("first.lua", TriggerKind::FirstUnlockOfDay),
+            ],
+        );
+        let events = TriggerEvents::default().start(VaultState::Unlocked);
+        assert_eq!(
+            run_all(&mut hub, events),
+            [
+                ("start.lua".to_owned(), TriggerEvent::AppStarted),
+                ("first.lua".to_owned(), TriggerEvent::VaultUnlocked),
+            ]
+        );
+    }
+
+    #[test]
+    fn events_are_dropped_until_the_hub_is_open() {
+        let mut hub = TriggerHub::default();
+        hub.event(TriggerEvent::AppStarted, Now::system());
+        assert!(hub.take_due().is_empty());
+    }
+
+    #[test]
+    fn a_trigger_added_to_the_settings_is_picked_up_without_a_restart() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut hub = hub_with(&dir, &[]);
+        assert!(run_all(&mut hub, vec![TriggerEvent::VaultUnlocked]).is_empty());
+
+        ScriptSettings::in_config_dir(dir.path())
+            .set_triggers(
+                &id("late.lua"),
+                ScriptTriggers::new(vec![TriggerSpec::new(TriggerKind::EveryUnlock)]),
+            )
+            .expect("triggers");
+        // Past the debounce does not matter here: the script had no earlier unlock.
+        assert_eq!(
+            run_all(&mut hub, vec![TriggerEvent::VaultUnlocked]).len(),
+            1
+        );
+    }
+}

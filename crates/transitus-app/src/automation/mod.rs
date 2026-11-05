@@ -94,6 +94,8 @@ use self::python::{GuiPython, ServedApi, current_exe_dir};
 use self::script_windows::draft::SettingsStore;
 use self::script_windows::secrets::{HostVault, SecretVault};
 use self::tab_needs::{TabNeeds, TabNeedsCache};
+use self::triggers::planner::Now as TriggerNow;
+use self::triggers::{DueRun, TriggerEvent, TriggerHub};
 use crate::dialogs::home::DialogOwner;
 use crate::panels::Panels;
 use crate::panels::button_bar_panel::{self, ButtonBarPanel};
@@ -107,6 +109,9 @@ use crate::widgets::script_hold::ScriptHold;
 use crate::window_modes::WindowModes;
 
 /// Lines of one run the panel receives; later ones are dropped with one note.
+/// The folder of the data directory that holds the run state of the triggers.
+const TRIGGER_STATE_DIR: &str = "automation";
+
 const MAX_RUN_LINES: usize = 5_000;
 /// Characters of one log line the panel receives.
 const MAX_LINE_CHARS: usize = 2_000;
@@ -265,6 +270,8 @@ pub struct Automation {
     /// Whether button bar hooks may run a built-in script; shared with the bars' hooks so a
     /// settings change applies to the next press. The drawer's Run is not gated.
     builtin_runs: Arc<AtomicBool>,
+    /// What makes scripts run by themselves: the user's triggers and the runs that came due.
+    triggers: TriggerHub,
 }
 
 impl Default for Automation {
@@ -298,6 +305,7 @@ impl Default for Automation {
             opens_result: HashMap::new(),
             builtin_enabled: true,
             builtin_runs: Arc::new(AtomicBool::new(true)),
+            triggers: TriggerHub::default(),
         }
     }
 }
@@ -395,6 +403,12 @@ impl Automation {
         self.grants = Some(grants);
         self.settings = Some(ScriptSettings::in_config_dir(config_dir));
         self.data_dir = Some(data_dir.to_owned());
+        if self.scripts.is_some() {
+            self.triggers.open(
+                ScriptSettings::in_config_dir(config_dir),
+                &data_dir.join(TRIGGER_STATE_DIR),
+            );
+        }
         let listed = panels
             .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
             .map_or_else(Task::none, |panel| self.refresh(panel));
@@ -403,6 +417,17 @@ impl Automation {
             None => Task::none(),
         };
         Task::batch([listed, events, profile_writes])
+    }
+
+    /// Feeds `event` to the triggers. Dropped while the script engine is not available.
+    pub fn trigger_event(&mut self, event: TriggerEvent) {
+        self.triggers.event(event, TriggerNow::system());
+    }
+
+    /// The runs the triggers made due since the last call.
+    #[allow(dead_code, reason = "read by the launcher of due runs")]
+    pub fn take_due_triggers(&mut self) -> Vec<DueRun> {
+        self.triggers.take_due()
     }
 
     /// The GUI's automation host; `None` before [`Automation::open`].

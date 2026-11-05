@@ -89,6 +89,7 @@ use crate::automation::panel::{RunId, ScriptsPanel};
 use crate::automation::script_windows::properties::PropertiesWindow;
 use crate::automation::script_windows::run::RunWindow;
 use crate::automation::script_windows::{self, ScriptWindow, ScriptWindows, Subject};
+use crate::automation::triggers::{TriggerEvent, TriggerEvents};
 use crate::automation::{self, Automation};
 use crate::child_window::{ChildKind, ChildWindows};
 use crate::chrome_keys::{self, Chord};
@@ -351,6 +352,8 @@ pub struct App {
     rdp: RdpSessions,
     /// The automation host and script runs (8-2).
     automation: Automation,
+    /// Sees the vault change state and tells the script triggers.
+    trigger_events: TriggerEvents,
     /// The update service and what the app does with its outcomes (15-6).
     updates: Updates,
     /// The toolbar's connect bar; new tabs show their own in the tile.
@@ -518,6 +521,9 @@ impl App {
             )
             .map(Message::Automation);
         app.sync_local_api();
+        for event in app.trigger_events.start(app.session_lock.state()) {
+            app.automation.trigger_event(event);
+        }
         app.automation
             .set_result_window(app.settings.effective().script_result_window);
         app.automation
@@ -656,6 +662,7 @@ impl App {
             files: FileSessions::default(),
             rdp,
             automation: Automation::default(),
+            trigger_events: TriggerEvents::default(),
             updates: Updates::default(),
             connect_bar: ConnectBar::new(TOOLBAR_CONNECT_ID),
             toolbar_focused: false,
@@ -679,12 +686,22 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let vault = self.session_lock.state();
         let profiles_focused = self.is_profiles_focus(&message);
+        let ticked = matches!(message, Message::SessionLock(session_lock::Message::Tick));
         let task = self.route(message);
         if profiles_focused {
             self.refresh_profile_editor_offers();
         }
         if self.session_lock.state() != vault {
             self.refresh_editor_credentials();
+            if let Some(event) = self.trigger_events.observe_vault(self.session_lock.state()) {
+                self.automation.trigger_event(event);
+            }
+        }
+        if self.session_lock.take_resumed() {
+            self.automation.trigger_event(TriggerEvent::Resumed);
+        }
+        if ticked {
+            self.automation.trigger_event(TriggerEvent::Tick);
         }
         let held_changed = self.refresh_tab_status();
         self.sync_session_details();
@@ -6560,6 +6577,104 @@ mod tests {
         assert_eq!(app.session_lock.state(), session_lock::VaultState::Unlocked);
         assert!(handed_out.is_filled(), "holders made at start see it");
         assert!(app.sessions.has_prompt(), "the notice that it is in use");
+    }
+
+    /// An app whose scripts have `triggers`, with the automation open on `dir`.
+    fn app_with_triggers(
+        dir: &tempfile::TempDir,
+        triggers: &[(&str, transitus_core::model::TriggerKind)],
+    ) -> App {
+        use transitus_core::model::{ScriptIdentity, ScriptSettings, ScriptTriggers, TriggerSpec};
+
+        let mut app = app_with_editors(dir);
+        let settings = ScriptSettings::in_config_dir(dir.path());
+        for (script, kind) in triggers {
+            settings
+                .set_triggers(
+                    &ScriptIdentity::parse(script).expect("identity"),
+                    ScriptTriggers::new(vec![TriggerSpec::new(*kind)]),
+                )
+                .expect("triggers");
+        }
+        let _ = app.automation.open(
+            dir.path(),
+            dir.path(),
+            &dir.path()
+                .join(transitus_script::host::ScriptLibrary::DIR_NAME),
+            LockedFields::default(),
+            PolicyBaseline::default(),
+            VaultSlot::default(),
+            &mut app.panels,
+        );
+        app
+    }
+
+    fn due_scripts(app: &mut App) -> Vec<String> {
+        app.automation
+            .take_due_triggers()
+            .into_iter()
+            .map(|run| format!("{} {}", run.identity, run.trigger))
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn trigger_events_follow_the_vault_unlocking_and_locking() {
+        use transitus_core::model::TriggerKind;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_triggers(
+            &dir,
+            &[
+                ("on_unlock.lua", TriggerKind::EveryUnlock),
+                ("on_lock.lua", TriggerKind::OnVaultLock),
+            ],
+        );
+        let vault_dir = dir.path().join("vault");
+        app.session_lock.set_dirs(
+            dir.path(),
+            dir.path(),
+            dir.path().join("scripts"),
+            vault_dir.clone(),
+        );
+
+        let created = vault_setup::CreateAttempt {
+            dir: vault_dir,
+            chosen: vault_setup::Chosen::Password(transitus_core::logging::Secret::new(
+                "master password".to_owned(),
+            )),
+            keks: vault_setup::Keks::for_tests(transitus_vault::KeyringKek::new),
+        }
+        .run();
+        let _ = app.update(Message::VaultSetup(vault_setup::Message::Finished(created)));
+        assert_eq!(app.session_lock.state(), session_lock::VaultState::Unlocked);
+        assert_eq!(due_scripts(&mut app), ["on_unlock.lua every_unlock"]);
+
+        let _ = app.update(Message::SessionLock(session_lock::Message::Activity));
+        assert!(
+            due_scripts(&mut app).is_empty(),
+            "a message that leaves the vault alone"
+        );
+
+        let _ = app.update(Message::SessionLock(session_lock::Message::Lock));
+        assert_eq!(due_scripts(&mut app), ["on_lock.lua on_vault_lock"]);
+        let _ = app.update(Message::SessionLock(session_lock::Message::Lock));
+        assert!(due_scripts(&mut app).is_empty(), "locked once");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_periodic_tick_reaches_the_triggers() {
+        use transitus_core::model::TriggerKind;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_triggers(
+            &dir,
+            &[("daily.lua", TriggerKind::DailyAt { hour: 0, minute: 0 })],
+        );
+        let _ = app.update(Message::SessionLock(session_lock::Message::Activity));
+        assert!(due_scripts(&mut app).is_empty(), "only a tick counts");
+
+        let _ = app.update(Message::SessionLock(session_lock::Message::Tick));
+        assert_eq!(due_scripts(&mut app), ["daily.lua daily_at:00:00"]);
     }
 
     fn manage(app: &mut App) -> Task<Message> {

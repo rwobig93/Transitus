@@ -47,6 +47,15 @@ pub struct Now {
     pub local: DateTime<Local>,
 }
 
+impl Now {
+    pub fn system() -> Self {
+        Self {
+            monotonic: Instant::now(),
+            local: Local::now(),
+        }
+    }
+}
+
 /// A run that is due.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DueRun {

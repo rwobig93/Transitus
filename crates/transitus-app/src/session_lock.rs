@@ -535,6 +535,8 @@ pub struct SessionLock {
     /// Read from the vault after every change; the view never waits for the vault's lock.
     state: VaultState,
     detector: ResumeDetector,
+    /// A tick saw a resume that nobody asked about yet.
+    resumed: bool,
     idle: Option<Duration>,
     /// A screen lock the OS reports locks the vault.
     lock_on_screen_lock: bool,
@@ -564,6 +566,7 @@ impl SessionLock {
             method,
             state: VaultState::Missing,
             detector: ResumeDetector::new(Instant::now(), SystemTime::now()),
+            resumed: false,
             idle: None,
             lock_on_screen_lock: false,
             dialog: VaultUnlock::default(),
@@ -963,12 +966,19 @@ impl SessionLock {
     /// One periodic check at the given times: locks on a resume while the lock on screen lock
     /// setting is on, and after the idle time. Returns whether it locked.
     pub fn tick_at(&mut self, monotonic: Instant, wall: SystemTime) -> bool {
-        if self.detector.observe(monotonic, wall) && self.lock_on_screen_lock {
+        let resumed = self.detector.observe(monotonic, wall);
+        self.resumed |= resumed;
+        if resumed && self.lock_on_screen_lock {
             tracing::info!("resume detected, locking the vault");
             self.lock();
             return true;
         }
         self.check_idle_at(monotonic)
+    }
+
+    /// Whether a tick saw a resume since the last call.
+    pub fn take_resumed(&mut self) -> bool {
+        std::mem::take(&mut self.resumed)
     }
 
     /// Locks an unlocked vault on a screen lock or a suspend while the lock on screen lock

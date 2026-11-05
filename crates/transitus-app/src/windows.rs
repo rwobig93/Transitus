@@ -775,6 +775,24 @@ impl WindowRegistry {
         open.into_iter().map(|(id, _)| *id).collect()
     }
 
+    /// A point given in `source`'s logical coordinates as a logical desktop point (the
+    /// coordinates [`WindowRequest::at`] takes); `None` while the window's position is unknown
+    /// (always on Wayland).
+    pub fn desktop_point(&self, source: window::Id, local: Point) -> Option<Point> {
+        let position = self.info(source)?.position?;
+        Some(Point::new(position.x + local.x, position.y + local.y))
+    }
+
+    /// Whether a point given in `id`'s logical coordinates lies inside that window's content;
+    /// false while its size is unknown.
+    pub fn contains_point(&self, id: window::Id, local: Point) -> bool {
+        self.info(id)
+            .and_then(|info| info.size)
+            .is_some_and(|size| {
+                (0.0..size.width).contains(&local.x) && (0.0..size.height).contains(&local.y)
+            })
+    }
+
     /// The application window under a cursor given in `source`'s logical coordinates, whose role
     /// `accept` allows; `None` when no such window lies there or where a position or scale is
     /// not known (Wayland reports no window position).
@@ -791,12 +809,9 @@ impl WindowRegistry {
         local_cursor: Point,
         accept: impl Fn(WindowRole) -> bool,
     ) -> Option<window::Id> {
-        let from = self.info(source)?;
-        let (position, scale) = (from.position?, from.scale_factor?);
-        let cursor = Point::new(
-            (position.x + local_cursor.x) * scale,
-            (position.y + local_cursor.y) * scale,
-        );
+        let scale = self.info(source)?.scale_factor?;
+        let desktop = self.desktop_point(source, local_cursor)?;
+        let cursor = Point::new(desktop.x * scale, desktop.y * scale);
         self.recent_first().into_iter().find(|id| {
             let Some(info) = self
                 .info(*id)
@@ -1208,6 +1223,28 @@ mod tests {
             None,
             "the target position is unknown"
         );
+    }
+
+    #[test]
+    fn a_window_point_maps_to_the_desktop_and_inside_tests_the_content_area() {
+        let (mut registry, ids) = placed(&[(
+            WindowRole::Main,
+            Point::new(200.0, 50.0),
+            Size::new(800.0, 600.0),
+            1.5,
+        )]);
+        let main = ids[0];
+
+        assert_eq!(
+            registry.desktop_point(main, Point::new(-30.0, 10.0)),
+            Some(Point::new(170.0, 60.0))
+        );
+        assert!(registry.contains_point(main, Point::new(799.0, 0.0)));
+        assert!(!registry.contains_point(main, Point::new(800.0, 10.0)));
+        assert!(!registry.contains_point(main, Point::new(10.0, -1.0)));
+
+        registry.windows.get_mut(&main).expect("main").position = None;
+        assert_eq!(registry.desktop_point(main, Point::ORIGIN), None);
     }
 
     #[test]

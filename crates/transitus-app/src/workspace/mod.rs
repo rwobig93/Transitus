@@ -208,9 +208,14 @@ pub enum Event {
     },
     /// A tab was closed and dropped; tear down whatever session it was bound to (5-11).
     TabClosed { tab: TabId, session: Option<String> },
-    /// A tab was released outside the window. Nothing has moved: 4-7 opens a window and calls
+    /// A tab was released outside the window, last seen at `at` (window coordinates; `None`
+    /// when the pointer was never reported). Nothing has moved: the host moves the tab with
     /// [`Workspace::detach_tab`]; until it does the tab simply stays where it is.
-    TabDraggedOut { tab: TabId, window: window::Id },
+    TabDraggedOut {
+        tab: TabId,
+        window: window::Id,
+        at: Option<Point>,
+    },
     /// The saved layout replaced the open tabs; reconnect the tabs that carry a session key.
     LayoutRestored,
     /// A remote display asks its session for something: input to send, a desktop size, the
@@ -1539,8 +1544,8 @@ impl Workspace {
             DragOutcome::Dropped(target) => {
                 self.tiling.place_tab(tab, target);
             }
-            DragOutcome::DraggedOut(window) => {
-                self.events.push(Event::TabDraggedOut { tab, window });
+            DragOutcome::DraggedOut(window, at) => {
+                self.events.push(Event::TabDraggedOut { tab, window, at });
             }
         }
     }
@@ -3320,13 +3325,15 @@ mod tests {
         send(&mut workspace, Message::DragMoved(Point::new(0.0, 0.0)));
         send(&mut workspace, Message::DragMoved(Point::new(90.0, 0.0)));
         send(&mut workspace, Message::DragCursorLeft(window));
+        send(&mut workspace, Message::DragMoved(Point::new(-40.0, 25.0)));
         send(&mut workspace, Message::DragReleased);
 
         assert_eq!(
             workspace.take_events(),
             [Event::TabDraggedOut {
                 tab: dragged,
-                window
+                window,
+                at: Some(Point::new(-40.0, 25.0)),
             }]
         );
         assert_eq!(titles(&workspace), [vec!["a", "b"]], "nothing moved yet");

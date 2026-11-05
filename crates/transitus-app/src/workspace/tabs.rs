@@ -296,13 +296,14 @@ impl DropTarget {
 }
 
 /// How a tab drag ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DragOutcome {
     /// The pointer never went past the deadband: it was a click.
     Click,
     Dropped(DropTarget),
-    /// Released with the pointer outside the window.
-    DraggedOut(window::Id),
+    /// Released with the pointer outside the window, where it was last reported (window
+    /// coordinates, past its bounds where the platform keeps reporting the pointer).
+    DraggedOut(window::Id, Option<Point>),
     /// Released over nothing droppable.
     Cancelled,
 }
@@ -315,6 +316,8 @@ pub struct TabDrag {
     active: bool,
     hover: Option<DropTarget>,
     outside: Option<window::Id>,
+    /// Where the pointer was last reported.
+    last: Option<Point>,
 }
 
 impl TabDrag {
@@ -325,6 +328,7 @@ impl TabDrag {
             active: false,
             hover: None,
             outside: None,
+            last: None,
         }
     }
 
@@ -341,8 +345,19 @@ impl TabDrag {
         self.hover
     }
 
+    /// True while an active drag is outside its window.
+    pub fn is_outside(&self) -> bool {
+        self.active && self.outside.is_some()
+    }
+
+    /// Where the pointer was last reported, in window coordinates.
+    pub fn last_point(&self) -> Option<Point> {
+        self.last
+    }
+
     /// The pointer moved to `point` (window coordinates).
     pub fn moved(&mut self, point: Point) {
+        self.last = Some(point);
         let origin = *self.origin.get_or_insert(point);
         if !self.active && origin.distance(point) > DRAG_DEADBAND {
             self.active = true;
@@ -381,7 +396,7 @@ impl TabDrag {
             return DragOutcome::Click;
         }
         if let Some(window) = self.outside {
-            return DragOutcome::DraggedOut(window);
+            return DragOutcome::DraggedOut(window, self.last);
         }
         match self.hover {
             Some(target) => DragOutcome::Dropped(target),
@@ -1592,7 +1607,23 @@ mod tests {
 
         drag.cursor_left(window::Id::unique());
 
-        assert!(matches!(drag.finish(), DragOutcome::DraggedOut(_)));
+        assert!(matches!(drag.finish(), DragOutcome::DraggedOut(..)));
+    }
+
+    #[test]
+    fn a_drag_out_reports_the_last_point_the_pointer_was_seen_at() {
+        let window = window::Id::unique();
+        let mut drag = active_drag();
+        assert!(!drag.is_outside());
+        drag.cursor_left(window);
+        drag.moved(Point::new(-120.0, 40.0));
+
+        assert!(drag.is_outside());
+        assert_eq!(drag.last_point(), Some(Point::new(-120.0, 40.0)));
+        assert_eq!(
+            drag.finish(),
+            DragOutcome::DraggedOut(window, Some(Point::new(-120.0, 40.0)))
+        );
     }
 
     #[test]

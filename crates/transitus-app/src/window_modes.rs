@@ -77,7 +77,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use iced::widget::space;
-use iced::{Element, Point, Size, Subscription, Task, window};
+use iced::{Element, Point, Size, Subscription, Task, Vector, window};
 use transitus_core::model::RdpBarPosition;
 use transitus_core::settings::{TitleBarStyle, WindowMode};
 use transitus_display::Monitor;
@@ -126,6 +126,9 @@ const MAIN_WINDOW_SIZE: Size = Size::new(1440.0, 900.0);
 const MAIN_WINDOW_MIN_SIZE: Size = Size::new(640.0, 400.0);
 const WORKSPACE_WINDOW_SIZE: Size = Size::new(1100.0, 740.0);
 const WORKSPACE_WINDOW_MIN_SIZE: Size = Size::new(480.0, 320.0);
+/// Where the pointer sits in a window opened by dropping a tab on the desktop, from the
+/// window's top-left corner: over its title bar, so the window can be dragged on at once.
+const DROP_GRAB_OFFSET: Vector = Vector::new(60.0, 12.0);
 
 /// Window lifecycle, every window's workspace messages and the mode-switch confirmation.
 #[derive(Clone, Debug)]
@@ -186,6 +189,18 @@ pub enum MoveTarget {
     New,
     /// An open main or workspace window.
     Window(window::Id),
+}
+
+/// Where a tab released outside its window lands ([`WindowModes::drop_spot`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DropSpot {
+    /// Back over its own window: nothing moves.
+    Source,
+    /// Over another window that holds tabs.
+    Window(window::Id),
+    /// Over no such window: a new window, opened under the pointer at this logical desktop
+    /// point when it is known.
+    Desktop(Option<Point>),
 }
 
 /// What closing the main window would end: the question waits on the user while either is
@@ -1017,8 +1032,8 @@ impl WindowModes {
         let mut tasks = vec![task];
         for event in events {
             match event {
-                workspace::Event::TabDraggedOut { tab, .. } => {
-                    tasks.push(self.move_tab_to_new_window(tab));
+                workspace::Event::TabDraggedOut { tab, at, .. } => {
+                    tasks.push(self.drop_tab(id, tab, at));
                 }
                 workspace::Event::RemoteDisplay {
                     event: remote_display::Event::ToggleFullscreen,
@@ -1094,6 +1109,53 @@ impl WindowModes {
     /// reported closed. A workspace window left without tabs closes; the main window stays
     /// open with its empty tile. Does nothing when [`Self::can_move`] says no.
     pub fn move_tab(&mut self, tab: TabId, target: MoveTarget) -> Task<Message> {
+        self.move_tab_at(tab, target, None)
+    }
+
+    /// Where tab `tab`, dragged out of window `source` and last seen at `at` (`source`'s
+    /// coordinates), would land if released now. Without a known pointer or window position
+    /// (Wayland) no other window can be found, so it is always a new window there.
+    pub fn drop_spot(&self, source: window::Id, at: Option<Point>) -> DropSpot {
+        let Some(at) = at else {
+            return DropSpot::Desktop(None);
+        };
+        if self.registry.contains_point(source, at) {
+            return DropSpot::Source;
+        }
+        let holds_tabs = |role| match role {
+            WindowRole::Workspace => true,
+            WindowRole::Main => self.main_workspace.is_some(),
+            _ => false,
+        };
+        match self.registry.window_at(source, at, holds_tabs) {
+            Some(window) => DropSpot::Window(window),
+            None => DropSpot::Desktop(self.registry.desktop_point(source, at)),
+        }
+    }
+
+    /// A tab dragged out of `source` was released at `at`: it moves into the window under the
+    /// pointer, else into a new window opened there. Ignored while a modal dialog is open, like
+    /// the tab menu's moves.
+    fn drop_tab(&mut self, source: window::Id, tab: TabId, at: Option<Point>) -> Task<Message> {
+        if self.modal {
+            tracing::debug!("tab drop ignored: a modal dialog is open");
+            return Task::none();
+        }
+        match self.drop_spot(source, at) {
+            DropSpot::Source => Task::none(),
+            DropSpot::Window(window) => self.move_tab(tab, MoveTarget::Window(window)),
+            DropSpot::Desktop(desktop) => self.move_tab_at(tab, MoveTarget::New, desktop),
+        }
+    }
+
+    /// [`Self::move_tab`], opening a new window under the pointer at `desktop` (logical desktop
+    /// coordinates) when it is known, else where the platform places it.
+    fn move_tab_at(
+        &mut self,
+        tab: TabId,
+        target: MoveTarget,
+        desktop: Option<Point>,
+    ) -> Task<Message> {
         if !self.can_move(tab, target) {
             return Task::none();
         }
@@ -1112,8 +1174,9 @@ impl WindowModes {
         let mut tasks = Vec::new();
         let window = match target {
             MoveTarget::New => {
-                let (window, _, open) =
-                    self.open_workspace_window(|target| target.attach_tab(detached));
+                let (window, _, open) = self.open_window(&moved_tab_request(desktop), |target| {
+                    target.attach_tab(detached)
+                });
                 tasks.push(open);
                 window
             }
@@ -1395,6 +1458,16 @@ impl WindowModes {
     }
 }
 
+/// How a window opened for a moved tab opens: with the pointer at `desktop` over its title bar
+/// when that point is known, else where the platform places it.
+fn moved_tab_request(desktop: Option<Point>) -> WindowRequest {
+    let request = WindowRequest::sized(WORKSPACE_WINDOW_SIZE, WORKSPACE_WINDOW_MIN_SIZE);
+    match desktop {
+        Some(point) => request.at(point - DROP_GRAB_OFFSET),
+        None => request,
+    }
+}
+
 /// The main window title.
 #[cfg(not(feature = "e2e-update-hooks"))]
 fn main_window_title() -> String {
@@ -1485,8 +1558,21 @@ mod tests {
             placement
         }
 
-        /// Drags tab `tab` of window `window` out of that window and releases it.
+        /// Drags tab `tab` of window `window` out of that window, past its left edge, and
+        /// releases it.
         fn drag_out(&mut self, window: window::Id, tab: TabId) {
+            self.drag_to(window, tab, Point::new(-200.0, 10.0));
+        }
+
+        /// Drags tab `tab` of window `window` out of that window and releases it at `at`
+        /// (`window`'s coordinates).
+        fn drag_to(&mut self, window: window::Id, tab: TabId, at: Point) {
+            self.drag_outside(window, tab, at);
+            self.workspace(window, workspace::Message::DragReleased);
+        }
+
+        /// Drags tab `tab` of window `window` out of that window to `at` without releasing it.
+        fn drag_outside(&mut self, window: window::Id, tab: TabId, at: Point) {
             let pane = self
                 .modes
                 .workspace(window)
@@ -1502,7 +1588,15 @@ mod tests {
                 workspace::Message::DragMoved(Point::new(90.0, 10.0)),
             );
             self.workspace(window, workspace::Message::DragCursorLeft(window));
-            self.workspace(window, workspace::Message::DragReleased);
+            self.workspace(window, workspace::Message::DragMoved(at));
+        }
+
+        /// Reports window `id` at `position` on the desktop, `size` large, on a monitor of
+        /// scale 1.
+        fn place(&mut self, id: window::Id, position: Point, size: Size) {
+            self.send(Message::Window(windows::Message::ScaleFactor(id, 1.0)));
+            self.window_event(id, window::Event::Resized(size));
+            self.window_event(id, window::Event::Moved(position));
         }
 
         fn saved_mode(&self) -> WindowMode {
@@ -1546,6 +1640,20 @@ mod tests {
         h.opened(other);
         (h, main, other)
     }
+
+    /// [`central_with_other_window`] with the main window at the desktop origin and the other
+    /// window 200 px to its right, both 800 by 600.
+    fn placed_central_with_other_window() -> (Harness, window::Id, window::Id) {
+        let (mut h, main, other) = central_with_other_window();
+        h.place(main, Point::ORIGIN, Size::new(800.0, 600.0));
+        h.place(other, Point::new(1000.0, 0.0), Size::new(800.0, 600.0));
+        (h, main, other)
+    }
+
+    /// Over the other window of [`placed_central_with_other_window`], in main's coordinates.
+    const OVER_OTHER: Point = Point::new(1100.0, 100.0);
+    /// Over the main window of [`placed_central_with_other_window`], in the other's coordinates.
+    const OVER_MAIN: Point = Point::new(-900.0, 100.0);
 
     #[test]
     fn a_session_opens_in_the_target_windows_focused_tile_and_not_the_main_workspace() {
@@ -2455,6 +2563,157 @@ mod tests {
         assert!(h.modes.move_targets(moved).is_empty());
     }
 
+    // ---- Dropping a dragged tab onto a window ----
+
+    #[test]
+    fn a_tab_dropped_over_another_window_moves_there_and_opens_no_window() {
+        let (mut h, main, other) = placed_central_with_other_window();
+        let moved = h.open_session("c", "s3").tab;
+        h.modes.take_events();
+
+        h.drag_to(main, moved, OVER_OTHER);
+
+        assert_eq!(h.modes.find_tab(moved), Some(other));
+        assert_eq!(h.modes.registry().len(), 2, "no window opened");
+        assert_eq!(
+            tab_titles(h.modes.workspace(other).expect("other")),
+            ["b", "c"]
+        );
+        assert!(h.closed_sessions().is_empty());
+    }
+
+    #[test]
+    fn a_tab_dropped_over_no_window_opens_a_new_window_under_the_pointer() {
+        let (mut h, main, other) = placed_central_with_other_window();
+        let moved = h.open_session("c", "s3").tab;
+        let gap = Point::new(900.0, 100.0);
+        assert_eq!(
+            h.modes.drop_spot(main, Some(gap)),
+            DropSpot::Desktop(Some(gap))
+        );
+
+        h.drag_to(main, moved, gap);
+
+        let new = h.modes.find_tab(moved).expect("moved");
+        assert_ne!(new, main);
+        assert_ne!(new, other);
+        assert_eq!(h.modes.registry().len(), 3);
+        let opened_at = match moved_tab_request(Some(gap)).settings().position {
+            Position::Specific(at) => at,
+            position => panic!("opened at {position:?}"),
+        };
+        assert_eq!(opened_at, gap - DROP_GRAB_OFFSET);
+        assert!(matches!(
+            moved_tab_request(None).settings().position,
+            Position::Default
+        ));
+    }
+
+    #[test]
+    fn without_window_positions_a_drop_over_another_window_opens_a_new_window() {
+        let (mut h, main, other) = central_with_other_window();
+        let moved = h.open_session("c", "s3").tab;
+        assert_eq!(
+            h.modes.drop_spot(main, Some(OVER_OTHER)),
+            DropSpot::Desktop(None)
+        );
+        assert_eq!(h.modes.drop_spot(main, None), DropSpot::Desktop(None));
+
+        h.drag_to(main, moved, OVER_OTHER);
+
+        let new = h.modes.find_tab(moved).expect("moved");
+        assert_ne!(new, other, "the other window cannot be found");
+        assert_ne!(new, main);
+        assert_eq!(h.modes.registry().len(), 3);
+    }
+
+    #[test]
+    fn the_only_tab_of_a_secondary_window_dropped_on_main_moves_and_its_window_closes() {
+        let (mut h, main, other) = placed_central_with_other_window();
+        let tab = h
+            .modes
+            .workspace(other)
+            .and_then(|workspace| workspace.tabs().next())
+            .map(Tab::id)
+            .expect("tab");
+
+        h.drag_to(other, tab, OVER_MAIN);
+
+        assert_eq!(h.modes.find_tab(tab), Some(main));
+        assert_eq!(
+            h.modes.registry().info(other).map(|i| i.lifecycle),
+            Some(Lifecycle::Closing)
+        );
+        h.window_event(other, window::Event::Closed);
+        assert_eq!(secondary_windows(&h.modes), []);
+    }
+
+    #[test]
+    fn the_only_tab_of_main_dropped_on_another_window_moves_and_main_stays_with_an_empty_tile() {
+        let (mut h, main, other) = placed_central_with_other_window();
+        let tab = h
+            .modes
+            .main_workspace()
+            .and_then(|workspace| workspace.tabs().next())
+            .map(Tab::id)
+            .expect("tab");
+
+        h.drag_to(main, tab, OVER_OTHER);
+
+        assert_eq!(h.modes.find_tab(tab), Some(other));
+        assert_eq!(
+            h.modes.registry().info(main).map(|i| i.lifecycle),
+            Some(Lifecycle::Open)
+        );
+        let workspace = h.modes.main_workspace().expect("main keeps its workspace");
+        assert_eq!(workspace.tabs().count(), 0);
+        assert_eq!(workspace.tile_count(), 1);
+    }
+
+    #[test]
+    fn a_drop_inside_the_source_window_moves_nothing() {
+        let (mut h, main, _other) = placed_central_with_other_window();
+        let tab = h.open_session("c", "s3").tab;
+        let inside = Point::new(400.0, 300.0);
+        assert_eq!(h.modes.drop_spot(main, Some(inside)), DropSpot::Source);
+
+        h.drag_to(main, tab, inside);
+
+        assert_eq!(h.modes.find_tab(tab), Some(main));
+        assert_eq!(h.modes.registry().len(), 2);
+    }
+
+    #[test]
+    fn a_drop_under_a_modal_or_after_escape_moves_nothing() {
+        let (mut h, main, _other) = placed_central_with_other_window();
+        let tab = h.open_session("c", "s3").tab;
+
+        h.modes.set_modal(true);
+        h.drag_to(main, tab, OVER_OTHER);
+        assert_eq!(h.modes.find_tab(tab), Some(main), "a modal is open");
+        h.modes.set_modal(false);
+
+        h.drag_outside(main, tab, OVER_OTHER);
+        h.workspace(main, workspace::Message::DragCancelled);
+        h.workspace(main, workspace::Message::DragReleased);
+        assert_eq!(h.modes.find_tab(tab), Some(main), "Escape cancelled");
+        assert_eq!(h.modes.registry().len(), 2);
+    }
+
+    #[test]
+    fn a_session_list_main_window_takes_no_dropped_tab() {
+        let mut h = Harness::new(WindowMode::SessionList);
+        let main = h.modes.main_window();
+        let a = h.open_session("a", "s1");
+        h.place(main, Point::new(1000.0, 0.0), Size::new(800.0, 600.0));
+        h.place(a.window, Point::ORIGIN, Size::new(800.0, 600.0));
+
+        assert_eq!(
+            h.modes.drop_spot(a.window, Some(Point::new(1100.0, 100.0))),
+            DropSpot::Desktop(Some(Point::new(1100.0, 100.0)))
+        );
+    }
+
     // ---- Session-list mode ----
 
     #[test]
@@ -2860,8 +3119,8 @@ mod tests {
         assert!(h.modes.set_modal(true));
         assert!(!h.modes.set_modal(true), "nothing changes twice");
         assert_eq!(keyboards(&h.modes), [false, false]);
-        // A tab dragged out (or a session window opened) while the dialog is up.
-        h.drag_out(main, active(&h));
+        // A window opened while the dialog is up (a drop is ignored then, so move it directly).
+        let _ = h.modes.move_tab_to_new_window(active(&h));
         assert_eq!(secondary_windows(&h.modes).len(), 2);
         assert_eq!(keyboards(&h.modes), [false, false, false]);
 

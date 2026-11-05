@@ -192,6 +192,16 @@ impl TriggerStateStore {
         }
     }
 
+    /// Drops the records of triggers that are not in `configured`, so a trigger removed from a
+    /// script does not leave its last run behind; a switched off trigger stays configured.
+    pub fn retain_triggers(&mut self, configured: &BTreeSet<TriggerKey>) {
+        let before = self.records.len();
+        self.records.retain(|key, _| configured.contains(key));
+        if self.records.len() != before {
+            self.persist();
+        }
+    }
+
     /// Drops the records of scripts that are not in `existing`, so deleted or renamed scripts
     /// leave nothing behind.
     #[allow(dead_code, reason = "clears the state of scripts that are gone")]

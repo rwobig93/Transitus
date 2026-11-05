@@ -211,6 +211,18 @@ impl TriggerHub {
         self.stamp = stamp;
         let loaded = settings.load();
         self.planner.set_config(loaded.all_triggered());
+        if let Some(state) = &mut self.state {
+            let configured = loaded
+                .all_configured_triggers()
+                .flat_map(|(identity, triggers)| {
+                    triggers
+                        .specs()
+                        .iter()
+                        .map(|spec| TriggerKey::new(identity.clone(), spec.kind.id()))
+                })
+                .collect();
+            state.retain_triggers(&configured);
+        }
         self.queue.retain(&self.planner.keys());
     }
 }
@@ -321,5 +333,45 @@ mod trigger_events_hub {
             run_all(&mut hub, vec![TriggerEvent::VaultUnlocked]).len(),
             1
         );
+    }
+
+    #[test]
+    fn a_trigger_removed_from_the_settings_loses_its_state_but_a_switched_off_one_keeps_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let script = id("two.lua");
+        let unlock = TriggerKey::new(script.clone(), TriggerKind::EveryUnlock.id());
+        let lock = TriggerKey::new(script.clone(), TriggerKind::OnVaultLock.id());
+        let settings = ScriptSettings::in_config_dir(dir.path());
+        settings
+            .set_triggers(
+                &script,
+                ScriptTriggers::new(vec![
+                    TriggerSpec::new(TriggerKind::EveryUnlock),
+                    TriggerSpec::new(TriggerKind::OnVaultLock),
+                ]),
+            )
+            .expect("triggers");
+        let mut hub = TriggerHub::default();
+        hub.open(settings.clone(), &dir.path().join("automation"));
+        hub.record_start(&unlock);
+        hub.record_start(&lock);
+
+        let mut off = TriggerSpec::new(TriggerKind::OnVaultLock);
+        off.enabled = false;
+        settings
+            .set_triggers(&script, ScriptTriggers::new(vec![off]))
+            .expect("triggers");
+        hub.reload();
+
+        assert!(
+            hub.record(&unlock).is_none(),
+            "the removed trigger is forgotten"
+        );
+        assert!(
+            hub.record(&lock).is_some(),
+            "the switched off trigger is kept"
+        );
+        let reopened = TriggerStateStore::open(&dir.path().join("automation")).expect("state");
+        assert!(reopened.get(&unlock).is_none(), "and gone from the file");
     }
 }

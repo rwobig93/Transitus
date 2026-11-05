@@ -7008,6 +7008,23 @@ pub const TAB_MENU_CLOSE_LEFT: &str = "Close tabs to the left";
 pub const TAB_MENU_CLOSE_OTHERS: &str = "Close other tabs";
 /// Why Properties is off: shown in place of the shortcut of a disabled item.
 pub const TAB_MENU_PROPERTIES_QUICK: &str = "Quick connections are not saved sessions";
+/// The tab menu entry that moves the tab into a window of its own.
+pub const TAB_MENU_MOVE_TO_NEW_WINDOW: &str = "Move to new window";
+/// Why Move to new window is off: the tab already is alone in its window.
+pub const TAB_MENU_MOVE_ONLY_TAB: &str = "The only tab of its window";
+/// The tab menu entry that lists the windows the tab can move to.
+pub const TAB_MENU_MOVE_TO_WINDOW: &str = "Move to window";
+/// Why Move to window is off: no other window is open.
+pub const TAB_MENU_MOVE_NO_WINDOW: &str = "No other window is open";
+/// Shown in a window while a tab dragged out of it would open in a new window.
+pub const TAB_DROP_NEW_WINDOW: &str = "Release to open in a new window";
+/// Shown in the window a tab dragged out of another window would move into.
+pub const TAB_DROP_HERE: &str = "Release to move the tab here";
+
+/// Shown in a window while a tab dragged out of it would move into the window titled `title`.
+pub fn tab_drop_to_window(title: &str) -> String {
+    format!("Release to move to {title}")
+}
 /// Shown when Reconnect cannot read the saved session again because it was deleted.
 pub const TAB_MENU_SESSION_GONE: &str =
     "The saved session no longer exists, so Reconnect used the settings the tab opened with";

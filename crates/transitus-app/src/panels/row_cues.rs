@@ -11,6 +11,7 @@
 //! | refused drop | `Derived::drop_fill` (`danger.weak`) | the text [`strings::TREE_DROP_REFUSE`] after the row's label |
 //! | accepted insertion above or below a row | none | [`insertion_line`]: a [`INSERTION_LINE_HEIGHT`] px line in the text color along that edge, and the text [`strings::TREE_DROP_ABOVE`] or [`strings::TREE_DROP_BELOW`] after the label |
 //! | SFTP drop pane | `Derived::drop_fill` | [`strings::SFTP_DROP_HERE`] in the pane's status line |
+//! | tab dragged out of a window | `Derived::drop_fill` behind the label | [`window_drop_cue`]: the label words where the tab would go, and an outline around the workspace of the window it would move into |
 //!
 //! The selection bar is a solid block inside the row, so it cannot be confused with the *current
 //! row* frame (a 2 px outline around the row, `session_tree/keys.rs`) or the panel's `> ` title
@@ -114,6 +115,56 @@ pub fn insertion_line<'a, Message: 'a>(edge: Option<DropEdge>) -> Element<'a, Me
 /// The words shown in an SFTP pane while it is the target of a drag, none otherwise.
 pub fn pane_drop_label(target: bool) -> Option<&'static str> {
     target.then_some(strings::SFTP_DROP_HERE)
+}
+
+/// Width of the outline around the workspace a tab dragged from another window would land in,
+/// in logical pixels.
+pub const WINDOW_DROP_OUTLINE: f32 = 3.0;
+
+/// A layer over a window's workspace while a tab is dragged between windows: `label` in an
+/// accepted-drop chip at the top and, when `outlined` (the window the tab would land in), a
+/// [`WINDOW_DROP_OUTLINE`] px outline in the text color around the area. Nothing is drawn
+/// without a label. The layer takes no pointer input, so the workspace under it keeps it.
+pub fn window_drop_cue<'a, Message: 'a>(
+    label: Option<&'a str>,
+    outlined: bool,
+) -> Element<'a, Message> {
+    let Some(label) = label else {
+        return space().into();
+    };
+    let chip = container(iced::widget::text(label).size(13))
+        .padding([4, 10])
+        .style(|theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(theme::Derived::drop_fill(
+                theme, true,
+            ))),
+            text_color: Some(theme.palette().text),
+            border: iced::Border {
+                color: insertion_line_color(theme),
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..container::Style::default()
+        });
+    container(chip)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(8)
+        .align_x(iced::alignment::Horizontal::Center)
+        .align_y(iced::alignment::Vertical::Top)
+        .style(move |theme: &Theme| container::Style {
+            border: iced::Border {
+                color: if outlined {
+                    insertion_line_color(theme)
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: if outlined { WINDOW_DROP_OUTLINE } else { 0.0 },
+                radius: 0.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
 }
 
 /// Software rendering of a view into pixels, for tests that must see what is drawn.
@@ -363,6 +414,51 @@ mod tests {
             edge_drop_label(DropEdge::Below, Some(false)).unwrap()
         );
         assert_eq!(edge_drop_label(DropEdge::Above, None), None);
+    }
+
+    #[test]
+    fn the_window_drop_cue_draws_its_outline_and_words_only_while_on() {
+        let catalog = ThemeCatalog::builtin();
+        for app_theme in catalog.themes() {
+            let theme = app_theme.iced();
+            let background = theme.palette().background;
+            let draw = |label: Option<&str>, outlined| {
+                let view: Element<'_, (), Theme, iced::Renderer> =
+                    container(window_drop_cue(label, outlined))
+                        .width(240.0)
+                        .height(80.0)
+                        .into();
+                render(view, &theme, Size::new(240, 80), background)
+            };
+            let (page, line) = (rgb8(background), rgb8(insertion_line_color(&theme)));
+            let fill = rgb8(theme::Derived::drop_fill(&theme, true));
+            // Pixels that are neither page, chip fill nor line: the anti-aliased glyphs.
+            let words = |image: &paint::Image| {
+                (0..80)
+                    .flat_map(|y| (0..240).map(move |x| (x, y)))
+                    .filter(|&(x, y)| ![page, fill, line].contains(&image.rgb(x, y)))
+                    .count()
+            };
+            let id = &app_theme.id;
+
+            let target = draw(Some(strings::TAB_DROP_HERE), true);
+            for (x, y) in [(0, 40), (2, 40), (239, 40), (120, 79), (120, 0)] {
+                assert_eq!(target.rgb(x, y), line, "{id}: outline at {x},{y}");
+            }
+            assert_ne!(target.rgb(120, 60), line, "{id}: the inside is open");
+            assert!(words(&target) > 20, "{id}: the target shows its words");
+
+            let source = draw(Some(strings::TAB_DROP_NEW_WINDOW), false);
+            assert_eq!(source.rgb(0, 40), page, "{id}: the source has no outline");
+            assert_eq!(source.rgb(239, 40), page, "{id}: the source has no outline");
+            assert!(words(&source) > 20, "{id}: the source shows its words");
+
+            let off = draw(None, true);
+            assert!(
+                off.ink(0, page).pixels.is_empty(),
+                "{id}: nothing drawn while off"
+            );
+        }
     }
 
     #[test]

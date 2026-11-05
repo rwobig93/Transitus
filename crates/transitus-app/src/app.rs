@@ -156,7 +156,7 @@ use crate::widgets::gpu_probe::GpuProbe;
 use crate::widgets::named_button::{TipDelay, tip, tip_element};
 use crate::widgets::terminal::{Fonts, InputConfig, TerminalTheme};
 use crate::widgets::ui::{Pill, PillKind};
-use crate::window_modes::{self, ModeDecision, WindowModes};
+use crate::window_modes::{self, ModeDecision, MoveTarget, WindowModes};
 use crate::windows::{self, Lifecycle, WindowRole};
 use crate::workspace::{self, TabAction, TabId, TabMenuState};
 
@@ -1784,6 +1784,15 @@ impl App {
                     && !matches!(found.content(), workspace::Content::Placeholder { .. }),
             )
             .allowing(
+                TabAction::MoveToNewWindow,
+                self.windows.can_move_to_new_window(tab),
+            )
+            // One switch for every window of the submenu, so any window id stands for them.
+            .allowing(
+                TabAction::MoveToWindow(self.windows.main_window()),
+                !self.windows.move_targets(tab).is_empty(),
+            )
+            .allowing(
                 TabAction::Send(KeyCombo::CtrlAltDel),
                 !held && (self.rdp.can_send_keys(tab) || vnc.is_some_and(VncTab::can_send_keys)),
             )
@@ -1826,6 +1835,14 @@ impl App {
                 }
                 Task::none()
             }
+            TabAction::MoveToNewWindow => self
+                .windows
+                .move_tab_to_new_window(tab)
+                .map(Message::Windows),
+            TabAction::MoveToWindow(window) => self
+                .windows
+                .move_tab(tab, MoveTarget::Window(window))
+                .map(Message::Windows),
             TabAction::Properties => {
                 let saved = self
                     .find_tab(tab)
@@ -2189,12 +2206,14 @@ impl App {
             .windows
             .workspaces()
             .filter_map(|(id, workspace)| {
-                Some((id, self.tab_menu_state(workspace.open_tab_menu()?)))
+                let tab = workspace.open_tab_menu()?;
+                Some((id, self.tab_menu_state(tab), self.windows.move_targets(tab)))
             })
             .collect();
-        for (id, state) in menus {
+        for (id, state, targets) in menus {
             if let Some(workspace) = self.windows.workspace_mut(id) {
                 workspace.set_open_tab_menu(state);
+                workspace.set_open_tab_menu_move_targets(targets);
             }
         }
         held_changed

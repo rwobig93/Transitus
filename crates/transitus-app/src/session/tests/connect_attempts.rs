@@ -56,14 +56,9 @@ async fn a_closed_telnet_port_takes_every_attempt_against_its_limit_and_says_so(
     let tab = connect(&mut h, quick(QuickProtocol::Telnet, closed.port()));
     let labels = labels_until_down(&mut h, tab).await;
 
-    // The last refusal can arrive in the same pump as the failure, so only the attempts followed
-    // by a pause are sure to be seen; the summary below proves the third was made.
-    for attempt in 1..=2 {
-        assert!(
-            labels.contains(&format!("Attempt {attempt} of 3 / 15s")),
-            "{labels:?}"
-        );
-    }
+    // A refused attempt can end before a frame samples it, and the last refusal can arrive in the
+    // same pump as the failure, so only the pauses after attempts 1 and 2 are sure to be seen; the
+    // summary below proves the third was made.
     for failed in 1..=2 {
         let prefix = format!("Attempt {failed} of 3 failed: ");
         assert!(

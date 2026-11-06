@@ -6274,7 +6274,7 @@ pub fn result_window_label(setting: transitus_core::settings::ResultWindowSettin
         ResultWindowSetting::Never => "Never open",
     }
 }
-pub const LABEL_GRAPHICS_BACKEND: &str = "Graphics";
+pub const LABEL_GRAPHICS_BACKEND: &str = "Graphics Backend";
 pub const DESC_GRAPHICS_BACKEND: &str = "The graphics backend Transitus draws with. Automatic tries Direct3D 12, Vulkan and OpenGL in turn on Windows (Vulkan and OpenGL on Linux) and then a software renderer. Pick one backend or Software to work around a graphics driver problem. The WGPU_BACKEND environment variable overrides this setting";
 pub const NOTE_GRAPHICS_RESTART: &str = "Takes effect after a restart";
 pub fn graphics_backend_label(backend: transitus_core::settings::GraphicsBackend) -> &'static str {

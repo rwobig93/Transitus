@@ -162,7 +162,7 @@ pub enum RowId {
     PauseScriptTriggers,
 }
 
-/// The backends the Graphics row offers, automatic first.
+/// The backends the Graphics Backend row offers, automatic first.
 const GRAPHICS_BACKENDS: [GraphicsBackend; 5] = [
     GraphicsBackend::Auto,
     GraphicsBackend::Direct3D12,
@@ -1118,7 +1118,7 @@ pub struct SettingsModel {
     save_error: Option<String>,
     pkcs11_draft: String,
     script_library_draft: String,
-    /// The backend and adapter the renderer uses now, shown under the Graphics row.
+    /// The backend and adapter the renderer uses now, shown under the Graphics Backend row.
     graphics_in_use: Option<String>,
     /// A window mode the user picked that the app has not handled yet.
     window_mode_request: Option<WindowMode>,
@@ -1436,7 +1436,7 @@ impl SettingsModel {
         self.updates = info;
     }
 
-    /// Sets the line under the Graphics row that names the adapter in use.
+    /// Sets the line under the Graphics Backend row that names the adapter in use.
     pub fn set_graphics_in_use(&mut self, in_use: Option<String>) {
         self.graphics_in_use = in_use;
     }

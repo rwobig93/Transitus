@@ -3329,7 +3329,7 @@ impl App {
         ])
     }
 
-    /// The line under the Graphics setting: the adapter the renderer selected, and a note when it
+    /// The line under the Graphics Backend setting: the adapter the renderer selected, and a note when it
     /// is a software one.
     fn graphics_in_use(&self) -> Option<String> {
         let snapshot = self.graphics.snapshot();

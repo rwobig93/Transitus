@@ -228,6 +228,15 @@ class SyncCases(test_client.ServerTestCase):
 		self.assertEqual({request.status for request in server.requests}, {200})
 		self.assertTrue(all(request.query["limit"] == ["200"] for request in server.requests))
 
+	def test_three_hundred_devices_sync_against_the_default_rate_limit(self) -> None:
+		server = InventoryServer(self.product).add_devices(300).start()
+		self.addCleanup(server.stop)
+
+		process = self.run_script(server, "apply=true", timeout=300)
+
+		self.assertEqual((process.returncode, process.stderr), (0, ""), process.stdout)
+		self.assertEqual(len(self.sessions()), len(self.tree()) + 300)
+
 	# endregion
 
 	# region Moving, updating and deleting
@@ -413,15 +422,6 @@ class SyncCases(test_client.ServerTestCase):
 	# endregion
 
 	# region The API token
-
-	def test_three_hundred_devices_sync_against_the_default_rate_limit(self) -> None:
-		server = InventoryServer(self.product).add_devices(300).start()
-		self.addCleanup(server.stop)
-
-		process = self.run_script(server, "apply=true", timeout=300)
-
-		self.assertEqual((process.returncode, process.stderr), (0, ""), process.stdout)
-		self.assertEqual(len(self.sessions()), len(self.tree()) + 300)
 
 	def test_the_token_comes_from_the_script_secret_named_by_auth_name(self) -> None:
 		server = self.serve()

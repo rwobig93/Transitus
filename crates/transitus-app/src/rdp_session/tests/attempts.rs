@@ -113,6 +113,51 @@ fn a_failure_between_attempts_is_not_the_final_failure() {
     );
 }
 
+#[test]
+fn the_pause_after_a_failed_attempt_counts_down_with_the_reason_until_the_next_attempt() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
+    let mut windows = windows();
+    let tab = started(&mut rdp, &mut windows, tries(3));
+    attempt(&mut rdp, &mut windows, tab, 1, 3);
+
+    send(
+        &mut rdp,
+        &mut windows,
+        tab,
+        RdpEvent::ConnectRetrying {
+            failed: 1,
+            of: 3,
+            delay: std::time::Duration::from_secs(2),
+            reason: "connection refused".into(),
+        },
+    );
+    sync_clocks(&mut rdp);
+
+    let clock = clock_of(&mut windows, tab);
+    assert_eq!(
+        clock.stage(),
+        ConnectStage::Retrying {
+            failed: 1,
+            of: 3,
+            after: std::time::Duration::from_secs(2),
+            reason: "connection refused".into(),
+        }
+    );
+    let label = clock.label(Instant::now());
+    assert!(
+        label.starts_with("Attempt 1 of 3 failed: connection refused - retrying in "),
+        "{label}"
+    );
+
+    attempt(&mut rdp, &mut windows, tab, 2, 3);
+    assert_eq!(
+        clock_of(&mut windows, tab).stage(),
+        ConnectStage::Attempt { attempt: 2, of: 3 }
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_connect_that_gave_up_after_several_attempts_leads_with_them_and_keeps_the_whole_error() {
     let dir = tempfile::tempdir().expect("tempdir");

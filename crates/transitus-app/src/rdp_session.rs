@@ -82,6 +82,7 @@ use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_display::{
     ClipboardError, DesktopSurfaces, DisplayRequest, KeyCombo, KeyboardLayout, Monitor,
 };
+use transitus_proto::attempts::Retrying;
 use transitus_proto::transport::{TransportEvent, TransportState};
 use transitus_rdp::{
     BoxFuture, CertificateRole, CertificateTrust, ConnectAttempts, Connection, Credentials,
@@ -124,6 +125,9 @@ use crate::strings;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::window_modes::{self, WindowModes};
 use crate::workspace::{self, Content, LiveGuard, LiveTracker, TabId, TitleRule};
+
+/// Longest failure reason the connecting card shows between two attempts, in characters.
+const RETRY_REASON_CHARS: usize = 120;
 
 /// How long a new session waits for its display to report a size before it connects anyway.
 pub const START_FALLBACK: Duration = Duration::from_millis(750);
@@ -1928,6 +1932,22 @@ impl RdpSessions {
                         .first_connect
                         .begin(attempt, of, entry.target.connect.per_attempt());
                 entry.connection.on_event(&TransportEvent::Attempt(attempt));
+                entry.sync_chrome(tab);
+            }
+            RdpEvent::ConnectRetrying {
+                failed,
+                of,
+                delay,
+                reason,
+            } => {
+                entry
+                    .connection
+                    .on_event(&TransportEvent::Retrying(Retrying {
+                        failed,
+                        of,
+                        after: delay,
+                        last_error: clean_remote_text(&reason, RETRY_REASON_CHARS),
+                    }));
                 entry.sync_chrome(tab);
             }
             RdpEvent::Reconnecting {

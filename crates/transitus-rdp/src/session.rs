@@ -127,6 +127,13 @@ pub enum RdpEvent {
         attempt: u32,
         of: u32,
     },
+    /// Connect attempt `failed` of `of` ended in `reason`; the next starts after `delay`.
+    ConnectRetrying {
+        failed: u32,
+        of: u32,
+        delay: Duration,
+        reason: String,
+    },
     Reconnecting {
         attempt: u32,
         max_attempts: u32,
@@ -587,6 +594,13 @@ impl Supervisor {
                 Next::Again { attempt, of, delay } => {
                     tracing::info!(attempt, of, ?delay, error = %failure, "RDP connect failed, trying again");
                     cx.emit(RdpEvent::Error(failure.to_string())).await;
+                    cx.emit(RdpEvent::ConnectRetrying {
+                        failed: attempt - 1,
+                        of,
+                        delay,
+                        reason: failure.to_string(),
+                    })
+                    .await;
                     tokio::select! {
                         () = cx.close.cancelled() => {
                             return cx.emit(RdpEvent::State(TransportState::Closed)).await;
@@ -2023,6 +2037,27 @@ mod tests {
         assert_eq!(attempts.len(), 3, "three attempts of three, not a fourth");
         assert_eq!(gaps(&attempts), [ConnectAttemptsSettings::PAUSE; 2]);
         assert_eq!(connect_attempts_seen(&events), [(1, 3), (2, 3), (3, 3)]);
+        let retrying: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                RdpEvent::ConnectRetrying {
+                    failed,
+                    of,
+                    delay,
+                    reason,
+                } => Some((*failed, *of, *delay, reason.clone())),
+                _ => None,
+            })
+            .collect();
+        let why = refused().to_string();
+        assert_eq!(
+            retrying,
+            [
+                (1, 3, ConnectAttemptsSettings::PAUSE, why.clone()),
+                (2, 3, ConnectAttemptsSettings::PAUSE, why)
+            ],
+            "each pause names the attempt that failed and why, and none follows the last"
+        );
         let failures = events
             .iter()
             .filter(|event| matches!(event, RdpEvent::Error(_)))

@@ -25,7 +25,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 
 ## Settings
 
-33 settings, 42 registry values plus the `ProtocolProfiles` subkey. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
+34 settings, 43 registry values plus the `ProtocolProfiles` subkey. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
 
 | Setting | Registry value | TOML key | Allowed values | Unmanaged default |
 | --- | --- | --- | --- | --- |
@@ -36,6 +36,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | Local automation API | `LocalApiEnabled` (DWORD) | `local_api_enabled` | `0` or `1`, `false` or `true` | on |
 | Default proxy | `ProxyMode` (string), plus `ProxyKind`, `ProxyHost`, `ProxyPort`, `ProxySocksVersion`, `ProxyUser` | `proxy` | `System`, or `Custom` with kind, host, port and optionally SOCKS version and user name | `System` |
 | Log level | `LogLevel` (string) | `log_level` | `Error`, `Warn`, `Info`, `Debug`, `Trace` | `Info` (applied at start-up, restart to change) |
+| Graphics backend | `GraphicsBackend` (string) | `graphics_backend` | `Auto`, `Direct3D12`, `Vulkan`, `OpenGl`, `Software` | `Auto` (applied at start-up, restart to change) |
 | PKCS#11 module | `Pkcs11ModulePath` (string) | `pkcs11_module_path` | a file path | auto-discovery |
 | RDP clipboard | `RdpClipboard` (DWORD) | `rdp_clipboard` | `0` or `1`, `false` or `true` | allowed |
 | RDP drive redirection | `RdpDriveRedirection` (DWORD) | `rdp_drive_redirection` | `0` or `1`, `false` or `true` | allowed |
@@ -80,6 +81,7 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | Local automation API | `0` stops the API server from starting and locks the toggle off, `1` locks it on. See [local-api-policy.md](local-api-policy.md) | Yes |
 | Default proxy | The app-wide proxy for new connections and update checks, see [Proxy](deployment.md#proxy-configuration). Locking it also locks the per-session jump host field, and a session's own jump host is ignored when it connects while the policy locks the proxy (only the policy proxy applies, even for a session file edited outside the app) | Yes |
 | Log level | Sets the diagnostic log verbosity. There is no off value | Yes, applied at start-up (restart to change) |
+| Graphics backend | Locks the backend the renderer draws with and the Graphics Backend row in Settings. A named backend is the only one tried and `Software` uses only the software adapter, which is slow. The `WGPU_BACKEND` environment variable still overrides it | Yes, applied at start-up (restart to change) |
 | PKCS#11 module | Locks the smart card module used for SSH smart card authentication to this path. On Windows a present but empty value locks auto-discovery | Yes, applies to the next connection |
 | RDP clipboard, drive redirection, smart card redirection | `0` turns that RDP channel off in every session and locks the per-session option off | Yes |
 | RDP smart card sign-in without NLA | `0` forbids it. See [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md) | Yes |

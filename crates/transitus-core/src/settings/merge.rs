@@ -172,7 +172,7 @@ pub struct EffectiveSettings {
     /// Whether button bar buttons and the command line may run a built-in script. Only the user
     /// sets it.
     pub allow_builtin_script_runs: bool,
-    /// The graphics backend the renderer tries first, from the next start. Only the user sets it.
+    /// The graphics backend the renderer tries first, from the next start.
     pub graphics_backend: GraphicsBackend,
 }
 
@@ -197,6 +197,7 @@ pub struct LockedFields {
     pub local_api_enabled: bool,
     pub proxy: bool,
     pub log_level: bool,
+    pub graphics_backend: bool,
     pub pkcs11_module_path: bool,
     /// The admin policy turned RDP clipboard off (7-4): the per-session choice is locked off.
     pub rdp_clipboard: bool,
@@ -316,6 +317,11 @@ pub fn resolve_settings(
         policy.log_level.as_ref(),
         user.map(|u| &u.log_level),
         &default.log_level,
+    );
+    let (graphics_backend, graphics_backend_locked) = resolve_field(
+        policy.graphics_backend.as_ref(),
+        user.map(|u| &u.graphics_backend),
+        &default.graphics_backend,
     );
     let (connect_confirm_above, connect_confirm_above_locked) = resolve_field(
         policy.connect_confirm_above.as_ref(),
@@ -452,7 +458,7 @@ pub fn resolve_settings(
             provided_protocol_profiles: policy.protocol_profiles.clone(),
             windows_not_remembered: user.unwrap_or(default).windows_not_remembered.clone(),
             allow_builtin_script_runs: user.unwrap_or(default).allow_builtin_script_runs,
-            graphics_backend: user.unwrap_or(default).graphics_backend,
+            graphics_backend,
         },
         LockedFields {
             theme: theme_locked,
@@ -463,6 +469,7 @@ pub fn resolve_settings(
             local_api_enabled: local_api_enabled_locked,
             proxy: proxy_locked,
             log_level: log_level_locked,
+            graphics_backend: graphics_backend_locked,
             pkcs11_module_path: pkcs11_module_path_locked,
             rdp_clipboard: rdp_clipboard_off,
             rdp_drive_redirection: rdp_drive_off,
@@ -860,6 +867,24 @@ mod tests {
         assert!(locked.session_logging_default);
         assert!(open.session_logging_default);
         assert!(!unlocked.session_logging_default);
+    }
+
+    #[test]
+    fn a_policy_graphics_backend_wins_over_the_user_choice_and_locks_it() {
+        let user = conflicting_user_settings();
+        let default = UserSettings::default();
+
+        let (effective, locked) = resolve_settings(&AdminPolicy::default(), Some(&user), &default);
+        assert_eq!(effective.graphics_backend, GraphicsBackend::Vulkan);
+        assert!(!locked.graphics_backend);
+
+        let policy = AdminPolicy {
+            graphics_backend: Some(GraphicsBackend::Software),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, Some(&user), &default);
+        assert_eq!(effective.graphics_backend, GraphicsBackend::Software);
+        assert!(locked.graphics_backend);
     }
 
     /// Acceptance criterion: `resolve_settings` returns the user value and

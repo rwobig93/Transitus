@@ -100,6 +100,21 @@ pub enum GraphicsBackend {
     Auto,
 }
 
+impl GraphicsBackend {
+    /// The backend an administrator policy value names; the names are case-sensitive and an
+    /// unknown one is `None` rather than [`Self::Auto`].
+    pub fn from_policy_name(name: &str) -> Option<Self> {
+        match name {
+            "Auto" => Some(Self::Auto),
+            "Direct3D12" => Some(Self::Direct3D12),
+            "Vulkan" => Some(Self::Vulkan),
+            "OpenGl" => Some(Self::OpenGl),
+            "Software" => Some(Self::Software),
+            _ => None,
+        }
+    }
+}
+
 /// Whether the result window of a finished script run opens by itself: as the script says (the
 /// default), always, or never. No admin policy governs it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

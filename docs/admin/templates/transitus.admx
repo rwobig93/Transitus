@@ -210,6 +210,39 @@
         </enum>
       </elements>
     </policy>
+    <policy name="GraphicsBackend" class="Machine" displayName="$(string.GraphicsBackend)" explainText="$(string.GraphicsBackend_Help)" presentation="$(presentation.GraphicsBackend)" key="SoftwarePoliciesTransitus">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <elements>
+        <enum id="GraphicsBackend_Value" valueName="GraphicsBackend">
+          <item displayName="$(string.GraphicsBackend_Auto)">
+            <value>
+              <string>Auto</string>
+            </value>
+          </item>
+          <item displayName="$(string.GraphicsBackend_Direct3D12)">
+            <value>
+              <string>Direct3D12</string>
+            </value>
+          </item>
+          <item displayName="$(string.GraphicsBackend_Vulkan)">
+            <value>
+              <string>Vulkan</string>
+            </value>
+          </item>
+          <item displayName="$(string.GraphicsBackend_OpenGl)">
+            <value>
+              <string>OpenGl</string>
+            </value>
+          </item>
+          <item displayName="$(string.GraphicsBackend_Software)">
+            <value>
+              <string>Software</string>
+            </value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
     <policy name="Pkcs11ModulePath" class="Machine" displayName="$(string.Pkcs11ModulePath)" explainText="$(string.Pkcs11ModulePath_Help)" presentation="$(presentation.Pkcs11ModulePath)" key="Software\Policies\Transitus">
       <parentCategory ref="Transitus" />
       <supportedOn ref="SUPPORTED_Transitus" />

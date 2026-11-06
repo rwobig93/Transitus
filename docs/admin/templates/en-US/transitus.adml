@@ -89,6 +89,18 @@ If you enable this setting, the selected level is locked. If you disable or do n
       <string id="LogLevel_Debug">Debug</string>
       <string id="LogLevel_Trace">Trace</string>
 
+      <string id="GraphicsBackend">Graphics backend</string>
+      <string id="GraphicsBackend_Help">Sets which graphics backend Transitus draws with.
+
+The backend is applied when Transitus starts; restart to change it. A named backend is the only one tried, Software uses only the software adapter and is slow.
+
+If you enable this setting, the selected backend is locked. If you disable or do not configure it, users choose in Settings and the default (Automatic) applies.</string>
+      <string id="GraphicsBackend_Auto">Automatic</string>
+      <string id="GraphicsBackend_Direct3D12">Direct3D 12</string>
+      <string id="GraphicsBackend_Vulkan">Vulkan</string>
+      <string id="GraphicsBackend_OpenGl">OpenGL</string>
+      <string id="GraphicsBackend_Software">Software</string>
+
       <string id="Pkcs11ModulePath">PKCS#11 module for smart cards</string>
       <string id="Pkcs11ModulePath_Help">Locks the PKCS#11 module that SSH smart card authentication uses.
 
@@ -343,6 +355,9 @@ If you disable or do not configure this setting, the default (Notify) applies.</
       </presentation>
       <presentation id="LogLevel">
         <dropdownList refId="LogLevel_Value" noSort="true" defaultItem="2">Log level:</dropdownList>
+      </presentation>
+      <presentation id="GraphicsBackend">
+        <dropdownList refId="GraphicsBackend_Value" noSort="true" defaultItem="0">Graphics backend:</dropdownList>
       </presentation>
       <presentation id="Pkcs11ModulePath">
         <textBox refId="Pkcs11ModulePath_Value">

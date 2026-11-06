@@ -1519,12 +1519,12 @@ impl SettingsModel {
             RowId::LocalApi => self.locked.local_api_enabled,
             RowId::ConnectConfirm => self.locked.connect_confirm_above,
             RowId::PauseScriptTriggers => self.effective.forbid_script_triggers,
+            RowId::GraphicsBackend => self.locked.graphics_backend,
             // No administrator policy governs these.
             RowId::ScriptLibraryDir
             | RowId::ResultWindow
             | RowId::BuiltinScripts
             | RowId::BuiltinScriptRuns
-            | RowId::GraphicsBackend
             | RowId::TitleBar
             | RowId::TooltipDelay
             | RowId::ConnectBarChord
@@ -1759,7 +1759,10 @@ impl SettingsModel {
                 RowId::GraphicsBackend,
                 strings::LABEL_GRAPHICS_BACKEND,
                 strings::graphics_backend_label(self.effective.graphics_backend).to_owned(),
-                None,
+                status_for(
+                    self.row_state(RowId::GraphicsBackend),
+                    strings::LOCKED_BY_POLICY,
+                ),
             ),
         ]
         .into_iter()
@@ -4709,7 +4712,7 @@ mod tests {
     }
 
     #[test]
-    fn the_graphics_row_saves_each_backend_and_no_policy_locks_it() {
+    fn the_graphics_row_saves_each_backend_until_a_policy_locks_it() {
         let (mut model, dir) = saving_model();
         let row = find(&model, RowId::GraphicsBackend);
         assert_eq!(row.label, strings::LABEL_GRAPHICS_BACKEND);
@@ -4726,19 +4729,23 @@ mod tests {
                 strings::graphics_backend_label(choice)
             );
             assert_eq!(
-                settings::load_graphics_backend(dir.path()),
+                SettingsModel::load(dir.path()).effective().graphics_backend,
                 choice,
                 "reached the disk"
             );
         }
-        let (all_locked, _dir) = model_with(LockedFields {
-            theme: true,
-            local_api_enabled: true,
+        let (mut locked, _dir) = model_with(LockedFields {
+            graphics_backend: true,
             ..LockedFields::default()
         });
+        let row = find(&locked, RowId::GraphicsBackend);
+        assert_eq!(row.state, RowState::AdminLocked);
+        assert_eq!(row.status, Some(strings::LOCKED_BY_POLICY));
+        locked.update(Message::GraphicsBackendSelected(GraphicsBackend::Software));
         assert_eq!(
-            find(&all_locked, RowId::GraphicsBackend).state,
-            RowState::Editable
+            locked.effective().graphics_backend,
+            GraphicsBackend::Auto,
+            "a locked row ignores the choice"
         );
     }
 

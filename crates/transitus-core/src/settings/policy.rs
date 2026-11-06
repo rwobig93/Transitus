@@ -22,8 +22,8 @@ use super::merge::MAX_CONNECT_CONFIRM_ABOVE;
 use super::provided_profiles::{ParsedProfile, ProvidedProfile, ProvidedProfiles};
 use super::site_allowlist::SiteAllowlist;
 use super::user_settings::{
-    LogLevel, Osc52Policy, ProxyConfig, ProxyMode, SshHostKeySettings, ThemeChoice, TimeWindow,
-    UpdateMode, WindowMode,
+    GraphicsBackend, LogLevel, Osc52Policy, ProxyConfig, ProxyMode, SshHostKeySettings,
+    ThemeChoice, TimeWindow, UpdateMode, WindowMode,
 };
 #[cfg(any(windows, test))]
 use super::user_settings::{ProxyKind, Weekdays};
@@ -174,6 +174,8 @@ pub struct AdminPolicy {
     pub local_api_enabled: Option<bool>,
     pub proxy: Option<ProxyMode>,
     pub log_level: Option<LogLevel>,
+    /// The graphics backend the renderer tries first; applied at start-up.
+    pub graphics_backend: Option<GraphicsBackend>,
     pub pkcs11_module_path: Option<Option<PathBuf>>,
     /// RDP clipboard (7-4): `Some(false)` turns it off in every session and locks the
     /// per-session choice; `Some(true)` or absent leaves it to each session.
@@ -386,6 +388,7 @@ fn merge_admin_policy(
         local_api_enabled: merge_field(base.local_api_enabled, overlay.local_api_enabled),
         proxy: merge_field(base.proxy, overlay.proxy),
         log_level: merge_field(base.log_level, overlay.log_level),
+        graphics_backend: merge_field(base.graphics_backend, overlay.graphics_backend),
         pkcs11_module_path: merge_field(base.pkcs11_module_path, overlay.pkcs11_module_path),
         rdp_clipboard: merge_field(base.rdp_clipboard, overlay.rdp_clipboard),
         rdp_drive_redirection: merge_field(
@@ -569,6 +572,7 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "local_api_enabled",
     "proxy",
     "log_level",
+    "graphics_backend",
     "pkcs11_module_path",
     "rdp_clipboard",
     "rdp_drive_redirection",
@@ -627,6 +631,28 @@ where
             None
         }
     }
+}
+
+/// Decodes `graphics_backend` by its exact policy name. The user settings file reads an unknown
+/// backend as automatic, but a policy value that is not understood must stay unmanaged and be
+/// reported, so this does not go through the serde decoding.
+fn toml_graphics_backend(
+    table: &mut toml::Table,
+    issues: &mut Vec<PolicyIssue>,
+    source: &str,
+) -> Option<GraphicsBackend> {
+    let name = toml_field::<String>(table, issues, source, "graphics_backend")?;
+    let parsed = GraphicsBackend::from_policy_name(&name);
+    if parsed.is_none() {
+        PolicyIssue::record(
+            issues,
+            source,
+            "graphics_backend",
+            name,
+            "unrecognized value (accepted values are Auto, Direct3D12, Vulkan, OpenGl, Software)",
+        );
+    }
+    parsed
 }
 
 /// TOML counterpart of `map_registry_policy`'s `Auto` handling: decodes
@@ -737,6 +763,7 @@ fn build_admin_policy_from_toml(
         toml_field::<bool>(&mut table, &mut issues, source, "local_api_enabled");
     let proxy = toml_proxy_mode(&mut table, &mut issues, source);
     let log_level = toml_field::<LogLevel>(&mut table, &mut issues, source, "log_level");
+    let graphics_backend = toml_graphics_backend(&mut table, &mut issues, source);
     let pkcs11_module_path =
         toml_field::<Option<PathBuf>>(&mut table, &mut issues, source, "pkcs11_module_path");
     let rdp_clipboard = toml_field::<bool>(&mut table, &mut issues, source, "rdp_clipboard");
@@ -895,6 +922,7 @@ fn build_admin_policy_from_toml(
             local_api_enabled,
             proxy,
             log_level,
+            graphics_backend,
             pkcs11_module_path,
             rdp_clipboard,
             rdp_drive_redirection,
@@ -1221,7 +1249,7 @@ fn registry_dword(
 /// present-but-unrecognized value instead of silently returning `None`:
 /// records a [`PolicyIssue`] and warns naming `name` and the raw value.
 /// Shared by every plain-enum registry value (`Theme`, `WindowMode`,
-/// `Osc52Policy`, `LogLevel`); `UpdateMode` and `ProxyMode` have extra
+/// `Osc52Policy`, `LogLevel`, `GraphicsBackend`); `UpdateMode` and `ProxyMode` have extra
 /// dependent DWORDs/values so they're handled separately below.
 #[cfg(any(windows, test))]
 fn registry_enum<T>(
@@ -1660,6 +1688,13 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
         _ => None,
     });
 
+    let graphics_backend = registry_enum(
+        source,
+        &mut issues,
+        "GraphicsBackend",
+        GraphicsBackend::from_policy_name,
+    );
+
     let pkcs11_module_path =
         registry_string(source, &mut issues, "Pkcs11ModulePath").map(|value| {
             if value.is_empty() {
@@ -1780,6 +1815,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             local_api_enabled,
             proxy,
             log_level,
+            graphics_backend,
             pkcs11_module_path,
             rdp_clipboard,
             rdp_drive_redirection,
@@ -2022,6 +2058,7 @@ mod tests {
                 ("ProxyKind", "Socks".to_string()),
                 ("ProxyHost", "proxy.example".to_string()),
                 ("LogLevel", "Trace".to_string()),
+                ("GraphicsBackend", "Vulkan".to_string()),
                 ("Pkcs11ModulePath", "/usr/lib/opensc-pkcs11.so".to_string()),
             ]),
             dwords: HashMap::from([
@@ -2066,6 +2103,7 @@ mod tests {
             }))
         );
         assert_eq!(policy.log_level, Some(LogLevel::Trace));
+        assert_eq!(policy.graphics_backend, Some(GraphicsBackend::Vulkan));
         assert_eq!(
             policy.pkcs11_module_path,
             Some(Some(PathBuf::from("/usr/lib/opensc-pkcs11.so")))
@@ -2356,6 +2394,7 @@ mod tests {
             "WindowMode",
             "Osc52Policy",
             "LogLevel",
+            "GraphicsBackend",
             "Pkcs11ModulePath",
             "ProxyMode",
             "UpdateMode",
@@ -3106,6 +3145,57 @@ mod tests {
             Some(0),
             "a later file wins, 0 included"
         );
+    }
+
+    #[test]
+    fn graphics_backend_maps_from_exact_names_in_registry_and_toml() {
+        for (name, expected) in [
+            ("Auto", GraphicsBackend::Auto),
+            ("Direct3D12", GraphicsBackend::Direct3D12),
+            ("Vulkan", GraphicsBackend::Vulkan),
+            ("OpenGl", GraphicsBackend::OpenGl),
+            ("Software", GraphicsBackend::Software),
+        ] {
+            let (policy, issues) = map_registry_policy(&MockSource {
+                strings: HashMap::from([("GraphicsBackend", name.to_string())]),
+                dwords: HashMap::new(),
+            });
+            assert_eq!(policy.graphics_backend, Some(expected), "{name}");
+            assert!(issues.is_empty(), "{name}");
+
+            let (policy, issues) = parse_policy_toml(
+                &format!(
+                    "graphics_backend = \"{name}\"
+"
+                ),
+                "test.toml",
+            )
+            .expect("toml");
+            assert_eq!(policy.graphics_backend, Some(expected), "{name}");
+            assert!(issues.is_empty(), "{name}");
+        }
+
+        for bad in ["vulkan", "Metal", ""] {
+            let (policy, issues) = map_registry_policy(&MockSource {
+                strings: HashMap::from([("GraphicsBackend", bad.to_string())]),
+                dwords: HashMap::new(),
+            });
+            assert_eq!(policy.graphics_backend, None, "{bad:?}");
+            assert_eq!(issues.len(), 1, "{bad:?}");
+
+            let (policy, issues) = parse_policy_toml(
+                &format!(
+                    "graphics_backend = \"{bad}\"
+"
+                ),
+                "test.toml",
+            )
+            .expect("toml");
+            assert_eq!(policy.graphics_backend, None, "{bad:?}");
+            assert_eq!(issues.len(), 1, "{bad:?}");
+            assert_eq!(issues[0].key, "graphics_backend");
+            assert_eq!(issues[0].value, bad);
+        }
     }
 
     /// The threshold is accepted within 0-1000 sessions (0 never asks), never clamped.

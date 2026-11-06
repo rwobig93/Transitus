@@ -104,6 +104,17 @@ fn startup_log_level(
         .to_tracing_level()
 }
 
+/// The graphics backend to start with: the effective one (admin policy over user over default),
+/// or automatic when the settings cannot be loaded.
+fn startup_graphics_backend(
+    loaded: &Result<(EffectiveSettings, LockedFields, Vec<PolicyIssue>), SettingsError>,
+) -> GraphicsBackend {
+    loaded.as_ref().map_or_else(
+        |_| GraphicsBackend::default(),
+        |(effective, _locked, _issues)| effective.graphics_backend,
+    )
+}
+
 fn main() -> ExitCode {
     if ConsoleFlags::needed(std::env::args_os()) {
         ParentConsole::attach();
@@ -136,7 +147,9 @@ fn main() -> ExitCode {
     };
 
     // Keep the guard alive: it flushes buffered log lines when dropped.
-    let startup_level = startup_log_level(settings::load_effective(paths.config_dir()));
+    let loaded = settings::load_effective(paths.config_dir());
+    let startup_backend = startup_graphics_backend(&loaded);
+    let startup_level = startup_log_level(loaded);
     let (_log_guard, graphics) = match logging::init(paths.log_dir(), startup_level) {
         Ok((guard, handle)) => (Some(guard), handle.graphics()),
         Err(err) => {
@@ -171,9 +184,7 @@ fn main() -> ExitCode {
     // The vault, when one exists: unlocked through the keyring if its slot is keyring-backed,
     // otherwise the window asks for its master password.
     let vault = session_lock::VaultAtStart::open(&paths.vault_dir());
-    let plan = BackendPlan::for_this_process(backend_choice(settings::load_graphics_backend(
-        paths.config_dir(),
-    )));
+    let plan = BackendPlan::for_this_process(backend_choice(startup_backend));
     tracing::info!(attempts = ?plan.attempts(), "graphics backend order");
     BackendPlan::set_global(plan);
     watchdog::UiWatchdog::spawn();
@@ -234,6 +245,31 @@ mod tests {
         let loaded = resolved(&policy, LogLevel::Trace);
 
         assert_eq!(startup_log_level(loaded), tracing::Level::ERROR);
+    }
+
+    #[test]
+    fn startup_graphics_backend_lets_the_admin_policy_win() {
+        let policy = AdminPolicy {
+            graphics_backend: Some(GraphicsBackend::Software),
+            ..AdminPolicy::default()
+        };
+        let user = UserSettings {
+            graphics_backend: GraphicsBackend::Vulkan,
+            ..UserSettings::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, Some(&user), &UserSettings::default());
+
+        assert_eq!(
+            startup_graphics_backend(&Ok((effective, locked, Vec::new()))),
+            GraphicsBackend::Software
+        );
+    }
+
+    #[test]
+    fn startup_graphics_backend_falls_back_to_automatic_on_a_settings_error() {
+        let loaded = Err(SettingsError::Io(std::io::Error::other("unreadable")));
+
+        assert_eq!(startup_graphics_backend(&loaded), GraphicsBackend::Auto);
     }
 
     #[test]

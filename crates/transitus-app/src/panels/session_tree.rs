@@ -109,8 +109,8 @@ use transitus_script::api::Event;
 use self::folder_state::FolderMemory;
 use self::keys::{Reach, Span, TreeKey};
 use self::model::{
-    Change, Direction, DropTarget, DuplicatePlan, MoveBatch, NodeId, Row, Selection, Step,
-    TreeModel,
+    BulkTargets, Change, Direction, DropTarget, DuplicatePlan, MoveBatch, NodeId, Row, Selection,
+    Step, TreeModel,
 };
 use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
 use super::row_cues::{self, DropEdge};
@@ -183,6 +183,12 @@ pub enum Action {
     ChooseFolder(MoveRequest),
     /// Edit these saved sessions together (bulk properties), in display order.
     BulkEdit(Vec<SessionId>),
+    /// Edit the sessions below the selected folders (and any selected sessions) together;
+    /// `folders` is how many folders were selected, for the window's notice.
+    BulkEditFolders {
+        sessions: Vec<SessionId>,
+        folders: usize,
+    },
     /// Connect to a host typed into the connect bar, without a saved session.
     QuickConnect(QuickConnect),
     /// Entities created, updated or deleted in the store, from the panel's own edits and from
@@ -1580,10 +1586,21 @@ impl SessionTree {
             }
             (MenuCommand::ConnectFolder, NodeId::Folder(id)) => self.connect_folder(id),
             (MenuCommand::BulkProperties, _) => {
-                Outcome::actions(vec![Action::BulkEdit(self.selection.sessions(&self.rows))])
+                let targets = self.selection.bulk_targets(&self.rows, &self.model);
+                Outcome::actions(vec![match targets.sessions.as_slice() {
+                    // One session is not a bulk edit.
+                    [only] => Action::Edit(*only),
+                    _ if targets.folders == 0 => Action::BulkEdit(targets.sessions),
+                    _ => Action::BulkEditFolders {
+                        sessions: targets.sessions,
+                        folders: targets.folders,
+                    },
+                }])
             }
             (MenuCommand::BulkPropertiesFolder, NodeId::Folder(id)) => {
-                Outcome::actions(vec![Action::BulkEdit(self.model.sessions_under(id))])
+                let BulkTargets { sessions, folders } =
+                    self.model.bulk_targets(&[NodeId::Folder(id)]);
+                Outcome::actions(vec![Action::BulkEditFolders { sessions, folders }])
             }
             // A command the node's menu never offers.
             (
@@ -1843,11 +1860,18 @@ impl SessionTree {
             MenuCommand::Paste if self.clip.is_none() => item
                 .enabled(false)
                 .disabled_reason(strings::TREE_MENU_NOTHING_COPIED),
-            MenuCommand::ConnectSelected | MenuCommand::BulkProperties
-                if self.selection.sessions(&self.rows).is_empty() =>
+            MenuCommand::ConnectSelected if self.selection.sessions(&self.rows).is_empty() => item
+                .enabled(false)
+                .disabled_reason(strings::TREE_MENU_NO_SESSION_SELECTED),
+            MenuCommand::BulkProperties
+                if self
+                    .selection
+                    .bulk_targets(&self.rows, &self.model)
+                    .sessions
+                    .is_empty() =>
             {
                 item.enabled(false)
-                    .disabled_reason(strings::TREE_MENU_NO_SESSION_SELECTED)
+                    .disabled_reason(strings::TREE_MENU_NO_SESSIONS_IN_SELECTION)
             }
             MenuCommand::ConnectFolder | MenuCommand::BulkPropertiesFolder if matches!(node, Some(NodeId::Folder(id)) if self.model.sessions_under(id).is_empty()) => {
                 item.enabled(false)
@@ -5279,12 +5303,90 @@ mod tests {
 
     #[test]
     fn bulk_properties_asks_for_the_selected_sessions_in_display_order() {
+        let (mut h, _, _, _, a, b) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&b), node_of(&a)]);
+
+        let actions = choose(&mut h, node_of(&a), MenuCommand::BulkProperties);
+
+        assert_eq!(actions, vec![Action::BulkEdit(vec![a.id, b.id])]);
+    }
+
+    #[test]
+    fn bulk_properties_of_a_folder_and_a_session_inside_it_lists_each_session_once() {
         let (mut h, lab, _, _, a, b) = move_fixture();
         ctrl_select(&mut h, &[node_of(&b), NodeId::Folder(lab.id), node_of(&a)]);
 
         let actions = choose(&mut h, node_of(&a), MenuCommand::BulkProperties);
 
-        assert_eq!(actions, vec![Action::BulkEdit(vec![a.id, b.id])]);
+        assert_eq!(
+            actions,
+            vec![Action::BulkEditFolders {
+                sessions: vec![a.id, b.id],
+                folders: 1
+            }]
+        );
+    }
+
+    #[test]
+    fn bulk_properties_of_two_folders_with_nested_children_opens_the_union() {
+        let lab = folder("Lab", None);
+        let core = folder("Core", Some(lab.id));
+        let edge = folder("Edge", None);
+        let deep = folder("Deep", Some(edge.id));
+        let a = session("alpha", core.id, "10.0.0.1", &[]);
+        let b = session("bravo", deep.id, "10.0.0.2", &[]);
+        let mut h = Harness::new(
+            &[lab.clone(), core, edge.clone(), deep],
+            &[a.clone(), b.clone()],
+        );
+        ctrl_select(&mut h, &[NodeId::Folder(lab.id), NodeId::Folder(edge.id)]);
+
+        let actions = choose(&mut h, NodeId::Folder(lab.id), MenuCommand::BulkProperties);
+
+        assert_eq!(
+            actions,
+            vec![Action::BulkEditFolders {
+                sessions: vec![b.id, a.id],
+                folders: 2
+            }]
+        );
+    }
+
+    #[test]
+    fn bulk_properties_with_one_session_in_the_selection_opens_its_own_editor() {
+        let (mut h, _, _, other, a, _) = move_fixture();
+        ctrl_select(&mut h, &[node_of(&a), NodeId::Folder(other.id)]);
+
+        let actions = choose(&mut h, node_of(&a), MenuCommand::BulkProperties);
+
+        assert_eq!(actions, vec![Action::Edit(a.id)]);
+    }
+
+    #[test]
+    fn bulk_properties_is_off_while_the_selection_holds_no_session_at_any_depth() {
+        let first = folder("First", None);
+        let second = folder("Second", None);
+        let full = folder("Full", None);
+        let a = session("alpha", full.id, "10.0.0.1", &[]);
+        let mut h = Harness::new(
+            &[first.clone(), second.clone(), full.clone()],
+            std::slice::from_ref(&a),
+        );
+        ctrl_select(
+            &mut h,
+            &[NodeId::Folder(first.id), NodeId::Folder(second.id)],
+        );
+
+        let _ = h.send(Message::OpenMenu(NodeId::Folder(first.id)));
+        assert!(!enabled(&h, "Bulk properties..."));
+        let _ = h.send(Message::CloseMenu);
+
+        ctrl_select(&mut h, &[NodeId::Folder(first.id), NodeId::Folder(full.id)]);
+        let _ = h.send(Message::OpenMenu(NodeId::Folder(first.id)));
+        assert!(
+            enabled(&h, "Bulk properties..."),
+            "a folder with a session below it is enough"
+        );
     }
 
     #[test]
@@ -5299,7 +5401,13 @@ mod tests {
             MenuCommand::BulkPropertiesFolder,
         );
 
-        assert_eq!(actions, vec![Action::BulkEdit(vec![a.id, b.id])]);
+        assert_eq!(
+            actions,
+            vec![Action::BulkEditFolders {
+                sessions: vec![a.id, b.id],
+                folders: 1
+            }]
+        );
     }
 
     #[test]
@@ -5343,14 +5451,17 @@ mod tests {
     }
 
     #[test]
-    fn a_selection_of_only_folders_cannot_connect_or_bulk_edit() {
+    fn a_selection_of_only_folders_cannot_connect_and_bulk_edits_only_when_they_hold_sessions() {
         let (mut h, lab, _, other, ..) = move_fixture();
         ctrl_select(&mut h, &[NodeId::Folder(lab.id), NodeId::Folder(other.id)]);
         let _ = h.send(Message::OpenMenu(NodeId::Folder(lab.id)));
 
         assert_eq!(menu_labels(&h), SELECTION_MENU);
         assert!(!enabled(&h, "Connect to selected"));
-        assert!(!enabled(&h, "Bulk properties..."));
+        assert!(
+            enabled(&h, "Bulk properties..."),
+            "Lab holds sessions below it"
+        );
         assert!(enabled(&h, "Move to folder..."));
         assert!(enabled(&h, "Delete selected..."));
     }

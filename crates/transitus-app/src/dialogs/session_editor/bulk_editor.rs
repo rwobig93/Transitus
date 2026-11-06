@@ -72,6 +72,8 @@ struct BulkEditor {
     selection: HashSet<SessionId>,
     /// How many selected sessions the load found deleted; taken by [`BulkEditors::update`].
     vanished: usize,
+    /// How many selected folders the sessions came from; 0 when none were selected.
+    folders: usize,
     /// Which opening this is, so a load that finishes after the window was reopened is ignored.
     generation: u64,
     credentials: Vec<CredentialName>,
@@ -142,7 +144,8 @@ impl BulkEditor {
                 }
                 let mut context = data.context.clone();
                 context.credentials.clone_from(&self.credentials);
-                let form = BulkForm::from_sessions(&data.sessions, self.policy.clone());
+                let mut form = BulkForm::from_sessions(&data.sessions, self.policy.clone());
+                form.set_folders(self.folders);
                 State::Ready(Box::new(BulkState::new(form, context)))
             }
         };
@@ -372,6 +375,13 @@ fn ready_view<'a>(state: &'a BulkState, ids: &EditorIds) -> Element<'a, Message>
             .style(crate::theme::secondary_text)
     ]
     .spacing(style::SPACE_XS);
+    if let Some(scope) = state.form().scope() {
+        intro = intro.push(
+            text(scope)
+                .size(style::TEXT_SM)
+                .style(crate::theme::secondary_text),
+        );
+    }
     if state.is_mixed() {
         intro = intro.push(
             text(strings::BULK_PROTOCOL_NOTE)
@@ -475,6 +485,7 @@ impl BulkEditors {
         let mut editor = BulkEditor {
             selection: sessions.iter().copied().collect(),
             vanished: 0,
+            folders: 0,
             generation: self.opened,
             credentials,
             policy,
@@ -489,6 +500,14 @@ impl BulkEditors {
         let task = editor.open(index);
         self.editors.insert(window, editor);
         task
+    }
+
+    /// Records that the sessions of the editor in `window` came from `folders` selected folders,
+    /// which its notice names.
+    pub fn set_folders(&mut self, window: window::Id, folders: usize) {
+        if let Some(editor) = self.editors.get_mut(&window) {
+            editor.folders = folders;
+        }
     }
 
     /// Applies `message` to the editor in `window`. A close request for a window without an

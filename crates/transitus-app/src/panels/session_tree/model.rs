@@ -779,6 +779,36 @@ impl TreeModel {
         sessions
     }
 
+    /// The sessions a bulk edit of `nodes` covers: the sessions among them and every session
+    /// below the folders among them, each once, in tree order (collapsed folders included).
+    pub fn bulk_targets(&self, nodes: &[NodeId]) -> BulkTargets {
+        let mut wanted: HashSet<SessionId> = HashSet::new();
+        let mut folders = 0;
+        for node in nodes {
+            match *node {
+                NodeId::Session(id) if self.sessions.contains_key(&id) => {
+                    wanted.insert(id);
+                }
+                NodeId::Folder(id) if self.folders.contains_key(&id) => {
+                    folders += 1;
+                    wanted.extend(self.sessions_under(id));
+                }
+                _ => {}
+            }
+        }
+        let mut sessions = Vec::with_capacity(wanted.len());
+        let mut stack = Vec::new();
+        self.push_children(&mut stack, None, 0);
+        while let Some((node, _)) = stack.pop() {
+            match node {
+                NodeId::Session(id) if wanted.contains(&id) => sessions.push(id),
+                NodeId::Folder(id) => self.push_children(&mut stack, Some(id), 0),
+                NodeId::Session(_) => {}
+            }
+        }
+        BulkTargets { sessions, folders }
+    }
+
     /// The sessions placed directly in `folder`, in display order. Empty when `folder` does not
     /// exist.
     pub fn direct_sessions(&self, folder: FolderId) -> Vec<SessionId> {
@@ -1459,6 +1489,13 @@ fn first_free(taken: &HashSet<&str>, make: impl Fn(u32) -> String) -> String {
 
 // ---- selection ----
 
+/// The sessions a bulk edit covers and how many selected folders they came from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BulkTargets {
+    pub sessions: Vec<SessionId>,
+    pub folders: usize,
+}
+
 /// The selected nodes. The selection only ever holds nodes that are visible: the panel calls
 /// [`Selection::retain_visible`] whenever the rows change, so an action on "the selection" can
 /// never reach a node the user cannot see (collapsed, filtered out or deleted).
@@ -1530,6 +1567,12 @@ impl Selection {
             .map(|row| row.node)
             .filter(|node| self.selected.contains(node))
             .collect()
+    }
+
+    /// What a bulk edit of the selection covers: the selected sessions plus every session below
+    /// a selected folder, nested folders included.
+    pub fn bulk_targets(&self, rows: &[Row], model: &TreeModel) -> BulkTargets {
+        model.bulk_targets(&self.ordered(rows))
     }
 
     /// The selected sessions in display order.
@@ -1727,6 +1770,61 @@ mod tests {
         let f = fixture();
         assert!(f.model.sessions_under(f.edge.id).is_empty());
         assert!(f.model.sessions_under(FolderId::random()).is_empty());
+    }
+
+    #[test]
+    fn bulk_targets_are_the_selected_sessions_and_everything_below_selected_folders() {
+        let mut f = fixture();
+        let deep = folder("Deep", Some(f.edge.id));
+        let tail = session("tail", deep.id, "10.0.0.9", &[]);
+        let own = session("own", f.lab.id, "10.0.0.8", &[]);
+        f.model.apply([
+            Change::Folder(deep),
+            Change::Session(tail.clone()),
+            Change::Session(own.clone()),
+        ]);
+        f.model.toggle_collapsed(f.core.id);
+
+        let targets = f.model.bulk_targets(&[
+            NodeId::Folder(f.cloud.id),
+            NodeId::Folder(f.lab.id),
+            NodeId::Folder(f.edge.id),
+        ]);
+
+        // Tree order, nested folders and collapsed ones included, nothing listed twice.
+        assert_eq!(
+            targets.sessions,
+            [f.web.id, f.sw1.id, f.sw2.id, tail.id, own.id]
+        );
+        assert_eq!(targets.folders, 3);
+    }
+
+    #[test]
+    fn a_session_inside_a_selected_folder_is_not_listed_twice() {
+        let f = fixture();
+
+        let targets = f.model.bulk_targets(&[
+            NodeId::Session(f.sw2.id),
+            NodeId::Folder(f.core.id),
+            NodeId::Session(f.web.id),
+        ]);
+
+        assert_eq!(targets.sessions, [f.web.id, f.sw1.id, f.sw2.id]);
+        assert_eq!(targets.folders, 1);
+    }
+
+    #[test]
+    fn bulk_targets_of_empty_or_unknown_nodes_are_empty() {
+        let f = fixture();
+
+        let targets = f.model.bulk_targets(&[
+            NodeId::Folder(f.edge.id),
+            NodeId::Folder(FolderId::random()),
+            NodeId::Session(SessionId::random()),
+        ]);
+
+        assert!(targets.sessions.is_empty());
+        assert_eq!(targets.folders, 1, "only the folder that exists counts");
     }
 
     #[test]

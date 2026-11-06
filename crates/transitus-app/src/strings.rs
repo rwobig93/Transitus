@@ -1648,6 +1648,7 @@ pub const TREE_MENU_NOTHING_COPIED: &str = "Nothing copied";
 pub const TREE_MENU_NO_SESSION_SELECTED: &str = "No session is selected";
 /// Why Bulk edit properties is disabled on a folder without sessions.
 pub const TREE_MENU_NO_SESSIONS_IN_FOLDER: &str = "No sessions in this folder";
+pub const TREE_MENU_NO_SESSIONS_IN_SELECTION: &str = "No sessions in the selection";
 
 // Move to folder picker (19-7)
 /// The root, where a session or folder sits outside any folder.
@@ -2359,6 +2360,15 @@ pub const BULK_UNCHANGED: &str = "<unchanged>";
 
 pub fn bulk_title(count: usize) -> String {
     format!("Properties of {}", count_noun(count, "session"))
+}
+
+/// The notice of a bulk edit that came from selected folders.
+pub fn bulk_scope(sessions: usize, folders: usize) -> String {
+    format!(
+        "{} from {}",
+        count_noun(sessions, "session"),
+        count_noun(folders, "folder")
+    )
 }
 
 pub const BULK_INTRO: &str = "Only the fields you change are saved, in every selected session. A field left as <unchanged> keeps each session's own value.";

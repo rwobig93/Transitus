@@ -52,6 +52,8 @@ pub struct BulkForm {
     changes: HashMap<FieldId, BulkChange>,
     /// The tags to remove from every session; the scratch form's list holds the tags to add.
     tags_remove: ListEditor,
+    /// How many selected folders the sessions came from; 0 when none were selected.
+    folders: usize,
 }
 
 /// What a bulk save did. Each session is written on its own, so a failed write leaves the
@@ -91,12 +93,24 @@ impl BulkForm {
             scratch,
             changes: HashMap::new(),
             tags_remove: ListEditor::default(),
+            folders: 0,
         }
     }
 
     /// The window title.
     pub fn title(&self) -> String {
         strings::bulk_title(self.sessions.len())
+    }
+
+    /// Records how many selected folders the sessions came from.
+    pub fn set_folders(&mut self, folders: usize) {
+        self.folders = folders;
+    }
+
+    /// What the selection covers when folders were selected: the sessions still edited and the
+    /// folders they came from. `None` when the sessions were selected themselves.
+    pub fn scope(&self) -> Option<String> {
+        (self.folders > 0).then(|| strings::bulk_scope(self.sessions.len(), self.folders))
     }
 
     pub fn kinds(&self) -> &[ProtocolKind] {
@@ -824,6 +838,21 @@ mod tests {
             assert_eq!(after.description, "Rack 4");
             assert_eq!(after.notes, before.notes);
         }
+    }
+
+    #[test]
+    fn the_scope_names_the_sessions_and_the_folders_they_came_from_only_for_folders() {
+        let lab = folder("Lab", None);
+        let a = ssh_session("a", lab.id, "10.0.0.1");
+        let b = ssh_session("b", lab.id, "10.0.0.2");
+        let mut bulk = form(&[a, b]);
+        assert_eq!(bulk.scope(), None);
+
+        bulk.set_folders(2);
+
+        assert_eq!(bulk.scope().as_deref(), Some("2 sessions from 2 folders"));
+        bulk.set_folders(1);
+        assert_eq!(bulk.scope().as_deref(), Some("2 sessions from 1 folder"));
     }
 
     fn bulk_tag(bulk: &mut BulkForm, remove: bool, tag: &str) {

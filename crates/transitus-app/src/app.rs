@@ -3871,7 +3871,10 @@ impl App {
             }
             session_tree::Action::Edit(id) => self.open_session_properties(id),
             session_tree::Action::ChooseFolder(request) => self.open_folder_picker(request),
-            session_tree::Action::BulkEdit(sessions) => self.open_bulk_properties(&sessions),
+            session_tree::Action::BulkEdit(sessions) => self.open_bulk_properties(&sessions, 0),
+            session_tree::Action::BulkEditFolders { sessions, folders } => {
+                self.open_bulk_properties(&sessions, folders)
+            }
             session_tree::Action::NewSession { folder } => {
                 self.open_properties_window(session_editor::Target::New(folder))
             }
@@ -3924,8 +3927,9 @@ impl App {
     }
 
     /// Opens the bulk properties window of the saved sessions `sessions`, or focuses the one
-    /// already open for exactly that selection.
-    fn open_bulk_properties(&mut self, sessions: &[SessionId]) -> Task<Message> {
+    /// already open for exactly that selection. `folders` is how many selected folders they came
+    /// from, 0 when the sessions were selected themselves.
+    fn open_bulk_properties(&mut self, sessions: &[SessionId], folders: usize) -> Task<Message> {
         // A window the OS closed behind the app's back must not keep its editor.
         let windows = &self.windows;
         self.bulk_editors
@@ -3941,6 +3945,7 @@ impl App {
             .bulk_editors
             .open(window, sessions, credentials, policy, index)
             .map(move |message| Message::BulkProperties(window, message));
+        self.bulk_editors.set_folders(window, folders);
         // The editor's first focus request has to find the window's widgets.
         open.chain(load)
     }

@@ -284,6 +284,23 @@ impl<'f> FieldView<'f> {
         self.admits(label, notes, self.searched_value(field, shown))
     }
 
+    /// [`Self::admits_row`] for rows whose notes may be owned text.
+    fn admits_noted_row<'a, N: Clone + IntoFragment<'a>>(
+        &self,
+        field: FieldId,
+        label: &str,
+        notes: &[N],
+        shown: &str,
+    ) -> bool {
+        let texts: Vec<_> = notes
+            .iter()
+            .cloned()
+            .map(IntoFragment::into_fragment)
+            .collect();
+        let notes: Vec<&str> = texts.iter().map(AsRef::as_ref).collect();
+        self.admits_row(field, label, &notes, shown)
+    }
+
     /// A read-only row: `label` and the `value` it is fixed to, as one framed block.
     pub fn static_row<'a>(&self, label: &'static str, value: String) -> Element<'a, Message> {
         if !self.admits(label, &[], &value) {
@@ -398,7 +415,7 @@ impl<'f> FieldView<'f> {
         notes: &[N],
         control: impl FnOnce() -> Element<'a, Message>,
     ) -> Element<'a, Message> {
-        if !self.applies(field) || !self.admits_row(field, label, notes, &shown) {
+        if !self.applies(field) || !self.admits_noted_row(field, label, notes, &shown) {
             return space().into();
         }
         let state = self.form.field_state(field);
@@ -446,7 +463,7 @@ impl<'f> FieldView<'f> {
         if self.is_bulk() {
             return self.noted_row(field, label, shown, notes, control);
         }
-        if !self.applies(field) || !self.admits_row(field, label, notes, &shown) {
+        if !self.applies(field) || !self.admits_noted_row(field, label, notes, &shown) {
             return space().into();
         }
         let state = self.form.field_state(field);

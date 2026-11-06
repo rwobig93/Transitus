@@ -1720,7 +1720,7 @@ impl VaultManager {
             FormPage::Details => Self::details_view(form).into(),
             FormPage::Tags => column![
                 Self::note(strings::VAULT_ENTRY_TAGS_NOTE),
-                form.tags.view(TAG_LABELS, Message::Tags),
+                form.tags.view_matching(TAG_LABELS, Message::Tags, |_| true),
             ]
             .spacing(10)
             .into(),

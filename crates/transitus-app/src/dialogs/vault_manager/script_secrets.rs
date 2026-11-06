@@ -199,11 +199,11 @@ impl ScriptSecrets {
     /// A secret whose allowed list cannot be read is left out, so it cannot be edited into an
     /// empty list.
     pub fn refresh(&mut self, vault: &Vault) {
-        match vault.script_secret_names() {
-            Ok(names) => {
-                self.entries = names
+        match vault.script_secrets_with_allowed() {
+            Ok(secrets) => {
+                self.entries = secrets
                     .into_iter()
-                    .filter_map(|name| match vault.script_secret_allowed(&name) {
+                    .filter_map(|(name, allowed)| match allowed {
                         Ok(allowed) => Some(Stored { name, allowed }),
                         Err(err) => {
                             self.error =

@@ -28,6 +28,8 @@ use transitus_script::host::{AskMode, ResultWindow, StalePart};
 use super::Update;
 use super::draft::{DefaultInput, ParamDraft, SettingsDraft, SettingsStore};
 use super::schedule::{ScheduleContext, ScheduleEdit, ScheduleView};
+#[cfg(test)]
+use super::secrets::SecretEntry;
 use super::secrets::{SecretListing, SecretStanding, SecretVault};
 use crate::automation::GrantError;
 use crate::automation::caps::{GrantStatus, ParamSummary};
@@ -1996,24 +1998,20 @@ mod tests {
             *self.state.lock().expect("lock")
         }
 
-        fn names(&self) -> Result<Vec<ScriptSecretName>, String> {
+        fn secrets(&self) -> Result<Vec<SecretEntry>, String> {
             self.name_reads.fetch_add(1, Ordering::SeqCst);
             assert_eq!(
                 self.state(),
                 VaultState::Unlocked,
-                "names of a locked vault"
+                "secrets of a locked vault"
             );
-            Ok(self.allowed.lock().expect("lock").keys().cloned().collect())
-        }
-
-        fn allowed(&self, name: &ScriptSecretName) -> Result<Vec<ScriptIdentity>, String> {
-            assert_eq!(self.state(), VaultState::Unlocked);
-            self.allowed
+            Ok(self
+                .allowed
                 .lock()
                 .expect("lock")
-                .get(name)
-                .cloned()
-                .ok_or_else(|| "no such secret".to_owned())
+                .iter()
+                .map(|(name, allowed)| (name.clone(), Ok(allowed.clone())))
+                .collect())
         }
 
         fn forbidden(&self) -> bool {

@@ -57,6 +57,27 @@ impl Vault {
         Ok(names)
     }
 
+    /// Every readable script secret, sorted by name, with its allowed list, in one pass over
+    /// the store. A list that cannot be decrypted is that entry's error; the others stay.
+    pub fn script_secrets_with_allowed(
+        &self,
+    ) -> Result<Vec<(ScriptSecretName, Result<Vec<ScriptIdentity>>)>> {
+        let keys = self.unlocked()?;
+        let deks = keys.read_keys();
+        let mut entries: Vec<_> = self
+            .listed_script_secrets(&deks)?
+            .into_iter()
+            .map(|item| {
+                let allowed = self
+                    .opened(item.record.open_allowed(&deks))
+                    .map(|allowed| allowed.into_vec());
+                (item.name, allowed)
+            })
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(entries)
+    }
+
     /// The scripts allowed to use the named secret, decrypting its allowed list only.
     pub fn script_secret_allowed(&self, name: &ScriptSecretName) -> Result<Vec<ScriptIdentity>> {
         let keys = self.unlocked()?;

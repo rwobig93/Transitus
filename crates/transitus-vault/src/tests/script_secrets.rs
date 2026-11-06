@@ -90,6 +90,45 @@ fn a_saved_secret_reads_back_for_an_allowed_script() {
 }
 
 #[test]
+fn the_batch_listing_returns_every_name_sorted_with_the_same_allowed_lists() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut vault = fresh(dir.path());
+    vault
+        .save_script_secret(&name("netbox"), Some(secret("a")), vec![script("a.py")])
+        .expect("save");
+    vault
+        .save_script_secret(
+            &name("grafana"),
+            Some(secret("b")),
+            vec![script("b.py"), script("builtin:c.lua")],
+        )
+        .expect("save");
+
+    let listing: Vec<_> = vault
+        .script_secrets_with_allowed()
+        .expect("listing")
+        .into_iter()
+        .map(|(name, allowed)| (name, allowed.expect("allowed")))
+        .collect();
+    assert_eq!(
+        listing,
+        [
+            (
+                name("grafana"),
+                vec![script("b.py"), script("builtin:c.lua")]
+            ),
+            (name("netbox"), vec![script("a.py")]),
+        ]
+    );
+    for (listed, allowed) in &listing {
+        assert_eq!(
+            &vault.script_secret_allowed(listed).expect("single"),
+            allowed
+        );
+    }
+}
+
+#[test]
 fn a_script_not_on_the_allowed_list_is_refused_and_a_missing_secret_is_not_found() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut vault = fresh(dir.path());

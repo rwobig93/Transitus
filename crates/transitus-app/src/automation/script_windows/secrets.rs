@@ -16,14 +16,17 @@ use transitus_vault::Vault;
 use crate::automation::{GrantError, GuiHost};
 use crate::session_lock::VaultState;
 
+/// A script secret's name with the scripts allowed to read it.
+pub type SecretEntry = (ScriptSecretName, Result<Vec<ScriptIdentity>, String>);
+
 /// What a Properties window may ask of the vault.
 pub trait SecretVault: Send + Sync {
     /// Whether there is a vault and whether it is unlocked.
     fn state(&self) -> VaultState;
-    /// The names of the script secrets, sorted; only asked while the vault is unlocked.
-    fn names(&self) -> Result<Vec<ScriptSecretName>, String>;
-    /// The scripts the secret `name` lists as allowed to read it.
-    fn allowed(&self, name: &ScriptSecretName) -> Result<Vec<ScriptIdentity>, String>;
+    /// The script secrets sorted by name, each with the scripts it lists as allowed to read it
+    /// (an error for a list that cannot be read), in one call; only asked while the vault is
+    /// unlocked.
+    fn secrets(&self) -> Result<Vec<SecretEntry>, String>;
     /// The administrator forbids scripts to use script secrets.
     fn forbidden(&self) -> bool;
     /// Asks the user to unlock the vault; resolves with whether it is unlocked.
@@ -57,17 +60,18 @@ impl SecretListing {
         match vault.state() {
             VaultState::Missing => Self::NoVault,
             VaultState::Locked => Self::Locked,
-            VaultState::Unlocked => match vault.names() {
-                Ok(names) => {
-                    let allowing = names
+            VaultState::Unlocked => match vault.secrets() {
+                Ok(secrets) => {
+                    let allowing = secrets
                         .iter()
-                        .filter(|name| {
-                            vault
-                                .allowed(name)
+                        .filter(|(_, allowed)| {
+                            allowed
+                                .as_ref()
                                 .is_ok_and(|allowed| allowed.contains(script))
                         })
-                        .cloned()
+                        .map(|(name, _)| name.clone())
                         .collect();
+                    let names = secrets.into_iter().map(|(name, _)| name).collect();
                     Self::Open { names, allowing }
                 }
                 Err(err) => Self::Failed(err),
@@ -140,15 +144,15 @@ impl SecretVault for HostVault {
         }
     }
 
-    fn names(&self) -> Result<Vec<ScriptSecretName>, String> {
-        self.with_vault(|vault| vault.script_secret_names().map_err(|err| err.to_string()))
-    }
-
-    fn allowed(&self, name: &ScriptSecretName) -> Result<Vec<ScriptIdentity>, String> {
+    fn secrets(&self) -> Result<Vec<SecretEntry>, String> {
         self.with_vault(|vault| {
-            vault
-                .script_secret_allowed(name)
-                .map_err(|err| err.to_string())
+            let secrets = vault
+                .script_secrets_with_allowed()
+                .map_err(|err| err.to_string())?;
+            Ok(secrets
+                .into_iter()
+                .map(|(name, allowed)| (name, allowed.map_err(|err| err.to_string())))
+                .collect())
         })
     }
 

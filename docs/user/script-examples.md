@@ -162,7 +162,8 @@ from transitus import TransitusClient
 with TransitusClient.connect() as client:
     sessions = client.sessions.list()
     for i, session in enumerate(sessions, start=1):
-        client.run.set_progress(fraction=i / len(sessions), message=session["name"])
+        if i % 10 == 0 or i == len(sessions):
+            client.run.set_progress(fraction=i / len(sessions), message=session["name"])
     client.run.set_result(status="success", summary=f"{len(sessions)} sessions", rows=[{"label": "Sessions", "value": str(len(sessions))}])
 ```
 

@@ -21,7 +21,7 @@ from unittest import mock
 # Local packages
 import transitus
 from transitus import ConnectionClosedError, NotRunningError, RpcError, SecretHandle, TransitusClient, UntrustedServerError
-from transitus._transport import open_channel
+from transitus._transport import Channel, open_channel
 
 # endregion
 
@@ -555,6 +555,71 @@ class EndpointTrustTests(unittest.TestCase):
 
 			with self.assertRaises(UntrustedServerError):
 				TransitusClient.connect(os.path.join(directory, "api.sock"), "token")
+
+
+class ScriptedChannel(Channel):
+	"""A channel whose server answers each request with the next canned reply: an error code (None for a success) with its kind."""
+
+	def __init__(self, replies: list[tuple[int | None, str | None]]) -> None:
+		super().__init__()
+		self.replies = replies
+		self.requests: list[dict[str, Any]] = []
+		self.__pending = b""
+
+	def _send(self, data: bytes) -> None:
+		request = json.loads(data)
+		self.requests.append(request)
+		code, kind = self.replies.pop(0)
+		if code is None:
+			reply: dict[str, Any] = {"jsonrpc": "2.0", "id": request["id"], "result": {"ok": True}}
+		else:
+			reply = {"jsonrpc": "2.0", "id": request["id"], "error": {"code": code, "message": "too many requests, slow down", "data": {"kind": kind}}}
+		self.__pending = json.dumps(reply).encode() + b"\n"
+
+	def _recv(self, size: int) -> bytes:
+		data, self.__pending = self.__pending[:size], self.__pending[size:]
+		return data
+
+	def close(self) -> None:
+		pass
+
+
+class RateLimitRetryTests(unittest.TestCase):
+	LIMITED = (-32010, "resource_limit")
+
+	def client(self, replies: list[tuple[int | None, str | None]]) -> tuple[TransitusClient, ScriptedChannel]:
+		channel = ScriptedChannel(replies)
+		return TransitusClient(channel, []), channel
+
+	def test_a_request_the_rate_limit_refused_is_sent_again_until_it_is_answered(self) -> None:
+		client, channel = self.client([self.LIMITED, self.LIMITED, (None, None)])
+
+		with mock.patch("transitus.client.time.sleep") as sleep:
+			result = client.call("run.set_progress", {"fraction": 0.5})
+
+		self.assertEqual(result, {"ok": True})
+		self.assertEqual(len(channel.requests), 3)
+		self.assertEqual([call.args[0] for call in sleep.call_args_list], [0.05, 0.1])
+		self.assertEqual(len({request["id"] for request in channel.requests}), 3)
+
+	def test_the_pause_doubles_up_to_one_second_and_the_error_is_raised_after_eight_tries(self) -> None:
+		client, channel = self.client([self.LIMITED] * 8)
+
+		with mock.patch("transitus.client.time.sleep") as sleep, self.assertRaises(RpcError) as refused:
+			client.call("sessions.list")
+
+		self.assertEqual((refused.exception.code, refused.exception.kind), self.LIMITED)
+		self.assertEqual(len(channel.requests), 8)
+		self.assertEqual([call.args[0] for call in sleep.call_args_list], [0.05, 0.1, 0.2, 0.4, 0.8, 1.0, 1.0])
+
+	def test_any_other_error_is_raised_at_once(self) -> None:
+		client, channel = self.client([(-32004, "not_found")])
+
+		with mock.patch("transitus.client.time.sleep") as sleep, self.assertRaises(RpcError):
+			client.call("sessions.get", {"id": NIL_UUID})
+
+		self.assertEqual(len(channel.requests), 1)
+		sleep.assert_not_called()
 
 
 class SecretHandleTests(unittest.TestCase):

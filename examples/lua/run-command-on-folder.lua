@@ -88,8 +88,12 @@ local report = {}
 local failures = {}
 local succeeded = 0
 local sessions = transitus.sessions.list{ folder = folder.id }
+local last_progress = -1 -- progress is sent when it moved by 1% or more, so a large folder does not flood the host
 for index, session in ipairs(sessions) do
-	transitus.run.set_progress{ fraction = (index - 1) / #sessions, message = session.name }
+	if (index - 1) / #sessions - last_progress >= 0.01 then
+		last_progress = (index - 1) / #sessions
+		transitus.run.set_progress{ fraction = last_progress, message = session.name }
+	end
 	table.insert(report, "== " .. session.name)
 	local ok, result = pcall(run_on, session)
 	if ok then

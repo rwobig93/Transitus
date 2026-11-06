@@ -7,6 +7,7 @@ binary, or run scripts/python-client-tests.sh). Every assertion about what a run
 # region Imports
 
 # Python native packages
+import importlib.util
 import os
 import subprocess
 import sys
@@ -93,7 +94,13 @@ class SyncCases(test_client.ServerTestCase):
 		return server
 
 	def run_script(
-		self, server: InventoryServer, *arguments: str, token_key: str | None = None, endpoint_key: str = "endpoint", environment: Mapping[str, str] | None = None
+		self,
+		server: InventoryServer,
+		*arguments: str,
+		token_key: str | None = None,
+		endpoint_key: str = "endpoint",
+		environment: Mapping[str, str] | None = None,
+		timeout: float = 60,
 	) -> "subprocess.CompletedProcess[str]":
 		"""Runs the script with the run token `token_key`, `url` of the stub and `arguments`; no output may ever hold an API token."""
 		with tempfile.TemporaryDirectory() as directory:
@@ -105,7 +112,7 @@ class SyncCases(test_client.ServerTestCase):
 			installed_in = str(Path(transitus.__file__).resolve().parent.parent)
 			child["PYTHONPATH"] = os.pathsep.join(filter(None, [installed_in, child.get("PYTHONPATH")]))
 			process = subprocess.run(
-				[sys.executable, str(test_client.PYTHON_DIR / self.script), f"url={server.url}", *arguments], env=child, capture_output=True, text=True, timeout=60, check=False
+				[sys.executable, str(test_client.PYTHON_DIR / self.script), f"url={server.url}", *arguments], env=child, capture_output=True, text=True, timeout=timeout, check=False
 			)
 		for token in (NETBOX_TOKEN, NAUTOBOT_TOKEN):
 			self.assertNotIn(token, process.stdout)
@@ -407,6 +414,15 @@ class SyncCases(test_client.ServerTestCase):
 
 	# region The API token
 
+	def test_three_hundred_devices_sync_against_the_default_rate_limit(self) -> None:
+		server = InventoryServer(self.product).add_devices(300).start()
+		self.addCleanup(server.stop)
+
+		process = self.run_script(server, "apply=true", timeout=300)
+
+		self.assertEqual((process.returncode, process.stderr), (0, ""), process.stdout)
+		self.assertEqual(len(self.sessions()), len(self.tree()) + 300)
+
 	def test_the_token_comes_from_the_script_secret_named_by_auth_name(self) -> None:
 		server = self.serve()
 
@@ -507,6 +523,69 @@ class SyncCases(test_client.ServerTestCase):
 		self.assertIn("url is required", without.stderr)
 
 	# endregion
+
+
+class ProgressReporterTests(unittest.TestCase):
+	"""The throttle of run.set_progress in both scripts, driven with a fake client and a fake clock."""
+
+	SCRIPTS = ("example_sync_netbox.py", "example_sync_nautobot.py")
+
+	class Progress:
+		def __init__(self, refuse: bool = False) -> None:
+			self.sent: list[tuple[float, str]] = []
+			self.refuse = refuse
+
+		def set_progress(self, fraction: float, message: str) -> None:
+			self.sent.append((fraction, message))
+			if self.refuse:
+				raise transitus.RpcError(-32010, "too many requests, slow down", "resource_limit")
+
+	class Fake:
+		def __init__(self, run: "ProgressReporterTests.Progress") -> None:
+			self.run = run
+
+	@staticmethod
+	def reporter_class(script: str) -> Any:
+		spec = importlib.util.spec_from_file_location(Path(script).stem, test_client.PYTHON_DIR / script)
+		assert spec is not None and spec.loader is not None
+		module = importlib.util.module_from_spec(spec)
+		spec.loader.exec_module(module)
+		return module.ProgressReporter
+
+	def test_a_thousand_quick_steps_send_about_a_hundred_updates_and_always_the_last(self) -> None:
+		for script in self.SCRIPTS:
+			progress = self.Progress()
+			report = self.reporter_class(script)(self.Fake(progress), lambda: 0.0)
+
+			for position in range(1, 1001):
+				report(position / 1000, f"device {position}")
+
+			self.assertLessEqual(len(progress.sent), 101, script)
+			self.assertEqual(progress.sent[0], (0.001, "device 1"), script)
+			self.assertEqual(progress.sent[-1], (1.0, "device 1000"), script)
+
+	def test_a_slow_step_is_sent_after_a_quarter_second_whatever_the_fraction(self) -> None:
+		for script in self.SCRIPTS:
+			progress = self.Progress()
+			now = [0.0]
+			report = self.reporter_class(script)(self.Fake(progress), lambda clock=now: clock[0])
+
+			report(0.1, "a")
+			report(0.1001, "b")
+			now[0] = 0.3
+			report(0.1002, "c")
+
+			self.assertEqual([message for _, message in progress.sent], ["a", "c"], script)
+
+	def test_a_refused_update_does_not_stop_the_run(self) -> None:
+		for script in self.SCRIPTS:
+			progress = self.Progress(refuse=True)
+			report = self.reporter_class(script)(self.Fake(progress), lambda: 0.0)
+
+			report(0.5, "a")
+			report(1.0, "b")
+
+			self.assertEqual(len(progress.sent), 2, script)
 
 
 class ManifestTests(unittest.TestCase):

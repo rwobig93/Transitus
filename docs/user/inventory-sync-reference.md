@@ -123,7 +123,7 @@ Both scripts use the REST API with `GET /api/dcim/devices/`, `/api/dcim/location
 
 ## Output
 
-The script prints one line per change, starting with the action: `create`, `update`, `move`, `delete`, `conflict` or `skip`. It calls `run.set_progress` after each device and `run.set_result` with the counts
+The script prints one line per change, starting with the action: `create`, `update`, `move`, `delete`, `conflict` or `skip`. It calls `run.set_progress` as the devices are planned, at most when the progress moved by 1% or a quarter of a second passed and always at the end, and a refused progress update never stops the sync. A large sync sends many requests; the Python client repeats one that the local API's rate limit refused, see [Show progress and a result](scripting-api.md#show-progress-and-a-result). It calls `run.set_result` with the counts
 
 The last line is
 

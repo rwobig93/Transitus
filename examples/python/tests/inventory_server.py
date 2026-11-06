@@ -10,6 +10,7 @@ names another host, so a client that follows `next` instead of computing `offset
 # region Imports
 
 # Python native packages
+import copy
 import json
 import threading
 from dataclasses import dataclass
@@ -92,6 +93,24 @@ class InventoryServer:
 
 	def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> None:
 		self.stop()
+
+	def add_devices(self, count: int) -> Self:
+		"""Appends `count` devices cloned from the first one, each with its own id, name and primary IP, to the devices table."""
+		devices = self.__tables["devices"]
+		template = devices[0]
+		for number in range(1, count + 1):
+			clone = copy.deepcopy(template)
+			identity: Any = number + 1000 if isinstance(template["id"], int) else f"d0000000-0000-4000-8000-{number + 1000:012d}"
+			address = f"10.{100 + number // 65536}.{number // 256 % 256}.{number % 256}"
+			clone.update(id=identity, name=f"bulk-{number:04d}", display=f"bulk-{number:04d}")
+			for key in ("primary_ip", "primary_ip4"):
+				if isinstance(clone.get(key), dict):
+					clone[key].update(address=f"{address}/24", display=f"{address}/24")
+					for field in ("name", "host"):
+						if field in clone[key]:
+							clone[key][field] = address if field == "host" else f"{address}/24"
+			devices.append(clone)
+		return self
 
 	def page(self, table: str, query: dict[str, list[str]]) -> dict[str, Any] | None:
 		"""The response body for a table and query, or None when the table is unknown. Raises ValueError for a bad limit or offset."""

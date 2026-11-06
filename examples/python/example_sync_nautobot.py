@@ -80,6 +80,7 @@ or put in the result. Copy this file, edit the manifest, the defaults below and 
 import json
 import ssl
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections import Counter
@@ -439,6 +440,30 @@ class FolderIndex:
 		return Counter(self.__parents.values())
 
 
+class ProgressReporter:
+	"""Sends run progress at most every `MIN_STEP` of the fraction or `MIN_INTERVAL` seconds, and always the last; a refused update never stops the run."""
+
+	MIN_STEP = 0.01
+	MIN_INTERVAL = 0.25
+
+	def __init__(self, transitus: TransitusClient, clock: Callable[[], float] = time.monotonic) -> None:
+		self.__transitus = transitus
+		self.__clock = clock
+		self.__sent_fraction: float | None = None
+		self.__sent_at = 0.0
+
+	def __call__(self, fraction: float, message: str) -> None:
+		now = self.__clock()
+		due = self.__sent_fraction is None or fraction >= 1 or fraction - self.__sent_fraction >= self.MIN_STEP or now - self.__sent_at >= self.MIN_INTERVAL
+		if not due:
+			return
+		self.__sent_fraction, self.__sent_at = fraction, now
+		try:
+			self.__transitus.run.set_progress(fraction=fraction, message=message[:200])
+		except RpcError:
+			pass
+
+
 class Planner:
 	"""Decides, from the desired tree and what the store holds, which sessions and folders a run creates, changes and deletes.
 
@@ -628,10 +653,7 @@ def sync(settings: Settings, transitus: TransitusClient, client: InventoryClient
 	folders = FolderIndex(cast("list[Row]", transitus.folders.list()))
 	sessions = cast("list[Row]", transitus.sessions.list())
 
-	def progress(fraction: float, message: str) -> None:
-		transitus.run.set_progress(fraction=fraction, message=message[:200])
-
-	changes = Planner(settings, folders, sessions).plan(devices, progress)
+	changes = Planner(settings, folders, sessions).plan(devices, ProgressReporter(transitus))
 	applier = Applier(transitus, settings, folders)
 	for line in tree.skipped:
 		print(f"skip {line}")

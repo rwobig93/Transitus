@@ -5,6 +5,7 @@ import json
 import os
 import stat
 import sys
+import time
 from typing import TYPE_CHECKING, Any, Self
 
 # Local packages
@@ -18,6 +19,13 @@ from .handles import HandleSlots
 
 ENDPOINT_ENV = "TRANSITUS_API_ENDPOINT"
 TOKEN_FILE_ENV = "TRANSITUS_API_TOKEN_FILE"
+
+# The server refuses a request over its per-connection rate with this code and error kind; the client waits and sends the request again.
+RATE_LIMIT_CODE = -32010
+RATE_LIMIT_KIND = "resource_limit"
+RETRY_ATTEMPTS = 8
+RETRY_FIRST_DELAY = 0.05
+RETRY_MAX_DELAY = 1.0
 
 if TYPE_CHECKING:
 	# Gives `client.sessions.create(...)` and the rest their types from the generated stubs (api.pyi).
@@ -91,11 +99,22 @@ class TransitusClient(_Namespaces):
 	def call(self, method: str, params: dict[str, Any] | None = None) -> Any:
 		"""Calls `method` (such as `sessions.list`) and returns its result; raises `RpcError` on a server error.
 
+		A request the server refuses for its rate limit (code -32010) is sent again after a growing pause (50 ms doubling to 1 s, 8 tries in all) before the error is raised.
+
 		A secret the user typed (`ui.secret`, a `secret` form field) comes back as a `SecretHandle`, never as the secret.
 		"""
-		self.__next_id += 1
 		params = params or {}
-		return HandleSlots.wrap(method, params, self.__exchange(self.__channel, self.__next_id, method, params))
+		delay = RETRY_FIRST_DELAY
+		for attempt in range(1, RETRY_ATTEMPTS + 1):
+			self.__next_id += 1
+			try:
+				return HandleSlots.wrap(method, params, self.__exchange(self.__channel, self.__next_id, method, params))
+			except RpcError as error:
+				if error.code != RATE_LIMIT_CODE or error.kind != RATE_LIMIT_KIND or attempt == RETRY_ATTEMPTS:
+					raise
+			time.sleep(delay)
+			delay = min(delay * 2, RETRY_MAX_DELAY)
+		raise AssertionError("unreachable")
 
 	def close(self) -> None:
 		self.__channel.close()

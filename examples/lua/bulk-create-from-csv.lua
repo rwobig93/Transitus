@@ -59,6 +59,7 @@ for line in string.gmatch(transitus.fs.read{ path = csv_path }, "[^\r\n]+") do
 	table.insert(lines, line)
 end
 local total = #lines - 1 -- the first line is the header row
+local last_progress = -1 -- progress is sent when it moved by 1% or more, so a long file does not flood the host
 for index, line in ipairs(lines) do
 	if index > 1 then
 		local row = split(line)
@@ -92,7 +93,10 @@ for index, line in ipairs(lines) do
 			print("created " .. session.name)
 		end
 		-- Shown on the tab's card and in the run history; a run without a window accepts the call and shows nothing.
-		transitus.run.set_progress{ fraction = (index - 1) / total, message = name }
+		if (index - 1) / total - last_progress >= 0.01 then
+			last_progress = (index - 1) / total
+			transitus.run.set_progress{ fraction = last_progress, message = name }
+		end
 	end
 end
 

@@ -552,3 +552,41 @@ fn only_an_edited_editor_counts_as_holding_unsaved_changes() {
     );
     assert_eq!(editors.dirty_count(), 0, "typed back to where it started");
 }
+
+/// The pixels of the caption buttons in a window whose body is `body`.
+fn caption_pixels(body: Element<'_, crate::title_bar::Message>) -> Vec<[u8; 3]> {
+    use crate::child_window::ChildWindows;
+    use crate::panels::row_cues::paint;
+    use crate::title_bar::{SLIM_HEIGHT, TitleBar};
+
+    let theme = ThemeCatalog::builtin().themes()[0].iced();
+    let size = iced::Size::new(900, 700);
+    let view = TitleBar::new(false, false).frame(
+        ChildWindows::frame(TitleBar::slim(String::new()), body),
+        SLIM_HEIGHT,
+        std::convert::identity,
+    );
+    let image = paint::render(view, &theme, size, theme.palette().background);
+    let mut pixels = Vec::new();
+    for y in 0..SLIM_HEIGHT as u32 {
+        for x in size.width - 120..size.width {
+            pixels.push(image.rgb(x, y));
+        }
+    }
+    pixels
+}
+
+#[test]
+fn the_caption_buttons_are_drawn_over_the_editors_themed_sample() {
+    let editors = open(new_theme());
+    let editor = editors
+        .view()
+        .expect("the editor")
+        .map(|_| crate::title_bar::Message::Close);
+    let alone = caption_pixels(iced::widget::space().into());
+    assert!(
+        alone.iter().any(|pixel| *pixel != alone[0]),
+        "the buttons draw nothing at all"
+    );
+    assert_eq!(caption_pixels(editor), alone);
+}

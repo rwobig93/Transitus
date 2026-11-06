@@ -32,7 +32,8 @@
 //!   destination only; trusted X11 asks the user before every connection (and reconnect) and
 //!   runs without X11 when not allowed. Port forwards start on every connect through
 //!   [`SessionForwards`].
-//! - SSH jump hosts use the destination's username (hops have no username in the model).
+//! - SSH jump hosts sign in as their own session's username, else the username of their own
+//!   vault credential, else the destination's username.
 
 use std::borrow::Cow;
 use std::future::Future;
@@ -91,7 +92,7 @@ use super::default_choices::{DefaultChoices, fallback_id};
 use super::forwards::{SessionForwards, SocksLogins};
 use super::prompt::{NotedVerifier, TabPrompter, TabVerifier};
 use super::pump::PumpSources;
-use super::spec::{ConnectSpec, SavedResolver, SessionKey, SshTarget, Target};
+use super::spec::{ConnectSpec, CredentialUsername, SavedResolver, SessionKey, SshTarget, Target};
 use super::status_bar::Warning;
 use crate::credential_origin::InheritedUse;
 use crate::session_lock::{UnlockHub, VaultSlot};
@@ -1097,8 +1098,15 @@ impl ChainEnvironment for AppChainEnv {
                         .unwrap_or_default(),
                 )
                 .map_err(HopSetupError)?;
-            if let Some(name) = ssh.and_then(SshSessionConfig::login_name) {
-                config.username = name.to_owned();
+            let hop_name = ssh
+                .and_then(SshSessionConfig::login_name)
+                .map(str::to_owned)
+                .or_else(|| {
+                    CredentialUsername::read(self.0.auth.vault.get().as_deref(), hop.credential)
+                        .found()
+                });
+            if let Some(name) = hop_name {
+                config.username = name;
             }
             let method = ssh.map_or(SshAuthMethod::PublicKey, |ssh| {
                 ssh.connection_settings().auth_method
@@ -2329,6 +2337,30 @@ mod tests {
                 setup.config.connect_timeout, HOP_ATTEMPT,
                 "a hop connects within the limit of one attempt"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_jump_hop_without_a_name_logs_in_as_its_credentials_vault_username() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (vault, _) = vault_with(dir.path(), Vec::new());
+        let entry = transitus_vault::VaultEntry::new(stored_password("pw"))
+            .with_username("ops")
+            .expect("username");
+        vault.lock().expect("vault").put_entry(&entry).expect("put");
+        let mut connector = connector(false, AlgorithmPolicy::default());
+        connector.env.auth.vault = VaultSlot::filled(vault);
+
+        let mut credentialed = saved_hop(SshSessionOptions::default());
+        credentialed.credential = Some(entry.id);
+        let mut named = saved_hop_as(SshSessionOptions::default(), Some("root"));
+        named.credential = Some(entry.id);
+
+        for (hop, expected) in [(&credentialed, "ops"), (&named, "root")] {
+            let setup = hop_setup(&connector, hop)
+                .await
+                .unwrap_or_else(|err| panic!("{err}"));
+            assert_eq!(setup.config.username, expected);
         }
     }
 

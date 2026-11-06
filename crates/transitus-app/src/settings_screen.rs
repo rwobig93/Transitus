@@ -3305,10 +3305,12 @@ impl SettingsModel {
                     ButtonKind::Secondary
                         .button(strings::BUTTON_APPLY)
                         .on_press(Message::SessionLogNameFormatSubmitted),
-                    named_icon(
-                        Icon::Info,
-                        strings::LOG_FORMAT_HELP_TIP,
-                        Some(Message::OpenLogFormatHelp)
+                    with_reason(
+                        ButtonKind::Secondary
+                            .button(strings::BUTTON_OPTIONS)
+                            .on_press(Message::OpenLogFormatHelp),
+                        Some(strings::LOG_FORMAT_HELP_TIP),
+                        Position::Top,
                     ),
                 ]
                 .spacing(8)
@@ -5788,8 +5790,31 @@ mod tests {
 
     #[test]
     fn the_log_name_help_button_asks_the_app_for_the_window() {
+        use iced::keyboard::key::Named;
+
+        use crate::panels::focus_probe::Probe;
+
         let (mut model, _dir) = saving_model();
-        model.update(Message::OpenLogFormatHelp);
+        model.selected = SettingsSection::FileSystem;
+        let catalog = ThemeCatalog::builtin();
+        let opened = {
+            let mut probe = Probe::new(model.view(&catalog));
+            assert!(
+                probe
+                    .texts()
+                    .iter()
+                    .any(|text| text == strings::BUTTON_OPTIONS),
+                "the row has an Options text button"
+            );
+            probe
+                .activate_each(Named::Space)
+                .into_iter()
+                .flatten()
+                .find(|message| matches!(message, Message::OpenLogFormatHelp))
+                .expect("one button opens the format help")
+        };
+
+        model.update(opened);
         assert_eq!(model.take_requests(), [SettingsRequest::OpenLogFormatHelp]);
     }
 
@@ -8087,7 +8112,7 @@ mod tests {
         use crate::panels::focus_probe::{Probe, named};
 
         /// The tab stops of the session log retention row (info icon, field, Apply) and the log
-        /// file name format row (info icon, field, Apply, format help button), ahead of the Open
+        /// file name format row (info icon, field, Apply, Options button), ahead of the Open
         /// buttons.
         const FILE_SYSTEM_FIELD_STOPS: usize = 7;
 

@@ -258,7 +258,7 @@ pub fn session_log_retention_label(days: Option<u16>) -> String {
 }
 
 pub const LABEL_SESSION_LOG_NAME_FORMAT: &str = "Log file name";
-pub const DESC_SESSION_LOG_NAME_FORMAT: &str = "The name new session logs get, built from tokens such as {date} and {session}. Leave empty for the default, {date}_{session}.log. The i button lists the tokens and common formats";
+pub const DESC_SESSION_LOG_NAME_FORMAT: &str = "The name new session logs get, built from tokens such as {date} and {session}. Leave empty for the default, {date}_{session}.log. The Options button lists the tokens and common formats";
 pub const NOTE_SESSION_LOG_NAME_INVALID: &str =
     "This format cannot make a file name, so it was not saved";
 pub const LOG_FORMAT_HELP_TIP: &str = "File name formats and tokens";
@@ -4566,7 +4566,7 @@ pub const BAR_SCRIPTS_UNAVAILABLE: &str =
     "The script library cannot be read, so scripts cannot be listed";
 
 // Send text options window
-pub const BAR_OPTIONS: &str = "Options";
+pub const BUTTON_OPTIONS: &str = "Options";
 pub const SEND_OPTIONS_TITLE: &str = "Send text options";
 pub const SEND_OPTIONS_NOTE: &str = "Insert puts the text where the caret was in the button's text box, or at its end when the box was not clicked. Passwords and usernames come from the buttons next to the credential picker";
 pub const SEND_OPTIONS_INSERT: &str = "Insert";

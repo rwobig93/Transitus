@@ -895,7 +895,7 @@ impl ButtonBarEditor {
     /// The Options button of a send row, which opens the window of what the text can contain.
     fn options_button<'a>(&self, index: usize, draft: &ButtonDraft) -> Element<'a, Edit> {
         ButtonKind::Secondary
-            .button(strings::BAR_OPTIONS)
+            .button(strings::BUTTON_OPTIONS)
             .id(draft.id(Part::Options))
             .on_press(Edit::OpenOptions(index))
             .into()
@@ -2353,7 +2353,7 @@ mod tests {
         assert_eq!(
             without
                 .iter()
-                .filter(|t| *t == strings::BAR_OPTIONS)
+                .filter(|t| *t == strings::BUTTON_OPTIONS)
                 .count(),
             1,
             "only the send row has one"
@@ -2363,7 +2363,9 @@ mod tests {
         editor.set_credentials(vec![credential("prod")].into());
         let with = shown(&editor);
         assert_eq!(
-            with.iter().filter(|t| *t == strings::BAR_OPTIONS).count(),
+            with.iter()
+                .filter(|t| *t == strings::BUTTON_OPTIONS)
+                .count(),
             1
         );
         assert!(with.contains(&strings::BAR_INSERT_PASSWORD.to_owned()));

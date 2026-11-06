@@ -75,7 +75,7 @@ Transcript logging is off by default. Each session chooses under **Logging** in 
 
 ### Log file names
 
-**Log file name** under **File system** in [Settings](settings.md#file-system) replaces the default `{date}_{session}.log` with a format of your own; its **i** button opens a window with common formats to copy. A format is text with tokens in braces:
+**Log file name** under **File system** in [Settings](settings.md#file-system) replaces the default `{date}_{session}.log` with a format of your own; its **Options** button opens a window with common formats to copy. A format is text with tokens in braces:
 
 | Token | Becomes |
 | --- | --- |

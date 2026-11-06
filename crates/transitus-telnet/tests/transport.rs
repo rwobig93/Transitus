@@ -577,10 +577,21 @@ async fn refused_connection_is_a_retryable_connect_error_and_failed_state() {
     // Bound but never listening, so no parallel test can be handed the port.
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
     socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let target = ConnectTarget::new(format!("127.0.0.1:{}", socket.local_addr().unwrap().port()));
+    let target_text = format!("127.0.0.1:{}", socket.local_addr().unwrap().port());
+    let target = ConnectTarget::new(target_text.clone());
     let mut transport = TelnetTransport::new(config());
     let error = transport.connect(target).await.unwrap_err();
-    assert!(matches!(error, TransportError::Transient(_)), "{error:?}");
+    assert!(
+        matches!(
+            error,
+            TransportError::Network {
+                kind: std::io::ErrorKind::ConnectionRefused,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.failed_at(), Some(target_text.as_str()));
     assert!(error.retryable());
     assert_eq!(
         transport.state(),

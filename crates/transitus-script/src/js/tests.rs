@@ -287,6 +287,28 @@ fn an_api_error_rejects_with_its_kind_and_can_be_caught() {
 }
 
 #[test]
+fn output_queued_before_an_uncaught_throw_reaches_the_log() {
+    let fixture = Fixture::new();
+
+    let (result, log) = fixture.run_js(
+        r#"console.log("a"); console.log("b", 2); throw new Error("c");"#,
+        Limits::default(),
+        CancelToken::new(),
+    );
+
+    let err = result.expect_err("thrown");
+    assert_eq!(err.message, "c");
+    assert_eq!(
+        log.lines(),
+        [
+            (LogStream::Output, "a".to_owned()),
+            (LogStream::Output, "b 2".to_owned()),
+            (LogStream::Error, "JavaScript: c".to_owned()),
+        ]
+    );
+}
+
+#[test]
 fn an_unhandled_rejection_fails_the_run_with_its_kind_and_line() {
     let fixture = Fixture::new();
     // Two lines, so the script's own lines start at 3.

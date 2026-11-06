@@ -126,12 +126,16 @@ impl Queue {
         }
     }
 
-    /// Gives the pending promises' values back to the engine; the run must call it before the
-    /// runtime is dropped, or the engine aborts on values still held from outside.
-    pub fn release(&self, ctx: &Ctx<'_>) {
+    /// Hands the output still queued to `print` in order and gives the pending promises' values
+    /// back to the engine; the run must call it before the runtime is dropped, or the engine
+    /// aborts on values still held from outside. A run that ends on an error before its event
+    /// loop reached the output (an uncaught synchronous `throw`) would lose the output
+    /// otherwise.
+    pub fn flush_output(&self, ctx: &Ctx<'_>, mut print: impl FnMut(&str)) {
         while let Some(op) = self.pop() {
-            if let Op::Call(_, settle) = op {
-                settle.release(ctx);
+            match op {
+                Op::Print(line) => print(&line),
+                Op::Call(_, settle) => settle.release(ctx),
             }
         }
     }

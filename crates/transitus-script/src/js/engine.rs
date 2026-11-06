@@ -92,7 +92,7 @@ impl ScriptEngine for JsEngine {
             .and_then(|()| EventLoop::new(context, &js, &runtime, &queue, &rejections).run());
         // The engine aborts on values still held from outside when the runtime is dropped.
         js.with(|ctx| {
-            queue.release(&ctx);
+            queue.flush_output(&ctx, |line| context.log.print(line));
             rejections.release(&ctx);
         });
         result

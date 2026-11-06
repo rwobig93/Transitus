@@ -78,8 +78,7 @@ use super::unit::{Unit, UnitRows, state};
 use crate::rdp_session::monitor_picker;
 use crate::settings_screen::RowState;
 use crate::strings;
-use crate::widgets::key_button::key_button;
-use crate::widgets::ui::SectionHeader;
+use crate::widgets::ui::{ButtonKind, SectionHeader};
 
 /// The protocols a session can use, one tab each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -2516,7 +2515,8 @@ fn rdp_smartcard_rows<'a>(
                         Some(&current),
                         move |v| rdp(RdpEdit::SmartCardReader(v))
                     ),
-                    key_button(text(strings::EDITOR_RDP_SMARTCARD_REFRESH))
+                    ButtonKind::Secondary
+                        .button(strings::EDITOR_RDP_SMARTCARD_REFRESH)
                         .on_press(Message::RefreshReaders)
                 ]
                 .spacing(8)

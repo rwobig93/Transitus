@@ -405,86 +405,65 @@ mod tests {
     struct ThemedButtonGuard;
 
     impl ThemedButtonGuard {
-        /// The source files in which every button must be themed.
-        const FILES: [(&'static str, &'static str); 15] = [
-            (
-                "profile_editors/shell.rs",
-                include_str!("../../dialogs/profile_editors/shell.rs"),
-            ),
-            (
-                "profile_editors/button_bar.rs",
-                include_str!("../../dialogs/profile_editors/button_bar.rs"),
-            ),
-            (
-                "profile_editors/send_options.rs",
-                include_str!("../../dialogs/profile_editors/send_options.rs"),
-            ),
-            (
-                "profile_editors/highlight.rs",
-                include_str!("../../dialogs/profile_editors/highlight.rs"),
-            ),
-            (
-                "profile_editors/color.rs",
-                include_str!("../../dialogs/profile_editors/color.rs"),
-            ),
-            (
-                "profile_editors/ssh_config.rs",
-                include_str!("../../dialogs/profile_editors/ssh_config.rs"),
-            ),
-            (
-                "settings_screen.rs",
-                include_str!("../../settings_screen.rs"),
-            ),
-            (
-                "dialogs/vault_manager.rs",
-                include_str!("../../dialogs/vault_manager.rs"),
-            ),
-            (
-                "dialogs/vault_setup.rs",
-                include_str!("../../dialogs/vault_setup.rs"),
-            ),
-            (
-                "dialogs/vault_unlock.rs",
-                include_str!("../../dialogs/vault_unlock.rs"),
-            ),
-            (
-                "dialogs/vault_manager/script_secrets.rs",
-                include_str!("../../dialogs/vault_manager/script_secrets.rs"),
-            ),
-            (
-                "dialogs/vault_manager/allowed_scripts.rs",
-                include_str!("../../dialogs/vault_manager/allowed_scripts.rs"),
-            ),
-            (
-                "automation/script_windows/properties.rs",
-                include_str!("../../automation/script_windows/properties.rs"),
-            ),
-            (
-                "automation/prompt/field.rs",
-                include_str!("../../automation/prompt/field.rs"),
-            ),
-            (
-                "automation/script_windows/failures.rs",
-                include_str!("../../automation/script_windows/failures.rs"),
-            ),
-        ];
+        /// Files whose `key_button(` calls need no `.style(`, and why.
+        const ALLOWED: [(&'static str, &'static str); 1] = [(
+            "widgets/color_picker/tests.rs",
+            "test module whose buttons are invisible hit targets over a stack",
+        )];
 
+        fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("read src dir") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    Self::rust_files(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+
+        /// Every unstyled `key_button(` call of the files under `src` that are not allowed, as
+        /// `file (line N of the production code)`.
         fn unthemed() -> Vec<String> {
-            Self::FILES
-                .iter()
-                .flat_map(|(name, source)| {
-                    ProductionSource::new(source)
-                        .unstyled_buttons()
-                        .into_iter()
-                        .map(move |line| format!("{name} (line {line} of the production code)"))
-                })
-                .collect()
+            let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+            let mut files = Vec::new();
+            Self::rust_files(&src, &mut files);
+            files.sort();
+            let mut found = Vec::new();
+            for file in files {
+                let name = file
+                    .strip_prefix(&src)
+                    .expect("under src")
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+                if Self::ALLOWED.iter().any(|(allowed, _)| *allowed == name) {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&file).expect("readable source");
+                for line in ProductionSource::new(&source).unstyled_buttons() {
+                    found.push(format!("{name} (line {line} of the production code)"));
+                }
+            }
+            found
         }
     }
 
     #[test]
-    fn every_button_of_the_guarded_files_carries_a_theme_style() {
+    fn every_button_of_the_app_carries_a_theme_style_unless_its_file_is_allowed() {
         assert_eq!(ThemedButtonGuard::unthemed(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn every_allowed_file_still_has_an_unstyled_button() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for (name, reason) in ThemedButtonGuard::ALLOWED {
+            let source = std::fs::read_to_string(src.join(name))
+                .unwrap_or_else(|_| panic!("{name} ({reason}) no longer exists"));
+            assert!(
+                !ProductionSource::new(&source).unstyled_buttons().is_empty(),
+                "{name} no longer needs its allow list entry"
+            );
+        }
     }
 
     #[test]

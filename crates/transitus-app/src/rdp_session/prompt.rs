@@ -44,7 +44,6 @@ use crate::remote_prompt::{
 use crate::session::status_bar::clean_remote_text;
 use crate::strings;
 use crate::style;
-use crate::widgets::key_button::key_button;
 use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 use crate::workspace::TabId;
 
@@ -571,7 +570,8 @@ impl PromptQueue {
                 text(notice.as_str()),
                 row![
                     space::horizontal(),
-                    key_button(text(strings::PROMPT_OK))
+                    ButtonKind::Primary
+                        .button(strings::PROMPT_OK)
                         .id(INPUT_ID)
                         .on_press(Message::Dismiss)
                 ]
@@ -724,7 +724,7 @@ fn account_view<'a>(
     if let Some(picker) = monitors.view() {
         content = content.push(picker.map(Message::Monitors));
     }
-    let submit = key_button(text(strings::RDP_CONNECT));
+    let submit = ButtonKind::Primary.button(strings::RDP_CONNECT);
     let gateway_missing = gateway.is_some_and(|draft| draft.username.trim().is_empty());
     content
         .push(

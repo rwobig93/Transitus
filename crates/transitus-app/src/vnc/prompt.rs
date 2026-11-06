@@ -31,7 +31,6 @@ use crate::remote_prompt::{
 };
 use crate::strings;
 use crate::style;
-use crate::widgets::key_button::key_button;
 use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 use crate::workspace::TabId;
 
@@ -362,7 +361,8 @@ impl PromptQueue {
                 text(notice.as_str()),
                 row![
                     space::horizontal(),
-                    key_button(text(strings::PROMPT_OK))
+                    ButtonKind::Primary
+                        .button(strings::PROMPT_OK)
                         .id(INPUT_ID)
                         .on_press(Message::Submit)
                 ]
@@ -381,7 +381,7 @@ fn password_view(ask: &PasswordAsk) -> Element<'_, Message> {
         .secure(true)
         .on_input(Message::Password)
         .on_submit(Message::Submit);
-    let connect = key_button(text(strings::VNC_CONNECT));
+    let connect = ButtonKind::Primary.button(strings::VNC_CONNECT);
     column![
         WindowHeader::new(ask.title.as_str()),
         text(ask.summary.as_str())

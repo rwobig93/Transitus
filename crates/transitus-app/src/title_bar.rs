@@ -450,7 +450,11 @@ fn window_border(theme: &Theme, width: f32) -> container::Style {
 fn close_style(theme: &Theme, status: iced::widget::button::Status) -> iced::widget::button::Style {
     use iced::widget::button::Status;
     match status {
-        Status::Hovered | Status::Pressed => style::button_danger(theme, status),
+        Status::Hovered | Status::Pressed => iced::widget::button::Style {
+            border: iced::border::rounded(style::RADIUS_SM),
+            shadow: iced::Shadow::default(),
+            ..style::button_danger(theme, status)
+        },
         Status::Active | Status::Disabled => style::button_caption(theme, status),
     }
 }

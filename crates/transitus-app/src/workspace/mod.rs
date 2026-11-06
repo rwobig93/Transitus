@@ -177,10 +177,10 @@ use crate::style;
 use crate::viewer::ViewerRequest;
 use crate::widgets::connect_bar::{self, ConnectBar};
 use crate::widgets::failure_panel::FailureReport;
-use crate::widgets::key_button::key_button;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::widgets::script_hold::ScriptHold;
 use crate::widgets::terminal::{self, Terminal, TerminalTheme};
+use crate::widgets::ui::ButtonKind;
 use crate::windows::FromWindow;
 
 /// How long after the last divider movement the layout is saved.
@@ -1710,8 +1710,11 @@ impl Workspace {
                     offer.tile_count()
                 )),
                 space::horizontal(),
-                key_button(text(strings::WORKSPACE_RESTORE)).on_press(Message::RestoreAccepted),
-                key_button(text(strings::WORKSPACE_RESTORE_DISMISS))
+                ButtonKind::Primary
+                    .button(strings::WORKSPACE_RESTORE)
+                    .on_press(Message::RestoreAccepted),
+                ButtonKind::Secondary
+                    .button(strings::WORKSPACE_RESTORE_DISMISS)
                     .on_press(Message::RestoreDismissed),
             ]
             .spacing(8)

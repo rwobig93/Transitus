@@ -73,7 +73,6 @@ use crate::dialogs::ModalKeys;
 use crate::remote_prompt::Reply;
 use crate::strings;
 use crate::style;
-use crate::widgets::key_button::key_button;
 use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 use crate::workspace::TabId;
 
@@ -798,7 +797,8 @@ impl PromptQueue {
                 text(notice.as_str()),
                 row![
                     space::horizontal(),
-                    key_button(text(strings::PROMPT_OK))
+                    ButtonKind::Primary
+                        .button(strings::PROMPT_OK)
                         .id(PROMPT_INPUT_ID)
                         .on_press(Message::Dismiss)
                 ]
@@ -909,7 +909,11 @@ fn auth_view<'a>(
         cancel
     });
     if !touch {
-        buttons = buttons.push(key_button(text(strings::PROMPT_SUBMIT)).on_press(Message::Submit));
+        buttons = buttons.push(
+            ButtonKind::Primary
+                .button(strings::PROMPT_SUBMIT)
+                .on_press(Message::Submit),
+        );
     }
     content.push(buttons).into()
 }
@@ -1074,7 +1078,7 @@ fn changed_view<'a>(
 }
 
 fn username_view<'a>(spec: &'a ConnectSpec, input: &'a str) -> Element<'a, Message> {
-    let submit = key_button(text(strings::PROMPT_CONNECT));
+    let submit = ButtonKind::Primary.button(strings::PROMPT_CONNECT);
     let submit = if input.trim().is_empty() {
         submit
     } else {

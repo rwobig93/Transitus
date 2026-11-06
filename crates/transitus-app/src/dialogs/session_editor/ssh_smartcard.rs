@@ -31,7 +31,7 @@ use super::protocol_tabs::{ProtocolEdit, SshEdit};
 use super::unit::Unit;
 use crate::settings_screen::RowState;
 use crate::strings;
-use crate::widgets::key_button::key_button;
+use crate::widgets::ui::ButtonKind;
 
 /// What the dialog knows about the keys on the cards.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -238,7 +238,9 @@ pub fn view<'a>(
                         Some(&selected),
                         |choice| ssh(SshEdit::SmartCardKey(choice))
                     ),
-                    key_button(text(button)).on_press_maybe(idle.then_some(Message::ListCardKeys)),
+                    ButtonKind::Secondary
+                        .button(button)
+                        .on_press_maybe(idle.then_some(Message::ListCardKeys)),
                 ]
                 .spacing(8),
                 typed.view(fields),

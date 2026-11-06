@@ -601,7 +601,11 @@ pub fn prompt_view<'a>(
     };
     let mut buttons = row![].spacing(8);
     if let Some(label) = accept {
-        buttons = buttons.push(button(text(label).size(13)).on_press(answer(true)));
+        buttons = buttons.push(
+            button(text(label).size(13))
+                .style(ButtonKind::Primary.style())
+                .on_press(answer(true)),
+        );
     }
     buttons = buttons.push(
         button(text(decline).size(13))

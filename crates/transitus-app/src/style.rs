@@ -324,22 +324,40 @@ fn button_disabled(theme: &Theme) -> button::Style {
     }
 }
 
-/// A button filled with one of the palette's accent pairs.
+/// The soft drop shadow of a raised button, so a filled button sits above the page instead of
+/// reading as a flat iced default.
+const BUTTON_SHADOW: Shadow = Shadow {
+    color: Color {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 0.25,
+    },
+    offset: iced::Vector::new(0.0, 1.0),
+    blur_radius: 2.0,
+};
+
+/// A button filled with one of the palette's accent pairs: a darker edge and a drop shadow at
+/// rest, the stronger fill while hovered, and that fill with an edge in the text color and no
+/// shadow while pressed.
 fn button_accent(
     theme: &Theme,
     status: button::Status,
     pair: impl Fn(&Extended) -> (Pair, Pair),
 ) -> button::Style {
     let (base, strong) = pair(theme.extended_palette());
-    let shown = match status {
-        button::Status::Active => base,
-        button::Status::Hovered | button::Status::Pressed => Derived::readable_pill(strong),
+    let strong = Derived::readable_pill(strong);
+    let (shown, edge, shadow) = match status {
+        button::Status::Active => (base, strong.color, BUTTON_SHADOW),
+        button::Status::Hovered => (strong, strong.color, BUTTON_SHADOW),
+        button::Status::Pressed => (strong, strong.text, Shadow::default()),
         button::Status::Disabled => return button_disabled(theme),
     };
     button::Style {
         background: fill(shown.color),
         text_color: shown.text,
-        border: border::rounded(RADIUS_SM),
+        border: outlined(edge, RADIUS_SM),
+        shadow,
         ..button::Style::default()
     }
 }
@@ -354,17 +372,22 @@ pub fn button_danger(theme: &Theme, status: button::Status) -> button::Style {
     button_accent(theme, status, |p| (p.danger.base, p.danger.strong))
 }
 
-/// An ordinary action: a raised fill with a border.
+/// An ordinary action: a raised fill with a border; the border turns to the accent color while
+/// hovered and the text color while pressed.
 pub fn button_secondary(theme: &Theme, status: button::Status) -> button::Style {
-    let background = match status {
-        button::Status::Active => Derived::raised_fill(theme),
-        button::Status::Hovered | button::Status::Pressed => Derived::hover_fill(theme),
+    let (background, edge) = match status {
+        button::Status::Active => (Derived::raised_fill(theme), Derived::border(theme)),
+        button::Status::Hovered => (
+            Derived::hover_fill(theme),
+            theme.extended_palette().primary.strong.color,
+        ),
+        button::Status::Pressed => (Derived::hover_fill(theme), theme.palette().text),
         button::Status::Disabled => return button_disabled(theme),
     };
     button::Style {
         background: fill(background),
         text_color: theme.palette().text,
-        border: outline(theme, RADIUS_SM),
+        border: outlined(edge, RADIUS_SM),
         ..button::Style::default()
     }
 }
@@ -844,6 +867,40 @@ mod tests {
                     assert!(ratio >= floor::TEXT, "{id} {status:?}: {ratio:.2}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn buttons_are_edged_and_show_distinct_rest_hover_and_pressed_states() {
+        let styles: [fn(&Theme, button::Status) -> button::Style; 3] =
+            [button_primary, button_danger, button_secondary];
+        for (id, theme) in themes() {
+            for style in styles {
+                let rest = style(&theme, button::Status::Active);
+                let hovered = style(&theme, button::Status::Hovered);
+                let pressed = style(&theme, button::Status::Pressed);
+                for shown in [rest, hovered, pressed] {
+                    assert_eq!(shown.border.width, BORDER, "{id}");
+                    assert_eq!(shown.border.radius, RADIUS_SM.into(), "{id}");
+                }
+                assert_ne!(rest, hovered, "{id}");
+                assert_ne!(hovered, pressed, "{id}");
+            }
+            let raised = button_primary(&theme, button::Status::Active);
+            assert_eq!(
+                raised.shadow, BUTTON_SHADOW,
+                "{id}: a filled button is raised"
+            );
+            assert_ne!(
+                raised.border.color,
+                color_of(raised.background),
+                "{id}: the edge is darker than the fill"
+            );
+            assert_eq!(
+                button_primary(&theme, button::Status::Pressed).shadow,
+                Shadow::default(),
+                "{id}: a pressed button sits flat"
+            );
         }
     }
 

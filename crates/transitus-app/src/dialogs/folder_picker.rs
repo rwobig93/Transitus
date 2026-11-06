@@ -169,7 +169,8 @@ impl FolderPicker {
         content = content.push(
             ButtonRow::new()
                 .push(
-                    key_button(text(strings::FOLDER_PICKER_MOVE))
+                    ButtonKind::Primary
+                        .button(strings::FOLDER_PICKER_MOVE)
                         .on_press_maybe(self.selected.map(|_| Message::Confirm)),
                 )
                 .push(

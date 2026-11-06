@@ -22,7 +22,7 @@ Seeded from the first security review (117 findings, all accepted or false posit
 | `insecure-hashes` | 1 | Accept | SHA-1 is mandated by the RA2 VNC security type |
 | `is-function-without-parentheses` | 3 | False positive | `fixture.is_regex` is a bool dataclass field and `ctx.facts.is_root` a `@property`; no method call lacks its parentheses (built-in script library) |
 | `missing-user-entrypoint` | 4 | Accept | CI-only test-server images (xrdp, wayvnc, x11vnc, tigervnc), never shipped |
-| `arbitrary-sleep` | 1 | False positive | 20 ms retry while the Windows named pipe of the local API is busy, at most 50 times |
+| `arbitrary-sleep` | 2 | False positive | 20 ms retry while the Windows named pipe of the local API is busy, at most 50 times; the capped back-off (50 ms doubling to 1 s, 8 tries) after the local API answers too many requests |
 | `private-key` | 1 | False positive | PEM header names in doc comments, no key material |
 | `return-in-init` | 2 | False positive | The default clock lambda `now or (lambda: datetime.now(UTC))` inside `__init__`; the return is the lambda's, `__init__` returns None (built-in scripts `01-lvm-expand`, `02-lvm-add-disk`) |
 | `return-not-in-function` | 1 | False positive | `field(default_factory=lambda: RealmList([]))` in a dataclass body; the return is the lambda's (built-in script `10-ad-join`) |

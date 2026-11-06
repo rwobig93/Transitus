@@ -3,9 +3,10 @@
   "rules": {
     "arbitrary-sleep": {
       "disposition": "false positive",
-      "reason": "20 ms retry while the Windows named pipe of the local API is busy (ERROR_PIPE_BUSY), at most 50 times; not attacker-controlled timing",
+      "reason": "20 ms retry while the Windows named pipe of the local API is busy (ERROR_PIPE_BUSY), at most 50 times; and the capped back-off (50 ms doubling to 1 s, 8 tries) after the local API answers too many requests (-32010); not attacker-controlled timing",
       "files": {
-        "examples/python/transitus/_transport.py": 1
+        "examples/python/transitus/_transport.py": 1,
+        "examples/python/transitus/client.py": 1
       }
     },
     "args": {

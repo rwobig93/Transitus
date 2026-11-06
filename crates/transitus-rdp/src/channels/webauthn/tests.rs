@@ -324,6 +324,8 @@ pub(super) struct FakePrompter {
     /// Every PIN question: the rpId and the retries shown.
     pub(super) pin_asked: Mutex<Vec<(String, u32)>>,
     pub(super) touched: Mutex<Vec<(String, OperationKind)>>,
+    /// The handle each touch notice carried.
+    pub(super) cancels: Mutex<Vec<CeremonyCancel>>,
     pub(super) done: std::sync::atomic::AtomicUsize,
 }
 
@@ -336,6 +338,7 @@ impl FakePrompter {
             pins: Mutex::default(),
             pin_asked: Mutex::default(),
             touched: Mutex::default(),
+            cancels: Mutex::default(),
             done: std::sync::atomic::AtomicUsize::new(0),
         }
     }
@@ -371,11 +374,12 @@ impl WebAuthnPrompter for FakePrompter {
         }
     }
 
-    fn touch(&self, rp_id: &str, kind: OperationKind) {
+    fn touch(&self, rp_id: &str, kind: OperationKind, _: Instant, cancel: &CeremonyCancel) {
         self.touched
             .lock()
             .expect("touched")
             .push((rp_id.to_owned(), kind));
+        self.cancels.lock().expect("cancels").push(cancel.clone());
     }
 
     fn pin(&self, rp_id: &str, retries: u32) -> BoxFuture<'static, Option<Secret<String>>> {
@@ -1068,6 +1072,47 @@ async fn a_cancel_on_a_new_channel_reaches_the_backend() {
     // The backend answers the cancelled ceremony on its channel.
     h.backend.release().hresult(Hresult::NTE_USER_CANCELLED);
     assert_eq!(hresult(&h.later(5).await), Hresult::NTE_USER_CANCELLED);
+}
+
+#[tokio::test]
+async fn the_users_cancel_reaches_the_backend_only_while_the_authenticator_works() {
+    let mut h = Harness::build(FakeBackend::holding(), None, FakeSites::new(true));
+    assert!(h.send(1, &Ceremony::get_assertion().encode()).is_none());
+    let (operation, cancel) = {
+        let held = h.backend.held.lock().expect("held");
+        (
+            held[0].operation().expect("operation"),
+            held[0].canceller().expect("canceller"),
+        )
+    };
+    cancel.cancel();
+    assert_eq!(h.backend.cancelled(), [operation]);
+
+    h.backend.release().hresult(Hresult::NTE_USER_CANCELLED);
+    assert_eq!(hresult(&h.later(1).await), Hresult::NTE_USER_CANCELLED);
+    cancel.cancel();
+    assert_eq!(
+        h.backend.cancelled(),
+        [operation],
+        "a finished ceremony is not cancelled again"
+    );
+}
+
+#[tokio::test]
+async fn the_users_cancel_during_the_question_leaves_the_backend_alone() {
+    let mut h = Harness::prompting(Answer::Never);
+    assert!(h.send(1, &Ceremony::get_assertion().encode()).is_none());
+    h.settle().await;
+    let id = h
+        .hub
+        .shared
+        .state()
+        .in_flight
+        .as_ref()
+        .expect("in flight")
+        .id;
+    h.hub.shared.cancel_by_user(id);
+    assert!(h.backend.cancelled().is_empty());
 }
 
 #[tokio::test]

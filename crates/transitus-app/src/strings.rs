@@ -5507,6 +5507,13 @@ pub fn rdp_webauthn_touch_status(rp_id: &str) -> String {
     format!("Touch your security key for {rp_id}")
 }
 
+pub const RDP_WEBAUTHN_TOUCH_TITLE: &str = "Security key";
+
+/// The touch dialog's line; `left` is the time until the request runs out.
+pub fn rdp_webauthn_touch_countdown(left: std::time::Duration) -> String {
+    format!("Touch your security key - {} left", scripts_elapsed(left))
+}
+
 pub fn rdp_webauthn_site_blocked(rp_id: &str) -> String {
     format!("Blocked a sign-in request for {rp_id}: your administrator does not allow this site")
 }

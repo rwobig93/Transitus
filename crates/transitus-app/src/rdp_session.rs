@@ -98,7 +98,7 @@ use self::prompt::{AccountRequest, GatewayAsk, Outcome, PromptQueue, TrustAsk, T
 use self::retry::{Retargeted, SavedRetry};
 use self::tab::{RdpTab, SharedSnapshot, Snapshot, TabAction};
 use self::webauthn::{
-    AppWebAuthnPrompter, BackendSource, PolicySiteFilter, WebAuthnAsk, WebAuthnStatus,
+    AppWebAuthnPrompter, BackendSource, PolicySiteFilter, TouchAsk, WebAuthnAsk, WebAuthnStatus,
     WebAuthnWiring,
 };
 use crate::credential_origin::{InheritedCredentialPolicy, InheritedUse, Transport};
@@ -798,6 +798,11 @@ impl RdpSessions {
     /// goes when its session vanishes.
     pub fn has_trust_question(&self) -> bool {
         self.prompts.has_trust()
+    }
+
+    /// Whether a security key touch dialog waits; its countdown needs a redraw every second.
+    pub fn has_touch_countdown(&self) -> bool {
+        self.prompts.has_touch()
     }
 
     /// Who the dialog on screen is for.
@@ -1804,12 +1809,21 @@ impl RdpSessions {
                 tab,
                 generation,
                 rp_id,
-                ..
+                deadline,
+                cancel,
             } => {
-                if let Some(entry) = self.current(tab, generation) {
-                    entry.webauthn.touch(&rp_id);
-                    entry.sync_chrome(tab);
-                }
+                let Some(entry) = self.current(tab, generation) else {
+                    return Effects::none();
+                };
+                entry.webauthn.touch(&rp_id);
+                entry.sync_chrome(tab);
+                self.prompts.ask_webauthn_touch(TouchAsk {
+                    tab,
+                    rp_id,
+                    deadline,
+                    cancel,
+                });
+                return Effects::task(focus_input());
             }
             WebAuthnAsk::Done { tab, generation } => {
                 if let Some(entry) = self.current(tab, generation) {
@@ -1817,6 +1831,7 @@ impl RdpSessions {
                     entry.sync_chrome(tab);
                 }
                 self.prompts.end_webauthn_pin(tab);
+                self.prompts.end_webauthn_touch(tab);
             }
             WebAuthnAsk::Refused {
                 tab,

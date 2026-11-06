@@ -13,14 +13,14 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
 use transitus_core::settings::SiteAllowlist;
 use transitus_rdp::BoxFuture;
 use transitus_rdp::channels::webauthn::{
-    AllowRequest, OperationKind, SiteFilter, WebAuthnBackend, WebAuthnPrompter,
+    AllowRequest, CeremonyCancel, OperationKind, SiteFilter, WebAuthnBackend, WebAuthnPrompter,
 };
 
 use crate::remote_prompt::Reply;
@@ -49,6 +49,10 @@ pub enum WebAuthnAsk {
         tab: TabId,
         generation: u64,
         rp_id: String,
+        /// When the request runs out.
+        deadline: Instant,
+        /// Stops the wait for the touch.
+        cancel: CeremonyCancel,
     },
     /// The ceremony ended: the touch notice and PIN question go.
     Done { tab: TabId, generation: u64 },
@@ -100,6 +104,25 @@ pub struct PinAsk {
     pub reply: PinReply,
 }
 
+/// The wait for a security key touch, which the user may cancel.
+#[derive(Clone, Debug)]
+pub struct TouchAsk {
+    pub tab: TabId,
+    pub rp_id: String,
+    /// When the request runs out.
+    pub deadline: Instant,
+    pub cancel: CeremonyCancel,
+}
+
+impl TouchAsk {
+    /// The time left at `now`, rounded up to whole seconds so the countdown reaches 0:00 only at
+    /// the deadline.
+    pub fn left(&self, now: Instant) -> Duration {
+        let left = self.deadline.saturating_duration_since(now);
+        Duration::from_secs(left.as_secs() + u64::from(left.subsec_nanos() > 0))
+    }
+}
+
 /// Posts the questions of one tab's session to the app.
 pub struct AppWebAuthnPrompter {
     asks: mpsc::UnboundedSender<WebAuthnAsk>,
@@ -142,11 +165,13 @@ impl WebAuthnPrompter for AppWebAuthnPrompter {
         })
     }
 
-    fn touch(&self, rp_id: &str, _kind: OperationKind) {
+    fn touch(&self, rp_id: &str, _kind: OperationKind, deadline: Instant, cancel: &CeremonyCancel) {
         let _ = self.asks.send(WebAuthnAsk::Touch {
             tab: self.tab,
             generation: self.generation,
             rp_id: rp_id.to_owned(),
+            deadline,
+            cancel: cancel.clone(),
         });
     }
 

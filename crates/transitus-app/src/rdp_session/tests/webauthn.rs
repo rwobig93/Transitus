@@ -3,19 +3,19 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use transitus_core::settings::SiteAllowlist;
 use transitus_rdp::channels::webauthn::{
-    AllowRequest, GuardedOperation, Hresult, OperationId, OperationKind, Reply as BackendReply,
-    SiteFilter, WebAuthnBackend, WebAuthnPrompter,
+    AllowRequest, CeremonyCancel, GuardedOperation, Hresult, OperationId, OperationKind,
+    Reply as BackendReply, SiteFilter, WebAuthnBackend, WebAuthnPrompter,
 };
 use transitus_rdp::{ChannelConfig, ConnectionInfo, Fingerprint, GatewayLimits};
 
 use super::*;
 use crate::rdp_session::channels::TabChannels;
 use crate::rdp_session::webauthn::{
-    AppWebAuthnPrompter, PolicySiteFilter, WebAuthnAsk, WebAuthnStatus, WebAuthnWiring,
+    AppWebAuthnPrompter, PolicySiteFilter, TouchAsk, WebAuthnAsk, WebAuthnStatus, WebAuthnWiring,
 };
 
 struct FakeBackend;
@@ -407,8 +407,13 @@ fn the_status_names_the_website_while_a_ceremony_runs_and_clears_after() {
         t.summary()
     );
 
-    t.prompter
-        .touch("login.example.com", OperationKind::GetAssertion);
+    let (cancel, _) = counting_cancel();
+    t.prompter.touch(
+        "login.example.com",
+        OperationKind::GetAssertion,
+        Instant::now() + Duration::from_secs(30),
+        &cancel,
+    );
     t.deliver();
     assert!(
         t.summary()
@@ -417,6 +422,125 @@ fn the_status_names_the_website_while_a_ceremony_runs_and_clears_after() {
 
     t.event(RdpEvent::WebAuthnFinished);
     assert_eq!(t.summary(), idle);
+}
+
+fn counting_cancel() -> (CeremonyCancel, Arc<AtomicUsize>) {
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
+    (
+        CeremonyCancel::new(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }),
+        count,
+    )
+}
+
+#[test]
+fn the_touch_dialog_counts_down_and_cancel_stops_the_ceremony_once() {
+    let mut t = Tab::new();
+    let (cancel, cancelled) = counting_cancel();
+    let started = Instant::now();
+    t.prompter.touch(
+        "login.example.com",
+        OperationKind::GetAssertion,
+        started + Duration::from_secs(42),
+        &cancel,
+    );
+    // The key repeats its notice; the dialog is not queued twice.
+    t.prompter.touch(
+        "login.example.com",
+        OperationKind::GetAssertion,
+        started + Duration::from_secs(42),
+        &cancel,
+    );
+    t.deliver();
+    assert!(t.rdp.has_prompt(), "the touch dialog is on screen");
+    assert!(t.rdp.has_touch_countdown());
+    assert_eq!(cancelled.load(Ordering::SeqCst), 0);
+
+    t.answer(prompt::Message::Cancel);
+    assert_eq!(
+        cancelled.load(Ordering::SeqCst),
+        1,
+        "Cancel stops the key wait"
+    );
+    assert!(!t.rdp.has_prompt(), "one dialog, and it is closed");
+    assert!(!t.rdp.has_touch_countdown());
+}
+
+#[test]
+fn the_touch_dialog_closes_when_the_ceremony_finishes_or_the_tab_closes() {
+    let mut t = Tab::new();
+    let (cancel, cancelled) = counting_cancel();
+    let deadline = Instant::now() + Duration::from_secs(30);
+
+    t.prompter.touch(
+        "a.example.com",
+        OperationKind::GetAssertion,
+        deadline,
+        &cancel,
+    );
+    t.deliver();
+    assert!(t.rdp.has_prompt());
+    t.prompter.done();
+    t.deliver();
+    assert!(!t.rdp.has_prompt(), "finishing closes the dialog");
+
+    t.prompter.touch(
+        "a.example.com",
+        OperationKind::GetAssertion,
+        deadline,
+        &cancel,
+    );
+    t.deliver();
+    assert!(t.rdp.has_prompt());
+    t.rdp.close(t.tab);
+    assert!(!t.rdp.has_prompt(), "closing the tab closes the dialog");
+    assert_eq!(
+        cancelled.load(Ordering::SeqCst),
+        0,
+        "only the user's Cancel calls the cancel"
+    );
+}
+
+#[test]
+fn the_pin_question_replaces_the_touch_dialog_of_the_chosen_key() {
+    let mut t = Tab::new();
+    let (cancel, cancelled) = counting_cancel();
+    t.prompter.touch(
+        "a.example.com",
+        OperationKind::GetAssertion,
+        Instant::now() + Duration::from_secs(30),
+        &cancel,
+    );
+    t.deliver();
+    let _pin = t.prompter.pin("a.example.com", 5);
+    t.deliver();
+    assert_eq!(t.rdp.prompts.webauthn_pending(), 1);
+    assert!(!t.rdp.has_touch_countdown(), "the PIN question is on top");
+    assert_eq!(cancelled.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn the_countdown_rounds_up_and_stops_at_zero() {
+    let (cancel, _) = counting_cancel();
+    let now = Instant::now();
+    let ask = TouchAsk {
+        tab: TabId::test(1),
+        rp_id: "a.example.com".into(),
+        deadline: now + Duration::from_millis(41_200),
+        cancel,
+    };
+    assert_eq!(ask.left(now), Duration::from_secs(42));
+    assert_eq!(
+        ask.left(now + Duration::from_secs(41)),
+        Duration::from_secs(1)
+    );
+    assert_eq!(ask.left(now + Duration::from_secs(60)), Duration::ZERO);
+    assert_eq!(
+        strings::rdp_webauthn_touch_countdown(Duration::from_secs(42)),
+        "Touch your security key - 0:42 left"
+    );
 }
 
 #[test]

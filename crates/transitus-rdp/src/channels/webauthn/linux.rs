@@ -50,8 +50,8 @@ use transitus_fido::select::{Selection, select_by_touch};
 use transitus_fido::{FidoError, run_blocking};
 
 use super::{
-    GuardedOperation, Hresult, OperationId, OperationKind, Reply, UvRequirement, WebAuthnBackend,
-    WebAuthnPrompter, encode_ctap,
+    CeremonyCancel, GuardedOperation, Hresult, OperationId, OperationKind, Reply, UvRequirement,
+    WebAuthnBackend, WebAuthnPrompter, encode_ctap,
 };
 
 /// The WebAuthn API version reported (FreeRDP reports the same).
@@ -180,9 +180,11 @@ impl<K: SecurityKeys> WebAuthnBackend for HidBackend<K> {
         let stop = Arc::new(Stop::default());
         lock(&self.running).insert(id, stop.clone());
         let prompter = reply.prompter();
+        let cancel = reply.canceller().ok_or(Hresult::E_FAIL)?;
         let ceremony = Ceremony {
             keys: self.keys.clone(),
             prompter: prompter.clone(),
+            cancel,
             deadline: Instant::now() + operation.timeout(),
             operation,
             stop,
@@ -433,6 +435,8 @@ fn uv_keys(kind: OperationKind) -> (i64, i64, i64) {
 struct Ceremony<K> {
     keys: Arc<K>,
     prompter: Arc<dyn WebAuthnPrompter>,
+    /// Lets the prompter's touch notice stop this ceremony.
+    cancel: CeremonyCancel,
     operation: GuardedOperation,
     stop: Arc<Stop>,
     deadline: Instant,
@@ -464,8 +468,12 @@ impl<K: SecurityKeys> Ceremony<K> {
     }
 
     fn touch(&self) {
-        self.prompter
-            .touch(self.operation.rp_id(), self.operation.kind());
+        self.prompter.touch(
+            self.operation.rp_id(),
+            self.operation.kind(),
+            self.deadline,
+            &self.cancel,
+        );
     }
 
     fn open(&self, path: &str) -> Result<CtapHid<K::Io>, FidoError> {

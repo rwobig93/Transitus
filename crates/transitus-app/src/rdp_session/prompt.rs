@@ -23,6 +23,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::time::Instant;
 
 use iced::Element;
 use iced::widget::{column, row, space, text};
@@ -34,7 +35,7 @@ use zeroize::Zeroizing;
 use super::RdpTarget;
 use super::gateway::GatewayAccount;
 use super::monitor_picker::{self, MonitorPicker};
-use super::webauthn::{AllowAsk, PinAsk, timeout_seconds};
+use super::webauthn::{AllowAsk, PinAsk, TouchAsk, timeout_seconds};
 use crate::dialogs::ModalKeys;
 use crate::dialogs::home::DialogOwner;
 use crate::remote_prompt::{
@@ -120,6 +121,10 @@ enum Pending {
     WebAuthnPin {
         ask: PinAsk,
         pin: Zeroizing<String>,
+    },
+    /// The security key waits for a touch; Cancel stops the ceremony.
+    WebAuthnTouch {
+        ask: TouchAsk,
     },
     Notice(String),
 }
@@ -263,15 +268,45 @@ impl PromptQueue {
 
     /// Queues the security key PIN question of a WebAuthn ceremony.
     pub fn ask_webauthn_pin(&mut self, ask: PinAsk) {
+        // The key is chosen once it asks for the PIN, so its touch wait is over and would
+        // otherwise hide the PIN question.
+        self.end_webauthn_touch(ask.tab);
         self.items.push_back(Pending::WebAuthnPin {
             ask,
             pin: Zeroizing::new(String::new()),
         });
     }
 
+    /// Queues the wait for a touch of a WebAuthn ceremony; a repeated notice of the same tab
+    /// only renews the one already queued.
+    pub fn ask_webauthn_touch(&mut self, ask: TouchAsk) {
+        let queued = self.items.iter_mut().find_map(|item| match item {
+            Pending::WebAuthnTouch { ask: queued } if queued.tab == ask.tab => Some(queued),
+            _ => None,
+        });
+        match queued {
+            Some(queued) => *queued = ask,
+            None => self.items.push_back(Pending::WebAuthnTouch { ask }),
+        }
+    }
+
+    /// Withdraws the touch dialog of `tab` (its ceremony ended).
+    pub fn end_webauthn_touch(&mut self, tab: TabId) {
+        self.items
+            .retain(|item| !matches!(item, Pending::WebAuthnTouch { ask } if ask.tab == tab));
+    }
+
+    /// Whether a touch dialog is queued; it counts down, so the window redraws every second.
+    pub fn has_touch(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| matches!(item, Pending::WebAuthnTouch { .. }))
+    }
+
     /// Withdraws every WebAuthn question of `tab` (its session is gone): Allow questions are
-    /// answered as denied, PIN questions as cancelled.
+    /// answered as denied, PIN questions as cancelled, the touch dialog goes.
     pub fn end_webauthn(&mut self, tab: TabId) {
+        self.end_webauthn_touch(tab);
         self.items.retain(|item| match item {
             Pending::WebAuthnAllow { ask } if ask.tab == tab => {
                 ask.reply.send(false);
@@ -318,6 +353,7 @@ impl PromptQueue {
             Pending::Trust { ask } => (!ask.reply.is_closed()).then_some(ask.tab),
             Pending::WebAuthnAllow { ask } => (!ask.reply.is_closed()).then_some(ask.tab),
             Pending::WebAuthnPin { ask, .. } => (!ask.reply.is_closed()).then_some(ask.tab),
+            Pending::WebAuthnTouch { ask } => Some(ask.tab),
             Pending::Notice(_) => None,
         })
     }
@@ -331,6 +367,7 @@ impl PromptQueue {
             Pending::Trust { ask } => DialogOwner::Tab(ask.tab),
             Pending::WebAuthnAllow { ask } => DialogOwner::Tab(ask.tab),
             Pending::WebAuthnPin { ask, .. } => DialogOwner::Tab(ask.tab),
+            Pending::WebAuthnTouch { ask } => DialogOwner::Tab(ask.tab),
             Pending::Notice(_) => DialogOwner::Recent,
         })
     }
@@ -463,6 +500,10 @@ impl PromptQueue {
                 ask.reply.send(None);
                 self.items.pop_front();
             }
+            (Pending::WebAuthnTouch { ask }, Message::Cancel | Message::Dismiss) => {
+                ask.cancel.cancel();
+                self.items.pop_front();
+            }
             (_, Message::Cancel | Message::Dismiss) => {
                 self.items.pop_front();
             }
@@ -499,6 +540,9 @@ impl PromptQueue {
             Pending::WebAuthnPin { .. } => ModalKeys::new("webauthn-pin")
                 .cancel(Message::Cancel)
                 .default_action(Message::Submit),
+            Pending::WebAuthnTouch { .. } => {
+                ModalKeys::new("webauthn-touch").cancel(Message::Cancel)
+            }
             Pending::Notice(_) => ModalKeys::new("notice")
                 .cancel(Message::Dismiss)
                 .default_action(Message::Dismiss),
@@ -522,6 +566,7 @@ impl PromptQueue {
             .view(INPUT_ID, Message::Trust),
             Pending::WebAuthnAllow { ask } => allow_view(ask),
             Pending::WebAuthnPin { ask, pin } => pin_view(ask, pin),
+            Pending::WebAuthnTouch { ask } => touch_view(ask),
             Pending::Notice(notice) => column![
                 text(notice.as_str()),
                 row![
@@ -569,6 +614,26 @@ fn allow_view(ask: &AllowAsk) -> Element<'_, Message> {
                     .button(strings::RDP_WEBAUTHN_ALLOW)
                     .on_press(Message::AllowWebAuthn),
             ),
+    ]
+    .spacing(8)
+    .into()
+}
+
+/// The wait for a touch: the time left, and Cancel.
+fn touch_view(ask: &TouchAsk) -> Element<'_, Message> {
+    let rp_id = clean_remote_text(&ask.rp_id, MAX_RP_ID);
+    column![
+        WindowHeader::new(strings::RDP_WEBAUTHN_TOUCH_TITLE),
+        text(strings::rdp_webauthn_touch_countdown(
+            ask.left(Instant::now())
+        )),
+        text(strings::rdp_webauthn_site(&rp_id)).size(13),
+        ButtonRow::new().push(
+            ButtonKind::Secondary
+                .button(strings::PROMPT_CANCEL)
+                .id(INPUT_ID)
+                .on_press(Message::Cancel),
+        ),
     ]
     .spacing(8)
     .into()

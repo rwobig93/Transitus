@@ -47,7 +47,7 @@ pub mod windows;
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ironrdp_core::{Encode, EncodeResult, WriteCursor, ensure_size, impl_as_any};
 use ironrdp_dvc::{
@@ -93,6 +93,27 @@ pub fn platform_backend() -> Option<Arc<dyn WebAuthnBackend>> {
 /// One ceremony of a session; what [`WebAuthnBackend::cancel`] names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct OperationId(u64);
+
+/// Stops one ceremony on the user's behalf (a Cancel button), through the backend's
+/// [`WebAuthnBackend::cancel`]. Does nothing once the ceremony has ended.
+#[derive(Clone)]
+pub struct CeremonyCancel(Arc<dyn Fn() + Send + Sync>);
+
+impl CeremonyCancel {
+    pub fn new(cancel: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(Arc::new(cancel))
+    }
+
+    pub fn cancel(&self) {
+        (self.0)();
+    }
+}
+
+impl fmt::Debug for CeremonyCancel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CeremonyCancel")
+    }
+}
 
 /// The platform's access to authenticators (the Windows WebAuthn service, or CTAP2 over USB
 /// HID). Every call runs on the session's thread and must return quickly; a ceremony runs
@@ -143,9 +164,11 @@ pub trait WebAuthnPrompter: Send + Sync {
     fn allow(&self, request: AllowRequest) -> BoxFuture<'static, bool>;
 
     /// The security key waits for a touch (or several keys wait for the one to use) to sign in
-    /// to or register with `rp_id`. A notice only; called from the backend's thread.
-    fn touch(&self, rp_id: &str, kind: OperationKind) {
-        let _ = (rp_id, kind);
+    /// to or register with `rp_id`, until `deadline`. `cancel` ends the wait on the user's
+    /// behalf; the server then gets the answer of a user cancel. Called from the backend's
+    /// thread, possibly again for the same ceremony.
+    fn touch(&self, rp_id: &str, kind: OperationKind, deadline: Instant, cancel: &CeremonyCancel) {
+        let _ = (rp_id, kind, deadline, cancel);
     }
 
     /// The security key's PIN for a ceremony of `rp_id`, with `retries` attempts left before
@@ -584,6 +607,19 @@ impl Shared {
         }
     }
 
+    /// The user cancels ceremony `id` while the authenticator works on it. One that ended, or
+    /// that is still at the Allow question, is left alone.
+    #[cfg(any(target_os = "linux", test))]
+    fn cancel_by_user(&self, id: OperationId) {
+        let running = self.state().in_flight.as_ref().is_some_and(|in_flight| {
+            in_flight.id == id && matches!(in_flight.waiting, Waiting::Authenticator)
+        });
+        if running {
+            tracing::debug!("WebAuthn ceremony cancelled by the user");
+            self.redirect.backend.cancel(id);
+        }
+    }
+
     /// Frees the slot of `ticket`'s ceremony if it still holds it; true when it did.
     fn finish(&self, ticket: Ticket) -> bool {
         let released = {
@@ -663,6 +699,14 @@ impl Reply {
     pub fn raw(mut self, response: Vec<u8>) {
         self.answered = true;
         self.shared.respond(self.ticket, response);
+    }
+
+    /// What cancels this ceremony on the user's behalf; `None` on the raw path.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn canceller(&self) -> Option<CeremonyCancel> {
+        let id = self.ticket.operation?;
+        let shared = self.shared.clone();
+        Some(CeremonyCancel::new(move || shared.cancel_by_user(id)))
     }
 
     /// The session's prompter, for a backend that asks for a PIN or a touch during the ceremony.

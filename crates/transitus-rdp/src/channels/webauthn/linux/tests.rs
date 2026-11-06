@@ -522,6 +522,24 @@ async fn a_cancel_while_the_key_waits_for_a_touch_sends_ctaphid_cancel() {
 }
 
 #[tokio::test]
+async fn the_users_cancel_from_the_touch_notice_stops_the_key_wait() {
+    let key = Key::new().holding();
+    let mut h = unprompted(&[&key], &[]);
+    assert!(h.send(1, &Ceremony::get_assertion().encode()).is_none());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while h.prompter.cancels.lock().expect("cancels").is_empty() {
+        assert!(Instant::now() < deadline, "no touch notice");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(key.state().cancels, 0);
+
+    let cancel = h.prompter.cancels.lock().expect("cancels")[0].clone();
+    cancel.cancel();
+    assert_eq!(hresult(&h.later(1).await), Hresult::NTE_USER_CANCELLED);
+    assert_eq!(key.state().cancels, 1, "the key got CTAPHID_CANCEL");
+}
+
+#[tokio::test]
 async fn with_several_keys_the_touched_one_signs_and_the_other_is_cancelled() {
     let first = Key::new();
     let second = Key::new();

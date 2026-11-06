@@ -348,6 +348,12 @@ impl Protocol {
             Protocol::Ftps => data.join("ftp").join("certificates"),
         }
     }
+
+    /// The file of pinned RD Gateway certificates, for the protocol that has one (the same
+    /// path transitus-rdp pins.rs uses).
+    pub fn gateway_store_path(self, data: &Path) -> Option<PathBuf> {
+        matches!(self, Protocol::Rdp).then(|| data.join("rdp").join("gateway-certificates"))
+    }
 }
 
 #[derive(Clone, Debug, Args)]

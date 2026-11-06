@@ -195,6 +195,42 @@ fn rdp_and_ftps_pins_are_removed_by_host_and_port_with_the_default_ports() {
 }
 
 #[test]
+fn a_pinned_rd_gateway_certificate_goes_with_the_rdp_pin_of_the_same_endpoint() {
+    let lab = Lab::new();
+    let servers = format!("gw.example:443 {FP_A}\nother:443 {FP_B}\n");
+    let gateways = format!("gw.example:443 {FP_A}\nother:443 {FP_B}\ngw.example:8443 {FP_B}\n");
+    let server_file = lab.write("rdp/certificates", &servers);
+    let gateway_file = lab.write("rdp/gateway-certificates", &gateways);
+
+    let listing = lab.forget(&["--protocol", "rdp", "gw.example", "--port", "443"]);
+    assert_eq!(listing.status.code(), Some(0));
+    assert_eq!(stdout(&listing).matches("would remove").count(), 2);
+    assert_eq!(read(&gateway_file), gateways, "a listing changes nothing");
+
+    let removed = lab.forget(&["--protocol", "rdp", "gw.example", "--port", "443", "--yes"]);
+    assert_eq!(removed.status.code(), Some(0));
+    assert!(stdout(&removed).contains("removed 2 entries"));
+    assert_eq!(read(&server_file), format!("other:443 {FP_B}\n"));
+    assert_eq!(
+        read(&gateway_file),
+        format!("other:443 {FP_B}\ngw.example:8443 {FP_B}\n")
+    );
+}
+
+#[test]
+fn only_rdp_looks_at_the_gateway_pins() {
+    let lab = Lab::new();
+    let gateways = format!("srv:21 {FP_A}\n");
+    let gateway_file = lab.write("rdp/gateway-certificates", &gateways);
+    lab.write("ftp/certificates", &format!("srv:21 {FP_A}\n"));
+
+    let removed = lab.forget(&["--protocol", "ftps", "srv", "--yes"]);
+
+    assert_eq!(removed.status.code(), Some(0));
+    assert_eq!(read(&gateway_file), gateways);
+}
+
+#[test]
 fn vnc_pins_of_both_kinds_are_removed_and_other_lines_stay() {
     let lab = Lab::new();
     let original = format!(

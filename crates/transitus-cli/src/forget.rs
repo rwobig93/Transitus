@@ -1,5 +1,5 @@
 //! `transitus-cli forget-host`: clears the stored identity of one server - an SSH known_hosts
-//! entry, or an RDP, FTPS or VNC pin - so the next connection asks about the identity again.
+//! entry, or an RDP (server or RD Gateway), FTPS or VNC pin - so the next connection asks about the identity again.
 //!
 //! Without `--yes` it only lists what it would remove. Removal goes through the same
 //! lock-and-atomic-rewrite paths the GUI's stores write with ([`KnownHostsStore`],
@@ -161,16 +161,19 @@ impl<'a> ForgetHost<'a> {
 
     fn endpoint_pins(&self, host: &str, port: u16, report: &mut Report) -> Result<(), Failure> {
         Self::check_pin_host(host)?;
-        let file = self.pin_file(self.args.protocol.store_path(&self.data));
-        let pins = EndpointPinFile::from_file(file);
-        let endpoint = EndpointPinFile::endpoint(host, port);
-        let lines = if self.args.yes {
-            pins.take(&endpoint)
-        } else {
-            pins.lines_of(&endpoint)
+        let stores = std::iter::once(self.args.protocol.store_path(&self.data))
+            .chain(self.args.protocol.gateway_store_path(&self.data));
+        for path in stores {
+            let pins = EndpointPinFile::from_file(self.pin_file(path));
+            let endpoint = EndpointPinFile::endpoint(host, port);
+            let lines = if self.args.yes {
+                pins.take(&endpoint)
+            } else {
+                pins.lines_of(&endpoint)
+            }
+            .map_err(Self::pin_failure)?;
+            Self::describe_pins(pins.path(), lines, report);
         }
-        .map_err(Self::pin_failure)?;
-        Self::describe_pins(pins.path(), lines, report);
         Ok(())
     }
 

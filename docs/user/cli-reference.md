@@ -172,7 +172,7 @@ On Windows the background process has no console and is not stopped by closing t
 
 ## Forget a server's stored identity
 
-`transitus-cli forget-host` clears what Transitus remembers about one server's identity - an SSH host key, or an RDP, FTPS or VNC certificate or key - so the next connection to it asks about the identity again, as on a first connection. Use it after a server was reinstalled or its certificate or host key was rotated on purpose, or when [changed identities cannot be accepted](../admin/changed-identity-policy.md#recovering-a-legitimately-changed-server). It works while Transitus is running: the files are written under the same lock, and the window reads them again on its next connect
+`transitus-cli forget-host` clears what Transitus remembers about one server's identity - an SSH host key, or an RDP (server or RD Gateway), FTPS or VNC certificate or key - so the next connection to it asks about the identity again, as on a first connection. Use it after a server was reinstalled or its certificate or host key was rotated on purpose, or when [changed identities cannot be accepted](../admin/changed-identity-policy.md#recovering-a-legitimately-changed-server). It works while Transitus is running: the files are written under the same lock, and the window reads them again on its next connect
 
 Without `--yes` it only lists what it would remove
 
@@ -193,9 +193,9 @@ transitus-cli forget-host --protocol vnc lab-pc --yes
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `--protocol ssh\|rdp\|vnc\|ftps` | required | Which stored identity: `ssh` the entries in Transitus' own `ssh/known_hosts`, `rdp` the pinned certificates in `rdp/certificates`, `ftps` those in `ftp/certificates`, `vnc` the certificates and RA2 keys in `vnc/known_servers` |
+| `--protocol ssh\|rdp\|vnc\|ftps` | required | Which stored identity: `ssh` the entries in Transitus' own `ssh/known_hosts`, `rdp` the pinned certificates in `rdp/certificates` and `rdp/gateway-certificates`, `ftps` those in `ftp/certificates`, `vnc` the certificates and RA2 keys in `vnc/known_servers` |
 | `HOST` | required | The host name or address as the session spells it (an IPv6 address without brackets); case does not matter |
-| `--port PORT` | `22` for ssh, `3389` for rdp, `5900` for vnc, `21` for ftps | The server's port. Identities are stored per host and port, and the CLI does not look at your sessions, so for a session that uses another port - also one it inherits from a protocol profile - give that port |
+| `--port PORT` | `22` for ssh, `3389` for rdp, `5900` for vnc, `21` for ftps | The server's port; for a pinned RD Gateway certificate the gateway's host and port (`443` unless the session names another). Identities are stored per host and port, and the CLI does not look at your sessions, so for a session that uses another port - also one it inherits from a protocol profile - give that port |
 | `--yes` | off | Remove the entries; without it they are only listed (`--dry-run` says the same and refuses `--yes`) |
 | `--data-dir DIR` | your Transitus folders | Use `DIR` as the data folder instead, laid out like a portable install |
 | `--lock-wait SECONDS` | `5` | Waits up to this long for another process that is writing the same store |

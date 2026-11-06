@@ -5,8 +5,6 @@ Transitus is a terminal and remote desktop client for Windows and Linux. It keep
 > [!note]
 > Transitus is pre-1.0: breaking changes are possible, and some features are only partly available
 
-See [Known limits](docs/README.md#known-limits) for what is missing
-
 ![The Transitus main window: the session tree on the left, a terminal tab in the middle and the panel tabs along the bottom, in the dark theme](docs/assets/screenshots/main-dark.png)
 
 ## What you can do

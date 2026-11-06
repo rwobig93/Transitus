@@ -32,7 +32,7 @@ Transitus keeps the `russh` transport and builds its own authentication modules 
 
 Verified on 2026-09-28; re-check a version before relying on it
 
-- GUI: iced 0.14 (wgpu, cosmic-text). Pre-1.0 with API churn per release. IME is maturing and needs a QA budget (see [ime-review.md](ime-review.md)). iced has no accessibility integration, see Accessibility in [the docs index](../README.md#known-limits)
+- GUI: iced 0.14 (wgpu, cosmic-text). Pre-1.0 with API churn per release. IME is maturing and needs a QA budget (see [ime-review.md](ime-review.md)). iced has no accessibility integration ([iced #552](https://github.com/iced-rs/iced/issues/552))
 - Scripting is Lua (mlua), JavaScript (rquickjs) and out-of-process Python. SCP and VNC are own clients. The smart card layer is `pcsc` plus `cryptoki`
 - The primary dependency picks contain no GPL, LGPL or AGPL crates. `serialport` (MPL-2.0, through `tokio-serial`) is file-scoped weak copyleft: compatible, and listed in the third-party notices
 - MSI: WiX v5 (MS-RL). WiX v6 and later carry an Open Source Maintenance Fee above US$10k revenue ([WixSharp wiki](https://github.com/oleg-shilo/wixsharp/wiki/New-WiX-v6-Licencing-Model), [FireGiant](https://docs.firegiant.com/wix/whatsnew/)), so the toolchain stays on the v5 branch

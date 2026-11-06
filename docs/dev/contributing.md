@@ -59,7 +59,7 @@ The git hooks are a convenience. The merge request pipeline is what gates a merg
 Docs live in `docs/`, one topic per file: `docs/user/` for end users, `docs/admin/` for administrators, `docs/dev/` for developers, and the root `README.md` as the entry point. When you change behaviour, change its page in the same merge request:
 
 - State the audience on line 3 as `Audience: <role>` (`users`, `administrators`, `developers` or `maintainers`)
-- Describe what the code does. A feature that exists only in part goes in the Known limits table of [`docs/README.md`](../README.md#known-limits), and a plan is never described as shipped
+- Describe what the code does, and never describe a plan as shipped
 - Task-oriented headings in sentence case, one command per code block, tables for parallel facts
 - Use `-` instead of an em dash, and no emoji
 - Link to a fact that lives elsewhere instead of copying it

@@ -132,15 +132,3 @@ Policy comes from the registry key `HKLM\Software\Policies\Transitus` on Windows
 | [Smart card SSH manual checks](dev/smartcard-ssh-manual-checks.md) | Hardware verification steps |
 | [RDP WebAuthn manual checks](dev/webauthn-rdp-manual-checks.md) | Security keys and Windows Hello over RDP, per host kind |
 | [IME review](dev/ime-review.md) | CJK input method checks per platform |
-
-## Known limits
-
-These parts are missing or only partly available. Each user page says the same where it matters
-
-| Area | State |
-| --- | --- |
-| Export and import | The window (**Settings > Import and export**) and `transitus-cli export` and `import` work on the encrypted file; scripts can write an export (`export.write`, without credentials) but no script import call exists. PuTTY host keys are added only when you tick **Trust these host keys** in the window ([Import and export](user/import-export.md)) |
-| SCP | Transfers cannot resume: one that stops starts over. A device without SFTP and without a POSIX shell gets a panel with typed remote paths only ([SCP](user/sftp.md#scp)) |
-| File sessions | FTP active mode works only without a jump host or proxy ([FTP and FTPS sessions](user/sftp.md#ftp-and-ftps-sessions)) |
-| Accessibility | High contrast is detected on Windows and on Linux desktops with the portal or GNOME setting only, and a change is noticed within a few seconds while System + contrast is the chosen theme; the remote action bar and the answer buttons of a terminal prompt are pointer-only (the tab menu and the prompt shortcuts do the same), and the full-screen monitor windows send every key except Ctrl+Alt+Enter to the remote program. No screen-reader support, because iced 0.14 has no AccessKit integration ([iced #552](https://github.com/iced-rs/iced/issues/552), [PR #3111](https://github.com/iced-rs/iced/pull/3111)). Transitus makes no claim of conformance to any accessibility standard |
-| Languages | English only. User-facing text is kept in one module so a translation framework can be added later; no translation is shipped |

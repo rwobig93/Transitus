@@ -9,6 +9,7 @@
 
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use crate::gpu_relaunch::GpuRelaunch;
 use crate::strings;
@@ -100,32 +101,66 @@ impl PanicKind {
 /// Set by the panic hook when the panic was a lost graphics device.
 static GPU_LOSS_SEEN: AtomicBool = AtomicBool::new(false);
 
-/// Reports a panic the same way as a fatal start-up error, once.
+/// The RD Gateway library asserts on some gateway packets, on tasks the app cannot wrap, so
+/// its panics are told apart by the library's source path (`.../ironrdp-mstsgu-<version>/...`).
+const GATEWAY_LIBRARY: &str = "ironrdp-mstsgu";
+
+/// The first panic text the user has not been told about yet.
+static PENDING_PANIC: Mutex<Option<String>> = Mutex::new(None);
+
+/// Reports a panic the same way as a fatal start-up error, once, after it has unwound: the
+/// hook only records it.
 pub struct PanicReport;
 
 impl PanicReport {
     /// Installs the hook; the previous (default) hook still runs first.
     pub fn install() {
-        static SHOWN: AtomicBool = AtomicBool::new(false);
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             previous(info);
-            Self::report(&info.to_string(), &SHOWN, &GPU_LOSS_SEEN, Notice::show);
+            let file = info.location().map(std::panic::Location::file);
+            Self::record(&info.to_string(), file, &PENDING_PANIC, &GPU_LOSS_SEEN);
         }));
     }
 
-    /// Logs the panic. A lost graphics device is only noted: the panic runs on the UI thread
-    /// inside the window procedure, and a modal box there would leave the window undrawn until
-    /// it is dismissed; the exit path shows the message after the event loop has ended.
-    fn report(text: &str, shown: &AtomicBool, gpu_loss: &AtomicBool, show: fn(&str)) {
+    /// Logs the panic and keeps its text for [`PanicReport::show_pending`]. A lost graphics
+    /// device is only noted, as is a panic inside the RD Gateway library, which fails that
+    /// connection and nothing else.
+    fn record(
+        text: &str,
+        file: Option<&str>,
+        pending: &Mutex<Option<String>>,
+        gpu_loss: &AtomicBool,
+    ) {
         if PanicKind::of(text) == PanicKind::GpuDeviceLost {
             tracing::error!(target: "transitus::graphics", "graphics device lost during drawing: {text}");
             gpu_loss.store(true, Ordering::Relaxed);
             return;
         }
+        if file.is_some_and(|file| file.contains(GATEWAY_LIBRARY)) {
+            tracing::warn!(target: "transitus::rdp", "RD Gateway library panic: {text}");
+            return;
+        }
         tracing::error!("panic: {text}");
-        if !shown.swap(true, Ordering::Relaxed) {
-            show(&strings::startup_panic(text));
+        pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(|| text.to_owned());
+    }
+
+    /// Tells the user about the recorded panic, once. Called after the stack has unwound, never
+    /// from inside the hook: a modal box there would block the panicking thread.
+    pub fn show_pending() {
+        Self::show_recorded(&PENDING_PANIC, Notice::show);
+    }
+
+    fn show_recorded(pending: &Mutex<Option<String>>, show: fn(&str)) {
+        let text = pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(text) = text {
+            show(&strings::startup_panic(&text));
         }
     }
 }
@@ -385,24 +420,19 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_device_panic_is_logged_but_shows_no_box() {
-        static SHOWN_BOXES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        fn sink(_: &str) {
-            SHOWN_BOXES.fetch_add(1, Ordering::Relaxed);
-        }
+    fn a_lost_device_panic_is_logged_but_records_nothing_to_show() {
         let capture = crate::session_lock::tests::Capture::global();
-        let (shown, seen) = (AtomicBool::new(false), AtomicBool::new(false));
+        let (pending, seen) = (Mutex::new(None), AtomicBool::new(false));
 
-        PanicReport::report(
+        PanicReport::record(
             &format!("hook-gpu-probe {LOST_PRESENT}"),
-            &shown,
+            Some("wgpu/src/lib.rs"),
+            &pending,
             &seen,
-            sink,
         );
 
-        assert_eq!(SHOWN_BOXES.load(Ordering::Relaxed), 0);
         assert!(seen.load(Ordering::Relaxed));
-        assert!(!shown.load(Ordering::Relaxed));
+        assert!(pending.lock().expect("lock").is_none());
         let logged = capture.logged();
         let line = logged
             .lines()
@@ -417,18 +447,53 @@ mod tests {
     }
 
     #[test]
-    fn another_panic_shows_the_box_once() {
+    fn the_hook_only_records_and_the_box_is_shown_once_afterwards() {
         static SHOWN_BOXES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        fn sink(_: &str) {
+        fn sink(message: &str) {
+            assert!(message.contains("first panic"), "{message}");
             SHOWN_BOXES.fetch_add(1, Ordering::Relaxed);
         }
-        let (shown, seen) = (AtomicBool::new(false), AtomicBool::new(false));
+        let (pending, seen) = (Mutex::new(None), AtomicBool::new(false));
 
-        PanicReport::report("index out of bounds", &shown, &seen, sink);
-        PanicReport::report("index out of bounds", &shown, &seen, sink);
+        PanicReport::record("first panic", Some("src/main.rs"), &pending, &seen);
+        PanicReport::record("second panic", Some("src/main.rs"), &pending, &seen);
+        assert_eq!(SHOWN_BOXES.load(Ordering::Relaxed), 0, "nothing shown yet");
+        assert!(!seen.load(Ordering::Relaxed));
+
+        PanicReport::show_recorded(&pending, sink);
+        PanicReport::show_recorded(&pending, sink);
 
         assert_eq!(SHOWN_BOXES.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_panic_inside_the_gateway_library_is_logged_without_a_notice() {
+        let capture = crate::session_lock::tests::Capture::global();
+        let (pending, seen) = (Mutex::new(None), AtomicBool::new(false));
+
+        PanicReport::record(
+            "gateway-panic-probe assertion failed",
+            Some("C:\\cargo\\registry\\src\\ironrdp-mstsgu-0.1.0\\src\\client.rs"),
+            &pending,
+            &seen,
+        );
+        PanicReport::record(
+            "gateway-panic-probe unix",
+            Some("/home/u/.cargo/registry/src/ironrdp-mstsgu-0.1.0/src/client.rs"),
+            &pending,
+            &seen,
+        );
+
+        assert!(pending.lock().expect("lock").is_none());
         assert!(!seen.load(Ordering::Relaxed));
+        let logged = capture.logged();
+        assert_eq!(
+            logged
+                .lines()
+                .filter(|line| line.contains("gateway-panic-probe"))
+                .count(),
+            2
+        );
     }
 
     #[test]

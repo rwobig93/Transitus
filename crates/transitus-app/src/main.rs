@@ -120,6 +120,12 @@ fn main() -> ExitCode {
         ParentConsole::attach();
     }
     PanicReport::install();
+    let outcome = std::panic::catch_unwind(run);
+    PanicReport::show_pending();
+    outcome.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+}
+
+fn run() -> ExitCode {
     if VersionFlag::handle(std::env::args_os()) {
         return ExitCode::SUCCESS;
     }

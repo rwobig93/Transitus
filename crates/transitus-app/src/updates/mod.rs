@@ -1,7 +1,7 @@
 //! The app side of self-update: starts the [`UpdateService`], feeds it, and acts on its outcomes.
 //!
 //! The service (`transitus-update`) owns the whole lifecycle - checks, downloads, installs,
-//! policy. This module only wires it into the iced app; it renders nothing (15-7 and 15-8 add
+//! policy. This module only wires it into the iced app; it renders nothing (the update window and the update settings add
 //! the notification, dialogs and settings rows on top of the seams below).
 //!
 //! # Wiring (the "How to add a feature" pattern of `app.rs`)
@@ -18,18 +18,18 @@
 //!
 //! # Outcomes that end the process
 //!
-//! - `InstallerLaunched` (an MSI is installing): the 15-5 relaunch helper is started
+//! - `InstallerLaunched` (an MSI is installing): the relaunch helper is started
 //!   (`relaunch::after_installer`, which relaunches Transitus unelevated once msiexec exits),
 //!   the package handoff is kept alive until the process ends, and every window is closed. The
 //!   existing main-window close path then tears the sessions down and exits.
-//! - `RestartRequired` and [`Message::RestartNow`] (15-7's "Restart now"): every window is closed
+//! - `RestartRequired` and [`Message::RestartNow`] (the "Restart now"): every window is closed
 //!   and, once the loop is over, [`finish_exit`] starts the new version
 //!   (`relaunch::restart_into_new`, never elevated). The message is ignored unless the service
 //!   really is in `RestartRequired`.
 //!
 //! # Seams for the other items
 //!
-//! - 15-7 (UI, done): `view.rs` turns the status into the status line indicator, `dialog.rs` is
+//! - UI, done: `view.rs` turns the status into the status line indicator, `dialog.rs` is
 //!   the content of the update window (details, confirmations, progress, errors, restart) whose
 //!   buttons are the user-action [`Message`] variants; `App::view` draws
 //!   [`Updates::status_line`] and, in the `WindowRole::Update` window, [`Updates::window_view`].
@@ -37,11 +37,11 @@
 //!   closes it when it turns false; the window is not modal. The one-time
 //!   [`Updates::take_msi_result`] notice is shown and dismissed there, and "Restart now" sends
 //!   [`Message::RestartNow`].
-//! - 15-8 (settings): `Check now`, the running version, install kind, last check and the version
+//! - settings: `Check now`, the running version, install kind, last check and the version
 //!   on offer (shown with Update now, which sends [`Message::Open`]) come from
 //!   [`Updates::control`]; a saved setting reaches the service through the `Message::Settings`
 //!   route arm, which already calls [`Updates::settings_changed`].
-//! - 15-9 (e2e hooks): the headless entry point uses [`UpdateControl`] and `UpdateService`
+//! - e2e hooks: the headless entry point uses [`UpdateControl`] and `UpdateService`
 //!   directly, without iced.
 //!
 //! # Security
@@ -85,7 +85,7 @@ pub use view::{GlowPulse, Offer};
 use crate::session_lock::VaultSlot;
 use crate::window_modes::WindowModes;
 
-/// How long the main window must have been up before the start counts as healthy (15-5).
+/// How long the main window must have been up before the start counts as healthy.
 const HEALTHY_AFTER: Duration = Duration::from_secs(30);
 
 /// Every event the update wiring reacts to. See the module docs.
@@ -98,7 +98,7 @@ pub enum Message {
     /// The user chose "Restart now" after an update that takes effect on restart.
     RestartNow,
 
-    // ---- the update window (15-7, see `dialog`) ----
+    // ---- the update window (see `dialog`) ----
     /// The status line indicator or Settings' Update now was pressed: open the update window.
     Open,
     /// Answer of `FocusRestore::capture` when the window opened.
@@ -134,7 +134,7 @@ impl From<UpdateEvent> for Message {
     }
 }
 
-/// Confirms a healthy start to 15-5 once, however often the timer message arrives.
+/// Confirms a healthy start to the relaunch helper once, however often the timer message arrives.
 struct HealthGate {
     mark: Box<dyn FnMut() -> bool>,
     done: bool,
@@ -173,7 +173,7 @@ pub struct Updates {
     health: HealthGate,
     /// The app is closing for an update; no second exit is started.
     leaving: bool,
-    /// What the update dialog remembers (15-7).
+    /// What the update dialog remembers.
     ui: UpdateUi,
 }
 
@@ -274,7 +274,7 @@ impl Updates {
                 Task::none()
             }
             Message::RestartNow => self.restart_now(windows),
-            // The update dialog's buttons (15-7, `dialog`).
+            // The update dialog's buttons (`dialog`).
             ui @ (Message::Open
             | Message::Remembered(_)
             | Message::Close
@@ -307,7 +307,7 @@ impl Updates {
     }
 
     /// The latest status the service reported.
-    #[allow(dead_code, reason = "the UI items 15-7 and 15-8 render it")]
+    #[allow(dead_code, reason = "the UI renders it")]
     pub fn status(&self) -> &UpdateStatus {
         &self.status
     }
@@ -318,7 +318,7 @@ impl Updates {
     }
 
     /// How the MSI install started by the previous run ended; handed out once.
-    #[allow(dead_code, reason = "15-7 shows it as a one-time notice")]
+    #[allow(dead_code, reason = "the update window shows it as a one-time notice")]
     pub fn take_msi_result(&mut self) -> Option<MsiInstallResult> {
         self.msi_result.take()
     }

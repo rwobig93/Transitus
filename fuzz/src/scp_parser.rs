@@ -1,5 +1,5 @@
 //! `scp_parser` target: bytes a hostile SCP peer might send, through every parser in the
-//! SCP wire codec (5-12, `transitus_ssh::scp::wire`, compiled in as [`crate::scp_wire`]): the
+//! SCP wire codec (`transitus_ssh::scp::wire`, compiled in as [`crate::scp_wire`]): the
 //! `C`/`D`/`E`/`T` record parser, the acknowledgement decoder used when uploading, and the sink
 //! decoder used when downloading (which is the only thing that reads a `scp -f` server's
 //! output). Also the remote path quoting.

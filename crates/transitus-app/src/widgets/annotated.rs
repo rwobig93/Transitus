@@ -1,4 +1,4 @@
-//! A transparent wrapper that tells widget operations what its content means (plan item 12-52).
+//! A transparent wrapper that tells widget operations what its content means.
 //!
 //! iced 0.14 has no accessibility tree, so the state a view shows (this tab is the selected
 //! one) lives only in how it draws. [`annotate`] wraps a view in a widget that lays out, draws

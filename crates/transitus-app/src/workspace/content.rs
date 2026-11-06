@@ -1,13 +1,13 @@
 //! What a tab hosts ([`Content`]), the tab itself ([`Tab`]) and the counter that proves every
 //! close path drops the content ([`LiveTracker`]).
 //!
-//! [`Content`] is a closed enum with one placeholder variant, so a later protocol (7-1's remote
+//! [`Content`] is a closed enum with one placeholder variant, so a later protocol (the remote
 //! display widget) adds one variant, one arm in [`Content::view`] and one in
 //! [`Content::kind`] without touching the tab bar, the tiling or the persistence.
 //!
 //! Every remote display tab (RDP, VNC) is a [`Content::RemoteDisplay`]. A protocol that frames
 //! its display with its own controls or questions (VNC's bar and in-tab prompts) also puts a
-//! [`Chrome`] on the [`Tab`] (7-14); the display itself is still routed by the workspace.
+//! [`Chrome`] on the [`Tab`]; the display itself is still routed by the workspace.
 
 use std::any::Any;
 use std::sync::Arc;
@@ -33,7 +33,7 @@ use crate::widgets::terminal::{Terminal, TerminalTheme, is_invisible};
 
 /// The persisted name of [`Content::Terminal`].
 pub const KIND_TERMINAL: &str = "terminal";
-/// The persisted name of [`Content::RemoteDisplay`] (7-2).
+/// The persisted name of [`Content::RemoteDisplay`].
 pub const KIND_REMOTE_DISPLAY: &str = "remote-display";
 /// The persisted name of [`Content::Files`]; a restored one is a placeholder until its session
 /// connects into it.
@@ -50,7 +50,7 @@ impl TabId {
         Self(NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed))
     }
 
-    /// The number the automation API knows the tab by (8-1's `TabId`).
+    /// The number the automation API knows the tab by (the `TabId`).
     pub fn get(self) -> u64 {
         self.0
     }
@@ -64,13 +64,13 @@ impl TabId {
 
 /// The content of one tab.
 pub enum Content {
-    /// A terminal. The session behind it (a transport, 5-11) is owned by whoever opened the tab
+    /// A terminal. The session behind it (a transport) is owned by whoever opened the tab
     /// and torn down when the workspace reports [`super::Event::TabClosed`].
     Terminal(Box<Terminal>),
     /// A tab whose content this build cannot create, for example one saved by a newer version.
     /// It keeps its kind so saving the layout again does not lose it.
     Placeholder { kind: String },
-    /// A remote desktop (RDP 7-2, VNC 7-9). The session behind it is owned by whoever opened
+    /// A remote desktop (RDP, VNC). The session behind it is owned by whoever opened
     /// the tab, like a terminal's; a protocol's own controls are the tab's [`Chrome`].
     RemoteDisplay(Box<RemoteDisplay>),
     /// A file-manager tab (SFTP, SCP): the dual-pane browser of a file session, owned by
@@ -146,7 +146,7 @@ impl Content {
 }
 
 /// What a protocol puts around its remote display tab: the controls and questions of the
-/// session (7-14). The display stays the tab's [`Content::RemoteDisplay`], so
+/// session. The display stays the tab's [`Content::RemoteDisplay`], so
 /// the workspace gives it the same focus handling and reports its input the same way
 /// ([`super::Event::RemoteDisplay`]); the chrome only decides what the tab body shows and
 /// answers its own [`ChromeMessage`]s. The host reaches its concrete type with
@@ -384,7 +384,7 @@ pub struct Tab {
     /// with the layout, empty when not split.
     split_monitors: Vec<[i32; 4]>,
     content: Content,
-    /// A remote display's protocol chrome (7-14); dropped with the tab.
+    /// A remote display's protocol chrome; dropped with the tab.
     chrome: Option<Box<dyn Chrome>>,
     /// The window title the host set; shown by the title rule, never saved.
     host_title: Option<String>,

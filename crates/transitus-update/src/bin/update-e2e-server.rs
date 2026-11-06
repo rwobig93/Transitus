@@ -1,5 +1,5 @@
 //! `update-e2e-server`: the loopback GitLab release server of the end-to-end update test between
-//! two real builds (15-10, `scripts/update-e2e/`). A test tool only: it exists solely with the
+//! two real builds (`scripts/update-e2e/`). A test tool only: it exists solely with the
 //! `e2e-test-hooks` feature and is never part of a package.
 //!
 //! ```text

@@ -1,11 +1,11 @@
-//! Fixture-repo proof for `xtask version next`'s pre-1.0 bump rule (D2) and for the
+//! Fixture-repo proof for `xtask version next`'s pre-1.0 bump rule and for the
 //! `cliff.toml` `KNOWN LIMITATION` note.
 //!
 //! Each test builds a throwaway `git init` repository under a `tempfile::TempDir`,
 //! seeds it with a small commit history, and asserts on either:
 //! - the exact stdout of the compiled `xtask version next --repo <fixture>` binary
 //!   (the Rust reimplementation in `xtask/src/commands/version.rs`, which is the sole
-//!   source of truth for `1-8`'s tag job), or
+//!   source of truth for `the tag job`'s tag job), or
 //! - the exact stdout of `git-cliff --bumped-version` run against the real, repo-root
 //!   `cliff.toml` (proving why that engine is *not* relied on for the header-only rule).
 //!
@@ -229,7 +229,7 @@ fn git_cliff_bump_engine_still_bumps_major_on_bare_breaking_footer() {
         "feat: add a new capability\n\nBREAKING CHANGE: this footer alone must not bump major",
     );
 
-    // What xtask actually returns for the same history (correct, per D2).
+    // What xtask actually returns for the same history (correct).
     assert_eq!(xtask_version_next(repo.path()), "1.3.0");
     // What git-cliff's own bump engine returns for the same history and cliff.toml
     // (incorrectly bumps major - the reason xtask does not use it).

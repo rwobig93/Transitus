@@ -1,6 +1,6 @@
 //! Encoding identifiers and the `SetEncodings` client message (RFC 6143
 //! section 7.5.2), plus a pseudo-encoding registration framework other
-//! items (7-6's ExtendedDesktopSize, 7-7's Cursor/DesktopSize/
+//! items (the ExtendedDesktopSize, the Cursor/DesktopSize/
 //! ContinuousUpdates/Fence) plug into without editing this crate.
 
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -15,7 +15,7 @@ pub enum EncodingId {
     Raw,
     CopyRect,
     /// A pseudo-encoding, or a real encoding this item does not implement
-    /// (Hextile/ZRLE/Tight are 7-7's scope), carried by its raw wire value.
+    /// (Hextile/ZRLE/Tight are the scope), carried by its raw wire value.
     Other(i32),
 }
 
@@ -40,7 +40,7 @@ impl EncodingId {
 
 /// A pseudo-encoding a client advertises support for in `SetEncodings`
 /// without decoding framebuffer rectangle data for it (e.g. Cursor,
-/// DesktopSize, ContinuousUpdates, Fence). 7-6 and 7-7 implement this for
+/// DesktopSize, ContinuousUpdates, Fence). VNC multi-monitor and the VNC decoder set implement this for
 /// their own pseudo-encodings and register them via
 /// [`EncodingList::push_pseudo`]; this item defines the extension point
 /// only and implements none of the pseudo-encodings itself.

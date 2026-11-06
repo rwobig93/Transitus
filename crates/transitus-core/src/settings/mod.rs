@@ -5,10 +5,10 @@
 //! non-user-writable, higher-trust source ([`policy`]'s module docs) that
 //! [`resolve_settings`] overlays onto it with `policy > user > default`
 //! precedence, producing an [`EffectiveSettings`] view plus per-field
-//! [`LockedFields`] metadata for the UI (phase 4).
+//! [`LockedFields`] metadata for the UI.
 //!
 //! [`load_effective`] wires the three pieces together for callers that just
-//! want the resolved settings - for example 2-7 reading the effective
+//! want the resolved settings - for example the settings layer reading the effective
 //! `pkcs11_module_path` (`None` means auto-discovery, `Some(path)` an
 //! explicit PKCS#11 module override, whether that came from the user or
 //! from a locking policy).
@@ -57,7 +57,7 @@ use crate::storage::{LoadError, SingletonStore, StoreError};
 /// per-entity store).
 pub const SETTINGS_FILE_NAME: &str = "settings.toml";
 
-/// Matches the `max_backups` convention 2-2's other stores use.
+/// Matches the `max_backups` convention the other stores use.
 const MAX_SETTINGS_BACKUPS: usize = 5;
 
 #[derive(Debug, thiserror::Error)]

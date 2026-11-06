@@ -202,7 +202,7 @@ impl Manifest {
 }
 
 /// The release-notes rules `xtask release-manifest` applies when writing (kept in step with
-/// `ReleaseNotes::clean` there; the 12-7 contract fixture with notes pins both): CRLF to LF,
+/// `ReleaseNotes::clean` there; the contract fixture with notes pins both): CRLF to LF,
 /// control characters other than `\n` and `\t` removed, trimmed, and cut to
 /// [`MAX_RELEASE_NOTES_BYTES`] at a character boundary ending with a `...` line. Idempotent, so
 /// notes the writer already cleaned come back unchanged. `None` when nothing is left.

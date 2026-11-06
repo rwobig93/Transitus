@@ -12,7 +12,7 @@
 //! data with SHA-256 as its hash algorithm, so the authenticator sees
 //! `clientDataHash = sha256(data)` exactly as with CTAP2 over HID; the allow list holds the
 //! key handle. Only API version 1 entry points are imported (`webauthn.dll` ships with every
-//! supported Windows release, 10 22H2+ per D15), so linking never fails at process start.
+//! supported Windows release, 10 22H2+), so linking never fails at process start.
 //!
 //! Resident key enumeration is not available through this API for external security keys;
 //! [`super::platform_management_authenticator`] uses the elevated HID fallback instead.

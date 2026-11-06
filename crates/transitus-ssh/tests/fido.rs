@@ -1,4 +1,4 @@
-//! FIDO security key (`sk-*`) signing (5-13): hardware-free tests through a software CTAP2
+//! FIDO security key (`sk-*`) signing: hardware-free tests through a software CTAP2
 //! authenticator plugged in via `FidoAuthenticator`, end to end against the in-process russh
 //! server (which verifies `sk-*` signatures with ssh-key's `PROTOCOL.u2f` verifier), plus a
 //! hand-parsed check of the signature blob layout. Real-device tests are `#[ignore]`d and
@@ -701,7 +701,7 @@ async fn a_held_counter_file_lock_delays_only_the_signature_not_the_runtime() {
     );
 }
 
-/// The 5-1 auth-adapter fix (a signer error completes the exchange with a placeholder instead
+/// The auth-adapter fix (a signer error completes the exchange with a placeholder instead
 /// of wedging russh) must hold for `sk-*` keys, whose signature blobs carry extra fields.
 #[tokio::test]
 async fn a_security_key_that_fails_to_sign_is_skipped_and_the_next_key_signs() {

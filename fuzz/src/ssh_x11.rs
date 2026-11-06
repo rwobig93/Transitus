@@ -1,4 +1,4 @@
-//! `ssh_x11` target: the untrusted pieces of X11 forwarding, through `transitus_ssh::x11` (5-6,
+//! `ssh_x11` target: the untrusted pieces of X11 forwarding, through `transitus_ssh::x11` (X11 forwarding,
 //! compiled in as [`crate::x11`]): the connection setup request a remote X client sends over a
 //! forwarded channel, the `Xauthority` file and the `DISPLAY` string.
 //!

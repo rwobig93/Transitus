@@ -17,7 +17,7 @@ use crate::protocol::protocol_kinds;
 
 macro_rules! define_stores {
     ($($field:ident: $ty:ident = $protocol:ident,)*) => {
-        /// The 2-2 entity stores an export reads from and an import writes to, all under one data
+        /// The entity stores an export reads from and an import writes to, all under one data
         /// root. Each write is an atomic temp-file rename with a rotating backup.
         pub struct Stores {
             data_root: PathBuf,

@@ -269,7 +269,7 @@ version_of() { # -> the version `--version` prints, e.g. 0.91.0
 
 # ---- cases --------------------------------------------------------------------------------------
 
-# check-only command: --check-for-updates --json (15-9)
+# check-only command: --check-for-updates --json
 assert_check() { # expected-exit expected-status
     run_app "${EXE}" --check-for-updates --json
     assert_eq "${RC}" "$1" "--check-for-updates exit code"

@@ -1,5 +1,5 @@
-//! The headless side of an e2e hooks build (15-9, feature `e2e-update-hooks`), for the
-//! end-to-end update test between two real builds (15-10). Never in a release package; see
+//! The headless side of an e2e hooks build (feature `e2e-update-hooks`), for the
+//! end-to-end update test between two real builds. Never in a release package; see
 //! `transitus_update::e2e` for the hooks and the guards that keep them out.
 //!
 //! - `transitus --e2e-update {check|install|status}` drives the real [`UpdateService`] without a
@@ -8,10 +8,10 @@
 //!   and exits 0 when the action reached its expected end: `check` finished (`up_to_date` or
 //!   `available`), `install` applied an update (`restart_required`, `installer_launched` or
 //!   `manual_install`), `status` always. Anything else exits 1; a bad command line exits 2.
-//!   It runs before the start is counted for a pending update (15-5), so it never counts as a
+//!   It runs before the start is counted for a pending update, so it never counts as a
 //!   start of the new version.
 //! - `--e2e-crash-on-start` anywhere on the command line makes a start exit with
-//!   [`CRASH_EXIT`] right after 15-5 counted it, before anything could mark it healthy.
+//!   [`CRASH_EXIT`] right after the relaunch helper counted it, before anything could mark it healthy.
 //! - Every start logs a warning carrying the hook marker, and the main window title says
 //!   [`TITLE_MARK`].
 
@@ -42,7 +42,7 @@ pub const FLAG: &str = "--e2e-update";
 /// Makes a start fail (anywhere on the command line, so a relaunch keeps it).
 pub const CRASH_FLAG: &str = "--e2e-crash-on-start";
 /// The exit code of a crashed start: not 0, which restart supervision reads as the user closing
-/// the app (15-5).
+/// the app.
 pub const CRASH_EXIT: u8 = 3;
 /// Shown in the main window title of a hooks build.
 pub const TITLE_MARK: &str = "TEST BUILD";
@@ -186,7 +186,7 @@ impl HeadlessRun {
 
         let mut driver = Driver::new(&service, receiver, Timeouts::default());
         let end = driver.run(self.action);
-        // An MSI install: start the 15-5 relaunch helper and keep the package open until the
+        // An MSI install: start the relaunch helper and keep the package open until the
         // process ends, as the GUI does.
         let handoff = service.take_installer_handoff();
         if let Some(InstallerHandoff { record, .. }) = &handoff {
@@ -397,7 +397,7 @@ struct MsiResultJson {
     log: Option<PathBuf>,
 }
 
-/// A portable or AppImage update that has not started healthily yet (15-5).
+/// A portable or AppImage update that has not started healthily yet.
 #[derive(Debug, Serialize)]
 struct PendingJson {
     from: String,

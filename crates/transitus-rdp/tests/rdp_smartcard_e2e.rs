@@ -1,4 +1,4 @@
-//! Live test of smart card redirection (7-11) against xrdp from `ci/rdp-xrdp.Dockerfile`, with a
+//! Live test of smart card redirection against xrdp from `ci/rdp-xrdp.Dockerfile`, with a
 //! vsmartcard virtual card (GPLv3, an external test fixture run by the script, never linked)
 //! in the first of two local virtual readers.
 //!
@@ -7,7 +7,7 @@
 //! `TRANSITUS_RDP_SMARTCARD_READER` / `TRANSITUS_RDP_SMARTCARD_OTHER_READER` naming the reader
 //! with the card and the one that must stay hidden. The xrdp session lists the readers it sees,
 //! connects to the card and sends a VERIFY with its PIN, then copies the result to the
-//! clipboard (see the test for why the VERIFY itself is not asserted). A second test (7-12)
+//! clipboard (see the test for why the VERIFY itself is not asserted). A second test
 //! connects with smart card sign-in, which turns NLA off for that session.
 
 use std::sync::Arc;
@@ -73,7 +73,7 @@ fn start(reader: &str) -> (RdpSession, mpsc::Receiver<RdpEvent>) {
     RdpSession::spawn(config, env, framebuffer).expect("spawn")
 }
 
-/// Acceptance (7-11): the selected reader and its card reach the xrdp session and the other
+/// Acceptance: the selected reader and its card reach the xrdp session and the other
 /// local reader does not; the session connects to the card.
 ///
 /// The VERIFY after that cannot succeed through xrdp 0.9.24: its `Connect_Return` parser skips
@@ -124,7 +124,7 @@ async fn rdp_smartcard_e2e_only_the_selected_reader_reaches_the_xrdp_session() {
     );
 }
 
-/// Acceptance (7-12): a session that keeps NLA in its own settings but signs in with its
+/// Acceptance: a session that keeps NLA in its own settings but signs in with its
 /// redirected card connects to xrdp (which has no NLA, so an NLA session is refused, see
 /// `rdp_e2e_nla_is_enforced_against_a_server_without_it`) with TLS only, and reports it. xrdp
 /// then shows its own sign-in screen; it has no Windows smart card logon, so the sign-in itself

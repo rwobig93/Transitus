@@ -1,4 +1,4 @@
-//! A keyboard-focusable drop-down list with a visible focus indicator (plan item 12-45).
+//! A keyboard-focusable drop-down list with a visible focus indicator.
 //!
 //! iced 0.14's `pick_list` is mouse-only: it does not implement `Focusable`, its only keyboard
 //! awareness is tracking modifiers for Ctrl+wheel, and its open state is private
@@ -11,7 +11,7 @@
 //! - the shared focus ring (a thin outline, 2 px in high-contrast themes, with an equal gap in the
 //!   theme's `primary.strong`)
 //! - a dashed outline and a `NotAllowed` pointer on a list with no options, so it does not read
-//!   as available by its muted color alone (12-53)
+//!   as available by its muted color alone
 //! - a left click or touch focuses it; a press anywhere else unfocuses it
 //!
 //! # Design choice: wrap `pick_list`, do not use `combo_box`

@@ -1,7 +1,7 @@
 //! The GPU terminal widget: [`Terminal`] (one session's terminal state and render cache) and
 //! [`TerminalWidget`] (the iced `shader::Program` that draws it).
 //!
-//! # Using it (4-3 input, 4-6 tiling, 5-11 sessions)
+//! # Using it (input, tiling, sessions)
 //!
 //! - Own one [`Terminal`] per terminal session; dropping it frees everything, including its
 //!   GPU buffers and atlas texture at the end of the next frame (see `cell_pipeline`).
@@ -11,8 +11,8 @@
 //!   change and is rendered on the next frame; nothing else triggers a rebuild ("render only on
 //!   change").
 //! - User input (keys, IME commits, mouse reports, pastes, focus reports) goes to the
-//!   [`InputSink`] set with [`Terminal::set_input_sink`] (the transport's write side, 5-11);
-//!   other senders (6-1 broadcast) use [`Terminal::send_input`] or [`Terminal::paste`].
+//!   [`InputSink`] set with [`Terminal::set_input_sink`] (the transport's write side);
+//!   other senders (broadcast) use [`Terminal::send_input`] or [`Terminal::paste`].
 //! - Render with [`Terminal::view`], and route every [`Message`] back to the terminal whose
 //!   [`Message::id`] matches via [`Terminal::update`]. The widget reports its own size, scale
 //!   factor, theme and all input through these messages; [`Event::Resized`] tells the host to
@@ -22,7 +22,7 @@
 //!   scrolling back is [`Terminal::scroll_display`] (not on the alternate screen; the view stays
 //!   anchored to its history row while output arrives and snaps back on input).
 //!
-//! # Input (4-3)
+//! # Input
 //!
 //! [`Terminal::view`] wraps the shader in `input::InputLayer`, which turns iced events into
 //! messages: keys and mouse encoded per the host's modes (`input`), IME preedit and commit
@@ -232,7 +232,7 @@ impl Default for TerminalTheme {
 /// Something the terminal's host must act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// The grid now has this size; resize the remote PTY (5-11).
+    /// The grid now has this size; resize the remote PTY.
     Resized { rows: usize, cols: usize },
 }
 
@@ -243,7 +243,10 @@ pub struct Message {
     kind: Kind,
 }
 
-#[allow(dead_code, reason = "routing key for 4-6, which hosts many terminals")]
+#[allow(
+    dead_code,
+    reason = "routing key for tiling, which hosts many terminals"
+)]
 impl Message {
     /// The terminal this message is for.
     pub fn id(&self) -> TerminalId {
@@ -552,12 +555,12 @@ pub struct Terminal {
     shared: Arc<Mutex<SharedFrame>>,
     /// GPU resources hold a `Weak` to this; dropping the terminal releases them.
     token: Arc<()>,
-    // Input, IME and clipboard (4-3).
+    // Input, IME and clipboard.
     sink: Box<dyn InputSink>,
     input_config: InputConfig,
     window_focused: bool,
     ime: ImeState,
-    /// Lost keyboard focus mid-composition; the host hands the reset on (12-57).
+    /// Lost keyboard focus mid-composition; the host hands the reset on.
     ime_abandoned: bool,
     /// The platform IME reset this terminal runs after taking focus (advanced by the widget's
     /// redraws, hence the cell).
@@ -594,9 +597,12 @@ impl std::fmt::Debug for Terminal {
     }
 }
 
-// The host API is consumed by 4-3 (input), 4-6 (tiling) and 5-11 (sessions); until they land
+// The host API is consumed by input, tiling and sessions; until they land
 // the interim workspace terminal uses only part of it.
-#[allow(dead_code, reason = "host API for 4-3, 4-6 and 5-11")]
+#[allow(
+    dead_code,
+    reason = "host API for terminal input, tiling and the session layer"
+)]
 impl Terminal {
     /// A terminal using the shared system font context.
     pub fn new(
@@ -663,7 +669,7 @@ impl Terminal {
         }
     }
 
-    /// The single terminal shown in the workspace until tabs and tiling (4-6) host real
+    /// The single terminal shown in the workspace until tabs and tiling host real
     /// sessions. It has no transport; debug builds fill it with a canned demo stream when
     /// `TRANSITUS_DEV_TERMINAL_DEMO=1` is set.
     pub fn interim(policy: SharedEscapePolicy) -> Self {
@@ -695,7 +701,7 @@ impl Terminal {
         &mut self.parser
     }
 
-    /// The highlight engine (profile changes, 4-9/5-11); the frame is rebuilt on the next draw.
+    /// The highlight engine (profile changes); the frame is rebuilt on the next draw.
     pub fn highlight_mut(&mut self) -> &mut HighlightEngine {
         self.changed();
         self.highlight.get_mut()
@@ -769,7 +775,7 @@ impl Terminal {
 
     /// After a focus change, makes the terminal that has keyboard focus reset the platform IME
     /// when any of `terminals` lost focus mid-composition, so the abandoned composition cannot
-    /// continue or commit there (12-57, see `ime`). Hosts pass every terminal of one window
+    /// continue or commit there (see `ime`). Hosts pass every terminal of one window
     /// after each focus change. With no terminal focused nothing else is needed (no terminal
     /// asks for the IME, so iced turns it off unless a text field takes it).
     pub fn hand_over_ime<'a>(terminals: impl IntoIterator<Item = &'a mut Terminal>) {
@@ -1391,13 +1397,13 @@ impl Terminal {
     }
 }
 
-/// Input, IME and clipboard (4-3). See `input`, `ime` and `clipboard`.
+/// Input, IME and clipboard. See `input`, `ime` and `clipboard`.
 #[allow(
     dead_code,
     reason = "host API for 5-11 (sink, events) and 6-1 (send, paste)"
 )]
 impl Terminal {
-    /// Where user input goes (the session's transport, 5-11).
+    /// Where user input goes (the session's transport).
     pub fn set_input_sink(&mut self, sink: Box<dyn InputSink>) {
         self.sink = sink;
     }
@@ -2809,7 +2815,7 @@ mod tests {
             ]
         );
         // The selection is one translucent quad over columns 3..10 of row 0, drawn after the
-        // (highlighted) cells, then its opaque outline (left, right, top and bottom edges, 12-53);
+        // (highlighted) cells, then its opaque outline (left, right, top and bottom edges);
         // with the cursor hidden these are the only top quads.
         let (x, w) = (3.0 * f32::from(m.width), 7.0 * f32::from(m.width));
         let (h, t) = (
@@ -3393,7 +3399,7 @@ mod tests {
         assert_eq!(terminal.render_stats().glyphs_dropped, 0);
     }
 
-    // --- Input, IME and clipboard (4-3) ---
+    // --- Input, IME and clipboard ---
 
     use super::clipboard::{PASTE_CHUNK_BYTES, PASTE_END, PASTE_START};
     use super::input::PointerInput;
@@ -4027,7 +4033,7 @@ mod tests {
         assert!(!waiting(true), "with shaders the view is unchanged");
     }
 
-    // --- Context menu (18-23) ---
+    // --- Context menu ---
 
     use crate::widgets::annotated::probe::collect;
     use crate::widgets::context_menu::MenuNode;

@@ -1,5 +1,5 @@
-//! The Python runner (8-7): runs `.py` scripts in a separate interpreter process that reaches
-//! Transitus only through the local JSON-RPC API (8-3), with the `transitus` client package (8-5)
+//! The Python runner: runs `.py` scripts in a separate interpreter process that reaches
+//! Transitus only through the local JSON-RPC API, with the `transitus` client package
 //! on its path.
 //!
 //! # Python is not sandboxed

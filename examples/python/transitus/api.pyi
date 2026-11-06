@@ -74,7 +74,7 @@ class BroadcastTargetGroup(TypedDict):
 BroadcastTarget: TypeAlias = BroadcastTargetCurrentTab | BroadcastTargetAllTabsInWindow | BroadcastTargetAllTilesInView | BroadcastTargetTabs | BroadcastTargetGroup
 
 class Button(TypedDict):
-	"""A single button: a label and what clicking it does (6-2). Strings are parsed when the bar is saved or loaded, see [`crate::button_bar`]."""
+	"""A single button: a label and what clicking it does. Strings are parsed when the bar is saved or loaded, see [`crate::button_bar`]."""
 
 	action: dict[str, str]
 	"""One key naming what a click does: `SendString` with the text to send (escapes, `{key:..}`, `{delay:..}` and variables as in a button bar) or `RunScriptHook` with a script hook name."""
@@ -292,7 +292,7 @@ class CreateSessionRequest(TypedDict):
 CredentialChoice: TypeAlias = Literal["none"] | VaultId
 
 class CustomKeepalive(TypedDict):
-	"""Sends `payload` on `interval` once the connection has been idle for `idle_threshold`, consumed by 2-6's transport keepalive handling."""
+	"""Sends `payload` on `interval` once the connection has been idle for `idle_threshold`, consumed by the transport keepalive handling."""
 
 	idle_threshold: Duration
 	interval: Duration
@@ -1275,7 +1275,7 @@ class ProfileSummary(TypedDict):
 class ProtocolConfigSsh(TypedDict):
 	protocol: Literal["Ssh"]
 	algorithm_profile: NotRequired[str | None]
-	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`])."""
+	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (the algorithm profile fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`])."""
 	auth_method: NotRequired[SshAuthMethod | None]
 	"""How the session signs in; absent inherits (public key)."""
 	connect_attempts: NotRequired[int | None]
@@ -1292,7 +1292,7 @@ class ProtocolConfigSsh(TypedDict):
 	proxy: NotRequired[ProxyChoice | None]
 	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	transfer_mode: NotRequired[TransferMode | None]
-	"""File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed."""
+	"""File transfer protocol; absent inherits (SFTP), as in sessions saved before it existed."""
 	username: NotRequired[str | None]
 	"""The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none"."""
 
@@ -1333,7 +1333,7 @@ class ProtocolConfigRdp(TypedDict):
 	action_bar_position: NotRequired[RdpBarPosition | None]
 	"""The edge the action bar sits on; absent inherits (left)."""
 	channels: NotRequired[RdpChannelOverrides]
-	"""Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else)."""
+	"""Virtual channels; units left out inherit (the clipboard both ways, nothing else)."""
 	connect_attempts: NotRequired[int | None]
 	"""Total connect attempts, the first included, which also bound the reconnects of a lost connection; absent inherits (5). Sessions saved before this read the `reconnect_attempts` they stored (0, which turned reconnecting off, reads as one attempt)."""
 	connect_timeout_secs: NotRequired[int | None]
@@ -1350,7 +1350,7 @@ class ProtocolConfigRdp(TypedDict):
 	proxy: NotRequired[ProxyChoice | None]
 	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	security: NotRequired[RdpSecurity | None]
-	"""How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2."""
+	"""How the session authenticates; absent inherits (NLA), as in sessions saved before RDP support."""
 
 class ProtocolConfigVnc(TypedDict):
 	protocol: Literal["Vnc"]
@@ -1377,7 +1377,7 @@ class ProtocolConfigSftp(TypedDict):
 
 	protocol: Literal["Sftp"]
 	algorithm_profile: NotRequired[str | None]
-	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`])."""
+	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (the algorithm profile fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`])."""
 	auth_method: NotRequired[SshAuthMethod | None]
 	"""How the session signs in; absent inherits (public key)."""
 	connect_attempts: NotRequired[int | None]
@@ -1394,7 +1394,7 @@ class ProtocolConfigSftp(TypedDict):
 	proxy: NotRequired[ProxyChoice | None]
 	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	transfer_mode: NotRequired[TransferMode | None]
-	"""File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed."""
+	"""File transfer protocol; absent inherits (SFTP), as in sessions saved before it existed."""
 	username: NotRequired[str | None]
 	"""The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none"."""
 
@@ -1403,7 +1403,7 @@ class ProtocolConfigScp(TypedDict):
 
 	protocol: Literal["Scp"]
 	algorithm_profile: NotRequired[str | None]
-	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`])."""
+	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (the algorithm profile fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`])."""
 	auth_method: NotRequired[SshAuthMethod | None]
 	"""How the session signs in; absent inherits (public key)."""
 	connect_attempts: NotRequired[int | None]
@@ -1420,7 +1420,7 @@ class ProtocolConfigScp(TypedDict):
 	proxy: NotRequired[ProxyChoice | None]
 	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	transfer_mode: NotRequired[TransferMode | None]
-	"""File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed."""
+	"""File transfer protocol; absent inherits (SFTP), as in sessions saved before it existed."""
 	username: NotRequired[str | None]
 	"""The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none"."""
 
@@ -1494,21 +1494,21 @@ class ProxyRefSocksValue(TypedDict):
 RdpBarPosition: TypeAlias = Literal["Left", "Top", "Right", "Bottom"]
 
 class RdpChannelOverrides(TypedDict):
-	"""The channels an RDP session stores (7-4); a unit left out inherits."""
+	"""The channels an RDP session stores; a unit left out inherits."""
 
 	clipboard: NotRequired[VncClipboard | None]
 	"""Clipboard text directions; absent inherits (both)."""
 	drive: NotRequired[RdpDriveShareChoice | None]
 	"""The one local folder the server may use as a drive; absent inherits (none)."""
 	smartcard: NotRequired[RdpSmartCardShareChoice | None]
-	"""The one local smart card reader the server may use (7-11); absent inherits (none)."""
+	"""The one local smart card reader the server may use; absent inherits (none)."""
 	webauthn: NotRequired[bool | None]
 	"""Redirect WebAuthn requests of the server to this computer's Windows Hello or security keys; absent inherits (off). The admin policy can forbid it."""
 	webauthn_prompt: NotRequired[bool | None]
 	"""Ask the user to allow or deny every redirected WebAuthn request; absent inherits (on). The admin policy can force it on."""
 
 class RdpDisplayOverrides(TypedDict):
-	"""RDP display negotiation as a session stores it (7-2); a unit left out inherits. The resolution always follows the window."""
+	"""RDP display negotiation as a session stores it; a unit left out inherits. The resolution always follows the window."""
 
 	monitors: NotRequired[RdpMonitorChoice | None]
 	"""Which local monitors the session uses; absent inherits (a window, the tab)."""
@@ -1516,7 +1516,7 @@ class RdpDisplayOverrides(TypedDict):
 	"""Desktop scale factor to ask the server for, in percent (100-500), overriding the OS scale of the window (known-issues.md, HiDPI blur); absent inherits (follow the OS scale)."""
 
 class RdpDriveShare(TypedDict):
-	"""A local folder shared with an RDP server as a drive (7-4)."""
+	"""A local folder shared with an RDP server as a drive."""
 
 	path: str
 	read_only: NotRequired[bool]
@@ -1591,7 +1591,7 @@ class RdpSessionConfig(TypedDict):
 	action_bar_position: NotRequired[RdpBarPosition | None]
 	"""The edge the action bar sits on; absent inherits (left)."""
 	channels: NotRequired[RdpChannelOverrides]
-	"""Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else)."""
+	"""Virtual channels; units left out inherit (the clipboard both ways, nothing else)."""
 	connect_attempts: NotRequired[int | None]
 	"""Total connect attempts, the first included, which also bound the reconnects of a lost connection; absent inherits (5). Sessions saved before this read the `reconnect_attempts` they stored (0, which turned reconnecting off, reads as one attempt)."""
 	connect_timeout_secs: NotRequired[int | None]
@@ -1608,7 +1608,7 @@ class RdpSessionConfig(TypedDict):
 	proxy: NotRequired[ProxyChoice | None]
 	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	security: NotRequired[RdpSecurity | None]
-	"""How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2."""
+	"""How the session authenticates; absent inherits (NLA), as in sessions saved before RDP support."""
 
 class RdpSettings(TypedDict):
 	"""The resolved values of [`RdpOverrides`]."""
@@ -1629,11 +1629,11 @@ class RdpSettings(TypedDict):
 	"""Ask the user to allow or deny each redirected WebAuthn request. The prompt shows the site and the remote host; no answer in time denies. On by default; the admin policy can force it on."""
 
 class RdpSmartCardShare(TypedDict):
-	"""A local smart card reader redirected to an RDP server (7-11), by its PC/SC name."""
+	"""A local smart card reader redirected to an RDP server, by its PC/SC name."""
 
 	reader: str
 	sign_in_without_nla: NotRequired[bool]
-	"""7-12 fallback for smart card NLA (a no-go): turn NLA off for this session only so the card signs in at the server's own sign-in screen. Off by default and for sessions saved before 7-12; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`])."""
+	"""Fallback for smart card NLA (a no-go): turn NLA off for this session only so the card signs in at the server's own sign-in screen. Off by default and for sessions saved before smart card sign-in without NLA; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`])."""
 
 RdpSmartCardShareChoice: TypeAlias = Literal["off"] | RdpSmartCardShare
 
@@ -2007,11 +2007,11 @@ class SmartCardKeyChoice(TypedDict):
 # The SOCKS protocol version a [`ProxyRef::Socks`] hop speaks.
 SocksVersion: TypeAlias = Literal["v5", "v4", "v4a"]
 
-# SSH authentication method. Concrete auth modules (FIDO, Kerberos, PKCS#11, agent forwarding) are implemented in phase 5 (D9); this only selects which one a session uses.
+# SSH authentication method. Concrete auth modules (FIDO, Kerberos, PKCS#11, agent forwarding) are implemented in their own crates; this only selects which one a session uses.
 SshAuthMethod: TypeAlias = Literal["Password", "PublicKey", "Agent", "KeyboardInteractive"]
 
 class SshConfigProfile(TypedDict):
-	"""Ordered SSH algorithm preferences (KEX, host key, cipher, MAC, compression). Order matters - it is the negotiation preference list. Enforcement lands in 5-1/5-3; this only models the data. `allow_legacy` is the per-profile legacy-algorithm opt-in from `security.md` section 3: legacy algorithms are never enabled silently, only via this explicit, persistently-warned flag."""
+	"""Ordered SSH algorithm preferences (KEX, host key, cipher, MAC, compression). Order matters - it is the negotiation preference list. Enforcement lands in the SSH client and the algorithm profile; this only models the data. `allow_legacy` is the per-profile legacy-algorithm opt-in from `security.md` section 3: legacy algorithms are never enabled silently, only via this explicit, persistently-warned flag."""
 
 	allow_legacy: bool
 	ciphers: list[str]
@@ -2086,7 +2086,7 @@ class SshProtocolProfile(TypedDict):
 
 class SshSessionConfig(TypedDict):
 	algorithm_profile: NotRequired[str | None]
-	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`])."""
+	"""Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (the algorithm profile fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`])."""
 	auth_method: NotRequired[SshAuthMethod | None]
 	"""How the session signs in; absent inherits (public key)."""
 	connect_attempts: NotRequired[int | None]
@@ -2103,7 +2103,7 @@ class SshSessionConfig(TypedDict):
 	proxy: NotRequired[ProxyChoice | None]
 	"""The jump host or proxy the session connects through; absent inherits (direct)."""
 	transfer_mode: NotRequired[TransferMode | None]
-	"""File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed."""
+	"""File transfer protocol; absent inherits (SFTP), as in sessions saved before it existed."""
 	username: NotRequired[str | None]
 	"""The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none"."""
 
@@ -2274,7 +2274,7 @@ class TextPage(TypedDict):
 	truncated: bool
 	"""A limit stopped the page before the last row."""
 
-# Which protocol carries file transfers for an SSH session (5-12). An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP.
+# Which protocol carries file transfers for an SSH session. An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP.
 TransferMode: TypeAlias = Literal["Sftp", "Scp", "SftpWithScpFallback"]
 
 class UpdateProfileRequest(TypedDict):
@@ -2366,7 +2366,7 @@ class VaultRef(TypedDict):
 VncClipboard: TypeAlias = Literal["Off", "ToRemote", "FromRemote", "Both"]
 
 class VncDisplayOverrides(TypedDict):
-	"""VNC session settings as a session stores them (7-9); a unit left out inherits. The username is the session's own. Multi-monitor layout is 7-6's."""
+	"""VNC session settings as a session stores them; a unit left out inherits. The username is the session's own. Multi-monitor layout is VNC multi-monitor's."""
 
 	allow_plaintext_credentials: NotRequired[bool | None]
 	"""VeNCrypt Plain (no TLS) sends the password in cleartext; absent inherits (off)."""

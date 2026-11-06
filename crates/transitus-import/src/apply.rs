@@ -1,5 +1,5 @@
 //! The shared write path of every import. Each file write is atomic (temp file + rename,
-//! rotating backup) via 2-2 storage, and the import as a whole is all-or-nothing: every
+//! rotating backup) via the store layer storage, and the import as a whole is all-or-nothing: every
 //! write is journaled with its undo, and a failure rolls back the writes before it in
 //! reverse order. A process crash mid-import can leave some items written, but never a
 //! truncated or corrupt file.
@@ -81,7 +81,7 @@ impl<'a> ImportTarget<'a> {
         bundle: &ImportBundle,
     ) -> Result<(Vec<PreviewItem>, Vec<SettingChange>)> {
         bundle.validate()?;
-        // Same rule as 6-2's bar import: a hook nobody registered fails the import rather
+        // Same rule as the bar import: a hook nobody registered fails the import rather
         // than becoming a button that does nothing.
         for bar in &bundle.entities.button_bars {
             for button in &bar.buttons {

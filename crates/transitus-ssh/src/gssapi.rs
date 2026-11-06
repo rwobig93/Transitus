@@ -1,4 +1,4 @@
-//! Kerberos `gssapi-with-mic` (RFC 4462) authentication: a [`KerberosBackend`] for the 5-1
+//! Kerberos `gssapi-with-mic` (RFC 4462) authentication: a [`KerberosBackend`] for the SSH client
 //! auth registry (`AuthRegistry::register_gssapi`).
 //!
 //! # Design

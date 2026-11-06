@@ -125,7 +125,7 @@ impl Versioned for VaultFile {
 ///
 /// Auto-lock: the app calls [`Vault::touch`] on user activity and [`Vault::check_idle`]
 /// periodically, and calls [`Vault::lock`] directly from its OS suspend / screen-lock event
-/// handlers (phase 4); this crate does not hook OS events itself. Only `touch` and a
+/// handlers; this crate does not hook OS events itself. Only `touch` and a
 /// successful unlock reset the idle timer - vault operations do not, so automated credential
 /// fetches (scripts, reconnect loops) cannot keep an unattended vault unlocked.
 ///

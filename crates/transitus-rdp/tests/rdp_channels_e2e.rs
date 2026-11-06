@@ -1,4 +1,4 @@
-//! Live tests of the RDP virtual channels (7-4) against xrdp from `ci/rdp-xrdp.Dockerfile`, whose
+//! Live tests of the RDP virtual channels against xrdp from `ci/rdp-xrdp.Dockerfile`, whose
 //! X session probes the clipboard and any redirected drive (see the Dockerfile's `.xsession`).
 //!
 //! Ignored by default; `scripts/rdp-e2e.sh` runs them with the variables of `rdp_e2e.rs`
@@ -86,7 +86,7 @@ async fn wait_for(
     );
 }
 
-/// Acceptance (7-4): clipboard text goes to xrdp and comes back through the bridge within its
+/// Acceptance: clipboard text goes to xrdp and comes back through the bridge within its
 /// timeout. The server reads `to-server:<nonce>` (a paste there) and copies `echo:<nonce>`.
 #[tokio::test]
 #[ignore = "needs the RDP test servers (scripts/rdp-e2e.sh)"]
@@ -187,7 +187,7 @@ fn files_in(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Acceptance (7-4): xrdp sees the shared folder and nothing beside it; a link inside that
+/// Acceptance: xrdp sees the shared folder and nothing beside it; a link inside that
 /// points out of it is refused; the server can write (create, write, rename) inside it.
 #[tokio::test]
 #[ignore = "needs the RDP test servers with FUSE (scripts/rdp-e2e.sh)"]

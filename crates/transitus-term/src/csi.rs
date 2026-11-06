@@ -469,7 +469,7 @@ impl Performer {
     /// VTE does (`Terminal::REP` clamps to `column_count - cursor.col`; at a
     /// pending wrap that is one character, on the next line). xterm repeats
     /// any count across lines; the earlier cap of one screenful let eight
-    /// bytes cost rows x cols prints (12-1). ncurses only emits REP for runs
+    /// bytes cost rows x cols prints. ncurses only emits REP for runs
     /// within one line.
     fn repeat_last(&mut self, n: usize) {
         let Some(c) = self.last_char else {

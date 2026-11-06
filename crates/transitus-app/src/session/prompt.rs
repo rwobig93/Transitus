@@ -1,6 +1,6 @@
 //! Interactive prompts of the connect flow, as modal dialogs: authentication input (password,
-//! keyboard-interactive, key passphrase, PIN, security key touch; 5-1/5-13/5-14), first-seen
-//! host keys (TOFU) and changed host keys with the out-of-band override (5-2), the username
+//! keyboard-interactive, key passphrase, PIN, security key touch; the SSH client, FIDO and smart card auth), first-seen
+//! host keys (TOFU) and changed host keys with the out-of-band override, the username
 //! the session model does not store yet, and the FTPS server certificates FTP file sessions
 //! ask about ([`certificate`]).
 //!
@@ -32,7 +32,7 @@
 //! and store" and pressing it. On a changed host key focus starts on Close, Escape dismisses,
 //! Tab reaches Override and the fingerprint field (Shift+Tab from Close) has no Enter-to-submit,
 //! so replacing a stored key takes a deliberate press of the Override button (absent altogether
-//! under the 7-16 policy). The trusted X11 question works like the host key one: focus starts
+//! under the policy). The trusted X11 question works like the host key one: focus starts
 //! on "Do not forward", Escape denies, and allowing takes Tab to "Forward (trusted)" and a press.
 //! It is asked per connection, remembers nothing, and no answer (closed dialog, timeout) denies.
 //! An FTPS certificate question works like the RDP one: focus starts on Reject (Close for a
@@ -279,7 +279,7 @@ enum Pending {
         id: PromptId,
         request: Box<PromptRequest>,
         tab: Option<TabId>,
-        /// Typed answers (passwords, PINs); wiped when the prompt ends (12-4).
+        /// Typed answers (passwords, PINs); wiped when the prompt ends.
         answers: Vec<Zeroizing<String>>,
         reply: Reply<PromptResponse>,
     },
@@ -454,7 +454,7 @@ pub struct PromptQueue {
     /// Each prompt with the sequence number it arrived with.
     items: VecDeque<(u64, Pending)>,
     next_seq: u64,
-    /// Admin policy (7-16): a changed host key cannot be overridden.
+    /// Admin policy: a changed host key cannot be overridden.
     forbid_changed_update: bool,
 }
 
@@ -482,7 +482,7 @@ impl PromptQueue {
         self.items.is_empty()
     }
 
-    /// Applies the admin policy that forbids accepting a changed host key (7-16): the
+    /// Applies the admin policy that forbids accepting a changed host key: the
     /// changed-host-key dialog then offers Close only and never starts an override (the
     /// verifier refuses one too).
     pub fn set_forbid_changed_update(&mut self, forbid: bool) {
@@ -1028,7 +1028,7 @@ fn changed_view<'a>(
         content = content.push(text(strings::hostkey_known(&known.to_string())).size(12));
     }
     if forbidden {
-        // 7-16: no fingerprint entry and no override button, only the reason and Close.
+        // No fingerprint entry and no override button, only the reason and Close.
         return content
             .push(text(strings::CHANGED_IDENTITY_FORBIDDEN).size(13))
             .push(
@@ -1382,7 +1382,7 @@ mod tests {
         assert!(!printed.contains("hunter2"), "{printed}");
     }
 
-    /// 12-4: the typed answers are held in wiping types.
+    /// The typed answers are held in wiping types.
     #[test]
     fn typed_answers_are_held_in_zeroizing_buffers() {
         fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &[T]) {}
@@ -1402,7 +1402,7 @@ mod tests {
         assert_eq!(answers[0].as_str(), "hunter2");
     }
 
-    // ---- keyboard (12-42) ----
+    // ---- keyboard ----
 
     use iced::keyboard::key::Named;
     use transitus_ssh::verifier::HostKeyDecision;
@@ -1872,7 +1872,7 @@ mod tests {
         );
     }
 
-    // ---- trusted X11 (17-91) ----
+    // ---- trusted X11 ----
 
     fn x11_request() -> TrustedX11Request {
         TrustedX11Request {

@@ -2,7 +2,7 @@
 //!
 //! [`UpdateControl`] is the whole surface of [`UpdateService`] the GUI uses. The real service
 //! implements it by delegating; tests of the wiring use a recording fake, so nothing here needs
-//! a network, a thread or the file system. 15-7 (dialogs) and 15-8 (settings) reach the service
+//! a network, a thread or the file system. dialogs and settings reach the service
 //! only through [`Updates::control`](super::Updates::control), never around it: policy is
 //! enforced inside the service, not by what the UI offers.
 

@@ -6,7 +6,7 @@ use crate::model::id_type;
 
 id_type!(ButtonBarId, "Unique id of a [`ButtonBar`].");
 
-/// A single button: a label and what clicking it does (6-2). Strings are parsed when the bar
+/// A single button: a label and what clicking it does. Strings are parsed when the bar
 /// is saved or loaded, see [`crate::button_bar`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
@@ -93,7 +93,7 @@ pub struct ButtonBar {
 
 impl ButtonBar {
     /// Current schema version for [`ButtonBar`], consumed by storage
-    /// migrations (2-2). Version 2 (6-2) replaced a button's `action_template` string with a
+    /// migrations. Version 2 replaced a button's `action_template` string with a
     /// typed `action`; nothing wrote version 1 files.
     pub const SCHEMA_VERSION: u32 = 2;
 }

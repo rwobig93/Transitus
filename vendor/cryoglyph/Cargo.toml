@@ -1,12 +1,12 @@
 # Vendored cryoglyph 0.1.0 (crates.io, MIT OR Apache-2.0 OR Zlib, iced-rs), patched in via
-# `[patch.crates-io]` in the root Cargo.toml (14-2). Temporary: remove this directory and the
+# `[patch.crates-io]` in the root Cargo.toml. Temporary: remove this directory and the
 # patch entry once iced depends on a cryoglyph release that requires lru >= 0.18.2 (the iced
 # migration, or a cryoglyph 0.1.x release with the bump).
 #
 # Why: lru < 0.18.2 is affected by RUSTSEC-2026-0253 (LruCache::pop use-after-free when a key's
 # Drop panics). cryoglyph 0.1.0, the only lru user and the newest published release, requires
 # `lru = "0.16"`, and no 0.16.x contains the fix. A patch entry cannot change the semver line of
-# a dependency, so the fix goes into cryoglyph. iced_wgpu 0.14 (pinned, D24) needs cryoglyph 0.1.
+# a dependency, so the fix goes into cryoglyph. iced_wgpu 0.14 (pinned) needs cryoglyph 0.1.
 #
 # Changes against the published crate (everything else is the crates.io source as published;
 # src/, LICENSE-APACHE, LICENSE-MIT, LICENSE-ZLIB and README.md are verbatim):

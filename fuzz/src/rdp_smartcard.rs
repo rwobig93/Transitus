@@ -1,4 +1,4 @@
-//! The smart card IOCTL decoder of transitus-rdp (`channels/smartcard/decode.rs`, 5-8), compiled
+//! The smart card IOCTL decoder of transitus-rdp (`channels/smartcard/decode.rs`), compiled
 //! in by path with the two constants it takes from its parent module. The IronRDP wire crates
 //! (core, pdu, rdpdr) are the only dependencies it needs; the test
 //! `constants_match_transitus_rdp` keeps the copies below in step with transitus-rdp.

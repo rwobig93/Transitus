@@ -140,7 +140,7 @@ impl RpcErrorCode {
         }
     }
 
-    /// The shared kind reported with this code, so clients (and 8-7's `ScriptError`) branch on
+    /// The shared kind reported with this code, so clients (and the `ScriptError`) branch on
     /// one set of kinds whatever the transport.
     pub fn kind(self) -> ErrorKind {
         match self {

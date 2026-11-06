@@ -7,15 +7,15 @@
 //!   [`PasswordMethod`].
 //! - [`AuthRegistry`] - the per-session set of methods, signers and GSSAPI backends plus the
 //!   configurable [`AuthOrder`], which an [`OrderDecider`] may replace when authentication
-//!   starts. 5-10 (`register_gssapi`), 5-13 and 5-14 (`register_signer`)
+//!   starts. Kerberos support (`register_gssapi`), FIDO support and smart card auth (`register_signer`)
 //!   extend it from their own modules; nothing in this file's dispatch loop changes.
 //! - [`AuthNegotiator`] - the dispatch loop: runs the registry's plan in order, skips
 //!   methods the server did not offer, stops at the first success and reports which method
-//!   won ([`AuthSuccess`]) for the 5-11 status bar. Bounded by a budget that pauses while
+//!   won ([`AuthSuccess`]) for the status bar. Bounded by a budget that pauses while
 //!   the [`AuthPause`] is held (prompts, signer calls, app-side waits on the user).
 //! - [`AuthSession`] - the per-connection view an `AuthMethod` drives russh through.
 //!
-//! Default order (5-1 Steps, 3): `none` (discovers the offered methods) -> `publickey`
+//! Default order (the SSH client Steps, 3): `none` (discovers the offered methods) -> `publickey`
 //! (an assigned credential's key first, then agent keys, vault/file keys and other signer
 //! backends in registration order, then OpenSSH user certificates) -> `gssapi-with-mic` ->
 //! `keyboard-interactive` -> `password`.
@@ -113,7 +113,7 @@ impl FromStr for AuthMethodKind {
 }
 
 /// The order methods are attempted in; kinds absent from the order are never attempted.
-/// Configurable per session/profile (2-3 stores it as method names, see [`AuthOrder::parse`]).
+/// Configurable per session/profile (stores it as method names, see [`AuthOrder::parse`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthOrder(Vec<AuthMethodKind>);
 
@@ -242,7 +242,7 @@ pub enum AuthError {
     Credential(#[from] CredentialError),
     #[error(transparent)]
     Key(#[from] KeyError),
-    /// Failure reported by a GSSAPI backend (5-10).
+    /// Failure reported by a GSSAPI backend.
     #[error("gssapi: {0}")]
     Gssapi(String),
 }
@@ -884,7 +884,7 @@ pub struct GssapiTarget {
     pub username: String,
 }
 
-/// A `gssapi-with-mic` backend (Windows SSPI / Linux GSSAPI in 5-10).
+/// A `gssapi-with-mic` backend (Windows SSPI / Linux GSSAPI in Kerberos support).
 pub trait GssapiBackend: Send + Sync {
     /// Label for reports and the status bar.
     fn label(&self) -> String {

@@ -1,9 +1,9 @@
-//! `xtask package <kind>` (1-7).
+//! `xtask package <kind>`.
 //!
 //! `PackageCommand` only resolves the version and dispatches to the
 //! `PackageKind`-specific packager; every packager stages through the same
 //! [`layout::PackageLayout`] and finishes by writing `SHA256SUMS` next to
-//! whatever it produced (1-7 step 8), so the per-format modules only need
+//! whatever it produced, so the per-format modules only need
 //! to handle their own archive/installer assembly.
 //!
 //! Two checksum files come out of every run: the unified `SHA256SUMS` (local,
@@ -38,7 +38,7 @@ use std::path::PathBuf;
 pub struct PackageCommand {
     pub kind: PackageKind,
     pub version: Option<String>,
-    /// `--e2e-update-hooks`: a TEST package for the e2e update test (15-9), refused on tag
+    /// `--e2e-update-hooks`: a TEST package for the e2e update test, refused on tag
     /// pipelines; see [`hooks_guard`].
     pub e2e_update_hooks: bool,
 }

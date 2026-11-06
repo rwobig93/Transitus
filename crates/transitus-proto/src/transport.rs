@@ -12,7 +12,7 @@ use crate::attempts::{Attempt, AttemptSummary, Retrying};
 
 /// Address/target passed to [`Transport::connect`]: `host:port`, a serial
 /// device path, a URI, ... kept as an opaque string since parsing and
-/// validating a concrete target is protocol-specific (5-1, 5-8, 5-9).
+/// validating a concrete target is protocol-specific.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectTarget(pub String);
 

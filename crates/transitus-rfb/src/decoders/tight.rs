@@ -855,7 +855,7 @@ mod tests {
         assert_eq!(TightCompressionLevel::new(9).wire_value(), -247);
     }
 
-    /// The decoder before the 12-23 rewrite (per-pixel `tpixel_to_pixel`/`put`/`pack_rgb`
+    /// The decoder before the rewrite (per-pixel `tpixel_to_pixel`/`put`/`pack_rgb`
     /// conversion, a fresh buffer per inflate, a `Vec` per gradient row), kept verbatim as the
     /// byte-for-byte reference.
     mod reference {

@@ -1,4 +1,4 @@
-//! 7-1's protocol-neutral input ([`RemoteInputEvent`]) to RFB key and pointer messages.
+//! The protocol-neutral input ([`RemoteInputEvent`]) to RFB key and pointer messages.
 //!
 //! - **Keys** carry an X11 keysym: the typed character for character keys (so the server's own
 //!   layout does not matter), otherwise the key's meaning by PS/2 scancode. The scancode also

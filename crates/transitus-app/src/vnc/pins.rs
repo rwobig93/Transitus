@@ -1,5 +1,5 @@
 //! Pinned VNC server identities (VeNCrypt TLS certificates, RA2 keys) on disk: the persistent
-//! [`PinStore`] behind 7-8's trust decisions, like SSH's known_hosts.
+//! [`PinStore`] behind the trust decisions, like SSH's known_hosts.
 //!
 //! `<data dir>/vnc/known_servers`, its own directory (so its lock file does not contend with
 //! other stores), one pin per line: `host port kind fingerprint [display=<text>]`, with `kind`
@@ -9,8 +9,8 @@
 //! limited to 128 printable ASCII characters. Lines without it (older builds) stay valid, with
 //! the previous display unknown. A line with it is ignored by a build that predates it (the
 //! pin is then unknown there and asked again). Lines that do not parse are kept on rewrite and
-//! otherwise ignored; a changed identity replaces its pin only after the user accepted it
-//! (7-13). The file I/O (size cap, lock, atomic rewrite) is the shared [`PinFile`]; a file it
+//! otherwise ignored; a changed identity replaces its pin only after the user accepted it.
+//! The file I/O (size cap, lock, atomic rewrite) is the shared [`PinFile`]; a file it
 //! cannot read (larger than 1 MiB, unreadable) has no pins, and writes to it fail rather than
 //! replace it.
 

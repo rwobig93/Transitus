@@ -4,7 +4,7 @@
 //! license, `THIRD-PARTY-NOTICES`, the bundled Python runtime and the Python
 //! client package into a working directory before any format-specific
 //! assembly (zip/deb/msi/…) happens. Every packager consumes the same
-//! [`PackageLayout`] rather than re-implementing this staging step (1-7
+//! [`PackageLayout`] rather than re-implementing this staging step (packaging
 //! step 1).
 
 use super::hooks_guard::BuildFlavor;
@@ -19,7 +19,7 @@ use std::process::Command as Process;
 const RELEASE_VERSION_ENV: &str = "TRANSITUS_RELEASE_VERSION";
 
 /// The OS half of a package's `<os>-<arch>` naming component, and which
-/// binary/interpreter assets to stage (1-7 step 9's naming convention;
+/// binary/interpreter assets to stage (step 9's naming convention;
 /// `python-runtime`'s manifest keys on the same `windows`/`linux` labels).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetOs {
@@ -45,7 +45,7 @@ impl TargetOs {
 
 /// The empty marker file convention every portable packager uses to signal
 /// "portable mode" to the settings/policy code in
-/// plan 2-3 (settings and policy): a zero-byte file literally named
+/// (settings and policy): a zero-byte file literally named
 /// `portable` (no extension) at the archive root, next to the two binaries.
 /// Chosen over `portable.txt` so the marker cannot be mistaken for
 /// user-facing documentation. Written by both [`PackageLayout::write_portable_marker`]
@@ -77,7 +77,7 @@ impl PackageLayout {
 
     /// The release build of both binaries, stamped with `version` (the string used for artifact
     /// names, the WiX `Version` and the deb version) so the binaries report what they ship as.
-    /// An e2e hooks package (15-9) adds the hooks feature and nothing else.
+    /// An e2e hooks package adds the hooks feature and nothing else.
     fn build_command(version: &str, flavor: BuildFlavor) -> Process {
         let mut command = Process::new("cargo");
         command
@@ -106,7 +106,7 @@ impl PackageLayout {
     /// directories from colliding with each other.
     ///
     /// The staged binaries then pass [`BuildFlavor::check_binaries`]: a release package fails
-    /// when either carries the e2e update hook marker (15-9).
+    /// when either carries the e2e update hook marker.
     pub fn stage(
         kind_name: &str,
         version: &str,

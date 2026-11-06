@@ -20,9 +20,9 @@
 //!
 //! RFC 6143 core plus the rfbproto security types VeNCrypt (rustls),
 //! Tight, RealVNC RA2/RA2ne, Apple ARD and UltraVNC MS-Logon II, driven by
-//! [`security::SecurityNegotiator`] (7-8), and the decoders in
-//! [`decoders`] (7-7), and multi-head screen layouts (ExtendedDesktopSize,
-//! SetDesktopSize) in [`multimonitor`] (7-6). App/UI wiring is out of scope
+//! [`security::SecurityNegotiator`], and the decoders in
+//! [`decoders`], and multi-head screen layouts (ExtendedDesktopSize,
+//! SetDesktopSize) in [`multimonitor`]. App/UI wiring is out of scope
 //! here - see [`security::SecurityType`] and [`decoder::RfbDecoder`] for the
 //! extension points.
 //!

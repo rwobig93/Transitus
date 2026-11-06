@@ -70,7 +70,7 @@ pub struct SessionRequest {
     /// `AcceptEnv` allows; refusals are ignored (sent without want-reply).
     pub env: Vec<(String, String)>,
     pub command: SessionCommand,
-    /// X11 forwarding for this session (5-6); see [`SessionRequest::with_x11`].
+    /// X11 forwarding for this session; see [`SessionRequest::with_x11`].
     pub x11: Option<X11Forwarder>,
 }
 

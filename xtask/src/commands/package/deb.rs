@@ -1,4 +1,4 @@
-//! `DebPackager`: the Debian/Ubuntu `.deb` package (1-7 step 4).
+//! `DebPackager`: the Debian/Ubuntu `.deb` package.
 //!
 //! Metadata (control fields, assets) lives in
 //! `crates/transitus-app/Cargo.toml`'s `[package.metadata.deb]` - `cargo-deb`

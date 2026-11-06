@@ -1,4 +1,4 @@
-//! FIDO/U2F security key (`sk-*`) signing for SSH publickey authentication (5-13).
+//! FIDO/U2F security key (`sk-*`) signing for SSH publickey authentication.
 //!
 //! Wire format (OpenSSH `PROTOCOL.u2f`): an `sk-ssh-ed25519@openssh.com` or
 //! `sk-ecdsa-sha2-nistp256@openssh.com` key is a public key plus an *application* string
@@ -464,7 +464,7 @@ impl ResidentKey {
     }
 
     /// A vault entry holding the key's OpenSSH stub (no secret key material - signing still
-    /// needs the physical key), for import as a key reference (2-4). Reference it from a
+    /// needs the physical key), for import as a key reference. Reference it from a
     /// session through [`FidoKeySource::Vault`].
     pub fn to_vault_entry(&self) -> Result<EntryKind, FidoError> {
         let text = self.key.to_openssh()?;
@@ -714,7 +714,7 @@ struct LoadedSkKey {
 }
 
 /// The FIDO [`SshSigner`]: offers configured `sk-*` keys (plain keys, then certificates, per
-/// 5-1's ordering) and signs through a [`FidoAuthenticator`].
+/// The ordering) and signs through a [`FidoAuthenticator`].
 ///
 /// Signing flow per key: prompt for the PIN first when the key requires user verification
 /// (and the platform does not prompt itself), run the assertion while a

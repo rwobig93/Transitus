@@ -5,7 +5,7 @@ use crate::model::{id_type, session::SessionId};
 id_type!(BroadcastGroupId, "Unique id of a [`BroadcastGroup`].");
 
 /// A named group of sessions that receive broadcast input together,
-/// consumed by 6-1.
+/// consumed by the send panel.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BroadcastGroup {
     pub id: BroadcastGroupId,
@@ -16,7 +16,7 @@ pub struct BroadcastGroup {
 
 impl BroadcastGroup {
     /// Current schema version for [`BroadcastGroup`], consumed by storage
-    /// migrations (2-2).
+    /// migrations.
     pub const SCHEMA_VERSION: u32 = 1;
 }
 

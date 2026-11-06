@@ -1,5 +1,5 @@
 //! `transfer_names` target: file and directory names a hostile SFTP or SCP server lists, through
-//! `transitus_ssh::transfer::paths` (5-7, compiled in as [`crate::transfer::paths`]): every
+//! `transitus_ssh::transfer::paths` (compiled in as [`crate::transfer::paths`]): every
 //! name from a listing reaches a local path only through these functions, so a name that gets
 //! past them as anything but one plain file name is a path traversal.
 //!

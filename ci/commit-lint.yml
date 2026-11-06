@@ -1,10 +1,10 @@
 # Commit-lint pipeline: enforces this workspace's Conventional Commits header
-# format (`type(scope)!: subject`, D1: `!` is the only breaking-change signal honored - see
+# format (`type(scope)!: subject`, where `!` is the only breaking-change signal honored - see
 # `xtask/src/commands/commit_lint.rs`) on every commit of a merge request.
 #
 # Runs only on merge request pipelines (`.mr_job`, ci/quality.yml) - there is nothing to
-# range-lint on a push-to-default-branch or schedule pipeline, and D3 (Free-tier, no server-side
-# push rules) means this MR-pipeline job plus the local lefthook hook (`lefthook.yml`) are the
+# range-lint on a push-to-default-branch or schedule pipeline, and the Free tier has no server-side
+# push rules, so this MR-pipeline job plus the local lefthook hook (`lefthook.yml`) are the
 # only enforcement this project has. Squash on merge is off for this project, so the commits
 # linted here are the commits that land; the MR-title job for squash merges
 # (`commit-lint-title:linux`) never ran and was removed.

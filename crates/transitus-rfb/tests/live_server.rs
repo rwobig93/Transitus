@@ -1,5 +1,5 @@
-//! Live interop against a real VNC server (7-10's `ci/vnc-interop.yml` runs it per case): the
-//! session itself, and the screen layout and SetDesktopSize (7-6).
+//! Live interop against a real VNC server (the `ci/vnc-interop.yml` runs it per case): the
+//! session itself, and the screen layout and SetDesktopSize.
 //!
 //! Follows the contract in the header of `ci/vnc-interop.yml`: ignored by default, the name
 //! contains `vnc_e2e`, configured only through the environment, and it fails (never passes
@@ -581,7 +581,7 @@ fn answer(layouts: &[ExtendedDesktopSize]) -> Option<&ExtendedDesktopSize> {
         .find(|layout| layout.reason == LayoutReason::ThisClient)
 }
 
-/// 7-6: the server's screen layout (ExtendedDesktopSize) and a two-head SetDesktopSize with a
+/// The server's screen layout (ExtendedDesktopSize) and a two-head SetDesktopSize with a
 /// non-aligned second head, which a multi-head server (TigerVNC) must apply; the original
 /// layout is restored afterwards so the other cases see the expected size. Servers without
 /// ExtendedDesktopSize (only a client-inferred split is possible) or that refuse the request

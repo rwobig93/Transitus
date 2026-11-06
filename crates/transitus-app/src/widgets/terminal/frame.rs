@@ -7,7 +7,7 @@
 //! re-uploads exactly those byte ranges. A frame with no grid change is never rebuilt at all
 //! (see `Terminal::ensure_frame`), and a rebuilt-but-identical row uploads nothing.
 //!
-//! Highlight spans (3-4) and hyperlink ranges (3-2/3-3) are read here and composed into the
+//! Highlight spans and hyperlink ranges are read here and composed into the
 //! instances' colors and decoration flags; the grid's cells and interned attributes are only
 //! ever read.
 

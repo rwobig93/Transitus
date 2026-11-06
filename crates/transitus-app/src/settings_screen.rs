@@ -4580,7 +4580,7 @@ mod tests {
         assert!(!dir.path().join(settings::SETTINGS_FILE_NAME).exists());
     }
 
-    // ---- Updates section (15-8) ----
+    // ---- Updates section ----
 
     fn idle_info() -> UpdateInfo {
         UpdateInfo::new(
@@ -7825,7 +7825,7 @@ mod tests {
         }
     }
 
-    /// The keyboard traversal of the screen (12-59): Tab reaches the section list first, then
+    /// The keyboard traversal of the screen: Tab reaches the section list first, then
     /// every editable control of the selected section in visual order, and each answers its own
     /// keys. A control that is not focusable lowers the count and shifts every later position,
     /// so this fails for it.

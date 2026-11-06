@@ -25,7 +25,7 @@ pub struct Paths {
 
 impl Paths {
     /// A self-contained data directory laid out like a portable install's `data` folder
-    /// (2-1's `AppPaths`): settings in `config/`, logs in `logs/`. What `--data-dir` selects.
+    /// (the `AppPaths`): settings in `config/`, logs in `logs/`. What `--data-dir` selects.
     pub fn portable(dir: &Path) -> Self {
         Self {
             data: dir.to_owned(),

@@ -1,5 +1,5 @@
 //! `transitus-cli run-script`: runs Lua, JavaScript and Python scripts from a terminal, cron or
-//! Windows Task Scheduler (8-4). User guide: `docs/user/cli-reference.md`. `transitus-cli
+//! Windows Task Scheduler. User guide: `docs/user/cli-reference.md`. `transitus-cli
 //! forget-host` clears a server's stored SSH, RDP, FTPS or VNC identity, and `transitus-cli
 //! export` and `import` write and read the encrypted export file ([`ExportCommand`],
 //! [`ImportCommand`]). `transitus-cli vault unattended enable|disable|status` turns the opt-in
@@ -7,7 +7,7 @@
 //!
 //! # Where a script runs
 //!
-//! - A running Transitus (found at the per-user local API endpoint, 8-3): in-process engines
+//! - A running Transitus (found at the per-user local API endpoint): in-process engines
 //!   (Lua, JavaScript) run here, but every API call is forwarded to the GUI's own API over the
 //!   authenticated local API with the owner token from the OS keyring ([`remote`]). The GUI's
 //!   store, admin policy, events and live tabs serve the run, so its changes show at once and
@@ -44,7 +44,7 @@
 //! No secret is accepted on the command line or from the environment: `--arg` refuses names
 //! that look like credentials, the owner token is read from the keyring only after the server
 //! proved it runs as the current user, and Python children get a short-lived scoped token
-//! through an owner-only file (8-7). The log file holds script output and argument names,
+//! through an owner-only file. The log file holds script output and argument names,
 //! never argument values or tokens. The passphrase of an export file is the first line of
 //! standard input only, and `import` never imports credentials.
 //!

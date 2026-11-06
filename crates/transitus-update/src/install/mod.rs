@@ -64,7 +64,7 @@ pub use zip_appimage::{
 /// does every file [`UpdateInstaller`] writes into the download directory.
 const DOWNLOAD_NAME_PREFIX: &str = "transitus-";
 
-/// Install scope of an MSI install (D12/D13): per-user by default, per-machine on request.
+/// Install scope of an MSI install: per-user by default, per-machine on request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MsiScope {
     PerUser,
@@ -484,7 +484,7 @@ impl UpdateInstaller {
         let guard = RollbackGuard::new(checker.current_version().clone());
         Self {
             checker,
-            // The release keys, or the test key of an e2e hooks build (15-9).
+            // The release keys, or the test key of an e2e hooks build.
             keys: TrustedKeys::for_build(),
             guard,
             target,

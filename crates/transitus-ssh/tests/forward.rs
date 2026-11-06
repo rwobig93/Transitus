@@ -1,4 +1,4 @@
-//! Port forwarding (5-5) against the in-process russh server: local, remote and dynamic
+//! Port forwarding against the in-process russh server: local, remote and dynamic
 //! forwards end to end, remote-forward channel matching, bind policy and warnings, and teardown
 //! (removal, disconnect, server kill, manager drop) leaving no listener, task or channel behind.
 

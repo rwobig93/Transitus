@@ -1,6 +1,6 @@
 # Vendored iced_wgpu 0.14.0 (crates.io, MIT, iced-rs, git 3997291f), patched in via
-# `[patch.crates-io]` in the root Cargo.toml. Keep until the iced migration (iced stays on 0.14,
-# D24): remove this directory and the patch entry once the iced in use registers a device-lost
+# `[patch.crates-io]` in the root Cargo.toml. Keep until the iced migration (iced stays on 0.14):
+# remove this directory and the patch entry once the iced in use registers a device-lost
 # callback and no longer panics in `present` on a lost device (wgpu 27 `SurfaceTexture::present`
 # and its discard panic; wgpu#10821), together with vendor/iced_winit.
 #

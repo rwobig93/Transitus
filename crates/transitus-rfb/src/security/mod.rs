@@ -1,8 +1,8 @@
 //! Security-type negotiation framework.
 //!
 //! [`SecurityType`] is a small trait describing a negotiable RFB security type's identity,
-//! weak-auth classification and preference rank. 7-5 implemented `None` ([`NoneSecurity`]) and
-//! VNC Authentication ([`VncAuthSecurity`], DES challenge-response); 7-8 adds VeNCrypt
+//! weak-auth classification and preference rank. VNC authentication implemented `None` ([`NoneSecurity`]) and
+//! VNC Authentication ([`VncAuthSecurity`], DES challenge-response); VNC trust adds VeNCrypt
 //! ([`VencryptSecurity`], rustls), Tight ([`TightSecurity`]), RealVNC RA2/RA2ne
 //! ([`Ra2Security`]), Apple ARD ([`ArdSecurity`]) and UltraVNC MS-Logon II
 //! ([`MsLogonIiSecurity`]), all registered by
@@ -10,7 +10,7 @@
 //!
 //! [`SecurityNegotiator`] drives every type's exchange (upgrading the stream to TLS or the
 //! RA2 AES-EAX layer where the type requires it) and reports [`NegotiatedSecurity`] with its
-//! [`Classification`] for 7-9's unencrypted-connection warning. Server identities (TLS
+//! [`Classification`] for the unencrypted-connection warning. Server identities (TLS
 //! certificates, RA2 keys) go through [`ServerTrust`]: OS store, pin, prompt - never a silent
 //! accept.
 

@@ -350,7 +350,7 @@ async fn a_changed_certificate_that_is_not_accepted_closes_and_keeps_the_old_pin
     }
 }
 
-/// TLSNone / TLSVnc / TLSPlain: 7-5's None and VNC auth and the Plain credentials run inside
+/// TLSNone / TLSVnc / TLSPlain: the None and VNC auth and the Plain credentials run inside
 /// the tunnel (the server reads them from the TLS stream and nothing leaks on the raw wire),
 /// then SecurityResult and ServerInit flow over TLS through `into_client`.
 #[tokio::test]

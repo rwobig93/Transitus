@@ -85,17 +85,17 @@
 //! toolbar and status bar (Settings, Workspace, Profile editors, Reconnect, Disconnect, SFTP)
 //! are in `chrome_keys`.
 
-// 6-2: the button bar panel.
+// The button bar panel.
 pub mod button_bar_panel;
 pub mod button_gate;
 pub mod dock;
 pub mod session_tree;
 // The Open SFTP tab of the Extensibility drawer.
 pub mod sftp_launcher;
-// 5-7: the per-session SFTP browser and transfer queue.
+// The per-session SFTP browser and transfer queue.
 pub mod sftp_panel;
 pub mod state;
-// 6-1: the multi-session send panel.
+// The multi-session send panel.
 pub mod command_panel;
 // The tabs the send panel and button bars write to.
 #[cfg(test)]

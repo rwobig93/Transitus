@@ -13,7 +13,7 @@
 //! server has sent its `Caps` message, and otherwise callers keep using
 //! plain cut text ([`crate::client::RfbClient::send_cut_text`]).
 //!
-//! Security posture (matches 7-1's `ClipboardBridge`): this module only
+//! Security posture (matches the `ClipboardBridge`): this module only
 //! parses and builds messages. It never answers a `Request` or forwards
 //! local clipboard content by itself, inflated data is capped at
 //! [`MAX_EXTENDED_CLIPBOARD_LEN`] to defeat zlib bombs, and the
@@ -45,7 +45,7 @@ const ACTION_PROVIDE: u32 = 1 << 28;
 const ACTION_MASK: u32 =
     ACTION_CAPS | ACTION_REQUEST | ACTION_PEEK | ACTION_NOTIFY | ACTION_PROVIDE;
 /// The flags a `Caps` message sends: every action, so whoever sends `Caps` must answer
-/// `Request` and `Peek` and handle `Notify`/`Provide` (7-9's session does).
+/// `Request` and `Peek` and handle `Notify`/`Provide` (the session does).
 const CAPS_ACCEPTED_ACTIONS: u32 = ACTION_MASK;
 
 /// Advertises Extended Clipboard support in `SetEncodings`.
@@ -260,7 +260,7 @@ impl ExtendedClipboardMessage {
                     .collect();
                 // rfbproto: with `caps` set, the other bits are the formats *and actions* the
                 // sender accepts. Without the action bits a conforming server believes we take
-                // no notify/provide and falls back to Latin-1 cut text (7-9 interop finding).
+                // no notify/provide and falls back to Latin-1 cut text (the VNC session layer interop finding).
                 (formats.bits() | CAPS_ACCEPTED_ACTIONS, body)
             }
             Self::Request(formats) => (formats.bits() | ACTION_REQUEST, Vec::new()),

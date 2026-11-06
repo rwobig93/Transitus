@@ -12,7 +12,7 @@ use crate::api::{Api, ApiError, CallOrigin, CancelToken, NoParams, Request, RunK
 pub type BackendFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ApiError>> + 'a>>;
 
 /// Where an in-process script's API calls go: the [`Api`] of this process (the GUI, a headless
-/// CLI run), or the API of another process, such as a running GUI the CLI (8-4) forwards a run
+/// CLI run), or the API of another process, such as a running GUI the CLI forwards a run
 /// to over the local JSON-RPC API. The capabilities, limits and cancellation stay with the
 /// script host either way.
 pub trait ApiBackend: Send + Sync {

@@ -1,4 +1,4 @@
-//! RDP client core on IronRDP (7-2): [`RdpSession`] connects, authenticates and keeps a
+//! RDP client core on IronRDP: [`RdpSession`] connects, authenticates and keeps a
 //! session's desktop in a `transitus_display::SharedFramebuffer`, following the contract in
 //! `transitus_display`'s crate docs.
 //!
@@ -12,7 +12,7 @@
 //! - **NLA.** [`RdpSecurity::Nla`] (the default) offers only CredSSP, so a server without NLA
 //!   fails instead of downgrading; [`RdpSecurity::TlsOnly`] is the per-session opt-out, which
 //!   the UI must flag for the whole session. CredSSP uses NTLM, or Kerberos when sspi finds a
-//!   KDC for the user's realm ([`kdc`]). Smart card NLA is not supported (7-12 no-go); a session
+//!   KDC for the user's realm ([`kdc`]). Smart card NLA is not supported (smart card sign-in without NLA no-go); a session
 //!   whose redirected reader has [`SmartCardShare::sign_in_without_nla`] connects TLS only,
 //!   without auto-logon or password, for that session alone ([`RdpConfig::security_in_use`]).
 //! - **Credentials** arrive per connection in [`Credentials`] (the password is a
@@ -34,15 +34,15 @@
 //!   and uncompressed surfaces itself; not offered. Bulk compression is off: the connector cannot
 //!   decompress the Share Data PDUs of a Deactivate-Reactivate sequence.
 //! - Resize and desktop scale: `ironrdp-displaycontrol` monitor layouts ([`display`]);
-//!   multi-monitor layouts and what IronRDP lacks for them in [`multimonitor`] (7-3).
-//! - Virtual channels (7-4, [`channels`]): clipboard text (`ironrdp-cliprdr`) and one shared
+//!   multi-monitor layouts and what IronRDP lacks for them in [`multimonitor`].
+//! - Virtual channels ([`channels`]): clipboard text (`ironrdp-cliprdr`) and one shared
 //!   folder (`ironrdp-rdpdr`, our own confined backend), both off by default; no audio output.
-//!   One local smart card reader over RDPDR (7-11), off by default, replayed on local PC/SC.
+//!   One local smart card reader over RDPDR, off by default, replayed on local PC/SC.
 //!   WebAuthn requests (MS-RDPEWA) behind a request guard, a site filter and an Allow prompt.
 //!
 //! # Tunnels
 //!
-//! A [`Dialer`] may open any byte stream, so an SSH jump chain (5-4 `TunnelStream`, wrapped
+//! A [`Dialer`] may open any byte stream, so an SSH jump chain (proxy chaining `TunnelStream`, wrapped
 //! with [`sync_stream`]) carries RDP unchanged; TLS and CredSSP still target the RDP host. A
 //! [`Dialer::routed`] route also carries a server redirection to another host (an RD Connection
 //! Broker's session host): the target is checked like any server, see [`session`]. An RD Gateway

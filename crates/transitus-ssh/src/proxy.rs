@@ -84,7 +84,7 @@ impl fmt::Display for ProxyProtocol {
     }
 }
 
-/// The protocol the app-wide proxy (2-3) speaks: HTTP CONNECT, or the SOCKS version it names.
+/// The protocol the app-wide proxy speaks: HTTP CONNECT, or the SOCKS version it names.
 impl From<&ProxyConfig> for ProxyProtocol {
     fn from(config: &ProxyConfig) -> Self {
         match config.kind {

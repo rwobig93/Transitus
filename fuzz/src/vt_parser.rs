@@ -33,7 +33,7 @@ const MAX_RESIZES: usize = 64;
 
 /// Scrollback bytes the interleaved resizes may re-wrap per input. A width change re-wraps
 /// all history, and a few bytes can fill it (DECALN plus `CSI 65535 S` on a 1x4096 window
-/// pushes 4096 cells per 11 bytes; before 12-1 REP pushed a screenful per 8 bytes), so 64
+/// pushes 4096 cells per 11 bytes; before the parser fix REP pushed a screenful per 8 bytes), so 64
 /// resizes of a full default scrollback (32 MiB) ran past the 10 s timeout. Resizes are
 /// user-driven in the app, where reflow is chunked; the bound keeps the fuzzer on parser
 /// work. Inputs still run to the end, only without further resizes.

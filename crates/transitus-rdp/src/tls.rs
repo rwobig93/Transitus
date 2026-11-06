@@ -166,7 +166,7 @@ pub struct CertificateTrust {
     os: Option<Arc<rustls_platform_verifier::Verifier>>,
     pins: Arc<dyn PinStore>,
     accepted: Mutex<HashSet<(String, Fingerprint)>>,
-    /// Admin policy (7-16): a changed certificate is never accepted, whatever the user answers.
+    /// Admin policy: a changed certificate is never accepted, whatever the user answers.
     forbid_changed_update: AtomicBool,
 }
 
@@ -211,7 +211,7 @@ impl CertificateTrust {
         }
     }
 
-    /// Applies the admin policy that forbids accepting a changed certificate (7-16): every
+    /// Applies the admin policy that forbids accepting a changed certificate: every
     /// decision except the rejection it already is fails closed for a
     /// [`TrustProblem::Changed`] certificate, and the old pin is kept. Unknown certificates
     /// are unaffected.
@@ -231,7 +231,7 @@ impl CertificateTrust {
 
     /// Applies the user's decision about `certificate`.
     ///
-    /// A *changed* certificate (7-15) is only trusted by [`TrustDecision::AcceptAndRemember`],
+    /// A *changed* certificate is only trusted by [`TrustDecision::AcceptAndRemember`],
     /// which replaces the pin; there is no accept-once for it (the store and the user's
     /// decision would diverge), so [`TrustDecision::AcceptOnce`] counts as a rejection. If
     /// the replacement cannot be written, the decision still holds for this session
@@ -248,7 +248,7 @@ impl CertificateTrust {
             TrustDecision::AcceptOnce if changed => {
                 Err(RdpError::CertificateRejected(certificate.role))
             }
-            // 7-16: the policy overrides an update; the old pin stays.
+            // The policy overrides an update; the old pin stays.
             TrustDecision::AcceptAndRemember if changed && self.forbid_changed_update() => {
                 Err(RdpError::CertificateRejected(certificate.role))
             }

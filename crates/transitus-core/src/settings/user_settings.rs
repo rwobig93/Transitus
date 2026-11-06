@@ -55,7 +55,7 @@ fn lenient_theme<'de, D: serde::Deserializer<'de>>(
 }
 
 /// Whether the app shell opens to a single central workspace or a
-/// session-list-first layout (consumed by 4-7).
+/// session-list-first layout (consumed by window handling).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WindowMode {
     #[default]
@@ -247,7 +247,7 @@ impl<'de> Deserialize<'de> for Weekdays {
 
 /// A daily wall-clock window (inclusive start, exclusive end) on chosen weekdays, used to
 /// restrict automatic update installs to an off-hours period (consumed by
-/// 10-1/10-2). `24:00` is out of range; an `Auto` update mode with an
+/// the update client). `24:00` is out of range; an `Auto` update mode with an
 /// all-day window uses `start == end == 00:00`. A window that runs over midnight
 /// belongs to the weekday it starts on. A file without `days` means every day.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,8 +315,8 @@ impl TimeWindow {
     }
 }
 
-/// Update delivery mode (consumed by 10-1/10-2). `Auto` restricts installs
-/// to `install_window`; enforcement itself is 10-2's concern.
+/// Update delivery mode (consumed by the update client). `Auto` restricts installs
+/// to `install_window`; enforcement itself is the concern.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode")]
 pub enum UpdateMode {
@@ -327,7 +327,7 @@ pub enum UpdateMode {
     },
 }
 
-/// OSC 52 clipboard-write gating policy (consumed by 3-3's escape-sequence
+/// OSC 52 clipboard-write gating policy (consumed by the escape-sequence
 /// gating). Default `Allow`: a deliberate human decision overriding the
 /// write-gated, fail-closed `Deny`/`Prompt` default `docs/dev/security-model.md`
 /// (Terminal escape sequences) recommends. OSC 52 *read* is out of scope entirely (always
@@ -342,7 +342,7 @@ pub enum Osc52Policy {
     Allow,
 }
 
-/// Diagnostic log verbosity (consumed by 2-5's `LogHandle::set_level`; see
+/// Diagnostic log verbosity (consumed by the `LogHandle::set_level`; see
 /// [`LogLevel::to_tracing_level`]). A dedicated enum rather than
 /// `tracing::Level` directly, so it derives `Serialize`/`Deserialize`
 /// without depending on `tracing`'s own (de)serialization support.
@@ -376,9 +376,9 @@ pub enum ProxyKind {
 }
 
 /// A standalone proxy the app connects through by default. Distinct from
-/// [`crate::model::ProxyRef`] (2-1), which is a per-session proxy hop that
+/// [`crate::model::ProxyRef`], which is a per-session proxy hop that
 /// may also chain through another session; this is the single app-wide
-/// default. `credential` is an opaque reference into the vault (2-4) -
+/// default. `credential` is an opaque reference into the vault -
 /// never resolved or stored here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxyConfig {
@@ -412,7 +412,7 @@ impl ProxyConfig {
     }
 }
 
-/// The app's default outbound proxy behavior (consumed by 5-4/9-x
+/// The app's default outbound proxy behavior (consumed by proxy chaining/9-x
 /// proxy-aware transports).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProxyMode {
@@ -502,7 +502,7 @@ pub struct UserSettings {
     #[serde(default = "default_connect_confirm_above")]
     pub connect_confirm_above: u32,
     pub update_mode: UpdateMode,
-    /// Whether the app looks for updates by itself, on a schedule (15-8); on by default. A manual
+    /// Whether the app looks for updates by itself, on a schedule; on by default. A manual
     /// "Check now" does not depend on it. An admin policy `updates_enabled` value wins and locks it
     /// (see [`crate::settings::EffectiveSettings::background_checks`]). A file written before this
     /// setting existed loads as on.
@@ -536,12 +536,12 @@ pub struct UserSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_log_name_format: Option<String>,
     pub osc52_policy: Osc52Policy,
-    /// Whether the local automation JSON-RPC API (8-3) runs at all: on by default (decision D7,
+    /// Whether the local automation JSON-RPC API runs at all: on by default (
     /// it is local-only and token-protected), and an admin policy can force it off.
     pub local_api_enabled: bool,
     pub proxy: ProxyMode,
     pub log_level: LogLevel,
-    /// Override path to a PKCS#11 module for smart-card auth (2-7). `None`
+    /// Override path to a PKCS#11 module for smart-card auth. `None`
     /// means auto-discovery of the platform's default module.
     pub pkcs11_module_path: Option<PathBuf>,
     /// The script library folder, an absolute path; `None` keeps `<data dir>/scripts`. Only the
@@ -662,7 +662,7 @@ mod idle_minutes {
 
 impl UserSettings {
     /// Current schema version for [`UserSettings`], consumed by storage
-    /// migrations (2-2).
+    /// migrations.
     pub const SCHEMA_VERSION: u32 = 1;
 
     /// The default of [`UserSettings::tooltip_delay_ms`].
@@ -757,7 +757,7 @@ mod tests {
         assert_eq!(UserSettings::default().osc52_policy, Osc52Policy::Allow);
     }
 
-    /// Decision D7: the local API is on unless the user or an admin policy turns it off.
+    /// The local API is on unless the user or an admin policy turns it off.
     #[test]
     fn local_api_is_enabled_by_default() {
         assert!(UserSettings::default().local_api_enabled);
@@ -1002,13 +1002,13 @@ mod tests {
         );
     }
 
-    /// 15-8: background update checks are on by default.
+    /// Background update checks are on by default.
     #[test]
     fn update_checks_are_on_by_default() {
         assert!(UserSettings::default().update_checks);
     }
 
-    /// 15-8: a settings file written before `update_checks` existed still loads, with checks on,
+    /// A settings file written before `update_checks` existed still loads, with checks on,
     /// and keeps its other values; an explicit `false` is kept.
     #[test]
     fn a_settings_file_without_update_checks_loads_with_checks_on() {
@@ -1905,7 +1905,7 @@ mod tests {
     }
 
     /// Acceptance criterion: `UserSettings` persists and reloads through
-    /// 2-2's `SingletonStore` with every field round-tripping correctly.
+    /// The `SingletonStore` with every field round-tripping correctly.
     #[test]
     fn persists_and_reloads_through_the_singleton_store() {
         let dir = tempfile::tempdir().expect("tempdir");

@@ -1,7 +1,7 @@
 //! Stages the Python packages scripts import, next to the bundled interpreter as
 //! `python-client/` (`PythonConfig::installed` in crates/transitus-script: next to the
-//! binaries, or in `lib/transitus/` for the deb and the AppImage), where 8-7's Python runner
-//! puts it on `sys.path`: 8-5's `transitus` client (`examples/python/transitus/`) and the
+//! binaries, or in `lib/transitus/` for the deb and the AppImage), where the Python runner
+//! puts it on `sys.path`: the `transitus` client (`examples/python/transitus/`) and the
 //! built-in scripts' `transitus_sysadmin` helper (`builtin-scripts/lib/transitus_sysadmin/`,
 //! without its test fakes). Pure Python and MIT like the rest of Transitus, so neither needs a
 //! THIRD-PARTY-NOTICES entry.

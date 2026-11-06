@@ -1058,7 +1058,7 @@ fn a_user_install_downloads_applies_and_then_checks_only_report() {
     service.shutdown();
 }
 
-/// 15-5: a swap-on-restart install leaves the marker the new version counts its starts against.
+/// A swap-on-restart install leaves the marker the new version counts its starts against.
 #[test]
 fn an_applied_portable_update_leaves_the_pending_start_marker() {
     use crate::health::{PendingStart, SwapLayout};

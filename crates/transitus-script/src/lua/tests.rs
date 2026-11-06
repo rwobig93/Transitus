@@ -441,7 +441,7 @@ fn a_filesystem_grant_does_not_reach_outside_by_relative_paths() {
     }
 }
 
-/// The statement calling API method `method` with `params`, for the 12-2 gating cases.
+/// The statement calling API method `method` with `params`, for the gating cases.
 fn lua_call(method: &str, params: &serde_json::Value) -> String {
     if params.is_null() {
         format!("transitus.{method}()\n")

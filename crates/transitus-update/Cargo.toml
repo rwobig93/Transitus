@@ -8,7 +8,7 @@ repository.workspace = true
 [lints]
 workspace = true
 
-# 15-9: test-only hooks for the end-to-end update test between two real builds (15-10):
+# Test-only hooks for the end-to-end update test between two real builds:
 # `ReleaseSource::from_e2e_env` (a loopback-only plain-http release server, never proxied),
 # `TrustedKeys::from_e2e_env` (one test key that REPLACES the release keys), the test signer
 # (`test_sign`) and the mock server (`test_server`). Never in a release package: `xtask package`
@@ -17,7 +17,7 @@ workspace = true
 [features]
 e2e-test-hooks = ["dep:base64", "dep:blake2", "dep:ed25519-dalek"]
 
-# 15-10: the loopback GitLab release server of the end-to-end update test (scripts/update-e2e/).
+# The loopback GitLab release server of the end-to-end update test (scripts/update-e2e/).
 # A test tool: it only builds with the feature above and is never part of a package.
 [[bin]]
 name = "update-e2e-server"
@@ -57,7 +57,7 @@ blake2 = "0.11.0"
 ed25519-dalek = "3.0.0"
 tempfile = "3.27.0"
 
-# 15-5 (relaunch.rs, rollback_prompt.rs): `Win32_Security` and `Win32_System_Threading` for the
+# (relaunch.rs, rollback_prompt.rs): `Win32_Security` and `Win32_System_Threading` for the
 # token elevation query and the detached `CreateProcessW`, `Win32_System_RemoteDesktop` and
 # `Win32_System_StationsAndDesktops` for the "is there an interactive desktop" check before the
 # rollback question. The `windows` crate is only for the COM call that hands an unelevated

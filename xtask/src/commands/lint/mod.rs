@@ -1,4 +1,4 @@
-//! `xtask lint`: enforces `[workspace.metadata.transitus].dev-only-features` (2-8), checks that
+//! `xtask lint`: enforces `[workspace.metadata.transitus].dev-only-features`, checks that
 //! the Rust toolchain pins agree, checks the RDP credential logging audit record, checks the
 //! documentation links, then runs clippy with warnings denied.
 

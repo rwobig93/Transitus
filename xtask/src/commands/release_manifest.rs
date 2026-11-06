@@ -8,7 +8,7 @@
 //! - `SHA256SUMS` - the canonical, merged `sha256sum -c` file covering every
 //!   release asset, sorted by file name.
 //! - `release-manifest.json` - the document the `sign-manifest` job signs with
-//!   minisign and the update client (10-1/10-2) verifies. It carries the
+//!   minisign and the update client verifies. It carries the
 //!   version (for rollback protection: the client refuses a manifest whose
 //!   version is lower than or equal to the installed one) and every asset's
 //!   name, kind, platform, size and SHA-256.

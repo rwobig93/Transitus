@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::api::{ApiError, ErrorKind};
 
-/// The oldest Python the client package (8-5) supports: its stubs use `typing.Self` and
+/// The oldest Python the client package supports: its stubs use `typing.Self` and
 /// `typing.NotRequired`.
 pub const MIN_VERSION: (u32, u32) = (3, 11);
 
@@ -42,7 +42,7 @@ impl InterpreterSource {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PythonConfig {
     pub interpreter: InterpreterSource,
-    /// The directory holding the `transitus` package directory (8-5), put first on `sys.path`.
+    /// The directory holding the `transitus` package directory, put first on `sys.path`.
     pub client_dir: PathBuf,
 }
 
@@ -52,7 +52,7 @@ impl PythonConfig {
     /// The client package's directory, next to [`PythonConfig::RUNTIME_DIR`].
     pub const CLIENT_DIR: &'static str = "python-client";
 
-    /// The installed layout, found from the directory of the running binary (2-1's
+    /// The installed layout, found from the directory of the running binary (the paths layer's
     /// `AppPaths` start from the same place): the runtime next to the binary (Windows installer,
     /// portable zip, tarball) or in `../lib/transitus` (deb, AppImage). Nothing is checked
     /// here; a missing interpreter fails the run with a clear error instead.

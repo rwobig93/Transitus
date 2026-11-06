@@ -1,7 +1,7 @@
 //! Keepalive scheduling for a [`Transport`](crate::transport::Transport):
 //! protocol-native keepalive (an injected hook - SSH's
 //! `keepalive@openssh.com` request, Telnet's NOP, ... - the actual payload
-//! construction is protocol-specific and out of scope here, 5-1/5-8), TCP
+//! construction is protocol-specific and out of scope here), TCP
 //! keepalive (a socket-option helper applied once at connect time, not
 //! scheduled), and a custom string/key-sequence sent after an idle
 //! threshold, via the same write path used for user input.
@@ -333,7 +333,7 @@ mod tests {
         }
     }
 
-    /// 12-25: an idle session costs the scheduler task one wakeup per configured interval and
+    /// An idle session costs the scheduler task one wakeup per configured interval and
     /// nothing in between (no ticking, no polling of the activity tracker). Fifty idle sessions
     /// then add up to well under two wakeups per second. Fails if the loops are changed to
     /// poll, if a shorter timer is added, or if a hook fires more often than configured.

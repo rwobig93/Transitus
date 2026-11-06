@@ -1,4 +1,4 @@
-//! `transitus --check-for-updates [--json]` (15-9): one update check for admins and scripts, in
+//! `transitus --check-for-updates [--json]`: one update check for admins and scripts, in
 //! every build. It runs before the GUI and before the data directories are prepared, like
 //! `--run-script`.
 //!

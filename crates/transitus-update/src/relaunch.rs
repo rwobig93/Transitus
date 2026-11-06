@@ -1,4 +1,4 @@
-//! Bringing Transitus back after an update, never with more rights than the user's own (15-5).
+//! Bringing Transitus back after an update, never with more rights than the user's own.
 //!
 //! Every relaunch - into the new version, into the restored one after a rollback, after an MSI
 //! install - goes through [`Relauncher::spawn_unelevated`]:
@@ -594,7 +594,7 @@ pub(crate) fn remember_layout(layout: Option<SwapLayout>) {
     let _ = LAYOUT_AT_START.set(layout);
 }
 
-/// "Restart now" for the running process after `RestartRequired` (15-6): the real platform,
+/// "Restart now" for the running process after `RestartRequired`: the real platform,
 /// [`NativePrompt`] and this process's arguments. Blocks (see [`SupervisedRestart::run`]); call
 /// it after the windows are closed, then exit.
 pub fn restart_into_new(paths: &AppPaths) -> RestartOutcome {

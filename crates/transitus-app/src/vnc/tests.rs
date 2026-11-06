@@ -1,4 +1,4 @@
-//! VNC sessions end to end: a real 5-4 jump chain (the in-process SSH server) to an in-process
+//! VNC sessions end to end: a real jump chain (the in-process SSH server) to an in-process
 //! RFB server, the vault credential, the tab state and its standing warnings, and teardown when
 //! the tab closes.
 
@@ -665,7 +665,7 @@ async fn open_focus_tab(
     (vnc, tab, closed, hub)
 }
 
-/// 7-14: a VNC tab is a generic remote display tab, so it gets the focus handling RDP tabs
+/// A VNC tab is a generic remote display tab, so it gets the focus handling RDP tabs
 /// have. A tab that loses the keyboard mid-chord releases what the server holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_vnc_tab_that_loses_focus_mid_chord_releases_the_held_keys() {
@@ -733,7 +733,7 @@ async fn a_vnc_tab_that_loses_focus_mid_chord_releases_the_held_keys() {
     }
 }
 
-/// 7-14: a clicked VNC display takes the keyboard, so a terminal in another tile no longer
+/// A clicked VNC display takes the keyboard, so a terminal in another tile no longer
 /// receives the keys; moving back to the terminal takes it from the display.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_focused_vnc_display_claims_the_keyboard_from_a_terminal_in_another_tile() {
@@ -788,7 +788,7 @@ async fn a_focused_vnc_display_claims_the_keyboard_from_a_terminal_in_another_ti
     );
 }
 
-/// 7-6: an RFB server (security None) whose 32x16 desktop has pixels encoding their position,
+/// An RFB server (security None) whose 32x16 desktop has pixels encoding their position,
 /// painted once for every connection; the pointer positions the clients send arrive on the
 /// receiver.
 async fn position_server() -> (SocketAddr, mpsc::UnboundedReceiver<(u16, u16)>) {
@@ -941,7 +941,7 @@ async fn serve_positions(
     }
 }
 
-/// 7-6 and 7-17 in process: a connected tab split into inferred screens gets one monitor window
+/// And VNC monitor windows in process: a connected tab split into inferred screens gets one monitor window
 /// per screen (the second without a monitor, only one is enumerated) showing exactly its part of
 /// the desktop, a pointer in the second window reaches the server in desktop coordinates, and
 /// the windows closing or Span ends the split.

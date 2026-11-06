@@ -1,8 +1,8 @@
 //! Domain model: sessions, folders, profiles, button bars, broadcast
 //! groups, and the generic profile resolver shared between them.
 //!
-//! This module defines pure data - no storage I/O (2-2), no settings/policy
-//! (2-3), no vault contents (2-4), no transport (2-6).
+//! This module defines pure data - no storage I/O, no settings/policy,
+//! no vault contents, no transport.
 
 mod accent;
 mod broadcast_group;

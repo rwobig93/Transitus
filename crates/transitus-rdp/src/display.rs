@@ -94,7 +94,7 @@ impl ResizeNegotiator {
         }
     }
 
-    /// Keeps `initial` for good: widget requests are ignored (7-3 monitor windows have the
+    /// Keeps `initial` for good: widget requests are ignored (RDP multi-monitor monitor windows have the
     /// size of their monitors; the monitor layout is sent separately).
     #[must_use]
     pub fn fixed(mut self) -> Self {

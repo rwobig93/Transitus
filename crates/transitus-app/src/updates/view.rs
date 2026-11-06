@@ -1,4 +1,4 @@
-//! What the update UI says, as plain values (15-7): the status line indicator, the plain-text
+//! What the update UI says, as plain values: the status line indicator, the plain-text
 //! release notes and the short sentence for each kind of failure.
 //!
 //! Everything here is derived from the service's [`UpdateStatus`] and holds no state, so each

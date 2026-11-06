@@ -31,7 +31,7 @@ pub trait CredentialProvider: Send + Sync {
     ) -> BoxFuture<'_, Result<EntryKind, CredentialError>>;
 }
 
-/// [`CredentialProvider`] over the application's [`Vault`] (2-4). Each lookup decrypts
+/// [`CredentialProvider`] over the application's [`Vault`]. Each lookup decrypts
 /// exactly one entry; a locked vault is reported as [`CredentialError::Locked`] rather than
 /// prompting here, since unlocking is the vault UI's job.
 #[derive(Clone)]

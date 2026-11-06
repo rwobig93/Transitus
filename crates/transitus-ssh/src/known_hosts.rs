@@ -1163,7 +1163,7 @@ mod tests {
         assert_eq!(file.malformed_lines_for(&name("host", 22)), vec![1, 3, 8]);
     }
 
-    /// Found by the `ssh_known_hosts` fuzz target (12-3): the key parser quotes the algorithm
+    /// Found by the `ssh_known_hosts` fuzz target: the key parser quotes the algorithm
     /// name spelled in the blob (here `ssh-ed2551` plus a backspace), and an unknown marker is
     /// shown as written, so both put file bytes into the issue text.
     #[test]

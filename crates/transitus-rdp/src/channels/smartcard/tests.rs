@@ -347,7 +347,7 @@ fn verify(pin: &[u8]) -> Vec<u8> {
     apdu
 }
 
-/// Acceptance (7-11): a card in the selected reader is found, connected, and a PIN the server
+/// Acceptance: a card in the selected reader is found, connected, and a PIN the server
 /// sends in a VERIFY APDU inside a transaction reaches it; a wrong one is refused by the card.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_remote_pin_prompt_reaches_the_redirected_card() {
@@ -436,7 +436,7 @@ async fn the_remote_pin_prompt_reaches_the_redirected_card() {
     );
 }
 
-/// Acceptance (7-11): with two local readers only the selected one is visible to the server.
+/// Acceptance: with two local readers only the selected one is visible to the server.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_selected_reader_is_redirected() {
     let mut h = Harness::new();
@@ -699,7 +699,7 @@ fn reader_lists_follow_the_character_set_of_the_call() {
     assert!(names(&encoded(ScardIoCtlCode::ListReadersW)).starts_with(b"A\0B\0\0\0\0\0"));
 }
 
-// ---- 7-12: smart card sign-in without NLA ----
+// ---- Smart card sign-in without NLA ----
 
 /// Every tracing event of this test process, at every level and on every thread (card workers
 /// run on threads of their own).
@@ -734,7 +734,7 @@ fn capture_logs() -> bool {
     })
 }
 
-/// Acceptance (7-12): with smart card sign-in the PIN is typed into the server's sign-in
+/// Acceptance: with smart card sign-in the PIN is typed into the server's sign-in
 /// screen and reaches the card as a VERIFY APDU through this redirection; neither the right
 /// nor a wrong PIN appears in the log at TRACE, in any form.
 #[tokio::test(flavor = "multi_thread")]
@@ -794,7 +794,7 @@ async fn the_sign_in_pin_never_reaches_the_log() {
     }
 }
 
-/// 7-12: the sign-in flag belongs to the share it was set on and shows in `Debug`.
+/// The sign-in flag belongs to the share it was set on and shows in `Debug`.
 #[test]
 fn sign_in_without_nla_is_set_on_one_share_only() {
     let host: Arc<dyn CardHost> = Arc::new(NoService);

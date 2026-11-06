@@ -1,4 +1,4 @@
-//! Tab and Shift+Tab focus traversal (plan item 12-40).
+//! Tab and Shift+Tab focus traversal.
 //!
 //! iced 0.14 ships the `focus_next` and `focus_previous` operations but nothing triggers them:
 //! `text_input` ignores Tab. [`FocusKeys`] maps the Tab key to a [`FocusMove`], and

@@ -1,15 +1,15 @@
 //! The SFTP drawer: the [`FileBrowser`] of a connected SSH session, docked as a bottom-slot panel.
 //! One panel per session; what the browser does is described in `file_browser`.
 //!
-//! # For the connect flow (5-11)
+//! # For the connect flow
 //!
 //! The panel does not exist until a session has connected. Once the SSH connection is
-//! authenticated, 5-11:
+//! authenticated, the session layer:
 //!
 //! 1. opens SFTP on it: `let sftp = Arc::new(SftpSession::open(&client).await?)`;
 //! 2. creates the session's queue and points it at SFTP:
 //!    `let queue = TransferQueue::current(); sftp.register_transfers(&queue);` (the SCP client,
-//!    5-12, registers itself on the same queue for [`TransferProtocol::Scp`]);
+//!    SCP support, registers itself on the same queue for [`TransferProtocol::Scp`]);
 //! 3. calls `App::open_sftp_for_session(OpenSpec { key, session_name, remote: sftp, queue,
 //!    local_start: None })`, which registers a `PanelHost` with the id
 //!    [`SftpKey::panel_id`] in the bottom slot, opens it as the bottom drawer and starts loading
@@ -55,7 +55,7 @@ const PANEL_ID_PREFIX: &str = "sftp:";
 pub const SFTP_SIZE_KEY: &str = "sftp";
 
 /// Identifies one connected session's panel. Any string that is unique per connection and stays
-/// the same while it lives (the tab or connection id 5-11 uses).
+/// the same while it lives (the tab or connection id the session layer uses).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SftpKey(String);
 
@@ -361,7 +361,7 @@ impl SftpHost {
     }
 
     /// How many sessions have a transfer queued, running or stopping (the update service counts
-    /// them as activity, 15-6).
+    /// them as activity).
     pub fn transfers_in_progress(&self, panels: &Panels<app::Message>) -> usize {
         self.open(panels)
             .filter(|browser| browser.has_unfinished_transfers())

@@ -1,5 +1,5 @@
 //! Who may call the local API: the per-install bearer token (the owner, every scope), short-lived
-//! scoped tokens issued for script runners such as the Python runner (8-7), and the
+//! scoped tokens issued for script runners such as the Python runner, and the
 //! per-connection rate limit.
 
 use std::collections::HashMap;
@@ -225,7 +225,7 @@ impl BearerToken {
         Ok(token)
     }
 
-    /// The stored token, if a valid one exists; how a client such as the CLI (8-4) finds it.
+    /// The stored token, if a valid one exists; how a client such as the CLI finds it.
     pub fn load(store: &dyn TokenStore) -> Result<Option<Self>, AuthError> {
         let Some(stored) = store.load()? else {
             return Ok(None);
@@ -427,7 +427,7 @@ struct Grant {
 }
 
 /// Checks presented tokens (in constant time) and issues and revokes scoped tokens. Shared by
-/// the server and whoever issues tokens in process (the 8-7 runner). A scoped token stands for
+/// the server and whoever issues tokens in process (the runner). A scoped token stands for
 /// one run: when it is revoked, or found expired, the run's typed secrets are forgotten.
 pub struct Authenticator {
     owner: BearerToken,

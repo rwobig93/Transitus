@@ -1074,7 +1074,7 @@ fn a_quick_rdp_connect_and_an_inheriting_session_follow_the_default_profile() {
     assert_eq!(label_of(&windows, saved_tab).0, "rdp://win.example");
 }
 
-// ---- 7-12: smart card sign-in without NLA ----
+// ---- Smart card sign-in without NLA ----
 
 /// A saved session on a closed local port (the connection fails fast) redirecting a reader,
 /// signing in with it when `sign_in` is set.
@@ -1139,7 +1139,7 @@ fn start_saved(
     tab
 }
 
-/// Acceptance (7-12): a session with smart card sign-in connects without NLA and without a
+/// Acceptance: a session with smart card sign-in connects without NLA and without a
 /// password, shows the standing warnings in every state, and changes no other session; under
 /// the admin policy the same session keeps NLA and asks for its password.
 #[test]
@@ -1356,7 +1356,7 @@ fn a_tls_only_session_is_not_started_while_the_policy_forbids_it() {
     );
 }
 
-/// 12-49: the status bar says whether the display holds the keyboard once the session is up
+/// The status bar says whether the display holds the keyboard once the session is up
 /// and the display is the tab body, and says nothing before that.
 #[test]
 fn the_status_bar_shows_whether_the_display_holds_the_keyboard_while_connected() {
@@ -1869,7 +1869,7 @@ fn a_paste_chord_reads_the_clipboard_and_never_holds_without_the_keyboard() {
     );
 }
 
-// ---- 18-6: the tab body ----
+// ---- The tab body ----
 
 /// `target` on a closed local port, so a started session fails fast and offline.
 fn local(target: RdpTarget) -> RdpTarget {

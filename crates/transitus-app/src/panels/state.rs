@@ -2,7 +2,7 @@
 //! An open overlay, the bottom drawer included, is transient and not saved.
 //!
 //! [`PanelLayout`] is plain data with no iced types, so [`super::dock::Dock`] can own and test
-//! the behaviour around it. [`LayoutStore`] saves it through 2-2's [`SingletonStore`] (atomic
+//! the behaviour around it. [`LayoutStore`] saves it through the [`SingletonStore`] (atomic
 //! write, rotating backups, cross-process lock) and never fails startup: a missing, corrupt or
 //! unreadable file yields the defaults plus a notice for the caller to report.
 //!

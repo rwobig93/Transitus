@@ -1,4 +1,4 @@
-//! The keyboard contract every modal dialog shares (plan item 12-42): [`ModalKeys`] wraps a
+//! The keyboard contract every modal dialog shares: [`ModalKeys`] wraps a
 //! dialog's content so Escape cancels it and Enter runs its default action.
 //!
 //! # The two keys

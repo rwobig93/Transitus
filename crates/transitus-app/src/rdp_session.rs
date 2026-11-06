@@ -1,4 +1,4 @@
-//! RDP sessions (7-2): one remote display tab per session, connected by `transitus_rdp`.
+//! RDP sessions: one remote display tab per session, connected by `transitus_rdp`.
 //!
 //! # Lifecycle of an RDP tab
 //!
@@ -25,21 +25,21 @@
 //! they ask for the password even when the vault has one. Automatic reconnects ask nothing: a
 //! saved session is read again before each and stops them when an edit needs the user
 //! ([`retry`]). Sessions with a proxy or
-//! jump host, and sessions behind an app-wide custom proxy, connect through the 5-4 chain
+//! jump host, and sessions behind an app-wide custom proxy, connect through the chain
 //! (`RdpTarget::dialer`): the certificate pins, NLA and Kerberos still name the RDP host, not
 //! the tunnel, and a session whose chain cannot be opened never falls back to a direct
 //! connection. A session with an RD Gateway reaches the server through it ([`gateway`]):
 //! never together with a chain, never directly, with the gateway's own certificate pins
-//! (`<data>/rdp/gateway-certificates`) and account. The clipboard (7-4, [`channels`]) is
+//! (`<data>/rdp/gateway-certificates`) and account. The clipboard ([`channels`]) is
 //! shared both ways unless the session or the admin policy (or the RD Gateway) turns it off;
 //! the shared folder is off unless the session turns it on and the policy allows it, and is a
-//! standing warning. Smart card sign-in (7-12, [`channels`])
+//! standing warning. Smart card sign-in ([`channels`])
 //! turns NLA off for that session alone, asks for and sends no password, and adds its own
 //! standing warning. A credential the session inherits from a protocol profile is used (the
 //! certificate is checked before CredSSP or the logon), named in the certificate question, and
 //! keeps its user name out of the routing cookie sent before the TLS handshake.
 //!
-//! # Multi-monitor (7-3)
+//! # Multi-monitor
 //!
 //! The account dialog also asks where the desktop goes ([`monitor_picker`]): the tab, or full
 //! screen on all or some local monitors (`crate::monitors`), optionally spanned as one remote
@@ -493,13 +493,13 @@ pub enum Message {
     Bar(TabId, BarAction),
     /// A button of the tab body ([`RdpTab`]).
     Tab(TabId, TabAction),
-    /// The server's clipboard text arrived (or its transfer failed or timed out, 7-4).
+    /// The server's clipboard text arrived (or its transfer failed or timed out).
     ClipboardReceived {
         tab: TabId,
         generation: u64,
         result: Result<String, ClipboardError>,
     },
-    /// The local clipboard, read to offer it to the server (7-4); `paste` is the paste hold it
+    /// The local clipboard, read to offer it to the server; `paste` is the paste hold it
     /// was read for.
     LocalClipboard {
         tab: TabId,
@@ -507,7 +507,7 @@ pub enum Message {
         text: Option<String>,
         paste: Option<u64>,
     },
-    /// An offer of local clipboard text ended (7-4).
+    /// An offer of local clipboard text ended.
     ClipboardSent {
         tab: TabId,
         generation: u64,
@@ -613,13 +613,13 @@ struct Entry {
     redirected: Option<String>,
     /// The latest reason the server or the connection gave.
     reason: Option<String>,
-    /// 7-3: the monitors the desktop is shown on instead of the tab, and their windows while
+    /// The monitors the desktop is shown on instead of the tab, and their windows while
     /// open.
     monitors: Option<MonitorSetup>,
     group: Option<MonitorGroup>,
     /// The KLID announced to the server and given to the displays' input mappers.
     keyboard_layout: u32,
-    /// Clipboard and shared folder (7-4), set when the session starts.
+    /// Clipboard and shared folder, set when the session starts.
     channels: TabChannels,
     /// The ceremony in progress and the sites the administrator's list refused.
     webauthn: WebAuthnStatus,
@@ -670,13 +670,13 @@ pub struct RdpSessions {
     usernames: HashMap<String, String>,
     /// RD Gateway user names entered this run, by tab key.
     gateway_usernames: HashMap<String, String>,
-    /// 7-3: the monitor choice made this run that differs from the session's saved one, by tab
+    /// The monitor choice made this run that differs from the session's saved one, by tab
     /// key.
     monitor_choices: HashMap<String, RdpMonitorChoice>,
     /// Lists the local monitors (the platform's; tests replace it).
     monitor_source: fn() -> Vec<Monitor>,
     tracker: Option<LiveTracker>,
-    /// The channels the admin policy allows (7-4), as of the latest connect.
+    /// The channels the admin policy allows, as of the latest connect.
     gate: RdpChannelGate,
     /// The proxy settings as of the latest connect, to read a saved session again on reconnect.
     proxy: ProxyMode,
@@ -733,7 +733,7 @@ impl Default for RdpSessions {
 impl RdpSessions {
     /// Connects for real: saved sessions and certificate pins in `data_dir` (the RD Gateways'
     /// apart from the servers'), passwords from `vault` when unlocked.
-    /// `forbid_changed_identity_update` is the admin policy of 7-16: the trust layer refuses a
+    /// `forbid_changed_identity_update` is the admin policy: the trust layer refuses a
     /// changed certificate and the prompt offers no update.
     pub fn open_system(
         &mut self,
@@ -758,7 +758,7 @@ impl RdpSessions {
         self.vault = vault;
     }
 
-    /// Applies the admin policy of 7-16 to the certificates decided and the prompts shown from now
+    /// Applies the admin policy to the certificates decided and the prompts shown from now
     /// on; the pins and certificates accepted so far stay.
     pub fn set_forbid_changed_update(&mut self, forbid: bool) {
         for trust in self.trust.iter().chain(&self.gateway_trust) {
@@ -839,7 +839,7 @@ impl RdpSessions {
         self.entries.contains_key(&tab)
     }
 
-    /// The tab's connection state (8-2's automation host reports it).
+    /// The tab's connection state (the automation host reports it).
     pub fn state(&self, tab: TabId) -> Option<&ConnectionState> {
         self.entries.get(&tab).map(|entry| entry.connection.state())
     }
@@ -954,7 +954,7 @@ impl RdpSessions {
         }
     }
 
-    /// The channel settings the session of `key` resolves to now (7-4); the defaults (the
+    /// The channel settings the session of `key` resolves to now; the defaults (the
     /// clipboard both ways, nothing else) when it is gone.
     fn channel_settings(&self, key: &RdpKey) -> RdpChannelSettings {
         self.resolved_settings(key)
@@ -1024,7 +1024,7 @@ impl RdpSessions {
                 .notice(strings::RDP_TLS_ONLY_FORBIDDEN.to_owned());
             return Effects::task(focus_input());
         }
-        // 7-12: a session signing in with its smart card sends no password.
+        // A session signing in with its smart card sends no password.
         let card_sign_in = self
             .gate
             .signs_in_with_card(&self.channel_settings(&target.key));
@@ -1162,7 +1162,7 @@ impl RdpSessions {
         } = request;
         let key = target.key.to_string();
         let password = if card_sign_in {
-            // 7-12: the card signs in at the server's screen; no password is looked up or sent.
+            // The card signs in at the server's screen; no password is looked up or sent.
             Secret::new(String::new())
         } else {
             match password.or_else(|| self.vault_password(target.credential)) {
@@ -1214,7 +1214,7 @@ impl RdpSessions {
                 .set_keyboard_layout(Some(KeyboardLayout(keyboard_layout)));
         }
         let previous = self.entries.remove(&tab);
-        // 7-3: the previous session's monitor windows go with it.
+        // The previous session's monitor windows go with it.
         if let Some(group) = previous.as_ref().and_then(|entry| entry.group) {
             window_task = Task::batch([window_task, windows.close_monitor_windows(group)]);
         }
@@ -1253,7 +1253,7 @@ impl RdpSessions {
         }
     }
 
-    /// Starts the waiting session of `tab`: into the tab's display, or (7-3) into one
+    /// Starts the waiting session of `tab`: into the tab's display, or into one
     /// framebuffer per monitor, opening the monitor windows.
     fn start(&mut self, tab: TabId, windows: &mut WindowModes) -> Effects {
         let effects = self.launch(tab, windows);
@@ -1440,7 +1440,7 @@ impl RdpSessions {
         }
     }
 
-    /// The monitor windows of `group` closed (7-3): their session ends; the tab stays.
+    /// The monitor windows of `group` closed: their session ends; the tab stays.
     pub fn monitor_groups_closed(&mut self, groups: &[MonitorGroup]) {
         let tabs: Vec<TabId> = self
             .entries
@@ -1462,7 +1462,7 @@ impl RdpSessions {
         }
     }
 
-    /// Closes the monitor windows of `tab`'s session, if it has any open (7-3).
+    /// Closes the monitor windows of `tab`'s session, if it has any open.
     fn close_monitor_windows(
         &mut self,
         tab: TabId,
@@ -1895,7 +1895,7 @@ impl RdpSessions {
                     entry.channels.release(entry.session.as_ref());
                 }
                 entry.sync_chrome(tab);
-                // 7-3: an ended session takes its monitor windows with it.
+                // An ended session takes its monitor windows with it.
                 if entry.connection.state().is_disconnected() {
                     return Effects {
                         task: Task::none(),
@@ -2077,7 +2077,7 @@ impl RdpSessions {
                 let Some(session) = &entry.session else {
                     return Effects::none();
                 };
-                // A click into the display offers what was copied elsewhere meanwhile (7-4).
+                // A click into the display offers what was copied elsewhere meanwhile.
                 let click = entry.channels.wants_local(&input);
                 let admitted = entry.channels.admit(input);
                 if !admitted.send.is_empty() {
@@ -2100,7 +2100,7 @@ impl RdpSessions {
             remote_display::Event::Resize(request) => {
                 let changed = entry.note_request(request);
                 if entry.monitors.is_some() {
-                    // 7-3: the monitor layout is fixed; the tab's size is kept for later.
+                    // The monitor layout is fixed; the tab's size is kept for later.
                     Effects::none()
                 } else if let Some(session) = &entry.session {
                     if changed {
@@ -2246,7 +2246,7 @@ fn is_shown(windows: &WindowModes, tab: TabId) -> bool {
         .is_some_and(|workspace| workspace.visible_tabs().any(|shown| shown.id() == tab))
 }
 
-/// Runs `apply` on the tab's display and every display of its monitor windows (7-3).
+/// Runs `apply` on the tab's display and every display of its monitor windows.
 fn for_each_display(
     windows: &mut WindowModes,
     tab: TabId,
@@ -2419,7 +2419,7 @@ impl Entry {
     }
 
     /// The security the session connects with: its own choice, or TLS only while it signs in
-    /// with its smart card (7-12).
+    /// with its smart card.
     fn security(&self) -> RdpSecurity {
         if self.channels.signs_in_with_card() {
             RdpSecurity::TlsOnly
@@ -2428,7 +2428,7 @@ impl Entry {
         }
     }
 
-    /// The keyboard cue of the status bar (12-49): whether `display` holds the keyboard, shown
+    /// The keyboard cue of the status bar: whether `display` holds the keyboard, shown
     /// while the session is up and the drawn desktop is the tab body (not on its monitor
     /// windows).
     fn keyboard_cue(&self, display: Option<&RemoteDisplay>) -> Option<bool> {

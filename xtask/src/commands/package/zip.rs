@@ -1,4 +1,4 @@
-//! `ZipPackager`: the Windows portable zip (1-7 step 3).
+//! `ZipPackager`: the Windows portable zip.
 
 use super::hooks_guard::BuildFlavor;
 use super::layout::{PackageLayout, TargetOs};

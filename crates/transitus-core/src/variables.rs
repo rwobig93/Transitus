@@ -1,4 +1,4 @@
-//! Variable substitution for button bar strings (6-2).
+//! Variable substitution for button bar strings.
 //!
 //! A [`Variable`] is parsed once, when a button's string is saved (see
 //! [`crate::button_bar::EscapedString`]); at send time a [`VariableResolver`] turns the parsed
@@ -225,8 +225,8 @@ impl SessionContext {
 /// string is asked once.
 ///
 /// Answers are typed by the user and may be passwords, so `Debug` lists only the labels,
-/// each with [`REDACTED`] in place of its value (11-1). The values are wiped when dropped
-/// (12-4).
+/// each with [`REDACTED`] in place of its value. The values are wiped when dropped
+///.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct PromptAnswers {
     answers: HashMap<String, Zeroizing<String>>,
@@ -365,7 +365,7 @@ impl fmt::Debug for ResolvedString {
 }
 
 /// One piece of a resolved string before the secrets are filled in. The bytes may hold a
-/// prompted answer, so they are wiped when dropped (12-4).
+/// prompted answer, so they are wiped when dropped.
 enum Part {
     Plain {
         wire: Zeroizing<Vec<u8>>,
@@ -442,7 +442,7 @@ impl VariableResolver<'_> {
         }
         // Fetch the vault values before the output buffer exists, then size it exactly: a
         // growing `Vec` would leave unwiped copies of the secret behind in its old allocations
-        // (12-4).
+        //.
         let mut fetched = Vec::new();
         for part in &parts {
             if let Part::Vault(credential, field) = part {
@@ -689,7 +689,7 @@ mod tests {
         assert!(!debug.contains("topsecret"), "debug output: {debug}");
     }
 
-    /// 12-4: the answers are held in wiping types (a plain `String` here stops compiling).
+    /// The answers are held in wiping types (a plain `String` here stops compiling).
     #[test]
     fn prompt_answers_are_held_in_zeroizing_buffers() {
         fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}

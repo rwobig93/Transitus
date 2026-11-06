@@ -1,4 +1,4 @@
-//! End-to-end runs of real Python scripts using the 8-5 client against a real `RpcServer` over
+//! End-to-end runs of real Python scripts using the client against a real `RpcServer` over
 //! the fake host. They need a Python 3.11+: `TRANSITUS_PYTHON`, else `py -3` (Windows),
 //! `python3` or `python` on `PATH`. Without one they print a loud SKIPPED line and pass, unless
 //! `TRANSITUS_REQUIRE_PYTHON` is set, which makes them fail instead.
@@ -62,7 +62,7 @@ fn find_python() -> Option<PathBuf> {
         .map(|interpreter| interpreter.executable().to_owned())
 }
 
-/// The 8-5 client package in this repository.
+/// The client package in this repository.
 fn client_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/python")
 }

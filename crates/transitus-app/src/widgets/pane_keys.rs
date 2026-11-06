@@ -1,4 +1,4 @@
-//! The keyboard side of a file pane (plan item 12-47): a focusable region around a pane's list
+//! The keyboard side of a file pane: a focusable region around a pane's list
 //! that turns keys into [`PaneCommand`]s.
 //!
 //! iced's `scrollable` and `mouse_area` take no keyboard focus, so the file rows could only be

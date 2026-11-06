@@ -9,7 +9,7 @@
 //! a full upload instead. A frame without changes writes nothing.
 //!
 //! One renderer consumes a framebuffer's dirty region: showing the same framebuffer in two
-//! windows at once would starve one of them, which is why per-monitor displays (7-3/7-6) each
+//! windows at once would starve one of them, which is why per-monitor displays each
 //! own a framebuffer.
 //!
 //! # Sharpness

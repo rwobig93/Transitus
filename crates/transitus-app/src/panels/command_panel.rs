@@ -1,4 +1,4 @@
-//! The command panel (6-1): one input box that sends a line, or raw keys, to several sessions.
+//! The command panel: one input box that sends a line, or raw keys, to several sessions.
 //!
 //! What a send reaches is decided by [`transitus_core::broadcast`] (target resolution, byte
 //! encoding, history, preferences); this file is the panel around it. The panel does not know the

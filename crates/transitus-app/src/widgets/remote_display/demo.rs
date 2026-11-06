@@ -1,4 +1,4 @@
-//! A loopback "remote" for the remote display widget until RDP/VNC sessions exist (7-2/7-9).
+//! A loopback "remote" for the remote display widget until RDP/VNC sessions exist.
 //!
 //! Development aid only, never a product feature: with `TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1` in
 //! a debug build, a bottom panel shows a fake remote that behaves like an ideal server. It

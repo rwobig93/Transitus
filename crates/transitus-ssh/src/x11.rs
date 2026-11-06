@@ -39,7 +39,7 @@
 //! Anything that stops forwarding from working (no local server, unreachable server, untrusted
 //! mode unsupported, refusal by the remote sshd) is reported as an [`SshWarning`] on the event
 //! stream and never fails the session. The forwarder implements [`InboundChannels`], so a
-//! caller that also wants remote port forwards (5-5) routes `InboundChannelKind::X11` to it
+//! caller that also wants remote port forwards routes `InboundChannelKind::X11` to it
 //! from its own composite handler.
 //!
 //! # Lifetime and reconnects

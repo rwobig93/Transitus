@@ -5,9 +5,9 @@
 
 #![allow(dead_code)]
 
-// 5-7: the in-memory SFTP server behind `Behavior::sftp`.
+// The in-memory SFTP server behind `Behavior::sftp`.
 pub mod sftp_server;
-// 5-12: the legacy SCP server behind `Behavior::scp`.
+// The legacy SCP server behind `Behavior::scp`.
 pub mod scp_server;
 
 use std::collections::{HashMap, VecDeque};
@@ -44,7 +44,7 @@ pub fn ed25519_key() -> PrivateKey {
 /// An Ed25519 key whose seed does not start with 0x00. ssh-key 0.7.0-rc.11 decodes PuTTY's
 /// Ed25519 private string as an `mpint`, so a seed of `00 <0x80..>` (about 1 in 512 keys,
 /// also for real puttygen output) fails with `MpintEncoding` - an upstream bug tracked in the
-/// 5-1 report; avoided here so the tests are deterministic.
+/// Report; avoided here so the tests are deterministic.
 pub fn ed25519_key_for_ppk() -> PrivateKey {
     loop {
         let key = ed25519_key();
@@ -139,13 +139,13 @@ pub struct Behavior {
     /// refused.
     pub forwarding: bool,
     /// Refuse `direct-tcpip` channels with `AdministrativelyProhibited` (they are relayed to
-    /// the requested target otherwise, as jump chains (5-4) and local forwards (5-5) need).
+    /// the requested target otherwise, as jump chains and local forwards need).
     pub refuse_direct_tcpip: bool,
     /// Answer `x11-req` with failure (like `X11Forwarding no`).
     pub refuse_x11: bool,
-    /// Serve the `sftp` subsystem over these files (5-7); refused when `None`.
+    /// Serve the `sftp` subsystem over these files; refused when `None`.
     pub sftp: Option<sftp_server::SftpFiles>,
-    /// Answer `exec` requests for `scp -t`/`scp -f` from this server (5-12); such commands get
+    /// Answer `exec` requests for `scp -t`/`scp -f` from this server; such commands get
     /// exit status 127 when `None`, like any unknown command.
     pub scp: Option<scp_server::ScpServer>,
     /// Answer every `exec` request with failure (a forced command or a device without exec
@@ -666,7 +666,7 @@ impl russh::server::Handler for FixtureHandler {
         Ok(())
     }
 
-    /// Serves the `sftp` subsystem from `Behavior::sftp` (5-7); anything else is refused.
+    /// Serves the `sftp` subsystem from `Behavior::sftp`; anything else is refused.
     async fn subsystem_request(
         &mut self,
         channel: ChannelId,
@@ -700,7 +700,7 @@ impl russh::server::Handler for FixtureHandler {
     }
 
     /// Relays `direct-tcpip` channels to a real TCP connection, like `sshd` does for jump
-    /// hosts (5-4); an unreachable target is refused with `ConnectFailed`.
+    /// hosts; an unreachable target is refused with `ConnectFailed`.
     async fn channel_open_direct_tcpip(
         &mut self,
         channel: Channel<Msg>,

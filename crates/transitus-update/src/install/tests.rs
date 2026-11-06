@@ -1645,7 +1645,7 @@ fn archives_with_escaping_paths_links_or_reserved_names_are_refused() {
     ));
 }
 
-// ---- resumable download, progress, cancel, pre-flight and cleanup (15-2) --------------------
+// ---- resumable download, progress, cancel, pre-flight and cleanup --------------------
 
 /// Incompressible bytes (a fixed LCG), so packages stay large inside a zip.
 fn noise(len: usize) -> Vec<u8> {

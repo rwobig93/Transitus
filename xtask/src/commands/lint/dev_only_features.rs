@@ -1,7 +1,6 @@
-//! Enforces `[workspace.metadata.transitus].dev-only-features` (2-8): `crate/feature`
+//! Enforces `[workspace.metadata.transitus].dev-only-features`: `crate/feature`
 //! pairs that Cargo has no native way to restrict to `[dev-dependencies]`. `transitus-vault/test-util`
-//! exposes the vault's test-only keyring KEK constructors (2-4 review finding 7, human
-//! decision N15) - a production dependency enabling it would bypass the sealed KEK sources.
+//! exposes the vault's test-only keyring KEK constructors - a production dependency enabling it would bypass the sealed KEK sources.
 //! `transitus-app/screenshots` adds the GUI capture hook (`xtask screenshots`); no other crate
 //! may depend on the app with it, and `xtask package` and the release builds never pass it.
 //!

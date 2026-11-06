@@ -5,7 +5,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The empty marker file convention fixed by 1-7's `ZipPackager`
+/// The empty marker file convention fixed by the `ZipPackager`
 /// (`xtask/src/commands/package/zip.rs`): a zero-byte file literally named
 /// `portable` (no extension) sitting next to the executables. Both the
 /// Windows portable zip and the Linux portable tarball write this marker

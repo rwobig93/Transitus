@@ -1,7 +1,7 @@
 //! DesktopSize pseudo-encoding (-223): a payload-less rectangle whose
 //! `width`/`height` are the framebuffer's new size. This is the single-
 //! screen resize notification; the multi-screen ExtendedDesktopSize (-308)
-//! layout is in [`crate::multimonitor`] (7-6).
+//! layout is in [`crate::multimonitor`].
 
 use crate::decoder::DecodedRectangle;
 use crate::encodings::PseudoEncoding;

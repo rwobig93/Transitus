@@ -58,7 +58,7 @@ impl Costs {
     const NON_ASCII_PRINT: usize = 2;
     /// Bytes of the previous cell's cluster re-read per unit when a
     /// character may join it (up to [`crate::grid::MAX_CLUSTER_BYTES`], about
-    /// 1-2 us at the cap for emoji ZWJ links).
+    /// Us at the cap for emoji ZWJ links).
     const JOIN_BYTES_PER_UNIT: usize = 2;
     /// Extra per printed cell while an OSC 8 link is open (range upkeep).
     const OPEN_LINK: usize = 8;

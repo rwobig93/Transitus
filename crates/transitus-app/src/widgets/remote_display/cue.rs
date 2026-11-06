@@ -1,4 +1,4 @@
-//! The input capture cue of a remote display (12-49): a pill in the theme's success or danger
+//! The input capture cue of a remote display: a pill in the theme's success or danger
 //! color, with the words as well so color is never the only signal, telling whether the display
 //! holds the keyboard and which chord changes that. A tab's bar shows it first while the display
 //! is on screen, so a keyboard-only user can find both the way in and the way out.

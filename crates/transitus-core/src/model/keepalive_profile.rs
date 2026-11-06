@@ -49,7 +49,7 @@ impl KeepaliveSequence {
 }
 
 /// Sends `payload` on `interval` once the connection has been idle for
-/// `idle_threshold`, consumed by 2-6's transport keepalive handling.
+/// `idle_threshold`, consumed by the transport keepalive handling.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct CustomKeepalive {
@@ -91,7 +91,7 @@ pub struct KeepaliveProfile {
 
 impl KeepaliveProfile {
     /// Current schema version for [`KeepaliveProfile`], consumed by storage
-    /// migrations (2-2).
+    /// migrations.
     pub const SCHEMA_VERSION: u32 = 1;
 }
 

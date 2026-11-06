@@ -1,4 +1,4 @@
-//! [`PinPrompt`]: the async callback UI consumers (5-14 SSH auth, later RDP
+//! [`PinPrompt`]: the async callback UI consumers (SSH auth, later RDP
 //! smart card redirection) implement to supply a PIN. This crate never
 //! hardcodes a prompt UI and never logs PIN material.
 

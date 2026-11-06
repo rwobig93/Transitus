@@ -23,7 +23,7 @@ impl SecurityRegistry {
         Self::default()
     }
 
-    /// A registry containing only the security types 7-5 implements
+    /// A registry containing only the security types VNC authentication implements
     /// directly: `None` (1) and VNC Authentication (2).
     pub fn with_baseline() -> Self {
         let mut registry = Self::new();

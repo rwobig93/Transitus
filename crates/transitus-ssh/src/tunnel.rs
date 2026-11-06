@@ -1,5 +1,5 @@
 //! [`TunnelStream`]: a plain `AsyncRead + AsyncWrite` byte stream to a target reached through
-//! a proxy/jump chain - the API RDP (7-2), VNC (7-9) and telnet (`TelnetTransport::
+//! a proxy/jump chain - the API RDP, VNC and telnet (`TelnetTransport::
 //! attach_stream`) use to run their own protocol through SSH jump hosts without russh types
 //! or chain logic of their own.
 //!
@@ -77,7 +77,7 @@ impl TunnelStream {
     }
 
     /// Opens one `direct-tcpip` channel from an existing connection to `host:port` (the
-    /// building block for 5-5 local forwards and single-hop tunnels). The tunnel does not own
+    /// building block for port forwarding local forwards and single-hop tunnels). The tunnel does not own
     /// `client`; the connection stays up while the channel is open. Bounded by the client's
     /// `channel_request_timeout`; counted as a [`Resource::Channel`] on the client's probe.
     pub async fn direct_tcpip(client: &SshClient, host: &str, port: u16) -> Result<Self, SshError> {

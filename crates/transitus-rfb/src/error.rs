@@ -49,7 +49,7 @@ pub enum RfbError {
     Authentication(String),
 
     /// The server's TLS certificate or RA2 public key was not trusted: changed from the
-    /// pinned fingerprint, rejected by the user, or unknown with no one to confirm it (7-8).
+    /// pinned fingerprint, rejected by the user, or unknown with no one to confirm it.
     #[error("untrusted server identity: {0}")]
     UntrustedServer(Box<crate::security::UntrustedServer>),
 

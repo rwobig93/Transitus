@@ -5,7 +5,7 @@
 //! tested without a window. A press on a tab starts a [`TabDrag`]; it becomes a real drag once
 //! the pointer moves past [`DRAG_DEADBAND`], and the tiles then show drop layers (see
 //! `tiling.rs`) that report the [`DropTarget`] under the pointer. Releasing produces one
-//! [`DragOutcome`]: a click, a drop, a drag out of the window (the trigger 4-7 consumes) or a
+//! [`DragOutcome`]: a click, a drop, a drag out of the window (the trigger window handling consumes) or a
 //! cancel.
 
 use iced::widget::pane_grid::{Axis, Pane};

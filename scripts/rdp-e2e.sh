@@ -91,7 +91,7 @@ cargo test --locked -p transitus-rdp --test rdp_channels_e2e -- --ignored --test
 # server certificate are each asked about once, and the gateway's clipboard limit holds.
 cargo test --locked -p transitus-rdp --test gateway_e2e -- --ignored --test-threads=1
 
-# 17-69: a session through an in-process SSH jump host (a loopback direct-tcpip channel to the
+# A session through an in-process SSH jump host (a loopback direct-tcpip channel to the
 # published xrdp port), certificate pin keyed by the RDP endpoint.
 cargo test --locked -p transitus-app --bin transitus rdp_e2e_a_session_connects_and_draws_through_a_jump_host \
     -- --ignored --test-threads=1

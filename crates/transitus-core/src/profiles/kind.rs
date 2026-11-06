@@ -1,6 +1,6 @@
 //! What a profile editor or the API needs to know about a profile type ([`ProfileKind`]).
 //!
-//! Every profile type is one `TypedStore` of 2-2 (the terminal and algorithm profiles under
+//! Every profile type is one `TypedStore` (the terminal and algorithm profiles under
 //! `profiles/<kind>`, button bars under `button-bars`).
 
 use std::fmt::Debug;

@@ -1,4 +1,4 @@
-//! A keyboard-focusable button with a visible focus indicator (plan item 12-41).
+//! A keyboard-focusable button with a visible focus indicator.
 //!
 //! iced 0.14's `button` is mouse-only: it does not implement `Focusable`, so `focus_next` and
 //! `focus_previous` skip it, it has no keyboard handling, and its `Status` has no focused state
@@ -18,7 +18,7 @@
 //! - a left click focuses the button unless `focus_on_click(false)` is set (send-like buttons
 //!   that must not re-fire on Space after a click); a click anywhere else, or the window losing
 //!   focus, disarms and (for clicks) unfocuses it
-//! - a dashed outline around a disabled button (12-53): the muted fill and text alone are a
+//! - a dashed outline around a disabled button: the muted fill and text alone are a
 //!   color-only cue, so [`disabled_outline`] draws short dashes along its edge in its own layer
 //!   (an enabled button keeps a solid border), and the pointer over it is `NotAllowed`
 //!
@@ -36,7 +36,7 @@
 //!
 //! Give the button an [`Id`] (`.id(..)`) when a view needs to focus it, for example a dialog's
 //! default action via `iced::widget::operation::focus(id)`. Plain `focus_next`/`focus_previous`
-//! (12-40) need no id.
+//! need no id.
 #![allow(
     dead_code,
     reason = "adopted by 12-40 (Tab traversal), 12-42 (dialogs), 12-44 (chrome) and 12-45"

@@ -122,7 +122,7 @@ impl Pkcs11Module {
 
     /// Initializes a blank token in `slot` with the given security-officer
     /// PIN and label. Administrative setup, not part of the auth flow this
-    /// crate's own consumers (5-14, RDP redirection) use - it exists so
+    /// crate's own consumers (RDP redirection) use - it exists so
     /// this crate's SoftHSM2 test harness can provision a throwaway token
     /// without shelling out to `softhsm2-util`.
     pub fn init_token(&self, slot: Slot, so_pin: &AuthPin, label: &str) -> Result<(), Pkcs11Error> {
@@ -214,7 +214,7 @@ impl Pkcs11Session {
         }
     }
 
-    /// The underlying `cryptoki` session, for callers (5-14's signer) that
+    /// The underlying `cryptoki` session, for callers (the signer) that
     /// need to issue `C_Sign`/object-lookup calls this crate does not
     /// itself wrap.
     pub fn inner(&self) -> &Session {

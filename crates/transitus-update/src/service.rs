@@ -23,7 +23,7 @@
 //! - Admin policy (`UpdateSettings.enabled = false`) wins over everything: no request, no
 //!   install, intents cleared, status [`UpdateStatus::Disabled`].
 //! - Automatic installs are decided by the [`AutoInstallGate`] alone, after the service rules out
-//!   development builds, versions that failed to start before (15-5) and versions the user skipped
+//!   development builds, versions that failed to start before and versions the user skipped
 //!   or postponed; the gate already refuses install types that need a person.
 //! - A user install with sessions open asks first ([`CommandOutcome::NeedsConfirmation`]);
 //!   declining keeps it for the next start ([`UpdateService::install_on_next_start`]), which then
@@ -68,7 +68,7 @@ pub const MAX_REMIND_DELAY: Duration = Duration::from_secs(30 * 24 * 3600);
 /// Background check failures in a row before the status reports one (earlier ones stay quiet).
 pub const QUIET_CHECK_FAILURES: u32 = 3;
 /// An MSI install record without a result yet is left for a later start while it is younger
-/// than this: msiexec may still be running (the relaunch helper of 15-5 waits as long).
+/// than this: msiexec may still be running (the relaunch helper waits as long).
 const MSI_RESULT_GRACE: Duration = Duration::from_secs(20 * 60);
 /// How long [`UpdateService::shutdown`] waits for the worker before returning anyway.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
@@ -142,7 +142,7 @@ pub enum Activity {
 }
 
 impl Activity {
-    /// The 15-4 definition: a connected or connecting session, a running script or a transfer in
+    /// The definition: a connected or connecting session, a running script or a transfer in
     /// progress is active; an idle or disconnected tab is not.
     pub fn is_active(&self) -> bool {
         match self {
@@ -237,7 +237,7 @@ impl UpdateInfo {
 /// What a deferred install waits for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeferredUntil {
-    /// No session is active any more (D23); the next start also installs it.
+    /// No session is active any more; the next start also installs it.
     SessionsClose,
     /// The next start of the app (the user chose not to close sessions now).
     NextStart,
@@ -332,7 +332,7 @@ pub enum UpdateStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateEvent {
     StateChanged(UpdateStatus),
-    /// Once per start: how the MSI install launched by an earlier run ended (15-3).
+    /// Once per start: how the MSI install launched by an earlier run ended.
     MsiInstallResult(MsiInstallResult),
 }
 
@@ -376,7 +376,7 @@ pub struct LastCheck {
     pub result: Option<CheckSummary>,
 }
 
-/// An MSI install handed to msiexec: `record` is what the relaunch helper (15-5) needs, and
+/// An MSI install handed to msiexec: `record` is what the relaunch helper needs, and
 /// `handoff` must stay alive until the app exits (it keeps the verified package from changing
 /// before msiexec reads it).
 #[derive(Debug)]
@@ -1255,7 +1255,7 @@ impl Worker {
         self.start_schedule();
     }
 
-    /// Reports the outcome of an MSI install an earlier run launched (15-3), once. A record
+    /// Reports the outcome of an MSI install an earlier run launched, once. A record
     /// without a result that is younger than [`MSI_RESULT_GRACE`] is left alone: the app may have
     /// been started while msiexec still runs.
     fn report_msi_result(&self) {
@@ -1657,7 +1657,7 @@ impl Worker {
             return;
         }
         if plan.unattended.is_some() && self.shared.sessions.any_session_active() {
-            // A session opened during the download: wait again (D23).
+            // A session opened during the download: wait again.
             tracing::info!(%version, "a session opened during the update download; the install waits");
             if plan.unattended == Some(Unattended::Gate) {
                 self.state.deferred_install = true;
@@ -1682,7 +1682,7 @@ impl Worker {
         match outcome {
             Ok(ApplyOutcome::RestartToFinish { version, previous }) => {
                 self.clear_intents();
-                // 15-5: the new version counts its starts against this marker until it reports
+                // The new version counts its starts against this marker until it reports
                 // a healthy start, and offers the rollback after the third failed one.
                 if let Some(layout) = SwapLayout::of_target(&self.factory.target) {
                     let health = UpdateHealth::new(layout, &self.factory.download_dir);

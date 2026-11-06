@@ -1,4 +1,4 @@
-//! Host key verification end to end (5-2): TOFU, changed keys and the override flow, hashed
+//! Host key verification end to end: TOFU, changed keys and the override flow, hashed
 //! foreign known_hosts, host CAs and strict KEX, against an in-process russh server.
 
 mod common;

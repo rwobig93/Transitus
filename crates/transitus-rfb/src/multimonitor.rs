@@ -1,4 +1,4 @@
-//! Multi-head screen layouts (7-6): the ExtendedDesktopSize pseudo-encoding (-308) and the
+//! Multi-head screen layouts: the ExtendedDesktopSize pseudo-encoding (-308) and the
 //! SetDesktopSize client message (251), from rfbproto's "Screen Model".
 //!
 //! RFB keeps one framebuffer however many screens there are; a layout only says which parts

@@ -10,14 +10,14 @@
 //! - Every other window is a **workspace window** with its own [`Workspace`]: a tab dragged out
 //!   of any window, or a session opened in Session-list mode. It looks the same in both modes,
 //!   so switching modes never touches these windows and never duplicates one.
-//! - **Monitor windows** (7-3, 7-17) show one monitor of a remote desktop each, grouped per
+//! - **Monitor windows** show one monitor of a remote desktop each, grouped per
 //!   session tab (`monitor_windows`); they have no workspace, and mode switches never touch
 //!   them.
 //! - All workspaces share one escape policy (the same settings and admin gating as the main
 //!   window, no per-window bypass) and one [`LiveTracker`], so a tab stays counted when it
 //!   moves between windows.
 //!
-//! # Opening sessions (5-11)
+//! # Opening sessions
 //!
 //! [`WindowModes::open_session`] puts a session where the mode wants it: a tab in the main
 //! window (Central) or a new window (Session list), unless [`WindowModes::set_open_target`]
@@ -80,9 +80,12 @@
 //! Focus after a close, per-window scale factors and what iced does not offer are described in
 //! `windows`.
 
-// The session API (`open_session`, `find_tab`, `terminal_mut`) is complete before 5-11 calls
-// it, and the queries serve 7-3/7-6.
-#![allow(dead_code, reason = "host API for 5-11, 7-3 and 7-6")]
+// The session API (`open_session`, `find_tab`, `terminal_mut`) is complete before the session layer calls
+// it, and the queries serve RDP and VNC multi-monitor.
+#![allow(
+    dead_code,
+    reason = "host API for the session layer, RDP multi-monitor and VNC multi-monitor"
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -153,7 +156,7 @@ pub enum Message {
     /// The user accepted closing the application with sessions active.
     ConfirmExit,
     CancelExit,
-    /// A display message from a monitor window (7-3, `monitor_windows`).
+    /// A display message from a monitor window (`monitor_windows`).
     Monitor(monitor_windows::Message),
     /// The title bar the app draws on that window (`title_bar`).
     TitleBar(window::Id, title_bar::Message),
@@ -258,7 +261,7 @@ pub struct WindowModes {
     events: Vec<(window::Id, workspace::Event)>,
     /// The main window closed; the app is exiting.
     shutting_down: bool,
-    /// Per-monitor remote display windows (7-3, 7-17).
+    /// Per-monitor remote display windows.
     monitors: MonitorWindows,
     /// Main and workspace windows in full screen (see the module docs).
     fullscreen: BTreeSet<window::Id>,
@@ -464,7 +467,7 @@ impl WindowModes {
     }
 
     /// The display and the chrome of remote display tab `tab`, in whichever window it is, when
-    /// its chrome is a `T` (7-14).
+    /// its chrome is a `T`.
     pub fn display_tab_mut<T: Chrome>(
         &mut self,
         tab: TabId,
@@ -611,7 +614,7 @@ impl WindowModes {
         (id, tab, open.discard())
     }
 
-    // ---- Monitor windows (7-3, 7-17, see `monitor_windows`) ----
+    // ---- Monitor windows (see `monitor_windows`) ----
 
     /// Opens a borderless full-screen window per monitor of `layout` for tab `owner`, each
     /// showing the framebuffer at the same position of `framebuffers`.
@@ -878,10 +881,10 @@ impl WindowModes {
         }
     }
 
-    /// Keyboard for every workspace, in every window, while a modal dialog is open (12-43):
+    /// Keyboard for every workspace, in every window, while a modal dialog is open:
     /// none. A prompt is drawn over one workspace window ([`Self::window_for`]) and the editors
     /// over the main one; either way no terminal or remote display of the app takes keys, IME input or shortcuts
-    /// until the last modal closes, and windows opened meanwhile follow. Monitor windows (7-3)
+    /// until the last modal closes, and windows opened meanwhile follow. Monitor windows
     /// are not workspaces and draw no dialog, but they too send nothing to the remote desktop
     /// meanwhile and say why in a banner.
     ///
@@ -1602,7 +1605,7 @@ fn main_window_title() -> String {
     strings::APP_NAME.to_owned()
 }
 
-/// The main window title of an e2e hooks build (15-9), which says it is a test build.
+/// The main window title of an e2e hooks build, which says it is a test build.
 #[cfg(feature = "e2e-update-hooks")]
 fn main_window_title() -> String {
     crate::updates::headless::window_title(strings::APP_NAME)

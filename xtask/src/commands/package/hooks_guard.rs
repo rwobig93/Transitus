@@ -1,4 +1,4 @@
-//! Keeps the e2e update hooks (15-9) out of release packages.
+//! Keeps the e2e update hooks out of release packages.
 //!
 //! `transitus-app`'s `e2e-update-hooks` feature builds a TEST binary whose updater talks to a
 //! loopback mock server and trusts a test key (see `crates/transitus-update/src/e2e.rs`). Two
@@ -13,7 +13,7 @@
 //!   silently lost its feature is caught too.
 //!
 //! The package version is not suffixed for hooks builds: it stays plain so the manifest parser
-//! accepts it (15-10 packages two plain versions).
+//! accepts it (the update e2e test packages two plain versions).
 
 use anyhow::{Context, Result, bail};
 use std::fs::File;

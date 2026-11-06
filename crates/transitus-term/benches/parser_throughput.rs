@@ -21,7 +21,7 @@
 //!
 //! Plain ASCII measured slower than the mixed stream: every byte of it is a printed
 //! character, while part of the mixed stream is escape bytes that print nothing. Profiled
-//! in 12-20 (Linux `perf`, then callgrind for instruction counts): the cost was spread over
+//! in the parser profiling (Linux `perf`, then callgrind for instruction counts): the cost was spread over
 //! the per-character path (`print_char`, `Grid::print`, `Row::put`, a few reallocations per
 //! row), not one hot spot, and `vte` itself decodes 1 GB/s. The fix is structural. Printable
 //! ASCII is queued in a `PlainRun` and written to the cursor row in one go (see the parser's
@@ -37,12 +37,12 @@
 //!
 //! (The same command with the host loaded by parallel builds read 40.8-45.0 and 78.0-95.8
 //! MB/s; this host is shared, so compare runs taken back to back.) The per-chunk numbers of
-//! the 11-2 performance review (64 MiB streams, median of 3 runs) went
+//! the performance review (64 MiB streams, median of 3 runs) went
 //! from 18.2 and 13.7 MB/s to 54-56 and 128-136 MB/s.
 //!
-//! `parser_costly` (12-1) feeds one 64 KiB chunk of sequences whose cost is out of proportion
+//! `parser_costly` feeds one 64 KiB chunk of sequences whose cost is out of proportion
 //! to their size on a 50x200 window: REP (`X` + `CSI 65535 b`), REP in insert mode with a
-//! wide character, DECALN and combining marks. Before 12-1 one `feed` call parsed the chunk
+//! wide character, DECALN and combining marks. Before the parser fix one `feed` call parsed the chunk
 //! whole: 3.7 s, 7.0 s, 2.1 s and 13.7 s (a throwaway release measurement, 2026-10-01). Now
 //! REP stops at the end of the line, DECALN copies one row, clusters stop at
 //! `MAX_CLUSTER_BYTES`, and each call returns after `FEED_WORK_BUDGET`; the whole chunk takes
@@ -213,7 +213,7 @@ fn bench_parser(c: &mut Criterion) {
     group.finish();
 }
 
-/// 64 KiB of `unit` after `prefix`: one pump chunk of a hostile or broken host (12-1).
+/// 64 KiB of `unit` after `prefix`: one pump chunk of a hostile or broken host.
 fn costly(prefix: &[u8], unit: &[u8]) -> Vec<u8> {
     let mut out = prefix.to_vec();
     while out.len() + unit.len() <= 64 * 1024 {

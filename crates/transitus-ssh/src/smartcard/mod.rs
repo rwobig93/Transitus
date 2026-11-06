@@ -1,8 +1,8 @@
-//! Smart card publickey authentication (CAC/PIV/YubiKey) for the SSH auth pipeline (5-14).
+//! Smart card publickey authentication (CAC/PIV/YubiKey) for the SSH auth pipeline.
 //!
 //! [`SmartCardSigner`] is one [`SshSigner`] over a pluggable [`CardBackend`]:
 //! - [`pkcs11::Pkcs11Backend`] - any PKCS#11 module (OpenSC, SoftHSM2, vendor middleware),
-//!   loaded and discovered through `transitus-smartcard` (2-7).
+//!   loaded and discovered through `transitus-smartcard`.
 //! - [`windows_cng::CngBackend`] - the Windows certificate store and NCrypt, so CAC/PIV cards
 //!   with a Windows minidriver work without any PKCS#11 middleware.
 //!
@@ -21,7 +21,7 @@
 //! on-card X.509 certificate never travels to the server; it identifies the key. OpenSSH user
 //! certificates (CA-signed, from `CertificateFile`, a vault entry, ...) are supplied with
 //! [`SmartCardSigner::with_openssh_certificate`] and offered as certificate identities for the
-//! token key they certify, after the plain keys (5-1 ordering).
+//! token key they certify, after the plain keys (the SSH client ordering).
 //!
 //! ## Choosing a key
 //! [`SmartCardSigner::list_keys`] reports the keys on the cards without any PIN, for a picker.

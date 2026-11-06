@@ -1,7 +1,7 @@
 //! In-memory [`MockTransport`] implementing
 //! [`Transport`](crate::transport::Transport) over a [`tokio::io::duplex`]
-//! pair, reusable by every protocol crate's own test suite (5-1 SSH, 5-8
-//! Telnet, 5-9 Serial), not just this crate's.
+//! pair, reusable by every protocol crate's own test suite (SSH, Telnet support
+//! Telnet, Serial), not just this crate's.
 
 use std::io;
 use std::pin::Pin;

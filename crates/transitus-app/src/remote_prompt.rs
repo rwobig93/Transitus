@@ -13,8 +13,8 @@
 //! question whose session went away is withdrawn (its [`Reply`] is closed). A *changed* identity
 //! shows the previous and the presented fingerprint side by side, "Close" first and "Update and
 //! connect" never the default, and offers no trust-once; [`IdentityQuestion::answer`] turns a
-//! stray trust-once into a rejection, and an update too under the admin policy that forbids it
-//! (7-16), when the question then offers Close only. Server text is shown as plain text.
+//! stray trust-once into a rejection, and an update too under the admin policy that forbids it,
+//! when the question then offers Close only. Server text is shown as plain text.
 //!
 //! # Keyboard
 //!
@@ -135,7 +135,7 @@ pub enum Presented {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdentityQuestion {
     pub presented: Presented,
-    /// Admin policy (7-16): a changed identity cannot be accepted.
+    /// Admin policy: a changed identity cannot be accepted.
     pub forbid_update: bool,
 }
 

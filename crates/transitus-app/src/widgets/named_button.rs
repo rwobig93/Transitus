@@ -1,5 +1,4 @@
-//! Buttons whose face is a glyph, with a name that does not depend on hovering (plan item
-//! 12-56).
+//! Buttons whose face is a glyph, with a name that does not depend on hovering.
 //!
 //! iced 0.14 has no accessibility tree, so an icon-only control cannot tell assistive
 //! technology what it is. Until it can (upstream issue iced-rs/iced#552) the name is made

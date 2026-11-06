@@ -1,10 +1,10 @@
-//! The remote display widget (RDP 7-2, VNC 7-9): [`RemoteDisplay`] (one session's display
+//! The remote display widget (RDP, VNC): [`RemoteDisplay`] (one session's display
 //! state) and the iced `shader::Program` that draws it and turns input into
 //! `transitus_display` events.
 //!
 //! # Using it
 //!
-//! - Own one [`RemoteDisplay`] per remote session (per monitor with 7-3/7-6) and give the
+//! - Own one [`RemoteDisplay`] per remote session (per monitor with RDP and VNC multi-monitor) and give the
 //!   protocol task a clone of its [`SharedFramebuffer`] to decode into. After writing, deliver
 //!   any message to the app: iced redraws after every update, and the renderer then uploads
 //!   only the dirty rectangles (see `pipeline`).
@@ -22,7 +22,7 @@
 //! # Focus
 //!
 //! The display takes the keyboard when clicked or when the host claims it
-//! ([`RemoteDisplay::claim_message`], the Ctrl+Shift+K chord of the workspace, 12-49) and loses
+//! ([`RemoteDisplay::claim_message`], the Ctrl+Shift+K chord of the workspace) and loses
 //! it on a click elsewhere, a focus change of its tile or panel, or when its window loses
 //! focus; either way the mapper releases what the remote side holds and re-syncs modifiers on
 //! return (see `transitus_display::input`). A click or the claim chord also restores the
@@ -112,7 +112,7 @@ impl Message {
     }
 
     /// Whether this message gives the display the keyboard (a click into it), so the host can
-    /// take it from everything else (7-2).
+    /// take it from everything else.
     pub fn claims_keyboard(&self) -> bool {
         matches!(self.kind, Kind::Focus { focused: true, .. })
     }
@@ -272,7 +272,7 @@ impl RemoteDisplay {
         self.message(Kind::Input(input))
     }
 
-    /// A black display to connect a session into later (a restored tab, 7-2).
+    /// A black display to connect a session into later (a restored tab).
     pub fn blank() -> Self {
         let framebuffer =
             Framebuffer::new(1024, 768).expect("1024x768 is within the framebuffer limits");
@@ -293,13 +293,13 @@ impl RemoteDisplay {
         self.cursor.as_deref()
     }
 
-    /// Back to the OS pointer (the remote side asked for its default pointer, 7-2).
+    /// Back to the OS pointer (the remote side asked for its default pointer).
     pub fn clear_cursor(&mut self) {
         self.cursor = None;
         self.cursor_generation += 1;
     }
 
-    /// Takes the keyboard away (another tile or a panel got it, 7-2): releases whatever the
+    /// Takes the keyboard away (another tile or a panel got it): releases whatever the
     /// remote side holds, as losing focus by a click elsewhere does.
     pub fn release_keyboard(&mut self) -> Option<Event> {
         if !self.focused {
@@ -334,7 +334,7 @@ impl RemoteDisplay {
         suspended.then(|| self.release_keyboard()).flatten()
     }
 
-    #[allow(dead_code, reason = "a per-session setting for 7-2/7-9")]
+    #[allow(dead_code, reason = "a per-session setting for RDP and VNC")]
     pub fn set_scale_mode(&mut self, mode: ScaleMode) {
         self.mode = mode;
     }
@@ -1116,7 +1116,7 @@ mod tests {
         }
     }
 
-    /// 12-51 for displays: a chord the app acts on (it is also listened for by a subscription
+    /// For displays: a chord the app acts on (it is also listened for by a subscription
     /// that sees the same event) is not typed into the remote desktop, whichever family it
     /// belongs to, and neither is its repeat. Every other key is sent.
     #[test]
@@ -1284,7 +1284,7 @@ mod tests {
         ));
     }
 
-    /// 12-49: the claim is the click's focus change without the click: it gives the keyboard,
+    /// The claim is the click's focus change without the click: it gives the keyboard,
     /// re-syncs the modifiers it is given, sends nothing before it, and a release lets go of
     /// whatever the remote side then holds.
     #[test]

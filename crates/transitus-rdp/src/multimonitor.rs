@@ -1,4 +1,4 @@
-//! Multi-monitor sessions (7-3): the desktop spread over several local monitors, one monitor
+//! Multi-monitor sessions: the desktop spread over several local monitors, one monitor
 //! window each ([`MultiMonitor`]).
 //!
 //! # Spike findings (IronRDP 2026-10 release train, versions pinned in Cargo.toml)

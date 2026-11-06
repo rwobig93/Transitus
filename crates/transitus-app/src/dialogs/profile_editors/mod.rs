@@ -44,7 +44,7 @@
 //! Protocols tab the save confirmation and the cleartext opt-in) are `dialogs::popup` popups
 //! over the window, with their safe answer focused first.
 //!
-//! # Adding a profile type (as the SSH algorithm profile, 5-15, did)
+//! # Adding a profile type (as the SSH algorithm profile, a new profile type, did)
 //!
 //! 1. Implement [`kind::ProfileKind`] for the type in `transitus_core::profiles` (`SshConfigProfile`
 //!    has it, including the session reference the delete guard follows).
@@ -55,8 +55,8 @@
 //!
 //! # Not in the editors
 //!
-//! The rendering of colors and highlights in sessions (4-2, 3-4, 5-11), which read the defaults
-//! chosen here; per-session profile selectors (4-8), which only offer what is stored here.
+//! The rendering of colors and highlights in sessions, which read the defaults
+//! chosen here; per-session profile selectors, which only offer what is stored here.
 
 pub mod button_bar;
 pub mod color;
@@ -1409,7 +1409,7 @@ mod tests {
         assert_eq!(edit(Edit::RemoveButton(0)).units(), 1);
     }
 
-    // ---- keyboard (12-42) ----
+    // ---- keyboard ----
 
     use iced::keyboard::key::Named;
 

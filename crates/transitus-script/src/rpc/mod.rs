@@ -1,4 +1,4 @@
-//! The local JSON-RPC API (8-3): the 8-1 [`crate::api`] model served to out-of-process clients
+//! The local JSON-RPC API: the [`crate::api`] model served to out-of-process clients
 //! (the CLI, the Python runner and package) over a per-user named pipe on Windows or a Unix
 //! socket under `$XDG_RUNTIME_DIR` on Linux.
 //!

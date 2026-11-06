@@ -1,6 +1,6 @@
 //! Proves `MockTransport` is usable from outside `transitus-proto` through
-//! its public API only - this file only sees what an external crate (5-1
-//! SSH, 5-8 Telnet, 5-9 Serial) would see.
+//! its public API only - this file only sees what an external crate (the SSH client
+//! SSH, Telnet, Serial) would see.
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use transitus_proto::mock::{MockTransport, MockTransportConfig};

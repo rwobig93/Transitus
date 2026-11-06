@@ -1,4 +1,4 @@
-//! Local monitor enumeration (7-3, reused by 7-6 VNC): iced 0.14 cannot list monitors (only
+//! Local monitor enumeration (reused by VNC): iced 0.14 cannot list monitors (only
 //! the size of the one a window is on, see `windows`), so this asks the platform directly.
 //!
 //! - **Windows:** `EnumDisplayMonitors` + `GetMonitorInfoW` + `GetDpiForMonitor` (effective

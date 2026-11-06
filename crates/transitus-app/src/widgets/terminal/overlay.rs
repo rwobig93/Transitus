@@ -1,6 +1,6 @@
 //! What is drawn over (and under) the cells without touching them: selection (linear or
-//! block), IME preedit (4-3, see `ime`), cursor, hovered-hyperlink underline, the terminal
-//! background, and the attribute composition for 3-4's highlight spans.
+//! block), IME preedit (see `ime`), cursor, hovered-hyperlink underline, the terminal
+//! background, and the attribute composition for the highlight spans.
 //!
 //! Highlight spans change a cell's *rendered* attributes, so they are composed into the cell
 //! instances ([`apply_highlight`], called by the frame builder) rather than drawn as quads;

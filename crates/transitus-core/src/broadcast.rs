@@ -1,14 +1,14 @@
-//! Broadcast send (6-1): which sessions receive a line, what bytes they get, and the command
+//! Broadcast send: which sessions receive a line, what bytes they get, and the command
 //! history and preferences kept between runs.
 //!
 //! Everything here is plain data and pure functions with no UI types, so the command panel
-//! (6-1) and the automation API (8-1) call the same code. A caller describes what is open with
+//! and the automation API call the same code. A caller describes what is open with
 //! a [`TargetContext`], picks a [`SendTarget`] and gets the tabs to write to from
 //! [`SendTarget::resolve`]; [`SendMode::encode`] turns the typed text into the bytes to write
 //! (raw mode reads `{key:NAME}` tokens, see [`SendMode::encode_raw`]).
 //! The tab type `T` is the caller's (the GUI's tab id); this crate only needs it to be `Copy`.
 //!
-//! Named groups are [`BroadcastGroup`]s of saved session ids (2-1, stored by 2-2), not tab ids:
+//! Named groups are [`BroadcastGroup`]s of saved session ids (stored by the store layer), not tab ids:
 //! tab ids do not outlive a run, session ids do, so a group finds its members again by the
 //! session each open tab was connected from.
 

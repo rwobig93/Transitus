@@ -44,7 +44,7 @@ pub use validate::{
     MIN_INTERVAL, valid_key,
 };
 
-/// Rotating backups kept per profile, the same as the other 2-2 stores.
+/// Rotating backups kept per profile, the same as the other stores.
 pub(crate) const MAX_BACKUPS: usize = 5;
 
 /// The store of one profile type and the default of that type.

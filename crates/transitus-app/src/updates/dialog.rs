@@ -1,4 +1,4 @@
-//! The update window's content and what its buttons do (15-7).
+//! The update window's content and what its buttons do.
 //!
 //! One window (`WindowRole::Update`) shows whatever the update needs from the user right now,
 //! from the details of an offer through the download, the questions before an install and the

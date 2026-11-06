@@ -249,7 +249,7 @@ impl ProxyHop {
         .then(|| ProxyCredentials::new(name.clone(), Secret::new(String::new())))
     }
 
-    /// The app-wide custom proxy (2-3 settings) as a hop, speaking the SOCKS version it names.
+    /// The app-wide custom proxy (the settings layer settings) as a hop, speaking the SOCKS version it names.
     pub fn from_config(config: &ProxyConfig) -> Self {
         Self {
             credential: config.credential,
@@ -319,7 +319,7 @@ impl Destination {
 /// Resolution settings beyond the sessions themselves.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ResolveOptions {
-    /// App-wide proxy (2-3 `ProxyMode::Custom`): dialled first unless the chain already
+    /// App-wide proxy (the settings layer `ProxyMode::Custom`): dialled first unless the chain already
     /// starts with a proxy.
     pub default_proxy: Option<ProxyConfig>,
     /// Whose proxy `default_proxy` is, for the status display.
@@ -667,10 +667,10 @@ impl From<ChainError> for TransportError {
 
 /// Everything one SSH hop needs, owned by that hop alone.
 pub struct SshHopSetup {
-    /// Username, timeouts, algorithms (5-3), keepalive. `host`/`port` are replaced by the
+    /// Username, timeouts, algorithms, keepalive. `host`/`port` are replaced by the
     /// hop's, and `probe` by the connector's.
     pub config: SshConnectConfig,
-    /// Host key verifier for this hop (5-2's known_hosts verifier in the app).
+    /// Host key verifier for this hop (the known_hosts verifier in the app).
     pub verifier: Arc<dyn HostKeyVerifier>,
     /// This hop's auth methods and credentials.
     pub registry: AuthRegistry,

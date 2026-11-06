@@ -12,7 +12,7 @@ workspace = true
 anyhow = "1.0"
 clap = { version = "4.6", features = ["derive"] }
 regex = "1.11"
-# Owned by 1-7 (packaging): archive/hash/manifest handling for `xtask package`
+# Owned by packaging: archive/hash/manifest handling for `xtask package`
 # and `xtask third-party-notices`. Kept pure-Rust (no C toolchain, no system
 # zip/tar/openssl) so packaging builds identically on the Windows and Linux
 # CI runners.

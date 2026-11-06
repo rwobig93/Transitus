@@ -18,7 +18,7 @@ use crate::handshake::{Handshake, expects_security_result};
 use crate::session::SessionState;
 
 /// Runs the version and security handshake for every implemented security type (the dispatch
-/// arms 7-5's [`RfbClient::handshake`] lacks) and returns the upgraded stream.
+/// arms the [`RfbClient::handshake`] lacks) and returns the upgraded stream.
 ///
 /// ```ignore
 /// let negotiated = SecurityNegotiator::new("vnc.example", 5900)
@@ -246,7 +246,7 @@ impl<S> Negotiated<S> {
         self.security
     }
 
-    /// The classification 7-9's persistent warning reads.
+    /// The classification the persistent warning reads.
     pub fn classification(&self) -> Classification {
         self.security.classification()
     }

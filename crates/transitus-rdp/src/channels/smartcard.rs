@@ -1,4 +1,4 @@
-//! Smart card redirection (MS-RDPESC, 7-11): one local reader, chosen by the user, appears on
+//! Smart card redirection (MS-RDPESC): one local reader, chosen by the user, appears on
 //! the server as a smart card reader, and the server's PC/SC calls are replayed on the local
 //! resource manager through `transitus_smartcard::redirect` ([`CardHost`]). The server sees a
 //! PIN prompt of its own; the PIN reaches the card as an APDU and never passes through this
@@ -31,7 +31,7 @@
 //!   `Connect` and `GetStatusChange` calls; [`decode`] reads those two instead
 //!   ([`super::RdpdrChannel`] puts it in front of IronRDP).
 //! - It logs every decoded call, APDUs included, at DEBUG: `transitus_core::logging` caps the
-//!   `ironrdp_rdpdr` target at INFO (7-4), so PINs in VERIFY APDUs never reach the log. This
+//!   `ironrdp_rdpdr` target at INFO, so PINs in VERIFY APDUs never reach the log. This
 //!   module logs no card data either.
 //!
 //! # What the server may do
@@ -61,7 +61,7 @@
 //! The rest of MS-RDPESC this module needs from IronRDP is public, so the handler is a
 //! candidate for upstreaming as an `RdpdrBackend` helper once proven.
 //!
-//! # Smart card sign-in without NLA (7-12)
+//! # Smart card sign-in without NLA
 //!
 //! Smart card NLA (PKINIT in CredSSP) is a no-go for now: IronRDP's `Credentials::SmartCard`
 //! needs the card's private key in software, and sspi's real-card path cannot share this
@@ -132,7 +132,7 @@ const INFINITE: u32 = u32::MAX;
 pub struct SmartCardShare {
     reader: String,
     host: Arc<dyn CardHost>,
-    /// 7-12: the session turns NLA off so the card signs in at the server's sign-in screen.
+    /// The session turns NLA off so the card signs in at the server's sign-in screen.
     sign_in: bool,
 }
 
@@ -1245,7 +1245,7 @@ fn io(card: &dyn CardIo, op: CardOp) -> Answer {
     }
 }
 
-// ---- 7-12: smart card sign-in without NLA (the smart card NLA fallback) ----
+// ---- Smart card sign-in without NLA (the smart card NLA fallback) ----
 
 impl SmartCardShare {
     /// This share with the session's NLA turned off, so the card signs in at the server's

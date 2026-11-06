@@ -1,4 +1,4 @@
-//! What is open right now, as the update service counts it (the 15-4 definition).
+//! What is open right now, as the update service counts it (the definition).
 //!
 //! An update that closes the app must ask first when work would be lost, and a deferred install
 //! waits for the last of that work to end. [`OpenWork`] gathers it from the registries that own

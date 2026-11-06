@@ -1,5 +1,5 @@
 //! Fetches, checksum-verifies and stages the pinned python-build-standalone
-//! interpreter consumed by 8-7's Python runner (1-7 step 7a).
+//! interpreter consumed by the Python runner.
 //!
 //! The interpreter is bundled into every package kind as its own
 //! `python-runtime/` directory, separate from the `transitus`/`transitus-cli`
@@ -55,7 +55,7 @@ fn load_manifest(workspace_root: &Path) -> Result<Manifest> {
 ///
 /// Fails closed: a checksum mismatch removes the bad download and returns
 /// an error rather than staging anything, per the security contract in
-/// plan 1-7 (packaging).
+/// (packaging).
 pub fn stage(workspace_root: &Path, os: &str, arch: &str, staging_dir: &Path) -> Result<()> {
     let manifest = load_manifest(workspace_root)?;
     let target = manifest

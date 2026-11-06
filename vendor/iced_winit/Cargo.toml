@@ -1,6 +1,6 @@
 # Vendored iced_winit 0.14.1 (crates.io, MIT, iced-rs, git 38237dd2), patched in via
-# `[patch.crates-io]` in the root Cargo.toml. Keep until the iced migration (iced stays on 0.14,
-# D24): remove this directory and the patch entry once the iced in use rebuilds its renderer
+# `[patch.crates-io]` in the root Cargo.toml. Keep until the iced migration (iced stays on 0.14):
+# remove this directory and the patch entry once the iced in use rebuilds its renderer
 # after a lost device without closing windows, together with vendor/iced_wgpu.
 #
 # Why: iced_winit 0.14 recreates a lost surface with the same, dead compositor and retries

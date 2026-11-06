@@ -1,4 +1,4 @@
-//! The button bar panel (6-2): the active bar's buttons, a bar switcher, and import/export.
+//! The button bar panel: the active bar's buttons, a bar switcher, and import/export.
 //!
 //! A button either sends a string to the active session or runs a script hook. Strings are
 //! parsed when a bar is saved or loaded (`transitus_core::button_bar`), so a click only fills in
@@ -39,7 +39,7 @@
 //!
 //! Vault references resolve only inside the write to the session (see
 //! `transitus_core::variables`); the panel logs `ResolvedString::log_text` and nothing else, and
-//! keeps no resolved text. A script hook names a script of 8-2's library (`network/backup.lua`);
+//! keeps no resolved text. A script hook names a script of the library (`network/backup.lua`);
 //! a click starts it in the scripts panel, and importing a bar whose hook names no library
 //! script is refused.
 //!
@@ -123,7 +123,7 @@ const IMPORT_ID: widget::Id = widget::Id::new("button-bars-import");
 const PROMPT_POPUP: &str = "button-bars-prompt";
 /// The kind of the popup that confirms a send to a group.
 const CONFIRM_POPUP: &str = "button-bars-confirm";
-/// Rotating backups kept per bar, the same as the other 2-2 stores.
+/// Rotating backups kept per bar, the same as the other stores.
 const MAX_BACKUPS: usize = 5;
 /// Rotating backups of the broadcast stores opened for reading.
 const BROADCAST_BACKUPS: usize = 3;
@@ -453,7 +453,7 @@ pub enum InvokeError {
 struct Pending {
     button: String,
     prompts: Vec<PromptSpec>,
-    /// Typed answers, which may be passwords; wiped when the form ends (12-4).
+    /// Typed answers, which may be passwords; wiped when the form ends.
     values: Vec<Zeroizing<String>>,
     send: GroupSend,
     /// Whether the user must confirm the number of sessions after answering the prompts.
@@ -777,7 +777,7 @@ impl ButtonBarPanel {
         self.unlock = Some(Arc::new(hub));
     }
 
-    /// Replaces the script engine (8-2's library hooks, set by `Automation::open`).
+    /// Replaces the script engine (the library hooks, set by `Automation::open`).
     pub fn set_hooks(&mut self, hooks: Box<dyn ScriptHooks>) {
         self.hooks = hooks;
     }
@@ -2850,7 +2850,7 @@ mod tests {
         assert!(panel.pending.is_none());
     }
 
-    /// 12-4: the typed values are held in wiping types and never printed.
+    /// The typed values are held in wiping types and never printed.
     #[test]
     fn typed_prompt_values_are_zeroizing_and_never_show_up_in_debug_output() {
         fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &[T]) {}

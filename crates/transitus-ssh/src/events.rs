@@ -11,7 +11,7 @@ use crate::handler::SessionEnd;
 
 pub(crate) const EVENTS_CAPACITY: usize = 64;
 
-/// Algorithms negotiated by the last key exchange, for the 5-11 status bar.
+/// Algorithms negotiated by the last key exchange, for the status bar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NegotiatedAlgorithms {
     pub kex: String,
@@ -19,7 +19,7 @@ pub struct NegotiatedAlgorithms {
     pub cipher: String,
     pub client_mac: String,
     pub server_mac: String,
-    /// Whether strict KEX (Terrapin mitigation) was negotiated; 5-2 decides how to warn.
+    /// Whether strict KEX (Terrapin mitigation) was negotiated; host key verification decides how to warn.
     pub strict_kex: bool,
 }
 

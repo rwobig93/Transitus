@@ -6,7 +6,7 @@
 //! `none`, sntrup, ...) are rejected with a specific reason rather than a bare "unknown".
 //!
 //! Legacy algorithms (broken or deprecated primitives that old network gear still needs) are
-//! marked with a reason by the catalog itself, so 4-9's warning indicators and 5-11's status
+//! marked with a reason by the catalog itself, so the warning indicators and the status
 //! bar read one source of truth. A profile may only list them with `allow_legacy` set (see
 //! [`crate::profile`]).
 //!

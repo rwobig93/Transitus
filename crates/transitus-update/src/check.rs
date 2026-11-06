@@ -60,7 +60,7 @@ pub struct UpdateSettings {
     pub interval: Duration,
     pub proxy: ProxyPlan,
     /// `false` when the user turned background checks off: no scheduled check runs, but a check
-    /// the user starts still does (only `enabled = false` blocks every request). 15-8 fills it
+    /// the user starts still does (only `enabled = false` blocks every request). the update settings fills it
     /// from the user setting.
     pub background_checks: bool,
 }
@@ -82,7 +82,7 @@ impl UpdateSettings {
 
 /// Where to look for releases. Production code can only reach [`ReleaseSource::official`]; the
 /// plain-http constructor exists for this crate's tests alone, so no setting can downgrade it.
-/// An e2e hooks build (feature `e2e-test-hooks`, 15-9) uses [`ReleaseSource::from_e2e_env`]
+/// An e2e hooks build (feature `e2e-test-hooks`) uses [`ReleaseSource::from_e2e_env`]
 /// instead and never the official source.
 #[derive(Clone, Debug)]
 pub struct ReleaseSource {
@@ -124,7 +124,7 @@ impl ReleaseSource {
         })
     }
 
-    /// e2e hooks build only (15-9): the release server named by `TRANSITUS_E2E_UPDATE_URL`,
+    /// e2e hooks build only: the release server named by `TRANSITUS_E2E_UPDATE_URL`,
     /// accepted only as plain http to `127.0.0.1` or `[::1]` and always reached without a proxy.
     /// See [`crate::e2e`].
     #[cfg(feature = "e2e-test-hooks")]
@@ -552,7 +552,7 @@ pub struct UpdateChecker {
 impl UpdateChecker {
     /// `current` is the running build's version. Manifests are verified against the release
     /// keys embedded in this build (in an e2e hooks build: the release source and the test key
-    /// of 15-9 instead, see [`crate::e2e`]).
+    /// instead, see [`crate::e2e`]).
     pub fn new(current: Version, settings: UpdateSettings) -> Self {
         Self {
             current,
@@ -851,7 +851,7 @@ impl UpdateChecker {
             .tls_config(tls);
         let mut socks4_user_id = false;
         let builder = if self.source.direct {
-            // The loopback server of an e2e hooks build (15-9) is never reached through a proxy.
+            // The loopback server of an e2e hooks build is never reached through a proxy.
             builder.proxy(None)
         } else {
             match self

@@ -12,7 +12,7 @@ workspace = true
 base64ct = { version = "1.8.3", features = ["alloc"] }
 bytes = "1.12.1"
 getrandom = "0.4.3"
-# 5-14: PKCS#11 attributes and mechanisms for the smart card signer; module loading, discovery
+# PKCS#11 attributes and mechanisms for the smart card signer; module loading, discovery
 # and session/PIN plumbing stay in `transitus-smartcard`.
 cryptoki = "0.12.1"
 hmac = "0.13.0"
@@ -20,7 +20,7 @@ hmac = "0.13.0"
 # which `deny.toml` does not allow. `rsa` keeps RSA user keys working (see russh#758). `des`
 # only backs `3des-cbc`, which the Legacy network gear profile alone offers.
 russh = { version = "0.64.1", default-features = false, features = ["des", "flate2", "ring", "rsa"] }
-# 5-7 SFTP: v3 client and server (the server side backs the integration-test fixture).
+# SFTP: v3 client and server (the server side backs the integration-test fixture).
 russh-sftp = "3.0.1"
 sha1 = "0.11.0"
 sha2 = "0.11.0"
@@ -33,25 +33,25 @@ transitus-smartcard = { version = "0.1.0", path = "../transitus-smartcard" }
 transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
 uuid = "1.26.1"
 zeroize = "1.9.0"
-# 5-13 FIDO: DER (CTAP/WebAuthn) -> SSH ECDSA signature conversion; same version ssh-key uses.
+# FIDO: DER (CTAP/WebAuthn) -> SSH ECDSA signature conversion; same version ssh-key uses.
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
 
-# 5-13 FIDO: CTAP2 over raw HID (Linux, elevated-only fallback on Windows). Pulls in hidapi
+# FIDO: CTAP2 over raw HID (Linux, elevated-only fallback on Windows). Pulls in hidapi
 # with `linux-static-hidraw`, which needs libudev (libudev-dev to build) on Linux.
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 ctap-hid-fido2 = "3.6.0"
 # Device enumeration, the blocking runner and CTAP status mapping shared with the RDP crate.
 transitus-fido = { version = "0.1.0", path = "../transitus-fido" }
 
-# 5-10 Kerberos: system GSSAPI loaded at run time (no krb5 headers/libclang at build time).
+# Kerberos: system GSSAPI loaded at run time (no krb5 headers/libclang at build time).
 [target.'cfg(unix)'.dependencies]
 libloading = "0.8.9"
 # SCP download free-space guard: `statvfs` of the destination folder (version already in the lock).
 rustix = { version = "1.1.5", features = ["fs"] }
 
-# 5-10 Kerberos: native SSPI through the `windows` bindings (same version as the lock's).
-# 5-13 FIDO: Win32 WebAuthn API (webauthn.dll) and the process elevation check (`windows-sys`).
-# 5-14: the Windows CNG smart card signer (`smartcard::windows_cng::native`, the only unsafe code
+# Kerberos: native SSPI through the `windows` bindings (same version as the lock's).
+# FIDO: Win32 WebAuthn API (webauthn.dll) and the process elevation check (`windows-sys`).
+# The Windows CNG smart card signer (`smartcard::windows_cng::native`, the only unsafe code
 # in this crate) calls the certificate store and NCrypt APIs through `windows-sys` as well.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
@@ -76,7 +76,7 @@ base64ct = { version = "1.8.3", features = ["alloc"] }
 cryptoki = "0.12.1"
 futures = "0.3.34"
 hmac = "0.13.0"
-# 5-14: prehash ECDSA signing for the fake CNG key in tests/smartcard.rs.
+# Prehash ECDSA signing for the fake CNG key in tests/smartcard.rs.
 p256 = { version = "0.14.0", features = ["ecdsa"] }
 rand = "0.10.3"
 sha1 = "0.11.0"

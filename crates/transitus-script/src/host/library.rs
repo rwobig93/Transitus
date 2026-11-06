@@ -28,7 +28,7 @@ pub struct LibraryScript {
 }
 
 /// The script library: a folder whose scripts the GUI offers to run. It defaults to
-/// `<data dir>/scripts`, so it follows 2-1's portable mode with the rest of the data.
+/// `<data dir>/scripts`, so it follows the portable mode with the rest of the data.
 #[derive(Clone, Debug)]
 pub struct ScriptLibrary {
     root: PathBuf,

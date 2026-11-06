@@ -356,7 +356,7 @@ pub struct BroadcastCaller {
 }
 
 /// The live side of the API, implemented by the GUI over its existing session machinery
-/// (5-11's `Sessions`, 6-1's send, 6-2's button execution, the unlocked vault), so a scripted
+/// (the `Sessions`, the send, the button execution, the unlocked vault), so a scripted
 /// action is the same action a user takes. [`super::Api`] adds the timeout and cancellation
 /// around every call; a host future must stop its work when dropped.
 ///
@@ -425,7 +425,7 @@ pub trait Host: Send + Sync {
     /// checking what is already shown first. Reads only: a match triggers nothing.
     fn wait_for(&self, tab: TabId, pattern: WaitPattern) -> HostFuture<'_, WaitMatch>;
 
-    /// Resolves `target` against what is open, as 6-1's command panel does, writes `bytes` to
+    /// Resolves `target` against what is open, as the command panel does, writes `bytes` to
     /// each tab and returns the tabs written to. When the caller's `local_shells` is refused and
     /// the target resolves to a local shell tab, nothing is written and the call fails as
     /// [`LocalShellAccess::admit_tabs`] says. A tab held by a run other than the caller's
@@ -437,7 +437,7 @@ pub trait Host: Send + Sync {
         caller: BroadcastCaller,
     ) -> HostFuture<'_, Vec<TabId>>;
 
-    /// Runs button `index` of `bar` against `tab` through 6-2's button execution.
+    /// Runs button `index` of `bar` against `tab` through the button execution.
     fn invoke_button(&self, tab: TabId, bar: ButtonBarId, index: u32) -> HostFuture<'_, ()>;
 
     /// [`Self::invoke_button`] with answers to the button's `{prompt:...}` questions, which the
@@ -626,8 +626,8 @@ fn no_script_secrets() -> ApiError {
     )
 }
 
-/// The capability-check hook for secrets. 8-2 implements it from a script's capability
-/// manifest and 8-3 from an RPC token's scope; the API itself never grants anything.
+/// The capability-check hook for secrets. scripting implements it from a script's capability
+/// manifest and the local API from an RPC token's scope; the API itself never grants anything.
 pub trait SecretGrant {
     fn allows(&self, credential: CredentialRef) -> bool;
 }

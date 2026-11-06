@@ -1,12 +1,12 @@
 //! The RDP connect dialogs: the account (user name, and the password when no vault credential
 //! supplies it; the RD Gateway account when the gateway needs one typed) and untrusted server
-//! and RD Gateway certificates (7-2). A gateway certificate question says it is the gateway's.
+//! and RD Gateway certificates. A gateway certificate question says it is the gateway's.
 //!
 //! # Security
 //!
 //! Certificate decisions are the user's alone, with the rules every remote desktop identity
 //! question shares (`remote_prompt`): a prompt whose session went away is withdrawn (its reply
-//! is closed), and a *changed* certificate (7-15) gets its own prompt with the previous and the
+//! is closed), and a *changed* certificate gets its own prompt with the previous and the
 //! presented fingerprint side by side, "Close" first and "Update and connect" never the default,
 //! and no trust-once. A typed password (the server's or the gateway's) becomes a `Secret` on
 //! submit and the draft is zeroized whenever the dialog ends. Certificate names come from the
@@ -76,7 +76,7 @@ pub struct AccountRequest {
     pub tab: Option<TabId>,
     /// Whether the password has to be typed (no vault credential for it).
     pub needs_password: bool,
-    /// 7-12: the session signs in with its smart card at the server's screen, so neither a
+    /// The session signs in with its smart card at the server's screen, so neither a
     /// password nor a user name is needed.
     pub card_sign_in: bool,
     /// The RD Gateway account to ask for as well; `None` when the gateway needs none typed (or
@@ -103,9 +103,9 @@ enum Pending {
     Account {
         request: Box<AccountRequest>,
         username: String,
-        /// Wiped when the dialog ends (12-4).
+        /// Wiped when the dialog ends.
         password: Zeroizing<String>,
-        /// 7-3: a tab or monitors.
+        /// A tab or monitors.
         monitors: MonitorPicker,
         gateway: Option<GatewayDraft>,
     },
@@ -140,7 +140,7 @@ pub enum Message {
     Cancel,
     Trust(TrustDecision),
     Dismiss,
-    /// The monitor choice of the account dialog (7-3).
+    /// The monitor choice of the account dialog.
     Monitors(monitor_picker::Message),
     /// Allow the WebAuthn request on screen (Deny is `Cancel`).
     AllowWebAuthn,
@@ -182,7 +182,7 @@ pub enum Outcome {
         password: Option<Secret<String>>,
         /// The RD Gateway account typed in the dialog, when it asked for one.
         gateway: Option<GatewayAccount>,
-        /// 7-3: where the desktop goes (`MonitorPicker::setup`) and the choice to remember.
+        /// Where the desktop goes (`MonitorPicker::setup`) and the choice to remember.
         monitors: Box<MonitorPicker>,
     },
 }
@@ -191,7 +191,7 @@ pub enum Outcome {
 #[derive(Default)]
 pub struct PromptQueue {
     items: VecDeque<Pending>,
-    /// Admin policy (7-16): a changed certificate cannot be updated.
+    /// Admin policy: a changed certificate cannot be updated.
     forbid_changed_update: bool,
 }
 
@@ -209,7 +209,7 @@ impl PromptQueue {
         self.items.is_empty()
     }
 
-    /// Applies the admin policy that forbids accepting a changed certificate (7-16): the
+    /// Applies the admin policy that forbids accepting a changed certificate: the
     /// changed-certificate prompt then offers Close only.
     pub fn set_forbid_changed_update(&mut self, forbid: bool) {
         self.forbid_changed_update = forbid;
@@ -459,7 +459,7 @@ impl PromptQueue {
             }
             (Pending::Trust { ask }, Message::Trust(decision)) => {
                 // Accept-once is not allowed for a changed certificate (the TLS layer refuses
-                // it too), nor an update under the admin policy (7-16); answer what it counts as.
+                // it too), nor an update under the admin policy; answer what it counts as.
                 let question = question(
                     &ask.certificate,
                     ask.sign_in.as_deref(),
@@ -747,7 +747,7 @@ fn account_view<'a>(
 
 /// The certificate question `certificate` asks, as every remote desktop identity question is
 /// shown (`remote_prompt`), with the `sign_in` line of an inherited credential; `forbid_update`
-/// is the admin policy of 7-16. Server text is cleaned.
+/// is the admin policy. Server text is cleaned.
 fn question(
     certificate: &UntrustedCertificate,
     sign_in: Option<&str>,
@@ -974,7 +974,7 @@ mod tests {
         assert_eq!(shown.title, strings::RDP_CERT_UNKNOWN_TITLE);
     }
 
-    /// 12-4: the typed password is held in a wiping type and never printed.
+    /// The typed password is held in a wiping type and never printed.
     #[test]
     fn the_typed_password_is_zeroizing_and_never_shows_up_in_debug_output() {
         fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
@@ -1001,7 +1001,7 @@ mod tests {
         assert_eq!(password.as_str(), "hunter2");
     }
 
-    /// 7-12: smart card sign-in asks for no password and needs no user name.
+    /// Smart card sign-in asks for no password and needs no user name.
     #[test]
     fn smart_card_sign_in_connects_without_a_password_or_user_name() {
         let mut queue = PromptQueue::default();
@@ -1248,7 +1248,7 @@ mod tests {
         assert!(queue.is_empty());
     }
 
-    // ---- keyboard (12-42) ----
+    // ---- keyboard ----
 
     use iced::keyboard::key::Named;
 

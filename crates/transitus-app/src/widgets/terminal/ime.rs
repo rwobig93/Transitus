@@ -1,7 +1,7 @@
 //! IME composition (preedit) for the terminal.
 //!
 //! The terminal draws the preedit itself, on the spot: at the cursor cell, over the grid, in
-//! the terminal's own font and cells (4-2's overlay pass, see `overlay::push_preedit`), with the
+//! the terminal's own font and cells (the overlay pass, see `overlay::push_preedit`), with the
 //! terminal cursor hidden while composing. iced is asked for the IME with `preedit: None` so it
 //! does not draw its own over-the-spot copy, and with a cursor area covering the preedit so the
 //! candidate window sits next to it (`Terminal::cursor_rect`).
@@ -9,7 +9,7 @@
 //! # Placement
 //!
 //! The cursor area is computed from the cell geometry of the last drawn frame and offset by the
-//! widget's layout bounds, so it follows the pane when tiled (4-6) and the view when scrolled:
+//! widget's layout bounds, so it follows the pane when tiled and the view when scrolled:
 //! any preedit snaps a scrolled-back view to the live screen first, as typing does, so the
 //! composition is always visible. A preedit wider than the space right of the cursor is shifted
 //! left to stay inside the grid ([`fit_start`]).
@@ -26,7 +26,7 @@
 //! - While composing, winit sends no key presses (they belong to the IME); the input layer also
 //!   drops any that arrive between a preedit and its commit.
 //!
-//! # Focus moving to another terminal mid-composition (12-57)
+//! # Focus moving to another terminal mid-composition
 //!
 //! A composition belongs to the terminal it started in. When that terminal loses keyboard
 //! focus, the composition is **discarded**, never committed: the local preedit is cleared and
@@ -53,7 +53,7 @@
 //! that Windows commit) and are dropped. Focus moving to a panel or dialog text field is not
 //! covered: iced's own text input asks for the IME at once and nothing toggles it.
 //!
-//! # Trace (12-58)
+//! # Trace
 //!
 //! [`ImeTrace`] records the IME traffic for manual review on real desktops
 //! (`docs/dev/ime-review.md`, `scripts/ime-review/`) when `TRANSITUS_DEBUG_IME=1`: kinds,
@@ -286,7 +286,7 @@ pub struct PreeditOverlay<'a> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// IME trace (12-58)
+// IME trace
 // ---------------------------------------------------------------------------------------------
 
 /// Set to `1` to turn the IME trace on (any build); read once, at the first traced event.
@@ -328,9 +328,9 @@ pub enum TraceKind {
     Request(Rectangle),
     /// The terminal stopped asking (it, or its window, lost focus, or a prompt opened).
     Release,
-    /// The terminal took focus from a composing one and will reset the IME (12-57).
+    /// The terminal took focus from a composing one and will reset the IME.
     ResetArmed,
-    /// The terminal asked for nothing in one redraw to reset the IME (12-57).
+    /// The terminal asked for nothing in one redraw to reset the IME.
     ResetSkip,
     /// A platform event the focused terminal received; `dropped` while a reset ran.
     Ime {

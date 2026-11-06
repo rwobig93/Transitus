@@ -1,5 +1,4 @@
-//! The cue that marks the selected entry of a strip or list by shape, not only by color (plan
-//! item 12-52).
+//! The cue that marks the selected entry of a strip or list by shape, not only by color.
 //!
 //! A selected tab, dialog tab, profile entry or script run used to differ from its neighbours
 //! by a fill or text color alone, which is lost on a monochrome display and for some color

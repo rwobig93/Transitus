@@ -12,7 +12,7 @@
 //! ```
 //!
 //! `Reconnecting` only comes from a lifecycle whose reconnect policy is enabled (serial
-//! unplug, 5-9); it is always visible, and the lifecycle's own attempt limit or the user ends
+//! unplug); it is always visible, and the lifecycle's own attempt limit or the user ends
 //! it. A failure never leaves the session silently in `Connecting` or `Connected`: the
 //! lifecycle's `Failed` state (or `Closed`) always lands in `Disconnected` with a reason.
 //!

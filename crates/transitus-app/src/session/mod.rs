@@ -1,4 +1,4 @@
-//! Terminal sessions: SSH, Telnet and serial connections behind terminal tabs (5-11).
+//! Terminal sessions: SSH, Telnet and serial connections behind terminal tabs.
 //!
 //! # Layout of the code
 //!
@@ -26,11 +26,11 @@
 //!
 //! # For other items
 //!
-//! - 6-1 (multi-session send), 8-1 (automation): [`Sessions::tabs`], [`Sessions::state`],
+//! - multi-session send, automation: [`Sessions::tabs`], [`Sessions::state`],
 //!   [`Sessions::is_connected`] and [`Sessions::send`] (the same bounded input path as typing;
 //!   escape gating is untouched because input goes to the host, not the parser);
 //!   [`Sessions::connect_spec`], [`Sessions::disconnect`], [`Sessions::reconnect`].
-//! - 5-7 (SFTP), 5-12 (SCP): [`Sessions::ssh_client`] is the live client of an SSH tab (held
+//! - SFTP, SCP: [`Sessions::ssh_client`] is the live client of an SSH tab (held
 //!   weakly; `None` while disconnected). Open channels on it; the session owns its lifetime.
 //!   [`sftp`] opens the SFTP panel of a connected SSH tab on request (bar button).
 //! - Serial break/DTR/RTS: [`Sessions::serial_control`].
@@ -41,8 +41,11 @@
 //!   [`Sessions::prompt_hub`] and reads the vault from [`Sessions::vault_access`]) and reads
 //!   it again on a reconnect with [`Sessions::spec_again`].
 
-// The query and control API serves 5-7, 5-12, 6-1 and 8-1, which land after this item.
-#![allow(dead_code, reason = "host API for 5-7, 5-12, 6-1 and 8-1")]
+// The query and control API serves the SFTP panel, SCP support, the send panel and the automation API, which land after this item.
+#![allow(
+    dead_code,
+    reason = "host API for the SFTP panel, SCP support, the send panel and the automation API"
+)]
 
 mod backlog;
 mod colors;
@@ -329,7 +332,7 @@ pub struct FileOpen {
     pub tab: Option<TabId>,
 }
 
-/// Opens 5-4 chain connectors whose SSH hops log in as the given username and ask their
+/// Opens proxy chaining chain connectors whose SSH hops log in as the given username and ask their
 /// prompts for the given tab (else for the hop's host).
 pub type ChainSource =
     Arc<dyn Fn(&str, Option<TabId>) -> Option<transitus_ssh::jump::ChainConnector> + Send + Sync>;
@@ -347,7 +350,7 @@ pub struct Sessions {
     connector: Option<Box<dyn Connector>>,
     /// Builds chain connectors for display protocols without borrowing the registry.
     chains: Option<ChainSource>,
-    /// The production verifier, for the changed-key override (5-2).
+    /// The production verifier, for the changed-key override.
     verifier: Option<Arc<KnownHostsVerifier>>,
     /// The policy cells the connector reads at connect time, for [`Self::refresh_policy`].
     live_policy: Option<LivePolicy>,
@@ -465,7 +468,7 @@ impl Sessions {
     }
 
     /// Connects for real: the known_hosts store in `data_dir` with one verifier for every
-    /// connection and hop (5-2), one FIDO counter store (5-13), the vault and where a locked
+    /// connection and hop, one FIDO counter store, the vault and where a locked
     /// vault asks to be unlocked.
     pub fn open_system(
         &mut self,
@@ -479,7 +482,7 @@ impl Sessions {
         let store = Arc::new(KnownHostsStore::new(KnownHostsStore::default_path(
             data_dir,
         )));
-        // 7-16: the admin policy that forbids accepting a changed host key.
+        // The admin policy that forbids accepting a changed host key.
         let forbid_changed = effective.forbid_changed_identity_update;
         let host_key_policy = Self::host_key_policy(effective);
         let mut verifier = KnownHostsVerifier::new(store, Arc::new(hub.clone()))
@@ -613,7 +616,7 @@ impl Sessions {
         }
     }
 
-    // ---- Queries (6-1, 8-1, 5-7, 5-12) ----
+    // ---- Queries ----
 
     /// Every session tab, in id order.
     pub fn tabs(&self) -> impl Iterator<Item = TabId> + '_ {
@@ -792,13 +795,13 @@ impl Sessions {
         self.data_dir = Some(data_dir.to_owned());
     }
 
-    /// The data directory set by `open_system` (7-9 reads saved VNC sessions from it).
+    /// The data directory set by `open_system` (the VNC session layer reads saved VNC sessions from it).
     pub fn data_dir(&self) -> Option<&Path> {
         self.data_dir.as_deref()
     }
 
-    /// A 5-4 chain connector sharing this registry's host key verifier, prompt dialogs and
-    /// credentials, for display protocols tunnelled through jump hosts (7-9). `None` until
+    /// A chain connector sharing this registry's host key verifier, prompt dialogs and
+    /// credentials, for display protocols tunnelled through jump hosts. `None` until
     /// `open_system`. Its prompts are asked for `tab` when set, else for the hop's host.
     pub fn chain_connector(
         &self,
@@ -1778,7 +1781,7 @@ impl Sessions {
         }
     }
 
-    /// Runs the verifier's override (5-2) off the UI thread.
+    /// Runs the verifier's override off the UI thread.
     fn run_override(&mut self, change: ChangedHostKey, typed: String) -> Effects {
         let (host, port) = (change.host().to_owned(), change.port());
         let Some(verifier) = self.verifier.clone() else {
@@ -1955,7 +1958,7 @@ impl Sessions {
     /// Parses the next piece of `tab`'s backlog with one bounded parser call, returns the pump's
     /// credit for each chunk that finished, and asks for another [`Message::Drain`] while output
     /// is left. One call per message keeps each UI update within about a frame, so a host that
-    /// sends costly sequences (12-1) slows its own tab instead of freezing every window.
+    /// sends costly sequences slows its own tab instead of freezing every window.
     fn drain_output(&mut self, tab: TabId, windows: &mut WindowModes) -> Effects {
         let Some(entry) = self.entries.get_mut(&tab) else {
             return Effects::none();
@@ -2049,7 +2052,7 @@ impl Sessions {
             }
             workspace::Event::LayoutRestored => self.restore(window, effective, locked, windows),
             workspace::Event::TabDraggedOut { .. } => Effects::none(),
-            // Remote displays belong to `rdp_session` (7-2).
+            // Remote displays belong to `rdp_session`.
             workspace::Event::RemoteDisplay { .. } | workspace::Event::KeyboardGained { .. } => {
                 Effects::none()
             }

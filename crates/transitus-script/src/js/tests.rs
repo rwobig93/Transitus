@@ -613,7 +613,7 @@ fn calls_made_without_await_still_run_in_order() {
     assert_eq!(fixture.sent_text(), ["a", "b"]);
 }
 
-/// The statement calling API method `method` with `params`, for the 12-2 gating cases.
+/// The statement calling API method `method` with `params`, for the gating cases.
 fn js_call(method: &str, params: &serde_json::Value) -> String {
     if params.is_null() {
         format!("await transitus.{method}();\n")

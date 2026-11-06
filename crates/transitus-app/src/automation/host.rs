@@ -1,7 +1,7 @@
-//! The GUI's side of 8-1's automation API: [`GuiHost`] implements [`Host`] for any caller
-//! thread (a script run, 8-3's JSON-RPC server) by sending each operation to the UI thread as
+//! The GUI's side of the automation API: [`GuiHost`] implements [`Host`] for any caller
+//! thread (a script run, the JSON-RPC server) by sending each operation to the UI thread as
 //! a [`HostCall`], where [`HostCall::answer`] runs it against the same registries the user's
-//! clicks go through: 5-11's `Sessions` for terminal tabs, the RDP and VNC registries for
+//! clicks go through: the `Sessions` for terminal tabs, the RDP and VNC registries for
 //! remote display tabs. Vault reads need no UI state and run on the caller's thread; a script
 //! secret an attended run needs while the vault is locked waits for the unlock dialog
 //! (`UnlockHub`).
@@ -450,7 +450,7 @@ impl Live<'_> {
             .ok_or_else(|| ApiError::not_found(format!("no tab {}", tab.0)))
     }
 
-    /// Resolves `target` as 6-1's send panel does and writes to each tab (VNC tabs are typed
+    /// Resolves `target` as the send panel does and writes to each tab (VNC tabs are typed
     /// into); returns the tabs written to. A tab the write is refused on is left out. Nothing is
     /// written when the target reaches a local shell the caller may not reach.
     fn broadcast(

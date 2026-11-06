@@ -191,7 +191,7 @@ pub(crate) struct FeaturePass {
 }
 
 impl FeaturePass {
-    /// 15-9: the e2e update hooks (test builds only; see crates/transitus-update/src/e2e.rs), and the
+    /// The e2e update hooks (test builds only; see crates/transitus-update/src/e2e.rs), and the
     /// GUI screenshot hook (`xtask screenshots`; never in a package).
     pub(crate) const ALL: &'static [FeaturePass] = &[
         FeaturePass {

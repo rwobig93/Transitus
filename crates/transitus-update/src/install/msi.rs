@@ -1,10 +1,10 @@
-//! MSI installs (D12/D13): detection through Windows Installer and the hand-off to `msiexec`.
+//! MSI installs: detection through Windows Installer and the hand-off to `msiexec`.
 //!
 //! `packaging/wix/main.wxs` builds one `perUserOrMachine` package, per-user by default and
 //! per-machine with `ALLUSERS=1 MSIINSTALLPERUSER=""`. Detection asks Windows Installer for
 //! products under the package's UpgradeCode and reads each one's `AssignmentType` (0 per-user,
 //! 1 per-machine) - the documented way to learn the installed scope - and its `InstallLocation`
-//! (`ARPINSTALLLOCATION`, which the package sets to its install folder since 15-3). The running
+//! (`ARPINSTALLLOCATION`, which the package sets to its install folder since the installer was added). The running
 //! executable must sit directly in that folder; for a product registered by an older package
 //! without a location it must sit in the default folder for the product's scope, resolved
 //! through the Known Folder API. Anything else is not the installed copy, so it never starts
@@ -291,7 +291,7 @@ mod windows {
     /// `msiexec.exe` in the system directory as the OS reports it. Never derived from
     /// `%SystemRoot%`: the user environment controls that variable, and the binary may be
     /// launched elevated, so a spoofed value would put another program behind the update's
-    /// UAC prompt (11-1).
+    /// UAC prompt.
     fn msiexec() -> io::Result<PathBuf> {
         Ok(system_directory()?.join("msiexec.exe"))
     }

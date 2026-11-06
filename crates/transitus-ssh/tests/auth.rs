@@ -1,6 +1,6 @@
 //! Auth negotiator behavior against the in-process russh server: documented order, first
 //! success wins, fall-through on missing/locked agents, agent and certificate ordering,
-//! vault-backed credentials, and the external extension point used by 5-10/5-13/5-14.
+//! vault-backed credentials, and the external extension point used by Kerberos, FIDO and smart card auth.
 
 mod common;
 
@@ -669,7 +669,7 @@ async fn an_rsa_key_file_authenticates_with_a_sha2_signature() {
     );
 }
 
-/// A signer backend defined outside the crate, as 5-13/5-14 will.
+/// A signer backend defined outside the crate, as FIDO and smart card auth will.
 struct ExternalSigner {
     key: PrivateKey,
     signs: AtomicUsize,

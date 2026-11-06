@@ -146,7 +146,7 @@ for case in "${cases[@]}"; do
     done
 done
 
-# 7-6: the app's split-screen sink (ignored `vnc_e2e_split` test in transitus-app, not part of
+# The app's split-screen sink (ignored `vnc_e2e_split` test in transitus-app, not part of
 # ci/vnc-interop.yml) against TigerVNC given two heads (server-reported screens) and the
 # single-framebuffer x11vnc (inferred split). The x11vnc root window gets a pattern first so its
 # crops cannot match trivially.

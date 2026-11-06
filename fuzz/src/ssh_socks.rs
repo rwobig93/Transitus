@@ -1,6 +1,6 @@
 //! `ssh_socks` target: bytes a local SOCKS5 client (anything on the machine that can reach a
 //! dynamic forward's listener) might send, through `transitus_ssh::forward::socks::parse`
-//! (5-5, compiled in as [`crate::forward::socks`]).
+//! (compiled in as [`crate::forward::socks`]).
 //!
 //! Input layout: byte 0 selects the stage (modulo 3: greeting, RFC 1929 username/password,
 //! CONNECT request), the rest is what the client sent. Invariants asserted (a failure is a

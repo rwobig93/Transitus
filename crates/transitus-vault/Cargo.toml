@@ -9,7 +9,7 @@ repository.workspace = true
 workspace = true
 
 [features]
-# Exposes `KeyringStore` and the `with_store` KEK constructors for tests (8-4 enables it
+# Exposes `KeyringStore` and the `with_store` KEK constructors for tests (the CLI enables it
 # under [dev-dependencies] only). Never enable it in a production dependency.
 # Enforced (not just documented): `cargo xtask lint` fails any workspace member that
 # enables this feature outside [dev-dependencies] - see

@@ -1,5 +1,5 @@
 //! What a VNC tab connects to ([`VncTarget`]) and how ([`Recipe`]): the route (direct TCP or a
-//! 5-4 proxy chain), the credentials (vault reference, or a password typed into the password
+//! Proxy chain), the credentials (vault reference, or a password typed into the password
 //! dialog), the security types the session's preference allows, the server identity trust (pins
 //! on disk, questions as dialogs over the tab's window) and the framebuffer the session decodes
 //! into. A credential or user name inherited from a protocol profile is used only when every
@@ -141,7 +141,7 @@ impl VncTarget {
         let ProtocolConfig::Vnc(config) = &session.protocol else {
             return None;
         };
-        // 5-4's resolution: jump sessions, cycle checks and the app-wide proxy.
+        // The resolution: jump sessions, cycle checks and the app-wide proxy.
         let chain = match session_chain(session, lookup, proxy, locked_proxy) {
             Ok(chain) => chain,
             Err(err) => return Some(Err(err.to_string())),
@@ -365,7 +365,7 @@ pub struct Recipe {
     pub target: VncTarget,
     pub vault: Option<Arc<Mutex<Vault>>>,
     pub pins: Arc<dyn PinStore>,
-    /// Admin policy (7-16): a changed server identity is never accepted.
+    /// Admin policy: a changed server identity is never accepted.
     pub forbid_changed_identity_update: bool,
     /// Needed when the target has a chain.
     pub chains: Option<ChainConnector>,
@@ -538,7 +538,7 @@ impl Recipe {
     }
 
     /// Starts a connection that decodes into `framebuffer` (and the monitor windows of `split`,
-    /// 7-6) and reports through `deliver`. A saved session's automatic reconnects read the
+    /// VNC multi-monitor) and reports through `deliver`. A saved session's automatic reconnects read the
     /// session again and tell `retargets` what they switched to; a jump route they open asks
     /// its questions for `tab`.
     #[allow(clippy::too_many_arguments)]
@@ -638,7 +638,7 @@ impl FramebufferSink for DisplaySink {
 }
 
 impl DisplaySink {
-    /// Applies one update's steps to a locked framebuffer (7-6's split sink shares it).
+    /// Applies one update's steps to a locked framebuffer (the split sink shares it).
     pub fn apply_to(framebuffer: &mut Framebuffer, ops: &[DrawOp]) -> Result<(), String> {
         for op in ops {
             let result = match op {

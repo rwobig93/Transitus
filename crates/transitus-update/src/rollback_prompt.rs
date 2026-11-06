@@ -1,4 +1,4 @@
-//! The question asked when an updated version keeps failing to start (15-5).
+//! The question asked when an updated version keeps failing to start.
 //!
 //! The GUI may be the very thing that is broken, so the question is a native dialog shown before
 //! iced starts: a Windows message box, or `zenity`/`kdialog` on Linux. [`RollbackPrompt`] is the

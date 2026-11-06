@@ -1,5 +1,5 @@
 //! Precedence resolution: `policy > user > default`, plus per-field locked
-//! metadata the UI (phase 4) uses to disable editing on any field an admin
+//! metadata the UI uses to disable editing on any field an admin
 //! policy manages.
 
 use std::collections::BTreeSet;
@@ -17,7 +17,7 @@ use super::user_settings::{
     SshHostKeySettings, ThemeChoice, TitleBarStyle, UpdateMode, UserSettings, WindowMode,
 };
 
-/// Update check interval used when no admin policy sets one (10-1).
+/// Update check interval used when no admin policy sets one.
 pub const DEFAULT_UPDATE_CHECK_INTERVAL_HOURS: u32 = 24;
 
 /// The range the vault idle lock is clamped to, in minutes.
@@ -57,8 +57,8 @@ pub struct SshAlgorithmPolicy {
 }
 
 /// The resolved value of every settings field after applying
-/// `policy > user > default` precedence - what the UI (phase 4) and every
-/// consumer of a single setting (e.g. 2-7 reading `pkcs11_module_path`)
+/// `policy > user > default` precedence - what the UI and every
+/// consumer of a single setting (e.g. the settings layer reading `pkcs11_module_path`)
 /// reads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectiveSettings {
@@ -103,7 +103,7 @@ pub struct EffectiveSettings {
     /// Whether the user paused every script trigger. Only the user sets it; the admin policy
     /// that forbids triggers wins over it.
     pub pause_script_triggers: bool,
-    /// Which RDP virtual channels sessions may use (7-4); only an admin policy restricts it.
+    /// Which RDP virtual channels sessions may use; only an admin policy restricts it.
     pub rdp_channels: RdpChannelGate,
     /// The sites RDP WebAuthn requests may name; `None` (no administrator list) allows every
     /// site, a list with no valid entry allows none.
@@ -118,7 +118,7 @@ pub struct EffectiveSettings {
     /// forbids it.
     pub ssh_port_knocking: bool,
 
-    /// The admin policy forbids accepting a changed server identity (7-16); `false` when
+    /// The admin policy forbids accepting a changed server identity; `false` when
     /// unmanaged, so users may update as before.
     pub forbid_changed_identity_update: bool,
 
@@ -137,13 +137,13 @@ pub struct EffectiveSettings {
     /// Which SSH algorithm profiles sessions may use; unrestricted when unmanaged.
     pub ssh_algorithm_policy: SshAlgorithmPolicy,
 
-    /// Update checks are allowed (10-1); `false` only when the admin policy turned them off.
+    /// Update checks are allowed; `false` only when the admin policy turned them off.
     pub updates_enabled: bool,
-    /// Update checks run by themselves on a schedule (15-8): the policy `updates_enabled` value
+    /// Update checks run by themselves on a schedule: the policy `updates_enabled` value
     /// when set (it wins either way), else the user's `update_checks`. A manual check does not
     /// depend on it; only `updates_enabled` stops that.
     pub background_checks: bool,
-    /// Hours between background update checks (10-1): the policy value, else
+    /// Hours between background update checks: the policy value, else
     /// [`DEFAULT_UPDATE_CHECK_INTERVAL_HOURS`].
     pub update_check_interval_hours: u32,
     /// Minutes without user input before the vault locks, the user's value clamped to 1-10080 (7 days);
@@ -185,7 +185,7 @@ impl EffectiveSettings {
 }
 
 /// Per-field `true` when an admin policy locked that field (i.e. the
-/// corresponding [`AdminPolicy`] field was present), so the UI (phase 4)
+/// corresponding [`AdminPolicy`] field was present), so the UI
 /// can disable editing without needing to re-derive precedence itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LockedFields {
@@ -199,13 +199,13 @@ pub struct LockedFields {
     pub log_level: bool,
     pub graphics_backend: bool,
     pub pkcs11_module_path: bool,
-    /// The admin policy turned RDP clipboard off (7-4): the per-session choice is locked off.
+    /// The admin policy turned RDP clipboard off: the per-session choice is locked off.
     pub rdp_clipboard: bool,
-    /// The admin policy turned RDP drive redirection off (7-4), likewise.
+    /// The admin policy turned RDP drive redirection off, likewise.
     pub rdp_drive_redirection: bool,
-    /// The admin policy turned RDP smart card redirection off (7-11), likewise.
+    /// The admin policy turned RDP smart card redirection off, likewise.
     pub rdp_smartcard_redirection: bool,
-    /// The admin policy forbids smart card sign-in without NLA (7-12), likewise.
+    /// The admin policy forbids smart card sign-in without NLA, likewise.
     pub rdp_smartcard_nla_fallback: bool,
     /// The admin policy turned RDP WebAuthn redirection off, likewise.
     pub rdp_webauthn_redirection: bool,
@@ -226,7 +226,7 @@ pub struct LockedFields {
     /// The admin policy forbids SSH port knocking, likewise.
     pub ssh_port_knocking: bool,
 
-    /// The admin policy manages `forbid_changed_identity_update` (7-16).
+    /// The admin policy manages `forbid_changed_identity_update`.
     pub forbid_changed_identity_update: bool,
 
     /// The admin policy manages `forbid_unattended_vault_unlock`.
@@ -241,11 +241,11 @@ pub struct LockedFields {
     /// The admin policy manages `ssh_forbid_legacy_algorithms` or `ssh_allowed_profiles`.
     pub ssh_algorithms: bool,
 
-    /// The admin policy manages `updates_enabled` (10-1).
+    /// The admin policy manages `updates_enabled`.
     pub updates_enabled: bool,
-    /// The admin policy sets whether background checks run (15-8): its `updates_enabled` value.
+    /// The admin policy sets whether background checks run: its `updates_enabled` value.
     pub background_checks: bool,
-    /// The admin policy manages `update_check_interval_hours` (10-1).
+    /// The admin policy manages `update_check_interval_hours`.
     pub update_check_interval_hours: bool,
     /// The admin policy manages `escape_strict_mode`.
     pub escape_strict_mode: bool,
@@ -333,7 +333,7 @@ pub fn resolve_settings(
         user.map(|u| &u.pkcs11_module_path),
         &default.pkcs11_module_path,
     );
-    // 7-4: an allow switch, not a user setting - only a policy that turns a channel off
+    // An allow switch, not a user setting - only a policy that turns a channel off
     // changes anything, and that locks the channel's per-session choice.
     let rdp_clipboard_off = policy.rdp_clipboard == Some(false);
     let rdp_drive_off = policy.rdp_drive_redirection == Some(false);
@@ -366,7 +366,7 @@ pub fn resolve_settings(
         x11: !ssh_x11_forwarding_off,
     };
 
-    // 7-16: only an explicit `true` restricts anything; the switch is not a user setting.
+    // Only an explicit `true` restricts anything; the switch is not a user setting.
     let forbid_changed_identity_update = policy.forbid_changed_identity_update == Some(true);
     let forbid_unattended_vault_unlock = policy.forbid_unattended_vault_unlock == Some(true);
     let forbid_script_secrets = policy.forbid_script_secrets == Some(true);
@@ -380,14 +380,14 @@ pub fn resolve_settings(
     let ssh_algorithms_locked =
         policy.ssh_forbid_legacy_algorithms.is_some() || policy.ssh_allowed_profiles.is_some();
 
-    // 15-8: a policy `updates_enabled` value decides background checks too, true or false; with
+    // A policy `updates_enabled` value decides background checks too, true or false; with
     // none the user's switch does.
     let (background_checks, background_checks_locked) = resolve_field(
         policy.updates_enabled.as_ref(),
         user.map(|u| &u.update_checks),
         &default.update_checks,
     );
-    // 10-1: not a user setting; only an explicit `false` stops checks.
+    // Not a user setting; only an explicit `false` stops checks.
     let updates_enabled = policy.updates_enabled != Some(false);
     let update_check_interval_hours = policy
         .update_check_interval_hours
@@ -1074,7 +1074,7 @@ mod tests {
         assert_eq!(locked, LockedFields::default());
     }
 
-    /// 7-4: only a policy that turns an RDP channel off restricts it, and it locks that
+    /// Only a policy that turns an RDP channel off restricts it, and it locks that
     /// channel's per-session choice; allowing it explicitly locks nothing.
     #[test]
     fn a_policy_turning_an_rdp_channel_off_gates_and_locks_only_that_channel() {
@@ -1095,7 +1095,7 @@ mod tests {
         assert!(locked.rdp_drive_redirection);
         assert!(effective.rdp_channels.smartcard_redirection && !locked.rdp_smartcard_redirection);
 
-        // 7-11: the smart card switch likewise.
+        // The smart card switch likewise.
         let policy = AdminPolicy {
             rdp_smartcard_redirection: Some(false),
             ..AdminPolicy::default()
@@ -1108,7 +1108,7 @@ mod tests {
             effective.rdp_channels.smartcard_nla_fallback && !locked.rdp_smartcard_nla_fallback
         );
 
-        // 7-12: the smart card NLA fallback switch likewise, and only that.
+        // The smart card NLA fallback switch likewise, and only that.
         let policy = AdminPolicy {
             rdp_smartcard_nla_fallback: Some(false),
             ..AdminPolicy::default()
@@ -1315,7 +1315,7 @@ mod tests {
         );
     }
 
-    /// 8-3: a policy turning the local API off wins over a user who turned it on, and locks it.
+    /// A policy turning the local API off wins over a user who turned it on, and locks it.
     #[test]
     fn a_policy_turning_the_local_api_off_overrides_the_user_and_locks_it() {
         let policy = AdminPolicy {
@@ -1331,7 +1331,7 @@ mod tests {
         assert!(locked.local_api_enabled);
     }
 
-    /// 7-16: off unless the policy says `true`; `false` is managed but restricts nothing.
+    /// Off unless the policy says `true`; `false` is managed but restricts nothing.
     #[test]
     fn the_changed_identity_switch_is_off_unless_the_policy_forbids() {
         let default = UserSettings::default();
@@ -1564,7 +1564,7 @@ mod tests {
         assert_eq!(effective.ssh_host_key_user, SshHostKeySettings::default());
     }
 
-    /// 10-1: checks are on every 24 hours unless the policy turns them off or sets an interval.
+    /// Checks are on every 24 hours unless the policy turns them off or sets an interval.
     #[test]
     fn update_checks_default_on_and_the_policy_can_stop_or_retime_them() {
         let default = UserSettings::default();
@@ -1595,7 +1595,7 @@ mod tests {
         assert!(locked.updates_enabled);
     }
 
-    /// 15-8: the full precedence table of background checks. A policy `updates_enabled` value
+    /// The full precedence table of background checks. A policy `updates_enabled` value
     /// wins over the user's switch and locks it, true or false; with none, the user decides (or
     /// the default, on, when there is no settings file). The kill switch itself is separate.
     #[test]

@@ -1,7 +1,7 @@
-# Local git hooks (item 1-5). Not installed automatically - run `lefthook install` once after
+# Local git hooks. Not installed automatically - run `lefthook install` once after
 # cloning (see CONTRIBUTING.md). This is a developer convenience, not the sole enforcement:
-# D3 (Free-tier, self-managed instance of unconfirmed paid-tier status) means server-side push
-# rules are not assumed available, so the merge request pipeline's commit-lint job is what
+# the Free tier of a self-managed instance may lack server-side push
+# rules, so the merge request pipeline's commit-lint job is what
 # actually gates a merge request; the commit-msg hook only catches a bad commit message before
 # it is even created, and the pre-push hook runs the cheap checks (`cargo xtask pre-push`) so a
 # push does not fail the merge request pipeline on something found in two minutes locally.

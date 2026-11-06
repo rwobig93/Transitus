@@ -200,7 +200,7 @@ pub struct HighlightProfile {
 
 impl HighlightProfile {
     /// Current schema version for [`HighlightProfile`], consumed by storage
-    /// migrations (2-2). Version 2 added palette and role colours and capture groups; a version 1
+    /// migrations. Version 2 added palette and role colours and capture groups; a version 1
     /// file reads unchanged.
     pub const SCHEMA_VERSION: u32 = 2;
 

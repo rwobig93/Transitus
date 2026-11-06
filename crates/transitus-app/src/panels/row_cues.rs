@@ -1,4 +1,4 @@
-//! Cues that mark a list row or a drop target by shape and text, not only by fill (12-53).
+//! Cues that mark a list row or a drop target by shape and text, not only by fill.
 //!
 //! The session tree and the SFTP lists tint selected rows and drop targets. A tint alone fails
 //! on a monochrome display and for color blindness (accepted and refused drops differ by hue

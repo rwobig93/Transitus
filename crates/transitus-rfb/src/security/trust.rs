@@ -1,6 +1,6 @@
 //! Server identity trust for VeNCrypt TLS certificates and RA2 RSA public keys.
 //!
-//! Mirrors 5-2's SSH host-key policy (`transitus-ssh` `hostkey.rs`) so every protocol behaves
+//! Mirrors the SSH host-key policy (`transitus-ssh` `hostkey.rs`) so every protocol behaves
 //! the same way. Decision order for a presented identity:
 //! 1. TLS certificate that validates against the OS trust store: accept.
 //! 2. Pinned fingerprint for (host, port, kind) matches: accept.
@@ -9,7 +9,7 @@
 //!    [`TrustDecision::AcceptAndStore`] continues, and it replaces the pin; there is no
 //!    accept-once for a changed identity, so the store and the user's decision never diverge.
 //!    Anything else (reject, no prompter, timeout) fails closed with
-//!    [`UntrustedReason::Changed`] and keeps the old pin. With the admin policy of 7-16
+//!    [`UntrustedReason::Changed`] and keeps the old pin. With the admin policy
 //!    ([`ServerTrust::with_forbid_changed_update`]) not even that continues: the prompter is
 //!    asked so the user is told, but every answer fails closed.
 //! 4. Unknown: ask the [`IdentityPrompter`] the same way, with no previous fingerprint;
@@ -55,7 +55,7 @@ impl Fingerprint {
     }
 
     /// Parses the [`fmt::Display`] form (colon-separated hex, case-insensitive; colons optional)
-    /// so 7-9 can round-trip persisted pins.
+    /// so the VNC session layer can round-trip persisted pins.
     pub fn from_hex(text: &str) -> Option<Self> {
         let digits: Vec<u8> = text.bytes().filter(|b| *b != b':').collect();
         if digits.len() != 64 {
@@ -135,7 +135,7 @@ pub enum TrustDecision {
     Unavailable,
 }
 
-/// UI callback for server identities that need the user (7-9 wires it to the in-tab prompt).
+/// UI callback for server identities that need the user (the VNC session layer wires it to the in-tab prompt).
 ///
 /// `previous` is `None` for an unknown identity and the pinned fingerprint for one that
 /// CHANGED - the prompt must then say so and show both fingerprints. For a changed identity
@@ -181,7 +181,7 @@ impl PinDisplay {
     }
 }
 
-/// Persistent pins keyed by (host, port, kind). 7-9 provides the on-disk implementation.
+/// Persistent pins keyed by (host, port, kind). the VNC session layer provides the on-disk implementation.
 pub trait PinStore: Send + Sync {
     fn pinned(&self, host: &str, port: u16, kind: IdentityKind) -> Option<Fingerprint>;
 
@@ -310,7 +310,7 @@ pub struct ServerTrust {
     store: Arc<dyn PinStore>,
     prompter: Arc<dyn IdentityPrompter>,
     prompt_timeout: Duration,
-    /// Admin policy (7-16): a changed identity is never accepted, whatever the prompter answers.
+    /// Admin policy: a changed identity is never accepted, whatever the prompter answers.
     forbid_changed_update: bool,
     /// Whether a prompt waits on the user now, so a connect timeout can leave that time out.
     prompting: Arc<watch::Sender<bool>>,
@@ -350,7 +350,7 @@ impl ServerTrust {
         self.prompting.subscribe()
     }
 
-    /// Applies the admin policy that forbids accepting a changed identity (7-16): the prompter
+    /// Applies the admin policy that forbids accepting a changed identity: the prompter
     /// is still asked (so the user is told), but even [`TrustDecision::AcceptAndStore`] fails
     /// closed and the old pin is kept. Unknown identities are unaffected.
     pub fn with_forbid_changed_update(mut self, forbid: bool) -> Self {
@@ -406,7 +406,7 @@ impl ServerTrust {
             .await
         };
         let reason = match (decision, pinned) {
-            // 7-16: the policy overrides an accept for a changed identity; the old pin stays.
+            // The policy overrides an accept for a changed identity; the old pin stays.
             (Ok(TrustDecision::AcceptAndStore), Some(pinned)) if self.forbid_changed_update => {
                 UntrustedReason::Changed { pinned }
             }

@@ -1,4 +1,4 @@
-//! `MsiPackager`: the Windows MSI installer (1-7 step 2, D13).
+//! `MsiPackager`: the Windows MSI installer.
 //!
 //! Invokes `wix build` (WiX v5) directly against `packaging/wix/main.wxs`
 //! rather than `cargo wix`; see the comment block at the top of that file
@@ -61,7 +61,7 @@ impl MsiPackager {
             .join("dist");
         fs::create_dir_all(&dist_dir)
             .with_context(|| format!("failed to create `{}`", dist_dir.display()))?;
-        // Naming convention (1-7 step 9) uses "x86_64"; WiX's own `-arch`
+        // Naming convention uses "x86_64"; WiX's own `-arch`
         // flag uses its own "x64" spelling - the two are unrelated strings.
         let out_path = dist_dir.join(artifact_name(version, "windows", "x86_64", "msi"));
 

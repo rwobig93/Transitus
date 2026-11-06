@@ -463,7 +463,7 @@ fn selection_across_lines_survives_reflow() {
     }
 }
 
-/// Found by the `grid_ops` fuzz target (12-3): an anchor on a soft-wrapped continuation row with
+/// Found by the `grid_ops` fuzz target: an anchor on a soft-wrapped continuation row with
 /// a grapheme index near `usize::MAX` overflowed the sum with the graphemes of the rows before it
 /// while the rewrap located the anchor.
 #[test]

@@ -1,4 +1,4 @@
-//! Live-resource accounting for leak/teardown tests (5-11's leak regression tests build on
+//! Live-resource accounting for leak/teardown tests (the leak regression tests build on
 //! this): every russh session task, [`SshClient`](crate::client::SshClient), session channel
 //! and background task this crate creates holds a guard from a [`ResourceProbe`], so a test can
 //! assert everything reached zero after a disconnect instead of trusting that it did.

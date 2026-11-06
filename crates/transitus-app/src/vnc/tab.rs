@@ -1,4 +1,4 @@
-//! One VNC tab ([`VncTab`], the [`Chrome`] of a workspace remote display tab, 7-14): the
+//! One VNC tab ([`VncTab`], the [`Chrome`] of a workspace remote display tab): the
 //! connection behind the display and its bar (state, view-only, disconnect/reconnect); its
 //! standing security warnings feed the status bar pill.
 //!
@@ -80,7 +80,7 @@ enum Action {
     ForgetIdentity,
     LocalClipboard(Option<String>),
     ClipboardSent(Result<(), ClipboardError>),
-    /// Split, span or fit the monitor windows (7-6); handled by the app through the hub.
+    /// Split, span or fit the monitor windows; handled by the app through the hub.
     Monitors(Request),
 }
 
@@ -156,7 +156,7 @@ pub struct VncTab {
     claim_on_connect: bool,
     /// A restored tab behind another waits for its first showing before it connects.
     start_pending: bool,
-    /// 7-6: the monitor framebuffers the session also draws into, the server's last screen
+    /// The monitor framebuffers the session also draws into, the server's last screen
     /// layout, how the desktop is split (source, windows) and the last layout problem.
     split: MonitorSplit,
     layout: Option<ScreenLayout>,
@@ -227,7 +227,7 @@ impl VncTab {
         (tab, display)
     }
 
-    // ---- 7-6 multi-monitor (driven by `VncSessions`) ----
+    // ---- Multi-monitor (driven by `VncSessions`) ----
 
     /// The tab's framebuffer (the whole desktop).
     #[cfg(test)]
@@ -338,12 +338,18 @@ impl VncTab {
         self.last_cursor.as_ref()
     }
 
-    #[allow(dead_code, reason = "query API for 7-6 and 8-1; the tests read it")]
+    #[allow(
+        dead_code,
+        reason = "query API for VNC multi-monitor and the automation API; the tests read it"
+    )]
     pub fn state(&self) -> &TabState {
         &self.state
     }
 
-    #[allow(dead_code, reason = "query API for 7-6 and 8-1; the tests read it")]
+    #[allow(
+        dead_code,
+        reason = "query API for VNC multi-monitor and the automation API; the tests read it"
+    )]
     pub fn info(&self) -> Option<&SessionInfo> {
         self.info.as_ref()
     }
@@ -358,7 +364,7 @@ impl VncTab {
         let mut warnings = Vec::new();
         if classification.is_unencrypted() {
             warnings.push(strings::VNC_WARNING_UNENCRYPTED);
-            // A recommendation, not a requirement (7-5): only when not tunnelled already.
+            // A recommendation, not a requirement: only when not tunnelled already.
             if self.recipe.target.chain.is_none() {
                 warnings.push(strings::VNC_WARNING_TUNNEL_HINT);
             }
@@ -545,7 +551,7 @@ impl VncTab {
         })
     }
 
-    /// Admin policy (7-16): a changed server identity cannot be accepted.
+    /// Admin policy: a changed server identity cannot be accepted.
     pub fn forbids_changed_update(&self) -> bool {
         self.recipe.forbid_changed_identity_update
     }
@@ -905,7 +911,7 @@ impl VncTab {
         match event {
             remote_display::Event::Input(events) => self.send_input(events),
             // The window size is not requested from the server (SetDesktopSize is sent only
-            // for "Fit remote to monitors", 7-6); the scale mode fits the image and the
+            // for "Fit remote to monitors"); the scale mode fits the image and the
             // negotiated scale stays 1.0. Full screen belongs to the window, which `WindowModes`
             // toggles. Only a tab waiting for its first showing reacts: a display that is not
             // drawn reports no size, so the first one means the tab is shown.
@@ -989,7 +995,7 @@ impl VncTab {
             move |message: TabMessage| workspace::Message::Chrome(ChromeMessage::new(id, message));
         let body: Element<'_, workspace::Message> =
             if let Some((source, windows)) = self.split_shown {
-                // The screens are in their own windows (7-6); drawing the desktop here as well
+                // The screens are in their own windows; drawing the desktop here as well
                 // would only upload it twice.
                 let server = source == SplitSource::ServerReported;
                 container(
@@ -1051,14 +1057,14 @@ impl VncTab {
             )
     }
 
-    /// The keyboard cue of the bar (12-49): whether `display` holds the keyboard, shown while
+    /// The keyboard cue of the bar: whether `display` holds the keyboard, shown while
     /// the display is. `None` when the body is something else, where "click the display" would
     /// mislead.
     fn keyboard_cue(&self, display: &RemoteDisplay) -> Option<bool> {
         self.shows_display().then(|| display.has_keyboard())
     }
 
-    /// The multi-monitor buttons of the bar (7-6): split when connected, span and fit (when
+    /// The multi-monitor buttons of the bar: split when connected, span and fit (when
     /// the server takes layout requests and the session is interactive) when split.
     fn monitor_buttons(&self) -> Vec<(&'static str, Request)> {
         if self.split_shown.is_some() {
@@ -1270,7 +1276,7 @@ pub fn cursor_image(cursor: transitus_rfb::pseudo::cursor::CursorImage) -> Optio
 }
 
 /// Hands identity questions of connection `generation` to the tab and waits for the answer
-/// (7-8 bounds the wait and fails closed).
+/// (VNC trust bounds the wait and fails closed).
 struct TabPrompter {
     hub: Hub,
     tab: TabId,
@@ -1977,7 +1983,7 @@ mod tests {
         );
     }
 
-    // ---- keyboard (12-42) ----
+    // ---- keyboard ----
 
     use iced::keyboard::key::Named;
 
@@ -2106,7 +2112,7 @@ mod tests {
         pressed
     }
 
-    /// 12-44: the bar's buttons take focus and answer Enter, so a keyboard-only user can
+    /// The bar's buttons take focus and answer Enter, so a keyboard-only user can
     /// reconnect without the chord, switch view only and split the screens; a connected tab has
     /// no Disconnect button (the tab menu and Ctrl+Shift+D close it).
     #[test]
@@ -2148,7 +2154,7 @@ mod tests {
         }
     }
 
-    /// 12-49: the bar says whether the display holds the keyboard while the display is the tab
+    /// The bar says whether the display holds the keyboard while the display is the tab
     /// body, and says nothing where the display is not on screen.
     #[test]
     fn the_bar_shows_whether_the_display_holds_the_keyboard_only_while_it_shows_the_display() {

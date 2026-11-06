@@ -7,7 +7,7 @@
 //!   tab whose content fills the tile.
 //! - The **tiling** ([`tiling::Tiling`]) arranges tiles with iced's `pane_grid`: split, drag the
 //!   dividers to resize, maximize one tile and restore, move focus by direction.
-//! - A **tab** ([`Tab`]) holds a [`Content`] (a terminal today; 7-1 adds a variant for remote
+//! - A **tab** ([`Tab`]) holds a [`Content`] (a terminal today; the remote display adds a variant for remote
 //!   displays), a title and an optional opaque session key.
 //! - Dragging a tab onto the middle of a tile moves it there, onto a tile edge splits a new tile
 //!   off that side, onto another tab's slot reorders or inserts. Dragging a tab out of the
@@ -32,20 +32,20 @@
 //!
 //! # For other items
 //!
-//! - 5-11 (sessions): open a tab with [`Workspace::open_terminal`], keep its [`TabId`], feed the
+//! - sessions: open a tab with [`Workspace::open_terminal`], keep its [`TabId`], feed the
 //!   terminal through [`Workspace::terminal_mut`], and drain [`Workspace::take_events`] each
 //!   update for [`Event::TerminalResized`] (resize the PTY) and [`Event::TabClosed`] (tear the
 //!   transport down). After [`Event::LayoutRestored`] walk [`Workspace::tabs`] and reconnect
 //!   tabs that have a session key.
-//! - 4-7 (windows): consume [`Event::TabDraggedOut`]; [`Workspace::detach_tab`] takes the tab
+//! - windows: consume [`Event::TabDraggedOut`]; [`Workspace::detach_tab`] takes the tab
 //!   out without closing it and [`Workspace::attach_tab`] puts it into another workspace. There
 //!   is one `Workspace` per window (`window_modes`); they share one [`LiveTracker`]
 //!   ([`Workspace::with_tracker`], [`Workspace::empty`]) so a tab stays counted after it moves.
 //!   [`Workspace::subscription`] tags each message with the window whose event produced it, so
 //!   the host routes it to that window's workspace only.
-//! - 7-1 (remote display): add a [`Content`] variant, its arms in `Content::view`/`kind`, and
+//! - remote display: add a [`Content`] variant, its arms in `Content::view`/`kind`, and
 //!   a kind name for the saved layout; nothing else changes.
-//! - 7-14 (one remote display tab): RDP and VNC tabs are both a [`Content::RemoteDisplay`], so
+//! - one remote display tab: RDP and VNC tabs are both a [`Content::RemoteDisplay`], so
 //!   they share [`Message::RemoteDisplay`] routing, the keyboard claim and release on focus
 //!   changes, and [`Event::RemoteDisplay`] for input, resize and full screen. What a protocol
 //!   shows besides the display (VNC's bar and in-tab questions) is a
@@ -100,7 +100,7 @@
 //! | Ctrl+Tab, Ctrl+Shift+Tab | Next / previous tab of the focused tile |
 //! | Ctrl+Shift+E / Ctrl+Shift+O | Split the focused tile side by side / one above the other |
 //! | Ctrl+Shift+X | Maximize / restore the focused tile |
-//! | Ctrl+Shift+K | Remote display in the focused tile: take the keyboard, or give it back when it has it (12-49) |
+//! | Ctrl+Shift+K | Remote display in the focused tile: take the keyboard, or give it back when it has it |
 //! | Alt+Shift+Arrows | Move focus to the tile in that direction |
 //! | Escape | Cancel a tab drag; close the connect prompt |
 //!
@@ -108,9 +108,9 @@
 //!
 //! Every chord above is reserved: a focused terminal does not send it to the host, even though
 //! tmux or vim bind some (Ctrl+Tab, Ctrl+Shift+T). `chord_action` is the one definition and
-//! `reserved_keys` the one list the terminal asks (12-51).
+//! `reserved_keys` the one list the terminal asks.
 //!
-//! # Under a modal dialog (12-43)
+//! # Under a modal dialog
 //!
 //! While the host says a modal dialog is open ([`Workspace::set_modal`]) the workspace owns no
 //! keyboard: no terminal is focused (so none takes keys, IME events or Tab, or asks for the
@@ -121,7 +121,7 @@
 //! the last modal closes the focused tile's terminal gets the keyboard back without a click; a
 //! remote display takes it by a click or Ctrl+Shift+K, never by itself.
 //!
-//! # Keyboard and remote displays (12-49)
+//! # Keyboard and remote displays
 //!
 //! A remote display holds the keyboard only after a click into it or Ctrl+Shift+K while its
 //! tile has focus (`Action::DisplayKeyboard`; a keyboard-only user reaches the tile with
@@ -130,9 +130,12 @@
 //! sent to the remote side (see `widgets::remote_display`); the tab's bar says so in words
 //! (`widgets::remote_display::cue`). The chord's own modifiers are not sent on a claim.
 
-// The workspace API is complete before its consumers (4-7, 5-11, 7-1) land, so parts of it
+// The workspace API is complete before its consumers land, so parts of it
 // are unused until then.
-#![allow(dead_code, reason = "host API for 4-7, 5-11 and 7-1")]
+#![allow(
+    dead_code,
+    reason = "host API for window handling, the session layer and the remote display"
+)]
 
 mod content;
 mod persist;
@@ -202,13 +205,13 @@ pub enum CloseRequest {
 /// Something the host of the workspace must act on; drain with [`Workspace::take_events`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// A terminal's grid changed size; resize the remote PTY (5-11).
+    /// A terminal's grid changed size; resize the remote PTY.
     TerminalResized {
         tab: TabId,
         rows: usize,
         cols: usize,
     },
-    /// A tab was closed and dropped; tear down whatever session it was bound to (5-11).
+    /// A tab was closed and dropped; tear down whatever session it was bound to.
     TabClosed { tab: TabId, session: Option<String> },
     /// A tab was released outside the window, last seen at `at` (window coordinates; `None`
     /// when the pointer was never reported). Nothing has moved: the host moves the tab with
@@ -221,7 +224,7 @@ pub enum Event {
     /// The saved layout replaced the open tabs; reconnect the tabs that carry a session key.
     LayoutRestored,
     /// A remote display asks its session for something: input to send, a desktop size, the
-    /// full-screen toggle (7-2).
+    /// full-screen toggle.
     RemoteDisplay {
         tab: TabId,
         event: remote_display::Event,
@@ -372,7 +375,7 @@ pub enum Message {
     RestoreAccepted,
     RestoreDismissed,
     PersistTick,
-    /// A remote display widget message, routed to the display with that id (7-2).
+    /// A remote display widget message, routed to the display with that id.
     RemoteDisplay(remote_display::Message),
     /// A message of a remote display tab's [`Chrome`], routed to the tab with that display id.
     Chrome(ChromeMessage),
@@ -896,7 +899,7 @@ impl Workspace {
         }
     }
 
-    /// The remote display of tab `id` (7-2).
+    /// The remote display of tab `id`.
     pub fn display_mut(&mut self, id: TabId) -> Option<&mut RemoteDisplay> {
         self.tiling.tab_mut(id)?.content_mut().display_mut()
     }
@@ -914,7 +917,7 @@ impl Workspace {
     }
 
     /// Puts a protocol's [`Chrome`] on remote display tab `id`; false (and the chrome is
-    /// dropped) when there is no such tab or it shows no remote display (7-14).
+    /// dropped) when there is no such tab or it shows no remote display.
     pub fn attach_chrome(&mut self, id: TabId, chrome: Box<dyn Chrome>) -> bool {
         let attached = self
             .tiling
@@ -1263,7 +1266,7 @@ impl Workspace {
 
     /// Hands a display widget message to its display. A click into a display focuses its
     /// tile first (the widget captures the click, so the tile would not see it). The task is
-    /// the tab chrome's reaction to the display taking the keyboard (7-14).
+    /// the tab chrome's reaction to the display taking the keyboard.
     fn route_display(&mut self, message: remote_display::Message) -> Task<Message> {
         let id = message.id();
         let Some(tab) = self
@@ -3509,7 +3512,7 @@ mod tests {
 
     // ---- Tiles ----
 
-    /// 7-2: a display and a terminal never both have the keyboard.
+    /// A display and a terminal never both have the keyboard.
     #[test]
     fn a_clicked_display_takes_the_keyboard_from_the_terminal_and_gives_it_back() {
         let mut workspace = empty();
@@ -3583,7 +3586,7 @@ mod tests {
         }
     }
 
-    /// 7-14: a protocol's chrome shares the display routing of every remote display tab, gets
+    /// A protocol's chrome shares the display routing of every remote display tab, gets
     /// its own messages, learns when the display takes the keyboard and names the tab in the
     /// saved layout.
     #[test]
@@ -4162,7 +4165,7 @@ mod tests {
         drop(workspace.subscription());
     }
 
-    // ---- Multiple windows (4-7) ----
+    // ---- Multiple windows ----
 
     #[test]
     fn shutting_down_drops_every_tab_but_keeps_the_saved_layout() {
@@ -4267,7 +4270,7 @@ mod tests {
         assert!(!Message::Action(Action::NextTab).claims_keyboard());
     }
 
-    // ---- Under a modal dialog (12-43) ----
+    // ---- Under a modal dialog ----
 
     use std::sync::{Arc, Mutex};
 
@@ -4524,7 +4527,7 @@ mod tests {
         );
     }
 
-    // ---- Keyboard entry of a remote display (12-49) ----
+    // ---- Keyboard entry of a remote display ----
 
     /// A display tab with a counting chrome in the left tile and a terminal tile to its right
     /// (focused). Returns the workspace, the display tab, the display's tile and the

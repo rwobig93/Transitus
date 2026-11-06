@@ -1,7 +1,7 @@
 //! Tight security type (16), per the rfbproto "Tight Security Type" section: tunnel
 //! capability list (only `NOTUNNEL` is supported), then the authentication capability list
 //! (None and VNC auth supported), then the negotiated auth. Selecting it also extends
-//! `ServerInit` with capability lists, see [`skip_server_init_extension`]. Distinct from 7-7's
+//! `ServerInit` with capability lists, see [`skip_server_init_extension`]. Distinct from the VNC decoder set's
 //! Tight *encoding*.
 //!
 //! Tight never encrypts: the session is always classified unencrypted. Unix Login (129) and

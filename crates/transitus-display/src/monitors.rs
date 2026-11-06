@@ -1,4 +1,4 @@
-//! Multi-monitor remote desktops (7-3 RDP, 7-6 VNC): which local monitors show the remote
+//! Multi-monitor remote desktops (RDP, VNC): which local monitors show the remote
 //! desktop ([`MonitorLayout`]) and how one remote desktop's pixels reach one framebuffer per
 //! monitor window ([`DesktopSurfaces`]).
 //!

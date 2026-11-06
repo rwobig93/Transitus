@@ -1,4 +1,4 @@
-//! Persistence for the session tree, through 2-2's typed stores (one TOML file per session and
+//! Persistence for the session tree, through the typed stores (one TOML file per session and
 //! per folder, atomic writes, rotating backups, cross-process lock).
 //!
 //! [`SessionRepo`] is deliberately free of the tree model's view state: it loads, saves and
@@ -19,7 +19,7 @@ use transitus_core::storage::{LoadError, StoreChange, StoreError, StoreWatcher, 
 
 use super::model::{Change, DeletePlan, DuplicatePlan, NodeId, OrderChange};
 
-/// Rotating backups kept per entity, the same as the other 2-2 stores.
+/// Rotating backups kept per entity, the same as the other stores.
 const MAX_BACKUPS: usize = 5;
 
 /// Why a store operation failed.

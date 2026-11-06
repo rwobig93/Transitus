@@ -51,7 +51,7 @@ export type BroadcastTarget =
 	/** The tabs of a saved broadcast group's sessions. */
 	| { group: BroadcastGroupId; kind: "group" };
 
-/** A single button: a label and what clicking it does (6-2). Strings are parsed when the bar is saved or loaded, see [`crate::button_bar`]. */
+/** A single button: a label and what clicking it does. Strings are parsed when the bar is saved or loaded, see [`crate::button_bar`]. */
 export interface Button {
 	/** One key naming what a click does: `SendString` with the text to send (escapes, `{key:..}`, `{delay:..}` and variables as in a button bar) or `RunScriptHook` with a script hook name. */
 	action: Record<string, string>;
@@ -284,7 +284,7 @@ export interface CreateSessionRequest {
 
 export type CredentialChoice = "none" | VaultId;
 
-/** Sends `payload` on `interval` once the connection has been idle for `idle_threshold`, consumed by 2-6's transport keepalive handling. */
+/** Sends `payload` on `interval` once the connection has been idle for `idle_threshold`, consumed by the transport keepalive handling. */
 export interface CustomKeepalive {
 	idle_threshold: Duration;
 	interval: Duration;
@@ -1013,13 +1013,13 @@ export type RdpBarPosition =
 	/** A row along the bottom edge. */
 	| "Bottom";
 
-/** The channels an RDP session stores (7-4); a unit left out inherits. */
+/** The channels an RDP session stores; a unit left out inherits. */
 export interface RdpChannelOverrides {
 	/** Clipboard text directions; absent inherits (both). */
 	clipboard?: VncClipboard | null;
 	/** The one local folder the server may use as a drive; absent inherits (none). */
 	drive?: RdpDriveShareChoice | null;
-	/** The one local smart card reader the server may use (7-11); absent inherits (none). */
+	/** The one local smart card reader the server may use; absent inherits (none). */
 	smartcard?: RdpSmartCardShareChoice | null;
 	/** Redirect WebAuthn requests of the server to this computer's Windows Hello or security keys; absent inherits (off). The admin policy can forbid it. */
 	webauthn?: boolean | null;
@@ -1027,7 +1027,7 @@ export interface RdpChannelOverrides {
 	webauthn_prompt?: boolean | null;
 }
 
-/** RDP display negotiation as a session stores it (7-2); a unit left out inherits. The resolution always follows the window. */
+/** RDP display negotiation as a session stores it; a unit left out inherits. The resolution always follows the window. */
 export interface RdpDisplayOverrides {
 	/** Which local monitors the session uses; absent inherits (a window, the tab). */
 	monitors?: RdpMonitorChoice | null;
@@ -1035,7 +1035,7 @@ export interface RdpDisplayOverrides {
 	scale_percent?: RdpScale | null;
 }
 
-/** A local folder shared with an RDP server as a drive (7-4). */
+/** A local folder shared with an RDP server as a drive. */
 export interface RdpDriveShare {
 	path: string;
 	/** The server may read the folder but not change it. Off for shares saved before this existed, which stay read and write. */
@@ -1114,7 +1114,7 @@ export interface RdpSessionConfig {
 	action_bar?: boolean | null;
 	/** The edge the action bar sits on; absent inherits (left). */
 	action_bar_position?: RdpBarPosition | null;
-	/** Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else). */
+	/** Virtual channels; units left out inherit (the clipboard both ways, nothing else). */
 	channels?: RdpChannelOverrides;
 	/** Total connect attempts, the first included, which also bound the reconnects of a lost connection; absent inherits (5). Sessions saved before this read the `reconnect_attempts` they stored (0, which turned reconnecting off, reads as one attempt). */
 	connect_attempts?: number | null;
@@ -1131,7 +1131,7 @@ export interface RdpSessionConfig {
 	port?: number | null;
 	/** The jump host or proxy the session connects through; absent inherits (direct). */
 	proxy?: ProxyChoice | null;
-	/** How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2. */
+	/** How the session authenticates; absent inherits (NLA), as in sessions saved before RDP support. */
 	security?: RdpSecurity | null;
 }
 
@@ -1153,10 +1153,10 @@ export interface RdpSettings {
 	webauthn_prompt: boolean;
 }
 
-/** A local smart card reader redirected to an RDP server (7-11), by its PC/SC name. */
+/** A local smart card reader redirected to an RDP server, by its PC/SC name. */
 export interface RdpSmartCardShare {
 	reader: string;
-	/** 7-12 fallback for smart card NLA (a no-go): turn NLA off for this session only so the card signs in at the server's own sign-in screen. Off by default and for sessions saved before 7-12; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`]). */
+	/** Fallback for smart card NLA (a no-go): turn NLA off for this session only so the card signs in at the server's own sign-in screen. Off by default and for sessions saved before smart card sign-in without NLA; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`]). */
 	sign_in_without_nla?: boolean;
 }
 
@@ -1577,10 +1577,10 @@ export type SocksVersion =
 	/** SOCKS4 plus host names resolved by the proxy. */
 	| "v4a";
 
-/** SSH authentication method. Concrete auth modules (FIDO, Kerberos, PKCS#11, agent forwarding) are implemented in phase 5 (D9); this only selects which one a session uses. */
+/** SSH authentication method. Concrete auth modules (FIDO, Kerberos, PKCS#11, agent forwarding) are implemented in their own crates; this only selects which one a session uses. */
 export type SshAuthMethod = "Password" | "PublicKey" | "Agent" | "KeyboardInteractive";
 
-/** Ordered SSH algorithm preferences (KEX, host key, cipher, MAC, compression). Order matters - it is the negotiation preference list. Enforcement lands in 5-1/5-3; this only models the data. `allow_legacy` is the per-profile legacy-algorithm opt-in from `security.md` section 3: legacy algorithms are never enabled silently, only via this explicit, persistently-warned flag. */
+/** Ordered SSH algorithm preferences (KEX, host key, cipher, MAC, compression). Order matters - it is the negotiation preference list. Enforcement lands in the SSH client and the algorithm profile; this only models the data. `allow_legacy` is the per-profile legacy-algorithm opt-in from `security.md` section 3: legacy algorithms are never enabled silently, only via this explicit, persistently-warned flag. */
 export interface SshConfigProfile {
 	allow_legacy: boolean;
 	ciphers: string[];
@@ -1655,7 +1655,7 @@ export interface SshProtocolProfile {
 }
 
 export interface SshSessionConfig {
-	/** Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]). */
+	/** Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (the algorithm profile fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]). */
 	algorithm_profile?: string | null;
 	/** How the session signs in; absent inherits (public key). */
 	auth_method?: SshAuthMethod | null;
@@ -1672,7 +1672,7 @@ export interface SshSessionConfig {
 	port?: number | null;
 	/** The jump host or proxy the session connects through; absent inherits (direct). */
 	proxy?: ProxyChoice | null;
-	/** File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed. */
+	/** File transfer protocol; absent inherits (SFTP), as in sessions saved before it existed. */
 	transfer_mode?: TransferMode | null;
 	/** The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none". */
 	username?: string | null;
@@ -1854,7 +1854,7 @@ export interface TextPage {
 	truncated: boolean;
 }
 
-/** Which protocol carries file transfers for an SSH session (5-12). An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP. */
+/** Which protocol carries file transfers for an SSH session. An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP. */
 export type TransferMode =
 	/** SFTP only. A server without the `sftp` subsystem fails instead of falling back. */
 	| "Sftp"
@@ -1929,7 +1929,7 @@ export interface VaultRef {
 /** Clipboard directions a VNC session allows (deny by default, like OSC 52). */
 export type VncClipboard = "Off" | "ToRemote" | "FromRemote" | "Both";
 
-/** VNC session settings as a session stores them (7-9); a unit left out inherits. The username is the session's own. Multi-monitor layout is 7-6's. */
+/** VNC session settings as a session stores them; a unit left out inherits. The username is the session's own. Multi-monitor layout is VNC multi-monitor's. */
 export interface VncDisplayOverrides {
 	/** VeNCrypt Plain (no TLS) sends the password in cleartext; absent inherits (off). */
 	allow_plaintext_credentials?: boolean | null;

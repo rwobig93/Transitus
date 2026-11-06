@@ -1,5 +1,5 @@
 //! Turning a [`ConnectSpec`] into a running connection: the transport for its protocol (SSH
-//! directly or through a 5-4 proxy chain, Telnet directly or tunnelled, serial), its keepalive,
+//! directly or through a proxy chain, Telnet directly or tunnelled, serial), its keepalive,
 //! algorithm profile and auth registry, all started under a `ConnectionLifecycle`.
 //!
 //! [`Connector`] is the seam: [`SystemConnector`] builds the real transports; tests swap in
@@ -13,7 +13,7 @@
 //!   may pass is tried again: never a refused sign-in or host key, a cancelled prompt or a
 //!   sign-in that ran out of time.
 //! - Reconnect: off for SSH and Telnet (a silent reconnect could hide a host key change),
-//!   on for serial (5-9 reconnect-on-unplug, always shown as "Reconnecting"); a saved serial
+//!   on for serial (serial support reconnect-on-unplug, always shown as "Reconnecting"); a saved serial
 //!   session is read again before each attempt and stops reconnecting once it is gone or no
 //!   longer a serial session with a port.
 //! - Settings come resolved in the [`ConnectSpec`] (the session, else its protocol profile,
@@ -182,7 +182,7 @@ impl<T: Transport> Transport for ErrorCapture<T> {
 // ---------------------------------------------------------------------------------------------
 
 /// The live SSH client of a session, held weakly: it never keeps a closed connection alive.
-/// 5-7 (SFTP) and 5-12 (SCP) open their channels on it; port forwards follow it
+/// (SFTP) and SCP open their channels on it; port forwards follow it
 /// ([`ClientTap::subscribe`]).
 #[derive(Clone, Debug)]
 pub struct ClientTap(Arc<watch::Sender<Weak<SshClient>>>);
@@ -356,8 +356,8 @@ pub trait Connector {
         rows: u16,
     ) -> Result<Launch, String>;
 
-    /// A 5-4 chain connector whose SSH hops log in as `username`, with the same verifier,
-    /// prompts and credentials as terminal sessions, for display protocols that tunnel (7-9).
+    /// A chain connector whose SSH hops log in as `username`, with the same verifier,
+    /// prompts and credentials as terminal sessions, for display protocols that tunnel.
     /// Its prompts are asked for `tab` when set, else for the hop's host.
     fn chain_connector(&self, _username: &str, _tab: Option<TabId>) -> Option<ChainConnector> {
         None
@@ -599,7 +599,7 @@ pub struct AuthFactory {
     pub vault: VaultSlot,
     /// Where a stored credential read while the vault is locked asks the user to unlock it.
     pub unlock: Option<UnlockHub>,
-    /// Shared by every session so FIDO counter checks span connections (5-13).
+    /// Shared by every session so FIDO counter checks span connections.
     pub counters: Arc<dyn CounterStore>,
     /// The effective `pkcs11_module_path` setting, read each time a registry is built.
     pub pkcs11_module: Shared<Option<PathBuf>>,
@@ -757,8 +757,8 @@ impl AuthFactory {
         })
     }
 
-    /// The registry: the credential's key first, then agent keys (5-1) and the default key
-    /// files, security keys (5-13), smart cards (5-14), Kerberos (5-10, delegating the ticket
+    /// The registry: the credential's key first, then agent keys and the default key
+    /// files, security keys, smart cards, Kerberos (delegating the ticket
     /// when `delegate_credentials`), the stored password and finally a password prompt.
     /// While the vault is locked a stored credential first asks for the vault to be unlocked;
     /// without a vault, or when that is skipped, the password is asked for instead. A
@@ -1095,7 +1095,7 @@ impl Destination {
     }
 }
 
-/// Supplies each jump hop's settings from that hop's own saved session (5-4).
+/// Supplies each jump hop's settings from that hop's own saved session.
 struct AppChainEnv(SshShared);
 
 impl ChainEnvironment for AppChainEnv {
@@ -1352,7 +1352,7 @@ impl Drop for ChainSshTransport {
 }
 
 /// Telnet through a proxy chain: the chain's tunnel carries the Telnet protocol
-/// (`TelnetTransport::attach_stream`, 5-8).
+/// (`TelnetTransport::attach_stream`).
 pub struct TunneledTelnet {
     inner: TelnetTransport,
     connector: ChainConnector,
@@ -1415,7 +1415,7 @@ pub enum LocalShells {
 pub struct ConnectEnv {
     /// Where profiles are read from; `None` uses the built-ins only.
     pub data_dir: Option<PathBuf>,
-    /// One verifier for every connection and every jump hop (5-2).
+    /// One verifier for every connection and every jump hop.
     pub verifier: Arc<dyn HostKeyVerifier>,
     /// Auth, host key and PIN prompts go to the UI through this.
     pub prompter: Arc<dyn AuthPrompter>,

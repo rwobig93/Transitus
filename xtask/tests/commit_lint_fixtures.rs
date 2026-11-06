@@ -1,5 +1,5 @@
 //! Fixture-repo proof for `xtask commit-lint`'s range, message-file and
-//! title modes (item 1-5, D1).
+//! title modes.
 //!
 //! Each test builds a throwaway `git init` repository under a
 //! `tempfile::TempDir`, seeds it with a small commit history, and asserts on

@@ -44,7 +44,7 @@ pub const DEFAULT_CHANNEL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct SshConnectConfig {
     pub host: String,
     pub port: u16,
-    /// Login name. `SshSessionConfig` (2-1) has no user field yet, so callers supply it.
+    /// Login name. `SshSessionConfig` has no user field yet, so callers supply it.
     pub username: String,
     /// Bound on TCP connect + SSH handshake (version exchange and key exchange), set per
     /// attempt by the caller. The clock is paused while the [`HostKeyVerifier`] runs, so a TOFU
@@ -55,7 +55,7 @@ pub struct SshConnectConfig {
     /// an existing stream ([`SshClient::connect_stream`]) never knock.
     pub knock: KnockSequence,
     /// Keepalive profile: `tcp_keepalive` is applied to the socket at connect time;
-    /// `protocol_keepalive`/`custom` are driven by the 2-6 scheduler through
+    /// `protocol_keepalive`/`custom` are driven by the scheduler through
     /// [`SshTransport::keepalive`](crate::transport::SshTransport::keepalive).
     pub keepalive: Option<KeepaliveProfile>,
     pub keepalive_reply_timeout: Duration,
@@ -66,11 +66,11 @@ pub struct SshConnectConfig {
     pub agent_forwarding: bool,
     /// Agent used to serve forwarded agent channels (defaults to [`SystemAgent::detect`]).
     pub forwarding_agent: Option<Arc<dyn SshAgentClient>>,
-    /// Opt-in acceptance of server-initiated channels other than remote port forwards (5-6 X11,
+    /// Opt-in acceptance of server-initiated channels other than remote port forwards (X11 forwarding X11,
     /// streamlocal). `forwarded-tcpip` channels are accepted only for the forwards of a
     /// [`ForwardManager`](crate::forward::ForwardManager) and never reach this handler.
     pub inbound_channels: Option<Arc<dyn InboundChannels>>,
-    /// Algorithm preferences (5-3 fills these from the session's `SshConfigProfile`).
+    /// Algorithm preferences (the algorithm profile fills these from the session's `SshConfigProfile`).
     pub algorithms: russh::Preferred,
     /// Event stream shared by every connection made with this config (clones share it).
     pub events: broadcast::Sender<SshEvent>,
@@ -129,7 +129,7 @@ impl fmt::Debug for SshConnectConfig {
 /// still hold them, so no russh handle outlives the connection. Dropping the client without
 /// disconnecting ends the session once its channels are dropped too.
 pub struct SshClient {
-    /// Shared with the port forwarding tasks (5-5); see [`SshClient::authenticate`].
+    /// Shared with the port forwarding tasks; see [`SshClient::authenticate`].
     handle: Arc<Handle<ClientHandler>>,
     shared: Arc<SessionShared>,
     router: Arc<ForwardRouter>,
@@ -185,7 +185,7 @@ impl SshClient {
         Ok(Some(target.address))
     }
 
-    /// Performs the SSH handshake over an existing byte stream - the building block for 5-4
+    /// Performs the SSH handshake over an existing byte stream - the building block for proxy chaining
     /// jump chaining, where hop N+1 runs over hop N's `direct-tcpip` channel. Bounded by
     /// `config.connect_timeout` like [`SshClient::connect`].
     pub async fn connect_stream<S>(
@@ -241,7 +241,7 @@ impl SshClient {
         let handler = ClientHandler::new(context, verifier, shared.clone());
         let russh_config = Arc::new(russh::client::Config {
             preferred,
-            // Keepalive is driven by the 2-6 scheduler through `SshClient::ping`, and idle
+            // Keepalive is driven by the scheduler through `SshClient::ping`, and idle
             // sessions must not be dropped by russh on its own.
             keepalive_interval: None,
             inactivity_timeout: None,
@@ -351,7 +351,7 @@ impl SshClient {
     }
 
     /// The underlying russh handle, for channel types owned by later items (direct-tcpip for
-    /// 5-4/5-5, SFTP subsystem for 5-7, ...).
+    /// proxy chaining/port forwarding, SFTP subsystem for the SFTP panel, ...).
     pub fn handle(&self) -> &Handle<ClientHandler> {
         &self.handle
     }
@@ -360,7 +360,7 @@ impl SshClient {
         &self.config
     }
 
-    /// A share of the russh handle for tasks that outlive a borrow of the client (5-5 forwards).
+    /// A share of the russh handle for tasks that outlive a borrow of the client (port forwarding forwards).
     pub(crate) fn shared_handle(&self) -> Arc<Handle<ClientHandler>> {
         self.handle.clone()
     }

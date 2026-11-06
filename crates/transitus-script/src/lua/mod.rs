@@ -1,4 +1,4 @@
-//! The Lua engine (8-2): Luau through mlua, in sandbox mode, implementing the host's
+//! The Lua engine: Luau through mlua, in sandbox mode, implementing the host's
 //! [`ScriptEngine`](crate::host::ScriptEngine).
 
 mod convert;

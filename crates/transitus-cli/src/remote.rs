@@ -1,5 +1,5 @@
 //! Runs against a running Transitus: in-process scripts forward every API call to the GUI's
-//! own API over the local JSON-RPC API (8-3), and Python runs get their scoped tokens from the
+//! own API over the local JSON-RPC API, and Python runs get their scoped tokens from the
 //! GUI's authenticator through `rpc.issue_token`, so the GUI's store, policy, events and
 //! session tree are the only ones involved.
 

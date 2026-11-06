@@ -2,8 +2,7 @@
 //!
 //! Enforces this workspace's Conventional Commits header format,
 //! `type(scope)!: subject`, where a leading `!` immediately before the colon
-//! is the *only* signal a commit (or MR title) is a breaking change (D1,
-//! decided in plan 1-5). A `BREAKING CHANGE:` (or
+//! is the *only* signal a commit (or MR title) is a breaking change. A `BREAKING CHANGE:` (or
 //! `BREAKING-CHANGE:`) footer without a leading `!` on the header is an
 //! **error**, not a silent no-op - this keeps the header the single source
 //! of breaking-change truth that `xtask version next`
@@ -31,7 +30,7 @@
 //! allowed set or capture a non-empty `subject`, both of which this linter
 //! requires, and it is not `pub`. Duplicating a five-line regex was judged
 //! cheaper and safer than widening an already-shipped, differently-scoped
-//! module (1-6) to serve a second, stricter caller.
+//! module to serve a second, stricter caller.
 
 use super::XtaskCommand;
 use anyhow::{Context, Result, bail};
@@ -48,7 +47,7 @@ const ALLOWED_TYPES: &[&str] = &[
 
 /// Matches a Conventional Commit header: `type(scope)!: subject`. `scope`,
 /// when present, must be non-empty; `!` is optional and is the sole
-/// breaking-change signal (D1); `subject` must be non-empty.
+/// breaking-change signal; `subject` must be non-empty.
 static HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?P<type>[A-Za-z]+)(\((?P<scope>[^)]+)\))?(?P<bang>!)?: (?P<subject>.+)$")
         .expect("valid regex")
@@ -99,7 +98,7 @@ fn lint_message(label: &str, message: &str) -> Vec<String> {
         ));
     }
 
-    // D1: a bare `BREAKING CHANGE:` footer without `!` on the header is
+    // A bare `BREAKING CHANGE:` footer without `!` on the header is
     // rejected outright, not silently treated as non-breaking.
     if !parsed.bang {
         for (index, line) in message.lines().enumerate().skip(1) {

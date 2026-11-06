@@ -1,4 +1,4 @@
-//! What the editor reads from and writes to storage, through 2-2's typed stores.
+//! What the editor reads from and writes to storage, through the typed stores.
 //!
 //! [`EditorStore`] loads the folders, sessions and profiles the pickers offer and saves the
 //! session. A save is a read-modify-write of the *stored* session (the form edits only the
@@ -43,7 +43,7 @@ use crate::panels::session_tree::host_of;
 use crate::session_lock::CredentialName;
 use crate::strings;
 
-/// Rotating backups kept per entity, the same as the other 2-2 stores.
+/// Rotating backups kept per entity, the same as the other stores.
 const MAX_BACKUPS: usize = 5;
 
 /// A folder as the folder picker shows it.
@@ -140,7 +140,7 @@ pub struct EditorContext {
     /// The vault's credentials (with their labels while the vault is unlocked), set by the
     /// caller; the vault is not read from here.
     pub credentials: Vec<CredentialName>,
-    /// The local smart card readers an RDP session may redirect (7-11), listed at open.
+    /// The local smart card readers an RDP session may redirect, listed at open.
     pub smartcard_readers: Vec<String>,
     /// The smart card keys an SSH session may sign in with, read when the user asks.
     pub smartcard_keys: KeyListing,

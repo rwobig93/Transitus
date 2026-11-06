@@ -1,4 +1,4 @@
-//! The local JSON-RPC API server (8-3) inside the GUI: one [`Authenticator`] for the app and
+//! The local JSON-RPC API server inside the GUI: one [`Authenticator`] for the app and
 //! the server's start and stop as the settings and the admin policy decide.
 //!
 //! The server runs on iced's multi-thread Tokio runtime (`update` runs inside it, so
@@ -62,7 +62,7 @@ impl LocalApi {
         self.handle.is_some()
     }
 
-    /// The authenticator and endpoint while the server runs, for the Python runner (8-7).
+    /// The authenticator and endpoint while the server runs, for the Python runner.
     pub fn served(&self) -> Option<(Arc<Authenticator>, Endpoint)> {
         let handle = self.handle.as_ref()?;
         Some((self.auth.clone()?, handle.endpoint().clone()))

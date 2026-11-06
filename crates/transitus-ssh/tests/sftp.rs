@@ -1,6 +1,6 @@
 //! SFTP against the in-process russh server fixture with an in-memory SFTP subsystem
 //! (russh-sftp's server side): the real client, the real SSH channel and the real transfer queue,
-//! no container. What this cannot show is interop with OpenSSH's `sftp-server`; see the 5-7
+//! no container. What this cannot show is interop with OpenSSH's `sftp-server`; see the SFTP panel
 //! report for the manual check.
 
 mod common;

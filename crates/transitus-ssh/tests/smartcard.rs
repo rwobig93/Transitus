@@ -1,4 +1,4 @@
-//! Smart card publickey authentication (5-14) against the in-process russh server.
+//! Smart card publickey authentication against the in-process russh server.
 //!
 //! - PKCS#11: a SoftHSM2 token (see `softhsm/mod.rs`) supplies RSA and ECDSA keys exposed as
 //!   public-key objects and/or X.509 certificates; the server verifies every signature, so a

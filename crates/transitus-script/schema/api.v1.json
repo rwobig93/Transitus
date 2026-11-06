@@ -202,7 +202,7 @@
       ]
     },
     "Button": {
-      "description": "A single button: a label and what clicking it does (6-2). Strings are parsed when the bar\nis saved or loaded, see [`crate::button_bar`].",
+      "description": "A single button: a label and what clicking it does. Strings are parsed when the bar\nis saved or loaded, see [`crate::button_bar`].",
       "properties": {
         "action": {
           "additionalProperties": {
@@ -1011,7 +1011,7 @@
       ]
     },
     "CustomKeepalive": {
-      "description": "Sends `payload` on `interval` once the connection has been idle for\n`idle_threshold`, consumed by 2-6's transport keepalive handling.",
+      "description": "Sends `payload` on `interval` once the connection has been idle for\n`idle_threshold`, consumed by the transport keepalive handling.",
       "properties": {
         "idle_threshold": {
           "$ref": "#/$defs/Duration"
@@ -4623,7 +4623,7 @@
       ]
     },
     "RdpChannelOverrides": {
-      "description": "The channels an RDP session stores (7-4); a unit left out inherits.",
+      "description": "The channels an RDP session stores; a unit left out inherits.",
       "properties": {
         "clipboard": {
           "anyOf": [
@@ -4656,7 +4656,7 @@
               "type": "null"
             }
           ],
-          "description": "The one local smart card reader the server may use (7-11); absent inherits (none)."
+          "description": "The one local smart card reader the server may use; absent inherits (none)."
         },
         "webauthn": {
           "description": "Redirect WebAuthn requests of the server to this computer's Windows Hello or security\nkeys; absent inherits (off). The admin policy can forbid it.",
@@ -4676,7 +4676,7 @@
       "type": "object"
     },
     "RdpDisplayOverrides": {
-      "description": "RDP display negotiation as a session stores it (7-2); a unit left out inherits. The\nresolution always follows the window.",
+      "description": "RDP display negotiation as a session stores it; a unit left out inherits. The\nresolution always follows the window.",
       "properties": {
         "monitors": {
           "anyOf": [
@@ -4704,7 +4704,7 @@
       "type": "object"
     },
     "RdpDriveShare": {
-      "description": "A local folder shared with an RDP server as a drive (7-4).",
+      "description": "A local folder shared with an RDP server as a drive.",
       "properties": {
         "path": {
           "type": "string"
@@ -4997,7 +4997,7 @@
         },
         "channels": {
           "$ref": "#/$defs/RdpChannelOverrides",
-          "description": "Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else)."
+          "description": "Virtual channels; units left out inherit (the clipboard both ways, nothing else)."
         },
         "connect_attempts": {
           "description": "Total connect attempts, the first included, which also bound the reconnects of a lost\nconnection; absent inherits (5). Sessions saved before this read the `reconnect_attempts`\nthey stored (0, which turned reconnecting off, reads as one attempt).",
@@ -5078,7 +5078,7 @@
               "type": "null"
             }
           ],
-          "description": "How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2."
+          "description": "How the session authenticates; absent inherits (NLA), as in sessions saved before RDP support."
         }
       },
       "required": [
@@ -5139,14 +5139,14 @@
       "type": "object"
     },
     "RdpSmartCardShare": {
-      "description": "A local smart card reader redirected to an RDP server (7-11), by its PC/SC name.",
+      "description": "A local smart card reader redirected to an RDP server, by its PC/SC name.",
       "properties": {
         "reader": {
           "type": "string"
         },
         "sign_in_without_nla": {
           "default": false,
-          "description": "7-12 fallback for smart card NLA (a no-go): turn NLA off for this session only so the\ncard signs in at the server's own sign-in screen. Off by default and for sessions saved\nbefore 7-12; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`]).",
+          "description": "Fallback for smart card NLA (a no-go): turn NLA off for this session only so the\ncard signs in at the server's own sign-in screen. Off by default and for sessions saved\nbefore smart card sign-in without NLA; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`]).",
           "type": "boolean"
         }
       },
@@ -6500,7 +6500,7 @@
       ]
     },
     "SshAuthMethod": {
-      "description": "SSH authentication method. Concrete auth modules (FIDO, Kerberos,\nPKCS#11, agent forwarding) are implemented in phase 5 (D9); this only\nselects which one a session uses.",
+      "description": "SSH authentication method. Concrete auth modules (FIDO, Kerberos,\nPKCS#11, agent forwarding) are implemented in their own crates; this only\nselects which one a session uses.",
       "enum": [
         "Password",
         "PublicKey",
@@ -6510,7 +6510,7 @@
       "type": "string"
     },
     "SshConfigProfile": {
-      "description": "Ordered SSH algorithm preferences (KEX, host key, cipher, MAC, compression). Order\nmatters - it is the negotiation preference list. Enforcement lands in\n5-1/5-3; this only models the data.\n\n`allow_legacy` is the per-profile legacy-algorithm opt-in from\n`security.md` section 3: legacy algorithms are never enabled silently,\nonly via this explicit, persistently-warned flag.",
+      "description": "Ordered SSH algorithm preferences (KEX, host key, cipher, MAC, compression). Order\nmatters - it is the negotiation preference list. Enforcement lands in\nthe SSH client and the algorithm profile; this only models the data.\n\n`allow_legacy` is the per-profile legacy-algorithm opt-in from\n`security.md` section 3: legacy algorithms are never enabled silently,\nonly via this explicit, persistently-warned flag.",
       "properties": {
         "allow_legacy": {
           "type": "boolean"
@@ -6794,7 +6794,7 @@
     "SshSessionConfig": {
       "properties": {
         "algorithm_profile": {
-          "description": "Reference to the [`crate::model::SshConfigProfile`] governing\nKEX/cipher/MAC/host-key algorithm selection (5-3 fills it out,\nresolved via [`crate::model::resolve`]). With `options.algorithm_override` one\nalgorithms unit ([`Self::algorithms`]).",
+          "description": "Reference to the [`crate::model::SshConfigProfile`] governing\nKEX/cipher/MAC/host-key algorithm selection (the algorithm profile fills it out,\nresolved via [`crate::model::resolve`]). With `options.algorithm_override` one\nalgorithms unit ([`Self::algorithms`]).",
           "format": "uuid",
           "type": [
             "string",
@@ -6880,7 +6880,7 @@
               "type": "null"
             }
           ],
-          "description": "File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it\nexisted."
+          "description": "File transfer protocol; absent inherits (SFTP), as in sessions saved before it\nexisted."
         },
         "username": {
           "description": "The login name; used before the credential's name and the prompt, also when this session\nis a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at\nconnect) and an empty name is \"explicitly none\".",
@@ -7501,7 +7501,7 @@
       "type": "object"
     },
     "TransferMode": {
-      "description": "Which protocol carries file transfers for an SSH session (5-12). An explicit per-session\nchoice: the client never negotiates between the two on its own, so a server that has no\nSFTP is never quietly switched to legacy SCP.",
+      "description": "Which protocol carries file transfers for an SSH session. An explicit per-session\nchoice: the client never negotiates between the two on its own, so a server that has no\nSFTP is never quietly switched to legacy SCP.",
       "oneOf": [
         {
           "const": "Sftp",
@@ -7791,7 +7791,7 @@
       "type": "string"
     },
     "VncDisplayOverrides": {
-      "description": "VNC session settings as a session stores them (7-9); a unit left out inherits. The username\nis the session's own. Multi-monitor layout is 7-6's.",
+      "description": "VNC session settings as a session stores them; a unit left out inherits. The username\nis the session's own. Multi-monitor layout is VNC multi-monitor's.",
       "properties": {
         "allow_plaintext_credentials": {
           "description": "VeNCrypt Plain (no TLS) sends the password in cleartext; absent inherits (off).",

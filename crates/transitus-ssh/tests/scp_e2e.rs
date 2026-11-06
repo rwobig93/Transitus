@@ -1,4 +1,4 @@
-//! Legacy SCP against a real OpenSSH `sshd` and its `scp -t` / `scp -f` (5-12 interop check).
+//! Legacy SCP against a real OpenSSH `sshd` and its `scp -t` / `scp -f` (SCP support interop check).
 //! The in-process fixture in `scp.rs` is our own reading of `scp.c`, so it cannot show that the
 //! client works with the implementation everyone runs. `scripts/scp-e2e.sh` starts an OpenSSH
 //! server in a container, uploads a file with the real `scp -O` client for this test to download,

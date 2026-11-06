@@ -1,15 +1,15 @@
 //! `xtask third-party-notices`: generates `THIRD-PARTY-NOTICES`.
 //!
 //! Combines `cargo about`'s view of the workspace's Rust dependency tree
-//! (satisfying the license policy in `deny.toml`, 1-1) with a hand-maintained
-//! notice for the bundled python-build-standalone runtime (1-7 step 7),
+//! (satisfying the license policy in `deny.toml`) with a hand-maintained
+//! notice for the bundled python-build-standalone runtime,
 //! which is not a Rust crate and so `cargo-about` cannot see it, and the SIL
 //! OFL text for the bundled JetBrains Mono fonts and the ISC/MIT text for the bundled Lucide
 //! icon font.
 //!
 //! Exposed as a standalone `xtask` subcommand *and* as a reusable
 //! [`ThirdPartyNoticesCommand::generate`] associated function, so
-//! [`super::package`]'s [`super::package::layout::PackageLayout`] and 1-8's
+//! [`super::package`]'s [`super::package::layout::PackageLayout`] and the tag job's
 //! release manifest can both produce the same file without duplicating the
 //! `cargo about` invocation or the rendering logic.
 

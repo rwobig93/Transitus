@@ -1,7 +1,7 @@
 //! RFC 6143 section 7.5 client-to-server messages (`SetPixelFormat`,
 //! `FramebufferUpdateRequest`, `KeyEvent`, `PointerEvent`, `ClientCutText`)
 //! and the inbound `ServerCutText` reader - the base clipboard primitive
-//! 7-9 wires into the 7-1 `ClipboardBridge`.
+//! Wires into the `ClipboardBridge`.
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -66,7 +66,7 @@ pub async fn send_pointer_event<S: AsyncWrite + Unpin>(
 
 /// Sends `ClientCutText` (message type 6). `text` is Latin-1 per RFC 6143;
 /// charset conversion from the platform clipboard is the caller's
-/// responsibility (7-9's `ClipboardBridge`).
+/// responsibility (the `ClipboardBridge`).
 pub async fn send_client_cut_text<S: AsyncWrite + Unpin>(
     stream: &mut S,
     text: &[u8],

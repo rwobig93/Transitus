@@ -1,4 +1,4 @@
-//! `TarballPackager`: the portable Linux tarball (1-7 step 6).
+//! `TarballPackager`: the portable Linux tarball.
 
 use super::hooks_guard::BuildFlavor;
 use super::layout::{PackageLayout, TargetOs};

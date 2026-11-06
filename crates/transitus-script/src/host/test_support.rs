@@ -407,7 +407,7 @@ pub fn write_script(dir: &Path, name: &str, source: &str) -> PathBuf {
     path
 }
 
-/// 12-2: the manifest block granting `scopes` (and the `extra` TOML lines) in a language whose
+/// The manifest block granting `scopes` (and the `extra` TOML lines) in a language whose
 /// comments start with `comment`.
 pub fn manifest(comment: &str, scopes: &[Scope], extra: &[&str]) -> String {
     let scopes = scopes
@@ -448,7 +448,7 @@ pub const FREE_METHODS: [&str; 4] = [
     "run.set_result",
 ];
 
-/// 12-2: one call of every API method that needs a scope, with valid params, and the scope it
+/// One call of every API method that needs a scope, with valid params, and the scope it
 /// needs; `folder` and `session` name a saved folder and Telnet session. The engine tests check
 /// it covers [`Request::METHODS`], so a new method needs a case here.
 pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Value, Scope)> {
@@ -744,7 +744,7 @@ impl Fixture {
     }
 }
 
-/// 12-2: an RDP session config sharing `drive` as a folder.
+/// An RDP session config sharing `drive` as a folder.
 pub fn rdp_with_drive(drive: &Path) -> Value {
     json!({
         "protocol": "Rdp", "host": "server.example", "port": 3389, "display": {},
@@ -752,7 +752,7 @@ pub fn rdp_with_drive(drive: &Path) -> Value {
     })
 }
 
-/// An in-process language as the shared 12-2 API gating tests drive it, so Lua and JavaScript
+/// An in-process language as the shared the API gating API gating tests drive it, so Lua and JavaScript
 /// are held to the same cases.
 pub struct Lang {
     /// What starts a line comment.
@@ -817,7 +817,7 @@ impl Lang {
         }
     }
 
-    /// S-02's network bypass: a script with no manifest, or read-only scopes, cannot save a
+    /// The network bypass: a script with no manifest, or read-only scopes, cannot save a
     /// Telnet session to an endpoint of its choosing, connect a session or type into a tab.
     pub fn assert_a_telnet_session_is_no_tcp_client(&self) {
         let fixture = Fixture::new();
@@ -943,7 +943,7 @@ impl Lang {
         assert_eq!(fixture.sent_text(), ["x", "\r", "y"]);
     }
 
-    /// S-02's filesystem bypass: an RDP drive share a script saves must be an absolute folder
+    /// The filesystem bypass: an RDP drive share a script saves must be an absolute folder
     /// inside its filesystem grant, on create and on update, on top of `sessions:write`.
     pub fn assert_a_drive_share_needs_a_filesystem_grant(&self) {
         let fixture = Fixture::new();

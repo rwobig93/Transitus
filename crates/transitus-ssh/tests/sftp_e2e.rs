@@ -1,4 +1,4 @@
-//! SFTP against a real OpenSSH `sshd` and `sftp-server` (5-7 interop check). The in-process
+//! SFTP against a real OpenSSH `sshd` and `sftp-server` (the SFTP panel interop check). The in-process
 //! fixture in `sftp.rs` speaks russh-sftp's server, so it cannot show that the client works with
 //! the implementation everyone actually runs. `scripts/sftp-e2e.sh` starts an OpenSSH server in
 //! a container and runs this test against it; it is `#[ignore]`d for the normal suite and

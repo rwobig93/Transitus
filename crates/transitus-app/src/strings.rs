@@ -1,6 +1,6 @@
 //! Every user-facing string of the app, in one place.
 //!
-//! The product is English-only for now (D21), but keeping the text here lets a later i18n
+//! The product is English-only for now, but keeping the text here lets a later i18n
 //! framework replace this module without touching a call site. Rules for every UI module:
 //!
 //! - Add new user-facing text here (a `const`, or a `fn` when it takes arguments or depends on
@@ -828,7 +828,7 @@ pub fn custom_theme_option(name: &str) -> String {
     format!("{name} (custom)")
 }
 
-// Custom themes: the settings card and the theme editor (20-24)
+// Custom themes: the settings card and the theme editor
 pub const BUTTON_NEW_CUSTOM_THEME: &str = "New custom theme";
 pub const BUTTON_THEME_USE: &str = "Use";
 pub const BUTTON_THEME_EDIT: &str = "Edit";
@@ -915,7 +915,7 @@ pub const THEME_SAMPLE_TAB: &str = "Tab";
 pub const THEME_SAMPLE_RUNNING: &str = "Running";
 pub const THEME_SAMPLE_INACTIVE: &str = "Inactive";
 
-// Settings - updates (15-8)
+// Settings - updates
 pub const SECTION_UPDATES: &str = "Updates";
 pub const LABEL_UPDATE_STATE: &str = "Status";
 pub const LABEL_UPDATE_VERSION: &str = "Version";
@@ -1052,7 +1052,7 @@ pub const fn verdict_label(verdict: Verdict) -> &'static str {
 
 pub const REPLIES_VALIDATED: &str = "Validated replies only";
 
-// --- Panels framework (4-4) ---
+// --- Panels framework ---
 pub const PANEL_COLLAPSE: &str = "Collapse";
 pub const PANEL_HIDE: &str = "Hide";
 pub const PANEL_LAYOUT_FROM_BACKUP: &str =
@@ -1070,7 +1070,7 @@ pub fn panel_layout_save_failed(reason: &str) -> String {
     format!("Panel layout could not be saved: {reason}")
 }
 
-// Extensibility drawer (18-16)
+// Extensibility drawer
 /// The header button that closes the open Extensibility drawer.
 pub const DRAWER_CLOSE: &str = "Close";
 pub const DRAWER_CLOSE_ON_ACTION: &str = "Close on action";
@@ -1079,7 +1079,7 @@ pub const DRAWER_CLOSE_ON_ACTION: &str = "Close on action";
 pub const DRAWER_EXPAND: &str = "Fill the window";
 pub const DRAWER_COLLAPSE: &str = "Restore size";
 
-// Session list hover (18-20)
+// Session list hover
 /// The pin button of a left panel's header shows the panel's state: a marker and a word on its
 /// face, the sentence naming the click as its name and tooltip.
 pub const PANEL_PINNED_FACE: &str = "[*] Pinned";
@@ -1087,13 +1087,13 @@ pub const PANEL_PINNED_NAME: &str = "Pinned, click to auto-hide";
 pub const PANEL_AUTO_HIDE_FACE: &str = "[ ] Auto-hide";
 pub const PANEL_AUTO_HIDE_NAME: &str = "Auto-hide, click to pin";
 
-// Terminal widget (4-2)
+// Terminal widget
 /// Hover label of an OSC 8 hyperlink; `uri` is the stored target, never the linked text.
 pub fn terminal_link_target(uri: &str) -> String {
     format!("Link: {uri}")
 }
 
-// --- SFTP panel (5-7) ---
+// --- SFTP panel ---
 pub const SFTP_ICON: &str = "F";
 pub const SFTP_LOCAL_HEADING: &str = "This computer";
 pub const SFTP_REMOTE_HEADING: &str = "Server";
@@ -1258,7 +1258,7 @@ pub fn file_cache_failed(name: &str, reason: &str) -> String {
     format!("Cannot download {name} to open it: {reason}")
 }
 
-// --- SFTP panel: create and rename (17-42) ---
+// --- SFTP panel: create and rename ---
 pub const SFTP_NEW_FOLDER: &str = "New folder";
 pub const SFTP_RENAME: &str = "Rename";
 pub const SFTP_NEW_FOLDER_LABEL: &str = "New folder name";
@@ -1298,7 +1298,7 @@ pub fn sftp_rename_failed(reason: &str) -> String {
     format!("Cannot rename: {reason}")
 }
 
-// --- SFTP panel: delete (17-64) ---
+// --- SFTP panel: delete ---
 pub const SFTP_DELETE: &str = "Delete";
 pub const SFTP_DELETE_TITLE: &str = "Confirm delete";
 
@@ -1391,7 +1391,7 @@ pub fn sftp_menu_count_label(label: &str, selected: usize) -> String {
     }
 }
 
-// --- SFTP panel: the name already exists (20-35) ---
+// --- SFTP panel: the name already exists ---
 pub const SFTP_CONFLICT_TITLE: &str = "Name already exists";
 pub const SFTP_CONFLICT_REPLACE: &str = "Replace";
 pub const SFTP_CONFLICT_RENAME: &str = "Rename";
@@ -1432,7 +1432,7 @@ pub fn sftp_conflict_no_free_name(name: &str) -> String {
     format!("No free name for {name}, it was skipped")
 }
 
-// --- SFTP panel: servers with SCP but no SFTP, typed paths (17-78) ---
+// --- SFTP panel: servers with SCP but no SFTP, typed paths ---
 pub const SFTP_TYPED_NOTICE: &str =
     "This server has no SFTP; files are transferred over SCP with typed paths";
 pub const SFTP_TYPED_HEADING: &str = "Server (SCP, typed paths)";
@@ -1482,7 +1482,7 @@ pub fn sftp_typed_too_deep(limit: usize) -> String {
     format!("the folder is nested deeper than {limit} levels")
 }
 
-// --- File-manager tabs: SFTP, SCP and FTP sessions (21-15, 21-16) ---
+// --- File-manager tabs: SFTP, SCP and FTP sessions ---
 pub const FILES_SFTP: &str = "SFTP";
 pub const FILES_SCP: &str = "SCP";
 pub const FILES_FTP: &str = "FTP";
@@ -1556,7 +1556,7 @@ pub fn local_delete_stopped(name: &str, removed: usize, total: usize, reason: &s
     )
 }
 
-// --- Session tree panel (4-5) ---
+// --- Session tree panel ---
 pub const SESSION_TREE_TITLE: &str = "Sessions";
 pub const SESSION_TREE_ICON: &str = "S";
 pub const TREE_NEW_FOLDER: &str = "New folder";
@@ -1585,7 +1585,7 @@ pub const POPUP_CANCEL: &str = "Cancel";
 pub const TREE_DISMISS: &str = "Dismiss";
 pub const SESSION_STORE_UNAVAILABLE: &str = "The session store is not available";
 
-// Session panel header (19-6)
+// Session panel header
 /// The name of the header's pin button while the panel is auto-hidden.
 pub const SESSION_HEADER_PIN: &str = "Pin panel";
 /// The name of the header's pin button while the panel is pinned.
@@ -1619,7 +1619,7 @@ pub const fn menu_label(command: MenuCommand) -> &'static str {
     }
 }
 
-// Session tree context menu (18-22)
+// Session tree context menu
 pub const TREE_MENU_CONNECT_KEYS: &str = "Enter";
 pub const TREE_MENU_RENAME_KEYS: &str = "F2";
 pub const TREE_MENU_DELETE_KEYS: &str = "Delete";
@@ -1651,7 +1651,7 @@ pub const fn menu_shortcut(command: MenuCommand) -> Option<&'static str> {
     }
 }
 
-// Session tree menus (19-7)
+// Session tree menus
 pub const TREE_MENU_COPY_KEYS: &str = "Ctrl+C";
 pub const TREE_MENU_PASTE_KEYS: &str = "Ctrl+V";
 pub const TREE_MENU_MOVE_UP_KEYS: &str = "Alt+Up";
@@ -1664,7 +1664,7 @@ pub const TREE_MENU_NO_SESSION_SELECTED: &str = "No session is selected";
 pub const TREE_MENU_NO_SESSIONS_IN_FOLDER: &str = "No sessions in this folder";
 pub const TREE_MENU_NO_SESSIONS_IN_SELECTION: &str = "No sessions in the selection";
 
-// Move to folder picker (19-7)
+// Move to folder picker
 /// The root, where a session or folder sits outside any folder.
 pub const FOLDER_ROOT: &str = "/ (Root)";
 pub const FOLDER_PICKER_FILTER_PLACEHOLDER: &str = "Filter folders";
@@ -1673,7 +1673,7 @@ pub const FOLDER_PICKER_CURRENT: &str = " (current location)";
 pub const FOLDER_PICKER_MOVE: &str = "Move";
 pub const FOLDER_PICKER_CANCEL: &str = "Cancel";
 
-// Session tree reorder (19-9)
+// Session tree reorder
 /// Said after a row's label while a drag is over its upper edge.
 pub const TREE_DROP_ABOVE: &str = " (insert above)";
 /// Said after a row's label while a drag is over its lower edge.
@@ -1828,7 +1828,7 @@ fn count_noun(count: usize, noun: &str) -> String {
     format!("{count} {noun}{plural}")
 }
 
-// --- Terminal input, IME and clipboard (4-3) ---
+// --- Terminal input, IME and clipboard ---
 pub const TERMINAL_PASTE_ACCEPT: &str = "Paste";
 pub const TERMINAL_PROMPT_CANCEL: &str = "Cancel";
 pub const TERMINAL_CLIPBOARD_TITLE: &str = "The remote host wants to change your clipboard";
@@ -2031,7 +2031,7 @@ pub fn byte_size(bytes: usize) -> String {
     }
 }
 
-// --- Tabs and tiling workspace (4-6) ---
+// --- Tabs and tiling workspace ---
 pub fn workspace_tab_title(number: u32) -> String {
     format!("Terminal {number}")
 }
@@ -2050,13 +2050,13 @@ pub const TAB_NEW_HINT: &str = "New tab (Ctrl+Shift+T)";
 pub const TILE_CLOSE_GLYPH: &str = "X";
 pub const TILE_CLOSE_HINT: &str = "Close this tile and its tabs";
 
-// Tab indicators (17-54)
+// Tab indicators
 pub const TAB_BELL_GLYPH: &str = "!";
 pub const TAB_BELL_HINT: &str = "Rang the bell while in the background";
 pub const TAB_BROADCAST_GLYPH: &str = "»";
 pub const TAB_BROADCAST_HINT: &str = "Receives lines from the send panel";
 
-// Tab state colours (18-17)
+// Tab state colours
 pub const TAB_STATUS_WAITING_GLYPH: &str = "?";
 pub const TAB_STATUS_WAITING_HINT: &str = "Waiting for your answer";
 pub const TAB_STATUS_CLOSED_GLYPH: &str = "✗";
@@ -2076,7 +2076,7 @@ pub fn tab_host_title_tip(title: &str, host: &str) -> String {
     format!("{title} - {host}")
 }
 
-// Tab title applied (18-27)
+// Tab title applied
 /// The session name and the text a tab shows instead of it, for the tab's tooltip.
 pub fn tab_label_tip(name: &str, label: &str) -> String {
     format!("{name} - {label}")
@@ -2087,7 +2087,7 @@ pub fn tab_number_tip(number: u32, of: usize) -> String {
     format!("{number} of {of}")
 }
 
-// State cues that do not depend on color (12-52)
+// State cues that do not depend on color
 /// Leading text of the selected tab, profile entry or script run, and of the focused tile.
 pub const SELECTED_MARKER: &str = "> ";
 
@@ -2115,7 +2115,7 @@ pub fn workspace_layout_save_failed(reason: &str) -> String {
     format!("The tab layout could not be saved: {reason}")
 }
 
-// --- Session editor dialogs (4-8) ---
+// --- Session editor dialogs ---
 pub const EDITOR_TITLE_NEW: &str = "New session";
 pub const EDITOR_TITLE_EDIT: &str = "Edit session";
 pub const EDITOR_LOADING: &str = "Loading...";
@@ -2572,7 +2572,7 @@ pub fn editor_jump_summary(kind: JumpKind, detail: &str) -> String {
     }
 }
 
-// Session editor: forwarding (17-71)
+// Session editor: forwarding
 pub const EDITOR_GROUP_FORWARDING: &str = "Forwarding";
 pub const EDITOR_LABEL_FORWARDS: &str = "Port forwards";
 pub const EDITOR_LABEL_X11: &str = "X11 forwarding";
@@ -2851,7 +2851,7 @@ pub fn editor_connect_directly(name: &str) -> String {
 // Session editor: authentication while a credential is assigned
 pub const EDITOR_SSH_AUTH_BY_CREDENTIAL: &str = "Set by the credential";
 
-// Session editor: algorithms, Kerberos delegation and file transfer (17-73)
+// Session editor: algorithms, Kerberos delegation and file transfer
 pub const EDITOR_SSH_CUSTOM_CHECK: &str = "Use these algorithms instead of the profile";
 pub const EDITOR_SSH_CUSTOM_NOTE: &str = "The lists start as a copy of the profile that applies to this session. One name per line, in preference order; turning this off applies the profile again";
 pub const EDITOR_SSH_DELEGATION_CHECK: &str = "Delegate my Kerberos ticket to the server";
@@ -2951,7 +2951,7 @@ pub const fn algorithm_list_error(kind: AlgorithmKind) -> &'static str {
     }
 }
 
-// Session editor: terminal settings (17-40)
+// Session editor: terminal settings
 pub const EDITOR_GROUP_TERMINAL: &str = "Terminal";
 pub const EDITOR_LABEL_COLOR_PROFILE: &str = "Color profile";
 pub const EDITOR_LABEL_HIGHLIGHT_PROFILE: &str = "Highlight profile";
@@ -3078,7 +3078,7 @@ pub fn editor_tab_title_value(mode: transitus_core::model::TabTitleMode, templat
     }
 }
 
-// Tab title options (18-26)
+// Tab title options
 pub const EDITOR_GROUP_TAB_TITLE: &str = "Tab text";
 pub const EDITOR_LABEL_TAB_TITLE: &str = "Show in tab";
 pub const EDITOR_LABEL_TAB_TITLE_TEMPLATE: &str = "Template";
@@ -3127,7 +3127,7 @@ pub fn tab_title_template_error(error: &transitus_core::tab_title::TemplateError
     }
 }
 
-// --- Window modes and multiple windows (4-7) ---
+// --- Window modes and multiple windows ---
 pub const LABEL_WINDOW_MODE: &str = "Window mode";
 
 pub const fn window_mode_label(mode: WindowMode) -> &'static str {
@@ -3183,7 +3183,7 @@ pub fn secondary_window_title(active_tab: Option<&str>) -> String {
     }
 }
 
-// --- Profile editors (4-9) ---
+// --- Profile editors ---
 pub const PROFILES_TOOLBAR: &str = "Profiles";
 pub const PROFILES_TITLE: &str = "Profiles";
 
@@ -3301,7 +3301,7 @@ pub const KEEPALIVE_PAYLOAD: &str = "Payload";
 pub const KEEPALIVE_SEND_EVERY: &str = "Repeat every (seconds)";
 pub const KEEPALIVE_AFTER_IDLE: &str = "After idle (seconds)";
 
-// --- SSH algorithm profile editor (5-15) ---
+// --- SSH algorithm profile editor ---
 pub const SSH_NEW_NAME: &str = "New SSH algorithm profile";
 pub const SSH_ORDER_NOTE: &str =
     "Algorithms are offered to the server in list order; the first one it supports is used";
@@ -3827,7 +3827,7 @@ pub fn ssh_legacy_banner(listed: usize) -> String {
     )
 }
 
-// Sessions (5-11): status bar
+// Sessions: status bar
 pub const STATUS_SEPARATOR: &str = "  |  ";
 pub const SESSION_RECONNECT: &str = "Reconnect";
 pub const SESSION_ENTER_RECONNECT: &str = "Press Enter to reconnect";
@@ -4334,7 +4334,7 @@ pub fn vnc_retry_stop_route(reason: &str) -> String {
     )
 }
 
-// Sessions (5-11): prompts
+// Sessions: prompts
 pub const PROMPT_OK: &str = "OK";
 pub const PROMPT_CANCEL: &str = "Cancel";
 pub const PROMPT_SUBMIT: &str = "Continue";
@@ -4435,7 +4435,7 @@ pub fn hostkey_override_done(still_trusted_elsewhere: &[String]) -> String {
     }
 }
 
-// 6-1 multi-session send
+// Multi-session send
 pub const COMMAND_PANEL_TITLE: &str = "Send to sessions";
 pub const COMMAND_PANEL_ICON: &str = "B";
 pub const COMMAND_INPUT_PLACEHOLDER: &str = "Text to send";
@@ -4578,12 +4578,12 @@ pub fn command_store_failed(reason: &str) -> String {
     format!("The send panel's settings could not be read or saved: {reason}")
 }
 
-// 6-1 send history privacy and recall
+// Send history privacy and recall
 pub const COMMAND_RECORD_HISTORY: &str = "Add sent commands to history";
 pub const COMMAND_NO_RECORD_NEXT: &str = "Don't add this send to history";
 pub const COMMAND_RECORD_HISTORY_TIP: &str = "Sent lines are stored unencrypted in the config folder. Turn off Add sent commands to history before typing a password";
 
-// 6-1 raw key tokens and group management
+// Raw key tokens and group management
 pub const COMMAND_KEY_CHIPS: [(&str, transitus_core::button_bar::KeyToken); 8] = {
     use transitus_core::button_bar::KeyToken;
     [
@@ -4626,7 +4626,7 @@ pub fn command_group_members(members: usize, skipped: usize) -> String {
     }
 }
 
-// 6-2 button bars
+// Button bars
 pub const BUTTON_BARS_TITLE: &str = "Button bars";
 pub const BUTTON_BARS_ICON: &str = "Bb";
 pub const BUTTON_BARS_EMPTY: &str =
@@ -4941,7 +4941,7 @@ pub fn button_bars_export_error(error: &dyn Display) -> String {
     format!("The button bar could not be exported: {error}")
 }
 
-// Button bar credentials (18-10)
+// Button bar credentials
 pub const BUTTON_BARS_VAULT_LOCKED: &str = "The vault is locked or not available";
 pub const BUTTON_BARS_NO_USERNAME: &str = "A credential the button uses has no username";
 pub const BAR_PLACEHOLDER_CREDENTIAL: &str = "Credential";
@@ -4967,7 +4967,7 @@ pub fn button_bars_imported_missing(count: usize) -> String {
     }
 }
 
-// 17-44 button bar targets
+// Button bar targets
 pub const BUTTON_BARS_SEND_TO: &str = "Send to";
 
 /// The line naming the tab the panel's buttons send to.
@@ -5017,7 +5017,7 @@ pub fn button_bars_group_sent(
     notice
 }
 
-// 7-1 remote display
+// Remote display
 pub const REMOTE_DISPLAY_DEMO_TITLE: &str = "Remote display demo";
 pub const REMOTE_DISPLAY_DEMO_ICON: &str = "R";
 
@@ -5040,7 +5040,7 @@ pub fn remote_display_input_ignored_tip(chord: &str) -> String {
     )
 }
 
-// 7-9 VNC
+// VNC
 pub const VNC_VIEW_ONLY: &str = "View only";
 pub const VNC_INTERACTIVE: &str = "Interactive";
 pub const VNC_QEMU_KEYS: &str = "QEMU key events";
@@ -5213,7 +5213,7 @@ pub fn vnc_clipboard_failed(error: &dyn Display) -> String {
     format!("Clipboard transfer failed: {error}")
 }
 
-// 7-2 RDP
+// RDP
 pub const RDP_PROTOCOL_LABEL: &str = "RDP";
 pub const RDP_ACCOUNT_TITLE: &str = "Sign in to the remote desktop";
 pub const RDP_USERNAME_PLACEHOLDER: &str = "User name (user, DOMAIN\\user or user@domain)";
@@ -5341,7 +5341,7 @@ pub fn rdp_not_started(error: &dyn Display) -> String {
     format!("the RDP session could not start ({error})")
 }
 
-// 7-13 changed identity
+// Changed identity
 pub const IDENTITY_CHANGED_WARNING: &str = "Warning: this server presented a different identity \
      than the one you trusted before. The server may have been reinstalled or its certificate \
      renewed, but someone may also be intercepting the connection. Only update the trusted \
@@ -5369,12 +5369,12 @@ pub fn vnc_changed_previous_display(fingerprint: &str) -> String {
     format!("Previously shown by the server: {fingerprint}")
 }
 
-// 7-15 RDP changed certificate
+// RDP changed certificate
 pub fn rdp_cert_changed_title(endpoint: &str) -> String {
     format!("The TLS certificate of {endpoint} has changed")
 }
 
-// 7-3 RDP multi-monitor
+// RDP multi-monitor
 
 pub const RDP_DISPLAY_IN_TAB: &str = "Show the desktop in a tab";
 pub const RDP_DISPLAY_ON_MONITORS: &str = "Show the desktop full screen on monitors";
@@ -5420,7 +5420,7 @@ pub fn remote_monitor_window_title(session: Option<&str>, index: usize) -> Strin
     }
 }
 
-// 7-4 RDP channels
+// RDP channels
 pub const EDITOR_RDP_CLIPBOARD: &str = "Clipboard";
 pub const EDITOR_RDP_DRIVE: &str = "Shared folder";
 pub const EDITOR_RDP_DRIVE_PLACEHOLDER: &str = "Full path of one folder, empty shares none";
@@ -5458,7 +5458,7 @@ pub fn rdp_clipboard_failed(error: &dyn Display) -> String {
     format!("RDP clipboard transfer failed: {error}")
 }
 
-// 7-6 VNC multi-monitor
+// VNC multi-monitor
 pub const VNC_SPLIT: &str = "Split screens";
 pub const VNC_SPAN: &str = "Span";
 pub const VNC_FIT_MONITORS: &str = "Fit remote to monitors";
@@ -5490,7 +5490,7 @@ pub fn vnc_layout_not_sent(error: &dyn Display) -> String {
     format!("Screen layout not requested: {error}")
 }
 
-// 7-16 changed identity policy
+// Changed identity policy
 /// Shown instead of the accept/update option of every changed-identity prompt (VNC, RDP, SSH)
 /// when the admin policy forbids accepting a changed server identity.
 pub const CHANGED_IDENTITY_FORBIDDEN: &str =
@@ -5512,7 +5512,7 @@ pub const EDITOR_RDP_WEBAUTHN_PROMPT_LOCKED: &str = "Your administrator requires
 pub const EDITOR_RDP_WEBAUTHN_PROMPT_OFF_WARNING: &str = "Without the prompt, requests from the \
      server reach your security key without Transitus asking you first.";
 
-// 7-11 RDP smart card
+// RDP smart card
 pub const EDITOR_RDP_SMARTCARD: &str = "Smart card reader";
 pub const EDITOR_RDP_SMARTCARD_NONE: &str = "None";
 pub const EDITOR_RDP_SMARTCARD_REFRESH: &str = "Refresh readers";
@@ -5587,7 +5587,7 @@ pub fn editor_rdp_smartcard_missing(reader: &str) -> String {
     format!("{reader} (not attached)")
 }
 
-// 7-12 smart card NLA
+// Smart card NLA
 pub const EDITOR_RDP_SMARTCARD_SIGN_IN: &str =
     "Sign in with this smart card at the server's sign-in screen (turns NLA off)";
 pub const EDITOR_RDP_SMARTCARD_SIGN_IN_WARNING: &str = "Smart card sign-in through Network \
@@ -5606,7 +5606,7 @@ pub const EDITOR_RDP_NLA_STORED_OFF: &str = "This session is stored without NLA,
      administrator does not allow: it will not connect until it is saved. Saving sets NLA.";
 pub const RDP_TLS_ONLY_FORBIDDEN: &str = "The administrator policy requires NLA for RDP";
 
-// 8-2 scripting
+// Scripting
 pub const SCRIPTS_TITLE: &str = "Scripts";
 pub const SCRIPTS_ICON: &str = "Sc";
 pub const SCRIPTS_REFRESH: &str = "Refresh";
@@ -6365,7 +6365,7 @@ pub fn script_prompt_checked(count: usize, min: Option<u32>, max: Option<u32>) -
     format!("{count} checked, {allowed}")
 }
 
-// Local automation API (8-3)
+// Local automation API
 pub const SECTION_AUTOMATION: &str = "Automation";
 pub const LABEL_LOCAL_API: &str = "Automation API";
 pub const LABEL_SCRIPT_LIBRARY_DIR: &str = "Script folder";
@@ -6979,7 +6979,7 @@ pub fn vault_idle_lock_label(minutes: Option<u32>) -> String {
     }
 }
 
-// Credential username (18-8)
+// Credential username
 pub const VAULT_ENTRY_USERNAME: &str = "Username";
 pub const VAULT_ENTRY_USERNAME_PLACEHOLDER: &str = "Optional";
 pub const VAULT_ENTRY_USERNAME_PROBLEM: &str =
@@ -6990,7 +6990,7 @@ pub fn credential_with_username(name: &str, username: &str) -> String {
     format!("{name} ({username})")
 }
 
-// Context menu (18-21)
+// Context menu
 pub const CONTEXT_MENU_NAME: &str = "Context menu";
 /// Shown after a disabled menu item that gives no reason.
 pub const CONTEXT_MENU_UNAVAILABLE: &str = "unavailable";
@@ -6998,7 +6998,7 @@ pub const CONTEXT_MENU_CLOSE_HINT: &str = "Esc closes the menu";
 /// Shown after a menu item that opens a submenu.
 pub const CONTEXT_MENU_SUBMENU_MARK: &str = "\u{25B8}";
 
-// SFTP and terminal context menus (18-23)
+// SFTP and terminal context menus
 pub const SFTP_MENU_OPEN: &str = "Open";
 pub const SFTP_MENU_UPLOAD: &str = "Upload";
 pub const SFTP_MENU_DOWNLOAD: &str = "Download";
@@ -7022,7 +7022,7 @@ pub const TERMINAL_MENU_PASTE_KEYS: &str = "Ctrl+Shift+V";
 pub const TERMINAL_MENU_NO_SELECTION: &str = "Nothing selected";
 pub const TERMINAL_MENU_NO_SCROLLBACK: &str = "No scrollback";
 
-// Connect bar (18-18)
+// Connect bar
 const CONNECT_BAR_PLACEHOLDER: &str = "Search sessions or [user@]host[:port]";
 /// The connect field's placeholder; names the chord that focuses it, when it has one.
 pub fn connect_bar_placeholder() -> String {
@@ -7126,12 +7126,12 @@ pub fn connect_bar_error(error: QuickConnectError) -> String {
     format!("{CONNECT_BAR_ERROR_MARK} {}", quick_connect_error(error))
 }
 
-// Connect bar resize (19-5)
+// Connect bar resize
 /// The name and hover tip of the handle on the toolbar connect bar's right edge.
 pub const CONNECT_BAR_RESIZE_NAME: &str =
     "Resize connect bar (drag, or Ctrl+Alt+Shift+Left or Right while it has focus)";
 
-// Session properties window (18-24)
+// Session properties window
 /// Shown in a session's properties window while the session has open tabs.
 pub const SESSION_PROPERTIES_LIVE_TABS: &str = "Open tabs keep their settings until Reconnect";
 
@@ -7152,7 +7152,7 @@ pub fn session_properties_deleted(name: Option<&str>) -> String {
     }
 }
 
-// Custom title bar (18-19)
+// Custom title bar
 pub const LABEL_TITLE_BAR: &str = "Title bar";
 
 pub const fn title_bar_label(style: transitus_core::settings::TitleBarStyle) -> &'static str {
@@ -7194,7 +7194,7 @@ pub fn tooltip_delay_label(millis: u32) -> String {
     }
 }
 
-// Updates (15-7): status line indicator, details, confirmation, progress and error dialogs
+// Updates: status line indicator, details, confirmation, progress and error dialogs
 pub fn update_available_indicator(version: impl Display) -> String {
     format!("Update {version} available")
 }
@@ -7479,10 +7479,10 @@ pub const UPDATE_FEEDBACK_NOTHING_TO_CANCEL: &str = "There is nothing to cancel"
 pub const UPDATE_FEEDBACK_SHUT_DOWN: &str = "Updates are shutting down";
 pub const UPDATE_FEEDBACK_OPEN_FAILED: &str = "Transitus could not open that";
 
-// Disabled reasons (18-12)
+// Disabled reasons
 pub const SEND_DISABLED_NO_TARGETS: &str = "Select at least one session tab to send to";
 
-// RDP tab failure view (18-6)
+// RDP tab failure view
 pub const AUTH_FAILED_REASON: &str = "the sign-in was refused";
 pub const RDP_TAB_SIGN_IN_FAILED: &str = "Sign-in failed";
 pub const RDP_TAB_DISCONNECTED: &str = "Disconnected";
@@ -7740,7 +7740,7 @@ pub fn failure_detail_title(
     format!("{session}: {} - {APP_NAME}", failure_heading(reason))
 }
 
-// Tab context menu (18-25)
+// Tab context menu
 pub const TAB_MENU_DISCONNECT: &str = "Disconnect";
 pub const TAB_MENU_RECONNECT: &str = "Reconnect";
 pub const TAB_MENU_PROPERTIES: &str = "Properties";
@@ -7856,7 +7856,7 @@ pub fn inherited_login_allowed_by(
     }
 }
 
-// Standalone GUI (18-1)
+// Standalone GUI
 #[cfg(windows)]
 pub const STARTUP_TITLE: &str = "Transitus";
 

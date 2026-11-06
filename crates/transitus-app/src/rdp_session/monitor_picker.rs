@@ -1,4 +1,4 @@
-//! The monitor choice of the RDP account dialog (7-3) and of the session editor's RDP tab: the
+//! The monitor choice of the RDP account dialog and of the session editor's RDP tab: the
 //! desktop in a tab (the default), or full screen on all or some of the local monitors,
 //! optionally spanned as one remote monitor. The dialog starts from the session's saved choice
 //! and what the user changes there is kept for this run only; monitors are remembered by OS

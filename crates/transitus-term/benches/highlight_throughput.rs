@@ -1,22 +1,22 @@
 //! Highlight overhead against raw terminal throughput.
 //!
-//! The VT parser (3-2) is not part of this bench: the "raw" baseline is the
-//! 3-1 grid path only (`Grid::write` printing plus CR/LF committing rows to
+//! The VT parser is not part of this bench: the "raw" baseline is the
+//! Grid path only (`Grid::write` printing plus CR/LF committing rows to
 //! scrollback), fed the same corpus. Overhead is the extra time the
 //! highlight engine needs on top of that baseline, compared as
 //! `grid_plus_highlight` vs `grid_only` at 100 active rules (the 7 bundled
 //! network gear rules plus 93 generated ones). Each row is highlighted once,
-//! when it commits to scrollback. Target (3-4): under 20%.
+//! when it commits to scrollback. Target: under 20%.
 //!
 //! The ratio is only meaningful against a slow baseline. Since the VT parser
-//! work (12-20) the real parse+print path costs about 0.2 s for the 12 MB
-//! corpus of the 11-2 performance review, so the same
+//! work the real parse+print path costs about 0.2 s for the 12 MB
+//! corpus of the performance review, so the same
 //! highlight work reads as +150% to +230% there; 20% of that base (about
 //! 0.04 s, 300 MB/s of multi-rule regex matching) is not reachable by any
-//! regex engine that scans each line, so 12-21 tracks the absolute cost
+//! regex engine that scans each line, so the highlight fix tracks the absolute cost
 //! instead. Measured on the Windows dev host (release, minimum of 7 runs,
 //! 200 000 network gear lines, `HighlightEngine::apply_committed` only):
-//! 0.35 s (7 rules) / 0.40 s (100 rules) before 12-21, 0.23 s / 0.25 s after
+//! 0.35 s (7 rules) / 0.40 s (100 rules) before the highlight fix, 0.23 s / 0.25 s after
 //! (ASCII rows scanned without a byte-to-column table, no literal prefilter
 //! on per-rule searches, early exit of the pattern-set walk). Lines without
 //! any match cost 0.155 s / 0.200 s before and 0.085 s after.
@@ -25,8 +25,7 @@
 //! rules and `builtin_throughput/<slug>/{ascii,mixed}` runs 200 000 lines built from the
 //! profile's sample (ASCII, then with a CJK and box-drawing tail); each run is the grid path
 //! plus highlight (`grid_plus_highlight`), not the highlight pass alone. Measured on the
-//! Windows 11 dev host on 2026-10-20 (release, criterion median, 10 samples, the 12 built-ins
-//! of 34-05..34-09): compile 8.6 ms (serial-console) to 23.9 ms (linux-servers), 12.5 to
+//! Windows 11 dev host on 2026-10-20 (release, criterion median, 10 samples, the 12 built-ins): compile 8.6 ms (serial-console) to 23.9 ms (linux-servers), 12.5 to
 //! 14.9 ms for most; 200 000 ASCII lines 0.65 s (app-logs) to 1.59 s (firewall-security),
 //! 200 000 mixed lines 0.85 s (serial-console) to 1.84 s (firewall-security); about 13 to 15
 //! MiB/s for every profile.

@@ -66,7 +66,7 @@ pub trait HostKeyVerifier: Send + Sync {
     }
 
     /// Adjusts the algorithm preferences for a connection to `context` before the handshake
-    /// (5-2: prefer host key types already known for the host, advertise certificate types
+    /// (host key verification: prefer host key types already known for the host, advertise certificate types
     /// when a host CA is trusted). Must only reorder or add host key algorithms. Default:
     /// unchanged.
     fn prepare_algorithms<'a>(
@@ -90,7 +90,7 @@ pub trait HostKeyVerifier: Send + Sync {
     }
 }
 
-/// Default verifier: trusts nothing. Connections fail until 5-2's verifier (or a
+/// Default verifier: trusts nothing. Connections fail until the verifier (or a
 /// [`PinnedHostKeys`]) is supplied, so a missing wiring step can never silently accept a
 /// man-in-the-middle.
 #[derive(Clone, Copy, Debug, Default)]

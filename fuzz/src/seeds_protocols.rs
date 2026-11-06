@@ -1,4 +1,4 @@
-//! Seed corpus generator and corpus replay test for the protocol targets (12-3; test builds
+//! Seed corpus generator and corpus replay test for the protocol targets (the protocol fuzz targets; test builds
 //! only), next to `seeds.rs` which owns the terminal and SCP seeds.
 //!
 //! `cargo test --manifest-path fuzz/Cargo.toml --lib -- --ignored write_protocol_seeds`

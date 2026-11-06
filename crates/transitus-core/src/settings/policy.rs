@@ -169,7 +169,7 @@ pub struct AdminPolicy {
     pub update_mode: Option<UpdateMode>,
     pub session_logging_default: Option<bool>,
     pub osc52_policy: Option<Osc52Policy>,
-    /// The local automation API (8-3): `Some(false)` keeps its server from starting whatever the
+    /// The local automation API: `Some(false)` keeps its server from starting whatever the
     /// user chose and locks the toggle; `Some(true)` locks it on.
     pub local_api_enabled: Option<bool>,
     pub proxy: Option<ProxyMode>,
@@ -177,14 +177,14 @@ pub struct AdminPolicy {
     /// The graphics backend the renderer tries first; applied at start-up.
     pub graphics_backend: Option<GraphicsBackend>,
     pub pkcs11_module_path: Option<Option<PathBuf>>,
-    /// RDP clipboard (7-4): `Some(false)` turns it off in every session and locks the
+    /// RDP clipboard: `Some(false)` turns it off in every session and locks the
     /// per-session choice; `Some(true)` or absent leaves it to each session.
     pub rdp_clipboard: Option<bool>,
-    /// RDP drive redirection (7-4), with the same meaning as `rdp_clipboard`.
+    /// RDP drive redirection, with the same meaning as `rdp_clipboard`.
     pub rdp_drive_redirection: Option<bool>,
-    /// RDP smart card redirection (7-11), with the same meaning as `rdp_clipboard`.
+    /// RDP smart card redirection, with the same meaning as `rdp_clipboard`.
     pub rdp_smartcard_redirection: Option<bool>,
-    /// RDP smart card sign-in without NLA (7-12 fallback): `Some(false)` forbids it in every
+    /// RDP smart card sign-in without NLA (smart card sign-in without NLA fallback): `Some(false)` forbids it in every
     /// session (a session asking for it keeps NLA and its reader; a TLS-only session keeps its
     /// reader too) and locks the per-session choice; `Some(true)` or absent leaves it to each
     /// session.
@@ -225,7 +225,7 @@ pub struct AdminPolicy {
     /// change one; `Some(true)` or absent leaves it to each session.
     pub ssh_port_knocking: Option<bool>,
 
-    /// Changed server identities (7-16): `Some(true)` removes the accept/update option from the
+    /// Changed server identities: `Some(true)` removes the accept/update option from the
     /// changed-identity prompts (VNC, RDP, SSH host keys) and makes the protocol layers refuse
     /// to accept one; `Some(false)` or absent leaves the user free to update, as before.
     pub forbid_changed_identity_update: Option<bool>,
@@ -252,7 +252,7 @@ pub struct AdminPolicy {
     /// none, so every SSH connection is refused; absent leaves every profile available.
     pub ssh_allowed_profiles: Option<Vec<SshConfigProfileId>>,
 
-    /// Update checks (10-1): `Some(false)` stops Transitus from contacting the update server at
+    /// Update checks: `Some(false)` stops Transitus from contacting the update server at
     /// all and locks that state; `Some(true)` or absent leaves checks on (the default).
     pub updates_enabled: Option<bool>,
     /// Hours between background update checks, within
@@ -1616,7 +1616,7 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// empty locks to auto-discovery), `RdpClipboard` and `RdpDriveRedirection`
 /// (DWORDs, 0 turns the channel off, 1 leaves it allowed; other values are rejected),
 /// `RdpSmartCardRedirection` (DWORD, likewise),
-/// `RdpSmartCardNlaFallback` (DWORD, 0 forbids smart card sign-in without NLA, 7-12; likewise),
+/// `RdpSmartCardNlaFallback` (DWORD, 0 forbids smart card sign-in without NLA, smart card sign-in without NLA; likewise),
 /// `RdpWebAuthnRedirection` (DWORD, 0 turns WebAuthn redirection off; likewise),
 /// `RdpWebAuthnPrompt` (DWORD, 1 forces the WebAuthn request prompt, 0 leaves it to each session; likewise),
 /// `RdpAllowTlsOnly` (DWORD, 0 forbids RDP sessions without NLA; likewise),
@@ -1674,7 +1674,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
         _ => None,
     });
 
-    // 8-3: a security switch, so only 0 or 1 is understood, as for ForbidChangedIdentityUpdate.
+    // A security switch, so only 0 or 1 is understood, as for ForbidChangedIdentityUpdate.
     let local_api_enabled = registry_flag(source, &mut issues, "LocalApiEnabled");
 
     let proxy = registry_proxy(source, &mut issues);
@@ -1704,8 +1704,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             }
         });
 
-    // 7-4: DWORD 0 turns the RDP channel off everywhere, 1 leaves it allowed; other values are
-    // reported. 7-11 and 7-12 read smart card redirection and the NLA fallback the same way.
+    // DWORD 0 turns the RDP channel off everywhere, 1 leaves it allowed; other values are
+    // reported. RDP smart card redirection and smart card sign-in without NLA read smart card redirection and the NLA fallback the same way.
     let rdp_clipboard = registry_flag(source, &mut issues, "RdpClipboard");
     let rdp_drive_redirection = registry_flag(source, &mut issues, "RdpDriveRedirection");
     let rdp_smartcard_redirection = registry_flag(source, &mut issues, "RdpSmartCardRedirection");
@@ -1722,7 +1722,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     let local_shell_sessions = registry_flag(source, &mut issues, "LocalShellSessions");
     let ssh_port_knocking = registry_flag(source, &mut issues, "SshPortKnocking");
 
-    // 7-16: a security switch, so only DWORD 0 or 1 is understood; anything else is reported
+    // A security switch, so only DWORD 0 or 1 is understood; anything else is reported
     // and the field stays unmanaged (a mistyped value must not silently pick a side).
     let forbid_changed_identity_update =
         registry_flag(source, &mut issues, "ForbidChangedIdentityUpdate");
@@ -1740,7 +1740,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
         registry_flag(source, &mut issues, "SshForbidLegacyAlgorithms");
     let ssh_allowed_profiles = registry_profile_list(source, &mut issues, "SshAllowedProfiles");
 
-    // 10-1: 0 stops update checks entirely, so only 0 or 1 is understood.
+    // 0 stops update checks entirely, so only 0 or 1 is understood.
     let updates_enabled = registry_flag(source, &mut issues, "UpdatesEnabled");
     let update_check_interval_hours =
         registry_dword(source, &mut issues, "UpdateCheckIntervalHours").and_then(|raw| {
@@ -2144,7 +2144,7 @@ mod tests {
         assert_eq!(issues[0].key, "rdp_clipboard");
     }
 
-    /// 7-11: the smart card switch maps like the other RDP channel switches.
+    /// The smart card switch maps like the other RDP channel switches.
     #[test]
     fn rdp_smartcard_switch_maps_from_a_registry_dword_and_a_toml_boolean() {
         let (policy, issues) = map_registry_policy(&MockSource {
@@ -2189,7 +2189,7 @@ mod tests {
         assert!(issues.is_empty(), "known keys");
     }
 
-    /// 7-12: the smart card NLA fallback switch maps like the RDP channel switches and is its
+    /// The smart card NLA fallback switch maps like the RDP channel switches and is its
     /// own field (turning it off leaves smart card redirection alone).
     #[test]
     fn rdp_smartcard_nla_fallback_switch_maps_from_a_registry_dword_and_a_toml_boolean() {
@@ -3037,7 +3037,7 @@ mod tests {
         assert!(issues.is_empty());
     }
 
-    /// 10-1: `UpdatesEnabled` is a strict 0/1 DWORD and a TOML boolean, like `LocalApiEnabled`.
+    /// `UpdatesEnabled` is a strict 0/1 DWORD and a TOML boolean, like `LocalApiEnabled`.
     #[test]
     fn updates_enabled_maps_from_a_dword_of_0_or_1_and_a_toml_boolean() {
         let registry = |value: u32| {
@@ -3063,7 +3063,7 @@ mod tests {
         assert_eq!(issues[0].key, "updates_enabled");
     }
 
-    /// 10-1: the interval is accepted only within 1-720 hours, never clamped.
+    /// The interval is accepted only within 1-720 hours, never clamped.
     #[test]
     fn update_check_interval_is_range_checked_in_registry_and_toml() {
         let registry = |value: u32| {
@@ -3269,7 +3269,7 @@ mod tests {
         );
     }
 
-    /// 8-3: DWORD 0 turns the local API off; a mistyped value is reported and stays unmanaged.
+    /// DWORD 0 turns the local API off; a mistyped value is reported and stays unmanaged.
     #[test]
     fn local_api_enabled_maps_from_a_dword_of_0_or_1_only() {
         let registry = |value: u32| {

@@ -1,5 +1,5 @@
 //! Inbound `FramebufferUpdate` parsing (RFC 6143 section 7.6.1) and the
-//! decoder plug-in framework 7-7 implements Hextile/ZRLE/Tight/TightPNG
+//! decoder plug-in framework the VNC decoder set implements Hextile/ZRLE/Tight/TightPNG
 //! against.
 
 use std::collections::HashMap;
@@ -31,7 +31,7 @@ pub struct RectangleHeader {
 /// A decoded rectangle: the header plus an opaque payload whose shape
 /// depends on `header.encoding` (raw pixel bytes for Raw, a 4-byte source
 /// point for CopyRect - see [`CopyRectSource::from_payload`] - and whatever
-/// shape 7-7's decoders produce for their own encodings). Interpreting
+/// shape the decoders produce for their own encodings). Interpreting
 /// `data` is the caller's responsibility, which keeps this crate's decoder
 /// trait free of any pixel-buffer or display dependency.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +44,7 @@ pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Decodes one rectangle's encoding-specific payload from the wire.
 ///
-/// 7-7 implements this trait for Hextile/ZRLE/Tight/TightPNG and registers
+/// Implements this trait for Hextile/ZRLE/Tight/TightPNG and registers
 /// instances in a [`DecoderRegistry`] without touching this item's
 /// `FramebufferUpdate` parsing loop ([`read_framebuffer_update`]).
 pub trait RfbDecoder: Send + Sync {
@@ -87,7 +87,7 @@ impl DecoderRegistry {
     }
 
     /// Registers a decoder, overwriting any previous registration for the
-    /// same encoding. This is the extension point 7-7 uses to add
+    /// same encoding. This is the extension point the VNC decoder set uses to add
     /// Hextile/ZRLE/Tight/TightPNG without editing this crate.
     pub fn register(&mut self, decoder: Box<dyn RfbDecoder>) -> &mut Self {
         self.decoders.insert(decoder.encoding(), decoder);
@@ -189,7 +189,7 @@ impl CopyRectSource {
 /// dispatching each rectangle to the matching registered decoder.
 ///
 /// Returns [`RfbError::UnregisteredEncoding`] - never panics - for a
-/// rectangle whose encoding has no registered decoder, so 7-7 can add
+/// rectangle whose encoding has no registered decoder, so the VNC decoder set can add
 /// decoders incrementally without this parser needing to know about them in
 /// advance.
 pub async fn read_framebuffer_update<S: AsyncRead + Unpin + Send>(
@@ -308,7 +308,7 @@ mod tests {
 
         // Deliberately no baseline decoders registered for this rectangle's
         // encoding, proving the plug-in point rejects it cleanly before
-        // 7-7's decoders exist.
+        // The decoders exist.
         let mut decoders = DecoderRegistry::new();
         let result = read_framebuffer_update(&mut client, &pixel_format, &mut decoders).await;
 

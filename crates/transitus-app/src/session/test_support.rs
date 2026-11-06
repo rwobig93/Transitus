@@ -34,7 +34,7 @@ use super::transports::Connector;
 use crate::window_modes::WindowModes;
 use crate::workspace::TabId;
 
-/// 5-7's in-memory SFTP server (shared with `transitus-ssh`'s tests), for the `sftp` subsystem
+/// The in-memory SFTP server (shared with `transitus-ssh`'s tests), for the `sftp` subsystem
 /// of [`SshServer::start_with_sftp`].
 #[path = "../../../transitus-ssh/tests/common/sftp_server.rs"]
 #[allow(

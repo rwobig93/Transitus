@@ -440,7 +440,7 @@ async fn serial_connects_passes_bytes_and_shows_reconnecting_after_an_unplug() {
     wait_until(|| h.windows.live_tracker().live() == 0).await;
 }
 
-// ---- Proxy chains (5-4) ----
+// ---- Proxy chains ----
 
 fn saved(name: &str, protocol: ProtocolConfig) -> Session {
     Session {
@@ -2037,9 +2037,9 @@ async fn settle(runtime: &tokio::runtime::Handle) {
     }
 }
 
-// ---- SFTP panel of an SSH tab (5-7 wired to 5-11) ----
+// ---- SFTP panel of an SSH tab (the SFTP panel wired to the session layer) ----
 
-/// The pieces `App` owns around the registry: the panel dock, 5-7's host and the bookkeeping.
+/// The pieces `App` owns around the registry: the panel dock, the host and the bookkeeping.
 #[derive(Default)]
 struct SftpApp {
     sftp: SessionSftp,

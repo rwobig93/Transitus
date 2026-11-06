@@ -1,4 +1,4 @@
-//! 15-9 release guard on a real `cargo build` output: the `transitus` binary carries the e2e
+//! Release guard on a real `cargo build` output: the `transitus` binary carries the e2e
 //! update hook marker exactly when it was built with the `e2e-update-hooks` feature, and the
 //! shipped `--check-for-updates` command exists in every build. `xtask package` runs the same
 //! marker scan on every package it builds. The same goes for the screenshot hook and its marker.

@@ -1,5 +1,5 @@
 //! `transitus --run-script <file> [options]`: runs a script with the same code as
-//! `transitus-cli run-script` (8-4) instead of opening the GUI, so a script can be started
+//! `transitus-cli run-script` instead of opening the GUI, so a script can be started
 //! from the GUI's own binary. Options and exit codes are the CLI's (docs/user/cli-reference.md).
 
 use std::ffi::OsString;

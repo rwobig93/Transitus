@@ -3,7 +3,7 @@
 //! the heap bytes actually retained by the history (not the row accounting the scrollback
 //! keeps for its own byte cap), and the same numbers are reported next to
 //! `Scrollback::byte_size()` so the two can be compared. Criterion additionally times
-//! filling 1M lines. No pass/fail threshold; 3-1's target is at most 20 bytes per stored
+//! filling 1M lines. No pass/fail threshold; the target is at most 20 bytes per stored
 //! character for typical text.
 //!
 //! Each variant prints one report line to stderr before the timing run:
@@ -27,7 +27,7 @@
 //! (8 bytes per row; before: 9.72, 15.21, 8.77, 17.96 and 14.63 B/char). The timing line is
 //! from the first baseline.
 //!
-//! All five variants stay under 3-1's 20 bytes per character (a CJK character occupies two
+//! All five variants stay under the 20 bytes per character (a CJK character occupies two
 //! cells, the densest case at 18.24). A cell is 8 bytes and a `Row` struct 64 bytes, so
 //! short lines cost more per character because that fixed row overhead is spread over few
 //! characters, and trailing blanks are not stored (a 200 column row holding 8 characters

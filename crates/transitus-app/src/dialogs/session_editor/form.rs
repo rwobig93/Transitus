@@ -106,7 +106,7 @@ pub enum FieldId {
     SerialParity,
     SerialStopBits,
     SerialFlowControl,
-    // VNC tab (7-9)
+    // VNC tab
     VncSecurity,
     VncUsername,
     VncPlaintext,
@@ -115,17 +115,17 @@ pub enum FieldId {
     VncClipboard,
     /// The remote action bar over the display.
     VncActionBar,
-    // RDP tab (7-2)
+    // RDP tab
     RdpNla,
     RdpScale,
     RdpMonitors,
-    // RDP channels (7-4)
+    // RDP channels
     RdpClipboard,
     RdpDrive,
     RdpDriveReadOnly,
-    // RDP smart card (7-11)
+    // RDP smart card
     RdpSmartCard,
-    // RDP smart card sign-in without NLA (7-12)
+    // RDP smart card sign-in without NLA
     RdpSmartCardSignIn,
     // RDP WebAuthn redirection and its request prompt
     RdpWebAuthn,
@@ -295,7 +295,7 @@ impl FieldPolicy {
     /// proxy (`proxy`), so a per-session jump host, which would route around it, is locked with
     /// it. The per-session logging choice is locked only when the policy forces logging off; a
     /// locked-on default is one the user may still override per session. The RDP channel
-    /// switches (7-4) lock the matching channel fields.
+    /// switches lock the matching channel fields.
     pub fn from_settings(locked: &LockedFields, logging: SessionLogPolicy) -> Self {
         let mut fields: Vec<FieldId> = locked_fields(locked)
             .into_iter()

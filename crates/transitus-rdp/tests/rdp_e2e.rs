@@ -1,4 +1,4 @@
-//! RDP interop tests against real servers (7-2): xrdp (TLS only, self-signed certificate) and
+//! RDP interop tests against real servers: xrdp (TLS only, self-signed certificate) and
 //! the FreeRDP shadow server (NLA with NTLM), both from `ci/rdp-xrdp.Dockerfile`.
 //!
 //! Ignored by default; `scripts/rdp-e2e.sh` (and the `rdp-interop` CI job, ci/rdp-tests.yml)
@@ -712,7 +712,7 @@ fn monitor(x: i32, y: i32, width: u32, height: u32, scale: f32, primary: bool) -
     }
 }
 
-/// 7-3: a 1024x768 primary and an 800x600 monitor at 150 % to its left, 100 px higher (a
+/// A 1024x768 primary and an 800x600 monitor at 150 % to its left, 100 px higher (a
 /// vertically offset, mixed-scale arrangement with a negative position). The session announces
 /// both monitors while connecting, so the desktop starts at the bounding box, and each
 /// monitor's framebuffer shows its part of it.

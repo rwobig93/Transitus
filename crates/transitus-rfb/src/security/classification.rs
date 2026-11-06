@@ -1,8 +1,8 @@
-//! Per-negotiation confidentiality classification (7-8 step 6).
+//! Per-negotiation confidentiality classification.
 //!
 //! [`NegotiatedSecurity`] records exactly what the security handshake agreed on (including the
 //! VeNCrypt subtype, the Tight inner auth and the RA2 variant) and
-//! [`NegotiatedSecurity::classification`] is the single source of truth 7-9's UI reads to decide
+//! [`NegotiatedSecurity::classification`] is the single source of truth the UI reads to decide
 //! whether the persistent unencrypted/weak-auth warning is shown.
 
 use super::ra2::Ra2Variant;
@@ -33,7 +33,7 @@ pub struct Classification {
 }
 
 impl Classification {
-    /// True unless the whole session is encrypted - the condition for 7-9's persistent
+    /// True unless the whole session is encrypted - the condition for the persistent
     /// "unencrypted connection" indicator.
     pub fn is_unencrypted(self) -> bool {
         !matches!(self.confidentiality, Confidentiality::Encrypted)

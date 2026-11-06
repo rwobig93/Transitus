@@ -1,4 +1,4 @@
-//! Python scripts in the GUI (8-7). The runner gets its scoped tokens from the app's local API
+//! Python scripts in the GUI. The runner gets its scoped tokens from the app's local API
 //! [`Authenticator`] and hands the child the server's endpoint, so a `.py` run needs the local
 //! API to be serving. While it is not (turned off by the user or the administrator policy, or
 //! not started yet) a run fails at once with a notice instead of starting a child that could
@@ -34,7 +34,7 @@ impl ServedApi {
     }
 }
 
-/// The `.py` runner of the GUI's script registry: 8-7's [`PythonRunner`] over the local API
+/// The `.py` runner of the GUI's script registry: the [`PythonRunner`] over the local API
 /// that is serving when the run starts.
 pub struct GuiPython {
     config: PythonConfig,

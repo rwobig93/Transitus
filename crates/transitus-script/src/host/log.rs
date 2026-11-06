@@ -14,7 +14,7 @@ pub enum LogStream {
     Error,
 }
 
-/// Where a run's log lines go: the GUI's log panel, a file for headless runs (8-4). Script
+/// Where a run's log lines go: the GUI's log panel, a file for headless runs. Script
 /// output is never sent to the application log, since it may hold anything the script read.
 pub trait LogSink: Send + Sync {
     fn line(&self, stream: LogStream, text: &str);

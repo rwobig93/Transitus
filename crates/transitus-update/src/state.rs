@@ -1,9 +1,9 @@
 //! What the updater remembers between runs: `{data}/updates/state.toml`.
 //!
 //! [`UpdateState`] holds the last check (time and a summary - never a URL, a response or proxy
-//! data), the install intents (`deferred_install` of D23 and `install_on_next_start` the user
-//! asked for), the user's skip and remind-later choices, and the versions that failed to start
-//! (15-5). [`UpdateStateStore`] reads and writes it through transitus-core's atomic TOML store.
+//! data), the install intents (`deferred_install` and `install_on_next_start` the user
+//! asked for), the user's skip and remind-later choices, and the versions that failed to start.
+//! [`UpdateStateStore`] reads and writes it through transitus-core's atomic TOML store.
 //!
 //! The file is same-user data and treated as untrusted input: it is size-bounded, every version is
 //! parsed and bounded, and a field that does not validate is dropped with a warning. A file that
@@ -45,7 +45,7 @@ pub struct UpdateState {
     /// When the last check finished (successful or not).
     pub last_check_at: Option<SystemTime>,
     pub last_result: Option<CheckSummary>,
-    /// D23: an automatic install came due while sessions were open; it runs once none is, or at
+    /// An automatic install came due while sessions were open; it runs once none is, or at
     /// the next start ([`crate::InstallTrigger::Startup`]).
     pub deferred_install: bool,
     /// The version the user asked to install at the next start instead of closing sessions now.
@@ -54,7 +54,7 @@ pub struct UpdateState {
     pub skipped_version: Option<Version>,
     /// "Remind me later" for one version.
     pub remind: Option<Reminder>,
-    /// Versions that were rolled back after failing to start (15-5); never installed
+    /// Versions that were rolled back after failing to start; never installed
     /// automatically again.
     pub failed_versions: Vec<Version>,
 }
@@ -168,7 +168,7 @@ impl UpdateState {
         self.failed_versions.contains(version)
     }
 
-    /// Records `version` as failed (15-5), keeping the newest [`MAX_FAILED_VERSIONS`].
+    /// Records `version` as failed, keeping the newest [`MAX_FAILED_VERSIONS`].
     pub fn add_failed_version(&mut self, version: Version) {
         self.failed_versions.retain(|known| known != &version);
         self.failed_versions.push(version);
@@ -283,7 +283,7 @@ impl UpdateStateStore {
         self.store.save(&StateFile::from_state(state))
     }
 
-    /// Adds `version` to the failed versions in the saved state (15-5, before the service runs).
+    /// Adds `version` to the failed versions in the saved state (before the service runs).
     pub fn record_failed_version(&self, version: &Version) -> Result<(), StoreError> {
         let mut state = self.load();
         state.add_failed_version(version.clone());

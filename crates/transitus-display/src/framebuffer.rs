@@ -8,7 +8,7 @@ use crate::rect::{DirtyRegion, Rect};
 pub const BYTES_PER_PIXEL: usize = 4;
 
 /// Largest accepted side, in pixels (per-side cap of ExtendedDesktopSize servers and the
-/// common GPU texture limit). A per-monitor framebuffer (7-3/7-6) stays well below it.
+/// common GPU texture limit). A per-monitor framebuffer stays well below it.
 pub const MAX_DIMENSION: u32 = 8192;
 
 /// Why a framebuffer operation was refused. The framebuffer is unchanged after an error.

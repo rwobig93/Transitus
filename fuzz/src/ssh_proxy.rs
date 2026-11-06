@@ -1,5 +1,5 @@
 //! `ssh_proxy` target: what a hostile proxy can answer and what a hostile target name can make
-//! the client send, through `transitus_ssh::proxy` (5-4, compiled in as [`crate::proxy`]): the
+//! the client send, through `transitus_ssh::proxy` (compiled in as [`crate::proxy`]): the
 //! HTTP CONNECT response head parser, the SOCKS5 method / authentication / CONNECT reply
 //! parsers, the SOCKS4 reply parser and the three request builders.
 //!

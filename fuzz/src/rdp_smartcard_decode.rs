@@ -1,5 +1,5 @@
 //! `rdp_smartcard_decode` target: the smart card IOCTL payloads an RDP server controls, through
-//! `lenient_call` of transitus-rdp (`channels/smartcard/decode.rs`, 5-8 / 11-1 step 12, compiled
+//! `lenient_call` of transitus-rdp (`channels/smartcard/decode.rs`, Telnet support / step 12, compiled
 //! in as [`crate::rdp_smartcard::decode`]): the `Connect` and `GetStatusChange` calls it decodes
 //! itself so xrdp's counted names work; every other message goes to IronRDP.
 //!

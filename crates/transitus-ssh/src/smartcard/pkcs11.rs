@@ -2,7 +2,7 @@
 //! `C_Sign`, log out.
 //!
 //! Module loading, discovery, sessions and the PIN callback trait belong to
-//! `transitus-smartcard` (2-7); this file only issues the object lookups and the sign call.
+//! `transitus-smartcard`; this file only issues the object lookups and the sign call.
 //!
 //! ## Flow
 //! 1. [`keys`](CardBackend::keys) opens a public (login-free) session per initialized token and

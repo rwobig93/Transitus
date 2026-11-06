@@ -73,9 +73,9 @@ pub struct PythonRunner {
 impl PythonRunner {
     /// The extension the runner is registered for.
     pub const EXTENSION: &'static str = "py";
-    /// The local API endpoint the child connects to (8-5's client reads it).
+    /// The local API endpoint the child connects to (the client reads it).
     pub const ENDPOINT_ENV: &'static str = "TRANSITUS_API_ENDPOINT";
-    /// The path of the owner-only file holding the run's token (8-5's client reads it).
+    /// The path of the owner-only file holding the run's token (the client reads it).
     pub const TOKEN_FILE_ENV: &'static str = "TRANSITUS_API_TOKEN_FILE";
 
     pub fn new(config: PythonConfig, issuer: Arc<dyn TokenIssuer>, endpoint: Endpoint) -> Self {

@@ -1,4 +1,4 @@
-//! The JavaScript engine (8-6): QuickJS-NG through rquickjs, implementing the host's
+//! The JavaScript engine: QuickJS-NG through rquickjs, implementing the host's
 //! [`ScriptEngine`](crate::host::ScriptEngine).
 
 mod api;

@@ -14,7 +14,7 @@
 //! - Local and dynamic forwards bind loopback by default ([`ForwardKind::local`],
 //!   [`ForwardKind::dynamic`]). A non-loopback bind needs the explicit per-forward opt-in
 //!   [`ForwardOptions::allow_non_loopback_bind`] *and* must not be denied by the
-//!   [`ForwardPolicy`] (admin policy, 2-3); it succeeds with an
+//!   [`ForwardPolicy`] (admin policy); it succeeds with an
 //!   [`SshWarning::NonLoopbackForwardBind`] event. A denied forward is rejected before anything
 //!   is bound or requested.
 //! - Remote forwards only accept `forwarded-tcpip` channels that match a forward this manager
@@ -385,7 +385,7 @@ impl TryFrom<&PortForwardSpec> for PortForward {
     }
 }
 
-/// What admin policy (2-3) allows. `SshSessionConfig`/`AdminPolicy` carry no forwarding fields
+/// What admin policy allows. `SshSessionConfig`/`AdminPolicy` carry no forwarding fields
 /// yet, so the app maps whatever it resolves into this type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ForwardPolicy {

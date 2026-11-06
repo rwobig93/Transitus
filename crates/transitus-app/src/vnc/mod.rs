@@ -1,12 +1,12 @@
-//! VNC sessions (7-9): `transitus-rfb` connections shown in 7-1's remote display, one
+//! VNC sessions: `transitus-rfb` connections shown in the remote display, one
 //! workspace tab each.
 //!
 //! # Layout of the code
 //!
 //! - [`connect`] resolves what to connect ([`connect::VncTarget`]: saved session or quick
-//!   connect, 5-4 jump chain, security preference) and how ([`connect::Recipe`]: TCP or tunnel,
+//!   connect, jump chain, security preference) and how ([`connect::Recipe`]: TCP or tunnel,
 //!   vault credential, pins, the framebuffer sink);
-//! - [`tab`] is the tab's chrome (7-14): connection, bar, clipboard
+//! - [`tab`] is the tab's chrome: connection, bar, clipboard
 //!   and view-only; the display itself is the workspace tab's generic `Content::RemoteDisplay`,
 //!   shared with RDP;
 //! - [`prompt`] holds the connect questions (server identity, password) as dialogs drawn over
@@ -14,8 +14,8 @@
 //! - [`input`] maps display input to RFB keysyms, QEMU key codes and pointer masks;
 //! - [`pins`] is the on-disk store of trusted server certificates and RA2 keys;
 //! - [`retry`] makes a saved session's automatic reconnects read the session again;
-//! - [`multimonitor`] splits a tab's desktop into one window per remote screen (7-6), shown
-//!   through the shared monitor windows (7-17);
+//! - [`multimonitor`] splits a tab's desktop into one window per remote screen, shown
+//!   through the shared monitor windows;
 //! - this file is the registry, [`VncSessions`]: it opens tabs and routes connection events
 //!   (which arrive on one hub, tagged with the tab) to them.
 //!
@@ -49,7 +49,7 @@
 //!
 //! VNC tabs are not in the terminal status bar; a restored layout reconnects its VNC tabs but
 //! not their monitor windows; SetDesktopSize is sent only by "Fit remote to monitors"
-//! ([`multimonitor`], 7-6), never for a window resize. The send panel and button bars type into
+//! ([`multimonitor`]), never for a window resize. The send panel and button bars type into
 //! connected, interactive VNC tabs as key events ([`input::KeyStrokes`]).
 
 pub mod connect;
@@ -183,7 +183,7 @@ pub enum Message {
         generation: u64,
         result: Result<String, ClipboardError>,
     },
-    /// The tab's bar asked to split, span or fit its monitor windows (7-6).
+    /// The tab's bar asked to split, span or fit its monitor windows.
     Monitors { tab: TabId, request: Request },
     /// The tab's bar or failure panel asked to connect again; the app reads the saved session
     /// and asks to unlock the vault first when it needs a stored credential.
@@ -210,12 +210,12 @@ pub struct ConnectEnv<'a> {
     pub proxy: &'a ProxyMode,
     /// The admin policy locks the proxy: a session's own jump host is ignored.
     pub locked_proxy: bool,
-    /// Admin policy (7-16): the trust layer refuses a changed server identity and the prompt
+    /// Admin policy: the trust layer refuses a changed server identity and the prompt
     /// offers no update.
     pub forbid_changed_identity_update: bool,
     /// What protocol profiles resolve over.
     pub profiles: ProfileInputs,
-    /// Opens 5-4 chains with the terminal sessions' verifier and prompts, given the username
+    /// Opens proxy chaining chains with the terminal sessions' verifier and prompts, given the username
     /// the SSH hops log in with and the tab their prompts are asked for.
     pub chains: &'a dyn Fn(&str, Option<TabId>) -> Option<ChainConnector>,
     /// The same chain connectors for an automatic reconnect, which outlives this borrow.
@@ -229,7 +229,7 @@ pub struct VncSessions {
     hub_rx: Option<mpsc::UnboundedReceiver<Message>>,
     pins: HashMap<PathBuf, Arc<FilePinStore>>,
     policy: ReconnectPolicy,
-    /// The splits of tabs shown on monitor windows (7-6, 7-17).
+    /// The splits of tabs shown on monitor windows.
     monitors: VncSplits,
     /// Lists the local monitors (the platform's; tests replace it).
     monitor_source: fn() -> Vec<Monitor>,
@@ -390,7 +390,7 @@ impl VncSessions {
     }
 
     /// The tab and display connecting `target` (for `tab`, see [`recipe`](Self::recipe)); a
-    /// remote display tab like RDP's, the tab is its chrome (7-14).
+    /// remote display tab like RDP's, the tab is its chrome.
     fn new_tab(
         &mut self,
         target: VncTarget,
@@ -690,8 +690,8 @@ impl VncSessions {
     }
 
     /// What the windows' workspaces report about VNC tabs: the display's input goes to the
-    /// server (7-14, the same event RDP tabs raise; full screen is `WindowModes`'). A monitor
-    /// window's display (7-17) is reported as its VNC tab's; a closed tab takes its monitor
+    /// server (the same event RDP tabs raise; full screen is `WindowModes`'). A monitor
+    /// window's display is reported as its VNC tab's; a closed tab takes its monitor
     /// windows with it.
     pub fn on_workspace_event(
         &mut self,
@@ -718,7 +718,7 @@ impl VncSessions {
         task
     }
 
-    /// The monitor windows of `groups` are gone (7-17): their tabs span again and stay. A tab
+    /// The monitor windows of `groups` are gone: their tabs span again and stay. A tab
     /// closed with the app takes its windows with it first and is not found here, so its saved
     /// split survives a shutdown.
     pub fn monitor_groups_closed(&mut self, groups: &[MonitorGroup], windows: &mut WindowModes) {
@@ -769,7 +769,7 @@ impl VncSessions {
         task
     }
 
-    /// Split, span or fit the monitor windows of VNC tab `tab` (7-6).
+    /// Split, span or fit the monitor windows of VNC tab `tab`.
     fn monitors_request(
         &mut self,
         tab: TabId,
@@ -826,7 +826,7 @@ impl VncSessions {
         }
     }
 
-    /// Keeps a split tab's windows on its screens after a layout or size change (7-6).
+    /// Keeps a split tab's windows on its screens after a layout or size change.
     fn follow_layout(
         &mut self,
         tab: TabId,
@@ -1076,7 +1076,7 @@ impl VncSessions {
                 {
                     workspace.mark_changed(tab);
                 }
-                // The monitor windows show the same pointer shape (7-6).
+                // The monitor windows show the same pointer shape.
                 if let (Some(image), Some(group)) = (
                     cursor.and_then(tab::cursor_image),
                     self.monitors.group_of(tab),

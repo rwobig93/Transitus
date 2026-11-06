@@ -211,7 +211,7 @@ impl ScriptsPanel {
         self.history.now()
     }
 
-    /// How many script runs are still running (the update service counts them as activity, 15-6).
+    /// How many script runs are still running (the update service counts them as activity).
     pub fn running(&self) -> usize {
         self.history.running()
     }

@@ -6,7 +6,7 @@ id_type!(SshConfigProfileId, "Unique id of a [`SshConfigProfile`].");
 
 /// Ordered SSH algorithm preferences (KEX, host key, cipher, MAC, compression). Order
 /// matters - it is the negotiation preference list. Enforcement lands in
-/// 5-1/5-3; this only models the data.
+/// the SSH client and the algorithm profile; this only models the data.
 ///
 /// `allow_legacy` is the per-profile legacy-algorithm opt-in from
 /// `security.md` section 3: legacy algorithms are never enabled silently,
@@ -30,7 +30,7 @@ pub struct SshConfigProfile {
 
 impl SshConfigProfile {
     /// Current schema version for [`SshConfigProfile`], consumed by storage
-    /// migrations (2-2).
+    /// migrations.
     pub const SCHEMA_VERSION: u32 = 1;
 
     /// The canonical list for the old on/off setting: `zlib@openssh.com`, `zlib`, `none` when

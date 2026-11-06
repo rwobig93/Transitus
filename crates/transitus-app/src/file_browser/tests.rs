@@ -4383,7 +4383,7 @@ fn labels_come_from_the_string_catalog() {
     );
 }
 
-// ---- Context menu (18-23) ----
+// ---- Context menu ----
 
 use crate::widgets::annotated::probe::collect;
 use crate::widgets::context_menu::MenuNode;

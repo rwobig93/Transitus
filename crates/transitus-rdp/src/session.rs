@@ -290,7 +290,7 @@ impl RdpSession {
         let (events, event_rx) = mpsc::channel(EVENT_CAPACITY);
         let close = CancellationToken::new();
         let cancel = CancellationToken::new();
-        // 7-3: a multi-monitor session keeps its layout whatever the widgets ask for.
+        // A multi-monitor session keeps its layout whatever the widgets ask for.
         let negotiator = match &config.monitors {
             Some(monitors) => ResizeNegotiator::new(
                 monitors.connect_desktop(env.scale_override),
@@ -816,11 +816,11 @@ struct RdpDriver {
     dialer: Dialer,
     trust: Arc<CertificateTrust>,
     surfaces: DesktopSurfaces,
-    /// 7-3: where the server desktop's top-left lies in the monitor layout (see
+    /// Where the server desktop's top-left lies in the monitor layout (see
     /// `multimonitor`); (0, 0) otherwise.
     origin: (u32, u32),
     active: Option<Active>,
-    /// Clipboard and drive (7-4), smart card (7-11).
+    /// Clipboard and drive, smart card.
     channels: Channels,
     /// WebAuthn redirection, across the session's connections; `None` when it is off.
     webauthn: Option<WebAuthnHub>,
@@ -1101,7 +1101,7 @@ impl RdpDriver {
     }
 
     /// The Deactivation-Reactivation sequence (MS-RDPBCGR 1.3.1.3): a new desktop size, and
-    /// the updates that arrived before it finished (7-3, see [`reactivation_step`]).
+    /// the updates that arrived before it finished (see [`reactivation_step`]).
     async fn reactivate(&mut self, active: &mut Active) -> Result<Reactivated, RdpError> {
         let mut sequence = active.activation.create();
         let mut buf = WriteBuf::new();
@@ -1156,7 +1156,7 @@ impl RdpDriver {
         }
     }
 
-    /// Draws the slow-path updates that arrived during a reactivation (7-3), now that the new
+    /// Draws the slow-path updates that arrived during a reactivation, now that the new
     /// desktop is active; one that still fails is dropped (the server redraws after a
     /// reactivation anyway).
     fn replay(&self, active: &mut Active, early: &[Vec<u8>]) -> Result<(), RdpError> {
@@ -1229,7 +1229,7 @@ impl RdpDriver {
                     }
                     None => return Ended::Closed,
                 },
-                // 7-11: answers of the smart card threads.
+                // Answers of the smart card threads.
                 replies = self.channels.smartcard_replies() => {
                     match self.channels.smartcard(replies, &active.stage) {
                         Ok(frame) => Ok(frame.map(ActiveStageOutput::ResponseFrame).into_iter().collect()),
@@ -1339,7 +1339,7 @@ impl RdpDriver {
             }
             if !cx.negotiator.is_dynamic() && active.display_control.load(Ordering::Acquire) {
                 cx.negotiator.set_dynamic();
-                // 7-3: a multi-monitor session switches to its layout now, unless it
+                // A multi-monitor session switches to its layout now, unless it
                 // announced the monitors at connect time (see multimonitor).
                 let scale_override = cx.negotiator.scale_override();
                 if let Some(monitors) = &self.config.monitors
@@ -1435,7 +1435,7 @@ fn is_slow_path_update(frame: &[u8]) -> bool {
 
 /// `single_sequence_step_read` for the reactivation sequence, keeping slow-path updates in
 /// `early` for [`RdpDriver::replay`]: xrdp sends them before its Synchronize PDU when it applies
-/// a multi-monitor layout (7-3), and the connector's finalization refuses them.
+/// a multi-monitor layout, and the connector's finalization refuses them.
 async fn reactivation_step(
     reader: &mut Reader,
     sequence: &mut dyn Sequence,
@@ -1500,7 +1500,7 @@ fn encode_layout(
     }
 }
 
-/// Sends the monitor layout of a multi-monitor session (7-3).
+/// Sends the monitor layout of a multi-monitor session.
 async fn send_monitor_layout(
     active: &mut Active,
     monitors: &MultiMonitor,

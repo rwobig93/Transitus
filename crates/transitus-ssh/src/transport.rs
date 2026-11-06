@@ -1,7 +1,7 @@
 //! [`SshTransport`]: the `transitus_proto` [`Transport`] implementation for SSH, plus the
-//! keepalive hooks it registers with the 2-6 scheduler.
+//! keepalive hooks it registers with the scheduler.
 //!
-//! Semantics (from 2-6): an unsolicited disconnect (server gone, network drop, server-sent
+//! Semantics (from the transport lifecycle): an unsolicited disconnect (server gone, network drop, server-sent
 //! `SSH_MSG_DISCONNECT`) moves the state to `Failed(ErrorKind::Io)` and emits
 //! `TransportEvent::Disconnected`; `Closed` is reserved for an explicit [`Transport::close`].
 //! There is no auto-reconnect here - that is `ConnectionLifecycle`'s opt-in policy.
@@ -142,7 +142,7 @@ impl SshTransport {
             .map(|profile| (profile, self.keepalive_hooks()))
     }
 
-    /// Hooks for the 2-6 keepalive scheduler. They hold only a weak reference to the
+    /// Hooks for the keepalive scheduler. They hold only a weak reference to the
     /// connection, so a running scheduler never keeps a closed session alive.
     pub fn keepalive_hooks(&self) -> KeepaliveHooks {
         let reply_timeout = self.config.keepalive_reply_timeout;

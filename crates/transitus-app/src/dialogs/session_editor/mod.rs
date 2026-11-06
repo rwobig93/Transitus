@@ -9,7 +9,7 @@
 //!   ([`protocol_tabs`] has the protocol registry and how a protocol item adds fields);
 //! - [`profiles`] builds the "use default" profile selectors, and [`terminal`] holds the
 //!   General tab's terminal profile and logging choices and [`tab_title`] its tab text choice;
-//! - [`store`] loads the pickers' choices and saves through 2-2's typed stores;
+//! - [`store`] loads the pickers' choices and saves through the typed stores;
 //! - [`state`] is the loaded dialog (tabs, save and cancel flow), free of iced;
 //! - this file is the thin shell: [`SessionEditor`] owns one editor, loads its data without
 //!   blocking the window and draws it to fill its window; [`SessionEditors`] holds one editor
@@ -49,7 +49,7 @@
 //!
 //! Vault unlock and credential storage (the picker lists the names the caller reads from the
 //! vault, and "Manage credentials..." asks the app for the credential manager),
-//! the profile editors (4-9), and deep per-protocol validation (the protocol crates).
+//! the profile editors, and deep per-protocol validation (the protocol crates).
 
 mod accent_row;
 mod bulk;
@@ -1343,7 +1343,7 @@ mod tests {
         assert_eq!(config.line().baud_rate, 115_200);
     }
 
-    // ---- keyboard (12-42) ----
+    // ---- keyboard ----
 
     use iced::keyboard::key::Named;
 

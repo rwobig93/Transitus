@@ -10,7 +10,7 @@
 //! 1. The service is shut down (a running download is cancelled and its `.part` kept; bounded by
 //!    the service, a few seconds at most).
 //! 2. When "Restart now" was chosen, [`relaunch::restart_into_new`] starts the new version and
-//!    watches it (15-5); it blocks until that is settled, so the windows are already gone.
+//!    watches it; it blocks until that is settled, so the windows are already gone.
 //! 3. After an unrecoverable graphics device loss, Transitus is started again with its saved tabs
 //!    (`gpu_relaunch`), instead of the restart of step 2.
 //!

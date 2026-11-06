@@ -1,4 +1,4 @@
-//! The 15-9 compile-time gate: the e2e hook constructors exist only with the `e2e-test-hooks`
+//! The compile-time gate: the e2e hook constructors exist only with the `e2e-test-hooks`
 //! feature. Runs in every test build, with and without the feature.
 //!
 //! An inherent associated function takes precedence over a trait's function of the same name,

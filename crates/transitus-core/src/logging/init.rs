@@ -20,7 +20,7 @@ use super::graphics::{GraphicsMonitor, GraphicsSignals};
 const LOG_FILE_PREFIX: &str = "transitus";
 
 /// Targets whose debug and trace events print secrets or whole protocol messages. Each is capped
-/// at INFO whatever the level, so none of it reaches the log (7-4, 2-5 redaction). A target is a
+/// at INFO whatever the level, so none of it reaches the log (the logging layer redaction). A target is a
 /// plain string prefix, so a crate root also covers its nested modules.
 ///
 /// - `ironrdp_rdpdr`: the file data and paths of a redirected drive.
@@ -93,8 +93,8 @@ fn content_guard() -> Targets {
 
 /// Handle returned by [`init`] for runtime-adjustable log level control.
 ///
-/// This is consumed later by the diagnostic log level setting in `UserSettings` (2-3); the
-/// UI/setting wiring itself is out of scope here (phase 4) - this only exposes the
+/// This is consumed later by the diagnostic log level setting in `UserSettings`; the
+/// UI/setting wiring itself is out of scope here - this only exposes the
 /// [`LogHandle::set_level`] hook.
 pub struct LogHandle {
     reload: reload::Handle<LevelFilter, Registry>,
@@ -437,7 +437,7 @@ mod tests {
         let _ = fs::remove_dir_all(&log_dir);
     }
 
-    /// 7-4: the RDP drive and audio channel crates print whole messages (file data, paths) at
+    /// The RDP drive and audio channel crates print whole messages (file data, paths) at
     /// debug and trace; even at TRACE only their INFO and above reach the log.
     #[test]
     fn channel_content_targets_stay_capped_at_info_at_any_level() {

@@ -12,7 +12,7 @@ pub mod scp_ls;
 pub mod scp_parser;
 pub mod vt_parser;
 
-/// The SCP wire codec from transitus-ssh (5-12), compiled in by path so the fuzz build needs none
+/// The SCP wire codec from transitus-ssh, compiled in by path so the fuzz build needs none
 /// of transitus-ssh's dependencies (russh, tokio, pcsc, hidapi). The module is self-contained by
 /// rule; its `wire_sources_are_self_contained` test keeps it that way in `cargo xtask ci`.
 #[path = "../../crates/transitus-ssh/src/scp/wire/mod.rs"]
@@ -44,7 +44,7 @@ pub mod ssh_x11;
 pub mod telnet_session;
 pub mod transfer_names;
 
-// 12-3: the sans-IO parsers of transitus-ssh that read remote or local-client bytes, compiled in
+// The sans-IO parsers of transitus-ssh that read remote or local-client bytes, compiled in
 // by path under the same module names transitus-ssh uses (`crate::proxy`, `crate::credentials`,
 // `crate::x11::...`), so the files build unmodified and the fuzz crate needs neither the SSH
 // session code (russh client, FIDO, smart card, GSSAPI) nor its system libraries. A file that

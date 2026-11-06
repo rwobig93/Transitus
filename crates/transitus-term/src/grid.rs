@@ -30,7 +30,7 @@ pub const WRITE_CHUNK_BYTES: usize = 64 * 1024;
 /// Longest grapheme cluster one cell stores, in bytes. Joining re-reads the
 /// whole cluster, so without a bound a run of combining marks, conjoining
 /// jamo or ZWJ links costs time quadratic in its length (64 KiB of U+0301
-/// took 14 s, 12-1). 64 bytes holds the longest RGI emoji ZWJ sequences
+/// took 14 s). 64 bytes holds the longest RGI emoji ZWJ sequences
 /// (41 bytes) and a UAX #15 stream-safe run of 30 two-byte non-starters;
 /// characters that would join a cluster past it are not stored (xterm keeps
 /// at most 10 combining characters per cell, Alacritty 5).
@@ -1121,7 +1121,7 @@ impl Grid {
         let mut buf = [0; 4];
         let text: &str = c.encode_utf8(&mut buf);
         // One row is built and copied into every row: DECALN is three host bytes, so
-        // filling cell by cell made it a cheap way to keep the parser busy (12-1).
+        // filling cell by cell made it a cheap way to keep the parser busy.
         let mut filled = Row::new(cols);
         filled.cells = vec![Cell::from_char(c, AttrId::DEFAULT, false); filled.width()];
         filled.trim();

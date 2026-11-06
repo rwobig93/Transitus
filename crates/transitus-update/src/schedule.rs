@@ -167,17 +167,17 @@ impl Drop for UpdateScheduler {
     }
 }
 
-// 10-2: when an available update may be installed without asking.
+// When an available update may be installed without asking.
 //
 // `UpdateMode::Notify` (the default) never installs on its own. `UpdateMode::Auto` installs only
 // when the local time is inside its install window on a chosen weekday, the install type can install without a person
 // (see `InstallKind::supports_automatic_install`) and no session is open. An install that came
-// due inside the window while sessions were open is deferred (D23): it runs as soon as no
+// due inside the window while sessions were open is deferred: it runs as soon as no
 // session is active - even if the window has closed by then - or at the next app start.
 
 /// Whether any session is open. The app implements it; a `Fn() -> bool` closure does.
 ///
-/// Active (15-4): any connected or connecting SSH, Telnet, serial, RDP or VNC session, a running
+/// Active: any connected or connecting SSH, Telnet, serial, RDP or VNC session, a running
 /// script, or an SFTP transfer in progress; an idle or disconnected tab is not.
 /// [`crate::ActivitySnapshot`] counts by that definition.
 pub trait SessionActivity: Send + Sync {

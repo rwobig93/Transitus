@@ -447,7 +447,7 @@ fn headless_lua_and_javascript_runs_change_the_store_in_the_gui_format() {
         "argument values stay out of the log: {log}"
     );
 
-    // The session tree reads the same 2-2 files the run wrote.
+    // The session tree reads the same files the run wrote.
     let store = lab.store();
     let sessions = call(&store, "sessions.list", Value::Null);
     assert_eq!(names(&sessions), ["core-sw1", "core-sw2", "edge-rtr1"]);

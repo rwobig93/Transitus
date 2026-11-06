@@ -441,7 +441,7 @@ impl AppImageApplier<'_> {
     }
 }
 
-// ---- restore (15-5) ----------------------------------------------------------------------------
+// ---- restore ----------------------------------------------------------------------------
 
 /// How a restore puts the previous executable back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

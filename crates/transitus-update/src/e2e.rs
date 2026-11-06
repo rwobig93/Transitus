@@ -1,4 +1,4 @@
-//! Test-only hooks for the end-to-end update test between two real builds (15-10). This module
+//! Test-only hooks for the end-to-end update test between two real builds. This module
 //! and everything it enables exist only with the `e2e-test-hooks` feature (`transitus-app`'s
 //! `e2e-update-hooks`); a release package never contains them.
 //!

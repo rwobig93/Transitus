@@ -1532,7 +1532,7 @@ async fn a_name_that_cannot_go_on_the_wire_is_refused_before_anything_is_sent() 
     assert_eq!(std::fs::read_dir(f.remote_file("/srv")).unwrap().count(), 0);
 }
 
-// ---- transfer mode (5-12 step 5) --------------------------------------------------------------
+// ---- transfer mode --------------------------------------------------------------
 
 struct ModeFixture {
     server: TestServer,

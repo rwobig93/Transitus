@@ -1,4 +1,4 @@
-//! On-disk TOML storage for 2-1's domain-model types: one file per entity
+//! On-disk TOML storage for the domain-model types: one file per entity
 //! under a typed directory (`sessions/<uuid>.toml`,
 //! `profiles/color/<uuid>.toml`, ...) rather than one monolithic file, so
 //! version control and manual inspection stay practical. Every write goes
@@ -37,8 +37,8 @@ use std::path::Path;
 /// window with default (umask) permissions. Windows has no directory-mode
 /// equivalent; per-user isolation there relies on the inherited ACL of the
 /// OS user-data directories (`%APPDATA%`/`%LOCALAPPDATA%`), which are
-/// already restricted to the owning user account. Reused by 2-3 (settings
-/// directory) and 2-4 (vault directory) for the same convention.
+/// already restricted to the owning user account. Reused by the settings layer (settings
+/// directory) and vault directory for the same convention.
 pub fn ensure_private_dir(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {

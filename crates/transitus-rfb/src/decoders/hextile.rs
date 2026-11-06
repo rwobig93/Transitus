@@ -332,7 +332,7 @@ mod tests {
         assert_eq!(data, [0x1F, 0xF8, 0x1F, 0xF8]);
     }
 
-    // The decoder before the 12-22 rewrite (one small read per colour, position and size,
+    // The decoder before the rewrite (one small read per colour, position and size,
     // per-pixel writes), kept verbatim as the byte-for-byte reference.
     fn reference_decode(
         data: &[u8],

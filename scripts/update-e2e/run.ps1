@@ -486,7 +486,7 @@ public static class UpdateE2eToken {
 			[Assert]::Equal($install.ExitCode, 0, "--e2e-update install exit code")
 			$installJson = $install.Out | ConvertFrom-Json
 			[Assert]::Equal($installJson.outcome, "installer_launched", "install outcome")
-			# Elevated with no desktop shell in this session (the SYSTEM runner), 15-5 refuses to relaunch at all rather than start Transitus elevated; CheckInstalledNew then checks the recorded install result.
+			# Elevated with no desktop shell in this session (the SYSTEM runner), the relaunch helper refuses to relaunch at all rather than start Transitus elevated; CheckInstalledNew then checks the recorded install result.
 			$sessionId = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
 			$hasShell = [bool](Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId })
 			if ([SelfIdentity]::Elevated() -and -not $hasShell -and ([string]$installJson.relaunch_helper).StartsWith("failed:")) {
@@ -545,14 +545,14 @@ public static class UpdateE2eToken {
 			$this.CheckFolder("after the update")
 		}
 
-		# The msiexec result of the 15-3 record: the verbose log is the evidence.
+		# The msiexec result of the record: the verbose log is the evidence.
 		$updates = Join-Path $this.AppData "Local\Transitus\updates"
 		$log = Get-ChildItem $updates -Filter "*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
 		[Assert]::True([bool]$log, "no msiexec log in $updates")
 		Copy-Item $log.FullName (Join-Path $this.LogDir "msi-update-msiexec.log")
 		[Assert]::True([bool](Select-String -Path $log.FullName -Pattern "MainEngineThread is returning 0" -Quiet), "msiexec did not end with 0")
 
-		# The relaunch by the 15-5 helper: a new Transitus process of the installed executable,
+		# The relaunch by the helper: a new Transitus process of the installed executable,
 		# not elevated unless this script is. Checkable only where a desktop shows the app.
 		$relaunched = $null
 		for ($i = 0; $i -lt 30 -and -not $relaunched; $i++) {
@@ -601,7 +601,7 @@ public static class UpdateE2eToken {
 	}
 }
 
-# The installer choices per user (18-3): the Start menu and desktop shortcuts, the sign-in Run value
+# The installer choices per user: the Start menu and desktop shortcuts, the sign-in Run value
 # and the HKCU:\Software\Transitus values that remember them for the next install. MsiCase installs
 # with Chosen and checks that the real update keeps them; Run checks the defaults and that a
 # property given on the update command line wins over the remembered value.

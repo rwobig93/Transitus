@@ -1,4 +1,4 @@
-//! The data types of the automation API. Entities are views over 2-1's domain model
+//! The data types of the automation API. Entities are views over the domain model
 //! ([`transitus_core::model`]) converted without loss, never a second copy of state: what the
 //! API writes is exactly what the GUI reads from the same store.
 
@@ -797,7 +797,7 @@ pub enum BroadcastTarget {
 }
 
 impl BroadcastTarget {
-    /// 6-1's form of this target, which the host resolves against what is open.
+    /// The form of this target, which the host resolves against what is open.
     pub fn to_send_target(&self) -> SendTarget<TabId> {
         match self {
             Self::CurrentTab => SendTarget::CurrentTab,

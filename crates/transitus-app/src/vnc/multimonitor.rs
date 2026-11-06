@@ -1,4 +1,4 @@
-//! VNC multi-monitor (7-6, 7-17): a VNC tab's desktop split into one window per remote screen.
+//! VNC multi-monitor: a VNC tab's desktop split into one window per remote screen.
 //!
 //! # Model
 //!
@@ -962,7 +962,7 @@ mod tests {
         assert_eq!(splits.planned_size(parent), Some((90, 40)));
     }
 
-    /// 7-6 against a real server, configured like `transitus-rfb`'s live test (the
+    /// Against a real server, configured like `transitus-rfb`'s live test (the
     /// `ci/vnc-interop.yml` environment contract; `none` and `vncauth` cases only), run by
     /// `scripts/vnc-e2e.sh`. TigerVNC is first given two heads (the second one offset) with
     /// SetDesktopSize and split along the server-reported screens; other servers are split into

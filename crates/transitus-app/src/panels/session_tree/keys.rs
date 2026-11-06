@@ -1,4 +1,4 @@
-//! Keyboard control of the session tree rows (plan item 12-46).
+//! Keyboard control of the session tree rows.
 //!
 //! The rows are `mouse_area` elements, so nothing in them can take keyboard focus. [`KeyRows`]
 //! wraps the column of rows (inside the scrollable) and makes the whole list one tab stop:

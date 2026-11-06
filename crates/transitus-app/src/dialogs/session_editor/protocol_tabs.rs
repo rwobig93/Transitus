@@ -675,16 +675,16 @@ pub enum RdpEdit {
     /// A change of the monitors, made to the choice the session inherits: the session then sets
     /// the changed choice itself.
     MonitorsOver(RdpMonitorChoice, monitor_picker::Message),
-    // 7-4 channels
+    // Channels
     Clipboard(ClipboardSharing),
     DriveFolder(String),
     /// The user read the drive warning and accepts it.
     DriveAccepted(bool),
     /// The server may only read the shared folder.
     DriveReadOnly(bool),
-    /// 7-11: the local reader to redirect, `None` for none.
+    /// The local reader to redirect, `None` for none.
     SmartCardReader(Option<String>),
-    /// 7-12: sign in with the redirected card at the server's sign-in screen, NLA off.
+    /// Sign in with the redirected card at the server's sign-in screen, NLA off.
     SmartCardSignIn(bool),
     /// Redirect the server's WebAuthn requests to this computer's keys.
     WebAuthn(bool),
@@ -728,7 +728,7 @@ impl RdpEdit {
     }
 }
 
-/// What is wrong with the folder shared as a drive (7-4).
+/// What is wrong with the folder shared as a drive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriveProblem {
     /// Not a full path (it would depend on the working directory).
@@ -750,7 +750,7 @@ impl DriveProblem {
     }
 }
 
-/// The drive part of the RDP tab (7-4): one local folder, typed as a full path. Sharing a new
+/// The drive part of the RDP tab: one local folder, typed as a full path. Sharing a new
 /// folder needs the warning accepted, since the server can then read, change and delete what
 /// is in it. The folder is the unit: an empty one is "share nothing" and is stored as such.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1009,7 +1009,7 @@ impl GatewayForm {
     }
 }
 
-/// The RDP tab (7-2): NLA (on by default; off is the legacy opt-out with a standing warning),
+/// The RDP tab: NLA (on by default; off is the legacy opt-out with a standing warning),
 /// the desktop scale override, the monitors, the shared channels and the gateway.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RdpForm {
@@ -1019,13 +1019,13 @@ pub struct RdpForm {
     pub scale: Unit<String>,
     /// The monitors the session uses; a tab by default.
     pub monitors: Unit<RdpMonitorChoice>,
-    /// Clipboard directions (7-4), both by default.
+    /// Clipboard directions, both by default.
     pub clipboard: Unit<ClipboardSharing>,
-    /// The shared folder (7-4), none by default.
+    /// The shared folder, none by default.
     pub drive: DriveForm,
-    /// The redirected smart card reader (7-11); `None` redirects none.
+    /// The redirected smart card reader; `None` redirects none.
     pub smartcard: Unit<Option<String>>,
-    /// 7-12: sign in with that reader's card at the server's sign-in screen (NLA off for this
+    /// Sign in with that reader's card at the server's sign-in screen (NLA off for this
     /// session); off by default and only offered with a reader.
     pub smartcard_sign_in: bool,
     /// Redirect WebAuthn requests to this computer's keys (off by default).
@@ -1180,7 +1180,7 @@ impl RdpForm {
             channels.drive = drive;
         }
         if policy.allows(FieldId::RdpSmartCard) {
-            // 7-12: a locked sign-in choice stays as stored.
+            // A locked sign-in choice stays as stored.
             let stored_sign_in = matches!(
                 &channels.smartcard,
                 Some(RdpShare::On(share)) if share.sign_in_without_nla
@@ -1270,7 +1270,7 @@ impl VncEdit {
     }
 }
 
-/// The VNC tab (7-9). Host, port, credential and jump host (the SSH tunnel) are on the General
+/// The VNC tab. Host, port, credential and jump host (the SSH tunnel) are on the General
 /// tab; the password comes from the vault credential.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VncForm {
@@ -2334,7 +2334,7 @@ fn drive_words(share: &RdpShare<RdpDriveShare>) -> String {
     }
 }
 
-/// The clipboard and drive rows of the RDP tab (7-4). A folder that is not shared yet shows
+/// The clipboard and drive rows of the RDP tab. A folder that is not shared yet shows
 /// the warning and needs it accepted before the session can be saved.
 fn rdp_channel_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, Message> {
     let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
@@ -2452,7 +2452,7 @@ fn rdp_channel_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, M
     rows_column.into()
 }
 
-/// The reader choices of the smart card row (7-11): none, the local readers, and the stored
+/// The reader choices of the smart card row: none, the local readers, and the stored
 /// reader when it is not attached now.
 fn smartcard_choices(readers: &[String], current: Option<&str>) -> Vec<Choice<Option<String>>> {
     let mut choices = vec![Choice {
@@ -2491,7 +2491,7 @@ fn inherited_smartcard(fields: &FieldView<'_>) -> Inherited<(Option<String>, boo
     }
 }
 
-/// The smart card row of the RDP tab (7-11): one local reader, picked from the attached ones.
+/// The smart card row of the RDP tab: one local reader, picked from the attached ones.
 fn rdp_smartcard_rows<'a>(
     fields: &FieldView<'_>,
     form: &RdpForm,
@@ -2547,7 +2547,7 @@ fn rdp_smartcard_rows<'a>(
     rows.into()
 }
 
-/// The smart card sign-in row of the RDP tab (7-12), under the reader: only with a reader
+/// The smart card sign-in row of the RDP tab, under the reader: only with a reader
 /// picked. Turning it on turns NLA off for this session and shows why that is a risk; an admin
 /// policy that forbids it locks the row off. While the session inherits the reader, the choice
 /// is shown and set together with the reader.
@@ -4092,7 +4092,7 @@ mod tests {
         assert_eq!(config, ProtocolConfig::Rdp(stored));
     }
 
-    /// 7-4: a new folder is only saved once its warning was accepted; editing the folder again
+    /// A new folder is only saved once its warning was accepted; editing the folder again
     /// needs a new acceptance; a stored folder does not ask again.
     #[test]
     fn a_shared_folder_needs_a_full_path_and_the_warning_accepted() {
@@ -4162,7 +4162,7 @@ mod tests {
         assert_eq!(saved_channels(&reopened, &none()).drive, None, "cleared");
     }
 
-    /// 7-4: an admin policy that turns a channel off locks its field: nothing typed is saved
+    /// An admin policy that turns a channel off locks its field: nothing typed is saved
     /// and it is not validated.
     #[test]
     fn the_admin_policy_locks_the_channel_fields() {
@@ -4387,7 +4387,7 @@ mod tests {
         );
     }
 
-    /// 7-11: the picked reader is saved and read back; an admin policy that turns smart card
+    /// The picked reader is saved and read back; an admin policy that turns smart card
     /// redirection off locks the field so a picked reader is not saved.
     #[test]
     fn the_smartcard_reader_is_saved_unless_the_admin_policy_locks_it() {
@@ -4422,7 +4422,7 @@ mod tests {
         assert_eq!(saved_channels(&forms, &policy).smartcard, None);
     }
 
-    /// 7-12: smart card sign-in is saved with the reader, off by default, reopens as saved,
+    /// Smart card sign-in is saved with the reader, off by default, reopens as saved,
     /// leaves the session's own NLA choice alone, and a policy that forbids it keeps what is
     /// stored.
     #[test]
@@ -4481,7 +4481,7 @@ mod tests {
         );
     }
 
-    /// 7-11: the picker offers none, the attached readers, and a stored reader that is gone.
+    /// The picker offers none, the attached readers, and a stored reader that is gone.
     #[test]
     fn the_reader_picker_offers_attached_readers_and_keeps_a_missing_stored_one() {
         let readers = vec!["A 0".to_owned(), "B 1".to_owned()];

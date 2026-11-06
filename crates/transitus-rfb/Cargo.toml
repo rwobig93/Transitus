@@ -9,7 +9,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-# 7-8 security types: AES (RA2 EAX, ARD ECB), EAX, MD5 (ARD legacy only), SHA-1/256 (RA2),
+# Security types: AES (RA2 EAX, ARD ECB), EAX, MD5 (ARD legacy only), SHA-1/256 (RA2),
 # RSA (RA2), bignum (ARD Diffie-Hellman), subtle (RA2 hash check), rustls on the ring provider
 # (VeNCrypt TLS/X509) and the OS trust store via rustls-platform-verifier.
 aes = "0.9.3"

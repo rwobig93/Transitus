@@ -565,7 +565,7 @@ pub enum Deferred {
 }
 
 /// Owns the vault handle and its unlock dialog. The handle is shared with the session
-/// integration (5-11) and the other credential readers, which read through it.
+/// integration and the other credential readers, which read through it.
 pub struct SessionLock {
     vault: VaultSlot,
     method: UnlockMethod,

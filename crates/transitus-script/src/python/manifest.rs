@@ -4,7 +4,7 @@ use crate::api::ApiError;
 use crate::host::{GrantLookup, Manifest, check_secret_count, manifest_block};
 use crate::rpc::Scope;
 
-/// The in-process capability keys of 8-2's manifest, which nothing can enforce on a Python
+/// The in-process capability keys of the manifest, which nothing can enforce on a Python
 /// process.
 const IN_PROCESS_KEYS: [&str; 4] = ["filesystem", "exec", "network", "vault"];
 

@@ -5,7 +5,7 @@
 //! The queue knows nothing about SFTP or SCP. A protocol plugs in by implementing
 //! [`TransferBackend`] and registering it for its [`TransferProtocol`] with
 //! [`TransferQueue::register_backend`]; SFTP's backend lives in [`crate::sftp`], and the SCP
-//! client (5-12) registers its own without touching this file. Every backend reports through the
+//! client registers its own without touching this file. Every backend reports through the
 //! same [`TransferContext`], so progress, errors and cancellation reach the UI through one code
 //! path and the UI has no protocol-specific branches.
 //!
@@ -57,7 +57,7 @@ pub const DEFAULT_MAX_CONCURRENT: usize = 2;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TransferProtocol {
     Sftp,
-    /// Legacy SCP over an exec channel (5-12).
+    /// Legacy SCP over an exec channel.
     Scp,
     /// FTP or FTPS (`transitus-ftp`), run by the same file-system backend as SFTP.
     Ftp,

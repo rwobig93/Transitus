@@ -232,7 +232,7 @@ impl<'a> RunContext<'a> {
         ))
     }
 
-    /// The run's async runtime, for engines with async bindings (8-6).
+    /// The run's async runtime, for engines with async bindings.
     pub fn runtime(&self) -> &tokio::runtime::Runtime {
         self.runtime
     }
@@ -314,14 +314,14 @@ impl<'a, T> CallSet<'a, T> {
     }
 }
 
-/// An in-process script language (Lua here, JavaScript in 8-6). The engine starts with no
+/// An in-process script language (Lua here, JavaScript in JavaScript scripting). The engine starts with no
 /// ambient filesystem, process or network access; everything a script reaches goes through
 /// [`RunContext::call`], so the capabilities and limits are the host's, not the engine's.
 ///
 /// - load and run: [`ScriptEngine::run`] compiles the script and runs its top-level chunk on
 ///   the calling thread, returning when it ends;
 /// - cancel: there is no method - the engine's interrupt hook ticks [`RunContext::budget`],
-///   which fails once the run's 8-1 cancel token fires or a limit is hit, and must turn that
+///   which fails once the run's the automation API cancel token fires or a limit is hit, and must turn that
 ///   failure into an error that ends the script;
 /// - errors: every failure is a [`ScriptError`] with this engine's id; an API error raised in
 ///   the script keeps its kind ([`ScriptError::from_api`]).

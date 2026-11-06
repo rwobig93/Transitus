@@ -1,4 +1,4 @@
-//! Protocol-neutral remote display model shared by RDP (7-2) and VNC (7-9): the framebuffer
+//! Protocol-neutral remote display model shared by RDP and VNC: the framebuffer
 //! with dirty tracking, scaling, the pointer shape, input mapping and the clipboard bridge.
 //! No UI toolkit here; the iced widget is `transitus-app`'s `widgets::remote_display`.
 //!
@@ -23,7 +23,7 @@
 //!   with [`InputMapper::set_keyboard_layout`].
 //! - **Clipboard.** Run transfers through a [`ClipboardBridge`] (timeout, abort, supersede).
 //!   Direction policy (deny by default) stays in the protocol crate.
-//! - **Monitors (7-3/7-6).** One framebuffer and display per monitor window; each display's
+//! - **Monitors.** One framebuffer and display per monitor window; each display's
 //!   [`InputMapper::set_desktop_origin`] offsets its pointer positions into the remote desktop.
 //!   Decode into [`DesktopSurfaces`] (one whole-desktop framebuffer, or one per monitor of a
 //!   [`MonitorLayout`]); see [`monitors`].
@@ -31,7 +31,7 @@
 //! # Frame rate
 //!
 //! [`TARGET_FRAME_RATE`] is an initial target, not a measured guarantee: it must be validated
-//! against real RDP/VNC update throughput once 7-2 and 7-9 land.
+//! against real RDP/VNC update throughput once RDP support and the VNC session layer land.
 
 pub mod clipboard;
 pub mod cursor;

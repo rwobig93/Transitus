@@ -38,7 +38,7 @@ use super::version::ApiVersion;
 use crate::host::RunSecrets;
 
 /// The automation API: one entry point, [`Api::call_as`] ([`Api::call`] for an anonymous
-/// caller), that the Lua and JavaScript engines (8-2, 8-6) and the JSON-RPC server (8-3) all
+/// caller), that the Lua and JavaScript engines and the JSON-RPC server all
 /// dispatch through. Store operations go to [`ApiStore`]; live operations go to the [`Host`],
 /// bounded by the caller's [`CancelToken`] (and, for wait-for and prompts, their timeout).
 /// Secrets the user types for a run stay in its [`RunSecrets`].

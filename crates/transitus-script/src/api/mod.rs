@@ -1,11 +1,11 @@
-//! The versioned automation API (8-1): one object model over sessions, folders, profiles, tabs,
-//! broadcast, button bars, vault references and events. Lua (8-2) and JavaScript (8-6) bind it
-//! in-process, and the JSON-RPC server (8-3) exposes it to out-of-process clients such as the
-//! Python runner (8-7); none defines operations of its own.
+//! The versioned automation API: one object model over sessions, folders, profiles, tabs,
+//! broadcast, button bars, vault references and events. Lua and JavaScript bind it
+//! in-process, and the JSON-RPC server exposes it to out-of-process clients such as the
+//! Python runner; none defines operations of its own.
 //!
 //! - [`Request`] is every method with its params; [`Request::from_json`] parses the JSON-RPC
 //!   form, [`Request::METHODS`] lists the names to register.
-//! - [`Api::call`] runs a request: store operations through [`ApiStore`] (the GUI's own 2-2
+//! - [`Api::call`] runs a request: store operations through [`ApiStore`] (the GUI's own store layer
 //!   stores), live ones through the GUI's [`Host`], bounded by a [`CancelToken`].
 //! - `ui.*` requests become a validated [`UiPrompt`] the [`Host`] shows; the caller's
 //!   [`CallOrigin`] ([`Api::call_as`]) decides whether a dialog may appear at all.

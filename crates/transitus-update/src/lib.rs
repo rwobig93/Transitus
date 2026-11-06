@@ -34,7 +34,7 @@ mod rollback;
 pub mod test_sign;
 mod verify;
 
-// 15-9: the test-only hooks (feature `e2e-test-hooks`, never in a release package) and the
+// The test-only hooks (feature `e2e-test-hooks`, never in a release package) and the
 // report of the shipped `transitus --check-for-updates` command.
 mod check_report;
 #[cfg(feature = "e2e-test-hooks")]

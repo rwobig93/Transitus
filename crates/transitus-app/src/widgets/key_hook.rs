@@ -1,4 +1,4 @@
-//! A transparent wrapper that sees Up and Down before a focused input does (plan item 17-43).
+//! A transparent wrapper that sees Up and Down before a focused input does.
 //!
 //! iced 0.14's `text_input` has no key hook, so a history recall on Up and Down cannot be
 //! observed from it. [`key_hook`] wraps the input and, while something inside it has keyboard

@@ -29,7 +29,7 @@ pub const MAX_OPS: usize = 256;
 
 /// Work units one input may spend: a character written is one unit, a linefeed or scroll four,
 /// and a resize or reflow one unit per eight cells it re-lays out ([`State::reflow_cost`]). The
-/// 5-exec/s finding of the 11-1 campaign (S-14) was repeated resizes and full reflows of a
+/// 5-exec/s finding of the campaign was repeated resizes and full reflows of a
 /// scrollback the same input had just filled, none of which were charged; an operation the
 /// budget cannot pay for is skipped, so inputs stay in the low milliseconds and a scheduled run
 /// reaches far more of them.

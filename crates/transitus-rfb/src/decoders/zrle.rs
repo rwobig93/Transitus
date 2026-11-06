@@ -552,7 +552,7 @@ pub(crate) mod tests {
         assert!(matches!(result, Err(RfbError::Protocol(reason)) if reason.contains("inflates")));
     }
 
-    /// The decoder before the 12-23 rewrite (per-pixel `put` writes, a fresh inflate and
+    /// The decoder before the rewrite (per-pixel `put` writes, a fresh inflate and
     /// compressed-payload buffer per rectangle, a palette `Vec` per tile), kept verbatim as the
     /// byte-for-byte reference.
     mod reference {

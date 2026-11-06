@@ -3,7 +3,7 @@
 //! server-initiated channel (agent, forwarded TCP/IP, X11, even session channels); this
 //! handler rejects all of them unless the session explicitly opted in - agent channels via
 //! [`SshConnectConfig::agent_forwarding`](crate::client::SshConnectConfig), forwarded TCP/IP,
-//! streamlocal and X11 channels via an [`InboundChannels`] handler (5-5/5-6 plug in there).
+//! streamlocal and X11 channels via an [`InboundChannels`] handler (port forwarding/X11 forwarding plug in there).
 
 use std::sync::{Arc, Mutex};
 
@@ -20,16 +20,16 @@ use crate::verifier::{HostKeyContext, HostKeyDecision, HostKeyVerifier, KexVerdi
 /// A server-initiated channel a session may choose to accept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InboundChannelKind {
-    /// Remote port forwarding (`forwarded-tcpip`, 5-5).
+    /// Remote port forwarding (`forwarded-tcpip`).
     ForwardedTcpip {
         connected_address: String,
         connected_port: u32,
         originator_address: String,
         originator_port: u32,
     },
-    /// Remote Unix socket forwarding (`forwarded-streamlocal@openssh.com`, 5-5).
+    /// Remote Unix socket forwarding (`forwarded-streamlocal@openssh.com`).
     ForwardedStreamlocal { socket_path: String },
-    /// X11 forwarding (`x11`, 5-6).
+    /// X11 forwarding (`x11`).
     X11 {
         originator_address: String,
         originator_port: u32,

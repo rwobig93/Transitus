@@ -157,10 +157,10 @@ pub struct RdpConfig {
     pub keyboard_layout: u32,
     /// This computer's name as the server shows it; cut to 15 characters.
     pub client_name: String,
-    /// 7-3: show the desktop on these monitors (`desktop` and display requests are then
+    /// Show the desktop on these monitors (`desktop` and display requests are then
     /// ignored); `None` for one display following its widget.
     pub monitors: Option<MultiMonitor>,
-    /// Clipboard and drive redirection (7-4); nothing is shared by default.
+    /// Clipboard and drive redirection; nothing is shared by default.
     pub channels: ChannelConfig,
     /// What the routing cookie sent before the TLS handshake carries.
     pub routing_cookie: RoutingCookie,
@@ -200,7 +200,7 @@ impl RdpConfig {
     }
 
     /// Whether this session signs in with its redirected smart card at the server's sign-in
-    /// screen, NLA off (7-12, [`crate::SmartCardShare::sign_in_without_nla`]).
+    /// screen, NLA off ([`crate::SmartCardShare::sign_in_without_nla`]).
     pub fn signs_in_with_card(&self) -> bool {
         self.channels
             .smartcard
@@ -209,7 +209,7 @@ impl RdpConfig {
     }
 
     /// The security this connection uses: [`Self::security`], or TLS only when the session
-    /// signs in with its smart card (7-12). Nothing outside this one config is changed.
+    /// signs in with its smart card. Nothing outside this one config is changed.
     pub fn security_in_use(&self) -> RdpSecurity {
         if self.signs_in_with_card() {
             RdpSecurity::TlsOnly
@@ -261,7 +261,7 @@ impl RdpConfig {
     /// The IronRDP connector settings. NLA offers only CredSSP (HYBRID/HYBRID_EX), so a
     /// server that picks plain TLS fails the negotiation instead of silently downgrading;
     /// the TLS-only opt-out offers only TLS and logs on through the server's own screen
-    /// (with auto-logon when a password is known). Smart card sign-in (7-12) is TLS only
+    /// (with auto-logon when a password is known). Smart card sign-in is TLS only
     /// with neither auto-logon nor a password: the card signs in at the server's screen.
     /// Fails on a monitor list the client monitor data cannot carry ([`crate::multimonitor::ConnectMonitors::blocks`]).
     /// `target` decides the account: a redirect may name another user and domain.
@@ -442,7 +442,7 @@ mod tests {
         assert!(!tls.enable_credssp && tls.enable_tls && tls.autologon);
     }
 
-    /// Acceptance (7-12): smart card sign-in turns NLA off for the session holding the share
+    /// Acceptance: smart card sign-in turns NLA off for the session holding the share
     /// and for no other, sends no password and never logs on by itself.
     #[test]
     fn smart_card_sign_in_turns_nla_off_for_this_session_only() {

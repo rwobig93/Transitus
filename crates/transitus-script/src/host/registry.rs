@@ -12,7 +12,7 @@ use super::run::RunOrigin;
 use crate::api::{ApiError, CancelToken, EngineId, ScriptError};
 use crate::lua::LuaEngine;
 
-/// A language run outside this process (Python, 8-7). The registry only hands the run over;
+/// A language run outside this process (Python). The registry only hands the run over;
 /// the runner owns the process, its token and OS limits, and is not sandboxed like an
 /// in-process engine.
 pub trait ExternalRunner: Send + Sync {

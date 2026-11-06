@@ -320,7 +320,7 @@ where
     .await
 }
 
-/// Everything after the server key was trusted (module doc items 2-9). Split out so tests can
+/// Everything after the server key was trusted (module doc). Split out so tests can
 /// fix the client key and random.
 pub(crate) async fn exchange<S>(
     mut stream: S,

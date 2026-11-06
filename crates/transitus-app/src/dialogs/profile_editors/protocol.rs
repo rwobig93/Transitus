@@ -55,7 +55,7 @@ use crate::style;
 use crate::widgets::key_select::key_select;
 use crate::widgets::ui::ButtonKind;
 
-/// Rotating backups kept per session, the same as the other 2-2 stores.
+/// Rotating backups kept per session, the same as the other stores.
 const MAX_BACKUPS: usize = 5;
 
 /// The width of the protocol selector.

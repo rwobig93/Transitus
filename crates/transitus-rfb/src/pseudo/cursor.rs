@@ -2,7 +2,7 @@
 //!
 //! The rectangle header carries the hotspot in `x`/`y` and the cursor size
 //! in `width`/`height`. Both decoders normalise the shape to straight-alpha
-//! RGBA so the display layer (7-1's `RemoteDisplay`) consumes one plain
+//! RGBA so the display layer (the `RemoteDisplay`) consumes one plain
 //! type, [`CursorImage`], whichever encoding the server chose.
 
 use tokio::io::{AsyncRead, AsyncReadExt};

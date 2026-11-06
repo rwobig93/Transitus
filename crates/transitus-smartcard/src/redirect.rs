@@ -1,4 +1,4 @@
-//! PC/SC as a remote session needs it for smart card redirection (MS-RDPESC, 7-11): the calls
+//! PC/SC as a remote session needs it for smart card redirection (MS-RDPESC): the calls
 //! a server makes are replayed on the local resource manager one to one, so this is a thin,
 //! object-safe mirror of the WinSCard API ([`CardHost`] -> [`HostContext`] -> [`HostCard`])
 //! with [`PcscHost`] as its only real implementation. Consumers test against their own fake

@@ -1,6 +1,6 @@
-//! `SHA256SUMS` generation (1-7 step 8): one hash line per artifact produced
+//! `SHA256SUMS` generation: one hash line per artifact produced
 //! by a single `xtask package <kind>` invocation, in the standard
-//! `sha256sum -c`-compatible format so 1-8's release manifest (and any
+//! `sha256sum -c`-compatible format so the release manifest (and any
 //! developer) can verify a downloaded artifact with the stock `sha256sum`
 //! or `Get-FileHash` tooling rather than anything Transitus-specific.
 

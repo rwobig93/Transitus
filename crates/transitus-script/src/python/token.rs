@@ -9,7 +9,7 @@ use crate::rpc::{
 
 /// Issues and revokes the short-lived scoped tokens Python runs get. [`Authenticator`] does it
 /// in process (the GUI, or a headless server the CLI starts); the CLI implements it over
-/// `rpc.issue_token` / `rpc.revoke_token` with the owner token against a live GUI (8-4). Both
+/// `rpc.issue_token` / `rpc.revoke_token` with the owner token against a live GUI. Both
 /// are called from the run's own blocking thread.
 pub trait TokenIssuer: Send + Sync {
     /// A token allowing only `scopes` (never empty) for `ttl` (at most [`MAX_SCOPED_TTL`]),

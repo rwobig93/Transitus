@@ -1,4 +1,4 @@
-//! RDP virtual channels of one tab (7-4): what the session shares and its clipboard.
+//! RDP virtual channels of one tab: what the session shares and its clipboard.
 //!
 //! - **What is shared** ([`TabChannels::plan`]): the stored session's channel settings with
 //!   everything the admin policy turns off removed (`RdpChannelGate`), decided when the session
@@ -13,9 +13,9 @@
 //!   that key on until the offer is answered, so the server pastes the current text, not the
 //!   one before.
 //!
-//! - **Smart card (7-11):** the one reader the session names is redirected, the same way (off by
+//! - **Smart card:** the one reader the session names is redirected, the same way (off by
 //!   default, the admin policy wins); the server then asks for the PIN itself.
-//! - **Smart card sign-in (7-12):** a session may turn NLA off for itself so its card signs in at
+//! - **Smart card sign-in:** a session may turn NLA off for itself so its card signs in at
 //!   the server's sign-in screen (smart card NLA is a no-go). The admin policy can forbid that;
 //!   then the session keeps NLA and its reader, and a session that turned NLA off by itself
 //!   keeps its reader too.
@@ -61,7 +61,7 @@ pub struct TabChannels {
     drive: bool,
     drive_read_only: bool,
     smartcard: bool,
-    /// 7-12: the session turns NLA off to sign in with the card.
+    /// The session turns NLA off to sign in with the card.
     card_sign_in: bool,
     /// WebAuthn requests of the server go to a local authenticator.
     webauthn: bool,
@@ -237,7 +237,7 @@ impl TabChannels {
             },
             None => (None, None),
         };
-        // 7-11: the reader is looked for when the server asks; a missing one is simply empty.
+        // The reader is looked for when the server asks; a missing one is simply empty.
         let smartcard = allowed.smartcard.map(|share| {
             let redirected = SmartCardShare::new(share.reader);
             if share.sign_in_without_nla {
@@ -319,13 +319,13 @@ impl TabChannels {
         self.drive_read_only
     }
 
-    /// Whether a local smart card reader is redirected (a standing warning, 7-11).
+    /// Whether a local smart card reader is redirected (a standing warning).
     pub fn shares_smartcard(&self) -> bool {
         self.smartcard
     }
 
     /// Whether the session turns NLA off to sign in with its smart card (standing warnings,
-    /// 7-12).
+    /// smart card sign-in without NLA).
     pub fn signs_in_with_card(&self) -> bool {
         self.card_sign_in
     }
@@ -534,7 +534,7 @@ mod tests {
         }
     }
 
-    /// Acceptance (7-12): a session asking for smart card sign-in gets a reader that turns
+    /// Acceptance: a session asking for smart card sign-in gets a reader that turns
     /// NLA off for it; under the admin policy it keeps NLA and its reader, and a session that
     /// turned NLA off by itself keeps its reader too.
     #[test]
@@ -598,7 +598,7 @@ mod tests {
         assert_eq!(config, ChannelConfig::default(), "the admin lock wins");
     }
 
-    /// Acceptance (7-4, 7-11): a channel the admin policy turns off stays off whatever the
+    /// Acceptance: a channel the admin policy turns off stays off whatever the
     /// session says.
     #[test]
     fn the_admin_policy_wins_over_the_session() {

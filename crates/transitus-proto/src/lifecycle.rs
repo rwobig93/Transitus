@@ -64,7 +64,7 @@ impl Drop for TaskGuard {
 /// Reconnect/backoff policy for [`ConnectionLifecycle`].
 ///
 /// Reconnect is disabled by default: a silent auto-reconnect can mask a
-/// security-relevant disconnect - an SSH host-key change (5-2) or a
+/// security-relevant disconnect - an SSH host-key change or a
 /// MITM-induced drop - so a session must opt in explicitly rather than
 /// inherit reconnect-by-default for free. This item does not implement
 /// host-key verification; it only makes sure the lifecycle's default

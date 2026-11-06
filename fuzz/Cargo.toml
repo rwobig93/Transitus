@@ -1,4 +1,4 @@
-# cargo-fuzz project for Transitus (3-5 terminal targets, 7-7 RFB decoder targets, 12-3 protocol targets).
+# cargo-fuzz project for Transitus (the terminal fuzz targets terminal targets, the VNC decoder set RFB decoder targets, the protocol fuzz targets protocol targets).
 #
 # Deliberately NOT a member of the root workspace: the empty `[workspace]` table below makes
 # this its own workspace root, so `cargo xtask ci` (fmt, clippy, nextest, all scoped to the root
@@ -10,7 +10,7 @@
 # audit` scans it too.
 #
 # Versions confirmed on crates.io 2026-09-28: cargo-fuzz 0.13.2, libfuzzer-sys 0.4.13.
-# Rule from 3-2: never enable `vte/std` from any crate in this graph; it breaks the
+# Rule from the terminal parser: never enable `vte/std` from any crate in this graph; it breaks the
 # transitus-term build on purpose (see crates/transitus-term/Cargo.toml).
 [package]
 name = "transitus-fuzz"
@@ -26,13 +26,13 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4.13"
 transitus-term = { path = "../crates/transitus-term" }
 transitus-rfb = { path = "../crates/transitus-rfb" }
-# 5-12: `scp_parser` compiles `crates/transitus-ssh/src/scp/wire/` in by `#[path]` (see src/lib.rs)
+# `scp_parser` compiles `crates/transitus-ssh/src/scp/wire/` in by `#[path]` (see src/lib.rs)
 # instead of depending on transitus-ssh, which would put russh, tokio, pcsc and hidapi into every
 # target's sanitizer build. `thiserror` is that module's only dependency; keep its major version
 # in step with crates/transitus-ssh/Cargo.toml.
 thiserror = "2.0.21"
 transitus-import = { path = "../crates/transitus-import" }
-# 12-3: the protocol targets (ssh_*, transfer_names, telnet_session, rdp_smartcard_decode). The
+# The protocol targets (ssh_*, transfer_names, telnet_session, rdp_smartcard_decode). The
 # sans-IO parsers of transitus-ssh and transitus-rdp are compiled in by `#[path]` (see src/lib.rs)
 # so the fuzz build carries only what those files import: russh for the known_hosts key types
 # (not its pcsc / hidapi / FIDO / PKCS#11 siblings in transitus-ssh), tokio for the I/O traits,
@@ -66,7 +66,7 @@ tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "test-uti
 
 [workspace]
 
-# --- 3-5: terminal targets (input formats documented in src/vt_parser.rs and src/grid_ops.rs)
+# --- the terminal fuzz targets: terminal targets (input formats documented in src/vt_parser.rs and src/grid_ops.rs)
 
 [[bin]]
 name = "vt_parser"
@@ -82,7 +82,7 @@ test = false
 doc = false
 bench = false
 
-# --- 7-7: RFB decoder targets (registered here; scheduled by ci/fuzz.yml)
+# --- the VNC decoder set: RFB decoder targets (registered here; scheduled by ci/fuzz.yml)
 
 [[bin]]
 name = "rfb_hextile"
@@ -105,7 +105,7 @@ test = false
 doc = false
 bench = false
 
-# --- 7-6: ExtendedDesktopSize screen layouts (scheduled by ci/fuzz.yml)
+# --- VNC multi-monitor: ExtendedDesktopSize screen layouts (scheduled by ci/fuzz.yml)
 
 [[bin]]
 name = "rfb_desktop_layout"
@@ -114,7 +114,7 @@ test = false
 doc = false
 bench = false
 
-# --- 5-12: legacy SCP wire codec (transitus-ssh `scp::wire` by path, no SSH stack in the fuzz build;
+# --- SCP support: legacy SCP wire codec (transitus-ssh `scp::wire` by path, no SSH stack in the fuzz build;
 # scheduled by ci/fuzz.yml, select it with `cargo xtask fuzz --target scp_parser`)
 
 [[bin]]
@@ -124,7 +124,7 @@ test = false
 doc = false
 bench = false
 
-# --- 9-5: import parsers (native export, SecureCRT, PuTTY, Remmina; scheduled by ci/fuzz.yml)
+# --- the import parsers: import parsers (native export, SecureCRT, PuTTY, Remmina; scheduled by ci/fuzz.yml)
 
 [[bin]]
 name = "import_native"
@@ -168,7 +168,7 @@ test = false
 doc = false
 bench = false
 
-# --- 12-3: protocol targets for the other untrusted-input parsers (scheduled by ci/fuzz.yml;
+# --- the protocol fuzz targets: protocol targets for the other untrusted-input parsers (scheduled by ci/fuzz.yml;
 # input formats in src/<target>.rs, how each parser is reached in fuzz/README.md)
 
 [[bin]]

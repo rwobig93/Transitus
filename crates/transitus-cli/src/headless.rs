@@ -332,8 +332,8 @@ pub fn vault_matches(found: Vec<LabelMatch>) -> Vec<VaultMatch> {
 }
 
 /// Serializes headless runs on one store: held for the whole run on `<data>/cli/.lock` with
-/// 2-2's [`FileLock`]. It does not block the GUI. Every single store write already takes the
-/// store's own 2-2 lock, which the GUI and a headless run share, so neither can corrupt the
+/// The [`FileLock`]. It does not block the GUI. Every single store write already takes the
+/// store's own lock, which the GUI and a headless run share, so neither can corrupt the
 /// other's files, and the GUI's store watcher shows a headless run's changes.
 pub struct StoreLock {
     _lock: FileLock,
@@ -364,7 +364,7 @@ impl StoreLock {
     }
 }
 
-/// A local API server for one headless Python run, so the out-of-process runner (8-7) has an
+/// A local API server for one headless Python run, so the out-of-process runner has an
 /// endpoint to call. It is private to the run: a fresh endpoint (a random pipe name on Windows;
 /// a new 0700 directory on Unix) and a fresh owner token that never leaves this process; the
 /// Python child only gets the scoped token the runner issues. It starts only if the settings

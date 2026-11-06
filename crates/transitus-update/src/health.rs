@@ -1,4 +1,4 @@
-//! Startup health after a swap-on-restart update (15-5): count the starts of a new version that
+//! Startup health after a swap-on-restart update: count the starts of a new version that
 //! has not reported a healthy start yet, and after the third one ask whether to go back.
 //!
 //! When the service applies a portable or AppImage update it writes a marker
@@ -675,7 +675,7 @@ pub fn on_startup(paths: &AppPaths) -> StartupOutcome {
     )
 }
 
-/// The healthy mark for the running process (15-6 calls it once the main window has stayed up
+/// The healthy mark for the running process (the update service calls it once the main window has stayed up
 /// for 30 s). `true` when a pending update was confirmed.
 pub fn mark_healthy() -> bool {
     let Ok(paths) = AppPaths::resolve() else {

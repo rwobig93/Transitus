@@ -1,5 +1,5 @@
 //! `telnet_session` target: the byte stream of a hostile Telnet server through
-//! `transitus_telnet::fuzz_session` (5-3), the I/O-free session that wires the bounded IAC
+//! `transitus_telnet::fuzz_session`, the I/O-free session that wires the bounded IAC
 //! parser and the RFC 1143 negotiator together.
 //!
 //! Input: the server's bytes. The entry point feeds them once whole and once in chunks sized

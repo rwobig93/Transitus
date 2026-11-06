@@ -1,10 +1,10 @@
-//! Scripting in the GUI (8-2): the automation [`Host`](transitus_script::api::Host) the API
+//! Scripting in the GUI: the automation [`Host`](transitus_script::api::Host) the API
 //! runs against, script runs from the library panel and from button bars, and their logs.
 //!
 //! # Layout of the code
 //!
-//! - [`host`] is [`GuiHost`], the GUI's implementation of 8-1's `Host`. It is built once in
-//!   [`Automation::open`] and shared as `Arc<dyn Host>` ([`Automation::host`]), so 8-3's
+//! - [`host`] is [`GuiHost`], the GUI's implementation of the `Host`. It is built once in
+//!   [`Automation::open`] and shared as `Arc<dyn Host>` ([`Automation::host`]), so the local API's
 //!   JSON-RPC server can serve the same host as script runs;
 //! - [`panel`] is the scripts panel: the library folder's scripts, the built-in ones below them
 //!   (`builtin:<path>`, from the package's read-only folder) and the runs and their logs;
@@ -14,9 +14,9 @@
 //! - [`parameters`] decides what a run does with the parameters its script declares: run at
 //!   once, ask in a form (a prompt dialog of [`prompt`]) or refuse;
 //! - [`caps`] reads the capabilities a library script declares, for its row in the panel;
-//! - [`local_api`] serves the same [`Api`] as the local JSON-RPC server (8-3) and owns the
+//! - [`local_api`] serves the same [`Api`] as the local JSON-RPC server and owns the
 //!   app-wide [`Authenticator`](transitus_script::rpc::Authenticator);
-//! - [`python`] runs `.py` library scripts out of process (8-7) through that local API, and
+//! - [`python`] runs `.py` library scripts out of process through that local API, and
 //!   only while it serves;
 //! - this file owns the [`ScriptHost`], starts runs on threads of their own and routes what
 //!   comes back - host calls, log lines, finished runs - through one channel into
@@ -842,8 +842,11 @@ impl Automation {
     }
 
     /// The app-wide authenticator of the local API, once the server started at least once;
-    /// the Python runner (8-7) and the CLI (8-4) issue scoped tokens from it.
-    #[allow(dead_code, reason = "8-4 and 8-7 issue scoped tokens from it")]
+    /// the Python runner and the CLI issue scoped tokens from it.
+    #[allow(
+        dead_code,
+        reason = "the CLI and the Python runner issue scoped tokens from it"
+    )]
     pub fn authenticator(&self) -> Option<Arc<transitus_script::rpc::Authenticator>> {
         self.local_api.authenticator()
     }
@@ -1934,7 +1937,7 @@ impl TriggerScripts for LiveScripts<'_> {
     }
 }
 
-/// The button bars' script hooks (6-2): a hook names a library script by its path below the
+/// The button bars' script hooks: a hook names a library script by its path below the
 /// library folder, e.g. `network/backup.lua`, or a built-in one as `builtin:<path>`.
 struct LibraryHooks {
     library: ScriptLibrary,

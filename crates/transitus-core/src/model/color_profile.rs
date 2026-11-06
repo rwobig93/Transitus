@@ -30,7 +30,7 @@ pub struct ColorProfile {
 
 impl ColorProfile {
     /// Current schema version for [`ColorProfile`], consumed by storage
-    /// migrations (2-2).
+    /// migrations.
     pub const SCHEMA_VERSION: u32 = 1;
 }
 

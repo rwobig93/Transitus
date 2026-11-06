@@ -1,5 +1,4 @@
-//! Keyboard shortcuts for the window chrome outside the panels and the workspace (plan item
-//! 12-44): the toolbar's Settings, Profile editors and connect bar, the main workspace, and the session
+//! Keyboard shortcuts for the window chrome outside the panels and the workspace: the toolbar's Settings, Profile editors and connect bar, the main workspace, and the session
 //! status bar's Reconnect, Disconnect and SFTP actions.
 //!
 //! The chrome's buttons are focusable (`widgets::key_button`), but Tab does not reach them
@@ -23,15 +22,15 @@
 //! chord, which needs Alt without Ctrl so AltGr, Ctrl+Alt on Windows, cannot trigger it),
 //! Ctrl+Shift+[`CONNECT_BAR_CTRL_SHIFT_LETTER`] (G, for go; a test proves no other family uses
 //! it), or none, which reserves nothing and gives Alt+R to terminals and remote displays (the
-//! toolbar's Connect button and F6 stay). `App` drops the chords while a modal dialog is open
-//! (12-43), and a chord that names an action the status bar does not offer in the session's
+//! toolbar's Connect button and F6 stay). `App` drops the chords while a modal dialog is open,
+//! and a chord that names an action the status bar does not offer in the session's
 //! state does nothing (`session::status_bar::offered_actions`).
 //!
 //! # The terminal must not also send them
 //!
 //! A chord handled here must not reach the remote host as well. [`Chord::of`] (built on
 //! [`Chord::from_letter`]) is the predicate for that: `reserved_keys` lists it with the
-//! workspace and panel chords, and the terminal sends none of them (plan item 12-51).
+//! workspace and panel chords, and the terminal sends none of them.
 
 #[cfg(test)]
 use std::cell::Cell;

@@ -1,4 +1,4 @@
-//! The SFTP panel of an SSH session tab: 5-7's panel wired to 5-11's sessions.
+//! The SFTP panel of an SSH session tab: the panel wired to the sessions.
 //!
 //! # On demand, not automatic
 //!

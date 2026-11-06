@@ -8,7 +8,7 @@ use clap::ValueEnum;
 /// Resolves the version used in artifact file names and passed to
 /// `cargo-deb`/`wix build`.
 ///
-/// Contract (consumed by 1-8's release job):
+/// Contract (consumed by the release job):
 /// 1. `--version <v>` on `xtask package`/`xtask third-party-notices`, if
 ///    given, wins outright (a leading `v` is stripped, so `--version v1.2.3`
 ///    and `--version 1.2.3` are equivalent).
@@ -49,7 +49,7 @@ fn strip_v_prefix(v: &str) -> String {
 }
 
 /// Builds an artifact file name matching the workspace-wide convention
-/// `transitus-<version>-<os>-<arch>.<ext>` (1-7 step 9), e.g.
+/// `transitus-<version>-<os>-<arch>.<ext>`, e.g.
 /// `transitus-0.3.0-windows-x86_64.msi` or
 /// `transitus-0.3.0-linux-x86_64.tar.gz`.
 pub fn artifact_name(version: &str, os: &str, arch: &str, ext: &str) -> String {

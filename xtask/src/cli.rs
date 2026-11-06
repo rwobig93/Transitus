@@ -84,7 +84,7 @@ pub enum Command {
         /// `CI_COMMIT_TAG`/`0.0.0-dev` (see `package::naming::resolve_version`).
         #[arg(long)]
         version: Option<String>,
-        /// Build a TEST package with the e2e update hooks (15-9) for the end-to-end update
+        /// Build a TEST package with the e2e update hooks for the end-to-end update
         /// test; refused when `CI_COMMIT_TAG` is set. Without it the package fails if a binary
         /// carries the hook marker.
         #[arg(long)]
@@ -176,7 +176,7 @@ pub enum Command {
     /// Generate `THIRD-PARTY-NOTICES` from the workspace dependency tree
     /// (via `cargo-about`) plus the bundled Python runtime's PSF notice.
     /// Also invoked internally by every `xtask package <kind>` run; exposed
-    /// standalone for 1-8's release manifest to reuse.
+    /// standalone for the release manifest to reuse.
     ThirdPartyNotices {
         /// Where to write the generated file. Defaults to
         /// `target/package/THIRD-PARTY-NOTICES`.

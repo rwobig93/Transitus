@@ -1,4 +1,4 @@
-//! Jump-host and proxy chaining (5-4) against nested in-process russh servers and fake
+//! Jump-host and proxy chaining against nested in-process russh servers and fake
 //! HTTP CONNECT / SOCKS5 proxies: end-to-end data through three SSH servers, cycle rejection
 //! before any connection, independent per-hop host key checks and credentials, proxy
 //! authentication success/failure without hangs, mixed hop types, teardown to zero live

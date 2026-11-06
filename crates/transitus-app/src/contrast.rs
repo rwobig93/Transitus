@@ -1,4 +1,4 @@
-//! Contrast checks shared by every theme test (plan items 12-55 and 12-54) and the custom theme
+//! Contrast checks shared by every theme test and the custom theme
 //! editor's advice.
 //!
 //! [`checks`] measures the pairs the UI actually draws (body, secondary, state text; selected

@@ -24,7 +24,7 @@
 //! line) yields back to the caller between chunks; async callers loop and
 //! yield. Escape sequences and UTF-8 may span chunk boundaries.
 //!
-//! Bytes do not bound time on their own: before 12-1, `CSI 65535 b` (REP)
+//! Bytes do not bound time on their own: before the parser fix, `CSI 65535 b` (REP)
 //! repeated a whole screenful, so 64 KiB of it on a 50x200 terminal kept one
 //! call busy for 3.7 s (100x400: 14 s). Each action now charges its estimated
 //! cost (`work.rs`) and a call returns early, at an action boundary, once it

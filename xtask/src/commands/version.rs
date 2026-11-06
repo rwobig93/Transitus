@@ -1,6 +1,6 @@
 //! `xtask version <action>`.
 //!
-//! ## Pre-1.0 bump rule (decided D2)
+//! ## Pre-1.0 bump rule
 //!
 //! While the workspace's current major version is `0`, both a `!`-flagged breaking
 //! commit and a `feat` commit bump MINOR (unbounded - e.g. `0.57.0` is a fine outcome);
@@ -12,19 +12,19 @@
 //! git-cliff's own `--bumped-version` (see `cliff.toml`'s `KNOWN LIMITATION` note):
 //! git-cliff's `[bump]` engine treats a bare `BREAKING CHANGE:` footer as breaking
 //! regardless of `custom_major_increment_regex`, which this workspace does not want (the
-//! `!` in a commit header is the only breaking-change signal honored here; 1-5's
+//! `!` in a commit header is the only breaking-change signal honored here; the commit lint's
 //! commit-lint already rejects bare footers on `main`). This module is the sole source
 //! of truth for the bump rule; see `xtask/tests/version_fixtures.rs` for the fixture
 //! proof, including the bare-footer-does-not-bump-major case.
 //!
-//! ## No-release contract (consumed by 1-8's tag job)
+//! ## No-release contract (consumed by the tag job)
 //!
 //! `version next` always exits `0` and prints exactly one line:
 //! - `<version>` when there is a new version to release.
 //! - `<current-version> (no release)` when a tag already exists but no commit since it
 //!   is releasable (only `docs`/`chore`/`ci`/`test`/`build`/`style` commits, or none).
 //!
-//! 1-8's tag job should treat a line ending in `(no release)` as "skip tagging" rather
+//! The tag job should treat a line ending in `(no release)` as "skip tagging" rather
 //! than parse the leading token as a new tag. When no `v*` tag exists yet, this is
 //! always treated as the first release and prints `0.1.0` unconditionally (bootstrap
 //! default; there is nothing to diff a "no release" state against).
@@ -105,7 +105,7 @@ impl SimpleVersion {
     }
 
     /// Bumps this version by `level`, applying the pre-1.0 major-to-minor remap
-    /// (D2) when this version's major is `0`.
+    /// when this version's major is `0`.
     fn bump(self, level: BumpLevel) -> Self {
         let level = if self.major == 0 && level == BumpLevel::Major {
             BumpLevel::Minor

@@ -32,7 +32,7 @@ const BLOCK_MARKERS: [&str; 2] = [MANIFEST_MARKER, PARAMETERS_MARKER];
 /// A key left out grants nothing; an unknown key or an unknown API scope is an error rather
 /// than ignored, so a typo never silently changes what a script may do.
 ///
-/// # API scopes (12-2)
+/// # API scopes
 ///
 /// `api` lists the automation API scopes of the run, in the vocabulary of the local API's
 /// scoped tokens and of Python manifests ([`Scope`]: `sessions:read`, `sessions:write`,
@@ -456,7 +456,7 @@ fn outside(requested: &str) -> ApiError {
     )
 }
 
-/// 8-1's vault hook: a run reads only the secrets its manifest lists.
+/// The vault hook: a run reads only the secrets its manifest lists.
 impl SecretGrant for Capabilities {
     fn allows(&self, credential: CredentialRef) -> bool {
         self.vault.contains(&credential)

@@ -8,15 +8,15 @@
 //!   4*Ctrl`), Alt as an ESC prefix, Ctrl as C0 codes, LNM for Enter, and the local shortcuts
 //!   (copy, paste, scrollback paging, paste cancel). [`event_action`] first drops the keys the
 //!   app reserves for itself (workspace, chrome and panel chords, see `reserved_keys`): they are
-//!   neither sent nor captured, so the shortcut subscriptions act on them (12-51).
+//!   neither sent nor captured, so the shortcut subscriptions act on them.
 //! - [`encode_mouse`]: X10 (9), normal (1000), button-event (1002) and any-event (1003)
 //!   tracking in the default, UTF-8 (1005), SGR (1006) and urxvt (1015) encodings. Shift turns
 //!   reporting off for that gesture so the user can still select locally.
 //! - Selection gestures ([`span`]): one click and drag selects cells, Alt+drag a block, a double
 //!   click words, a triple click logical lines (following soft wraps). Linear selections are
-//!   stored as the grid's reflow-aware anchors (3-1), so they survive resize and reflow; a block
+//!   stored as the grid's reflow-aware anchors, so they survive resize and reflow; a block
 //!   selection is cleared by a resize because its columns have no meaning at another width.
-//! - Ctrl+click on an OSC 8 link asks the gate (3-3); a `Confirm` verdict shows the stored URI
+//! - Ctrl+click on an OSC 8 link asks the gate; a `Confirm` verdict shows the stored URI
 //!   before [`SystemOpener`] opens it, and only [`OPENABLE_SCHEMES`] are ever opened. Middle
 //!   click pastes the primary selection; a finished selection becomes the primary selection.
 //!
@@ -28,11 +28,11 @@
 //!
 //! Keys, IME events and the IME request all follow the terminal's focus, which its host sets:
 //! an unfocused terminal publishes no input, never captures Tab and never asks for the IME.
-//! The workspace unfocuses every terminal while a modal dialog is open (12-43), because the
+//! The workspace unfocuses every terminal while a modal dialog is open, because the
 //! dialog's backdrop stops only mouse presses and every other event still reaches this layer;
 //! [`Message::carries_user_input`] lets it drop typed input that was already in flight.
 //! A terminal that takes focus from one that was composing first resets the platform IME and
-//! drops the abandoned composition's events (12-57, see `ime`).
+//! drops the abandoned composition's events (see `ime`).
 
 use std::io;
 use std::process::{Command, Stdio};
@@ -94,7 +94,7 @@ impl Default for InputConfig {
     }
 }
 
-/// Where user input bytes go (the transport's write side, 5-11). Must not block: queue the
+/// Where user input bytes go (the transport's write side). Must not block: queue the
 /// bytes and write them from the transport task.
 pub trait InputSink: Send {
     fn send(&mut self, bytes: &[u8]);
@@ -1126,7 +1126,7 @@ impl LinkOpener for SystemOpener {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PointerInput {
     pub action: MouseAction,
-    /// Consecutive clicks of a press (1-3).
+    /// Consecutive clicks of a press.
     pub clicks: u8,
     pub cell: PointerCell,
     pub mods: Mods,
@@ -1150,7 +1150,7 @@ struct LayerState {
     /// The IME is composing (key presses belong to it until it commits).
     composing: bool,
     next_paste_tick: Option<Instant>,
-    /// Keyboard answers to the prompt on screen (12-50, see `clipboard`).
+    /// Keyboard answers to the prompt on screen (see `clipboard`).
     prompt_keys: PromptKeys,
 }
 
@@ -1173,7 +1173,7 @@ const PASTE_TICK: Duration = Duration::from_millis(8);
 
 impl Message {
     /// Whether this message carries what the user typed for the remote side: encoded keys, an
-    /// IME event or a paste. A host that has taken the keyboard away (a modal dialog, 12-43)
+    /// IME event or a paste. A host that has taken the keyboard away (a modal dialog)
     /// drops these instead of handing them to the terminal. A paste already running keeps
     /// going (its chunks are not typed input).
     pub fn carries_user_input(&self) -> bool {
@@ -1202,7 +1202,7 @@ impl<'a> InputLayer<'a> {
         });
     }
 
-    /// Records `kind` in the IME trace when it is on (12-58).
+    /// Records `kind` in the IME trace when it is on.
     fn trace(&self, kind: TraceKind) {
         ImeTrace::trace(self.terminal.id.0, kind);
     }
@@ -1434,7 +1434,7 @@ impl<'a> InputLayer<'a> {
 
     /// Keeps the prompt's keyboard rules on the prompt on screen: the arming delay runs from
     /// the first frame drawn while the terminal and its window have focus and restarts while
-    /// they do not (12-50, see `clipboard`).
+    /// they do not (see `clipboard`).
     fn track_prompt(
         &self,
         state: &mut LayerState,
@@ -1467,7 +1467,7 @@ impl<'a> InputLayer<'a> {
             return;
         }
         if !terminal.ime_redraw(now) {
-            // Resetting the platform IME after a focus move (12-57, see `ime`): asking for
+            // Resetting the platform IME after a focus move (see `ime`): asking for
             // nothing in this redraw makes iced turn the IME off, the next redraw turns it on.
             self.trace(TraceKind::ResetSkip);
             shell.request_redraw();
@@ -1723,7 +1723,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for InputLayer<'_> {
         let state = tree.state.downcast_mut::<LayerState>();
         state.focused = self.terminal.focused;
         if !self.terminal.focused || self.terminal.ime_resetting() {
-            // A composition ends with the terminal's focus (12-57); otherwise keys would stay
+            // A composition ends with the terminal's focus; otherwise keys would stay
             // swallowed when it comes back, or in another terminal reusing this tree slot.
             state.composing = false;
         }
@@ -1748,7 +1748,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for InputLayer<'_> {
                 if self.terminal.focused && self.terminal.ime_resetting() =>
             {
                 // The tail of a composition abandoned in another terminal (a platform may
-                // commit it when the IME turns off): discarded, never typed here (12-57).
+                // commit it when the IME turns off): discarded, never typed here.
                 self.trace(TraceKind::Ime {
                     event: ImeKind::of(event),
                     dropped: true,
@@ -2160,7 +2160,7 @@ mod tests {
         );
     }
 
-    // ---- Reserved keys (12-51) ----
+    // ---- Reserved keys ----
 
     fn key_event(key: keyboard::Key, modifiers: Modifiers, repeat: bool) -> keyboard::Event {
         let text = match &key {
@@ -3031,7 +3031,7 @@ mod tests {
     }
 }
 
-/// The input layer on a real (software) renderer, under a modal dialog (12-43).
+/// The input layer on a real (software) renderer, under a modal dialog.
 #[cfg(test)]
 pub(super) mod modal_tests {
     use std::time::Instant;
@@ -3227,7 +3227,7 @@ pub(super) mod modal_tests {
 }
 
 /// Two terminals side by side on a real (software) renderer: the IME across a focus move in
-/// the middle of a composition (12-57).
+/// the middle of a composition.
 #[cfg(test)]
 mod focus_move_tests {
     use std::time::{Duration, Instant};
@@ -3419,7 +3419,7 @@ mod focus_move_tests {
     }
 }
 
-/// Answering a prompt from the keyboard on a real (software) renderer (12-50): the arming
+/// Answering a prompt from the keyboard on a real (software) renderer: the arming
 /// delay, fresh presses and the accept chord, end to end through the input layer.
 #[cfg(test)]
 mod prompt_key_tests {

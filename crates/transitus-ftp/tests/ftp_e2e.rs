@@ -1,4 +1,4 @@
-//! FTP and FTPS against real servers (vsftpd and ProFTPD, 21-16 interop check). `ftp.rs` runs the
+//! FTP and FTPS against real servers (vsftpd and ProFTPD, the FTP interop check). `ftp.rs` runs the
 //! client against an in-process scripted server, which cannot show that it works with the
 //! implementations everyone actually runs. `scripts/ftp-e2e.sh` starts the servers in a
 //! container and runs this file once per server and mode; every test is `#[ignore]`d for the

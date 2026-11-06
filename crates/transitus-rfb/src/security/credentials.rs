@@ -3,7 +3,7 @@ use std::fmt;
 use zeroize::Zeroizing;
 
 /// Credentials offered to whichever security type the server negotiates. `Debug` never prints
-/// the password (2-5 redaction rule) and the password buffer is zeroed on drop.
+/// the password (the logging layer redaction rule) and the password buffer is zeroed on drop.
 #[derive(Clone, Default)]
 pub struct Credentials {
     username: Option<String>,

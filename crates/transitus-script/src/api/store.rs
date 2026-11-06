@@ -27,7 +27,7 @@ mod profiles;
 /// Rotating backups kept per entity, the same as the GUI's stores.
 const MAX_BACKUPS: usize = 5;
 
-/// The storage-backed half of the API: reads and writes the same 2-2 stores the GUI's session
+/// The storage-backed half of the API: reads and writes the same stores the GUI's session
 /// tree uses (one file per entity, atomic writes, backups, cross-process lock), so there is no
 /// state of its own and the GUI's store watcher picks every change up. Each write publishes an
 /// [`Event`].

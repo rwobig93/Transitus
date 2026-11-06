@@ -1,4 +1,4 @@
-//! Pseudo-encodings and protocol extensions layered on 7-5's registration
+//! Pseudo-encodings and protocol extensions layered on the registration
 //! framework ([`crate::encodings::PseudoEncoding`],
 //! [`crate::decoder::DecoderRegistry`]).
 //!
@@ -101,7 +101,7 @@ impl ServerFeatures {
                 CONTINUOUS_UPDATES_ENCODING => self.continuous_updates = true,
                 FENCE_ENCODING => self.fence = true,
                 QEMU_KEY_EVENT_ENCODING => self.qemu_key_event = true,
-                // Any layout (even a refusal) proves SetDesktopSize may be sent (7-6).
+                // Any layout (even a refusal) proves SetDesktopSize may be sent.
                 EXTENDED_DESKTOP_SIZE_ENCODING => self.extended_desktop_size = true,
                 _ => {}
             }
@@ -124,7 +124,7 @@ impl ServerFeatures {
         self.extended_clipboard
     }
 
-    /// The server sent an ExtendedDesktopSize layout, so it accepts SetDesktopSize (7-6).
+    /// The server sent an ExtendedDesktopSize layout, so it accepts SetDesktopSize.
     pub fn extended_desktop_size(&self) -> bool {
         self.extended_desktop_size
     }
@@ -150,7 +150,7 @@ pub enum PseudoRectangle {
     /// The framebuffer was resized.
     DesktopSize(DesktopSize),
     /// The screen layout (and possibly the framebuffer size) changed, or a SetDesktopSize
-    /// was answered (7-6).
+    /// was answered.
     ExtendedDesktopSize(ExtendedDesktopSize),
 }
 

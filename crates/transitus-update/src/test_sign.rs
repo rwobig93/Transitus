@@ -3,8 +3,8 @@
 //! (pre-hashed `ED` signatures plus the signed trusted comment); verification goes through the
 //! independent `minisign-verify` implementation, so a format mistake here fails the tests.
 //!
-//! Also public with the `e2e-test-hooks` feature (15-9), for the release server of the
-//! end-to-end update test (15-10); never part of a release build.
+//! Also public with the `e2e-test-hooks` feature, for the release server of the
+//! end-to-end update test; never part of a release build.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;

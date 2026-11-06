@@ -2,7 +2,7 @@
 //! (`files::ftp`) asks it through the `PromptHub` when the OS trust store and the pins do not
 //! vouch for a certificate, and it is answered in the prompt dialogs.
 //!
-//! It looks and behaves like the RDP certificate prompt (7-2, 7-15, 7-16): an unknown
+//! It looks and behaves like the RDP certificate prompt: an unknown
 //! certificate offers Reject (focused, what Escape answers), trust for this session, or trust
 //! and remember (pin); a changed one shows both fingerprints with Close first and Update second
 //! and never trusts once; under the admin policy that forbids accepting a changed identity it

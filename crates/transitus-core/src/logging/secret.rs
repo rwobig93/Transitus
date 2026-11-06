@@ -21,7 +21,7 @@ const REDACTED: &str = "[REDACTED]";
 /// auditable.
 ///
 /// `T` must implement [`Zeroize`] so that `Secret<T>` can zero its backing memory on drop;
-/// this matches `secrecy`'s own design (`SecretBox<S: Zeroize>`) and lets 2-4's vault types
+/// this matches `secrecy`'s own design (`SecretBox<S: Zeroize>`) and lets the vault types
 /// reuse `Secret<T>` and its zeroize-on-drop guarantee without redefining the wrapper.
 pub struct Secret<T: Zeroize> {
     value: T,

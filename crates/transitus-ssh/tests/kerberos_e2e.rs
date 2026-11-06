@@ -1,4 +1,4 @@
-//! Real-KDC `gssapi-with-mic` end-to-end test (5-10). russh's server has no GSSAPI, so this
+//! Real-KDC `gssapi-with-mic` end-to-end test. russh's server has no GSSAPI, so this
 //! needs an MIT KDC plus an OpenSSH server with `GSSAPIAuthentication yes` and a ticket in the
 //! client's credential cache. `scripts/kerberos-e2e.sh` builds that environment in a
 //! container and runs this test; it is `#[ignore]`d for the normal suite and additionally

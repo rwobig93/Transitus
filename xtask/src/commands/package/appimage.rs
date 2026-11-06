@@ -1,4 +1,4 @@
-//! `AppImagePackager`: the Linux AppImage (1-7 step 5).
+//! `AppImagePackager`: the Linux AppImage.
 //!
 //! Assembled with `linuxdeploy` (AppDir population + desktop/icon
 //! validation) and `appimagetool` (final `.AppImage` squashfs), both run

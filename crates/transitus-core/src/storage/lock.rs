@@ -1,5 +1,5 @@
 //! Cross-process advisory locking so the GUI (`transitus-app`) and the
-//! headless CLI (`transitus-cli`, phase 8) never write to the same store
+//! headless CLI (`transitus-cli`) never write to the same store
 //! directory at once. Built on `std::fs::File::lock`/`try_lock`, stable
 //! since Rust 1.89 (this workspace pins 1.98.1, see `rust-toolchain.toml`),
 //! so no external locking crate is needed.

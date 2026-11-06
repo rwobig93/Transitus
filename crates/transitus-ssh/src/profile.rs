@@ -16,7 +16,7 @@
 //! let library = ProfileLibrary::new();               // + save() for stored profiles
 //! let profile = library.select(session.algorithm_profile, &policy)?;
 //! profile.apply_to(&mut connect_config, &host_key_policy)?; // fills SshConnectConfig::algorithms
-//! let indicator = profile.legacy_report();            // 4-9 / 5-11 standing warning
+//! let indicator = profile.legacy_report();            // the profile editors and the session layer standing warning
 //! ```
 
 use std::borrow::Cow;
@@ -351,7 +351,7 @@ pub struct LegacyUse {
     pub reason: &'static str,
 }
 
-/// What a session's standing legacy warning shows (4-9 tab indicator, 5-11 status bar). The
+/// What a session's standing legacy warning shows (the profile editors tab indicator, the session layer status bar). The
 /// indicator is derived from the active profile, not from an event, so it stays visible for
 /// the life of the session regardless of tab focus.
 #[derive(Clone, Debug, PartialEq, Eq)]

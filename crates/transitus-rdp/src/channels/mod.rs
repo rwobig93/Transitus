@@ -1,6 +1,6 @@
-//! RDP virtual channels (7-4): clipboard text over CLIPRDR ([`clipboard`]) and one local folder
+//! RDP virtual channels: clipboard text over CLIPRDR ([`clipboard`]) and one local folder
 //! as a drive over RDPDR ([`drive`]); one local smart card reader over RDPDR too
-//! ([`smartcard`], 7-11); WebAuthn requests over the `WebAuthN_Channel` dynamic channel
+//! ([`smartcard`]); WebAuthn requests over the `WebAuthN_Channel` dynamic channel
 //! ([`webauthn`]). Every channel is off unless the session turns it on
 //! ([`ChannelConfig`]), and a channel that is off is not offered to the server at all.
 //!
@@ -83,7 +83,7 @@ pub struct ChannelConfig {
     pub clipboard: ClipboardSharing,
     /// The one local folder redirected as a drive.
     pub drive: Option<DriveShare>,
-    /// The one local smart card reader redirected (7-11).
+    /// The one local smart card reader redirected.
     pub smartcard: Option<SmartCardShare>,
     /// WebAuthn requests of the server's browser go to the local authenticator ([`webauthn`]);
     /// without it the client has no `WebAuthN_Channel` listener and the server cannot open one.
@@ -587,7 +587,7 @@ mod tests {
         irp
     }
 
-    /// 7-11: a smart card alone brings RDPDR; the server's call reaches the redirector through
+    /// A smart card alone brings RDPDR; the server's call reaches the redirector through
     /// IronRDP's decoding, and its answer comes back on the reply channel for this device.
     #[tokio::test]
     async fn a_smart_card_call_is_answered_through_rdpdr() {

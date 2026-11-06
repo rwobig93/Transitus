@@ -14,7 +14,7 @@
 //!    No code path accepts it; the UI is notified ([`HostKeyPrompter::host_key_changed`]) and
 //!    only [`KnownHostsVerifier::override_changed_key`], which needs the user to re-enter the
 //!    new key's fingerprint after verifying it out of band, replaces the stored key (and logs
-//!    the override). The caller then reconnects. With the admin policy of 7-16
+//!    the override). The caller then reconnects. With the admin policy
 //!    ([`KnownHostsVerifier::with_forbid_changed_key_override`]) even that is refused
 //!    ([`OverrideError::Forbidden`]) and the stored key stays.
 //! 6. Unknown host: refuse TOFU when a source could not be read completely, when a malformed
@@ -218,7 +218,7 @@ impl Default for HostKeyPolicy {
     }
 }
 
-/// One settings layer (user settings or the 2-3 admin policy overlay): `None` leaves the
+/// One settings layer (user settings or the admin policy overlay): `None` leaves the
 /// field to the layer below.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HostKeyPolicyOverlay {
@@ -280,7 +280,7 @@ pub enum HostKeyPromptResponse {
     Unavailable,
 }
 
-/// UI callback for host key decisions (5-11 wires it to the status bar / dialog).
+/// UI callback for host key decisions (the session layer wires it to the status bar / dialog).
 pub trait HostKeyPrompter: Send + Sync {
     /// Asks whether to trust a first-seen host key. Only ever called for unknown hosts - never
     /// for a changed key. The verifier bounds the wait and holds a lock so only one prompt is
@@ -394,7 +394,7 @@ pub struct OverrideOutcome {
 /// Why an override was refused.
 #[derive(Debug, thiserror::Error)]
 pub enum OverrideError {
-    /// The admin policy forbids accepting a changed host key (7-16); nothing changed.
+    /// The admin policy forbids accepting a changed host key; nothing changed.
     #[error("the administrator does not allow accepting a changed host key; nothing changed")]
     Forbidden,
     #[error("no pending host key change for {0}; reconnect to observe the current key")]
@@ -547,7 +547,7 @@ fn warning_reason(text: &str) -> String {
 }
 
 /// The production [`HostKeyVerifier`]; see the module docs for the decision order. One
-/// instance can serve every connection (and every jump-host hop, 5-4) of the app.
+/// instance can serve every connection (and every jump-host hop) of the app.
 pub struct KnownHostsVerifier {
     store: Arc<KnownHostsStore>,
     read_only: Vec<Arc<ReadOnlyKnownHosts>>,
@@ -559,7 +559,7 @@ pub struct KnownHostsVerifier {
     prompt_turn: tokio::sync::Mutex<()>,
     pending: Mutex<HashMap<HostName, ChangedHostKey>>,
     clock: fn() -> u64,
-    /// Admin policy (7-16): [`Self::override_changed_key`] always refuses.
+    /// Admin policy: [`Self::override_changed_key`] always refuses.
     forbid_changed_key_override: AtomicBool,
 }
 
@@ -578,7 +578,7 @@ impl KnownHostsVerifier {
         }
     }
 
-    /// Applies the admin policy that forbids accepting a changed host key (7-16):
+    /// Applies the admin policy that forbids accepting a changed host key:
     /// [`Self::override_changed_key`] then refuses with [`OverrideError::Forbidden`] whatever
     /// the caller passes. Unknown hosts (TOFU) are unaffected.
     pub fn with_forbid_changed_key_override(self, forbid: bool) -> Self {
@@ -592,7 +592,7 @@ impl KnownHostsVerifier {
             .store(forbid, Ordering::Relaxed);
     }
 
-    /// Whether the admin policy forbids the changed-key override (7-16), for the UI.
+    /// Whether the admin policy forbids the changed-key override, for the UI.
     pub fn forbids_changed_key_override(&self) -> bool {
         self.forbid_changed_key_override.load(Ordering::Relaxed)
     }

@@ -105,7 +105,7 @@ impl Drop for EndRun<'_> {
 /// Runs scripts against one [`Api`]: picks the engine by extension, grants what the script's
 /// manifest lists (or, without one, what the grants file grants it), applies the limits and
 /// cancellation, and writes the outcome to the log. The GUI builds one at startup; the CLI
-/// (8-4) builds its own, over its own store or forwarding to a running GUI
+/// builds its own, over its own store or forwarding to a running GUI
 /// ([`ScriptHost::with_backend`]).
 pub struct ScriptHost {
     api: Arc<dyn ApiBackend>,
@@ -583,7 +583,7 @@ transitus.api.version()",
         );
     }
 
-    /// 12-2: a forwarded run (the CLI to a running GUI, as the owner) is held to the script's
+    /// A forwarded run (the CLI to a running GUI, as the owner) is held to the script's
     /// API scopes before anything leaves the process.
     #[test]
     fn a_forwarded_call_without_its_scope_never_reaches_the_backend() {

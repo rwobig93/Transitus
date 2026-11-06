@@ -74,7 +74,7 @@
 #   cargo +$FUZZ_TOOLCHAIN fuzz run <target> fuzz/artifacts/<target>/<file>
 # shrink it with `cargo fuzz tmin`, fix the parser in its crate with a unit test that fails
 # without the fix, and save the shrunk input under fuzz/regressions/<target>/ so it is replayed
-# on every later run. Triage: file the crash as a new plan item naming the target and
+# on every later run. Triage: file the crash as a new issue naming the target and
 # artifact. Regenerate the seed corpora with `cargo test -p transitus-rfb -- --ignored
 # write_fuzz_seeds` (RFB) and `scripts/fuzz-docker.sh seeds` (protocols, fuzz/src/seeds_protocols.rs).
 

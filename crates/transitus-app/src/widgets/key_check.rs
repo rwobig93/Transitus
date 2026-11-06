@@ -1,4 +1,4 @@
-//! A keyboard-focusable checkbox with a visible focus indicator (plan item 12-45).
+//! A keyboard-focusable checkbox with a visible focus indicator.
 //!
 //! iced 0.14's `checkbox` is mouse-only: it does not implement `Focusable`, ignores the keyboard
 //! and has no focused status (`iced_widget-0.14.2/src/checkbox.rs`). [`KeyCheck`] wraps an iced
@@ -16,7 +16,7 @@
 //! - a left click or touch focuses the box; a press anywhere else unfocuses it
 //!
 //! The checked state is the checkmark glyph inside the box, the focus is the ring around box
-//! and label and a disabled box has a dashed outline and a `NotAllowed` pointer (12-53) - all
+//! and label and a disabled box has a dashed outline and a `NotAllowed` pointer - all
 //! shapes, none depends on color. The message flow is unchanged: the toggle publishes `on_toggle(!is_checked)` exactly as a click does, so a view that routes the
 //! message through its admin-lock or policy check keeps doing so.
 //!

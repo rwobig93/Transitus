@@ -3,7 +3,7 @@
 //! [`super::lock::FileLock`] and [`super::migration::Migrator`]: a
 //! [`TypedStore<T>`] holds many entities under `<kind>/<uuid>.toml`, and a
 //! [`SingletonStore<T>`] holds exactly one entity at a fixed file name (used
-//! by 2-3's `UserSettings`).
+//! by the `UserSettings`).
 
 use std::fs;
 use std::io;
@@ -24,7 +24,7 @@ use super::migration::{MigrationError, Migrator};
 /// timeout means another process is genuinely wedged, not just mid-write.
 const DEFAULT_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// A serializable type carrying 2-1's `schema_version` convention.
+/// A serializable type carrying the `schema_version` convention.
 /// Implemented for every stored type in `storage.rs` rather than in
 /// `model/`, which stays pure data per its module docs.
 pub trait Versioned: Serialize + DeserializeOwned + Clone {
@@ -368,7 +368,7 @@ impl<T: StoredEntity> TypedStore<T> {
 
 /// A single fixed-name file (e.g. `settings.toml`) sharing `TypedStore`'s
 /// atomic-write, backup and lock primitives, for [`Versioned`] types that
-/// have exactly one instance rather than an id-keyed collection - 2-3's
+/// have exactly one instance rather than an id-keyed collection - the settings layer's
 /// `UserSettings`.
 pub struct SingletonStore<T: Versioned> {
     path: PathBuf,
@@ -451,7 +451,7 @@ impl<T: Versioned> SingletonStore<T> {
     }
 }
 
-/// Implements [`Versioned`] and [`StoredEntity`] for one of 2-1's model
+/// Implements [`Versioned`] and [`StoredEntity`] for one of the model
 /// types. Kept here rather than in `model/` per that module's "pure data,
 /// no storage I/O" convention.
 macro_rules! impl_stored_entity {

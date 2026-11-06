@@ -1,5 +1,5 @@
 //! `ssh_known_hosts` target: a known_hosts file as a hostile or damaged disk (or an import) might
-//! present it, through `transitus_ssh::known_hosts` (5-2, compiled in as
+//! present it, through `transitus_ssh::known_hosts` (compiled in as
 //! [`crate::known_hosts`]): `parse_known_hosts`, host pattern matching, hashed hosts and the
 //! entry formatter the TOFU path writes with.
 //!

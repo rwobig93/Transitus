@@ -1,11 +1,11 @@
-//! Session lifecycle (7-9): one call from a byte stream to framebuffer updates, and the
+//! Session lifecycle: one call from a byte stream to framebuffer updates, and the
 //! reconnecting connection the app runs per VNC tab.
 //!
 //! - [`SessionState`] is what the handshake leaves for the life of the connection, including
 //!   the persistent weak-auth flag (`security.md` section 4).
 //! - [`RfbSession`] is one connection: [`RfbSession::establish`] runs the security
-//!   negotiation (7-8), `ClientInit`/`ServerInit`, asks for [`PREFERRED_PIXEL_FORMAT`] and
-//!   advertises every decoder (7-7) plus Extended Clipboard; the session loop then decodes
+//!   negotiation, `ClientInit`/`ServerInit`, asks for [`PREFERRED_PIXEL_FORMAT`] and
+//!   advertises every decoder plus Extended Clipboard; the session loop then decodes
 //!   updates into a [`FramebufferSink`] as RGBA and turns the app's [`SessionHandle`] calls
 //!   into client messages.
 //! - [`RfbConnection`] is the display-oriented `Transport`-style lifecycle: connect, run,
@@ -18,14 +18,14 @@
 //!
 //! - **View-only** drops every outbound key, pointer and clipboard message while inbound
 //!   updates keep being applied.
-//! - **Clipboard** transfers are driven by the caller (7-1's `ClipboardBridge` bounds them):
+//! - **Clipboard** transfers are driven by the caller (the `ClipboardBridge` bounds them):
 //!   the session announces local text with `Notify` and provides it on `Request`, and asks for
 //!   remote text only when [`SessionHandle::request_clipboard`] is called. Its `Caps` accept no
 //!   unsolicited data (every size 0), so nothing arrives unless the caller asked. A request the
 //!   server never answers is the caller's timeout; a late answer is discarded.
 //! - **Updates**: ContinuousUpdates once the server confirms it, incremental polling otherwise;
 //!   a full refresh after every resize.
-//! - **Screen layouts** (7-6): ExtendedDesktopSize layouts are reported as
+//! - **Screen layouts**: ExtendedDesktopSize layouts are reported as
 //!   [`SessionEvent::DesktopLayout`]; only one that changes the framebuffer size resizes it (a
 //!   same-size layout never triggers the full refresh, which would make the server answer with
 //!   another layout forever). [`SessionHandle::set_desktop_size`] is sent only once the server
@@ -77,7 +77,7 @@ pub struct SessionState {
     pub security_type: u8,
     /// Set once, for the life of the session, when the negotiated security
     /// type leaves the connection without transport confidentiality (`None`
-    /// or classic VNC auth). 7-9 surfaces this as a non-dismissable
+    /// or classic VNC auth). the VNC session layer surfaces this as a non-dismissable
     /// indicator for the session's duration, not a one-time toast (this
     /// item's brief step 4; `security.md` section 4's DES-only warning
     /// requirement).
@@ -88,7 +88,7 @@ impl SessionState {
     /// Builds session state from a completed handshake, looking up the
     /// negotiated security type's [`crate::security::SecurityType::is_weak`]
     /// flag in `registry`. This works for any registered security type,
-    /// including ones 7-8 adds later - the flag is derived from the trait,
+    /// including ones VNC trust adds later - the flag is derived from the trait,
     /// not a hardcoded list of ids, so a strong future type (e.g. VeNCrypt
     /// with TLS) correctly leaves the flag unset even though this item does
     /// not implement it.
@@ -170,7 +170,7 @@ pub enum DrawOp {
     },
 }
 
-/// Where decoded updates go (7-9 implements it over 7-1's `SharedFramebuffer`). `apply` gets
+/// Where decoded updates go (the VNC session layer implements it over the `SharedFramebuffer`). `apply` gets
 /// one server update's steps, in order, so an implementation locks once per update. An error
 /// (a rectangle outside the framebuffer, a size it refuses) ends the session as a protocol
 /// error.
@@ -338,7 +338,7 @@ pub enum SessionEvent {
     /// The server announced clipboard text (Extended Clipboard `Notify`); fetch it with
     /// [`SessionHandle::request_clipboard`] if policy allows.
     ClipboardOffered,
-    /// The server's screen layout, or its answer to [`SessionHandle::set_desktop_size`] (7-6).
+    /// The server's screen layout, or its answer to [`SessionHandle::set_desktop_size`].
     /// A size change in it already reached the sink as a [`DrawOp::Resize`].
     DesktopLayout(ExtendedDesktopSize),
 }
@@ -435,7 +435,7 @@ impl SessionHandle {
     }
 
     /// Fetches the server's clipboard text (after [`SessionEvent::ClipboardOffered`]). Never
-    /// resolves if the server never answers: bound it (7-1's `ClipboardBridge`).
+    /// resolves if the server never answers: bound it (the `ClipboardBridge`).
     pub fn request_clipboard(&self) -> impl Future<Output = Result<String, String>> + Send + use<> {
         let (reply, answer) = oneshot::channel();
         let queued = self.push(Command::RequestClipboard(reply));
@@ -1358,7 +1358,7 @@ mod tests {
     }
 
     /// A hypothetical strong future security type (VeNCrypt's real id),
-    /// standing in for 7-8's not-yet-implemented registrations to prove the
+    /// standing in for the not-yet-implemented registrations to prove the
     /// weak-auth flag is derived from the framework, not a hardcoded list.
     struct StrongFutureSecurity;
 
@@ -1733,7 +1733,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_clipboard_request_the_server_never_answers_times_out_in_the_bridge_pattern() {
-        // 7-1's ClipboardBridge pattern: the transfer future is bounded by a hard timeout.
+        // The ClipboardBridge pattern: the transfer future is bounded by a hard timeout.
         const TIMEOUT: Duration = Duration::from_secs(2);
         let (mut connection, mut accepted, _, _) =
             spawn(None, SessionOptions::default(), ReconnectPolicy::default());

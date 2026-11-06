@@ -52,7 +52,7 @@ impl Versioned for FolderState {
     }
 }
 
-/// The saved closed folders, through 2-2's [`SingletonStore`] (atomic write, rotating backups,
+/// The saved closed folders, through the [`SingletonStore`] (atomic write, rotating backups,
 /// cross-process lock).
 pub struct FolderStore {
     store: SingletonStore<FolderState>,

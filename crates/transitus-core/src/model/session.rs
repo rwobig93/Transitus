@@ -20,7 +20,7 @@ id_type!(FolderId, "Unique id of a [`Folder`].");
 
 /// A folder in the session tree. Membership is by [`Folder::parent`]
 /// reference rather than nested structs, so folders stay flat and
-/// per-file-diffable when stored one file per entity (2-2).
+/// per-file-diffable when stored one file per entity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Folder {
     pub id: FolderId,
@@ -35,7 +35,7 @@ pub struct Folder {
 
 impl Folder {
     /// Current schema version for [`Folder`], consumed by storage
-    /// migrations (2-2).
+    /// migrations.
     pub const SCHEMA_VERSION: u32 = 1;
 }
 
@@ -82,7 +82,7 @@ pub enum Units {
 }
 
 impl Session {
-    /// Current schema version for [`Session`], consumed by storage migrations (2-2). Schema 2
+    /// Current schema version for [`Session`], consumed by storage migrations. Schema 2
     /// writes a unit only while the session sets it; schema 1 wrote the built-in value of every
     /// unit it required.
     pub const SCHEMA_VERSION: u32 = 2;
@@ -599,7 +599,7 @@ pub struct ConnectionSettings {
 }
 
 /// SSH authentication method. Concrete auth modules (FIDO, Kerberos,
-/// PKCS#11, agent forwarding) are implemented in phase 5 (D9); this only
+/// PKCS#11, agent forwarding) are implemented in their own crates; this only
 /// selects which one a session uses.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
@@ -610,7 +610,7 @@ pub enum SshAuthMethod {
     KeyboardInteractive,
 }
 
-/// Which protocol carries file transfers for an SSH session (5-12). An explicit per-session
+/// Which protocol carries file transfers for an SSH session. An explicit per-session
 /// choice: the client never negotiates between the two on its own, so a server that has no
 /// SFTP is never quietly switched to legacy SCP.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -636,7 +636,7 @@ pub struct SshSessionConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_method: Option<SshAuthMethod>,
     /// Reference to the [`crate::model::SshConfigProfile`] governing
-    /// KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out,
+    /// KEX/cipher/MAC/host-key algorithm selection (the algorithm profile fills it out,
     /// resolved via [`crate::model::resolve`]). With `options.algorithm_override` one
     /// algorithms unit ([`Self::algorithms`]).
     pub algorithm_profile: Option<crate::model::SshConfigProfileId>,
@@ -651,7 +651,7 @@ pub struct SshSessionConfig {
     /// connect) and an empty name is "explicitly none".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
-    /// File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it
+    /// File transfer protocol; absent inherits (SFTP), as in sessions saved before it
     /// existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer_mode: Option<TransferMode>,
@@ -894,7 +894,7 @@ impl SerialSessionConfig {
 #[serde(default)]
 pub struct LocalShellConfig {}
 
-/// RDP display negotiation as a session stores it (7-2); a unit left out inherits. The
+/// RDP display negotiation as a session stores it; a unit left out inherits. The
 /// resolution always follows the window.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
@@ -1052,7 +1052,7 @@ pub struct RdpSessionConfig {
     /// The jump host or proxy the session connects through; absent inherits (direct).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<ProxyChoice>,
-    /// How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2.
+    /// How the session authenticates; absent inherits (NLA), as in sessions saved before RDP support.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security: Option<RdpSecurity>,
     /// Seconds one connect attempt may take; absent inherits (30).
@@ -1068,7 +1068,7 @@ pub struct RdpSessionConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub connect_attempts: Option<u8>,
-    /// Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else).
+    /// Virtual channels; units left out inherit (the clipboard both ways, nothing else).
     #[serde(default, skip_serializing_if = "is_default")]
     pub channels: RdpChannelOverrides,
     /// Show the action bar over the remote desktop; absent inherits (shown).
@@ -1118,7 +1118,7 @@ impl RdpSessionConfig {
     }
 }
 
-/// The channels an RDP session stores (7-4); a unit left out inherits.
+/// The channels an RDP session stores; a unit left out inherits.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct RdpChannelOverrides {
@@ -1128,7 +1128,7 @@ pub struct RdpChannelOverrides {
     /// The one local folder the server may use as a drive; absent inherits (none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive: Option<RdpShare<RdpDriveShare>>,
-    /// The one local smart card reader the server may use (7-11); absent inherits (none).
+    /// The one local smart card reader the server may use; absent inherits (none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smartcard: Option<RdpShare<RdpSmartCardShare>>,
     /// Redirect WebAuthn requests of the server to this computer's Windows Hello or security
@@ -1155,10 +1155,10 @@ impl From<RdpChannelSettings> for RdpChannelOverrides {
     }
 }
 
-/// The clipboard directions a session shares. VNC (7-9) and RDP (7-4) offer the same choice.
+/// The clipboard directions a session shares. VNC and RDP offer the same choice.
 pub type ClipboardSharing = VncClipboard;
 
-/// What an RDP session shares with the server over virtual channels (7-4), resolved. By
+/// What an RDP session shares with the server over virtual channels, resolved. By
 /// default only the clipboard, in both directions (the admin policy can turn it off); no local
 /// folder or smart card reader. Its table is the one sessions stored before field-level
 /// inheritance.
@@ -1170,7 +1170,7 @@ pub struct RdpChannelSettings {
     /// The one local folder the server may use as a drive; `None` shares no files. Only this
     /// folder and what is inside it is visible to the server, never the rest of the disk.
     pub drive: Option<RdpDriveShare>,
-    /// The one local smart card reader the server may use (7-11); `None` redirects none.
+    /// The one local smart card reader the server may use; `None` redirects none.
     /// Other local readers stay hidden from the server.
     pub smartcard: Option<RdpSmartCardShare>,
     /// Whether the server's WebAuthn requests (web and app sign-ins inside the remote session)
@@ -1195,7 +1195,7 @@ impl Default for RdpChannelSettings {
     }
 }
 
-/// A local folder shared with an RDP server as a drive (7-4).
+/// A local folder shared with an RDP server as a drive.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct RdpDriveShare {
@@ -1216,28 +1216,28 @@ impl RdpDriveShare {
     }
 }
 
-/// A local smart card reader redirected to an RDP server (7-11), by its PC/SC name.
+/// A local smart card reader redirected to an RDP server, by its PC/SC name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct RdpSmartCardShare {
     pub reader: String,
-    /// 7-12 fallback for smart card NLA (a no-go): turn NLA off for this session only so the
+    /// Fallback for smart card NLA (a no-go): turn NLA off for this session only so the
     /// card signs in at the server's own sign-in screen. Off by default and for sessions saved
-    /// before 7-12; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`]).
+    /// before smart card sign-in without NLA; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`]).
     #[serde(default)]
     pub sign_in_without_nla: bool,
 }
 
-/// The administrator's switches for RDP virtual channels (7-4, security.md section 10): a
+/// The administrator's switches for RDP virtual channels (security.md section 10): a
 /// channel turned off here is off in every session, whatever the session asks for. Both are
 /// allowed unless an admin policy says otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RdpChannelGate {
     pub clipboard: bool,
     pub drive_redirection: bool,
-    /// Smart card redirection (7-11).
+    /// Smart card redirection.
     pub smartcard_redirection: bool,
-    /// 7-12: a session may turn NLA off to sign in with its redirected smart card. Forbidding it
+    /// A session may turn NLA off to sign in with its redirected smart card. Forbidding it
     /// only blocks that per-session sign-in; a session whose own security is TLS-only keeps its
     /// reader (redirection itself is `smartcard_redirection`).
     pub smartcard_nla_fallback: bool,
@@ -1287,7 +1287,7 @@ impl RdpChannelGate {
         }
     }
 
-    /// Whether a session with `settings` signs in with its smart card, NLA off (7-12).
+    /// Whether a session with `settings` signs in with its smart card, NLA off.
     pub fn signs_in_with_card(&self, settings: &RdpChannelSettings) -> bool {
         self.apply(settings)
             .smartcard
@@ -1300,8 +1300,8 @@ impl RdpChannelGate {
     }
 }
 
-/// VNC session settings as a session stores them (7-9); a unit left out inherits. The username
-/// is the session's own. Multi-monitor layout is 7-6's.
+/// VNC session settings as a session stores them; a unit left out inherits. The username
+/// is the session's own. Multi-monitor layout is VNC multi-monitor's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct VncDisplayOverrides {
@@ -1341,7 +1341,7 @@ impl From<VncDisplaySettings> for VncDisplayOverrides {
     }
 }
 
-/// VNC session settings (7-9), resolved: what a connection uses. Its table is the one sessions
+/// VNC session settings, resolved: what a connection uses. Its table is the one sessions
 /// stored before field-level inheritance.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -2447,7 +2447,7 @@ port = 3389
         assert_eq!(no_drive.drive, None);
         assert_eq!(no_drive.clipboard, ClipboardSharing::Both);
         assert_eq!(no_drive.smartcard, channels.smartcard);
-        // 7-11: the smart card switch turns off the smart card and nothing else.
+        // The smart card switch turns off the smart card and nothing else.
         let no_smartcard = RdpChannelGate {
             smartcard_redirection: false,
             ..RdpChannelGate::default()
@@ -2520,7 +2520,7 @@ port = 3389
         assert_eq!(overrides.webauthn_prompt, Some(false));
     }
 
-    /// 7-12: smart card sign-in without NLA is per session, off for sessions saved before it,
+    /// Smart card sign-in without NLA is per session, off for sessions saved before it,
     /// and the admin policy turns it off without taking the reader from a TLS-only session.
     #[test]
     fn the_smart_card_nla_fallback_is_per_session_and_the_policy_forbids_it() {

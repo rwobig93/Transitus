@@ -11,7 +11,7 @@
 //! - **Local clipboard to host (paste).** The widget reads the clipboard only in direct
 //!   response to a user gesture (Ctrl+Shift+V, Shift+Insert, middle click) and hands the text to
 //!   [`PreparedPaste`]. Nothing in this module or in `Terminal` can read the clipboard.
-//! - **Host to local clipboard (OSC 52 write).** The parser's gate (3-3) already decided; a
+//! - **Host to local clipboard (OSC 52 write).** The parser's gate already decided; a
 //!   `confirm` write becomes [`Prompt::ClipboardWrite`] showing the data and targets, the rest are
 //!   queued as [`PendingWrite`]s that the widget flushes.
 //!
@@ -38,7 +38,7 @@
 //! still be sent to leave the host consistent (the end marker in bracketed mode). While a modal
 //! dialog is open (`Terminal::set_modal`) no chunk goes out; the paste resumes when it closes.
 //!
-//! # Answering a prompt from the keyboard (12-50)
+//! # Answering a prompt from the keyboard
 //!
 //! A click on a button answers the prompt on screen. From the keyboard, Escape declines (at
 //! once, every press) and [`ACCEPT_CHORD`] (Ctrl+Shift+Enter) accepts, under the rules of

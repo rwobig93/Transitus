@@ -5,7 +5,7 @@
 //! # Layout of the code
 //!
 //! - [`model`] is the tree as plain data (sorting, filter, selection, drop and delete rules);
-//! - [`repo`] persists through 2-2's stores and turns store-watcher events into changes;
+//! - [`repo`] persists through the stores and turns store-watcher events into changes;
 //! - [`quick_connect`] parses the ad hoc entry of the connect bar (`widgets::connect_bar`, in
 //!   the toolbar and in new tabs), which also searches the sessions through
 //!   [`SessionTree::connect_matches`];
@@ -19,8 +19,8 @@
 //!
 //! | Action | Routed by |
 //! |--------|-----------|
-//! | [`Action::Edit`], [`Action::NewSession`] | 4-8, the session editor dialog |
-//! | [`Action::Connect`], [`Action::QuickConnect`] | 5-11, terminal session integration |
+//! | [`Action::Edit`], [`Action::NewSession`] | the session editor, the session editor dialog |
+//! | [`Action::Connect`], [`Action::QuickConnect`] | the session layer, terminal session integration |
 //! | [`Action::ChooseFolder`] | the folder picker dialog, which answers with [`Message::MoveTo`] |
 //! | [`Action::BulkEdit`] | the bulk properties window for the selected sessions, or those below a folder |
 //!
@@ -30,7 +30,7 @@
 //!
 //! # Live refresh
 //!
-//! `open` starts a `RepoWatcher` (2-2's polling watcher; it polls file times, so it also sees
+//! `open` starts a `RepoWatcher` (the polling watcher; it polls file times, so it also sees
 //! writes from another process) and [`SessionTree::subscription`] ticks. Each tick drains the
 //! watcher and reloads only the entities that changed, also while the panel is hidden, so the
 //! automation API hears of every change.
@@ -68,7 +68,7 @@
 //!   picker ([`Action::ChooseFolder`]) and moves on its answer.
 //! - Long lists are drawn through a fixed-row-height window (see [`model::visible_window`]), so
 //!   only the rows in view are built.
-//! - The keyboard (12-46): the row list is one tab stop (see [`keys`] for the key table). The
+//! - The keyboard: the row list is one tab stop (see [`keys`] for the key table). The
 //!   *current row* (`SessionTree::focus`) is where the keys act; it is separate from the
 //!   selection, shown as a frame while the list has focus, and kept in view with the scroll
 //!   offset. Every header, delete and notice button is a `key_button`, so Tab reaches
@@ -4638,7 +4638,7 @@ mod tests {
         let _ = core;
     }
 
-    // ---- keyboard (12-46) ----
+    // ---- keyboard ----
 
     use crate::panels::focus_probe::{Probe, named};
     use crate::widgets::annotated::probe::collect;
@@ -5083,7 +5083,7 @@ mod tests {
         );
     }
 
-    // ---- context menu (18-22) ----
+    // ---- context menu ----
 
     /// What the menu in the panel's view reports: the menu itself, then its items.
     fn menu_nodes(h: &Harness) -> Vec<MenuNode> {
@@ -5932,7 +5932,7 @@ mod tests {
         assert!(h.tick_until(|h| h.tree.clip.is_none()));
     }
 
-    // ---- menus, copy and paste, move to folder (19-7) ----
+    // ---- menus, copy and paste, move to folder ----
 
     fn stored_session(h: &Harness, id: SessionId) -> Session {
         h.stored()
@@ -6517,7 +6517,7 @@ mod tests {
         assert!(h.tick_until(|h| h.names() == ["Lab", "  charlie", "  alpha", "  bravo"]));
     }
 
-    // ---- row cues beyond color (12-53) ----
+    // ---- row cues beyond color ----
 
     /// The row view of `node` drawn at 300 px wide, as pixels.
     fn paint_row(

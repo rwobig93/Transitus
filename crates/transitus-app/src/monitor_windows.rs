@@ -1,4 +1,4 @@
-//! Per-monitor remote display windows (7-3 RDP, 7-17 VNC): one borderless full-screen window
+//! Per-monitor remote display windows (RDP, VNC): one borderless full-screen window
 //! per monitor of a `transitus_display::MonitorLayout` (or per remote screen,
 //! [`MonitorWindows::open_screens`]), each with its own [`RemoteDisplay`] over that monitor's
 //! framebuffer, grouped under the tab that owns the session. `WindowModes` owns the
@@ -550,7 +550,7 @@ mod tests {
         assert_eq!(monitors.describe(ids[0]).map(|d| d.0), Some(tab));
     }
 
-    /// 12-49: a monitor window has no workspace or panels to act on the app's chords, so its
+    /// A monitor window has no workspace or panels to act on the app's chords, so its
     /// display sends them to the remote desktop (a tab's display keeps them, see
     /// `widgets::remote_display`).
     #[test]

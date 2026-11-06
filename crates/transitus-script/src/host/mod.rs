@@ -1,11 +1,11 @@
-//! The in-process script host (8-2): runs Lua (and 8-6's JavaScript) scripts against the
-//! automation API, and hands Python scripts to 8-7's out-of-process runner.
+//! The in-process script host: runs Lua (and the JavaScript) scripts against the
+//! automation API, and hands Python scripts to the out-of-process runner.
 //!
 //! - [`ScriptHost::run`] runs one script: [`EngineRegistry`] picks the engine by extension
-//!   (`.lua`/`.luau` here, `.js`, `.mjs` from 8-6, `.py` to an [`ExternalRunner`]); the script's
+//!   (`.lua`/`.luau` here, `.js`, `.mjs` from JavaScript scripting, `.py` to an [`ExternalRunner`]); the script's
 //!   [`Manifest`] becomes its [`Capabilities`] (for a script without one, a hash-pinned grant
 //!   of the user's [`ScriptGrants`] file when the host has one); a [`Budget`] applies the
-//!   [`Limits`] and the run's 8-1 cancel token; print output and the outcome go to a
+//!   [`Limits`] and the run's the automation API cancel token; print output and the outcome go to a
 //!   [`LogSink`].
 //! - [`ScriptEngine`] is the trait an in-process language implements; it reaches the API and
 //!   the gated [`System`] operations only through [`RunContext::call`].
@@ -15,10 +15,10 @@
 //! # Security
 //!
 //! This is the sandbox boundary for Lua and JavaScript (security.md section 1, "script sandbox
-//! escape"); Python is outside it by design (8-7). Engines start with no filesystem, process,
+//! escape"); Python is outside it by design. Engines start with no filesystem, process,
 //! network or automation API access (only `api.version`, `run.info` and the run's own
 //! `run.set_progress` and `run.set_result`). A manifest re-grants
-//! explicit allow-lists only - API scopes (12-2, the local API's [`crate::rpc::Scope`] vocabulary),
+//! explicit allow-lists only - API scopes (the local API's [`crate::rpc::Scope`] vocabulary),
 //! folders (canonicalized, so `..` and symlinks cannot leave them), programs, `host:port`
 //! endpoints and vault entries - and anything else fails with `PermissionDenied`. A grant in
 //! the grants file lists the same keys and is only used for a script without a manifest whose

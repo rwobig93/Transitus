@@ -25,10 +25,10 @@ pub enum PromptKind {
     /// The passphrase of an encrypted private key (one hidden field). `key_label` names the
     /// key (file name or vault entry), never its contents.
     KeyPassphrase { key_label: String },
-    /// A hardware token PIN (FIDO security key in 5-13, smart card in 5-14). `device_label`
+    /// A hardware token PIN (FIDO security key in FIDO support, smart card in smart card auth). `device_label`
     /// names the token.
     Pin { device_label: String },
-    /// "Touch your security key" (5-13 FIDO user presence). Carries no fields: the prompt is
+    /// "Touch your security key" (FIDO support FIDO user presence). Carries no fields: the prompt is
     /// informational and stays open while the authenticator waits for the touch. The caller
     /// drops the prompt future once the key answers, so the UI must close the notice when
     /// its future is dropped; answering [`PromptResponse::Cancelled`] aborts the signing

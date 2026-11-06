@@ -4,8 +4,8 @@
 //! generic) so backends can be registered at runtime with
 //! [`AuthRegistry::register_signer`](crate::auth::AuthRegistry::register_signer). This crate
 //! ships [`LocalKeySigner`] (vault entries, key files and in-memory keys) and
-//! [`AgentSigner`](crate::agent::AgentSigner) (OpenSSH agent / Pageant); 5-13 adds a FIDO
-//! `sk-*` signer and 5-14 PKCS#11/CNG signers by implementing the same trait. The
+//! [`AgentSigner`](crate::agent::AgentSigner) (OpenSSH agent / Pageant); FIDO support adds a FIDO
+//! `sk-*` signer and smart card auth PKCS#11/CNG signers by implementing the same trait. The
 //! crate-private adapter bridges any `dyn SshSigner` onto russh's
 //! `authenticate_publickey_with`/`authenticate_certificate_with`.
 
@@ -505,7 +505,7 @@ impl SshSigner for LocalKeySigner {
     }
 }
 
-/// Orders identities from all signers per 5-1: plain keys first (in signer registration
+/// Orders identities from all signers per the SSH client: plain keys first (in signer registration
 /// order, so agent keys lead when the agent signer is registered first), then certificates;
 /// duplicates of an already listed key are dropped so one key is never offered twice (which
 /// would only burn the server's MaxAuthTries budget).

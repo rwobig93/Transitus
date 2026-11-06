@@ -1,4 +1,4 @@
-//! A minimal client for the local API, for the CLI (8-4) and tests. It refuses to talk to an
+//! A minimal client for the local API, for the CLI and tests. It refuses to talk to an
 //! endpoint the current user does not own, so the token is never sent to a squatter.
 
 use serde::Deserialize;

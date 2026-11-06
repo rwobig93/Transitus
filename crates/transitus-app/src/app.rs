@@ -44,7 +44,7 @@
 //! (`child_window`), opened by [`App::open_child`] over the main window at the size last used
 //! for their kind.
 //!
-//! # Modal dialogs own the keyboard (12-43)
+//! # Modal dialogs own the keyboard
 //!
 //! While any modal is open ([`App::modal_open`]: the folder picker, a session or an RDP
 //! prompt, a vault dialog, a panel or mode-switch question popup, a multi-line paste review) every workspace in every window holds no keyboard (see the
@@ -217,35 +217,35 @@ pub enum Message {
     ThemeEditor(theme_editor::Message),
     /// The SFTP panels of connected sessions (one per session, see `sftp_panel`).
     Sftp(sftp_panel::Event),
-    /// Terminal sessions (5-11): pump events, connect prompts and status bar actions.
+    /// Terminal sessions: pump events, connect prompts and status bar actions.
     Session(session::Message),
-    /// An SFTP panel of an SSH session tab finished opening (5-11 with 5-7).
+    /// An SFTP panel of an SSH session tab finished opening (the session layer with the SFTP panel).
     SessionSftp(session::sftp::Message),
-    /// The multi-session send panel (6-1).
+    /// The multi-session send panel.
     CommandPanel(command_panel::Message),
-    /// The button bar panel (6-2): clicks, bar switching, prompts, import/export.
+    /// The button bar panel: clicks, bar switching, prompts, import/export.
     ButtonBar(button_bar_panel::Message),
-    /// The remote display widget (7-1); only its debug demo panel until 7-2/7-9 own displays.
+    /// The remote display widget; only its debug demo panel until RDP and VNC own displays.
     RemoteDisplay(crate::widgets::remote_display::Message),
-    /// VNC sessions (7-9): connection events, routed to their tabs.
+    /// VNC sessions: connection events, routed to their tabs.
     Vnc(crate::vnc::Message),
     /// File-manager tabs of SFTP and SCP sessions: connection reports, routed to their tabs.
     Files(files::Message),
     /// The file-manager tabs' timer, drag release and file drops (with the window of a drop).
     FilesHost(Option<window::Id>, HostEvent),
-    /// RDP sessions (7-2): session events, connect dialogs and status bar actions.
+    /// RDP sessions: session events, connect dialogs and status bar actions.
     Rdp(rdp_session::Message),
-    /// Scripting (8-2): automation host calls, script runs and the scripts panel.
+    /// Scripting: automation host calls, script runs and the scripts panel.
     Automation(automation::Message),
-    /// Self-update (15-6): service events, the healthy-start timer and "Restart now".
+    /// Self-update: service events, the healthy-start timer and "Restart now".
     Updates(updates::Message),
     /// The status bar pill that counts failed automatic script runs was clicked.
     TriggerFailuresPillClicked,
-    /// Tab or Shift+Tab pressed while a dialog or a panel owns the keyboard (12-40): moves focus
+    /// Tab or Shift+Tab pressed while a dialog or a panel owns the keyboard: moves focus
     /// between its fields.
     Focus(FocusMove),
     /// A chrome shortcut (Settings, Workspace, Profile editors, Reconnect, Disconnect, SFTP,
-    /// connect bar) pressed in a window (12-44).
+    /// connect bar) pressed in a window.
     Chrome(Option<window::Id>, Chord),
     /// The toolbar's connect bar.
     ConnectBar(connect_bar::Message),
@@ -374,19 +374,19 @@ pub struct App {
     sessions: Sessions,
     /// Which session tabs have an SFTP panel open (opened on demand from the session bar).
     session_sftp: SessionSftp,
-    /// VNC session tabs (7-9).
+    /// VNC session tabs.
     vnc: crate::vnc::VncSessions,
     /// File-manager tabs of SFTP and SCP sessions.
     files: FileSessions,
-    /// The RDP session behind every remote display tab, and its connect dialogs (7-2).
+    /// The RDP session behind every remote display tab, and its connect dialogs.
     rdp: RdpSessions,
-    /// The automation host and script runs (8-2).
+    /// The automation host and script runs.
     automation: Automation,
     /// Sees the vault change state and tells the script triggers.
     trigger_events: TriggerEvents,
     /// The automatic script runs that failed this session.
     trigger_failures: TriggerFailures,
-    /// The update service and what the app does with its outcomes (15-6).
+    /// The update service and what the app does with its outcomes.
     updates: Updates,
     /// The toolbar's connect bar; new tabs show their own in the tile.
     connect_bar: ConnectBar,
@@ -704,7 +704,7 @@ impl App {
         session_lock.set_forbid_script_secrets(settings.effective().forbid_script_secrets);
         let mut rdp = RdpSessions::default();
         rdp.set_tracker(windows.live_tracker().clone());
-        // 7-1: debug builds with TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1 only.
+        // Debug builds with TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1 only.
         crate::widgets::remote_display::demo::register(&mut panels);
         let app = Self {
             sessions,
@@ -955,7 +955,7 @@ impl App {
         }
     }
 
-    /// Tells the update service what is open now (15-6): any message may have opened or closed
+    /// Tells the update service what is open now: any message may have opened or closed
     /// a session, and the service must never see a stale count when the user installs.
     fn refresh_update_activity(&mut self) {
         let Self {
@@ -1738,8 +1738,8 @@ impl App {
         Task::batch([shown, sessions])
     }
 
-    /// Runs a chrome shortcut (12-44) the way the matching toolbar or status bar button would.
-    /// Dropped while a dialog covers `window` or the main window (12-43): a chord already in
+    /// Runs a chrome shortcut the way the matching toolbar or status bar button would.
+    /// Dropped while a dialog covers `window` or the main window: a chord already in
     /// flight when the dialog opened must not act on what is behind it.
     fn route_chord(&mut self, window: window::Id, chord: Chord) -> Task<Message> {
         if self.modal_in(window)
@@ -2122,7 +2122,7 @@ impl App {
         self.rdp_effects(effects, false)
     }
 
-    /// Starts or stops the local API server for the settings and the policy (8-3); a server
+    /// Starts or stops the local API server for the settings and the policy; a server
     /// that cannot start shows a notice.
     fn sync_local_api(&mut self) {
         let notice = self
@@ -2134,7 +2134,7 @@ impl App {
     }
 
     /// Runs what an RDP call asks for, then, when it may have opened a tab, hands on what it
-    /// did to the windows (7-2).
+    /// did to the windows.
     fn rdp_effects(&mut self, effects: rdp_session::Effects, opened: bool) -> Task<Message> {
         let task = Task::batch([
             effects.task.map(Message::Rdp),
@@ -2530,7 +2530,7 @@ impl App {
                         .host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id()),
                 );
             }
-            // 7-14: VNC tabs raise the same remote display events as RDP ones.
+            // VNC tabs raise the same remote display events as RDP ones.
             tasks.push(
                 self.vnc
                     .on_workspace_event(&event, &mut self.windows)
@@ -2547,7 +2547,7 @@ impl App {
                     tasks.push(self.vnc_restore(window));
                 }
             }
-            // 7-2: remote display requests, closed and restored RDP tabs.
+            // Remote display requests, closed and restored RDP tabs.
             if !restore_waits {
                 let rdp = self.rdp.on_workspace_event(
                     window,
@@ -2570,7 +2570,7 @@ impl App {
             );
             tasks.push(Self::effects_task(effects));
         }
-        // Closed monitor windows end their RDP session (7-3) and their VNC split (7-17).
+        // Closed monitor windows end their RDP session and their VNC split.
         let closed = self.windows.take_closed_monitor_groups();
         self.rdp.monitor_groups_closed(&closed);
         self.vnc.monitor_groups_closed(&closed, &mut self.windows);
@@ -2805,7 +2805,7 @@ impl App {
                 let content = self.prompt_overlays(window, content);
                 self.unlock_overlay(window, content)
             }
-            // 7-3: one monitor of a remote desktop, nothing else.
+            // One monitor of a remote desktop, nothing else.
             Some(WindowRole::RemoteMonitor) => self
                 .windows
                 .monitor_window_view(window)
@@ -3018,7 +3018,7 @@ impl App {
             _ => base,
         }
     }
-    /// The status bar segment of the session in `window`'s active tab (5-11), if it has one.
+    /// The status bar segment of the session in `window`'s active tab, if it has one.
     fn session_segment(&self, window: window::Id) -> Option<Element<'_, Message>> {
         self.sessions
             .segment(&self.windows, window)
@@ -3853,14 +3853,14 @@ impl App {
         action: session_tree::Action,
         initiator: Initiator,
     ) -> Task<Message> {
-        // 7-9: VNC sessions open their own tab kind; everything else is 5-11's.
+        // VNC sessions open their own tab kind; everything else is the session layer's.
         if let Some(task) = self.vnc_action(&action) {
             return task;
         }
         match action {
-            // 5-11 (terminal session integration) opens a terminal tab for the session; the
+            // (terminal session integration) opens a terminal tab for the session; the
             // quick connect has no saved session and connects to the host directly.
-            // 7-2: an RDP session opens a remote display tab instead.
+            // An RDP session opens a remote display tab instead.
             session_tree::Action::Connect(id) => {
                 if let Some(effects) =
                     self.rdp
@@ -4860,7 +4860,7 @@ impl App {
             .refresh(self.settings.effective().theme);
     }
 
-    /// Opens a VNC tab when `action` connects a VNC session (7-9); `None` for anything else.
+    /// Opens a VNC tab when `action` connects a VNC session; `None` for anything else.
     fn vnc_action(&mut self, action: &session_tree::Action) -> Option<Task<Message>> {
         let sessions = &self.sessions;
         let chains = |username: &str, tab| sessions.chain_connector(username, tab);
@@ -4909,7 +4909,7 @@ impl App {
         }
     }
 
-    /// Reconnects the VNC tabs of a layout just restored into `window` (7-9).
+    /// Reconnects the VNC tabs of a layout just restored into `window`.
     fn vnc_restore(&mut self, window: window::Id) -> Task<Message> {
         let sessions = &self.sessions;
         let chains = |username: &str, tab| sessions.chain_connector(username, tab);
@@ -4953,7 +4953,7 @@ pub fn run(paths: AppPaths, vault: VaultAtStart, graphics: GraphicsSignals) -> i
     #[cfg(feature = "screenshots")]
     let daemon = daemon.scale_factor(App::screenshot_scale);
     let result = daemon.run();
-    // 15-6: the loop is over; stop the update service and start the new version when asked.
+    // The loop is over; stop the update service and start the new version when asked.
     updates::finish_exit();
     result
 }
@@ -5452,7 +5452,7 @@ mod tests {
         assert!(!shows_paste_review(&app, main), "not over the main window");
     }
 
-    // ---- Dialogs in one window (20-15) ----
+    // ---- Dialogs in one window ----
 
     /// Whether `window` draws a dialog with one of the controls `ids` (the first control of the
     /// dialog takes focus when it is asked to).
@@ -6698,7 +6698,7 @@ mod tests {
         assert_eq!(app.session_tree_subscription().units(), ticking);
     }
 
-    // ---- Settings window (19-3) ----
+    // ---- Settings window ----
 
     fn settings_windows(app: &App) -> Vec<window::Id> {
         app.windows
@@ -7056,7 +7056,7 @@ mod tests {
         assert_eq!(ending(&app), "CR+LF", "any other message does");
     }
 
-    // ---- Session properties windows (18-24) ----
+    // ---- Session properties windows ----
 
     fn properties_windows(app: &App) -> Vec<window::Id> {
         app.windows
@@ -7316,7 +7316,7 @@ mod tests {
         assert!(!closing(&app, window));
     }
 
-    // ---- Credential manager window (20-17) ----
+    // ---- Credential manager window ----
 
     fn credentials_windows(app: &App) -> Vec<window::Id> {
         app.windows
@@ -9643,7 +9643,7 @@ mod tests {
         assert!(app.updates.window_open());
     }
 
-    // ---- Theme editor window (20-24) ----
+    // ---- Theme editor window ----
 
     fn theme_editor_windows(app: &App) -> Vec<window::Id> {
         app.windows
@@ -10409,7 +10409,7 @@ mod tests {
         assert!(app.session_lock.is_dialog_open(), "the unlock dialog opens");
     }
 
-    // ---- Tab focus traversal (12-40) ----
+    // ---- Tab focus traversal ----
 
     #[test]
     fn tab_belongs_to_the_terminal_unless_a_modal_or_a_panel_owns_the_keyboard() {
@@ -10848,7 +10848,7 @@ mod tests {
         }
     }
 
-    // ---- Chrome shortcuts (12-44) ----
+    // ---- Chrome shortcuts ----
 
     fn chord_press(letter: &str) -> iced::Event {
         use crate::workspace::test_support::key_press;
@@ -11415,7 +11415,7 @@ mod tests {
         );
     }
 
-    // ---- Tab context menu (18-25) ----
+    // ---- Tab context menu ----
 
     /// Launches an in-memory transport per connection, which connects at once.
     struct Linked;
@@ -12456,7 +12456,7 @@ mod tests {
         }
     }
 
-    // ---- Modal keyboard isolation (12-43) ----
+    // ---- Modal keyboard isolation ----
 
     fn main_terminal_focused(app: &App) -> bool {
         app.windows
@@ -12535,7 +12535,7 @@ mod tests {
         assert_eq!(app.keyboard_owner(), KeyboardOwner::Modal);
     }
 
-    // ---- Windows (4-7) ----
+    // ---- Windows ----
 
     fn pick_mode(app: &mut App, mode: WindowMode) {
         let _ = app.update(Message::Settings(
@@ -12837,7 +12837,7 @@ mod tests {
         }
     }
 
-    // ---- Sessions (5-11) ----
+    // ---- Sessions ----
 
     #[test]
     fn a_quick_connect_opens_a_session_tab_that_closes_with_its_session() {
@@ -13186,7 +13186,7 @@ mod tests {
         drop(app.view(main));
     }
 
-    // ---- SFTP panel (5-7) ----
+    // ---- SFTP panel ----
 
     #[tokio::test]
     async fn a_connected_session_gets_an_sftp_panel_in_the_bottom_slot_until_it_closes() {
@@ -13723,7 +13723,7 @@ mod tests {
         assert!(target.is_none_or(|target| target.tab != tab));
     }
 
-    // ---- Multi-session send (6-1) ----
+    // ---- Multi-session send ----
 
     #[test]
     fn the_send_panel_is_docked_at_the_bottom_and_its_sends_reach_the_session_registry() {
@@ -13977,7 +13977,7 @@ mod tests {
         );
     }
 
-    // ---- Local automation API (8-3) ----
+    // ---- Local automation API ----
 
     use crate::automation::local_api::LocalApi;
     use crate::automation::local_api::test_support::{TestEndpoint, client_token, runtime};

@@ -1,4 +1,4 @@
-//! What `transitus --check-for-updates [--json]` reports (15-9): one check, classified into a
+//! What `transitus --check-for-updates [--json]` reports: one check, classified into a
 //! fixed status, a stable exit code and one output line.
 //!
 //! The command ships in every build. It only checks: it never downloads or installs, writes no

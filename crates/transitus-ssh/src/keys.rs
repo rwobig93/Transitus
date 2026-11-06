@@ -1,6 +1,6 @@
 //! Private key and certificate loading.
 //!
-//! Format reconciliation (5-1 Context): PuTTY PPK is parsed by the `ssh-key` crate's `ppk`
+//! Format reconciliation (the SSH client Context): PuTTY PPK is parsed by the `ssh-key` crate's `ppk`
 //! feature (PPK v2 and v3, unencrypted and `aes256-cbc`, Argon2i/d/id), which russh 0.64
 //! enables and dispatches to from [`russh::keys::decode_secret_key`] when the text starts with
 //! `PuTTY-User-Key-File-`. The same function handles OpenSSH (`openssh-key-v1`, incl.
@@ -13,7 +13,7 @@
 //! are `ssh-key` types that zeroize their private halves on drop. russh/ssh-key copy the text
 //! into internal buffers while decoding (base64 scratch strings, the decrypted PPK blob); those
 //! intermediate copies are freed but not zeroized by the upstream crates - a residual risk
-//! recorded for 11-1's hardening pass rather than worked around with a parser fork.
+//! recorded for the hardening pass rather than worked around with a parser fork.
 
 use std::borrow::Cow;
 use std::io::Read;

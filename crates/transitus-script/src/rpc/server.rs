@@ -29,7 +29,7 @@ use crate::api::{
 };
 
 /// Whether the local API may run, from the effective settings: the admin policy's
-/// `local_api_enabled` wins over the user's (decision D7: on by default).
+/// `local_api_enabled` wins over the user's (on by default).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalApiState {
     Enabled,
@@ -561,7 +561,7 @@ async fn peer_closed<R: AsyncBufRead + Unpin>(reader: &mut R) {
 }
 
 /// The params of `rpc.authenticate`. The bearer token is moved straight out of the parsed
-/// request into a buffer that is wiped when dropped (12-4); `Debug` never shows it.
+/// request into a buffer that is wiped when dropped; `Debug` never shows it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AuthenticateParams {

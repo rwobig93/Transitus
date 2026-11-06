@@ -58,15 +58,15 @@ pub enum Protocol {
 /// A standing security warning (see the module docs).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Warning {
-    /// Telnet sends everything in cleartext (5-8), shown in every state.
+    /// Telnet sends everything in cleartext, shown in every state.
     Unencrypted { message: &'static str },
-    /// The algorithm profile offers legacy algorithms (5-3).
+    /// The algorithm profile offers legacy algorithms.
     LegacyProfile { summary: String },
-    /// The connection negotiated legacy algorithms (5-3).
+    /// The connection negotiated legacy algorithms.
     LegacyNegotiated { names: Vec<&'static str> },
-    /// Anything the SSH layer warned about (5-1, 5-2, 5-5, 5-6).
+    /// Anything the SSH layer warned about.
     Ssh(SshWarning),
-    /// The session log stopped (3-6).
+    /// The session log stopped.
     SessionLog { error: String },
     /// A port forward of the session did not start (bound port, policy, server refusal, ...).
     Forward { forward: String, error: String },
@@ -216,7 +216,7 @@ impl SessionStatus {
             .retain(|warning| !matches!(warning, Warning::PolicyTightened(_)));
     }
 
-    /// The active algorithm profile's standing legacy warning (5-3).
+    /// The active algorithm profile's standing legacy warning.
     pub fn apply_legacy_report(&mut self, report: &LegacyReport) {
         if report.needs_warning() {
             self.warn(Warning::LegacyProfile {

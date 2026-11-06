@@ -3,11 +3,11 @@
 //! item defines.
 //!
 //! Generic over any `AsyncRead + AsyncWrite + Unpin + Send` transport
-//! (matching 7-1/7-2's `transitus-proto` `Transport`-style lifecycle where
+//! (matching the remote display/RDP support's `transitus-proto` `Transport`-style lifecycle where
 //! it fits) rather than depending on `transitus-proto` directly: as of this
-//! item, `transitus-proto`'s `Transport` trait (2-6) is still an empty
+//! item, `transitus-proto`'s `Transport` trait is still an empty
 //! skeleton landing in parallel, so this crate cannot depend on it yet.
-//! 7-9 adapts whatever concrete socket type `Transport` produces to this
+//! Adapts whatever concrete socket type `Transport` produces to this
 //! bound when it wires the client into the app.
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -93,7 +93,7 @@ where
     }
 
     /// A client over a stream whose handshake [`crate::security::SecurityNegotiator`] already
-    /// completed (7-8).
+    /// completed.
     pub(crate) fn from_negotiated(
         stream: S,
         handshake: Handshake,
@@ -117,14 +117,14 @@ where
     }
 
     /// Replaces the security registry used by [`Self::handshake`], which only
-    /// drives `None` and VNC auth; the 7-8 types (VeNCrypt, Tight, RA2/RA2ne,
+    /// drives `None` and VNC auth; the types (VeNCrypt, Tight, RA2/RA2ne,
     /// Apple ARD) go through [`crate::security::SecurityNegotiator`].
     pub fn with_security_registry(mut self, registry: SecurityRegistry) -> Self {
         self.security_registry = registry;
         self
     }
 
-    /// Replaces the decoder registry - 7-7 uses this to add Hextile/ZRLE/
+    /// Replaces the decoder registry - the VNC decoder set uses this to add Hextile/ZRLE/
     /// Tight/TightPNG before calling [`Self::read_server_message`].
     pub fn with_decoder_registry(mut self, registry: DecoderRegistry) -> Self {
         self.decoders = registry;

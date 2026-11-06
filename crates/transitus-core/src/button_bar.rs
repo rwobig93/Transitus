@@ -1,4 +1,4 @@
-//! Button bar strings, actions, assignments and import/export (6-2). The stored entities
+//! Button bar strings, actions, assignments and import/export. The stored entities
 //! themselves ([`ButtonBar`], [`Button`]) live in [`crate::model`].
 //!
 //! # Escaped strings
@@ -399,7 +399,7 @@ impl From<EscapedString> for String {
     }
 }
 
-/// The name of a script a button runs (8-2 defines the scripts).
+/// The name of a script a button runs (scripting defines the scripts).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ScriptHookId(pub String);
@@ -599,7 +599,7 @@ pub enum HookError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HookTab(pub u64);
 
-/// The seam to the script engine (8-2): which hooks exist and running one. `ask` shows the
+/// The seam to the script engine: which hooks exist and running one. `ask` shows the
 /// script's parameter form with `args` filled in instead of running at once; the run is bound to
 /// `tab` when there is one.
 pub trait ScriptHooks {
@@ -613,7 +613,7 @@ pub trait ScriptHooks {
     ) -> Result<(), HookError>;
 }
 
-/// The hooks until 8-2 lands: none exist, and running one fails visibly.
+/// The hooks until scripting lands: none exist, and running one fails visibly.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoScriptEngine;
 

@@ -3,7 +3,7 @@
 //!
 //! [`SavedLayout`] is plain data with no iced types; [`SavedLayout::capture`] reads it from a
 //! [`Tiling`] and [`SavedLayout::into_tiling`] builds a tiling from it. [`WorkspaceStore`]
-//! saves it through 2-2's `SingletonStore` (atomic write, rotating backups, cross-process lock)
+//! saves it through the `SingletonStore` (atomic write, rotating backups, cross-process lock)
 //! and never fails startup: a missing, corrupt or unreadable file means "nothing to restore"
 //! plus a notice for the caller to report.
 //!

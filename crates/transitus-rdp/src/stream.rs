@@ -1,6 +1,6 @@
 //! Where the RDP byte stream comes from: a [`Dialer`] opens one per connection attempt, a
 //! direct TCP connection ([`Dialer::tcp`]) or anything else that carries bytes to the server,
-//! such as a 5-4 SSH tunnel (`transitus_ssh::tunnel::TunnelStream`, via [`Dialer::new`] and
+//! such as a SSH tunnel (`transitus_ssh::tunnel::TunnelStream`, via [`Dialer::new`] and
 //! [`sync_stream`]) or an RD Gateway tunnel ([`crate::gateway::GatewayDialer`]).
 
 use std::fmt;

@@ -1,4 +1,4 @@
-//! The startup check with real processes and the real `self_replace` (15-5).
+//! The startup check with real processes and the real `self_replace`.
 //!
 //! Like `swap_on_restart.rs`, the test copies its own binary into a temporary portable install
 //! as `transitus[.exe]` - the "new version" - and runs that copy with the ignored child test

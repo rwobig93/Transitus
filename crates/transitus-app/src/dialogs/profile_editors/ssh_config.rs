@@ -1,7 +1,7 @@
 //! The SSH algorithm profile editor: ordered lists of key exchange, host key, cipher and MAC
 //! algorithms, the ordered compression list, and the legacy opt-in of `SshConfigProfile`.
 //!
-//! The names on offer come from 5-3's [`AlgorithmCatalog`], so nothing outside what the client
+//! The names on offer come from the [`AlgorithmCatalog`], so nothing outside what the client
 //! can negotiate is ever listed, and the catalog is also the one source of which algorithms are
 //! legacy. Key exchange extension markers (ext-info, strict key exchange) are not choices: the
 //! client adds them itself, so they are never offered and an existing one is flagged for removal.
@@ -42,7 +42,7 @@ pub const LISTS: [AlgorithmKind; 5] = [
     AlgorithmKind::Compression,
 ];
 
-/// The save-time gate of 5-3 as the core store's validator: a profile reaches the store only when
+/// The save-time gate as the core store's validator: a profile reaches the store only when
 /// [`AlgorithmProfile::from_core`] accepts it.
 pub struct AlgorithmValidator;
 

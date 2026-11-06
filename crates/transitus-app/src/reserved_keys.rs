@@ -1,4 +1,4 @@
-//! The keys the app keeps for itself (plan item 12-51).
+//! The keys the app keeps for itself.
 //!
 //! A focused terminal turns almost every key into bytes for the remote host, and the app's
 //! shortcuts are listened for by subscriptions that see the same key events. Without a shared
@@ -27,7 +27,7 @@
 //! only looked at while a prompt is open and before this list is asked. Escape that closes a
 //! panel overlay is not reserved: the terminal uses Escape.
 //!
-//! A remote display that holds the keyboard asks the same list (12-49,
+//! A remote display that holds the keyboard asks the same list (remote display keyboard capture,
 //! `widgets::remote_display`): it sends every key except these, so Ctrl+Shift+K, F6, Ctrl+Tab
 //! and the focus chords always get the user out of it. Unlike a terminal it does keep
 //! Ctrl+Shift+C and Ctrl+Shift+V for the remote side, which has no selection to copy.

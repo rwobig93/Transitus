@@ -12,7 +12,7 @@ workspace = true
 
 # The crate is named `transitus-app` (matching the workspace's `transitus-*`
 # crate-naming convention), but the packaged GUI binary is named `transitus`
-# (1-7's naming convention, and the overview's "transitus (GUI) and
+# (the naming convention, and the overview's "transitus (GUI) and
 # transitus-cli binaries" description) - without this, cargo would default
 # the binary name to the crate name and `xtask package` would find no
 # `transitus[.exe]` to stage.
@@ -20,7 +20,7 @@ workspace = true
 name = "transitus"
 path = "src/main.rs"
 
-# 15-9: a TEST build for the end-to-end update test (15-10): `--e2e-update`, `--e2e-crash-on-start`
+# A TEST build for the end-to-end update test: `--e2e-update`, `--e2e-crash-on-start`
 # and transitus-update's loopback release source and replaced test key. Never in a release
 # package - `xtask package` refuses it on tag pipelines and fails any other package whose
 # binaries carry the hook marker (see crates/transitus-update/src/e2e.rs).
@@ -76,8 +76,8 @@ assets = [
     # per-subdirectory entries that would silently go stale as
     # python-build-standalone's own layout changes across releases.
     ["../../target/package/stage/deb/python-runtime/**/*", "usr/lib/transitus/python-runtime/", "755"],
-    # The `transitus` client and `transitus_sysadmin` helper packages Python scripts import (8-5),
-    # next to the runtime where the runner (8-7) looks for them.
+    # The `transitus` client and `transitus_sysadmin` helper packages Python scripts import,
+    # next to the runtime where the runner looks for them.
     ["../../target/package/stage/deb/python-client/**/*", "usr/lib/transitus/python-client/", "644"],
     # The built-in scripts, next to the runtime where the script library looks for them.
     # They run through the interpreter, so 644 is enough.
@@ -97,7 +97,7 @@ fontdb = "0.23.0"
 # decoders are listed one by one so no other format reaches the app. Same version iced already
 # resolves (crates.io latest 0.25.10, MIT OR Apache-2.0).
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
-# iced stays on 0.14 (D24); a newer release is adopted only through a dedicated migration item.
+# iced stays on 0.14; a newer release is adopted only through a dedicated migration item.
 # `advanced`: the terminal's input layer is a custom widget (clipboard and IME need `Shell`).
 # `image-without-codecs`: the app icon in the custom title bar, from pixels decoded with `png`.
 iced = { version = "0.14.0", features = ["advanced", "image-without-codecs", "tokio"] }
@@ -109,22 +109,22 @@ regex-automata = "0.4.18"
 # Native open and save dialogs (import and export window); MIT. The default Linux backend is the
 # XDG desktop portal, no GTK.
 rfd = "0.17.2"
-# 15-6: the update service's `Version` in the app's `UpdateControl` seam; same version transitus-update uses.
+# The update service's `Version` in the app's `UpdateControl` seam; same version transitus-update uses.
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
 # Reads Windows Terminal color scheme files (profile editors, color import); already in the tree via transitus-core.
 serde_json = "1.0.151"
-# 5-7 SFTP panel: `spawn_blocking` for local folder listings (iced's `tokio` feature runs tasks on it).
-# 5-11 sessions: the pump tasks, bounded channels and prompt replies. Same versions the
+# SFTP panel: `spawn_blocking` for local folder listings (iced's `tokio` feature runs tasks on it).
+# Sessions: the pump tasks, bounded channels and prompt replies. Same versions the
 # protocol crates and iced's `tokio` executor already use.
 tokio = { version = "1.53.1", features = ["macros", "rt", "sync", "time"] }
 tokio-util = "0.7.19"
 toml = "1.1.6"
 tracing = "0.1.44"
-# 8-4: `transitus --run-script` (run_script.rs) runs the CLI's code.
+# `transitus --run-script` (run_script.rs) runs the CLI's code.
 transitus-cli = { version = "0.1.0", path = "../transitus-cli" }
 transitus-core = { version = "0.1.0", path = "../transitus-core" }
-# 7-1: the remote display model (framebuffer, input mapping, clipboard bridge) behind widgets::remote_display.
+# The remote display model (framebuffer, input mapping, clipboard bridge) behind widgets::remote_display.
 transitus-display = { version = "0.1.0", path = "../transitus-display" }
 # Settings > Import and export: native export files.
 transitus-import = { version = "0.1.0", path = "../transitus-import" }
@@ -136,16 +136,16 @@ transitus-ftp = { version = "0.1.0", path = "../transitus-ftp" }
 transitus-local = { version = "0.1.0", path = "../transitus-local" }
 transitus-proto = { version = "0.1.0", path = "../transitus-proto" }
 transitus-rfb = { version = "0.1.0", path = "../transitus-rfb" }
-# 7-2: RDP sessions (rdp_session) on the IronRDP client core.
+# RDP sessions (rdp_session) on the IronRDP client core.
 transitus-rdp = { version = "0.1.0", path = "../transitus-rdp" }
-# 8-2: the automation API host, the script host and its Lua engine (automation/).
+# The automation API host, the script host and its Lua engine (automation/).
 transitus-script = { version = "0.1.0", path = "../transitus-script" }
 transitus-serial = { version = "0.1.0", path = "../transitus-serial" }
-# 5-7 SFTP panel: the transfer queue and `RemoteFs`; 5-11 connects sessions with the same crate.
+# SFTP panel: the transfer queue and `RemoteFs`; the session layer connects sessions with the same crate.
 transitus-ssh = { version = "0.1.0", path = "../transitus-ssh" }
 transitus-telnet = { version = "0.1.0", path = "../transitus-telnet" }
 transitus-term = { version = "0.1.0", path = "../transitus-term" }
-# 15-5: startup health check, `--rollback-update` and the relaunch helper in main.rs; 15-6 wires the service.
+# Startup health check, `--rollback-update` and the relaunch helper in main.rs; the update service wires the service.
 transitus-update = { version = "0.1.0", path = "../transitus-update" }
 transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
 # Session keys of restored tabs are session ids (UUIDs); same version transitus-core uses. `v4`
@@ -154,7 +154,7 @@ uuid = { version = "1.26.1", features = ["v4"] }
 # Typed prompt answers are wiped when a prompt ends; same version transitus-ssh uses.
 zeroize = "1.9.0"
 
-# 7-3: local monitor enumeration (`monitors`; iced 0.14 has none). The Win32 monitor APIs
+# Local monitor enumeration (`monitors`; iced 0.14 has none). The Win32 monitor APIs
 # through the `windows-sys` transitus-ssh already uses; `Win32_UI_Accessibility` is the
 # high-contrast query (`os_contrast`). `Win32_UI_Shell` (the comctl32 window subclass calls) and
 # `Win32_UI_Controls` (`WM_MOUSELEAVE`) serve Snap Layouts on the custom title bar (`snap_layouts`).
@@ -181,7 +181,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-# 7-3: RandR monitors on X11/XWayland through the `x11rb` winit already uses (same features).
+# RandR monitors on X11/XWayland through the `x11rb` winit already uses (same features).
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 x11rb = { version = "0.13.2", default-features = false, features = ["randr", "resource_manager"] }
 # Open with... asks the OpenURI desktop portal (OpenFile with ask = true); zbus already builds with async-io for the

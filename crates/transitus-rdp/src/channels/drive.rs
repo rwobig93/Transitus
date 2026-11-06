@@ -848,7 +848,7 @@ impl RdpdrBackend for DriveBackend {
         _: DeviceControlRequest<ScardIoCtlCode>,
         _: ScardCall,
     ) -> PduResult<Vec<SvcMessage>> {
-        // Smart card calls go to `super::smartcard` (7-11); `super::Devices` routes them.
+        // Smart card calls go to `super::smartcard`; `super::Devices` routes them.
         Ok(Vec::new())
     }
 

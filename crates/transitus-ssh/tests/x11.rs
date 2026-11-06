@@ -1133,7 +1133,7 @@ async fn an_abruptly_killed_server_releases_all_x11_resources() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Composition with port forwarding (5-5)
+// Composition with port forwarding
 // ---------------------------------------------------------------------------------------
 
 /// The session-level `ForwardRouter` owns `forwarded-tcpip` and hands `x11` channels to the

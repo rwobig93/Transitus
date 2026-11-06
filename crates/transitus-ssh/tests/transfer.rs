@@ -1,4 +1,4 @@
-//! The transfer queue seen from outside the crate: a stand-in for the 5-12 SCP client that
+//! The transfer queue seen from outside the crate: a stand-in for the SCP client that
 //! enqueues jobs, reports progress and finishes them using only the public API - proof that a
 //! second protocol plugs in without touching `transfer.rs`.
 

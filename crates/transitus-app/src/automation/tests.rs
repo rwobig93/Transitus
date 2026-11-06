@@ -1030,7 +1030,7 @@ fn a_run_log_is_capped_for_the_panel() {
     );
 }
 
-/// Python runs (8-7) go through the local API: with it off they fail at once with the notice;
+/// Python runs go through the local API: with it off they fail at once with the notice;
 /// with it serving they reach the runner (which here finds no bundled interpreter).
 #[test]
 fn a_python_run_needs_the_local_api_and_fails_at_once_without_it() {

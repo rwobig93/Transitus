@@ -409,7 +409,7 @@ impl InputMapper {
         self.focused
     }
 
-    /// Per-monitor hook (7-3/7-6): a display showing one monitor of a larger remote desktop
+    /// Per-monitor hook: a display showing one monitor of a larger remote desktop
     /// adds that monitor's desktop position to every pointer position.
     pub fn set_desktop_origin(&mut self, x: u32, y: u32) {
         self.origin = (x, y);

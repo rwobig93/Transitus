@@ -30,7 +30,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 
-/// Targets run when none are named: the terminal targets owned by 3-5. All other targets
+/// Targets run when none are named: the terminal targets owned by the terminal fuzz targets. All other targets
 /// are selected with `--target` (ci/fuzz.yml names every one).
 pub const DEFAULT_TARGETS: [&str; 2] = ["vt_parser", "grid_ops"];
 

@@ -1,4 +1,4 @@
-//! Remote output received but not yet parsed (12-1).
+//! Remote output received but not yet parsed.
 //!
 //! The parser stops early when a chunk asks for more work than one frame's budget (a REP or
 //! DECALN flood, see `transitus_term::parser`), so a chunk can take several UI messages. The

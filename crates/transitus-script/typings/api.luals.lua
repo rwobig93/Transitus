@@ -56,7 +56,7 @@
 --- Which tabs a broadcast goes to.
 ---@alias BroadcastTarget BroadcastTargetCurrentTab|BroadcastTargetAllTabsInWindow|BroadcastTargetAllTilesInView|BroadcastTargetTabs|BroadcastTargetGroup
 
---- A single button: a label and what clicking it does (6-2). Strings are parsed when the bar is saved or loaded, see [`crate::button_bar`].
+--- A single button: a label and what clicking it does. Strings are parsed when the bar is saved or loaded, see [`crate::button_bar`].
 ---@class Button
 ---@field action table<string, string> # One key naming what a click does: `SendString` with the text to send (escapes, `{key:..}`, `{delay:..}` and variables as in a button bar) or `RunScriptHook` with a script hook name.
 ---@field hook_args? string[] # Fixed `name=value` arguments a `RunScriptHook` button gives its script as `args`, as `["mode=quick"]`; at most 8, names unique, no credential-like names, values literal.
@@ -220,7 +220,7 @@
 
 ---@alias CredentialChoice "none"|VaultId
 
---- Sends `payload` on `interval` once the connection has been idle for `idle_threshold`, consumed by 2-6's transport keepalive handling.
+--- Sends `payload` on `interval` once the connection has been idle for `idle_threshold`, consumed by the transport keepalive handling.
 ---@class CustomKeepalive
 ---@field idle_threshold Duration
 ---@field interval Duration
@@ -1102,7 +1102,7 @@
 
 ---@class ProtocolConfigSsh
 ---@field protocol "Ssh"
----@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
+---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (the algorithm profile fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
 ---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
 ---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
 ---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (10).
@@ -1111,7 +1111,7 @@
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
 ---@field port? integer # The port; absent inherits (22).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
----@field transfer_mode? TransferMode # File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed.
+---@field transfer_mode? TransferMode # File transfer protocol; absent inherits (SFTP), as in sessions saved before it existed.
 ---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none".
 
 ---@class ProtocolConfigTelnet
@@ -1139,7 +1139,7 @@
 ---@field protocol "Rdp"
 ---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
 ---@field action_bar_position? RdpBarPosition # The edge the action bar sits on; absent inherits (left).
----@field channels? RdpChannelOverrides # Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else).
+---@field channels? RdpChannelOverrides # Virtual channels; units left out inherit (the clipboard both ways, nothing else).
 ---@field connect_attempts? integer # Total connect attempts, the first included, which also bound the reconnects of a lost connection; absent inherits (5). Sessions saved before this read the `reconnect_attempts` they stored (0, which turned reconnecting off, reads as one attempt).
 ---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (30).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
@@ -1148,7 +1148,7 @@
 ---@field host string
 ---@field port? integer # The port; absent inherits (3389).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
----@field security? RdpSecurity # How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2.
+---@field security? RdpSecurity # How the session authenticates; absent inherits (NLA), as in sessions saved before RDP support.
 
 ---@class ProtocolConfigVnc
 ---@field protocol "Vnc"
@@ -1165,7 +1165,7 @@
 --- A file session over SFTP. It connects like [`Self::Ssh`] (same settings, jump hosts and admin locks); the terminal-only settings and `transfer_mode` are not used.
 ---@class ProtocolConfigSftp
 ---@field protocol "Sftp"
----@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
+---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (the algorithm profile fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
 ---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
 ---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
 ---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (10).
@@ -1174,13 +1174,13 @@
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
 ---@field port? integer # The port; absent inherits (22).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
----@field transfer_mode? TransferMode # File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed.
+---@field transfer_mode? TransferMode # File transfer protocol; absent inherits (SFTP), as in sessions saved before it existed.
 ---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none".
 
 --- A file session over legacy SCP, otherwise like [`Self::Sftp`].
 ---@class ProtocolConfigScp
 ---@field protocol "Scp"
----@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
+---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (the algorithm profile fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
 ---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
 ---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
 ---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (10).
@@ -1189,7 +1189,7 @@
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
 ---@field port? integer # The port; absent inherits (22).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
----@field transfer_mode? TransferMode # File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed.
+---@field transfer_mode? TransferMode # File transfer protocol; absent inherits (SFTP), as in sessions saved before it existed.
 ---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none".
 
 --- A file session over FTP or FTPS.
@@ -1251,20 +1251,20 @@
 ---| "Right" # A column on the right edge.
 ---| "Bottom" # A row along the bottom edge.
 
---- The channels an RDP session stores (7-4); a unit left out inherits.
+--- The channels an RDP session stores; a unit left out inherits.
 ---@class RdpChannelOverrides
 ---@field clipboard? VncClipboard # Clipboard text directions; absent inherits (both).
 ---@field drive? RdpDriveShareChoice # The one local folder the server may use as a drive; absent inherits (none).
----@field smartcard? RdpSmartCardShareChoice # The one local smart card reader the server may use (7-11); absent inherits (none).
+---@field smartcard? RdpSmartCardShareChoice # The one local smart card reader the server may use; absent inherits (none).
 ---@field webauthn? boolean # Redirect WebAuthn requests of the server to this computer's Windows Hello or security keys; absent inherits (off). The admin policy can forbid it.
 ---@field webauthn_prompt? boolean # Ask the user to allow or deny every redirected WebAuthn request; absent inherits (on). The admin policy can force it on.
 
---- RDP display negotiation as a session stores it (7-2); a unit left out inherits. The resolution always follows the window.
+--- RDP display negotiation as a session stores it; a unit left out inherits. The resolution always follows the window.
 ---@class RdpDisplayOverrides
 ---@field monitors? RdpMonitorChoice # Which local monitors the session uses; absent inherits (a window, the tab).
 ---@field scale_percent? RdpScale # Desktop scale factor to ask the server for, in percent (100-500), overriding the OS scale of the window (known-issues.md, HiDPI blur); absent inherits (follow the OS scale).
 
---- A local folder shared with an RDP server as a drive (7-4).
+--- A local folder shared with an RDP server as a drive.
 ---@class RdpDriveShare
 ---@field path string
 ---@field read_only? boolean # The server may read the folder but not change it. Off for shares saved before this existed, which stay read and write.
@@ -1322,7 +1322,7 @@
 ---@class RdpSessionConfig
 ---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).
 ---@field action_bar_position? RdpBarPosition # The edge the action bar sits on; absent inherits (left).
----@field channels? RdpChannelOverrides # Virtual channels (7-4); units left out inherit (the clipboard both ways, nothing else).
+---@field channels? RdpChannelOverrides # Virtual channels; units left out inherit (the clipboard both ways, nothing else).
 ---@field connect_attempts? integer # Total connect attempts, the first included, which also bound the reconnects of a lost connection; absent inherits (5). Sessions saved before this read the `reconnect_attempts` they stored (0, which turned reconnecting off, reads as one attempt).
 ---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (30).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
@@ -1331,7 +1331,7 @@
 ---@field host string
 ---@field port? integer # The port; absent inherits (3389).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
----@field security? RdpSecurity # How the session authenticates; absent inherits (NLA), as in sessions saved before 7-2.
+---@field security? RdpSecurity # How the session authenticates; absent inherits (NLA), as in sessions saved before RDP support.
 
 --- The resolved values of [`RdpOverrides`].
 ---@class RdpSettings
@@ -1346,10 +1346,10 @@
 ---@field webauthn boolean # Redirect the server's WebAuthn requests to this computer's Windows Hello or security keys. Off by default; the admin policy can forbid it.
 ---@field webauthn_prompt boolean # Ask the user to allow or deny each redirected WebAuthn request. The prompt shows the site and the remote host; no answer in time denies. On by default; the admin policy can force it on.
 
---- A local smart card reader redirected to an RDP server (7-11), by its PC/SC name.
+--- A local smart card reader redirected to an RDP server, by its PC/SC name.
 ---@class RdpSmartCardShare
 ---@field reader string
----@field sign_in_without_nla? boolean # 7-12 fallback for smart card NLA (a no-go): turn NLA off for this session only so the card signs in at the server's own sign-in screen. Off by default and for sessions saved before 7-12; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`]).
+---@field sign_in_without_nla? boolean # Fallback for smart card NLA (a no-go): turn NLA off for this session only so the card signs in at the server's own sign-in screen. Off by default and for sessions saved before smart card sign-in without NLA; the admin policy can forbid it ([`RdpChannelGate::smartcard_nla_fallback`]).
 
 ---@alias RdpSmartCardShareChoice "off"|RdpSmartCardShare
 
@@ -1641,10 +1641,10 @@
 ---| "v4" # IPv4 targets only, a user id but no password.
 ---| "v4a" # SOCKS4 plus host names resolved by the proxy.
 
---- SSH authentication method. Concrete auth modules (FIDO, Kerberos, PKCS#11, agent forwarding) are implemented in phase 5 (D9); this only selects which one a session uses.
+--- SSH authentication method. Concrete auth modules (FIDO, Kerberos, PKCS#11, agent forwarding) are implemented in their own crates; this only selects which one a session uses.
 ---@alias SshAuthMethod "Password"|"PublicKey"|"Agent"|"KeyboardInteractive"
 
---- Ordered SSH algorithm preferences (KEX, host key, cipher, MAC, compression). Order matters - it is the negotiation preference list. Enforcement lands in 5-1/5-3; this only models the data. `allow_legacy` is the per-profile legacy-algorithm opt-in from `security.md` section 3: legacy algorithms are never enabled silently, only via this explicit, persistently-warned flag.
+--- Ordered SSH algorithm preferences (KEX, host key, cipher, MAC, compression). Order matters - it is the negotiation preference list. Enforcement lands in the SSH client and the algorithm profile; this only models the data. `allow_legacy` is the per-profile legacy-algorithm opt-in from `security.md` section 3: legacy algorithms are never enabled silently, only via this explicit, persistently-warned flag.
 ---@class SshConfigProfile
 ---@field allow_legacy boolean
 ---@field ciphers string[]
@@ -1703,7 +1703,7 @@
 ---@field terminal? TerminalOverrides
 
 ---@class SshSessionConfig
----@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (5-3 fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
+---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (the algorithm profile fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
 ---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
 ---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
 ---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (10).
@@ -1712,7 +1712,7 @@
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
 ---@field port? integer # The port; absent inherits (22).
 ---@field proxy? ProxyChoice # The jump host or proxy the session connects through; absent inherits (direct).
----@field transfer_mode? TransferMode # File transfer protocol (5-12); absent inherits (SFTP), as in sessions saved before it existed.
+---@field transfer_mode? TransferMode # File transfer protocol; absent inherits (SFTP), as in sessions saved before it existed.
 ---@field username? string # The login name; used before the credential's name and the prompt, also when this session is a jump host. Shared by SSH, SFTP and SCP sessions; absent inherits (none, asked at connect) and an empty name is "explicitly none".
 
 --- Everything an SSH session can ask of the engine beyond connecting: port forwards, agent and X11 forwarding, an inline algorithm override, Kerberos delegation and a smart card key choice. Every unit inherits while absent (forwards: none; agent and X11 forwarding and delegation: off; smart card key: the signer chooses); a session that sets none of the options does not write the table at all.
@@ -1852,7 +1852,7 @@
 ---@field oldest_line integer # The index of the oldest row the terminal still holds.
 ---@field truncated boolean # A limit stopped the page before the last row.
 
---- Which protocol carries file transfers for an SSH session (5-12). An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP.
+--- Which protocol carries file transfers for an SSH session. An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP.
 ---@alias TransferMode
 ---| "Sftp" # SFTP only. A server without the `sftp` subsystem fails instead of falling back.
 ---| "Scp" # Legacy SCP over an exec channel only, for devices that have no SFTP subsystem.
@@ -1933,7 +1933,7 @@
 --- Clipboard directions a VNC session allows (deny by default, like OSC 52).
 ---@alias VncClipboard "Off"|"ToRemote"|"FromRemote"|"Both"
 
---- VNC session settings as a session stores them (7-9); a unit left out inherits. The username is the session's own. Multi-monitor layout is 7-6's.
+--- VNC session settings as a session stores them; a unit left out inherits. The username is the session's own. Multi-monitor layout is VNC multi-monitor's.
 ---@class VncDisplayOverrides
 ---@field allow_plaintext_credentials? boolean # VeNCrypt Plain (no TLS) sends the password in cleartext; absent inherits (off).
 ---@field clipboard? VncClipboard # Which clipboard directions are enabled; absent inherits (none).

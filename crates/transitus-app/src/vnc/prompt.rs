@@ -47,7 +47,7 @@ pub struct IdentityAsk {
     pub previous: Option<Fingerprint>,
     /// What the server showed for the previous identity, when the pin kept it.
     pub previous_display: Option<String>,
-    /// Admin policy (7-16): a changed identity cannot be accepted.
+    /// Admin policy: a changed identity cannot be accepted.
     pub forbid_update: bool,
     /// The login inherited from a profile the connection signs in with once the identity is
     /// trusted; the question names it.

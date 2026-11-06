@@ -3,7 +3,7 @@
 //! An attacker who can replay an old, genuinely signed manifest must not be able to push a
 //! release with known bugs back onto a machine. Every candidate therefore has to be strictly
 //! newer than the running build on the stable channel; the gate runs before anything is
-//! downloaded (on the release version 10-1 reported) and again on the signature-verified
+//! downloaded (on the release version the update client reported) and again on the signature-verified
 //! manifest version, which is the one that counts.
 
 use semver::Version;

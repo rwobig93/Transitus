@@ -2,7 +2,7 @@
 //! embedded release keys, and the independent SHA-256 and size check of each downloaded asset
 //! against that verified manifest.
 //!
-//! Both committed public keys are embedded at build time (D17): `packaging/keys/transitus.pub`
+//! Both committed public keys are embedded at build time: `packaging/keys/transitus.pub`
 //! (primary) and `packaging/keys/transitus-next.pub` (rotation). A manifest is accepted when its
 //! signature verifies against either one, so moving the release signer to the next key does not
 //! strand clients built before the move. Only pre-hashed (current minisign) signatures are
@@ -75,7 +75,7 @@ impl TrustedKeys {
     }
 
     /// The keys this build verifies with: the embedded release keys, or in an e2e hooks build
-    /// (15-9) only the test key of [`Self::from_e2e_env`] - never the release keys, and no key at
+    /// only the test key of [`Self::from_e2e_env`] - never the release keys, and no key at
     /// all when the variable is unusable (fail closed).
     #[cfg(not(feature = "e2e-test-hooks"))]
     pub(crate) fn for_build() -> Self {
@@ -90,7 +90,7 @@ impl TrustedKeys {
         })
     }
 
-    /// e2e hooks build only (15-9): the one minisign public key in the file named by
+    /// e2e hooks build only: the one minisign public key in the file named by
     /// `TRANSITUS_E2E_UPDATE_PUBKEY`, in place of (not next to) the release keys. A file holding
     /// a release key is refused. See [`crate::e2e`].
     #[cfg(feature = "e2e-test-hooks")]

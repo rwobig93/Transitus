@@ -204,17 +204,20 @@ fn the_general_tab_groups_are_section_titles() {
 }
 
 #[test]
-fn a_local_shell_has_only_the_general_tab() {
-    assert_eq!(Tab::strip(ProtocolKind::LocalShell), [Tab::General]);
+fn a_local_shell_has_no_protocol_tab() {
+    assert_eq!(
+        Tab::strip(ProtocolKind::LocalShell),
+        [Tab::General, Tab::Tags]
+    );
     assert_eq!(
         Tab::strip(ProtocolKind::Ssh),
-        [Tab::General, Tab::Protocol(ProtocolKind::Ssh)]
+        [Tab::General, Tab::Protocol(ProtocolKind::Ssh), Tab::Tags]
     );
 
     let mut state = EditorState::new(new_form(), EditorContext::default());
     state.select_tab(Tab::Protocol(ProtocolKind::Ssh));
     state.edit(Edit::Kind(ProtocolKind::LocalShell));
-    assert_eq!(state.tabs(), [Tab::General]);
+    assert_eq!(state.tabs(), [Tab::General, Tab::Tags]);
     assert_eq!(
         state.tab(),
         Tab::General,

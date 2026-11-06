@@ -25,9 +25,11 @@ use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError, Rejected, Se
 use super::protocol_tabs::{ProtocolEdit, ProtocolKind, RdpEdit};
 use super::store::{EditorError, References};
 use super::tab_title::TabTitleEdit;
+use super::tags_tab::TagRules;
 use super::terminal::{TerminalEdit, TerminalForm};
 use crate::settings_screen::RowState;
 use crate::strings;
+use crate::widgets::list_editor::ListEditor;
 
 /// What a bulk edit does to one field of every selected session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +50,8 @@ pub struct BulkForm {
     /// Holds the values typed; only the changed fields are read from it.
     scratch: SessionForm,
     changes: HashMap<FieldId, BulkChange>,
+    /// The tags to remove from every session; the scratch form's list holds the tags to add.
+    tags_remove: ListEditor,
 }
 
 /// What a bulk save did. Each session is written on its own, so a failed write leaves the
@@ -86,6 +90,7 @@ impl BulkForm {
             policy,
             scratch,
             changes: HashMap::new(),
+            tags_remove: ListEditor::default(),
         }
     }
 
@@ -203,7 +208,6 @@ impl BulkForm {
         let only = |kind: ProtocolKind| self.kinds == [kind];
         match field {
             FieldId::Name
-            | FieldId::Tags
             | FieldId::Accent
             | FieldId::Notes
             | FieldId::Protocol
@@ -213,6 +217,7 @@ impl BulkForm {
             | FieldId::ForwardBinds
             | FieldId::CleartextCredential => false,
             FieldId::Description
+            | FieldId::Tags
             | FieldId::Folder
             | FieldId::TabTitle
             | FieldId::TabTitleTemplate => true,
@@ -308,11 +313,30 @@ impl BulkForm {
             Edit::Protocol(ProtocolEdit::Rdp(RdpEdit::DriveAccepted(_))) => None,
             _ => Some(BulkChange::Set),
         };
-        self.scratch.edit(edit)?;
+        if let Edit::TagsRemove(list_edit) = edit {
+            if self.scratch.field_state(field) != RowState::Editable {
+                return Err(Rejected(field));
+            }
+            self.tags_remove.apply(list_edit, &TagRules);
+        } else {
+            self.scratch.edit(edit)?;
+        }
+        if field == FieldId::Tags {
+            // Two empty lists change nothing, so the field is unchanged again.
+            if self.scratch.general().tags.is_empty() && self.tags_remove.is_empty() {
+                self.changes.remove(&FieldId::Tags);
+                return Ok(());
+            }
+        }
         if let Some(change) = change {
             self.record(field, change);
         }
         Ok(())
+    }
+
+    /// The tags the edit removes from every session.
+    pub fn tags_to_remove(&self) -> &ListEditor {
+        &self.tags_remove
     }
 
     /// Notes `change` of `field`. Resetting a unit also settles the fields that belong to it: the
@@ -463,6 +487,9 @@ impl BulkForm {
             match field {
                 FieldId::ProtocolProfile => general.protocol_profile = from.protocol_profile,
                 FieldId::Description => general.description.clone_from(&from.description),
+                FieldId::Tags => {
+                    general.merge_tags(from.tags.entries(), self.tags_remove.entries())
+                }
                 FieldId::Folder => general.folder = from.folder,
                 FieldId::Host => general.host.clone_from(&from.host),
                 FieldId::Port => general.port.clone_from(&from.port),
@@ -609,7 +636,6 @@ impl BulkForm {
                 FieldId::FtpUsername => protocols.ftp.username.clone_from(&typed.ftp.username),
                 FieldId::FtpPassive => protocols.ftp.passive = typed.ftp.passive,
                 FieldId::Name
-                | FieldId::Tags
                 | FieldId::Accent
                 | FieldId::Notes
                 | FieldId::Protocol
@@ -685,6 +711,7 @@ mod tests {
     use super::super::store::test_support::*;
     use super::*;
     use crate::panels::session_tree::host_of;
+    use crate::widgets::list_editor::ListEdit;
 
     fn stored(dir: &Path, id: SessionId) -> Session {
         TypedStore::<Session>::open(dir, 5)
@@ -797,6 +824,97 @@ mod tests {
             assert_eq!(after.description, "Rack 4");
             assert_eq!(after.notes, before.notes);
         }
+    }
+
+    fn bulk_tag(bulk: &mut BulkForm, remove: bool, tag: &str) {
+        let wrap = |edit| {
+            if remove {
+                Edit::TagsRemove(edit)
+            } else {
+                Edit::Tags(edit)
+            }
+        };
+        bulk.edit(wrap(ListEdit::Input(tag.to_owned())))
+            .expect("typed");
+        bulk.edit(wrap(ListEdit::Add)).expect("added");
+    }
+
+    #[test]
+    fn bulk_tags_are_added_and_removed_exactly_and_the_other_tags_are_kept() {
+        let lab = folder("Lab", None);
+        let a = Session {
+            tags: vec!["core".to_owned(), "keep-a".to_owned()],
+            ..ssh_session("a", lab.id, "10.0.0.1")
+        };
+        let b = Session {
+            tags: vec!["Core".to_owned(), "keep-b".to_owned(), "new".to_owned()],
+            ..ssh_session("b", lab.id, "10.0.0.2")
+        };
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[a.clone(), b.clone()]);
+        let mut bulk = form(&[a.clone(), b.clone()]);
+        assert!(!bulk.is_dirty());
+
+        bulk_tag(&mut bulk, false, "new");
+        bulk_tag(&mut bulk, true, "core");
+        assert!(bulk.is_touched(FieldId::Tags));
+        store.save_bulk(&bulk).expect("valid");
+
+        assert_eq!(stored(dir.path(), a.id).tags, ["keep-a", "new"]);
+        assert_eq!(
+            stored(dir.path(), b.id).tags,
+            ["Core", "keep-b", "new"],
+            "Core is another tag than core"
+        );
+    }
+
+    #[test]
+    fn bulk_tags_with_both_lists_emptied_again_change_nothing() {
+        let lab = folder("Lab", None);
+        let a = Session {
+            tags: vec!["x".to_owned()],
+            ..ssh_session("a", lab.id, "10.0.0.1")
+        };
+        let b = ssh_session("b", lab.id, "10.0.0.2");
+        let mut bulk = form(&[a, b]);
+
+        bulk_tag(&mut bulk, true, "x");
+        assert!(bulk.is_dirty());
+        bulk.edit(Edit::TagsRemove(ListEdit::Select(0)))
+            .expect("select");
+        bulk.edit(Edit::TagsRemove(ListEdit::Remove))
+            .expect("remove");
+
+        assert!(!bulk.is_dirty());
+    }
+
+    #[test]
+    fn adding_bulk_tags_past_the_limit_is_reported_for_the_session_it_overflows() {
+        let lab = folder("Lab", None);
+        let full = Session {
+            tags: (0..32).map(|n| format!("t{n}")).collect(),
+            ..ssh_session("full", lab.id, "10.0.0.1")
+        };
+        let empty = ssh_session("empty", lab.id, "10.0.0.2");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[full.clone(), empty.clone()]);
+        let mut bulk = form(&[full.clone(), empty.clone()]);
+
+        bulk_tag(&mut bulk, false, "extra");
+
+        let errors = store
+            .save_bulk(&bulk)
+            .expect_err("the full session overflows");
+        assert_eq!(
+            errors,
+            vec![FormError::new(
+                FieldId::Tags,
+                ErrorKind::Tags(transitus_core::model::TagError::TooMany)
+            )]
+        );
+        assert_eq!(
+            stored(dir.path(), empty.id).tags,
+            empty.tags,
+            "nothing is written"
+        );
     }
 
     #[test]

@@ -2090,6 +2090,7 @@ pub const EDITOR_DISCARD: &str = "Discard";
 pub const EDITOR_KEEP_EDITING: &str = "Keep editing";
 pub const EDITOR_FIX_ERRORS: &str = "Fix the marked fields before saving";
 pub const EDITOR_TAB_GENERAL: &str = "General";
+pub const EDITOR_TAB_TAGS: &str = "Tags";
 pub const EDITOR_CHOOSE: &str = "Choose...";
 pub const EDITOR_LABEL_NAME: &str = "Name";
 pub const EDITOR_LABEL_FOLDER: &str = "Folder";
@@ -2131,8 +2132,17 @@ pub const EDITOR_NO_CREDENTIALS: &str = "No vault credentials are available to p
 pub const EDITOR_MANAGE_CREDENTIALS: &str = "Manage credentials...";
 pub const EDITOR_LABEL_DESCRIPTION: &str = "Description";
 pub const EDITOR_PLACEHOLDER_DESCRIPTION: &str = "One line shown when hovering the session";
-pub const EDITOR_LABEL_TAGS: &str = "Tags";
-pub const EDITOR_PLACEHOLDER_TAGS: &str = "Comma-separated, for example lab, core";
+pub const EDITOR_PLACEHOLDER_TAGS: &str = "A tag, for example lab";
+pub const EDITOR_TAGS_ADD: &str = "Add";
+pub const EDITOR_TAGS_UPDATE: &str = "Update";
+pub const EDITOR_TAGS_REMOVE: &str = "Remove";
+pub const EDITOR_TAGS_EMPTY: &str = "No tags";
+pub const EDITOR_TAGS_DUPLICATE: &str = "That tag is already in the list";
+pub const EDITOR_TAGS_NOTE: &str =
+    "Tags are case-sensitive: Core and core are two tags. Search ignores case";
+pub const EDITOR_TAGS_BULK_ADD: &str = "Add tags";
+pub const EDITOR_TAGS_BULK_REMOVE: &str = "Remove tags";
+pub const EDITOR_TAGS_BULK_NOTE: &str = "Other tags of each session are kept";
 pub const EDITOR_LABEL_ACCENT: &str = "Color";
 pub const EDITOR_ACCENT_NONE: &str = "None";
 

@@ -32,7 +32,9 @@ use super::protocol_units::ProtocolUnits;
 use super::ssh_smartcard::{KeyLister, KeyListing};
 use super::state::{EditorState, Tab};
 use super::store::{EditorContext, EditorError};
-use super::{EditorIds, Message, ReaderSource, cleartext_question_in, general, protocol_tabs};
+use super::{
+    EditorIds, Message, ReaderSource, cleartext_question_in, general, protocol_tabs, tags_tab,
+};
 use crate::dialogs::popup::Popup;
 use crate::session_lock::CredentialName;
 use crate::strings;
@@ -167,6 +169,7 @@ impl ProfileForm {
                 let label = match tab {
                     Tab::General => strings::EDITOR_TAB_GENERAL,
                     Tab::Protocol(kind) => strings::protocol_kind_label(kind),
+                    Tab::Tags => strings::EDITOR_TAB_TAGS,
                 };
                 (tab, label.to_owned())
             }),
@@ -184,6 +187,7 @@ impl ProfileForm {
                 None,
             ),
             Tab::Protocol(_) => protocol_tabs::view(&fields, state.form(), state.context()),
+            Tab::Tags => tags_tab::view(state.form()),
         };
         tab_pane(tabs, container(content).width(Length::Fill))
     }

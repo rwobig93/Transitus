@@ -24,19 +24,32 @@ use super::store::{EditorContext, EditorError, EditorStore};
 use crate::settings_screen::RowState;
 use crate::strings;
 
-/// One tab of the dialog: the General tab, or the tab of the session's protocol.
+/// One tab of the dialog: the General tab, the tab of the session's protocol, or the Tags tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     General,
     Protocol(ProtocolKind),
+    Tags,
 }
 
 impl Tab {
-    /// The tabs of a session of `kind`: General, and the protocol's own when it has one.
+    /// The tabs of a session of `kind`: General, the protocol's own when it has one, and Tags.
     pub fn strip(kind: ProtocolKind) -> Vec<Self> {
         let mut tabs = vec![Self::General];
         tabs.extend(Self::protocol(kind));
+        tabs.push(Self::Tags);
         tabs
+    }
+
+    /// The tab that holds `field` for a session of `kind`.
+    pub fn of_field(field: FieldId, kind: ProtocolKind) -> Self {
+        if field == FieldId::Tags {
+            Self::Tags
+        } else if field.on_general_tab() {
+            Self::General
+        } else {
+            Self::protocol(kind).unwrap_or(Self::General)
+        }
     }
 
     /// The tab of `kind`'s own settings; a protocol without one has none.
@@ -161,9 +174,14 @@ impl EditorState {
         self.save_error.as_deref()
     }
 
-    /// The tabs to offer: General, and the one of the session's protocol.
+    /// The tabs to offer: General, the one of the session's protocol, and Tags unless the form
+    /// has no tags (a protocol profile).
     pub fn tabs(&self) -> Vec<Tab> {
-        Tab::strip(self.form.kind())
+        let mut tabs = Tab::strip(self.form.kind());
+        if !self.form.shows(FieldId::Tags) {
+            tabs.retain(|&tab| tab != Tab::Tags);
+        }
+        tabs
     }
 
     /// Shows `tab` if it is one of [`EditorState::tabs`].
@@ -316,11 +334,7 @@ impl EditorState {
     }
 
     fn show_field_tab(&mut self, error: &FormError) {
-        self.tab = if error.field.on_general_tab() {
-            Tab::General
-        } else {
-            Tab::protocol(self.form.kind()).unwrap_or(Tab::General)
-        };
+        self.tab = Tab::of_field(error.field, self.form.kind());
     }
 }
 
@@ -337,6 +351,7 @@ mod tests {
     use super::super::protocol_tabs::{ProtocolEdit, SerialEdit, SshEdit};
     use super::super::store::test_support::*;
     use super::*;
+    use crate::widgets::list_editor::ListEdit;
 
     fn open_new(store: &EditorStore, folder: Option<FolderId>, policy: FieldPolicy) -> EditorState {
         let data = store.load_data(None, None).expect("load");
@@ -572,14 +587,23 @@ mod tests {
         assert_eq!(saved.tags, vec!["scripted".to_owned()], "read-modify-write");
     }
 
+    fn add_tag(state: &mut EditorState, tag: &str) {
+        state.edit(Edit::Tags(ListEdit::Input(tag.to_owned())));
+        state.edit(Edit::Tags(ListEdit::Add));
+    }
+
+    fn listed_tags(state: &EditorState) -> Vec<String> {
+        state.form().general().tags.entries().to_vec()
+    }
+
     #[test]
-    fn a_script_retag_survives_a_save_that_leaves_the_tags_field_alone() {
+    fn a_script_retag_survives_a_save_that_leaves_the_tags_alone() {
         let lab = folder("Lab", None);
         let mut sw = ssh_session("sw", lab.id, "10.0.0.1");
         sw.tags = vec!["old".to_owned()];
         let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
         let mut state = open_edit(&store, sw.id, FieldPolicy::default());
-        assert_eq!(state.form().general().tags_text, "old");
+        assert_eq!(listed_tags(&state), ["old"]);
         let mut retagged = sw.clone();
         retagged.tags = vec!["scripted".to_owned(), "a,b".to_owned()];
         save_session(&store, &retagged);
@@ -591,57 +615,163 @@ mod tests {
     }
 
     #[test]
-    fn editing_the_tags_field_saves_the_parsed_tags_over_a_concurrent_retag() {
+    fn a_stored_tag_order_is_kept_until_the_tags_are_edited() {
         let lab = folder("Lab", None);
-        let sw = ssh_session("sw", lab.id, "10.0.0.1");
+        let mut sw = ssh_session("sw", lab.id, "10.0.0.1");
+        sw.tags = vec!["zeta".to_owned(), "alpha".to_owned()];
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+        assert_eq!(listed_tags(&state), ["alpha", "zeta"], "shown sorted");
+
+        state.edit(Edit::Description("edited".to_owned()));
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+
+        assert_eq!(stored(&dir, sw.id).tags, sw.tags, "not rewritten");
+    }
+
+    #[test]
+    fn adding_a_tag_saves_the_sorted_list_over_a_concurrent_retag() {
+        let lab = folder("Lab", None);
+        let mut sw = ssh_session("sw", lab.id, "10.0.0.1");
+        sw.tags.clear();
         let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
         let mut state = open_edit(&store, sw.id, FieldPolicy::default());
         let mut retagged = sw.clone();
         retagged.tags = vec!["scripted".to_owned()];
         save_session(&store, &retagged);
 
-        state.edit(Edit::Tags(" Lab, core ,, LAB ".to_owned()));
+        add_tag(&mut state, " lab ");
+        add_tag(&mut state, "core");
         assert_eq!(state.save(&store), SaveOutcome::Saved);
 
-        assert_eq!(
-            stored(&dir, sw.id).tags,
-            vec!["Lab".to_owned(), "core".to_owned()]
-        );
+        assert_eq!(stored(&dir, sw.id).tags, ["core", "lab"]);
     }
 
     #[test]
-    fn clearing_the_tags_field_removes_the_tags() {
+    fn tags_differing_in_case_are_both_kept_and_an_exact_repeat_is_refused() {
+        let lab = folder("Lab", None);
+        let mut sw = ssh_session("sw", lab.id, "10.0.0.1");
+        sw.tags.clear();
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+
+        add_tag(&mut state, "core");
+        add_tag(&mut state, "Core");
+        assert_eq!(listed_tags(&state), ["Core", "core"]);
+        assert_eq!(state.form().general().tags.error(), None);
+
+        add_tag(&mut state, "core");
+        assert_eq!(listed_tags(&state), ["Core", "core"]);
+        assert_eq!(
+            state.form().general().tags.error(),
+            Some(strings::EDITOR_TAGS_DUPLICATE)
+        );
+
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+        assert_eq!(stored(&dir, sw.id).tags, ["Core", "core"]);
+    }
+
+    #[test]
+    fn a_selected_tag_is_edited_in_place_and_removed() {
+        let lab = folder("Lab", None);
+        let mut sw = ssh_session("sw", lab.id, "10.0.0.1");
+        sw.tags = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+
+        state.edit(Edit::Tags(ListEdit::Select(0)));
+        state.edit(Edit::Tags(ListEdit::Input("z".to_owned())));
+        state.edit(Edit::Tags(ListEdit::Update));
+        assert_eq!(listed_tags(&state), ["b", "c", "z"]);
+        state.edit(Edit::Tags(ListEdit::Select(1)));
+        state.edit(Edit::Tags(ListEdit::Remove));
+        assert_eq!(listed_tags(&state), ["b", "z"]);
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+
+        assert_eq!(stored(&dir, sw.id).tags, ["b", "z"]);
+    }
+
+    #[test]
+    fn removing_every_tag_clears_the_tags() {
         let lab = folder("Lab", None);
         let mut sw = ssh_session("sw", lab.id, "10.0.0.1");
         sw.tags = vec!["old".to_owned()];
         let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
         let mut state = open_edit(&store, sw.id, FieldPolicy::default());
 
-        state.edit(Edit::Tags(String::new()));
+        state.edit(Edit::Tags(ListEdit::Select(0)));
+        state.edit(Edit::Tags(ListEdit::Remove));
         assert_eq!(state.save(&store), SaveOutcome::Saved);
 
         assert!(stored(&dir, sw.id).tags.is_empty());
     }
 
     #[test]
-    fn an_invalid_tag_blocks_the_save_and_is_reported_on_the_tags_row() {
+    fn an_invalid_tag_and_the_thirty_third_are_refused_with_a_message_and_not_listed() {
         let lab = folder("Lab", None);
         let mut sw = ssh_session("sw", lab.id, "10.0.0.1");
-        sw.tags = vec!["old".to_owned()];
+        sw.tags = (0..31).map(|n| format!("t{n}")).collect();
         let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
         let mut state = open_edit(&store, sw.id, FieldPolicy::default());
 
-        state.edit(Edit::Tags(format!("ok, {}", "x".repeat(257))));
+        add_tag(&mut state, &"x".repeat(257));
+        assert_eq!(
+            state.form().general().tags.error(),
+            Some(strings::tag_error(transitus_core::model::TagError::TooLong))
+        );
+        add_tag(&mut state, "a,b");
+        assert_eq!(
+            state.form().general().tags.error(),
+            Some(strings::tag_error(transitus_core::model::TagError::Comma))
+        );
+        assert_eq!(listed_tags(&state).len(), 31);
+
+        add_tag(&mut state, "t31");
+        assert_eq!(listed_tags(&state).len(), 32);
+        add_tag(&mut state, "t32");
+        assert_eq!(listed_tags(&state).len(), 32);
+        assert_eq!(
+            state.form().general().tags.error(),
+            Some(strings::tag_error(transitus_core::model::TagError::TooMany))
+        );
+
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+        assert_eq!(stored(&dir, sw.id).tags.len(), 32);
+    }
+
+    #[test]
+    fn a_stored_list_over_the_limit_blocks_a_save_that_edits_the_tags_and_shows_the_tags_tab() {
+        let lab = folder("Lab", None);
+        let mut sw = ssh_session("sw", lab.id, "10.0.0.1");
+        sw.tags = (0..33).map(|n| format!("t{n}")).collect();
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+
+        state.edit(Edit::Tags(ListEdit::Select(1)));
+        state.edit(Edit::Tags(ListEdit::Input("u".to_owned())));
+        state.edit(Edit::Tags(ListEdit::Update));
 
         assert_eq!(state.save(&store), SaveOutcome::Blocked);
         assert_eq!(
             state.errors(),
             vec![FormError::new(
                 FieldId::Tags,
-                ErrorKind::Tags(transitus_core::model::TagError::TooLong)
+                ErrorKind::Tags(transitus_core::model::TagError::TooMany)
             )]
         );
-        assert_eq!(stored(&dir, sw.id).tags, vec!["old".to_owned()]);
+        assert_eq!(state.tab(), Tab::Tags);
+        assert_eq!(stored(&dir, sw.id).tags.len(), 33);
+    }
+
+    #[test]
+    fn the_tags_tab_is_the_last_tab_of_every_protocol_but_a_profile_has_none() {
+        for kind in ProtocolKind::ALL {
+            assert_eq!(Tab::strip(kind).last(), Some(&Tab::Tags));
+        }
+        let profile = transitus_core::model::SshProtocolProfile::empty("Lab".to_owned());
+        let form = SessionForm::for_profile(&profile, FieldPolicy::default());
+        let state = EditorState::new(form, EditorContext::default());
+        assert!(!state.tabs().contains(&Tab::Tags));
     }
 
     #[test]

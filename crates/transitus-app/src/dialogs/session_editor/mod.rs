@@ -74,6 +74,7 @@ mod ssh_smartcard;
 mod state;
 mod store;
 mod tab_title;
+mod tags_tab;
 mod terminal;
 mod unit;
 
@@ -904,6 +905,7 @@ fn ready_view<'a>(
             let label = match tab {
                 Tab::General => strings::EDITOR_TAB_GENERAL,
                 Tab::Protocol(kind) => strings::protocol_kind_label(kind),
+                Tab::Tags => strings::EDITOR_TAB_TAGS,
             };
             (tab, label.to_owned())
         }),
@@ -922,6 +924,7 @@ fn ready_view<'a>(
             Some(state.notes()),
         ),
         Tab::Protocol(_) => protocol_tabs::view(&fields, state.form(), state.context()),
+        Tab::Tags => tags_tab::view(state.form()),
     };
     let body = style::scroll(container(content).padding([0.0, 8.0]).width(Length::Fill))
         .height(Length::Fill);
@@ -1229,7 +1232,7 @@ mod tests {
         let lab = folder("Lab", None);
         let (_dir, mut editor) = ready_editor(&lab);
         let tabs = editor.state().expect("ready").tabs();
-        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs.len(), 3);
 
         for (index, tab) in tabs.iter().copied().enumerate() {
             let _ = editor.update(Message::Tab(tab));

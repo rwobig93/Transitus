@@ -17,8 +17,9 @@ pub enum TagError {
 }
 
 /// Parses and joins session tags: at most [`Self::MAX_COUNT`], each 1 to [`Self::MAX_CHARS`]
-/// characters without control characters or commas. Tags are trimmed and a repeat that differs
-/// only in case is dropped, keeping the first spelling.
+/// characters without control characters or commas. Tags are trimmed and case-sensitive: `Core`
+/// and `core` are two tags, only an exact repeat is dropped. The result is sorted by
+/// [`Self::order`].
 pub struct Tags;
 
 impl Tags {
@@ -41,8 +42,7 @@ impl Tags {
         for tag in tags {
             let tag = tag.as_ref().trim();
             Self::check(tag)?;
-            let lower = tag.to_lowercase();
-            if kept.iter().any(|seen| seen.to_lowercase() == lower) {
+            if kept.iter().any(|seen| seen == tag) {
                 continue;
             }
             if kept.len() == Self::MAX_COUNT {
@@ -50,7 +50,16 @@ impl Tags {
             }
             kept.push(tag.to_owned());
         }
+        kept.sort_by(|a, b| Self::order(a, b));
         Ok(kept)
+    }
+
+    /// The display order: without regard to case, then the exact text, so `Core` sits next to
+    /// `core`.
+    pub fn order(a: &str, b: &str) -> std::cmp::Ordering {
+        a.to_lowercase()
+            .cmp(&b.to_lowercase())
+            .then_with(|| a.cmp(b))
     }
 
     /// The tags as the comma-separated text [`Self::parse`] reads back.
@@ -87,16 +96,24 @@ mod tests {
     fn text_is_trimmed_and_empty_entries_are_dropped() {
         assert_eq!(
             Tags::parse(" lab ,, core ,  "),
-            Ok(vec!["lab".to_owned(), "core".to_owned()])
+            Ok(vec!["core".to_owned(), "lab".to_owned()])
         );
         assert_eq!(Tags::parse("  "), Ok(Vec::new()));
     }
 
     #[test]
-    fn a_repeat_differing_in_case_keeps_the_first_spelling() {
+    fn tags_differing_in_case_are_distinct_and_only_exact_repeats_are_dropped() {
         assert_eq!(
-            Tags::parse("Lab, core, LAB, lab"),
-            Ok(vec!["Lab".to_owned(), "core".to_owned()])
+            Tags::parse("Lab, core, LAB, lab, Lab"),
+            Ok(["core", "LAB", "Lab", "lab"].map(str::to_owned).to_vec())
+        );
+    }
+
+    #[test]
+    fn tags_are_sorted_without_regard_to_case_then_by_exact_text() {
+        assert_eq!(
+            Tags::normalize(["b", "core", "A", "Core", "a"]),
+            Ok(["A", "a", "b", "Core", "core"].map(str::to_owned).to_vec())
         );
     }
 
@@ -106,8 +123,12 @@ mod tests {
         assert_eq!(Tags::normalize(many(33)), Err(TagError::TooMany));
         // Repeats do not count towards the limit.
         let mut repeated = many(32);
-        repeated.push("T0".to_owned());
+        repeated.push("t0".to_owned());
         assert_eq!(Tags::normalize(repeated).map(|t| t.len()), Ok(32));
+        // A tag differing only in case is a new one.
+        let mut cased = many(32);
+        cased.push("T0".to_owned());
+        assert_eq!(Tags::normalize(cased), Err(TagError::TooMany));
     }
 
     #[test]
@@ -133,7 +154,7 @@ mod tests {
 
     #[test]
     fn joined_tags_parse_back_unchanged() {
-        let tags = vec!["lab".to_owned(), "core sw".to_owned()];
+        let tags = vec!["core sw".to_owned(), "lab".to_owned()];
         assert_eq!(Tags::parse(&Tags::join(&tags)), Ok(tags));
     }
 }

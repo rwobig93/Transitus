@@ -45,7 +45,7 @@ A new tab shows the same bar inside its tile, see [Tabs and tiles](tiling.md#tab
 
 ## Create and edit a session
 
-Choose **New session** in the Sessions panel (or **New session here...** in a folder's menu), or **Properties...** in a session's menu. The session's properties open in a window of their own, with a **General** tab and one tab for the session's protocol. Fields that fail validation are marked, and **Save** is refused until they are fixed
+Choose **New session** in the Sessions panel (or **New session here...** in a folder's menu), or **Properties...** in a session's menu. The session's properties open in a window of their own, with a **General** tab, one tab for the session's protocol (local shells have none) and a **Tags** tab. Fields that fail validation are marked, and **Save** is refused until they are fixed
 
 ![The properties window of an SSH session with the General and SSH tabs, showing name, folder, host, port and credential](../assets/screenshots/session-properties.png)
 
@@ -59,7 +59,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 | --- | --- | --- |
 | Name | all | Shown in the tree. At most 128 characters, no control characters |
 | Description | all | One line about the session. Hovering the session in the Sessions panel shows its name and host on the first line and the description on a second one. Line breaks are turned into spaces |
-| Tags | all | Comma-separated labels the Sessions panel search and the connect bar match. Spaces around a tag are dropped, a repeat that differs only in case is dropped, at most 32 tags of up to 256 characters, no control characters. Scripts follow the same rules through the [automation API](scripting.md) |
+| Tags | all | On the **Tags** tab: a list sorted alphabetically (ignoring case, `Core` before `core`), with an input and **Add**, **Update** and **Remove**. Click a tag to select it, change the text and choose **Update**, or choose **Remove**. Tags are case-sensitive: `Core` and `core` are two tags and only an exact repeat is refused, while the Sessions panel search and the connect bar ignore case. Spaces around a tag are dropped, at most 32 tags of up to 256 characters, no commas or control characters. Scripts follow the same rules through the [automation API](scripting.md) |
 | Color | all | **None** or one of Red, Orange, Yellow, Green, Teal, Blue, Purple, Pink and Gray, chosen from the buttons of the row. The color is saved with the session, exported and imported with it, and set through the [automation API](scripting.md) as `accent`. A tab of a session with a color has a bar of that color along its top edge, and the session has a dot of it before its protocol label in the Sessions panel. Hovering the tab or the session names the color. Changing the color updates open tabs at once. In a high-contrast theme the bar and the dot are drawn in the text color instead, and only the name tells the color. Tabs opened by the connect bar for a host that is not a saved session have no color |
 | Folder | all | **/ (Root)** or a folder that exists, shown by its path such as `/Lab/Core` |
 | Protocol | all | SSH, Telnet, Serial, RDP, VNC, SFTP, SCP or FTP |
@@ -133,7 +133,7 @@ The opt-in is **Allow sending this credential over an unencrypted connection** o
 
 ## Bulk properties
 
-Select several sessions, right-click inside the selection and choose **Bulk properties...** to change the same setting in all of them at once. Right-click a folder and choose **Bulk edit properties...** to do the same for every session in the folder and its sub folders. The window is titled **Properties of N sessions** and has the same tabs and fields as a session's properties window, except **Name**, **Notes** and **Protocol**, which are never changed in bulk
+Select several sessions, right-click inside the selection and choose **Bulk properties...** to change the same setting in all of them at once. Right-click a folder and choose **Bulk edit properties...** to do the same for every session in the folder and its sub folders. The window is titled **Properties of N sessions** and has the same tabs and fields as a session's properties window, except **Name**, **Notes** and **Protocol**, which are never changed in bulk. The **Tags** tab has two lists: **Add tags** puts the listed tags on every selected session and **Remove tags** takes them off, and the other tags of each session are kept
 
 - Every field starts as `<unchanged>`: text fields are empty with that placeholder, pick lists read `<unchanged>` and on/off settings are a three-way box (a dash for unchanged, then on, then off; click or press Space to cycle). Only the fields you change are saved, to every selected session. A session keeps its own value for every field you leave as `<unchanged>`
 - A changed field shows what you entered and a **Leave unchanged** button that puts it back to `<unchanged>`. A setting made of several parts (the port forwards, the display choice) shows **Change** first, which starts replacing the whole setting in every session

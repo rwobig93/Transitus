@@ -38,6 +38,7 @@ use super::state::{CancelOutcome, SaveOutcome, Tab};
 use super::store::{EditorError, EditorStore, SessionInfo};
 use super::{
     EditorIds, FieldPolicy, Message, PADDING, ReaderSource, Updated, general, protocol_tabs,
+    tags_tab,
 };
 use crate::dialogs::popup::{self, Popup, PopupButton};
 use crate::dialogs::{FocusRestore, ModalKeys};
@@ -345,6 +346,7 @@ fn ready_view<'a>(state: &'a BulkState, ids: &EditorIds) -> Element<'a, Message>
             let label = match tab {
                 Tab::General => strings::EDITOR_TAB_GENERAL,
                 Tab::Protocol(kind) => strings::protocol_kind_label(kind),
+                Tab::Tags => strings::EDITOR_TAB_TAGS,
             };
             (tab, label.to_owned())
         }),
@@ -358,6 +360,7 @@ fn ready_view<'a>(state: &'a BulkState, ids: &EditorIds) -> Element<'a, Message>
     let content: Element<'_, Message> = match state.tab() {
         Tab::General => general::view(&fields, state.context(), state.jump_filter(), ids, None),
         Tab::Protocol(_) => protocol_tabs::view(&fields, state.scratch(), state.context()),
+        Tab::Tags => tags_tab::bulk_view(state.form()),
     };
     let body = style::scroll(container(content).padding([0.0, 8.0]).width(Length::Fill))
         .height(Length::Fill);
@@ -838,7 +841,7 @@ mod tests {
 
         let tabs = state(&editors, window).tabs();
 
-        assert_eq!(tabs, [Tab::General], "no protocol tab");
+        assert_eq!(tabs, [Tab::General, Tab::Tags], "no protocol tab");
         assert_eq!(
             unchanged(&editors, window),
             [
@@ -887,7 +890,7 @@ mod tests {
         let (_dir, mut editors, window) = opened(&[lab], &sessions);
         assert_eq!(
             state(&editors, window).tabs(),
-            [Tab::General, Tab::Protocol(ProtocolKind::Ssh)]
+            [Tab::General, Tab::Protocol(ProtocolKind::Ssh), Tab::Tags]
         );
         assert!(!texts(editors.view(window)).contains(&strings::BULK_PROTOCOL_NOTE.to_owned()));
 
@@ -921,7 +924,7 @@ mod tests {
         let fields = unchanged(&editors, window);
 
         assert!(fields.contains(&FieldId::Host) && fields.contains(&FieldId::Port));
-        assert_eq!(state(&editors, window).tabs(), [Tab::General]);
+        assert_eq!(state(&editors, window).tabs(), [Tab::General, Tab::Tags]);
     }
 
     #[test]
@@ -1037,10 +1040,10 @@ mod tests {
         assert!(resets > 0, "the unit rows offer a reset to inherited");
         let mut ui = Ui::new(editors.view(window));
 
-        // A control for each row and for each reset to inherited, the two tabs, "Manage
+        // A control for each row and for each reset to inherited, the three tabs, "Manage
         // credentials...", Cancel and Save.
         let controls = ui.focusables().len();
-        assert_eq!(controls, rows.len() + resets + 5);
+        assert_eq!(controls, rows.len() + resets + 6);
         for position in 0..controls {
             ui.tab();
             assert_eq!(ui.focused_position(), Some(position));
@@ -1164,7 +1167,7 @@ mod tests {
             of_kind(ProtocolKind::Serial, "b", &lab),
         ];
         let (_dir, mut editors, window) = opened(std::slice::from_ref(&lab), &sessions);
-        assert_eq!(state(&editors, window).tabs(), [Tab::General]);
+        assert_eq!(state(&editors, window).tabs(), [Tab::General, Tab::Tags]);
         send(
             &mut editors,
             window,
@@ -1184,7 +1187,7 @@ mod tests {
         assert_eq!(editors.title(window), strings::bulk_title(1));
         assert_eq!(
             state(&editors, window).tabs(),
-            [Tab::General, Tab::Protocol(ProtocolKind::Ssh)],
+            [Tab::General, Tab::Protocol(ProtocolKind::Ssh), Tab::Tags],
             "the SSH sessions' tab appears when the odd one leaves"
         );
         assert!(

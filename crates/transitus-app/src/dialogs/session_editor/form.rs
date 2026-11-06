@@ -31,9 +31,11 @@ use super::proxy_hop::{JumpKind, ProxyEdit};
 use super::ssh_forwarding::RowError;
 use super::store::References;
 use super::tab_title::TabTitleEdit;
+use super::tags_tab::TagRules;
 use super::terminal::{TerminalEdit, TerminalForm};
 use crate::panels::session_tree::NameError;
 use crate::settings_screen::RowState;
+use crate::widgets::list_editor::ListEdit;
 
 /// One field of the editor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -145,13 +147,13 @@ pub enum FieldId {
 }
 
 impl FieldId {
-    /// Whether the field is on the General tab (the others are on the protocol's tab).
+    /// Whether the field is on the General tab (the tags have their own tab, the others are on
+    /// the protocol's tab).
     pub const fn on_general_tab(self) -> bool {
         matches!(
             self,
             Self::Name
                 | Self::Description
-                | Self::Tags
                 | Self::Accent
                 | Self::Notes
                 | Self::Folder
@@ -439,8 +441,10 @@ pub enum Edit {
     Name(String),
     /// The one-line description; line breaks and other control characters become spaces.
     Description(String),
-    /// The tags as typed, comma-separated.
-    Tags(String),
+    /// A change to the tags list.
+    Tags(ListEdit),
+    /// A change to the list of tags a bulk edit removes; a single session has no such list.
+    TagsRemove(ListEdit),
     /// The color of the session; `None` marks nothing.
     Accent(Option<SessionAccent>),
     Notes(String),
@@ -491,7 +495,7 @@ impl Edit {
         match self {
             Self::Name(_) => FieldId::Name,
             Self::Description(_) => FieldId::Description,
-            Self::Tags(_) => FieldId::Tags,
+            Self::Tags(_) | Self::TagsRemove(_) => FieldId::Tags,
             Self::Accent(_) => FieldId::Accent,
             Self::Notes(_) => FieldId::Notes,
             Self::Folder(_) => FieldId::Folder,
@@ -805,7 +809,8 @@ impl SessionForm {
                     .map(|c| if c.is_control() { ' ' } else { c })
                     .collect();
             }
-            Edit::Tags(value) => self.general.tags_text = value,
+            Edit::Tags(change) => self.general.tags.apply(change, &TagRules),
+            Edit::TagsRemove(_) => {}
             Edit::Accent(accent) => self.general.accent = accent,
             Edit::Notes(value) => self.general.notes = value,
             Edit::Folder(folder) => self.general.folder = folder,

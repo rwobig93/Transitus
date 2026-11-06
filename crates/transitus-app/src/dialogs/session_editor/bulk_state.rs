@@ -4,7 +4,7 @@
 //!
 //! # Flow
 //!
-//! - The tabs are General, and the protocol's tab only when every selected session uses that
+//! - The tabs are General and Tags, and the protocol's tab only when every selected session uses that
 //!   one protocol.
 //! - Errors stay hidden until the first save attempt, then follow the form live.
 //! - Save validates every session first; nothing is written when any would be invalid. Each
@@ -106,7 +106,7 @@ impl BulkState {
     pub fn tabs(&self) -> Vec<Tab> {
         match self.form.kinds() {
             [kind] => Tab::strip(*kind),
-            _ => vec![Tab::General],
+            _ => vec![Tab::General, Tab::Tags],
         }
     }
 
@@ -220,8 +220,9 @@ impl BulkState {
     }
 
     fn show_field_tab(&mut self, error: &FormError) {
-        self.tab = match self.tabs().get(1) {
-            Some(&protocol) if !error.field.on_general_tab() => protocol,
+        self.tab = match self.form.kinds() {
+            [kind] => Tab::of_field(error.field, *kind),
+            _ if error.field == FieldId::Tags => Tab::Tags,
             _ => Tab::General,
         };
     }

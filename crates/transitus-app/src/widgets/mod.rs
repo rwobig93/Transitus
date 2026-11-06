@@ -21,6 +21,7 @@ pub mod key_check;
 pub mod key_hook;
 pub mod key_select;
 pub mod key_value_rows;
+pub mod list_editor;
 pub mod menu_key;
 pub mod named_button;
 pub mod pane_keys;

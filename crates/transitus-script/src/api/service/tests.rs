@@ -726,11 +726,11 @@ async fn tags_over_the_editor_limits_are_refused_on_create_and_update_and_stored
     let created = f
         .call(
             "sessions.create",
-            json!({ "name": "t", "tags": [" lab ", "LAB", "core"], "protocol": ssh_protocol() }),
+            json!({ "name": "t", "tags": [" lab ", "LAB", "lab", "core"], "protocol": ssh_protocol() }),
         )
         .await
         .expect("clean tags");
-    assert_eq!(created["tags"], json!(["lab", "core"]));
+    assert_eq!(created["tags"], json!(["core", "LAB", "lab"]));
 
     let mut edited = created.clone();
     edited["tags"] = json!(["bad,tag"]);

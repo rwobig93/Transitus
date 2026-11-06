@@ -48,6 +48,7 @@ use super::protocol_tabs::ProtocolKind;
 use super::proxy_hop::{self, JumpKind, ProxyDraft, ProxyEdit};
 use super::store::{EditorContext, References, SessionInfo};
 use super::tab_title::{self, TabTitleForm};
+use super::tags_tab::TagRules;
 use super::terminal::{self, TerminalForm};
 use super::{EditorIds, Message};
 use crate::panels::session_tree::validate_name;
@@ -55,6 +56,7 @@ use crate::session_lock::CredentialName;
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
+use crate::widgets::list_editor::ListEditor;
 use crate::widgets::ui::ButtonKind;
 
 /// The longest host name DNS allows.
@@ -199,11 +201,11 @@ pub struct GeneralForm {
     pub name: String,
     /// Kept as typed; stored as one trimmed line.
     pub description: String,
-    /// The tags as typed, comma-separated.
-    pub tags_text: String,
-    /// The tags as stored when the form was opened; the tags are written only once the text
-    /// differs, so a change made elsewhere meanwhile is not overwritten.
-    tags_loaded: String,
+    /// The tags list, sorted; in a bulk edit it holds the tags to add.
+    pub tags: ListEditor,
+    /// The tags as stored when the form was opened, sorted; the tags are written only once the
+    /// list differs, so a change made elsewhere meanwhile is not overwritten.
+    tags_loaded: Vec<String>,
     /// The color of the session.
     pub accent: Option<SessionAccent>,
     /// The color as stored when the form was opened; written only once it differs, like the tags.
@@ -234,8 +236,8 @@ impl GeneralForm {
         Self {
             name: String::new(),
             description: String::new(),
-            tags_text: String::new(),
-            tags_loaded: String::new(),
+            tags: ListEditor::default(),
+            tags_loaded: Vec::new(),
             accent: None,
             accent_loaded: None,
             notes: String::new(),
@@ -258,8 +260,10 @@ impl GeneralForm {
         Self {
             name: session.name.clone(),
             description: session.description.clone(),
-            tags_text: Tags::join(&session.tags),
-            tags_loaded: Tags::join(&session.tags),
+            tags: ListEditor::new(session.tags.clone(), &TagRules),
+            tags_loaded: ListEditor::new(session.tags.clone(), &TagRules)
+                .entries()
+                .to_vec(),
             accent: session.accent,
             accent_loaded: session.accent,
             notes: session.notes.clone(),
@@ -387,9 +391,26 @@ impl GeneralForm {
         })
     }
 
-    /// Whether the tag text differs from what the session stored when the form was opened.
+    /// Whether the tags differ from what the session stored when the form was opened.
     fn tags_changed(&self) -> bool {
-        self.tags_text != self.tags_loaded
+        self.tags.entries() != self.tags_loaded
+    }
+
+    /// Makes the tags the stored ones without `removed` plus the listed ones, for a bulk edit
+    /// whose list holds the tags to add. Tags are compared exactly.
+    pub fn merge_tags(&mut self, added: &[String], removed: &[String]) {
+        let mut tags: Vec<String> = self
+            .tags_loaded
+            .iter()
+            .filter(|tag| !removed.contains(tag))
+            .cloned()
+            .collect();
+        for tag in added {
+            if !tags.contains(tag) {
+                tags.push(tag.clone());
+            }
+        }
+        self.tags.set_entries(tags, &TagRules);
     }
 
     /// What is wrong with the draft. Locked fields are skipped: they are not written, so a
@@ -416,7 +437,7 @@ impl GeneralForm {
         }
         if policy.allows(FieldId::Tags)
             && self.tags_changed()
-            && let Err(error) = Tags::parse(&self.tags_text)
+            && let Err(error) = Tags::normalize(self.tags.entries())
         {
             report(FieldId::Tags, ErrorKind::Tags(error));
         }
@@ -475,7 +496,7 @@ impl GeneralForm {
         }
         if policy.allows(FieldId::Tags)
             && self.tags_changed()
-            && let Ok(tags) = Tags::parse(&self.tags_text)
+            && let Ok(tags) = Tags::normalize(self.tags.entries())
         {
             session.tags = tags;
         }
@@ -798,18 +819,6 @@ pub fn view<'a>(
                 .into()
         },
     );
-    let tags = general.tags_text.clone();
-    let tags_row = fields.row(
-        FieldId::Tags,
-        strings::EDITOR_LABEL_TAGS,
-        general.tags_text.clone(),
-        move || {
-            fields
-                .input(FieldId::Tags, strings::EDITOR_PLACEHOLDER_TAGS, &tags)
-                .on_input(|v| Message::Edit(Edit::Tags(v)))
-                .into()
-        },
-    );
     let current_accent = general.accent;
     let accent_row = fields.row(
         FieldId::Accent,
@@ -843,7 +852,6 @@ pub fn view<'a>(
         .spacing(ROW_GAP)
         .extend(name_row)
         .push(description_row)
-        .push(tags_row)
         .push(accent_row)
         .push(fields.row(
             FieldId::Folder,

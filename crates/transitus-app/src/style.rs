@@ -825,6 +825,29 @@ mod tests {
     }
 
     #[test]
+    fn filled_buttons_keep_their_text_readable_at_rest_hovered_and_pressed() {
+        use crate::theme::floor;
+
+        let styles: [fn(&Theme, button::Status) -> button::Style; 2] =
+            [button_primary, button_danger];
+        for (id, theme) in themes() {
+            for style in styles {
+                for status in [
+                    button::Status::Active,
+                    button::Status::Hovered,
+                    button::Status::Pressed,
+                ] {
+                    let shown = style(&theme, status);
+                    let ratio = shown
+                        .text_color
+                        .relative_contrast(color_of(shown.background));
+                    assert!(ratio >= floor::TEXT, "{id} {status:?}: {ratio:.2}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn hover_uses_the_hover_fill() {
         for (id, theme) in themes() {
             let hover = Derived::hover_fill(&theme);

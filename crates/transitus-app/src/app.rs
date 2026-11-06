@@ -1064,6 +1064,7 @@ impl App {
             Message::Settings(message) => {
                 let local_api = matches!(message, settings_screen::Message::LocalApiToggled(_));
                 let stepped = matches!(message, settings_screen::Message::SectionStepped(_));
+                let find = matches!(message, settings_screen::Message::FocusSearch);
                 let was_asking = self.settings.is_asking_theme_delete();
                 self.settings.update(message);
                 let question = if self.settings.is_asking_theme_delete() && !was_asking {
@@ -1074,6 +1075,8 @@ impl App {
                 // Up and Down in the section list select an entry; focus goes with it.
                 let focus = if stepped {
                     self.settings.focus_selected_section()
+                } else if find {
+                    self.settings.focus_search()
                 } else {
                     Task::none()
                 };
@@ -2807,6 +2810,7 @@ impl App {
             Some(WindowRole::Settings) => {
                 let settings = ModalKeys::new("settings")
                     .with_tab_traversal()
+                    .find(Message::Settings(settings_screen::Message::FocusSearch))
                     .wrap(self.settings.view(&self.themes).map(Message::Settings));
                 ChildWindows::frame(slim, settings)
             }

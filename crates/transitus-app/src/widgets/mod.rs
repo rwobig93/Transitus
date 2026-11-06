@@ -10,6 +10,7 @@ pub mod connect_bar;
 pub mod connecting;
 pub mod context_menu;
 pub mod failure_panel;
+pub mod field_filter;
 pub mod filter_select;
 pub mod focus_ops;
 pub mod focus_report;

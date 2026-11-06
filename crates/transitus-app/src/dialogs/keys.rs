@@ -140,12 +140,26 @@ fn is_chord(modifiers: keyboard::Modifiers) -> bool {
     modifiers.control() || modifiers.alt() || modifiers.logo()
 }
 
+/// Ctrl+F (Cmd+F on macOS) with no other modifier.
+fn is_find_chord(event: &keyboard::Event) -> bool {
+    matches!(
+        event,
+        keyboard::Event::KeyPressed {
+            key: keyboard::Key::Character(key),
+            modifiers,
+            ..
+        } if modifiers.command() && !modifiers.shift() && !modifiers.alt()
+            && key.eq_ignore_ascii_case("f")
+    )
+}
+
 /// The messages a dialog answers its keys with. See the module docs.
 #[derive(Clone, Debug)]
 pub struct ModalKeys<M> {
     scope: &'static str,
     cancel: Option<M>,
     default: Option<M>,
+    find: Option<M>,
     tabs: bool,
     cancel_when_focused: bool,
 }
@@ -158,6 +172,7 @@ impl<M> ModalKeys<M> {
             scope,
             cancel: None,
             default: None,
+            find: None,
             tabs: false,
             cancel_when_focused: false,
         }
@@ -200,6 +215,13 @@ impl<M> ModalKeys<M> {
     #[must_use]
     pub fn cancel_when_focused(mut self) -> Self {
         self.cancel_when_focused = true;
+        self
+    }
+
+    /// What Ctrl+F sends (Cmd+F on macOS), when nothing in the dialog took it.
+    #[must_use]
+    pub fn find(mut self, message: M) -> Self {
+        self.find = Some(message);
         self
     }
 
@@ -419,6 +441,13 @@ where
             shell.capture_event();
             return;
         }
+        if let Some(find) = &self.keys.find
+            && is_find_chord(key)
+        {
+            shell.publish(find.clone());
+            shell.capture_event();
+            return;
+        }
         let Some(default) = &self.keys.default else {
             return;
         };
@@ -571,6 +600,20 @@ pub(crate) mod harness {
             modifiers: Modifiers::empty(),
             text: None,
             repeat,
+        })
+    }
+
+    /// A fresh press of the character key `character` with `modifiers` held.
+    pub fn letter(character: &str, modifiers: Modifiers) -> Event {
+        let key = keyboard::Key::Character(character.into());
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
         })
     }
 
@@ -744,7 +787,9 @@ mod tests {
     use iced::widget::{column, text_input};
     use iced::{Alignment, Event};
 
-    use super::harness::{Ui, press, release};
+    use iced::keyboard::Modifiers;
+
+    use super::harness::{Ui, letter, press, release};
     use super::*;
     use crate::widgets::key_button::key_button;
 
@@ -752,6 +797,7 @@ mod tests {
     enum Msg {
         Cancel,
         Other,
+        Find,
         Default,
         Accept,
         Input(String),
@@ -972,6 +1018,28 @@ mod tests {
             [Msg::Other],
             "the first dialog in tree order did not take it"
         );
+    }
+
+    #[test]
+    fn ctrl_f_sends_the_find_message_only_when_asked_for() {
+        let mut ui = Ui::new(dialog(keys().find(Msg::Find), true));
+        ui.focus("name");
+        assert_eq!(
+            ui.send(&[letter("f", Modifiers::CTRL)], None),
+            [Msg::Find],
+            "also from inside a focused text field"
+        );
+        for modifiers in [
+            Modifiers::empty(),
+            Modifiers::CTRL | Modifiers::SHIFT,
+            Modifiers::CTRL | Modifiers::ALT,
+        ] {
+            assert!(ui.send(&[letter("f", modifiers)], None).is_empty());
+        }
+        assert!(ui.send(&[letter("g", Modifiers::CTRL)], None).is_empty());
+
+        let mut plain = Ui::new(dialog(keys(), true));
+        assert!(plain.send(&[letter("f", Modifiers::CTRL)], None).is_empty());
     }
 
     #[test]

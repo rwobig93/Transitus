@@ -121,6 +121,7 @@ use crate::dialogs::session_editor::SessionInfo;
 use crate::style;
 use crate::widgets::accent_dot::accent_dot;
 use crate::widgets::context_menu::{ContextMenuState, MenuEntry, MenuItem, context_menu};
+use crate::widgets::field_filter::search_bar;
 use crate::widgets::hover_row::hover_row;
 use crate::widgets::icon::Icon;
 use crate::widgets::named_button::tip;
@@ -1783,21 +1784,14 @@ impl SessionTree {
     }
 
     fn search_bar(&self) -> Element<'_, Message> {
-        let input = style::text_field(strings::TREE_SEARCH_PLACEHOLDER, &self.search)
-            .id(SEARCH_ID)
-            .on_input(Message::SearchChanged)
-            .size(TEXT_SIZE)
-            .padding(3.0)
-            .width(Length::Fill);
-        let mut bar = row![input].spacing(GAP).align_y(Alignment::Center);
-        if !self.search.is_empty() {
-            bar = bar.push(
-                ButtonKind::Secondary
-                    .compact(strings::TREE_CLEAR_SEARCH)
-                    .on_press(Message::SearchCleared),
-            );
-        }
-        bar.into()
+        search_bar(
+            strings::TREE_SEARCH_PLACEHOLDER,
+            &self.search,
+            SEARCH_ID,
+            strings::TREE_CLEAR_SEARCH,
+            Message::SearchChanged,
+            Message::SearchCleared,
+        )
     }
 
     /// Wraps the row of `node` in the context menu. Only the row the menu is open on is given

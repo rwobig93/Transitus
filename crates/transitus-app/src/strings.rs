@@ -6408,6 +6408,20 @@ pub const fn host_key_choice_label(choice: Option<bool>) -> &'static str {
 // Settings screen: windows
 pub const SECTION_WINDOWS: &str = "Windows";
 pub const WINDOWS_INTRO: &str = "A window with its box ticked reopens at the size and position it was closed with. Without it the window opens at its default size, centered over the main window";
+pub const SETTINGS_SEARCH_PLACEHOLDER: &str = "Search settings";
+pub const SETTINGS_SEARCH_CLEAR: &str = "Clear";
+pub const SETTINGS_NO_MATCH: &str = "No setting matches the search";
+/// Words the search matches on the cards that list no setting rows of their own.
+pub const KEYWORDS_CUSTOM_THEMES: &str =
+    "custom theme colors palette new edit delete use appearance json file";
+pub const KEYWORDS_FILE_SYSTEM: &str =
+    "folders paths data config logs scripts portable open file manager location directory";
+pub const KEYWORDS_IMPORT_EXPORT: &str =
+    "import export backup restore migrate encrypted file sessions folders profiles credentials";
+pub const KEYWORDS_ABOUT: &str =
+    "about version build release license licence homepage website source project name";
+pub const KEYWORDS_PROTOCOL_DEFAULTS: &str = "protocol profiles ssh rdp vnc telnet serial default copy select paste confirmation mouse wheel action bar tab text session logging";
+pub const KEYWORDS_WINDOWS: &str = "windows dialogs remember reopen size position center default";
 pub const LABEL_WINDOW_MEMORY: &str = "Size and position";
 pub const DESC_WINDOW_MEMORY: &str = "Each kind of window has its own switch. The main window always remembers its place. Unticking a window does not forget what it remembered before; ticking it again brings that back";
 pub const WINDOW_SETTINGS: &str = "Settings";

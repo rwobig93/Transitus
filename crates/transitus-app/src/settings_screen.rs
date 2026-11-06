@@ -59,6 +59,7 @@ use crate::strings;
 use crate::style;
 use crate::theme::{AppTheme, Derived, ThemeCatalog, secondary_text};
 use crate::updates::{UpdateControl, Updates};
+use crate::widgets::field_filter::{FieldFilter, search_bar};
 use crate::widgets::icon::Icon;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
@@ -857,7 +858,123 @@ settings_sections! {
     About => strings::SECTION_ABOUT,
 }
 
+/// What one card of a page holds, for the search: its setting rows, and words that stand for
+/// the rest of its content (a card without rows has nothing else to match on).
+#[derive(Clone, Copy)]
+struct CardScope {
+    rows: &'static [RowId],
+    keywords: &'static str,
+}
+
 impl SettingsSection {
+    /// The cards of the page in display order. The first one is [`SettingsModel::card`], the
+    /// rest [`SettingsModel::more_cards`]. The problem sections list issues, not rows.
+    fn scopes(self) -> &'static [CardScope] {
+        match self {
+            Self::PolicyIssues | Self::SettingsIssues => &[],
+            Self::Appearance => &[
+                CardScope {
+                    rows: &[
+                        RowId::Theme,
+                        RowId::WindowMode,
+                        RowId::TitleBar,
+                        RowId::TooltipDelay,
+                        RowId::ConnectBarChord,
+                        RowId::GraphicsBackend,
+                    ],
+                    keywords: "",
+                },
+                CardScope {
+                    rows: &[RowId::WindowMemory],
+                    keywords: strings::KEYWORDS_WINDOWS,
+                },
+            ],
+            Self::Security => &[CardScope {
+                rows: &[
+                    RowId::Osc52Write,
+                    RowId::Osc52Read,
+                    RowId::TitleReport,
+                    RowId::TerminalReplies,
+                    RowId::EscapeStrict,
+                    RowId::Hyperlinks,
+                ],
+                keywords: "",
+            }],
+            Self::SmartCard => &[CardScope {
+                rows: &[RowId::Pkcs11Module],
+                keywords: "",
+            }],
+            Self::Automation => &[CardScope {
+                rows: &[
+                    RowId::LocalApi,
+                    RowId::ScriptLibraryDir,
+                    RowId::ResultWindow,
+                    RowId::BuiltinScripts,
+                    RowId::BuiltinScriptRuns,
+                    RowId::PauseScriptTriggers,
+                ],
+                keywords: "",
+            }],
+            Self::ProtocolDefaults => &[CardScope {
+                rows: &[],
+                keywords: strings::KEYWORDS_PROTOCOL_DEFAULTS,
+            }],
+            Self::Updates => &[CardScope {
+                rows: &RowId::UPDATES,
+                keywords: "",
+            }],
+            Self::Network => &[CardScope {
+                rows: &RowId::PROXY,
+                keywords: "",
+            }],
+            Self::Vault => &[CardScope {
+                rows: &[RowId::VaultIdleLock, RowId::VaultScreenLock],
+                keywords: "",
+            }],
+            Self::Panels => &[
+                CardScope {
+                    rows: &RowId::PANELS,
+                    keywords: "",
+                },
+                CardScope {
+                    rows: &RowId::SEND,
+                    keywords: "",
+                },
+            ],
+            Self::SshHostKeys => &[CardScope {
+                rows: &RowId::HOST_KEYS,
+                keywords: "",
+            }],
+            Self::CustomThemes => &[CardScope {
+                rows: &[],
+                keywords: strings::KEYWORDS_CUSTOM_THEMES,
+            }],
+            Self::FileSystem => &[CardScope {
+                rows: &[RowId::SessionLogRetention, RowId::SessionLogNameFormat],
+                keywords: strings::KEYWORDS_FILE_SYSTEM,
+            }],
+            Self::ImportExport => &[CardScope {
+                rows: &[],
+                keywords: strings::KEYWORDS_IMPORT_EXPORT,
+            }],
+            Self::About => &[CardScope {
+                rows: &[],
+                keywords: strings::KEYWORDS_ABOUT,
+            }],
+        }
+    }
+
+    /// The section whose cards list `row`.
+    #[cfg(test)]
+    fn of(row: RowId) -> Option<Self> {
+        Self::ALL.iter().copied().find(|section| {
+            section
+                .scopes()
+                .iter()
+                .any(|scope| scope.rows.contains(&row))
+        })
+    }
+
     /// The widget id of the entry in the section list, so the keyboard focus can follow the
     /// selection.
     fn id(self) -> Id {
@@ -884,6 +1001,14 @@ pub enum Message {
     SectionSelected(SettingsSection),
     /// Up or Down in the section list moved the selection one entry.
     SectionStepped(ArrowKey),
+    /// The search box text changed.
+    SearchChanged(String),
+    /// The search box was cleared, by its button or Escape.
+    SearchCleared,
+    /// Up or Down in the search box moved the selection one entry; the box keeps the focus.
+    SearchStepped(ArrowKey),
+    /// Ctrl+F: the app moves the keyboard focus to the search box.
+    FocusSearch,
     /// The Open button of a folder in the File system section.
     OpenFolder(FolderKind),
     /// A button that opens a project page in the web browser.
@@ -1161,6 +1286,8 @@ pub struct SettingsModel {
     broken_themes: Vec<PathBuf>,
     /// The section shown on the right.
     selected: SettingsSection,
+    /// The text typed in the search box; it only narrows what the screen shows.
+    filter: FieldFilter,
     /// The folders the File system section lists; none until the app hands them over.
     paths: Option<AppPaths>,
     opener: Box<dyn Opener>,
@@ -1248,6 +1375,7 @@ impl SettingsModel {
             pending_theme_delete: None,
             broken_themes: Vec::new(),
             selected,
+            filter: FieldFilter::default(),
             paths: None,
             opener: Box::new(SystemOpener),
             open_error: None,
@@ -2144,15 +2272,25 @@ impl SettingsModel {
     pub fn update(&mut self, message: Message) {
         let edit = match message {
             Message::SectionSelected(section) => {
-                if self.is_shown(section) {
+                if self.sections().contains(&section) {
                     self.selected = section;
                 }
                 return;
             }
-            Message::SectionStepped(key) => {
+            Message::SectionStepped(key) | Message::SearchStepped(key) => {
                 self.step_section(key);
                 return;
             }
+            Message::SearchChanged(text) => {
+                self.filter.set(text);
+                self.keep_selection_listed();
+                return;
+            }
+            Message::SearchCleared => {
+                self.filter.clear();
+                return;
+            }
+            Message::FocusSearch => return,
             Message::OpenFolder(kind) => {
                 self.open_folder(kind);
                 return;
@@ -2604,11 +2742,19 @@ impl SettingsModel {
                 ..Padding::new(16.0)
             }));
         }
-        let cards = self
+        let mut cards: Vec<Element<'a, Message>> = self
             .card(self.selected, themes)
             .into_iter()
             .chain(self.more_cards(self.selected))
-            .map(SectionCard::into_element);
+            .map(SectionCard::into_element)
+            .collect();
+        if self.sections().is_empty() {
+            cards.push(
+                text(strings::SETTINGS_NO_MATCH)
+                    .style(secondary_text)
+                    .into(),
+            );
+        }
         right = right.push(
             style::scroll(
                 container(column(cards).spacing(style::SPACE_MD))
@@ -2629,13 +2775,81 @@ impl SettingsModel {
     }
 
     /// The sections the list offers, in order: the policy problems and the settings problems
-    /// only while there are any.
+    /// only while there are any, and while a search is typed only the sections it matches.
     pub fn sections(&self) -> Vec<SettingsSection> {
         SettingsSection::ALL
             .iter()
             .copied()
-            .filter(|section| self.is_shown(*section))
+            .filter(|section| self.is_shown(*section) && self.section_matches(*section))
             .collect()
+    }
+
+    /// Whether the search text lets any of the section's content through; always true without
+    /// a search.
+    fn section_matches(&self, section: SettingsSection) -> bool {
+        if !self.filter.is_active() {
+            return true;
+        }
+        match section {
+            SettingsSection::PolicyIssues => self.policy_issues().any(|i| self.issue_matches(i)),
+            SettingsSection::SettingsIssues => {
+                self.settings_issues().any(|i| self.issue_matches(i))
+            }
+            _ => {
+                let rows = self.rows();
+                section
+                    .scopes()
+                    .iter()
+                    .any(|scope| self.scope_matches(scope, &rows))
+            }
+        }
+    }
+
+    fn issue_matches(&self, issue: &PolicyIssue) -> bool {
+        self.filter.admits_any(&[&strings::policy_issue(issue)])
+    }
+
+    fn row_matches(&self, row: &Row) -> bool {
+        self.filter
+            .admits(row.label, row.description.unwrap_or_default(), &row.value)
+    }
+
+    /// Whether the search lets the card through: one of its rows matches or its keywords do.
+    fn scope_matches(&self, scope: &CardScope, rows: &[Row]) -> bool {
+        self.keywords_match(scope)
+            || rows
+                .iter()
+                .any(|row| scope.rows.contains(&row.id) && self.row_matches(row))
+    }
+
+    /// Whether the keywords of the card match the search, which shows the whole card.
+    fn keywords_match(&self, scope: &CardScope) -> bool {
+        !self.filter.is_active() || self.filter.admits_any(&[scope.keywords])
+    }
+
+    /// The rows of the card the search lets through, in display order.
+    fn scope_rows(&self, scope: &CardScope) -> Vec<Row> {
+        let whole = self.keywords_match(scope);
+        self.rows()
+            .into_iter()
+            .filter(|row| scope.rows.contains(&row.id) && (whole || self.row_matches(row)))
+            .collect()
+    }
+
+    /// After the search text changed, moves the selection to the first listed section when the
+    /// selected one dropped out.
+    fn keep_selection_listed(&mut self) {
+        let listed = self.sections();
+        if !listed.contains(&self.selected)
+            && let Some(first) = listed.first()
+        {
+            self.selected = *first;
+        }
+    }
+
+    /// Moves the keyboard focus to the search box.
+    pub fn focus_search<M: Send + 'static>(&self) -> Task<M> {
+        iced::widget::operation::focus(SEARCH_ID)
     }
 
     fn is_shown(&self, section: SettingsSection) -> bool {
@@ -2663,6 +2877,9 @@ impl SettingsModel {
     /// Selects the entry before or after the selected one; the ends do not wrap.
     fn step_section(&mut self, key: ArrowKey) {
         let shown = self.sections();
+        if shown.is_empty() {
+            return;
+        }
         let at = shown.iter().position(|s| *s == self.selected).unwrap_or(0);
         let next = match key {
             ArrowKey::Up => at.saturating_sub(1),
@@ -2703,9 +2920,24 @@ impl SettingsModel {
                 .into()
         });
         let list = style::scroll(column(entries).spacing(TAB_GAP).padding(style::SPACE_SM));
-        container(key_hook(list, Message::SectionStepped))
-            .width(SECTION_LIST_WIDTH)
-            .into()
+        let search = key_hook(
+            search_bar(
+                strings::SETTINGS_SEARCH_PLACEHOLDER,
+                self.filter.query(),
+                SEARCH_ID,
+                strings::SETTINGS_SEARCH_CLEAR,
+                Message::SearchChanged,
+                Message::SearchCleared,
+            ),
+            Message::SearchStepped,
+        )
+        .on_escape(|| Message::SearchCleared);
+        container(column![
+            container(search).padding(style::SPACE_SM),
+            key_hook(list, Message::SectionStepped)
+        ])
+        .width(SECTION_LIST_WIDTH)
+        .into()
     }
 
     /// The question the Delete button of a custom theme asks, "Cancel" being the safe answer.
@@ -2780,29 +3012,31 @@ impl SettingsModel {
     }
 
     /// The card of one section, or `None` for a section that has nothing to show now (the policy
-    /// problems while there are none). A new [`SettingsSection`] adds its arm here.
+    /// problems while there are none, a page the search does not match). A new
+    /// [`SettingsSection`] adds its arm here and its cards to [`SettingsSection::scopes`].
     fn card<'a>(
         &'a self,
         section: SettingsSection,
         themes: &'a ThemeCatalog,
     ) -> Option<SectionCard<'a, Message>> {
-        if !self.is_shown(section) {
+        if !self.is_shown(section) || !self.section_matches(section) {
             return None;
         }
-        let rows_card = |ids: &[RowId]| self.rows_card(section.title(), ids);
+        let first = section.scopes().first();
+        if let Some(scope) = first
+            && !self.scope_matches(scope, &self.rows())
+        {
+            return None;
+        }
+        let rows_card = || {
+            let scope = first.expect("a page with a rows card");
+            self.rows_card(section.title(), scope)
+        };
         Some(match section {
-            SettingsSection::PolicyIssues => Self::issues_card(section, self.policy_issues()),
-            SettingsSection::SettingsIssues => Self::issues_card(section, self.settings_issues()),
+            SettingsSection::PolicyIssues => self.issues_card(section, self.policy_issues()),
+            SettingsSection::SettingsIssues => self.issues_card(section, self.settings_issues()),
             SettingsSection::Appearance => {
-                let card = rows_card(&[
-                    RowId::Theme,
-                    RowId::WindowMode,
-                    RowId::TitleBar,
-                    RowId::TooltipDelay,
-                    RowId::ConnectBarChord,
-                    RowId::GraphicsBackend,
-                ])
-                .push(
+                let card = rows_card().push(
                     text(strings::NOTE_GRAPHICS_RESTART)
                         .size(12)
                         .style(secondary_text),
@@ -2812,40 +3046,25 @@ impl SettingsModel {
                     None => card,
                 }
             }
-            SettingsSection::Security => rows_card(&[
-                RowId::Osc52Write,
-                RowId::Osc52Read,
-                RowId::TitleReport,
-                RowId::TerminalReplies,
-                RowId::EscapeStrict,
-                RowId::Hyperlinks,
-            ]),
-            SettingsSection::SmartCard => rows_card(&[RowId::Pkcs11Module]),
-            SettingsSection::Automation => rows_card(&[
-                RowId::LocalApi,
-                RowId::ScriptLibraryDir,
-                RowId::ResultWindow,
-                RowId::BuiltinScripts,
-                RowId::BuiltinScriptRuns,
-                RowId::PauseScriptTriggers,
-            ])
-            .push(
+            SettingsSection::Security
+            | SettingsSection::SmartCard
+            | SettingsSection::Updates
+            | SettingsSection::Network
+            | SettingsSection::Vault
+            | SettingsSection::Panels => rows_card(),
+            SettingsSection::Automation => rows_card().push(
                 text(strings::NOTE_SCRIPT_LIBRARY_RESTART)
                     .size(12)
                     .style(secondary_text),
             ),
             SettingsSection::ProtocolDefaults => protocol_defaults_card(),
-            SettingsSection::Updates => rows_card(&RowId::UPDATES),
-            SettingsSection::Network => rows_card(&RowId::PROXY),
-            SettingsSection::Vault => rows_card(&[RowId::VaultIdleLock, RowId::VaultScreenLock]),
-            SettingsSection::Panels => rows_card(&RowId::PANELS),
-            SettingsSection::SshHostKeys => rows_card(&RowId::HOST_KEYS).push(
+            SettingsSection::SshHostKeys => rows_card().push(
                 text(strings::NOTE_HOST_KEYS_NEXT_SESSION)
                     .size(12)
                     .style(secondary_text),
             ),
             SettingsSection::CustomThemes => self.custom_themes_card(themes),
-            SettingsSection::FileSystem => self.file_system_card(),
+            SettingsSection::FileSystem => self.file_system_card(first.expect("a rows card")),
             SettingsSection::ImportExport => import_export_card(),
             SettingsSection::About => about_card(),
         })
@@ -2853,14 +3072,25 @@ impl SettingsModel {
 
     /// The cards a page shows below its first card, in order.
     fn more_cards<'a>(&'a self, section: SettingsSection) -> Vec<SectionCard<'a, Message>> {
-        if !self.is_shown(section) {
+        if !self.is_shown(section) || !self.section_matches(section) {
             return Vec::new();
         }
+        let rows = self.rows();
+        let later = |index: usize| {
+            section
+                .scopes()
+                .get(index)
+                .filter(|scope| self.scope_matches(scope, &rows))
+        };
         match section {
-            SettingsSection::Panels => {
-                vec![self.rows_card(strings::SECTION_SEND_TO_SESSIONS, &RowId::SEND)]
-            }
-            SettingsSection::Appearance => vec![self.windows_card()],
+            SettingsSection::Panels => later(1)
+                .map(|scope| self.rows_card(strings::SECTION_SEND_TO_SESSIONS, scope))
+                .into_iter()
+                .collect(),
+            SettingsSection::Appearance => later(1)
+                .map(|scope| self.windows_card(scope))
+                .into_iter()
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -2877,67 +3107,72 @@ impl SettingsModel {
             .count()
     }
 
-    /// The Windows card of the Appearance page: one switch per kind of dialog window.
-    fn windows_card<'a>(&'a self) -> SectionCard<'a, Message> {
-        let mut card = SectionCard::new(strings::SECTION_WINDOWS).push(
-            text(strings::WINDOWS_INTRO)
-                .size(style::TEXT_SM)
-                .style(secondary_text),
-        );
-        for row in self
-            .rows()
-            .iter()
-            .filter(|row| row.id == RowId::WindowMemory)
-        {
+    /// The Windows card of the Appearance page: one switch per kind of dialog window. A search
+    /// that matches only its row leaves out the introduction.
+    fn windows_card<'a>(&'a self, scope: &CardScope) -> SectionCard<'a, Message> {
+        let mut card = SectionCard::new(strings::SECTION_WINDOWS);
+        if self.keywords_match(scope) {
+            card = card.push(
+                text(strings::WINDOWS_INTRO)
+                    .size(style::TEXT_SM)
+                    .style(secondary_text),
+            );
+        }
+        for row in &self.scope_rows(scope) {
             card = card.push(self.row_view(row));
         }
         card
     }
 
-    /// A card titled `title` holding the rows `ids`, in display order.
-    fn rows_card<'a>(&'a self, title: &'static str, ids: &[RowId]) -> SectionCard<'a, Message> {
+    /// A card titled `title` holding the rows of `scope` the search lets through.
+    fn rows_card<'a>(&'a self, title: &'static str, scope: &CardScope) -> SectionCard<'a, Message> {
         let mut card = SectionCard::new(title);
-        for row in self.rows().iter().filter(|r| ids.contains(&r.id)) {
+        for row in &self.scope_rows(scope) {
             card = card.push(self.row_view(row));
         }
         card
     }
 
-    /// A card listing `issues`, the values of one source that were not used.
+    /// A card listing `issues` the search lets through, the values of one source that were not
+    /// used.
     fn issues_card<'a>(
+        &self,
         section: SettingsSection,
         issues: impl Iterator<Item = &'a PolicyIssue>,
     ) -> SectionCard<'a, Message> {
         let mut card = SectionCard::new(section.title());
-        for issue in issues {
+        for issue in issues.filter(|issue| self.issue_matches(issue)) {
             card = card.push(text(strings::policy_issue(issue)).style(text::warning));
         }
         card
     }
 
-    fn file_system_card<'a>(&'a self) -> SectionCard<'a, Message> {
-        let mut card = SectionCard::new(SettingsSection::FileSystem.title()).push(
-            text(strings::FILE_SYSTEM_INTRO)
-                .size(style::TEXT_SM)
-                .style(secondary_text),
-        );
-        if self.paths.as_ref().is_some_and(AppPaths::is_portable) {
+    /// The File system card: the log rows, and the folders when the search is empty or matches
+    /// the card's keywords.
+    fn file_system_card<'a>(&'a self, scope: &CardScope) -> SectionCard<'a, Message> {
+        let whole = self.keywords_match(scope);
+        let mut card = SectionCard::new(SettingsSection::FileSystem.title());
+        if whole {
             card = card.push(
-                text(strings::FILE_SYSTEM_PORTABLE)
+                text(strings::FILE_SYSTEM_INTRO)
                     .size(style::TEXT_SM)
                     .style(secondary_text),
             );
+            if self.paths.as_ref().is_some_and(AppPaths::is_portable) {
+                card = card.push(
+                    text(strings::FILE_SYSTEM_PORTABLE)
+                        .size(style::TEXT_SM)
+                        .style(secondary_text),
+                );
+            }
         }
-        for row in self.rows().iter().filter(|row| {
-            matches!(
-                row.id,
-                RowId::SessionLogRetention | RowId::SessionLogNameFormat
-            )
-        }) {
+        for row in &self.scope_rows(scope) {
             card = card.push(self.row_view(row));
         }
-        for folder in self.folders() {
-            card = card.push(folder_view(&folder));
+        if whole {
+            for folder in self.folders() {
+                card = card.push(folder_view(&folder));
+            }
         }
         card
     }
@@ -3446,6 +3681,9 @@ pub const THEME_DELETE_POPUP: &str = "settings-theme-delete";
 
 /// Width of the section list on the left.
 const SECTION_LIST_WIDTH: f32 = 232.0;
+
+/// The widget id of the search box above the section list.
+const SEARCH_ID: Id = Id::new("settings-search");
 
 /// One folder of the File system section: its name, its path and the Open button, which says
 /// why it is unavailable while the folder does not exist.
@@ -6779,6 +7017,163 @@ mod tests {
         assert_eq!(model.selected, shown[shown.len() - 2]);
     }
 
+    fn search(model: &mut SettingsModel, text: &str) {
+        model.update(Message::SearchChanged(text.to_owned()));
+    }
+
+    #[test]
+    fn a_search_hides_the_sections_without_a_match_and_clearing_restores_them() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        let all = model.sections();
+
+        search(&mut model, "tooltip");
+        assert_eq!(model.sections(), [SettingsSection::Appearance]);
+        let rows = model.scope_rows(&SettingsSection::Appearance.scopes()[0]);
+        assert_eq!(
+            rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+            [RowId::TooltipDelay],
+            "the card keeps only the matching row"
+        );
+
+        search(&mut model, "no such setting anywhere");
+        assert!(model.sections().is_empty());
+
+        model.update(Message::SearchCleared);
+        assert_eq!(model.sections(), all);
+        assert!(!model.filter.is_active());
+        assert_eq!(
+            model
+                .scope_rows(&SettingsSection::Appearance.scopes()[0])
+                .len(),
+            SettingsSection::Appearance.scopes()[0].rows.len()
+        );
+    }
+
+    #[test]
+    fn a_search_moves_the_selection_to_the_first_listed_section() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        model.update(Message::SectionSelected(SettingsSection::Updates));
+
+        search(&mut model, "idle");
+        assert_eq!(model.sections(), [SettingsSection::Vault]);
+        assert_eq!(model.selected, SettingsSection::Vault);
+
+        search(&mut model, "no such setting anywhere");
+        assert_eq!(model.selected, SettingsSection::Vault, "nothing to move to");
+        model.update(Message::SectionStepped(ArrowKey::Down));
+        assert_eq!(
+            model.selected,
+            SettingsSection::Vault,
+            "stepping an empty list"
+        );
+    }
+
+    #[test]
+    fn arrow_keys_step_through_the_filtered_list_only() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        search(&mut model, "window");
+        let listed = model.sections();
+        assert!(listed.len() >= 2 && listed.len() < SettingsSection::ALL.len());
+        assert_eq!(model.selected, listed[0]);
+
+        model.update(Message::SearchStepped(ArrowKey::Down));
+        assert_eq!(model.selected, listed[1]);
+        model.update(Message::SectionStepped(ArrowKey::Up));
+        assert_eq!(model.selected, listed[0]);
+        for _ in 0..listed.len() + 2 {
+            model.update(Message::SectionStepped(ArrowKey::Down));
+        }
+        assert_eq!(model.selected, *listed.last().expect("listed"));
+    }
+
+    #[test]
+    fn a_search_matches_the_value_a_row_shows() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        model.effective.tooltip_delay_ms = 4321;
+        let row = find(&model, RowId::TooltipDelay);
+        assert!(row.value.contains("4321"));
+        assert!(
+            !row.label.contains("4321") && !row.description.unwrap_or_default().contains("4321")
+        );
+
+        search(&mut model, "4321");
+
+        assert_eq!(model.sections(), [SettingsSection::Appearance]);
+        let rows = model.scope_rows(&SettingsSection::Appearance.scopes()[0]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, RowId::TooltipDelay);
+    }
+
+    #[test]
+    fn the_graphics_backend_row_is_found_by_the_backend_name() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+
+        search(&mut model, "direct3d");
+
+        assert!(model.sections().contains(&SettingsSection::Appearance));
+        let rows = model.scope_rows(&SettingsSection::Appearance.scopes()[0]);
+        assert!(rows.iter().any(|row| row.id == RowId::GraphicsBackend));
+    }
+
+    #[test]
+    fn cards_without_rows_match_their_keywords() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        for (query, section) in [
+            ("palette", SettingsSection::CustomThemes),
+            ("backup", SettingsSection::ImportExport),
+            ("licence", SettingsSection::About),
+            ("telnet", SettingsSection::ProtocolDefaults),
+            ("portable", SettingsSection::FileSystem),
+        ] {
+            search(&mut model, query);
+            assert!(
+                model.sections().contains(&section),
+                "{query} should list {section:?}"
+            );
+        }
+        search(&mut model, "reopen");
+        assert!(model.sections().contains(&SettingsSection::Appearance));
+        assert_eq!(model.more_cards(SettingsSection::Appearance).len(), 1);
+        assert!(
+            model
+                .card(SettingsSection::Appearance, &ThemeCatalog::builtin())
+                .is_none(),
+            "the first card has no match of its own"
+        );
+    }
+
+    #[test]
+    fn every_row_belongs_to_a_section_and_the_search_is_not_a_setting() {
+        let (model, _dir) = model_with(LockedFields::default());
+        for row in model.rows() {
+            assert!(
+                SettingsSection::of(row.id).is_some(),
+                "{:?} is on no page",
+                row.id
+            );
+        }
+        assert_eq!(
+            SettingsSection::of(RowId::GraphicsBackend),
+            Some(SettingsSection::Appearance)
+        );
+        assert_eq!(
+            SettingsSection::of(RowId::SendLineEnding),
+            Some(SettingsSection::Panels)
+        );
+    }
+
+    #[test]
+    fn the_problem_sections_are_searched_by_their_text() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        model.policy_issues.push(issue());
+
+        search(&mut model, "neon");
+        assert_eq!(model.sections(), [SettingsSection::PolicyIssues]);
+
+        search(&mut model, "no such setting anywhere");
+        assert!(!model.sections().contains(&SettingsSection::PolicyIssues));
+    }
+
     #[test]
     fn stepping_up_from_appearance_stays_put_when_problems_are_hidden_and_reaches_them_when_shown()
     {
@@ -7480,6 +7875,9 @@ mod tests {
             (SettingsSection::About, 3),
         ];
 
+        /// The search box is the first Tab stop of the view and belongs to no section.
+        const SEARCH_STOPS: usize = 1;
+
         /// In Automatic mode the install window's two lists and seven weekday boxes join them.
         const AUTO_EXTRA: usize = 2 + 7;
 
@@ -7541,6 +7939,7 @@ mod tests {
                 .activate_each(key)
                 .into_iter()
                 .zip(info)
+                .skip(SEARCH_STOPS)
                 .filter_map(|(sent, is_info)| (!is_info).then_some(sent))
                 .collect()
         }
@@ -8111,10 +8510,10 @@ mod tests {
         use super::*;
         use crate::panels::focus_probe::{Probe, named};
 
-        /// The tab stops of the session log retention row (info icon, field, Apply) and the log
-        /// file name format row (info icon, field, Apply, Options button), ahead of the Open
-        /// buttons.
-        const FILE_SYSTEM_FIELD_STOPS: usize = 7;
+        /// The tab stops of the search box, the session log retention row (info icon, field,
+        /// Apply) and the log file name format row (info icon, field, Apply, Options button),
+        /// ahead of the Open buttons.
+        const FILE_SYSTEM_FIELD_STOPS: usize = 8;
 
         /// Records the folders it is asked to open, or fails every time.
         #[derive(Clone, Default)]

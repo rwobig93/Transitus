@@ -4,8 +4,8 @@
 //! artifact ever carries it), stages the executable with a `portable` marker so the run owns a
 //! throwaway profile, runs it with `TRANSITUS_DEV_SCREENSHOT` and reads the `results.txt` the
 //! run leaves next to the PNGs. The app seeds the fake profile itself (see
-//! `crates/transitus-app/src/app/dev_screenshots/fixture.rs`). `oxipng` shrinks the files when
-//! it is installed.
+//! `crates/transitus-app/src/app/dev_screenshots/fixture.rs`). `oxipng` shrinks the files; a
+//! missing `oxipng` fails the command before anything is built unless `no_optimize` is set.
 
 use super::{XtaskCommand, workspace_root};
 use anyhow::{Context, Result, bail, ensure};
@@ -37,6 +37,8 @@ pub struct ScreenshotsCommand {
     pub scenario: Option<String>,
     /// Where the PNGs go.
     pub output: PathBuf,
+    /// Leave the PNGs unoptimized instead of requiring `oxipng`.
+    pub no_optimize: bool,
 }
 
 impl XtaskCommand for ScreenshotsCommand {
@@ -47,16 +49,15 @@ impl XtaskCommand for ScreenshotsCommand {
     fn run(&self) -> Result<()> {
         let output = std::path::absolute(&self.output)
             .with_context(|| format!("bad output directory `{}`", self.output.display()))?;
+        let optimizer = Optimizer::require(self.no_optimize, Optimizer::installed())?;
         let executable = Self::build()?;
         let stage = Stage::prepare(&output.join(STAGE_DIR), &executable)?;
         Self::clear_previous(&output)?;
         self.execute(&stage, &output)?;
         let results = Results::read(&output.join(RESULTS_FILE))?;
-        let optimized = Optimizer::detect().shrink(&results.written(&output));
+        let shrunk = optimizer.shrink(&results.written(&output));
         results.report(&output);
-        if !optimized {
-            println!("oxipng is not installed: the PNGs are not optimized");
-        }
+        shrunk?;
         results.verdict()
     }
 }
@@ -329,32 +330,48 @@ impl PngSize {
     }
 }
 
-/// `oxipng`, when installed.
-struct Optimizer {
-    available: bool,
+/// How the PNGs are optimized: with `oxipng`, or not at all.
+#[derive(Debug, PartialEq, Eq)]
+enum Optimizer {
+    Oxipng,
+    Skip,
 }
 
 impl Optimizer {
-    fn detect() -> Self {
-        let available = Command::new("oxipng")
+    const INSTALL_HINT: &'static str = "oxipng is not installed: run `cargo install oxipng --locked`, or pass `--no-optimize` to keep the PNGs unoptimized";
+
+    /// Whether `oxipng` runs on this machine.
+    fn installed() -> bool {
+        Command::new("oxipng")
             .arg("--version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .is_ok_and(|status| status.success());
-        Self { available }
+            .is_ok_and(|status| status.success())
     }
 
-    /// Optimizes `files` in place; false when `oxipng` is missing or failed.
-    fn shrink(&self, files: &[PathBuf]) -> bool {
-        if !self.available || files.is_empty() {
-            return false;
+    /// The optimizer for a run: [`Optimizer::Skip`] when `no_optimize`, otherwise `oxipng`, which
+    /// must be `installed`.
+    fn require(no_optimize: bool, installed: bool) -> Result<Self> {
+        if no_optimize {
+            return Ok(Self::Skip);
         }
-        Command::new("oxipng")
+        ensure!(installed, "{}", Self::INSTALL_HINT);
+        Ok(Self::Oxipng)
+    }
+
+    /// Optimizes `files` in place; an error when `oxipng` fails.
+    fn shrink(&self, files: &[PathBuf]) -> Result<()> {
+        if *self == Self::Skip || files.is_empty() {
+            return Ok(());
+        }
+        let status = Command::new("oxipng")
             .args(["--opt", "4", "--strip", "safe", "--quiet"])
             .args(files)
             .status()
-            .is_ok_and(|status| status.success())
+            .context("failed to spawn oxipng")?;
+        ensure!(status.success(), "oxipng exited with {status}");
+        Ok(())
     }
 }
 
@@ -446,6 +463,15 @@ mod tests {
         assert!(stage.dir().join("portable").is_file());
         assert_eq!(fs::read_to_string(stage.executable()).unwrap(), "binary");
         assert!(!stage_dir.join("data").exists());
+    }
+
+    #[test]
+    fn a_missing_oxipng_is_an_error_unless_optimizing_is_off() {
+        let error = Optimizer::require(false, false).unwrap_err().to_string();
+        assert!(error.contains("cargo install oxipng --locked"), "{error}");
+        assert!(error.contains("--no-optimize"), "{error}");
+        assert_eq!(Optimizer::require(true, false).unwrap(), Optimizer::Skip);
+        assert_eq!(Optimizer::require(false, true).unwrap(), Optimizer::Oxipng);
     }
 
     #[test]

@@ -117,6 +117,9 @@ pub enum Command {
         /// Where the PNGs and the run report go.
         #[arg(long, default_value = "target/screenshots")]
         output: PathBuf,
+        /// Skip the oxipng pass; without it a missing oxipng fails the command.
+        #[arg(long)]
+        no_optimize: bool,
     },
     /// Lint a commit message, a git ref range, or an MR title against the
     /// Conventional Commits header format (`type(scope)!: subject`).

@@ -102,10 +102,12 @@ pub fn dispatch(command: &Command) -> Box<dyn XtaskCommand> {
             scale,
             scenario,
             output,
+            no_optimize,
         } => Box::new(ScreenshotsCommand {
             scale: *scale,
             scenario: scenario.clone(),
             output: output.clone(),
+            no_optimize: *no_optimize,
         }),
         Command::Icons { check } => Box::new(IconsCommand { check: *check }),
         Command::CommitLint { ref_range, title } => Box::new(CommitLintCommand {

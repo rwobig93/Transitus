@@ -155,13 +155,14 @@ The scripts are a local release check: run them on the platforms you ship before
 
 ## Screenshots
 
-`cargo xtask screenshots` renders the windows of the GUI to PNG files for the documentation. It builds `transitus-app` with the dev-only `screenshots` feature (debug profile), copies the executable with a `portable` marker into `<output>/stage` so the run owns a throwaway profile, and runs it. The app fills that profile with fictional `*.example.test` sessions, placeholder credentials and canned terminal text, opens each scenario at a fixed size and writes `<scenario>.png` and a `results.txt` report next to it. The command prints the pixel size of every file; `oxipng` shrinks them when it is installed
+`cargo xtask screenshots` renders the windows of the GUI to PNG files for the documentation. It builds `transitus-app` with the dev-only `screenshots` feature (debug profile), copies the executable with a `portable` marker into `<output>/stage` so the run owns a throwaway profile, and runs it. The app fills that profile with fictional `*.example.test` sessions, placeholder credentials and canned terminal text, opens each scenario at a fixed size and writes `<scenario>.png` and a `results.txt` report next to it. The command prints the pixel size of every file; `oxipng` shrinks them and the command fails before building when it is missing (`cargo install oxipng --locked`, or pass `--no-optimize` to skip the pass)
 
 ```bash
 cargo xtask screenshots                         # every scenario at 1x into target/screenshots
 cargo xtask screenshots --scale 2               # 2x pixels, for sharp documentation images
 cargo xtask screenshots --scenario settings     # one scenario
 cargo xtask screenshots --output docs/images    # somewhere else
+cargo xtask screenshots --no-optimize           # without oxipng, PNGs stay unoptimized
 ```
 
 - The PNG size is the scenario size times `--scale`, whatever the display scaling is. A window larger than the desktop allows (a 2x shot on a small monitor) is captured at the size it got, and the report says so
@@ -171,7 +172,7 @@ cargo xtask screenshots --output docs/images    # somewhere else
 - Without `--scenario` the run takes the scenario list from the app, so a new row needs no change in xtask
 - The feature is listed in `dev-only-features` of the root `Cargo.toml`: `cargo xtask lint` fails when a manifest enables it outside `[dev-dependencies]`, `xtask package` and the release builds never pass it, and `release-guard` fails when a default binary carries its marker `TRANSITUS-DEV-SCREENSHOTS-ENABLED`
 - The app refuses to run a request outside portable mode, so a run never touches a real profile. Run it by hand from a staged folder with `TRANSITUS_DEV_SCREENSHOT=<directory>,<scenario or all>` (and `TRANSITUS_DEV_SCREENSHOT_SCALE`) in a build with the feature
-- The images in `docs/assets/screenshots/` are the output of `cargo xtask screenshots --scale 2 --output <directory>`, copied under the same names (the scenario names) and linked relatively from the README and `docs/user/`. Regenerate and recopy them after a visible GUI change, open every PNG to check that only fictional `*.example.test` content shows, and keep the set small (11 PNGs, about 3 MB unoptimized and roughly 2 MB after `oxipng`, no LFS): run `oxipng -o 4 --strip safe` over them when it is installed. Remote desktop shots (RDP, VNC, the full-screen action bar) have no scenario because they need a live peer
+- The images in `docs/assets/screenshots/` are the output of `cargo xtask screenshots --scale 2 --output <directory>`, copied under the same names (the scenario names) and linked relatively from the README and `docs/user/`. Regenerate and recopy them after a visible GUI change, open every PNG to check that only fictional `*.example.test` content shows, and keep the set small (11 PNGs, about 3 MB unoptimized and roughly 2 MB after `oxipng`, no LFS): the command already runs `oxipng -o 4 --strip safe` over them. Remote desktop shots (RDP, VNC, the full-screen action bar) have no scenario because they need a live peer
 
 ## Reproducing a lost graphics device
 

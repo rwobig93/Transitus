@@ -117,6 +117,12 @@ impl Message {
         matches!(self.kind, Kind::Focus { focused: true, .. })
     }
 
+    /// Whether this message only moves the pointer over the display, which changes nothing the
+    /// app shows outside the display.
+    pub fn is_pointer_move(&self) -> bool {
+        matches!(self.kind, Kind::Input(LocalInput::PointerMoved { .. }))
+    }
+
     /// What Ctrl+Alt+Enter in display `display` sends, for a full-screen button of its host
     /// (the action bar's Exit full screen), so both reach the window the same way.
     pub fn toggle_fullscreen(display: u64) -> Self {

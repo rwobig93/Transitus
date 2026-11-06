@@ -52,6 +52,7 @@ mod style;
 mod theme;
 mod theme_store;
 mod title_bar;
+mod update_timing;
 mod updates;
 mod viewer;
 mod vnc;

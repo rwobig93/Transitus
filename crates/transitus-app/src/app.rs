@@ -411,6 +411,8 @@ pub struct App {
     graphics: GraphicsSignals,
     /// Whether the display was rebuilt after a lost graphics device or runs without one.
     render_health: RenderHealth,
+    /// Times the update passes for the debug log.
+    update_timing: crate::update_timing::UpdateTiming,
     /// The screenshot run, when the environment asks for one.
     #[cfg(feature = "screenshots")]
     screenshots: Option<dev_screenshots::Run>,
@@ -747,6 +749,7 @@ impl App {
             view_menu_by_chord: false,
             graphics: GraphicsSignals::default(),
             render_health: RenderHealth::new(),
+            update_timing: crate::update_timing::UpdateTiming::default(),
             #[cfg(feature = "screenshots")]
             screenshots: None,
             #[cfg(feature = "screenshots")]
@@ -763,6 +766,8 @@ impl App {
         crate::watchdog::Heartbeat::process().beat();
         #[cfg(feature = "gpu-fault-injection")]
         crate::widgets::gpu_probe::FaultInjection::on_update();
+        let pointer_move = matches!(&message, Message::Windows(inner) if inner.is_pointer_move());
+        let pass = self.update_timing.begin(&message, pointer_move);
         let vault = self.session_lock.state();
         let profiles_focused = self.is_profiles_focus(&message);
         let ticked = matches!(message, Message::SessionLock(session_lock::Message::Tick));
@@ -792,7 +797,8 @@ impl App {
         self.sync_session_details();
         self.refresh_update_activity();
         self.sync_script_runs();
-        if self.settings_window().is_some() {
+        // A pointer move over a display changes none of what Settings shows.
+        if !pointer_move && self.settings_window().is_some() {
             self.settings.sync_updates(&self.updates);
             self.settings.set_graphics_in_use(self.graphics_in_use());
             self.sync_settings_panels();
@@ -802,7 +808,7 @@ impl App {
         } else {
             Task::none()
         };
-        Task::batch([
+        let batch = Task::batch([
             task,
             held,
             triggered,
@@ -816,7 +822,9 @@ impl App {
             self.sync_live_forward_windows(),
             self.sync_paste_reviews(),
             self.sync_modal_keyboard(),
-        ])
+        ]);
+        crate::update_timing::UpdateTiming::end(pass);
+        batch
     }
 
     /// Shows the open run windows the latest state of their runs.
@@ -7007,6 +7015,45 @@ mod tests {
             LineEnding::CrLf,
         )));
         assert_eq!(ending(&app), "CR+LF");
+    }
+
+    #[test]
+    fn a_pointer_move_over_a_display_does_not_resync_the_open_settings_window() {
+        use transitus_core::broadcast::LineEnding;
+        use transitus_display::LocalInput;
+
+        use crate::widgets::remote_display::RemoteDisplay;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let ending = |app: &App| {
+            SettingsModel::rows(&app.settings)
+                .into_iter()
+                .find(|row| row.id == settings_screen::RowId::SendLineEnding)
+                .expect("row")
+                .value
+        };
+        let _ = app.update(Message::OpenSettings);
+        // Changed behind the window's back, so only a sync can show it.
+        app.panels
+            .host_mut::<CommandPanel>(&CommandPanel::panel_id())
+            .expect("send panel")
+            .set_defaults(command_panel::SendDefaults {
+                ending: LineEnding::CrLf,
+                threshold: 5,
+            });
+        let before = ending(&app);
+
+        let moved = RemoteDisplay::blank().input_message(LocalInput::PointerMoved { x: 1, y: 1 });
+        let main = app.windows.main_window();
+        let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+            main,
+            workspace::Message::RemoteDisplay(moved),
+        )));
+        assert_eq!(ending(&app), before, "a pointer move syncs nothing");
+
+        let _ = app.update(Message::OpenSettings);
+        assert_eq!(ending(&app), "CR+LF", "any other message does");
     }
 
     // ---- Session properties windows (18-24) ----

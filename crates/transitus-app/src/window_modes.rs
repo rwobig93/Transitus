@@ -160,6 +160,11 @@ pub enum Message {
 }
 
 impl Message {
+    /// Whether this only moves the pointer over a remote display.
+    pub fn is_pointer_move(&self) -> bool {
+        matches!(self, Self::Workspace(_, message) if message.is_pointer_move())
+    }
+
     /// Whether this is a click into the workspace of `window`, which takes keyboard focus
     /// back from a focused panel there.
     pub fn claims_keyboard_of(&self, window: window::Id) -> bool {

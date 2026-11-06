@@ -412,6 +412,11 @@ impl Message {
         }
     }
 
+    /// Whether this only moves the pointer over a remote display.
+    pub fn is_pointer_move(&self) -> bool {
+        matches!(self, Self::RemoteDisplay(message) if message.is_pointer_move())
+    }
+
     /// Whether the pointer entered a tile's tab strip.
     pub fn is_tab_strip_entry(&self) -> bool {
         matches!(self, Self::TabStripEntered)

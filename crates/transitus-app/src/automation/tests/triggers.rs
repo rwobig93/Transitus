@@ -31,6 +31,19 @@ impl Clock {
         }
     }
 
+    /// Eight in the morning of today, so a test that moves the clock by hours stays on one day.
+    fn morning() -> Self {
+        let eight = Local::now()
+            .date_naive()
+            .and_hms_opt(8, 0, 0)
+            .and_then(|at| at.and_local_timezone(Local).earliest())
+            .expect("eight in the morning exists");
+        Self {
+            monotonic: Instant::now(),
+            local: eight,
+        }
+    }
+
     fn after(self, by: Duration) -> Self {
         Self {
             monotonic: self.monotonic + by,
@@ -66,7 +79,7 @@ async fn the_first_unlock_of_a_day_runs_a_bound_script_once_and_the_next_day_aga
     let (mut rig, slot, mut asked) = rig_with_vault(dir.path(), true);
     write_bound_login(&rig);
     rig.with_triggers(&["login.lua"], TriggerKind::FirstUnlockOfDay);
-    let morning = Clock::start();
+    let morning = Clock::morning();
 
     unlock(&slot);
     rig.happens(TriggerEvent::VaultUnlocked, morning);

@@ -43,6 +43,8 @@ What a tab shows is chosen per session or in a protocol profile, and is applied 
 
 A tab in the background that rings the terminal bell shows a leading `!`. It goes away when you switch to the tab. There is no sound. A tab that is a target of [multi-session send](broadcast.md) shows a `»` after its title
 
+When two or more open tabs, in any window, show the same session, each shows a small number before its close button, such as `2` for the second of three. A tab keeps its number while it is open and a number freed by a closed tab goes to the next tab opened. Hover over the number or the tab to read it as `2 of 3`. A session's file manager tabs are numbered apart from its other tabs, and a tab that is alone shows no number
+
 Each session tab shows the state of its session as a colored stripe on its left edge, a thin border of the same color and a mark before its title, so the state reads without color too. Hover over the mark to read the state. When several apply, the first one in this table wins
 
 | State | Stripe | Mark |

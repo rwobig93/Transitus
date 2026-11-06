@@ -16,6 +16,7 @@ use transitus_core::model::SessionAccent;
 
 use super::Message;
 use super::content::{Tab, TabId};
+use super::tab_index::TabNumber;
 use super::tab_menu::TabMenu;
 use super::tab_scroll::{CLOSE_WIDTH, TabScroll, inset};
 use crate::strings;
@@ -469,6 +470,9 @@ pub fn tab_bar<'a>(pane: Pane, tile: &'a Tile, ctx: &BarContext<'a>) -> Element<
                 strings::TAB_BROADCAST_HINT,
             ));
         }
+        if let Some(number) = tab.number() {
+            face = face.push(number_badge(number));
+        }
         let stripe = container(Space::new())
             .width(STATUS_STRIPE_WIDTH)
             .height(Length::Fill)
@@ -541,6 +545,28 @@ fn indicator<'a>(glyph: &'a str, hint: &'a str) -> Element<'a, Message> {
     tip(named, tip_label(hint), tooltip::Position::Bottom)
 }
 
+/// The number of a tab among the open tabs of its session: a compact pill that keeps its width
+/// beside the clipped title and is named "2 of 3" to widget operations and by a tip.
+fn number_badge<'a>(number: TabNumber) -> Element<'a, Message> {
+    let name = strings::tab_number_tip(number.number, number.of);
+    let pill = container(
+        text(number.number.to_string())
+            .size(TAB_TEXT_SIZE - 2.0)
+            .wrapping(text::Wrapping::None),
+    )
+    .padding([0, 5])
+    .style(style::chip);
+    let named = annotate(
+        pill,
+        ControlName {
+            glyph: number.number.to_string(),
+            name: name.clone(),
+            labelled: false,
+        },
+    );
+    tip(named, tip_label(name), tooltip::Position::Bottom)
+}
+
 fn tip_label<'a>(content: impl IntoFragment<'a>) -> Element<'a, Message> {
     container(text(content).size(12))
         .padding(4)
@@ -577,6 +603,13 @@ fn label_tip(tab: &Tab) -> String {
         Some(host) => strings::tab_host_title_tip(parts.main, host),
         None if parts.main != tab.title() => strings::tab_label_tip(tab.title(), parts.main),
         None => tab.title().to_owned(),
+    };
+    let text = match tab.number() {
+        Some(number) => format!(
+            "{text} ({})",
+            strings::tab_number_tip(number.number, number.of)
+        ),
+        None => text,
     };
     match tab.accent() {
         Some(accent) => format!("{text}\n{}", strings::session_accent_tip(accent)),
@@ -889,6 +922,71 @@ mod tests {
         assert_eq!(closes, 40);
         assert_eq!(names.len(), 41, "and the new tab button");
         assert!(cues.is_empty(), "no tab is underlined or marked: {cues:?}");
+    }
+
+    fn session_tab(tracker: &LiveTracker, title: &str, session: &str) -> Tab {
+        Tab::new(
+            tracker,
+            title,
+            Some(session.to_owned()),
+            Content::Placeholder { kind: "x".into() },
+        )
+    }
+
+    fn badge_names(tile: &Tile) -> Vec<String> {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::named_button::ControlName;
+
+        let (pane, _) = tile_ids();
+        collect::<ControlName, Message>(bar_of(pane, tile))
+            .into_iter()
+            .map(|name| name.name)
+            .filter(|name| name.contains(" of "))
+            .collect()
+    }
+
+    #[test]
+    fn two_tabs_of_one_session_show_their_number_and_a_lone_tab_shows_none() {
+        let tracker = LiveTracker::default();
+        let mut tile = Tile::new();
+        tile.push(session_tab(&tracker, "a", "s"));
+        tile.push(session_tab(&tracker, "b", "other"));
+        assert!(badge_names(&tile).is_empty());
+
+        tile.push(session_tab(&tracker, "c", "s"));
+
+        assert_eq!(badge_names(&tile), ["1 of 2", "2 of 2"]);
+        assert!(label_tip(&tile.tabs()[2]).contains("2 of 2"));
+    }
+
+    #[test]
+    fn a_crowded_bar_keeps_the_number_of_every_duplicate_tab() {
+        let tracker = LiveTracker::default();
+        let mut tile = Tile::new();
+        for n in 0..40 {
+            tile.push(session_tab(&tracker, &format!("a long tab title {n}"), "s"));
+        }
+
+        let names = badge_names(&tile);
+
+        assert_eq!(names.len(), 40);
+        assert_eq!(names[39], "40 of 40");
+    }
+
+    #[test]
+    fn closing_a_duplicate_keeps_the_other_numbers_and_the_next_tab_takes_the_free_one() {
+        let tracker = LiveTracker::default();
+        let mut tile = Tile::new();
+        for title in ["a", "b", "c"] {
+            tile.push(session_tab(&tracker, title, "s"));
+        }
+        let first = id_of(&tile, 0);
+
+        tile.remove(first);
+        assert_eq!(badge_names(&tile), ["2 of 2", "3 of 2"]);
+
+        tile.push(session_tab(&tracker, "d", "s"));
+        assert_eq!(badge_names(&tile), ["2 of 3", "3 of 3", "1 of 3"]);
     }
 
     #[test]

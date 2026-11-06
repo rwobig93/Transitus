@@ -2068,6 +2068,11 @@ pub fn tab_label_tip(name: &str, label: &str) -> String {
     format!("{name} - {label}")
 }
 
+/// Which of several open tabs of one session a tab is, as its tip and accessible name.
+pub fn tab_number_tip(number: u32, of: usize) -> String {
+    format!("{number} of {of}")
+}
+
 // State cues that do not depend on color (12-52)
 /// Leading text of the selected tab, profile entry or script run, and of the focused tile.
 pub const SELECTED_MARKER: &str = "> ";

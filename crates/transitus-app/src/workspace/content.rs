@@ -20,6 +20,7 @@ use transitus_core::model::SessionAccent;
 use transitus_core::tab_title::{Placeholder, TabLabel, TabTitle, TitleContext};
 
 use super::Message;
+use super::tab_index::{IndexSlot, TabIndex, TabNumber};
 use super::tab_menu::TabAction;
 use crate::files::FilesTab;
 use crate::strings;
@@ -300,18 +301,21 @@ impl std::fmt::Debug for ChromeMessage {
 /// proves nothing kept a tab (and so its content, GPU state and scrollback) alive. Session
 /// integrations can take guards too ([`guard`](Self::guard)) to count their own resources.
 #[derive(Clone, Debug, Default)]
-pub struct LiveTracker(Arc<AtomicUsize>);
+pub struct LiveTracker {
+    live: Arc<AtomicUsize>,
+    index: TabIndex,
+}
 
 impl LiveTracker {
     /// How many guards are alive.
     pub fn live(&self) -> usize {
-        self.0.load(Ordering::Acquire)
+        self.live.load(Ordering::Acquire)
     }
 
     /// A guard that counts as one live instance until dropped.
     pub fn guard(&self) -> LiveGuard {
-        self.0.fetch_add(1, Ordering::AcqRel);
-        LiveGuard(Arc::clone(&self.0))
+        self.live.fetch_add(1, Ordering::AcqRel);
+        LiveGuard(Arc::clone(&self.live))
     }
 }
 
@@ -404,6 +408,8 @@ pub struct Tab {
     hold: Option<ScriptHold>,
     /// The workspace suspended the remote display because the tab is held.
     hold_suspended: bool,
+    /// The tab's number among the open tabs of its session.
+    slot: Option<IndexSlot>,
     _live: LiveGuard,
 }
 
@@ -415,6 +421,9 @@ impl Tab {
         session: Option<String>,
         content: Content,
     ) -> Self {
+        let slot = tracker
+            .index
+            .claim(session.as_deref(), content.kind() == KIND_FILES);
         Self {
             id: TabId::next(),
             title: sanitize_text(&title.into(), MAX_TITLE_CHARS),
@@ -433,6 +442,7 @@ impl Tab {
             overlay: None,
             hold: None,
             hold_suspended: false,
+            slot,
             _live: tracker.guard(),
         }
     }
@@ -628,6 +638,11 @@ impl Tab {
     /// The session key this tab is bound to (opaque to the workspace), if any.
     pub fn session(&self) -> Option<&str> {
         self.session.as_deref()
+    }
+
+    /// Which of several open tabs of its session this is; `None` while it is the only one.
+    pub fn number(&self) -> Option<TabNumber> {
+        self.slot.as_ref()?.badge()
     }
 
     /// The monitors the tab was split over, as saved with the layout; empty when not split.

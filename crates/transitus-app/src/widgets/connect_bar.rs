@@ -482,7 +482,7 @@ impl ConnectBar {
             named(
                 pick,
                 &strings::connect_match_name(
-                    info.protocol,
+                    strings::protocol_tag_spoken(info.protocol),
                     info.parent.as_deref(),
                     &info.name,
                     &info.host,

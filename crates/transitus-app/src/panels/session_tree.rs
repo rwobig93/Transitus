@@ -2010,7 +2010,7 @@ impl SessionTree {
                 Some(session) => widget::Row::new()
                     .extend(session.accent.map(|accent| accent_dot(accent, selected)))
                     .push(
-                        ProtocolTag::new(strings::protocol_label(&session.protocol))
+                        ProtocolTag::new(strings::protocol_tag(&session.protocol))
                             .selected(selected)
                             .view(),
                     )
@@ -2543,7 +2543,7 @@ mod tests {
             RowTip::of(&shell).lines().collect::<Vec<_>>(),
             ["here (localhost)"]
         );
-        assert_eq!(strings::protocol_label(&shell.protocol), "Local shell");
+        assert_eq!(strings::protocol_tag(&shell.protocol), "SHELL");
     }
 
     #[test]

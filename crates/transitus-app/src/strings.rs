@@ -1686,8 +1686,26 @@ pub fn move_subject(name: Option<&str>, count: usize) -> String {
     }
 }
 
-pub fn protocol_label(protocol: &ProtocolConfig) -> &'static str {
-    protocol.kind_label()
+/// The short tag the Sessions panel and the connect bar show before a session: the protocol
+/// name, abbreviated where it is long. An FTP session that uses TLS is `FTPS`.
+pub fn protocol_tag(protocol: &ProtocolConfig) -> &'static str {
+    match protocol {
+        ProtocolConfig::Telnet(_) => "TELNT",
+        ProtocolConfig::Serial(_) => "SERL",
+        ProtocolConfig::LocalShell(_) => "SHELL",
+        other => other.kind_label(),
+    }
+}
+
+/// What a screen reader says for a [`protocol_tag`]: the tag itself, except where it is an
+/// abbreviation.
+pub fn protocol_tag_spoken(tag: &str) -> &str {
+    match tag {
+        "TELNT" => "Telnet",
+        "SERL" => "Serial",
+        "SHELL" => "Local shell",
+        other => other,
+    }
 }
 
 pub const fn move_error(error: MoveError) -> &'static str {
@@ -7766,6 +7784,54 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn the_protocol_tag_abbreviates_telnet_serial_and_the_local_shell_only() {
+        use crate::panels::session_tree::test_support::root_session;
+        use transitus_core::model::{
+            DataBits, FlowControl, Parity, SerialSessionConfig, StopBits, TelnetSessionConfig,
+        };
+
+        let ssh = root_session("a", "h", &[]).protocol;
+        let ProtocolConfig::Ssh(config) = ssh.clone() else {
+            panic!("the helper makes SSH sessions");
+        };
+        let telnet = ProtocolConfig::Telnet(TelnetSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
+            host: "h".to_owned(),
+            port: Some(23),
+            terminal_type: None,
+            credential: None,
+            proxy: None,
+            allow_cleartext_credential: None,
+        });
+        let serial = ProtocolConfig::Serial(SerialSessionConfig {
+            port: "/dev/ttyS0".to_owned(),
+            baud_rate: Some(9600),
+            data_bits: Some(DataBits::Eight),
+            parity: Some(Parity::None),
+            stop_bits: Some(StopBits::One),
+            flow_control: Some(FlowControl::None),
+            credential: None,
+        });
+        let shell = ProtocolConfig::LocalShell(Default::default());
+
+        assert_eq!(protocol_tag(&ssh), "SSH");
+        assert_eq!(protocol_tag(&ProtocolConfig::Sftp(config.clone())), "SFTP");
+        assert_eq!(protocol_tag(&ProtocolConfig::Scp(config)), "SCP");
+        assert_eq!(protocol_tag(&telnet), "TELNT");
+        assert_eq!(protocol_tag(&serial), "SERL");
+        assert_eq!(protocol_tag(&shell), "SHELL");
+        // The prose label other messages use is unchanged.
+        assert_eq!(telnet.kind_label(), "Telnet");
+        assert_eq!(serial.kind_label(), "Serial");
+        assert_eq!(shell.kind_label(), "Local shell");
+        for protocol in [&ssh, &telnet, &serial, &shell] {
+            let spoken = protocol_tag_spoken(protocol_tag(protocol));
+            assert_eq!(spoken, protocol.kind_label());
+        }
+    }
 
     #[test]
     fn the_elapsed_time_of_a_run_reads_as_minutes_and_seconds_then_hours() {

@@ -514,7 +514,7 @@ impl TreeModel {
             id: session.id,
             name: session.name.clone(),
             host: host_of(session).to_owned(),
-            protocol: strings::protocol_label(&session.protocol),
+            protocol: strings::protocol_tag(&session.protocol),
             parent,
         }
     }
@@ -2219,7 +2219,7 @@ mod tests {
         let of = |id: SessionId| matches.iter().find(|m| m.id == id).expect("a match");
 
         assert_eq!(of(f.web.id).protocol, "SSH");
-        assert_eq!(of(shell.id).protocol, "Local shell");
+        assert_eq!(of(shell.id).protocol, "SHELL");
         assert_eq!(of(f.web.id).parent.as_deref(), Some("Cloud"));
         assert_eq!(of(top.id).parent, None, "the top level");
         assert_eq!(of(stray.id).parent, None, "a folder that is gone");

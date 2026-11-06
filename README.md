@@ -11,6 +11,8 @@ See [Known limits](docs/README.md#known-limits) for what is missing
 
 ## What you can do
 
+See the [screenshots](docs/user/screenshots.md) for the app running
+
 - **Connect to anything:** SSH, Telnet, serial, RDP, VNC and a local shell - see [Sessions](docs/user/sessions.md) and [Remote desktop](docs/user/remote-desktop.md)
 - **Open connections fast:** press Alt+R for the [connect bar](docs/user/sessions.md#connect-bar) and type a saved name or `user@host:port`
 - **Organise:** nested [folders](docs/user/folders.md), [protocol profiles](docs/user/profiles.md#protocol-profiles) and [tabs and tiles](docs/user/tiling.md)

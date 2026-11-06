@@ -16,6 +16,7 @@ Start with the [Quickstart](user/quickstart.md) for your first connection, then 
 | [Terminal behaviour](user/terminal-behaviour.md) | Keys and clipboard, scrollback, blinking text, logging and tab text |
 | [Remote desktop](user/remote-desktop.md) | RDP and VNC security, clipboard, shared folder, monitors |
 | [Folders and the session tree](user/folders.md) | Organise, search, move and quick connect |
+| [Screenshots](user/screenshots.md) | The main window, settings, credentials and update window in pictures |
 
 ### Customise
 

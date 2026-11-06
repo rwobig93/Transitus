@@ -7208,12 +7208,13 @@ mod tests {
     }
 
     /// Per caption button (minimize, maximize, close), the pixels in its face that differ from
-    /// the bar's background in `window` rendered on the software renderer.
+    /// the bar's background in `window` rendered at rest on the software renderer.
     fn caption_ink(app: &App, window: window::Id, size: iced::Size<u32>) -> [usize; 3] {
-        use crate::panels::row_cues::paint::render;
+        use crate::panels::row_cues::paint::render_settled;
 
         let theme = app.theme(window);
-        let image = render(app.view(window), &theme, size, theme.palette().background);
+        let background = theme.palette().background;
+        let image = render_settled(app.view(window), &theme, size, background, None);
         let right = size.width - crate::style::BORDER.ceil() as u32;
         let background = image.rgb(right - 120, 12);
         let mut ink = [0; 3];
@@ -9781,6 +9782,46 @@ mod tests {
         close_window(&mut app, window);
         assert!(theme_editor_windows(&app).is_empty());
         assert!(!app.theme_editors.is_open(), "the unsaved theme is gone");
+    }
+
+    #[test]
+    fn the_theme_editor_window_draws_its_caption_buttons_as_the_settings_window_does() {
+        use crate::panels::row_cues::paint;
+        use iced::{Point, Size};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = app.update(Message::OpenSettings);
+        let _ = app.update(settings_message(settings_screen::Message::NewCustomTheme));
+        let editor = theme_editor_windows(&app)[0];
+        let settings = app
+            .windows
+            .registry()
+            .ids_with_role(WindowRole::Settings)
+            .next()
+            .expect("the settings window");
+        assert!(
+            app.windows.title_bar(editor).is_some(),
+            "the app draws the bar"
+        );
+
+        let size = Size::new(1000, 800);
+        let buttons = |window, pointer| {
+            let theme = app.theme(window);
+            let background = theme.palette().background;
+            let image = &paint::render_settled(app.view(window), &theme, size, background, pointer);
+            (0..title_bar::SLIM_HEIGHT as u32)
+                .flat_map(|y| (size.width - 120..size.width).map(move |x| image.rgb(x, y)))
+                .collect::<Vec<_>>()
+        };
+        let on_close = Point::new(size.width as f32 - 20.0, title_bar::SLIM_HEIGHT / 2.0);
+        for pointer in [None, Some(on_close)] {
+            assert_eq!(
+                buttons(editor, pointer),
+                buttons(settings, pointer),
+                "{pointer:?}"
+            );
+        }
     }
 
     #[test]

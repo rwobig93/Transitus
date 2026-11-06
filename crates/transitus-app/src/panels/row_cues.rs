@@ -171,7 +171,7 @@ pub fn window_drop_cue<'a, Message: 'a>(
 #[cfg(test)]
 pub(crate) mod paint {
     use iced::advanced::renderer::Headless;
-    use iced::{Color, Element, Pixels, Size, Theme, mouse};
+    use iced::{Color, Element, Pixels, Rectangle, Size, Theme, mouse};
     use iced_runtime::user_interface::{Cache, UserInterface};
 
     /// The scale at which text tests render, so a glyph stroke covers whole pixels.
@@ -343,6 +343,91 @@ pub(crate) mod paint {
         background: Color,
         pointer: Option<iced::Point>,
     ) -> Image {
+        let physical = Size::new(
+            (size.width as f32 * scale) as u32,
+            (size.height as f32 * scale) as u32,
+        );
+        let rgba = drawn(view, theme, size, pointer, false, |renderer| {
+            renderer.screenshot(physical, scale, background)
+        });
+        Image {
+            width: physical.width,
+            rgba,
+        }
+    }
+
+    /// [`render_with_pointer`] at one pixel per logical pixel after the update the runtime runs
+    /// before it draws a frame: iced's `button` takes its status from that `RedrawRequested` and
+    /// draws as disabled until it has had one, so this is how a window looks at rest or hovered.
+    pub fn render_settled<'a, M: 'a>(
+        view: Element<'a, M, Theme, iced::Renderer>,
+        theme: &Theme,
+        size: Size<u32>,
+        background: Color,
+        pointer: Option<iced::Point>,
+    ) -> Image {
+        let rgba = drawn(view, theme, size, pointer, true, |renderer| {
+            renderer.screenshot(size, 1.0, background)
+        });
+        Image {
+            width: size.width,
+            rgba,
+        }
+    }
+
+    /// What one layer of a drawn view holds, in the order the renderer draws the layers.
+    #[derive(Clone, Debug)]
+    pub struct LayerContent {
+        pub bounds: Rectangle,
+        pub quads: usize,
+        pub meshes: usize,
+        pub images: usize,
+        /// The visible bounds of each text.
+        pub text: Vec<Rectangle>,
+    }
+
+    /// The layers of `view` drawn as [`render_settled`] draws it, before any merging.
+    pub fn layers_settled<'a, M: 'a>(
+        view: Element<'a, M, Theme, iced::Renderer>,
+        theme: &Theme,
+        size: Size<u32>,
+        pointer: Option<iced::Point>,
+    ) -> Vec<LayerContent> {
+        drawn(view, theme, size, pointer, true, |renderer| {
+            let iced::Renderer::Secondary(software) = renderer else {
+                unreachable!("the test renderer is the software one");
+            };
+            software
+                .layers()
+                .iter()
+                .map(|layer| LayerContent {
+                    bounds: layer.bounds,
+                    quads: layer.quads.len(),
+                    meshes: layer.primitives.len(),
+                    images: layer.images.len(),
+                    text: layer
+                        .text
+                        .iter()
+                        .flat_map(|item| item.as_slice())
+                        .filter_map(iced::advanced::graphics::text::Text::visible_bounds)
+                        .collect(),
+                })
+                .collect()
+        })
+    }
+
+    /// `view` laid out at `size` and drawn on the software renderer, with the pointer at
+    /// `pointer`, then handed to `inspect`; `settled` runs the `RedrawRequested` update the
+    /// runtime runs before a frame. The drawn text only holds weak references to the
+    /// paragraphs in the widget tree, so `inspect` runs while the tree is still alive.
+    fn drawn<'a, M: 'a, T>(
+        view: Element<'a, M, Theme, iced::Renderer>,
+        theme: &Theme,
+        size: Size<u32>,
+        pointer: Option<iced::Point>,
+        settled: bool,
+        inspect: impl FnOnce(&mut iced::Renderer) -> T,
+    ) -> T {
         let mut renderer = software_renderer();
         let mut ui = UserInterface::build(
             view,
@@ -355,9 +440,17 @@ pub(crate) mod paint {
             .map(|position| iced::Event::Mouse(mouse::Event::CursorMoved { position }))
             .into_iter()
             .collect();
+        let frame: Vec<_> = settled
+            .then(|| {
+                iced::Event::Window(iced::window::Event::RedrawRequested(
+                    std::time::Instant::now(),
+                ))
+            })
+            .into_iter()
+            .collect();
         // The runtime lays overlays out in an update and draws only those, so run one first
         // (two with a pointer: the first opens the tip, the second lays it out).
-        for events in [&moved[..], &[]] {
+        for events in [&moved[..], &frame[..]] {
             ui.update(
                 events,
                 cursor,
@@ -374,15 +467,9 @@ pub(crate) mod paint {
             },
             cursor,
         );
-        let physical = Size::new(
-            (size.width as f32 * scale) as u32,
-            (size.height as f32 * scale) as u32,
-        );
-        let rgba = renderer.screenshot(physical, scale, background);
-        Image {
-            width: physical.width,
-            rgba,
-        }
+        let inspected = inspect(&mut renderer);
+        drop(ui);
+        inspected
     }
 }
 

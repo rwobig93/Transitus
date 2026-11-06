@@ -553,40 +553,214 @@ fn only_an_edited_editor_counts_as_holding_unsaved_changes() {
     assert_eq!(editors.dirty_count(), 0, "typed back to where it started");
 }
 
-/// The pixels of the caption buttons in a window whose body is `body`.
-fn caption_pixels(body: Element<'_, crate::title_bar::Message>) -> Vec<[u8; 3]> {
-    use crate::child_window::ChildWindows;
-    use crate::panels::row_cues::paint;
-    use crate::title_bar::{SLIM_HEIGHT, TitleBar};
+mod caption {
+    use iced::advanced::graphics::layer::{Layer, Stack};
+    use iced::{Color, Point, Rectangle, Size};
 
-    let theme = ThemeCatalog::builtin().themes()[0].iced();
-    let size = iced::Size::new(900, 700);
-    let view = TitleBar::new(false, false).frame(
-        ChildWindows::frame(TitleBar::slim(String::new()), body),
-        SLIM_HEIGHT,
-        std::convert::identity,
-    );
-    let image = paint::render(view, &theme, size, theme.palette().background);
-    let mut pixels = Vec::new();
-    for y in 0..SLIM_HEIGHT as u32 {
-        for x in size.width - 120..size.width {
-            pixels.push(image.rgb(x, y));
+    use super::*;
+    use crate::child_window::ChildWindows;
+    use crate::panels::row_cues::paint::{self, LayerContent};
+    use crate::title_bar::{self, SLIM_HEIGHT, TitleBar};
+
+    const SIZE: Size<u32> = Size::new(900, 700);
+    /// The width of the minimize, maximize and close buttons together.
+    const BUTTONS_WIDTH: f32 = 120.0;
+
+    /// Where the buttons are, at the right end of the bar.
+    fn buttons() -> Rectangle {
+        Rectangle::new(
+            Point::new(SIZE.width as f32 - BUTTONS_WIDTH, 0.0),
+            Size::new(BUTTONS_WIDTH, SLIM_HEIGHT),
+        )
+    }
+
+    /// The pointer on the close button.
+    fn on_close() -> Point {
+        Point::new(SIZE.width as f32 - BUTTONS_WIDTH / 6.0, SLIM_HEIGHT / 2.0)
+    }
+
+    fn theme() -> iced::Theme {
+        ThemeCatalog::builtin().themes()[0].iced()
+    }
+
+    /// A child window around `body`, framed as the app frames the theme editor's window.
+    fn window(body: Element<'_, title_bar::Message>) -> Element<'_, title_bar::Message> {
+        TitleBar::new(false, false).drag_on_top(true).frame(
+            ChildWindows::frame(TitleBar::slim(String::new()), body),
+            SLIM_HEIGHT,
+            std::convert::identity,
+        )
+    }
+
+    fn editor_window(editors: &ThemeEditors) -> Element<'_, title_bar::Message> {
+        window(
+            editors
+                .view()
+                .expect("the editor")
+                .map(|_| title_bar::Message::Close),
+        )
+    }
+
+    /// The pixels of the buttons with the pointer at `pointer`.
+    fn button_pixels(
+        view: Element<'_, title_bar::Message>,
+        pointer: Option<Point>,
+    ) -> Vec<[u8; 3]> {
+        let theme = theme();
+        let image = paint::render_settled(view, &theme, SIZE, theme.palette().background, pointer);
+        let area = buttons();
+        let mut pixels = Vec::new();
+        for y in area.y as u32..(area.y + area.height) as u32 {
+            for x in area.x as u32..(area.x + area.width) as u32 {
+                pixels.push(image.rgb(x, y));
+            }
+        }
+        pixels
+    }
+
+    #[test]
+    fn the_buttons_are_drawn_at_rest_and_hovered_as_in_an_empty_window() {
+        let editors = open(new_theme());
+        let bar = crate::theme::Derived::panel_fill(&theme());
+        for pointer in [None, Some(on_close())] {
+            let empty = button_pixels(window(iced::widget::space().into()), pointer);
+            // At rest the buttons have no fill, so anything standing out from the bar is a glyph.
+            let glyph = empty
+                .iter()
+                .map(|&[r, g, b]| Color::from_rgb8(r, g, b).relative_contrast(bar))
+                .fold(1.0, f32::max);
+            assert!(glyph >= 3.0, "{pointer:?}: the glyphs stand out ({glyph})");
+            assert_eq!(
+                button_pixels(editor_window(&editors), pointer),
+                empty,
+                "{pointer:?}: the editor's body changes nothing in the buttons"
+            );
         }
     }
-    pixels
-}
 
-#[test]
-fn the_caption_buttons_are_drawn_over_the_editors_themed_sample() {
-    let editors = open(new_theme());
-    let editor = editors
-        .view()
-        .expect("the editor")
-        .map(|_| crate::title_bar::Message::Close);
-    let alone = caption_pixels(iced::widget::space().into());
-    assert!(
-        alone.iter().any(|pixel| *pixel != alone[0]),
-        "the buttons draw nothing at all"
-    );
-    assert_eq!(caption_pixels(editor), alone);
+    /// One layer as the wgpu renderer orders what it draws in it: quads, meshes, shader
+    /// primitives, images, then text. Merging follows the renderer's: the merged layer's
+    /// content moves into the one below.
+    #[derive(Clone, Copy, Debug)]
+    struct Levels {
+        bounds: Rectangle,
+        used: [bool; 5],
+        holds_buttons: bool,
+    }
+
+    impl Default for Levels {
+        fn default() -> Self {
+            Self {
+                bounds: Rectangle::INFINITE,
+                used: [false; 5],
+                holds_buttons: false,
+            }
+        }
+    }
+
+    impl Layer for Levels {
+        fn with_bounds(bounds: Rectangle) -> Self {
+            Self {
+                bounds,
+                ..Self::default()
+            }
+        }
+
+        fn bounds(&self) -> Rectangle {
+            self.bounds
+        }
+
+        fn flush(&mut self) {}
+
+        fn resize(&mut self, bounds: Rectangle) {
+            self.bounds = bounds;
+        }
+
+        fn reset(&mut self) {
+            *self = Self::default();
+        }
+
+        fn start(&self) -> usize {
+            self.used
+                .iter()
+                .position(|used| *used)
+                .map_or(usize::MAX, |level| level + 1)
+        }
+
+        fn end(&self) -> usize {
+            self.used
+                .iter()
+                .rposition(|used| *used)
+                .map_or(0, |level| level + 1)
+        }
+
+        fn merge(&mut self, layer: &mut Self) {
+            for (used, theirs) in self.used.iter_mut().zip(layer.used) {
+                *used |= theirs;
+            }
+            self.holds_buttons |= layer.holds_buttons;
+            layer.used = [false; 5];
+            layer.holds_buttons = false;
+        }
+    }
+
+    impl Levels {
+        fn of(content: &LayerContent) -> Self {
+            let area = buttons();
+            Self {
+                bounds: content.bounds,
+                used: [
+                    content.quads > 0,
+                    content.meshes > 0,
+                    false,
+                    content.images > 0,
+                    !content.text.is_empty(),
+                ],
+                holds_buttons: content.text.iter().any(|text| text.intersects(&area)),
+            }
+        }
+
+        fn is_empty(&self) -> bool {
+            self.end() == 0
+        }
+    }
+
+    /// The layers of `content` after the renderer's merge (`iced_graphics` `Stack::merge`).
+    fn merged(content: &[LayerContent]) -> Vec<Levels> {
+        let mut stack = Stack::<Levels>::new();
+        stack.reset(content[0].bounds);
+        for (index, layer) in content.iter().enumerate() {
+            if index > 0 {
+                stack.push_clip(layer.bounds);
+            }
+            *stack.current_mut().0 = Levels::of(layer);
+            if index > 0 {
+                stack.pop_clip();
+            }
+        }
+        stack.merge();
+        stack.iter().copied().collect()
+    }
+
+    #[test]
+    fn the_button_glyphs_stay_in_the_topmost_layer_after_merging() {
+        let editors = open(new_theme());
+        for pointer in [None, Some(on_close())] {
+            let content = paint::layers_settled(editor_window(&editors), &theme(), SIZE, pointer);
+            let layers = merged(&content);
+            let holder = layers
+                .iter()
+                .rposition(|layer| layer.holds_buttons)
+                .expect("a layer holds the button glyphs");
+            let area = buttons();
+            let over: Vec<_> = layers[holder + 1..]
+                .iter()
+                .filter(|layer| !layer.is_empty() && layer.bounds.intersects(&area))
+                .collect();
+            assert!(
+                over.is_empty(),
+                "{pointer:?}: drawn over the buttons: {over:?}"
+            );
+        }
+    }
 }

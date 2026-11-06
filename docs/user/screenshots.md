@@ -32,13 +32,13 @@ A color on a session shows as a bar along the top edge of its tab and a dot in t
 
 The properties window of an SSH session. See [Sessions](sessions.md)
 
-![The properties window of an SSH session with the General and SSH tabs, showing name, folder, host, port and credential](../assets/screenshots/session-properties.png)
+![The properties window of an SSH session with a Search fields box above the General, SSH and Tags tabs, showing name, description, color, folder, protocol, host, port and credential](../assets/screenshots/session-properties.png)
 
 ## Settings
 
 The settings window on Appearance. See [Settings and data folders](settings.md)
 
-![The settings window on Appearance: the alphabetical section list on the left and, under the Appearance section header, the theme, window mode, title bar, tooltip delay and connect bar shortcut settings on the right](../assets/screenshots/settings.png)
+![The settings window on Appearance: the alphabetical section list on the left and, under the Appearance section header, the theme, window mode, title bar, tooltip delay and connect bar shortcut and Graphics Backend settings on the right and a Search settings box above the section list](../assets/screenshots/settings.png)
 
 ## Theme editor
 
@@ -50,7 +50,13 @@ The custom theme editor with a live preview. See [Settings and data folders](set
 
 The credentials manager of the vault. See [Credential vault](vault.md)
 
-![The credentials manager listing three credentials by name and user, with New, Edit, Rename, Delete, Lock vault and Close buttons and, under them, the Unattended unlock status row reading Off with the command that turns it on](../assets/screenshots/credentials.png)
+![The credentials manager listing three credentials by name and user, under the Credentials and Script secrets tabs, with New, Edit, Rename, Delete, Lock vault and Close buttons and, under them, the Unattended unlock status row reading Off with the command that turns it on and the Change master password and Rotate data key buttons](../assets/screenshots/credentials.png)
+
+## Script secrets
+
+The Script secrets tab of the credentials manager. See [Credential vault](vault.md#script-secrets)
+
+![The Script secrets tab of the credentials manager listing three script secrets by name with the number of scripts each allows, one reading no scripts allowed](../assets/screenshots/script-secrets.png)
 
 ## Send to sessions
 

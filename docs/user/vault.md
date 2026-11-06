@@ -59,11 +59,13 @@ A [button bar](button-bars.md) button can type a Password entry's password and, 
 
 **Show** displays typed passwords and passphrases for 20 seconds. Escape leaves a form, asking first if you typed something. A save that fails changes nothing and keeps what you typed, and the vault locking closes the manager window and discards what was typed
 
-![The credentials manager listing three credentials by name and user, with New, Edit, Rename, Delete, Lock vault and Close buttons and, under them, the Unattended unlock status row reading Off with the command that turns it on](../assets/screenshots/credentials.png)
+![The credentials manager listing three credentials by name and user, under the Credentials and Script secrets tabs, with New, Edit, Rename, Delete, Lock vault and Close buttons and, under them, the Unattended unlock status row reading Off with the command that turns it on and the Change master password and Rotate data key buttons](../assets/screenshots/credentials.png)
 
 ## Script secrets
 
 A [script secret](scripting.md#script-secrets) is a named value, such as the API token of an inventory system, that scripts read with `secrets.get`. It is kept in the vault apart from the credentials: the **Credentials** tab and the session dialog's **Credential** list never show one, and no session can sign in with one. Open the **Script secrets** tab of the credential manager (the vault must be unlocked, so the manager asks you to unlock it first). The list shows each secret by its name with how many scripts it allows, `no scripts allowed` standing out because no script can read such a secret. A note under the list says that a script reads a secret only when its manifest lists the secret's name and the script is on the secret's allowed list
+
+![The Script secrets tab listing three script secrets by name with the number of scripts each allows, one reading no scripts allowed](../assets/screenshots/script-secrets.png)
 
 | Action | What it does |
 | --- | --- |

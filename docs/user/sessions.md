@@ -47,7 +47,7 @@ A new tab shows the same bar inside its tile, see [Tabs and tiles](tiling.md#tab
 
 Choose **New session** in the Sessions panel (or **New session here...** in a folder's menu), or **Properties...** in a session's menu. The session's properties open in a window of their own, with a **General** tab, one tab for the session's protocol (local shells have none) and a **Tags** tab. Fields that fail validation are marked, and **Save** is refused until they are fixed
 
-![The properties window of an SSH session with the General and SSH tabs, showing name, folder, host, port and credential](../assets/screenshots/session-properties.png)
+![The properties window of an SSH session with a Search fields box above the General, SSH and Tags tabs, showing name, description, color, folder, protocol, host, port and credential](../assets/screenshots/session-properties.png)
 
 - The rest of Transitus keeps working while the window is open, and you can have several open at once
 - Each saved session has one properties window: choosing **Properties...** again brings it to the front. Every **New session** opens a new window

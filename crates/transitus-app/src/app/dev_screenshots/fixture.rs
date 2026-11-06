@@ -6,8 +6,9 @@ use std::path::Path;
 
 use transitus_core::logging::{AdapterSummary, Secret};
 use transitus_core::model::{
-    Folder, FolderId, ProtocolConfig, RdpSessionConfig, Session, SessionAccent, SessionId,
-    SshAuthMethod, SshSessionConfig, TelnetSessionConfig, TerminalSettings, VncSessionConfig,
+    Folder, FolderId, ProtocolConfig, RdpSessionConfig, ScriptIdentity, ScriptSecretName, Session,
+    SessionAccent, SessionId, SshAuthMethod, SshSessionConfig, TelnetSessionConfig,
+    TerminalSettings, VncSessionConfig,
 };
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{self, UserSettings};
@@ -327,6 +328,38 @@ const CREDENTIALS: [(&str, &str); 3] = [
     ("Windows desktop", "labuser"),
 ];
 
+/// The script secrets of the fake vault: name and the scripts each allows; the last allows none.
+const SCRIPT_SECRETS: [(&str, &[&str]); 3] = [
+    ("netbox", &["network/netbox_sync.py"]),
+    (
+        "nautobot",
+        &["network/nautobot_sync.py", "builtin:sysadmin/disk.lua"],
+    ),
+    ("monitoring-token", &[]),
+];
+
+/// Stores the fake script secrets unless the vault already holds some.
+fn seed_script_secrets(vault: &mut Vault) -> Result<(), String> {
+    if !vault
+        .script_secret_names()
+        .map_err(|err| err.to_string())?
+        .is_empty()
+    {
+        return Ok(());
+    }
+    for (name, scripts) in SCRIPT_SECRETS {
+        let name = ScriptSecretName::parse(name).map_err(|err| err.to_string())?;
+        let allowed = scripts
+            .iter()
+            .map(|script| ScriptIdentity::parse(script).map_err(|err| err.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        vault
+            .save_script_secret(&name, Some(Secret::new("placeholder".to_owned())), allowed)
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
 /// Creates the fake vault in `dir` (or opens the one a former run left there), unlocked.
 pub fn vault(dir: &Path) -> Result<Vault, String> {
     let kek = MasterPasswordKek::new(Secret::new(VAULT_PASSWORD.to_owned()))
@@ -334,6 +367,7 @@ pub fn vault(dir: &Path) -> Result<Vault, String> {
     if dir.join(transitus_vault::VAULT_FILE).is_file() {
         let mut vault = Vault::open(dir).map_err(|err| err.to_string())?;
         vault.unlock(&kek).map_err(|err| err.to_string())?;
+        seed_script_secrets(&mut vault)?;
         return Ok(vault);
     }
     let mut vault = Vault::create(dir, &kek).map_err(|err| err.to_string())?;
@@ -344,6 +378,7 @@ pub fn vault(dir: &Path) -> Result<Vault, String> {
             .map_err(|err| err.to_string())?;
         vault.put_entry(&entry).map_err(|err| err.to_string())?;
     }
+    seed_script_secrets(&mut vault)?;
     Ok(vault)
 }
 

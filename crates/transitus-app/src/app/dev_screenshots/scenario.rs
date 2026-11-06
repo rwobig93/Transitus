@@ -26,6 +26,8 @@ pub enum Target {
     ThemeEditor,
     SessionProperties,
     Credentials,
+    /// The credential manager on its Script secrets tab.
+    ScriptSecrets,
     /// The update window.
     Update,
     /// The main window split into two tiles side by side.
@@ -94,6 +96,12 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario::new(
         "credentials",
         Target::Credentials,
+        (760.0, 640.0),
+        ThemeChoice::Dark,
+    ),
+    Scenario::new(
+        "script-secrets",
+        Target::ScriptSecrets,
         (760.0, 640.0),
         ThemeChoice::Dark,
     ),

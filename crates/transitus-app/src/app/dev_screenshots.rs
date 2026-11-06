@@ -34,6 +34,7 @@ pub use self::update_offer::update_fixture;
 use super::{App, Message as AppMessage};
 use crate::automation::panel::RunId;
 use crate::automation::triggers::{TriggerFailures, TriggeredFailure};
+use crate::dialogs::vault_manager;
 use crate::panels::command_panel::CommandPanel;
 use crate::session::spec::SessionKey;
 use crate::session_lock::VaultAtStart;
@@ -242,6 +243,13 @@ impl App {
             Target::Credentials => {
                 let open = self.open_vault_manager();
                 (self.credentials_window(), open)
+            }
+            Target::ScriptSecrets => {
+                let open = self.open_vault_manager();
+                let tab = self.route(AppMessage::VaultManager(vault_manager::Message::Tab(
+                    vault_manager::Tab::ScriptSecrets,
+                )));
+                (self.credentials_window(), open.chain(tab))
             }
             Target::Update => {
                 let offer = updates::Message::Event(transitus_update::UpdateEvent::StateChanged(

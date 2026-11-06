@@ -72,7 +72,7 @@ impl MsLogonIiParams {
     }
 
     pub fn new(generator: u64, prime: u64, server_public: u64) -> Result<Self, RfbError> {
-        if prime < MIN_PRIME || prime % 2 == 0 {
+        if prime < MIN_PRIME || prime.is_multiple_of(2) {
             return Err(failed(
                 "prime is not an odd number of at least 17 bits".into(),
             ));

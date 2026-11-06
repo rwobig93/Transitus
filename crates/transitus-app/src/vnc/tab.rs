@@ -144,6 +144,8 @@ pub struct VncTab {
     clock: Option<ConnectClock>,
     /// The attempts of the first connect, until it comes up or gives up.
     first_connect: FirstConnect,
+    /// Why the attempt before the one in progress failed, as the connecting card says it.
+    last_attempt_error: Option<String>,
     /// What went wrong when the connection ended with an error.
     failure: Option<FailureReport>,
     /// The display takes the keyboard when the connection comes up (a first connect, or one the
@@ -206,6 +208,7 @@ impl VncTab {
             needs_password: false,
             clock: None,
             first_connect: FirstConnect::default(),
+            last_attempt_error: None,
             failure: None,
             claim_on_connect: false,
             start_pending: false,
@@ -469,6 +472,7 @@ impl VncTab {
             .as_deref()
             .map(|error| failure_report(error, was_connected, attempts));
         self.clock = None;
+        self.last_attempt_error = None;
         self.state = TabState::Closed { error };
     }
 
@@ -711,10 +715,15 @@ impl VncTab {
             return Task::none();
         }
         match event {
-            // Why the attempt before failed is not shown: the last attempt's error ends up in the
-            // failure report.
-            SessionEvent::Link(LinkState::Connecting { attempt, of, .. }) => {
+            SessionEvent::Link(LinkState::Connecting {
+                attempt,
+                of,
+                last_error,
+            }) => {
                 self.state = TabState::Connecting;
+                self.last_attempt_error = last_error.map(|error| {
+                    strings::connect_attempt_failed(attempt.saturating_sub(1), of, &error)
+                });
                 self.attempt_started(attempt, of);
             }
             SessionEvent::Link(LinkState::Reconnecting {
@@ -742,6 +751,7 @@ impl VncTab {
                 self.first_connect.connected();
                 self.state = TabState::Connected;
                 self.clock = None;
+                self.last_attempt_error = None;
                 // A connection starts with no confirmed extensions.
                 self.features = ServerFeatures::default();
                 self.input = VncInput::default();
@@ -989,9 +999,12 @@ impl VncTab {
                     TabState::Reconnecting { .. } => strings::CONNECT_RECONNECTING,
                     _ => strings::CONNECT_CONNECTING,
                 };
-                ConnectingView::new(heading, Some(clock), Instant::now())
-                    .line(self.recipe.target.route())
-                    .view()
+                let mut card = ConnectingView::new(heading, Some(clock), Instant::now())
+                    .line(self.recipe.target.route());
+                if let Some(error) = &self.last_attempt_error {
+                    card = card.line(error.clone());
+                }
+                card.view()
             } else {
                 container(text(self.summary()).style(crate::theme::secondary_text))
                     .center(Length::Fill)
@@ -1464,12 +1477,29 @@ mod tests {
     }
 
     #[test]
-    fn a_connect_that_gave_up_after_several_attempts_leads_with_them_and_keeps_the_whole_error() {
+    fn a_later_attempt_says_why_the_one_before_failed_until_the_connection_comes_up() {
+        let (mut tab, mut display) = attempting();
+
+        let _ = tab.on_session_event(&mut display, 0, connecting(1, 3));
+        assert_eq!(tab.last_attempt_error, None);
+        let _ = tab.on_session_event(&mut display, 0, connecting(2, 3));
+        assert_eq!(
+            tab.last_attempt_error.as_deref(),
+            Some("Attempt 1 of 3 failed: refused")
+        );
+        let _ = tab.on_session_event(&mut display, 0, closed_with("refused"));
+        assert_eq!(tab.last_attempt_error, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connect_that_gave_up_after_several_attempts_leads_with_them_and_keeps_the_whole_error()
+     {
         use crate::widgets::failure_panel::probe as failures;
 
         let (mut tab, mut display) = attempting();
         for number in 1..=3 {
             let _ = tab.on_session_event(&mut display, 0, connecting(number, 3));
+            tokio::time::advance(std::time::Duration::from_secs(22)).await;
         }
         assert!(
             failures::reports(tab.view(&display)).is_empty(),
@@ -1929,7 +1959,7 @@ mod tests {
                 .is_some_and(|label| label.ends_with(" / 30s"))
         );
 
-        let paused = |tab: &VncTab| tab.clock.is_some_and(|clock| clock.is_paused());
+        let paused = |tab: &VncTab| tab.clock.as_ref().is_some_and(|clock| clock.is_paused());
         tab.set_asking(true);
         assert!(paused(&tab), "the question waits on the user");
         assert_eq!(

@@ -773,8 +773,10 @@ async fn an_sftp_tab_shows_each_attempt_and_then_the_attempts_it_made() {
         "the cause in plain words: {reason}"
     );
     assert!(
-        reason.contains("(Details: could not connect after 3 attempts (10s each, "),
-        "the error as it came: {reason}"
+        reason.contains("(Details: could not connect after 3 attempts (")
+            && reason.contains("s in total)")
+            && !reason.contains(" each"),
+        "the error as it came, without a limit no attempt ran into: {reason}"
     );
 }
 

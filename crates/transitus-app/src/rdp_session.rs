@@ -2302,7 +2302,7 @@ impl Entry {
             first_frame: self.first_frame,
             awaiting_start: self.waiting.is_some(),
             gateway_refused: self.gateway_refused,
-            clock: self.connection.clock().copied(),
+            clock: self.connection.clock().cloned(),
             input: self.session.as_ref().map(RdpSession::input),
         }
     }

@@ -113,8 +113,8 @@ fn a_failure_between_attempts_is_not_the_final_failure() {
     );
 }
 
-#[test]
-fn a_connect_that_gave_up_after_several_attempts_leads_with_them_and_keeps_the_whole_error() {
+#[tokio::test(start_paused = true)]
+async fn a_connect_that_gave_up_after_several_attempts_leads_with_them_and_keeps_the_whole_error() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut rdp = RdpSessions::default();
     rdp.open_system(dir.path(), VaultSlot::default(), false);
@@ -122,6 +122,7 @@ fn a_connect_that_gave_up_after_several_attempts_leads_with_them_and_keeps_the_w
     let tab = started(&mut rdp, &mut windows, tries(3));
     for number in 1..=3 {
         attempt(&mut rdp, &mut windows, tab, number, 3);
+        tokio::time::advance(std::time::Duration::from_secs(22)).await;
     }
 
     let raw = format!("connecting timed out after 20 s\n{}", "x".repeat(400));

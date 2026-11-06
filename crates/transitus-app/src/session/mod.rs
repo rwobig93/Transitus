@@ -678,7 +678,7 @@ impl Sessions {
         match connection.state() {
             ConnectionState::Connecting | ConnectionState::Reconnecting => {
                 Some(SessionOverlay::Connecting {
-                    clock: connection.clock().copied(),
+                    clock: connection.clock().cloned(),
                     reconnecting: *connection.state() == ConnectionState::Reconnecting,
                 })
             }

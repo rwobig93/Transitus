@@ -208,7 +208,7 @@ iced_runtime = "0.14.0"
 # The in-memory SFTP server the tests share with transitus-ssh (`test_support::SftpFiles`).
 russh-sftp = "3.0.1"
 tempfile = "3.27.0"
-tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "test-util", "time"] }
 # The TLS side of the same FTPS test server (`ring` only, like transitus-ftp).
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 # Log capture for the vault unlock tests (no password in any log line).

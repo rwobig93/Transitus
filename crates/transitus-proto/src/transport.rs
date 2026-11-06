@@ -8,7 +8,7 @@ use std::io;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::broadcast;
 
-use crate::attempts::{Attempt, AttemptSummary};
+use crate::attempts::{Attempt, AttemptSummary, Retrying};
 
 /// Address/target passed to [`Transport::connect`]: `host:port`, a serial
 /// device path, a URI, ... kept as an opaque string since parsing and
@@ -133,6 +133,8 @@ pub enum TransportEvent {
     Disconnected,
     /// An attempt of a lifecycle's first connect starts.
     Attempt(Attempt),
+    /// An attempt of a lifecycle's first connect failed and the next starts after a pause.
+    Retrying(Retrying),
     /// A lifecycle's first connect gave up after these attempts; the `Failed` state follows.
     ConnectGaveUp(AttemptSummary),
 }

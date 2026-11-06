@@ -7405,11 +7405,32 @@ pub fn connect_signing_in(
     format!("Signing in - {}", connect_elapsed(elapsed, limit))
 }
 
-/// `after 3 attempts (10s each, 34s in total)`: the whole seconds, rounded.
+/// `Attempt 1 of 3 failed: <reason>`.
+pub fn connect_attempt_failed(failed: u32, of: u32, reason: &str) -> String {
+    format!("Attempt {failed} of {of} failed: {reason}")
+}
+
+/// `Attempt 1 of 3 failed: <reason> - retrying in 1.4s`: the time left in tenths, rounded up.
+pub fn connect_retrying(
+    failed: u32,
+    of: u32,
+    reason: &str,
+    remaining: std::time::Duration,
+) -> String {
+    let tenths = remaining.as_millis().div_ceil(100);
+    format!(
+        "Attempt {failed} of {of} failed: {reason} - retrying in {}.{}s",
+        tenths / 10,
+        tenths % 10
+    )
+}
+
+/// `after 3 attempts (10s each, 34s in total)` when an attempt ran into its limit, else `after
+/// 3 attempts (4s in total)`: the whole seconds, rounded.
 pub fn connect_attempts_made(summary: &transitus_proto::attempts::AttemptSummary) -> String {
     let secs = |duration: std::time::Duration| (duration.as_millis() + 500) / 1000;
     let total = secs(summary.total);
-    match summary.per_attempt {
+    match summary.per_attempt.filter(|_| summary.hit_limit()) {
         Some(each) => format!(
             "after {} attempts ({}s each, {total}s in total)",
             summary.made,

@@ -63,17 +63,21 @@ impl ConnectAttempts {
             policy: *self,
             made: 0,
             started: None,
+            current: None,
+            slowest: Duration::ZERO,
         }
     }
 
     /// Runs `attempt` until it succeeds, fails with an error `retryable` refuses, or the
     /// attempts run out, waiting the pause between attempts; `report` hears each attempt as it
-    /// starts. Dropping the returned future cancels it, the pause included.
+    /// starts and each pause as it begins, with `reason` as the text of the error before it.
+    /// Dropping the returned future cancels it, the pause included.
     pub async fn run<T, E, F, Fut>(
         &self,
         mut attempt: F,
         retryable: impl Fn(&E) -> bool,
-        mut report: impl FnMut(Attempt),
+        reason: impl Fn(&E) -> String,
+        mut report: impl FnMut(AttemptEvent),
     ) -> Result<T, GaveUp<E>>
     where
         F: FnMut() -> Fut,
@@ -81,11 +85,14 @@ impl ConnectAttempts {
     {
         let mut run = self.start();
         loop {
-            report(run.begin());
+            report(AttemptEvent::Begin(run.begin()));
             match attempt().await {
                 Ok(value) => return Ok(value),
                 Err(error) => match run.failed(retryable(&error)) {
-                    Some(pause) => tokio::time::sleep(pause).await,
+                    Some(pause) => {
+                        report(AttemptEvent::Retry(run.retrying(pause, reason(&error))));
+                        tokio::time::sleep(pause).await;
+                    }
                     None => {
                         return Err(GaveUp {
                             error,
@@ -117,17 +124,56 @@ pub struct Attempt {
     pub per_attempt: Option<Duration>,
 }
 
-/// How a connect that gave up went: the attempts made of those allowed, the limit of each and
-/// the time from the first attempt to the end of the last, pauses included.
+/// What a connect reports as it goes: an attempt that starts, and the pause before the next
+/// once one failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AttemptEvent {
+    Begin(Attempt),
+    Retry(Retrying),
+}
+
+impl AttemptEvent {
+    /// The attempt that starts, for a listener that has no use for the pauses.
+    pub fn begun(self) -> Option<Attempt> {
+        match self {
+            Self::Begin(attempt) => Some(attempt),
+            Self::Retry(_) => None,
+        }
+    }
+}
+
+/// Attempt `failed` of `of` failed with `last_error`; the next starts after `after`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Retrying {
+    pub failed: u32,
+    pub of: u32,
+    pub after: Duration,
+    pub last_error: String,
+}
+
+/// How a connect that gave up went: the attempts made of those allowed, the limit of each, the
+/// time the slowest attempt took and the time from the first attempt to the end of the last,
+/// pauses included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttemptSummary {
     pub made: u32,
     pub of: u32,
     pub per_attempt: Option<Duration>,
+    pub slowest: Duration,
     pub total: Duration,
 }
 
 impl AttemptSummary {
+    /// How close to its limit an attempt must have run to count as having hit it: the
+    /// protocols time out on their own clocks.
+    const LIMIT_SLACK: Duration = Duration::from_millis(250);
+
+    /// Whether an attempt ran into the limit of one attempt.
+    pub fn hit_limit(&self) -> bool {
+        self.per_attempt
+            .is_some_and(|limit| self.slowest + Self::LIMIT_SLACK >= limit)
+    }
+
     /// Whether the connect was tried more than once, so the summary says more than the error.
     pub fn retried(&self) -> bool {
         self.made > 1
@@ -148,12 +194,19 @@ pub struct AttemptRun {
     policy: ConnectAttempts,
     made: u32,
     started: Option<Instant>,
+    /// When the attempt that has not failed yet started.
+    current: Option<Instant>,
+    slowest: Duration,
 }
 
 impl AttemptRun {
-    /// Counts the attempt that starts now and says which it is.
+    /// Counts the attempt that starts now and says which it is. An attempt not reported failed
+    /// ended when this one starts, less the pause between them.
     pub fn begin(&mut self) -> Attempt {
-        self.started.get_or_insert_with(Instant::now);
+        let now = Instant::now();
+        self.end_attempt(now, self.policy.pause);
+        self.started.get_or_insert(now);
+        self.current = Some(now);
         self.made += 1;
         Attempt {
             attempt: self.made,
@@ -164,8 +217,27 @@ impl AttemptRun {
 
     /// The current attempt failed, `retryable` or not: the pause before the next, or `None`
     /// when the connect gives up (no attempt left, or another would fail the same way).
-    pub fn failed(&self, retryable: bool) -> Option<Duration> {
+    pub fn failed(&mut self, retryable: bool) -> Option<Duration> {
+        self.end_attempt(Instant::now(), Duration::ZERO);
         (retryable && self.made < self.policy.attempts).then_some(self.policy.pause)
+    }
+
+    /// The announcement of the pause after the attempt that just failed with `last_error`;
+    /// `pause` is what [`failed`](Self::failed) returned.
+    pub fn retrying(&self, pause: Duration, last_error: String) -> Retrying {
+        Retrying {
+            failed: self.made,
+            of: self.policy.attempts,
+            after: pause,
+            last_error,
+        }
+    }
+
+    fn end_attempt(&mut self, now: Instant, minus: Duration) {
+        if let Some(started) = self.current.take() {
+            let took = now.saturating_duration_since(started).saturating_sub(minus);
+            self.slowest = self.slowest.max(took);
+        }
     }
 
     /// The attempts so far and the time since the first started.
@@ -174,6 +246,9 @@ impl AttemptRun {
             made: self.made,
             of: self.policy.attempts,
             per_attempt: self.policy.per_attempt,
+            slowest: self
+                .current
+                .map_or(self.slowest, |started| self.slowest.max(started.elapsed())),
             total: self
                 .started
                 .map_or(Duration::ZERO, |started| started.elapsed()),
@@ -211,21 +286,32 @@ mod tests {
             .run(
                 || failing(&calls, PER, true),
                 |retryable| *retryable,
-                |attempt| seen.push(attempt),
+                |retryable| format!("retryable: {retryable}"),
+                |event| seen.push(event),
             )
             .await
             .expect_err("every attempt fails");
 
         assert_eq!(calls.load(Ordering::SeqCst), 3);
+        let begin = |attempt| {
+            AttemptEvent::Begin(Attempt {
+                attempt,
+                of: 3,
+                per_attempt: Some(PER),
+            })
+        };
+        let retry = |failed| {
+            AttemptEvent::Retry(Retrying {
+                failed,
+                of: 3,
+                after: PAUSE,
+                last_error: "retryable: true".to_owned(),
+            })
+        };
         assert_eq!(
             seen,
-            (1..=3)
-                .map(|attempt| Attempt {
-                    attempt,
-                    of: 3,
-                    per_attempt: Some(PER),
-                })
-                .collect::<Vec<_>>()
+            [begin(1), retry(1), begin(2), retry(2), begin(3)],
+            "a pause is announced as it starts and none follows the last attempt"
         );
         assert_eq!(
             gave_up.summary,
@@ -233,10 +319,31 @@ mod tests {
                 made: 3,
                 of: 3,
                 per_attempt: Some(PER),
+                slowest: PER,
                 total: PER * 3 + PAUSE * 2,
             }
         );
         assert!(gave_up.summary.retried());
+        assert!(gave_up.summary.hit_limit());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refused_attempts_are_short_and_the_summary_does_not_claim_the_limit() {
+        let calls = AtomicU32::new(0);
+
+        let gave_up = three()
+            .run(
+                || failing(&calls, Duration::from_millis(20), true),
+                |retryable| *retryable,
+                |_| String::new(),
+                |_| {},
+            )
+            .await
+            .expect_err("every attempt fails");
+
+        assert_eq!(gave_up.summary.made, 3);
+        assert_eq!(gave_up.summary.slowest, Duration::from_millis(20));
+        assert!(!gave_up.summary.hit_limit());
     }
 
     #[tokio::test(start_paused = true)]
@@ -247,6 +354,7 @@ mod tests {
             .run(
                 || failing(&calls, PER, false),
                 |retryable| *retryable,
+                |_| String::new(),
                 |_| {},
             )
             .await
@@ -270,6 +378,7 @@ mod tests {
                     if call == 0 { Err(true) } else { Ok(call) }
                 },
                 |retryable| *retryable,
+                |_| String::new(),
                 |_| {},
             )
             .await
@@ -287,6 +396,7 @@ mod tests {
         let run = policy.run(
             || failing(&calls, Duration::ZERO, true),
             |retryable| *retryable,
+            |_| String::new(),
             |_| {},
         );
         let cut = tokio::time::timeout(PAUSE / 2, run).await;

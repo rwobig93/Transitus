@@ -64,6 +64,13 @@ async fn a_closed_telnet_port_takes_every_attempt_against_its_limit_and_says_so(
             "{labels:?}"
         );
     }
+    for failed in 1..=2 {
+        let prefix = format!("Attempt {failed} of 3 failed: ");
+        assert!(
+            labels.iter().any(|label| label.starts_with(&prefix)),
+            "the pause after attempt {failed} is shown with its reason: {labels:?}"
+        );
+    }
     let ConnectionState::Disconnected(DisconnectReason::ConnectFailed {
         detail: Some(detail),
         attempts: Some(summary),
@@ -90,6 +97,11 @@ async fn a_closed_telnet_port_takes_every_attempt_against_its_limit_and_says_so(
         "the raw error"
     );
     assert_eq!(report.detail, detail);
+    assert!(
+        !summary.hit_limit() && !report.short.contains(" each"),
+        "refused attempts did not run into the limit: {}",
+        report.short
+    );
     close_tab(&mut h, tab);
 }
 

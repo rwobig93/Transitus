@@ -29,6 +29,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use transitus_core::logging::Secret;
 use transitus_core::model::{CredentialRef, SocksVersion};
 use transitus_core::settings::{ProxyConfig, ProxyKind};
+use transitus_proto::transport::TransportError;
 use transitus_vault::EntryKind;
 use zeroize::Zeroizing;
 
@@ -179,6 +180,19 @@ pub enum ProxyError {
     Timeout(Duration),
     #[error("proxy credential: {0}")]
     Credential(#[from] CredentialError),
+}
+
+impl ProxyError {
+    /// Whether the handshake may pass when tried again: the proxy could not be reached or did
+    /// not answer in time. A refusal, a rejected or missing credential and a malformed
+    /// exchange will fail the same way.
+    pub fn retryable(&self) -> bool {
+        match self {
+            Self::Io(err) => TransportError::io_retryable(err),
+            Self::UnexpectedEof | Self::Timeout(_) => true,
+            _ => false,
+        }
+    }
 }
 
 fn schemes_suffix(schemes: &[String]) -> String {

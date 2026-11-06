@@ -602,7 +602,8 @@ impl ChainError {
             Some(HopFailure::Ssh(ssh)) => ssh.retryable(),
             Some(HopFailure::Io(io)) => TransportError::io_retryable(io),
             Some(HopFailure::Timeout(_)) => true,
-            Some(HopFailure::Proxy(_) | HopFailure::Setup(_)) | None => false,
+            Some(HopFailure::Proxy(proxy)) => proxy.retryable(),
+            Some(HopFailure::Setup(_)) | None => false,
         }
     }
 }
@@ -1804,6 +1805,28 @@ mod tests {
             )))
             .retryable()
         );
+        for transient in [
+            ProxyError::Io(std::io::ErrorKind::ConnectionRefused.into()),
+            ProxyError::Timeout(Duration::from_secs(1)),
+            ProxyError::UnexpectedEof,
+        ] {
+            assert!(at_hop(HopFailure::Proxy(transient)).retryable());
+        }
+        for permanent in [
+            ProxyError::AuthRejected {
+                schemes: Vec::new(),
+            },
+            ProxyError::AuthRequired {
+                schemes: Vec::new(),
+            },
+            ProxyError::HttpRefused {
+                status: 403,
+                reason: "Forbidden".into(),
+            },
+            ProxyError::Io(std::io::ErrorKind::PermissionDenied.into()),
+        ] {
+            assert!(!at_hop(HopFailure::Proxy(permanent)).retryable());
+        }
         for permanent in [
             at_hop(HopFailure::Ssh(SshError::Auth(
                 crate::auth::AuthError::Cancelled,

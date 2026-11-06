@@ -2241,7 +2241,7 @@ mod tests {
         let clock = ConnectClock::start(std::time::Instant::now(), Some(Duration::from_secs(20)));
         workspace.set_tab_overlays(|_| {
             Some(SessionOverlay::Connecting {
-                clock: Some(clock),
+                clock: Some(clock.clone()),
                 reconnecting: false,
             })
         });

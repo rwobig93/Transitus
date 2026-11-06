@@ -28,19 +28,27 @@ const SPINNER_SIZE: f32 = 28.0;
 const DOTS: usize = 8;
 
 /// What a connect is doing, which names the limit its clock counts against.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ConnectStage {
     /// Connecting, with no attempt count to show.
     #[default]
     Connecting,
     /// Attempt `attempt` (from 1) of `of`; shown only when there is more than one.
     Attempt { attempt: u32, of: u32 },
+    /// Attempt `failed` of `of` failed with `reason`; the next starts when `after` has passed
+    /// on the clock, which counts down instead of up.
+    Retrying {
+        failed: u32,
+        of: u32,
+        after: Duration,
+        reason: String,
+    },
     /// Signing in, which has a limit of its own.
     SigningIn,
 }
 
 /// How long a connect has taken, leaving out the time prompts waited on the user.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectClock {
     started: Instant,
     /// Paused time before the current pause.
@@ -94,7 +102,7 @@ impl ConnectClock {
 
     #[cfg(test)]
     pub fn stage(&self) -> ConnectStage {
-        self.stage
+        self.stage.clone()
     }
 
     /// The connect time up to `now`, paused time left out.
@@ -112,11 +120,17 @@ impl ConnectClock {
     pub fn label(&self, now: Instant) -> String {
         let elapsed = self.elapsed(now);
         let timeout = self.timeout.filter(|timeout| elapsed < *timeout);
-        match self.stage {
+        match &self.stage {
             ConnectStage::Connecting => strings::connect_elapsed(elapsed, timeout),
             ConnectStage::Attempt { attempt, of } => {
-                strings::connect_attempt(attempt, of, elapsed, timeout)
+                strings::connect_attempt(*attempt, *of, elapsed, timeout)
             }
+            ConnectStage::Retrying {
+                failed,
+                of,
+                after,
+                reason,
+            } => strings::connect_retrying(*failed, *of, reason, after.saturating_sub(elapsed)),
             ConnectStage::SigningIn => strings::connect_signing_in(elapsed, timeout),
         }
     }
@@ -145,7 +159,7 @@ impl<'a, M: Clone + 'a> ConnectingView<'a, M> {
     pub fn new(heading: impl Into<String>, clock: Option<&ConnectClock>, now: Instant) -> Self {
         Self {
             heading: heading.into(),
-            clock: clock.copied(),
+            clock: clock.cloned(),
             now,
             lines: Vec::new(),
             controls: None,
@@ -167,8 +181,8 @@ impl<'a, M: Clone + 'a> ConnectingView<'a, M> {
     pub fn view(self) -> Element<'a, M> {
         let shown = Shown {
             heading: self.heading.clone(),
-            elapsed: self.clock.map(|clock| clock.label(self.now)),
-            paused: self.clock.is_some_and(|clock| clock.is_paused()),
+            elapsed: self.clock.as_ref().map(|clock| clock.label(self.now)),
+            paused: self.clock.as_ref().is_some_and(|clock| clock.is_paused()),
         };
         let mut lines = column![
             Element::from(
@@ -293,6 +307,26 @@ mod tests {
         let t0 = Instant::now();
         let clock = ConnectClock::start(t0, Some(secs(20.0))).at(ConnectStage::SigningIn);
         assert_eq!(clock.label(t0 + secs(3.2)), "Signing in - 3.2s / 20s");
+    }
+
+    #[test]
+    fn a_retry_counts_down_to_the_next_attempt() {
+        let t0 = Instant::now();
+        let clock = ConnectClock::start(t0, None).at(ConnectStage::Retrying {
+            failed: 1,
+            of: 3,
+            after: secs(2.0),
+            reason: "refused".to_owned(),
+        });
+        assert_eq!(
+            clock.label(t0 + secs(0.55)),
+            "Attempt 1 of 3 failed: refused - retrying in 1.5s"
+        );
+        assert_eq!(
+            clock.label(t0 + secs(3.0)),
+            "Attempt 1 of 3 failed: refused - retrying in 0.0s",
+            "the countdown stops at zero"
+        );
     }
 
     #[test]

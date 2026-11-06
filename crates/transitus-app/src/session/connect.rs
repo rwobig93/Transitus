@@ -30,7 +30,7 @@
 use std::time::{Duration, Instant};
 
 use transitus_local::ShellExit;
-use transitus_proto::attempts::{Attempt, AttemptSummary};
+use transitus_proto::attempts::{Attempt, AttemptSummary, Retrying};
 use transitus_proto::transport::{ErrorKind, TransportEvent, TransportState};
 use transitus_ssh::SessionEnd;
 
@@ -187,6 +187,8 @@ pub struct SessionConnection {
     timeout: Option<Duration>,
     /// The attempt of the first connect in progress, as the lifecycle announced it.
     attempt: Option<Attempt>,
+    /// The pause after a failed attempt of the first connect, until the next attempt starts.
+    retrying: Option<Retrying>,
     /// Signing in started, with its own limit.
     signing_in: Option<Duration>,
     /// What the first connect tried, once it gave up.
@@ -215,6 +217,7 @@ impl SessionConnection {
             transitions: 0,
             timeout: None,
             attempt: None,
+            retrying: None,
             signing_in: None,
             gave_up: None,
             stages: 0,
@@ -235,12 +238,21 @@ impl SessionConnection {
     /// waits on the user), none otherwise. Returns whether the clock changed.
     pub fn sync_clock(&mut self, now: Instant, paused: bool) -> bool {
         let (timeout, stage) = match self.state {
-            ConnectionState::Connecting => match (self.signing_in, self.attempt) {
-                (Some(limit), _) => (Some(limit), ConnectStage::SigningIn),
-                (None, Some(Attempt { attempt, of, .. })) => {
+            ConnectionState::Connecting => match (&self.retrying, self.signing_in, self.attempt) {
+                (Some(retrying), ..) => (
+                    None,
+                    ConnectStage::Retrying {
+                        failed: retrying.failed,
+                        of: retrying.of,
+                        after: retrying.after,
+                        reason: retrying.last_error.clone(),
+                    },
+                ),
+                (None, Some(limit), _) => (Some(limit), ConnectStage::SigningIn),
+                (None, None, Some(Attempt { attempt, of, .. })) => {
                     (self.timeout, ConnectStage::Attempt { attempt, of })
                 }
-                (None, None) => (self.timeout, ConnectStage::Connecting),
+                (None, None, None) => (self.timeout, ConnectStage::Connecting),
             },
             ConnectionState::Reconnecting => (None, ConnectStage::Connecting),
             ConnectionState::Connected | ConnectionState::Disconnected(_) => {
@@ -297,11 +309,19 @@ impl SessionConnection {
             TransportEvent::Attempt(attempt) if self.attempt == Some(*attempt) => false,
             TransportEvent::Attempt(attempt) => {
                 self.attempt = Some(*attempt);
+                self.retrying = None;
+                self.signing_in = None;
+                self.stages += 1;
+                false
+            }
+            TransportEvent::Retrying(retrying) => {
+                self.retrying = Some(retrying.clone());
                 self.signing_in = None;
                 self.stages += 1;
                 false
             }
             TransportEvent::ConnectGaveUp(summary) => {
+                self.retrying = None;
                 self.gave_up = Some(*summary);
                 false
             }
@@ -465,6 +485,7 @@ impl SessionConnection {
         self.ended = None;
         self.ended_cause = None;
         self.attempt = None;
+        self.retrying = None;
         self.signing_in = None;
         self.gave_up = None;
         self.set(ConnectionState::Connecting)
@@ -1052,8 +1073,42 @@ mod tests {
             made,
             of: 3,
             per_attempt: Some(Duration::from_secs(10)),
+            slowest: Duration::from_secs(10),
             total: Duration::from_millis(total_ms),
         }
+    }
+
+    fn retrying(failed: u32) -> TransportEvent {
+        TransportEvent::Retrying(Retrying {
+            failed,
+            of: 3,
+            after: Duration::from_secs(2),
+            last_error: "refused".to_owned(),
+        })
+    }
+
+    #[test]
+    fn a_pause_between_attempts_counts_down_until_the_next_attempt_starts() {
+        let t0 = Instant::now();
+        let secs = Duration::from_secs;
+        let mut c = SessionConnection::new().with_timeout(Some(secs(10)));
+        let shown = |c: &SessionConnection, at| c.clock().map(|clock| clock.label(at));
+
+        c.on_event(&attempt(1));
+        c.sync_clock(t0, false);
+        c.on_event(&retrying(1));
+        assert!(c.sync_clock(t0 + secs(1), false), "a fresh clock");
+        assert_eq!(
+            shown(&c, t0 + secs(2)).as_deref(),
+            Some("Attempt 1 of 3 failed: refused - retrying in 1.0s")
+        );
+
+        c.on_event(&attempt(2));
+        assert!(c.sync_clock(t0 + secs(3), false));
+        assert_eq!(
+            shown(&c, t0 + secs(4)).as_deref(),
+            Some("Attempt 2 of 3 - 1.0s / 10s")
+        );
     }
 
     fn attempt(attempt: u32) -> TransportEvent {

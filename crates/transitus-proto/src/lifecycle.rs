@@ -377,7 +377,12 @@ impl<T: Transport> Supervisor<T> {
                 result = self.transport.connect(self.target.clone()) => result,
             };
             if let Err(err) = connected {
-                if let Some(pause) = initial.as_ref().and_then(|run| run.failed(err.retryable())) {
+                if let Some(run) = &mut initial
+                    && let Some(pause) = run.failed(err.retryable())
+                {
+                    let _ = self.events.send(TransportEvent::Retrying(
+                        run.retrying(pause, err.to_string()),
+                    ));
                     tokio::select! {
                         _ = self.cancel.cancelled() => return,
                         () = tokio::time::sleep(pause) => {}
@@ -760,6 +765,18 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(attempts, [attempt(1), attempt(2), attempt(3)]);
+        let pauses: Vec<_> = seen
+            .iter()
+            .filter_map(|event| match event {
+                TransportEvent::Retrying(retrying) => Some((retrying.failed, retrying.after)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            pauses,
+            [(1, PAUSE), (2, PAUSE)],
+            "a pause is announced after each failed attempt but the last"
+        );
         let Some(TransportEvent::ConnectGaveUp(summary)) = seen
             .iter()
             .find(|event| matches!(event, TransportEvent::ConnectGaveUp(_)))
@@ -791,6 +808,7 @@ mod tests {
                 made: 1,
                 of: 3,
                 per_attempt: Some(PER),
+                slowest: Duration::ZERO,
                 total: Duration::ZERO,
             }
         )));

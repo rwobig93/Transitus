@@ -406,13 +406,22 @@ impl SshDialer {
     /// last attempt's, after the attempts made when there were several.
     pub fn dial_reporting(
         &self,
-        report: impl FnMut(Attempt) + Send + 'static,
+        mut report: impl FnMut(Attempt) + Send + 'static,
     ) -> BoxFuture<'static, Result<SshClient, String>> {
         let dialer = self.clone();
         Box::pin(async move {
             dialer
                 .attempts
-                .run(|| dialer.dial_once(), |failed| failed.1, report)
+                .run(
+                    || dialer.dial_once(),
+                    |failed| failed.1,
+                    |failed| failed.0.clone(),
+                    |event| {
+                        if let Some(attempt) = event.begun() {
+                            report(attempt);
+                        }
+                    },
+                )
                 .await
                 .map_err(|gave_up| {
                     let (text, _) = gave_up.error;

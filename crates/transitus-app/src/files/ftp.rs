@@ -290,7 +290,12 @@ impl Inner {
                         .await
                     },
                     FtpError::retryable,
-                    &mut report,
+                    ToString::to_string,
+                    |event| {
+                        if let Some(attempt) = event.begun() {
+                            report(attempt);
+                        }
+                    },
                 )
                 .await;
             match connected {

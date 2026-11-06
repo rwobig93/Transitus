@@ -108,6 +108,12 @@ pub enum RdpEvent {
     /// The reason for the state change that follows or preceded it (a failed attempt, a lost
     /// connection, the server's disconnect reason).
     Error(String),
+    /// The I/O error of kind `io` behind the [`RdpEvent::Error`] that follows, and the `host:port`
+    /// it failed at when that is known.
+    ErrorSource {
+        io: std::io::ErrorKind,
+        at: Option<String>,
+    },
     Connected(ConnectionInfo),
     /// The desktop size, and the desktop scale in effect (for the display's cursor and
     /// scaling; see `display`). The framebuffer has this size already.
@@ -418,6 +424,19 @@ impl Context {
         let _ = self.events.send(event).await;
     }
 
+    /// Reports `failure` as the error of the connection, ahead of it the I/O error behind it
+    /// when there is one.
+    async fn emit_failure(&self, failure: &RdpError) {
+        if let Some(io) = failure.io_kind() {
+            self.emit(RdpEvent::ErrorSource {
+                io,
+                at: failure.failed_at().map(str::to_owned),
+            })
+            .await;
+        }
+        self.emit(RdpEvent::Error(failure.to_string())).await;
+    }
+
     /// Drops input queued while there was no connection; keeps the newest display request.
     fn drain_stale(&mut self) {
         while let Ok(command) = self.commands.try_recv() {
@@ -568,7 +587,7 @@ impl Supervisor {
             match next {
                 Next::Retry { attempt, delay } => {
                     tracing::info!(attempt, ?delay, error = %failure, "RDP connection lost, reconnecting");
-                    cx.emit(RdpEvent::Error(failure.to_string())).await;
+                    cx.emit_failure(&failure).await;
                     cx.emit(RdpEvent::State(TransportState::Reconnecting)).await;
                     cx.emit(RdpEvent::Reconnecting {
                         attempt,
@@ -593,7 +612,7 @@ impl Supervisor {
                 }
                 Next::Again { attempt, of, delay } => {
                     tracing::info!(attempt, of, ?delay, error = %failure, "RDP connect failed, trying again");
-                    cx.emit(RdpEvent::Error(failure.to_string())).await;
+                    cx.emit_failure(&failure).await;
                     cx.emit(RdpEvent::ConnectRetrying {
                         failed: attempt - 1,
                         of,
@@ -614,7 +633,7 @@ impl Supervisor {
                     if matches!(failure, RdpError::GatewayAuthentication(_)) {
                         cx.emit(RdpEvent::GatewaySignInRefused).await;
                     }
-                    cx.emit(RdpEvent::Error(failure.to_string())).await;
+                    cx.emit_failure(&failure).await;
                     return cx
                         .emit(RdpEvent::State(TransportState::Failed(failure.kind())))
                         .await;
@@ -2063,6 +2082,24 @@ mod tests {
             .filter(|event| matches!(event, RdpEvent::Error(_)))
             .count();
         assert_eq!(failures, 3, "each failed attempt reports its reason");
+        for (at, event) in events.iter().enumerate() {
+            if let RdpEvent::ErrorSource { io, at: endpoint } = event {
+                assert_eq!(*io, std::io::ErrorKind::ConnectionRefused);
+                assert_eq!(endpoint.as_deref(), Some("h:3389"));
+                assert!(
+                    matches!(events[at + 1], RdpEvent::Error(_)),
+                    "the source comes right before its error"
+                );
+            }
+        }
+        let sources = events
+            .iter()
+            .filter(|event| matches!(event, RdpEvent::ErrorSource { .. }))
+            .count();
+        assert_eq!(
+            sources, 3,
+            "each refused attempt names the I/O error behind it"
+        );
         assert_eq!(
             states(&events),
             [
@@ -2280,7 +2317,7 @@ mod tests {
         assert_eq!(attempts.len(), 1, "a rejection never reconnects");
         assert_eq!(
             states(&events).last(),
-            Some(&TransportState::Failed(ErrorKind::Connect))
+            Some(&TransportState::Failed(ErrorKind::Untrusted))
         );
 
         let asked = Arc::new(Mutex::new(0));
@@ -2350,7 +2387,7 @@ mod tests {
         assert_eq!(attempts.len(), 1);
         assert_eq!(
             states(&events).last(),
-            Some(&TransportState::Failed(ErrorKind::Connect))
+            Some(&TransportState::Failed(ErrorKind::Untrusted))
         );
     }
 
@@ -2425,7 +2462,7 @@ mod tests {
         ));
         assert_eq!(
             states(&events).last(),
-            Some(&TransportState::Failed(ErrorKind::Connect))
+            Some(&TransportState::Failed(ErrorKind::Untrusted))
         );
     }
 
@@ -2529,7 +2566,7 @@ mod tests {
             assert_eq!(attempts.len(), 1, "{decision:?}: no reconnect");
             assert_eq!(
                 states(&events).last(),
-                Some(&TransportState::Failed(ErrorKind::Connect)),
+                Some(&TransportState::Failed(ErrorKind::Untrusted)),
                 "{decision:?}"
             );
         }

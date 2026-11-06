@@ -569,11 +569,14 @@ impl Recipe {
 /// What the error a VNC connection closed with says, as a failure report. A closed link carries
 /// the `RfbError` as text, so the reason is read from the words each kind of error starts with;
 /// the whole text stays the detail. `was_connected`: the link had been up, so a transport error
-/// is a lost connection rather than a failed connect.
+/// is a lost connection rather than a failed connect. `sentence` is the cause in plain words
+/// when the link reported the kind of I/O error behind the text; the panel then says it and keeps
+/// the text as its `Details` line.
 pub fn failure_report(
     error: &str,
     was_connected: bool,
     attempts: Option<AttemptSummary>,
+    sentence: Option<&str>,
 ) -> FailureReport {
     const STARTS: [(&str, FailureReason); 9] = [
         ("untrusted server identity", FailureReason::Untrusted),
@@ -607,16 +610,21 @@ pub fn failure_report(
     };
     let report = FailureReport::new(reason, error);
     // Only a connect that never came up is tried again, so only it leads with the attempts.
-    match attempts.filter(AttemptSummary::retried) {
-        Some(attempts)
-            if matches!(
-                reason,
-                FailureReason::ConnectFailed | FailureReason::TimedOut
-            ) =>
-        {
+    let tried = attempts.filter(AttemptSummary::retried).filter(|_| {
+        matches!(
+            reason,
+            FailureReason::ConnectFailed | FailureReason::TimedOut
+        )
+    });
+    match (tried, sentence) {
+        (Some(attempts), Some(sentence)) => {
+            report.explained(&strings::connect_failed_after(&attempts, sentence))
+        }
+        (Some(attempts), None) => {
             report.with_line(&strings::connect_failed_after(&attempts, error))
         }
-        _ => report,
+        (None, Some(sentence)) => report.explained(sentence),
+        (None, None) => report,
     }
 }
 
@@ -773,7 +781,7 @@ mod tests {
         ];
         for error in &errors {
             let text = error.to_string();
-            let report = failure_report(&text, false, None);
+            let report = failure_report(&text, false, None, None);
             assert_eq!(report.reason, expected(error), "{text}");
             assert_eq!(report.detail, text);
         }
@@ -783,7 +791,7 @@ mod tests {
             RfbError::Io(io::ErrorKind::ConnectionReset.into())
         );
         assert_eq!(
-            failure_report(&gave_up, true, None).reason,
+            failure_report(&gave_up, true, None, None).reason,
             FailureReason::ConnectionLost
         );
     }
@@ -806,7 +814,7 @@ mod tests {
         ];
         for reason in reasons {
             assert!(reason.starts_with(strings::SAVED_STOP_START), "{reason}");
-            let report = failure_report(&reason, true, None);
+            let report = failure_report(&reason, true, None, None);
             assert_eq!(report.reason, FailureReason::ConnectionLost, "{reason}");
             assert_eq!(report.detail, reason);
         }

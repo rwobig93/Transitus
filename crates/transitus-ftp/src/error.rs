@@ -98,6 +98,32 @@ impl FtpError {
         }
     }
 
+    /// The kind of I/O error behind a failure to reach the server, when there is one. A failure
+    /// of a hop on the way has none: it says nothing of the server's own port.
+    pub fn io_kind(&self) -> Option<io::ErrorKind> {
+        match self {
+            Self::Connect { source, .. } | Self::Io(source) if !Self::is_hop_failure(source) => {
+                Some(source.kind())
+            }
+            Self::Timeout(_) => Some(io::ErrorKind::TimedOut),
+            _ => None,
+        }
+    }
+
+    /// The `host:port` a failed connect was made to; none when a hop on the way failed.
+    pub fn failed_at(&self) -> Option<&str> {
+        match self {
+            Self::Connect { endpoint, source } if !Self::is_hop_failure(source) => Some(endpoint),
+            _ => None,
+        }
+    }
+
+    fn is_hop_failure(source: &io::Error) -> bool {
+        source
+            .get_ref()
+            .is_some_and(|inner| inner.downcast_ref::<ChainError>().is_some())
+    }
+
     /// Whether a failed new sign-in means the server is gone for this session: it cannot be
     /// reached, or it refuses the credentials (the session cannot recover without new ones).
     /// Certificate and TLS errors are not included: the server answered.
@@ -167,6 +193,22 @@ mod tests {
             endpoint: "jump:22".into(),
             source: Box::new(failure),
         }))
+    }
+
+    #[test]
+    fn a_failure_to_reach_the_server_carries_its_io_kind_and_endpoint() {
+        let refused = connect(io::ErrorKind::ConnectionRefused.into());
+        assert_eq!(refused.io_kind(), Some(io::ErrorKind::ConnectionRefused));
+        assert_eq!(refused.failed_at(), Some("h:21"));
+        assert_eq!(
+            FtpError::Timeout("login").io_kind(),
+            Some(io::ErrorKind::TimedOut)
+        );
+        assert_eq!(FtpError::Timeout("login").failed_at(), None);
+
+        let hop = through_chain(HopFailure::Timeout(Duration::from_secs(1)));
+        assert_eq!((hop.io_kind(), hop.failed_at()), (None, None));
+        assert_eq!(FtpError::Login("530".into()).io_kind(), None);
     }
 
     #[test]

@@ -67,6 +67,26 @@ impl RdpError {
         )
     }
 
+    /// The kind of I/O error behind a failure to open the connection, when there is one.
+    pub fn io_kind(&self) -> Option<io::ErrorKind> {
+        match self {
+            Self::Connect { source, .. } => Some(source.kind()),
+            Self::ConnectTimedOut(_) => Some(io::ErrorKind::TimedOut),
+            _ => None,
+        }
+    }
+
+    /// The `host:port` a failed connect went to; none when it went through an RD Gateway, which
+    /// words its own route.
+    pub fn failed_at(&self) -> Option<&str> {
+        match self {
+            Self::Connect { endpoint, .. } if !endpoint.contains(char::is_whitespace) => {
+                Some(endpoint)
+            }
+            _ => None,
+        }
+    }
+
     /// The lifecycle classification (`transitus_proto`), for the shared session state machine.
     pub fn kind(&self) -> ErrorKind {
         match self {
@@ -210,6 +230,26 @@ fn closed_by_peer(error: &dyn std::error::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_connect_carries_its_io_kind_and_the_endpoint_it_went_to() {
+        let refused = RdpError::Connect {
+            endpoint: "h:3389".into(),
+            source: io::Error::from(io::ErrorKind::ConnectionRefused),
+        };
+        assert_eq!(refused.io_kind(), Some(io::ErrorKind::ConnectionRefused));
+        assert_eq!(refused.failed_at(), Some("h:3389"));
+
+        let gateway = RdpError::Connect {
+            endpoint: "h:3389 through the RD Gateway g".into(),
+            source: io::Error::other("x"),
+        };
+        assert_eq!(gateway.failed_at(), None, "a route is not an endpoint");
+
+        let timed_out = RdpError::ConnectTimedOut(std::time::Duration::from_secs(5));
+        assert_eq!(timed_out.io_kind(), Some(io::ErrorKind::TimedOut));
+        assert_eq!(RdpError::Io("x".into()).io_kind(), None);
+    }
 
     #[test]
     fn only_network_trouble_is_retried() {

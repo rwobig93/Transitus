@@ -323,6 +323,8 @@ pub enum LinkState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvent {
     Link(LinkState),
+    /// The kind of I/O error behind the [`LinkState::Closed`] error that follows.
+    ErrorSource(std::io::ErrorKind),
     Connected(SessionInfo),
     /// Updates reached the sink since the owner last called
     /// [`SessionHandle::redraw_taken`]; at most one is outstanding at a time.
@@ -1192,7 +1194,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
                 Err(error) => error,
             };
             if !is_transient(&error) || (!was_up && connects >= of) {
-                return self.closed(Some(error.to_string()));
+                return self.failed(&error, error.to_string());
             }
             if !was_up {
                 connects += 1;
@@ -1211,10 +1213,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
             }
             attempt += 1;
             if attempt > self.policy.max_attempts {
-                return self.closed(Some(format!(
-                    "{error} (gave up after {} reconnect attempts)",
-                    self.policy.max_attempts
-                )));
+                return self.failed(
+                    &error,
+                    format!(
+                        "{error} (gave up after {} reconnect attempts)",
+                        self.policy.max_attempts
+                    ),
+                );
             }
             let delay = self.policy.backoff_jittered(attempt, rand::random::<f64>);
             let state = LinkState::Reconnecting {
@@ -1267,6 +1272,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
                 },
             }
         }
+    }
+
+    /// Ends the connection with `text` as the reason `error` brought it down, ahead of it the
+    /// I/O error behind it when there is one.
+    fn failed(&self, error: &RfbError, text: String) {
+        if let Some(kind) = error.io_kind() {
+            let _ = self.events.send(SessionEvent::ErrorSource(kind));
+        }
+        self.closed(Some(text));
     }
 
     fn closed(&self, error: Option<String>) {
@@ -1926,6 +1940,14 @@ mod tests {
             SessionOptions::default(),
             ReconnectPolicy::default(),
             Box::new(Recorder::default()),
+        );
+        let source = until(&mut failing.events, |e| {
+            matches!(e, SessionEvent::ErrorSource(_))
+        })
+        .await;
+        assert_eq!(
+            source,
+            SessionEvent::ErrorSource(io::ErrorKind::ConnectionRefused)
         );
         let closed = until(&mut failing.events, |e| {
             matches!(e, SessionEvent::Link(LinkState::Closed { .. }))

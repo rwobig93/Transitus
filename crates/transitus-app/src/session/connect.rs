@@ -56,6 +56,26 @@ impl ConnectError {
             at: error.failed_at().map(str::to_owned),
         }
     }
+
+    /// The kind and endpoint `error` carries, under the `text` the caller shows for it; `at`
+    /// names the endpoint when the error does not.
+    pub fn described(text: String, error: &TransportError, at: Option<&str>) -> Self {
+        Self {
+            text,
+            io: error.io_kind(),
+            at: error.failed_at().or(at).map(str::to_owned),
+        }
+    }
+
+    /// The cause the I/O kind names, when there is one.
+    pub fn io_cause(&self) -> Option<FailureCause> {
+        self.io.and_then(FailureCause::of_io)
+    }
+
+    /// The machine and port that failed, when the error says.
+    pub fn endpoint(&self) -> Option<Endpoint> {
+        self.at.as_deref().and_then(Endpoint::parse)
+    }
 }
 
 impl From<String> for ConnectError {
@@ -448,8 +468,7 @@ impl SessionConnection {
             DisconnectReason::ConnectFailed { detail, .. } => self
                 .connect_error
                 .as_ref()
-                .and_then(|error| error.io)
-                .and_then(FailureCause::of_io)
+                .and_then(ConnectError::io_cause)
                 .or_else(|| of_text(detail))
                 .or_else(|| self.ended_cause.clone()),
             DisconnectReason::ConnectionLost { detail } => self
@@ -477,11 +496,7 @@ impl SessionConnection {
         let Some(cause) = self.cause(reason) else {
             return Some(report);
         };
-        let endpoint = self
-            .connect_error
-            .as_ref()
-            .and_then(|error| error.at.as_deref())
-            .and_then(Endpoint::parse);
+        let endpoint = self.connect_error.as_ref().and_then(ConnectError::endpoint);
         let sentence = cause.sentence_at(endpoint.as_ref());
         let line = match reason {
             DisconnectReason::ConnectFailed {
@@ -496,6 +511,14 @@ impl SessionConnection {
         } else {
             report.explained(&line)
         })
+    }
+
+    /// The plain-words sentence for the kind of I/O error the latest connect error carries,
+    /// naming the machine and port it failed at when the error says; none when the error has no
+    /// kind or the kind names no cause.
+    pub fn io_sentence(&self) -> Option<String> {
+        let error = self.connect_error.as_ref()?;
+        Some(error.io_cause()?.sentence_at(error.endpoint().as_ref()))
     }
 
     /// The local shell has ended with `exit`: a link that went down without the user closing it

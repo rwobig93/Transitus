@@ -66,7 +66,8 @@ pub use self::tab::{FilesTab, Status, TabMessage};
 use crate::file_browser::{
     self, FileCache, HostEvent, LocalFs, OsFs, RemoteSide, pick_drop_target,
 };
-use crate::session::failure_cause::FailureCause;
+use crate::session::connect::ConnectError;
+use crate::session::failure_cause::{Endpoint, FailureCause};
 use crate::session::spec::{ConnectSpec, FileProtocol};
 use crate::session::status_bar::clean_remote_text;
 use crate::session::{FileOpen, Sessions};
@@ -93,6 +94,8 @@ pub struct Link {
 /// when that is known.
 pub struct LinkEnd {
     cause: Option<FailureCause>,
+    /// The machine and port the connect failed at, for the sentence of a cause about reaching it.
+    at: Option<Endpoint>,
     detail: String,
 }
 
@@ -102,14 +105,27 @@ impl LinkEnd {
 
     /// An end that carries `cause` for the error `detail`.
     pub fn caused(cause: Option<FailureCause>, detail: String) -> Self {
-        Self { cause, detail }
+        Self {
+            cause,
+            at: None,
+            detail,
+        }
     }
 
     /// An end whose cause is read from the error text `detail`.
     pub fn of_text(detail: String) -> Self {
+        Self::caused(FailureCause::of_text(&detail), detail)
+    }
+
+    /// A connect that failed with `error`: its I/O kind names the cause, its words only when it
+    /// has no kind.
+    pub fn of_connect(error: ConnectError) -> Self {
         Self {
-            cause: FailureCause::of_text(&detail),
-            detail,
+            cause: error
+                .io_cause()
+                .or_else(|| FailureCause::of_text(&error.text)),
+            at: error.endpoint(),
+            detail: error.text,
         }
     }
 
@@ -118,7 +134,7 @@ impl LinkEnd {
     pub fn reason(&self) -> String {
         let detail = clean_remote_text(&self.detail, Self::MAX_DETAIL_CHARS);
         match &self.cause {
-            Some(cause) => cause.explain(&detail),
+            Some(cause) => cause.explain_at(self.at.as_ref(), &detail),
             None => detail,
         }
     }
@@ -137,7 +153,7 @@ pub trait FileConnect: Send + Sync {
         &self,
         queue: Option<TransferQueue>,
         report: AttemptReport,
-    ) -> BoxFuture<'static, Result<Link, String>>;
+    ) -> BoxFuture<'static, Result<Link, ConnectError>>;
 }
 
 /// A task of a connection, aborted when dropped.
@@ -195,7 +211,7 @@ pub enum Message {
     Connected {
         tab: TabId,
         generation: u64,
-        link: Handoff<Result<Link, String>>,
+        link: Handoff<Result<Link, ConnectError>>,
     },
     /// That connection ended by itself.
     Ended {
@@ -523,8 +539,8 @@ impl FileSessions {
                         let task = files.connected(link);
                         window.map_or_else(Task::none, |window| route(window, task))
                     }
-                    Err(reason) => {
-                        files.down(LinkEnd::of_text(reason).reason());
+                    Err(error) => {
+                        files.down(LinkEnd::of_connect(error).reason());
                         Task::none()
                     }
                 }

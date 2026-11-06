@@ -114,6 +114,41 @@ fn a_failure_between_attempts_is_not_the_final_failure() {
 }
 
 #[test]
+fn a_refused_connect_says_which_port_nothing_answered_on() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
+    let mut windows = windows();
+    let tab = started(&mut rdp, &mut windows, tries(1));
+    attempt(&mut rdp, &mut windows, tab, 1, 1);
+
+    send(
+        &mut rdp,
+        &mut windows,
+        tab,
+        RdpEvent::ErrorSource {
+            io: std::io::ErrorKind::ConnectionRefused,
+            at: Some("rdp.lan:3389".into()),
+        },
+    );
+    // The words say timed out, the kind says refused: the kind decides.
+    give_up(
+        &mut rdp,
+        &mut windows,
+        tab,
+        "rdp.lan:3389 timed out after 20 s",
+    );
+
+    let shown = body_of(&mut windows, tab).expect("an RDP tab body");
+    let report = shown.failure().expect("the failure panel");
+    assert!(
+        report.short.contains("port 3389 of rdp.lan") && report.short.contains("refused"),
+        "{}",
+        report.short
+    );
+}
+
+#[test]
 fn the_pause_after_a_failed_attempt_counts_down_with_the_reason_until_the_next_attempt() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut rdp = RdpSessions::default();

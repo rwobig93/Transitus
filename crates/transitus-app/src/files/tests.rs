@@ -784,8 +784,11 @@ async fn an_sftp_tab_shows_each_attempt_and_then_the_attempts_it_made() {
         panic!("down");
     };
     assert!(
-        reason.starts_with(&FailureCause::Refused.sentence()),
-        "the cause in plain words: {reason}"
+        reason.starts_with(&FailureCause::Refused.sentence_at(Some(&Endpoint {
+            host: "127.0.0.1".into(),
+            port: closed.port(),
+        }))),
+        "the cause in plain words, naming the port nothing answered on: {reason}"
     );
     assert!(
         reason.contains("(Details: could not connect after 3 attempts (")

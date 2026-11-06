@@ -398,16 +398,17 @@ impl SshDialer {
 
     /// Connects and authenticates (see [`dial_reporting`](Self::dial_reporting)).
     pub fn dial(&self) -> BoxFuture<'static, Result<SshClient, String>> {
-        self.dial_reporting(|_| {})
+        let dialing = self.dial_reporting(|_| {});
+        Box::pin(async move { dialing.await.map_err(|error| error.text) })
     }
 
     /// Connects and authenticates, making the session's attempts (a retry opens the whole chain
-    /// again); `report` hears each attempt as it starts. The error is the text to show: the
-    /// last attempt's, after the attempts made when there were several.
+    /// again); `report` hears each attempt as it starts and each pause before the next. The
+    /// error is the last attempt's, its text after the attempts made when there were several.
     pub fn dial_reporting(
         &self,
         report: impl FnMut(AttemptEvent) + Send + 'static,
-    ) -> BoxFuture<'static, Result<SshClient, String>> {
+    ) -> BoxFuture<'static, Result<SshClient, ConnectError>> {
         let dialer = self.clone();
         Box::pin(async move {
             dialer
@@ -415,28 +416,38 @@ impl SshDialer {
                 .run(
                     || dialer.dial_once(),
                     |failed| failed.1,
-                    |failed| failed.0.clone(),
+                    |failed| failed.0.text.clone(),
                     report,
                 )
                 .await
                 .map_err(|gave_up| {
-                    let (text, _) = gave_up.error;
+                    let (mut error, _) = gave_up.error;
                     if gave_up.summary.retried() {
-                        crate::strings::connect_failed_after_reason(&gave_up.summary, &text)
-                    } else {
-                        text
+                        error.text = crate::strings::connect_failed_after_reason(
+                            &gave_up.summary,
+                            &error.text,
+                        );
                     }
+                    error
                 })
         })
     }
 
-    /// One attempt; the error is its text and whether another attempt may pass.
-    async fn dial_once(&self) -> Result<SshClient, (String, bool)> {
+    /// One attempt; the error is what failed and whether another attempt may pass.
+    async fn dial_once(&self) -> Result<SshClient, (ConnectError, bool)> {
         let config = self.config.clone();
+        let destination = format!("{}:{}", config.host, config.port);
         let (verifier, prompter) = (self.verifier.clone(), self.prompter.clone());
         match &self.chain {
             None => {
-                let failed = |err: SshError| (err.to_string(), err.retryable());
+                let failed = |err: SshError| {
+                    let (text, retryable) = (err.to_string(), err.retryable());
+                    let error = TransportError::from(err);
+                    (
+                        ConnectError::described(text, &error, Some(&destination)),
+                        retryable,
+                    )
+                };
                 let mut client = SshClient::connect(config, verifier).await.map_err(failed)?;
                 if let Err(err) = client.authenticate(&self.registry, prompter).await {
                     let _ = client.disconnect().await;
@@ -446,10 +457,11 @@ impl SshDialer {
             }
             Some((connector, chain)) => {
                 let setup = SshHopSetup::new(config, verifier, self.registry.clone(), prompter);
-                connector
-                    .open_ssh(chain, setup)
-                    .await
-                    .map_err(|err| (err.to_string(), err.retryable()))
+                connector.open_ssh(chain, setup).await.map_err(|err| {
+                    let (text, retryable) = (err.to_string(), err.retryable());
+                    let error = TransportError::from(err);
+                    (ConnectError::described(text, &error, None), retryable)
+                })
             }
         }
     }
@@ -3002,8 +3014,8 @@ mod tests {
             panic!("signed in without a password");
         };
 
-        assert_eq!(seen.lock().unwrap().len(), 1, "{err}");
-        assert!(!err.contains("attempts"), "{err}");
+        assert_eq!(seen.lock().unwrap().len(), 1, "{err:?}");
+        assert!(!err.text.contains("attempts"), "{err:?}");
     }
 
     #[tokio::test]

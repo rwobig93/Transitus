@@ -47,6 +47,7 @@ use super::retry::Retargets;
 use super::{Hub, Message, Reply};
 use crate::remote_attempts::FirstConnect;
 use crate::remote_profiles::RemoteLook;
+use crate::session::failure_cause::{Endpoint, FailureCause};
 use crate::session::status_bar::{ClippedLine, clean_remote_text};
 use crate::strings;
 use crate::style;
@@ -146,6 +147,8 @@ pub struct VncTab {
     first_connect: FirstConnect,
     /// Why the attempt before the one in progress failed, as the connecting card says it.
     last_attempt_error: Option<String>,
+    /// The kind of I/O error behind the error the connection closes with next.
+    error_io: Option<std::io::ErrorKind>,
     /// What went wrong when the connection ended with an error.
     failure: Option<FailureReport>,
     /// The display takes the keyboard when the connection comes up (a first connect, or one the
@@ -209,6 +212,7 @@ impl VncTab {
             clock: None,
             first_connect: FirstConnect::default(),
             last_attempt_error: None,
+            error_io: None,
             failure: None,
             claim_on_connect: false,
             start_pending: false,
@@ -468,12 +472,26 @@ impl VncTab {
             TabState::Connected | TabState::Reconnecting { .. }
         );
         let attempts = self.first_connect.gave_up();
+        let sentence = self.cause_sentence();
         self.failure = error
             .as_deref()
-            .map(|error| failure_report(error, was_connected, attempts));
+            .map(|error| failure_report(error, was_connected, attempts, sentence.as_deref()));
+        self.error_io = None;
         self.clock = None;
         self.last_attempt_error = None;
         self.state = TabState::Closed { error };
+    }
+
+    /// The cause the closing error's I/O kind names, in plain words. It names the server's
+    /// machine and port unless a jump host may be the one that failed.
+    fn cause_sentence(&self) -> Option<String> {
+        let cause = self.error_io.and_then(FailureCause::of_io)?;
+        let target = &self.recipe.target;
+        let endpoint = target.chain.is_none().then(|| Endpoint {
+            host: target.host.clone(),
+            port: target.port,
+        });
+        Some(cause.sentence_at(endpoint.as_ref()))
     }
 
     /// A first-connect attempt starts: its clock counts from now against the limit of one
@@ -740,6 +758,7 @@ impl VncTab {
                 // Each attempt has a timeout of its own, after a back-off wait.
                 self.clock = Some(ConnectClock::start(Instant::now(), None));
             }
+            SessionEvent::ErrorSource(kind) => self.error_io = Some(kind),
             SessionEvent::Link(LinkState::Closed { error }) => {
                 self.needs_password = error.as_deref() == Some(RfbError::CREDENTIALS_REQUIRED_TEXT);
                 self.close(error);
@@ -1532,6 +1551,39 @@ mod tests {
 
         let reports = failures::reports(tab.view(&display));
         assert_eq!(reports[0].short, "connection refused");
+    }
+
+    #[test]
+    fn a_refused_connect_says_which_port_nothing_answered_on() {
+        use crate::widgets::failure_panel::probe as failures;
+
+        let (mut tab, mut display) = attempting();
+        let target = &mut Arc::make_mut(&mut tab.recipe).target;
+        target.host = "vnc.lan".to_owned();
+        target.port = 5901;
+        let _ = tab.on_session_event(&mut display, 0, connecting(1, 3));
+        let _ = tab.on_session_event(
+            &mut display,
+            0,
+            SessionEvent::ErrorSource(std::io::ErrorKind::ConnectionRefused),
+        );
+        let _ = tab.on_session_event(
+            &mut display,
+            0,
+            closed_with("rfb transport I/O error: timed out after 20 s"),
+        );
+
+        let reports = failures::reports(tab.view(&display));
+        assert!(
+            reports[0].short.contains("port 5901 of vnc.lan")
+                && reports[0].short.contains("refused"),
+            "the kind decides, not the words: {}",
+            reports[0].short
+        );
+        assert_eq!(
+            reports[0].note.as_deref(),
+            Some("rfb transport I/O error: timed out after 20 s")
+        );
     }
 
     #[test]

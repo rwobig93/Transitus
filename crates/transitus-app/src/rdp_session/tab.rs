@@ -103,6 +103,8 @@ pub struct Snapshot {
     pub clock: Option<ConnectClock>,
     /// The refused sign-in was the RD Gateway's, not the server's.
     pub gateway_refused: bool,
+    /// The cause of a failed connect in plain words, when the error carried its I/O kind.
+    pub io_sentence: Option<String>,
     /// Where input for the server goes while a session exists.
     pub input: Option<RdpInput>,
 }
@@ -117,6 +119,7 @@ impl Default for Snapshot {
             awaiting_start: true,
             clock: None,
             gateway_refused: false,
+            io_sentence: None,
             input: None,
         }
     }
@@ -159,6 +162,16 @@ impl Snapshot {
             return None;
         };
         let report = FailureReport::from(reason);
+        // The I/O error's kind says what happened to the connect; the error stays as the detail.
+        if let (DisconnectReason::ConnectFailed { attempts, .. }, Some(sentence)) =
+            (reason, &self.io_sentence)
+        {
+            let line = match attempts {
+                Some(attempts) => strings::connect_failed_after(attempts, sentence),
+                None => sentence.clone(),
+            };
+            return Some(report.explained(&line));
+        }
         // A connect that gave up after several attempts leads with what it tried, which
         // already carries the last error.
         let retried = matches!(

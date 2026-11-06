@@ -74,4 +74,13 @@ impl RfbError {
     /// The text of [`RfbError::CredentialsRequired`]: a closed link carries errors as text, so
     /// an owner that wants to ask for the password compares against this.
     pub const CREDENTIALS_REQUIRED_TEXT: &'static str = "the server needs a password";
+
+    /// The kind of I/O error behind a transport failure.
+    pub fn io_kind(&self) -> Option<std::io::ErrorKind> {
+        match self {
+            Self::Io(error) => Some(error.kind()),
+            Self::TimedOut(_) => Some(std::io::ErrorKind::TimedOut),
+            _ => None,
+        }
+    }
 }

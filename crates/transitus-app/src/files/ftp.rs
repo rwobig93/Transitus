@@ -51,6 +51,7 @@ use super::{AttemptReport, FileConnect, FileSessions, Link, LinkEnd};
 use crate::credential_origin::InheritedUse;
 use crate::file_browser::RemoteSide;
 use crate::session::Sessions;
+use crate::session::connect::ConnectError;
 use crate::session::prompt::{CertificateRequest, PromptHub};
 use crate::session::spec::{ConnectSpec, Target, local_username};
 use crate::session::status_bar::clean_remote_text;
@@ -207,7 +208,7 @@ impl FileConnect for FtpFiles {
         &self,
         queue: Option<TransferQueue>,
         report: AttemptReport,
-    ) -> BoxFuture<'static, Result<Link, String>> {
+    ) -> BoxFuture<'static, Result<Link, ConnectError>> {
         let inner = self.inner.clone();
         Box::pin(async move { inner.connect(queue, report).await })
     }
@@ -218,7 +219,7 @@ impl Inner {
         &self,
         queue: Option<TransferQueue>,
         report: AttemptReport,
-    ) -> Result<Link, String> {
+    ) -> Result<Link, ConnectError> {
         if let (Some(hub), Some(notice)) = (&self.hub, &self.notice) {
             hub.notice(notice.clone());
         }
@@ -248,7 +249,7 @@ impl Inner {
 
     /// Signs in (see the module docs), asking for what is missing or refused; each sign-in
     /// makes the session's connect attempts, told to `report`.
-    async fn sign_in(&self, mut report: AttemptReport) -> Result<FtpFs, String> {
+    async fn sign_in(&self, mut report: AttemptReport) -> Result<FtpFs, ConnectError> {
         let stored = self.stored().await;
         let mut login = Login {
             user: None,
@@ -260,7 +261,7 @@ impl Inner {
                 login.password = Some(
                     self.ask_password(&user)
                         .await
-                        .ok_or_else(|| strings::FTP_SIGN_IN_CANCELLED.to_owned())?,
+                        .ok_or_else(|| ConnectError::from(strings::FTP_SIGN_IN_CANCELLED))?,
                 );
             }
         }
@@ -299,22 +300,25 @@ impl Inner {
                 Err(gave_up) if gave_up.error.is_auth() => {
                     let err = gave_up.error;
                     if attempt >= MAX_SIGN_INS {
-                        return Err(reason(&err));
+                        return Err(failure(&err));
                     }
                     attempt += 1;
                     let user = self.user(&login, &stored);
                     login = self
                         .ask_login(&user, attempt)
                         .await
-                        .ok_or_else(|| reason(&err))?;
+                        .ok_or_else(|| failure(&err))?;
                 }
                 Err(gave_up) if gave_up.summary.retried() => {
-                    return Err(strings::connect_failed_after_reason(
-                        &gave_up.summary,
-                        &reason(&gave_up.error),
-                    ));
+                    return Err(ConnectError {
+                        text: strings::connect_failed_after_reason(
+                            &gave_up.summary,
+                            &reason(&gave_up.error),
+                        ),
+                        ..failure(&gave_up.error)
+                    });
                 }
-                Err(gave_up) => return Err(reason(&gave_up.error)),
+                Err(gave_up) => return Err(failure(&gave_up.error)),
             }
         }
     }
@@ -435,6 +439,15 @@ impl Inner {
 
 fn reason(err: &FtpError) -> String {
     clean_remote_text(&err.to_string(), MAX_REASON_CHARS)
+}
+
+/// `err` as a connect error: its words, the kind of I/O error behind it and where it failed.
+fn failure(err: &FtpError) -> ConnectError {
+    ConnectError {
+        text: reason(err),
+        io: err.io_kind(),
+        at: err.failed_at().map(str::to_owned),
+    }
 }
 
 /// Holds a tab's FTP session open; dropping it stops the keepalive and signs out the idle

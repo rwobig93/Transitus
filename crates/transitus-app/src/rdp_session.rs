@@ -111,7 +111,7 @@ use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, pars
 use crate::remote_attempts::FirstConnect;
 use crate::remote_profiles::{ProfileInputs, QuickProfile, ResolvedSession};
 use crate::session::ChainSource;
-use crate::session::connect::{ConnectionState, DisconnectReason, SessionConnection};
+use crate::session::connect::{ConnectError, ConnectionState, DisconnectReason, SessionConnection};
 use crate::session::spec::{
     CredentialUsername, SavedResolver, SavedSession, folder_for_title, local_username, quick_chain,
     session_chain,
@@ -607,6 +607,8 @@ struct Entry {
     reconnect: Option<(u32, u32)>,
     /// The attempts of the first connect, until it comes up or gives up.
     first_connect: FirstConnect,
+    /// The I/O error kind and `host:port` behind the error that arrives next.
+    error_source: Option<(std::io::ErrorKind, Option<String>)>,
     /// The server the connection was redirected to (`host:port`), when it is not the saved one.
     redirected: Option<String>,
     /// The latest reason the server or the connection gave.
@@ -1902,9 +1904,15 @@ impl RdpSessions {
             }
             RdpEvent::Error(reason) => {
                 entry.reason = Some(clean_remote_text(&reason, 300));
-                entry.connection.set_connect_error(Some(reason.into()));
+                let mut error = ConnectError::from(reason);
+                if let Some((io, at)) = entry.error_source.take() {
+                    error.io = Some(io);
+                    error.at = at;
+                }
+                entry.connection.set_connect_error(Some(error));
                 entry.sync_chrome(tab);
             }
+            RdpEvent::ErrorSource { io, at } => entry.error_source = Some((io, at)),
             RdpEvent::Connected(info) => {
                 entry.reason = None;
                 // What the gateway turned off stays off for this tab's session.
@@ -2283,6 +2291,7 @@ impl Entry {
             desktop: None,
             reconnect: None,
             first_connect: FirstConnect::default(),
+            error_source: None,
             redirected: None,
             reason: None,
             monitors: None,
@@ -2337,6 +2346,7 @@ impl Entry {
             first_frame: self.first_frame,
             awaiting_start: self.waiting.is_some(),
             gateway_refused: self.gateway_refused,
+            io_sentence: self.connection.io_sentence(),
             clock: self.connection.clock().cloned(),
             input: self.session.as_ref().map(RdpSession::input),
         }

@@ -30,6 +30,7 @@ use transitus_ssh::transfer::{DestinationProbe, TransferQueue};
 use super::{AttemptReport, FileConnect, Link, LinkEnd};
 use crate::file_browser::RemoteSide;
 use crate::session::Sessions;
+use crate::session::connect::ConnectError;
 use crate::session::failure_cause::FailureCause;
 use crate::session::spec::{ConnectSpec, FileProtocol};
 use crate::session::status_bar::clean_remote_text;
@@ -76,7 +77,7 @@ impl FileConnect for SshFiles {
         &self,
         queue: Option<TransferQueue>,
         report: AttemptReport,
-    ) -> BoxFuture<'static, Result<Link, String>> {
+    ) -> BoxFuture<'static, Result<Link, ConnectError>> {
         let dial = self.dialer.dial_reporting(report);
         let keepalive = self.dialer.keepalive().cloned();
         let warnings: Vec<String> = self
@@ -95,7 +96,7 @@ impl FileConnect for SshFiles {
                 Ok(setup) => setup,
                 Err(err) => {
                     let _ = client.disconnect().await;
-                    return Err(setup_failed(&err));
+                    return Err(setup_failed(&err).into());
                 }
             };
             let remote = match setup.sftp {

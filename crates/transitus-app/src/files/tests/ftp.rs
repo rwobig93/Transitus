@@ -426,6 +426,27 @@ async fn a_server_that_vanishes_takes_the_tab_down_with_a_reconnect() {
 // ---- Credentials inherited from a protocol profile ----
 
 /// A vault holding the test server's login as one credential (user name and password).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_ftp_connect_names_the_port_nothing_answered_on() {
+    let server = FtpServer::start(Options::plain()).await;
+    let spec = saved(&server, FtpSecurity::Plain, Some(USER), None);
+    let at = Endpoint {
+        host: "127.0.0.1".into(),
+        port: server.addr.port(),
+    };
+    server.stop().await;
+    let mut rig = ftp_rig(Some(PASSWORD), &Arc::default());
+
+    let tab = rig.open(spec, None);
+    let reason = rig.down_reason(tab).await;
+
+    assert!(
+        reason.starts_with(&FailureCause::Refused.sentence_at(Some(&at))),
+        "{reason}"
+    );
+    assert!(reason.contains("cannot connect"), "{reason}");
+}
+
 fn stored_login() -> (tempfile::TempDir, Arc<Mutex<Vault>>, CredentialRef) {
     let dir = tempfile::tempdir().expect("vault folder");
     let kek = MasterPasswordKek::for_tests(Secret::new("pw".to_owned())).expect("kek");

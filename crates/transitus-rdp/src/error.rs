@@ -74,12 +74,10 @@ impl RdpError {
             Self::Io(_) => ErrorKind::Io,
             Self::Protocol(_) => ErrorKind::Protocol,
             Self::Authentication(_) | Self::GatewayAuthentication(_) => ErrorKind::Auth,
-            Self::Untrusted(_)
-            | Self::CertificateRejected(_)
-            | Self::CertificatePromptTimedOut
-            | Self::Tls(_)
-            | Self::Negotiation(_)
-            | Self::Pins(_) => ErrorKind::Connect,
+            Self::Untrusted(_) | Self::CertificateRejected(_) | Self::CertificatePromptTimedOut => {
+                ErrorKind::Untrusted
+            }
+            Self::Tls(_) | Self::Negotiation(_) | Self::Pins(_) => ErrorKind::Connect,
         }
     }
 
@@ -303,7 +301,11 @@ mod tests {
         assert!(!refused.is_transient());
         assert_eq!(
             RdpError::CertificateRejected(CertificateRole::Server).kind(),
-            ErrorKind::Connect
+            ErrorKind::Untrusted
+        );
+        assert_eq!(
+            RdpError::CertificatePromptTimedOut.kind(),
+            ErrorKind::Untrusted
         );
         assert_eq!(RdpError::Negotiation("x".into()).kind(), ErrorKind::Connect);
     }

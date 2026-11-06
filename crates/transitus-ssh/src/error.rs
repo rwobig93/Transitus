@@ -111,10 +111,23 @@ impl SshError {
     }
 
     /// The transport error for a failure to open the connection, carrying `text` as its message.
-    pub(crate) fn connect_failure(&self, text: String) -> TransportError {
+    /// `at` is the `host:port` the attempt was made to, when the caller knows it.
+    pub(crate) fn connect_failure(&self, text: String, at: Option<String>) -> TransportError {
         match self {
             SshError::Auth(_) => TransportError::Auth(text),
             SshError::HostKeyRejected(_) => TransportError::Untrusted(text),
+            SshError::Io(err) => TransportError::Network {
+                text,
+                kind: err.kind(),
+                at,
+            },
+            SshError::Timeout { target, phase, .. } if *phase != Some(ConnectPhase::SignIn) => {
+                TransportError::Network {
+                    text,
+                    kind: std::io::ErrorKind::TimedOut,
+                    at: at.or_else(|| Some(target.clone())),
+                }
+            }
             _ if self.retryable() => TransportError::Transient(text),
             _ => TransportError::Connect(text),
         }
@@ -139,7 +152,7 @@ impl From<SshError> for TransportError {
             | SshError::HandshakeClosed(_)
             | SshError::Auth(_)
             | SshError::NotAuthenticated
-            | SshError::HandleShared => err.connect_failure(err.to_string()),
+            | SshError::HandleShared => err.connect_failure(err.to_string(), None),
         }
     }
 }

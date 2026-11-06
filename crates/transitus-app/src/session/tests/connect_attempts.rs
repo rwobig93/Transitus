@@ -87,8 +87,10 @@ async fn a_closed_telnet_port_takes_every_attempt_against_its_limit_and_says_so(
         panic!("the failure panel");
     };
     assert!(
-        report.short.contains(&FailureCause::Refused.sentence()),
-        "{}",
+        report
+            .short
+            .contains(&format!("Nothing answered on port {} of ", closed.port())),
+        "the refused sentence names the endpoint: {}",
         report.short
     );
     assert_eq!(

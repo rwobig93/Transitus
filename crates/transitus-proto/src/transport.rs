@@ -53,6 +53,15 @@ pub enum TransportError {
     /// before sign-in, hung up during the handshake).
     #[error("connect failed: {0}")]
     Transient(String),
+    /// A connect failure of the network (refused, unreachable, a failed lookup, timed out),
+    /// with the kind of I/O error behind it and, when known, the `host:port` that failed (a
+    /// jump host, or the destination).
+    #[error("connect failed: {text}")]
+    Network {
+        text: String,
+        kind: io::ErrorKind,
+        at: Option<String>,
+    },
     /// The server refused the credentials or the account.
     #[error("connect failed: {0}")]
     Auth(String),
@@ -73,7 +82,9 @@ impl TransportError {
     /// The [`ErrorKind`] this error maps to, for [`TransportState::Failed`].
     pub fn kind(&self) -> ErrorKind {
         match self {
-            TransportError::Connect(_) | TransportError::Transient(_) => ErrorKind::Connect,
+            TransportError::Connect(_)
+            | TransportError::Transient(_)
+            | TransportError::Network { .. } => ErrorKind::Connect,
             TransportError::Auth(_) => ErrorKind::Auth,
             TransportError::Untrusted(_) => ErrorKind::Untrusted,
             TransportError::Io(_) | TransportError::Closed => ErrorKind::Io,
@@ -88,15 +99,38 @@ impl TransportError {
         match self {
             TransportError::Transient(_) => true,
             TransportError::Io(err) => Self::io_retryable(err),
+            TransportError::Network { kind, .. } => Self::kind_retryable(*kind),
             _ => false,
+        }
+    }
+
+    /// The kind of I/O error behind the failure, when there is one.
+    pub fn io_kind(&self) -> Option<io::ErrorKind> {
+        match self {
+            TransportError::Network { kind, .. } => Some(*kind),
+            TransportError::Io(err) => Some(err.kind()),
+            _ => None,
+        }
+    }
+
+    /// The `host:port` that failed, when the error says.
+    pub fn failed_at(&self) -> Option<&str> {
+        match self {
+            TransportError::Network { at, .. } => at.as_deref(),
+            _ => None,
         }
     }
 
     /// Whether an I/O error from opening a connection (refused, unreachable, reset, a failed
     /// lookup) may pass; a refused permission or a malformed request will not.
     pub fn io_retryable(err: &io::Error) -> bool {
+        Self::kind_retryable(err.kind())
+    }
+
+    /// [`io_retryable`](Self::io_retryable) for the kind of the error alone.
+    pub fn kind_retryable(kind: io::ErrorKind) -> bool {
         !matches!(
-            err.kind(),
+            kind,
             io::ErrorKind::PermissionDenied
                 | io::ErrorKind::InvalidInput
                 | io::ErrorKind::InvalidData
@@ -232,6 +266,24 @@ mod tests {
                 ErrorKind::Connect,
                 true,
             ),
+            (
+                TransportError::Network {
+                    text: "x".into(),
+                    kind: io::ErrorKind::ConnectionRefused,
+                    at: None,
+                },
+                ErrorKind::Connect,
+                true,
+            ),
+            (
+                TransportError::Network {
+                    text: "x".into(),
+                    kind: io::ErrorKind::PermissionDenied,
+                    at: None,
+                },
+                ErrorKind::Connect,
+                false,
+            ),
             (TransportError::Auth("x".into()), ErrorKind::Auth, false),
             (
                 TransportError::Untrusted("x".into()),
@@ -267,10 +319,31 @@ mod tests {
         for error in [
             TransportError::Connect("down".into()),
             TransportError::Transient("down".into()),
+            TransportError::Network {
+                text: "down".into(),
+                kind: io::ErrorKind::HostUnreachable,
+                at: None,
+            },
             TransportError::Auth("down".into()),
             TransportError::Untrusted("down".into()),
         ] {
             assert_eq!(error.to_string(), "connect failed: down");
         }
+    }
+
+    #[test]
+    fn a_network_failure_and_an_io_error_carry_their_io_kind_and_the_rest_do_not() {
+        let network = TransportError::Network {
+            text: "x".into(),
+            kind: io::ErrorKind::ConnectionRefused,
+            at: Some("h:22".into()),
+        };
+        assert_eq!(network.io_kind(), Some(io::ErrorKind::ConnectionRefused));
+        assert_eq!(network.failed_at(), Some("h:22"));
+        assert_eq!(
+            TransportError::Io(io::Error::from(io::ErrorKind::TimedOut)).io_kind(),
+            Some(io::ErrorKind::TimedOut)
+        );
+        assert_eq!(TransportError::Transient("x".into()).io_kind(), None);
     }
 }

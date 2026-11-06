@@ -88,6 +88,7 @@ use transitus_ssh::x11::{TrustedPrompt, X11Environment, X11ForwardConfig, X11For
 use transitus_telnet::{TelnetConfig, TelnetTransport, connect_target};
 use transitus_vault::{EntryKind, Vault};
 
+use super::connect::ConnectError;
 use super::default_choices::{DefaultChoices, fallback_id};
 use super::forwards::{SessionForwards, SocksLogins};
 use super::prompt::{NotedVerifier, TabPrompter, TabVerifier};
@@ -105,15 +106,15 @@ use crate::workspace::TabId;
 /// The text of the error that ended the latest connect attempt. `ConnectionLifecycle` reports
 /// only an [`ErrorKind`]; this keeps the words for the user.
 #[derive(Clone, Debug, Default)]
-pub struct ErrorSlot(Arc<Mutex<Option<String>>>);
+pub struct ErrorSlot(Arc<Mutex<Option<ConnectError>>>);
 
 impl ErrorSlot {
-    fn set(&self, text: Option<String>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = text;
+    fn set(&self, error: Option<ConnectError>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = error;
     }
 
     /// Takes the recorded error, if any.
-    pub fn take(&self) -> Option<String> {
+    pub fn take(&self) -> Option<ConnectError> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }
@@ -137,7 +138,7 @@ impl<T: Transport> ErrorCapture<T> {
     ) -> Refresh<Self> {
         Box::new(move |capture: &mut Self, target: &mut ConnectTarget| {
             refresh(&mut capture.inner, target).map_err(|reason| {
-                capture.slot.set(Some(reason.clone()));
+                capture.slot.set(Some(reason.clone().into()));
                 TransportError::Connect(reason)
             })
         })
@@ -147,8 +148,7 @@ impl<T: Transport> ErrorCapture<T> {
 impl<T: Transport> Transport for ErrorCapture<T> {
     async fn connect(&mut self, target: ConnectTarget) -> Result<(), TransportError> {
         let result = self.inner.connect(target).await;
-        self.slot
-            .set(result.as_ref().err().map(ToString::to_string));
+        self.slot.set(result.as_ref().err().map(ConnectError::of));
         result
     }
 

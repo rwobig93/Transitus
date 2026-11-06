@@ -640,8 +640,21 @@ impl From<CredentialError> for HopSetupError {
 impl From<ChainError> for TransportError {
     fn from(err: ChainError) -> Self {
         let text = err.to_string();
+        let at = match &err {
+            ChainError::Hop { endpoint, .. } => Some(endpoint.clone()),
+            _ => None,
+        };
+        let network = |kind| TransportError::Network {
+            text: text.clone(),
+            kind,
+            at: at.clone(),
+        };
         match err.hop_failure() {
-            Some(HopFailure::Ssh(ssh)) => ssh.connect_failure(text),
+            Some(HopFailure::Ssh(ssh)) => ssh.connect_failure(text.clone(), at.clone()),
+            Some(HopFailure::Io(io) | HopFailure::Proxy(ProxyError::Io(io))) => network(io.kind()),
+            Some(HopFailure::Timeout(_) | HopFailure::Proxy(ProxyError::Timeout(_))) => {
+                network(std::io::ErrorKind::TimedOut)
+            }
             _ if err.retryable() => TransportError::Transient(text),
             _ => TransportError::Connect(text),
         }
@@ -1777,6 +1790,17 @@ mod tests {
         let at_hop = |failure| TransportError::from(ChainError::hop(0, endpoint("h", 22), failure));
         let refused = at_hop(HopFailure::Io(std::io::ErrorKind::ConnectionRefused.into()));
         assert!(refused.retryable() && refused.to_string().contains("hop 1 (h:22)"));
+        assert_eq!(
+            refused.io_kind(),
+            Some(std::io::ErrorKind::ConnectionRefused)
+        );
+        assert_eq!(refused.failed_at(), Some("h:22"), "the hop that failed");
+        let timed_out = at_hop(HopFailure::Timeout(Duration::from_secs(1)));
+        assert_eq!(timed_out.io_kind(), Some(std::io::ErrorKind::TimedOut));
+        let proxy = at_hop(HopFailure::Proxy(ProxyError::Io(
+            std::io::ErrorKind::HostUnreachable.into(),
+        )));
+        assert_eq!(proxy.io_kind(), Some(std::io::ErrorKind::HostUnreachable));
         assert!(at_hop(HopFailure::Timeout(Duration::from_secs(1))).retryable());
         let auth = at_hop(HopFailure::Ssh(SshError::Auth(
             crate::auth::AuthError::Cancelled,

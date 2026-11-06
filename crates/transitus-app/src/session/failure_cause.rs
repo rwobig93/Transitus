@@ -38,6 +38,24 @@ const PEER_CLOSED_WORDS: [&str; 6] = [
 /// Wording of a refused sign-in.
 const SIGN_IN_WORDS: [&str; 2] = ["no authentication method succeeded", "sign-in failed"];
 
+/// The machine and port a connect failed at: the destination, or a jump host on the way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endpoint {
+    pub host: String,
+    pub port: u16,
+}
+
+impl Endpoint {
+    /// Reads `host:port`, `[v6]:port` included.
+    pub fn parse(at: &str) -> Option<Self> {
+        let (host, port) = at.rsplit_once(':')?;
+        Some(Self {
+            host: host.trim_matches(['[', ']']).to_owned(),
+            port: port.parse().ok()?,
+        })
+    }
+}
+
 /// Why a session or connect attempt ended, as far as its error says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FailureCause {
@@ -131,6 +149,15 @@ impl FailureCause {
     /// The plain-words sentence for the user.
     pub fn sentence(&self) -> String {
         strings::failure_cause(self)
+    }
+
+    /// The sentence naming the machine and port the connect failed at, for the causes it
+    /// helps; the plain sentence without an endpoint.
+    pub fn sentence_at(&self, endpoint: Option<&Endpoint>) -> String {
+        match endpoint {
+            Some(endpoint) => strings::failure_cause_at(self, endpoint),
+            None => self.sentence(),
+        }
     }
 
     /// `raw` with the plain-words sentence in front, for a place that has one line (a status
@@ -265,6 +292,41 @@ mod tests {
         for (kind, expected) in cases {
             assert_eq!(FailureCause::of_io(kind), expected, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn an_endpoint_reads_host_and_port_and_the_sentence_names_them() {
+        assert_eq!(
+            Endpoint::parse("[::1]:2222"),
+            Some(Endpoint {
+                host: "::1".into(),
+                port: 2222
+            })
+        );
+        assert_eq!(Endpoint::parse("no-port"), None);
+
+        let endpoint = Endpoint::parse("files.lan:22").expect("an endpoint");
+        let refused = FailureCause::Refused.sentence_at(Some(&endpoint));
+        assert!(refused.contains("port 22 of files.lan"), "{refused}");
+        for cause in [
+            FailureCause::NameNotFound,
+            FailureCause::Unreachable,
+            FailureCause::TimedOut,
+        ] {
+            assert!(
+                cause.sentence_at(Some(&endpoint)).contains("files.lan"),
+                "{cause:?}"
+            );
+        }
+        assert_eq!(
+            FailureCause::SignInFailed.sentence_at(Some(&endpoint)),
+            FailureCause::SignInFailed.sentence(),
+            "causes that are not about reaching it stay as they are"
+        );
+        assert_eq!(
+            FailureCause::Refused.sentence_at(None),
+            FailureCause::Refused.sentence()
+        );
     }
 
     #[test]

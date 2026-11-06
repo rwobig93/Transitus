@@ -31,13 +31,47 @@ use std::time::{Duration, Instant};
 
 use transitus_local::ShellExit;
 use transitus_proto::attempts::{Attempt, AttemptSummary, Retrying};
-use transitus_proto::transport::{ErrorKind, TransportEvent, TransportState};
+use transitus_proto::transport::{ErrorKind, TransportError, TransportEvent, TransportState};
 use transitus_ssh::SessionEnd;
 
-use super::failure_cause::FailureCause;
+use super::failure_cause::{Endpoint, FailureCause};
 use crate::strings;
 use crate::widgets::connecting::{ConnectClock, ConnectStage};
 use crate::widgets::failure_panel::{FailureReason, FailureReport, says_timed_out};
+
+/// The error that ended a connect attempt: its text, the kind of I/O error behind it and the
+/// `host:port` that failed, when the transport says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConnectError {
+    pub text: String,
+    pub io: Option<std::io::ErrorKind>,
+    pub at: Option<String>,
+}
+
+impl ConnectError {
+    pub fn of(error: &TransportError) -> Self {
+        Self {
+            text: error.to_string(),
+            io: error.io_kind(),
+            at: error.failed_at().map(str::to_owned),
+        }
+    }
+}
+
+impl From<String> for ConnectError {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            ..Self::default()
+        }
+    }
+}
+
+impl From<&str> for ConnectError {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
 
 /// Why a session is disconnected.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,8 +209,8 @@ pub struct SessionConnection {
     state: ConnectionState,
     /// The connection reached `Connected` at least once since the last (re)connect request.
     was_connected: bool,
-    /// Text of the error that ended the latest connect attempt.
-    connect_error: Option<String>,
+    /// The error that ended the latest connect attempt.
+    connect_error: Option<ConnectError>,
     /// Why the SSH session ended, as the SSH layer reported it.
     ended: Option<String>,
     /// What the SSH layer says brought the session down.
@@ -369,10 +403,10 @@ impl SessionConnection {
         self.set(next)
     }
 
-    /// The text of the error that ended a connect attempt (from the transport wrapper).
-    pub fn set_connect_error(&mut self, detail: Option<String>) {
-        if detail.is_some() {
-            self.connect_error = detail;
+    /// The error that ended a connect attempt (from the transport wrapper).
+    pub fn set_connect_error(&mut self, error: Option<ConnectError>) {
+        if error.is_some() {
+            self.connect_error = error;
         }
         // A reason already shown picks up the detail that arrived just after it.
         let detail = self.detail();
@@ -397,7 +431,10 @@ impl SessionConnection {
     }
 
     fn detail(&self) -> Option<String> {
-        self.connect_error.clone().or_else(|| self.ended.clone())
+        self.connect_error
+            .as_ref()
+            .map(|error| error.text.clone())
+            .or_else(|| self.ended.clone())
     }
 
     /// What brought the session down, when the failure says: typed from the SSH layer for a
@@ -407,9 +444,14 @@ impl SessionConnection {
         match reason {
             DisconnectReason::AuthFailed { .. } => Some(FailureCause::SignInFailed),
             DisconnectReason::Untrusted { .. } => Some(FailureCause::HostKeyRejected),
-            DisconnectReason::ConnectFailed { detail, .. } => {
-                of_text(detail).or_else(|| self.ended_cause.clone())
-            }
+            // The error's I/O kind decides; its text is read only for an error without one.
+            DisconnectReason::ConnectFailed { detail, .. } => self
+                .connect_error
+                .as_ref()
+                .and_then(|error| error.io)
+                .and_then(FailureCause::of_io)
+                .or_else(|| of_text(detail))
+                .or_else(|| self.ended_cause.clone()),
             DisconnectReason::ConnectionLost { detail } => self
                 .ended_cause
                 .clone()
@@ -435,7 +477,12 @@ impl SessionConnection {
         let Some(cause) = self.cause(reason) else {
             return Some(report);
         };
-        let sentence = cause.sentence();
+        let endpoint = self
+            .connect_error
+            .as_ref()
+            .and_then(|error| error.at.as_deref())
+            .and_then(Endpoint::parse);
+        let sentence = cause.sentence_at(endpoint.as_ref());
         let line = match reason {
             DisconnectReason::ConnectFailed {
                 attempts: Some(attempts),
@@ -698,6 +745,31 @@ mod tests {
             assert_eq!(report.short, cause.sentence());
             assert_eq!(report.note.as_deref(), Some(text));
         }
+    }
+
+    #[test]
+    fn a_connect_error_is_classified_by_its_io_kind_and_names_where_it_failed() {
+        let failed = |error: ConnectError| {
+            let mut c = SessionConnection::new();
+            c.set_connect_error(Some(error));
+            c.on_state(TransportState::Failed(ErrorKind::Connect));
+            c.failure().expect("disconnected")
+        };
+        // The words say timed out, the kind says refused: the kind wins.
+        let refused = failed(ConnectError {
+            text: "h:22: timed out after 5s".into(),
+            io: Some(std::io::ErrorKind::ConnectionRefused),
+            at: Some("h:22".into()),
+        });
+        assert_eq!(
+            refused.short,
+            FailureCause::Refused.sentence_at(Endpoint::parse("h:22").as_ref())
+        );
+        assert!(refused.short.contains("port 22 of h"), "{}", refused.short);
+
+        // Without a kind the words are read, and without an endpoint the sentence is plain.
+        let text_only = failed("h:22: timed out after 5s".into());
+        assert_eq!(text_only.short, FailureCause::TimedOut.sentence());
     }
 
     #[test]

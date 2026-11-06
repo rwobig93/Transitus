@@ -1883,7 +1883,7 @@ impl RdpSessions {
             }
             RdpEvent::Error(reason) => {
                 entry.reason = Some(clean_remote_text(&reason, 300));
-                entry.connection.set_connect_error(Some(reason));
+                entry.connection.set_connect_error(Some(reason.into()));
                 entry.sync_chrome(tab);
             }
             RdpEvent::Connected(info) => {

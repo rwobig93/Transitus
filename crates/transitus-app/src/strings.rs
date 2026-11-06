@@ -7481,6 +7481,35 @@ pub fn failure_heading(reason: crate::widgets::failure_panel::FailureReason) -> 
 /// Longest reason a server gave for ending a session, in characters.
 const FAILURE_SERVER_REASON_CHARS: usize = 200;
 
+/// [`failure_cause`] naming the host and port the connect failed at, for the causes that are
+/// about reaching it.
+pub fn failure_cause_at(
+    cause: &crate::session::failure_cause::FailureCause,
+    endpoint: &crate::session::failure_cause::Endpoint,
+) -> String {
+    use crate::session::failure_cause::FailureCause;
+    let (host, port) = (&endpoint.host, endpoint.port);
+    match cause {
+        FailureCause::Refused => format!(
+            "Nothing answered on port {port} of {host}: the connection was refused. Check that \
+             the service is running and the port is right"
+        ),
+        FailureCause::NameNotFound => format!(
+            "The host name {host} could not be found. Check the spelling and your network or \
+             DNS settings"
+        ),
+        FailureCause::Unreachable => format!(
+            "{host} could not be reached. Check your network connection and that the address \
+             is right"
+        ),
+        FailureCause::TimedOut => format!(
+            "{host} did not answer on port {port} in time. It may be offline, or a firewall \
+             may be blocking the connection"
+        ),
+        _ => failure_cause(cause),
+    }
+}
+
 /// What a failure cause means and what to do about it, as one panel line.
 pub fn failure_cause(cause: &crate::session::failure_cause::FailureCause) -> String {
     use crate::session::failure_cause::FailureCause;

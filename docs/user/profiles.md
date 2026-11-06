@@ -82,13 +82,23 @@ The search box above the tabs of a protocol profile (Ctrl+F) narrows the fields 
 For every setting, in this order, the first layer that sets it wins:
 
 1. The session itself
-2. Its protocol profile: the one named in the **Protocol profile** row of the session, or the **Default** profile of the protocol when the row says **Default**
+2. Its protocol profile: the one named in the **Protocol profile** row of the session; when the row says **Default**, a profile of the protocol that carries one of the session's tags (see [Profiles applied by tag](#profiles-applied-by-tag)); else the **Default** profile of the protocol
 3. The value an administrator manages by [policy](../admin/policy-reference.md), which today is only the transcript logging default
 4. The built-in value of Transitus
 
-Only one profile is read. A session that names a profile does not also read the default profile of its protocol, and a profile never reads another profile, so what a session inherits is always visible in one place. The built-in profile of each protocol (**Built-in (SSH)** and so on) holds nothing: choosing it gives the built-in values
+Only one profile is read. A session that names a profile does not also read the default profile of its protocol, a session that a tag gives a profile does not read the default profile either, and a profile never reads another profile, so what a session inherits is always visible in one place. The built-in profile of each protocol (**Built-in (SSH)** and so on) holds nothing: choosing it gives the built-in values
 
-In the session editor, the bulk editor and the profile editor a row that is not set shows what it resolves to, with a line under it that says where the value comes from: `Inherited: 22 (from Default (Default))`, `Inherited: Off (from Built-in)` or `Inherited: On (from Administrator policy)`. Changing the row sets it on the session, and a row that is set has a **Reset to inherited** button that takes it back, so the session follows the profile again. A value that is set equal to the inherited one stays set and does not follow later changes of the profile
+In the session editor, the bulk editor and the profile editor a row that is not set shows what it resolves to, with a line under it that says where the value comes from: `Inherited: 22 (from Default (Default))`, `Inherited: 2222 (from tag lab, profile Lab)`, `Inherited: Off (from Built-in)` or `Inherited: On (from Administrator policy)`. Changing the row sets it on the session, and a row that is set has a **Reset to inherited** button that takes it back, so the session follows the profile again. A value that is set equal to the inherited one stays set and does not follow later changes of the profile
+
+### Profiles applied by tag
+
+A protocol profile has a **Tags** tab. A session of the same protocol whose **Protocol profile** row says **Default** and that carries one of those tags uses that profile instead of the default profile of its protocol. A profile only applies to sessions of its own protocol, so the tag `lab` on an SSH profile and on an RDP profile gives SSH sessions the first and RDP sessions the second
+
+- A session that names a profile keeps it: its own choice wins over a tag
+- Tags match exactly, with case: the tag `Core` on a profile does not apply to a session tagged `core`
+- When several profiles of the protocol carry one of the session's tags, the first by name is used and the **Protocol profile** row of the session says which ones were passed over. The row also names the tag and the profile it applies
+- A quick connect has no tags, so it starts from the default profile
+- A profile with tags is saved in a newer file format that older versions of Transitus refuse to read instead of dropping its tags; a profile without tags is saved as before
 
 ### Tasks
 

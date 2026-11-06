@@ -59,7 +59,7 @@ use transitus_core::model::{
     SshSessionConfig, SshSessionOptions, TelnetSessionConfig, TerminalGroupSettings,
     TerminalSettings, TransferMode,
 };
-use transitus_core::profiles::protocol::{Effective, Parent, ProtocolStores};
+use transitus_core::profiles::protocol::{Effective, ProtocolStores};
 use transitus_core::profiles::{PolicyBaseline, ProtocolProfileSet};
 use transitus_core::settings::{
     EffectiveSettings, LockedFields, ProxyConfig, ProxyMode, SystemProxy,
@@ -1428,12 +1428,10 @@ impl SessionKey {
             if terminal.sources.confirm_multiline_paste == Source::Session {
                 return saved.map(UnitHome::Session);
             }
-            match &effective.parent {
-                Parent::Configured { id, .. } | Parent::Default { id, .. } => {
-                    Some(UnitHome::Profile(effective.protocol, *id))
-                }
-                Parent::None => None,
-            }
+            effective
+                .parent
+                .id()
+                .map(|id| UnitHome::Profile(effective.protocol, id))
         };
         match self {
             Self::Saved(id) => {

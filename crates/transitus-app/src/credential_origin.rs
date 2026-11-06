@@ -86,9 +86,13 @@ impl InheritedLogin {
     }
 }
 
-/// Whether a profile, not the session, the policy or the built-in baseline, decided a unit.
+/// Whether a profile, not the session, the policy or the built-in baseline, decided a unit. A
+/// profile a session tag applies serves many servers like any other.
 fn from_profile(source: Source) -> bool {
-    matches!(source, Source::Profile | Source::DefaultProfile)
+    matches!(
+        source,
+        Source::Profile | Source::TagProfile | Source::DefaultProfile
+    )
 }
 
 /// Whether the protocol's sessions store a user name of their own.

@@ -1667,3 +1667,174 @@ fn a_provided_profile_made_the_default_is_what_a_quick_connect_resolves_over() {
         Some("Managed")
     );
 }
+
+/// A profile of `protocol` named `name` that sets port value `n` and carries `tags`.
+fn tagged(protocol: ProfileProtocol, name: &str, n: u8, tags: &[&str]) -> ProfileLayer {
+    let mut profile = profile_of(protocol, name, &layer_with(Unit::Port.value(protocol, n)));
+    profile.tags = tags.iter().map(|tag| (*tag).to_owned()).collect();
+    profile
+}
+
+/// A set with an SSH default profile (port value 3) and `profiles`.
+fn set_with_default(profiles: Vec<ProfileLayer>) -> ProtocolProfileSet {
+    let mut set = set_without_profiles();
+    let default = profile_of(Ssh, "Default", &layer_with(Unit::Port.value(Ssh, 3)));
+    set.set_default(Ssh, Some(default.id()));
+    set.insert(default);
+    for profile in profiles {
+        set.insert(profile);
+    }
+    set
+}
+
+fn tagged_session(tags: &[&str]) -> Session {
+    let mut session = blank(Ssh);
+    session.tags = tags.iter().map(|tag| (*tag).to_owned()).collect();
+    session
+}
+
+#[test]
+fn a_tag_profile_wins_over_the_default_profile_and_names_its_tag() {
+    let lab = tagged(Ssh, "Lab", 4, &["lab"]);
+    let lab_id = lab.id();
+    let set = set_with_default(vec![lab]);
+
+    let session = tagged_session(&["core", "lab"]);
+    let effective = set.resolve(&session);
+
+    assert_eq!(
+        Unit::Port.read(&effective),
+        (Unit::Port.value(Ssh, 4), Source::TagProfile)
+    );
+    let named = (lab_id, "Lab".to_owned(), "lab".to_owned());
+    assert_eq!(
+        effective.parent,
+        Parent::Tagged {
+            id: named.0,
+            name: named.1.clone(),
+            tag: named.2.clone()
+        }
+    );
+    assert_eq!(
+        effective.source(Source::TagProfile),
+        FieldSource::TagProfile {
+            id: named.0,
+            name: named.1,
+            tag: named.2
+        }
+    );
+    assert!(effective.notices.is_empty());
+    let materialised = set.materialise(&tagged_session(&["lab"]));
+    assert_eq!(
+        materialised.protocol.endpoint().map(|(_, port)| port),
+        effective.port()
+    );
+}
+
+#[test]
+fn a_named_profile_wins_over_a_tag_profile() {
+    let named = profile_of(Ssh, "Named", &layer_with(Unit::Port.value(Ssh, 2)));
+    let named_id = named.id();
+    let set = set_with_default(vec![tagged(Ssh, "Lab", 4, &["lab"]), named]);
+    let mut session = tagged_session(&["lab"]);
+    session.protocol_profile = Some(named_id);
+
+    assert_eq!(
+        Unit::Port.read(&set.resolve(&session)),
+        (Unit::Port.value(Ssh, 2), Source::Profile)
+    );
+}
+
+#[test]
+fn a_missing_named_profile_falls_back_to_the_tag_profile() {
+    let set = set_with_default(vec![tagged(Ssh, "Lab", 4, &["lab"])]);
+    let mut session = tagged_session(&["lab"]);
+    let gone = ProtocolProfileId::random();
+    session.protocol_profile = Some(gone);
+
+    let effective = set.resolve(&session);
+
+    assert_eq!(
+        Unit::Port.read(&effective),
+        (Unit::Port.value(Ssh, 4), Source::TagProfile)
+    );
+    assert_eq!(
+        effective.notices,
+        [ResolveNotice::ConfiguredProfileMissing { id: gone }]
+    );
+}
+
+#[test]
+fn a_tag_profile_of_another_protocol_is_ignored() {
+    let set = set_with_default(vec![tagged(Sftp, "Lab files", 4, &["lab"])]);
+
+    assert_eq!(
+        Unit::Port.read(&set.resolve(&tagged_session(&["lab"]))),
+        (Unit::Port.value(Ssh, 3), Source::DefaultProfile)
+    );
+}
+
+#[test]
+fn a_tag_matches_only_with_the_same_case() {
+    let set = set_with_default(vec![tagged(Ssh, "Core", 4, &["core"])]);
+
+    assert_eq!(
+        Unit::Port.read(&set.resolve(&tagged_session(&["Core"]))),
+        (Unit::Port.value(Ssh, 3), Source::DefaultProfile)
+    );
+}
+
+#[test]
+fn several_tag_profiles_pick_the_first_by_name_with_a_notice() {
+    let set = set_with_default(vec![
+        tagged(Ssh, "Zulu", 5, &["lab"]),
+        tagged(Ssh, "alpha", 4, &["prod"]),
+        tagged(Ssh, "Mike", 6, &["lab", "prod"]),
+    ]);
+
+    let session = tagged_session(&["lab", "prod"]);
+    let effective = set.resolve(&session);
+
+    assert_eq!(Unit::Port.read(&effective).0, Unit::Port.value(Ssh, 4));
+    assert_eq!(
+        effective.notices,
+        [ResolveNotice::SeveralTagProfiles {
+            tag: "prod".into(),
+            chosen: "alpha".into(),
+            passed_over: vec!["Mike".into(), "Zulu".into()],
+        }]
+    );
+}
+
+#[test]
+fn a_new_session_never_resolves_through_a_tag_profile() {
+    let set = set_with_default(vec![tagged(Ssh, "Lab", 4, &["lab"])]);
+
+    assert_eq!(
+        Unit::Port.read(&set.resolve_new(Ssh)),
+        (Unit::Port.value(Ssh, 3), Source::DefaultProfile)
+    );
+}
+
+#[test]
+fn stored_profile_tags_reach_the_resolver() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let lab = save_profile(
+        dir.path(),
+        Ssh,
+        "Lab",
+        &layer_with(Unit::Port.value(Ssh, 4)),
+    );
+    let store = crate::profiles::ProfileStore::<crate::model::SshProtocolProfile>::open(dir.path())
+        .expect("open the profile store");
+    let mut stored = store.load(lab).expect("load");
+    stored.tags = vec!["lab".to_owned()];
+    store.save(&stored).expect("save");
+
+    let set = ProtocolProfileSet::load(dir.path(), &PolicyBaseline::default());
+
+    assert_eq!(
+        Unit::Port.read(&set.resolve(&tagged_session(&["lab"]))),
+        (Unit::Port.value(Ssh, 4), Source::TagProfile)
+    );
+}

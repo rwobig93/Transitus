@@ -216,13 +216,12 @@ pub enum EditorMode {
 }
 
 impl EditorMode {
-    /// The rows a profile has no use for: it names no host, device, folder, tags, color or notes of its own,
-    /// and the profile shell supplies its name; whether scripts may read a tab is the session's
-    /// own choice, never inherited.
-    pub const PROFILE_HIDDEN: [FieldId; 9] = [
+    /// The rows a profile has no use for: it names no host, device, folder, color or notes of its
+    /// own, and the profile shell supplies its name; whether scripts may read a tab is the
+    /// session's own choice, never inherited. Its tags are the session tags it is applied by.
+    pub const PROFILE_HIDDEN: [FieldId; 8] = [
         FieldId::Name,
         FieldId::Description,
-        FieldId::Tags,
         FieldId::Accent,
         FieldId::Notes,
         FieldId::Folder,

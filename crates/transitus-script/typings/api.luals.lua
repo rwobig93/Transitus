@@ -244,6 +244,13 @@
 ---@field kind "profile"
 ---@field name string
 
+--- The profile of the session's protocol its tag `tag` applies, as the session names none.
+---@class EffectiveParentTagProfile
+---@field id ProfileId
+---@field kind "tag_profile"
+---@field name string
+---@field tag string
+
 --- The default profile of the session's protocol, as the session names none.
 ---@class EffectiveParentDefaultProfile
 ---@field id ProfileId
@@ -255,7 +262,7 @@
 ---@field kind "none"
 
 --- The profile a session inherits from.
----@alias EffectiveParent EffectiveParentProfile|EffectiveParentDefaultProfile|EffectiveParentNone
+---@alias EffectiveParent EffectiveParentProfile|EffectiveParentTagProfile|EffectiveParentDefaultProfile|EffectiveParentNone
 
 --- A saved session's settings as a connect resolves them.
 ---@class EffectiveSession
@@ -492,6 +499,7 @@
 ---@field name string
 ---@field schema_version integer
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 
 --- How an FTP session protects its connections.
 ---@alias FtpSecurity
@@ -640,6 +648,7 @@
 ---@field name string
 ---@field schema_version integer
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
 
 --- Who a session signs in as.
@@ -719,6 +728,7 @@
 ---@field ssh? SshConnectionOverrides
 ---@field ssh_extras? SshExtrasOverrides
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
 
 ---@class NewProfileProtocolSftp
@@ -733,6 +743,7 @@
 ---@field schema_version? integer
 ---@field ssh? SshConnectionOverrides
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 
 ---@class NewProfileProtocolScp
 ---@field connect? ConnectAttemptsOverrides
@@ -746,6 +757,7 @@
 ---@field schema_version? integer
 ---@field ssh? SshConnectionOverrides
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 
 ---@class NewProfileProtocolTelnet
 ---@field cleartext? CleartextOverrides
@@ -759,6 +771,7 @@
 ---@field name string
 ---@field schema_version? integer
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field telnet? TelnetOverrides
 ---@field terminal? TerminalOverrides
 
@@ -770,6 +783,7 @@
 ---@field schema_version? integer
 ---@field serial? SerialLineOverrides
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
 
 ---@class NewProfileProtocolRdp
@@ -784,6 +798,7 @@
 ---@field remote_desktop? RemoteDesktopUiOverrides
 ---@field schema_version? integer
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 
 ---@class NewProfileProtocolVnc
 ---@field cleartext? CleartextOverrides
@@ -797,6 +812,7 @@
 ---@field remote_desktop? RemoteDesktopUiOverrides
 ---@field schema_version? integer
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field vnc? VncOverrides
 
 ---@class NewProfileProtocolFtp
@@ -811,6 +827,7 @@
 ---@field name string
 ---@field schema_version? integer
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 
 ---@class NewProfileProtocolLocalShell
 ---@field id? string
@@ -818,6 +835,7 @@
 ---@field name string
 ---@field schema_version? integer
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
 
 --- A profile to create, tagged by `kind`. `id` and `schema_version` may be left out; the API sets both, and whatever a caller sends for them is ignored.
@@ -922,6 +940,7 @@
 ---@field ssh? SshConnectionOverrides
 ---@field ssh_extras? SshExtrasOverrides
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
 
 ---@class ProfileProtocolSftp
@@ -936,6 +955,7 @@
 ---@field schema_version integer
 ---@field ssh? SshConnectionOverrides
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 
 ---@class ProfileProtocolScp
 ---@field kind "protocol_scp"
@@ -949,6 +969,7 @@
 ---@field schema_version integer
 ---@field ssh? SshConnectionOverrides
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 
 ---@class ProfileProtocolTelnet
 ---@field kind "protocol_telnet"
@@ -962,6 +983,7 @@
 ---@field name string
 ---@field schema_version integer
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field telnet? TelnetOverrides
 ---@field terminal? TerminalOverrides
 
@@ -973,6 +995,7 @@
 ---@field schema_version integer
 ---@field serial? SerialLineOverrides
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
 
 ---@class ProfileProtocolRdp
@@ -987,6 +1010,7 @@
 ---@field remote_desktop? RemoteDesktopUiOverrides
 ---@field schema_version integer
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 
 ---@class ProfileProtocolVnc
 ---@field kind "protocol_vnc"
@@ -1000,6 +1024,7 @@
 ---@field remote_desktop? RemoteDesktopUiOverrides
 ---@field schema_version integer
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field vnc? VncOverrides
 
 ---@class ProfileProtocolFtp
@@ -1014,6 +1039,7 @@
 ---@field name string
 ---@field schema_version integer
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 
 ---@class ProfileProtocolLocalShell
 ---@field kind "protocol_local_shell"
@@ -1021,6 +1047,7 @@
 ---@field name string
 ---@field schema_version integer
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
 
 --- A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are set by the API when a profile is written: whatever a caller sends for them is ignored.
@@ -1283,6 +1310,7 @@
 ---@field remote_desktop? RemoteDesktopUiOverrides
 ---@field schema_version integer
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 
 ---@alias RdpScale "follow_os"|integer
 
@@ -1412,6 +1440,7 @@
 ---@field schema_version integer
 ---@field ssh? SshConnectionOverrides
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 
 --- The visible screen of a terminal tab as text, one string per row.
 ---@class ScreenText
@@ -1510,6 +1539,7 @@
 ---@field schema_version integer
 ---@field serial? SerialLineOverrides
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
 
 ---@class SerialSessionConfig
@@ -1582,6 +1612,7 @@
 ---@field schema_version integer
 ---@field ssh? SshConnectionOverrides
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 
 --- How shell mode tells that the command has finished.
 ---@alias ShellCompletion
@@ -1668,6 +1699,7 @@
 ---@field ssh? SshConnectionOverrides
 ---@field ssh_extras? SshExtrasOverrides
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
 
 ---@class SshSessionConfig
@@ -1769,6 +1801,7 @@
 ---@field name string
 ---@field schema_version integer
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field telnet? TelnetOverrides
 ---@field terminal? TerminalOverrides
 
@@ -1843,6 +1876,13 @@
 ---@field name string
 ---@field source "profile"
 
+--- The protocol profile the session's tag `tag` applies, as the session names none.
+---@class ValueSourceTagProfile
+---@field id ProfileId
+---@field name string
+---@field source "tag_profile"
+---@field tag string
+
 --- The default profile of the session's protocol.
 ---@class ValueSourceDefaultProfile
 ---@field id ProfileId
@@ -1858,7 +1898,7 @@
 ---@field source "built_in"
 
 --- Where one resolved value came from, naming the profile for the two profile layers.
----@alias ValueSource ValueSourceSession|ValueSourceProfile|ValueSourceDefaultProfile|ValueSourcePolicy|ValueSourceBuiltIn
+---@alias ValueSource ValueSourceSession|ValueSourceProfile|ValueSourceTagProfile|ValueSourceDefaultProfile|ValueSourcePolicy|ValueSourceBuiltIn
 
 --- Id of a vault entry; never the secret itself.
 ---@alias VaultId string
@@ -1916,6 +1956,7 @@
 ---@field remote_desktop? RemoteDesktopUiOverrides
 ---@field schema_version integer
 ---@field tab_title? TabTitleOverrides
+---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field vnc? VncOverrides
 
 --- How the remote desktop is scaled into the tab.

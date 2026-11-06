@@ -1,5 +1,6 @@
-//! `sessions.get_effective`: a session's settings resolved over its protocol profile, the
-//! default profile of its protocol and the built-in baseline, with the layer each value came from.
+//! `sessions.get_effective`: a session's settings resolved over its protocol profile (the one it
+//! names, else one its tags apply), the default profile of its protocol and the built-in
+//! baseline, with the layer each value came from.
 
 use std::collections::BTreeMap;
 
@@ -29,6 +30,13 @@ pub enum ValueSource {
         id: Uuid,
         name: String,
     },
+    /// The protocol profile the session's tag `tag` applies, as the session names none.
+    TagProfile {
+        #[schemars(with = "ProfileIdSchema")]
+        id: Uuid,
+        name: String,
+        tag: String,
+    },
     /// The default profile of the session's protocol.
     DefaultProfile {
         #[schemars(with = "ProfileIdSchema")]
@@ -46,6 +54,11 @@ impl From<FieldSource> for ValueSource {
         match source {
             FieldSource::Session => Self::Session,
             FieldSource::Profile { id, name } => Self::Profile { id: id.0, name },
+            FieldSource::TagProfile { id, name, tag } => Self::TagProfile {
+                id: id.0,
+                name,
+                tag,
+            },
             FieldSource::DefaultProfile { id, name } => Self::DefaultProfile { id: id.0, name },
             FieldSource::Policy => Self::Policy,
             FieldSource::BuiltIn => Self::BuiltIn,
@@ -63,6 +76,13 @@ pub enum EffectiveParent {
         id: Uuid,
         name: String,
     },
+    /// The profile of the session's protocol its tag `tag` applies, as the session names none.
+    TagProfile {
+        #[schemars(with = "ProfileIdSchema")]
+        id: Uuid,
+        name: String,
+        tag: String,
+    },
     /// The default profile of the session's protocol, as the session names none.
     DefaultProfile {
         #[schemars(with = "ProfileIdSchema")]
@@ -79,6 +99,11 @@ impl From<&Parent> for EffectiveParent {
             Parent::Configured { id, name } => Self::Profile {
                 id: id.0,
                 name: name.clone(),
+            },
+            Parent::Tagged { id, name, tag } => Self::TagProfile {
+                id: id.0,
+                name: name.clone(),
+                tag: tag.clone(),
             },
             Parent::Default { id, name } => Self::DefaultProfile {
                 id: id.0,
@@ -270,9 +295,27 @@ fn sources_of<R: Serialize>(sources: Option<&R>) -> Option<serde_json::Value> {
 fn notice(notice: &ResolveNotice) -> String {
     match notice {
         ResolveNotice::ConfiguredProfileMissing { id } => format!(
-            "the protocol profile `{}` is gone or serves another protocol; the default profile \
-             of the protocol is used instead",
+            "the protocol profile `{}` is gone or serves another protocol; a tagged profile or \
+             the default profile of the protocol is used instead",
             id.0
         ),
+        ResolveNotice::SeveralTagProfiles {
+            tag,
+            chosen,
+            passed_over,
+        } => format!(
+            "several protocol profiles carry the tag `{tag}`; `{chosen}`, the first by name, is \
+             used and not {}",
+            quoted(passed_over)
+        ),
     }
+}
+
+/// `names` as a list of back-quoted names.
+fn quoted(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }

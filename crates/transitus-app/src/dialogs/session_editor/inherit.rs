@@ -16,10 +16,11 @@ use transitus_core::model::{
     SessionLogging, SmartCardKey, Source, TabTitle, X11Settings,
 };
 use transitus_core::profiles::protocol::{
-    Effective, FieldSource, PolicyBaseline, ProtocolProfileSet, ResolveNotice,
+    Effective, FieldSource, Parent, PolicyBaseline, ProtocolProfileSet, ResolveNotice,
 };
 
 use super::protocol_tabs::ProtocolKind;
+use crate::strings;
 
 /// The protocol profiles a session can inherit from, shared by every form of an editor.
 #[derive(Clone)]
@@ -232,11 +233,42 @@ impl Resolution {
 
     /// Whether the profile the session names is gone or serves another protocol, so the
     /// protocol's default profile decides instead.
+    #[cfg(test)]
     pub fn profile_missing(&self) -> bool {
         self.effective
             .notices
             .iter()
             .any(|notice| matches!(notice, ResolveNotice::ConfiguredProfileMissing { .. }))
+    }
+
+    /// The notes under the protocol profile row: the named profile is gone, a tag of the session
+    /// applies a profile, or several profiles carry such a tag.
+    pub fn profile_notes(&self) -> Vec<String> {
+        let tagged = match &self.effective.parent {
+            Parent::Tagged { name, tag, .. } => {
+                Some(strings::editor_tag_applies_profile(tag, name))
+            }
+            _ => None,
+        };
+        self.effective
+            .notices
+            .iter()
+            .filter_map(|notice| match notice {
+                ResolveNotice::ConfiguredProfileMissing { .. } => {
+                    Some(strings::EDITOR_PROTOCOL_PROFILE_MISSING.to_owned())
+                }
+                ResolveNotice::SeveralTagProfiles {
+                    tag,
+                    chosen,
+                    passed_over,
+                } => Some(strings::editor_several_tag_profiles(
+                    tag,
+                    chosen,
+                    passed_over,
+                )),
+            })
+            .chain(tagged)
+            .collect()
     }
 }
 
@@ -741,6 +773,51 @@ mod tests {
         assert!(!form.resolution().profile_missing());
     }
 
+    /// Saves `save_profile` with `tags`.
+    fn save_tagged(dir: &std::path::Path, name: &str, copy_on_select: bool, tags: &[&str]) {
+        let store = ProfileStore::<SshProtocolProfile>::open(dir).expect("open");
+        let id = save_profile(dir, name, copy_on_select);
+        let mut profile = store.load(id).expect("load");
+        profile.tags = tags.iter().map(|tag| (*tag).to_owned()).collect();
+        store.save(&profile).expect("save");
+    }
+
+    #[test]
+    fn a_tag_profile_is_named_with_its_tag_and_several_matches_raise_a_notice() {
+        use crate::widgets::list_editor::ListEdit;
+
+        let (dir, _store) = store_with(&[], &[]);
+        let default_profile = save_profile(dir.path(), "Lab default", true);
+        make_default(dir.path(), default_profile);
+        save_tagged(dir.path(), "Beta", false, &["lab"]);
+        save_tagged(dir.path(), "Alpha", false, &["lab"]);
+        let context = context_in(dir.path());
+        let mut session = ssh_session("core", folder("Lab", None).id, "10.0.0.1");
+        session.tags = vec!["lab".to_owned()];
+        let mut form = SessionForm::from_session(&session, FieldPolicy::default());
+        form.set_parents(context.parents.clone());
+
+        let shown = general_texts(&form, &context);
+
+        assert!(
+            shown.contains(&caption("Off", "tag lab, profile Alpha")),
+            "{shown:?}"
+        );
+        assert!(shown.contains(&strings::editor_tag_applies_profile("lab", "Alpha")));
+        assert!(shown.contains(&strings::editor_several_tag_profiles(
+            "lab",
+            "Alpha",
+            &["Beta".to_owned()]
+        )));
+
+        form.edit(Edit::Tags(ListEdit::Select(0))).expect("select");
+        form.edit(Edit::Tags(ListEdit::Remove)).expect("remove");
+        assert!(
+            general_texts(&form, &context).contains(&caption("On", "Default (Lab default)")),
+            "without the tag the default profile decides"
+        );
+    }
+
     #[test]
     fn a_profile_of_another_protocol_counts_as_not_found() {
         let (dir, _store) = store_with(&[], &[]);
@@ -860,7 +937,6 @@ mod tests {
         let hidden = [
             FieldId::Name,
             FieldId::Description,
-            FieldId::Tags,
             FieldId::Accent,
             FieldId::Notes,
             FieldId::Folder,
@@ -882,6 +958,7 @@ mod tests {
             FieldId::TabTitle,
             FieldId::Forwarding,
             FieldId::SshAuthMethod,
+            FieldId::Tags,
         ] {
             assert!(fields.applies(field), "{field:?}");
         }

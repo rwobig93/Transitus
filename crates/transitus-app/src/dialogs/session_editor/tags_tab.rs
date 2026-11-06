@@ -1,5 +1,5 @@
-//! The Tags tab: the list editor over the tags of a session, and in a bulk edit the two lists of
-//! tags to add and to remove.
+//! The Tags tab: the list editor over the tags of a session (or of a protocol profile, the session
+//! tags it is applied by), and in a bulk edit the two lists of tags to add and to remove.
 
 use std::cmp::Ordering;
 
@@ -10,7 +10,7 @@ use transitus_core::model::{TagError, Tags};
 use super::Message;
 use super::bulk::BulkForm;
 use super::fields::{FieldView, ROW_GAP, framed, note};
-use super::form::{Edit, SessionForm};
+use super::form::{Edit, EditorMode, SessionForm};
 use crate::strings;
 use crate::widgets::list_editor::{EntryRules, ListEdit, ListLabels};
 use crate::widgets::ui::SectionHeader;
@@ -56,10 +56,15 @@ const LABELS: ListLabels = ListLabels {
     empty: strings::EDITOR_TAGS_EMPTY,
 };
 
-/// The tags of the edited session; a search lists the tags it finds in their text.
+/// The tags of the edited session, or of a protocol profile the session tags it is applied by; a
+/// search lists the tags it finds in their text.
 pub fn view<'a>(fields: &FieldView<'_>, form: &'a SessionForm) -> Element<'a, Message> {
+    let explained = match form.mode() {
+        EditorMode::Session => strings::EDITOR_TAGS_NOTE,
+        EditorMode::Profile => strings::PROFILE_TAGS_NOTE,
+    };
     column![
-        note(strings::EDITOR_TAGS_NOTE),
+        note(explained),
         framed(form.general().tags.view_matching(
             LABELS,
             |edit| Message::Edit(Edit::Tags(edit)),

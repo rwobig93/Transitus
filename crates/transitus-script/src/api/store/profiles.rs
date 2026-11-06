@@ -19,7 +19,7 @@ use transitus_core::profiles::{
 use transitus_core::storage::StoredEntity;
 use uuid::Uuid;
 
-use super::{ApiStore, missing, valid_name};
+use super::{ApiStore, missing, valid_name, valid_tags};
 use crate::api::error::{ApiError, ErrorKind};
 use crate::api::model::{Event, NewProfile, Profile, ProfileDeleted, ProfileKind, ProfileSummary};
 use crate::api::validators::ProfileValidators;
@@ -49,6 +49,11 @@ trait ApiProfile: CoreKind + Sized {
     /// This profile as the resolver reads it, for the protocol kinds the lock, loop and
     /// cleartext checks apply to.
     fn layer(&self) -> Option<ProfileLayer> {
+        None
+    }
+
+    /// The session tags the profile is applied by; `None` for the kinds without tags.
+    fn tags_mut(&mut self) -> Option<&mut Vec<String>> {
         None
     }
 }
@@ -92,6 +97,10 @@ macro_rules! api_profile {
 
             fn layer(&self) -> Option<ProfileLayer> {
                 Some(ProfileLayer::from(self))
+            }
+
+            fn tags_mut(&mut self) -> Option<&mut Vec<String>> {
+                Some(&mut self.tags)
             }
         }
     };
@@ -329,6 +338,16 @@ impl ApiStore {
         read_only(profiles.store.read_only_reason(profile.id()))?;
         let name = valid_name(profile.name().to_owned())?;
         profile.set_name(name);
+        let stored_tags = profiles
+            .store
+            .load(profile.id())
+            .ok()
+            .and_then(|mut stored| stored.tags_mut().map(std::mem::take));
+        if let Some(tags) = profile.tags_mut()
+            && stored_tags.as_ref() != Some(tags)
+        {
+            *tags = valid_tags(std::mem::take(tags))?;
+        }
         if let Some(layer) = profile.layer() {
             self.check_protocol_profile(&layer)?;
         }

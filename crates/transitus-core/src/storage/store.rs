@@ -518,6 +518,11 @@ impl_stored_entity!(
     "sessions",
     migrator = Migrator::new().register(1, typed_step(Session::upgrade))
 );
+/// Version 2 of every protocol profile kind only added `tags`; a version 1 file reads as it is.
+fn protocol_profile_migrator<T>() -> Migrator<T> {
+    Migrator::new().register(1, Ok)
+}
+
 impl_stored_entity!(Folder, FolderId, "folders");
 impl_stored_entity!(ColorProfile, ColorProfileId, "profiles/color");
 impl_stored_entity!(
@@ -534,47 +539,56 @@ impl_stored_entity!(BroadcastGroup, BroadcastGroupId, "broadcast-groups");
 impl_stored_entity!(
     SshProtocolProfile,
     ProtocolProfileId,
-    "profiles/protocol/ssh"
+    "profiles/protocol/ssh",
+    migrator = protocol_profile_migrator()
 );
 impl_stored_entity!(
     SftpProtocolProfile,
     ProtocolProfileId,
-    "profiles/protocol/sftp"
+    "profiles/protocol/sftp",
+    migrator = protocol_profile_migrator()
 );
 impl_stored_entity!(
     ScpProtocolProfile,
     ProtocolProfileId,
-    "profiles/protocol/scp"
+    "profiles/protocol/scp",
+    migrator = protocol_profile_migrator()
 );
 impl_stored_entity!(
     TelnetProtocolProfile,
     ProtocolProfileId,
-    "profiles/protocol/telnet"
+    "profiles/protocol/telnet",
+    migrator = protocol_profile_migrator()
 );
 impl_stored_entity!(
     SerialProtocolProfile,
     ProtocolProfileId,
-    "profiles/protocol/serial"
+    "profiles/protocol/serial",
+    migrator = protocol_profile_migrator()
 );
 impl_stored_entity!(
     RdpProtocolProfile,
     ProtocolProfileId,
-    "profiles/protocol/rdp"
+    "profiles/protocol/rdp",
+    migrator = protocol_profile_migrator()
 );
 impl_stored_entity!(
     VncProtocolProfile,
     ProtocolProfileId,
-    "profiles/protocol/vnc"
+    "profiles/protocol/vnc",
+    migrator = protocol_profile_migrator()
 );
 impl_stored_entity!(
     FtpProtocolProfile,
     ProtocolProfileId,
-    "profiles/protocol/ftp"
+    "profiles/protocol/ftp",
+    migrator = protocol_profile_migrator()
 );
 impl_stored_entity!(
     LocalShellProtocolProfile,
     ProtocolProfileId,
-    "profiles/protocol/local-shell"
+    "profiles/protocol/local-shell",
+    migrator = protocol_profile_migrator()
 );
 
 #[cfg(test)]
@@ -969,6 +983,72 @@ mod tests {
             assert!(written.contains("schema_version = 2\n"), "{written}");
             assert!(written.contains("role = \"danger\""), "{written}");
             assert_eq!(store.load(id()).expect("load").into_value(), profile);
+        }
+    }
+
+    mod protocol_profile_versions {
+        use super::*;
+        use crate::model::SshProtocolProfile;
+
+        const ID: &str = "5d2e3f9a-69b7-4c9f-8e1d-3c7a2b4f8d01";
+
+        /// A profile file exactly as a build before profile tags wrote it.
+        fn version_1_file() -> String {
+            format!(
+                "id = \"{ID}\"\nname = \"Lab\"\nschema_version = 1\n\n[endpoint]\nport = 2222\n"
+            )
+        }
+
+        fn id() -> ProtocolProfileId {
+            ProtocolProfileId(Uuid::parse_str(ID).expect("uuid"))
+        }
+
+        fn store(dir: &Path) -> TypedStore<SshProtocolProfile> {
+            TypedStore::open(dir, 5).expect("open")
+        }
+
+        #[test]
+        fn an_untagged_version_1_profile_loads_and_saves_back_byte_for_byte() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let store = store(dir.path());
+            fs::write(store.entity_path(id()), version_1_file()).expect("write");
+
+            let loaded = store.load(id()).expect("load").into_value();
+            assert_eq!(loaded.schema_version, SshProtocolProfile::SCHEMA_VERSION);
+            assert!(loaded.tags.is_empty());
+            assert_eq!(loaded.endpoint.port, Some(2222));
+            store.save(&loaded).expect("save");
+
+            assert_eq!(
+                fs::read_to_string(store.entity_path(id())).expect("read"),
+                version_1_file()
+            );
+        }
+
+        #[test]
+        fn a_tagged_profile_is_written_at_version_2_and_reads_back() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let store = store(dir.path());
+            fs::write(store.entity_path(id()), version_1_file()).expect("write");
+            let mut profile = store.load(id()).expect("load").into_value();
+            profile.tags = vec!["Core".to_owned(), "lab".to_owned()];
+
+            store.save(&profile).expect("save");
+
+            let written = fs::read_to_string(store.entity_path(id())).expect("read");
+            assert!(written.contains("schema_version = 2\n"), "{written}");
+            assert!(written.contains("tags = ["), "{written}");
+            assert_eq!(store.load(id()).expect("load").into_value(), profile);
+        }
+
+        #[test]
+        fn a_profile_of_a_newer_schema_is_refused() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let store = store(dir.path());
+            let newer = version_1_file().replace("schema_version = 1", "schema_version = 3");
+            fs::write(store.entity_path(id()), newer).expect("write");
+
+            assert!(store.load(id()).is_err());
         }
     }
 }

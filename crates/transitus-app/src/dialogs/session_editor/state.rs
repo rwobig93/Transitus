@@ -781,14 +781,14 @@ mod tests {
     }
 
     #[test]
-    fn the_tags_tab_is_the_last_tab_of_every_protocol_but_a_profile_has_none() {
+    fn the_tags_tab_is_the_last_tab_of_every_protocol_and_of_a_profile() {
         for kind in ProtocolKind::ALL {
             assert_eq!(Tab::strip(kind).last(), Some(&Tab::Tags));
         }
         let profile = transitus_core::model::SshProtocolProfile::empty("Lab".to_owned());
         let form = SessionForm::for_profile(&profile, FieldPolicy::default());
         let state = EditorState::new(form, EditorContext::default());
-        assert!(!state.tabs().contains(&Tab::Tags));
+        assert_eq!(state.tabs().last(), Some(&Tab::Tags));
     }
 
     #[test]

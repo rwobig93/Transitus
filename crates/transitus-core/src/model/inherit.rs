@@ -29,6 +29,8 @@ pub enum Source {
     Profile,
     /// The protocol's default profile.
     DefaultProfile,
+    /// The protocol profile one of the session's tags applies.
+    TagProfile,
     /// An admin policy default.
     Policy,
     /// The built-in baseline.

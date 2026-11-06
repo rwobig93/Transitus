@@ -223,7 +223,7 @@ impl RiskUnit {
 /// each).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Census {
-    /// The sessions that name the profile.
+    /// The sessions that name the profile or reach it through one of their tags.
     named: Vec<u8>,
     /// The sessions of the protocol that name no profile (or one that is gone): they use the
     /// profile while it is the default.
@@ -254,8 +254,12 @@ impl Census {
                 .filter(|unit| !unit.set_by(session))
                 .fold(0, |bits, unit| bits | unit.bit());
             match profiles.resolve(session).parent {
-                Parent::Configured { id: named, .. } if named == id => census.named.push(inherits),
-                Parent::Configured { .. } => {}
+                Parent::Configured { id: named, .. } | Parent::Tagged { id: named, .. }
+                    if named == id =>
+                {
+                    census.named.push(inherits);
+                }
+                Parent::Configured { .. } | Parent::Tagged { .. } => {}
                 Parent::Default { .. } | Parent::None => census.default_path.push(inherits),
             }
         }

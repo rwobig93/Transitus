@@ -1,0 +1,153 @@
+//! Which tagged protocol profile or vault credential a session's tags pick.
+//!
+//! A tag matches only when it is exactly one of the session's tags (case-sensitive, as
+//! [`Tags`](crate::model::Tags) keeps them). When several items match, the first by name wins
+//! ([`Tags::order`](crate::model::Tags::order), unnamed items last, then by id so the pick is
+//! stable) and the others are named so the editor can say that several matched.
+
+use std::cmp::Ordering;
+
+use uuid::Uuid;
+
+use crate::model::Tags;
+
+/// One item a session's tags may pick.
+pub struct TagCandidate<'a, T> {
+    /// The name the items are ordered by; `None` sorts after every named item.
+    pub name: Option<&'a str>,
+    /// Breaks a tie between equal names, so the pick never depends on load order.
+    pub id: Uuid,
+    pub tags: &'a [String],
+    pub item: T,
+}
+
+/// The item a session's tags picked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TagPick<T> {
+    pub item: T,
+    /// The session tag the picked item carries, the first in the session's order.
+    pub tag: String,
+    /// The names of the other items that matched, in name order (`None` for an unnamed one).
+    pub passed_over: Vec<Option<String>>,
+}
+
+/// The tags of one session, matched against tagged items.
+#[derive(Clone, Copy, Debug)]
+pub struct TagMatcher<'s> {
+    session_tags: &'s [String],
+}
+
+impl<'s> TagMatcher<'s> {
+    pub fn new(session_tags: &'s [String]) -> Self {
+        Self { session_tags }
+    }
+
+    /// The first of `candidates` by name that carries one of the session's tags.
+    pub fn pick<'a, T>(
+        &self,
+        candidates: impl IntoIterator<Item = TagCandidate<'a, T>>,
+    ) -> Option<TagPick<T>> {
+        if self.session_tags.is_empty() {
+            return None;
+        }
+        let mut matched: Vec<(String, TagCandidate<'a, T>)> = candidates
+            .into_iter()
+            .filter_map(|candidate| Some((self.first_shared(candidate.tags)?, candidate)))
+            .collect();
+        matched.sort_by(|(_, a), (_, b)| Self::order(a, b));
+        let mut matched = matched.into_iter();
+        let (tag, chosen) = matched.next()?;
+        Some(TagPick {
+            item: chosen.item,
+            tag,
+            passed_over: matched
+                .map(|(_, other)| other.name.map(str::to_owned))
+                .collect(),
+        })
+    }
+
+    fn first_shared(&self, tags: &[String]) -> Option<String> {
+        self.session_tags
+            .iter()
+            .find(|tag| tags.contains(tag))
+            .cloned()
+    }
+
+    fn order<T>(a: &TagCandidate<'_, T>, b: &TagCandidate<'_, T>) -> Ordering {
+        match (a.name, b.name) {
+            (Some(x), Some(y)) => Tags::order(x, y),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        }
+        .then_with(|| a.id.cmp(&b.id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tags(list: &[&str]) -> Vec<String> {
+        list.iter().map(|tag| (*tag).to_owned()).collect()
+    }
+
+    fn candidate<'a>(
+        name: Option<&'a str>,
+        id: u128,
+        tags: &'a [String],
+    ) -> TagCandidate<'a, u128> {
+        TagCandidate {
+            name,
+            id: Uuid::from_u128(id),
+            tags,
+            item: id,
+        }
+    }
+
+    #[test]
+    fn a_tag_matches_only_by_its_exact_text() {
+        let session = tags(&["Core"]);
+        let lower = tags(&["core"]);
+        let exact = tags(&["Core"]);
+        let matcher = TagMatcher::new(&session);
+        assert_eq!(matcher.pick([candidate(Some("a"), 1, &lower)]), None);
+        assert_eq!(
+            matcher.pick([
+                candidate(Some("a"), 1, &lower),
+                candidate(Some("b"), 2, &exact)
+            ]),
+            Some(TagPick {
+                item: 2,
+                tag: "Core".to_owned(),
+                passed_over: Vec::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn several_matches_pick_the_first_by_name_and_name_the_others() {
+        let session = tags(&["lab", "prod"]);
+        let lab = tags(&["lab"]);
+        let prod = tags(&["prod"]);
+        let pick = TagMatcher::new(&session)
+            .pick([
+                candidate(None, 1, &lab),
+                candidate(Some("Zulu"), 2, &lab),
+                candidate(Some("alpha"), 3, &prod),
+            ])
+            .expect("a match");
+        assert_eq!(pick.item, 3);
+        assert_eq!(pick.tag, "prod");
+        assert_eq!(pick.passed_over, vec![Some("Zulu".to_owned()), None]);
+    }
+
+    #[test]
+    fn a_session_without_tags_picks_nothing() {
+        let any = tags(&["lab"]);
+        assert_eq!(
+            TagMatcher::new(&[]).pick([candidate(Some("a"), 1, &any)]),
+            None
+        );
+    }
+}

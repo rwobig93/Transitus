@@ -64,9 +64,13 @@ macro_rules! provided_profiles {
                         let version = table
                             .entry("schema_version")
                             .or_insert($ty::SCHEMA_VERSION.into());
-                        if version.as_integer() != Some($ty::SCHEMA_VERSION.into()) {
+                        // A version 1 profile reads as it is; only `tags` came with version 2.
+                        if !version
+                            .as_integer()
+                            .is_some_and(|v| (1..=i64::from($ty::SCHEMA_VERSION)).contains(&v))
+                        {
                             return Err(format!(
-                                "schema_version must be {}, got {version}",
+                                "schema_version must be 1 to {}, got {version}",
                                 $ty::SCHEMA_VERSION
                             ));
                         }
@@ -369,8 +373,8 @@ mod tests {
             ("protocol = 3\nname = \"A\"", "must be a string"),
             ("protocol = \"ssh\"\nname = \"A\"", "id"),
             (
-                "protocol = \"ssh\"\nid = \"0b9c1f9e-5a4d-4e43-9b0e-2f7c1d6a9e01\"\nname = \"A\"\nschema_version = 2",
-                "schema_version must be 1",
+                "protocol = \"ssh\"\nid = \"0b9c1f9e-5a4d-4e43-9b0e-2f7c1d6a9e01\"\nname = \"A\"\nschema_version = 3",
+                "schema_version must be 1 to 2, got 3",
             ),
         ] {
             let err = ProvidedProfile::from_table(table(text)).expect_err(text);

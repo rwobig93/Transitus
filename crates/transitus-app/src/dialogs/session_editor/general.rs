@@ -970,16 +970,16 @@ fn protocol_profile_row<'a>(
         .find(|choice| choice.value == current)
         .map(|choice| choice.label.clone())
         .unwrap_or_default();
-    let notes: &[&'static str] = if !fields.is_bulk() && form.resolution().profile_missing() {
-        &[strings::EDITOR_PROTOCOL_PROFILE_MISSING]
+    let notes = if fields.is_bulk() {
+        Vec::new()
     } else {
-        &[]
+        form.resolution().profile_notes()
     };
     Some(fields.noted_row(
         FieldId::ProtocolProfile,
         strings::EDITOR_LABEL_PROTOCOL_PROFILE,
         shown,
-        notes,
+        &notes,
         move || {
             fields.choice(FieldId::ProtocolProfile, options, Some(&current), |value| {
                 Message::Edit(Edit::ProtocolProfile(value))

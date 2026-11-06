@@ -370,6 +370,7 @@ impl SessionForm {
             session_kind(profile.protocol()),
         );
         carrier.name = profile.profile_name().to_owned();
+        carrier.tags = profile.tags().to_vec();
         if let Some(units) = profile.terminal() {
             let terminal = &mut carrier.terminal;
             terminal.color_profile = units.color_profile;
@@ -407,6 +408,7 @@ impl SessionForm {
     /// paste question the user did not touch (the paste review saves it while the editor is open).
     pub fn write_profile(&self, profile: &mut impl ProfileUnits) {
         let carrier = self.draft();
+        profile.tags_mut().clone_from(&carrier.tags);
         let terminal = &carrier.terminal;
         if let Some(units) = profile.terminal_mut() {
             units.color_profile = terminal.color_profile;
@@ -551,6 +553,26 @@ mod tests {
         SessionForm::for_profile(&profile, FieldPolicy::default()).write_profile(&mut copy);
 
         assert_eq!(copy, profile);
+    }
+
+    #[test]
+    fn the_tags_of_a_profile_go_through_the_form_and_an_added_one_is_written_back() {
+        use crate::widgets::list_editor::ListEdit;
+
+        let mut profile = connection_profile();
+        profile.tags = vec!["Core".to_owned()];
+        let mut form = SessionForm::for_profile(&profile, FieldPolicy::default());
+        assert!(form.shows(FieldId::Tags));
+        let mut copy = profile.clone();
+        form.write_profile(&mut copy);
+        assert_eq!(copy.tags, ["Core"]);
+
+        form.edit(Edit::Tags(ListEdit::Input("core".to_owned())))
+            .expect("type");
+        form.edit(Edit::Tags(ListEdit::Add)).expect("add");
+        form.write_profile(&mut profile);
+
+        assert_eq!(profile.tags, ["Core", "core"]);
     }
 
     #[test]

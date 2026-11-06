@@ -152,6 +152,12 @@ pub trait ProtocolProfile {
     /// hop, the logins of its dynamic forwards and the credential of its RD Gateway.
     fn credentials(&self) -> Vec<CredentialRef>;
 
+    /// The session tags the profile is applied by: a session of its protocol that names no
+    /// profile and carries one of them resolves through it.
+    fn tags(&self) -> &[String];
+
+    fn tags_mut(&mut self) -> &mut Vec<String>;
+
     fn terminal(&self) -> Option<&TerminalOverrides> {
         None
     }
@@ -443,6 +449,13 @@ fn is_unset<T: Default + PartialEq>(group: &T) -> bool {
     *group == T::default()
 }
 
+/// The schema version every protocol profile kind is at.
+pub const PROTOCOL_PROFILE_SCHEMA_VERSION: u32 = 2;
+
+fn at_least_current<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    u32::deserialize(deserializer).map(|version| version.max(PROTOCOL_PROFILE_SCHEMA_VERSION))
+}
+
 /// Group accessors the delete guard and the migration need, emitted for the groups a kind has.
 macro_rules! group_accessors {
     (terminal) => {
@@ -503,21 +516,59 @@ macro_rules! protocol_profile {
         }
     ) => {
         $(#[$meta])*
-        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+        #[derive(Clone, Debug, PartialEq, Deserialize)]
         #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
         pub struct $name {
             pub id: ProtocolProfileId,
             pub name: String,
+            /// A session of this protocol that names no profile and carries one of these tags
+            /// resolves through this profile instead of the protocol default.
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            pub tags: Vec<String>,
             $(
                 #[serde(default, skip_serializing_if = "is_unset")]
                 pub $field: $group,
             )*
+            #[serde(deserialize_with = "at_least_current")]
             pub schema_version: u32,
         }
 
+        // Written by hand for `schema_version`, which is the oldest version that reads the
+        // profile: 1 unless it has tags, so older builds keep reading the profiles they can and
+        // refuse a tagged one instead of dropping its tags. An older version reads as the
+        // current one. The `skip_serializing_if` attributes above only shape the JSON schema.
+        impl Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeStruct;
+                let mut state = serializer.serialize_struct(stringify!($name), 4)?;
+                state.serialize_field("id", &self.id)?;
+                state.serialize_field("name", &self.name)?;
+                if self.tags.is_empty() {
+                    state.skip_field("tags")?;
+                } else {
+                    state.serialize_field("tags", &self.tags)?;
+                }
+                $(
+                    if is_unset(&self.$field) {
+                        state.skip_field(stringify!($field))?;
+                    } else {
+                        state.serialize_field(stringify!($field), &self.$field)?;
+                    }
+                )*
+                state.serialize_field("schema_version", &self.required_version())?;
+                state.end()
+            }
+        }
+
         impl $name {
-            /// Current schema version, consumed by storage migrations.
-            pub const SCHEMA_VERSION: u32 = 1;
+            /// Current schema version, consumed by storage migrations. Version 2 added `tags`;
+            /// a version 1 file reads unchanged.
+            pub const SCHEMA_VERSION: u32 = PROTOCOL_PROFILE_SCHEMA_VERSION;
+
+            /// The oldest schema version that can read the profile, which is what is written.
+            pub fn required_version(&self) -> u32 {
+                if self.tags.is_empty() { 1 } else { 2 }
+            }
 
             /// A profile that sets nothing: every unit inherits.
             pub fn empty(name: String) -> Self {
@@ -533,6 +584,7 @@ macro_rules! protocol_profile {
                 Self {
                     id,
                     name,
+                    tags: Vec::new(),
                     $($field: $group::default(),)*
                     schema_version: Self::SCHEMA_VERSION,
                 }
@@ -580,6 +632,14 @@ macro_rules! protocol_profile {
                 let mut found = Vec::new();
                 $(OverlayCredentials::collect_credentials(&self.$field, &mut found);)*
                 found
+            }
+
+            fn tags(&self) -> &[String] {
+                &self.tags
+            }
+
+            fn tags_mut(&mut self) -> &mut Vec<String> {
+                &mut self.tags
             }
 
             $(group_accessors!($field);)*

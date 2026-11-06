@@ -386,16 +386,16 @@ impl<'f> FieldView<'f> {
         shown: String,
         control: impl FnOnce() -> Element<'a, Message>,
     ) -> Element<'a, Message> {
-        self.noted_row(field, label, shown, &[], control)
+        self.noted_row::<&str>(field, label, shown, &[], control)
     }
 
     /// A [`Self::row`] with `notes` inside its block, under the line.
-    pub fn noted_row<'a>(
+    pub fn noted_row<'a, N: Clone + IntoFragment<'a>>(
         &self,
         field: FieldId,
         label: &'static str,
         shown: String,
-        notes: &[&'static str],
+        notes: &[N],
         control: impl FnOnce() -> Element<'a, Message>,
     ) -> Element<'a, Message> {
         if !self.applies(field) || !self.admits_row(field, label, notes, &shown) {
@@ -577,12 +577,12 @@ impl<'f> FieldView<'f> {
     /// The framed block of one field: its `line` (with the lock badge when an administrator
     /// locked it, the reset button of a changed bulk field or that of a unit set here), the
     /// `notes`, the caption of an inherited `unit`, the lock note and the field's error.
-    fn block<'a>(
+    fn block<'a, N: Clone + IntoFragment<'a>>(
         &self,
         field: FieldId,
         state: RowState,
         mut line: Row<'a, Message>,
-        notes: &[&'static str],
+        notes: &[N],
         unit: Option<&UnitState>,
     ) -> Element<'a, Message> {
         if state == RowState::AdminLocked {
@@ -607,7 +607,7 @@ impl<'f> FieldView<'f> {
         }
         let mut cell: Column<'a, Message> = column![line].spacing(2);
         for line in notes {
-            cell = cell.push(note(*line));
+            cell = cell.push(note(line.clone()));
         }
         if let Some(UnitState::Inherited(caption)) = unit {
             cell = cell.push(note(caption.clone()));

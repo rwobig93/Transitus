@@ -312,6 +312,8 @@ export interface Duration {
 export type EffectiveParent =
 	/** The profile the session names. */
 	| { id: ProfileId; kind: "profile"; name: string }
+	/** The profile of the session's protocol its tag `tag` applies, as the session names none. */
+	| { id: ProfileId; kind: "tag_profile"; name: string; tag: string }
 	/** The default profile of the session's protocol, as the session names none. */
 	| { id: ProfileId; kind: "default_profile"; name: string }
 	/** No profile: the built-in baseline only. */
@@ -608,6 +610,8 @@ export interface FtpProtocolProfile {
 	name: string;
 	schema_version: number;
 	tab_title?: TabTitleOverrides;
+	/** A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default. */
+	tags?: string[];
 }
 
 /** How an FTP session protects its connections. */
@@ -805,6 +809,8 @@ export interface LocalShellProtocolProfile {
 	name: string;
 	schema_version: number;
 	tab_title?: TabTitleOverrides;
+	/** A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default. */
+	tags?: string[];
 	terminal?: TerminalOverrides;
 }
 
@@ -841,15 +847,15 @@ export type NewProfile =
 	| { custom?: CustomKeepalive | null; id?: string; kind: "keepalive"; name: string; protocol_keepalive?: Duration | null; protocol_keepalive_count_max?: number | null; schema_version?: number; tcp_keepalive?: Duration | null }
 	| { allow_legacy: boolean; ciphers: string[]; compression: string[]; host_key_algorithms: string[]; id?: string; kex: string[]; kind: "ssh_config"; macs: string[]; name: string; schema_version?: number }
 	| { buttons: Button[]; id?: string; kind: "button_bar"; name: string; schema_version?: number }
-	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_ssh"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides }
-	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_sftp"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides }
-	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_scp"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides }
-	| { cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_telnet"; login?: LoginOverrides; name: string; schema_version?: number; tab_title?: TabTitleOverrides; telnet?: TelnetOverrides; terminal?: TerminalOverrides }
-	| { id?: string; kind: "protocol_serial"; login?: LoginOverrides; name: string; schema_version?: number; serial?: SerialLineOverrides; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides }
-	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; kind: "protocol_rdp"; login?: LoginOverrides; name: string; rdp?: RdpOverrides; remote_desktop?: RemoteDesktopUiOverrides; schema_version?: number; tab_title?: TabTitleOverrides }
-	| { cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; kind: "protocol_vnc"; login?: LoginOverrides; name: string; remote_desktop?: RemoteDesktopUiOverrides; schema_version?: number; tab_title?: TabTitleOverrides; vnc?: VncOverrides }
-	| { cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id?: string; kind: "protocol_ftp"; login?: LoginOverrides; name: string; schema_version?: number; tab_title?: TabTitleOverrides }
-	| { id?: string; kind: "protocol_local_shell"; name: string; schema_version?: number; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides };
+	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_ssh"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides }
+	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_sftp"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides; tags?: string[] }
+	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_scp"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides; tags?: string[] }
+	| { cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_telnet"; login?: LoginOverrides; name: string; schema_version?: number; tab_title?: TabTitleOverrides; tags?: string[]; telnet?: TelnetOverrides; terminal?: TerminalOverrides }
+	| { id?: string; kind: "protocol_serial"; login?: LoginOverrides; name: string; schema_version?: number; serial?: SerialLineOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides }
+	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; kind: "protocol_rdp"; login?: LoginOverrides; name: string; rdp?: RdpOverrides; remote_desktop?: RemoteDesktopUiOverrides; schema_version?: number; tab_title?: TabTitleOverrides; tags?: string[] }
+	| { cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; kind: "protocol_vnc"; login?: LoginOverrides; name: string; remote_desktop?: RemoteDesktopUiOverrides; schema_version?: number; tab_title?: TabTitleOverrides; tags?: string[]; vnc?: VncOverrides }
+	| { cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id?: string; kind: "protocol_ftp"; login?: LoginOverrides; name: string; schema_version?: number; tab_title?: TabTitleOverrides; tags?: string[] }
+	| { id?: string; kind: "protocol_local_shell"; name: string; schema_version?: number; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides };
 
 /** Parameters of a method that takes none. */
 export interface NoParams {
@@ -880,15 +886,15 @@ export type Profile =
 	| { kind: "keepalive"; custom?: CustomKeepalive | null; id: string; name: string; protocol_keepalive?: Duration | null; protocol_keepalive_count_max?: number | null; schema_version: number; tcp_keepalive?: Duration | null }
 	| { kind: "ssh_config"; allow_legacy: boolean; ciphers: string[]; compression: string[]; host_key_algorithms: string[]; id: string; kex: string[]; macs: string[]; name: string; schema_version: number }
 	| { kind: "button_bar"; buttons: Button[]; id: string; name: string; schema_version: number }
-	| { kind: "protocol_ssh"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides }
-	| { kind: "protocol_sftp"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides }
-	| { kind: "protocol_scp"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides }
-	| { kind: "protocol_telnet"; cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; tab_title?: TabTitleOverrides; telnet?: TelnetOverrides; terminal?: TerminalOverrides }
-	| { kind: "protocol_serial"; id: string; login?: LoginOverrides; name: string; schema_version: number; serial?: SerialLineOverrides; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides }
-	| { kind: "protocol_rdp"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; login?: LoginOverrides; name: string; rdp?: RdpOverrides; remote_desktop?: RemoteDesktopUiOverrides; schema_version: number; tab_title?: TabTitleOverrides }
-	| { kind: "protocol_vnc"; cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; login?: LoginOverrides; name: string; remote_desktop?: RemoteDesktopUiOverrides; schema_version: number; tab_title?: TabTitleOverrides; vnc?: VncOverrides }
-	| { kind: "protocol_ftp"; cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id: string; login?: LoginOverrides; name: string; schema_version: number; tab_title?: TabTitleOverrides }
-	| { kind: "protocol_local_shell"; id: string; name: string; schema_version: number; tab_title?: TabTitleOverrides; terminal?: TerminalOverrides };
+	| { kind: "protocol_ssh"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides }
+	| { kind: "protocol_sftp"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides; tags?: string[] }
+	| { kind: "protocol_scp"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides; tags?: string[] }
+	| { kind: "protocol_telnet"; cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; tab_title?: TabTitleOverrides; tags?: string[]; telnet?: TelnetOverrides; terminal?: TerminalOverrides }
+	| { kind: "protocol_serial"; id: string; login?: LoginOverrides; name: string; schema_version: number; serial?: SerialLineOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides }
+	| { kind: "protocol_rdp"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; login?: LoginOverrides; name: string; rdp?: RdpOverrides; remote_desktop?: RemoteDesktopUiOverrides; schema_version: number; tab_title?: TabTitleOverrides; tags?: string[] }
+	| { kind: "protocol_vnc"; cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; login?: LoginOverrides; name: string; remote_desktop?: RemoteDesktopUiOverrides; schema_version: number; tab_title?: TabTitleOverrides; tags?: string[]; vnc?: VncOverrides }
+	| { kind: "protocol_ftp"; cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id: string; login?: LoginOverrides; name: string; schema_version: number; tab_title?: TabTitleOverrides; tags?: string[] }
+	| { kind: "protocol_local_shell"; id: string; name: string; schema_version: number; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides };
 
 /** What deleting a profile did to the sessions that used it. */
 export interface ProfileDeleted {
@@ -1090,6 +1096,8 @@ export interface RdpProtocolProfile {
 	remote_desktop?: RemoteDesktopUiOverrides;
 	schema_version: number;
 	tab_title?: TabTitleOverrides;
+	/** A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default. */
+	tags?: string[];
 }
 
 export type RdpScale = "follow_os" | number;
@@ -1281,6 +1289,8 @@ export interface ScpProtocolProfile {
 	schema_version: number;
 	ssh?: SshConnectionOverrides;
 	tab_title?: TabTitleOverrides;
+	/** A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default. */
+	tags?: string[];
 }
 
 /** The visible screen of a terminal tab as text, one string per row. */
@@ -1414,6 +1424,8 @@ export interface SerialProtocolProfile {
 	schema_version: number;
 	serial?: SerialLineOverrides;
 	tab_title?: TabTitleOverrides;
+	/** A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default. */
+	tags?: string[];
 	terminal?: TerminalOverrides;
 }
 
@@ -1523,6 +1535,8 @@ export interface SftpProtocolProfile {
 	schema_version: number;
 	ssh?: SshConnectionOverrides;
 	tab_title?: TabTitleOverrides;
+	/** A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default. */
+	tags?: string[];
 }
 
 /** How shell mode tells that the command has finished. */
@@ -1635,6 +1649,8 @@ export interface SshProtocolProfile {
 	ssh?: SshConnectionOverrides;
 	ssh_extras?: SshExtrasOverrides;
 	tab_title?: TabTitleOverrides;
+	/** A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default. */
+	tags?: string[];
 	terminal?: TerminalOverrides;
 }
 
@@ -1762,6 +1778,8 @@ export interface TelnetProtocolProfile {
 	name: string;
 	schema_version: number;
 	tab_title?: TabTitleOverrides;
+	/** A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default. */
+	tags?: string[];
 	telnet?: TelnetOverrides;
 	terminal?: TerminalOverrides;
 }
@@ -1863,6 +1881,8 @@ export type ValueSource =
 	| { source: "session" }
 	/** The protocol profile the session names. */
 	| { id: ProfileId; name: string; source: "profile" }
+	/** The protocol profile the session's tag `tag` applies, as the session names none. */
+	| { id: ProfileId; name: string; source: "tag_profile"; tag: string }
 	/** The default profile of the session's protocol. */
 	| { id: ProfileId; name: string; source: "default_profile" }
 	/** A value the administrator policy supplies. */
@@ -1945,6 +1965,8 @@ export interface VncProtocolProfile {
 	remote_desktop?: RemoteDesktopUiOverrides;
 	schema_version: number;
 	tab_title?: TabTitleOverrides;
+	/** A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default. */
+	tags?: string[];
 	vnc?: VncOverrides;
 }
 

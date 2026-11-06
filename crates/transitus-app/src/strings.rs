@@ -2180,6 +2180,9 @@ pub const EDITOR_TAGS_EMPTY: &str = "No tags";
 pub const EDITOR_TAGS_DUPLICATE: &str = "That tag is already in the list";
 pub const EDITOR_TAGS_NOTE: &str =
     "Tags are case-sensitive: Core and core are two tags. Search ignores case";
+pub const PROFILE_TAGS_NOTE: &str = "A session of this protocol that names no profile and has one \
+     of these tags uses this profile instead of the default. Tags match exactly: Core does not \
+     match core";
 pub const EDITOR_TAGS_BULK_ADD: &str = "Add tags";
 pub const EDITOR_TAGS_BULK_REMOVE: &str = "Remove tags";
 pub const EDITOR_TAGS_BULK_NOTE: &str = "Other tags of each session are kept";
@@ -2998,12 +3001,32 @@ pub fn editor_protocol_profile_default_named(name: &str) -> String {
     format!("Default ({name})")
 }
 
+/// The source of a value the protocol profile `profile` gives because the session has tag `tag`.
+pub fn editor_source_tag_profile(tag: &str, profile: &str) -> String {
+    format!("tag {tag}, profile {profile}")
+}
+
+/// The note of a session that names no protocol profile while its tag `tag` applies `profile`.
+pub fn editor_tag_applies_profile(tag: &str, profile: &str) -> String {
+    format!("The tag {tag} applies the profile {profile}")
+}
+
+/// The notice of a session whose tag `tag` several protocol profiles carry: `chosen` applies.
+pub fn editor_several_tag_profiles(tag: &str, chosen: &str, passed_over: &[String]) -> String {
+    format!(
+        "Several protocol profiles carry the tag {tag}: {chosen} is used, the first by name, and \
+         not {}",
+        passed_over.join(", ")
+    )
+}
+
 /// Where an inherited value comes from: a profile by name, the default profile, or a baseline.
 pub fn editor_inherited_source(source: &transitus_core::profiles::protocol::FieldSource) -> String {
     use transitus_core::profiles::protocol::FieldSource;
     match source {
         FieldSource::Session => EDITOR_SOURCE_SESSION.to_owned(),
         FieldSource::Profile { name, .. } => name.clone(),
+        FieldSource::TagProfile { name, tag, .. } => editor_source_tag_profile(tag, name),
         FieldSource::DefaultProfile { name, .. } => editor_protocol_profile_default_named(name),
         FieldSource::Policy => EDITOR_SOURCE_POLICY.to_owned(),
         FieldSource::BuiltIn => EDITOR_SOURCE_BUILTIN.to_owned(),

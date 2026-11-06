@@ -424,8 +424,8 @@ fn check_profile_choice(
     }
 }
 
-/// Refuses tags the GUI editor would not save. Tags a session already stores are not judged again
-/// on update.
+/// Refuses tags the GUI editor would not save. Tags a session or protocol profile already stores
+/// are not judged again on update.
 fn valid_tags(tags: Vec<String>) -> Result<Vec<String>, ApiError> {
     Tags::normalize(tags).map_err(|error| ApiError::invalid(error.to_string()))
 }

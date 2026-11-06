@@ -1,8 +1,9 @@
 //! The one resolver of a session's effective settings: per unit, the session's own value, else
 //! its parent profile's, else the admin policy baseline, else the built-in baseline.
 //!
-//! The parent is the protocol profile the session names, or the protocol's default profile when
-//! it names none; exactly one profile is read. The Settings values that predate protocol profiles
+//! The parent is the protocol profile the session names, else the profile of its protocol one of
+//! its tags applies ([`TagMatcher`]), else the protocol's default profile; exactly one profile is
+//! read. The Settings values that predate protocol profiles
 //! (terminal input options, tab title, remote action bar, logging default) and the default color,
 //! highlight, keepalive and algorithm profiles are units of the protocol default profiles
 //! themselves (moved there once by `migrate`), so no layer below the parent names one.
@@ -28,7 +29,9 @@ use crate::model::{
     VncSettings, VncSources,
 };
 use crate::profiles::defaults::DefaultFor;
-use crate::profiles::protocol::{ProtocolDefaults, ProtocolDefaultsStore, ProtocolKind};
+use crate::profiles::protocol::{
+    ProtocolDefaults, ProtocolDefaultsStore, ProtocolKind, TagCandidate, TagMatcher, TagPick,
+};
 use crate::settings::{EffectiveSettings, LockedFields, ProvidedProfiles};
 use crate::storage::TypedStore;
 
@@ -309,6 +312,7 @@ pub struct ProfileLayer {
     id: ProtocolProfileId,
     protocol: ProfileProtocol,
     name: String,
+    tags: Vec<String>,
     layer: Layer,
 }
 
@@ -323,6 +327,11 @@ impl ProfileLayer {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The session tags the profile is applied by.
+    pub fn tags(&self) -> &[String] {
+        &self.tags
     }
 
     /// The SSH connection units (authentication, algorithms, knock) the profile sets; unset when
@@ -389,6 +398,7 @@ macro_rules! protocol_layers {
                         id: profile.id,
                         protocol: ProfileProtocol::$protocol,
                         name: profile.name.clone(),
+                        tags: profile.tags.clone(),
                         layer: Layer {
                             $($group: profile.$group.clone(),)*
                             ..Layer::default()
@@ -550,24 +560,50 @@ pub struct Resolved<S, R> {
 pub enum Parent {
     /// The profile the session names.
     Configured { id: ProtocolProfileId, name: String },
+    /// The profile of the session's protocol that the session's tag `tag` applies.
+    Tagged {
+        id: ProtocolProfileId,
+        name: String,
+        tag: String,
+    },
     /// The protocol's default profile.
     Default { id: ProtocolProfileId, name: String },
     /// No profile: the policy and the built-in baseline only.
     None,
 }
 
+/// The profile a session resolves through and the layer it is.
+struct ParentPick<'p> {
+    source: Source,
+    profile: &'p ProfileLayer,
+    /// The session tag that applied a [`Source::TagProfile`] parent.
+    tag: Option<String>,
+}
+
 impl Parent {
-    fn of(parent: Option<(Source, &ProfileLayer)>) -> Self {
-        match parent {
-            Some((Source::Profile, profile)) => Self::Configured {
-                id: profile.id,
-                name: profile.name.clone(),
+    fn of(parent: Option<&ParentPick<'_>>) -> Self {
+        let Some(pick) = parent else {
+            return Self::None;
+        };
+        let (id, name) = (pick.profile.id, pick.profile.name.clone());
+        match (pick.source, &pick.tag) {
+            (Source::Profile, _) => Self::Configured { id, name },
+            (Source::TagProfile, Some(tag)) => Self::Tagged {
+                id,
+                name,
+                tag: tag.clone(),
             },
-            Some((_, profile)) => Self::Default {
-                id: profile.id,
-                name: profile.name.clone(),
-            },
-            None => Self::None,
+            _ => Self::Default { id, name },
+        }
+    }
+
+    /// The id of the profile, whichever way the session reached it.
+    pub fn id(&self) -> Option<ProtocolProfileId> {
+        match self {
+            Self::Configured { id, .. } | Self::Tagged { id, .. } | Self::Default { id, .. } => {
+                Some(*id)
+            }
+            Self::None => None,
         }
     }
 }
@@ -575,17 +611,36 @@ impl Parent {
 /// Something about the resolution the user should know.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolveNotice {
-    /// The profile the session names is gone or serves another protocol; the protocol default
-    /// profile was used instead.
+    /// The profile the session names is gone or serves another protocol; the next parent (a
+    /// tagged profile or the protocol default profile) was used instead.
     ConfiguredProfileMissing { id: ProtocolProfileId },
+    /// Several profiles of the session's protocol carry one of its tags: `chosen`, the first by
+    /// name, applies through `tag`, the profiles named in `passed_over` do not.
+    SeveralTagProfiles {
+        tag: String,
+        chosen: String,
+        passed_over: Vec<String>,
+    },
 }
 
-/// Where an effective value came from, naming the profile for the two profile layers.
+/// Where an effective value came from, naming the profile for the profile layers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FieldSource {
     Session,
-    Profile { id: ProtocolProfileId, name: String },
-    DefaultProfile { id: ProtocolProfileId, name: String },
+    Profile {
+        id: ProtocolProfileId,
+        name: String,
+    },
+    /// The profile the session's tag `tag` applies.
+    TagProfile {
+        id: ProtocolProfileId,
+        name: String,
+        tag: String,
+    },
+    DefaultProfile {
+        id: ProtocolProfileId,
+        name: String,
+    },
     Policy,
     BuiltIn,
 }
@@ -629,6 +684,11 @@ impl Effective<'_> {
             (_, Parent::Configured { id, name }) => FieldSource::Profile {
                 id: *id,
                 name: name.clone(),
+            },
+            (_, Parent::Tagged { id, name, tag }) => FieldSource::TagProfile {
+                id: *id,
+                name: name.clone(),
+                tag: tag.clone(),
             },
             (_, Parent::Default { id, name }) => FieldSource::DefaultProfile {
                 id: *id,
@@ -775,9 +835,15 @@ impl ProtocolProfileSet {
             if profile.is_none() {
                 notices.push(ResolveNotice::ConfiguredProfileMissing { id });
             }
-            profile.map(|profile| (Source::Profile, profile))
+            profile.map(|profile| ParentPick {
+                source: Source::Profile,
+                profile,
+                tag: None,
+            })
         });
-        let parent = configured.or_else(|| self.default_parent(protocol));
+        let parent = configured
+            .or_else(|| self.tag_parent(protocol, &session.tags, &mut notices))
+            .or_else(|| self.default_parent(protocol));
         let (host, device) = match &session.protocol {
             ProtocolConfig::Serial(c) => (None, Some(c.port.as_str())),
             other => (other.endpoint().map(|(host, _)| host), None),
@@ -787,14 +853,14 @@ impl ProtocolProfileSet {
             host,
             device,
             notices,
-            ..self.fold(protocol, Some(&own), parent)
+            ..self.fold(protocol, Some(&own), parent.as_ref())
         }
     }
 
     /// The effective settings of a session of `protocol` that sets nothing itself (quick
     /// connect, a new session): the protocol default profile over the lower layers.
     pub fn resolve_new(&self, protocol: ProfileProtocol) -> Effective<'static> {
-        self.fold(protocol, None, self.default_parent(protocol))
+        self.fold(protocol, None, self.default_parent(protocol).as_ref())
     }
 
     /// `session` with every unit its protocol uses set to its effective value, so the stored-or-
@@ -816,24 +882,74 @@ impl ProtocolProfileSet {
             .filter(|profile| profile.protocol == protocol)
     }
 
-    fn default_parent(&self, protocol: ProfileProtocol) -> Option<(Source, &ProfileLayer)> {
+    fn default_parent(&self, protocol: ProfileProtocol) -> Option<ParentPick<'_>> {
         let id = self.defaults.get(protocol)?;
         let profile = self.of_protocol(id, protocol);
         if profile.is_none() {
             tracing::debug!(?id, ?protocol, "the protocol default profile is gone");
         }
-        profile.map(|profile| (Source::DefaultProfile, profile))
+        profile.map(|profile| ParentPick {
+            source: Source::DefaultProfile,
+            profile,
+            tag: None,
+        })
+    }
+
+    /// The profile of `protocol` that one of `tags` applies; with several, the first by name and
+    /// a notice naming the others.
+    fn tag_parent(
+        &self,
+        protocol: ProfileProtocol,
+        tags: &[String],
+        notices: &mut Vec<ResolveNotice>,
+    ) -> Option<ParentPick<'_>> {
+        let TagPick {
+            item: profile,
+            tag,
+            passed_over,
+        } = self.tag_profile(protocol, tags)?;
+        if !passed_over.is_empty() {
+            notices.push(ResolveNotice::SeveralTagProfiles {
+                tag: tag.clone(),
+                chosen: profile.name.clone(),
+                passed_over: passed_over.into_iter().flatten().collect(),
+            });
+        }
+        Some(ParentPick {
+            source: Source::TagProfile,
+            profile,
+            tag: Some(tag),
+        })
+    }
+
+    /// The profile of `protocol` that one of `tags` picks ([`TagMatcher`]).
+    pub fn tag_profile(
+        &self,
+        protocol: ProfileProtocol,
+        tags: &[String],
+    ) -> Option<TagPick<&ProfileLayer>> {
+        TagMatcher::new(tags).pick(
+            self.profiles
+                .values()
+                .filter(|profile| profile.protocol == protocol)
+                .map(|profile| TagCandidate {
+                    name: Some(&profile.name),
+                    id: profile.id.0,
+                    tags: &profile.tags,
+                    item: profile,
+                }),
+        )
     }
 
     fn fold(
         &self,
         protocol: ProfileProtocol,
         own: Option<&Layer>,
-        parent: Option<(Source, &ProfileLayer)>,
+        parent: Option<&ParentPick<'_>>,
     ) -> Effective<'static> {
         let mut layers: Vec<(Source, &Layer)> =
             own.map(|own| (Source::Session, own)).into_iter().collect();
-        layers.extend(parent.map(|(source, profile)| (source, &profile.layer)));
+        layers.extend(parent.map(|pick| (pick.source, &pick.profile.layer)));
         layers.push((Source::Policy, &self.policy));
         let stack = Stack { layers };
         let uses = Uses::of(protocol);

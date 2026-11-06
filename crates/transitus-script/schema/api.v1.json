@@ -1130,6 +1130,31 @@
           "type": "object"
         },
         {
+          "description": "The profile of the session's protocol its tag `tag` applies, as the session names none.",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/ProfileId"
+            },
+            "kind": {
+              "const": "tag_profile",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "tag": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "name",
+            "tag"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The default profile of the session's protocol, as the session names none.",
           "properties": {
             "id": {
@@ -2273,6 +2298,13 @@
         },
         "tab_title": {
           "$ref": "#/$defs/TabTitleOverrides"
+        },
+        "tags": {
+          "description": "A session of this protocol that names no profile and carries one of these tags\nresolves through this profile instead of the protocol default.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -2994,6 +3026,13 @@
         "tab_title": {
           "$ref": "#/$defs/TabTitleOverrides"
         },
+        "tags": {
+          "description": "A session of this protocol that names no profile and carries one of these tags\nresolves through this profile instead of the protocol default.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "terminal": {
           "$ref": "#/$defs/TerminalOverrides"
         }
@@ -3377,6 +3416,13 @@
             "tab_title": {
               "$ref": "#/$defs/TabTitleOverrides"
             },
+            "tags": {
+              "description": "A session of this protocol that names no profile and carries one of these tags\nresolves through this profile instead of the protocol default.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "terminal": {
               "$ref": "#/$defs/TerminalOverrides"
             }
@@ -3425,6 +3471,13 @@
             },
             "tab_title": {
               "$ref": "#/$defs/TabTitleOverrides"
+            },
+            "tags": {
+              "description": "A session of this protocol that names no profile and carries one of these tags\nresolves through this profile instead of the protocol default.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
           },
           "required": [
@@ -3471,6 +3524,13 @@
             },
             "tab_title": {
               "$ref": "#/$defs/TabTitleOverrides"
+            },
+            "tags": {
+              "description": "A session of this protocol that names no profile and carries one of these tags\nresolves through this profile instead of the protocol default.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
           },
           "required": [
@@ -3518,6 +3578,13 @@
             "tab_title": {
               "$ref": "#/$defs/TabTitleOverrides"
             },
+            "tags": {
+              "description": "A session of this protocol that names no profile and carries one of these tags\nresolves through this profile instead of the protocol default.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "telnet": {
               "$ref": "#/$defs/TelnetOverrides"
             },
@@ -3557,6 +3624,13 @@
             },
             "tab_title": {
               "$ref": "#/$defs/TabTitleOverrides"
+            },
+            "tags": {
+              "description": "A session of this protocol that names no profile and carries one of these tags\nresolves through this profile instead of the protocol default.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "terminal": {
               "$ref": "#/$defs/TerminalOverrides"
@@ -3606,6 +3680,13 @@
             },
             "tab_title": {
               "$ref": "#/$defs/TabTitleOverrides"
+            },
+            "tags": {
+              "description": "A session of this protocol that names no profile and carries one of these tags\nresolves through this profile instead of the protocol default.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
           },
           "required": [
@@ -3652,6 +3733,13 @@
             },
             "tab_title": {
               "$ref": "#/$defs/TabTitleOverrides"
+            },
+            "tags": {
+              "description": "A session of this protocol that names no profile and carries one of these tags\nresolves through this profile instead of the protocol default.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "vnc": {
               "$ref": "#/$defs/VncOverrides"
@@ -3701,6 +3789,13 @@
             },
             "tab_title": {
               "$ref": "#/$defs/TabTitleOverrides"
+            },
+            "tags": {
+              "description": "A session of this protocol that names no profile and carries one of these tags\nresolves through this profile instead of the protocol default.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
           },
           "required": [
@@ -3729,6 +3824,13 @@
             },
             "tab_title": {
               "$ref": "#/$defs/TabTitleOverrides"
+            },
+            "tags": {
+              "description": "A session of this protocol that names no profile and carries one of these tags\nresolves through this profile instead of the protocol default.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "terminal": {
               "$ref": "#/$defs/TerminalOverrides"
@@ -4829,6 +4931,13 @@
         },
         "tab_title": {
           "$ref": "#/$defs/TabTitleOverrides"
+        },
+        "tags": {
+          "description": "A session of this protocol that names no profile and carries one of these tags\nresolves through this profile instead of the protocol default.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -5437,6 +5546,13 @@
         },
         "tab_title": {
           "$ref": "#/$defs/TabTitleOverrides"
+        },
+        "tags": {
+          "description": "A session of this protocol that names no profile and carries one of these tags\nresolves through this profile instead of the protocol default.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -5886,6 +6002,13 @@
         "tab_title": {
           "$ref": "#/$defs/TabTitleOverrides"
         },
+        "tags": {
+          "description": "A session of this protocol that names no profile and carries one of these tags\nresolves through this profile instead of the protocol default.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "terminal": {
           "$ref": "#/$defs/TerminalOverrides"
         }
@@ -6244,6 +6367,13 @@
         },
         "tab_title": {
           "$ref": "#/$defs/TabTitleOverrides"
+        },
+        "tags": {
+          "description": "A session of this protocol that names no profile and carries one of these tags\nresolves through this profile instead of the protocol default.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -6642,6 +6772,13 @@
         },
         "tab_title": {
           "$ref": "#/$defs/TabTitleOverrides"
+        },
+        "tags": {
+          "description": "A session of this protocol that names no profile and carries one of these tags\nresolves through this profile instead of the protocol default.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "terminal": {
           "$ref": "#/$defs/TerminalOverrides"
@@ -7085,6 +7222,13 @@
         "tab_title": {
           "$ref": "#/$defs/TabTitleOverrides"
         },
+        "tags": {
+          "description": "A session of this protocol that names no profile and carries one of these tags\nresolves through this profile instead of the protocol default.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "telnet": {
           "$ref": "#/$defs/TelnetOverrides"
         },
@@ -7448,6 +7592,31 @@
           "type": "object"
         },
         {
+          "description": "The protocol profile the session's tag `tag` applies, as the session names none.",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/ProfileId"
+            },
+            "name": {
+              "type": "string"
+            },
+            "source": {
+              "const": "tag_profile",
+              "type": "string"
+            },
+            "tag": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "source",
+            "id",
+            "name",
+            "tag"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The default profile of the session's protocol.",
           "properties": {
             "id": {
@@ -7745,6 +7914,13 @@
         },
         "tab_title": {
           "$ref": "#/$defs/TabTitleOverrides"
+        },
+        "tags": {
+          "description": "A session of this protocol that names no profile and carries one of these tags\nresolves through this profile instead of the protocol default.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "vnc": {
           "$ref": "#/$defs/VncOverrides"

@@ -868,6 +868,64 @@ async fn get_effective_reports_each_value_with_the_layer_it_came_from() {
 }
 
 #[tokio::test]
+async fn profile_tags_are_checked_on_write_and_apply_to_a_tagged_session() {
+    let f = fixture();
+    let refused = f
+        .make(
+            "protocol_ssh",
+            json!({ "kind": "protocol_ssh", "name": "Bad", "tags": ["a,b"] }),
+        )
+        .await
+        .expect_err("a comma");
+    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+    let created = f
+        .make(
+            "protocol_ssh",
+            json!({ "kind": "protocol_ssh", "name": "Lab", "tags": [" lab ", "Lab", "lab"],
+                "endpoint": { "port": 2222 } }),
+        )
+        .await
+        .expect("clean tags");
+    assert_eq!(created["tags"], json!(["Lab", "lab"]));
+    let mut edited = created.clone();
+    edited["tags"] = json!(["lab", "x\ny"]);
+    let refused = f
+        .call(
+            "profiles.update",
+            json!({ "kind": "protocol_ssh", "id": created["id"], "profile": edited }),
+        )
+        .await
+        .expect_err("a control character");
+    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+
+    let tagged = f
+        .call(
+            "sessions.create",
+            json!({ "name": "tagged", "tags": ["lab"], "protocol": { "protocol": "Ssh", "host": "h" } }),
+        )
+        .await
+        .expect("session");
+    let other_case = f
+        .call(
+            "sessions.create",
+            json!({ "name": "other", "tags": ["LAB"], "protocol": { "protocol": "Ssh", "host": "h" } }),
+        )
+        .await
+        .expect("session");
+
+    let effective = f.effective(&tagged).await;
+    let applied =
+        json!({ "kind": "tag_profile", "id": created["id"], "name": "Lab", "tag": "lab" });
+    assert_eq!(effective["parent"], applied);
+    assert_eq!(effective["settings"]["endpoint"]["port"], 2222);
+    assert_eq!(
+        effective["sources"]["endpoint.port"],
+        json!({ "source": "tag_profile", "id": created["id"], "name": "Lab", "tag": "lab" })
+    );
+    assert_eq!(f.effective(&other_case).await["parent"]["kind"], "none");
+}
+
+#[tokio::test]
 async fn get_effective_of_a_missing_profile_notes_it_and_never_carries_a_secret() {
     let f = fixture();
     let credential = CredentialRef::random();

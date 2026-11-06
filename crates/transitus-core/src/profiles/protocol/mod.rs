@@ -9,6 +9,7 @@
 //! - [`validate`] is the check made before a profile is saved.
 //! - [`references`] lists the vault entries the stored profiles hold ([`ProtocolProfileUses`]).
 //! - [`resolve`] is [`ProtocolProfileSet`], the one resolver of a session's effective settings.
+//! - [`tag_match`] picks the tagged profile a session's tags apply ([`TagMatcher`]).
 //! - [`chain`] is [`check_connect_through`], the save-time check for connect-through loops.
 //! - [`ProtocolStores`] reads and rewrites the stored profiles of every kind, which the delete
 //!   guard of the profiles they point at needs, and edits one profile of any kind.
@@ -19,6 +20,7 @@ pub mod kinds;
 pub mod migrate;
 pub mod references;
 pub mod resolve;
+pub mod tag_match;
 pub mod validate;
 
 #[cfg(test)]
@@ -39,6 +41,7 @@ pub use resolve::{
     Effective, FieldSource, Parent, PolicyBaseline, ProfileLayer, ProtocolProfileSet,
     ResolveNotice, Resolved,
 };
+pub use tag_match::{TagCandidate, TagMatcher, TagPick};
 pub use validate::ProtocolProfileValidator;
 
 use super::MAX_BACKUPS;

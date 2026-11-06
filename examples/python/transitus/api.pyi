@@ -320,6 +320,14 @@ class EffectiveParentProfile(TypedDict):
 	kind: Literal["profile"]
 	name: str
 
+class EffectiveParentTagProfile(TypedDict):
+	"""The profile of the session's protocol its tag `tag` applies, as the session names none."""
+
+	id: ProfileId
+	kind: Literal["tag_profile"]
+	name: str
+	tag: str
+
 class EffectiveParentDefaultProfile(TypedDict):
 	"""The default profile of the session's protocol, as the session names none."""
 
@@ -333,7 +341,7 @@ class EffectiveParentNone(TypedDict):
 	kind: Literal["none"]
 
 # The profile a session inherits from.
-EffectiveParent: TypeAlias = EffectiveParentProfile | EffectiveParentDefaultProfile | EffectiveParentNone
+EffectiveParent: TypeAlias = EffectiveParentProfile | EffectiveParentTagProfile | EffectiveParentDefaultProfile | EffectiveParentNone
 
 class EffectiveSession(TypedDict):
 	"""A saved session's settings as a connect resolves them."""
@@ -609,6 +617,8 @@ class FtpProtocolProfile(TypedDict):
 	name: str
 	schema_version: int
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 
 # How an FTP session protects its connections.
 FtpSecurity: TypeAlias = Literal["Plain", "ExplicitTls", "ImplicitTls"]
@@ -792,6 +802,8 @@ class LocalShellProtocolProfile(TypedDict):
 	name: str
 	schema_version: int
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
 
 class LoginOverrides(TypedDict):
@@ -879,6 +891,8 @@ class NewProfileProtocolSsh(TypedDict):
 	ssh: NotRequired[SshConnectionOverrides]
 	ssh_extras: NotRequired[SshExtrasOverrides]
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
 
 class NewProfileProtocolSftp(TypedDict):
@@ -893,6 +907,8 @@ class NewProfileProtocolSftp(TypedDict):
 	schema_version: NotRequired[int]
 	ssh: NotRequired[SshConnectionOverrides]
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 
 class NewProfileProtocolScp(TypedDict):
 	connect: NotRequired[ConnectAttemptsOverrides]
@@ -906,6 +922,8 @@ class NewProfileProtocolScp(TypedDict):
 	schema_version: NotRequired[int]
 	ssh: NotRequired[SshConnectionOverrides]
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 
 class NewProfileProtocolTelnet(TypedDict):
 	cleartext: NotRequired[CleartextOverrides]
@@ -919,6 +937,8 @@ class NewProfileProtocolTelnet(TypedDict):
 	name: str
 	schema_version: NotRequired[int]
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	telnet: NotRequired[TelnetOverrides]
 	terminal: NotRequired[TerminalOverrides]
 
@@ -930,6 +950,8 @@ class NewProfileProtocolSerial(TypedDict):
 	schema_version: NotRequired[int]
 	serial: NotRequired[SerialLineOverrides]
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
 
 class NewProfileProtocolRdp(TypedDict):
@@ -944,6 +966,8 @@ class NewProfileProtocolRdp(TypedDict):
 	remote_desktop: NotRequired[RemoteDesktopUiOverrides]
 	schema_version: NotRequired[int]
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 
 class NewProfileProtocolVnc(TypedDict):
 	cleartext: NotRequired[CleartextOverrides]
@@ -957,6 +981,8 @@ class NewProfileProtocolVnc(TypedDict):
 	remote_desktop: NotRequired[RemoteDesktopUiOverrides]
 	schema_version: NotRequired[int]
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	vnc: NotRequired[VncOverrides]
 
 class NewProfileProtocolFtp(TypedDict):
@@ -971,6 +997,8 @@ class NewProfileProtocolFtp(TypedDict):
 	name: str
 	schema_version: NotRequired[int]
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 
 class NewProfileProtocolLocalShell(TypedDict):
 	id: NotRequired[str]
@@ -978,6 +1006,8 @@ class NewProfileProtocolLocalShell(TypedDict):
 	name: str
 	schema_version: NotRequired[int]
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
 
 # A profile to create, tagged by `kind`. `id` and `schema_version` may be left out; the API sets both, and whatever a caller sends for them is ignored.
@@ -1091,6 +1121,8 @@ class ProfileProtocolSsh(TypedDict):
 	ssh: NotRequired[SshConnectionOverrides]
 	ssh_extras: NotRequired[SshExtrasOverrides]
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
 
 class ProfileProtocolSftp(TypedDict):
@@ -1105,6 +1137,8 @@ class ProfileProtocolSftp(TypedDict):
 	schema_version: int
 	ssh: NotRequired[SshConnectionOverrides]
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 
 class ProfileProtocolScp(TypedDict):
 	kind: Literal["protocol_scp"]
@@ -1118,6 +1152,8 @@ class ProfileProtocolScp(TypedDict):
 	schema_version: int
 	ssh: NotRequired[SshConnectionOverrides]
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 
 class ProfileProtocolTelnet(TypedDict):
 	kind: Literal["protocol_telnet"]
@@ -1131,6 +1167,8 @@ class ProfileProtocolTelnet(TypedDict):
 	name: str
 	schema_version: int
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	telnet: NotRequired[TelnetOverrides]
 	terminal: NotRequired[TerminalOverrides]
 
@@ -1142,6 +1180,8 @@ class ProfileProtocolSerial(TypedDict):
 	schema_version: int
 	serial: NotRequired[SerialLineOverrides]
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
 
 class ProfileProtocolRdp(TypedDict):
@@ -1156,6 +1196,8 @@ class ProfileProtocolRdp(TypedDict):
 	remote_desktop: NotRequired[RemoteDesktopUiOverrides]
 	schema_version: int
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 
 class ProfileProtocolVnc(TypedDict):
 	kind: Literal["protocol_vnc"]
@@ -1169,6 +1211,8 @@ class ProfileProtocolVnc(TypedDict):
 	remote_desktop: NotRequired[RemoteDesktopUiOverrides]
 	schema_version: int
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	vnc: NotRequired[VncOverrides]
 
 class ProfileProtocolFtp(TypedDict):
@@ -1183,6 +1227,8 @@ class ProfileProtocolFtp(TypedDict):
 	name: str
 	schema_version: int
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 
 class ProfileProtocolLocalShell(TypedDict):
 	kind: Literal["protocol_local_shell"]
@@ -1190,6 +1236,8 @@ class ProfileProtocolLocalShell(TypedDict):
 	name: str
 	schema_version: int
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
 
 # A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are set by the API when a profile is written: whatever a caller sends for them is ignored.
@@ -1529,6 +1577,8 @@ class RdpProtocolProfile(TypedDict):
 	remote_desktop: NotRequired[RemoteDesktopUiOverrides]
 	schema_version: int
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 
 RdpScale: TypeAlias = Literal["follow_os"] | int
 
@@ -1707,6 +1757,8 @@ class ScpProtocolProfile(TypedDict):
 	schema_version: int
 	ssh: NotRequired[SshConnectionOverrides]
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 
 class ScreenText(TypedDict):
 	"""The visible screen of a terminal tab as text, one string per row."""
@@ -1832,6 +1884,8 @@ class SerialProtocolProfile(TypedDict):
 	schema_version: int
 	serial: NotRequired[SerialLineOverrides]
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
 
 class SerialSessionConfig(TypedDict):
@@ -1923,6 +1977,8 @@ class SftpProtocolProfile(TypedDict):
 	schema_version: int
 	ssh: NotRequired[SshConnectionOverrides]
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 
 # How shell mode tells that the command has finished.
 ShellCompletion: TypeAlias = Literal["prompt", "marker", "idle"]
@@ -2024,6 +2080,8 @@ class SshProtocolProfile(TypedDict):
 	ssh: NotRequired[SshConnectionOverrides]
 	ssh_extras: NotRequired[SshExtrasOverrides]
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
 
 class SshSessionConfig(TypedDict):
@@ -2142,6 +2200,8 @@ class TelnetProtocolProfile(TypedDict):
 	name: str
 	schema_version: int
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	telnet: NotRequired[TelnetOverrides]
 	terminal: NotRequired[TerminalOverrides]
 
@@ -2239,6 +2299,14 @@ class ValueSourceProfile(TypedDict):
 	name: str
 	source: Literal["profile"]
 
+class ValueSourceTagProfile(TypedDict):
+	"""The protocol profile the session's tag `tag` applies, as the session names none."""
+
+	id: ProfileId
+	name: str
+	source: Literal["tag_profile"]
+	tag: str
+
 class ValueSourceDefaultProfile(TypedDict):
 	"""The default profile of the session's protocol."""
 
@@ -2257,7 +2325,7 @@ class ValueSourceBuiltIn(TypedDict):
 	source: Literal["built_in"]
 
 # Where one resolved value came from, naming the profile for the two profile layers.
-ValueSource: TypeAlias = ValueSourceSession | ValueSourceProfile | ValueSourceDefaultProfile | ValueSourcePolicy | ValueSourceBuiltIn
+ValueSource: TypeAlias = ValueSourceSession | ValueSourceProfile | ValueSourceTagProfile | ValueSourceDefaultProfile | ValueSourcePolicy | ValueSourceBuiltIn
 
 # Id of a vault entry; never the secret itself.
 VaultId: TypeAlias = str
@@ -2329,6 +2397,8 @@ class VncProtocolProfile(TypedDict):
 	remote_desktop: NotRequired[RemoteDesktopUiOverrides]
 	schema_version: int
 	tab_title: NotRequired[TabTitleOverrides]
+	tags: NotRequired[list[str]]
+	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	vnc: NotRequired[VncOverrides]
 
 # How the remote desktop is scaled into the tab.

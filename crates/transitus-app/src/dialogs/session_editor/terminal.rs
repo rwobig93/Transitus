@@ -28,7 +28,6 @@ use super::protocol_tabs::ProtocolKind;
 use super::store::EditorContext;
 use super::unit::UnitRows;
 use crate::strings;
-use crate::widgets::ui::SectionHeader;
 
 /// One edit of the terminal choices. `None` unsets the unit, so it inherits.
 #[derive(Clone, Debug, PartialEq)]
@@ -269,8 +268,8 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
     let group = resolution.effective().terminal.as_ref();
     let builtin = TerminalGroupSettings::builtin();
     let logging = settings.logging;
-    column![
-        SectionHeader::new(strings::EDITOR_GROUP_TERMINAL),
+    let mark = fields.mark();
+    let rows = column![
         ProfileRow {
             field: FieldId::TerminalColor,
             label: strings::EDITOR_LABEL_COLOR_PROFILE,
@@ -373,8 +372,8 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
         ),
         scripts_read_row(fields, !settings.scripts_read_blocked),
     ]
-    .spacing(ROW_GAP)
-    .into()
+    .spacing(ROW_GAP);
+    fields.headed(mark, strings::EDITOR_GROUP_TERMINAL, rows.into())
 }
 
 /// `inherited`, or `value` from the built-in baseline for a protocol that does not resolve the
@@ -452,7 +451,7 @@ fn scrollback_row<'a>(
         },
     );
     match fields.form.scrollback_cap() {
-        Some(cap) if fields.applies(field) => {
+        Some(cap) if fields.applies(field) && fields.row_shown() => {
             column![row, note(strings::editor_scrollback_cap(cap))]
                 .spacing(4)
                 .into()

@@ -53,6 +53,7 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 - Each saved session has one properties window: choosing **Properties...** again brings it to the front. Every **New session** opens a new window
 - **Save** and **Cancel** close the window. Closing it with unsaved changes, with **Cancel**, Esc or the window's close button, first asks whether to discard them
 - Edits apply the next time the session connects. Tabs that are already open keep the settings they connected with until they reconnect, and the window says so while the session has open tabs. Every reconnect, manual or automatic, uses the session as it is saved at that moment, except that a quick connection keeps its target
+- The search box above the tabs (Ctrl+F) narrows the fields by label, description and value, including what you typed. Each tab label shows how many fields match, the window switches to the first tab with a match when the current one has none, the **Tags** tab matches on tag text, and Esc clears the search. The search is not saved and is not a change; the same box is in the protocol profile editor and in bulk properties
 - If the session is deleted while its window is open, the window closes and a notice says why
 
 | Field | Applies to | Notes |

@@ -9,7 +9,7 @@ use transitus_core::model::{TagError, Tags};
 
 use super::Message;
 use super::bulk::BulkForm;
-use super::fields::{ROW_GAP, framed, note};
+use super::fields::{FieldView, ROW_GAP, framed, note};
 use super::form::{Edit, SessionForm};
 use crate::strings;
 use crate::widgets::list_editor::{EntryRules, ListEdit, ListLabels};
@@ -56,38 +56,36 @@ const LABELS: ListLabels = ListLabels {
     empty: strings::EDITOR_TAGS_EMPTY,
 };
 
-/// The tags of the edited session.
-pub fn view(form: &SessionForm) -> Element<'_, Message> {
+/// The tags of the edited session; a search lists the tags it finds in their text.
+pub fn view<'a>(fields: &FieldView<'_>, form: &'a SessionForm) -> Element<'a, Message> {
     column![
         note(strings::EDITOR_TAGS_NOTE),
-        framed(
-            form.general()
-                .tags
-                .view(LABELS, |edit| Message::Edit(Edit::Tags(edit)))
-        ),
+        framed(form.general().tags.view_matching(
+            LABELS,
+            |edit| Message::Edit(Edit::Tags(edit)),
+            |tag| fields.admits_any(&[tag])
+        )),
     ]
     .spacing(ROW_GAP)
     .into()
 }
 
 /// The tags to add to and to remove from every selected session.
-pub fn bulk_view(bulk: &BulkForm) -> Element<'_, Message> {
+pub fn bulk_view<'a>(fields: &FieldView<'_>, bulk: &'a BulkForm) -> Element<'a, Message> {
     column![
         note(strings::EDITOR_TAGS_BULK_NOTE),
         SectionHeader::new(strings::EDITOR_TAGS_BULK_ADD),
-        framed(
-            bulk.scratch()
-                .general()
-                .tags
-                .view(LABELS, |edit| Message::Edit(Edit::Tags(edit)))
-        ),
+        framed(bulk.scratch().general().tags.view_matching(
+            LABELS,
+            |edit| Message::Edit(Edit::Tags(edit)),
+            |tag| fields.admits_any(&[tag])
+        )),
         SectionHeader::new(strings::EDITOR_TAGS_BULK_REMOVE),
-        framed(
-            bulk.tags_to_remove()
-                .view(LABELS, |edit: ListEdit| Message::Edit(Edit::TagsRemove(
-                    edit
-                )))
-        ),
+        framed(bulk.tags_to_remove().view_matching(
+            LABELS,
+            |edit: ListEdit| Message::Edit(Edit::TagsRemove(edit)),
+            |tag| fields.admits_any(&[tag])
+        )),
     ]
     .spacing(ROW_GAP)
     .into()

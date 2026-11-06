@@ -13,7 +13,7 @@
 //! [`ProfileForm`] is what the protocol profile editor holds: such a form with the pickers'
 //! choices, the tab shown and the cleartext question, drawn with the session editor's tabs.
 
-use iced::widget::container;
+use iced::widget::{column, container};
 use iced::{Element, Length, Task};
 use transitus_core::model::{
     AlgorithmChoice, CleartextOverrides, ConnectThroughOverrides, EndpointOverrides,
@@ -29,15 +29,19 @@ use super::general::{GeneralForm, endpoint};
 use super::inherit::session_kind;
 use super::protocol_tabs::ProtocolForms;
 use super::protocol_units::ProtocolUnits;
+use super::search::{self, Hits};
 use super::ssh_smartcard::{KeyLister, KeyListing};
-use super::state::{EditorState, Tab};
+use super::state::EditorState;
 use super::store::{EditorContext, EditorError};
 use super::{
-    EditorIds, Message, ReaderSource, cleartext_question_in, general, protocol_tabs, tags_tab,
+    EditorIds, Message, ReaderSource, cleartext_question_in, editor_counts, editor_tab,
+    show_first_match,
 };
+use crate::dialogs::ModalKeys;
 use crate::dialogs::popup::Popup;
 use crate::session_lock::CredentialName;
 use crate::strings;
+use crate::style;
 use crate::widgets::tab_strip::{tab_pane, tab_strip};
 
 /// The focus ids of the profile form: one form per profile window, numbered apart from the
@@ -51,6 +55,8 @@ pub enum FormTask {
     CardKeys,
     /// List the local smart card readers for the RDP tab again.
     Readers,
+    /// Move the keyboard focus to the field search.
+    FocusSearch,
 }
 
 /// A profile mode form with the pickers' choices: the session editor's General and protocol tabs
@@ -75,6 +81,8 @@ impl ProfileForm {
         self.state.select_tab(other.state.tab());
         self.state
             .set_jump_filter(other.state.jump_filter().to_owned());
+        self.state
+            .set_search(other.state.search().query().to_owned());
     }
 
     /// Applies a message of the form's rows; the work it asks for, if any, is returned for the
@@ -84,6 +92,12 @@ impl ProfileForm {
             Message::Tab(tab) => self.state.select_tab(tab),
             Message::Edit(edit) => self.state.edit(edit),
             Message::JumpFilter(filter) => self.state.set_jump_filter(filter),
+            Message::FieldSearch(query) => {
+                self.state.set_search(query);
+                show_first_match(&mut self.state, &self.ids);
+            }
+            Message::FieldSearchCleared => self.state.clear_search(),
+            Message::FocusFieldSearch => return Some(FormTask::FocusSearch),
             Message::AskCleartext => self.state.ask_cleartext(),
             Message::CleartextAnswered(allow) => self.state.answer_cleartext(allow),
             Message::ListCardKeys if !self.state.context().smartcard_keys.is_listing() => {
@@ -115,6 +129,9 @@ impl ProfileForm {
                     readers,
                 }
             }),
+            FormTask::FocusSearch => {
+                iced::widget::operation::focus(EditorIds::numbered(PROFILE_FORM_IDS).search)
+            }
         }
     }
 
@@ -161,35 +178,36 @@ impl ProfileForm {
             .then_some(Message::CleartextAnswered(false))
     }
 
-    /// The General tab and the protocol's tab; a row's problem shows under it as it is typed.
+    /// What Escape answers while the field search holds a query: clearing it.
+    pub fn clear_search_message(&self) -> Option<Message> {
+        self.state
+            .search()
+            .is_active()
+            .then_some(Message::FieldSearchCleared)
+    }
+
+    /// The field search above the General tab and the protocol's tab; a row's problem shows
+    /// under it as it is typed.
     pub fn view(&self) -> Element<'_, Message> {
         let state = &self.state;
+        let counts = editor_counts(state, &self.ids, false);
         let tabs = tab_strip(
-            state.tabs().into_iter().map(|tab| {
-                let label = match tab {
-                    Tab::General => strings::EDITOR_TAB_GENERAL,
-                    Tab::Protocol(kind) => strings::protocol_kind_label(kind),
-                    Tab::Tags => strings::EDITOR_TAB_TAGS,
-                };
-                (tab, label.to_owned())
-            }),
+            search::tab_items(state.tabs(), counts.as_ref()),
             state.tab(),
             Message::Tab,
         );
         let errors = state.form().validate(state.context());
-        let fields = FieldView::new(state.form(), &errors);
-        let content: Element<'_, Message> = match state.tab() {
-            Tab::General => general::view(
-                &fields,
-                state.context(),
-                state.jump_filter(),
-                &self.ids,
-                None,
-            ),
-            Tab::Protocol(_) => protocol_tabs::view(&fields, state.form(), state.context()),
-            Tab::Tags => tags_tab::view(state.form()),
-        };
-        tab_pane(tabs, container(content).width(Length::Fill))
+        let hits = Hits::of(state.search());
+        let fields = FieldView::new(state.form(), &errors).searching(hits.as_ref());
+        let content = editor_tab(state, &fields, &self.ids, state.tab(), None);
+        let view = column![
+            search::bar(state.search(), self.ids.search.clone()),
+            tab_pane(tabs, container(content).width(Length::Fill))
+        ]
+        .spacing(style::SPACE_SM);
+        ModalKeys::new("profile-fields")
+            .find(Message::FocusFieldSearch)
+            .wrap(view.into())
     }
 }
 

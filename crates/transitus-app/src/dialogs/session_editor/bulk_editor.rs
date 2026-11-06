@@ -33,6 +33,7 @@ use transitus_core::model::SessionId;
 use super::bulk::BulkForm;
 use super::bulk_state::BulkState;
 use super::fields::FieldView;
+use super::search::{self, Hits, TabCounts};
 use super::ssh_smartcard::{KeyLister, KeyListing};
 use super::state::{CancelOutcome, SaveOutcome, Tab};
 use super::store::{EditorError, EditorStore, SessionInfo};
@@ -162,13 +163,19 @@ impl BulkEditor {
     /// except that it never discards: on the question it keeps editing, and a failed window
     /// closes.
     fn keys(&self) -> ModalKeys<Message> {
-        let keys = ModalKeys::new("bulk-properties").with_tab_traversal();
+        let keys = ModalKeys::new("bulk-properties")
+            .with_tab_traversal()
+            .find(Message::FocusFieldSearch);
         match &self.state {
             State::Loading => keys.cancel(Message::Cancel),
             State::Failed(_) => keys.cancel(Message::Cancel).default_action(Message::Cancel),
             State::Ready(state) if state.is_confirming_discard() => keys
                 .cancel(Message::KeepEditing)
                 .default_action(Message::KeepEditing),
+            // The first Escape drops the search; the next one cancels.
+            State::Ready(state) if state.search().is_active() => keys
+                .cancel(Message::FieldSearchCleared)
+                .default_action(Message::Save),
             State::Ready(_) => keys.cancel(Message::Cancel).default_action(Message::Save),
         }
     }
@@ -289,6 +296,19 @@ impl BulkEditor {
                 state.set_jump_filter(filter);
                 false
             }
+            (State::Ready(state), Message::FieldSearch(query)) => {
+                state.set_search(query);
+                show_first_match(state, &self.ids);
+                false
+            }
+            (State::Ready(state), Message::FieldSearchCleared) => {
+                state.clear_search();
+                false
+            }
+            (State::Ready(_), Message::FocusFieldSearch) => {
+                focus = iced::widget::operation::focus(self.ids.search.clone());
+                false
+            }
             (State::Ready(state), Message::Save) => match self.data_dir.as_deref() {
                 Some(dir) => match EditorStore::open(dir) {
                     Ok(store) => state.save(&store) == SaveOutcome::Saved,
@@ -344,30 +364,28 @@ impl BulkEditor {
 /// The loaded form: the tab strip, the scrolling fields of the selected tab and, fixed at the
 /// bottom, the notes, errors and buttons (or the discard question).
 fn ready_view<'a>(state: &'a BulkState, ids: &EditorIds) -> Element<'a, Message> {
+    let counts = bulk_counts(state, ids);
     let tabs = tab_strip(
-        state.tabs().into_iter().map(|tab| {
-            let label = match tab {
-                Tab::General => strings::EDITOR_TAB_GENERAL,
-                Tab::Protocol(kind) => strings::protocol_kind_label(kind),
-                Tab::Tags => strings::EDITOR_TAB_TAGS,
-            };
-            (tab, label.to_owned())
-        }),
+        search::tab_items(state.tabs(), counts.as_ref()),
         state.tab(),
         Message::Tab,
     )
     .selected_id(ids.tab.clone());
 
     let errors = state.errors();
-    let fields = FieldView::new(state.scratch(), &errors).with_bulk(Some(state.form()));
-    let content: Element<'_, Message> = match state.tab() {
-        Tab::General => general::view(&fields, state.context(), state.jump_filter(), ids, None),
-        Tab::Protocol(_) => protocol_tabs::view(&fields, state.scratch(), state.context()),
-        Tab::Tags => tags_tab::bulk_view(state.form()),
-    };
+    let hits = Hits::of(state.search());
+    let fields = FieldView::new(state.scratch(), &errors)
+        .with_bulk(Some(state.form()))
+        .searching(hits.as_ref());
+    let content = bulk_tab(state, &fields, ids, state.tab());
     let body = style::scroll(container(content).padding([0.0, 8.0]).width(Length::Fill))
         .height(Length::Fill);
-    let body = tab_pane(tabs, body);
+    let body = column![
+        search::bar(state.search(), ids.search.clone()),
+        tab_pane(tabs, body)
+    ]
+    .spacing(style::SPACE_SM)
+    .height(Length::Fill);
 
     let mut intro = column![
         text(strings::BULK_INTRO)
@@ -424,6 +442,37 @@ fn ready_view<'a>(state: &'a BulkState, ids: &EditorIds) -> Element<'a, Message>
         popup::over(form, discard_question())
     } else {
         form
+    }
+}
+
+/// The fields of `tab` of the bulk edit.
+fn bulk_tab<'a>(
+    state: &'a BulkState,
+    fields: &FieldView<'_>,
+    ids: &EditorIds,
+    tab: Tab,
+) -> Element<'a, Message> {
+    match tab {
+        Tab::General => general::view(fields, state.context(), state.jump_filter(), ids, None),
+        Tab::Protocol(_) => protocol_tabs::view(fields, state.scratch(), state.context()),
+        Tab::Tags => tags_tab::bulk_view(fields, state.form()),
+    }
+}
+
+/// How many fields of each tab match the search; `None` without a search.
+fn bulk_counts(state: &BulkState, ids: &EditorIds) -> Option<TabCounts> {
+    TabCounts::scan(&state.tabs(), state.search(), |tab, hits| {
+        let fields = FieldView::new(state.scratch(), &[])
+            .with_bulk(Some(state.form()))
+            .searching(Some(hits));
+        drop(bulk_tab(state, &fields, ids, tab));
+    })
+}
+
+/// After the search changed: shows the first tab with a match when the current one has none.
+fn show_first_match(state: &mut BulkState, ids: &EditorIds) {
+    if let Some(counts) = bulk_counts(state, ids) {
+        state.select_tab(counts.landing(state.tab()));
     }
 }
 
@@ -631,6 +680,7 @@ mod tests {
     use crate::dialogs::keys::harness::Ui;
     use crate::panels::focus_probe::Probe;
     use crate::widgets::annotated::probe::collect;
+    use crate::widgets::list_editor::ListEdit;
 
     /// What every drawn row of the General tab of SSH sessions is, in tree order.
     const SSH_GENERAL: [FieldId; 16] = [
@@ -769,7 +819,12 @@ mod tests {
         let (_dir, editors, window) = opened(&[lab], &sessions);
 
         assert_eq!(unchanged(&editors, window), SSH_GENERAL);
-        let shown = inputs(editors.view(window));
+        let mut shown = inputs(editors.view(window));
+        assert_eq!(
+            shown.remove(0),
+            strings::EDITOR_SEARCH_PLACEHOLDER,
+            "the empty search box above the tabs comes first"
+        );
         assert_eq!(
             shown.len(),
             4,
@@ -1059,10 +1114,10 @@ mod tests {
         assert!(resets > 0, "the unit rows offer a reset to inherited");
         let mut ui = Ui::new(editors.view(window));
 
-        // A control for each row and for each reset to inherited, the three tabs, "Manage
-        // credentials...", Cancel and Save.
+        // A control for each row and for each reset to inherited, the search box, the three
+        // tabs, "Manage credentials...", Cancel and Save.
         let controls = ui.focusables().len();
-        assert_eq!(controls, rows.len() + resets + 6);
+        assert_eq!(controls, rows.len() + resets + 7);
         for position in 0..controls {
             ui.tab();
             assert_eq!(ui.focused_position(), Some(position));
@@ -1079,7 +1134,11 @@ mod tests {
 
         ui.focus(editors.editors[&window].ids.tab.clone());
 
-        assert_eq!(ui.focused_position(), Some(0), "the tab strip comes first");
+        assert_eq!(
+            ui.focused_position(),
+            Some(1),
+            "the tab strip follows the search box above it"
+        );
     }
 
     #[test]
@@ -1550,8 +1609,8 @@ mod tests {
         assert_eq!(count(&editors, strings::BULK_RESET), 1);
         assert_eq!(
             inputs(editors.view(window)).len(),
-            3,
-            "no port field while it is reset: the description, host and scrollback remain"
+            4,
+            "no port field while it is reset: the search box, the description, host and scrollback remain"
         );
         assert!(state(&editors, window).form().is_dirty());
 
@@ -1582,5 +1641,97 @@ mod tests {
             let fields = unchanged(&editors, window);
             assert!(fields.contains(&field), "{field:?} in {fields:?}");
         }
+    }
+
+    fn two_ssh_sessions() -> (tempfile::TempDir, BulkEditors, window::Id) {
+        let lab = folder("Lab", None);
+        let sessions = [
+            of_kind(ProtocolKind::Ssh, "a", &lab),
+            of_kind(ProtocolKind::Ssh, "b", &lab),
+        ];
+        opened(std::slice::from_ref(&lab), &sessions)
+    }
+
+    fn search(editors: &mut BulkEditors, window: window::Id, query: &str) {
+        send(
+            editors,
+            window,
+            vec![Message::FieldSearch(query.to_owned())],
+        );
+    }
+
+    #[test]
+    fn a_bulk_search_shows_only_the_rows_that_match_and_an_empty_one_shows_all() {
+        let (_dir, mut editors, window) = two_ssh_sessions();
+        let keepalive = strings::EDITOR_LABEL_KEEPALIVE_PROFILE.to_owned();
+        let description = strings::EDITOR_LABEL_DESCRIPTION.to_owned();
+        let everything = texts(editors.view(window));
+        assert!(everything.contains(&keepalive) && everything.contains(&description));
+
+        search(&mut editors, window, "keepalive");
+        let narrowed = texts(editors.view(window));
+        assert!(narrowed.contains(&keepalive));
+        assert!(!narrowed.contains(&description));
+
+        search(&mut editors, window, "");
+        assert_eq!(texts(editors.view(window)), everything);
+    }
+
+    #[test]
+    fn a_bulk_search_counts_the_tabs_and_moves_to_the_first_tab_with_a_match() {
+        let (_dir, mut editors, window) = two_ssh_sessions();
+
+        search(&mut editors, window, "agent");
+
+        assert_eq!(
+            state(&editors, window).tab(),
+            Tab::Protocol(ProtocolKind::Ssh)
+        );
+        let shown = texts(editors.view(window));
+        assert!(shown.contains(&format!("{} (0)", strings::EDITOR_TAB_GENERAL)));
+        assert!(shown.contains(&strings::EDITOR_AGENT_FORWARDING_CHECK.to_owned()));
+        assert!(!state(&editors, window).form().is_dirty(), "not an edit");
+    }
+
+    #[test]
+    fn a_bulk_search_matches_the_tags_tab_on_tag_text() {
+        let (_dir, mut editors, window) = two_ssh_sessions();
+        for tag in ["production", "staging"] {
+            send(
+                &mut editors,
+                window,
+                vec![
+                    Message::Edit(Edit::Tags(ListEdit::Input(tag.to_owned()))),
+                    Message::Edit(Edit::Tags(ListEdit::Add)),
+                ],
+            );
+        }
+
+        search(&mut editors, window, "produc");
+
+        assert_eq!(state(&editors, window).tab(), Tab::Tags);
+        let shown = texts(editors.view(window));
+        assert!(shown.contains(&"production".to_owned()));
+        assert!(!shown.contains(&"staging".to_owned()));
+    }
+
+    #[test]
+    fn ctrl_f_asks_for_the_search_box_and_escape_clears_before_it_cancels() {
+        use iced::keyboard::Modifiers;
+
+        use crate::dialogs::keys::harness::letter;
+
+        let (_dir, mut editors, window) = two_ssh_sessions();
+        let editor = &editors.editors[&window];
+        let sent = Ui::new(editor.view()).send(&[letter("f", Modifiers::CTRL)], None);
+        assert_eq!(format!("{sent:?}"), "[FocusFieldSearch]");
+
+        search(&mut editors, window, "keepalive");
+        let sent = Ui::new(editors.editors[&window].view()).tap(Named::Escape);
+        assert_eq!(format!("{sent:?}"), "[FieldSearchCleared]");
+        send(&mut editors, window, sent);
+
+        let sent = Ui::new(editors.editors[&window].view()).tap(Named::Escape);
+        assert_eq!(format!("{sent:?}"), "[Cancel]");
     }
 }

@@ -75,6 +75,8 @@ A protocol profile is the place where the settings of one protocol are chosen on
 
 Host, name, description, notes and the serial device are never inherited, they always belong to the session
 
+The search box above the tabs of a protocol profile (Ctrl+F) narrows the fields the same way as in a session's properties window: by label, description and value, with a match count on each tab, and Esc clears it
+
 ### Where a session gets a value
 
 For every setting, in this order, the first layer that sets it wins:

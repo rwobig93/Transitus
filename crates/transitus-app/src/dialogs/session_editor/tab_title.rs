@@ -17,7 +17,6 @@ use super::fields::{Choice, FieldView, ROW_GAP, UnitState};
 use super::form::{Edit, FieldId};
 use super::protocol_tabs::ProtocolKind;
 use crate::strings;
-use crate::widgets::ui::SectionHeader;
 
 /// One edit of the tab text choice.
 #[derive(Clone, Debug, PartialEq)]
@@ -149,6 +148,7 @@ pub fn view<'a>(fields: &FieldView<'_>) -> Element<'a, Message> {
     let kinds = fields
         .bulk
         .map_or_else(|| vec![fields.form.kind()], |bulk| bulk.kinds().to_vec());
+    let mark = fields.mark();
     let mode_row = fields.unit_row(
         FieldId::TabTitle,
         strings::EDITOR_LABEL_TAB_TITLE,
@@ -163,11 +163,7 @@ pub fn view<'a>(fields: &FieldView<'_>) -> Element<'a, Message> {
             )
         },
     );
-    let mut group = column![
-        SectionHeader::new(strings::EDITOR_GROUP_TAB_TITLE),
-        mode_row
-    ]
-    .spacing(ROW_GAP);
+    let mut group = column![mode_row].spacing(ROW_GAP);
     if mode == TabTitleMode::Template && !fields.unchanged(FieldId::TabTitle) {
         let template = form.choice().template.clone();
         group = group.push(fields.noted_row(
@@ -188,6 +184,7 @@ pub fn view<'a>(fields: &FieldView<'_>) -> Element<'a, Message> {
         ));
         if let Some(error) = form.template_error()
             && !form.choice().template.trim().is_empty()
+            && fields.row_shown()
         {
             group = group.push(
                 text(strings::tab_title_template_error(&error))
@@ -196,7 +193,7 @@ pub fn view<'a>(fields: &FieldView<'_>) -> Element<'a, Message> {
             );
         }
     }
-    group.into()
+    fields.headed(mark, strings::EDITOR_GROUP_TAB_TITLE, group.into())
 }
 
 #[cfg(test)]

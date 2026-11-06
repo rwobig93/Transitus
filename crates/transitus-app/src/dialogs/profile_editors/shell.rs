@@ -168,6 +168,12 @@ pub trait ProfileEditor: Sized {
         None
     }
 
+    /// What Escape does while the editor's field search holds a query: clear it, before the
+    /// dialog's own cancel applies.
+    fn clear_search(&self) -> Option<Self::Edit> {
+        None
+    }
+
     fn view(&self) -> Element<'_, Self::Edit>;
 }
 
@@ -704,11 +710,18 @@ impl<E: ProfileEditor> Shell<E> {
     }
 
     /// What Escape answers while a question is open: "keep editing", or the editor question's
-    /// safe answer. `None` with no question, where the dialog's own cancel (close) applies.
+    /// safe answer; with none, clearing the editor's field search while it holds a query. `None`
+    /// otherwise, where the dialog's own cancel (close) applies.
     pub fn escape_message(&self) -> Option<MessageOf<E>> {
         match self.confirm {
             Some(_) => Some(ShellMessage::KeepEditing),
-            None => self.editor_cancel(),
+            None => self.editor_cancel().or_else(|| {
+                self.current
+                    .as_ref()?
+                    .editor
+                    .clear_search()
+                    .map(ShellMessage::Edit)
+            }),
         }
     }
 

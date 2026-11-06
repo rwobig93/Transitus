@@ -39,7 +39,7 @@
 use std::fmt;
 
 use iced::Element;
-use iced::widget::{column, row, text};
+use iced::widget::{column, row, space, text};
 use transitus_core::model::{
     AlgorithmChoice, FtpSettings, InlineAlgorithms, LoginSettings, RDP_MAX_SCALE_PERCENT,
     RDP_MIN_SCALE_PERCENT, RdpSettings, RemoteDesktopUiSettings, SerialLineSettings, SmartCardKey,
@@ -78,7 +78,7 @@ use super::unit::{Unit, UnitRows, state};
 use crate::rdp_session::monitor_picker;
 use crate::settings_screen::RowState;
 use crate::strings;
-use crate::widgets::ui::{ButtonKind, SectionHeader};
+use crate::widgets::ui::ButtonKind;
 
 /// The protocols a session can use, one tab each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1685,6 +1685,14 @@ fn tab<'a>(
     }
 }
 
+/// A warning about the protocol as a whole. It is no field, so a search leaves it out.
+fn protocol_warning<'a>(fields: &FieldView<'_>, warning: &'static str) -> Element<'a, Message> {
+    if fields.is_searching() {
+        return space().into();
+    }
+    text(warning).style(text::warning).into()
+}
+
 /// The login name of a protocol that has one, resolved: its caption words an empty name as none.
 fn login_name(rows: &UnitRows<'_, '_>, fields: &FieldView<'_>) -> Inherited<String> {
     let effective = fields.form.resolution().effective();
@@ -1706,7 +1714,7 @@ fn ftp_view<'a>(fields: &FieldView<'_>, form: &FtpForm) -> Element<'a, Message> 
     let shown_security = *form.security.shown(&security.value);
 
     let mut content = column![].spacing(ROW_GAP);
-    if !shown_security.is_tls() {
+    if !shown_security.is_tls() && !fields.is_searching() {
         content = content.push(text(strings::EDITOR_FTP_PLAIN_WARNING).style(text::warning));
     }
     content
@@ -1772,7 +1780,7 @@ fn vnc_view<'a>(fields: &FieldView<'_>, form: &VncForm) -> Element<'a, Message> 
     let username = login_name(&rows, fields);
 
     column![
-        text(strings::EDITOR_VNC_WARNING).style(text::warning),
+        protocol_warning(fields, strings::EDITOR_VNC_WARNING),
         rows.pick(
             FieldId::VncSecurity,
             strings::EDITOR_LABEL_VNC_SECURITY,
@@ -2058,17 +2066,20 @@ fn rdp_view<'a>(
         |on| ProtocolEdit::Rdp(RdpEdit::Nla(on)),
     )]
     .spacing(ROW_GAP);
-    if fields.form.field_state(FieldId::RdpNla) == RowState::AdminLocked {
-        let notice = if nla {
-            strings::EDITOR_RDP_NLA_REQUIRED
-        } else {
-            strings::EDITOR_RDP_NLA_STORED_OFF
-        };
-        content = content.push(framed(text(notice).style(text::danger)));
-    } else if !nla && !fields.unchanged(FieldId::RdpNla) {
-        content = content.push(framed(
-            text(strings::EDITOR_RDP_NLA_OFF).style(text::danger),
-        ));
+    // The notices belong to the NLA row and go with it.
+    if fields.row_shown() {
+        if fields.form.field_state(FieldId::RdpNla) == RowState::AdminLocked {
+            let notice = if nla {
+                strings::EDITOR_RDP_NLA_REQUIRED
+            } else {
+                strings::EDITOR_RDP_NLA_STORED_OFF
+            };
+            content = content.push(framed(text(notice).style(text::danger)));
+        } else if !nla && !fields.unchanged(FieldId::RdpNla) {
+            content = content.push(framed(
+                text(strings::EDITOR_RDP_NLA_OFF).style(text::danger),
+            ));
+        }
     }
     content
         .push(rows.text(
@@ -2125,21 +2136,19 @@ fn rdp_gateway_rows<'a>(
             label: value.label().to_owned(),
         })
         .collect();
-    let mut group = column![
-        SectionHeader::new(strings::EDITOR_GROUP_RDP_GATEWAY),
-        fields.unit_row(
-            FieldId::RdpGateway,
-            strings::EDITOR_RDP_GATEWAY,
-            &state,
-            mode.label().to_owned(),
-            move || fields.choice(FieldId::RdpGateway, modes, Some(&mode), move |value| {
-                edit(RdpEdit::GatewayMode(value))
-            }),
-        ),
-    ]
+    let mark = fields.mark();
+    let mut group = column![fields.unit_row(
+        FieldId::RdpGateway,
+        strings::EDITOR_RDP_GATEWAY,
+        &state,
+        mode.label().to_owned(),
+        move || fields.choice(FieldId::RdpGateway, modes, Some(&mode), move |value| {
+            edit(RdpEdit::GatewayMode(value))
+        }),
+    )]
     .spacing(ROW_GAP);
     if !gateway.is_custom() || !fields.applies(FieldId::RdpGateway) {
-        return group.into();
+        return fields.headed(mark, strings::EDITOR_GROUP_RDP_GATEWAY, group.into());
     }
     // The rows below belong to the unit, so they are drawn as typed even in a bulk edit.
     let below = fields.dependent();
@@ -2218,7 +2227,7 @@ fn rdp_gateway_rows<'a>(
             },
         ));
     }
-    group.into()
+    fields.headed(mark, strings::EDITOR_GROUP_RDP_GATEWAY, group.into())
 }
 
 /// The edge the remote action bar sits on, on the RDP tab only (the VNC bar has one place).
@@ -2422,7 +2431,7 @@ fn rdp_channel_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, M
         read_only,
         has_folder.then_some(move |on| rdp(RdpEdit::DriveReadOnly(on))),
     ));
-    if editable && needs_acceptance {
+    if editable && needs_acceptance && fields.row_shown() {
         let warning = if read_only {
             strings::EDITOR_RDP_DRIVE_WARNING_READ_ONLY
         } else {
@@ -2526,7 +2535,11 @@ fn rdp_smartcard_rows<'a>(
     )]
     .spacing(ROW_GAP);
     let editable = fields.form.field_state(FieldId::RdpSmartCard) == RowState::Editable;
-    if editable && current.is_some() && !fields.unchanged(FieldId::RdpSmartCard) {
+    if editable
+        && current.is_some()
+        && !fields.unchanged(FieldId::RdpSmartCard)
+        && fields.row_shown()
+    {
         rows = rows.push(framed(
             text(strings::EDITOR_RDP_SMARTCARD_WARNING).style(text::danger),
         ));
@@ -2566,7 +2579,7 @@ fn rdp_smartcard_sign_in_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Ele
         own.then_some(move |on| rdp(RdpEdit::SmartCardSignIn(on))),
     )]
     .spacing(ROW_GAP);
-    if on && !fields.unchanged(FieldId::RdpSmartCardSignIn) {
+    if on && !fields.unchanged(FieldId::RdpSmartCardSignIn) && fields.row_shown() {
         rows = rows.push(framed(
             text(strings::EDITOR_RDP_SMARTCARD_SIGN_IN_WARNING).style(text::danger),
         ));
@@ -2651,7 +2664,12 @@ fn rdp_webauthn_rows<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, 
         )
     });
     let editable = fields.form.field_state(FieldId::RdpWebAuthnPrompt) == RowState::Editable;
-    if editable && prompt_usable && !prompt_on && !fields.unchanged(FieldId::RdpWebAuthnPrompt) {
+    if editable
+        && prompt_usable
+        && !prompt_on
+        && !fields.unchanged(FieldId::RdpWebAuthnPrompt)
+        && fields.row_shown()
+    {
         column = column.push(framed(
             text(strings::EDITOR_RDP_WEBAUTHN_PROMPT_OFF_WARNING).style(text::danger),
         ));
@@ -2668,7 +2686,7 @@ fn telnet_view<'a>(fields: &FieldView<'_>, form: &TelnetForm) -> Element<'a, Mes
         |r| r.terminal_type,
     );
     column![
-        text(strings::EDITOR_TELNET_WARNING).style(text::warning),
+        protocol_warning(fields, strings::EDITOR_TELNET_WARNING),
         rows.text(
             FieldId::TelnetTerminalType,
             strings::EDITOR_LABEL_TELNET_TERMINAL,

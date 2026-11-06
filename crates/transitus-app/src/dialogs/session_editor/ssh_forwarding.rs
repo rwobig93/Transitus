@@ -14,7 +14,7 @@
 
 use std::net::IpAddr;
 
-use iced::widget::{column, container, row, text};
+use iced::widget::{column, container, row, space, text};
 use iced::{Element, Length};
 use transitus_core::model::{
     CredentialRef, PortForwardSpec, SpecError, SshExtrasSettings, SshSessionOptions, X11Mode,
@@ -34,7 +34,7 @@ use crate::session_lock::CredentialName;
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
-use crate::widgets::ui::{ButtonKind, SectionHeader};
+use crate::widgets::ui::ButtonKind;
 
 pub use crate::session::forwards::MAX_FORWARDS;
 
@@ -113,6 +113,14 @@ impl ForwardRow {
             socks_auth: false,
             credential: None,
         }
+    }
+
+    /// The typed addresses and ports, for the field search.
+    fn searchable(&self) -> String {
+        format!(
+            "{} {} {} {}",
+            self.bind_addr, self.bind_port, self.target_host, self.target_port
+        )
     }
 
     fn from_spec(spec: &PortForwardSpec) -> Self {
@@ -558,7 +566,8 @@ pub fn view<'a>(
     form: &ForwardingForm,
 ) -> Element<'a, Message> {
     // The forwards draw their own errors beside the row they belong to.
-    let quiet = FieldView::new(fields.form, &[]).with_bulk(fields.bulk);
+    let quiet = fields.without_errors();
+    let mark = fields.mark();
     let resolution = fields.form.resolution();
     let builtin = SshExtrasSettings::builtin();
 
@@ -573,8 +582,7 @@ pub fn view<'a>(
         |on| ProtocolEdit::Ssh(SshEdit::Forwarding(ForwardingEdit::Agent(on))),
     );
 
-    column![
-        SectionHeader::new(strings::EDITOR_GROUP_FORWARDING),
+    let rows = column![
         forwards_row(
             fields,
             &quiet,
@@ -590,8 +598,8 @@ pub fn view<'a>(
             inherited_or(resolution.x11(), builtin.x11),
         ),
     ]
-    .spacing(ROW_GAP)
-    .into()
+    .spacing(ROW_GAP);
+    fields.headed(mark, strings::EDITOR_GROUP_FORWARDING, rows.into())
 }
 
 /// The port forwards: while inherited, the inherited list read-only with "Override"; once the
@@ -628,6 +636,30 @@ fn forwards_row<'a>(
         ),
     };
     let header = shown.clone();
+    // The search looks into the forwards themselves, so it is settled here for the whole group.
+    let details = match &form.forwards {
+        None => inherited
+            .value
+            .iter()
+            .map(strings::editor_forward_line)
+            .collect::<Vec<_>>()
+            .join(" "),
+        Some(rows) => rows
+            .iter()
+            .map(ForwardRow::searchable)
+            .collect::<Vec<_>>()
+            .join(" "),
+    };
+    if quiet.applies(FieldId::Forwarding)
+        && !quiet.admits(
+            strings::EDITOR_LABEL_FORWARDS,
+            &[],
+            &format!("{shown} {details}"),
+        )
+    {
+        return space().into();
+    }
+    let quiet = quiet.unfiltered();
     quiet.unit_row(
         FieldId::Forwarding,
         strings::EDITOR_LABEL_FORWARDS,
@@ -856,7 +888,10 @@ fn x11_view<'a>(
     )]
     .spacing(ROW_GAP);
     let shown = !fields.unchanged(FieldId::X11);
-    if shown && let Some(warning) = X11Draft::warning_for(mode) {
+    if shown
+        && quiet.row_shown()
+        && let Some(warning) = X11Draft::warning_for(mode)
+    {
         content = content.push(text(warning).style(text::danger));
     }
     if shown

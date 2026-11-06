@@ -21,6 +21,7 @@ use super::ssh_smartcard::KeyListing;
 use super::state::{CancelOutcome, SaveOutcome, Tab};
 use super::store::{EditorContext, EditorError, EditorStore};
 use crate::strings;
+use crate::widgets::field_filter::FieldFilter;
 
 pub struct BulkState {
     form: BulkForm,
@@ -33,6 +34,8 @@ pub struct BulkState {
     failed: Vec<String>,
     /// What the jump host picker is narrowed to; view state, not part of the form.
     jump_filter: String,
+    /// The text the field search narrows the tabs to; view state, not part of the form.
+    search: FieldFilter,
 }
 
 impl BulkState {
@@ -46,6 +49,7 @@ impl BulkState {
             save_error: None,
             failed: Vec::new(),
             jump_filter: String::new(),
+            search: FieldFilter::default(),
         }
     }
 
@@ -87,6 +91,19 @@ impl BulkState {
 
     pub fn set_jump_filter(&mut self, filter: String) {
         self.jump_filter = filter;
+    }
+
+    pub fn search(&self) -> &FieldFilter {
+        &self.search
+    }
+
+    /// Narrows the tabs to the fields that match `query`.
+    pub fn set_search(&mut self, query: String) {
+        self.search.set(query);
+    }
+
+    pub fn clear_search(&mut self) {
+        self.search.clear();
     }
 
     pub fn is_confirming_discard(&self) -> bool {

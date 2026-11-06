@@ -16,7 +16,7 @@
 //! and the profile.
 
 use iced::Element;
-use iced::widget::{column, row, text, text_editor};
+use iced::widget::{column, row, space, text, text_editor};
 use transitus_core::model::{
     AlgorithmChoice, InlineAlgorithms, InlineCompression, SshConfigProfile, SshSessionOptions,
 };
@@ -26,7 +26,7 @@ use transitus_ssh::profile::AlgorithmProfile;
 
 use super::Message;
 use super::fields::{
-    Choice, FieldView, LABEL_WIDTH, ROW_GAP, UnitState, check_block, choice_list, framed, note,
+    Choice, FieldView, LABEL_WIDTH, ROW_GAP, UnitState, choice_list, framed, note,
 };
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::protocol_tabs::{ProtocolEdit, SshEdit};
@@ -327,18 +327,18 @@ pub fn view<'a>(
     }
     let issues = form.issues();
     for (kind, list) in form.lists() {
-        content = content.push(list_view(kind, list, &issues));
+        content = content.push(list_view(fields, kind, list, &issues));
     }
     let (compression, allow_legacy) = (form.compression, form.allow_legacy);
     content = content
-        .push(compression_view(compression))
-        .push(check_block(
+        .push(compression_view(fields, compression))
+        .push(fields.check_block(
             strings::SSH_ALLOW_LEGACY,
             &[strings::SSH_ALLOW_LEGACY_NOTE],
             allow_legacy,
             |on| message(AlgorithmsEdit::AllowLegacy(on)),
         ));
-    if allow_legacy {
+    if allow_legacy && fields.row_shown() {
         content = content
             .push(text(strings::ssh_legacy_banner(form.legacy_listed())).style(text::warning));
     }
@@ -346,7 +346,18 @@ pub fn view<'a>(
 }
 
 /// The compression choice with the note of the chosen state.
-fn compression_view<'a>(current: InlineCompression) -> Element<'a, Message> {
+fn compression_view<'a>(
+    fields: &FieldView<'_>,
+    current: InlineCompression,
+) -> Element<'a, Message> {
+    let note_text = strings::ssh_compression_note(current);
+    if !fields.admits(
+        strings::SSH_COMPRESSION,
+        &[note_text],
+        strings::ssh_compression_label(current),
+    ) {
+        return space().into();
+    }
     let options = [
         InlineCompression::None,
         InlineCompression::Zlib,
@@ -366,16 +377,20 @@ fn compression_view<'a>(current: InlineCompression) -> Element<'a, Message> {
                 )),
             ]
             .spacing(style::SPACE_MD),
-            note(strings::ssh_compression_note(current)),
+            note(note_text),
         ]
         .spacing(2),
     )
 }
 fn list_view<'a>(
+    fields: &FieldView<'_>,
     kind: AlgorithmKind,
     list: &'a NameList,
     issues: &[ProfileIssue],
 ) -> Element<'a, Message> {
+    if !fields.admits(strings::ssh_list_title(kind), &[], &list.0.text()) {
+        return space().into();
+    }
     let mut cell = column![
         text(strings::ssh_list_title(kind)),
         text_editor(&list.0)

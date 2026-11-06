@@ -250,7 +250,9 @@ pub fn view<'a>(
         },
     )]
     .spacing(ROW_GAP);
-    if let KeyListing::Failed(reason) = listing {
+    if let KeyListing::Failed(reason) = listing
+        && fields.row_shown()
+    {
         rows = rows.push(text(reason.clone()).size(12).style(text::danger));
     }
     // Checked as the id is typed; once a save was tried the row shows the same error itself.
@@ -260,6 +262,7 @@ pub fn view<'a>(
         .any(|error| error.field == FieldId::SshSmartCardKey);
     if let Some(problem) = key_id_problem(current.as_ref())
         && !shown_on_row
+        && fields.row_shown()
         && fields.form.field_state(FieldId::SshSmartCardKey) == RowState::Editable
     {
         rows = rows.push(

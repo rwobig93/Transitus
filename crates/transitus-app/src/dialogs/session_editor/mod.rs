@@ -68,6 +68,7 @@ mod profiles;
 mod protocol_tabs;
 mod protocol_units;
 mod proxy_hop;
+mod search;
 mod ssh_algorithms;
 mod ssh_forwarding;
 mod ssh_smartcard;
@@ -89,6 +90,7 @@ use transitus_core::model::{FolderId, SessionId};
 use transitus_ssh::smartcard::CardKeyInfo;
 
 use self::fields::FieldView;
+use self::search::{Hits, TabCounts};
 use self::ssh_smartcard::{KeyLister, KeyListing};
 use self::state::{CancelOutcome, EditorState, SaveOutcome, Tab};
 use self::store::EditorData;
@@ -147,6 +149,8 @@ pub struct EditorIds {
     notes: Id,
     /// The selected tab, focused when a window without a name field (bulk properties) opens.
     tab: Id,
+    /// The field search above the tabs.
+    search: Id,
 }
 
 impl EditorIds {
@@ -159,11 +163,12 @@ impl EditorIds {
             manage_credentials: id("manage-credentials"),
             notes: id("notes"),
             tab: id("tab"),
+            search: id("search"),
         }
     }
 
     #[cfg(test)]
-    fn all(&self) -> [&Id; 6] {
+    fn all(&self) -> [&Id; 7] {
         [
             &self.name,
             &self.close,
@@ -171,6 +176,7 @@ impl EditorIds {
             &self.manage_credentials,
             &self.notes,
             &self.tab,
+            &self.search,
         ]
     }
 }
@@ -214,6 +220,12 @@ pub enum Message {
     },
     /// The text that narrows the jump host picker; not part of the session.
     JumpFilter(String),
+    /// The text of the field search above the tabs; it only narrows what the window shows.
+    FieldSearch(String),
+    /// The field search was cleared, by its button or Escape.
+    FieldSearchCleared,
+    /// Ctrl+F: move the keyboard focus to the field search.
+    FocusFieldSearch,
     /// "Manage credentials..." under the credential picker: the app opens the credential
     /// manager over the dialog and hands the changed list back ([`SessionEditor::set_credentials`]).
     ManageCredentials,
@@ -473,6 +485,19 @@ impl SessionEditor {
             }
             (DialogState::Ready(state), Message::JumpFilter(filter)) => {
                 state.set_jump_filter(filter);
+                false
+            }
+            (DialogState::Ready(state), Message::FieldSearch(query)) => {
+                state.set_search(query);
+                show_first_match(state, &self.ids);
+                false
+            }
+            (DialogState::Ready(state), Message::FieldSearchCleared) => {
+                state.clear_search();
+                false
+            }
+            (DialogState::Ready(_), Message::FocusFieldSearch) => {
+                focus = iced::widget::operation::focus(self.ids.search.clone());
                 false
             }
             // The switch to a local shell is shown first; the next Save saves it.
@@ -826,7 +851,9 @@ impl Dialog {
     /// are changes), or answers the discard question with "keep editing". Enter saves, except
     /// that it never discards: on the question it keeps editing, and a failed dialog closes.
     fn keys(&self) -> ModalKeys<Message> {
-        let keys = ModalKeys::new("session-editor").with_tab_traversal();
+        let keys = ModalKeys::new("session-editor")
+            .with_tab_traversal()
+            .find(Message::FocusFieldSearch);
         match &self.state {
             DialogState::Loading => keys.cancel(Message::Cancel),
             DialogState::Failed(_) => keys.cancel(Message::Cancel).default_action(Message::Cancel),
@@ -836,6 +863,10 @@ impl Dialog {
             DialogState::Ready(state) if state.is_confirming_cleartext() => keys
                 .cancel(Message::CleartextAnswered(false))
                 .default_action(Message::CleartextAnswered(false)),
+            // The first Escape drops the search; the next one cancels.
+            DialogState::Ready(state) if state.search().is_active() => keys
+                .cancel(Message::FieldSearchCleared)
+                .default_action(Message::Save),
             DialogState::Ready(_) => keys.cancel(Message::Cancel).default_action(Message::Save),
         }
     }
@@ -900,35 +931,25 @@ fn ready_view<'a>(
     ids: &EditorIds,
     live_tabs: bool,
 ) -> Element<'a, Message> {
+    let counts = editor_counts(state, ids, true);
     let tabs = tab_strip(
-        state.tabs().into_iter().map(|tab| {
-            let label = match tab {
-                Tab::General => strings::EDITOR_TAB_GENERAL,
-                Tab::Protocol(kind) => strings::protocol_kind_label(kind),
-                Tab::Tags => strings::EDITOR_TAB_TAGS,
-            };
-            (tab, label.to_owned())
-        }),
+        search::tab_items(state.tabs(), counts.as_ref()),
         state.tab(),
         Message::Tab,
     );
 
     let errors = state.errors();
-    let fields = FieldView::new(state.form(), &errors);
-    let content: Element<'_, Message> = match state.tab() {
-        Tab::General => general::view(
-            &fields,
-            state.context(),
-            state.jump_filter(),
-            ids,
-            Some(state.notes()),
-        ),
-        Tab::Protocol(_) => protocol_tabs::view(&fields, state.form(), state.context()),
-        Tab::Tags => tags_tab::view(state.form()),
-    };
+    let hits = Hits::of(state.search());
+    let fields = FieldView::new(state.form(), &errors).searching(hits.as_ref());
+    let content = editor_tab(state, &fields, ids, state.tab(), Some(state.notes()));
     let body = style::scroll(container(content).padding([0.0, 8.0]).width(Length::Fill))
         .height(Length::Fill);
-    let body = tab_pane(tabs, body);
+    let body = column![
+        search::bar(state.search(), ids.search.clone()),
+        tab_pane(tabs, body)
+    ]
+    .spacing(style::SPACE_SM)
+    .height(Length::Fill);
 
     let mut notes = column![].spacing(style::SPACE_XS);
     if live_tabs {
@@ -974,6 +995,38 @@ fn ready_view<'a>(
         popup::over(form, cleartext_question())
     } else {
         form
+    }
+}
+
+/// The fields of `tab` over the form of `state`. `notes` is the General tab's notes box, which
+/// a profile has no use for.
+fn editor_tab<'a>(
+    state: &'a EditorState,
+    fields: &FieldView<'_>,
+    ids: &EditorIds,
+    tab: Tab,
+    notes: Option<&'a iced::widget::text_editor::Content>,
+) -> Element<'a, Message> {
+    match tab {
+        Tab::General => general::view(fields, state.context(), state.jump_filter(), ids, notes),
+        Tab::Protocol(_) => protocol_tabs::view(fields, state.form(), state.context()),
+        Tab::Tags => tags_tab::view(fields, state.form()),
+    }
+}
+
+/// How many fields of each tab of `state` match its search; `None` without a search.
+fn editor_counts(state: &EditorState, ids: &EditorIds, with_notes: bool) -> Option<TabCounts> {
+    TabCounts::scan(&state.tabs(), state.search(), |tab, hits| {
+        let fields = FieldView::new(state.form(), &[]).searching(Some(hits));
+        let notes = with_notes.then(|| state.notes());
+        drop(editor_tab(state, &fields, ids, tab, notes));
+    })
+}
+
+/// After the search changed: shows the first tab with a match when the current one has none.
+fn show_first_match(state: &mut EditorState, ids: &EditorIds) {
+    if let Some(counts) = editor_counts(state, ids, true) {
+        state.select_tab(counts.landing(state.tab()));
     }
 }
 
@@ -1293,7 +1346,8 @@ mod tests {
 
     use iced::keyboard::key::Named;
 
-    use crate::dialogs::keys::harness::{Ui, press};
+    use crate::dialogs::keys::harness::{Ui, letter, press};
+    use crate::widgets::list_editor::ListEdit;
 
     /// The messages as the names they debug-print to (the message type is not `PartialEq`).
     fn names(messages: &[Message]) -> Vec<String> {
@@ -2403,5 +2457,124 @@ mod tests {
 
         assert!(texts(editor.view(true)).contains(&note));
         assert!(!texts(editor.view(false)).contains(&note));
+    }
+
+    // ---- field search ----
+
+    fn search(editor: &mut SessionEditor, query: &str) {
+        let _ = editor.update(Message::FieldSearch(query.to_owned()));
+    }
+
+    #[test]
+    fn a_search_shows_only_the_rows_that_match_and_an_empty_one_shows_all() {
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = ready_editor(&lab);
+        let name = strings::EDITOR_LABEL_NAME.to_owned();
+        let keepalive = strings::EDITOR_LABEL_KEEPALIVE_PROFILE.to_owned();
+        let everything = texts(editor.view(false));
+        assert!(everything.contains(&name) && everything.contains(&keepalive));
+
+        search(&mut editor, "keepalive");
+        let narrowed = texts(editor.view(false));
+        assert!(narrowed.contains(&keepalive));
+        assert!(!narrowed.contains(&name), "a row without a match is hidden");
+
+        search(&mut editor, "");
+        assert_eq!(texts(editor.view(false)), everything);
+    }
+
+    #[test]
+    fn a_search_finds_a_row_by_the_text_typed_into_it() {
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = ready_editor(&lab);
+        let _ = editor.update(Message::Edit(Edit::Host("bastion.example".to_owned())));
+
+        search(&mut editor, "bastion");
+
+        let shown = texts(editor.view(false));
+        assert!(shown.contains(&strings::EDITOR_LABEL_HOST.to_owned()));
+        assert!(!shown.contains(&strings::EDITOR_LABEL_NAME.to_owned()));
+    }
+
+    #[test]
+    fn a_search_is_not_an_edit() {
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = ready_editor(&lab);
+        let before = editor.is_dirty();
+
+        search(&mut editor, "keepalive");
+
+        assert_eq!(editor.is_dirty(), before);
+        assert!(editor.state().expect("ready").search().is_active());
+    }
+
+    #[test]
+    fn every_tab_label_counts_its_matches() {
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = ready_editor(&lab);
+        search(&mut editor, "keepalive");
+        let state = editor.state().expect("ready");
+        let counts = editor_counts(state, &editor.ids, true).expect("searching");
+        let general = counts.of(Tab::General);
+        assert!(general > 0, "the Terminal group has the keepalive profile");
+
+        let shown = texts(editor.view(false));
+        assert!(shown.contains(&format!("{} ({general})", strings::EDITOR_TAB_GENERAL)));
+        assert!(shown.contains(&format!("{} (0)", strings::EDITOR_TAB_TAGS)));
+    }
+
+    #[test]
+    fn the_view_moves_to_the_first_tab_with_a_match() {
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = ready_editor(&lab);
+        assert_eq!(editor.state().expect("ready").tab(), Tab::General);
+
+        // Only the SSH tab has a row about the agent.
+        search(&mut editor, "agent");
+
+        let state = editor.state().expect("ready");
+        assert!(matches!(state.tab(), Tab::Protocol(_)));
+        assert!(
+            texts(editor.view(false)).contains(&strings::EDITOR_AGENT_FORWARDING_CHECK.to_owned())
+        );
+    }
+
+    #[test]
+    fn the_tags_tab_matches_on_tag_text() {
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = ready_editor(&lab);
+        for tag in ["production", "staging"] {
+            let _ = editor.update(Message::Edit(Edit::Tags(ListEdit::Input(tag.to_owned()))));
+            let _ = editor.update(Message::Edit(Edit::Tags(ListEdit::Add)));
+        }
+
+        search(&mut editor, "produc");
+
+        let state = editor.state().expect("ready");
+        let counts = editor_counts(state, &editor.ids, true).expect("searching");
+        assert_eq!(counts.of(Tab::Tags), 1);
+        assert_eq!(state.tab(), Tab::Tags, "no other tab matches");
+        let shown = texts(editor.view(false));
+        assert!(shown.contains(&"production".to_owned()));
+        assert!(!shown.contains(&"staging".to_owned()));
+    }
+
+    #[test]
+    fn ctrl_f_asks_for_the_search_box_and_escape_clears_before_it_cancels() {
+        use iced::keyboard::Modifiers;
+
+        let lab = folder("Lab", None);
+        let (_dir, mut editor) = ready_editor(&lab);
+        let sent = view(&editor).send(&[letter("f", Modifiers::CTRL)], None);
+        assert_eq!(names(&sent), ["FocusFieldSearch"]);
+
+        search(&mut editor, "keepalive");
+        let sent = view(&editor).tap(Named::Escape);
+        assert_eq!(names(&sent), ["FieldSearchCleared"]);
+        apply(&mut editor, sent);
+        assert!(!editor.state().expect("ready").search().is_active());
+
+        let sent = view(&editor).tap(Named::Escape);
+        assert_eq!(names(&sent), ["Cancel"]);
     }
 }

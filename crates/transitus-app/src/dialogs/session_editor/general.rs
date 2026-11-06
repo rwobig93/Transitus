@@ -40,7 +40,7 @@ use transitus_core::model::{
 };
 
 use super::accent_row;
-use super::fields::{Choice, FieldView, ROW_GAP, UnitState, choice_list, framed, note, static_row};
+use super::fields::{Choice, FieldView, ROW_GAP, UnitState, choice_list, framed, note};
 use super::form::{Edit, EditorMode, ErrorKind, FieldId, FieldPolicy, FormError};
 use super::inherit::{Inherited, profile_protocol};
 use super::profiles::{DefaultEntry, options_with};
@@ -892,30 +892,30 @@ pub fn view<'a>(
         && !fields.is_bulk()
     {
         content = content
-            .push(static_row(
+            .push(fields.static_row(
                 strings::EDITOR_LABEL_TARGET,
                 strings::EDITOR_LOCAL_TARGET.to_owned(),
             ))
-            .push(static_row(
-                strings::EDITOR_LABEL_SHELL,
-                context.shell.clone(),
-            ));
+            .push(fields.static_row(strings::EDITOR_LABEL_SHELL, context.shell.clone()));
     }
 
     if general.protocol.has_credential() {
         content = content
             .push(credential_row(fields, context))
             .extend(cleartext_row(fields));
-        if context.credentials.is_empty() {
-            content = content
-                .push(text(strings::EDITOR_NO_CREDENTIALS).style(crate::theme::secondary_text));
+        // The hint and the button are not fields, so a search leaves them out.
+        if !fields.is_searching() {
+            if context.credentials.is_empty() {
+                content = content
+                    .push(text(strings::EDITOR_NO_CREDENTIALS).style(crate::theme::secondary_text));
+            }
+            content = content.push(
+                ButtonKind::Secondary
+                    .button(strings::EDITOR_MANAGE_CREDENTIALS)
+                    .id(ids.manage_credentials.clone())
+                    .on_press(Message::ManageCredentials),
+            );
         }
-        content = content.push(
-            ButtonKind::Secondary
-                .button(strings::EDITOR_MANAGE_CREDENTIALS)
-                .id(ids.manage_credentials.clone())
-                .on_press(Message::ManageCredentials),
-        );
     }
 
     if is_network {
@@ -1202,7 +1202,7 @@ fn connect_through<'a>(
                     .into()
                 },
             ));
-            if hidden > 0 {
+            if hidden > 0 && !fields.is_searching() {
                 block = block.push(framed(note(strings::editor_jump_more(hidden))));
             }
         }

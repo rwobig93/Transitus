@@ -23,6 +23,7 @@ use super::ssh_smartcard::KeyListing;
 use super::store::{EditorContext, EditorError, EditorStore};
 use crate::settings_screen::RowState;
 use crate::strings;
+use crate::widgets::field_filter::FieldFilter;
 
 /// One tab of the dialog: the General tab, the tab of the session's protocol, or the Tags tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +93,8 @@ pub struct EditorState {
     save_error: Option<String>,
     /// What the jump host picker is narrowed to; view state, not part of the form.
     jump_filter: String,
+    /// The text the field search narrows the tabs to; view state, not part of the form.
+    search: FieldFilter,
     /// The notes box, in step with the form's notes.
     notes: text_editor::Content,
 }
@@ -110,6 +113,7 @@ impl EditorState {
             loop_fix: None,
             save_error: None,
             jump_filter: String::new(),
+            search: FieldFilter::default(),
         }
     }
 
@@ -164,6 +168,19 @@ impl EditorState {
 
     pub fn set_jump_filter(&mut self, filter: String) {
         self.jump_filter = filter;
+    }
+
+    pub fn search(&self) -> &FieldFilter {
+        &self.search
+    }
+
+    /// Narrows the tabs to the fields that match `query`.
+    pub fn set_search(&mut self, query: String) {
+        self.search.set(query);
+    }
+
+    pub fn clear_search(&mut self) {
+        self.search.clear();
     }
 
     pub fn is_confirming_discard(&self) -> bool {

@@ -2129,6 +2129,8 @@ pub const EDITOR_KEEP_EDITING: &str = "Keep editing";
 pub const EDITOR_FIX_ERRORS: &str = "Fix the marked fields before saving";
 pub const EDITOR_TAB_GENERAL: &str = "General";
 pub const EDITOR_TAB_TAGS: &str = "Tags";
+pub const EDITOR_SEARCH_PLACEHOLDER: &str = "Search fields";
+pub const EDITOR_SEARCH_CLEAR: &str = "Clear";
 pub const EDITOR_CHOOSE: &str = "Choose...";
 pub const EDITOR_LABEL_NAME: &str = "Name";
 pub const EDITOR_LABEL_FOLDER: &str = "Folder";
@@ -3006,6 +3008,11 @@ pub fn editor_inherited_source(source: &transitus_core::profiles::protocol::Fiel
         FieldSource::Policy => EDITOR_SOURCE_POLICY.to_owned(),
         FieldSource::BuiltIn => EDITOR_SOURCE_BUILTIN.to_owned(),
     }
+}
+
+/// A tab label with the number of fields of the tab that match the search.
+pub fn editor_tab_with_matches(label: &str, matches: usize) -> String {
+    format!("{label} ({matches})")
 }
 
 /// The line under a row whose value is not set here.

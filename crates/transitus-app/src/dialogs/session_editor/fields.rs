@@ -15,6 +15,7 @@ use iced::{Alignment, Element, Length};
 use super::Message;
 use super::bulk::BulkForm;
 use super::form::{Edit, FieldId, FormError, SessionForm};
+use super::search::Hits;
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
@@ -22,7 +23,7 @@ use crate::widgets::annotated::annotate;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 use crate::widgets::tri_state::tri_state;
-use crate::widgets::ui::ButtonKind;
+use crate::widgets::ui::{ButtonKind, SectionHeader};
 
 /// Width of the label column of a field row; the control takes the rest of the line.
 pub const LABEL_WIDTH: f32 = 240.0;
@@ -180,6 +181,9 @@ pub struct FieldView<'f> {
     /// Empty until the user first tries to save.
     pub errors: &'f [FormError],
     pub bulk: Option<&'f BulkForm>,
+    /// The search that narrows the rows and counts those it lets through; `None` shows every
+    /// row.
+    search: Option<&'f Hits>,
 }
 
 impl<'f> FieldView<'f> {
@@ -188,11 +192,118 @@ impl<'f> FieldView<'f> {
             form,
             errors,
             bulk: None,
+            search: None,
         }
     }
 
     pub fn with_bulk(self, bulk: Option<&'f BulkForm>) -> Self {
         Self { bulk, ..self }
+    }
+
+    /// These rows narrowed by `search`; none shows every row.
+    pub fn searching(self, search: Option<&'f Hits>) -> Self {
+        Self { search, ..self }
+    }
+
+    /// These rows without the errors, for a group that draws its own.
+    pub fn without_errors(&self) -> Self {
+        Self {
+            errors: &[],
+            ..*self
+        }
+    }
+
+    /// These rows without the search, for a group that checked it as a whole.
+    pub fn unfiltered(&self) -> Self {
+        Self {
+            search: None,
+            ..*self
+        }
+    }
+
+    /// Whether a search narrows the rows.
+    pub fn is_searching(&self) -> bool {
+        self.search.is_some()
+    }
+
+    /// Whether a field passes the search (always without one): its `label`, `notes` and
+    /// `value` are what the query is looked for in. A field that passes is counted.
+    pub fn admits(&self, label: &str, notes: &[&str], value: &str) -> bool {
+        let mut texts = vec![label];
+        texts.extend_from_slice(notes);
+        texts.push(value);
+        self.admits_any(&texts)
+    }
+
+    /// [`Self::admits`] for a group that is one unit in the count: it passes when its words are
+    /// found across `texts`.
+    pub fn admits_any(&self, texts: &[&str]) -> bool {
+        self.search.is_none_or(|search| search.admits_any(texts))
+    }
+
+    /// Whether what was asked last passed (always without a search): for a warning drawn
+    /// under the row it belongs to, which shows only with that row.
+    pub fn row_shown(&self) -> bool {
+        self.search.is_none_or(Hits::last_admitted)
+    }
+
+    /// How many fields passed so far; a point to compare with [`Self::passed_since`].
+    pub fn mark(&self) -> usize {
+        self.search.map_or(0, Hits::count)
+    }
+
+    /// Whether a field passed since `mark` (always without a search): for a group of rows that
+    /// shows its heading only when one of them does.
+    pub fn passed_since(&self, mark: usize) -> bool {
+        self.search.is_none_or(|search| search.count() > mark)
+    }
+
+    /// `body` under the heading `title`; a search that passed none of its fields since `mark`
+    /// leaves out both.
+    pub fn headed<'a>(
+        &self,
+        mark: usize,
+        title: &'static str,
+        body: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        if !self.passed_since(mark) {
+            return space().into();
+        }
+        column![SectionHeader::new(title), body]
+            .spacing(ROW_GAP)
+            .into()
+    }
+
+    /// `value` as the search sees it: nothing while a bulk edit leaves the field as it is.
+    fn searched_value<'v>(&self, field: FieldId, value: &'v str) -> &'v str {
+        if self.unchanged(field) { "" } else { value }
+    }
+
+    /// A row of `field` passes the search; see [`Self::admits`].
+    fn admits_row(&self, field: FieldId, label: &str, notes: &[&str], shown: &str) -> bool {
+        self.admits(label, notes, self.searched_value(field, shown))
+    }
+
+    /// A read-only row: `label` and the `value` it is fixed to, as one framed block.
+    pub fn static_row<'a>(&self, label: &'static str, value: String) -> Element<'a, Message> {
+        if !self.admits(label, &[], &value) {
+            return space().into();
+        }
+        static_row(label, value)
+    }
+
+    /// A [`check_block`] that passes the search by its label and `notes`.
+    pub fn check_block<'a>(
+        &self,
+        label: &'static str,
+        notes: &[&'static str],
+        on: bool,
+        on_toggle: impl Fn(bool) -> Message + 'a,
+    ) -> Element<'a, Message> {
+        if !self.admits(label, notes, "") {
+            return space().into();
+        }
+        check_block(label, notes, on, on_toggle)
     }
 
     /// Whether `field` is drawn: always, except in a bulk edit of sessions that do not all have
@@ -287,7 +398,7 @@ impl<'f> FieldView<'f> {
         notes: &[&'static str],
         control: impl FnOnce() -> Element<'a, Message>,
     ) -> Element<'a, Message> {
-        if !self.applies(field) {
+        if !self.applies(field) || !self.admits_row(field, label, notes, &shown) {
             return space().into();
         }
         let state = self.form.field_state(field);
@@ -335,7 +446,7 @@ impl<'f> FieldView<'f> {
         if self.is_bulk() {
             return self.noted_row(field, label, shown, notes, control);
         }
-        if !self.applies(field) {
+        if !self.applies(field) || !self.admits_row(field, label, notes, &shown) {
             return space().into();
         }
         let state = self.form.field_state(field);
@@ -367,7 +478,7 @@ impl<'f> FieldView<'f> {
         if self.is_bulk() {
             return self.toggle_row(field, label, notes, shown_on, on, Some(on_toggle));
         }
-        if !self.applies(field) {
+        if !self.applies(field) || !self.admits_row(field, label, notes, &shown_on) {
             return space().into();
         }
         let state = self.form.field_state(field);
@@ -395,7 +506,7 @@ impl<'f> FieldView<'f> {
         on: bool,
         on_toggle: Option<impl Fn(bool) -> Message + 'a>,
     ) -> Element<'a, Message> {
-        if !self.applies(field) {
+        if !self.applies(field) || !self.admits_row(field, label, notes, &shown_on) {
             return space().into();
         }
         let state = self.form.field_state(field);

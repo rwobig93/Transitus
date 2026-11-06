@@ -3,7 +3,7 @@
 //!
 //! [`ListEditor`] is the draft (entries, the selected row, the typed text and the refusal) and
 //! [`ListEdit`] one change to it; what an entry may be and how the list is ordered is up to the
-//! [`EntryRules`] the caller passes. [`ListEditor::view`] draws the list for any message type
+//! [`EntryRules`] the caller passes. [`ListEditor::view_matching`] draws the list for any message type
 //! through a function from [`ListEdit`] to that message.
 
 use std::cmp::Ordering;
@@ -158,14 +158,19 @@ impl ListEditor {
         self.error = None;
     }
 
-    /// The list drawn with its input and buttons. `map` turns an edit into the caller's message.
-    pub fn view<'a, Message: Clone + 'a>(
+    /// The list drawn with its input and buttons, listing only the entries `shown` accepts (the
+    /// others stay in the list). `map` turns an edit into the caller's message.
+    pub fn view_matching<'a, Message: Clone + 'a>(
         &'a self,
         labels: ListLabels,
         map: fn(ListEdit) -> Message,
+        shown: impl Fn(&str) -> bool,
     ) -> Element<'a, Message> {
         let mut rows = column![].spacing(style::SPACE_XS);
         for (index, entry) in self.entries.iter().enumerate() {
+            if !shown(entry) {
+                continue;
+            }
             let chosen = self.selected() == Some(index);
             rows = rows.push(
                 key_button(marked(text(entry), chosen, DEFAULT_TEXT_SIZE))
@@ -339,10 +344,10 @@ mod tests {
             empty: "none",
         };
         let mut list = list(&["a"]);
-        drop(list.view(labels, |edit| edit));
+        drop(list.view_matching(labels, |edit| edit, |_| true));
         list.apply(ListEdit::Select(0), &Short);
         typed(&mut list, "toolong");
         list.apply(ListEdit::Update, &Short);
-        drop(list.view(labels, |edit| edit));
+        drop(list.view_matching(labels, |edit| edit, |_| true));
     }
 }

@@ -11,7 +11,7 @@
 
 use std::fmt;
 
-use iced::widget::{column, container, row, text};
+use iced::widget::{column, container, row, space, text};
 use iced::{Element, Length};
 use transitus_core::model::{
     KnockError, KnockProtocol, KnockSequence, KnockStep, MAX_KNOCK_STEPS, ProxyChoice,
@@ -25,7 +25,7 @@ use super::protocol_tabs::{ProtocolEdit, SshEdit};
 use super::unit::UnitRows;
 use crate::strings;
 use crate::style;
-use crate::widgets::ui::{ButtonKind, SectionHeader};
+use crate::widgets::ui::ButtonKind;
 
 /// The pause a new step starts with, in milliseconds.
 const NEW_STEP_DELAY_MS: u32 = 100;
@@ -361,7 +361,8 @@ fn message(edit: KnockEdit) -> Message {
 /// a note when the sequence would not be sent.
 pub fn view<'a>(fields: &FieldView<'_>, form: &KnockForm) -> Element<'a, Message> {
     // The steps draw their own errors beside the step they belong to.
-    let quiet = FieldView::new(fields.form, &[]).with_bulk(fields.bulk);
+    let quiet = fields.without_errors();
+    let mark = fields.mark();
     let inherited = UnitRows::new(fields).inherited(
         fields.form.resolution().effective().ssh.as_ref(),
         SshConnectionSettings::builtin,
@@ -381,6 +382,31 @@ pub fn view<'a>(fields: &FieldView<'_>, form: &KnockForm) -> Element<'a, Message
         KnockForm::NoKnock => strings::knock_summary(0),
         KnockForm::Custom(rows) => strings::knock_summary(rows.len()),
     };
+    // The search looks into the steps themselves, so it is settled here for the whole group.
+    let steps = match &shown {
+        KnockForm::Inherit => inherited
+            .value
+            .steps()
+            .iter()
+            .enumerate()
+            .map(|(index, step)| strings::knock_step_line(index + 1, step))
+            .collect::<Vec<_>>(),
+        KnockForm::NoKnock => Vec::new(),
+        KnockForm::Custom(rows) => rows
+            .iter()
+            .map(|row| format!("{} {}", row.port, row.delay))
+            .collect(),
+    };
+    if quiet.applies(FieldId::SshPortKnock)
+        && !quiet.admits(
+            strings::EDITOR_LABEL_KNOCK,
+            &[],
+            &format!("{words} {}", steps.join(" ")),
+        )
+    {
+        return space().into();
+    }
+    let quiet = quiet.unfiltered();
     let start = inherited.value.clone();
     let row_view = quiet.unit_row(
         FieldId::SshPortKnock,
@@ -411,8 +437,7 @@ pub fn view<'a>(fields: &FieldView<'_>, form: &KnockForm) -> Element<'a, Message
             column![choice, body].spacing(4).into()
         },
     );
-    let mut content =
-        column![SectionHeader::new(strings::EDITOR_GROUP_KNOCK), row_view].spacing(ROW_GAP);
+    let mut content = column![row_view].spacing(ROW_GAP);
     if !bulk
         && fields
             .form
@@ -422,7 +447,7 @@ pub fn view<'a>(fields: &FieldView<'_>, form: &KnockForm) -> Element<'a, Message
     {
         content = content.push(note(strings::EDITOR_KNOCK_NOT_SENT_VIA_HOP));
     }
-    content.into()
+    fields.headed(mark, strings::EDITOR_GROUP_KNOCK, content.into())
 }
 
 /// The inherited sequence, one line a step, read-only.

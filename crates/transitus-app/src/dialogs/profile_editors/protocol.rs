@@ -754,6 +754,10 @@ impl<K: EditedKind> ProfileEditor for ProtocolEditor<K> {
         self.form.cancel_question().map(FormEdit::Form)
     }
 
+    fn clear_search(&self) -> Option<FormEdit> {
+        self.form.clear_search_message().map(FormEdit::Form)
+    }
+
     fn view(&self) -> Element<'_, FormEdit> {
         column![self.view_banner(), self.form.view().map(FormEdit::Form)]
             .spacing(style::SPACE_MD)

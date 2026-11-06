@@ -129,7 +129,7 @@ With **Security keys and Windows Hello (WebAuthn)** on, a website or app inside 
 - **The server must allow it.** It needs Windows 10 1809 or later, or Windows Server 2019 or later, and its policy "Do not allow WebAuthn redirection" must not be enabled
 - **The server picks the website.** A server you do not trust could ask your key to sign in to any site; only your touch limits it. Turn the row on only for servers you trust. An administrator can limit the sites with an allowlist
 - **Allow prompt.** While **Ask me before each request** is on, each request first shows a dialog in the tab with the session, the remote host and the full website name, and the registration or sign-in it is for. **Deny** has the focus, so pressing Enter does not allow it, and no answer within the request timeout counts as Deny. Keep the prompt on: without it, a request reaches your key as soon as the server sends it, and the editor warns about it. An administrator can force the prompt on
-- While a request runs, the status bar says which website asked for your key. On Linux it then asks for the key's PIN when the key needs one and says when to touch it
+- While a request runs, the status bar says which website asked for your key. On Linux it then asks for the key's PIN when the key needs one and, when it waits for a touch, shows a dialog with the time left and a **Cancel** button that stops the request
 - A request for a site your administrator does not allow is refused without asking, and the tab says so once per site
 - A gateway that turns off all device redirection turns this off too, with a warning in the tab
 

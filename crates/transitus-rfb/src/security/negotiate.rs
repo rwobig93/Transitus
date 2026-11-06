@@ -9,7 +9,8 @@ use super::ra2::{self, Ra2Variant};
 use super::stream::SecureStream;
 use super::trust::ServerTrust;
 use super::{
-    ARD_ID, NONE_ID, SecurityRegistry, TIGHT_ID, VENCRYPT_ID, VNC_AUTH_ID, ard, tight, vencrypt,
+    ARD_ID, MS_LOGON_II_ID, NONE_ID, SecurityRegistry, TIGHT_ID, VENCRYPT_ID, VNC_AUTH_ID, ard,
+    ms_logon_ii, tight, vencrypt,
 };
 use crate::client::{RfbClient, read_security_offer, read_security_result};
 use crate::error::RfbError;
@@ -103,6 +104,7 @@ impl SecurityNegotiator {
         }
         if !(password && self.credentials.has_username()) {
             registry.remove(ARD_ID);
+            registry.remove(MS_LOGON_II_ID);
         }
         registry
     }
@@ -169,6 +171,10 @@ impl SecurityNegotiator {
             ARD_ID => {
                 ard::negotiate(&mut stream, credentials).await?;
                 (SecureStream::Plain(stream), NegotiatedSecurity::Ard)
+            }
+            MS_LOGON_II_ID => {
+                ms_logon_ii::negotiate(&mut stream, credentials).await?;
+                (SecureStream::Plain(stream), NegotiatedSecurity::MsLogonIi)
             }
             other => {
                 let variant = Ra2Variant::from_id(other).ok_or_else(|| {

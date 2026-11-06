@@ -196,8 +196,8 @@ A session inherits each of these from its [protocol profile](profiles.md#protoco
 
 | Setting | Default | Notes |
 | --- | --- | --- |
-| Security type | Strongest available | Or pin one: None, VNC password (DES), VeNCrypt (TLS), Tight, RealVNC RA2, Apple Remote Desktop. A pinned type that the server does not offer fails the connection |
-| Username | none | For VeNCrypt Plain, Apple Remote Desktop, RA2 and the jump hosts on the way. When empty, the username of the session's vault credential is used while the vault is unlocked; the jump hosts then fall back to your local user name |
+| Security type | Strongest available | Or pin one: None, VNC password (DES), VeNCrypt (TLS), Tight, RealVNC RA2, Apple Remote Desktop. A pinned type that the server does not offer fails the connection. UltraVNC MS-Logon II is used only with Strongest available, when the server offers it and the session has a username and a password. It protects the login with a 64-bit key exchange and DES, so it counts as weak and shows the unencrypted-connection warning; prefer VeNCrypt or an SSH tunnel |
+| Username | none | For VeNCrypt Plain, Apple Remote Desktop, UltraVNC MS-Logon II, RA2 and the jump hosts on the way. When empty, the username of the session's vault credential is used while the vault is unlocked; the jump hosts then fall back to your local user name |
 | VeNCrypt Plain (no TLS) | Off | Sends the password in clear text; stays off unless you opt in |
 | Connect timeout (seconds) | 30 | 1 to 300. How long one attempt to connect may take |
 | Connect attempts | 5 | 1 to 20. How many attempts are made to connect, and at most how many tries a lost connection gets. See [Connect attempts and reconnects](#connect-attempts-and-reconnects-1) |

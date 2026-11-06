@@ -56,6 +56,8 @@ pub enum NegotiatedSecurity {
     Ra2(Ra2Variant),
     /// Apple Remote Desktop (type 30).
     Ard,
+    /// UltraVNC MS-Logon II (type 113).
+    MsLogonIi,
 }
 
 impl NegotiatedSecurity {
@@ -68,6 +70,7 @@ impl NegotiatedSecurity {
             Self::VeNCrypt(_) => super::VENCRYPT_ID,
             Self::Ra2(variant) => variant.id(),
             Self::Ard => super::ARD_ID,
+            Self::MsLogonIi => super::MS_LOGON_II_ID,
         }
     }
 
@@ -84,7 +87,7 @@ impl NegotiatedSecurity {
             Self::VeNCrypt(_) => (Unencrypted, false),
             Self::Ra2(variant) if variant.encrypts_session() => (Encrypted, false),
             Self::Ra2(_) => (CredentialsOnly, false),
-            Self::Ard => (CredentialsOnly, true),
+            Self::Ard | Self::MsLogonIi => (CredentialsOnly, true),
         };
         Classification {
             confidentiality,
@@ -149,6 +152,7 @@ mod tests {
             (CredentialsOnly, false, true)
         );
         assert_eq!(class(N::Ard), (CredentialsOnly, true, true));
+        assert_eq!(class(N::MsLogonIi), (CredentialsOnly, true, true));
     }
 
     #[test]
@@ -159,6 +163,7 @@ mod tests {
         assert_eq!(N::Tight(TightAuth::None).security_type(), 16);
         assert_eq!(N::VeNCrypt(VencryptSubtype::X509Vnc).security_type(), 19);
         assert_eq!(N::Ard.security_type(), 30);
+        assert_eq!(N::MsLogonIi.security_type(), 113);
         assert_eq!(N::Ra2(Ra2Variant::Ra2).security_type(), 5);
         assert_eq!(N::Ra2(Ra2Variant::Ra2ne).security_type(), 6);
         assert_eq!(N::Ra2(Ra2Variant::Ra2_256).security_type(), 129);

@@ -410,3 +410,111 @@ async fn the_baseline_handshake_refuses_types_it_cannot_drive() {
     let err = rfb.handshake(b"pw").await.unwrap_err();
     assert!(matches!(err, RfbError::InvalidTransition(_)));
 }
+
+/// The fixture server of UltraVNC's MS-Logon II: the DH group, the key and the chained DES
+/// decryption are written out here from the wire format, not shared with the client code.
+mod ms_logon_ii {
+    use des::Des;
+    use des::cipher::{Array, BlockCipherDecrypt, KeyInit};
+
+    use super::*;
+
+    const PRIME: u64 = u64::MAX - 58;
+
+    fn mod_pow(base: u64, exponent: u64) -> u64 {
+        let (mut base, mut result) = (u128::from(base), 1u128);
+        let modulus = u128::from(PRIME);
+        for bit in 0..64 {
+            if exponent >> bit & 1 == 1 {
+                result = result * base % modulus;
+            }
+            base = base * base % modulus;
+        }
+        result as u64
+    }
+
+    fn decrypt(field: &mut [u8], key: &[u8; 8]) {
+        let cipher = Des::new(&transitus_rfb::security::vnc_auth_key(key).into());
+        let mut previous = *key;
+        for chunk in field.as_chunks_mut::<8>().0 {
+            let ciphertext = *chunk;
+            let mut block = Array::from(ciphertext);
+            cipher.decrypt_block(&mut block);
+            *chunk = block.into();
+            for (byte, mask) in chunk.iter_mut().zip(previous) {
+                *byte ^= mask;
+            }
+            previous = ciphertext;
+        }
+    }
+
+    fn text(field: &[u8]) -> &[u8] {
+        &field[..field
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(field.len())]
+    }
+
+    #[tokio::test]
+    async fn negotiates_with_a_server_offering_it_and_delivers_the_credentials() {
+        let (client, mut server) = tokio::io::duplex(1 << 16);
+        let server_private = 0x1357_9bdf_0246_8aceu64;
+        let server = tokio::spawn(async move {
+            // MS-Logon II next to VNC auth: the user name makes it the better choice.
+            assert_eq!(serve_version_and_types(&mut server, &[2, 113]).await, 113);
+            server.write_u64(5).await.unwrap();
+            server.write_u64(PRIME).await.unwrap();
+            server.write_u64(mod_pow(5, server_private)).await.unwrap();
+            let client_public = server.read_u64().await.unwrap();
+            let mut username = [0u8; 256];
+            let mut password = [0u8; 64];
+            server.read_exact(&mut username).await.unwrap();
+            server.read_exact(&mut password).await.unwrap();
+            let key = mod_pow(client_public, server_private).to_be_bytes();
+            decrypt(&mut username, &key);
+            decrypt(&mut password, &key);
+            serve_result_and_init(&mut server, b"ultra-desk", &[]).await;
+            (text(&username).to_vec(), text(&password).to_vec())
+        });
+
+        let negotiated = SecurityNegotiator::new(HOST, PORT)
+            .with_credentials(
+                Credentials::new()
+                    .with_username("DOMAIN\\alice")
+                    .with_password("s3cret"),
+            )
+            .negotiate(client)
+            .await
+            .unwrap();
+        assert_eq!(negotiated.security(), NegotiatedSecurity::MsLogonIi);
+        assert_eq!(
+            negotiated.classification().confidentiality,
+            Confidentiality::CredentialsOnly
+        );
+        assert!(negotiated.session().weak_auth);
+        let init = negotiated.into_client().init(false).await.unwrap();
+        assert_eq!(init.name, "ultra-desk");
+        assert_eq!(
+            server.await.unwrap(),
+            (b"DOMAIN\\alice".to_vec(), b"s3cret".to_vec())
+        );
+    }
+
+    #[tokio::test]
+    async fn is_never_selected_without_a_username_and_password() {
+        for credentials in [Credentials::new(), Credentials::new().with_password("pw")] {
+            let (client, mut server) = tokio::io::duplex(1024);
+            let server = tokio::spawn(async move {
+                let chosen = serve_version_and_types(&mut server, &[113, 1]).await;
+                server.write_u32(0).await.unwrap();
+                chosen
+            });
+            SecurityNegotiator::new(HOST, PORT)
+                .with_credentials(credentials)
+                .negotiate(client)
+                .await
+                .unwrap();
+            assert_eq!(server.await.unwrap(), 1);
+        }
+    }
+}

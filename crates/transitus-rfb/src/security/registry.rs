@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::{
-    ArdSecurity, NoneSecurity, Ra2Security, Ra2Variant, SecurityType, TightSecurity,
-    VencryptSecurity, VncAuthSecurity,
+    ArdSecurity, MsLogonIiSecurity, NoneSecurity, Ra2Security, Ra2Variant, SecurityType,
+    TightSecurity, VencryptSecurity, VncAuthSecurity,
 };
 
 /// The set of security types a client is willing to negotiate.
@@ -34,13 +34,14 @@ impl SecurityRegistry {
     }
 
     /// Every implemented type: the baseline plus Tight, VeNCrypt, RA2/RA2ne (128 and 256)
-    /// and Apple ARD.
+    /// Apple ARD and UltraVNC MS-Logon II.
     pub fn with_extended() -> Self {
         let mut registry = Self::with_baseline();
         registry
             .register(Arc::new(TightSecurity))
             .register(Arc::new(VencryptSecurity))
-            .register(Arc::new(ArdSecurity));
+            .register(Arc::new(ArdSecurity))
+            .register(Arc::new(MsLogonIiSecurity));
         for variant in Ra2Variant::ALL {
             registry.register(Arc::new(Ra2Security(variant)));
         }
@@ -111,7 +112,7 @@ mod tests {
     #[test]
     fn extended_registry_prefers_encryption_and_never_prefers_legacy_types() {
         let registry = SecurityRegistry::with_extended();
-        for id in [1, 2, 5, 6, 16, 19, 30, 129, 130] {
+        for id in [1, 2, 5, 6, 16, 19, 30, 113, 129, 130] {
             assert!(registry.contains(id), "{id}");
         }
         // VeNCrypt beats everything, even ids that are numerically higher.
@@ -125,7 +126,10 @@ mod tests {
         // Tight adds nothing over VNC auth, so plain VNC auth wins; Tight beats None.
         assert_eq!(registry.choose(&[16, 2]), Some(2));
         assert_eq!(registry.choose(&[1, 16]), Some(16));
-        // Unknown types (MSLogonII 113, RA2r 13) are never chosen.
-        assert_eq!(registry.choose(&[13, 113]), None);
+        // MS-Logon II ranks above plain VNC auth and below ARD; the unknown RA2r (13) is never
+        // chosen.
+        assert_eq!(registry.choose(&[2, 113]), Some(113));
+        assert_eq!(registry.choose(&[30, 113]), Some(30));
+        assert_eq!(registry.choose(&[13]), None);
     }
 }

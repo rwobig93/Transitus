@@ -5104,6 +5104,7 @@ pub fn vnc_negotiated(security: transitus_rfb::security::NegotiatedSecurity) -> 
         }
         N::Ra2(variant) => format!("RealVNC {variant:?}"),
         N::Ard => "Apple Remote Desktop".to_owned(),
+        N::MsLogonIi => "UltraVNC MS-Logon II".to_owned(),
     }
 }
 

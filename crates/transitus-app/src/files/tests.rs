@@ -765,6 +765,21 @@ async fn an_sftp_tab_shows_each_attempt_and_then_the_attempts_it_made() {
             "{words:?}"
         );
     }
+    for failed in 1..=2 {
+        assert!(
+            words.iter().any(|shown| {
+                shown.contains(&format!("attempt {failed} of 3 failed: "))
+                    && shown.contains(" - retrying in ")
+            }),
+            "the pause after attempt {failed} counts down: {words:?}"
+        );
+    }
+    assert!(
+        !words
+            .iter()
+            .any(|shown| shown.contains("attempt 3 of 3 failed")),
+        "no pause follows the last attempt: {words:?}"
+    );
     let Some(Status::Down(Some(reason))) = rig.tab(tab).map(FilesTab::status) else {
         panic!("down");
     };
@@ -858,6 +873,54 @@ fn a_connecting_tab_names_its_attempt_when_it_makes_several() {
         tab.status_words(),
         "Connecting to alice@files:22",
         "a new connect starts without an attempt"
+    );
+}
+
+#[test]
+fn the_pause_after_a_failed_attempt_counts_down_until_the_next_attempt_starts() {
+    use std::time::Instant;
+    use transitus_proto::attempts::{Attempt, AttemptEvent, Retrying};
+
+    let mut tab = FilesTab::new("alice@files:22", "SFTP", Arc::new(OsFs), None);
+    let t0 = Instant::now();
+    tab.attempted(
+        AttemptEvent::Begin(Attempt {
+            attempt: 1,
+            of: 3,
+            per_attempt: Some(Duration::from_secs(10)),
+        }),
+        t0,
+    );
+    tab.attempted(
+        AttemptEvent::Retry(Retrying {
+            failed: 1,
+            of: 3,
+            after: Duration::from_secs(2),
+            last_error: "refused".into(),
+        }),
+        t0,
+    );
+    assert_eq!(
+        tab.status_words_at(t0 + Duration::from_millis(600)),
+        "Connecting to alice@files:22 - attempt 1 of 3 failed: refused - retrying in 1.4s"
+    );
+    assert!(
+        tab.status_words_at(t0 + Duration::from_secs(5))
+            .ends_with("retrying in 0.0s"),
+        "the countdown stops at zero"
+    );
+
+    tab.attempted(
+        AttemptEvent::Begin(Attempt {
+            attempt: 2,
+            of: 3,
+            per_attempt: Some(Duration::from_secs(10)),
+        }),
+        t0 + Duration::from_secs(2),
+    );
+    assert_eq!(
+        tab.status_words_at(t0 + Duration::from_secs(3)),
+        "Connecting to alice@files:22 - attempt 2 of 3"
     );
 }
 

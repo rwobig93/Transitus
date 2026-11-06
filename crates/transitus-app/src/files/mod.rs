@@ -58,7 +58,7 @@ use iced::{Subscription, Task, window};
 use tokio::sync::mpsc;
 use transitus_core::settings::{EffectiveSettings, LockedFields};
 use transitus_core::tab_title::TabTitle;
-use transitus_proto::attempts::Attempt;
+use transitus_proto::attempts::AttemptEvent;
 use transitus_ssh::BoxFuture;
 use transitus_ssh::transfer::TransferQueue;
 
@@ -124,8 +124,8 @@ impl LinkEnd {
     }
 }
 
-/// Hears each connect attempt of a tab as it starts.
-pub type AttemptReport = Box<dyn FnMut(Attempt) + Send>;
+/// Hears each connect attempt of a tab as it starts and each pause before the next.
+pub type AttemptReport = Box<dyn FnMut(AttemptEvent) + Send>;
 
 /// Connects one tab's server, again on every reconnect (see the module docs).
 pub trait FileConnect: Send + Sync {
@@ -184,11 +184,12 @@ impl<T> fmt::Debug for Handoff<T> {
 /// What the connection tasks report. Routed by `App::update` to [`FileSessions::update`].
 #[derive(Clone, Debug)]
 pub enum Message {
-    /// The connect of `tab`'s connection number `generation` starts an attempt.
+    /// The connect of `tab`'s connection number `generation` reports an attempt that starts, or
+    /// the pause before the next.
     Attempt {
         tab: TabId,
         generation: u64,
-        attempt: Attempt,
+        event: AttemptEvent,
     },
     /// The connect of `tab`'s connection number `generation` finished.
     Connected {
@@ -434,11 +435,11 @@ impl FileSessions {
         };
         let hub = self.hub.clone();
         let attempts = hub.clone();
-        let report: AttemptReport = Box::new(move |attempt| {
+        let report: AttemptReport = Box::new(move |event| {
             let _ = attempts.send(Message::Attempt {
                 tab,
                 generation,
-                attempt,
+                event,
             });
         });
         let connect = runtime.spawn(async move {
@@ -478,13 +479,13 @@ impl FileSessions {
             Message::Attempt {
                 tab,
                 generation,
-                attempt,
+                event,
             } => {
                 if let Some(files) = windows
                     .files_tab_mut(tab)
                     .filter(|files| files.generation() == generation)
                 {
-                    files.attempt(attempt);
+                    files.attempted(event, std::time::Instant::now());
                 }
                 Task::none()
             }

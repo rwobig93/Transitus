@@ -1512,6 +1512,20 @@ pub fn files_connecting_attempt(endpoint: &str, attempt: u32, of: u32) -> String
     format!("Connecting to {endpoint} - attempt {attempt} of {of}")
 }
 
+/// `Connecting to alice@files:22 - attempt 1 of 3 failed: <reason> - retrying in 1.4s`.
+pub fn files_retrying(
+    endpoint: &str,
+    failed: u32,
+    of: u32,
+    reason: &str,
+    remaining: std::time::Duration,
+) -> String {
+    format!(
+        "Connecting to {endpoint} - attempt {failed} of {of} failed: {reason} - retrying in {}",
+        retry_countdown(remaining)
+    )
+}
+
 pub fn files_connected(protocol: &str, endpoint: &str) -> String {
     format!("{protocol} - {endpoint}")
 }
@@ -7482,12 +7496,16 @@ pub fn connect_retrying(
     reason: &str,
     remaining: std::time::Duration,
 ) -> String {
-    let tenths = remaining.as_millis().div_ceil(100);
     format!(
-        "Attempt {failed} of {of} failed: {reason} - retrying in {}.{}s",
-        tenths / 10,
-        tenths % 10
+        "Attempt {failed} of {of} failed: {reason} - retrying in {}",
+        retry_countdown(remaining)
     )
+}
+
+/// `1.4s`: the time left in tenths, rounded up.
+fn retry_countdown(remaining: std::time::Duration) -> String {
+    let tenths = remaining.as_millis().div_ceil(100);
+    format!("{}.{}s", tenths / 10, tenths % 10)
 }
 
 /// `after 3 attempts (10s each, 34s in total)` when an attempt ran into its limit, else `after

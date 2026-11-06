@@ -53,7 +53,7 @@ use transitus_core::storage::LoadError;
 use transitus_local::{
     LocalShellTransport, PtyBackend, ShellExit, ShellLaunch, SystemEnv, local_policy,
 };
-use transitus_proto::attempts::{Attempt, ConnectAttempts};
+use transitus_proto::attempts::{AttemptEvent, ConnectAttempts};
 use transitus_proto::keepalive::{CustomKeepaliveHook, KeepaliveHooks, ProtocolKeepaliveHook};
 use transitus_proto::lifecycle::{ConnectionLifecycle, ReconnectPolicy, Refresh};
 use transitus_proto::transport::{
@@ -406,7 +406,7 @@ impl SshDialer {
     /// last attempt's, after the attempts made when there were several.
     pub fn dial_reporting(
         &self,
-        mut report: impl FnMut(Attempt) + Send + 'static,
+        report: impl FnMut(AttemptEvent) + Send + 'static,
     ) -> BoxFuture<'static, Result<SshClient, String>> {
         let dialer = self.clone();
         Box::pin(async move {
@@ -416,11 +416,7 @@ impl SshDialer {
                     || dialer.dial_once(),
                     |failed| failed.1,
                     |failed| failed.0.clone(),
-                    |event| {
-                        if let Some(attempt) = event.begun() {
-                            report(attempt);
-                        }
-                    },
+                    report,
                 )
                 .await
                 .map_err(|gave_up| {

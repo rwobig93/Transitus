@@ -12,17 +12,18 @@ use std::any::Any;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::widget::{column, container, row, space, text};
 use iced::{Alignment, Element, Length, Task};
-use transitus_proto::attempts::Attempt;
+use transitus_proto::attempts::{Attempt, AttemptEvent, Retrying};
 use transitus_ssh::transfer::TransferQueue;
 use transitus_ssh::transfer::paths::display_safe;
 
 use super::{Link, Spawned};
 use crate::dialogs::popup;
 use crate::file_browser::{self, BrowserSpec, FileBrowser, FileCache, LocalFs};
+use crate::session::status_bar::clean_remote_text;
 use crate::strings;
 use crate::style;
 use crate::viewer::ViewerRequest;
@@ -30,6 +31,9 @@ use crate::widgets::ui::ButtonKind;
 use crate::workspace::ConnState;
 
 static NEXT_TAB: AtomicU64 = AtomicU64::new(1);
+
+/// Longest reason shown for the connect attempt before the one in progress, in characters.
+const MAX_RETRY_REASON_CHARS: usize = 120;
 
 /// How long a closed tab waits for its cancelled transfers to stop, and then for their
 /// temporary files to be removed, before its connection closes anyway.
@@ -130,6 +134,8 @@ pub struct FilesTab {
     status: Status,
     /// The attempt the connect in progress makes.
     attempt: Option<Attempt>,
+    /// The pause after a failed attempt of the connect in progress, and when it began.
+    retrying: Option<(Retrying, Instant)>,
     /// Numbers the connections of the tab; reports of older ones are ignored.
     generation: u64,
     /// Standing warnings of the current connection.
@@ -162,6 +168,7 @@ impl FilesTab {
             protocol,
             status: Status::Connecting,
             attempt: None,
+            retrying: None,
             generation: 0,
             warnings: Vec::new(),
             local,
@@ -239,12 +246,22 @@ impl FilesTab {
         self.drop_connection();
         self.status = Status::Connecting;
         self.attempt = None;
+        self.retrying = None;
         (self.generation, self.queue.clone())
     }
 
     /// The connect of the current generation starts `attempt`.
     pub fn attempt(&mut self, attempt: Attempt) {
         self.attempt = Some(attempt);
+        self.retrying = None;
+    }
+
+    /// The connect of the current generation reported `event` at `at`.
+    pub fn attempted(&mut self, event: AttemptEvent, at: Instant) {
+        match event {
+            AttemptEvent::Begin(attempt) => self.attempt(attempt),
+            AttemptEvent::Retry(retrying) => self.retrying = Some((retrying, at)),
+        }
     }
 
     /// Keeps a task of the current connection, aborted when the connection ends.
@@ -339,9 +356,27 @@ impl FilesTab {
 
     /// What the status line says about the connection.
     pub fn status_words(&self) -> String {
+        self.status_words_at(Instant::now())
+    }
+
+    /// [`status_words`](Self::status_words) as they read at `now`, which a pause between connect
+    /// attempts counts down against.
+    pub fn status_words_at(&self, now: Instant) -> String {
         match &self.status {
-            Status::Connecting => match self.attempt {
-                Some(Attempt { attempt, of, .. }) if of > 1 => {
+            Status::Connecting => match (&self.retrying, self.attempt) {
+                (Some((retrying, since)), _) => strings::files_retrying(
+                    &self.endpoint,
+                    retrying.failed,
+                    retrying.of,
+                    &display_safe(&clean_remote_text(
+                        &retrying.last_error,
+                        MAX_RETRY_REASON_CHARS,
+                    )),
+                    retrying
+                        .after
+                        .saturating_sub(now.saturating_duration_since(*since)),
+                ),
+                (None, Some(Attempt { attempt, of, .. })) if of > 1 => {
                     strings::files_connecting_attempt(&self.endpoint, attempt, of)
                 }
                 _ => strings::files_connecting(&self.endpoint),

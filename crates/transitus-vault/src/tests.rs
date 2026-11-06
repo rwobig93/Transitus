@@ -21,6 +21,7 @@ use crate::{
 mod find;
 mod labels;
 mod script_secrets;
+mod tags;
 mod username;
 
 const SENTINEL: &str = "PLAINTEXT-SENTINEL-7f3a9c";

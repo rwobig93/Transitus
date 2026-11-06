@@ -31,6 +31,8 @@ pub enum Source {
     DefaultProfile,
     /// The protocol profile one of the session's tags applies.
     TagProfile,
+    /// The vault credential one of the session's tags applies.
+    TagCredential,
     /// An admin policy default.
     Policy,
     /// The built-in baseline.

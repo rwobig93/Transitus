@@ -1,9 +1,10 @@
 //! Whether a login a session inherits from a protocol profile may be used on a connection.
 //!
 //! A credential or user name set on the session is the user's choice for that server and is
-//! used as before. One that comes from a protocol profile (the session's own or the protocol
-//! default) was chosen for many servers, so it is only used where the server proves its
-//! identity before anything is sent ([`InheritedCredentialPolicy`]): SSH, SFTP, SCP and their
+//! used as before. One that comes from a protocol profile (the session's own, one its tags apply
+//! or the protocol default) or a vault credential its tags apply was chosen for many servers, so
+//! it is only used where the server proves its identity before anything is sent
+//! ([`InheritedCredentialPolicy`]): SSH, SFTP, SCP and their
 //! jump hosts check the host key in the key exchange, RDP and FTPS check the certificate in the
 //! TLS handshake, VNC only when every security type it may negotiate checks the server. Plain FTP
 //! and VNC that may negotiate an unauthenticated type withhold it, unless the session or its
@@ -87,11 +88,11 @@ impl InheritedLogin {
 }
 
 /// Whether a profile, not the session, the policy or the built-in baseline, decided a unit. A
-/// profile a session tag applies serves many servers like any other.
+/// profile or a vault credential a session tag applies serves many servers like any profile.
 fn from_profile(source: Source) -> bool {
     matches!(
         source,
-        Source::Profile | Source::TagProfile | Source::DefaultProfile
+        Source::Profile | Source::TagProfile | Source::TagCredential | Source::DefaultProfile
     )
 }
 

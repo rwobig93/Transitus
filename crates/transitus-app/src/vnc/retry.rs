@@ -266,7 +266,8 @@ mod tests {
             // The tab connected the session as resolved, like every saved connect.
             let saved =
                 crate::session::spec::SavedSession::found(dir.path(), desktop.id).expect("saved");
-            let resolved = crate::remote_profiles::ProfileInputs.resolve(dir.path(), saved);
+            let resolved =
+                crate::remote_profiles::ProfileInputs::default().resolve(dir.path(), saved);
             let target = VncTarget::from_resolved(&resolved, &ProxyMode::System, false)
                 .expect("VNC")
                 .expect("resolves");
@@ -275,7 +276,7 @@ mod tests {
                     .expect("a saved key"),
                 proxy: ProxyMode::System,
                 locked_proxy: false,
-                profiles: crate::remote_profiles::ProfileInputs,
+                profiles: crate::remote_profiles::ProfileInputs::default(),
                 chains,
             };
             let recipe = Recipe {

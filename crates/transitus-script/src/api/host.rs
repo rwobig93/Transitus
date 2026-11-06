@@ -9,6 +9,7 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{
     ButtonBarId, CredentialRef, PortForwardSpec, ScriptIdentity, ScriptSecretName, SessionId,
 };
+use transitus_core::profiles::protocol::TagCredentials;
 
 use super::error::{ApiError, ErrorKind};
 use super::export::{ExportJob, ExportWritten};
@@ -478,6 +479,13 @@ pub trait Host: Send + Sync {
     /// without a vault keeps this default.
     fn vault_find(&self, labels: Vec<String>) -> HostFuture<'_, Vec<VaultMatch>> {
         Box::pin(async move { Ok(labels.into_iter().map(VaultMatch::unavailable).collect()) })
+    }
+
+    /// The vault entries that carry tags, for `sessions.get_effective` to resolve a session's
+    /// unset credential by its tags, read without any key or secret like
+    /// [`Self::vault_find`]. A host without a vault keeps this default, which knows no tags.
+    fn vault_tag_credentials(&self) -> HostFuture<'_, TagCredentials> {
+        Box::pin(async { Ok(TagCredentials::unknown()) })
     }
 
     /// The password of a vault entry. Only [`super::Api::resolve_secret`] calls this, after

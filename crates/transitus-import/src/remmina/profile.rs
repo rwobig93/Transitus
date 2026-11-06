@@ -379,6 +379,7 @@ impl<'a> ProfileMapper<'a> {
             kind: EntryKind::Password(password),
             label: None,
             username: Some(Secret::new(username)),
+            tags: Vec::new(),
         });
         Ok(GatewayCredential::Use(id))
     }
@@ -515,6 +516,7 @@ impl<'a> ProfileMapper<'a> {
             kind: EntryKind::KeyFileRef(PathBuf::from(path)),
             label: None,
             username: None,
+            tags: Vec::new(),
         })
     }
 
@@ -540,6 +542,7 @@ impl<'a> ProfileMapper<'a> {
             kind: EntryKind::Password(password),
             label: None,
             username: None,
+            tags: Vec::new(),
         });
         Some(id)
     }

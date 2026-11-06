@@ -926,6 +926,57 @@ async fn profile_tags_are_checked_on_write_and_apply_to_a_tagged_session() {
 }
 
 #[tokio::test]
+async fn get_effective_names_the_tag_that_gives_an_unset_credential_and_never_its_label() {
+    use transitus_core::profiles::protocol::{TagCredentials, TaggedCredential};
+
+    let lab = CredentialRef::random();
+    let f = fixture_with(
+        LockedFields::default(),
+        FakeHost {
+            tagged: Some(TagCredentials::known(vec![TaggedCredential {
+                id: lab,
+                label: Some("LABEL-SENTINEL".into()),
+                tags: vec!["lab".into()],
+            }])),
+            ..FakeHost::default()
+        },
+    );
+    let tagged = f
+        .call(
+            "sessions.create",
+            json!({ "name": "t", "tags": ["lab"], "protocol": { "protocol": "Ssh", "host": "h" } }),
+        )
+        .await
+        .expect("session");
+    let none = f
+        .call(
+            "sessions.create",
+            json!({ "name": "n", "tags": ["lab"], "protocol": {
+                "protocol": "Ssh", "host": "h", "credential": "none" } }),
+        )
+        .await
+        .expect("session");
+
+    let effective = f.effective(&tagged).await;
+
+    assert_eq!(
+        effective["settings"]["login"]["credential"],
+        json!(lab.0.to_string())
+    );
+    assert_eq!(
+        effective["sources"]["login.credential"],
+        json!({ "source": "tag_credential", "id": lab.0.to_string(), "tag": "lab" })
+    );
+    assert!(!effective.to_string().contains("LABEL-SENTINEL"));
+    let kept = f.effective(&none).await;
+    assert_eq!(kept["settings"]["login"]["credential"], json!("none"));
+    assert_eq!(
+        kept["sources"]["login.credential"],
+        json!({ "source": "session" })
+    );
+}
+
+#[tokio::test]
 async fn get_effective_of_a_missing_profile_notes_it_and_never_carries_a_secret() {
     let f = fixture();
     let credential = CredentialRef::random();

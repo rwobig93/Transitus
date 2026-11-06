@@ -4903,7 +4903,7 @@ impl App {
             proxy: &settings.effective().proxy,
             locked_proxy: settings.locked().proxy,
             forbid_changed_identity_update: settings.effective().forbid_changed_identity_update,
-            profiles: ProfileInputs,
+            profiles: ProfileInputs::with_vault(session_lock.vault_slot()),
             chains,
             chain_source: sessions.chain_source(),
         }

@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use transitus_core::model::{
-    CleartextSettings, ConnectAttemptsSettings, ConnectThroughSettings, EndpointSettings,
-    FtpSettings, KeepaliveSettings, LoginSettings, ProfileProtocol, RdpSettings,
+    CleartextSettings, ConnectAttemptsSettings, ConnectThroughSettings, CredentialRef,
+    EndpointSettings, FtpSettings, KeepaliveSettings, LoginSettings, ProfileProtocol, RdpSettings,
     RemoteDesktopUiSettings, SerialLineSettings, Session, SessionId, Source, SshConnectionSettings,
     SshExtrasSettings, TabTitleSettings, TelnetSettings, TerminalGroupSettings, VncSettings,
 };
@@ -43,6 +43,8 @@ pub enum ValueSource {
         id: Uuid,
         name: String,
     },
+    /// The vault entry the session's tag `tag` applies to its unset credential, by id only.
+    TagCredential { id: CredentialRef, tag: String },
     /// A value the administrator policy supplies.
     Policy,
     /// The built-in baseline.
@@ -60,6 +62,7 @@ impl From<FieldSource> for ValueSource {
                 tag,
             },
             FieldSource::DefaultProfile { id, name } => Self::DefaultProfile { id: id.0, name },
+            FieldSource::TagCredential { id, tag } => Self::TagCredential { id, tag },
             FieldSource::Policy => Self::Policy,
             FieldSource::BuiltIn => Self::BuiltIn,
         }
@@ -307,6 +310,21 @@ fn notice(notice: &ResolveNotice) -> String {
             "several protocol profiles carry the tag `{tag}`; `{chosen}`, the first by name, is \
              used and not {}",
             quoted(passed_over)
+        ),
+        ResolveNotice::SeveralTagCredentials {
+            tag,
+            chosen,
+            passed_over,
+        } => format!(
+            "several vault entries carry the tag `{tag}`; `{}`, the first by name, is used and \
+             not {}",
+            chosen.0,
+            quoted(
+                &passed_over
+                    .iter()
+                    .map(|id| id.0.to_string())
+                    .collect::<Vec<_>>()
+            )
         ),
     }
 }

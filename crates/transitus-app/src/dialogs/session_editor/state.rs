@@ -101,7 +101,7 @@ pub struct EditorState {
 
 impl EditorState {
     pub fn new(mut form: SessionForm, context: EditorContext) -> Self {
-        form.set_parents(context.parents.clone());
+        form.set_parents(Self::parents_of(&context));
         Self {
             notes: text_editor::Content::with_text(&form.general().notes),
             form,
@@ -148,9 +148,20 @@ impl EditorState {
         self.context.smartcard_readers = readers;
     }
 
-    /// Replaces the vault credentials the pickers offer.
+    /// Replaces the vault credentials the pickers offer, whose tags also decide what the
+    /// draft's unset credential resolves to.
     pub fn set_credentials(&mut self, credentials: Vec<crate::session_lock::CredentialName>) {
         self.context.credentials = credentials;
+        self.form.set_parents(Self::parents_of(&self.context));
+    }
+
+    /// The profiles of `context` with the tags of its credentials.
+    fn parents_of(context: &EditorContext) -> super::inherit::ParentProfiles {
+        context
+            .parents
+            .with_tag_credentials(crate::session_lock::CredentialName::tag_credentials(
+                &context.credentials,
+            ))
     }
 
     /// Replaces what the SSH tab knows about the smart card keys.

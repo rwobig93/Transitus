@@ -375,6 +375,7 @@ fn apply_to_all_resolves_every_conflict_it_can_and_credentials_cannot_be_renamed
         kind: EntryKind::Password(Secret::new("changed".to_owned())),
         label: Some("Router login".into()),
         username: None,
+        tags: Vec::new(),
     };
     data.vault
         .lock()

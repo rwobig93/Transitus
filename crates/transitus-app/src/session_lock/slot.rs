@@ -4,6 +4,7 @@
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use transitus_core::profiles::protocol::TagCredentials;
 use transitus_vault::Vault;
 
 /// Where the app's vault is, if it has one. Cheap to clone; clones share the slot, so a vault
@@ -35,6 +36,20 @@ impl VaultSlot {
         }
         *slot = Some(vault);
         true
+    }
+
+    /// The vault's tagged credentials, as connects resolve a session's unset credential by its
+    /// tags: none without a vault, [`TagCredentials::unknown`] while it was never unlocked in
+    /// this process or cannot be read. Reads no secret.
+    pub fn tag_credentials(&self) -> TagCredentials {
+        let Some(vault) = self.get() else {
+            return TagCredentials::none();
+        };
+        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
+        vault.tag_credentials().unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "the vault's tags could not be read");
+            TagCredentials::unknown()
+        })
     }
 
     pub fn is_filled(&self) -> bool {

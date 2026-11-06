@@ -1,5 +1,6 @@
 //! Finds what still uses a vault entry before it is deleted: saved sessions (their credential or
-//! their proxy's), protocol profiles (their credential, hop or forward login), the app-wide default
+//! their proxy's, and those that sign in with it through one of their tags), protocol profiles
+//! (their credential, hop or forward login), the app-wide default
 //! proxy, the administrator's policy proxy, button bars (`{vault:<id>}` in a send) and library
 //! scripts (a `vault = [...]` permission in the manifest). A place that cannot be read is
 //! reported as not checked, never as unused.
@@ -8,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use transitus_core::button_bar::ButtonAction;
 use transitus_core::model::{ButtonBar, CredentialRef, ProxyRef, Session};
-use transitus_core::profiles::protocol::{ProfileHolder, ProtocolProfileUses};
+use transitus_core::profiles::protocol::{
+    PolicyBaseline, ProfileHolder, ProtocolProfileSet, ProtocolProfileUses, TagCredentials,
+};
 use transitus_core::settings::{self, AdminPolicy, PolicyIssue, ProxyMode};
 use transitus_core::storage::{LoadError, TypedStore};
 use transitus_script::api::EngineId;
@@ -33,6 +36,8 @@ pub struct Sources {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Uses {
     pub sessions: Option<usize>,
+    /// The sessions that set no credential and sign in with this one through a tag.
+    pub tagged_sessions: Option<usize>,
     /// The quoted names of the protocol profiles that hold the entry, a default one marked.
     pub protocol_profiles: Option<Vec<String>>,
     pub default_proxy: Option<bool>,
@@ -45,6 +50,7 @@ impl Uses {
     /// Nothing was checked (the folders are not known).
     pub const UNKNOWN: Self = Self {
         sessions: None,
+        tagged_sessions: None,
         protocol_profiles: None,
         default_proxy: None,
         policy_proxy: None,
@@ -60,6 +66,11 @@ impl Uses {
             Some(0) => {}
             Some(count) => used.push(strings::vault_use_sessions(count)),
             None => unchecked.push(strings::VAULT_USE_SESSIONS_UNCHECKED),
+        }
+        match self.tagged_sessions {
+            Some(0) => {}
+            Some(count) => used.push(strings::vault_use_tagged_sessions(count)),
+            None => unchecked.push(strings::VAULT_USE_TAGGED_SESSIONS_UNCHECKED),
         }
         match &self.protocol_profiles {
             Some(names) if names.is_empty() => {}
@@ -112,9 +123,12 @@ impl Sources {
         }
     }
 
-    pub fn uses(&self, id: CredentialRef) -> Uses {
+    /// What uses entry `id`; `tagged` are the vault's tagged entries, which decide what a
+    /// session's tags pick.
+    pub fn uses(&self, id: CredentialRef, tagged: &TagCredentials) -> Uses {
         Uses {
             sessions: self.sessions(id),
+            tagged_sessions: self.tagged_sessions(id, tagged),
             protocol_profiles: self.protocol_profiles(id),
             default_proxy: self.default_proxy(id),
             policy_proxy: self.policy_proxy(id),
@@ -147,6 +161,30 @@ impl Sources {
             {
                 count += 1;
             }
+        }
+        Some(count)
+    }
+
+    /// The sessions whose resolved credential is `id` through one of their tags. Unknown while
+    /// the vault's tags are.
+    fn tagged_sessions(&self, id: CredentialRef, tagged: &TagCredentials) -> Option<usize> {
+        if !tagged.is_known() {
+            return None;
+        }
+        if !tagged.iter().any(|credential| credential.id == id) {
+            return Some(0);
+        }
+        let store = TypedStore::<Session>::open(&self.data_dir, STORE_BACKUPS).ok()?;
+        let profiles = ProtocolProfileSet::load(&self.data_dir, &PolicyBaseline::default())
+            .with_tag_credentials(tagged.clone());
+        let mut count = 0;
+        for session in store.list().ok()? {
+            let session = store.load(session).ok()?.into_value();
+            let through_tag = profiles
+                .resolve(&session)
+                .tag_credential
+                .is_some_and(|picked| picked.id == id);
+            count += usize::from(through_tag);
         }
         Some(count)
     }

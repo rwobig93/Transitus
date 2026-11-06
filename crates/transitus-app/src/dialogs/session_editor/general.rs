@@ -1041,10 +1041,26 @@ fn credential_row<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Elemen
     let state = UnitState::new(unit.is_set(), || {
         strings::editor_inherited_caption(&label_of(inherited.value.id()), &inherited.source)
     });
+    let notes: Vec<String> = if unit.is_set() {
+        Vec::new()
+    } else {
+        fields
+            .form
+            .resolution()
+            .several_tag_credentials()
+            .map(|(tag, chosen, passed_over)| {
+                let others: Vec<String> =
+                    passed_over.iter().map(|id| label_of(Some(*id))).collect();
+                strings::editor_several_tag_credentials(tag, &label_of(Some(chosen)), &others)
+            })
+            .into_iter()
+            .collect()
+    };
     let shown = label_of(current);
-    fields.unit_row(
+    fields.noted_unit_row(
         FieldId::Credential,
         strings::EDITOR_LABEL_CREDENTIAL,
+        &notes,
         &state,
         shown,
         move || {

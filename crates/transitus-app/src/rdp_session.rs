@@ -724,7 +724,7 @@ impl Default for RdpSessions {
             gate: RdpChannelGate::default(),
             proxy: ProxyMode::default(),
             locked_proxy: false,
-            profiles: ProfileInputs,
+            profiles: ProfileInputs::default(),
             chains: None,
         }
     }
@@ -754,6 +754,7 @@ impl RdpSessions {
         self.prompts
             .set_forbid_changed_update(forbid_changed_identity_update);
         self.data_dir = Some(data_dir.to_owned());
+        self.profiles = ProfileInputs::with_vault(vault.clone());
         self.vault = vault;
     }
 

@@ -97,7 +97,7 @@ fn quick_request(username: Option<&str>, port: u16) -> QuickConnect {
 }
 
 fn quick(data: &Data, request: &QuickConnect, port_typed: bool, proxy: &ProxyMode) -> VncTarget {
-    let profiles = ProfileInputs.load(Some(data.dir.path()));
+    let profiles = ProfileInputs::default().load(Some(data.dir.path()));
     let defaults = QuickProfile::new(&profiles, ProfileProtocol::Vnc, port_typed);
     VncTarget::quick(request, &defaults, proxy)
         .expect("VNC")

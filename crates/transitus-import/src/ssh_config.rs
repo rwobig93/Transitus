@@ -243,6 +243,7 @@ impl SshConfigImporter {
             kind: EntryKind::KeyFileRef(path.clone()),
             label: EntryLabel::lossy(&format!("SSH key {}", alias.name)),
             username: None,
+            tags: Vec::new(),
         };
         (Some(id), Some(entry))
     }

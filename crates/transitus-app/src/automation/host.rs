@@ -23,6 +23,7 @@ use transitus_core::model::{
     BroadcastGroup, ButtonBarId, CredentialRef, PortForwardSpec, ScriptIdentity, ScriptSecretName,
     SessionId,
 };
+use transitus_core::profiles::protocol::TagCredentials;
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
     self, ApiError, BroadcastCaller, ButtonAnswers, CallOrigin, CommandOutput, ErrorKind,
@@ -1043,6 +1044,11 @@ impl Host for GuiHost {
             .filter_map(|summary| Some((summary.id, summary.username?)))
             .collect();
         Box::pin(async move { Ok(names) })
+    }
+
+    fn vault_tag_credentials(&self) -> HostFuture<'_, TagCredentials> {
+        let tagged = self.vault.tag_credentials();
+        Box::pin(async move { Ok(tagged) })
     }
 
     fn vault_find(&self, labels: Vec<String>) -> HostFuture<'_, Vec<VaultMatch>> {

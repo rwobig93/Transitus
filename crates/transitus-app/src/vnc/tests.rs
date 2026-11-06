@@ -290,7 +290,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs,
+        profiles: ProfileInputs::default(),
         chains: &chains,
         chain_source: None,
     };
@@ -385,7 +385,7 @@ async fn a_missing_password_fails_closed_and_is_reported_in_the_tab() {
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs,
+        profiles: ProfileInputs::default(),
         chains: &no_chains,
         chain_source: None,
     };
@@ -440,7 +440,7 @@ async fn a_tight_server_asks_for_the_password_and_the_typed_one_connects_with_th
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs,
+        profiles: ProfileInputs::default(),
         chains: &no_chains,
         chain_source: None,
     };
@@ -505,7 +505,7 @@ fn connecting_tab(
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update,
-        profiles: ProfileInputs,
+        profiles: ProfileInputs::default(),
         chains: &no_chains,
         chain_source: None,
     };
@@ -653,7 +653,7 @@ async fn open_focus_tab(
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs,
+        profiles: ProfileInputs::default(),
         chains: &no_chains,
         chain_source: None,
     };
@@ -858,7 +858,7 @@ pub(crate) async fn open_key_tab(
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs,
+        profiles: ProfileInputs::default(),
         chains: &no_chains,
         chain_source: None,
     };
@@ -977,7 +977,7 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs,
+        profiles: ProfileInputs::default(),
         chains: &no_chains,
         chain_source: None,
     };
@@ -1172,7 +1172,7 @@ impl Data {
             proxy: &self.proxy,
             locked_proxy: false,
             forbid_changed_identity_update: false,
-            profiles: ProfileInputs,
+            profiles: ProfileInputs::default(),
             chains,
             chain_source: None,
         }
@@ -1840,7 +1840,7 @@ async fn two_restored_tabs_ask_for_their_passwords_separately() {
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs,
+        profiles: ProfileInputs::default(),
         chains: &no_chains,
         chain_source: None,
     };
@@ -1938,7 +1938,7 @@ async fn text_sent_to_a_vnc_tab_reaches_the_server_as_key_events_once_it_is_conn
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs,
+        profiles: ProfileInputs::default(),
         chains: &no_chains,
         chain_source: None,
     };
@@ -2061,7 +2061,7 @@ async fn ctrl_alt_del_from_the_action_bar_or_the_tab_menu_reaches_the_server() {
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs,
+        profiles: ProfileInputs::default(),
         chains: &no_chains,
         chain_source: None,
     };
@@ -2555,7 +2555,7 @@ async fn a_quick_tab_reconnects_by_itself_to_its_own_target() {
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
-        profiles: ProfileInputs,
+        profiles: ProfileInputs::default(),
         chains: &no_chains,
         chain_source: None,
     };

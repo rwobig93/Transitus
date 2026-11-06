@@ -11,7 +11,7 @@ use transitus_core::model::{
     TerminalSettings,
 };
 use transitus_core::profiles::DefaultFor;
-use transitus_core::profiles::protocol::ProtocolDefaultsStore;
+use transitus_core::profiles::protocol::{ProtocolDefaultsStore, TagCredentials};
 use transitus_core::settings::{
     self, AdminPolicy, PolicyIssue, ProxyConfig, ProxyKind, ProxyMode, UserSettings,
     merge_policy_files,
@@ -493,6 +493,91 @@ fn an_edit_of_name_and_username_is_one_write_that_keeps_the_secret() {
 }
 
 #[test]
+fn tags_added_on_the_tags_tab_are_saved_with_the_entry_and_an_edit_keeps_or_changes_them() {
+    use crate::widgets::list_editor::ListEdit;
+
+    let (dir, vault) = vault();
+    let mut manager = opened(&vault);
+    send_all(
+        &mut manager,
+        &vault,
+        vec![
+            Message::New,
+            Message::Name("lab key".to_owned()),
+            Message::Password("pw".to_owned()),
+            Message::FormPage(FormPage::Tags),
+            Message::Tags(ListEdit::Input("lab".to_owned())),
+            Message::Tags(ListEdit::Add),
+            Message::Tags(ListEdit::Input("Lab".to_owned())),
+            Message::Tags(ListEdit::Add),
+            Message::Save,
+        ],
+    );
+    let id = only_id(&manager);
+    assert_eq!(entry(&vault, id).tags, ["Lab", "lab"]);
+
+    select_and(&mut manager, &vault, Message::Edit);
+    assert_eq!(form(&manager).tags.entries(), ["Lab", "lab"]);
+    let before = entry_backups(&dir);
+    send(&mut manager, &vault, Message::Save);
+    assert_eq!(
+        entry_backups(&dir),
+        before,
+        "nothing changed, nothing written"
+    );
+
+    select_and(&mut manager, &vault, Message::Edit);
+    send_all(
+        &mut manager,
+        &vault,
+        vec![
+            Message::Tags(ListEdit::Select(0)),
+            Message::Tags(ListEdit::Remove),
+            Message::Save,
+        ],
+    );
+    let stored = entry(&vault, id);
+    assert_eq!(stored.tags, ["lab"]);
+    assert_eq!(password_of(&stored), "pw", "the secret is kept");
+}
+
+#[test]
+fn a_session_that_signs_in_through_a_tag_is_named_in_the_delete_question() {
+    use transitus_core::profiles::protocol::TaggedCredential;
+
+    let dir = tempfile::tempdir().expect("dir");
+    let id = CredentialRef::random();
+    let mut session = session(None, None);
+    session.tags = vec!["lab".to_owned()];
+    TypedStore::<Session>::open(dir.path(), STORE_BACKUPS)
+        .expect("store")
+        .save(&session)
+        .expect("save");
+    let tagged = TagCredentials::known(vec![TaggedCredential {
+        id,
+        label: Some("lab key".to_owned()),
+        tags: vec!["lab".to_owned()],
+    }]);
+
+    let uses = sources(dir.path()).uses(id, &tagged);
+
+    assert_eq!(uses.tagged_sessions, Some(1));
+    assert_eq!(uses.sessions, Some(0), "it names no credential itself");
+    let (used, _) = uses.report();
+    assert!(
+        used.contains(&strings::vault_use_tagged_sessions(1)),
+        "{used:?}"
+    );
+    assert_eq!(
+        sources(dir.path())
+            .uses(id, &TagCredentials::unknown())
+            .tagged_sessions,
+        None,
+        "unknown while the vault's tags are"
+    );
+}
+
+#[test]
 fn an_invalid_username_keeps_the_form_and_says_why() {
     let (_dir, vault) = vault();
     let mut manager = opened(&vault);
@@ -722,6 +807,7 @@ impl Place {
                 self,
                 Self::Session | Self::SocksForward
             ))),
+            tagged_sessions: Some(0),
             protocol_profiles: Some(if matches!(self, Self::ProtocolProfile) {
                 vec!["\"Prod SSH\"".to_owned()]
             } else {
@@ -750,17 +836,18 @@ fn every_place_that_names_an_entry_is_listed_in_the_delete_question() {
         assert!(
             Uses {
                 sessions: Some(0),
+                tagged_sessions: Some(0),
                 protocol_profiles: Some(Vec::new()),
                 default_proxy: Some(false),
                 policy_proxy: Some(false),
                 button_bars: Some(0),
                 scripts: Some(0),
-            } == sources.uses(id),
+            } == sources.uses(id, &TagCredentials::none()),
             "{place:?}: another entry's use is not this one's"
         );
 
         place.write(dir.path(), id);
-        let uses = sources.uses(id);
+        let uses = sources.uses(id, &TagCredentials::none());
         assert!(place.only_counted_in(&uses), "{place:?}: {uses:?}");
         let asked = strings::vault_delete_question("x", &uses);
         assert!(asked.contains("Still used by"), "{place:?}: {asked}");
@@ -772,7 +859,7 @@ fn every_place_that_names_an_entry_is_listed_in_the_delete_question() {
 #[test]
 fn an_entry_nothing_uses_says_so() {
     let dir = tempfile::tempdir().expect("dir");
-    let uses = sources(dir.path()).uses(CredentialRef::random());
+    let uses = sources(dir.path()).uses(CredentialRef::random(), &TagCredentials::none());
     let asked = strings::vault_delete_question("x", &uses);
     assert!(asked.contains("Nothing uses it"), "{asked}");
 }
@@ -826,7 +913,7 @@ fn a_place_that_cannot_be_read_is_named_not_counted_as_unused() {
                 .expect("script");
             }
         }
-        let uses = sources.uses(id);
+        let uses = sources.uses(id, &TagCredentials::none());
         let asked = strings::vault_delete_question("x", &uses);
         assert!(asked.contains("Not checked"), "{place:?}: {asked}");
         assert!(asked.contains(named), "{place:?}: {asked}");
@@ -847,14 +934,16 @@ fn the_administrators_proxy_is_listed_only_for_the_entry_it_names() {
     Place::PolicyProxy.write(dir.path(), id);
     let sources = sources(dir.path());
 
-    let uses = sources.uses(id);
+    let uses = sources.uses(id, &TagCredentials::none());
     assert_eq!(uses.policy_proxy, Some(true));
     let asked = strings::vault_delete_question("x", &uses);
     assert!(asked.contains("the administrator's proxy"), "{asked}");
     assert!(!asked.contains("Not checked"), "{asked}");
 
     assert_eq!(
-        sources.uses(CredentialRef::random()).policy_proxy,
+        sources
+            .uses(CredentialRef::random(), &TagCredentials::none())
+            .policy_proxy,
         Some(false)
     );
 }
@@ -872,7 +961,7 @@ fn a_profile_holding_the_entry_is_named_and_an_inheriting_session_is_not_counted
         .save(&inheriting)
         .expect("save");
 
-    let uses = sources(dir.path()).uses(id);
+    let uses = sources(dir.path()).uses(id, &TagCredentials::none());
 
     assert_eq!(
         uses.protocol_profiles,
@@ -894,7 +983,7 @@ fn a_default_profile_is_named_with_its_protocol() {
             .expect("defaults");
     DefaultFor::<SshProtocolProfile>::set(&mut defaults, Some(profile.id)).expect("default");
 
-    let uses = sources(dir.path()).uses(id);
+    let uses = sources(dir.path()).uses(id, &TagCredentials::none());
 
     let asked = strings::vault_delete_question("x", &uses);
     assert!(asked.contains("\"Prod SSH\" (default for SSH)"), "{asked}");
@@ -913,7 +1002,7 @@ fn a_profile_file_that_cannot_be_read_leaves_the_profiles_not_checked() {
         .join(format!("{}.toml", profile.id.0));
     std::fs::write(&file, "= = broken").expect("corrupt");
 
-    let uses = sources(dir.path()).uses(id);
+    let uses = sources(dir.path()).uses(id, &TagCredentials::none());
 
     assert_eq!(uses.protocol_profiles, None);
     let asked = strings::vault_delete_question("x", &uses);
@@ -975,12 +1064,18 @@ fn scripts_are_counted_in_the_configured_library_folder_and_not_the_data_folder_
     script(&dir.path().join("scripts"));
 
     let sources = sources(dir.path());
-    assert_eq!(sources.uses(id).scripts, Some(1));
+    assert_eq!(sources.uses(id, &TagCredentials::none()).scripts, Some(1));
     let custom_sources = sources.clone().with_library_root(custom.clone());
-    assert_eq!(custom_sources.uses(id).scripts, Some(0));
+    assert_eq!(
+        custom_sources.uses(id, &TagCredentials::none()).scripts,
+        Some(0)
+    );
 
     script(&custom);
-    assert_eq!(custom_sources.uses(id).scripts, Some(1));
+    assert_eq!(
+        custom_sources.uses(id, &TagCredentials::none()).scripts,
+        Some(1)
+    );
 }
 
 #[test]
@@ -990,7 +1085,7 @@ fn a_rejected_policy_value_leaves_the_administrators_proxy_not_checked() {
         dir.path(),
         r#"Custom = { kind = "Http", host = "proxy", port = 0 }"#,
     );
-    let uses = sources(dir.path()).uses(CredentialRef::random());
+    let uses = sources(dir.path()).uses(CredentialRef::random(), &TagCredentials::none());
     assert_eq!(uses.policy_proxy, None);
     let asked = strings::vault_delete_question("x", &uses);
     assert!(
@@ -1318,6 +1413,9 @@ mod keyboard {
         let order: Vec<Option<String>> = ui.focusables().into_iter().map(|(id, _)| id).collect();
         let expected: Vec<Option<String>> = [
             Some(TAB_ID),
+            None,
+            // The form's Details and Tags pages.
+            None,
             None,
             Some(NAME_ID),
             Some(USERNAME_ID),

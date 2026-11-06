@@ -76,6 +76,7 @@ mod state;
 mod store;
 mod tab_title;
 mod tags_tab;
+pub use tags_tab::{TAG_LABELS, TagRules};
 mod terminal;
 mod unit;
 

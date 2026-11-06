@@ -1610,7 +1610,10 @@ async fn a_jump_host_from_a_profile_reads_its_credential_through_the_unlock_path
         .into_iter()
         .map(|session| (session.id, session.clone()))
         .collect();
-    let profiles = ProtocolProfileSet::load(dir.path(), &PolicyBaseline::default());
+    let profiles = transitus_core::profiles::ProtocolProfileSet::load(
+        dir.path(),
+        &transitus_core::profiles::PolicyBaseline::default(),
+    );
 
     let chain = ProxyChain::resolve(target.id, &ResolvingLookup::new(&sessions, &profiles))
         .expect("a chain through the profile's jump host");

@@ -6,6 +6,7 @@ use transitus_core::model::{
     self as domain, ButtonBar, FolderId, ProfileProtocol, ProtocolConfig, SessionId, Tags,
     TerminalSettings,
 };
+use transitus_core::profiles::protocol::TagCredentials;
 use transitus_core::profiles::{
     ConnectChange, PolicyBaseline, ProfileLayer, ProtocolProfileSet, check_connect_through,
 };
@@ -124,11 +125,17 @@ impl ApiStore {
         Ok(session)
     }
 
-    /// The session's settings resolved over its protocol profiles and the built-in baseline.
-    pub fn effective_session(&self, id: SessionId) -> Result<EffectiveSession, ApiError> {
+    /// The session's settings resolved over the vault credentials its tags pick (`tagged`), its
+    /// protocol profiles and the built-in baseline.
+    pub fn effective_session(
+        &self,
+        id: SessionId,
+        tagged: TagCredentials,
+    ) -> Result<EffectiveSession, ApiError> {
         let session = self.load_session(id)?;
         let profiles =
-            ProtocolProfileSet::load_providing(&self.root, &self.baseline, &self.provided);
+            ProtocolProfileSet::load_providing(&self.root, &self.baseline, &self.provided)
+                .with_tag_credentials(tagged);
         Ok(EffectiveSession::new(&session, &profiles.resolve(&session))
             .capped(self.policy.scrollback_cap()))
     }

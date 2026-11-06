@@ -1889,6 +1889,12 @@
 ---@field name string
 ---@field source "default_profile"
 
+--- The vault entry the session's tag `tag` applies to its unset credential, by id only.
+---@class ValueSourceTagCredential
+---@field id VaultId
+---@field source "tag_credential"
+---@field tag string
+
 --- A value the administrator policy supplies.
 ---@class ValueSourcePolicy
 ---@field source "policy"
@@ -1898,7 +1904,7 @@
 ---@field source "built_in"
 
 --- Where one resolved value came from, naming the profile for the two profile layers.
----@alias ValueSource ValueSourceSession|ValueSourceProfile|ValueSourceTagProfile|ValueSourceDefaultProfile|ValueSourcePolicy|ValueSourceBuiltIn
+---@alias ValueSource ValueSourceSession|ValueSourceProfile|ValueSourceTagProfile|ValueSourceDefaultProfile|ValueSourceTagCredential|ValueSourcePolicy|ValueSourceBuiltIn
 
 --- Id of a vault entry; never the secret itself.
 ---@alias VaultId string

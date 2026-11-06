@@ -2,8 +2,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use transitus_core::logging::Secret;
-use transitus_core::model::CredentialRef;
-use transitus_core::storage::{StoredEntity, Versioned};
+use transitus_core::model::{CredentialRef, Tags};
+use transitus_core::storage::{Migrator, StoredEntity, Versioned};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -39,17 +39,33 @@ pub struct VaultEntry {
     /// derived `Debug` never prints it. Always valid per [`EntryUsername::parse`]; a stored
     /// username that is not valid reads as `None`.
     pub username: Option<Secret<String>>,
+    /// The session tags the entry is applied by: a session that carries one of them and sets
+    /// no credential signs in with this entry. Sealed in its own blob like the label and
+    /// readable without decrypting the secret; always valid per [`EntryTags::parse`], and a
+    /// stored list that is not valid reads as empty.
+    pub tags: Vec<String>,
 }
 
 impl VaultEntry {
-    /// A new unlabelled entry without a username and with a fresh random id.
+    /// A new unlabelled entry without a username or tags and with a fresh random id.
     pub fn new(kind: EntryKind) -> Self {
         Self {
             id: CredentialRef::random(),
             kind,
             label: None,
             username: None,
+            tags: Vec::new(),
         }
+    }
+
+    /// Sets the tags; see [`EntryTags::parse`] for the rules.
+    pub fn with_tags<I, S>(mut self, tags: I) -> Result<Self>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.tags = EntryTags::parse(tags)?;
+        Ok(self)
     }
 
     /// Sets the label, trimmed; see [`EntryLabel::parse`] for the rules.
@@ -65,13 +81,14 @@ impl VaultEntry {
     }
 }
 
-/// What a vault listing shows for one entry: its label and username, read without
+/// What a vault listing shows for one entry: its label, username and tags, read without
 /// decrypting the secret ([`crate::Vault::list_summaries`]). `Debug` prints the id only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct EntrySummary {
     pub id: CredentialRef,
     pub label: Option<String>,
     pub username: Option<String>,
+    pub tags: Vec<String>,
 }
 
 impl std::fmt::Debug for EntrySummary {
@@ -80,6 +97,7 @@ impl std::fmt::Debug for EntrySummary {
             .field("id", &self.id)
             .field("has_label", &self.label.is_some())
             .field("has_username", &self.username.is_some())
+            .field("tags", &self.tags.len())
             .finish()
     }
 }
@@ -143,6 +161,31 @@ impl EntryLabel {
     }
 }
 
+/// The rules for an entry's tags: the session tag rules of [`Tags::normalize`], so a tag on an
+/// entry is written exactly as it is on the sessions it applies to.
+pub struct EntryTags;
+
+impl EntryTags {
+    /// The trimmed, deduplicated and sorted tags, or why they are refused.
+    pub fn parse<I, S>(tags: I) -> Result<Vec<String>>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        Ok(Tags::normalize(tags)?)
+    }
+
+    /// The sealed form: one tag per line. A tag never holds a control character, so a line
+    /// break cannot occur inside one.
+    fn join(tags: &[String]) -> String {
+        tags.join("\n")
+    }
+
+    fn split(text: &str) -> Result<Vec<String>> {
+        Self::parse(text.split('\n'))
+    }
+}
+
 /// The rules for an entry username: not empty, at most [`EntryUsername::MAX_CHARS`]
 /// characters and no control characters.
 pub struct EntryUsername;
@@ -183,6 +226,11 @@ const _: () = {
 /// existed load unchanged. A record that has a label (or a username) is refused by builds
 /// without labels (or usernames) (`deny_unknown_fields`) instead of being read with the
 /// field silently dropped and then saved without it.
+///
+/// `tags` came with schema 2. A record is written at the oldest version that reads it: 1 while
+/// it has no tags, so older builds keep reading every untagged entry, and 2 with tags, which
+/// older builds refuse as a newer schema instead of dropping the tags. A version 1 record reads
+/// as it is.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EntryRecord {
@@ -193,13 +241,31 @@ pub(crate) struct EntryRecord {
     label: Option<Sealed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     username: Option<Sealed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tags: Option<Sealed>,
 }
 
 impl EntryRecord {
-    const SCHEMA_VERSION: u32 = 1;
+    const SCHEMA_VERSION: u32 = 2;
 
     pub(crate) fn id(&self) -> CredentialRef {
         self.id
+    }
+
+    /// This record with the oldest schema version that reads it.
+    fn versioned(mut self) -> Self {
+        self.schema_version = if self.tags.is_some() { 2 } else { 1 };
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stored_version(&self) -> u32 {
+        self.schema_version
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tags_mut(&mut self) -> Option<&mut Sealed> {
+        self.tags.as_mut()
     }
 
     #[cfg(test)]
@@ -241,6 +307,11 @@ impl StoredEntity for EntryRecord {
     fn id_from_uuid(uuid: Uuid) -> Self::Id {
         CredentialRef(uuid)
     }
+
+    // Version 2 only added the optional `tags` blob; a version 1 record reads as it is.
+    fn migrator() -> Migrator<Self> {
+        Migrator::new().register(1, Ok)
+    }
 }
 
 /// Per-entry encryption seam. Crate-private so no outside implementation can produce an
@@ -275,6 +346,18 @@ pub(crate) trait EntryCipher: Send + Sync {
 
     /// Decrypts only the username blob, never the secret. `None` when the record has none.
     fn decrypt_username(&self, dek: &Dek, record: &EntryRecord) -> Result<Option<String>>;
+
+    /// [`EntryCipher::encrypt_label`] for the tags blob; an empty list removes it.
+    fn encrypt_tags(&self, dek: &Dek, record: &EntryRecord, tags: &[String])
+    -> Result<EntryRecord>;
+
+    /// Decrypts only the tags blob, never the secret. Empty when the record has none.
+    fn decrypt_tags(&self, dek: &Dek, record: &EntryRecord) -> Result<Vec<String>>;
+
+    /// [`EntryCipher::decrypt_with_any`] for the tags alone.
+    fn decrypt_tags_with_any(&self, deks: &[&Dek], record: &EntryRecord) -> Result<Vec<String>> {
+        first_authenticating(deks, |dek| self.decrypt_tags(dek, record))
+    }
 
     /// Decrypts with the first of `deks` that authenticates the record (during a key
     /// rotation an entry is under either DEK). Only a failed authentication moves on to the
@@ -323,6 +406,8 @@ pub(crate) fn first_authenticating<T>(
 enum Metadata {
     Label,
     Username,
+    /// The tags, one per line ([`EntryTags`]).
+    Tags,
 }
 
 impl Metadata {
@@ -330,6 +415,7 @@ impl Metadata {
         match self {
             Self::Label => Purpose::EntryLabel,
             Self::Username => Purpose::EntryUsername,
+            Self::Tags => Purpose::EntryTags,
         }
     }
 
@@ -337,7 +423,22 @@ impl Metadata {
         match self {
             Self::Label => EntryLabel::parse(raw),
             Self::Username => EntryUsername::parse(raw),
+            Self::Tags => EntryTags::split(raw).map(|tags| EntryTags::join(&tags)),
         }
+    }
+
+    /// `tags` sealed as one blob; `None` for no tags.
+    fn seal_tags(dek: &Dek, id: CredentialRef, tags: &[String]) -> Result<Option<Sealed>> {
+        if tags.is_empty() {
+            return Ok(None);
+        }
+        Self::Tags.seal(dek, id, Some(&EntryTags::join(tags)))
+    }
+
+    fn open_tags(dek: &Dek, id: CredentialRef, sealed: Option<&Sealed>) -> Result<Vec<String>> {
+        Self::Tags
+            .open(dek, id, sealed)?
+            .map_or_else(|| Ok(Vec::new()), |text| EntryTags::split(&text))
     }
 
     fn seal(self, dek: &Dek, id: CredentialRef, text: Option<&str>) -> Result<Option<Sealed>> {
@@ -358,6 +459,7 @@ impl Metadata {
             return Err(VaultError::MalformedHeader(match self {
                 Self::Label => "not an entry label",
                 Self::Username => "not an entry username",
+                Self::Tags => "not entry tags",
             }));
         }
         let plaintext = sealed.open(&header, dek.key())?;
@@ -368,6 +470,7 @@ impl Metadata {
             VaultError::MalformedEntry(match self {
                 Self::Label => "label is not UTF-8",
                 Self::Username => "username is not UTF-8",
+                Self::Tags => "tags are not UTF-8",
             })
         })?;
         self.parse(text).map(Some)
@@ -392,7 +495,9 @@ impl EntryCipher for XChaChaEntryCipher {
             sealed: Sealed::seal(dek.key(), &header, &plaintext)?,
             label: Metadata::Label.seal(dek, entry.id, entry.label.as_deref())?,
             username: Metadata::Username.seal(dek, entry.id, username)?,
-        })
+            tags: Metadata::seal_tags(dek, entry.id, &entry.tags)?,
+        }
+        .versioned())
     }
 
     fn decrypt(&self, dek: &Dek, record: &EntryRecord) -> Result<VaultEntry> {
@@ -412,11 +517,16 @@ impl EntryCipher for XChaChaEntryCipher {
             tracing::warn!(error = %err, "vault entry username could not be read");
             None
         });
+        let tags = self.decrypt_tags(dek, record).unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "vault entry tags could not be read");
+            Vec::new()
+        });
         Ok(VaultEntry {
             id: record.id,
             kind: decode(&plaintext)?,
             label,
             username: username.map(Secret::new),
+            tags,
         })
     }
 
@@ -450,6 +560,23 @@ impl EntryCipher for XChaChaEntryCipher {
 
     fn decrypt_username(&self, dek: &Dek, record: &EntryRecord) -> Result<Option<String>> {
         Metadata::Username.open(dek, record.id, record.username.as_ref())
+    }
+
+    fn encrypt_tags(
+        &self,
+        dek: &Dek,
+        record: &EntryRecord,
+        tags: &[String],
+    ) -> Result<EntryRecord> {
+        Ok(EntryRecord {
+            tags: Metadata::seal_tags(dek, record.id, tags)?,
+            ..record.clone()
+        }
+        .versioned())
+    }
+
+    fn decrypt_tags(&self, dek: &Dek, record: &EntryRecord) -> Result<Vec<String>> {
+        Metadata::open_tags(dek, record.id, record.tags.as_ref())
     }
 }
 
@@ -706,6 +833,7 @@ mod tests {
             id: entry.id,
             label: Some("LABEL-SENTINEL".into()),
             username: Some("USERNAME-SENTINEL".into()),
+            tags: vec!["TAG-SENTINEL".into()],
         };
         assert!(!format!("{summary:?}").contains("SENTINEL"));
     }

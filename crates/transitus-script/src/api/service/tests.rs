@@ -86,6 +86,8 @@ struct FakeHost {
     forward_calls: Mutex<Vec<(&'static str, TabId)>>,
     /// Why `add_forward` fails; it succeeds when absent.
     forward_refusal: Option<(ErrorKind, String)>,
+    /// What `vault_tag_credentials` answers; unknown when absent.
+    tagged: Option<transitus_core::profiles::protocol::TagCredentials>,
 }
 
 impl Host for FakeHost {
@@ -235,6 +237,16 @@ impl Host for FakeHost {
         self.name_lookups.lock().expect("lock").extend(&ids);
         let names = self.usernames.clone();
         Box::pin(async move { Ok(names) })
+    }
+
+    fn vault_tag_credentials(
+        &self,
+    ) -> HostFuture<'_, transitus_core::profiles::protocol::TagCredentials> {
+        let tagged = self
+            .tagged
+            .clone()
+            .unwrap_or_else(transitus_core::profiles::protocol::TagCredentials::unknown);
+        Box::pin(async move { Ok(tagged) })
     }
 
     fn vault_find(&self, labels: Vec<String>) -> HostFuture<'_, Vec<VaultMatch>> {

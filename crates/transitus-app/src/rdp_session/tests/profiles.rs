@@ -874,7 +874,7 @@ fn a_profile_credential_is_used_and_named_and_a_session_set_one_is_not_marked() 
     assert_eq!(own_target.inherited_login, None);
     assert_eq!(own_target.sign_in_note(), None);
 
-    let profiles = ProfileInputs.load(Some(desk.dir.path()));
+    let profiles = ProfileInputs::default().load(Some(desk.dir.path()));
     let defaults = QuickProfile::new(&profiles, ProfileProtocol::Rdp, false);
     let quick = RdpTarget::quick(&quick_request(3389), &defaults, &ProxyMode::System)
         .expect("RDP")

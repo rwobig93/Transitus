@@ -48,7 +48,8 @@ impl EntryRules for TagRules {
     }
 }
 
-const LABELS: ListLabels = ListLabels {
+/// The texts of every list of tags: a session's, a protocol profile's and a vault entry's.
+pub const TAG_LABELS: ListLabels = ListLabels {
     placeholder: strings::EDITOR_PLACEHOLDER_TAGS,
     add: strings::EDITOR_TAGS_ADD,
     update: strings::EDITOR_TAGS_UPDATE,
@@ -66,7 +67,7 @@ pub fn view<'a>(fields: &FieldView<'_>, form: &'a SessionForm) -> Element<'a, Me
     column![
         note(explained),
         framed(form.general().tags.view_matching(
-            LABELS,
+            TAG_LABELS,
             |edit| Message::Edit(Edit::Tags(edit)),
             |tag| fields.admits_any(&[tag])
         )),
@@ -81,13 +82,13 @@ pub fn bulk_view<'a>(fields: &FieldView<'_>, bulk: &'a BulkForm) -> Element<'a, 
         note(strings::EDITOR_TAGS_BULK_NOTE),
         SectionHeader::new(strings::EDITOR_TAGS_BULK_ADD),
         framed(bulk.scratch().general().tags.view_matching(
-            LABELS,
+            TAG_LABELS,
             |edit| Message::Edit(Edit::Tags(edit)),
             |tag| fields.admits_any(&[tag])
         )),
         SectionHeader::new(strings::EDITOR_TAGS_BULK_REMOVE),
         framed(bulk.tags_to_remove().view_matching(
-            LABELS,
+            TAG_LABELS,
             |edit: ListEdit| Message::Edit(Edit::TagsRemove(edit)),
             |tag| fields.admits_any(&[tag])
         )),

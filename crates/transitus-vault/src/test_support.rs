@@ -107,4 +107,17 @@ impl EntryCipher for CountingCipher {
     fn decrypt_username(&self, dek: &Dek, record: &EntryRecord) -> Result<Option<String>> {
         XChaChaEntryCipher.decrypt_username(dek, record)
     }
+
+    fn encrypt_tags(
+        &self,
+        dek: &Dek,
+        record: &EntryRecord,
+        tags: &[String],
+    ) -> Result<EntryRecord> {
+        XChaChaEntryCipher.encrypt_tags(dek, record, tags)
+    }
+
+    fn decrypt_tags(&self, dek: &Dek, record: &EntryRecord) -> Result<Vec<String>> {
+        XChaChaEntryCipher.decrypt_tags(dek, record)
+    }
 }

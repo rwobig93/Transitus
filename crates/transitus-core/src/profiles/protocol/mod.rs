@@ -9,7 +9,8 @@
 //! - [`validate`] is the check made before a profile is saved.
 //! - [`references`] lists the vault entries the stored profiles hold ([`ProtocolProfileUses`]).
 //! - [`resolve`] is [`ProtocolProfileSet`], the one resolver of a session's effective settings.
-//! - [`tag_match`] picks the tagged profile a session's tags apply ([`TagMatcher`]).
+//! - [`tag_match`] picks the tagged profile or vault credential a session's tags apply
+//!   ([`TagMatcher`], [`TagCredentials`]).
 //! - [`chain`] is [`check_connect_through`], the save-time check for connect-through loops.
 //! - [`ProtocolStores`] reads and rewrites the stored profiles of every kind, which the delete
 //!   guard of the profiles they point at needs, and edits one profile of any kind.
@@ -41,7 +42,9 @@ pub use resolve::{
     Effective, FieldSource, Parent, PolicyBaseline, ProfileLayer, ProtocolProfileSet,
     ResolveNotice, Resolved,
 };
-pub use tag_match::{TagCandidate, TagMatcher, TagPick};
+pub use tag_match::{
+    TagCandidate, TagCredentialPick, TagCredentials, TagMatcher, TagPick, TaggedCredential,
+};
 pub use validate::ProtocolProfileValidator;
 
 use super::MAX_BACKUPS;

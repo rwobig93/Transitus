@@ -43,6 +43,18 @@ The manager opens in a window of its own, centered over the main window and open
 | SSH key | The private key, with **Paste from clipboard** after copying the whole key text, or the full path of the key file in **Or read from file** (read when you save; a regular file of at most 256 KiB). OpenSSH, PuTTY and PEM keys are accepted. Add the key's passphrase if it has one. To change the passphrase of a stored key, give the key again |
 | Key file reference | The full path of a key file, or a path that starts with `~` for your home folder (for example `~/.ssh/id_ed25519`), which is expanded each time the key is read. The path is not secret and is shown when you edit the entry |
 
+### Credentials applied by tag
+
+The **New** and **Edit** form has two tabs, **Details** and **Tags**. A saved session that carries one of the credential's tags and has no credential of its own (the **Credential** row is not set) signs in with that credential. This comes before a credential its protocol profile gives, and it works for every protocol that signs in, also for a session used as a jump host
+
+- A session's own credential, and **None** on the session, always win: **None** never picks up a tag credential
+- Tags match exactly, with case: the tag `Core` on a credential does not apply to a session tagged `core`
+- When several credentials carry one of the session's tags, the first by name is used, and the **Credential** row of the session says which ones were passed over. The row names the tag, for example `Inherited: lab key (from tag lab)`
+- A credential applied by tag counts as inherited: it is only sent where the server is checked first, see [Inherited credentials](sessions.md#inherited-credentials)
+- **Delete** also counts the saved sessions that sign in with the entry through a tag
+- Tags are encrypted with the entry like its name. Transitus reads them when the vault unlocks and keeps them in memory, never on disk, until it closes, so they still apply while the vault is locked again. Before the first unlock after Transitus starts it cannot know them: connecting a tagged session that has no credential of its own asks to unlock the vault once, and a session restored at start waits for the unlock. If you skip the unlock the session connects as it would without the tag. A script run or the local API never asks, so it uses the profile's credential until the vault was unlocked once
+- An entry with tags is saved in a newer file format that older versions of Transitus refuse to read instead of dropping its tags; an entry without tags is saved as before. Exports and imports of credentials do not carry their tags
+
 A [button bar](button-bars.md) button can type a Password entry's password and, with `{vault-user:...}`, its username into a session. Pick the entry in the button editor instead of typing its id; a locked vault is then unlocked when the button is clicked
 
 **Show** displays typed passwords and passphrases for 20 seconds. Escape leaves a form, asking first if you typed something. A save that fails changes nothing and keeps what you typed, and the vault locking closes the manager window and discards what was typed

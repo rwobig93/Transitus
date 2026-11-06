@@ -940,6 +940,7 @@ fn credentials_can_be_overwritten_but_not_renamed() {
             kind: EntryKind::Password(Secret::new("old".into())),
             label: None,
             username: None,
+            tags: Vec::new(),
         })
         .expect("put");
     let credential = ItemRef {
@@ -1047,6 +1048,7 @@ fn a_credential_with_other_content_is_a_conflict() {
                 kind,
                 label: None,
                 username: None,
+                tags: Vec::new(),
             })
             .expect("put");
     };
@@ -1119,6 +1121,7 @@ fn a_key_file_reference_is_identical_only_for_the_same_path() {
         kind: EntryKind::KeyFileRef(path.into()),
         label: None,
         username: None,
+        tags: Vec::new(),
     };
     source.vault.put_entry(&entry("/keys/a")).expect("put");
     let file = source.export(&Selection {

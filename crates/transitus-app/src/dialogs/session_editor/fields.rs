@@ -430,15 +430,15 @@ impl<'f> FieldView<'f> {
         shown: String,
         control: impl FnOnce() -> Element<'a, Message>,
     ) -> Element<'a, Message> {
-        self.noted_unit_row(field, label, &[], unit, shown, control)
+        self.noted_unit_row::<&str>(field, label, &[], unit, shown, control)
     }
 
     /// A [`Self::unit_row`] with `notes` inside its block, under the line.
-    pub fn noted_unit_row<'a>(
+    pub fn noted_unit_row<'a, N: Clone + IntoFragment<'a>>(
         &self,
         field: FieldId,
         label: &'static str,
-        notes: &[&'static str],
+        notes: &[N],
         unit: &UnitState,
         shown: String,
         control: impl FnOnce() -> Element<'a, Message>,

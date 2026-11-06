@@ -45,7 +45,8 @@ mod tests;
 
 pub use dek::{Dek, WrappedDek, rewrap};
 pub use entry::{
-    EntryKind, EntryLabel, EntrySummary, EntryUsername, LabelMatch, LabelOutcome, VaultEntry,
+    EntryKind, EntryLabel, EntrySummary, EntryTags, EntryUsername, LabelMatch, LabelOutcome,
+    VaultEntry,
 };
 pub use error::{Result, VaultError};
 pub use headless::{UNATTENDED_SERVICE, UnattendedKeyringKek};

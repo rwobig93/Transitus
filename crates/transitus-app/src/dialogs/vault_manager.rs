@@ -112,6 +112,7 @@ use iced::widget::{column, container, row, space, text};
 use iced::{Element, Length, Task, window};
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
+use transitus_core::profiles::protocol::TagCredentials;
 use transitus_script::host::ScriptIdentities;
 use transitus_ssh::keys::{KeyFormat, detect_format, key_text};
 use transitus_vault::{
@@ -130,12 +131,14 @@ use self::script_secrets::ScriptSecrets;
 use super::ModalKeys;
 use super::popup::{self, Popup, PopupButton};
 use super::secret_field::{Reveal, SecretField};
+use super::session_editor::{TAG_LABELS, TagRules};
 use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
+use crate::widgets::list_editor::{ListEdit, ListEditor};
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
 use crate::widgets::tab_strip::{TAB_PADDING, tab_pane, tab_strip};
 use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
@@ -240,6 +243,10 @@ pub enum Message {
     Close,
     Name(String),
     Username(String),
+    /// Shows a page of the entry form.
+    FormPage(FormPage),
+    /// A change to the entry's tags.
+    Tags(ListEdit),
     Kind(EntryChoice),
     Password(String),
     Passphrase(String),
@@ -284,6 +291,8 @@ impl fmt::Debug for Message {
         let name = match self {
             Self::Select(id) => return write!(f, "Select({id:?})"),
             Self::Kind(kind) => return write!(f, "Kind({kind:?})"),
+            Self::FormPage(page) => return write!(f, "FormPage({page:?})"),
+            Self::Tags(_) => "Tags(<redacted>)",
             Self::Show(show) => return write!(f, "Show({show})"),
             Self::Hide(generation) => return write!(f, "Hide({generation})"),
             Self::Tab(tab) => return write!(f, "Tab({tab:?})"),
@@ -384,7 +393,30 @@ struct EntryForm {
     file_path: String,
     /// The key file path when the form opened.
     original_file_path: String,
+    /// The session tags the entry is applied by.
+    tags: ListEditor,
+    /// The stored tags when the form opened.
+    original_tags: Vec<String>,
+    page: FormPage,
     reveal: Reveal,
+}
+
+/// The two pages of the entry form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormPage {
+    Details,
+    Tags,
+}
+
+impl FormPage {
+    const ALL: [Self; 2] = [Self::Details, Self::Tags];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Details => strings::VAULT_ENTRY_PAGE_DETAILS,
+            Self::Tags => strings::EDITOR_TAB_TAGS,
+        }
+    }
 }
 
 impl EntryForm {
@@ -395,6 +427,7 @@ impl EntryForm {
             String::new(),
             String::new(),
             String::new(),
+            Vec::new(),
         )
     }
 
@@ -404,6 +437,7 @@ impl EntryForm {
         name: String,
         username: String,
         file_path: String,
+        tags: Vec<String>,
     ) -> Self {
         Self {
             target,
@@ -418,6 +452,9 @@ impl EntryForm {
             passphrase: SecretField::default(),
             original_file_path: file_path.clone(),
             file_path,
+            tags: ListEditor::new(tags.clone(), &TagRules),
+            original_tags: tags,
+            page: FormPage::Details,
             reveal: Reveal::default(),
         }
     }
@@ -439,13 +476,23 @@ impl EntryForm {
             .as_ref()
             .map(|username| username.expose_secret().clone())
             .unwrap_or_default();
+        let tags = entry.tags.clone();
         drop(entry);
         let label = name.label().unwrap_or_default().to_owned();
-        Ok(Self::with(Some(name.id), kind, label, username, file_path))
+        Ok(Self::with(
+            Some(name.id),
+            kind,
+            label,
+            username,
+            file_path,
+            tags,
+        ))
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::FormPage(page) => self.page = page,
+            Message::Tags(edit) => self.tags.apply(edit, &TagRules),
             Message::Name(typed) => self.name = typed,
             Message::Username(typed) => self.username = typed,
             Message::Kind(kind) if self.target.is_none() && kind != self.kind => {
@@ -487,6 +534,8 @@ impl EntryForm {
             || !self.key_path.is_empty()
             || !self.passphrase.is_empty()
             || self.file_path != self.original_file_path
+            || self.tags.entries() != self.original_tags
+            || !self.tags.input().trim().is_empty()
     }
 
     /// Writes the form into the vault. On failure nothing is written and the form is kept.
@@ -494,17 +543,20 @@ impl EntryForm {
         let label = EntryLabel::parse(&self.name)
             .map_err(|_| strings::VAULT_ENTRY_NAME_PROBLEM.to_owned())?;
         let username = self.typed_username()?;
+        let tags = self.tags.entries();
         let details_changed = label != self.original_name
-            || username.as_deref().unwrap_or_default() != self.original_username;
+            || username.as_deref().unwrap_or_default() != self.original_username
+            || tags != self.original_tags;
         let result = match (self.target, self.replacement()?) {
             (target, Some(kind)) => vault.put_entry(&VaultEntry {
                 id: target.unwrap_or_else(CredentialRef::random),
                 kind,
                 label: Some(label),
                 username: username.map(Secret::new),
+                tags: tags.to_vec(),
             }),
             (Some(id), None) if details_changed => {
-                vault.set_details(id, Some(&label), username.as_deref())
+                vault.set_details_and_tags(id, Some(&label), username.as_deref(), tags)
             }
             (_, None) => Ok(()),
         };
@@ -896,10 +948,14 @@ impl Open {
             }
             Message::Delete if in_list => {
                 if let Some(name) = self.selected() {
+                    let tagged = guard(vault)
+                        .tag_credentials()
+                        .unwrap_or_else(|_| TagCredentials::unknown());
                     return self.show(View::Delete(DeleteQuestion {
                         id: name.id,
                         name: name.display(),
-                        uses: sources.map_or(Uses::UNKNOWN, |sources| sources.uses(name.id)),
+                        uses: sources
+                            .map_or(Uses::UNKNOWN, |sources| sources.uses(name.id, &tagged)),
                     }));
                 }
             }
@@ -1653,7 +1709,26 @@ impl VaultManager {
             .into()
     }
 
+    /// The entry form: its details or its tags, under a strip that switches between the two.
     fn form_view(form: &EntryForm) -> iced::widget::Column<'_, Message> {
+        let strip = tab_strip(
+            FormPage::ALL.map(|page| (page, page.label().to_owned())),
+            form.page,
+            Message::FormPage,
+        );
+        let page: Element<'_, Message> = match form.page {
+            FormPage::Details => Self::details_view(form).into(),
+            FormPage::Tags => column![
+                Self::note(strings::VAULT_ENTRY_TAGS_NOTE),
+                form.tags.view(TAG_LABELS, Message::Tags),
+            ]
+            .spacing(10)
+            .into(),
+        };
+        column![tab_pane(strip, page), Self::editing_buttons()].spacing(10)
+    }
+
+    fn details_view(form: &EntryForm) -> iced::widget::Column<'_, Message> {
         let editing = form.target.is_some();
         let mut content = column![
             Self::labelled(
@@ -1760,7 +1835,7 @@ impl VaultManager {
                     .on_toggle(Message::Show),
             );
         }
-        content.push(Self::editing_buttons())
+        content
     }
 
     fn rename_view(name: &str) -> iced::widget::Column<'_, Message> {

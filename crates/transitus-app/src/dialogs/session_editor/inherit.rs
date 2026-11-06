@@ -11,12 +11,13 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use transitus_core::model::{
-    AlgorithmChoice, ColorProfileId, CredentialChoice, FtpSecurity, HighlightProfileId,
-    KeepaliveProfileId, PortForwardSpec, ProfileChoice, ProfileProtocol, ProxyChoice, Session,
-    SessionLogging, SmartCardKey, Source, TabTitle, X11Settings,
+    AlgorithmChoice, ColorProfileId, CredentialChoice, CredentialRef, FtpSecurity,
+    HighlightProfileId, KeepaliveProfileId, PortForwardSpec, ProfileChoice, ProfileProtocol,
+    ProxyChoice, Session, SessionLogging, SmartCardKey, Source, TabTitle, X11Settings,
 };
 use transitus_core::profiles::protocol::{
     Effective, FieldSource, Parent, PolicyBaseline, ProtocolProfileSet, ResolveNotice,
+    TagCredentials,
 };
 
 use super::protocol_tabs::ProtocolKind;
@@ -43,6 +44,13 @@ impl ParentProfiles {
     #[must_use]
     pub fn with_policy(&self, baseline: &PolicyBaseline) -> Self {
         Self::new(self.0.as_ref().clone().with_policy(baseline))
+    }
+
+    /// The same profiles with the vault's tagged credentials, which a session's unset
+    /// credential resolves to by its tags.
+    #[must_use]
+    pub fn with_tag_credentials(&self, credentials: TagCredentials) -> Self {
+        Self::new(self.0.as_ref().clone().with_tag_credentials(credentials))
     }
 
     /// Only the admin policy baseline over the built-in one: what a protocol profile inherits.
@@ -241,6 +249,22 @@ impl Resolution {
             .any(|notice| matches!(notice, ResolveNotice::ConfiguredProfileMissing { .. }))
     }
 
+    /// The tag, the chosen credential and the ones passed over when several vault credentials
+    /// carry a tag of the session and the first gives its credential.
+    pub fn several_tag_credentials(&self) -> Option<(&str, CredentialRef, &[CredentialRef])> {
+        self.effective
+            .notices
+            .iter()
+            .find_map(|notice| match notice {
+                ResolveNotice::SeveralTagCredentials {
+                    tag,
+                    chosen,
+                    passed_over,
+                } => Some((tag.as_str(), *chosen, passed_over.as_slice())),
+                _ => None,
+            })
+    }
+
     /// The notes under the protocol profile row: the named profile is gone, a tag of the session
     /// applies a profile, or several profiles carry such a tag.
     pub fn profile_notes(&self) -> Vec<String> {
@@ -266,6 +290,8 @@ impl Resolution {
                     chosen,
                     passed_over,
                 )),
+                // Shown under the credential row.
+                ResolveNotice::SeveralTagCredentials { .. } => None,
             })
             .chain(tagged)
             .collect()

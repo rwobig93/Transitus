@@ -1885,6 +1885,8 @@ export type ValueSource =
 	| { id: ProfileId; name: string; source: "tag_profile"; tag: string }
 	/** The default profile of the session's protocol. */
 	| { id: ProfileId; name: string; source: "default_profile" }
+	/** The vault entry the session's tag `tag` applies to its unset credential, by id only. */
+	| { id: VaultId; source: "tag_credential"; tag: string }
 	/** A value the administrator policy supplies. */
 	| { source: "policy" }
 	/** The built-in baseline. */

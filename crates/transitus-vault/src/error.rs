@@ -42,6 +42,8 @@ pub enum VaultError {
     InvalidLabel(&'static str),
     #[error("invalid entry username: {0}")]
     InvalidUsername(&'static str),
+    #[error("invalid entry tags: {0}")]
+    InvalidTags(#[from] transitus_core::model::TagError),
     #[error("the vault has no {0} key slot")]
     SlotMissing(Slot),
     #[error("the vault already has a {0} key slot")]

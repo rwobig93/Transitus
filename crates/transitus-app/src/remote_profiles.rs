@@ -16,6 +16,7 @@ use transitus_core::tab_title::TabTitle;
 
 use crate::credential_origin::{InheritedCredentialPolicy, InheritedLogin, Transport};
 use crate::session::spec::{ResolvingLookup, SavedSession};
+use crate::session_lock::VaultSlot;
 use crate::vnc::connect::SecurityChoice;
 
 /// What a profile change reaches in an open RDP or VNC tab ([`ProfileInputs::look`]).
@@ -28,25 +29,37 @@ pub struct RemoteLook {
     pub tab_title: TabTitle,
 }
 
-/// Reads the protocol profiles RDP and VNC connects resolve over. Holds nothing:
-/// [`load`](Self::load) reads the profiles anew, so an edit applies to the next connect. The
-/// policy baseline carries only the terminal logging default, which RDP and VNC do not use.
+/// Reads the protocol profiles RDP and VNC connects resolve over, with the tagged credentials of
+/// the vault in `vault`. Holds no profile: [`load`](Self::load) reads the profiles and the
+/// vault's tags anew, so an edit applies to the next connect. The policy baseline carries only
+/// the terminal logging default, which RDP and VNC do not use.
 #[derive(Clone, Debug, Default)]
-pub struct ProfileInputs;
+pub struct ProfileInputs {
+    vault: VaultSlot,
+}
 
 impl ProfileInputs {
+    /// Inputs whose sessions resolve an unset credential by their tags over `vault`.
+    pub fn with_vault(vault: VaultSlot) -> Self {
+        Self { vault }
+    }
+
     /// The profiles under `dir` as they are now; the built-ins alone without a data directory.
     pub fn load(&self, dir: Option<&Path>) -> ProtocolProfileSet {
         match dir {
             Some(dir) => ProtocolProfileSet::load(dir, &PolicyBaseline::default()),
             None => ProtocolProfileSet::new(&PolicyBaseline::default()),
         }
+        .with_tag_credentials(self.vault.tag_credentials())
     }
 
     /// Whether connecting RDP or VNC `session` over `profiles` reads a stored credential, its own
     /// or a profile's. A credential a VNC connect inherits but must withhold (it cannot check the
     /// server and the profile does not allow cleartext) is never read.
     pub fn reads_credential(&self, profiles: &ProtocolProfileSet, session: &Session) -> bool {
+        if profiles.waits_for_tag_credentials(session) {
+            return true;
+        }
         let effective = profiles.materialise(session);
         if effective.protocol.credential().is_none() {
             return false;

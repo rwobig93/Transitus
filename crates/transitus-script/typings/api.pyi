@@ -2314,6 +2314,13 @@ class ValueSourceDefaultProfile(TypedDict):
 	name: str
 	source: Literal["default_profile"]
 
+class ValueSourceTagCredential(TypedDict):
+	"""The vault entry the session's tag `tag` applies to its unset credential, by id only."""
+
+	id: VaultId
+	source: Literal["tag_credential"]
+	tag: str
+
 class ValueSourcePolicy(TypedDict):
 	"""A value the administrator policy supplies."""
 
@@ -2325,7 +2332,7 @@ class ValueSourceBuiltIn(TypedDict):
 	source: Literal["built_in"]
 
 # Where one resolved value came from, naming the profile for the two profile layers.
-ValueSource: TypeAlias = ValueSourceSession | ValueSourceProfile | ValueSourceTagProfile | ValueSourceDefaultProfile | ValueSourcePolicy | ValueSourceBuiltIn
+ValueSource: TypeAlias = ValueSourceSession | ValueSourceProfile | ValueSourceTagProfile | ValueSourceDefaultProfile | ValueSourceTagCredential | ValueSourcePolicy | ValueSourceBuiltIn
 
 # Id of a vault entry; never the secret itself.
 VaultId: TypeAlias = str

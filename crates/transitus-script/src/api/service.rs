@@ -344,7 +344,10 @@ impl Api {
             }
             Request::ListSessions(p) => to_json(self.store.sessions(p.folder)?),
             Request::GetSession(p) => to_json(self.store.session(p.id)?),
-            Request::GetEffectiveSession(p) => to_json(self.store.effective_session(p.id)?),
+            Request::GetEffectiveSession(p) => {
+                let tagged = host.vault_tag_credentials().await?;
+                to_json(self.store.effective_session(p.id, tagged)?)
+            }
             Request::CreateSession(p) => to_json(self.store.create_session(p)?),
             Request::UpdateSession(p) => {
                 to_json(self.store.update_session(p.session, origin.attended())?)

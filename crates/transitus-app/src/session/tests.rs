@@ -70,6 +70,7 @@ mod saved_reread;
 mod scrollback_cap;
 mod ssh_options;
 mod tab_title;
+mod tag_credentials;
 
 const SERIAL_PORT: &str = "COM-TEST";
 

@@ -242,6 +242,7 @@ impl SessionMapper {
                     kind: EntryKind::KeyFileRef(PathBuf::from(path)),
                     label: EntryLabel::lossy(&format!("PuTTY key {name}")),
                     username: None,
+                    tags: Vec::new(),
                 });
                 Ok(id)
             })

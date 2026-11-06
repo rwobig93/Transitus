@@ -392,6 +392,7 @@ impl<'a> CredentialFields<'a> {
             kind,
             label: None,
             username: None,
+            tags: Vec::new(),
         })
     }
 }

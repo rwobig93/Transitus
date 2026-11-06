@@ -14,14 +14,14 @@ use std::path::Path;
 use crate::model::{
     AlgorithmChoice, CleartextOverrides, CleartextSettings, CleartextSources,
     ConnectAttemptsOverrides, ConnectAttemptsSettings, ConnectAttemptsSources,
-    ConnectThroughOverrides, ConnectThroughSettings, ConnectThroughSources, EndpointOverrides,
-    EndpointSettings, EndpointSources, FtpOverrides, FtpProtocolProfile, FtpSettings, FtpSources,
-    InheritUnit, KeepaliveOverrides, KeepaliveSettings, KeepaliveSources,
-    LocalShellProtocolProfile, LoginOverrides, LoginSettings, LoginSources, ProfileProtocol,
-    ProtocolConfig, ProtocolProfileId, ProxyChoice, RdpOverrides, RdpProtocolProfile, RdpSettings,
-    RdpSources, RemoteDesktopUiOverrides, RemoteDesktopUiSettings, RemoteDesktopUiSources,
-    ScpProtocolProfile, SerialLineOverrides, SerialLineSettings, SerialLineSources,
-    SerialProtocolProfile, Session, SessionLogging, SftpProtocolProfile, Source,
+    ConnectThroughOverrides, ConnectThroughSettings, ConnectThroughSources, CredentialChoice,
+    CredentialRef, EndpointOverrides, EndpointSettings, EndpointSources, FtpOverrides,
+    FtpProtocolProfile, FtpSettings, FtpSources, InheritUnit, KeepaliveOverrides,
+    KeepaliveSettings, KeepaliveSources, LocalShellProtocolProfile, LoginOverrides, LoginSettings,
+    LoginSources, ProfileProtocol, ProtocolConfig, ProtocolProfileId, ProxyChoice, RdpOverrides,
+    RdpProtocolProfile, RdpSettings, RdpSources, RemoteDesktopUiOverrides, RemoteDesktopUiSettings,
+    RemoteDesktopUiSources, ScpProtocolProfile, SerialLineOverrides, SerialLineSettings,
+    SerialLineSources, SerialProtocolProfile, Session, SessionLogging, SftpProtocolProfile, Source,
     SshConnectionOverrides, SshConnectionSettings, SshConnectionSources, SshExtrasOverrides,
     SshExtrasSettings, SshExtrasSources, SshProtocolProfile, TabTitleOverrides, TabTitleSettings,
     TabTitleSources, TelnetOverrides, TelnetProtocolProfile, TelnetSettings, TelnetSources,
@@ -30,7 +30,8 @@ use crate::model::{
 };
 use crate::profiles::defaults::DefaultFor;
 use crate::profiles::protocol::{
-    ProtocolDefaults, ProtocolDefaultsStore, ProtocolKind, TagCandidate, TagMatcher, TagPick,
+    ProtocolDefaults, ProtocolDefaultsStore, ProtocolKind, TagCandidate, TagCredentialPick,
+    TagCredentials, TagMatcher, TagPick,
 };
 use crate::settings::{EffectiveSettings, LockedFields, ProvidedProfiles};
 use crate::storage::TypedStore;
@@ -621,6 +622,13 @@ pub enum ResolveNotice {
         chosen: String,
         passed_over: Vec<String>,
     },
+    /// Several vault credentials carry one of the session's tags: `chosen`, the first by
+    /// label, signs in through `tag`, the entries in `passed_over` do not.
+    SeveralTagCredentials {
+        tag: String,
+        chosen: CredentialRef,
+        passed_over: Vec<CredentialRef>,
+    },
 }
 
 /// Where an effective value came from, naming the profile for the profile layers.
@@ -641,6 +649,11 @@ pub enum FieldSource {
         id: ProtocolProfileId,
         name: String,
     },
+    /// The vault credential the session's tag `tag` applies.
+    TagCredential {
+        id: CredentialRef,
+        tag: String,
+    },
     Policy,
     BuiltIn,
 }
@@ -656,6 +669,12 @@ pub struct Effective<'a> {
     pub device: Option<&'a str>,
     pub parent: Parent,
     pub notices: Vec<ResolveNotice>,
+    /// The vault credential one of the session's tags gave its unset credential; `None` when
+    /// the session, its profile or nothing decides the credential.
+    pub tag_credential: Option<TagCredentialPick>,
+    /// The session has tags and sets no credential, but the vault's tags are not known yet
+    /// ([`TagCredentials::unknown`]): once they are, a tag credential may decide it.
+    pub tag_credentials_unknown: bool,
     pub endpoint: Option<Resolved<EndpointSettings, EndpointSources>>,
     pub connect: Option<Resolved<ConnectAttemptsSettings, ConnectAttemptsSources>>,
     pub ssh: Option<Resolved<SshConnectionSettings, SshConnectionSources>>,
@@ -680,6 +699,14 @@ impl Effective<'_> {
         match (source, &self.parent) {
             (Source::Session, _) => FieldSource::Session,
             (Source::Policy, _) => FieldSource::Policy,
+            (Source::TagCredential, _) => {
+                self.tag_credential
+                    .as_ref()
+                    .map_or(FieldSource::BuiltIn, |pick| FieldSource::TagCredential {
+                        id: pick.id,
+                        tag: pick.tag.clone(),
+                    })
+            }
             (Source::BuiltIn, _) | (_, Parent::None) => FieldSource::BuiltIn,
             (_, Parent::Configured { id, name }) => FieldSource::Profile {
                 id: *id,
@@ -750,6 +777,9 @@ pub struct ProtocolProfileSet {
     profiles: HashMap<ProtocolProfileId, ProfileLayer>,
     defaults: ProtocolDefaults,
     policy: Layer,
+    /// The tagged vault credentials a session's unset credential resolves to by its tags,
+    /// ahead of any profile's credential.
+    tag_credentials: TagCredentials,
 }
 
 impl ProtocolProfileSet {
@@ -766,6 +796,7 @@ impl ProtocolProfileSet {
             profiles: builtins(),
             defaults: ProtocolDefaults::default(),
             policy: policy.layer(),
+            tag_credentials: TagCredentials::none(),
         };
         set.provide(provided);
         set
@@ -804,6 +835,30 @@ impl ProtocolProfileSet {
             policy: policy.layer(),
             ..self
         }
+    }
+
+    /// This set resolving sessions' unset credentials by their tags over `credentials` (none
+    /// until given).
+    #[must_use]
+    pub fn with_tag_credentials(self, credentials: TagCredentials) -> Self {
+        Self {
+            tag_credentials: credentials,
+            ..self
+        }
+    }
+
+    pub fn tag_credentials(&self) -> &TagCredentials {
+        &self.tag_credentials
+    }
+
+    /// Whether `session` waits for the vault's tags: it has tags and sets no credential of its
+    /// own while the tags are [`TagCredentials::unknown`], so unlocking the vault may give it a
+    /// credential. A local shell signs in as nobody and never waits.
+    pub fn waits_for_tag_credentials(&self, session: &Session) -> bool {
+        !self.tag_credentials.is_known()
+            && !session.tags.is_empty()
+            && ProfileProtocol::of(&session.protocol) != ProfileProtocol::LocalShell
+            && session.protocol.login_overrides().credential.is_none()
     }
 
     /// The profile `id`, stored or built in.
@@ -849,18 +904,46 @@ impl ProtocolProfileSet {
             other => (other.endpoint().map(|(host, _)| host), None),
         };
         let own = Layer::of(session);
-        Effective {
+        let tagged = (protocol != ProfileProtocol::LocalShell)
+            .then(|| self.tag_credentials.pick(&session.tags))
+            .flatten();
+        let tag_layer = tagged.as_ref().map(|pick| Layer {
+            login: LoginOverrides {
+                credential: Some(CredentialChoice::Use(pick.item.id)),
+                ..LoginOverrides::default()
+            },
+            ..Layer::default()
+        });
+        let mut effective = Effective {
             host,
             device,
-            notices,
-            ..self.fold(protocol, Some(&own), parent.as_ref())
+            tag_credentials_unknown: self.waits_for_tag_credentials(session),
+            ..self.fold(protocol, Some(&own), tag_layer.as_ref(), parent.as_ref())
+        };
+        if let Some(pick) = tagged
+            && effective.login.sources.credential == Source::TagCredential
+        {
+            if !pick.passed_over.is_empty() {
+                notices.push(ResolveNotice::SeveralTagCredentials {
+                    tag: pick.tag.clone(),
+                    chosen: pick.item.id,
+                    passed_over: pick.passed_over.iter().map(|other| other.id).collect(),
+                });
+            }
+            effective.tag_credential = Some(TagCredentialPick {
+                id: pick.item.id,
+                label: pick.item.label.clone(),
+                tag: pick.tag,
+            });
         }
+        effective.notices = notices;
+        effective
     }
 
     /// The effective settings of a session of `protocol` that sets nothing itself (quick
     /// connect, a new session): the protocol default profile over the lower layers.
     pub fn resolve_new(&self, protocol: ProfileProtocol) -> Effective<'static> {
-        self.fold(protocol, None, self.default_parent(protocol).as_ref())
+        self.fold(protocol, None, None, self.default_parent(protocol).as_ref())
     }
 
     /// `session` with every unit its protocol uses set to its effective value, so the stored-or-
@@ -912,7 +995,10 @@ impl ProtocolProfileSet {
             notices.push(ResolveNotice::SeveralTagProfiles {
                 tag: tag.clone(),
                 chosen: profile.name.clone(),
-                passed_over: passed_over.into_iter().flatten().collect(),
+                passed_over: passed_over
+                    .into_iter()
+                    .map(|other| other.name.clone())
+                    .collect(),
             });
         }
         Some(ParentPick {
@@ -941,14 +1027,19 @@ impl ProtocolProfileSet {
         )
     }
 
+    /// Folds the layers: the session's `own`, the credential its tags pick (`tag_credential`,
+    /// which sets the credential alone), its `parent` profile and the policy over the built-in
+    /// baseline.
     fn fold(
         &self,
         protocol: ProfileProtocol,
         own: Option<&Layer>,
+        tag_credential: Option<&Layer>,
         parent: Option<&ParentPick<'_>>,
     ) -> Effective<'static> {
         let mut layers: Vec<(Source, &Layer)> =
             own.map(|own| (Source::Session, own)).into_iter().collect();
+        layers.extend(tag_credential.map(|layer| (Source::TagCredential, layer)));
         layers.extend(parent.map(|pick| (pick.source, &pick.profile.layer)));
         layers.push((Source::Policy, &self.policy));
         let stack = Stack { layers };
@@ -982,6 +1073,8 @@ impl ProtocolProfileSet {
             device: None,
             parent: Parent::of(parent),
             notices: Vec::new(),
+            tag_credential: None,
+            tag_credentials_unknown: false,
             endpoint: uses
                 .endpoint
                 .then(|| stack.fold(|l| &l.endpoint, EndpointOverrides::fold, &endpoint_baseline)),

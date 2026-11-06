@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use transitus_core::model::CredentialRef;
+use transitus_core::profiles::protocol::TagCredentials;
 use transitus_core::storage::{
     AtomicWriter, FileLock, LoadError, Loaded, SingletonStore, StoreError, TypedStore, Versioned,
 };
@@ -11,11 +12,11 @@ use uuid::Uuid;
 
 use crate::dek::{self, Dek, DekRing, WrappedDek};
 use crate::entry::{
-    EntryCipher, EntryRecord, EntrySummary, LabelMatch, VaultEntry, XChaChaEntryCipher,
+    EntryCipher, EntryRecord, EntrySummary, EntryTags, LabelMatch, VaultEntry, XChaChaEntryCipher,
 };
 use crate::error::{Result, VaultError};
 use crate::kek::{KekProvider, Slot};
-use crate::label_cache::LabelCache;
+use crate::label_cache::{LabelCache, Listed};
 use crate::rotate::PendingRotation;
 use crate::script_secret::ScriptSecretRecord;
 
@@ -335,9 +336,9 @@ impl Vault {
         Ok(())
     }
 
-    /// Fills the label map from the entry files, decrypting label blobs only.
+    /// Fills the label map from the entry files, decrypting label and tag blobs only.
     fn read_labels(&self) {
-        match self.list_labels() {
+        match self.list_metadata() {
             Ok(listing) => self.labels.replace(listing),
             Err(err) => {
                 tracing::warn!(vault_id = %self.id, error = %err, "vault labels could not be read");
@@ -405,7 +406,8 @@ impl Vault {
         self.check_keys(&self.reload()?)?;
         let record = self.cipher.encrypt(keys.write_key(), entry)?;
         self.entries.save(&record)?;
-        self.labels.set(entry.id, entry.label.clone());
+        self.labels
+            .set(entry.id, entry.label.clone(), entry.tags.clone());
         Ok(())
     }
 
@@ -438,10 +440,52 @@ impl Vault {
     /// [`LabelOutcome::Unavailable`](crate::LabelOutcome::Unavailable) for every label.
     pub fn find_labels(&self, labels: &[String]) -> Result<Vec<LabelMatch>> {
         if self.is_unlocked() {
-            self.labels.refresh(self.list_labels()?);
+            self.labels.refresh(self.list_metadata()?);
         }
         let listed: HashSet<_> = self.list_entries()?.into_iter().collect();
         Ok(self.labels.matches(labels, &listed))
+    }
+
+    /// The entries that carry tags, with their labels, for the sessions whose tags pick a
+    /// credential; no secret is decrypted. Read like [`Vault::find_labels`]: from the entry files
+    /// while unlocked, from the memory of the last unlock and this process's writes while
+    /// locked, and [`TagCredentials::unknown`] while the vault was never unlocked in this
+    /// process.
+    pub fn tag_credentials(&self) -> Result<TagCredentials> {
+        if self.is_unlocked() {
+            self.labels.refresh(self.list_metadata()?);
+        }
+        let listed: HashSet<_> = self.list_entries()?.into_iter().collect();
+        Ok(self
+            .labels
+            .tagged(&listed)
+            .map_or_else(TagCredentials::unknown, TagCredentials::known))
+    }
+
+    /// Every entry's label and tags, decrypting those blobs only; `None` for one that cannot
+    /// be read.
+    fn list_metadata(&self) -> Result<Vec<Listed>> {
+        let keys = self.unlocked()?;
+        let deks = keys.read_keys();
+        Ok(self
+            .listed_records()?
+            .into_iter()
+            .map(|(id, record)| match record {
+                None => Listed {
+                    id,
+                    label: None,
+                    tags: None,
+                },
+                Some(record) => Listed {
+                    id,
+                    label: self
+                        .cipher
+                        .decrypt_label_with_any(&deks, &record)
+                        .unwrap_or(None),
+                    tags: self.cipher.decrypt_tags_with_any(&deks, &record).ok(),
+                },
+            })
+            .collect())
     }
 
     /// Every entry id with its label, decrypting the label blobs only - no secret is
@@ -479,6 +523,7 @@ impl Vault {
                     id,
                     label: None,
                     username: None,
+                    tags: Vec::new(),
                 },
                 Some(record) => EntrySummary {
                     id,
@@ -490,6 +535,10 @@ impl Vault {
                         .cipher
                         .decrypt_username_with_any(&deks, &record)
                         .unwrap_or(None),
+                    tags: self
+                        .cipher
+                        .decrypt_tags_with_any(&deks, &record)
+                        .unwrap_or_default(),
                 },
             })
             .collect())
@@ -579,6 +628,32 @@ impl Vault {
         })
     }
 
+    /// [`Vault::set_label`] for the tags blob; an empty list removes it. The tags follow
+    /// [`EntryTags::parse`]. A record with tags is written at schema 2, one without at 1.
+    pub fn set_tags(&mut self, id: CredentialRef, tags: &[String]) -> Result<()> {
+        let tags = EntryTags::parse(tags)?;
+        self.reseal(id, |cipher, dek, record| {
+            cipher.encrypt_tags(dek, record, &tags)
+        })
+    }
+
+    /// [`Vault::set_details`] and [`Vault::set_tags`] in one entry write, so all change or
+    /// none does.
+    pub fn set_details_and_tags(
+        &mut self,
+        id: CredentialRef,
+        label: Option<&str>,
+        username: Option<&str>,
+        tags: &[String],
+    ) -> Result<()> {
+        let tags = EntryTags::parse(tags)?;
+        self.reseal(id, |cipher, dek, record| {
+            let relabelled = cipher.encrypt_label(dek, record, label)?;
+            let renamed = cipher.encrypt_username(dek, &relabelled, username)?;
+            cipher.encrypt_tags(dek, &renamed, &tags)
+        })
+    }
+
     /// Re-seals metadata blobs of a stored entry under the guards [`Vault::set_label`]
     /// documents; `change` must leave the secret blob as it is.
     fn reseal(
@@ -607,7 +682,11 @@ impl Vault {
             .cipher
             .decrypt_label(keys.current(), &resealed)
             .unwrap_or(None);
-        self.labels.set(id, label);
+        let tags = self
+            .cipher
+            .decrypt_tags(keys.current(), &resealed)
+            .unwrap_or_default();
+        self.labels.set(id, label, tags);
         Ok(())
     }
 

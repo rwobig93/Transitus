@@ -73,7 +73,7 @@ use transitus_core::model::{
     PortForwardSpec, ProfileProtocol, SessionId, SessionLogging, TerminalGroupSettings,
     TerminalSettings, X11Mode,
 };
-use transitus_core::profiles::ProtocolProfileSet;
+use transitus_core::profiles::{PolicyBaseline, ProtocolProfileSet};
 use transitus_core::settings::{EffectiveSettings, LockedFields, SshHostKeySettings, Tightened};
 use transitus_core::tab_title::TabTitle;
 use transitus_local::ShellExit;
@@ -155,12 +155,14 @@ pub enum Message {
         port: u16,
         result: Result<String, String>,
     },
-    /// The vault unlock asked for before reading the username of `spec`'s credential was
-    /// answered (unlocked or not: the vault is read again); the connect goes on without asking
-    /// again.
+    /// The vault unlock asked for before reading the username of `spec`'s credential, or before
+    /// learning which credential the session's tags give (`respec`: the saved session is read
+    /// again), was answered (unlocked or not: the vault is read again); the connect goes on
+    /// without asking again.
     CredentialUnlocked {
         spec: Box<ConnectSpec>,
         tab: Option<TabId>,
+        respec: bool,
     },
 }
 
@@ -941,6 +943,23 @@ impl Sessions {
         locked: &LockedFields,
     ) -> ProtocolProfileSet {
         spec::protocol_profiles(self.data_dir.as_deref(), effective, locked)
+            .with_tag_credentials(self.vault.tag_credentials())
+    }
+
+    /// Whether the saved session of `spec` may sign in with a vault credential one of its tags
+    /// applies, which the vault cannot say before its first unlock: the connect asks to unlock
+    /// it once first (unless the connect is unattended or nobody can answer).
+    fn waits_for_tag_credentials(&self, spec: &ConnectSpec) -> bool {
+        let (SessionKey::Saved(id), Some(dir)) = (&spec.key, self.data_dir.as_deref()) else {
+            return false;
+        };
+        // The profiles play no part in the answer, so the built-ins stand in for them.
+        SavedSession::read(dir, *id).is_ok_and(|saved| {
+            !saved.session.tags.is_empty()
+                && ProtocolProfileSet::new(&PolicyBaseline::default())
+                    .with_tag_credentials(self.vault.tag_credentials())
+                    .waits_for_tag_credentials(&saved.session)
+        })
     }
 
     fn quick_spec(
@@ -1011,16 +1030,16 @@ impl Sessions {
         let spec = spec
             .with_forward_policy(forward_policy::forward_policy(effective))
             .with_forwarding_gate(&effective.ssh_forwarding_gate);
+        if !asked_unlock
+            && !spec.unattended
+            && let Some(hub) = self.unlock.clone()
+            && self.waits_for_tag_credentials(&spec)
+        {
+            return Self::ask_unlock(spec, tab, hub, true);
+        }
         let spec = match self.resolve_username(spec, asked_unlock) {
             Resolution::Ready(spec) => spec,
-            Resolution::AskUnlock(spec, hub) => {
-                return Effects::task(Task::perform(async move { hub.ask().await }, move |_| {
-                    Message::CredentialUnlocked {
-                        spec: Box::new(spec),
-                        tab,
-                    }
-                }));
-            }
+            Resolution::AskUnlock(spec, hub) => return Self::ask_unlock(spec, tab, hub, false),
             Resolution::Prompt(spec) => {
                 let outcome = self.prompts.ask_username(spec, default_username(), tab);
                 return self.focus(outcome);
@@ -1034,6 +1053,19 @@ impl Sessions {
             Some(tab) if windows.find_tab(tab).is_some() => self.attach(tab, spec, windows),
             _ => self.open(spec, windows),
         }
+    }
+
+    /// Asks `hub` to unlock the vault, then connects `spec` again without asking twice;
+    /// `respec` builds the spec anew from the store first, since the vault's tags may change
+    /// which credential it signs in with.
+    fn ask_unlock(spec: ConnectSpec, tab: Option<TabId>, hub: UnlockHub, respec: bool) -> Effects {
+        Effects::task(Task::perform(async move { hub.ask().await }, move |_| {
+            Message::CredentialUnlocked {
+                spec: Box::new(spec),
+                tab,
+                respec,
+            }
+        }))
     }
 
     /// Finds the username `spec` connects with, in the order of the `spec` module docs: the
@@ -1713,8 +1745,17 @@ impl Sessions {
             // The panel and the details popup live in the app, which handles both before they
             // reach the registry (see `sftp`).
             Message::Bar(_, BarAction::Sftp | BarAction::Details) => Effects::none(),
-            Message::CredentialUnlocked { spec, tab } => {
-                self.connect_resolving(*spec, tab, true, effective, locked, windows)
+            Message::CredentialUnlocked { spec, tab, respec } => {
+                let spec = match (respec, &spec.key) {
+                    (true, SessionKey::Saved(id)) => {
+                        match self.saved_spec(*id, effective, locked) {
+                            Ok(fresh) => fresh,
+                            Err(error) => return self.refuse(&error),
+                        }
+                    }
+                    _ => *spec,
+                };
+                self.connect_resolving(spec, tab, true, effective, locked, windows)
             }
             Message::OverrideDone { host, port, result } => {
                 let ok = result.is_ok();

@@ -3006,6 +3006,19 @@ pub fn editor_source_tag_profile(tag: &str, profile: &str) -> String {
     format!("tag {tag}, profile {profile}")
 }
 
+/// The source of a credential the session signs in with because it has tag `tag`.
+pub fn editor_source_tag(tag: &str) -> String {
+    format!("tag {tag}")
+}
+
+/// The notice of a session whose tag `tag` several vault credentials carry: `chosen` applies.
+pub fn editor_several_tag_credentials(tag: &str, chosen: &str, passed_over: &[String]) -> String {
+    format!(
+        "Several credentials carry the tag {tag}: {chosen} is used, the first by name, and not {}",
+        passed_over.join(", ")
+    )
+}
+
 /// The note of a session that names no protocol profile while its tag `tag` applies `profile`.
 pub fn editor_tag_applies_profile(tag: &str, profile: &str) -> String {
     format!("The tag {tag} applies the profile {profile}")
@@ -3027,6 +3040,7 @@ pub fn editor_inherited_source(source: &transitus_core::profiles::protocol::Fiel
         FieldSource::Session => EDITOR_SOURCE_SESSION.to_owned(),
         FieldSource::Profile { name, .. } => name.clone(),
         FieldSource::TagProfile { name, tag, .. } => editor_source_tag_profile(tag, name),
+        FieldSource::TagCredential { tag, .. } => editor_source_tag(tag),
         FieldSource::DefaultProfile { name, .. } => editor_protocol_profile_default_named(name),
         FieldSource::Policy => EDITOR_SOURCE_POLICY.to_owned(),
         FieldSource::BuiltIn => EDITOR_SOURCE_BUILTIN.to_owned(),
@@ -6812,6 +6826,10 @@ pub const VAULT_ENTRY_KIND: &str = "Kind";
 pub const VAULT_ENTRY_PASSWORD: &str = "Password";
 pub const VAULT_ENTRY_NEW_PASSWORD: &str = "New password";
 pub const VAULT_ENTRY_KEEP_PASSWORD: &str = "Leave it empty to keep the stored password";
+pub const VAULT_ENTRY_PAGE_DETAILS: &str = "Details";
+pub const VAULT_ENTRY_TAGS_NOTE: &str = "A session that has one of these tags and no credential of \
+     its own signs in with this credential, ahead of a credential its protocol profile gives. Tags \
+     match exactly: Core does not match core";
 pub const VAULT_ENTRY_PRIVATE_KEY: &str = "Private key";
 pub const VAULT_ENTRY_PASTE_KEY: &str = "Paste from clipboard";
 pub const VAULT_ENTRY_PASTE_KEY_HINT: &str =
@@ -6864,6 +6882,14 @@ pub fn vault_change_failed(err: &transitus_vault::VaultError) -> String {
     format!("Nothing was changed: {err}")
 }
 
+/// The saved sessions that sign in with an entry because of one of their tags.
+pub fn vault_use_tagged_sessions(count: usize) -> String {
+    match count {
+        1 => "1 saved session through a tag".to_owned(),
+        count => format!("{count} saved sessions through a tag"),
+    }
+}
+
 pub fn vault_use_sessions(count: usize) -> String {
     match count {
         1 => "1 saved session".to_owned(),
@@ -6907,6 +6933,7 @@ pub fn vault_use_protocol_profiles(names: &[String]) -> String {
 pub const VAULT_USE_PROFILES_UNCHECKED: &str = "protocol profiles";
 pub const VAULT_USE_DEFAULT_PROXY: &str = "the default proxy";
 pub const VAULT_USE_SESSIONS_UNCHECKED: &str = "saved sessions";
+pub const VAULT_USE_TAGGED_SESSIONS_UNCHECKED: &str = "saved sessions that sign in by tag";
 pub const VAULT_USE_DEFAULT_PROXY_UNCHECKED: &str = "the default proxy";
 pub const VAULT_USE_POLICY_PROXY: &str = "the administrator's proxy";
 pub const VAULT_USE_POLICY_PROXY_UNCHECKED: &str = "the administrator's proxy";

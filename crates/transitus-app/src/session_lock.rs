@@ -71,7 +71,7 @@ use iced::{Element, Subscription, Task, event, keyboard, mouse, time, touch, win
 use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
 use transitus_core::model::{CredentialRef, ProtocolConfig, Session, SessionId};
-use transitus_core::profiles::{PolicyBaseline, ProtocolProfileSet};
+use transitus_core::profiles::protocol::{TagCredentials, TaggedCredential};
 use transitus_core::storage::TypedStore;
 use transitus_script::host::ScriptIdentities;
 use transitus_vault::{KeyringKek, MasterPasswordKek, VAULT_FILE, Vault};
@@ -177,6 +177,9 @@ pub struct CredentialName {
     pub id: CredentialRef,
     label: Option<String>,
     username: Option<String>,
+    /// The session tags the entry is applied by; also known while the vault is locked again
+    /// after an unlock, from the vault's memory of it.
+    tags: Vec<String>,
 }
 
 impl fmt::Debug for CredentialName {
@@ -193,6 +196,7 @@ impl CredentialName {
             id,
             label: Self::cleaned(label),
             username: None,
+            tags: Vec::new(),
         }
     }
 
@@ -201,24 +205,57 @@ impl CredentialName {
         self
     }
 
-    /// Every entry of `vault`, sorted for display: with its label and username while the vault
-    /// is unlocked (decrypting those only, never a secret), the id alone while it is locked.
+    pub fn with_tags(mut self, tags: Vec<String>) -> Self {
+        self.tags = tags;
+        self
+    }
+
+    /// Every entry of `vault`, sorted for display: with its label, username and tags while the
+    /// vault is unlocked (decrypting those only, never a secret), the id and the tags the vault
+    /// remembers from its last unlock while it is locked.
     pub fn list(vault: &Vault) -> transitus_vault::Result<Vec<Self>> {
         let mut names: Vec<Self> = if vault.is_unlocked() {
             vault
                 .list_summaries()?
                 .into_iter()
-                .map(|summary| Self::new(summary.id, summary.label).with_username(summary.username))
+                .map(|summary| {
+                    Self::new(summary.id, summary.label)
+                        .with_username(summary.username)
+                        .with_tags(summary.tags)
+                })
                 .collect()
         } else {
+            let tagged = vault.tag_credentials()?;
             vault
                 .list_entries()?
                 .into_iter()
-                .map(|id| Self::new(id, None))
+                .map(|id| {
+                    let tags = tagged
+                        .iter()
+                        .find(|credential| credential.id == id)
+                        .map(|credential| credential.tags.clone())
+                        .unwrap_or_default();
+                    Self::new(id, None).with_tags(tags)
+                })
                 .collect()
         };
         names.sort_by_cached_key(|name| name.display().to_lowercase());
         Ok(names)
+    }
+
+    /// The tagged entries of `names`, as the session editor resolves a draft's unset credential
+    /// by its tags. Labels are what the names show.
+    pub fn tag_credentials(names: &[Self]) -> TagCredentials {
+        TagCredentials::known(
+            names
+                .iter()
+                .map(|name| TaggedCredential {
+                    id: name.id,
+                    label: name.label.clone(),
+                    tags: name.tags.clone(),
+                })
+                .collect(),
+        )
     }
 
     pub fn label(&self) -> Option<&str> {
@@ -983,7 +1020,9 @@ impl SessionLock {
         }
         let data_dir = data_dir?;
         let store = TypedStore::<Session>::open(data_dir, STORE_BACKUPS).ok()?;
-        // Read only when a session needs it: the credential may come from its protocol profile.
+        // Read only when a session needs it: the credential may come from its protocol profile,
+        // or from a tagged vault entry the locked vault cannot name before its first unlock.
+        let inputs = ProfileInputs::with_vault(self.vault.clone());
         let profiles = OnceCell::new();
         let waits = ids.into_iter().any(|id| {
             store.load(id).is_ok_and(|loaded| {
@@ -991,10 +1030,8 @@ impl SessionLock {
                 matches!(
                     session.protocol,
                     ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_)
-                ) && ProfileInputs.reads_credential(
-                    profiles.get_or_init(|| {
-                        ProtocolProfileSet::load(data_dir, &PolicyBaseline::default())
-                    }),
+                ) && inputs.reads_credential(
+                    profiles.get_or_init(|| inputs.load(Some(data_dir))),
                     &session,
                 )
             })

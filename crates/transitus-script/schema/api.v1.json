@@ -7638,6 +7638,27 @@
           "type": "object"
         },
         {
+          "description": "The vault entry the session's tag `tag` applies to its unset credential, by id only.",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/VaultId"
+            },
+            "source": {
+              "const": "tag_credential",
+              "type": "string"
+            },
+            "tag": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "source",
+            "id",
+            "tag"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A value the administrator policy supplies.",
           "properties": {
             "source": {

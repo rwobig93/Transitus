@@ -118,6 +118,7 @@ fn answer_unlock(h: &mut Harness, spec: ConnectSpec) {
         Message::CredentialUnlocked {
             spec: Box::new(spec),
             tab: None,
+            respec: false,
         },
         &h.effective,
         &h.locked,

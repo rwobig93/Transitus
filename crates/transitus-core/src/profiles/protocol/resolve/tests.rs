@@ -1838,3 +1838,164 @@ fn stored_profile_tags_reach_the_resolver() {
         (Unit::Port.value(Ssh, 4), Source::TagProfile)
     );
 }
+
+fn tagged_credential(
+    n: u8,
+    label: &str,
+    tags: &[&str],
+) -> crate::profiles::protocol::TaggedCredential {
+    crate::profiles::protocol::TaggedCredential {
+        id: CredentialRef(id(n)),
+        label: Some(label.to_owned()),
+        tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+    }
+}
+
+/// A set whose SSH default profile sets credential 90, with the tagged vault `credentials`.
+fn set_with_credentials(
+    credentials: Vec<crate::profiles::protocol::TaggedCredential>,
+) -> ProtocolProfileSet {
+    let mut layer = Layer::default();
+    layer.login.credential = Some(CredentialChoice::Use(CredentialRef(id(90))));
+    let mut set = set_without_profiles();
+    let default = profile_of(Ssh, "Default", &layer);
+    set.set_default(Ssh, Some(default.id()));
+    set.insert(default);
+    set.with_tag_credentials(crate::profiles::protocol::TagCredentials::known(
+        credentials,
+    ))
+}
+
+fn credential_of(effective: &Effective<'_>) -> (CredentialChoice, Source) {
+    (
+        effective.login.settings.credential,
+        effective.login.sources.credential,
+    )
+}
+
+#[test]
+fn a_tag_credential_wins_over_the_profile_credential_and_names_its_tag() {
+    let set = set_with_credentials(vec![tagged_credential(1, "lab key", &["lab"])]);
+    let session = tagged_session(&["lab"]);
+
+    let effective = set.resolve(&session);
+
+    let lab = CredentialRef(id(1));
+    assert_eq!(
+        credential_of(&effective),
+        (CredentialChoice::Use(lab), Source::TagCredential)
+    );
+    assert_eq!(
+        effective.source(Source::TagCredential),
+        FieldSource::TagCredential {
+            id: lab,
+            tag: "lab".into()
+        }
+    );
+    assert_eq!(
+        effective.tag_credential.as_ref().map(|pick| pick.id),
+        Some(lab)
+    );
+    assert!(!effective.tag_credentials_unknown);
+    assert_eq!(set.materialise(&session).protocol.credential(), Some(lab));
+}
+
+#[test]
+fn a_session_credential_or_an_explicit_none_is_never_replaced_by_a_tag() {
+    let set = set_with_credentials(vec![tagged_credential(1, "lab key", &["lab"])]);
+    let own = CredentialRef(id(2));
+    for choice in [CredentialChoice::Use(own), CredentialChoice::None] {
+        let mut session = tagged_session(&["lab"]);
+        *session.protocol.credential_mut().expect("credential") = Some(choice);
+
+        let effective = set.resolve(&session);
+
+        assert_eq!(credential_of(&effective), (choice, Source::Session));
+        assert_eq!(effective.tag_credential, None);
+        assert_eq!(effective.source(Source::Session), FieldSource::Session);
+    }
+}
+
+#[test]
+fn without_a_matching_tag_the_profile_credential_applies() {
+    let set = set_with_credentials(vec![tagged_credential(1, "core key", &["core"])]);
+    for tags in [&["Core"][..], &["lab"], &[]] {
+        let session = tagged_session(tags);
+        let effective = set.resolve(&session);
+        assert_eq!(
+            credential_of(&effective),
+            (
+                CredentialChoice::Use(CredentialRef(id(90))),
+                Source::DefaultProfile
+            ),
+            "{tags:?}"
+        );
+    }
+}
+
+#[test]
+fn several_tag_credentials_pick_the_first_by_label_with_a_notice() {
+    let set = set_with_credentials(vec![
+        tagged_credential(1, "zulu", &["lab"]),
+        tagged_credential(2, "Alpha", &["prod"]),
+        tagged_credential(3, "mike", &["lab"]),
+    ]);
+
+    let session = tagged_session(&["lab", "prod"]);
+    let effective = set.resolve(&session);
+
+    assert_eq!(
+        credential_of(&effective).0,
+        CredentialChoice::Use(CredentialRef(id(2)))
+    );
+    assert_eq!(
+        effective.notices,
+        [ResolveNotice::SeveralTagCredentials {
+            tag: "prod".into(),
+            chosen: CredentialRef(id(2)),
+            passed_over: vec![CredentialRef(id(3)), CredentialRef(id(1))],
+        }]
+    );
+}
+
+#[test]
+fn unknown_tag_credentials_fall_back_to_the_profile_and_say_so() {
+    let set = set_with_credentials(Vec::new())
+        .with_tag_credentials(crate::profiles::protocol::TagCredentials::unknown());
+    let tagged = tagged_session(&["lab"]);
+
+    let effective = set.resolve(&tagged);
+
+    assert_eq!(credential_of(&effective).1, Source::DefaultProfile);
+    assert!(effective.tag_credentials_unknown);
+    assert!(set.waits_for_tag_credentials(&tagged));
+    assert!(!set.waits_for_tag_credentials(&tagged_session(&[])));
+    let mut own = tagged_session(&["lab"]);
+    *own.protocol.credential_mut().expect("credential") = Some(CredentialChoice::None);
+    assert!(!set.waits_for_tag_credentials(&own));
+    let mut shell = blank(LocalShell);
+    shell.tags = vec!["lab".into()];
+    assert!(!set.waits_for_tag_credentials(&shell));
+}
+
+#[test]
+fn a_tag_credential_applies_to_every_protocol_that_signs_in() {
+    let set = set_without_profiles().with_tag_credentials(
+        crate::profiles::protocol::TagCredentials::known(vec![tagged_credential(
+            1,
+            "lab key",
+            &["lab"],
+        )]),
+    );
+    for protocol in ProfileProtocol::ALL {
+        let mut session = blank(protocol);
+        session.tags = vec!["lab".into()];
+        let effective = set.resolve(&session);
+        let expected = (protocol != LocalShell).then_some(CredentialRef(id(1)));
+        assert_eq!(
+            effective.tag_credential.as_ref().map(|pick| pick.id),
+            expected,
+            "{protocol:?}"
+        );
+    }
+}

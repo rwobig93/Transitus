@@ -915,15 +915,18 @@ impl App {
     /// Carries out the answer to the question before tabs a script run holds are closed:
     /// confirming closes what was asked (the closed tabs cancel their runs), declining leaves
     /// everything as it was.
-    fn answer_close_held(&mut self, answer: close_held::Answer) {
+    fn answer_close_held(&mut self, answer: close_held::Answer) -> Task<Message> {
         let Some(pending) = self.pending_close.take() else {
-            return;
+            return Task::none();
         };
+        let window = pending.window();
         if answer == close_held::Answer::Confirmed
-            && let Some(workspace) = self.windows.workspace_mut(pending.window())
+            && let Some(workspace) = self.windows.workspace_mut(window)
         {
             workspace.perform_close(pending.into_request());
+            return self.windows.close_if_emptied(window).map(Message::Windows);
         }
+        Task::none()
     }
 
     /// Keeps the credential manager and its window together: the window closes once the manager
@@ -1230,6 +1233,18 @@ impl App {
                 title_bar::Message::Close,
             )) if self.windows.role(window) == Some(WindowRole::Main) => {
                 return self.request_exit();
+            }
+            // A detached workspace window closes its tabs like Close all does, so tabs a script
+            // run holds are asked about first; the window goes once its last tab is gone.
+            Message::SessionProperties(window, session_editor::Message::CloseRequested)
+            | Message::Windows(window_modes::Message::TitleBar(
+                window,
+                title_bar::Message::Close,
+            )) if self.windows.role(window) == Some(WindowRole::Workspace) => {
+                return self.route(Message::Windows(window_modes::Message::Workspace(
+                    window,
+                    workspace::Message::CloseAll,
+                )));
             }
             // The import and export window's close buttons ask while an export runs.
             Message::SessionProperties(window, session_editor::Message::CloseRequested)
@@ -1629,7 +1644,7 @@ impl App {
                 return self.after_windows_changed();
             }
             Message::PasteReview(message) => return self.route_paste_review(message),
-            Message::CloseHeld(answer) => self.answer_close_held(answer),
+            Message::CloseHeld(answer) => return self.answer_close_held(answer),
             Message::Automation(automation::Message::ProfilesChanged) => {
                 self.reapply_profiles();
             }
@@ -11871,6 +11886,64 @@ mod tests {
         let _ = app.refresh_tab_status();
         assert!(app.pending_close.is_none(), "the run ended: nothing to ask");
         assert!(app.find_tab(first).is_some() && app.find_tab(second).is_some());
+    }
+
+    /// A detached window holding one placeholder tab, and that tab.
+    fn detached_tab(app: &mut App) -> (window::Id, TabId) {
+        let main = app.windows.main_window();
+        let tab = app.windows.workspace_mut(main).expect("main").open_content(
+            "detached",
+            None,
+            workspace::Content::Placeholder { kind: "x".into() },
+        );
+        let _ = app.windows.move_tab_to_new_window(tab);
+        let window = app.windows.find_tab(tab).expect("its window");
+        assert_ne!(window, main);
+        (window, tab)
+    }
+
+    fn os_close(app: &mut App, window: window::Id) {
+        let _ = app.update(Message::SessionProperties(
+            window,
+            session_editor::Message::CloseRequested,
+        ));
+    }
+
+    #[test]
+    fn closing_a_detached_window_over_a_held_tab_asks_and_cancels_nothing_until_answered() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let (window, tab) = detached_tab(&mut app);
+        hold_tab(&app, tab);
+        let _ = app.refresh_tab_status();
+
+        os_close(&mut app, window);
+
+        assert!(app.pending_close.is_some() && app.modal_in(window));
+        assert!(shows_close_held(&app, window));
+        assert!(app.find_tab(tab).is_some() && app.tab_held(tab));
+        assert!(!closing(&app, window));
+
+        let _ = app.update(Message::CloseHeld(close_held::Answer::Declined));
+        assert!(app.find_tab(tab).is_some() && app.tab_held(tab) && !closing(&app, window));
+
+        os_close(&mut app, window);
+        let _ = app.update(Message::CloseHeld(close_held::Answer::Confirmed));
+        assert!(app.find_tab(tab).is_none());
+        assert!(!app.tab_held(tab), "its run was cancelled");
+        assert!(closing(&app, window), "the emptied window goes");
+    }
+
+    #[test]
+    fn closing_a_detached_window_without_a_held_tab_closes_it_at_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let (window, tab) = detached_tab(&mut app);
+
+        os_close(&mut app, window);
+
+        assert!(app.pending_close.is_none());
+        assert!(app.find_tab(tab).is_none() && closing(&app, window));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

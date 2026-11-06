@@ -584,7 +584,8 @@ impl WindowModes {
         fill: impl FnOnce(&mut Workspace) -> TabId,
     ) -> (window::Id, TabId, Task<Message>) {
         self.open_window(
-            &WindowRequest::sized(WORKSPACE_WINDOW_SIZE, WORKSPACE_WINDOW_MIN_SIZE),
+            &WindowRequest::sized(WORKSPACE_WINDOW_SIZE, WORKSPACE_WINDOW_MIN_SIZE)
+                .asking_before_close(),
             fill,
         )
     }
@@ -1086,15 +1087,21 @@ impl WindowModes {
         if tracks_drag || self.drop_cues.is_some_and(|cues| cues.source == id) {
             self.refresh_drop_cues(id);
         }
-        // A workspace window whose last tab closed goes away (the main window stays).
+        tasks.push(self.close_if_emptied(id));
+        Task::batch(tasks)
+    }
+
+    /// Closes workspace window `id` once its last tab is gone (the main window stays).
+    pub fn close_if_emptied(&mut self, id: window::Id) -> Task<Message> {
         if self
             .windows
             .get(&id)
             .is_some_and(|w| w.tabs().next().is_none())
         {
-            tasks.push(self.registry.close(id));
+            self.registry.close(id)
+        } else {
+            Task::none()
         }
-        Task::batch(tasks)
     }
 
     /// Whether tab `tab` can move to a new window: a secondary window's only tab already lives

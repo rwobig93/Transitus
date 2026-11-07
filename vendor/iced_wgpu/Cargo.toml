@@ -25,6 +25,9 @@
 #     order (each with its own instance and surface; `Compositor::request` takes
 #     `force_fallback_adapter`) instead of `Backends::all()` with a hardware adapter only, and
 #     warns when the adapter is a software one
+#   - src/window/compositor.rs `request`: the settings, available adapters, formats and alpha
+#     modes are compact `log::debug!` lines instead of pretty-printed INFO; `Selected:` stays one
+#     compact INFO line (the log parser reads it)
 #   - this file: the `transitus-gpu-recovery` dependency; this header replaces cargo's
 #     generated one
 # Reviewed and left unchanged: `create_surface(..).expect("Create surface")` (instance-level,

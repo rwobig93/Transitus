@@ -335,8 +335,9 @@ where
                                         .with_canvas(self.canvas.take())
                                 };
 
-                                log::info!(
-                                    "Window attributes for id `{id:#?}`: {window_attributes:#?}"
+                                log::debug!(
+                                    "Window attributes for id `{id:?}`: {:?}",
+                                    window_attributes.clone().with_window_icon(None)
                                 );
 
                                 // On macOS, the `position` in `WindowAttributes` represents the "inner"

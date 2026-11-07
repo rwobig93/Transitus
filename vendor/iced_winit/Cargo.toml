@@ -24,6 +24,8 @@
 #     unchanged for `Timeout` and `Other`); not compiled for wasm32
 #   - src/window.rs: `Window::recreate_surface` (drops the old surface before configuring the
 #     new one: one swapchain per native window) and `Window::rebuild_graphics`
+#   - src/lib.rs window creation: the "Window attributes" line is a compact `log::debug!` line
+#     without the window icon instead of a pretty-printed INFO dump
 #   - this file: the `transitus-gpu-recovery` dependency; `deprecated = "allow"` (upstream
 #     calls the `try_next` the locked futures-channel deprecates); this header replaces cargo's
 #     generated one

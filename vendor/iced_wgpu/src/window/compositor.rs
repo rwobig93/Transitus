@@ -67,16 +67,16 @@ impl Compositor {
         )
         .await;
 
-        log::info!("{settings:#?}");
+        log::debug!("{settings:?}");
 
         #[cfg(not(target_arch = "wasm32"))]
-        if log::max_level() >= log::LevelFilter::Info {
+        if log::max_level() >= log::LevelFilter::Debug {
             let available_adapters: Vec<_> = instance
                 .enumerate_adapters(settings.backends)
                 .iter()
                 .map(wgpu::Adapter::get_info)
                 .collect();
-            log::info!("Available adapters: {available_adapters:#?}");
+            log::debug!("Available adapters: {available_adapters:?}");
         }
 
         #[allow(unsafe_code)]
@@ -95,7 +95,7 @@ impl Compositor {
                 |_error| Error::NoAdapterFound(format!("{adapter_options:?}")),
             )?;
 
-        log::info!("Selected: {:#?}", adapter.get_info());
+        log::info!("Selected: {:?}", adapter.get_info());
 
         if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
             log::warn!("Drawing with a software adapter; rendering will be slow");
@@ -108,7 +108,7 @@ impl Compositor {
 
                 let formats = capabilities.formats.iter().copied();
 
-                log::info!("Available formats: {formats:#?}");
+                log::debug!("Available formats: {formats:?}");
 
                 let mut formats = formats.filter(|format| {
                     format.required_features() == wgpu::Features::empty()
@@ -128,7 +128,7 @@ impl Compositor {
 
                 let alpha_modes = capabilities.alpha_modes;
 
-                log::info!("Available alpha modes: {alpha_modes:#?}");
+                log::debug!("Available alpha modes: {alpha_modes:?}");
 
                 let preferred_alpha = if alpha_modes
                     .contains(&wgpu::CompositeAlphaMode::PostMultiplied)

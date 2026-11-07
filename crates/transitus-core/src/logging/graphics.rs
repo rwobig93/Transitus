@@ -35,7 +35,7 @@ pub const GRAPHICS_LOG_TARGET: &str = "transitus::graphics";
 /// string prefix, so a crate root also covers its nested modules.
 const GRAPHICS_TARGETS: &[&str] = &["iced_winit", "iced_wgpu", "wgpu_hal", "wgpu_core"];
 
-/// `iced_wgpu` 0.14.0 `window/compositor.rs` logs `Selected: {:#?}` of the `AdapterInfo` at INFO.
+/// `iced_wgpu` 0.14.0 `window/compositor.rs` logs `Selected: {:?}` of the `AdapterInfo` at INFO.
 const ADAPTER_PREFIX: &str = "Selected:";
 
 /// `iced_winit` 0.14.1 `lib.rs` logs `Error {error:?} when presenting surface.` at ERROR for the
@@ -696,6 +696,7 @@ mod tests {
     }
 
     const VULKAN_INFO: &str = "Selected: AdapterInfo {\n    name: \"NVIDIA GeForce RTX 5090\",\n    vendor: 4318,\n    device: 11,\n    device_type: DiscreteGpu,\n    driver: \"NVIDIA\",\n    driver_info: \"621.01\",\n    backend: Vulkan,\n}";
+    const COMPACT_VULKAN_INFO: &str = "Selected: AdapterInfo { name: \"NVIDIA GeForce RTX 5090\", vendor: 4318, device: 11, device_type: DiscreteGpu, driver: \"NVIDIA\", driver_info: \"621.01\", backend: Vulkan }";
     const DX12_INFO: &str = "Selected: AdapterInfo {\n    name: \"Microsoft Basic Render Driver\",\n    vendor: 5140,\n    device: 140,\n    device_type: Cpu,\n    driver: \"\",\n    driver_info: \"\",\n    backend: Dx12,\n}";
 
     #[test]
@@ -771,10 +772,16 @@ mod tests {
     }
 
     #[test]
-    fn adapter_lines_are_parsed_for_both_backends() {
+    fn adapter_lines_are_parsed_for_both_backends_and_formats() {
         for (info, name, backend, driver_info) in [
             (VULKAN_INFO, "NVIDIA GeForce RTX 5090", "Vulkan", "621.01"),
             (DX12_INFO, "Microsoft Basic Render Driver", "Dx12", ""),
+            (
+                COMPACT_VULKAN_INFO,
+                "NVIDIA GeForce RTX 5090",
+                "Vulkan",
+                "621.01",
+            ),
         ] {
             let rig = Rig::new();
             let signals = rig.monitor.signals();

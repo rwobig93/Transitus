@@ -4008,7 +4008,10 @@ impl App {
 
     /// Opens a new session properties window with an editor for `target`.
     fn open_properties_window(&mut self, target: session_editor::Target) -> Task<Message> {
-        let (credentials, policy, index) = self.session_editor_inputs();
+        tracing::debug!("session properties requested");
+        // The vault is listed with the editor's data, off the UI thread.
+        let credentials = session_editor::Credentials::Read(self.session_lock.credential_reader());
+        let (policy, index) = (self.session_field_policy(), self.session_index());
         self.session_editors
             .set_pkcs11_module(self.settings.effective().pkcs11_module_path.clone());
         let (window, open) = self.open_child(ChildKind::SessionProperties);
@@ -4016,8 +4019,13 @@ impl App {
             .session_editors
             .open(window, target, credentials, policy, index)
             .map(move |message| Message::SessionProperties(window, message));
-        // The editor's first focus request has to find the window's widgets.
-        open.chain(load)
+        // The data loads while the window opens, but the editor's first focus request has to
+        // find the window's widgets: it waits for Shown.
+        let shown = open.chain(Task::done(Message::SessionProperties(
+            window,
+            session_editor::Message::Shown,
+        )));
+        Task::batch([shown, load])
     }
 
     /// Opens a file viewer window for the file of `request`. Every request opens a window of its
@@ -4851,10 +4859,16 @@ impl App {
         (
             self.session_lock.credential_names(),
             self.session_field_policy(),
-            self.panels
-                .host::<SessionTree>(&SessionTree::panel_id())
-                .and_then(SessionTree::session_index),
+            self.session_index(),
         )
+    }
+
+    /// The session tree's index of the saved sessions for the jump host picker; `None` while
+    /// the tree has no current copy.
+    fn session_index(&self) -> Option<Vec<session_editor::SessionInfo>> {
+        self.panels
+            .host::<SessionTree>(&SessionTree::panel_id())
+            .and_then(SessionTree::session_index)
     }
 
     fn active_theme(&self) -> &theme::AppTheme {

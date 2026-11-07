@@ -536,6 +536,26 @@ fn user_input(event: iced::Event, _status: event::Status, _window: window::Id) -
     (is_user_input(&event) && INPUT.admit(Instant::now())).then_some(Message::Activity)
 }
 
+/// The vault's credentials for a picker, read when asked (see
+/// [`SessionLock::credential_reader`]).
+#[derive(Clone)]
+pub struct CredentialReader(Option<Arc<Mutex<Vault>>>);
+
+impl CredentialReader {
+    /// The credentials as [`CredentialName::list`] sorts them; empty without a vault. Listing
+    /// an unlocked vault decrypts every entry's label, and an unlock attempt holding the vault
+    /// makes this wait for it.
+    pub fn read(&self) -> Vec<CredentialName> {
+        let Some(vault) = &self.0 else {
+            return Vec::new();
+        };
+        CredentialName::list(&guard(vault)).unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "the vault's credentials could not be listed");
+            Vec::new()
+        })
+    }
+}
+
 fn guard(vault: &Mutex<Vault>) -> MutexGuard<'_, Vault> {
     vault.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -1128,13 +1148,13 @@ impl SessionLock {
     /// unlocked (only the labels are decrypted), ids alone while it is locked. Empty without a
     /// vault.
     pub fn credential_names(&self) -> Vec<CredentialName> {
-        let Some(vault) = self.vault.get() else {
-            return Vec::new();
-        };
-        CredentialName::list(&guard(&vault)).unwrap_or_else(|err| {
-            tracing::warn!(error = %err, "the vault's credentials could not be listed");
-            Vec::new()
-        })
+        self.credential_reader().read()
+    }
+
+    /// Reads what [`Self::credential_names`] answers on whichever thread asks, so a window
+    /// can list the credentials off the UI thread.
+    pub fn credential_reader(&self) -> CredentialReader {
+        CredentialReader(self.vault.get())
     }
 
     /// The periodic tick, the OS screen lock and suspend events and, while an unlocked vault

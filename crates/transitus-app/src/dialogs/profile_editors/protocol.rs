@@ -373,6 +373,7 @@ impl Setup {
             .map_err(|err| io::Error::other(strings::editor_error(&err)))?;
         if !cfg!(test) {
             data.context.monitors = crate::monitors::local_monitors();
+            data.context.smartcard_readers = transitus_rdp::SmartCardShare::local_readers();
         }
         Ok(Self {
             data_root: data_root.to_owned(),

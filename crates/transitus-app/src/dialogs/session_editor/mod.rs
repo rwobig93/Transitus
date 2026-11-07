@@ -27,7 +27,8 @@
 //! again focuses it, see [`SessionEditors::window_for`]); every "New session" opens another.
 //! The app opens the window (a `child_window::ChildKind::SessionProperties` dialog window,
 //! whose close button asks the app first), then [`SessionEditors::open_edit`] or
-//! [`SessionEditors::open_new`]; the editor's messages come back through
+//! [`SessionEditors::open_new`] while the window is still opening, so the data loads meanwhile,
+//! and sends [`Message::Shown`] once the window exists; the editor's messages come back through
 //! `Message::SessionProperties(window, ..)`, and when [`SessionEditors::update`] reports the
 //! editor closed the app closes the window. The OS close button only requests a close
 //! ([`SessionEditors::close_requests`]), which asks first when there are unsaved changes. A
@@ -83,6 +84,8 @@ mod unit;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use iced::advanced::widget::Id;
 use iced::widget::{column, container, space, text};
@@ -94,10 +97,10 @@ use self::fields::FieldView;
 use self::search::{Hits, TabCounts};
 use self::ssh_smartcard::{KeyLister, KeyListing};
 use self::state::{CancelOutcome, EditorState, SaveOutcome, Tab};
-use self::store::EditorData;
+use self::store::{EditorData, PhaseTimes};
 use super::popup::{self, Popup, PopupButton};
 use super::{FocusRestore, ModalKeys};
-use crate::session_lock::CredentialName;
+use crate::session_lock::{CredentialName, CredentialReader};
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::style;
@@ -193,6 +196,9 @@ impl Default for EditorIds {
 pub enum Message {
     /// The widget that had focus when the dialog opened (answer of [`FocusRestore::capture`]).
     Remembered(Id),
+    /// The dialog's window exists: from now on a focus request finds its widgets. The app
+    /// sends it once the window opened; the data loads meanwhile.
+    Shown,
     /// The data for the dialog opened as `generation` was read.
     Loaded {
         generation: u64,
@@ -271,16 +277,41 @@ enum DialogState {
     Ready(Box<EditorState>),
 }
 
+/// The vault credentials an editor's picker offers.
+pub enum Credentials {
+    /// Listed by the caller.
+    Listed(Vec<CredentialName>),
+    /// Read with the dialog's data, off the UI thread.
+    Read(CredentialReader),
+}
+
+impl From<Vec<CredentialName>> for Credentials {
+    fn from(names: Vec<CredentialName>) -> Self {
+        Self::Listed(names)
+    }
+}
+
 struct Dialog {
     /// Which opening this is, so a load that finishes after the dialog was closed or reopened
     /// is ignored.
     generation: u64,
     target: Target,
-    credentials: Vec<CredentialName>,
+    /// The credentials the picker offers once known: listed by the caller, or changed by the
+    /// credential manager while the data loaded. `None` takes the ones the load read.
+    credentials: Option<Vec<CredentialName>>,
     policy: FieldPolicy,
     state: DialogState,
     /// The edited session's stored name, once read (for the window title and notices).
     saved_name: Option<String>,
+    /// The window exists ([`Message::Shown`]): the first focus request waits for it and for
+    /// the data, whichever comes last.
+    shown: bool,
+    /// The smart card readers were asked for in this opening.
+    readers_asked: bool,
+    /// When the dialog was asked for, for the debug timing of the open.
+    requested: Instant,
+    /// The loaded form was drawn once (logged with the time it took).
+    drawn: AtomicBool,
 }
 
 /// Where the dialog lists the local smart card readers from (tests replace it).
@@ -299,6 +330,45 @@ impl ReaderSource {
         tokio::task::spawn_blocking(self.0)
             .await
             .unwrap_or_default()
+    }
+}
+
+/// What opening the dialog reads: the stores, the local monitors and, when asked, the vault's
+/// credentials.
+struct EditorLoad {
+    dir: PathBuf,
+    edit: Option<SessionId>,
+    index: Option<Vec<SessionInfo>>,
+    credentials: Option<CredentialReader>,
+    /// When the dialog was asked for, for the debug timing of the open.
+    requested: Instant,
+}
+
+impl EditorLoad {
+    /// Reads on a blocking thread: the stores' files, the monitors and the vault all block.
+    async fn run(self) -> Arc<Result<EditorData, EditorError>> {
+        Arc::new(
+            tokio::task::spawn_blocking(move || self.read())
+                .await
+                .unwrap_or_else(|err| Err(EditorError::Failed(err.to_string()))),
+        )
+    }
+
+    fn read(self) -> Result<EditorData, EditorError> {
+        tracing::debug!(
+            waited = ?self.requested.elapsed(),
+            "session properties load started"
+        );
+        let mut data = EditorStore::open(&self.dir)?.load_data(self.edit, self.index)?;
+        let mut times = PhaseTimes::start();
+        data.context.monitors = crate::monitors::local_monitors();
+        times.lap("monitors");
+        if let Some(reader) = &self.credentials {
+            data.context.credentials = reader.read();
+            times.lap("vault credentials");
+        }
+        tracing::debug!(phases = %times, "session properties local data read");
+        Ok(data)
     }
 }
 
@@ -346,17 +416,19 @@ impl SessionEditor {
         self.open(Target::Edit(id), credentials, policy, index)
     }
 
-    /// Opens the dialog for `target`. `credentials` are the vault's credential ids for the
-    /// picker and `policy` the fields the administrator locks. `index` is the saved sessions the
+    /// Opens the dialog for `target`. `credentials` are the vault's credentials for the picker
+    /// and `policy` the fields the administrator locks. `index` is the saved sessions the
     /// caller holds, which spares the dialog reading every session file; `None` makes it read
-    /// them.
+    /// them. The task loads the data without waiting for the window; the first focus request
+    /// waits for [`Message::Shown`].
     fn open(
         &mut self,
         target: Target,
-        credentials: Vec<CredentialName>,
+        credentials: impl Into<Credentials>,
         policy: FieldPolicy,
         index: Option<Vec<SessionInfo>>,
     ) -> Task<Message> {
+        let requested = Instant::now();
         self.generation += 1;
         let generation = self.generation;
         // Ask what has focus before the dialog is drawn; a reopen keeps the first answer.
@@ -365,6 +437,10 @@ impl SessionEditor {
         } else {
             Task::none()
         };
+        let (credentials, reader) = match credentials.into() {
+            Credentials::Listed(names) => (Some(names), None),
+            Credentials::Read(reader) => (None, Some(reader)),
+        };
         let mut dialog = Dialog {
             generation,
             target,
@@ -372,33 +448,32 @@ impl SessionEditor {
             policy,
             state: DialogState::Loading,
             saved_name: None,
+            // A reopen draws into the window the dialog already has.
+            shown: self.dialog.as_ref().is_some_and(|dialog| dialog.shown),
+            readers_asked: false,
+            requested,
+            drawn: AtomicBool::new(false),
         };
         let Some(dir) = self.data_dir.clone() else {
             dialog.state = DialogState::Failed(strings::SESSION_STORE_UNAVAILABLE.to_owned());
-            let focus = dialog.initial_focus(&self.ids);
             self.dialog = Some(dialog);
-            return capture.chain(focus);
+            return capture;
         };
         self.dialog = Some(dialog);
-        let edit = match target {
-            Target::New(_) => None,
-            Target::Edit(id) => Some(id),
-        };
-        // The read runs on the runtime's worker threads, not the UI thread.
-        let load = Task::perform(
-            async move {
-                Arc::new(
-                    EditorStore::open(&dir)
-                        .map_err(EditorError::from)
-                        .and_then(|store| store.load_data(edit, index))
-                        .map(|mut data| {
-                            data.context.monitors = crate::monitors::local_monitors();
-                            data
-                        }),
-                )
+        let load = EditorLoad {
+            dir,
+            edit: match target {
+                Target::New(_) => None,
+                Target::Edit(id) => Some(id),
             },
-            move |result| Message::Loaded { generation, result },
-        );
+            index,
+            credentials: reader,
+            requested,
+        };
+        let load = Task::perform(load.run(), move |result| Message::Loaded {
+            generation,
+            result,
+        });
         Task::batch([capture, load])
     }
 
@@ -415,22 +490,37 @@ impl SessionEditor {
         let Some(dialog) = self.dialog.as_mut() else {
             return Task::none();
         };
+        if matches!(message, Message::Shown) {
+            tracing::debug!(
+                elapsed = ?dialog.requested.elapsed(),
+                "session properties window opened"
+            );
+            dialog.shown = true;
+            return dialog.initial_focus(&self.ids);
+        }
         if let Message::Loaded { generation, result } = message {
-            if generation == dialog.generation {
-                dialog.loaded(&result);
-                return dialog.initial_focus(&self.ids);
+            if generation != dialog.generation {
+                return Task::none();
             }
-            return Task::none();
+            dialog.loaded(&result);
+            tracing::debug!(
+                elapsed = ?dialog.requested.elapsed(),
+                ok = result.is_ok(),
+                "session properties data loaded"
+            );
+            let focus = if dialog.shown {
+                dialog.initial_focus(&self.ids)
+            } else {
+                Task::none()
+            };
+            return Task::batch([focus, dialog.list_rdp_readers(self.readers)]);
         }
         if matches!(message, Message::RefreshReaders) {
             if !matches!(dialog.state, DialogState::Ready(_)) {
                 return Task::none();
             }
-            let generation = dialog.generation;
-            return Task::perform(self.readers.list(), move |readers| Message::ReadersListed {
-                generation,
-                readers,
-            });
+            dialog.readers_asked = true;
+            return dialog.list_readers(self.readers);
         }
         if let Message::ReadersListed {
             generation,
@@ -565,7 +655,8 @@ impl SessionEditor {
             self.dialog = None;
             return self.restore.restore();
         }
-        focus
+        // The protocol may have just become RDP.
+        Task::batch([focus, dialog.list_rdp_readers(self.readers)])
     }
 
     /// The dialog filling its window, with the note about open tabs when `live_tabs`; nothing
@@ -621,7 +712,7 @@ impl SessionEditor {
         if let DialogState::Ready(state) = &mut dialog.state {
             state.set_credentials(credentials.clone());
         }
-        dialog.credentials = credentials;
+        dialog.credentials = Some(credentials);
     }
 
     #[cfg(test)]
@@ -691,14 +782,15 @@ impl SessionEditors {
         self.editors.get(&window)?.edited()
     }
 
-    /// Opens a fresh editor for `target` in the just opened `window`. `credentials` are the
-    /// vault's credential ids for the picker, `policy` the fields the administrator locks and
-    /// `index` the saved sessions the caller holds (`None` makes the editor read them).
+    /// Opens a fresh editor for `target` in `window`, which may still be opening: the app sends
+    /// [`Message::Shown`] once it exists. `credentials` are the vault's credentials for the
+    /// picker, `policy` the fields the administrator locks and `index` the saved sessions the
+    /// caller holds (`None` makes the editor read them).
     pub fn open(
         &mut self,
         window: window::Id,
         target: Target,
-        credentials: Vec<CredentialName>,
+        credentials: impl Into<Credentials>,
         policy: FieldPolicy,
         index: Option<Vec<SessionInfo>>,
     ) -> Task<Message> {
@@ -872,6 +964,28 @@ impl Dialog {
         }
     }
 
+    /// Lists the local smart card readers, once per opening, when the form is an RDP session's.
+    fn list_rdp_readers(&mut self, source: ReaderSource) -> Task<Message> {
+        let rdp = matches!(
+            &self.state,
+            DialogState::Ready(state) if state.form().kind() == ProtocolKind::Rdp
+        );
+        if !rdp || self.readers_asked {
+            return Task::none();
+        }
+        self.readers_asked = true;
+        self.list_readers(source)
+    }
+
+    /// Lists the local smart card readers off the UI thread, for this opening.
+    fn list_readers(&self, source: ReaderSource) -> Task<Message> {
+        let generation = self.generation;
+        Task::perform(source.list(), move |readers| Message::ReadersListed {
+            generation,
+            readers,
+        })
+    }
+
     /// Builds the form from what was read.
     fn loaded(&mut self, result: &Result<EditorData, EditorError>) {
         if let (Ok(data), Target::Edit(_)) = (result, self.target) {
@@ -892,7 +1006,9 @@ impl Dialog {
                 match form {
                     Some(form) => {
                         let mut context = data.context.clone();
-                        context.credentials = self.credentials.clone();
+                        if let Some(credentials) = &self.credentials {
+                            context.credentials.clone_from(credentials);
+                        }
                         DialogState::Ready(Box::new(EditorState::new(form, context)))
                     }
                     None => DialogState::Failed(strings::editor_error(&EditorError::Gone)),
@@ -914,7 +1030,15 @@ impl Dialog {
             ]
             .spacing(style::SPACE_MD)
             .into(),
-            DialogState::Ready(state) => ready_view(state, ids, live_tabs),
+            DialogState::Ready(state) => {
+                if !self.drawn.swap(true, Ordering::Relaxed) {
+                    tracing::debug!(
+                        elapsed = ?self.requested.elapsed(),
+                        "session properties form first drawn"
+                    );
+                }
+                ready_view(state, ids, live_tabs)
+            }
         };
         let window: Element<'_, Message> = container(body)
             .padding(PADDING)
@@ -2161,6 +2285,7 @@ mod tests {
     ) -> (window::Id, Task<Message>) {
         let window = window::Id::unique();
         let _load = editors.open(window, target, Vec::new(), FieldPolicy::default(), None);
+        assert_eq!(editors.update(window, Message::Shown).task.units(), 0);
         let edit = match target {
             Target::Edit(id) => Some(id),
             Target::New(_) => None,
@@ -2197,6 +2322,145 @@ mod tests {
         let mut own = Probe::new(editors.view(second, false));
         assert_eq!(own.apply(second_focus), 1);
         assert_eq!(own.focused(), Some(named(&ours.name)));
+    }
+
+    #[test]
+    fn data_loaded_before_the_window_opened_is_focused_once_it_is_shown() {
+        let lab = folder("Lab", None);
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[]);
+        let mut editors = editors_in(&dir);
+        let window = window::Id::unique();
+        let target = Target::New(Some(lab.id));
+        let _load = editors.open(window, target, Vec::new(), FieldPolicy::default(), None);
+        let generation = editors.editors[&window].generation;
+        let result = Arc::new(store.load_data(None, None));
+
+        let loaded = editors.update(window, Message::Loaded { generation, result });
+        assert_eq!(loaded.task.units(), 0, "no window to focus in yet");
+        assert!(ready(&editors, window).is_some());
+
+        let shown = editors.update(window, Message::Shown);
+        let ids = editors.editors[&window].ids.clone();
+        let mut ui = Probe::new(editors.view(window, false));
+        assert_eq!(ui.apply(shown.task), 1);
+        assert_eq!(ui.focused(), Some(named(&ids.name)));
+    }
+
+    #[test]
+    fn a_window_shown_while_loading_focuses_when_the_data_arrives() {
+        let lab = folder("Lab", None);
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[]);
+        let mut editors = editors_in(&dir);
+        let window = window::Id::unique();
+        let target = Target::New(Some(lab.id));
+        let _load = editors.open(window, target, Vec::new(), FieldPolicy::default(), None);
+
+        assert_eq!(
+            editors.update(window, Message::Shown).task.units(),
+            0,
+            "nothing to focus while loading"
+        );
+        let generation = editors.editors[&window].generation;
+        let result = Arc::new(store.load_data(None, None));
+        let loaded = editors.update(window, Message::Loaded { generation, result });
+        let ids = editors.editors[&window].ids.clone();
+        let mut ui = Probe::new(editors.view(window, false));
+        assert_eq!(ui.apply(loaded.task), 1);
+        assert_eq!(ui.focused(), Some(named(&ids.name)));
+    }
+
+    #[test]
+    fn the_load_reads_the_vault_credentials_unless_the_manager_changed_them_meanwhile() {
+        use transitus_core::logging::Secret;
+        use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
+
+        let lab = folder("Lab", None);
+        let (dir, _store) = store_with(std::slice::from_ref(&lab), &[]);
+        let vault_dir = tempfile::tempdir().expect("tempdir");
+        let kek = MasterPasswordKek::for_tests(Secret::new("pass".to_owned())).expect("kek");
+        let mut vault = Vault::create(vault_dir.path(), &kek).expect("vault");
+        let mut entry = VaultEntry::new(EntryKind::Password(Secret::new("pw".to_owned())));
+        entry.label = Some("prod".to_owned());
+        vault.put_entry(&entry).expect("put");
+        let lock = crate::session_lock::SessionLock::new(Some(vault));
+        let read = |reader| {
+            EditorLoad {
+                dir: dir.path().to_owned(),
+                edit: None,
+                index: None,
+                credentials: Some(reader),
+                requested: Instant::now(),
+            }
+            .read()
+        };
+
+        let data = read(lock.credential_reader()).expect("load");
+        assert_eq!(data.context.credentials, lock.credential_names());
+        assert_eq!(data.context.credentials[0].label(), Some("prod"));
+
+        let mut editors = editors_in(&dir);
+        let window = window::Id::unique();
+        let reader = Credentials::Read(lock.credential_reader());
+        let _load = editors.open(
+            window,
+            Target::New(None),
+            reader,
+            FieldPolicy::default(),
+            None,
+        );
+        let renamed = CredentialName::new(entry.id, Some("staging".to_owned()));
+        editors.set_credentials(std::slice::from_ref(&renamed));
+        let generation = editors.editors[&window].generation;
+        let result = Arc::new(read(lock.credential_reader()));
+        let _ = editors.update(window, Message::Loaded { generation, result });
+        assert_eq!(
+            ready(&editors, window)
+                .expect("ready")
+                .context()
+                .credentials,
+            [renamed],
+            "the manager's newer list"
+        );
+    }
+
+    #[test]
+    fn an_rdp_form_lists_the_readers_once_and_other_forms_never_ask() {
+        let lab = folder("Lab", None);
+        let rdp = Session {
+            protocol: protocol_tabs::blank_config(ProtocolKind::Rdp),
+            ..ssh_session("desk", lab.id, "desk")
+        };
+        let sw = ssh_session("sw", lab.id, "h");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[rdp.clone(), sw.clone()]);
+        let mut editors = editors_in(&dir);
+        let asked = |editors: &SessionEditors, window| {
+            editors.editors[&window]
+                .dialog
+                .as_ref()
+                .expect("open")
+                .readers_asked
+        };
+
+        let (desk, task) = open_loaded(&mut editors, &store, Target::Edit(rdp.id));
+        assert!(asked(&editors, desk), "listed after the load");
+        assert_eq!(task.units(), 2, "the name focus and the reader listing");
+        let again = editors.update(desk, Message::Edit(Edit::Name("desk 2".to_owned())));
+        assert_eq!(again.task.units(), 0, "listed once");
+        assert_eq!(
+            editors.update(desk, Message::RefreshReaders).task.units(),
+            1,
+            "the refresh button still lists again"
+        );
+
+        let (ssh, task) = open_loaded(&mut editors, &store, Target::Edit(sw.id));
+        assert!(!asked(&editors, ssh), "no PC/SC call for an SSH form");
+        assert_eq!(task.units(), 1, "the name focus only");
+
+        let (new, _) = open_loaded(&mut editors, &store, Target::New(None));
+        assert!(!asked(&editors, new));
+        let switched = editors.update(new, Message::Edit(Edit::Kind(ProtocolKind::Rdp)));
+        assert!(asked(&editors, new), "a form switched to RDP lists them");
+        assert_eq!(switched.task.units(), 1);
     }
 
     #[test]

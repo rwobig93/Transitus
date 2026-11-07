@@ -110,6 +110,8 @@ impl BulkEditor {
                         .and_then(|store| store.load_bulk(&ids, index))
                         .map(|mut data| {
                             data.context.monitors = crate::monitors::local_monitors();
+                            data.context.smartcard_readers =
+                                transitus_rdp::SmartCardShare::local_readers();
                             data
                         }),
                 )

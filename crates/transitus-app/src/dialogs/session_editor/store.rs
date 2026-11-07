@@ -15,6 +15,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use transitus_core::model::{
     ColorProfile, ColorProfileId, Folder, FolderId, FtpProtocolProfile, HighlightProfile,
@@ -140,7 +142,9 @@ pub struct EditorContext {
     /// The vault's credentials (with their labels while the vault is unlocked), set by the
     /// caller; the vault is not read from here.
     pub credentials: Vec<CredentialName>,
-    /// The local smart card readers an RDP session may redirect, listed at open.
+    /// The local smart card readers an RDP session may redirect. Not read by
+    /// [`EditorStore::load_data`]: the PC/SC service can take seconds to answer, so a dialog
+    /// lists them on its own once an RDP form shows.
     pub smartcard_readers: Vec<String>,
     /// The smart card keys an SSH session may sign in with, read when the user asks.
     pub smartcard_keys: KeyListing,
@@ -337,10 +341,12 @@ impl EditorStore {
         edit: Option<SessionId>,
         index: Option<Vec<SessionInfo>>,
     ) -> Result<EditorData, EditorError> {
+        let mut times = PhaseTimes::start();
         let session = match edit {
             Some(id) => Some(self.sessions.load(id)?.into_value()),
             None => None,
         };
+        times.lap("session");
         let mut folders: HashMap<FolderId, Folder> = HashMap::new();
         for id in self.folders.list()? {
             match self.folders.load(id) {
@@ -350,11 +356,14 @@ impl EditorStore {
                 Err(err) => tracing::warn!(error = %err, "a folder file could not be read"),
             }
         }
+        let folders = folder_infos(&folders);
+        times.lap("folders");
         let mut sessions = match index {
             Some(index) => index,
             None => self.read_session_infos()?,
         };
         sessions.sort_by_cached_key(|info| info.name.to_lowercase());
+        times.lap("sessions");
         let mut ssh_profiles = Vec::new();
         let mut ssh_algorithms = Vec::new();
         for id in self.ssh_profiles.list()? {
@@ -373,23 +382,35 @@ impl EditorStore {
             }
         }
         ssh_profiles.sort_by_cached_key(|info| info.name.to_lowercase());
+        times.lap("ssh profiles");
+        let protocol_profiles = self.protocol_profile_infos()?;
+        times.lap("protocol profile list");
+        let parents = self.parent_profiles();
+        times.lap("protocol profile set");
+        let color_profiles = self.profile_infos::<ColorProfile>()?;
+        let highlight_profiles = self.profile_infos::<HighlightProfile>()?;
+        let keepalive_profiles = self.profile_infos::<KeepaliveProfile>()?;
+        times.lap("terminal profiles");
+        let shell = local_shell_label();
+        times.lap("shell");
+        tracing::debug!(phases = %times, "session editor data read");
 
         Ok(EditorData {
             context: EditorContext {
-                folders: folder_infos(&folders),
+                folders,
                 sessions,
-                protocol_profiles: self.protocol_profile_infos()?,
-                parents: self.parent_profiles(),
+                protocol_profiles,
+                parents,
                 ssh_profiles,
                 ssh_algorithms,
-                color_profiles: self.profile_infos::<ColorProfile>()?,
-                highlight_profiles: self.profile_infos::<HighlightProfile>()?,
-                keepalive_profiles: self.profile_infos::<KeepaliveProfile>()?,
+                color_profiles,
+                highlight_profiles,
+                keepalive_profiles,
                 credentials: Vec::new(),
-                smartcard_readers: transitus_rdp::SmartCardShare::local_readers(),
+                smartcard_readers: Vec::new(),
                 smartcard_keys: KeyListing::default(),
                 monitors: Vec::new(),
-                shell: transitus_local::ShellChoice::detect(&transitus_local::SystemEnv).label,
+                shell,
             },
             session,
         })
@@ -583,6 +604,49 @@ impl References for EditorStore {
                 session.folder == folder && session.name.to_lowercase() == name
             })
         })
+    }
+}
+
+/// The name of the shell a local shell session starts on this computer. Detected once per
+/// process: it probes the `PATH`, which the process does not change.
+fn local_shell_label() -> String {
+    static LABEL: OnceLock<String> = OnceLock::new();
+    LABEL
+        .get_or_init(|| transitus_local::ShellChoice::detect(&transitus_local::SystemEnv).label)
+        .clone()
+}
+
+/// How long each step of a load took, for a debug line once the load is done.
+pub(super) struct PhaseTimes {
+    last: Instant,
+    phases: Vec<(&'static str, Duration)>,
+}
+
+impl PhaseTimes {
+    pub(super) fn start() -> Self {
+        Self {
+            last: Instant::now(),
+            phases: Vec::new(),
+        }
+    }
+
+    /// Ends step `phase`, which ran since the previous lap (or the start).
+    pub(super) fn lap(&mut self, phase: &'static str) {
+        let now = Instant::now();
+        self.phases.push((phase, now - self.last));
+        self.last = now;
+    }
+}
+
+impl fmt::Display for PhaseTimes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (n, (phase, took)) in self.phases.iter().enumerate() {
+            if n > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{phase} {took:.1?}")?;
+        }
+        Ok(())
     }
 }
 

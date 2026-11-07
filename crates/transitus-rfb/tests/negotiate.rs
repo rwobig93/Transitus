@@ -14,6 +14,7 @@ use rsa::pkcs8::DecodePrivateKey;
 use rsa::{Pkcs1v15Encrypt, RsaPrivateKey};
 use sha1::{Digest, Sha1};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use transitus_rfb::error::{LeftOut, LeftOutBecause};
 use transitus_rfb::security::{
     BoxFuture, Capability, Confidentiality, Credentials, Fingerprint, IdentityKind,
     IdentityPrompter, MemoryPinStore, NegotiatedSecurity, PinStore, PresentedIdentity, Ra2Stream,
@@ -392,7 +393,59 @@ async fn a_user_restricted_registry_refuses_a_downgrade_to_vnc_auth() {
         .negotiate(client)
         .await
         .unwrap_err();
-    assert!(matches!(err, RfbError::NoCommonSecurityType { offered } if offered == vec![1, 2]));
+    let RfbError::NoCommonSecurityType { offered, left_out } = &err else {
+        panic!("expected no common security type, got {err:?}");
+    };
+    assert_eq!(offered, &[1, 2]);
+    let not_selected = |id| LeftOut {
+        id,
+        because: LeftOutBecause::NotSelected,
+    };
+    assert_eq!(left_out, &[not_selected(1), not_selected(2)]);
+    let text = err.to_string();
+    assert!(
+        text.contains("VNC Authentication (2) is not the session's security type"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_type_left_out_for_missing_credentials_says_which_ones_it_needs() {
+    // ARD needs a user name as well as the password; the session only has the password.
+    let (client, mut server) = tokio::io::duplex(1024);
+    tokio::spawn(async move {
+        server.write_all(b"RFB 003.008\n").await.unwrap();
+        let mut greeting = [0u8; 12];
+        server.read_exact(&mut greeting).await.unwrap();
+        server.write_all(&[2, 30, 99]).await.unwrap();
+        let mut rest = Vec::new();
+        let _ = server.read_to_end(&mut rest).await;
+    });
+    let err = SecurityNegotiator::new(HOST, PORT)
+        .with_credentials(Credentials::new().with_password("secret42"))
+        .with_registry(SecurityRegistry::with_extended())
+        .negotiate(client)
+        .await
+        .unwrap_err();
+    let RfbError::NoCommonSecurityType { left_out, .. } = &err else {
+        panic!("expected no common security type, got {err:?}");
+    };
+    assert_eq!(
+        left_out,
+        &[
+            LeftOut {
+                id: 30,
+                because: LeftOutBecause::NoLogin
+            },
+            LeftOut {
+                id: 99,
+                because: LeftOutBecause::Unsupported
+            },
+        ]
+    );
+    let text = err.to_string();
+    assert!(text.contains("needs a user name and a password"), "{text}");
+    assert!(text.contains("type 99 is not supported"), "{text}");
 }
 
 #[tokio::test]

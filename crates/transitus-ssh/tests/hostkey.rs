@@ -20,8 +20,8 @@ use transitus_ssh::client::{SshClient, SshConnectConfig};
 use transitus_ssh::error::SshError;
 use transitus_ssh::events::{SshEvent, SshWarning};
 use transitus_ssh::hostkey::{
-    ChangedHostKey, HostKeyFingerprint, HostKeyPolicy, HostKeyPromptRequest, HostKeyPromptResponse,
-    HostKeyPrompter, KnownHostsVerifier, NoHostKeyPrompter, OverrideError,
+    ChangedHostKey, HostKeyFingerprint, HostKeyPolicy, HostKeyPolicyOverlay, HostKeyPromptRequest,
+    HostKeyPromptResponse, HostKeyPrompter, KnownHostsVerifier, NoHostKeyPrompter, OverrideError,
 };
 use transitus_ssh::known_hosts::{
     HostName, KnownHostsStore, Marker, ReadOnlyKnownHosts, parse_known_hosts,
@@ -352,16 +352,37 @@ async fn declined_once_only_or_headless_prompts_do_not_persist() {
     );
     assert!(reason.contains("no interactive user"), "{reason}");
 
-    let strict = fixture
-        .verifier(RecordingPrompter::new(
-            HostKeyPromptResponse::AcceptAndStore,
-        ))
-        .with_policy(HostKeyPolicy {
-            tofu: false,
-            ..HostKeyPolicy::default()
-        });
-    let reason = rejection(server.connect(Arc::new(strict)).await);
-    assert!(reason.contains("policy does not allow"), "{reason}");
+    let tofu_off = HostKeyPolicyOverlay {
+        tofu: Some(false),
+        ..HostKeyPolicyOverlay::default()
+    };
+    let none = HostKeyPolicyOverlay::default();
+    let confirm = RestrictedSetting::ConfirmNewHosts;
+    for (policy, by, names) in [
+        (
+            HostKeyPolicy::resolve(&tofu_off, &none),
+            Restriction::user(confirm),
+            "the global setting Confirm new hosts does not allow new hosts",
+        ),
+        (
+            HostKeyPolicy::resolve(&none, &tofu_off),
+            Restriction::admin(confirm),
+            "the administrator policy (Confirm new hosts) does not allow new hosts",
+        ),
+    ] {
+        let strict = fixture
+            .verifier(RecordingPrompter::new(
+                HostKeyPromptResponse::AcceptAndStore,
+            ))
+            .with_policy(policy);
+        match server.connect(Arc::new(strict)).await {
+            Err(SshError::HostKeyRejected(refusal)) => {
+                assert!(refusal.reason.contains(names), "{refusal}");
+                assert_eq!(refusal.by, Some(by));
+            }
+            other => panic!("expected a host key rejection, got {other:?}"),
+        }
+    }
     assert_eq!(fixture.store_text(), "");
 }
 

@@ -5,6 +5,7 @@
 //! [`SshTransport::subscribe_ssh_events`](crate::transport::SshTransport::subscribe_ssh_events).
 
 use tokio::sync::broadcast;
+use transitus_proto::restriction::Restriction;
 
 use crate::auth::AuthMethodKind;
 use crate::handler::SessionEnd;
@@ -30,8 +31,8 @@ pub enum SshWarning {
     /// anyone with root there) can use the local agent's keys while the session is open.
     AgentForwardingEnabled,
     /// The server tried to open an agent channel although forwarding was not enabled; the
-    /// channel was rejected.
-    AgentForwardingChannelRejected,
+    /// channel was rejected. `off_by` is the setting that turned forwarding off, when known.
+    AgentForwardingChannelRejected { off_by: Option<Restriction> },
     /// The server tried to open a channel type this session did not ask for (forwarded
     /// TCP/IP, X11, ...); it was rejected. Carries the SSH channel type name.
     UnexpectedChannelRejected(String),

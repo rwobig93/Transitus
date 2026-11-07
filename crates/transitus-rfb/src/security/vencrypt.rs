@@ -150,6 +150,34 @@ pub(crate) fn choose_subtype(
     })
 }
 
+/// Why none of the `offered` subtypes could be chosen, one reason per subtype: unknown, Plain
+/// without the session's opt-in, or credentials the session does not have.
+fn subtypes_left_out(offered: &[u32], allow_plain: bool) -> String {
+    let reasons: Vec<String> = offered
+        .iter()
+        .map(|&code| {
+            let Some(subtype) = VencryptSubtype::from_code(code) else {
+                return format!("subtype {code} is not supported");
+            };
+            let name = subtype.name();
+            if !subtype.uses_tls() && !allow_plain {
+                format!(
+                    "{name} ({code}) sends the password unencrypted, which the session does not \
+                     allow"
+                )
+            } else if subtype.inner() == InnerAuth::Plain {
+                format!(
+                    "{name} ({code}) needs a user name and a password, and the session does not \
+                     have both"
+                )
+            } else {
+                format!("{name} ({code}) needs a password the session does not have")
+            }
+        })
+        .collect();
+    reasons.join("; ")
+}
+
 /// Runs the VeNCrypt sub-negotiation, TLS upgrade and inner authentication. The caller reads
 /// `SecurityResult` from the returned stream.
 pub(crate) async fn negotiate<S>(
@@ -186,7 +214,8 @@ where
     }
     let subtype = choose_subtype(&offered, credentials, allow_plain).ok_or_else(|| {
         failed(format!(
-            "no usable subtype in {offered:?} (Plain needs explicit opt-in; Plain/Vnc need credentials)"
+            "no usable subtype: {}",
+            subtypes_left_out(&offered, allow_plain)
         ))
     })?;
     stream.write_u32(subtype.code()).await?;
@@ -376,6 +405,22 @@ mod tests {
     use super::*;
 
     const ALL_CODES: [u32; 7] = [256, 257, 258, 259, 260, 261, 262];
+
+    #[test]
+    fn each_unusable_subtype_says_what_left_it_out() {
+        let text = subtypes_left_out(&[256, 258, 262, 263], false);
+        assert_eq!(
+            text,
+            "Plain (256) sends the password unencrypted, which the session does not allow; \
+             TLSVnc (258) needs a password the session does not have; X509Plain (262) needs a \
+             user name and a password, and the session does not have both; subtype 263 is not \
+             supported"
+        );
+        assert!(
+            subtypes_left_out(&[256], true).starts_with("Plain (256) needs a user name"),
+            "with the opt-in only the credentials are missing"
+        );
+    }
 
     #[test]
     fn subtype_codes_match_rfbproto() {

@@ -50,6 +50,13 @@ pub use vnc_auth::{
     VNC_AUTH_ID, VncAuthSecurity, perform_vnc_auth, vnc_auth_key, vnc_auth_response,
 };
 
+/// The name of the security type with wire id `id`, when this crate implements it.
+pub fn security_type_name(id: u8) -> Option<&'static str> {
+    SecurityRegistry::with_extended()
+        .get(id)
+        .map(|security_type| security_type.name())
+}
+
 /// A negotiable RFB security type (RFC 6143 section 7.2.1, extended by the
 /// community rfbproto registry for values like VeNCrypt).
 ///

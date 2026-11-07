@@ -4227,8 +4227,8 @@ fn ssh_warning(warning: &SshWarning) -> String {
         SshWarning::AgentForwardingEnabled => "Warning: agent forwarding is on; the remote host \
             can use your local agent's keys while this session is open"
             .to_owned(),
-        SshWarning::AgentForwardingChannelRejected => {
-            "Warning: the server tried to use agent forwarding, which is off; refused".to_owned()
+        SshWarning::AgentForwardingChannelRejected { off_by } => {
+            agent_channel_refused(off_by.as_ref())
         }
         SshWarning::UnexpectedChannelRejected(kind) => {
             format!("Warning: the server tried to open an unrequested {kind} channel; refused")
@@ -5621,7 +5621,7 @@ pub const RDP_SMARTCARD_SIGN_IN_ACCOUNT: &str =
 pub const EDITOR_RDP_NLA_REQUIRED: &str = "Locked by your administrator: NLA is required";
 pub const EDITOR_RDP_NLA_STORED_OFF: &str = "This session is stored without NLA, which your \
      administrator does not allow: it will not connect until it is saved. Saving sets NLA.";
-pub const RDP_TLS_ONLY_FORBIDDEN: &str = "The administrator policy requires NLA for RDP";
+pub const RDP_TLS_ONLY_FORBIDDEN: &str = "This session's security is TLS only (no NLA), but the administrator policy requires NLA for RDP";
 
 // Scripting
 pub const SCRIPTS_TITLE: &str = "Scripts";
@@ -7750,6 +7750,7 @@ pub const fn restricted_setting_label(setting: RestrictedSetting) -> &'static st
         RestrictedSetting::ConfirmNewHosts => LABEL_HOST_KEY_TOFU,
         RestrictedSetting::StrictKex => LABEL_HOST_KEY_STRICT_KEX,
         RestrictedSetting::AlgorithmProfiles => RESTRICTED_ALGORITHM_PROFILES,
+        RestrictedSetting::AgentForwarding => EDITOR_AGENT_FORWARDING_CHECK,
     }
 }
 
@@ -7759,7 +7760,7 @@ const fn restricted_setting_section(setting: RestrictedSetting) -> Option<&'stat
         RestrictedSetting::LegacyHostKeys
         | RestrictedSetting::ConfirmNewHosts
         | RestrictedSetting::StrictKex => Some(SECTION_SSH_HOST_KEYS),
-        RestrictedSetting::AlgorithmProfiles => None,
+        RestrictedSetting::AlgorithmProfiles | RestrictedSetting::AgentForwarding => None,
     }
 }
 
@@ -7795,6 +7796,9 @@ pub fn restriction_sentence(restriction: &Restriction) -> String {
         RestrictedSetting::AlgorithmProfiles => {
             format!("The session's SSH algorithm profile is not allowed by {by}")
         }
+        RestrictedSetting::AgentForwarding => {
+            format!("The server asked to use your SSH agent, which {by} turns off")
+        }
     };
     if restriction.is_admin() {
         format!(
@@ -7803,6 +7807,20 @@ pub fn restriction_sentence(restriction: &Restriction) -> String {
         )
     } else {
         sentence
+    }
+}
+
+/// The warning about an agent channel the server opened while forwarding is off, naming the
+/// setting that turned it off when it is known.
+pub fn agent_channel_refused(off_by: Option<&Restriction>) -> String {
+    match off_by {
+        Some(off_by) => format!(
+            "Warning: the server tried to use agent forwarding, which {} turns off; refused",
+            restriction_source(off_by)
+        ),
+        None => {
+            "Warning: the server tried to use agent forwarding, which is off; refused".to_owned()
+        }
     }
 }
 
@@ -7980,6 +7998,7 @@ mod tests {
             RestrictedSetting::ConfirmNewHosts,
             RestrictedSetting::StrictKex,
             RestrictedSetting::AlgorithmProfiles,
+            RestrictedSetting::AgentForwarding,
         ];
         for setting in settings {
             // The protocol crates word their error text with the same name.
@@ -8004,6 +8023,25 @@ mod tests {
             "The server only offers legacy host keys, which the global setting Legacy host keys \
              (Settings > SSH host keys) blocks"
         );
+    }
+
+    #[test]
+    fn a_refusal_with_two_layers_names_both() {
+        let agent = RestrictedSetting::AgentForwarding;
+        assert_eq!(
+            agent_channel_refused(Some(&Restriction::session(agent))),
+            "Warning: the server tried to use agent forwarding, which this session's setting \
+             Forward the SSH agent turns off; refused"
+        );
+        assert!(
+            agent_channel_refused(Some(&Restriction::admin(agent)))
+                .contains("which the administrator policy turns off")
+        );
+        assert!(agent_channel_refused(None).contains("which is off"));
+
+        let tls_only = rdp_security_label(transitus_core::model::RdpSecurity::TlsOnly);
+        assert!(RDP_TLS_ONLY_FORBIDDEN.contains(tls_only));
+        assert!(RDP_TLS_ONLY_FORBIDDEN.contains("the administrator policy requires NLA"));
     }
 
     #[test]

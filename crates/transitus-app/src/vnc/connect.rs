@@ -775,7 +775,10 @@ mod tests {
             RfbError::MalformedVersion([0; 12]),
             RfbError::UnsupportedVersion { major: 4, minor: 0 },
             RfbError::InvalidTransition("init"),
-            RfbError::NoCommonSecurityType { offered: vec![99] },
+            RfbError::NoCommonSecurityType {
+                offered: vec![99],
+                left_out: Vec::new(),
+            },
             RfbError::UnregisteredEncoding(42),
             RfbError::Protocol("short rectangle".into()),
         ];

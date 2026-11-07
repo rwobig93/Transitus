@@ -13,6 +13,7 @@ use transitus_core::model::{
     CustomKeepalive, KeepaliveProfile, KeepaliveProfileId, KeepaliveSequence,
 };
 use transitus_proto::lifecycle::{ConnectionLifecycle, ReconnectPolicy};
+use transitus_proto::restriction::{RestrictedSetting, Restriction};
 use transitus_proto::transport::{
     ConnectTarget, ErrorKind, Transport, TransportEvent, TransportState,
 };
@@ -536,7 +537,10 @@ async fn banner_and_negotiated_algorithms_are_published() {
 #[tokio::test]
 async fn agent_forwarding_is_off_by_default_and_server_agent_channels_are_rejected() {
     let server = TestServer::start(password_behavior()).await;
-    let config = server.config("alice");
+    let mut config = server.config("alice");
+    assert!(!config.agent_forwarding);
+    let off_by = Restriction::session(RestrictedSetting::AgentForwarding);
+    config.agent_forwarding_off_by = Some(off_by);
     let mut events = config.events.subscribe();
     let client = connect_with_password(&server, config).await;
     let _session = bounded(client.open_session(&shell_request()))
@@ -552,7 +556,9 @@ async fn agent_forwarding_is_off_by_default_and_server_agent_channels_are_reject
     );
     let seen = drain(&mut events);
     assert!(seen.contains(&SshEvent::Warning(
-        SshWarning::AgentForwardingChannelRejected
+        SshWarning::AgentForwardingChannelRejected {
+            off_by: Some(off_by)
+        }
     )));
     assert!(!seen.contains(&SshEvent::Warning(SshWarning::AgentForwardingEnabled)));
 }

@@ -66,6 +66,7 @@ use transitus_core::settings::{
 };
 use transitus_core::storage::{LoadError, TypedStore};
 use transitus_core::tab_title::{Placeholder, TabTitle, TitleContext};
+use transitus_proto::restriction::{RestrictedSetting, Restriction};
 use transitus_ssh::forward::ForwardPolicy;
 use transitus_ssh::jump::{
     ChainError, HopOrigin, JumpHop, ProxyChain, ProxyHop, ResolveOptions, SessionLookup,
@@ -182,6 +183,22 @@ pub enum Target {
 }
 
 impl SshTarget {
+    /// Why agent forwarding is off, when it is: the admin policy took it out, else the session
+    /// does not turn it on.
+    pub fn agent_forwarding_off_by(&self) -> Option<Restriction> {
+        if self.options.agent_forwarding {
+            return None;
+        }
+        let setting = RestrictedSetting::AgentForwarding;
+        Some(
+            if self.denied.contains(&ForwardingFeature::AgentForwarding) {
+                Restriction::admin(setting)
+            } else {
+                Restriction::session(setting)
+            },
+        )
+    }
+
     /// The target of the resolved `ssh` ([`ProtocolProfileSet::materialise`]), signing in with
     /// `credential` through `chain`; its forwards stay loopback-only until the connect path sets
     /// the policy.
@@ -1902,6 +1919,7 @@ mod tests {
             .with_forwarding_gate(&SshForwardingGate::default());
         assert_eq!(ssh_target(&open).options, options.effective());
         assert!(ssh_target(&open).denied.is_empty());
+        assert_eq!(ssh_target(&open).agent_forwarding_off_by(), None);
 
         let gate = SshForwardingGate {
             port_forwarding: false,
@@ -1921,6 +1939,18 @@ mod tests {
                 ForwardingFeature::PortForwarding,
                 ForwardingFeature::AgentForwarding
             ]
+        );
+        assert_eq!(
+            target.agent_forwarding_off_by(),
+            Some(Restriction::admin(RestrictedSetting::AgentForwarding)),
+            "the administrator took it out"
+        );
+        let mut session_off = ssh_target(&open).clone();
+        session_off.options.agent_forwarding = false;
+        assert_eq!(
+            session_off.agent_forwarding_off_by(),
+            Some(Restriction::session(RestrictedSetting::AgentForwarding)),
+            "the session does not turn it on"
         );
         let again = closed.clone().with_forwarding_gate(&gate);
         assert_eq!(

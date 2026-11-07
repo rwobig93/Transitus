@@ -112,7 +112,10 @@ impl Handshake {
 
         let chosen = registry
             .choose(&offered)
-            .ok_or(RfbError::NoCommonSecurityType { offered })?;
+            .ok_or(RfbError::NoCommonSecurityType {
+                offered,
+                left_out: Vec::new(),
+            })?;
 
         self.state = HandshakeState::SecurityTypeSelected {
             version,
@@ -241,7 +244,7 @@ mod tests {
 
         assert!(matches!(
             err,
-            RfbError::NoCommonSecurityType { offered } if offered == vec![16, 19]
+            RfbError::NoCommonSecurityType { offered, .. } if offered == vec![16, 19]
         ));
         // The state machine must not have advanced past the offer state.
         assert!(matches!(

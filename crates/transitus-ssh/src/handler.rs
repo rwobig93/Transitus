@@ -17,6 +17,7 @@ use crate::error::Refusal;
 use crate::events::{NegotiatedAlgorithms, SshEvent, SshWarning};
 use crate::resources::{Resource, ResourceGuard, ResourceProbe};
 use crate::verifier::{HostKeyContext, HostKeyDecision, HostKeyVerifier, KexVerdict};
+use transitus_proto::restriction::Restriction;
 
 /// A server-initiated channel a session may choose to accept.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +127,8 @@ pub(crate) struct SessionShared {
     pub kex_refusal: Mutex<Option<Refusal>>,
     pub negotiated: Mutex<Option<NegotiatedAlgorithms>>,
     pub agent_forwarding: Option<Arc<dyn SshAgentClient>>,
+    /// Why agent forwarding is off, for the warning about an agent channel the server opens.
+    pub agent_forwarding_off_by: Option<Restriction>,
     pub inbound: Option<Arc<dyn InboundChannels>>,
     end_reason: Mutex<Option<SessionEnd>>,
     ended: watch::Sender<Option<SessionEnd>>,
@@ -148,6 +151,7 @@ impl SessionShared {
             kex_refusal: Mutex::new(None),
             negotiated: Mutex::new(None),
             agent_forwarding,
+            agent_forwarding_off_by: None,
             inbound,
             end_reason: Mutex::new(None),
             ended: watch::channel(None).0,
@@ -384,7 +388,9 @@ impl russh::client::Handler for ClientHandler {
         let Some(agent) = self.shared.agent_forwarding.clone() else {
             tracing::warn!("server opened an agent channel but agent forwarding is disabled");
             let _ = self.shared.events.send(SshEvent::Warning(
-                SshWarning::AgentForwardingChannelRejected,
+                SshWarning::AgentForwardingChannelRejected {
+                    off_by: self.shared.agent_forwarding_off_by,
+                },
             ));
             reply
                 .reject(ChannelOpenFailure::AdministrativelyProhibited)

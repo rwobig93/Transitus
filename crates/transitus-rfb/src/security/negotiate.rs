@@ -10,10 +10,10 @@ use super::stream::SecureStream;
 use super::trust::ServerTrust;
 use super::{
     ARD_ID, MS_LOGON_II_ID, NONE_ID, SecurityRegistry, TIGHT_ID, VENCRYPT_ID, VNC_AUTH_ID, ard,
-    ms_logon_ii, tight, vencrypt,
+    ms_logon_ii, security_type_name, tight, vencrypt,
 };
 use crate::client::{RfbClient, read_security_offer, read_security_result};
-use crate::error::RfbError;
+use crate::error::{LeftOut, LeftOutBecause, RfbError};
 use crate::handshake::{Handshake, expects_security_result};
 use crate::session::SessionState;
 
@@ -110,15 +110,40 @@ impl SecurityNegotiator {
     }
 
     /// `error` as the password question when the offer holds a type that only the missing
-    /// password kept out of the choice.
+    /// password kept out of the choice, else with why each offered type was left out.
     fn missing_password(&self, error: RfbError) -> RfbError {
         match error {
-            RfbError::NoCommonSecurityType { offered }
+            RfbError::NoCommonSecurityType { offered, .. }
                 if !self.credentials.has_password() && self.registry.choose(&offered).is_some() =>
             {
                 RfbError::CredentialsRequired
             }
+            RfbError::NoCommonSecurityType { offered, .. } => {
+                let left_out = offered
+                    .iter()
+                    .map(|&id| LeftOut {
+                        id,
+                        because: self.left_out_because(id),
+                    })
+                    .collect();
+                RfbError::NoCommonSecurityType { offered, left_out }
+            }
             other => other,
+        }
+    }
+
+    /// Why the offered type `id` is not one the negotiation could choose: the session's
+    /// security type leaves it out, the session lacks its credentials, or it is unknown.
+    fn left_out_because(&self, id: u8) -> LeftOutBecause {
+        if !self.registry.contains(id) {
+            return match security_type_name(id) {
+                Some(_) => LeftOutBecause::NotSelected,
+                None => LeftOutBecause::Unsupported,
+            };
+        }
+        match id {
+            ARD_ID | MS_LOGON_II_ID => LeftOutBecause::NoLogin,
+            _ => LeftOutBecause::NoPassword,
         }
     }
 

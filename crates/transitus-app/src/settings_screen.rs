@@ -193,7 +193,7 @@ impl RowId {
             RestrictedSetting::LegacyHostKeys => Some(Self::HostKeyLegacy),
             RestrictedSetting::ConfirmNewHosts => Some(Self::HostKeyTofu),
             RestrictedSetting::StrictKex => Some(Self::HostKeyStrictKex),
-            RestrictedSetting::AlgorithmProfiles => None,
+            RestrictedSetting::AlgorithmProfiles | RestrictedSetting::AgentForwarding => None,
         }
     }
 

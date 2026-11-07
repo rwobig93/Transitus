@@ -12,6 +12,7 @@ use tokio::net::TcpStream;
 use tokio::sync::broadcast;
 use transitus_core::model::{KeepaliveProfile, KnockSequence, SshSessionConfig};
 use transitus_proto::knock::PortKnocker;
+use transitus_proto::restriction::Restriction;
 use transitus_proto::timeout::pausable_timeout;
 
 pub use crate::handler::{
@@ -65,6 +66,9 @@ pub struct SshConnectConfig {
     /// [`SshWarning::AgentForwardingEnabled`](crate::events::SshWarning::AgentForwardingEnabled)
     /// when the forwarding request is sent.
     pub agent_forwarding: bool,
+    /// Why agent forwarding is off, when a setting turned it off; the warning about an agent
+    /// channel the server opens anyway names it.
+    pub agent_forwarding_off_by: Option<Restriction>,
     /// Agent used to serve forwarded agent channels (defaults to [`SystemAgent::detect`]).
     pub forwarding_agent: Option<Arc<dyn SshAgentClient>>,
     /// Opt-in acceptance of server-initiated channels other than remote port forwards (X11 forwarding X11,
@@ -94,6 +98,7 @@ impl SshConnectConfig {
             keepalive_reply_timeout: DEFAULT_KEEPALIVE_REPLY_TIMEOUT,
             channel_request_timeout: DEFAULT_CHANNEL_REQUEST_TIMEOUT,
             agent_forwarding: false,
+            agent_forwarding_off_by: None,
             forwarding_agent: None,
             inbound_channels: None,
             algorithms: russh::Preferred::default(),
@@ -226,12 +231,14 @@ impl SshClient {
             config.inbound_channels.clone(),
             config.probe.clone(),
         ));
-        let shared = Arc::new(SessionShared::new(
+        let mut shared = SessionShared::new(
             config.events.clone(),
             config.probe.clone(),
             forwarding_agent,
             Some(router.clone()),
-        ));
+        );
+        shared.agent_forwarding_off_by = config.agent_forwarding_off_by;
+        let shared = Arc::new(shared);
         let context = HostKeyContext {
             host: config.host.clone(),
             port: config.port,

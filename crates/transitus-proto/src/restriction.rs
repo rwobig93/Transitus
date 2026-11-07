@@ -32,6 +32,8 @@ pub enum RestrictedSetting {
     StrictKex,
     /// SSH: which algorithm profiles may be used and whether they may allow legacy algorithms.
     AlgorithmProfiles,
+    /// SSH: forwarding the local agent to the server.
+    AgentForwarding,
 }
 
 impl RestrictedSetting {
@@ -42,6 +44,7 @@ impl RestrictedSetting {
             Self::ConfirmNewHosts => "Confirm new hosts",
             Self::StrictKex => "Strict KEX",
             Self::AlgorithmProfiles => "SSH algorithm profiles",
+            Self::AgentForwarding => "Forward the SSH agent",
         }
     }
 }

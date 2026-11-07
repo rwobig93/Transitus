@@ -28,10 +28,12 @@ pub enum RfbError {
 
     /// The server did not offer any security type this client has
     /// registered support for.
-    #[error("server offered no security type this client supports: {offered:?}")]
+    #[error("{}", no_common_security_text(.offered, .left_out))]
     NoCommonSecurityType {
         /// The security-type ids the server offered.
         offered: Vec<u8>,
+        /// Why each offered type was left out of the choice, when the negotiator knows.
+        left_out: Vec<LeftOut>,
     },
 
     /// The server's security handshake (type selection or `SecurityResult`)
@@ -83,4 +85,52 @@ impl RfbError {
             _ => None,
         }
     }
+}
+
+/// Why the client left a security type the server offered out of its choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeftOutBecause {
+    /// The session's security type setting does not include it.
+    NotSelected,
+    /// It needs a password and the session has none.
+    NoPassword,
+    /// It needs a user name and a password and the session lacks one of them.
+    NoLogin,
+    /// This client does not implement it.
+    Unsupported,
+}
+
+/// One offered security type the client did not choose, and why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeftOut {
+    pub id: u8,
+    pub because: LeftOutBecause,
+}
+
+impl std::fmt::Display for LeftOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match crate::security::security_type_name(self.id) {
+            Some(name) => write!(f, "{name} ({})", self.id)?,
+            None => write!(f, "type {}", self.id)?,
+        }
+        f.write_str(match self.because {
+            LeftOutBecause::NotSelected => " is not the session's security type",
+            LeftOutBecause::NoPassword => " needs a password the session does not have",
+            LeftOutBecause::NoLogin => {
+                " needs a user name and a password, and the session does not have both"
+            }
+            LeftOutBecause::Unsupported => " is not supported",
+        })
+    }
+}
+
+fn no_common_security_text(offered: &[u8], left_out: &[LeftOut]) -> String {
+    if left_out.is_empty() {
+        return format!("server offered no security type this client supports: {offered:?}");
+    }
+    let reasons: Vec<String> = left_out.iter().map(ToString::to_string).collect();
+    format!(
+        "server offered no security type this client can use: {}",
+        reasons.join("; ")
+    )
 }

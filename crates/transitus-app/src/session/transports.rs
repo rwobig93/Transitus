@@ -56,6 +56,7 @@ use transitus_local::{
 use transitus_proto::attempts::{AttemptEvent, ConnectAttempts};
 use transitus_proto::keepalive::{CustomKeepaliveHook, KeepaliveHooks, ProtocolKeepaliveHook};
 use transitus_proto::lifecycle::{ConnectionLifecycle, ReconnectPolicy, Refresh};
+use transitus_proto::restriction::Restriction;
 use transitus_proto::transport::{
     ConnectTarget, Transport, TransportError, TransportEvent, TransportHalves, TransportState,
 };
@@ -1066,6 +1067,7 @@ impl SshShared {
             &destination.knock,
         )?;
         config.agent_forwarding = destination.agent_forwarding;
+        config.agent_forwarding_off_by = destination.agent_forwarding_off_by;
         if let Some(x11) = &destination.x11 {
             x11.attach(&mut config);
         }
@@ -1081,6 +1083,8 @@ struct Destination {
     /// The knock sent before the destination is dialled: empty through a chain.
     knock: KnockSequence,
     agent_forwarding: bool,
+    /// Why agent forwarding is off, for the warning about an agent channel the server opens.
+    agent_forwarding_off_by: Option<Restriction>,
     /// X11 forwarding (trusted ones ask first); `None` when off or when it cannot be used.
     x11: Option<X11Forwarder>,
 }
@@ -1540,6 +1544,7 @@ impl SystemConnector {
             custom: options.algorithm_override.clone(),
             knock: ssh.dialled_knock(),
             agent_forwarding: options.agent_forwarding,
+            agent_forwarding_off_by: ssh.agent_forwarding_off_by(),
             x11: None,
         };
         // The direct connection's config; a chain builds the destination's on each connect.

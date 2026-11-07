@@ -1022,10 +1022,13 @@ impl KnownHostsVerifier {
                 malformed.join(", ")
             )));
         }
-        if !self.policy().tofu {
-            return Some(reject(format!(
-                "{name} is not a known host and policy does not allow trusting new host keys"
-            )));
+        let policy = self.policy();
+        if !policy.tofu {
+            let by = policy.tofu_restriction();
+            return Some(HostKeyDecision::Reject {
+                reason: format!("{name} is not a known host, and {by} does not allow new hosts"),
+                by: Some(by),
+            });
         }
         None
     }

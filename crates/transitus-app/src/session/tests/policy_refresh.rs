@@ -127,7 +127,7 @@ async fn turning_trust_on_first_use_off_refuses_the_next_unknown_host() {
     let tab = connect(&mut h, spec());
     let reason = refused(&mut h, tab).await;
     assert!(
-        reason.contains("does not allow trusting new host keys"),
+        reason.contains("the global setting Confirm new hosts does not allow new hosts"),
         "{reason}"
     );
 

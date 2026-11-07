@@ -157,11 +157,11 @@ fn run() -> ExitCode {
     let loaded = settings::load_effective(paths.config_dir());
     let startup_backend = startup_graphics_backend(&loaded);
     let startup_level = startup_log_level(loaded);
-    let (_log_guard, graphics) = match logging::init(paths.log_dir(), startup_level) {
-        Ok((guard, handle)) => (Some(guard), handle.graphics()),
+    let (_log_guard, graphics, log) = match logging::init(paths.log_dir(), startup_level) {
+        Ok((guard, handle)) => (Some(guard), handle.graphics(), Some(handle)),
         Err(err) => {
             eprintln!("transitus: logging is disabled: {err}");
-            (None, GraphicsSignals::default())
+            (None, GraphicsSignals::default(), None)
         }
     };
 
@@ -195,7 +195,7 @@ fn run() -> ExitCode {
     tracing::info!(attempts = ?plan.attempts(), "graphics backend order");
     BackendPlan::set_global(plan);
     watchdog::UiWatchdog::spawn();
-    match GpuLossGuard::run(|| app::run(paths, vault, graphics)) {
+    match GpuLossGuard::run(|| app::run(paths, vault, graphics, log)) {
         Some(Ok(())) => ExitCode::SUCCESS,
         Some(Err(err)) => {
             StartupFailure::report(&err.to_string());

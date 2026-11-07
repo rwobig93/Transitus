@@ -94,9 +94,8 @@ fn content_guard() -> Targets {
 
 /// Handle returned by [`init`] for runtime-adjustable log level control.
 ///
-/// This is consumed later by the diagnostic log level setting in `UserSettings`; the
-/// UI/setting wiring itself is out of scope here - this only exposes the
-/// [`LogHandle::set_level`] hook.
+/// The Logging page of the settings screen changes the level through [`LogHandle::set_level`].
+#[derive(Clone)]
 pub struct LogHandle {
     reload: reload::Handle<LevelFilter, Registry>,
     graphics: GraphicsSignals,

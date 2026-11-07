@@ -228,6 +228,22 @@ pub const DESC_VAULT_IDLE_LOCK: &str =
 pub const DESC_VAULT_SCREEN_LOCK: &str = "Locks an unlocked vault when the operating system reports that the screen locked or the machine is going to sleep";
 pub const NO_CUSTOM_THEMES: &str = "No custom themes loaded";
 
+// Settings screen: Logging section
+pub const SECTION_LOGGING: &str = "Logging";
+pub const KEYWORDS_LOGGING: &str = "log level verbosity diagnostics debug trace session logs";
+pub const LABEL_LOG_LEVEL: &str = "Log level";
+pub const DESC_LOG_LEVEL: &str = "How much detail the application log records. Error records the least and Trace the most. Debug and Trace grow the log quickly and are meant for finding a problem. A change applies at once, without a restart. The log files are in the Logs folder listed on the File system page";
+pub fn log_level_label(level: transitus_core::settings::LogLevel) -> &'static str {
+    use transitus_core::settings::LogLevel;
+    match level {
+        LogLevel::Error => "Error",
+        LogLevel::Warn => "Warning",
+        LogLevel::Info => "Info",
+        LogLevel::Debug => "Debug",
+        LogLevel::Trace => "Trace",
+    }
+}
+
 // Settings screen: File system section
 pub const SECTION_FILE_SYSTEM: &str = "File system";
 pub const FILE_SYSTEM_INTRO: &str = "The folders Transitus reads and writes. Open shows one in the file manager. Folders are never created from here";

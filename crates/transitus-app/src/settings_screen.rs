@@ -29,7 +29,7 @@ use transitus_core::broadcast::LineEnding;
 use transitus_core::model::{CredentialRef, SocksVersion};
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
-    self, AdminPolicy, ConnectBarChord, EffectiveSettings, GraphicsBackend, LockedFields,
+    self, AdminPolicy, ConnectBarChord, EffectiveSettings, GraphicsBackend, LockedFields, LogLevel,
     MAX_CONNECT_CONFIRM_ABOVE, MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS, Osc52Policy,
     PolicyIssue, PolicyTightening, ProxyKind, ProxyMode, ResultWindowSetting, SettingsError,
     ThemeChoice, Tightened, TimeWindow, TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays,
@@ -159,11 +159,21 @@ pub enum RowId {
     BuiltinScriptRuns,
     /// The graphics backend the renderer tries first.
     GraphicsBackend,
+    /// The level of the application log, applied as it is chosen.
+    LogLevel,
     /// Whether every script trigger is paused.
     PauseScriptTriggers,
 }
 
 /// The backends the Graphics Backend row offers, automatic first.
+const LOG_LEVELS: [LogLevel; 5] = [
+    LogLevel::Error,
+    LogLevel::Warn,
+    LogLevel::Info,
+    LogLevel::Debug,
+    LogLevel::Trace,
+];
+
 const GRAPHICS_BACKENDS: [GraphicsBackend; 5] = [
     GraphicsBackend::Auto,
     GraphicsBackend::Direct3D12,
@@ -244,6 +254,7 @@ impl RowId {
             Self::BuiltinScripts => strings::DESC_BUILTIN_SCRIPTS,
             Self::BuiltinScriptRuns => strings::DESC_BUILTIN_RUNS,
             Self::GraphicsBackend => strings::DESC_GRAPHICS_BACKEND,
+            Self::LogLevel => strings::DESC_LOG_LEVEL,
             Self::PauseScriptTriggers => strings::DESC_PAUSE_TRIGGERS,
             Self::VaultIdleLock => strings::DESC_VAULT_IDLE_LOCK,
             Self::VaultScreenLock => strings::DESC_VAULT_SCREEN_LOCK,
@@ -659,6 +670,8 @@ pub enum SettingsRequest {
     OpenProtocolProfiles,
     /// Open the session log file name help window, or focus it when it is open.
     OpenLogFormatHelp,
+    /// The application log level now in effect (a policy lock can differ from the choice).
+    LogLevel(LogLevel),
 }
 
 /// What the screen shows for one setting.
@@ -731,6 +744,7 @@ enum Edit {
     SessionLogNameFormat(Option<String>),
     BuiltinScriptRuns(bool),
     GraphicsBackend(GraphicsBackend),
+    LogLevel(LogLevel),
     PauseScriptTriggers(bool),
 }
 
@@ -762,6 +776,7 @@ impl Edit {
             Edit::SessionLogNameFormat(_) => RowId::SessionLogNameFormat,
             Edit::BuiltinScriptRuns(_) => RowId::BuiltinScriptRuns,
             Edit::GraphicsBackend(_) => RowId::GraphicsBackend,
+            Edit::LogLevel(_) => RowId::LogLevel,
             Edit::PauseScriptTriggers(_) => RowId::PauseScriptTriggers,
         }
     }
@@ -809,6 +824,7 @@ impl Edit {
             Edit::SessionLogNameFormat(format) => user.session_log_name_format.clone_from(format),
             Edit::BuiltinScriptRuns(allowed) => user.allow_builtin_script_runs = *allowed,
             Edit::GraphicsBackend(backend) => user.graphics_backend = *backend,
+            Edit::LogLevel(level) => user.log_level = *level,
             Edit::PauseScriptTriggers(paused) => user.pause_script_triggers = *paused,
         }
     }
@@ -848,6 +864,7 @@ settings_sections! {
     CustomThemes => strings::SECTION_CUSTOM_THEMES,
     FileSystem => strings::SECTION_FILE_SYSTEM,
     ImportExport => strings::SECTION_IMPORT_EXPORT,
+    Logging => strings::SECTION_LOGGING,
     Network => strings::SECTION_NETWORK,
     Panels => strings::SECTION_PANELS,
     ProtocolDefaults => strings::SECTION_PROTOCOL_DEFAULTS,
@@ -950,8 +967,16 @@ impl SettingsSection {
                 keywords: strings::KEYWORDS_CUSTOM_THEMES,
             }],
             Self::FileSystem => &[CardScope {
-                rows: &[RowId::SessionLogRetention, RowId::SessionLogNameFormat],
+                rows: &[],
                 keywords: strings::KEYWORDS_FILE_SYSTEM,
+            }],
+            Self::Logging => &[CardScope {
+                rows: &[
+                    RowId::LogLevel,
+                    RowId::SessionLogRetention,
+                    RowId::SessionLogNameFormat,
+                ],
+                keywords: strings::KEYWORDS_LOGGING,
             }],
             Self::ImportExport => &[CardScope {
                 rows: &[],
@@ -1113,6 +1138,7 @@ pub enum Message {
     BuiltinScriptRunsToggled(bool),
     /// Saved at once; applies from the next start.
     GraphicsBackendSelected(GraphicsBackend),
+    LogLevelSelected(LogLevel),
     /// The Pause automatic script runs switch.
     PauseScriptTriggersToggled(bool),
 }
@@ -1648,6 +1674,7 @@ impl SettingsModel {
             RowId::ConnectConfirm => self.locked.connect_confirm_above,
             RowId::PauseScriptTriggers => self.effective.forbid_script_triggers,
             RowId::GraphicsBackend => self.locked.graphics_backend,
+            RowId::LogLevel => self.locked.log_level,
             // No administrator policy governs these.
             RowId::ScriptLibraryDir
             | RowId::ResultWindow
@@ -1891,6 +1918,12 @@ impl SettingsModel {
                     self.row_state(RowId::GraphicsBackend),
                     strings::LOCKED_BY_POLICY,
                 ),
+            ),
+            row(
+                RowId::LogLevel,
+                strings::LABEL_LOG_LEVEL,
+                strings::log_level_label(self.effective.log_level).to_owned(),
+                status_for(self.row_state(RowId::LogLevel), strings::LOCKED_BY_POLICY),
             ),
         ]
         .into_iter()
@@ -2396,6 +2429,7 @@ impl SettingsModel {
             Message::BuiltinScriptsToggled(enabled) => Edit::BuiltinScripts(enabled),
             Message::BuiltinScriptRunsToggled(allowed) => Edit::BuiltinScriptRuns(allowed),
             Message::GraphicsBackendSelected(backend) => Edit::GraphicsBackend(backend),
+            Message::LogLevelSelected(level) => Edit::LogLevel(level),
             Message::PauseScriptTriggersToggled(paused) => Edit::PauseScriptTriggers(paused),
             Message::Osc52Selected(policy) => Edit::Osc52(policy),
             Message::Pkcs11Edited(draft) => {
@@ -2660,8 +2694,16 @@ impl SettingsModel {
             tracing::warn!(row = ?edit.row(), "ignored an edit of a read-only setting");
             return;
         }
+        let log_level = self.effective.log_level;
         match self.persist(&edit) {
-            Ok(()) => self.save_error = None,
+            Ok(()) => {
+                self.save_error = None;
+                // Also follows a policy change picked up by the reload.
+                if self.effective.log_level != log_level {
+                    self.requests
+                        .push(SettingsRequest::LogLevel(self.effective.log_level));
+                }
+            }
             Err(err) => {
                 tracing::error!(error = %err, "settings could not be saved");
                 self.save_error = Some(err.to_string());
@@ -3051,6 +3093,7 @@ impl SettingsModel {
             | SettingsSection::Updates
             | SettingsSection::Network
             | SettingsSection::Vault
+            | SettingsSection::Logging
             | SettingsSection::Panels => rows_card(),
             SettingsSection::Automation => rows_card().push(
                 text(strings::NOTE_SCRIPT_LIBRARY_RESTART)
@@ -3147,8 +3190,7 @@ impl SettingsModel {
         card
     }
 
-    /// The File system card: the log rows, and the folders when the search is empty or matches
-    /// the card's keywords.
+    /// The File system card: the folders, when the search is empty or matches the card's keywords.
     fn file_system_card<'a>(&'a self, scope: &CardScope) -> SectionCard<'a, Message> {
         let whole = self.keywords_match(scope);
         let mut card = SectionCard::new(SettingsSection::FileSystem.title());
@@ -3165,9 +3207,6 @@ impl SettingsModel {
                         .style(secondary_text),
                 );
             }
-        }
-        for row in &self.scope_rows(scope) {
-            card = card.push(self.row_view(row));
         }
         if whole {
             for folder in self.folders() {
@@ -3369,6 +3408,20 @@ impl SettingsModel {
                 };
                 key_select(options, Some(selected), |c| {
                     Message::GraphicsBackendSelected(c.value)
+                })
+                .into()
+            }
+            (RowId::LogLevel, true) => {
+                let options = LOG_LEVELS.map(|value| Choice {
+                    value,
+                    label: strings::log_level_label(value),
+                });
+                let selected = Choice {
+                    value: self.effective.log_level,
+                    label: strings::log_level_label(self.effective.log_level),
+                };
+                key_select(options, Some(selected), |c| {
+                    Message::LogLevelSelected(c.value)
                 })
                 .into()
             }
@@ -4990,6 +5043,73 @@ mod tests {
     }
 
     #[test]
+    fn the_log_level_row_offers_all_levels_and_asks_the_app_to_apply_each() {
+        let (mut model, dir) = saving_model();
+        let row = find(&model, RowId::LogLevel);
+        assert_eq!(row.label, strings::LABEL_LOG_LEVEL);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.value, strings::log_level_label(LogLevel::Info));
+        assert!(RowId::LogLevel.description().is_some());
+        assert_eq!(LOG_LEVELS.len(), 5);
+
+        for level in LOG_LEVELS {
+            model.update(Message::LogLevelSelected(level));
+            assert_eq!(model.effective().log_level, level);
+            assert_eq!(
+                find(&model, RowId::LogLevel).value,
+                strings::log_level_label(level)
+            );
+            assert_eq!(
+                SettingsModel::load(dir.path()).effective().log_level,
+                level,
+                "reached the disk"
+            );
+            assert_eq!(model.take_requests(), [SettingsRequest::LogLevel(level)]);
+        }
+    }
+
+    #[test]
+    fn a_policy_locked_log_level_is_disabled_and_makes_no_request() {
+        let (mut locked, _dir) = model_with(LockedFields {
+            log_level: true,
+            ..LockedFields::default()
+        });
+        let row = find(&locked, RowId::LogLevel);
+        assert_eq!(row.state, RowState::AdminLocked);
+        assert_eq!(row.status, Some(strings::LOCKED_BY_POLICY));
+
+        locked.update(Message::LogLevelSelected(LogLevel::Trace));
+
+        assert_eq!(locked.effective().log_level, LogLevel::Info);
+        assert!(locked.take_requests().is_empty());
+    }
+
+    #[test]
+    fn the_logging_page_holds_the_level_and_the_session_log_rows() {
+        let rows = SettingsSection::Logging.scopes()[0].rows;
+        assert_eq!(
+            rows,
+            [
+                RowId::LogLevel,
+                RowId::SessionLogRetention,
+                RowId::SessionLogNameFormat
+            ]
+        );
+        assert!(SettingsSection::FileSystem.scopes()[0].rows.is_empty());
+        assert_eq!(
+            SettingsSection::of(RowId::SessionLogRetention),
+            Some(SettingsSection::Logging)
+        );
+    }
+
+    #[test]
+    fn the_search_finds_the_log_level() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        search(&mut model, "log level");
+        assert_eq!(model.sections(), [SettingsSection::Logging]);
+    }
+
+    #[test]
     fn the_built_in_scripts_row_writes_the_setting_and_no_policy_locks_it() {
         let (mut model, dir) = saving_model();
         let row = find(&model, RowId::BuiltinScripts);
@@ -6033,7 +6153,7 @@ mod tests {
         use crate::panels::focus_probe::Probe;
 
         let (mut model, _dir) = saving_model();
-        model.selected = SettingsSection::FileSystem;
+        model.selected = SettingsSection::Logging;
         let catalog = ThemeCatalog::builtin();
         let opened = {
             let mut probe = Probe::new(model.view(&catalog));
@@ -6820,13 +6940,14 @@ mod tests {
         model.sections().iter().map(|s| s.title()).collect()
     }
 
-    const LISTED_TITLES: [&str; 14] = [
+    const LISTED_TITLES: [&str; 15] = [
         strings::SECTION_APPEARANCE,
         strings::SECTION_AUTOMATION,
         strings::SECTION_VAULT,
         strings::SECTION_CUSTOM_THEMES,
         strings::SECTION_FILE_SYSTEM,
         strings::SECTION_IMPORT_EXPORT,
+        strings::SECTION_LOGGING,
         strings::SECTION_NETWORK,
         strings::SECTION_PANELS,
         strings::SECTION_PROTOCOL_DEFAULTS,
@@ -7736,7 +7857,7 @@ mod tests {
                 .iter()
                 .position(|t| *t == strings::SECTION_NETWORK)
                 .expect("listed");
-            assert_eq!(titles[at - 1], strings::SECTION_IMPORT_EXPORT);
+            assert_eq!(titles[at - 1], strings::SECTION_LOGGING);
             assert_eq!(
                 titles
                     .iter()
@@ -7837,7 +7958,7 @@ mod tests {
 
         /// The Tab stops after the section list, per section, with every control usable and
         /// the Updates section in Notify mode.
-        const CONTROLS: [(SettingsSection, usize); 14] = [
+        const CONTROLS: [(SettingsSection, usize); 15] = [
             // Theme, window mode and title bar lists, the tooltip delay field with its Apply button,
             // the connect bar shortcut list, the graphics backend list and the switch of every kind
             // of dialog window.
@@ -7849,12 +7970,13 @@ mod tests {
             (SettingsSection::Vault, 2),
             // The New custom theme button.
             (SettingsSection::CustomThemes, 1),
-            // The session log retention field and its Apply button, then the log file name format
-            // field with its Apply and format help buttons; no folders are listed until the app
-            // hands them over, so no Open buttons.
-            (SettingsSection::FileSystem, 5),
+            // No folders are listed until the app hands them over, so no Open buttons.
+            (SettingsSection::FileSystem, 0),
             // The Export and Import buttons.
             (SettingsSection::ImportExport, 2),
+            // The log level list, the session log retention field and its Apply button, then the
+            // log file name format field with its Apply and format help buttons.
+            (SettingsSection::Logging, 6),
             // The proxy mode list (System); a custom proxy adds its own fields.
             (SettingsSection::Network, 1),
             // The session list and drawer trigger lists and the folder state list, then the send
@@ -8510,10 +8632,8 @@ mod tests {
         use super::*;
         use crate::panels::focus_probe::{Probe, named};
 
-        /// The tab stops of the search box, the session log retention row (info icon, field,
-        /// Apply) and the log file name format row (info icon, field, Apply, Options button),
-        /// ahead of the Open buttons.
-        const FILE_SYSTEM_FIELD_STOPS: usize = 8;
+        /// The tab stop of the search box, ahead of the Open buttons.
+        const SEARCH_STOPS: usize = 1;
 
         /// Records the folders it is asked to open, or fails every time.
         #[derive(Clone, Default)]
@@ -8636,7 +8756,7 @@ mod tests {
 
             let sent = Probe::new(model.view(&themes))
                 .activate_each(Named::Space)
-                .split_off(list + FILE_SYSTEM_FIELD_STOPS);
+                .split_off(list + SEARCH_STOPS);
 
             assert_eq!(sent.len(), FolderKind::ALL.len(), "one button per folder");
             for (kind, messages) in FolderKind::ALL.into_iter().zip(sent) {
@@ -8670,7 +8790,7 @@ mod tests {
                 .collect();
             let sent = Probe::new(model.view(&themes))
                 .activate_each(Named::Space)
-                .split_off(list + FILE_SYSTEM_FIELD_STOPS);
+                .split_off(list + SEARCH_STOPS);
 
             // The program's own folder is the only one that exists.
             assert_eq!(existing, [FolderKind::Application]);

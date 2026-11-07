@@ -74,7 +74,7 @@ use iced::theme::Mode;
 use iced::widget::tooltip::Position;
 use iced::widget::{column, mouse_area, row, space, stack};
 use iced::{Element, Length, Subscription, Task, system, window};
-use transitus_core::logging::GraphicsSignals;
+use transitus_core::logging::{GraphicsSignals, LogHandle};
 use transitus_core::model::SessionId;
 use transitus_core::paths::AppPaths;
 use transitus_core::profiles::PolicyBaseline;
@@ -409,6 +409,8 @@ pub struct App {
     view_menu_by_chord: bool,
     /// What the renderer's log lines say about the graphics device; no log means it never changes.
     graphics: GraphicsSignals,
+    /// Changes the application log level while the program runs; `None` when logging is off.
+    log: Option<LogHandle>,
     /// Whether the display was rebuilt after a lost graphics device or runs without one.
     render_health: RenderHealth,
     /// Times the update passes for the debug log.
@@ -431,6 +433,7 @@ impl App {
         paths: &AppPaths,
         vault: VaultAtStart,
         graphics: GraphicsSignals,
+        log: Option<LogHandle>,
     ) -> (Self, Task<Message>) {
         #[cfg(feature = "screenshots")]
         let (screenshots, vault) = dev_screenshots::begin(paths, vault);
@@ -453,6 +456,7 @@ impl App {
         let (mut app, open) = Self::with_parts(settings, themes, vault.vault, window_states);
         app.settings.set_paths(paths.clone());
         app.graphics = graphics;
+        app.log = log;
         #[cfg(feature = "screenshots")]
         {
             app.screenshots = screenshots;
@@ -748,6 +752,7 @@ impl App {
             view_menu: ContextMenuState::new(layout::VIEW_BUTTON),
             view_menu_by_chord: false,
             graphics: GraphicsSignals::default(),
+            log: None,
             render_health: RenderHealth::new(),
             update_timing: crate::update_timing::UpdateTiming::default(),
             #[cfg(feature = "screenshots")]
@@ -2191,6 +2196,15 @@ impl App {
                     )));
                 }
                 SettingsRequest::OpenLogFormatHelp => tasks.push(self.open_log_format_help()),
+                SettingsRequest::LogLevel(level) => {
+                    if let Some(Err(err)) = self
+                        .log
+                        .as_ref()
+                        .map(|log| log.set_level(level.to_tracing_level()))
+                    {
+                        tracing::warn!(error = %err, "the log level could not be changed");
+                    }
+                }
             }
         }
         Task::batch(tasks)
@@ -4923,7 +4937,12 @@ impl App {
 }
 
 /// Starts the GUI and blocks until it exits.
-pub fn run(paths: AppPaths, vault: VaultAtStart, graphics: GraphicsSignals) -> iced::Result {
+pub fn run(
+    paths: AppPaths,
+    vault: VaultAtStart,
+    graphics: GraphicsSignals,
+    log: Option<LogHandle>,
+) -> iced::Result {
     // The system font scan takes about a second; overlap it with window and GPU start-up.
     Fonts::prewarm();
     // iced may call the boot function more than once in principle, but `Vault` cannot be
@@ -4936,7 +4955,7 @@ pub fn run(paths: AppPaths, vault: VaultAtStart, graphics: GraphicsSignals) -> i
                 .unwrap_or_else(PoisonError::into_inner)
                 .take()
                 .unwrap_or_default();
-            App::boot(&paths, vault, graphics.clone())
+            App::boot(&paths, vault, graphics.clone(), log.clone())
         },
         App::update,
         App::view,

@@ -71,6 +71,7 @@
 pub mod graphics;
 pub mod init;
 pub mod secret;
+pub mod single_line;
 
 pub use graphics::{AdapterSummary, GraphicsSignals, GraphicsSnapshot};
 pub use init::{InitError, LogHandle, init};

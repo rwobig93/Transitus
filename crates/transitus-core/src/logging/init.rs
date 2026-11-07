@@ -13,6 +13,7 @@ use tracing_subscriber::reload;
 use tracing_subscriber::util::{SubscriberInitExt, TryInitError};
 
 use super::graphics::{GraphicsMonitor, GraphicsSignals};
+use super::single_line::SingleLine;
 
 /// Prefix shared by every rotated log file, so a caller (or [`init`] itself) can identify
 /// this crate's log files in `log_dir` without needing to know `tracing-appender`'s internal
@@ -207,6 +208,7 @@ fn build_subscriber(
     let (filter, reload_handle) = reload::Layer::new(LevelFilter::from_level(level));
     let graphics = GraphicsMonitor::new(non_blocking.clone());
     let fmt_layer = tracing_subscriber::fmt::layer()
+        .event_format(SingleLine::new())
         .with_writer(non_blocking)
         .with_ansi(false)
         .with_filter(graphics.repeat_guard());
@@ -545,6 +547,73 @@ mod tests {
         for kept in ["hal-warn-probe", "adapter-info-probe", "app-info-probe"] {
             assert!(contents.contains(kept), "{kept} is missing from the log");
         }
+        let _ = fs::remove_dir_all(&log_dir);
+    }
+
+    #[derive(Debug)]
+    #[allow(dead_code)]
+    struct Pretty {
+        name: &'static str,
+        ids: [u8; 2],
+    }
+
+    /// A pretty `{:#?}` message at DEBUG, from `tracing` and from the `log` crate, is one file
+    /// line each, whatever the level.
+    #[test]
+    fn multi_line_messages_are_written_as_single_lines() {
+        let log_dir = unique_log_dir("single-line");
+        let (subscriber, guard, _handle) =
+            build_subscriber(&log_dir, Level::TRACE).expect("build_subscriber should succeed");
+        let value = Pretty {
+            name: "pretty-probe",
+            ids: [1, 2],
+        };
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::debug!("native {value:#?}");
+            let message = format!("bridged {value:#?}");
+            let args = format_args!("{message}");
+            let record = tracing_log::log::Record::builder()
+                .args(args)
+                .level(tracing_log::log::Level::Debug)
+                .target("iced_wgpu::probe")
+                .build();
+            tracing_log::format_trace(&record).expect("bridge the log record");
+            tracing::info!("after-probe");
+        });
+        drop(guard);
+
+        let contents = read_log_contents(&log_dir);
+        let lines: Vec<&str> = contents.lines().collect();
+        assert_eq!(lines.len(), 3, "{contents}");
+        assert!(lines[0].contains("native Pretty { name: \"pretty-probe\", ids: [ 1, 2, ], }"));
+        assert!(lines[1].contains("bridged Pretty { name: \"pretty-probe\", ids: [ 1, 2, ], }"));
+        assert!(lines[1].contains("iced_wgpu::probe"));
+        assert!(lines[2].contains("after-probe"));
+        let _ = fs::remove_dir_all(&log_dir);
+    }
+
+    /// The renderer's adapter line still reaches the graphics monitor through the single-line
+    /// file layer.
+    #[test]
+    fn adapter_line_still_fills_the_graphics_signals() {
+        let log_dir = unique_log_dir("single-line-adapter");
+        let (subscriber, guard, handle) =
+            build_subscriber(&log_dir, Level::INFO).expect("build_subscriber should succeed");
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(
+                target: "iced_wgpu::window::compositor",
+                "Selected: AdapterInfo {{\n    name: \"Probe GPU\",\n    vendor: 1,\n    device: 2,\n    device_type: DiscreteGpu,\n    driver: \"d\",\n    driver_info: \"1.0\",\n    backend: Vulkan,\n}}"
+            );
+        });
+        drop(guard);
+
+        let adapter = handle
+            .graphics()
+            .snapshot()
+            .adapter
+            .expect("adapter parsed");
+        assert_eq!(adapter.name, "Probe GPU");
+        assert_eq!(read_log_contents(&log_dir).lines().count(), 1);
         let _ = fs::remove_dir_all(&log_dir);
     }
 

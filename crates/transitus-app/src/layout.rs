@@ -338,9 +338,13 @@ impl<'a, M: 'a> From<StatusBar<'a, M>> for Element<'a, M> {
                 let line = text(bar.text).size(13).wrapping(text::Wrapping::None);
                 match session {
                     Some(segment) => row![
-                        container(line).width(Length::FillPortion(APP_TEXT_PORTION)),
+                        container(line)
+                            .width(Length::FillPortion(APP_TEXT_PORTION))
+                            .clip(true),
                         status_separator(),
-                        container(segment).width(Length::FillPortion(SEGMENT_PORTION))
+                        container(segment)
+                            .width(Length::FillPortion(SEGMENT_PORTION))
+                            .clip(true)
                     ]
                     .spacing(style::SPACE_MD)
                     .align_y(Alignment::Center)
@@ -371,7 +375,9 @@ impl<'a, M: 'a> From<StatusBar<'a, M>> for Element<'a, M> {
                 .height(Length::Fill)
                 .into()
             }
-            (None, false) => row![container(content).width(Length::Fill)]
+            // The row hands the pills their own cells; clipping the text cell keeps unwrapped text
+            // from being drawn over them, since a layer draws all its text after all its quads.
+            (None, false) => row![container(content).width(Length::Fill).clip(true)]
                 .extend(side)
                 .spacing(style::SPACE_MD)
                 .align_y(Alignment::Center)
@@ -1115,5 +1121,63 @@ mod tests {
             "{pill:?}"
         );
         assert!(pill.y >= 0.0 && pill.y + pill.height <= STATUS_BAR_HEIGHT);
+    }
+
+    #[test]
+    fn a_long_notice_ends_at_or_left_of_the_warnings_pill() {
+        let long = "Panel layout notice  |  ".to_owned() + &"notice ".repeat(80);
+        for window in [900.0, 700.0, 520.0] {
+            let placed =
+                placed_status(StatusBar::new(long.clone()).warnings(Some(pill(3))), window);
+            let pill = bounds_of(&placed, "layout-test-pill");
+            let cell = placed
+                .containers
+                .iter()
+                .map(|(_, bounds)| *bounds)
+                .filter(|b| b.x < pill.x && b.height <= STATUS_BAR_HEIGHT && b.width > 100.0)
+                .min_by(|a, b| (a.x + a.width).total_cmp(&(b.x + b.width)))
+                .expect("the text cell");
+            assert!(
+                cell.x + cell.width <= pill.x,
+                "the text cell stops before the pill at {window}: {cell:?} {pill:?}"
+            );
+        }
+    }
+
+    /// The pill's own pixels do not depend on the text beside it: unwrapped text that outruns its
+    /// cell used to be drawn over the pill.
+    #[test]
+    fn a_long_notice_does_not_paint_over_the_warnings_pill() {
+        let long = "Panel layout notice  |  ".to_owned() + &"notice ".repeat(80);
+        let theme = iced::Theme::Dark;
+        let render = |notice: String| {
+            let mut probe = crate::panels::focus_probe::Probe::new(
+                container(status_region(
+                    StatusBar::new(notice).warnings(Some(pill(3))).into(),
+                ))
+                .width(900.0)
+                .into(),
+            );
+            let mut placed = Placed::default();
+            probe.operate(&mut placed);
+            let bounds = bounds_of(&placed, "layout-test-pill");
+            (probe.pixels(&theme), bounds)
+        };
+        let (with_text, bounds) = render(long);
+        let (without, same) = render(String::new());
+        assert_eq!(bounds, same);
+        let mut differing = 0;
+        for y in bounds.y as usize..(bounds.y + bounds.height) as usize {
+            for x in bounds.x as usize..(bounds.x + bounds.width) as usize {
+                let at = (y * 900 + x) * 4;
+                if with_text[at..at + 4] != without[at..at + 4] {
+                    differing += 1;
+                }
+            }
+        }
+        assert_eq!(
+            differing, 0,
+            "pixels of the pill changed under a long notice"
+        );
     }
 }

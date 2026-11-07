@@ -440,11 +440,11 @@ pub fn button_link(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-/// A window caption button: the body text color at rest, so it stays visible, and the hover fill
-/// while the pointer is over it.
+/// A window caption button: the body text color on the bar's own fill at rest, so it stays
+/// visible and never depends on text-only drawing, and the hover fill while the pointer is over it.
 pub fn button_caption(theme: &Theme, status: button::Status) -> button::Style {
     let background = match status {
-        button::Status::Active => None,
+        button::Status::Active => fill(Derived::panel_fill(theme)),
         button::Status::Hovered | button::Status::Pressed => fill(Derived::hover_fill(theme)),
         button::Status::Disabled => return button_disabled(theme),
     };
@@ -1029,7 +1029,11 @@ mod tests {
 
         for (id, theme) in themes() {
             let at_rest = button_caption(&theme, button::Status::Active);
-            assert!(at_rest.background.is_none(), "{id}");
+            assert_eq!(
+                color_of(at_rest.background),
+                Derived::panel_fill(&theme),
+                "{id}: an opaque bar-colored fill at rest"
+            );
             assert_eq!(at_rest.text_color, theme.palette().text, "{id}");
             let ratio = at_rest
                 .text_color

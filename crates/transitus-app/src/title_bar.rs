@@ -781,6 +781,63 @@ mod tests {
         );
     }
 
+    /// The caption buttons rest on the bar's own fill, so content drawn under them in any layer
+    /// (an overlay stacked over the workspace, say) never shows through where the glyphs are not.
+    #[test]
+    fn the_caption_buttons_rest_on_an_opaque_bar_fill_over_any_content() {
+        use crate::theme::ThemeCatalog;
+
+        let theme = ThemeCatalog::builtin().themes()[0].iced();
+        // What the renderer makes of a bar fill, so the comparison does not depend on its color math.
+        let reference = Probe::<Message>::new(
+            container(space())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(style::bar)
+                .into(),
+        )
+        .pixels(&theme);
+        let expected = [reference[0x2000], reference[0x2001], reference[0x2002]];
+        assert_ne!(expected, [255, 0, 255], "the reference is a bar fill");
+        for role in [WindowRole::Main, WindowRole::Workspace] {
+            let button = maximize_button(role).restored;
+            let left = WIDTH - button.right - button.width;
+            let mid_y = (button.top + button.bottom) / 2.0;
+            // Loud content under the buttons, nested in layers like the sessions overlay.
+            let loud = |_: &Theme| iced::widget::container::Style {
+                background: Some(iced::Color::from_rgb(1.0, 0.0, 1.0).into()),
+                ..Default::default()
+            };
+            let content = stack![
+                container(space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(loud),
+                stack![space().width(Length::Fill).height(Length::Fill)],
+            ];
+            let mut probe = Probe::new(TitleBar::new(false, false).frame(
+                content.into(),
+                bar_height(role),
+                std::convert::identity,
+            ));
+            // A button takes its status on a redraw; until then it draws as disabled.
+            let redraw = [Event::Window(window::Event::RedrawRequested(
+                std::time::Instant::now(),
+            ))];
+            probe.send_at(&redraw, Point::new(10.0, 300.0));
+            let pixels = probe.pixels(&theme);
+            // Just inside the button's left edge, clear of its rounded corner and its glyph.
+            let at = ((mid_y as usize) * WIDTH as usize + left as usize + 3) * 4;
+            let seen = [pixels[at], pixels[at + 1], pixels[at + 2]];
+            for (channel, (got, want)) in seen.iter().zip(&expected[..3]).enumerate() {
+                assert!(
+                    got.abs_diff(*want) <= 1,
+                    "{role:?} channel {channel}: {seen:?} vs {expected:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_bar_drags_maximizes_and_opens_the_system_menu() {
         let bar = |bar: TitleBar| {

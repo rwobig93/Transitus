@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::ed25519_key;
-use russh::keys::{HashAlg, PrivateKey, PublicKey};
+use russh::keys::{HashAlg, PrivateKey};
 use russh::server::{Auth, Handler, PublicKeyOffer, VerifiedPublicKey};
 use russh::{MethodKind, MethodSet};
 use tokio::time::Instant;

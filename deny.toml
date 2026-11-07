@@ -102,5 +102,5 @@ wildcards = "deny"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# Temporary until crates.io releases carry UCD 18.0.0 (see crates/transitus-term/Cargo.toml).
-allow-git = ["https://github.com/unicode-rs/unicode-width", "https://github.com/unicode-rs/unicode-segmentation"]
+# Temporary until a unicode-segmentation release carries UCD 18.0.0 (see crates/transitus-term/Cargo.toml).
+allow-git = ["https://github.com/unicode-rs/unicode-segmentation"]

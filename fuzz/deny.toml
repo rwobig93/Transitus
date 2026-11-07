@@ -31,4 +31,4 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-git = ["https://github.com/unicode-rs/unicode-width", "https://github.com/unicode-rs/unicode-segmentation"]
+allow-git = ["https://github.com/unicode-rs/unicode-segmentation"]

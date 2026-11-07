@@ -4,7 +4,7 @@ use std::fmt;
 use std::time::Duration;
 
 use transitus_proto::restriction::Restriction;
-use transitus_proto::transport::TransportError;
+use transitus_proto::transport::{ErrorKind, TransportError};
 
 use crate::algorithms::AlgorithmKind;
 use crate::auth::AuthError;
@@ -198,8 +198,16 @@ impl SshError {
     }
 
     /// The transport error for a failure to open the connection, carrying `text` as its message.
-    /// `at` is the `host:port` the attempt was made to, when the caller knows it.
+    /// `at` is the `host:port` the attempt was made to, when the caller knows it. A failure a
+    /// setting is behind carries that setting.
     pub(crate) fn connect_failure(&self, text: String, at: Option<String>) -> TransportError {
+        if let Some(by) = self.restriction() {
+            let kind = match self {
+                SshError::HostKeyRejected(_) => ErrorKind::Untrusted,
+                _ => ErrorKind::Connect,
+            };
+            return TransportError::Restricted { text, kind, by };
+        }
         match self {
             SshError::Auth(_) => TransportError::Auth(text),
             SshError::HostKeyRejected(_) => TransportError::Untrusted(text),
@@ -248,8 +256,6 @@ impl From<SshError> for TransportError {
 #[cfg(test)]
 mod tests {
     use std::io;
-
-    use transitus_proto::transport::ErrorKind;
 
     use super::*;
 
@@ -361,6 +367,42 @@ mod tests {
             TransportError::from(SshError::Closed),
             TransportError::Closed
         ));
+    }
+
+    #[test]
+    fn a_failure_a_setting_is_behind_carries_the_setting_to_the_transport_error() {
+        use transitus_proto::restriction::RestrictedSetting;
+
+        let user = Restriction::user(RestrictedSetting::LegacyHostKeys);
+        let admin = Restriction::admin(RestrictedSetting::ConfirmNewHosts);
+        let blocked = SshError::NoCommonAlgo {
+            kind: AlgorithmKind::HostKey,
+            ours: vec!["ssh-ed25519".into()],
+            theirs: vec!["ssh-rsa".into()],
+            blocked: Some(Box::new(WithheldAlgorithms {
+                kind: AlgorithmKind::HostKey,
+                names: vec!["ssh-rsa".into()],
+                profile: "Legacy network gear".into(),
+                by: user,
+            })),
+        };
+        let text = blocked.to_string();
+        let error = TransportError::from(blocked);
+        assert_eq!(error.restriction(), Some(user));
+        assert_eq!(error.kind(), ErrorKind::Connect);
+        assert!(!error.retryable());
+        assert_eq!(error.to_string(), format!("connect failed: {text}"));
+
+        let untrusted = TransportError::from(SshError::HostKeyRejected(Refusal::new(
+            "unknown",
+            Some(admin),
+        )));
+        assert_eq!(untrusted.restriction(), Some(admin));
+        assert_eq!(untrusted.kind(), ErrorKind::Untrusted);
+
+        let plain = TransportError::from(SshError::KexRefused("x".into()));
+        assert_eq!(plain.restriction(), None);
+        assert!(matches!(plain, TransportError::Connect(_)));
     }
 
     #[test]

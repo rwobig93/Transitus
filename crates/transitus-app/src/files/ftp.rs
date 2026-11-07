@@ -447,6 +447,7 @@ fn failure(err: &FtpError) -> ConnectError {
         text: reason(err),
         io: err.io_kind(),
         at: err.failed_at().map(str::to_owned),
+        restriction: None,
     }
 }
 

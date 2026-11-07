@@ -175,6 +175,7 @@ use tiling::{GridContext, Tiling};
 use crate::files::{FilesTab, TabMessage};
 use crate::panels::row_cues;
 use crate::panels::session_tree::{ConnectMatch, QuickConnect};
+use crate::settings_screen::RowId;
 use crate::strings;
 use crate::style;
 use crate::viewer::ViewerRequest;
@@ -246,6 +247,9 @@ pub enum Event {
     ViewFile(ViewerRequest),
     /// A tab's failure panel asks to show the whole report.
     FailureDetail { tab: TabId, report: FailureReport },
+    /// A tab's failure panel asks for the Settings window at the row that lifts what refused
+    /// the connection.
+    OpenSettings(RowId),
     /// Cancel script was pressed on the card over a tab a script's run holds: the host asks the
     /// run to stop (the tab stays held until it ends).
     CancelHold { tab: TabId },
@@ -393,6 +397,8 @@ pub enum Message {
     Files(TabMessage),
     /// `Show detail` on a tab's failure panel (see [`Event::FailureDetail`]).
     FailureDetail(TabId, FailureReport),
+    /// `Open settings` on a tab's failure panel (see [`Event::OpenSettings`]).
+    OpenSettings(RowId),
     /// Cancel script on the card over a held tab (see [`Event::CancelHold`]).
     CancelHold(TabId),
     /// The pointer entered a tile's tab strip. The workspace ignores it; the app reads it to close
@@ -1125,6 +1131,7 @@ impl Workspace {
             Message::FailureDetail(tab, report) => {
                 self.events.push(Event::FailureDetail { tab, report });
             }
+            Message::OpenSettings(row) => self.events.push(Event::OpenSettings(row)),
         }
         self.settle();
         if layout_changed || debounce_elapsed {
@@ -2234,6 +2241,52 @@ mod tests {
         enabled[enabled.len() - 3..]
             .try_into()
             .expect("three items")
+    }
+
+    #[test]
+    fn open_settings_is_offered_only_when_a_user_setting_refused_the_connection() {
+        use transitus_proto::restriction::{RestrictedSetting, Restriction};
+
+        use crate::widgets::failure_panel::{FailureReason, FailureReport, OPEN_SETTINGS_ID};
+
+        fn view(workspace: &Workspace) -> Element<'_, Message> {
+            workspace.view(TerminalTheme::default())
+        }
+        let mut workspace = empty();
+        let _tab = open(&mut workspace, "a");
+        let failed = |restriction: Option<Restriction>| {
+            let report = FailureReport::new(FailureReason::ConnectFailed, "no common algorithm");
+            let report = match restriction {
+                Some(restriction) => report.with_restriction(restriction),
+                None => report,
+            };
+            move |_: TabId| Some(SessionOverlay::Failed(report.clone()))
+        };
+        let shows_button = |workspace: &Workspace| {
+            crate::credential_origin::probe::texts(view(workspace))
+                .contains(&strings::FAILURE_OPEN_SETTINGS.to_owned())
+        };
+
+        let legacy = RestrictedSetting::LegacyHostKeys;
+        workspace.set_tab_overlays(failed(Some(Restriction::user(legacy))));
+        assert!(shows_button(&workspace));
+        let pressed = {
+            let mut ui = Ui::new(view(&workspace));
+            ui.focus(OPEN_SETTINGS_ID);
+            ui.tap(Named::Enter)
+        };
+        for message in pressed {
+            send(&mut workspace, message);
+        }
+        assert_eq!(
+            workspace.take_events(),
+            [Event::OpenSettings(RowId::HostKeyLegacy)]
+        );
+
+        workspace.set_tab_overlays(failed(Some(Restriction::admin(legacy))));
+        assert!(!shows_button(&workspace), "the administrator's value");
+        workspace.set_tab_overlays(failed(None));
+        assert!(!shows_button(&workspace), "no setting behind it");
     }
 
     #[test]

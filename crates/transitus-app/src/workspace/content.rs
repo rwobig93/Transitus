@@ -251,6 +251,7 @@ impl SessionOverlay {
             }
             Self::Failed(report) => {
                 FailurePanel::new(report.clone(), Message::FailureDetail(tab, report.clone()))
+                    .open_settings(report.settings_row(), Message::OpenSettings)
                     .action(
                         strings::FAILURE_RETRY,
                         failure_panel::RETRY_ID,

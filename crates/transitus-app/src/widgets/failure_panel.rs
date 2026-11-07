@@ -5,11 +5,13 @@
 
 use iced::Element;
 use iced::widget::{column, row, text};
+use transitus_proto::restriction::Restriction;
 
 use super::annotated::annotate;
 use super::connecting::centred_card;
 use super::ui::{ButtonKind, WindowHeader};
 use crate::session::status_bar::clean_remote_text;
+use crate::settings_screen::RowId;
 use crate::strings;
 use crate::style;
 
@@ -17,6 +19,8 @@ use crate::style;
 pub const SHOW_DETAIL_ID: &str = "failure-show-detail";
 /// The Retry button of a terminal tab's panel.
 pub const RETRY_ID: &str = "failure-retry";
+/// The Open settings button of a failure a user setting is behind.
+pub const OPEN_SETTINGS_ID: &str = "failure-open-settings";
 /// Longest error shown on the panel, in characters; the detail keeps all of it.
 const MAX_SHORT: usize = 300;
 
@@ -57,6 +61,8 @@ pub struct FailureReport {
     /// The error cleaned to one line for the quiet `Details` line under `short`; set when
     /// `short` explains the error in plain words and does not show it.
     pub note: Option<String>,
+    /// The setting that refused the connection, when one did.
+    pub blocked_by: Option<Restriction>,
 }
 
 impl FailureReport {
@@ -68,7 +74,19 @@ impl FailureReport {
             short: clean_remote_text(&detail, MAX_SHORT),
             detail,
             note: None,
+            blocked_by: None,
         }
+    }
+
+    /// The report of a failure `restriction` is behind.
+    pub fn with_restriction(mut self, restriction: Restriction) -> Self {
+        self.blocked_by = Some(restriction);
+        self
+    }
+
+    /// The Settings row that lifts the restriction behind the failure, when the user can.
+    pub fn settings_row(&self) -> Option<RowId> {
+        self.blocked_by.as_ref().and_then(RowId::lifting)
     }
 
     /// The panel says `sentence` in plain words and keeps the error as its `Details` line.
@@ -127,6 +145,15 @@ impl<'a, M: Clone + 'a> FailurePanel<'a, M> {
     pub fn action(mut self, label: &'static str, id: &'static str, message: M) -> Self {
         self.actions.push((label, id, message));
         self
+    }
+
+    /// `Open settings` at `row` (see [`FailureReport::settings_row`]), when there is one; added
+    /// first, it is the primary action, since retrying meets the same setting.
+    pub fn open_settings(self, row: Option<RowId>, open: impl FnOnce(RowId) -> M) -> Self {
+        match row {
+            Some(row) => self.action(strings::FAILURE_OPEN_SETTINGS, OPEN_SETTINGS_ID, open(row)),
+            None => self,
+        }
     }
 
     pub fn view(self) -> Element<'a, M> {

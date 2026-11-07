@@ -25,6 +25,7 @@ use transitus_core::settings::{
     Osc52Policy, PolicyIssue, ProxyKind, ThemeChoice, Tightened, WindowMode,
 };
 use transitus_core::storage::LoadError;
+use transitus_proto::restriction::{RestrictedSetting, Restriction, RestrictionLayer};
 use transitus_ssh::algorithms::{AlgorithmKind, IssueKind};
 use transitus_ssh::credentials::CredentialError;
 use transitus_term::gate::Verdict;
@@ -7723,6 +7724,7 @@ pub fn failure_cause(cause: &crate::session::failure_cause::FailureCause) -> Str
              connection"
                 .to_owned()
         }
+        FailureCause::BlockedBy(restriction) => restriction_sentence(restriction),
     }
 }
 
@@ -7734,6 +7736,74 @@ pub fn failure_details(raw: &str) -> String {
 /// A plain-words failure sentence with the error as it came after it, on one line.
 pub fn failure_explained(sentence: &str, raw: &str) -> String {
     format!("{sentence} ({})", failure_details(raw))
+}
+
+// Failures a setting is behind: the sentence names the layer that refused, and a user setting
+// gets the Open settings button
+pub const FAILURE_OPEN_SETTINGS: &str = "Open settings";
+pub const RESTRICTED_ALGORITHM_PROFILES: &str = "SSH algorithm profiles";
+
+/// The label of the setting a restriction names, as its row or field shows it.
+pub const fn restricted_setting_label(setting: RestrictedSetting) -> &'static str {
+    match setting {
+        RestrictedSetting::LegacyHostKeys => LABEL_HOST_KEY_LEGACY,
+        RestrictedSetting::ConfirmNewHosts => LABEL_HOST_KEY_TOFU,
+        RestrictedSetting::StrictKex => LABEL_HOST_KEY_STRICT_KEX,
+        RestrictedSetting::AlgorithmProfiles => RESTRICTED_ALGORITHM_PROFILES,
+    }
+}
+
+/// The Settings section that holds a global setting, when the Settings window shows it.
+const fn restricted_setting_section(setting: RestrictedSetting) -> Option<&'static str> {
+    match setting {
+        RestrictedSetting::LegacyHostKeys
+        | RestrictedSetting::ConfirmNewHosts
+        | RestrictedSetting::StrictKex => Some(SECTION_SSH_HOST_KEYS),
+        RestrictedSetting::AlgorithmProfiles => None,
+    }
+}
+
+/// Who refused, inside a sentence: `the global setting Legacy host keys (Settings > SSH host
+/// keys)`, `the administrator policy`.
+fn restriction_source(restriction: &Restriction) -> String {
+    let label = restricted_setting_label(restriction.setting);
+    match restriction.layer {
+        RestrictionLayer::Session => format!("this session's setting {label}"),
+        RestrictionLayer::ProtocolProfile => format!("the protocol profile's setting {label}"),
+        RestrictionLayer::UserSetting => match restricted_setting_section(restriction.setting) {
+            Some(section) => format!("the global setting {label} (Settings > {section})"),
+            None => format!("the global setting {label}"),
+        },
+        RestrictionLayer::AdminPolicy => "the administrator policy".to_owned(),
+    }
+}
+
+/// The plain-words sentence for a connect `restriction` refused, naming who refused it; an
+/// administrator's value also says it is locked, since the user cannot change it.
+pub fn restriction_sentence(restriction: &Restriction) -> String {
+    let by = restriction_source(restriction);
+    let sentence = match restriction.setting {
+        RestrictedSetting::LegacyHostKeys => {
+            format!("The server only offers legacy host keys, which {by} blocks")
+        }
+        RestrictedSetting::ConfirmNewHosts => {
+            format!("The server is not in the known hosts list, and {by} refuses new hosts")
+        }
+        RestrictedSetting::StrictKex => {
+            format!("The server does not support strict key exchange, which {by} requires")
+        }
+        RestrictedSetting::AlgorithmProfiles => {
+            format!("The session's SSH algorithm profile is not allowed by {by}")
+        }
+    };
+    if restriction.is_admin() {
+        format!(
+            "{sentence}. {}: {LOCKED_BY_POLICY}",
+            restricted_setting_label(restriction.setting)
+        )
+    } else {
+        sentence
+    }
 }
 
 // Failure detail window
@@ -7902,6 +7972,39 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn a_restriction_names_its_setting_as_the_screen_labels_it_and_its_layer() {
+        let settings = [
+            RestrictedSetting::LegacyHostKeys,
+            RestrictedSetting::ConfirmNewHosts,
+            RestrictedSetting::StrictKex,
+            RestrictedSetting::AlgorithmProfiles,
+        ];
+        for setting in settings {
+            // The protocol crates word their error text with the same name.
+            assert_eq!(restricted_setting_label(setting), setting.name());
+            let label = restricted_setting_label(setting);
+            let user = restriction_sentence(&Restriction::user(setting));
+            assert!(
+                user.contains(&format!("the global setting {label}")),
+                "{user}"
+            );
+            assert!(!user.contains(LOCKED_BY_POLICY), "{user}");
+            let admin = restriction_sentence(&Restriction::admin(setting));
+            assert!(admin.contains("the administrator policy"), "{admin}");
+            assert!(
+                admin.ends_with(&format!("{label}: {LOCKED_BY_POLICY}")),
+                "{admin}"
+            );
+            assert!(!admin.contains("global setting"), "{admin}");
+        }
+        assert_eq!(
+            restriction_sentence(&Restriction::user(RestrictedSetting::LegacyHostKeys)),
+            "The server only offers legacy host keys, which the global setting Legacy host keys \
+             (Settings > SSH host keys) blocks"
+        );
+    }
 
     #[test]
     fn the_protocol_tag_abbreviates_telnet_serial_and_the_local_shell_only() {

@@ -3,10 +3,12 @@
 //! An SSH session that ended reports it typed ([`SessionEnd`]); every other failure reaches the
 //! app as the error's text, so [`FailureCause::of_text`] reads it: the platform's OS error
 //! number first (the words of an OS message follow the system language, its number does not),
-//! then the wording of the errors the protocol crates raise themselves.
+//! then the wording of the errors the protocol crates raise themselves. A failure a setting is
+//! behind arrives typed ([`FailureCause::BlockedBy`]) and is never read from its text.
 
 use std::io;
 
+use transitus_proto::restriction::Restriction;
 use transitus_ssh::{EndCause, SessionEnd};
 
 use crate::strings;
@@ -79,6 +81,8 @@ pub enum FailureCause {
     Unresponsive,
     /// An established connection ended and nothing says how.
     Lost,
+    /// A setting refused the connection; the user or the administrator has to change it.
+    BlockedBy(Restriction),
 }
 
 impl FailureCause {

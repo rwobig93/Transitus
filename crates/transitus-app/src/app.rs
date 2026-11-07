@@ -2511,6 +2511,11 @@ impl App {
                 tasks.push(self.open_failure_detail(tab, report));
                 continue;
             }
+            // `Open settings` on a failed tab shows the setting that refused the connection.
+            if let workspace::Event::OpenSettings(row) = event {
+                tasks.push(self.open_settings_at(row));
+                continue;
+            }
             // Cancel script on a held tab's card asks its run to stop.
             if let workspace::Event::CancelHold { tab } = event {
                 self.automation.cancel_hold(
@@ -4334,6 +4339,12 @@ impl App {
             .set_credentials(self.session_lock.credential_names());
         self.sync_settings_panels();
         self.open_child(ChildKind::Settings).1
+    }
+
+    /// [`open_settings`](Self::open_settings) showing the section that holds `row`.
+    fn open_settings_at(&mut self, row: settings_screen::RowId) -> Task<Message> {
+        self.settings.reveal(row);
+        self.open_settings()
     }
 
     /// The first window of `role` that is not closing.
@@ -8871,6 +8882,26 @@ mod tests {
         );
         show(&mut app, tab);
         assert_eq!(failure_windows(&app).len(), 1, "a closed one opens again");
+    }
+
+    #[test]
+    fn open_settings_on_a_failure_opens_the_settings_window_at_the_section_of_its_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        assert!(settings_windows(&app).is_empty());
+
+        let _ = app.update(Message::Windows(window_modes::Message::Workspace(
+            main,
+            workspace::Message::OpenSettings(settings_screen::RowId::HostKeyLegacy),
+        )));
+        let windows = settings_windows(&app);
+        assert_eq!(windows.len(), 1);
+        drop(app.view(windows[0]));
+        assert_eq!(
+            app.settings.selected_section(),
+            settings_screen::SettingsSection::SshHostKeys
+        );
     }
 
     // ---- Session warnings windows ----

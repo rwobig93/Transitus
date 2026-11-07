@@ -9,6 +9,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::broadcast;
 
 use crate::attempts::{Attempt, AttemptSummary, Retrying};
+use crate::restriction::Restriction;
 
 /// Address/target passed to [`Transport::connect`]: `host:port`, a serial
 /// device path, a URI, ... kept as an opaque string since parsing and
@@ -68,6 +69,15 @@ pub enum TransportError {
     /// The server's identity was refused (changed or rejected host key).
     #[error("connect failed: {0}")]
     Untrusted(String),
+    /// A connect a setting refused: `by` names the layer and the setting, `kind` is how the
+    /// failure reads ([`ErrorKind::Connect`], or [`ErrorKind::Untrusted`] for a refused server
+    /// identity). Never retried: the next attempt meets the same setting.
+    #[error("connect failed: {text}")]
+    Restricted {
+        text: String,
+        kind: ErrorKind,
+        by: Restriction,
+    },
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error("protocol error: {0}")]
@@ -87,6 +97,7 @@ impl TransportError {
             | TransportError::Network { .. } => ErrorKind::Connect,
             TransportError::Auth(_) => ErrorKind::Auth,
             TransportError::Untrusted(_) => ErrorKind::Untrusted,
+            TransportError::Restricted { kind, .. } => *kind,
             TransportError::Io(_) | TransportError::Closed => ErrorKind::Io,
             TransportError::Protocol(_) => ErrorKind::Protocol,
             TransportError::Keepalive(_) => ErrorKind::Keepalive,
@@ -109,6 +120,14 @@ impl TransportError {
         match self {
             TransportError::Network { kind, .. } => Some(*kind),
             TransportError::Io(err) => Some(err.kind()),
+            _ => None,
+        }
+    }
+
+    /// The setting that refused the connect, when one did.
+    pub fn restriction(&self) -> Option<Restriction> {
+        match self {
+            TransportError::Restricted { by, .. } => Some(*by),
             _ => None,
         }
     }
@@ -251,6 +270,15 @@ pub trait Transport: Send + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::restriction::RestrictedSetting;
+
+    fn restricted(kind: ErrorKind) -> TransportError {
+        TransportError::Restricted {
+            text: "x".into(),
+            kind,
+            by: Restriction::admin(RestrictedSetting::StrictKex),
+        }
+    }
 
     #[test]
     fn each_error_maps_to_its_kind_and_says_whether_a_retry_may_help() {
@@ -307,6 +335,12 @@ mod tests {
                 false,
             ),
             (TransportError::Closed, ErrorKind::Io, false),
+            (restricted(ErrorKind::Connect), ErrorKind::Connect, false),
+            (
+                restricted(ErrorKind::Untrusted),
+                ErrorKind::Untrusted,
+                false,
+            ),
         ];
         for (error, kind, retryable) in cases {
             assert_eq!(error.kind(), kind, "{error}");
@@ -326,6 +360,11 @@ mod tests {
             },
             TransportError::Auth("down".into()),
             TransportError::Untrusted("down".into()),
+            TransportError::Restricted {
+                text: "down".into(),
+                kind: ErrorKind::Connect,
+                by: Restriction::user(RestrictedSetting::LegacyHostKeys),
+            },
         ] {
             assert_eq!(error.to_string(), "connect failed: down");
         }
@@ -345,5 +384,15 @@ mod tests {
             Some(io::ErrorKind::TimedOut)
         );
         assert_eq!(TransportError::Transient("x".into()).io_kind(), None);
+    }
+
+    #[test]
+    fn only_a_restricted_failure_names_the_setting_behind_it() {
+        assert_eq!(
+            restricted(ErrorKind::Connect).restriction(),
+            Some(Restriction::admin(RestrictedSetting::StrictKex))
+        );
+        assert_eq!(TransportError::Connect("x".into()).restriction(), None);
+        assert_eq!(restricted(ErrorKind::Connect).io_kind(), None);
     }
 }

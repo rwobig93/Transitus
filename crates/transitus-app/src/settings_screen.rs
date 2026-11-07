@@ -36,6 +36,7 @@ use transitus_core::settings::{
     WindowMode,
 };
 use transitus_core::storage::Loaded;
+use transitus_proto::restriction::{RestrictedSetting, Restriction};
 use transitus_term::gate::{ClipboardRead, Query, TitleKind, Verdict};
 use transitus_term::osc::Hyperlink;
 use transitus_term::security_gate::EscapePolicy;
@@ -183,6 +184,19 @@ const GRAPHICS_BACKENDS: [GraphicsBackend; 5] = [
 ];
 
 impl RowId {
+    /// The row that lifts `restriction`, when it is a user setting this screen shows.
+    pub fn lifting(restriction: &Restriction) -> Option<Self> {
+        if !restriction.is_user_setting() {
+            return None;
+        }
+        match restriction.setting {
+            RestrictedSetting::LegacyHostKeys => Some(Self::HostKeyLegacy),
+            RestrictedSetting::ConfirmNewHosts => Some(Self::HostKeyTofu),
+            RestrictedSetting::StrictKex => Some(Self::HostKeyStrictKex),
+            RestrictedSetting::AlgorithmProfiles => None,
+        }
+    }
+
     /// The rows of the Network section, in display order.
     const PROXY: [Self; 8] = [
         Self::ProxyMode,
@@ -990,7 +1004,6 @@ impl SettingsSection {
     }
 
     /// The section whose cards list `row`.
-    #[cfg(test)]
     fn of(row: RowId) -> Option<Self> {
         Self::ALL.iter().copied().find(|section| {
             section
@@ -1467,6 +1480,23 @@ impl SettingsModel {
                 Some(err.to_string())
             }
         };
+    }
+
+    /// The section shown on the right.
+    #[cfg(test)]
+    pub(crate) fn selected_section(&self) -> SettingsSection {
+        self.selected
+    }
+
+    /// Shows the section that holds `row`, clearing a search that would hide it.
+    pub fn reveal(&mut self, row: RowId) {
+        let Some(section) = SettingsSection::of(row) else {
+            return;
+        };
+        if !self.sections().contains(&section) {
+            self.filter.clear();
+        }
+        self.selected = section;
     }
 
     /// Moves keyboard focus to the selected entry of the section list, after Up or Down changed
@@ -3917,6 +3947,42 @@ mod tests {
 
     fn find(model: &SettingsModel, id: RowId) -> Row {
         model.rows().into_iter().find(|r| r.id == id).expect("row")
+    }
+
+    #[test]
+    fn only_a_user_setting_has_a_row_that_lifts_it() {
+        let cases = [
+            (RestrictedSetting::LegacyHostKeys, RowId::HostKeyLegacy),
+            (RestrictedSetting::ConfirmNewHosts, RowId::HostKeyTofu),
+            (RestrictedSetting::StrictKex, RowId::HostKeyStrictKex),
+        ];
+        for (setting, row) in cases {
+            assert_eq!(RowId::lifting(&Restriction::user(setting)), Some(row));
+            assert_eq!(RowId::lifting(&Restriction::admin(setting)), None);
+            assert_eq!(RowId::lifting(&Restriction::session(setting)), None);
+        }
+        assert_eq!(
+            RowId::lifting(&Restriction::user(RestrictedSetting::AlgorithmProfiles)),
+            None
+        );
+    }
+
+    #[test]
+    fn revealing_a_row_selects_its_section_and_clears_a_search_that_hides_it() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        model.update(Message::SearchChanged("theme".to_owned()));
+        assert!(!model.sections().contains(&SettingsSection::SshHostKeys));
+
+        model.reveal(RowId::HostKeyLegacy);
+        assert_eq!(model.selected, SettingsSection::SshHostKeys);
+        assert!(!model.filter.is_active());
+
+        model.update(Message::SearchChanged("legacy".to_owned()));
+        model.reveal(RowId::HostKeyLegacy);
+        assert!(
+            model.filter.is_active(),
+            "a search that lists the row stays"
+        );
     }
 
     #[test]

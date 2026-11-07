@@ -2058,6 +2058,7 @@ impl RdpSessions {
             | workspace::Event::ReconnectRequested { .. }
             | workspace::Event::ViewFile(_)
             | workspace::Event::FailureDetail { .. }
+            | workspace::Event::OpenSettings(_)
             | workspace::Event::CancelHold { .. }
             | workspace::Event::CloseHeldRequested { .. } => Effects::none(),
         }

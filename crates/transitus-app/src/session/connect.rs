@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 
 use transitus_local::ShellExit;
 use transitus_proto::attempts::{Attempt, AttemptSummary, Retrying};
+use transitus_proto::restriction::Restriction;
 use transitus_proto::transport::{ErrorKind, TransportError, TransportEvent, TransportState};
 use transitus_ssh::SessionEnd;
 
@@ -39,13 +40,14 @@ use crate::strings;
 use crate::widgets::connecting::{ConnectClock, ConnectStage};
 use crate::widgets::failure_panel::{FailureReason, FailureReport, says_timed_out};
 
-/// The error that ended a connect attempt: its text, the kind of I/O error behind it and the
-/// `host:port` that failed, when the transport says.
+/// The error that ended a connect attempt: its text, the kind of I/O error behind it, the
+/// `host:port` that failed and the setting that refused it, when the transport says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConnectError {
     pub text: String,
     pub io: Option<std::io::ErrorKind>,
     pub at: Option<String>,
+    pub restriction: Option<Restriction>,
 }
 
 impl ConnectError {
@@ -54,16 +56,18 @@ impl ConnectError {
             text: error.to_string(),
             io: error.io_kind(),
             at: error.failed_at().map(str::to_owned),
+            restriction: error.restriction(),
         }
     }
 
-    /// The kind and endpoint `error` carries, under the `text` the caller shows for it; `at`
+    /// The kind, endpoint and restriction `error` carries, under the `text` the caller shows for it; `at`
     /// names the endpoint when the error does not.
     pub fn described(text: String, error: &TransportError, at: Option<&str>) -> Self {
         Self {
             text,
             io: error.io_kind(),
             at: error.failed_at().or(at).map(str::to_owned),
+            restriction: error.restriction(),
         }
     }
 
@@ -461,14 +465,18 @@ impl SessionConnection {
     /// connection that was up, else read from the error text.
     fn cause(&self, reason: &DisconnectReason) -> Option<FailureCause> {
         let of_text = |detail: &Option<String>| detail.as_deref().and_then(FailureCause::of_text);
+        let blocked = self
+            .connect_error
+            .as_ref()
+            .and_then(|error| error.restriction)
+            .map(FailureCause::BlockedBy);
         match reason {
             DisconnectReason::AuthFailed { .. } => Some(FailureCause::SignInFailed),
-            DisconnectReason::Untrusted { .. } => Some(FailureCause::HostKeyRejected),
-            // The error's I/O kind decides; its text is read only for an error without one.
-            DisconnectReason::ConnectFailed { detail, .. } => self
-                .connect_error
-                .as_ref()
-                .and_then(ConnectError::io_cause)
+            DisconnectReason::Untrusted { .. } => blocked.or(Some(FailureCause::HostKeyRejected)),
+            // The setting that refused it decides, then the error's I/O kind; its text is read
+            // only for an error with neither.
+            DisconnectReason::ConnectFailed { detail, .. } => blocked
+                .or_else(|| self.connect_error.as_ref().and_then(ConnectError::io_cause))
                 .or_else(|| of_text(detail))
                 .or_else(|| self.ended_cause.clone()),
             DisconnectReason::ConnectionLost { detail } => self
@@ -504,6 +512,10 @@ impl SessionConnection {
                 ..
             } => strings::connect_failed_after(attempts, &sentence),
             _ => sentence,
+        };
+        let report = match cause {
+            FailureCause::BlockedBy(restriction) => report.with_restriction(restriction),
+            _ => report,
         };
         // A report without an error of its own holds the reason's words, not worth a `Details`.
         Some(if report.detail == reason.text() {
@@ -783,6 +795,7 @@ mod tests {
             text: "h:22: timed out after 5s".into(),
             io: Some(std::io::ErrorKind::ConnectionRefused),
             at: Some("h:22".into()),
+            restriction: None,
         });
         assert_eq!(
             refused.short,
@@ -793,6 +806,59 @@ mod tests {
         // Without a kind the words are read, and without an endpoint the sentence is plain.
         let text_only = failed("h:22: timed out after 5s".into());
         assert_eq!(text_only.short, FailureCause::TimedOut.sentence());
+    }
+
+    #[test]
+    fn a_failure_a_setting_is_behind_leads_with_who_refused_and_keeps_the_raw_error() {
+        use transitus_proto::restriction::{RestrictedSetting, Restriction};
+
+        let raw = "no common host key algorithm: the server offers ssh-rsa; the \
+                   SSH algorithm profile \"Legacy network gear\" allows ssh-rsa, but the global \
+                   setting Legacy host keys blocks it";
+        let failed = |kind: ErrorKind, by: Restriction| {
+            let mut c = SessionConnection::new();
+            c.set_connect_error(Some(ConnectError::of(&TransportError::Restricted {
+                text: raw.into(),
+                kind,
+                by,
+            })));
+            c.on_state(TransportState::Failed(kind));
+            c.failure().expect("disconnected")
+        };
+        let user = Restriction::user(RestrictedSetting::LegacyHostKeys);
+        let report = failed(ErrorKind::Connect, user);
+        assert_eq!(report.reason, FailureReason::ConnectFailed);
+        assert_eq!(report.short, strings::restriction_sentence(&user));
+        assert!(report.short.contains("the global setting Legacy host keys"));
+        assert_eq!(report.note, Some(format!("connect failed: {raw}")));
+        assert_eq!(report.blocked_by, Some(user));
+        assert_eq!(
+            report.settings_row(),
+            Some(crate::settings_screen::RowId::HostKeyLegacy)
+        );
+
+        let admin = Restriction::admin(RestrictedSetting::LegacyHostKeys);
+        let report = failed(ErrorKind::Connect, admin);
+        assert!(
+            report.short.contains("the administrator policy"),
+            "{}",
+            report.short
+        );
+        assert_eq!(report.blocked_by, Some(admin));
+        assert_eq!(report.settings_row(), None, "the user cannot lift it");
+
+        let tofu = Restriction::user(RestrictedSetting::ConfirmNewHosts);
+        let report = failed(ErrorKind::Untrusted, tofu);
+        assert_eq!(report.reason, FailureReason::Untrusted);
+        assert_eq!(report.short, strings::restriction_sentence(&tofu));
+        assert_eq!(
+            report.settings_row(),
+            Some(crate::settings_screen::RowId::HostKeyTofu)
+        );
+
+        let unrelated = refused_with(ErrorKind::Connect, "connection refused (os error 111)");
+        assert_eq!(unrelated.blocked_by, None);
+        assert_eq!(unrelated.settings_row(), None);
     }
 
     #[test]

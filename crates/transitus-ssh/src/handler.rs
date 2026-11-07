@@ -13,6 +13,7 @@ use russh::{Channel, ChannelOpenFailure};
 use tokio::sync::{broadcast, watch};
 
 use crate::agent::{SshAgentClient, relay_agent_channel};
+use crate::error::Refusal;
 use crate::events::{NegotiatedAlgorithms, SshEvent, SshWarning};
 use crate::resources::{Resource, ResourceGuard, ResourceProbe};
 use crate::verifier::{HostKeyContext, HostKeyDecision, HostKeyVerifier, KexVerdict};
@@ -120,9 +121,9 @@ type EndListener = Box<dyn Fn(&SessionEnd) + Send + Sync>;
 pub(crate) struct SessionShared {
     pub events: broadcast::Sender<SshEvent>,
     pub probe: ResourceProbe,
-    pub host_key_rejection: Mutex<Option<String>>,
+    pub host_key_rejection: Mutex<Option<Refusal>>,
     /// Why [`HostKeyVerifier::review_kex`] refused the initial key exchange.
-    pub kex_refusal: Mutex<Option<String>>,
+    pub kex_refusal: Mutex<Option<Refusal>>,
     pub negotiated: Mutex<Option<NegotiatedAlgorithms>>,
     pub agent_forwarding: Option<Arc<dyn SshAgentClient>>,
     pub inbound: Option<Arc<dyn InboundChannels>>,
@@ -325,9 +326,9 @@ impl russh::client::Handler for ClientHandler {
                 }
                 Ok(true)
             }
-            HostKeyDecision::Reject { reason } => {
+            HostKeyDecision::Reject { reason, by } => {
                 tracing::warn!(host = %self.context.host, port = self.context.port, %reason, "host key rejected");
-                *lock(&self.shared.host_key_rejection) = Some(reason);
+                *lock(&self.shared.host_key_rejection) = Some(Refusal::new(reason, by));
                 Ok(false)
             }
         }
@@ -364,10 +365,11 @@ impl russh::client::Handler for ClientHandler {
                 .events
                 .send(SshEvent::Warning(SshWarning::StrictKexNotNegotiated));
         }
-        if let KexVerdict::Refuse { reason } = self.verifier.review_kex(&self.context, &negotiated)
+        if let KexVerdict::Refuse { reason, by } =
+            self.verifier.review_kex(&self.context, &negotiated)
         {
             tracing::warn!(host = %self.context.host, port = self.context.port, %reason, "key exchange refused");
-            *lock(&self.shared.kex_refusal) = Some(reason);
+            *lock(&self.shared.kex_refusal) = Some(Refusal::new(reason, by));
             return Err(russh::Error::Kex);
         }
         Ok(())

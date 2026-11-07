@@ -11,10 +11,11 @@ use russh::keys::PrivateKey;
 use russh::keys::ssh_key::Algorithm;
 use russh::server::Handler;
 use russh::{Preferred, cipher, kex, mac};
-use transitus_ssh::algorithms::HostKeyAlgo;
+use transitus_proto::restriction::{RestrictedSetting, Restriction};
+use transitus_ssh::algorithms::{AlgorithmKind, HostKeyAlgo};
 use transitus_ssh::client::{SshClient, SshConnectConfig};
 use transitus_ssh::error::SshError;
-use transitus_ssh::hostkey::HostKeyPolicy;
+use transitus_ssh::hostkey::{HostKeyPolicy, HostKeyPolicyOverlay};
 use transitus_ssh::profile::{AlgorithmProfile, legacy_in_use};
 use transitus_ssh::verifier::PinnedHostKeys;
 
@@ -87,8 +88,9 @@ async fn connect_under(
 async fn modern_profile_fails_against_a_legacy_only_server_without_falling_back() {
     let result = connect(&AlgorithmProfile::modern(), legacy_only_preferences()).await;
     match result {
-        Err(SshError::Protocol(russh::Error::NoCommonAlgo { kind, .. })) => {
-            assert!(matches!(kind, russh::AlgorithmKind::Kex), "{kind:?}");
+        Err(SshError::NoCommonAlgo { kind, blocked, .. }) => {
+            assert_eq!(kind, AlgorithmKind::Kex);
+            assert_eq!(blocked, None, "no setting is behind it");
         }
         Err(other) => panic!("expected a no-common-algorithm failure, got {other:?}"),
         Ok(_) => panic!("Modern must not negotiate legacy algorithms"),
@@ -126,9 +128,7 @@ fn triple_des_only_preferences() -> Preferred {
 #[tokio::test]
 async fn legacy_network_gear_profile_negotiates_3des_cbc_and_modern_does_not() {
     match connect(&AlgorithmProfile::modern(), triple_des_only_preferences()).await {
-        Err(SshError::Protocol(russh::Error::NoCommonAlgo { kind, .. })) => {
-            assert!(matches!(kind, russh::AlgorithmKind::Cipher), "{kind:?}");
-        }
+        Err(SshError::NoCommonAlgo { kind, .. }) => assert_eq!(kind, AlgorithmKind::Cipher),
         Err(other) => panic!("expected a no-common-cipher failure, got {other:?}"),
         Ok(_) => panic!("Modern must not negotiate 3des-cbc"),
     }
@@ -241,19 +241,56 @@ async fn a_server_offering_ssh_rsa_and_ed25519_negotiates_ed25519_when_legacy_ho
 async fn a_server_offering_only_ssh_rsa_is_not_negotiated_unless_legacy_host_keys_are_allowed() {
     let server = || server_host_keys(vec![SHA1_RSA]);
 
-    match connect_under(
-        &AlgorithmProfile::legacy_network_gear(),
-        server(),
-        vec![rsa_host_key()],
-        &legacy_host_keys(false),
-    )
-    .await
-    {
-        Err(SshError::Protocol(russh::Error::NoCommonAlgo { kind, .. })) => {
-            assert!(matches!(kind, russh::AlgorithmKind::Key), "{kind:?}");
-        }
-        Err(other) => panic!("expected no common host key algorithm, got {other:?}"),
-        Ok(_) => panic!("ssh-rsa must not be offered"),
+    let user_setting = Restriction::user(RestrictedSetting::LegacyHostKeys);
+    let admin_policy = Restriction::admin(RestrictedSetting::LegacyHostKeys);
+    let admin_locked = HostKeyPolicy::resolve(
+        &HostKeyPolicyOverlay {
+            allow_legacy_hostkey_algos: Some(true),
+            ..HostKeyPolicyOverlay::default()
+        },
+        &HostKeyPolicyOverlay {
+            allow_legacy_hostkey_algos: Some(false),
+            ..HostKeyPolicyOverlay::default()
+        },
+    );
+    for (policy, by, names) in [
+        (
+            legacy_host_keys(false),
+            user_setting,
+            "but the global setting Legacy host keys blocks it",
+        ),
+        (
+            admin_locked,
+            admin_policy,
+            "but the administrator policy (Legacy host keys) blocks it",
+        ),
+    ] {
+        let err = match connect_under(
+            &AlgorithmProfile::legacy_network_gear(),
+            server(),
+            vec![rsa_host_key()],
+            &policy,
+        )
+        .await
+        {
+            Err(err) => err,
+            Ok(_) => panic!("ssh-rsa must not be offered"),
+        };
+        let SshError::NoCommonAlgo { kind, blocked, .. } = &err else {
+            panic!("expected no common host key algorithm, got {err:?}");
+        };
+        assert_eq!(*kind, AlgorithmKind::HostKey);
+        let blocked = blocked.as_ref().expect("the setting that left ssh-rsa out");
+        assert_eq!(blocked.names, ["ssh-rsa"]);
+        assert_eq!(blocked.by, by);
+        assert_eq!(err.restriction(), Some(by));
+        let text = err.to_string();
+        assert!(
+            text.contains("the server offers ssh-rsa")
+                && text.contains("profile \"Legacy network gear\" allows ssh-rsa")
+                && text.contains(names),
+            "{text}"
+        );
     }
 
     let client = connect_under(

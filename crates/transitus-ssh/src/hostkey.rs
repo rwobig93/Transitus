@@ -51,6 +51,7 @@ use std::time::Duration;
 use russh::keys::ssh_key::public::KeyData;
 use russh::keys::ssh_key::{Algorithm, EcdsaCurve, Fingerprint, HashAlg};
 use russh::keys::{Certificate, PublicKey, PublicKeyOrCertificate};
+use transitus_proto::restriction::{RestrictedSetting, Restriction, RestrictionLayer};
 
 use crate::BoxFuture;
 use crate::cert::{CertificateCheck, check_host_certificate, unix_now};
@@ -206,6 +207,8 @@ pub struct HostKeyPolicy {
     pub strict_kex_required: bool,
     /// Accept DSA / short RSA host and CA keys and SHA-1 (`ssh-rsa`) host key signatures.
     pub allow_legacy_hostkey_algos: bool,
+    /// Which layer set each field, so a refusal can name it.
+    pub sources: HostKeyPolicySources,
 }
 
 impl Default for HostKeyPolicy {
@@ -214,8 +217,40 @@ impl Default for HostKeyPolicy {
             tofu: true,
             strict_kex_required: false,
             allow_legacy_hostkey_algos: false,
+            sources: HostKeyPolicySources::default(),
         }
     }
+}
+
+/// Which settings layer a [`HostKeyPolicy`] field comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PolicySource {
+    /// No layer sets it.
+    #[default]
+    Default,
+    /// The user's settings.
+    User,
+    /// The admin policy overlay.
+    Admin,
+}
+
+impl PolicySource {
+    /// The layer a refusal by this value names: a default is the user's global setting left
+    /// as it is.
+    pub fn layer(self) -> RestrictionLayer {
+        match self {
+            Self::Default | Self::User => RestrictionLayer::UserSetting,
+            Self::Admin => RestrictionLayer::AdminPolicy,
+        }
+    }
+}
+
+/// The [`PolicySource`] of each [`HostKeyPolicy`] field.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HostKeyPolicySources {
+    pub tofu: PolicySource,
+    pub strict_kex_required: PolicySource,
+    pub allow_legacy_hostkey_algos: PolicySource,
 }
 
 /// One settings layer (user settings or the admin policy overlay): `None` leaves the
@@ -228,23 +263,61 @@ pub struct HostKeyPolicyOverlay {
 }
 
 impl HostKeyPolicy {
-    /// `self` with every field `overlay` sets replaced.
-    pub fn with_overlay(self, overlay: &HostKeyPolicyOverlay) -> Self {
-        Self {
-            tofu: overlay.tofu.unwrap_or(self.tofu),
-            strict_kex_required: overlay
-                .strict_kex_required
-                .unwrap_or(self.strict_kex_required),
-            allow_legacy_hostkey_algos: overlay
-                .allow_legacy_hostkey_algos
-                .unwrap_or(self.allow_legacy_hostkey_algos),
-        }
+    /// `self` with every field `overlay` sets replaced and recorded as coming from `source`.
+    pub fn with_overlay(mut self, overlay: &HostKeyPolicyOverlay, source: PolicySource) -> Self {
+        let set = |value: Option<bool>, field: &mut bool, from: &mut PolicySource| {
+            if let Some(value) = value {
+                *field = value;
+                *from = source;
+            }
+        };
+        let sources = &mut self.sources;
+        set(overlay.tofu, &mut self.tofu, &mut sources.tofu);
+        set(
+            overlay.strict_kex_required,
+            &mut self.strict_kex_required,
+            &mut sources.strict_kex_required,
+        );
+        set(
+            overlay.allow_legacy_hostkey_algos,
+            &mut self.allow_legacy_hostkey_algos,
+            &mut sources.allow_legacy_hostkey_algos,
+        );
+        self
     }
 
     /// Defaults, then user settings, then the admin policy overlay (which wins; the UI should
     /// show the fields it sets as locked).
     pub fn resolve(user: &HostKeyPolicyOverlay, admin: &HostKeyPolicyOverlay) -> Self {
-        Self::default().with_overlay(user).with_overlay(admin)
+        Self::default()
+            .with_overlay(user, PolicySource::User)
+            .with_overlay(admin, PolicySource::Admin)
+    }
+
+    /// What refuses a legacy host key while
+    /// [`allow_legacy_hostkey_algos`](Self::allow_legacy_hostkey_algos) is off.
+    pub fn legacy_restriction(&self) -> Restriction {
+        Restriction::new(
+            self.sources.allow_legacy_hostkey_algos.layer(),
+            RestrictedSetting::LegacyHostKeys,
+        )
+    }
+
+    /// What refuses an unknown host while [`tofu`](Self::tofu) is off.
+    pub fn tofu_restriction(&self) -> Restriction {
+        Restriction::new(
+            self.sources.tofu.layer(),
+            RestrictedSetting::ConfirmNewHosts,
+        )
+    }
+
+    /// What refuses a server without strict KEX while
+    /// [`strict_kex_required`](Self::strict_kex_required) is on.
+    pub fn strict_kex_restriction(&self) -> Restriction {
+        Restriction::new(
+            self.sources.strict_kex_required.layer(),
+            RestrictedSetting::StrictKex,
+        )
     }
 }
 
@@ -537,9 +610,7 @@ impl KnownKeyLocationRef<'_> {
 }
 
 fn reject(reason: impl Into<String>) -> HostKeyDecision {
-    HostKeyDecision::Reject {
-        reason: reason.into(),
-    }
+    HostKeyDecision::reject(reason)
 }
 
 fn warning_reason(text: &str) -> String {
@@ -794,11 +865,16 @@ impl KnownHostsVerifier {
         snapshot: Snapshot,
         warnings: &mut Vec<SshWarning>,
     ) -> HostKeyDecision {
-        if !self.policy().allow_legacy_hostkey_algos && is_legacy_key(key) {
-            return reject(format!(
-                "{name} presented a legacy {} host key; policy does not allow legacy host key algorithms",
-                key.algorithm()
-            ));
+        let policy = self.policy();
+        if !policy.allow_legacy_hostkey_algos && is_legacy_key(key) {
+            let by = policy.legacy_restriction();
+            return HostKeyDecision::Reject {
+                reason: format!(
+                    "{name} presented a legacy {} host key, which {by} does not allow",
+                    key.algorithm()
+                ),
+                by: Some(by),
+            };
         }
         match snapshot.classify(name, key) {
             Lookup::Known => HostKeyDecision::Accept,
@@ -1021,22 +1097,25 @@ impl HostKeyVerifier for KnownHostsVerifier {
     ) -> KexVerdict {
         let policy = self.policy();
         if policy.strict_kex_required && !negotiated.strict_kex {
+            let by = policy.strict_kex_restriction();
             return KexVerdict::Refuse {
                 reason: format!(
                     "{}:{} does not support strict key exchange (kex-strict-s-v00@openssh.com) and \
-                     policy requires it (Terrapin, CVE-2023-48795)",
+                     {by} requires it (Terrapin, CVE-2023-48795)",
                     context.host, context.port
                 ),
+                by: Some(by),
             };
         }
         if !policy.allow_legacy_hostkey_algos && is_legacy_host_key_algorithm(&negotiated.host_key)
         {
+            let by = policy.legacy_restriction();
             return KexVerdict::Refuse {
                 reason: format!(
-                    "{}:{} only offers the legacy host key algorithm {}; policy does not allow \
-                     legacy host key algorithms",
+                    "{}:{} only offers the legacy host key algorithm {}, which {by} does not allow",
                     context.host, context.port, negotiated.host_key
                 ),
+                by: Some(by),
             };
         }
         KexVerdict::Proceed
@@ -1121,12 +1200,18 @@ mod tests {
             allow_legacy_hostkey_algos: Some(false),
             ..HostKeyPolicyOverlay::default()
         };
+        let resolved = HostKeyPolicy::resolve(&user, &admin);
         assert_eq!(
-            HostKeyPolicy::resolve(&user, &admin),
+            resolved,
             HostKeyPolicy {
                 tofu: false,
                 strict_kex_required: true,
                 allow_legacy_hostkey_algos: false,
+                sources: HostKeyPolicySources {
+                    tofu: PolicySource::User,
+                    strict_kex_required: PolicySource::Admin,
+                    allow_legacy_hostkey_algos: PolicySource::Admin,
+                },
             }
         );
         assert_eq!(
@@ -1135,6 +1220,36 @@ mod tests {
                 &HostKeyPolicyOverlay::default()
             ),
             HostKeyPolicy::default()
+        );
+    }
+
+    #[test]
+    fn each_refusing_field_names_the_layer_that_set_it() {
+        let legacy = RestrictedSetting::LegacyHostKeys;
+        let off = HostKeyPolicyOverlay {
+            tofu: Some(false),
+            strict_kex_required: Some(true),
+            allow_legacy_hostkey_algos: Some(false),
+        };
+        let none = HostKeyPolicyOverlay::default();
+
+        let by_default = HostKeyPolicy::resolve(&none, &none);
+        assert_eq!(by_default.legacy_restriction(), Restriction::user(legacy));
+        let by_user = HostKeyPolicy::resolve(&off, &none);
+        assert_eq!(by_user.legacy_restriction(), Restriction::user(legacy));
+        assert_eq!(
+            by_user.tofu_restriction(),
+            Restriction::user(RestrictedSetting::ConfirmNewHosts)
+        );
+        let by_admin = HostKeyPolicy::resolve(&none, &off);
+        assert_eq!(by_admin.legacy_restriction(), Restriction::admin(legacy));
+        assert_eq!(
+            by_admin.strict_kex_restriction(),
+            Restriction::admin(RestrictedSetting::StrictKex)
+        );
+        assert_eq!(
+            by_admin.tofu_restriction(),
+            Restriction::admin(RestrictedSetting::ConfirmNewHosts)
         );
     }
 
@@ -1245,6 +1360,67 @@ mod tests {
     }
 
     #[test]
+    fn a_kex_refusal_names_the_setting_and_its_layer() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(KnownHostsStore::new(dir.path().join("known_hosts")));
+        let context = HostKeyContext {
+            host: "h".into(),
+            port: 22,
+        };
+        let review = |admin: HostKeyPolicyOverlay, negotiated: NegotiatedAlgorithms| {
+            KnownHostsVerifier::new(store.clone(), Arc::new(NoHostKeyPrompter))
+                .with_policy(HostKeyPolicy::resolve(
+                    &HostKeyPolicyOverlay {
+                        strict_kex_required: Some(true),
+                        ..HostKeyPolicyOverlay::default()
+                    },
+                    &admin,
+                ))
+                .review_kex(&context, &negotiated)
+        };
+        let legacy_off = HostKeyPolicyOverlay {
+            allow_legacy_hostkey_algos: Some(false),
+            ..HostKeyPolicyOverlay::default()
+        };
+
+        let KexVerdict::Refuse { reason, by } = review(
+            HostKeyPolicyOverlay::default(),
+            negotiated("ssh-ed25519", false),
+        ) else {
+            panic!("strict KEX is required");
+        };
+        assert_eq!(by, Some(Restriction::user(RestrictedSetting::StrictKex)));
+        assert!(
+            reason.contains("the global setting Strict KEX requires it"),
+            "{reason}"
+        );
+
+        let KexVerdict::Refuse { reason, by } =
+            review(HostKeyPolicyOverlay::default(), negotiated("ssh-rsa", true))
+        else {
+            panic!("legacy host keys are off by default");
+        };
+        assert_eq!(
+            by,
+            Some(Restriction::user(RestrictedSetting::LegacyHostKeys))
+        );
+        assert!(
+            reason.contains("which the global setting Legacy host keys does not allow"),
+            "{reason}"
+        );
+
+        let KexVerdict::Refuse { reason, by } = review(legacy_off, negotiated("ssh-rsa", true))
+        else {
+            panic!("the admin policy forbids legacy host keys");
+        };
+        assert_eq!(
+            by,
+            Some(Restriction::admin(RestrictedSetting::LegacyHostKeys))
+        );
+        assert!(reason.contains("the administrator policy"), "{reason}");
+    }
+
+    #[test]
     fn a_policy_change_reaches_the_next_review_of_the_same_verifier() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(KnownHostsStore::new(dir.path().join("known_hosts")));
@@ -1299,7 +1475,16 @@ mod tests {
         };
         let strict = KnownHostsVerifier::new(store.clone(), Arc::new(NoHostKeyPrompter));
         match strict.verify(&context, &key).await {
-            HostKeyDecision::Reject { reason } => assert!(reason.contains("legacy"), "{reason}"),
+            HostKeyDecision::Reject { reason, by } => {
+                assert!(
+                    reason.contains("the global setting Legacy host keys"),
+                    "{reason}"
+                );
+                assert_eq!(
+                    by,
+                    Some(Restriction::user(RestrictedSetting::LegacyHostKeys))
+                );
+            }
             HostKeyDecision::Accept => panic!("1024-bit RSA host key accepted"),
         }
         // With legacy allowed it reaches the TOFU step (refused here: no interactive user).
@@ -1310,7 +1495,7 @@ mod tests {
             },
         );
         match lenient.verify(&context, &key).await {
-            HostKeyDecision::Reject { reason } => {
+            HostKeyDecision::Reject { reason, .. } => {
                 assert!(reason.contains("no interactive user"), "{reason}")
             }
             HostKeyDecision::Accept => panic!("accepted without a prompt"),
@@ -1415,7 +1600,7 @@ mod tests {
         };
         let (decision, warnings) = verifier.verify_noted(&unknown, &new_host_key()).await;
         match decision {
-            HostKeyDecision::Reject { reason } => {
+            HostKeyDecision::Reject { reason, .. } => {
                 assert!(reason.contains("could not be read completely"), "{reason}")
             }
             HostKeyDecision::Accept => panic!("TOFU despite an unreadable source"),

@@ -20,10 +20,11 @@ pub use crate::handler::{
 
 use crate::agent::{SshAgentClient, SystemAgent};
 use crate::auth::{AuthNegotiator, AuthRegistry, AuthSession, AuthSuccess};
-use crate::error::{ConnectPhase, SshError};
+use crate::error::{ConnectPhase, Refusal, SshError};
 use crate::events::{self, NegotiatedAlgorithms, SshEvent};
 use crate::forward::ForwardRouter;
 use crate::handler::SessionShared;
+use crate::profile::WithheldAlgorithms;
 use crate::prompt::AuthPrompter;
 use crate::pty::{SessionRequest, SshSession};
 use crate::resources::{Resource, ResourceGuard, ResourceProbe};
@@ -72,6 +73,9 @@ pub struct SshConnectConfig {
     pub inbound_channels: Option<Arc<dyn InboundChannels>>,
     /// Algorithm preferences (the algorithm profile fills these from the session's `SshConfigProfile`).
     pub algorithms: russh::Preferred,
+    /// What the profile lists that `algorithms` leaves out, so a failed negotiation can name
+    /// the setting that kept it out.
+    pub withheld: Vec<WithheldAlgorithms>,
     /// Event stream shared by every connection made with this config (clones share it).
     pub events: broadcast::Sender<SshEvent>,
     /// Live-resource counters for teardown tests.
@@ -93,6 +97,7 @@ impl SshConnectConfig {
             forwarding_agent: None,
             inbound_channels: None,
             algorithms: russh::Preferred::default(),
+            withheld: Vec::new(),
             events: events::channel(),
             probe: ResourceProbe::new(),
         }
@@ -270,15 +275,18 @@ impl SshClient {
                 })
             }
             Err(err) => {
-                let take = |slot: &std::sync::Mutex<Option<String>>| {
+                let take = |slot: &std::sync::Mutex<Option<Refusal>>| {
                     slot.lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .take()
                 };
                 Err(
                     match (take(&shared.kex_refusal), take(&shared.host_key_rejection)) {
-                        (Some(reason), _) => SshError::KexRefused(reason),
-                        (None, Some(reason)) => SshError::HostKeyRejected(reason),
+                        (Some(refusal), _) => SshError::KexRefused(refusal),
+                        (None, Some(refusal)) => SshError::HostKeyRejected(refusal),
+                        (None, None) if matches!(err, russh::Error::NoCommonAlgo { .. }) => {
+                            no_common_algorithm(err, &config.withheld)
+                        }
                         (None, None) if EndCause::of(&err).hung_up() => {
                             SshError::HandshakeClosed(err)
                         }
@@ -433,6 +441,25 @@ impl SshClient {
 
     pub(crate) fn on_session_end(&self, listener: Box<dyn Fn(&SessionEnd) + Send + Sync>) {
         self.shared.on_end(listener);
+    }
+}
+
+/// A failed negotiation, naming what the server offers that `withheld` kept out of the offer.
+fn no_common_algorithm(err: russh::Error, withheld: &[WithheldAlgorithms]) -> SshError {
+    let russh::Error::NoCommonAlgo { kind, ours, theirs } = err else {
+        return SshError::Protocol(err);
+    };
+    let kind = kind.into();
+    let blocked = withheld
+        .iter()
+        .filter(|withheld| withheld.kind == kind)
+        .find_map(|withheld| withheld.offered_in(&theirs))
+        .map(Box::new);
+    SshError::NoCommonAlgo {
+        kind,
+        ours,
+        theirs,
+        blocked,
     }
 }
 

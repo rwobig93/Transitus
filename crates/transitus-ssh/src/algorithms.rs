@@ -51,6 +51,18 @@ impl AlgorithmKind {
     }
 }
 
+impl From<russh::AlgorithmKind> for AlgorithmKind {
+    fn from(kind: russh::AlgorithmKind) -> Self {
+        match kind {
+            russh::AlgorithmKind::Kex => Self::Kex,
+            russh::AlgorithmKind::Key => Self::HostKey,
+            russh::AlgorithmKind::Cipher => Self::Cipher,
+            russh::AlgorithmKind::Compression => Self::Compression,
+            russh::AlgorithmKind::Mac => Self::Mac,
+        }
+    }
+}
+
 impl fmt::Display for AlgorithmKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.label())

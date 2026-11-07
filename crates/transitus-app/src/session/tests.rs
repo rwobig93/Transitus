@@ -2822,7 +2822,7 @@ async fn the_admin_host_key_policy_refuses_unknown_hosts_and_the_user_value_appl
 #[test]
 fn the_strict_kex_and_legacy_host_key_choices_reach_the_verifier_policy() {
     use transitus_core::settings::SshHostKeySettings as Layer;
-    use transitus_ssh::hostkey::HostKeyPolicy;
+    use transitus_ssh::hostkey::{HostKeyPolicy, HostKeyPolicySources, PolicySource};
 
     let user = Layer {
         tofu: Some(false),
@@ -2840,6 +2840,11 @@ fn the_strict_kex_and_legacy_host_key_choices_reach_the_verifier_policy() {
             tofu: false,
             strict_kex_required: true,
             allow_legacy_hostkey_algos: false,
+            sources: HostKeyPolicySources {
+                tofu: PolicySource::User,
+                strict_kex_required: PolicySource::User,
+                allow_legacy_hostkey_algos: PolicySource::Admin,
+            },
         }
     );
     assert_eq!(

@@ -14,6 +14,7 @@ use hmac::{KeyInit, Mac};
 use russh::keys::ssh_key::certificate::{Builder, CertType};
 use russh::keys::{Certificate, PrivateKey};
 use tokio::net::TcpListener;
+use transitus_proto::restriction::{RestrictedSetting, Restriction};
 use transitus_ssh::BoxFuture;
 use transitus_ssh::client::{SshClient, SshConnectConfig};
 use transitus_ssh::error::SshError;
@@ -222,7 +223,7 @@ fn file_state(path: &Path) -> (Vec<u8>, std::time::SystemTime) {
 
 fn rejection(result: Result<SshClient, SshError>) -> String {
     match result {
-        Err(SshError::HostKeyRejected(reason)) => reason,
+        Err(SshError::HostKeyRejected(refusal)) => refusal.reason,
         other => panic!("expected a host key rejection, got {other:?}"),
     }
 }
@@ -468,6 +469,7 @@ async fn a_changed_key_is_refused_and_only_the_override_flow_reconnects() {
                 tofu: true,
                 strict_kex_required: false,
                 allow_legacy_hostkey_algos: true,
+                ..HostKeyPolicy::default()
             }),
     );
     rejection(server.connect(permissive).await);
@@ -945,8 +947,12 @@ async fn a_server_without_strict_kex_warns_and_policy_can_refuse_it() {
     };
     for server in [&legacy, &unknown] {
         match server.connect(strict()).await {
-            Err(SshError::KexRefused(reason)) => {
-                assert!(reason.contains("strict key exchange"), "{reason}")
+            Err(SshError::KexRefused(refusal)) => {
+                assert!(refusal.reason.contains("strict key exchange"), "{refusal}");
+                assert_eq!(
+                    refusal.by,
+                    Some(Restriction::user(RestrictedSetting::StrictKex))
+                );
             }
             other => panic!("expected KexRefused, got {other:?}"),
         }

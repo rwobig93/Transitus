@@ -1,10 +1,14 @@
 //! Crate-level error type and its mapping onto `transitus_proto`'s [`TransportError`].
 
+use std::fmt;
 use std::time::Duration;
 
+use transitus_proto::restriction::Restriction;
 use transitus_proto::transport::TransportError;
 
+use crate::algorithms::AlgorithmKind;
 use crate::auth::AuthError;
+use crate::profile::WithheldAlgorithms;
 
 /// Which stage of opening a connection ran out of time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +35,70 @@ fn phase_note(phase: &Option<ConnectPhase>) -> String {
     phase.map_or_else(String::new, |phase| format!(" ({})", phase.describe()))
 }
 
+/// Why the host key or the key exchange was refused, and the setting behind it when a policy
+/// value refused it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub reason: String,
+    pub by: Option<Restriction>,
+}
+
+impl Refusal {
+    pub fn new(reason: impl Into<String>, by: Option<Restriction>) -> Self {
+        Self {
+            reason: reason.into(),
+            by,
+        }
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(reason: String) -> Self {
+        Self::new(reason, None)
+    }
+}
+
+impl From<&str> for Refusal {
+    fn from(reason: &str) -> Self {
+        Self::new(reason, None)
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
+fn no_common_text(
+    kind: AlgorithmKind,
+    ours: &[String],
+    theirs: &[String],
+    blocked: Option<&WithheldAlgorithms>,
+) -> String {
+    let theirs = theirs.join(", ");
+    match blocked {
+        Some(blocked) => {
+            let it = if blocked.names.len() == 1 {
+                "it"
+            } else {
+                "them"
+            };
+            format!(
+                "no common {kind} algorithm: the server offers {theirs}; the SSH algorithm \
+                 profile \"{}\" allows {}, but {} blocks {it}",
+                blocked.profile,
+                blocked.names.join(", "),
+                blocked.by
+            )
+        }
+        None => format!(
+            "no common {kind} algorithm: the server offers {theirs}; this client offers {}",
+            ours.join(", ")
+        ),
+    }
+}
+
 /// Errors from connecting, authenticating and running SSH sessions. Never carries secrets.
 #[derive(Debug, thiserror::Error)]
 pub enum SshError {
@@ -51,11 +119,20 @@ pub enum SshError {
     #[error("network error: {0}")]
     Io(#[from] std::io::Error),
     #[error("host key rejected: {0}")]
-    HostKeyRejected(String),
+    HostKeyRejected(Refusal),
     /// The initial key exchange negotiated algorithms the host key policy refuses (missing
     /// strict KEX when it is required, a legacy host key algorithm).
     #[error("key exchange refused: {0}")]
-    KexRefused(String),
+    KexRefused(Refusal),
+    /// The server and this client have no algorithm of `kind` in common. `blocked` is what the
+    /// profile lists and the server offers but a setting kept out of the offer.
+    #[error("{}", no_common_text(*.kind, .ours, .theirs, .blocked.as_deref()))]
+    NoCommonAlgo {
+        kind: AlgorithmKind,
+        ours: Vec<String>,
+        theirs: Vec<String>,
+        blocked: Option<Box<WithheldAlgorithms>>,
+    },
     #[error("ssh protocol error: {0}")]
     Protocol(#[from] russh::Error),
     /// The server hung up or the link dropped during the handshake.
@@ -97,6 +174,7 @@ impl SshError {
             | SshError::Knock(_)
             | SshError::HostKeyRejected(_)
             | SshError::KexRefused(_)
+            | SshError::NoCommonAlgo { .. }
             | SshError::Protocol(_)
             | SshError::Auth(_)
             | SshError::NotAuthenticated
@@ -107,6 +185,15 @@ impl SshError {
             | SshError::ExecBusy
             | SshError::ExecTimeout { .. }
             | SshError::HandleShared => false,
+        }
+    }
+
+    /// The setting that refused the connection, when a policy value did.
+    pub fn restriction(&self) -> Option<Restriction> {
+        match self {
+            SshError::HostKeyRejected(refusal) | SshError::KexRefused(refusal) => refusal.by,
+            SshError::NoCommonAlgo { blocked, .. } => blocked.as_ref().map(|blocked| blocked.by),
+            _ => None,
         }
     }
 
@@ -149,6 +236,7 @@ impl From<SshError> for TransportError {
             | SshError::Knock(_)
             | SshError::HostKeyRejected(_)
             | SshError::KexRefused(_)
+            | SshError::NoCommonAlgo { .. }
             | SshError::HandshakeClosed(_)
             | SshError::Auth(_)
             | SshError::NotAuthenticated
@@ -200,6 +288,12 @@ mod tests {
             SshError::Knock("no address".into()),
             SshError::HostKeyRejected("changed".into()),
             SshError::KexRefused("legacy".into()),
+            SshError::NoCommonAlgo {
+                kind: AlgorithmKind::HostKey,
+                ours: vec!["ssh-ed25519".into()],
+                theirs: vec!["ssh-rsa".into()],
+                blocked: None,
+            },
             SshError::Protocol(russh::Error::Kex),
             SshError::Auth(AuthError::Cancelled),
             SshError::Auth(AuthError::Exhausted { attempts: vec![] }),

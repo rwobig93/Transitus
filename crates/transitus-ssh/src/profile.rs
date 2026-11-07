@@ -27,6 +27,7 @@ use transitus_core::model::{
 };
 use transitus_core::profiles::ProfileValidator;
 use transitus_core::settings::SshAlgorithmPolicy;
+use transitus_proto::restriction::{RestrictedSetting, Restriction, RestrictionLayer};
 use uuid::Uuid;
 
 use crate::algorithms::{
@@ -225,9 +226,9 @@ impl AlgorithmProfile {
     /// whose host key list holds nothing else fails here, naming itself.
     pub fn to_preferred_for(&self, policy: &HostKeyPolicy) -> Result<Preferred, ProfileError> {
         self.validate()?;
-        if policy.allow_legacy_hostkey_algos {
+        let Some(withheld) = self.withheld_under(policy) else {
             return self.to_preferred();
-        }
+        };
         let host_key: Vec<HostKeyAlgo> = self
             .host_key
             .iter()
@@ -235,6 +236,14 @@ impl AlgorithmProfile {
             .filter(|a| !a.is_legacy())
             .collect();
         if host_key.is_empty() {
+            let reason = match withheld.by.layer {
+                RestrictionLayer::AdminPolicy => {
+                    "the administrator policy does not allow legacy host key algorithms"
+                }
+                _ => {
+                    "the global setting Legacy host keys does not allow legacy host key algorithms"
+                }
+            };
             return Err(ProfileError {
                 profile: self.name.clone(),
                 issues: self
@@ -243,9 +252,7 @@ impl AlgorithmProfile {
                     .map(|a| ProfileIssue {
                         kind: AlgorithmKind::HostKey,
                         name: a.name().to_owned(),
-                        problem: IssueKind::Unsupported {
-                            reason: "the host key policy does not allow legacy host key algorithms",
-                        },
+                        problem: IssueKind::Unsupported { reason },
                     })
                     .collect(),
             });
@@ -257,14 +264,36 @@ impl AlgorithmProfile {
         .to_preferred()
     }
 
+    /// The algorithms this profile lists that a connection under `policy` leaves out of its
+    /// offer (legacy host keys while the policy does not allow them), with what keeps them out.
+    pub fn withheld_under(&self, policy: &HostKeyPolicy) -> Option<WithheldAlgorithms> {
+        if policy.allow_legacy_hostkey_algos {
+            return None;
+        }
+        let names: Vec<String> = self
+            .host_key
+            .iter()
+            .filter(|a| a.is_legacy())
+            .map(|a| a.name().to_owned())
+            .collect();
+        (!names.is_empty()).then(|| WithheldAlgorithms {
+            kind: AlgorithmKind::HostKey,
+            names,
+            profile: self.name.clone(),
+            by: policy.legacy_restriction(),
+        })
+    }
+
     /// Sets `config.algorithms` from this profile (validated) for a connection under `policy`,
-    /// see [`to_preferred_for`](Self::to_preferred_for).
+    /// see [`to_preferred_for`](Self::to_preferred_for), and `config.withheld` to what the
+    /// policy left out.
     pub fn apply_to(
         &self,
         config: &mut SshConnectConfig,
         policy: &HostKeyPolicy,
     ) -> Result<(), ProfileError> {
         config.algorithms = self.to_preferred_for(policy)?;
+        config.withheld = self.withheld_under(policy).into_iter().collect();
         Ok(())
     }
 
@@ -340,6 +369,34 @@ impl AlgorithmProfile {
             allow_legacy: self.allow_legacy,
             offered,
         }
+    }
+}
+
+/// Algorithms of one kind a profile lists that a connection leaves out of its offer, and the
+/// setting that keeps them out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WithheldAlgorithms {
+    pub kind: AlgorithmKind,
+    /// Wire names, in the profile's order.
+    pub names: Vec<String>,
+    /// The name of the profile that lists them.
+    pub profile: String,
+    pub by: Restriction,
+}
+
+impl WithheldAlgorithms {
+    /// The part of these the server offers in `theirs`, when there is one.
+    pub fn offered_in(&self, theirs: &[String]) -> Option<Self> {
+        let names: Vec<String> = self
+            .names
+            .iter()
+            .filter(|name| theirs.contains(name))
+            .cloned()
+            .collect();
+        (!names.is_empty()).then(|| Self {
+            names,
+            ..self.clone()
+        })
     }
 }
 
@@ -466,6 +523,18 @@ pub enum SelectError {
     LegacyForbidden { profile: String },
     #[error("admin policy does not allow SSH algorithm profile `{profile}`")]
     NotAllowed { profile: String },
+}
+
+impl SelectError {
+    /// The setting that refused the profile, when a policy value did.
+    pub fn restriction(&self) -> Option<Restriction> {
+        match self {
+            Self::UnknownProfile(_) => None,
+            Self::LegacyForbidden { .. } | Self::NotAllowed { .. } => {
+                Some(Restriction::admin(RestrictedSetting::AlgorithmProfiles))
+            }
+        }
+    }
 }
 
 /// Why a profile could not be saved.
@@ -608,6 +677,7 @@ mod tests {
 
     use super::*;
     use crate::algorithms::IssueKind;
+    use crate::hostkey::HostKeyPolicyOverlay;
 
     fn inline_of(profile: &AlgorithmProfile) -> InlineAlgorithms {
         let stored = profile.to_core();
@@ -1085,7 +1155,78 @@ mod tests {
             text.contains("`Old switch`") && text.contains("`ssh-rsa`"),
             "{text}"
         );
-        assert!(text.contains("host key policy"), "{text}");
+        assert!(
+            text.contains("the global setting Legacy host keys"),
+            "{text}"
+        );
+
+        let admin = HostKeyPolicy::resolve(
+            &HostKeyPolicyOverlay::default(),
+            &HostKeyPolicyOverlay {
+                allow_legacy_hostkey_algos: Some(false),
+                ..HostKeyPolicyOverlay::default()
+            },
+        );
+        let text = profile
+            .to_preferred_for(&admin)
+            .expect_err("nothing left to offer")
+            .to_string();
+        assert!(text.contains("the administrator policy"), "{text}");
+    }
+
+    #[test]
+    fn the_legacy_host_keys_left_out_are_recorded_with_the_setting_that_left_them_out() {
+        let profile = AlgorithmProfile::legacy_network_gear();
+        let mut config = SshConnectConfig::new("h", 22, "u");
+        profile
+            .apply_to(&mut config, &legacy_host_keys(true))
+            .expect("valid");
+        assert!(config.withheld.is_empty(), "nothing is left out");
+
+        profile
+            .apply_to(&mut config, &legacy_host_keys(false))
+            .expect("valid");
+        assert_eq!(
+            config.withheld,
+            [WithheldAlgorithms {
+                kind: AlgorithmKind::HostKey,
+                names: vec!["ssh-rsa".to_owned()],
+                profile: AlgorithmProfile::LEGACY_NETWORK_GEAR_NAME.to_owned(),
+                by: Restriction::user(RestrictedSetting::LegacyHostKeys),
+            }]
+        );
+        let withheld = &config.withheld[0];
+        assert_eq!(
+            withheld.offered_in(&["ssh-rsa".to_owned(), "x".to_owned()]),
+            Some(withheld.clone())
+        );
+        assert_eq!(withheld.offered_in(&["ssh-ed25519".to_owned()]), None);
+
+        assert!(
+            AlgorithmProfile::modern()
+                .withheld_under(&legacy_host_keys(false))
+                .is_none(),
+            "a profile without legacy host keys loses nothing"
+        );
+    }
+
+    #[test]
+    fn an_admin_refusal_of_a_profile_names_the_administrator_policy() {
+        let policy = AlgorithmPolicy {
+            forbid_legacy: true,
+            allowed_profiles: None,
+        };
+        let err = policy
+            .check(&AlgorithmProfile::legacy_network_gear())
+            .expect_err("legacy forbidden");
+        assert_eq!(
+            err.restriction(),
+            Some(Restriction::admin(RestrictedSetting::AlgorithmProfiles))
+        );
+        assert_eq!(
+            SelectError::UnknownProfile(MODERN_PROFILE_ID).restriction(),
+            None
+        );
     }
 
     #[test]

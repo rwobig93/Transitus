@@ -6,6 +6,7 @@
 //! the caller already trusts (the in-process test server's key, or an admin-pinned key).
 
 use russh::keys::{PublicKey, PublicKeyOrCertificate};
+use transitus_proto::restriction::Restriction;
 
 use crate::BoxFuture;
 use crate::events::{NegotiatedAlgorithms, SshWarning};
@@ -21,19 +22,33 @@ pub struct HostKeyContext {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostKeyDecision {
     Accept,
-    /// Abort the connection; `reason` is shown to the user.
+    /// Abort the connection; `reason` is shown to the user. `by` is the setting that refused
+    /// the key, when a policy value did.
     Reject {
         reason: String,
+        by: Option<Restriction>,
     },
+}
+
+impl HostKeyDecision {
+    /// A rejection no setting is behind.
+    pub fn reject(reason: impl Into<String>) -> Self {
+        Self::Reject {
+            reason: reason.into(),
+            by: None,
+        }
+    }
 }
 
 /// Verdict of [`HostKeyVerifier::review_kex`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KexVerdict {
     Proceed,
-    /// Abort the connection; `reason` is shown to the user.
+    /// Abort the connection; `reason` is shown to the user and `by` is the setting that
+    /// refused the algorithms.
     Refuse {
         reason: String,
+        by: Option<Restriction>,
     },
 }
 
@@ -107,7 +122,7 @@ impl HostKeyVerifier for RejectAllHostKeys {
             "no host key verifier is configured for {}:{}",
             context.host, context.port
         );
-        Box::pin(async move { HostKeyDecision::Reject { reason } })
+        Box::pin(async move { HostKeyDecision::reject(reason) })
     }
 }
 
@@ -142,15 +157,13 @@ impl HostKeyVerifier for PinnedHostKeys {
             PublicKeyOrCertificate::PublicKey { key, .. } if self.is_pinned(key) => {
                 HostKeyDecision::Accept
             }
-            PublicKeyOrCertificate::PublicKey { key, .. } => HostKeyDecision::Reject {
-                reason: format!(
-                    "host key {} is not pinned",
-                    key.fingerprint(russh::keys::HashAlg::Sha256)
-                ),
-            },
-            PublicKeyOrCertificate::Certificate(_) => HostKeyDecision::Reject {
-                reason: "host certificates are not trusted by a pinned-key verifier".into(),
-            },
+            PublicKeyOrCertificate::PublicKey { key, .. } => HostKeyDecision::reject(format!(
+                "host key {} is not pinned",
+                key.fingerprint(russh::keys::HashAlg::Sha256)
+            )),
+            PublicKeyOrCertificate::Certificate(_) => HostKeyDecision::reject(
+                "host certificates are not trusted by a pinned-key verifier",
+            ),
         };
         Box::pin(async move { decision })
     }

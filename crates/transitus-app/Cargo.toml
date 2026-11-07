@@ -108,7 +108,7 @@ png = "0.18.1"
 regex-automata = "0.4.18"
 # Native open and save dialogs (import and export window); MIT. The default Linux backend is the
 # XDG desktop portal, no GTK.
-rfd = "0.17.2"
+rfd = "0.18.0"
 # The update service's `Version` in the app's `UpdateControl` seam; same version transitus-update uses.
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }

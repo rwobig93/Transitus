@@ -25,6 +25,7 @@ Close the settings window when you are done. Ctrl+Shift+B brings the main window
 | Custom themes | See [Create, edit and delete a custom theme](#create-edit-and-delete-a-custom-theme) |
 | File system | See [File system](#file-system) |
 | Import and export | See [Import and export](#import-and-export) |
+| Logging | See [Logging](#logging) |
 | Network | The app-wide proxy, see [Network](#network) |
 | Panels | What opens the session list and the Extensibility drawer, folder state, send line ending, confirm send above, confirm connect above |
 | Protocol defaults | The **Open protocol profiles** button, see [Protocol defaults](#protocol-defaults) |
@@ -67,7 +68,8 @@ Close the settings window when you are done. Ctrl+Shift+B brings the main window
 | Confirm new hosts | Default, Yes, No | Default (Yes) | Under **SSH host keys**. No refuses hosts that are not in the known hosts list instead of asking. Stored as `tofu` in the `[ssh_host_key]` table of `settings.toml` |
 | Strict KEX | Default, Yes, No | Default (No) | Under **SSH host keys**. Yes refuses servers that do not support strict key exchange instead of only warning. Stored as `strict_kex_required` |
 | Legacy host keys | Default, Yes, No | Default (No) | Under **SSH host keys**. Yes accepts DSA, short RSA and SHA-1 `ssh-rsa` host keys. Stored as `allow_legacy_hostkey_algos`. See [host keys](ssh-authentication.md#host-keys) |
-| Log file name | A format of tokens such as `{date}_{session}.log`, or empty | Empty, which is `{date}_{session}.log` | Under **File system**. The name new [session logs](terminal-behaviour.md#session-logging) get. Type a format and choose **Apply**; a format that cannot make a file name (an unknown token, a slash, `..`) is refused with the reason and nothing is saved. The **Options** button next to it opens a window of common formats, each with an example and a copy button, and the list of tokens. Applies to logs started afterwards. Stored as `session_log_name_format` in `settings.toml` and carried by export; no administrator policy governs it |
+| Log level | Error, Warning, Info, Debug, Trace | Info | Under **Logging**. How much detail the application log records, from Error (the least) to Trace (the most); Debug and Trace grow the log quickly. Applies at once, without a restart. Stored as `log_level` (`Error`, `Warn`, `Info`, `Debug`, `Trace`) in `settings.toml` and not carried by an export. The administrator policy `LogLevel` locks it (**Locked by policy**). See [Logging](#logging) |
+| Log file name | A format of tokens such as `{date}_{session}.log`, or empty | Empty, which is `{date}_{session}.log` | Under **Logging**. The name new [session logs](terminal-behaviour.md#session-logging) get. Type a format and choose **Apply**; a format that cannot make a file name (an unknown token, a slash, `..`) is refused with the reason and nothing is saved. The **Options** button next to it opens a window of common formats, each with an example and a copy button, and the list of tokens. Applies to logs started afterwards. Stored as `session_log_name_format` in `settings.toml` and carried by export; no administrator policy governs it |
 
 The toolbar's **View** menu hides or shows the session list, the Extensibility drawer and the status bar and keeps the choice in `panel-layout.toml` under `[view]`; see [View menu](window-modes.md#view-menu). The **Panels** settings apply at once. The **SSH host keys** settings apply to the sessions that start afterwards (new tabs and reconnects); a tab that is already connected keeps what it connected with. A value the administrator sets by [policy](../admin/policy-reference.md) is shown with a **Locked** badge and cannot be changed here
 
@@ -156,16 +158,12 @@ With background checks off, the mode and window rows say **Background checks are
 
 The **File system** section lists the folders Transitus reads and writes, each with its full path and an **Open** button that shows the folder in your file manager (Explorer on Windows, the desktop's default handler through `xdg-open` on Linux)
 
-The section starts with **Delete logs older than**, a day count. Leave it empty (or enter `0`) to keep every transcript, which is the default. With a number from 1 to 3650, Transitus deletes old session logs each time it starts: only regular files whose name ends in `.log`, directly inside the session logs folder, that were last written more than that many days ago. Subfolders, links and other files are never touched. Deletion is permanent and the files do not go to the recycle bin or trash. Nothing is deleted while the program runs, and no administrator policy governs this setting. The value is stored as `session_log_retention_days` in `settings.toml`
-
-**Log file name**, below it, sets the name new session logs get. Leave it empty for the default, `{date}_{session}.log`. Type a format of [tokens](terminal-behaviour.md#log-file-names) and choose **Apply**; a format with an unknown token, a slash or nothing but dots is refused with the reason under the field and the saved one stays. The **Options** button opens a window listing common formats, each with the name it gives a sample session and a button that copies the format, the tokens and how names are made. The format applies to logs started afterwards, is stored as `session_log_name_format` in `settings.toml` and travels with a settings export. No administrator policy governs it
-
 | Folder | What it is |
 | --- | --- |
 | Application | The folder the program runs from. In portable mode it holds the `data` folder |
 | Configuration | Your settings, panel and workspace layout and window sizes; see [Where files live](#where-files-live) |
 | Data | Sessions, folders, profiles, button bars, send groups, trusted host keys, the script library, downloaded updates and everything else not listed here |
-| Logs | The application log |
+| Logs | The application log; its level is set under [Logging](#logging) |
 | Backups | Backup copies kept for the data, and the copy made when [protocol profiles](profiles.md#after-upgrading) were introduced |
 | Vault | The [credential vault](vault.md#files) |
 | Scripts | The script library: inside the data folder, or the Script folder chosen under Automation |
@@ -177,6 +175,16 @@ A folder that does not exist yet (the vault folder before a vault is created, se
 ### Import and export
 
 The **Import and export** section has an **Export...** and an **Import...** button. Both open the Import and export window, on its **Export** or **Import** tab. Export saves what you choose to one encrypted file ([Export to a file](import-export.md#export-to-a-file)). Import reads a Transitus export file, SecureCRT, PuTTY, Remmina or an OpenSSH config, shows a preview with a choice for every conflict and then imports ([Import](import-export.md#import))
+
+### Logging
+
+The **Logging** section sets how much detail the application log records and holds the settings of the session transcripts. The application log is for diagnosing problems and is not the same as a [session transcript](terminal-behaviour.md#session-logging)
+
+**Log level** chooses what the application log records: Error, Warning, Info (the default), Debug or Trace, from the least to the most. Debug and Trace grow the log quickly and are meant for finding a problem; set it back to Info afterwards. A change applies at once, to the running program, without a restart, and it is kept for the next start. The log files are in the Logs folder listed under [File system](#file-system). The value is stored as `log_level` in `settings.toml` and is not carried by a settings export. An administrator can set it by [policy](../admin/policy-reference.md#what-each-setting-does); the row then shows the value as **Locked by policy** and cannot be changed
+
+**Delete logs older than** is a day count. Leave it empty (or enter `0`) to keep every transcript, which is the default. With a number from 1 to 3650, Transitus deletes old session logs each time it starts: only regular files whose name ends in `.log`, directly inside the session logs folder, that were last written more than that many days ago. Subfolders, links and other files are never touched. Deletion is permanent and the files do not go to the recycle bin or trash. Nothing is deleted while the program runs, and no administrator policy governs this setting. The value is stored as `session_log_retention_days` in `settings.toml`
+
+**Log file name** sets the name new session logs get. Leave it empty for the default, `{date}_{session}.log`. Type a format of [tokens](terminal-behaviour.md#log-file-names) and choose **Apply**; a format with an unknown token, a slash or nothing but dots is refused with the reason under the field and the saved one stays. The **Options** button opens a window listing common formats, each with the name it gives a sample session and a button that copies the format, the tokens and how names are made. The format applies to logs started afterwards, is stored as `session_log_name_format` in `settings.toml` and travels with a settings export. No administrator policy governs it
 
 ### Network
 

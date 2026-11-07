@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use russh::keys::ssh_key::{self, Algorithm, Cipher};
 use russh::keys::{Certificate, PrivateKey, PublicKey};
-use russh::server::{Auth, Msg, Response, Session};
+use russh::server::{Auth, Msg, PublicKeyOffer, Response, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -396,15 +396,21 @@ impl russh::server::Handler for FixtureHandler {
     async fn auth_publickey_offered(
         &mut self,
         _user: &str,
-        key: &PublicKey,
+        offer: PublicKeyOffer<'_>,
     ) -> Result<Auth, Self::Error> {
+        let key = offer.public_key;
         // russh also calls this for certificates (with the certified key), so the
         // certificates-only policy is enforced in `auth_publickey` instead.
         self.log(format!("auth:publickey-offered:{}", key.algorithm()));
         Ok(accept_if(self.accepts_key(key)))
     }
 
-    async fn auth_publickey(&mut self, _user: &str, key: &PublicKey) -> Result<Auth, Self::Error> {
+    async fn auth_publickey(
+        &mut self,
+        _user: &str,
+        key: VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        let key = key.public_key;
         self.log(format!("auth:publickey:{}", key.algorithm()));
         Ok(accept_if(
             !self.behavior.certificates_only && self.accepts_key(key),

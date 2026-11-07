@@ -24,7 +24,7 @@ use transitus_ssh::prompt::{PromptRequest, PromptResponse, TrustedX11Request};
 use transitus_ssh::russh;
 use transitus_ssh::russh::keys::ssh_key::Algorithm;
 use transitus_ssh::russh::keys::{PrivateKey, PublicKey};
-use transitus_ssh::russh::server::{Auth, Msg, Session};
+use transitus_ssh::russh::server::{Auth, Msg, Session, VerifiedPublicKey};
 use transitus_ssh::russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
 use transitus_term::security_gate::{EscapePolicy, SharedEscapePolicy};
 
@@ -578,7 +578,12 @@ impl russh::server::Handler for ServerHandler {
         })
     }
 
-    async fn auth_publickey(&mut self, user: &str, key: &PublicKey) -> Result<Auth, Self::Error> {
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        key: VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        let key = key.public_key;
         self.log(format!("auth:{user}"));
         let accepted = self.user_key.as_ref();
         Ok(

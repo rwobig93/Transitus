@@ -19,7 +19,7 @@ hmac = "0.13.0"
 # `ring` instead of the default `aws-lc-rs` backend: aws-lc-sys carries the OpenSSL license,
 # which `deny.toml` does not allow. `rsa` keeps RSA user keys working (see russh#758). `des`
 # only backs `3des-cbc`, which the Legacy network gear profile alone offers.
-russh = { version = "0.64.1", default-features = false, features = ["des", "flate2", "ring", "rsa"] }
+russh = { version = "0.65.1", default-features = false, features = ["des", "flate2", "ring", "rsa"] }
 # SFTP: v3 client and server (the server side backs the integration-test fixture).
 russh-sftp = "3.0.1"
 sha1 = "0.11.0"

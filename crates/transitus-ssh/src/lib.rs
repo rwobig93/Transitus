@@ -1,4 +1,4 @@
-//! SSH client for Transitus, built on [`russh`] (0.64, `ring` crypto backend).
+//! SSH client for Transitus, built on [`russh`] (0.65, `ring` crypto backend).
 //!
 //! Layers, bottom up:
 //! - [`client::SshClient`] - bounded-timeout TCP connect (or [`client::SshClient::connect_stream`]

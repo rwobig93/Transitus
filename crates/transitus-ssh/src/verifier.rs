@@ -44,8 +44,9 @@ pub enum KexVerdict {
 /// [`SshError::HostKeyRejected`](crate::error::SshError::HostKeyRejected).
 ///
 /// Order within one handshake: [`prepare_algorithms`](Self::prepare_algorithms) before the
-/// connection starts, then [`review_kex`](Self::review_kex) when the initial key exchange
-/// completes, then [`verify_noted`](Self::verify_noted). russh does not re-check the host key on rekey.
+/// connection starts, then [`verify_noted`](Self::verify_noted) once the host key is received, then
+/// [`review_kex`](Self::review_kex) when the initial key exchange completes (russh 0.65.1 calls
+/// `kex_done` only after the host key was accepted). russh does not re-check the host key on rekey.
 pub trait HostKeyVerifier: Send + Sync {
     fn verify<'a>(
         &'a self,
@@ -77,8 +78,8 @@ pub trait HostKeyVerifier: Send + Sync {
         Box::pin(async move { preferred })
     }
 
-    /// Reviews the algorithms negotiated by the initial key exchange, before
-    /// [`verify`](Self::verify) (so a policy refusal never shows a TOFU prompt). A refusal
+    /// Reviews the algorithms negotiated by the initial key exchange, after
+    /// [`verify`](Self::verify) accepted the host key (a policy refusal can follow a TOFU prompt). A refusal
     /// aborts the connection with
     /// [`SshError::KexRefused`](crate::error::SshError::KexRefused). Default: proceed.
     fn review_kex(

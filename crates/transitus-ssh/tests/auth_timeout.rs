@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use common::ed25519_key;
 use russh::keys::{HashAlg, PrivateKey, PublicKey};
-use russh::server::{Auth, Handler};
+use russh::server::{Auth, Handler, PublicKeyOffer, VerifiedPublicKey};
 use russh::{MethodKind, MethodSet};
 use tokio::time::Instant;
 use transitus_core::logging::Secret;
@@ -63,13 +63,17 @@ impl Handler for Stalling {
     async fn auth_publickey_offered(
         &mut self,
         _user: &str,
-        _key: &PublicKey,
+        _offer: PublicKeyOffer<'_>,
     ) -> Result<Auth, Self::Error> {
         tokio::time::sleep(self.offered).await;
         Ok(Auth::Accept)
     }
 
-    async fn auth_publickey(&mut self, _user: &str, _key: &PublicKey) -> Result<Auth, Self::Error> {
+    async fn auth_publickey(
+        &mut self,
+        _user: &str,
+        _key: VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
         std::future::pending().await
     }
 }

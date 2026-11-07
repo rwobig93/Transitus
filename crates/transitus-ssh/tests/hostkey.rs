@@ -923,7 +923,8 @@ async fn a_server_without_strict_kex_warns_and_policy_can_refuse_it() {
         "{seen:?}"
     );
 
-    // Policy requires strict KEX: refused - before any host key prompt, even for a new host.
+    // Policy requires strict KEX: refused. russh 0.65.1 reports the key exchange only after the host key
+    // was accepted, so a new host is prompted for first; a known host is refused without a prompt.
     let unknown = HostServer::start(
         vec![ed25519_key()],
         ServerOptions {
@@ -950,7 +951,11 @@ async fn a_server_without_strict_kex_warns_and_policy_can_refuse_it() {
             other => panic!("expected KexRefused, got {other:?}"),
         }
     }
-    assert!(prompter.requests().is_empty());
+    assert_eq!(
+        prompter.requests().len(),
+        1,
+        "only the new host is prompted"
+    );
 
     // A strict-KEX server passes the same policy without a warning.
     let modern = HostServer::start(vec![host.clone()], ServerOptions::default()).await;

@@ -18,7 +18,7 @@ Transitus has its own RFB client instead of a VNC crate
 
 ## SSH authentication (`transitus-ssh`, `transitus-smartcard`)
 
-Transitus keeps the `russh` transport and builds its own authentication modules on russh's hooks. An own SSH stack would mean reimplementing key exchange, strict KEX, ciphers, rekeying and constant-time hygiene with no benefit, because the hooks exist (russh 0.64.1)
+Transitus keeps the `russh` transport and builds its own authentication modules on russh's hooks. An own SSH stack would mean reimplementing key exchange, strict KEX, ciphers, rekeying and constant-time hygiene with no benefit, because the hooks exist (russh 0.65.1)
 
 - `Handle::authenticate_publickey_with<S: auth::Signer>` and `authenticate_certificate_with` take a custom `Signer::auth_sign(key, hash_alg, to_sign)`. FIDO sk keys and PKCS#11 are `Signer` implementations
 - `authenticate_gssapi_with_mic<G: auth::GssapiAuthenticator>` implements RFC 4462 on the client; the app supplies `gssapi_step` and `gssapi_error` with the real mechanism. `gssapi-keyex` is not implemented and not needed

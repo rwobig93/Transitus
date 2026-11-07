@@ -355,8 +355,8 @@ impl russh::client::Handler for ClientHandler {
         if std::mem::replace(&mut self.initial_kex_done, true) {
             return Ok(());
         }
-        // Initial key exchange. russh 0.64 calls this before `check_server_key`, so a policy
-        // refusal happens before any TOFU prompt.
+        // Initial key exchange. russh 0.65.1 calls this only after `check_server_key`
+        // accepted the host key, so a policy refusal follows any TOFU prompt.
         if !negotiated.strict_kex {
             tracing::warn!(host = %self.context.host, port = self.context.port, "server does not support strict KEX (Terrapin, CVE-2023-48795)");
             let _ = self

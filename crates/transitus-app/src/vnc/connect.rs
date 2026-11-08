@@ -19,6 +19,7 @@ use transitus_core::settings::ProxyMode;
 use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_display::{Framebuffer, Rect, SharedFramebuffer};
 use transitus_proto::attempts::AttemptSummary;
+use transitus_proto::transport::TransportError;
 use transitus_rfb::RfbError;
 use transitus_rfb::security::BoxFuture;
 use transitus_rfb::security::{
@@ -531,7 +532,10 @@ impl Recipe {
                     let connector = connector.clone();
                     let chain = chain.clone();
                     Box::pin(async move {
-                        let tunnel = connector.open(&chain).await.map_err(io::Error::other)?;
+                        let tunnel = connector
+                            .open(&chain)
+                            .await
+                            .map_err(|error| TransportError::from(error).into_io())?;
                         Ok(Box::new(tunnel) as Box<dyn VncIo>)
                     })
                 })

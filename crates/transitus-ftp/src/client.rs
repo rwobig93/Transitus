@@ -130,9 +130,12 @@ impl FtpClient {
         } else {
             tokio::time::timeout(config.connect_timeout, dial)
                 .await
-                .map_err(|_| FtpError::Timeout("connecting"))?
+                .map_err(|_| FtpError::timeout("connecting").at_endpoint(&endpoint))?
         }
-        .map_err(|source| FtpError::Connect { endpoint, source })?;
+        .map_err(|source| FtpError::Connect {
+            endpoint: endpoint.clone(),
+            source,
+        })?;
         if config.data_mode == DataMode::Active && dialed.local_addr.is_none() {
             return Err(FtpError::ActiveNeedsDirect);
         }
@@ -152,14 +155,17 @@ impl FtpClient {
             mlsd_refused: false,
             start_dir: "/".to_owned(),
         };
-        client.handshake(config).await?;
+        client
+            .handshake(config)
+            .await
+            .map_err(|err| err.at_endpoint(&endpoint))?;
         Ok(client)
     }
 
     async fn handshake(&mut self, config: &FtpConnectConfig) -> Result<(), FtpError> {
         tokio::time::timeout(config.connect_timeout, self.greet(config))
             .await
-            .map_err(|_| FtpError::Timeout("waiting for the greeting"))??;
+            .map_err(|_| FtpError::timeout("waiting for the greeting"))??;
         if config.security == FtpSecurity::ExplicitTls {
             let reply = self.control.command("AUTH", Some("TLS")).await?;
             if reply.code != 234 {
@@ -299,7 +305,7 @@ impl FtpClient {
         let timeout = self.control.timeout();
         loop {
             let read = match tokio::time::timeout(timeout, data.read(&mut chunk)).await {
-                Err(_) => return Err(FtpError::Timeout("reading a listing")),
+                Err(_) => return Err(FtpError::timeout("reading a listing")),
                 Ok(Ok(read)) => read,
                 Ok(Err(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof => 0,
                 Ok(Err(err)) => return Err(err.into()),
@@ -520,7 +526,7 @@ impl FtpClient {
         };
         let timeout = self.control.timeout();
         match tokio::time::timeout(timeout, self.dialer.dial(&self.data_host, port)).await {
-            Err(_) => Err(FtpError::Timeout("opening a data connection")),
+            Err(_) => Err(FtpError::timeout("opening a data connection")),
             Ok(Err(source)) => Err(FtpError::Connect {
                 endpoint: format!("the data port {port}"),
                 source,
@@ -559,7 +565,7 @@ async fn accept(
 ) -> Result<Box<dyn FtpIo>, FtpError> {
     let (stream, from) = match tokio::time::timeout(timeout, listener.accept()).await {
         Err(_) => {
-            return Err(FtpError::Timeout(
+            return Err(FtpError::timeout(
                 "waiting for the server's data connection",
             ));
         }

@@ -6,7 +6,7 @@ use std::io;
 use ironrdp_connector::{ConnectorError, ConnectorErrorKind};
 use ironrdp_pdu::rdp::server_error_info::{ErrorInfo, ProtocolIndependentCode};
 use ironrdp_session::SessionError;
-use transitus_proto::transport::ErrorKind;
+use transitus_proto::transport::{ErrorKind, TransportError};
 
 use crate::gateway::GatewayFailure;
 use crate::tls::{CertificateRole, UntrustedCertificate};
@@ -90,13 +90,15 @@ impl RdpError {
         }
     }
 
-    /// The `host:port` a failed connect went to; none when it went through an RD Gateway, which
-    /// words its own route.
+    /// The `host:port` a failed connect went to; the failing hop when it went through a jump
+    /// host, none when the hop is not known or it went through an RD Gateway, which words its
+    /// own route.
     pub fn failed_at(&self) -> Option<&str> {
         match self {
-            Self::Connect { endpoint, .. } if !endpoint.contains(char::is_whitespace) => {
-                Some(endpoint)
-            }
+            Self::Connect { endpoint, source } => match TransportError::in_io(source) {
+                Some(route) => route.failed_at(),
+                None => Some(endpoint.as_str()).filter(|at| !at.contains(char::is_whitespace)),
+            },
             _ => None,
         }
     }
@@ -267,6 +269,27 @@ mod tests {
         let timed_out = RdpError::ConnectTimedOut(std::time::Duration::from_secs(5));
         assert_eq!(timed_out.io_kind(), Some(io::ErrorKind::TimedOut));
         assert_eq!(RdpError::Io("x".into()).io_kind(), None);
+    }
+
+    #[test]
+    fn a_failed_jump_host_names_the_hop_and_its_io_kind() {
+        let hop = RdpError::Connect {
+            endpoint: "h:3389".into(),
+            source: TransportError::Network {
+                text: "hop 1 (jump:22): refused".into(),
+                kind: io::ErrorKind::ConnectionRefused,
+                at: Some("jump:22".into()),
+            }
+            .into_io(),
+        };
+        assert_eq!(hop.io_kind(), Some(io::ErrorKind::ConnectionRefused));
+        assert_eq!(hop.failed_at(), Some("jump:22"));
+
+        let unknown = RdpError::Connect {
+            endpoint: "h:3389".into(),
+            source: TransportError::Connect("hop setup".into()).into_io(),
+        };
+        assert_eq!(unknown.failed_at(), None, "the destination did not fail");
     }
 
     #[test]

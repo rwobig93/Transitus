@@ -243,7 +243,9 @@ async fn a_server_that_never_greets_fails_at_the_connect_timeout_not_the_reply_t
         panic!("connected without a greeting");
     };
 
-    assert!(matches!(err, FtpError::Timeout(_)), "{err}");
+    assert!(matches!(err, FtpError::Timeout { .. }), "{err}");
+    let at = format!("127.0.0.1:{port}");
+    assert_eq!(err.failed_at(), Some(at.as_str()));
     assert!(err.retryable());
     assert!(started.elapsed() < Duration::from_secs(5));
     hold.abort();

@@ -54,7 +54,7 @@ impl TlsSetup {
     ) -> Result<Stream, FtpError> {
         let connect = TlsConnector::from(self.config.clone()).connect(self.name.clone(), io);
         match tokio::time::timeout(timeout, connect).await {
-            Err(_) => Err(FtpError::Timeout("TLS handshake")),
+            Err(_) => Err(FtpError::timeout("TLS handshake")),
             Ok(Ok(tls)) => Ok(Stream::Tls(Box::new(tls))),
             Ok(Err(err)) => Err(match untrusted_in(&err) {
                 Some(untrusted) => FtpError::Untrusted(Box::new(untrusted)),
@@ -173,7 +173,7 @@ impl Control {
             stream.flush().await
         };
         match tokio::time::timeout(timeout, write).await {
-            Err(_) => Err(FtpError::Timeout("sending a command")),
+            Err(_) => Err(FtpError::timeout("sending a command")),
             Ok(result) => result.map_err(FtpError::Io),
         }
     }
@@ -182,7 +182,7 @@ impl Control {
     pub async fn read_reply(&mut self) -> Result<Reply, FtpError> {
         let timeout = self.timeout;
         match tokio::time::timeout(timeout, self.read_reply_unbounded()).await {
-            Err(_) => Err(FtpError::Timeout("waiting for a reply")),
+            Err(_) => Err(FtpError::timeout("waiting for a reply")),
             Ok(result) => result,
         }
     }

@@ -32,8 +32,12 @@ pub enum FtpError {
     },
     #[error("connection error: {0}")]
     Io(#[from] io::Error),
-    #[error("the server did not answer in time ({0})")]
-    Timeout(&'static str),
+    #[error("the server did not answer in time ({stage})")]
+    Timeout {
+        stage: &'static str,
+        /// The `host:port` being connected to, when the timeout is part of a connect.
+        endpoint: Option<String>,
+    },
     #[error("the server closed the connection")]
     Closed,
     #[error("TLS: {0}")]
@@ -102,35 +106,62 @@ impl FtpError {
                     None => TransportError::io_retryable(source),
                 }
             }
-            Self::Timeout(_) | Self::Closed => true,
+            Self::Timeout { .. } | Self::Closed => true,
             _ => false,
         }
     }
 
-    /// The kind of I/O error behind a failure to reach the server, when there is one. A failure
-    /// of a hop on the way has none: it says nothing of the server's own port.
+    /// The kind of I/O error behind a failure to reach the server, when there is one. For a
+    /// hop of a chain that failed it is the hop's kind, when the hop has one.
     pub fn io_kind(&self) -> Option<io::ErrorKind> {
         match self {
-            Self::Connect { source, .. } | Self::Io(source) if !Self::is_hop_failure(source) => {
-                Some(source.kind())
-            }
-            Self::Timeout(_) => Some(io::ErrorKind::TimedOut),
+            Self::Connect { source, .. } | Self::Io(source) => match Self::chain_error(source) {
+                Some(chain) => chain.io_kind(),
+                None => Some(source.kind()),
+            },
+            Self::Timeout { .. } => Some(io::ErrorKind::TimedOut),
             _ => None,
         }
     }
 
-    /// The `host:port` a failed connect was made to; none when a hop on the way failed.
+    /// The `host:port` a failed connect was made to; the hop that failed when a chain's did,
+    /// none when that hop is not known.
     pub fn failed_at(&self) -> Option<&str> {
         match self {
-            Self::Connect { endpoint, source } if !Self::is_hop_failure(source) => Some(endpoint),
+            Self::Connect { endpoint, source } => match Self::chain_error(source) {
+                Some(chain) => chain.failed_at(),
+                None => Some(endpoint),
+            },
+            Self::Timeout { endpoint, .. } => endpoint.as_deref(),
             _ => None,
         }
     }
 
-    fn is_hop_failure(source: &io::Error) -> bool {
-        source
-            .get_ref()
-            .is_some_and(|inner| inner.downcast_ref::<ChainError>().is_some())
+    /// The chain error `source` carries: a hop of the route failed.
+    fn chain_error(source: &io::Error) -> Option<&ChainError> {
+        source.get_ref()?.downcast_ref()
+    }
+
+    /// A timeout of `stage` of the work with the server.
+    pub(crate) fn timeout(stage: &'static str) -> Self {
+        Self::Timeout {
+            stage,
+            endpoint: None,
+        }
+    }
+
+    /// This error with the `endpoint` a timeout belongs to, when it is one that has none yet.
+    pub(crate) fn at_endpoint(self, at: &str) -> Self {
+        match self {
+            Self::Timeout {
+                stage,
+                endpoint: None,
+            } => Self::Timeout {
+                stage,
+                endpoint: Some(at.to_owned()),
+            },
+            other => other,
+        }
     }
 
     /// Whether a failed new sign-in means the server is gone for this session: it cannot be
@@ -139,7 +170,11 @@ impl FtpError {
     pub(crate) fn is_connection_lost(&self) -> bool {
         matches!(
             self,
-            Self::Connect { .. } | Self::Io(_) | Self::Timeout(_) | Self::Closed | Self::Login(_)
+            Self::Connect { .. }
+                | Self::Io(_)
+                | Self::Timeout { .. }
+                | Self::Closed
+                | Self::Login(_)
         )
     }
 
@@ -210,13 +245,26 @@ mod tests {
         assert_eq!(refused.io_kind(), Some(io::ErrorKind::ConnectionRefused));
         assert_eq!(refused.failed_at(), Some("h:21"));
         assert_eq!(
-            FtpError::Timeout("login").io_kind(),
+            FtpError::timeout("login").io_kind(),
             Some(io::ErrorKind::TimedOut)
         );
-        assert_eq!(FtpError::Timeout("login").failed_at(), None);
+        assert_eq!(FtpError::timeout("login").failed_at(), None);
+        let timed_out = FtpError::timeout("connecting").at_endpoint("h:21");
+        assert_eq!(timed_out.failed_at(), Some("h:21"));
+        let kept = timed_out.at_endpoint("other:1");
+        assert_eq!(kept.failed_at(), Some("h:21"), "the first endpoint stays");
 
         let hop = through_chain(HopFailure::Timeout(Duration::from_secs(1)));
-        assert_eq!((hop.io_kind(), hop.failed_at()), (None, None));
+        assert_eq!(hop.io_kind(), Some(io::ErrorKind::TimedOut));
+        assert_eq!(
+            hop.failed_at(),
+            Some("jump:22"),
+            "the hop failed, not the server"
+        );
+        let refused = through_chain(HopFailure::Io(io::ErrorKind::ConnectionRefused.into()));
+        assert_eq!(refused.io_kind(), Some(io::ErrorKind::ConnectionRefused));
+        let sign_in = through_chain(HopFailure::Ssh(SshError::Auth(AuthError::Cancelled)));
+        assert_eq!((sign_in.io_kind(), sign_in.failed_at()), (None, None));
         assert_eq!(FtpError::Login("530".into()).io_kind(), None);
     }
 
@@ -238,7 +286,7 @@ mod tests {
         for retryable in [
             connect(io::ErrorKind::ConnectionRefused.into()),
             FtpError::Io(io::ErrorKind::ConnectionReset.into()),
-            FtpError::Timeout("connecting"),
+            FtpError::timeout("connecting"),
             FtpError::Closed,
             through_chain(HopFailure::Timeout(Duration::from_secs(1))),
         ] {

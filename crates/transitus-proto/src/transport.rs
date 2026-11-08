@@ -115,6 +115,18 @@ impl TransportError {
         }
     }
 
+    /// Wraps the error in an I/O error of its kind (`Other` without one) that a dialer returns,
+    /// so the connect that fails on it still reports the kind and where it failed
+    /// ([`Self::in_io`]).
+    pub fn into_io(self) -> io::Error {
+        io::Error::new(self.io_kind().unwrap_or(io::ErrorKind::Other), self)
+    }
+
+    /// The error a dialer wrapped with [`Self::into_io`], when `error` carries one.
+    pub fn in_io(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+
     /// The kind of I/O error behind the failure, when there is one.
     pub fn io_kind(&self) -> Option<io::ErrorKind> {
         match self {
@@ -271,6 +283,23 @@ pub trait Transport: Send + 'static {
 mod tests {
     use super::*;
     use crate::restriction::RestrictedSetting;
+
+    #[test]
+    fn a_dialer_error_keeps_its_kind_and_where_it_failed_through_an_io_error() {
+        let wrapped = TransportError::Network {
+            text: "hop 1 (jump:22): refused".into(),
+            kind: io::ErrorKind::ConnectionRefused,
+            at: Some("jump:22".into()),
+        }
+        .into_io();
+        assert_eq!(wrapped.kind(), io::ErrorKind::ConnectionRefused);
+        let carried = TransportError::in_io(&wrapped).expect("carried");
+        assert_eq!(carried.failed_at(), Some("jump:22"));
+
+        let plain = TransportError::Connect("x".into()).into_io();
+        assert_eq!(plain.kind(), io::ErrorKind::Other);
+        assert!(TransportError::in_io(&io::Error::other("x")).is_none());
+    }
 
     fn restricted(kind: ErrorKind) -> TransportError {
         TransportError::Restricted {

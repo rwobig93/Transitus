@@ -639,8 +639,31 @@ impl From<CredentialError> for HopSetupError {
 
 impl From<ChainError> for TransportError {
     fn from(err: ChainError) -> Self {
-        let text = err.to_string();
-        let at = match &err {
+        err.transport_error()
+    }
+}
+
+impl ChainError {
+    /// The kind of I/O error behind a hop that could not be reached.
+    pub fn io_kind(&self) -> Option<std::io::ErrorKind> {
+        self.transport_error().io_kind()
+    }
+
+    /// The `host:port` of the hop that could not be reached.
+    pub fn failed_at(&self) -> Option<&str> {
+        match self {
+            ChainError::Hop { endpoint, .. } if self.transport_error().failed_at().is_some() => {
+                Some(endpoint)
+            }
+            _ => None,
+        }
+    }
+
+    /// The transport error this failure stands for: a hop that could not be reached carries the
+    /// I/O kind and the hop's `host:port`.
+    pub fn transport_error(&self) -> TransportError {
+        let text = self.to_string();
+        let at = match self {
             ChainError::Hop { endpoint, .. } => Some(endpoint.clone()),
             _ => None,
         };
@@ -649,13 +672,13 @@ impl From<ChainError> for TransportError {
             kind,
             at: at.clone(),
         };
-        match err.hop_failure() {
+        match self.hop_failure() {
             Some(HopFailure::Ssh(ssh)) => ssh.connect_failure(text.clone(), at.clone()),
             Some(HopFailure::Io(io) | HopFailure::Proxy(ProxyError::Io(io))) => network(io.kind()),
             Some(HopFailure::Timeout(_) | HopFailure::Proxy(ProxyError::Timeout(_))) => {
                 network(std::io::ErrorKind::TimedOut)
             }
-            _ if err.retryable() => TransportError::Transient(text),
+            _ if self.retryable() => TransportError::Transient(text),
             _ => TransportError::Connect(text),
         }
     }

@@ -83,7 +83,7 @@ use transitus_display::{
     ClipboardError, DesktopSurfaces, DisplayRequest, KeyCombo, KeyboardLayout, Monitor,
 };
 use transitus_proto::attempts::Retrying;
-use transitus_proto::transport::{TransportEvent, TransportState};
+use transitus_proto::transport::{TransportError, TransportEvent, TransportState};
 use transitus_rdp::{
     BoxFuture, CertificateRole, CertificateTrust, ConnectAttempts, Connection, Credentials,
     DesktopLayout, Dialer, FilePinStore, MultiMonitor, RdpConfig, RdpEvent, RdpSession,
@@ -420,7 +420,10 @@ impl RdpTarget {
             };
             Box::pin(async move {
                 let chain = chain.map_err(io::Error::other)?;
-                let tunnel = connector.open(&chain).await.map_err(io::Error::other)?;
+                let tunnel = connector
+                    .open(&chain)
+                    .await
+                    .map_err(|error| TransportError::from(error).into_io())?;
                 Ok(Connection::tunnelled(sync_stream(tunnel)))
             })
         })

@@ -6,6 +6,7 @@ use std::fmt;
 use iced::widget::tooltip::Position;
 use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length};
+use transitus_core::model::ScriptIdentity;
 use transitus_script::host::{BuiltinLibrary, LibraryScript};
 
 use super::tree::{Folder, FolderPath, ScriptTree};
@@ -15,6 +16,7 @@ use super::{
 };
 use crate::automation::caps::ScriptCaps;
 use crate::automation::triggers::{Suppressed, TriggerSummary};
+use crate::local_time::LocalTime;
 use crate::strings;
 use crate::style;
 use crate::widgets::filter_select::filter_select;
@@ -150,9 +152,18 @@ impl ScriptsPanel {
     }
 
     /// The marker for a script that has a switched-on trigger.
-    fn auto_marker(&self, caps: &ScriptCaps) -> Option<AutoMarker> {
+    fn auto_marker(&self, name: &str, builtin: bool, caps: &ScriptCaps) -> Option<AutoMarker> {
         let suppressed = Suppressed::of(self.triggers_locked, self.triggers_paused);
-        TriggerSummary::of(caps.triggers(), suppressed).map(|tip| AutoMarker {
+        let identity = if builtin {
+            format!("{}{name}", ScriptIdentity::BUILTIN_PREFIX)
+        } else {
+            name.to_owned()
+        };
+        let next = self
+            .next_runs
+            .get(&identity)
+            .map(|at| LocalTime::format(*at));
+        TriggerSummary::of(caps.triggers(), suppressed, next.as_deref()).map(|tip| AutoMarker {
             tip,
             muted: suppressed.is_some(),
         })
@@ -189,7 +200,7 @@ impl ScriptsPanel {
                 builtin,
                 prompt_all: self.can_prompt_all(&script.name),
                 selected: self.selected.as_deref() == Some(script.name.as_str()),
-                auto: self.auto_marker(&scripts[at].1),
+                auto: self.auto_marker(&script.name, builtin, &scripts[at].1),
             }
             .view()
         }));
@@ -479,11 +490,28 @@ mod tests {
             1,
             "only the scheduled script is marked: {shown:?}"
         );
-        let marker = panel.auto_marker(&panel.library[at].1).expect("marker");
-        assert_eq!(marker.tip, "Runs: first unlock of the day, daily 08:30");
+        let marker = panel
+            .auto_marker(
+                &panel.library[at].0.name.clone(),
+                false,
+                &panel.library[at].1,
+            )
+            .expect("marker");
+        assert_eq!(
+            marker.tip,
+            "Runs: first unlock of the day, daily 08:30. Next automatic run: -"
+        );
         assert!(!marker.muted);
         let plain = 1 - at;
-        assert!(panel.auto_marker(&panel.library[plain].1).is_none());
+        assert!(
+            panel
+                .auto_marker(
+                    &panel.library[plain].0.name.clone(),
+                    false,
+                    &panel.library[plain].1
+                )
+                .is_none()
+        );
     }
 
     #[test]
@@ -503,11 +531,17 @@ mod tests {
             ]));
         panel.library[0].1 = caps;
 
-        let running = panel.auto_marker(&panel.library[0].1).expect("marker");
+        let running = panel
+            .auto_marker(&panel.library[0].0.name.clone(), false, &panel.library[0].1)
+            .expect("marker");
         panel.set_triggers_paused(true, false);
-        let paused = panel.auto_marker(&panel.library[0].1).expect("marker");
+        let paused = panel
+            .auto_marker(&panel.library[0].0.name.clone(), false, &panel.library[0].1)
+            .expect("marker");
         panel.set_triggers_paused(true, true);
-        let policy = panel.auto_marker(&panel.library[0].1).expect("marker");
+        let policy = panel
+            .auto_marker(&panel.library[0].0.name.clone(), false, &panel.library[0].1)
+            .expect("marker");
 
         assert!(!running.muted && paused.muted && policy.muted);
         assert!(

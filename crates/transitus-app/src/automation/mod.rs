@@ -65,8 +65,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
+use chrono::{DateTime, Local};
 use iced::Task;
 use tokio::sync::mpsc;
 use transitus_cli::ScriptExport;
@@ -290,6 +291,9 @@ pub struct Automation {
     trigger_runs: TriggerRuns,
     /// Triggered launches that were refused, until [`Self::take_refused_triggers`] hands them over.
     refused_triggers: Vec<TriggeredFailure>,
+    /// The minute (since the epoch) the Scripts drawer last got its next run times; `None` makes
+    /// the next pump compute them again.
+    next_runs_minute: Option<i64>,
     /// What a due run must pass to start.
     trigger_gate: TriggerGate,
     /// The script each run under way runs, whoever started it.
@@ -341,6 +345,7 @@ impl Default for Automation {
             triggers_forbidden,
             trigger_runs: TriggerRuns::default(),
             refused_triggers: Vec::new(),
+            next_runs_minute: None,
             trigger_gate,
             running_scripts: HashMap::new(),
             #[cfg(test)]
@@ -399,6 +404,48 @@ impl Automation {
     /// Reads the saved triggers again, as a Properties window saved some.
     pub fn triggers_changed(&mut self) {
         self.triggers.reload();
+        self.next_runs_minute = None;
+    }
+
+    /// When the triggers of `identity` start it next, in local time, as seen from `now`; `None`
+    /// when none has a time or the triggers do not run now (policy or pause).
+    pub fn next_run(
+        &self,
+        identity: &ScriptIdentity,
+        now: DateTime<Local>,
+    ) -> Option<DateTime<Local>> {
+        if self.triggers_forbidden.load(Ordering::Relaxed) || self.triggers_paused() {
+            return None;
+        }
+        let loaded = self.settings.as_ref()?.load();
+        self.triggers
+            .next_run(identity, loaded.triggers(identity).specs(), now)
+    }
+
+    /// Gives the Scripts drawer the next run time of every script with a trigger, once per
+    /// minute or when a change cleared the last pass.
+    fn refresh_next_runs(&mut self, panel: &mut ScriptsPanel) {
+        let now = Local::now();
+        let minute = now.timestamp().div_euclid(60);
+        if self.next_runs_minute == Some(minute) {
+            return;
+        }
+        self.next_runs_minute = Some(minute);
+        let next = self
+            .settings
+            .as_ref()
+            .map(|settings| {
+                settings
+                    .load()
+                    .all_triggered()
+                    .filter_map(|(identity, _)| {
+                        let at = self.next_run(identity, now)?;
+                        Some((identity.as_str().to_owned(), SystemTime::from(at)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        panel.set_next_runs(next);
     }
 
     /// Every trigger the planner works from, for the app's tests.
@@ -410,6 +457,15 @@ impl Automation {
     /// What a script's Properties window shows of the triggers: the switches that decide
     /// whether they run and when each last did.
     pub fn schedule_context(&self, identity: Option<&ScriptIdentity>) -> ScheduleContext {
+        self.schedule_context_at(identity, Local::now())
+    }
+
+    /// [`Self::schedule_context`] as of `now`.
+    fn schedule_context_at(
+        &self,
+        identity: Option<&ScriptIdentity>,
+        now: DateTime<Local>,
+    ) -> ScheduleContext {
         let last = identity
             .zip(self.settings.as_ref())
             .map(|(identity, settings)| {
@@ -437,6 +493,9 @@ impl Automation {
             paused: self.triggers_paused(),
             builtin_runs: self.builtin_runs.load(Ordering::Relaxed),
             last,
+            next: identity
+                .and_then(|identity| self.next_run(identity, now))
+                .map(SystemTime::from),
         }
     }
 
@@ -581,6 +640,7 @@ impl Automation {
         let Some(panel) = panels.host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id()) else {
             return Task::none();
         };
+        self.refresh_next_runs(panel);
         let mut tasks = Vec::new();
         while let Some(due) = self
             .triggers
@@ -760,6 +820,7 @@ impl Automation {
     /// What follows from what became of `due`: a skip is noted, a run that needs the vault
     /// waits for the next unlock, and a refusal is logged.
     fn settle_trigger(&mut self, due: DueRun, launch: &TriggerLaunch) {
+        self.next_runs_minute = None;
         match launch {
             TriggerLaunch::Started(_) | TriggerLaunch::Binding => {}
             // The reason may quote a default value, so it stays out of the log.

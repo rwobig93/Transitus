@@ -11,15 +11,16 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
-use chrono::Local;
-use transitus_core::model::{ScriptIdentity, ScriptSettings, SettingsStamp};
+use chrono::{DateTime, Local};
+use transitus_core::model::{ScriptIdentity, ScriptSettings, SettingsStamp, TriggerSpec};
 
 pub mod events;
 pub mod failures;
 pub mod gate;
 pub mod launch;
+pub mod next;
 pub mod planner;
 pub mod queue;
 pub mod skip;
@@ -30,6 +31,7 @@ pub use events::TriggerEvents;
 pub use failures::{FAILURES_PILL, TriggerFailures, TriggeredFailure};
 pub use gate::{Admission, ScriptPresence, TriggerGate, TriggerScripts};
 pub use launch::{BoundTrigger, TriggerLaunch, TriggerRuns, VaultNeeds};
+pub use next::NextRun;
 pub use planner::{DueRun, Now, TriggerEvent, TriggerHistory, TriggerPlanner};
 pub use queue::TriggerQueue;
 pub use skip::SkipReason;
@@ -58,6 +60,8 @@ pub struct TriggerHub {
     due: VecDeque<DueRun>,
     /// The admitted runs waiting to start.
     queue: TriggerQueue,
+    /// When the hub was made: intervals count from here until a trigger starts.
+    opened_at: SystemTime,
 }
 
 impl Default for TriggerHub {
@@ -69,6 +73,7 @@ impl Default for TriggerHub {
             stamp: SettingsStamp::default(),
             due: VecDeque::new(),
             queue: TriggerQueue::default(),
+            opened_at: SystemTime::now(),
         }
     }
 }
@@ -177,6 +182,28 @@ impl TriggerHub {
     /// What the trigger `key` last did.
     pub fn record(&self, key: &TriggerKey) -> Option<&state::TriggerRecord> {
         self.state.as_ref()?.get(key)
+    }
+
+    /// The soonest next start of the `specs` of the script `identity` as seen from `now`.
+    pub fn next_run(
+        &self,
+        identity: &ScriptIdentity,
+        specs: &[TriggerSpec],
+        now: DateTime<Local>,
+    ) -> Option<DateTime<Local>> {
+        specs
+            .iter()
+            .filter_map(|spec| {
+                let record = self.record(&TriggerKey::new(identity.clone(), spec.kind.id()));
+                NextRun {
+                    ran_today: record.is_some_and(|last| last.day == state::LocalDay::of(now)),
+                    // Intervals run from the start of the app, whatever an earlier run left.
+                    since: record
+                        .map_or(self.opened_at, |last| last.started_at.max(self.opened_at)),
+                }
+                .of(spec, &now)
+            })
+            .min()
     }
 
     /// Reads the triggers from the settings file again when it changed, so a run that came due

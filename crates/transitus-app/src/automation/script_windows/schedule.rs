@@ -345,6 +345,8 @@ pub struct ScheduleContext {
     pub builtin_runs: bool,
     /// When each trigger of the script last started or was skipped, and how it ended.
     pub last: Vec<(TriggerKind, LastRun)>,
+    /// When the script starts next by itself; `None` shows `-`.
+    pub next: Option<SystemTime>,
 }
 
 impl Default for ScheduleContext {
@@ -354,6 +356,7 @@ impl Default for ScheduleContext {
             paused: false,
             builtin_runs: true,
             last: Vec::new(),
+            next: None,
         }
     }
 }
@@ -447,10 +450,17 @@ impl<'a> ScheduleView<'a> {
             body = body.push(warning(error));
         }
         body = body.push(note(self.last_runs()));
+        body = body.push(note(self.next_run()));
         for warning_text in self.warnings {
             body = body.push(warning(warning_text));
         }
         body.into()
+    }
+
+    /// The next automatic start of the script in words, `-` when it has none.
+    fn next_run(&self) -> String {
+        let when = self.context.next.map(LocalTime::format);
+        strings::schedule_next_run(when.as_deref())
     }
 
     /// The last automatic start of each trigger the script has, in words.

@@ -173,3 +173,37 @@ async fn an_interval_run_comes_once_after_a_long_sleep_and_not_again_at_once() {
     rig.happens(TriggerEvent::Tick, woke.after(MINUTE));
     assert_eq!(rig.history(), ["poll.lua"], "no burst of missed intervals");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_next_run_comes_from_the_schedule_and_a_pause_or_a_script_without_one_has_none() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("daily.lua", "print('x')");
+    rig.write("plain.lua", "print('x')");
+    rig.with_triggers(
+        &["daily.lua"],
+        TriggerKind::DailyAt {
+            hour: 9,
+            minute: 30,
+        },
+    );
+    let morning = Clock::morning().local;
+    let expected = morning + chrono::Duration::minutes(90);
+    let daily = identity("daily.lua");
+
+    assert_eq!(rig.automation.next_run(&daily, morning), Some(expected));
+    assert_eq!(
+        rig.automation
+            .schedule_context_at(Some(&daily), morning)
+            .next,
+        Some(expected.into())
+    );
+    assert_eq!(
+        rig.automation.next_run(&identity("plain.lua"), morning),
+        None
+    );
+
+    rig.automation.set_triggers_paused(true);
+    assert_eq!(rig.automation.next_run(&daily, morning), None, "paused");
+    rig.automation.set_triggers_paused(false);
+    assert_eq!(rig.automation.next_run(&daily, morning), Some(expected));
+}

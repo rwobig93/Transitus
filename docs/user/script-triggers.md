@@ -56,7 +56,7 @@ An automatic run is unattended: nobody is there to answer it
 
 ## Failures and where to look
 
-A run that fails is marked failed in the run history like any other run. It also adds to the **script failures** pill in the status bar, such as **2 script failures**. The pill counts failures you have not seen in this session. A run that could not start because a required parameter had no value counts as a failure too
+A run that fails is marked failed in the run history like any other run. It also adds to the **script failures** pill in the status bar, such as **2 script failures**, and a notice names the script and the trigger when the run fails. The pill counts failures you have not seen in this session. A run that could not start because a required parameter had no value counts as a failure and raises the notice too. A failed run you start yourself raises no notice and is not counted
 
 ![The status bar at the bottom of the main window with the red 2 script failures pill beside the Update 0.1.0 available pill](../assets/screenshots/status-pills.png)
 
@@ -64,7 +64,7 @@ A run that fails is marked failed in the run history like any other run. It also
 2. Click an entry to open that run, with its output. A failure that never started a run opens the script's **Properties**, where **Schedule** explains what to fix. A run that has dropped out of the run history shows **Run no longer available**
 3. Fix the cause, often a missing default or an expired token, and run the script by hand to check it
 
-Every failure is listed, also several for the same script on the same day. The list keeps the last 100 failures of the session and is empty after a restart. The **Schedule** section of **Properties** also shows when each trigger last ran and how it ended, and that survives a restart
+Every failure is listed, also several for the same script on the same day. The list keeps the last 100 failures of the session and is empty after a restart. The **Schedule** section of **Properties** also shows when each trigger last ran and how it ended, and that survives a restart. It also shows when the script runs next, in local time, or `-` when no time is set (only unlock, lock or app start triggers), the trigger is off or automatic runs are paused. The tooltip of the **Auto** marker in the Scripts panel shows the same time
 
 Skipped runs are not failures. They add nothing to the pill, and the **Schedule** section names the reason
 

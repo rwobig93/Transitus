@@ -143,6 +143,8 @@ pub struct ScriptsPanel {
     triggers_paused: bool,
     /// An administrator policy turned triggers off: the check box shows ticked and is disabled.
     triggers_locked: bool,
+    /// When each script with a schedule trigger starts next, by script name.
+    next_runs: std::collections::BTreeMap<String, std::time::SystemTime>,
 }
 
 /// What shows the scripts folder in the file manager; the system's unless a test swaps it.
@@ -243,6 +245,14 @@ impl ScriptsPanel {
     pub fn set_triggers_paused(&mut self, paused: bool, locked: bool) {
         self.triggers_paused = paused;
         self.triggers_locked = locked;
+    }
+
+    /// Sets the next automatic start of each script the drawer lists, by script name.
+    pub fn set_next_runs(
+        &mut self,
+        next: std::collections::BTreeMap<String, std::time::SystemTime>,
+    ) {
+        self.next_runs = next;
     }
 
     /// Whether the Pause automatic runs check box shows ticked.

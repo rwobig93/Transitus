@@ -32,7 +32,11 @@ pub struct TriggerSummary;
 impl TriggerSummary {
     /// The tooltip of a script with a switched-on trigger, listing them in the order they are
     /// saved; `None` when none is on. `suppressed` says why they do not run now.
-    pub fn of(triggers: &ScriptTriggers, suppressed: Option<Suppressed>) -> Option<String> {
+    pub fn of(
+        triggers: &ScriptTriggers,
+        suppressed: Option<Suppressed>,
+        next: Option<&str>,
+    ) -> Option<String> {
         let phrases: Vec<String> = triggers
             .enabled()
             .map(|spec| strings::trigger_phrase(&spec.kind))
@@ -43,6 +47,7 @@ impl TriggerSummary {
         Some(strings::scripts_trigger_tip(
             &phrases.join(", "),
             suppressed,
+            next,
         ))
     }
 }
@@ -59,12 +64,15 @@ mod trigger_summary {
 
     #[test]
     fn a_script_without_an_enabled_trigger_has_no_summary() {
-        assert_eq!(TriggerSummary::of(&ScriptTriggers::default(), None), None);
+        assert_eq!(
+            TriggerSummary::of(&ScriptTriggers::default(), None, None),
+            None
+        );
         let off = triggers(vec![TriggerSpec {
             enabled: false,
             ..TriggerSpec::new(TriggerKind::EveryUnlock)
         }]);
-        assert_eq!(TriggerSummary::of(&off, None), None);
+        assert_eq!(TriggerSummary::of(&off, None, None), None);
     }
 
     #[test]
@@ -82,21 +90,30 @@ mod trigger_summary {
             TriggerSpec::new(TriggerKind::Every { minutes: 15 }),
         ]);
         assert_eq!(
-            TriggerSummary::of(&several, None).as_deref(),
-            Some("Runs: first unlock of the day, daily 08:30, every 15 min")
+            TriggerSummary::of(&several, None, Some("2026-03-05 08:30")).as_deref(),
+            Some(
+                "Runs: first unlock of the day, daily 08:30, every 15 min. Next automatic run: 2026-03-05 08:30"
+            )
         );
     }
 
     #[test]
     fn a_suppressed_summary_names_the_reason_and_the_policy_wins() {
         let one = triggers(vec![TriggerSpec::new(TriggerKind::OnVaultLock)]);
-        let policy = TriggerSummary::of(&one, Some(Suppressed::Policy)).expect("summary");
-        let paused = TriggerSummary::of(&one, Some(Suppressed::Paused)).expect("summary");
-        let running = TriggerSummary::of(&one, None).expect("summary");
+        let policy =
+            TriggerSummary::of(&one, Some(Suppressed::Policy), Some("x")).expect("summary");
+        let paused =
+            TriggerSummary::of(&one, Some(Suppressed::Paused), Some("x")).expect("summary");
+        let running = TriggerSummary::of(&one, None, None).expect("summary");
 
         assert!(policy.contains("administrator"), "{policy}");
         assert!(paused.contains("Pause automatic runs"), "{paused}");
         assert!(running.starts_with("Runs: vault lock"), "{running}");
+        assert!(running.ends_with("Next automatic run: -"), "{running}");
+        assert!(
+            !policy.contains("Next") && !paused.contains("Next"),
+            "{policy} {paused}"
+        );
         assert_ne!(policy, paused);
         assert_ne!(policy, running);
         assert_eq!(Suppressed::of(true, true), Some(Suppressed::Policy));

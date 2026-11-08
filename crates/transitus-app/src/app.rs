@@ -801,7 +801,7 @@ impl App {
             .automation
             .pump_triggers(&mut self.panels)
             .map(Message::Automation);
-        self.record_trigger_failures(None);
+        self.report_trigger_failures(None);
         let held_changed = self.refresh_tab_status();
         self.sync_session_details();
         self.refresh_update_activity();
@@ -1704,7 +1704,7 @@ impl App {
                     Some(run) => Task::batch([task, self.open_script_run_keeping_focus(run)]),
                     None => task,
                 };
-                self.record_trigger_failures(outcome.triggered_failure);
+                self.report_trigger_failures(outcome.triggered_failure);
                 let Some(connect) = outcome.connect else {
                     return task;
                 };
@@ -3108,13 +3108,28 @@ impl App {
 
     /// Keeps the failed automatic runs `failure` and the refused launches reported since the
     /// last call.
-    fn record_trigger_failures(&mut self, failure: Option<TriggeredFailure>) {
+    /// Returns the notice text of each one.
+    fn record_trigger_failures(&mut self, failure: Option<TriggeredFailure>) -> Vec<String> {
         let at = std::time::SystemTime::now();
+        let mut notices = Vec::new();
         for failure in failure
             .into_iter()
             .chain(self.automation.take_refused_triggers())
         {
+            notices.push(strings::trigger_failure_notice(
+                failure.identity.as_str(),
+                &strings::trigger_kind_label(&failure.trigger),
+            ));
             self.trigger_failures.record(failure, at);
+        }
+        notices
+    }
+
+    /// Records the failures like [`Self::record_trigger_failures`] and tells the user about each
+    /// one in a notice, because nobody started the run and watches it.
+    fn report_trigger_failures(&mut self, failure: Option<TriggeredFailure>) {
+        for notice in self.record_trigger_failures(failure) {
+            self.sessions.notify(notice);
         }
     }
 
@@ -11190,6 +11205,31 @@ mod tests {
             trigger: TriggerKind::FirstUnlockOfDay.id(),
             reason: "boom".to_owned(),
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_triggered_failure_raises_a_notice_and_counts_in_the_pill_and_a_user_started_run_does_neither()
+     {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let before = app.sessions.prompt_count();
+
+        app.report_trigger_failures(None);
+        assert_eq!(app.sessions.prompt_count(), before, "no failure, no notice");
+        assert!(app.failures_pill().is_none());
+
+        app.report_trigger_failures(Some(triggered_failure(1)));
+        assert_eq!(app.sessions.prompt_count(), before + 1, "one notice");
+        assert_eq!(app.trigger_failures.unread(), 1, "counted in the pill");
+
+        let notices = app.record_trigger_failures(Some(triggered_failure(2)));
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("nightly.lua"), "{}", notices[0]);
+        assert!(
+            notices[0].contains("First unlock of the day"),
+            "{}",
+            notices[0]
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

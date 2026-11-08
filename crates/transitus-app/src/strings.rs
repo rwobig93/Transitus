@@ -6194,10 +6194,14 @@ fn trigger_skip_short(reason: crate::automation::triggers::SkipReason) -> &'stat
 pub fn scripts_trigger_tip(
     list: &str,
     suppressed: Option<crate::automation::triggers::Suppressed>,
+    next: Option<&str>,
 ) -> String {
     use crate::automation::triggers::Suppressed;
     match suppressed {
-        None => format!("{SCHEDULE_DRAWER_RUNS}: {list}"),
+        None => format!(
+            "{SCHEDULE_DRAWER_RUNS}: {list}. {}",
+            schedule_next_run(next)
+        ),
         Some(Suppressed::Policy) => format!(
             "{SCHEDULE_DRAWER_RUNS}: {list} - off, your administrator turned automatic runs off"
         ),
@@ -6205,6 +6209,18 @@ pub fn scripts_trigger_tip(
             format!("{SCHEDULE_DRAWER_RUNS}: {list} - paused, Pause automatic runs is on")
         }
     }
+}
+
+/// The next automatic start in local time, or `-` when there is none.
+pub fn schedule_next_run(next: Option<&str>) -> String {
+    format!("Next automatic run: {}", next.unwrap_or("-"))
+}
+
+/// The notice for a failed automatic run of `script`, started by the trigger `trigger`.
+pub fn trigger_failure_notice(script: &str, trigger: &str) -> String {
+    format!(
+        "The automatic run of {script} failed (trigger: {trigger}). Click the script failures pill in the status bar for details"
+    )
 }
 
 /// The marker on a script of the Scripts list that runs by itself.

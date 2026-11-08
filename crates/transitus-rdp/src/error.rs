@@ -14,6 +14,9 @@ use crate::tls::{CertificateRole, UntrustedCertificate};
 /// How IronRDP starts the description of every licensing `ServerSetErrorInfo` code.
 const LICENSING_PREFIX: &str = "[Protocol independent licensing error] ";
 
+/// How IronRDP words the context of a PDU that failed to decode during the licence exchange.
+const LICENSE_DECODE_CONTEXT: &str = "decode during LicenseExchangeState::";
+
 #[derive(Debug, thiserror::Error)]
 pub enum RdpError {
     /// The TCP connection (or tunnel, or RD Gateway) could not be opened.
@@ -52,6 +55,10 @@ pub enum RdpError {
     /// The server sent something the client could not handle.
     #[error("protocol error: {0}")]
     Protocol(String),
+    /// The server answered the licence exchange with something that is not a licensing PDU. The
+    /// text is the raw decode error, kept for the log; the message is plain.
+    #[error("the server sent an unexpected response during licensing")]
+    Licensing(String),
     /// The certificate pin could not be saved.
     #[error("the certificate decision could not be saved: {0}")]
     Pins(String),
@@ -65,6 +72,13 @@ impl RdpError {
             self,
             Self::Connect { .. } | Self::ConnectTimedOut(_) | Self::Io(_)
         )
+    }
+
+    /// Whether a first connect that ended with this error is worth one more attempt: network
+    /// trouble, or a licence exchange that went wrong once ([`Self::Licensing`], which is
+    /// intermittent on some servers).
+    pub fn is_connect_retryable(&self) -> bool {
+        self.is_transient() || matches!(self, Self::Licensing(_))
     }
 
     /// The kind of I/O error behind a failure to open the connection, when there is one.
@@ -92,7 +106,7 @@ impl RdpError {
         match self {
             Self::Connect { .. } | Self::ConnectTimedOut(_) => ErrorKind::Connect,
             Self::Io(_) => ErrorKind::Io,
-            Self::Protocol(_) => ErrorKind::Protocol,
+            Self::Protocol(_) | Self::Licensing(_) => ErrorKind::Protocol,
             Self::Authentication(_) | Self::GatewayAuthentication(_) => ErrorKind::Auth,
             Self::Untrusted(_) | Self::CertificateRejected(_) | Self::CertificatePromptTimedOut => {
                 ErrorKind::Untrusted
@@ -141,6 +155,10 @@ impl RdpError {
             }
             _ if has_io_source(error) => Self::Io(text),
             _ if text.contains("server selected") => Self::Negotiation(text),
+            _ if text.starts_with(LICENSE_DECODE_CONTEXT) => {
+                tracing::warn!(error = %text, "RDP licence exchange received an unexpected PDU");
+                Self::Licensing(text)
+            }
             _ => Self::Protocol(text),
         }
     }
@@ -269,6 +287,38 @@ mod tests {
         ] {
             assert!(!fatal.is_transient(), "{fatal}");
         }
+    }
+
+    #[test]
+    fn a_licence_exchange_decode_error_is_a_plain_message_and_retried_on_connect_only() {
+        let reported = ConnectorError::new(
+            "decode during LicenseExchangeState::PlatformChallenge",
+            ConnectorErrorKind::Custom,
+        )
+        .with_source(io::Error::other(
+            "LicenseHeader: invalid securityHeaderFlags at offset 4",
+        ));
+        let error = RdpError::from_connector(&ConnectorError::new(
+            "decode during LicenseExchangeState::PlatformChallenge",
+            ConnectorErrorKind::Custom,
+        ));
+        let RdpError::Licensing(raw) = &error else {
+            panic!("a licence exchange decode error has its own kind: {error}");
+        };
+        assert!(raw.contains("PlatformChallenge"), "{raw}");
+        assert_eq!(
+            error.to_string(),
+            "the server sent an unexpected response during licensing"
+        );
+        assert_eq!(error.kind(), ErrorKind::Protocol);
+        assert!(error.is_connect_retryable());
+        assert!(!error.is_transient(), "a live session is not reconnected");
+        // A cause that is an I/O error is still a lost connection.
+        assert!(matches!(
+            RdpError::from_connector(&reported),
+            RdpError::Io(_)
+        ));
+        assert!(!RdpError::Protocol("bad PDU".into()).is_connect_retryable());
     }
 
     #[test]

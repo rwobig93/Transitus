@@ -104,6 +104,8 @@ pub struct Reconnector {
     attempt: u32,
     /// First-connect attempts made, the one in flight included.
     connects: u32,
+    /// The one extra attempt after a licence exchange error has been used.
+    licensing_retried: bool,
     established: bool,
 }
 
@@ -114,6 +116,7 @@ impl Reconnector {
             connect,
             attempt: 0,
             connects: 1,
+            licensing_retried: false,
             established: false,
         }
     }
@@ -166,8 +169,14 @@ impl Reconnector {
         if self.established {
             return self.on_failure(error);
         }
-        if !error.is_transient() || self.connects >= self.connect_attempts() {
+        if !error.is_connect_retryable() || self.connects >= self.connect_attempts() {
             return Next::GiveUp;
+        }
+        if matches!(error, RdpError::Licensing(_)) {
+            if self.licensing_retried {
+                return Next::GiveUp;
+            }
+            self.licensing_retried = true;
         }
         self.connects += 1;
         Next::Again {
@@ -287,6 +296,33 @@ mod tests {
             attempts(2).on_connect_failure(&lost()),
             Next::Again { attempt: 2, .. }
         ));
+    }
+
+    #[test]
+    fn a_licence_exchange_error_is_attempted_again_once_on_a_first_connect_only() {
+        let licensing = || RdpError::Licensing("decode during LicenseExchangeState::x".into());
+        let mut r = attempts(5);
+        assert!(matches!(
+            r.on_connect_failure(&licensing()),
+            Next::Again { attempt: 2, .. }
+        ));
+        assert_eq!(r.on_connect_failure(&licensing()), Next::GiveUp, "once");
+        assert!(
+            matches!(
+                r.on_connect_failure(&lost()),
+                Next::Again { attempt: 3, .. }
+            ),
+            "network trouble keeps its own attempts"
+        );
+        assert_eq!(
+            attempts(1).on_connect_failure(&licensing()),
+            Next::GiveUp,
+            "the attempt budget still bounds it"
+        );
+
+        let mut up = attempts(5);
+        up.connected();
+        assert_eq!(up.on_failure(&licensing()), Next::GiveUp);
     }
 
     #[test]

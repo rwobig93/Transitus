@@ -33,6 +33,8 @@ if TYPE_CHECKING:
 
 NETOPS_RO = "00000000-0000-0000-0000-6e65746f7073"
 DEVICE_TABLE = "/api/dcim/devices/"
+# The tag names of each fixture device, lowercased
+DEVICE_TAGS = {1: ("production",), 2: ("production",), 3: ("production",), 4: ("lab",), 5: ("production", "decommissioning"), 8: ("lab",)}
 
 # endregion
 
@@ -141,7 +143,13 @@ class SyncCases(test_client.ServerTestCase):
 		}
 
 	def tags_of(self, number: int) -> set[str]:
-		return {f"inventory:{self.product.name}:127.0.0.1", f"inventory:{self.product.name}:127.0.0.1:device:{self.device_id(number)}"}
+		"""The ownership tags and the copied device tags of a fixture device."""
+		copied = {f"{self.product.name}:{self.tag_name(name)}" for name in DEVICE_TAGS[number]}
+		return {f"inventory:{self.product.name}:127.0.0.1", f"inventory:{self.product.name}:127.0.0.1:device:{self.device_id(number)}", *copied}
+
+	def tag_name(self, name: str) -> str:
+		"""A fixture tag name as the product spells it."""
+		return name.capitalize()
 
 	def create_folders(self, *path: str) -> str:
 		parent: str | None = None
@@ -314,6 +322,83 @@ class SyncCases(test_client.ServerTestCase):
 		self.assertIn("update Berlin/Firewall/edge-fw1: host, description, tags", lines)
 		self.assertEqual(set(self.sessions()["Berlin/Firewall/edge-fw1"]["tags"]), {"mine", *self.tags_of(3)})
 		self.assertEqual(lines[-1], "done: 0 created, 1 updated, 0 deleted, 0 conflicts")
+
+	# endregion
+
+	# region Copying the device tags
+
+	def test_a_run_copies_the_device_tags_with_the_source_prefix(self) -> None:
+		server = self.serve()
+
+		self.sync(server)
+
+		sessions = self.sessions()
+		self.assertEqual(set(sessions["Berlin/Floor 1/Access Switch/spare-sw1"]["tags"]), self.tags_of(5))
+		self.assertIn(f"{self.product.name}:{self.tag_name('decommissioning')}", sessions["Berlin/Floor 1/Access Switch/spare-sw1"]["tags"])
+		self.assertEqual(set(sessions["Munich/Access Switch/lab-sw1"]["tags"]), self.tags_of(4))
+
+	def test_a_changed_device_tag_replaces_the_stale_copy_and_keeps_every_other_tag(self) -> None:
+		server = self.serve()
+		self.sync(server)
+		session = self.sessions()["Berlin/Firewall/edge-fw1"]
+		stale = f"{self.product.name}:Retired"
+		self.amend(session, tags=[*session["tags"], "mine", stale])
+
+		lines = self.sync(server)
+
+		self.assertIn("update Berlin/Firewall/edge-fw1: tags", lines)
+		self.assertEqual(set(self.sessions()["Berlin/Firewall/edge-fw1"]["tags"]), {"mine", *self.tags_of(3)})
+		server.tag_device("edge-fw1", "Core", "Edge")
+		self.sync(server)
+		self.assertEqual(set(self.sessions()["Berlin/Firewall/edge-fw1"]["tags"]), {"mine", *self.tags_of(3) - {f"{self.product.name}:{self.tag_name('production')}"}, f"{self.product.name}:Core", f"{self.product.name}:Edge"})
+		self.assertEqual(self.sync(server)[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
+
+	def test_a_missing_device_tag_is_a_difference(self) -> None:
+		server = self.serve()
+		self.sync(server)
+		session = self.sessions()["Munich/Access Switch/lab-sw1"]
+		self.amend(session, tags=[tag for tag in session["tags"] if tag.startswith("inventory:")])
+
+		lines = self.sync(server)
+
+		self.assertIn("update Munich/Access Switch/lab-sw1: tags", lines)
+		self.assertEqual(set(self.sessions()["Munich/Access Switch/lab-sw1"]["tags"]), self.tags_of(4))
+
+	def test_tags_the_model_refuses_are_left_out_and_long_names_are_cut(self) -> None:
+		server = self.serve().tag_device("core-sw1", "a,b", "  ", "bell\x07", " spaced ", "x" * 300, "spaced")
+
+		self.sync(server)
+
+		tags = set(self.sessions()["Berlin/Floor 1/Room 101/Core Switch/core-sw1"]["tags"])
+		prefix = f"{self.product.name}:"
+		self.assertEqual({tag for tag in tags if tag.startswith(prefix)}, {f"{prefix}spaced", (prefix + "x" * 300)[:256]})
+		self.assertEqual(len(tags), 4)
+
+	def test_the_tags_stop_at_the_limit_with_the_ownership_tags_first(self) -> None:
+		server = self.serve().tag_device("core-sw1", *(f"t{number:02d}" for number in range(40)))
+
+		self.sync(server)
+		lines = self.sync(server)
+
+		tags = self.sessions()["Berlin/Floor 1/Room 101/Core Switch/core-sw1"]["tags"]
+		self.assertEqual(len(tags), 32)
+		self.assertEqual(tags[:2], [f"inventory:{self.product.name}:127.0.0.1", f"inventory:{self.product.name}:127.0.0.1:device:{self.device_id(1)}"])
+		self.assertEqual(tags[2:], [f"{self.product.name}:t{number:02d}" for number in range(30)])
+		self.assertEqual(lines[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
+
+	def test_copy_tags_off_writes_only_the_ownership_tags_and_leaves_the_copies_alone(self) -> None:
+		server = self.serve()
+		self.sync(server, "copy_tags=false")
+		session = self.sessions()["Munich/Access Switch/lab-sw1"]
+		ownership = {tag for tag in session["tags"] if tag.startswith("inventory:")}
+		self.assertEqual(set(session["tags"]), ownership)
+		stale = f"{self.product.name}:Old"
+		self.amend(session, tags=[*session["tags"], stale])
+
+		lines = self.sync(server, "copy_tags=false")
+
+		self.assertEqual(lines[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
+		self.assertEqual(set(self.sessions()["Munich/Access Switch/lab-sw1"]["tags"]), {*ownership, stale})
 
 	# endregion
 
@@ -612,6 +697,7 @@ class ManifestTests(unittest.TestCase):
 			self.assertEqual(by_name["auth_name"]["default"], secret, script)
 			self.assertEqual(by_name["url"]["required"], True, script)
 			self.assertEqual(by_name["apply"]["default"], False, script)
+			self.assertEqual(by_name["copy_tags"]["default"], True, script)
 
 	def test_no_script_reads_the_environment_or_names_a_credential_word_as_a_parameter(self) -> None:
 		for script in ("example_sync_netbox.py", "example_sync_nautobot.py"):
@@ -639,6 +725,9 @@ class NautobotSyncTests(SyncCases):
 
 	def device_id(self, number: int) -> str:
 		return f"d0000000-0000-4000-8000-{number:012d}"
+
+	def tag_name(self, name: str) -> str:
+		return name
 
 	def test_a_rack_face_may_be_a_plain_string_or_a_value_and_label_pair(self) -> None:
 		server = self.serve()

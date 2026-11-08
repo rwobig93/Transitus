@@ -112,6 +112,14 @@ class InventoryServer:
 			devices.append(clone)
 		return self
 
+	def tag_device(self, name: str, *tags: str) -> Self:
+		"""Replaces the tags of the device called `name` with tags of these names, shaped like the first tag of the first device."""
+		devices = self.__tables["devices"]
+		template = devices[0]["tags"][0]
+		device = next(row for row in devices if row["name"] == name)
+		device["tags"] = [{**template, "name": tag, **({"slug": tag.lower()} if "slug" in template else {}), "display": tag} for tag in tags]
+		return self
+
 	def page(self, table: str, query: dict[str, list[str]]) -> dict[str, Any] | None:
 		"""The response body for a table and query, or None when the table is unknown. Raises ValueError for a bad limit or offset."""
 		rows = self.__tables.get(table)

@@ -454,6 +454,7 @@ const INVENTORY_SYNC_PARAMETERS: &[&str] = &[
     "exclude_tags",
     "require_ip",
     "rack_info",
+    "copy_tags",
     "use_vault_field",
     "vault_field",
     "apply",

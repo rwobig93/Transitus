@@ -20,6 +20,7 @@ The names are the same for both products. A script declares them in its `transit
 | `exclude_tags` | empty | Comma-separated tags; a device with any of them is left out |
 | `require_ip` | on | Leave out devices without a primary IP. Also sent to the server as `has_primary_ip=true` |
 | `rack_info` | on | Keep the session description in step with the device's rack |
+| `copy_tags` | on | Put the tags of the device on the session as `<source>:<tag name>` and keep them in step |
 | `use_vault_field` | on | Assign a vault credential from a custom field of the device |
 | `vault_field` | `transitus_vault_entry` | Key of that custom field, entered exactly as defined on the server - not its label and without a `custom_fields.` prefix |
 | `apply` | off | Off is a dry run that only reports. On saves the changes |
@@ -72,7 +73,7 @@ Every session a script creates carries two tags, where `<source>` is `netbox` or
 
 A script changes only what it owns:
 
-- Only a session that carries the device tag is updated, moved or deleted. Its other tags are kept
+- Only a session that carries the device tag is updated, moved or deleted. Its other tags are kept, except the copied device tags described in [Tags](#tags)
 - A session without the device tag but with the same name in a folder of the tree is left alone and reported as a `conflict`. It is not adopted
 - A folder is deleted only when this run emptied it and it has no subfolders
 - Manual folders and manual sessions are therefore never changed
@@ -84,6 +85,7 @@ The fields a run owns on a session it manages:
 | `name`, folder | Always |
 | `protocol.host` | Always |
 | The two tags above | Always |
+| Tags that start with `<source>:` | When `copy_tags` is on |
 | `description` | When `rack_info` is on |
 | `protocol.credential` | When `vault_field` resolves to a vault entry |
 
@@ -112,6 +114,12 @@ With `use_vault_field` on, the value of the custom field whose key is `vault_fie
 `include_tags` and `exclude_tags` are matched in the script on the `tags` the server returns for each device. An entry matches a tag by name or slug, compared without regard to case. Nautobot tags have no slug, so only the name matches there
 
 A device without a name is skipped and reported, whatever the filters say
+
+## Tags
+
+With `copy_tags` on, each tag of a device is put on its session as `<source>:<tag name>`, for example `netbox:Production` or `nautobot:lab`. The name is used, not the slug. Names are trimmed, a name that is empty or holds a comma or a control character is left out, and a tag longer than 256 characters is cut
+
+The run owns the tags that start with `<source>:`: it adds the current ones and removes the ones the device no longer has. It never changes any other tag, so tags you add by hand and the two ownership tags stay. A tag you type yourself as `<source>:...` is removed on the next run unless the device has it. A session holds at most 32 tags; the ownership tags and your own tags come first and device tags fill the rest in server order. With `copy_tags` off the copied tags are not added, removed or compared
 
 ## Server API
 

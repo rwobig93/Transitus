@@ -47,6 +47,12 @@
 # description = "Keep the session description in step with the rack of the device"
 # default = true
 # [[parameter]]
+# name = "copy_tags"
+# type = "boolean"
+# label = "Copy device tags"
+# description = "Put the tags of the device on the session as nautobot:<tag name>, and keep them in step on later runs"
+# default = true
+# [[parameter]]
 # name = "use_vault_field"
 # type = "boolean"
 # label = "Assign vault credentials"
@@ -107,6 +113,8 @@ PAGE_SIZE = 200
 REQUEST_TIMEOUT = 30
 LABELS_PER_LOOKUP = 256
 LABEL_CHARS = 128
+TAG_CHARS = 256
+MAX_TAGS = 32
 # The folder id of the top level, which the API spells as no folder
 TOP = ""
 
@@ -136,6 +144,7 @@ class Settings:
 	exclude_tags: frozenset[str] = frozenset()
 	require_ip: bool = True
 	rack_info: bool = True
+	copy_tags: bool = True
 	use_vault_field: bool = True
 	vault_field: str = "transitus_vault_entry"
 	apply: bool = False
@@ -164,6 +173,7 @@ class Settings:
 			exclude_tags=tags("exclude_tags"),
 			require_ip=flag("require_ip", cls.require_ip),
 			rack_info=flag("rack_info", cls.rack_info),
+			copy_tags=flag("copy_tags", cls.copy_tags),
 			use_vault_field=flag("use_vault_field", cls.use_vault_field),
 			vault_field=values.get("vault_field", cls.vault_field).strip(),
 			apply=flag("apply", cls.apply),
@@ -183,6 +193,17 @@ class Settings:
 
 	def device_tag(self, device_id: str) -> str:
 		return f"{self.server_tag}:device:{device_id}"
+
+	def session_tags(self, device: "Device", existing: Sequence[str] = ()) -> list[str]:
+		"""The tags a session of `device` ends up with: its own, the ownership tags, and the device tags as far as MAX_TAGS allows.
+
+		The run owns the tags that start with `SOURCE:`; a stale one is dropped and no other tag is touched.
+		"""
+		kept = [tag for tag in existing if not (self.copy_tags and tag.startswith(f"{SOURCE}:"))]
+		base = [*kept, *(tag for tag in (self.server_tag, self.device_tag(device.id)) if tag not in kept)]
+		if not self.copy_tags:
+			return base
+		return [*base, *(tag for tag in device.tags if tag not in base)][: max(MAX_TAGS, len(base))]
 
 
 class ApiToken:
@@ -276,6 +297,7 @@ class Device:
 	description: str | None
 	label: str
 	credential: str | None = None
+	tags: tuple[str, ...] = ()
 
 
 class DesiredTree:
@@ -317,8 +339,16 @@ class DesiredTree:
 				host=address or name,
 				description=self.__rack_line(row, racks) if self.__settings.rack_info else None,
 				label=self.__label(row),
+				tags=self.__device_tags(row) if self.__settings.copy_tags else (),
 			)
 		)
+
+	@staticmethod
+	def __device_tags(row: Row) -> tuple[str, ...]:
+		"""The `SOURCE:name` form of each tag name, without the ones the tag model refuses (empty, comma, control character)."""
+		names = (str(tag.get("name") or "").strip() for tag in row.get("tags") or [])
+		valid = (name for name in names if name and "," not in name and not any(ord(character) < 32 or ord(character) == 127 for character in name))
+		return tuple(dict.fromkeys(f"{SOURCE}:{name}"[:TAG_CHARS] for name in valid))
 
 	@staticmethod
 	def __address(row: Row) -> str | None:
@@ -535,7 +565,7 @@ class Planner:
 			differences.append("description")
 		if device.credential and session["protocol"].get("credential") != device.credential:
 			differences.append("credential")
-		if not {self.__settings.server_tag, self.__settings.device_tag(device.id)} <= set(session["tags"]):
+		if set(self.__settings.session_tags(device, session["tags"])) != set(session["tags"]):
 			differences.append("tags")
 		return differences
 
@@ -576,9 +606,6 @@ class Applier:
 		elif change.action == "delete" and session:
 			self.__transitus.sessions.delete(id=session["id"])
 
-	def __tags(self, device: Device, existing: Sequence[str] = ()) -> list[str]:
-		return [*existing, *(tag for tag in (self.__settings.server_tag, self.__settings.device_tag(device.id)) if tag not in existing)]
-
 	def __folder(self, path: Sequence[str]) -> str | None:
 		"""The id of the folder at `path`, created with its missing parents; None for the top level."""
 		current = TOP
@@ -595,7 +622,7 @@ class Applier:
 		protocol: Row = {"protocol": "Ssh", "host": device.host, "port": 22}
 		if device.credential:
 			protocol["credential"] = device.credential
-		request: Row = {"name": device.name, "protocol": protocol, "tags": self.__tags(device)}
+		request: Row = {"name": device.name, "protocol": protocol, "tags": self.__settings.session_tags(device)}
 		if (folder := self.__folder(path)) is not None:
 			request["folder"] = folder
 		if device.description:
@@ -606,7 +633,7 @@ class Applier:
 		protocol = {**session["protocol"], "host": device.host}
 		if device.credential:
 			protocol["credential"] = device.credential
-		updated: Row = {**session, "name": device.name, "folder": self.__folder(path), "protocol": protocol, "tags": self.__tags(device, session["tags"])}
+		updated: Row = {**session, "name": device.name, "folder": self.__folder(path), "protocol": protocol, "tags": self.__settings.session_tags(device, session["tags"])}
 		if device.description is not None:
 			updated["description"] = device.description
 		self.__transitus.sessions.update(session=cast("Session", updated))

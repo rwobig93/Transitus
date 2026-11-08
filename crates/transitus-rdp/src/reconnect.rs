@@ -10,6 +10,9 @@
 
 use std::time::Duration;
 
+use ironrdp_connector::ClientConnector;
+use ironrdp_pdu::rdp::session_info::ServerAutoReconnect;
+use ironrdp_session::ActiveStageOutput;
 use transitus_core::model::{ConnectAttemptsSettings, RdpSecurity};
 use transitus_proto::lifecycle::ReconnectPolicy;
 
@@ -95,6 +98,37 @@ pub enum Next {
         delay: Duration,
     },
     GiveUp,
+}
+
+/// The server's auto-reconnect cookie of one session: kept in memory for the session's
+/// automatic reconnects, sent on the next connect so the server can reattach the logon, and
+/// never persisted or logged (its `Debug` is redacted by IronRDP).
+#[derive(Default)]
+pub(crate) struct ResumeCookie(Option<ServerAutoReconnect>);
+
+impl ResumeCookie {
+    /// Takes the cookie out of a session output, or drops it when the server rejected the
+    /// one it was given (the connect then falls back to the full sign-in); other outputs
+    /// leave it alone. The server hands out a new cookie now and then, the latest one counts.
+    pub(crate) fn observe(&mut self, output: &ActiveStageOutput) {
+        match output {
+            ActiveStageOutput::AutoReconnectCookie(cookie) => self.0 = Some(cookie.clone()),
+            ActiveStageOutput::AutoReconnectFailed => self.0 = None,
+            _ => {}
+        }
+    }
+
+    /// The connector for the next connect, carrying the cookie if there is one.
+    pub(crate) fn apply(&self, connector: ClientConnector) -> ClientConnector {
+        match &self.0 {
+            Some(cookie) => connector.with_auto_reconnect_cookie(cookie.clone()),
+            None => connector,
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0 = None;
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -296,6 +330,61 @@ mod tests {
             attempts(2).on_connect_failure(&lost()),
             Next::Again { attempt: 2, .. }
         ));
+    }
+
+    fn connector() -> ClientConnector {
+        let config = crate::RdpConfig::new(
+            "h",
+            3389,
+            crate::Credentials::new("u", transitus_core::logging::Secret::new("p".to_owned())),
+        );
+        ClientConnector::new(
+            config
+                .connector_config(crate::display::DesktopLayout::default(), None)
+                .expect("config"),
+            "127.0.0.1:3389".parse().expect("address"),
+        )
+    }
+
+    fn cookie(logon_id: u32) -> ActiveStageOutput {
+        ActiveStageOutput::AutoReconnectCookie(ServerAutoReconnect {
+            logon_id,
+            random_bits: [7; 16],
+        })
+    }
+
+    fn sent_logon(cookie: &ResumeCookie) -> Option<u32> {
+        cookie
+            .apply(connector())
+            .auto_reconnect_cookie
+            .map(|sent| sent.logon_id)
+    }
+
+    #[test]
+    fn the_latest_cookie_is_sent_on_the_next_connect_until_the_server_rejects_it() {
+        let mut keeper = ResumeCookie::default();
+        assert_eq!(
+            sent_logon(&keeper),
+            None,
+            "no cookie before the session sent one"
+        );
+
+        keeper.observe(&cookie(1));
+        keeper.observe(&ActiveStageOutput::PointerDefault);
+        assert_eq!(sent_logon(&keeper), Some(1), "other outputs leave it");
+        keeper.observe(&cookie(2));
+        assert_eq!(sent_logon(&keeper), Some(2), "the latest one counts");
+
+        keeper.observe(&ActiveStageOutput::AutoReconnectFailed);
+        assert_eq!(
+            sent_logon(&keeper),
+            None,
+            "a rejected cookie falls back to the sign-in"
+        );
+
+        keeper.observe(&cookie(3));
+        keeper.clear();
+        assert_eq!(sent_logon(&keeper), None);
     }
 
     #[test]

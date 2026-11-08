@@ -84,7 +84,9 @@ use crate::kdc::KdcClient;
 use crate::multimonitor::{self, MultiMonitor};
 use crate::negotiation;
 use crate::pins::Fingerprint;
-use crate::reconnect::{ConnectAttempts, Next, Reconnector, Refreshed, RetryRefresh, RetryTarget};
+use crate::reconnect::{
+    ConnectAttempts, Next, Reconnector, Refreshed, ResumeCookie, RetryRefresh, RetryTarget,
+};
 use crate::redirect::{RedirectChain, RedirectHop};
 use crate::stream::{Dialer, RdpStream};
 use crate::tls::{
@@ -827,6 +829,8 @@ struct RdpDriver {
     /// The server the live connection goes to.
     target: Target,
     route: Route,
+    /// The auto-reconnect cookie of this session, for its automatic reconnects.
+    resume: ResumeCookie,
 }
 
 impl Attempt for RdpDriver {
@@ -859,12 +863,17 @@ impl Attempt for RdpDriver {
                 .filter(|_| !gateway_limits.is_some_and(|limits| limits.webauthn_off)),
         );
         let mut connector = target.connector(
-            ClientConnector::new(
-                self.config
-                    .connector_config_for(target, layout, cx.negotiator.scale_override())?,
-                connection.local_addr,
-            )
-            .with_static_channel(drdynvc),
+            self.resume.apply(
+                ClientConnector::new(
+                    self.config.connector_config_for(
+                        target,
+                        layout,
+                        cx.negotiator.scale_override(),
+                    )?,
+                    connection.local_addr,
+                )
+                .with_static_channel(drdynvc),
+            ),
         );
         self.channels.attach(
             &mut connector,
@@ -953,6 +962,7 @@ impl RdpDriver {
             origin: (0, 0),
             active: None,
             route: Route::default(),
+            resume: ResumeCookie::default(),
         }
     }
 
@@ -1268,6 +1278,7 @@ impl RdpDriver {
             };
             let mut drew = false;
             for output in outputs {
+                self.resume.observe(&output);
                 match output {
                     ActiveStageOutput::ResponseFrame(frame) => {
                         if let Err(err) = active.writer.write_all(&frame).await {
@@ -1312,7 +1323,8 @@ impl RdpDriver {
                     ActiveStageOutput::MonitorLayout(monitors) => {
                         multimonitor::log_server_layout(&monitors);
                     }
-                    // Not used yet; never logged with their content (session info carries secrets).
+                    // The cookie is kept by `resume` above. Never logged with their content
+                    // (session info carries secrets).
                     ActiveStageOutput::SaveSessionInfo { .. }
                     | ActiveStageOutput::SessionId(_)
                     | ActiveStageOutput::LogonErrors(_)
@@ -1395,6 +1407,8 @@ impl Driver for RdpDriver {
         self.config.security = target.security;
         self.dialer = target.dialer;
         self.route.clear();
+        // The cookie belongs to a session on the server it came from.
+        self.resume.clear();
     }
 
     fn redirect(&mut self, hop: RedirectHop) {

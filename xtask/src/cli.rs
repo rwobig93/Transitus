@@ -28,6 +28,13 @@ pub enum Command {
     Lint,
     /// Check Markdown links, heading anchors and the `docs/README.md` index (also part of `lint`).
     DocsLinks,
+    /// Report direct dependencies, the `cargo update --dry-run` delta and the toolchain pin
+    /// against the latest releases (read-only, needs network; not part of `ci`).
+    DepsAudit {
+        /// Also check the Dockerfile and Python tool pins (GitHub releases and PyPI).
+        #[arg(long)]
+        tools: bool,
+    },
     /// Run the workspace test suite (`cargo nextest`, falling back to `cargo test`).
     Test,
     /// Run `cargo deny check` (advisories, bans, licenses, sources) on the workspace, then

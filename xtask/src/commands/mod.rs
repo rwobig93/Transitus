@@ -9,6 +9,7 @@ mod changelog;
 mod ci;
 mod commit_lint;
 mod deny;
+mod deps_audit;
 mod fmt_check;
 mod fuzz;
 mod icons;
@@ -27,6 +28,7 @@ pub use changelog::ChangelogCommand;
 pub use ci::CiCommand;
 pub use commit_lint::CommitLintCommand;
 pub use deny::DenyCommand;
+pub use deps_audit::DepsAuditCommand;
 pub use fmt_check::FmtCheckCommand;
 pub use fuzz::FuzzCommand;
 pub use icons::IconsCommand;
@@ -109,6 +111,7 @@ pub fn dispatch(command: &Command) -> Box<dyn XtaskCommand> {
             output: output.clone(),
             no_optimize: *no_optimize,
         }),
+        Command::DepsAudit { tools } => Box::new(DepsAuditCommand { tools: *tools }),
         Command::Icons { check } => Box::new(IconsCommand { check: *check }),
         Command::CommitLint { ref_range, title } => Box::new(CommitLintCommand {
             ref_range: ref_range.clone(),

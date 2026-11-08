@@ -542,6 +542,47 @@ fn tags_added_on_the_tags_tab_are_saved_with_the_entry_and_an_edit_keeps_or_chan
 }
 
 #[test]
+fn the_tags_input_suggests_session_and_profile_tags_once_each_while_typing_stays_free() {
+    use transitus_core::model::SshProtocolProfile;
+
+    let (_dir, vault) = vault();
+    let data = tempfile::tempdir().expect("data dir");
+    let mut tagged = session(None, None);
+    tagged.tags = vec!["lab".to_owned(), "Edge".to_owned()];
+    TypedStore::<Session>::open(data.path(), STORE_BACKUPS)
+        .expect("store")
+        .save(&tagged)
+        .expect("save");
+    let mut profile = SshProtocolProfile::empty("edge".to_owned());
+    profile.tags = vec!["lab".to_owned(), "core".to_owned()];
+    crate::dialogs::profile_editors::kind::ProfileStore::<SshProtocolProfile>::open(data.path())
+        .expect("open")
+        .save(&profile)
+        .expect("save");
+    let mut manager = opened(&vault);
+    send(&mut manager, &vault, Message::New);
+    send(&mut manager, &vault, Message::Name("bastion".to_owned()));
+    send(&mut manager, &vault, Message::FormPage(FormPage::Tags));
+    send(
+        &mut manager,
+        &vault,
+        Message::Tags(ListEdit::Input("prod".to_owned())),
+    );
+    send(&mut manager, &vault, Message::Tags(ListEdit::Add));
+
+    let known = sources(data.path()).known_tags();
+    assert_eq!(known, ["core", "Edge", "lab"]);
+    send(&mut manager, &vault, Message::KnownTags(known));
+
+    let open = open(&manager);
+    assert_eq!(open.tag_suggestions(), ["core", "Edge", "lab"]);
+    let View::Form(form) = &open.view else {
+        panic!("no form");
+    };
+    assert_eq!(form.tags.entries(), ["prod"], "a typed new tag was added");
+}
+
+#[test]
 fn a_session_that_signs_in_through_a_tag_is_named_in_the_delete_question() {
     use transitus_core::profiles::protocol::TaggedCredential;
 

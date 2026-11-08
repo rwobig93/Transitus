@@ -262,6 +262,11 @@ impl CredentialName {
         self.label.as_deref()
     }
 
+    /// The session tags the entry is applied by.
+    pub fn tags(&self) -> &[String] {
+        &self.tags
+    }
+
     /// The label, or the short id when there is none (or the vault is locked), followed by
     /// the username when there is one.
     pub fn display(&self) -> String {
@@ -734,10 +739,27 @@ impl SessionLock {
     }
 
     fn open_manager_now(&mut self) -> Task<vault_manager::Message> {
-        match self.vault.get() {
-            Some(vault) => self.manager.open(&vault),
-            None => Task::none(),
-        }
+        let Some(vault) = self.vault.get() else {
+            return Task::none();
+        };
+        let opening = self.manager.open(&vault);
+        // The session and profile files are read off the UI thread; the tags input suggests
+        // them once they arrive.
+        let tags = self
+            .dirs
+            .as_ref()
+            .map(|dirs| dirs.sources.clone())
+            .map_or_else(Task::none, |sources| {
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || sources.known_tags())
+                            .await
+                            .unwrap_or_default()
+                    },
+                    vault_manager::Message::KnownTags,
+                )
+            });
+        Task::batch([opening, tags])
     }
 
     /// Whether the manager waited for the unlock dialog, which closed with the vault unlocked;

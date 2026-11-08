@@ -151,7 +151,7 @@ impl EditorState {
     /// Replaces the vault credentials the pickers offer, whose tags also decide what the
     /// draft's unset credential resolves to.
     pub fn set_credentials(&mut self, credentials: Vec<crate::session_lock::CredentialName>) {
-        self.context.credentials = credentials;
+        self.context.set_credentials(credentials);
         self.form.set_parents(Self::parents_of(&self.context));
     }
 

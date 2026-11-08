@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use transitus_core::button_bar::ButtonAction;
-use transitus_core::model::{ButtonBar, CredentialRef, ProxyRef, Session};
+use transitus_core::model::{ButtonBar, CredentialRef, ProfileProtocol, ProxyRef, Session, Tags};
 use transitus_core::profiles::protocol::{
     PolicyBaseline, ProfileHolder, ProtocolProfileSet, ProtocolProfileUses, TagCredentials,
 };
@@ -104,6 +104,28 @@ impl Uses {
 impl Sources {
     pub fn new(config_dir: &Path, data_dir: &Path) -> Self {
         Self::with_policy(config_dir, data_dir, AdminPolicy::load)
+    }
+
+    /// The tags of the saved sessions and of the protocol profiles, each once, in tag order; a
+    /// file that cannot be read adds none. Reads every session file: run it off the UI thread.
+    pub fn known_tags(&self) -> Vec<String> {
+        let mut tags: Vec<String> = Vec::new();
+        if let Ok(store) = TypedStore::<Session>::open(&self.data_dir, STORE_BACKUPS) {
+            for id in store.list().unwrap_or_default() {
+                if let Ok(loaded) = store.load(id) {
+                    tags.extend(loaded.into_value().tags);
+                }
+            }
+        }
+        let profiles = ProtocolProfileSet::load(&self.data_dir, &PolicyBaseline::default());
+        for protocol in ProfileProtocol::ALL {
+            for profile in profiles.profiles_of(protocol) {
+                tags.extend(profile.tags().iter().cloned());
+            }
+        }
+        tags.sort_by(|a, b| Tags::order(a, b));
+        tags.dedup();
+        tags
     }
 
     /// Looks for library scripts in `root` instead of `<data dir>/scripts`.

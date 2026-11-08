@@ -12,10 +12,14 @@ use iced::widget::{column, container, row, text};
 use iced::{Element, Length};
 
 use crate::style;
+use crate::widgets::filter_select::{contains_ignore_case, filter_select};
 use crate::widgets::key_button::key_button;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
 use crate::widgets::tab_strip::TAB_PADDING;
 use crate::widgets::ui::ButtonKind;
+
+/// How many suggestions the input lists at most.
+pub const MAX_SUGGESTIONS: usize = 8;
 
 /// What a list accepts and how it is ordered.
 pub trait EntryRules {
@@ -41,6 +45,8 @@ pub enum ListEdit {
     Select(usize),
     /// Adds the typed text as a new entry.
     Add,
+    /// Types the suggestion and adds it as a new entry.
+    Pick(String),
     /// Replaces the selected entry with the typed text.
     Update,
     /// Removes the selected entry.
@@ -115,6 +121,10 @@ impl ListEditor {
                 }
             }
             ListEdit::Add => self.commit(None, rules),
+            ListEdit::Pick(text) => {
+                self.input = text;
+                self.commit(None, rules);
+            }
             ListEdit::Update => {
                 if let Some(index) = self.selected {
                     self.commit(Some(index), rules);
@@ -158,13 +168,28 @@ impl ListEditor {
         self.error = None;
     }
 
+    /// The suggestions to list under the input: those of `known` containing the typed text
+    /// ignoring case that are not entries yet, at most [`MAX_SUGGESTIONS`], in the order of `known`.
+    pub fn suggestions(&self, known: &[String]) -> Vec<String> {
+        known
+            .iter()
+            .filter(|tag| !self.entries.contains(tag) && contains_ignore_case(tag, &self.input))
+            .take(MAX_SUGGESTIONS)
+            .cloned()
+            .collect()
+    }
+
     /// The list drawn with its input and buttons, listing only the entries `shown` accepts (the
-    /// others stay in the list). `map` turns an edit into the caller's message.
+    /// others stay in the list). `map` turns an edit into the caller's message. The input drops
+    /// down the entries of `known` that match what is typed, to pick one instead of typing it
+    /// out; typing a text of its own works as before. With nothing `known` the input is a plain
+    /// text field.
     pub fn view_matching<'a, Message: Clone + 'a>(
         &'a self,
         labels: ListLabels,
         map: fn(ListEdit) -> Message,
         shown: impl Fn(&str) -> bool,
+        known: &[String],
     ) -> Element<'a, Message> {
         let mut rows = column![].spacing(style::SPACE_XS);
         for (index, entry) in self.entries.iter().enumerate() {
@@ -184,14 +209,28 @@ impl ListEditor {
             rows = rows.push(text(labels.empty).style(crate::theme::secondary_text));
         }
 
-        let mut input = style::text_field(labels.placeholder, self.input())
-            .on_input(move |typed| map(ListEdit::Input(typed)))
-            .width(Length::Fill);
-        input = input.on_submit(map(if self.selected().is_some() {
+        let submit = map(if self.selected().is_some() {
             ListEdit::Update
         } else {
             ListEdit::Add
-        }));
+        });
+        let input: Element<'a, Message> = if known.is_empty() {
+            style::text_field(labels.placeholder, self.input())
+                .on_input(move |typed| map(ListEdit::Input(typed)))
+                .width(Length::Fill)
+                .on_submit(submit)
+                .into()
+        } else {
+            filter_select(
+                self.suggestions(known),
+                self.input(),
+                move |typed| map(ListEdit::Input(typed)),
+                move |tag| map(ListEdit::Pick(tag)),
+            )
+            .placeholder(labels.placeholder)
+            .on_submit(submit)
+            .into()
+        };
         let mut controls = row![
             input,
             ButtonKind::Secondary
@@ -334,6 +373,117 @@ mod tests {
         );
     }
 
+    fn known(tags: &[&str]) -> Vec<String> {
+        tags.iter().map(|tag| (*tag).to_owned()).collect()
+    }
+
+    #[test]
+    fn suggestions_match_the_typed_text_ignoring_case_and_leave_out_the_entries() {
+        let mut list = list(&["lab"]);
+        let known = known(&["Core", "lab", "labs", "prod"]);
+
+        assert_eq!(list.suggestions(&known), ["Core", "labs", "prod"]);
+        typed(&mut list, "LA");
+        assert_eq!(list.suggestions(&known), ["labs"]);
+        typed(&mut list, "zz");
+        assert!(list.suggestions(&known).is_empty());
+    }
+
+    #[test]
+    fn suggestions_are_capped_in_the_order_they_are_known() {
+        let many: Vec<String> = (0..20).map(|n| format!("t{n:02}")).collect();
+        let suggested = list(&[]).suggestions(&many);
+
+        assert_eq!(suggested.len(), MAX_SUGGESTIONS);
+        assert_eq!(suggested, many[..MAX_SUGGESTIONS]);
+    }
+
+    #[test]
+    fn picking_a_suggestion_adds_it_and_a_typed_new_text_adds_as_before() {
+        let mut list = list(&["a"]);
+
+        list.apply(ListEdit::Pick("b".to_owned()), &Short);
+        assert_eq!(entries(&list), ["a", "b"]);
+        assert_eq!(list.selected(), Some(1));
+
+        typed(&mut list, "new");
+        list.apply(ListEdit::Add, &Short);
+        assert_eq!(entries(&list), ["a", "b", "new"]);
+
+        list.apply(ListEdit::Pick("a".to_owned()), &Short);
+        assert_eq!(list.error(), Some("taken"));
+    }
+
+    const LABELS: ListLabels = ListLabels {
+        placeholder: "p",
+        add: "Add",
+        update: "Update",
+        remove: "Remove",
+        empty: "none",
+    };
+
+    fn key(key: iced::keyboard::Key, text: Option<&str>) -> iced::Event {
+        use iced::keyboard::key::{NativeCode, Physical};
+
+        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Unidentified(NativeCode::Unidentified),
+            location: iced::keyboard::Location::Standard,
+            modifiers: iced::keyboard::Modifiers::empty(),
+            text: text.map(Into::into),
+            repeat: false,
+        })
+    }
+
+    #[test]
+    fn the_input_picks_a_known_tag_with_the_keyboard_and_still_takes_a_typed_one() {
+        use crate::panels::focus_probe::Probe;
+        use iced::keyboard::Key;
+        use iced::keyboard::key::Named;
+
+        let list = list(&[]);
+        let known = known(&["alpha", "beta"]);
+        let mut probe = Probe::new(list.view_matching(LABELS, |edit| edit, |_| true, &known));
+        probe.apply(iced::widget::operation::focus_next::<()>());
+
+        let typed = probe.send(&[key(Key::Character("x".into()), Some("x"))]);
+        assert_eq!(typed, [ListEdit::Input("x".to_owned())]);
+        assert_eq!(
+            probe.send(&[key(Key::Named(Named::Enter), None)]),
+            [ListEdit::Add],
+            "Enter without a pick adds the typed text"
+        );
+
+        probe.send(&[key(Key::Named(Named::ArrowDown), None)]);
+        probe.send(&[key(Key::Named(Named::ArrowDown), None)]);
+        assert_eq!(
+            probe.send(&[key(Key::Named(Named::Enter), None)]),
+            [ListEdit::Pick("beta".to_owned())]
+        );
+    }
+
+    #[test]
+    fn without_known_tags_the_input_is_a_plain_field_that_lists_nothing() {
+        use crate::panels::focus_probe::Probe;
+        use iced::keyboard::Key;
+        use iced::keyboard::key::Named;
+
+        let list = list(&[]);
+        let mut probe = Probe::new(list.view_matching(LABELS, |edit| edit, |_| true, &[]));
+        probe.apply(iced::widget::operation::focus_next::<()>());
+
+        assert!(
+            probe
+                .send(&[key(Key::Named(Named::ArrowDown), None)])
+                .is_empty()
+        );
+        assert_eq!(
+            probe.send(&[key(Key::Named(Named::Enter), None)]),
+            [ListEdit::Add]
+        );
+    }
+
     #[test]
     fn the_view_builds_with_and_without_a_selection() {
         let labels = ListLabels {
@@ -344,10 +494,10 @@ mod tests {
             empty: "none",
         };
         let mut list = list(&["a"]);
-        drop(list.view_matching(labels, |edit| edit, |_| true));
+        drop(list.view_matching(labels, |edit| edit, |_| true, &[]));
         list.apply(ListEdit::Select(0), &Short);
         typed(&mut list, "toolong");
         list.apply(ListEdit::Update, &Short);
-        drop(list.view_matching(labels, |edit| edit, |_| true));
+        drop(list.view_matching(labels, |edit| edit, |_| true, &[]));
     }
 }

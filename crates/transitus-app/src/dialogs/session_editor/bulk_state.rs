@@ -73,7 +73,7 @@ impl BulkState {
 
     /// Replaces the vault credentials the pickers offer.
     pub fn set_credentials(&mut self, credentials: Vec<crate::session_lock::CredentialName>) {
-        self.context.credentials = credentials;
+        self.context.set_credentials(credentials);
     }
 
     /// Replaces what the SSH tab knows about the smart card keys.

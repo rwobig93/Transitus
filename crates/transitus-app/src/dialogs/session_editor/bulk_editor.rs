@@ -146,7 +146,7 @@ impl BulkEditor {
                     return true;
                 }
                 let mut context = data.context.clone();
-                context.credentials.clone_from(&self.credentials);
+                context.set_credentials(self.credentials.clone());
                 let mut form = BulkForm::from_sessions(&data.sessions, self.policy.clone());
                 form.set_folders(self.folders);
                 State::Ready(Box::new(BulkState::new(form, context)))
@@ -457,7 +457,7 @@ fn bulk_tab<'a>(
     match tab {
         Tab::General => general::view(fields, state.context(), state.jump_filter(), ids, None),
         Tab::Protocol(_) => protocol_tabs::view(fields, state.scratch(), state.context()),
-        Tab::Tags => tags_tab::bulk_view(fields, state.form()),
+        Tab::Tags => tags_tab::bulk_view(fields, state.form(), &state.context().known_tags),
     }
 }
 

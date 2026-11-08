@@ -364,7 +364,7 @@ impl EditorLoad {
         data.context.monitors = crate::monitors::local_monitors();
         times.lap("monitors");
         if let Some(reader) = &self.credentials {
-            data.context.credentials = reader.read();
+            data.context.set_credentials(reader.read());
             times.lap("vault credentials");
         }
         tracing::debug!(phases = %times, "session properties local data read");
@@ -1135,7 +1135,7 @@ fn editor_tab<'a>(
     match tab {
         Tab::General => general::view(fields, state.context(), state.jump_filter(), ids, notes),
         Tab::Protocol(_) => protocol_tabs::view(fields, state.form(), state.context()),
-        Tab::Tags => tags_tab::view(fields, state.form()),
+        Tab::Tags => tags_tab::view(fields, state.form(), &state.context().known_tags),
     }
 }
 

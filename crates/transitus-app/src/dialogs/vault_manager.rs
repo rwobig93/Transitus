@@ -111,7 +111,7 @@ use iced::advanced::widget::Id;
 use iced::widget::{column, container, row, space, text};
 use iced::{Element, Length, Task, window};
 use transitus_core::logging::Secret;
-use transitus_core::model::CredentialRef;
+use transitus_core::model::{CredentialRef, Tags};
 use transitus_core::profiles::protocol::TagCredentials;
 use transitus_script::host::ScriptIdentities;
 use transitus_ssh::keys::{KeyFormat, detect_format, key_text};
@@ -284,6 +284,9 @@ pub enum Message {
     ConfirmRotate,
     /// A data key rotation ended.
     Rotated(Result<(), KeyFailure>),
+    /// The tags of the sessions and protocol profiles, read in the background once the dialog
+    /// opened, which the entry form suggests next to the tags of the other entries.
+    KnownTags(Vec<String>),
 }
 
 impl fmt::Debug for Message {
@@ -299,6 +302,7 @@ impl fmt::Debug for Message {
             Self::Secrets(message) => return write!(f, "Secrets({message:?})"),
             Self::PasswordChanged(result) => return write!(f, "PasswordChanged({result:?})"),
             Self::Rotated(result) => return write!(f, "Rotated({result:?})"),
+            Self::KnownTags(tags) => return write!(f, "KnownTags({})", tags.len()),
             Self::RotatePassword(_) => "RotatePassword(<redacted>)",
             Self::Rotate => "Rotate",
             Self::ConfirmRotate => "ConfirmRotate",
@@ -770,6 +774,8 @@ struct Open {
     browse: Browse,
     /// What the last message asks the owner to run.
     requested: Option<Request>,
+    /// The tags of the sessions and protocol profiles; empty until [`Message::KnownTags`].
+    stored_tags: Vec<String>,
 }
 
 fn guard(vault: &Mutex<Vault>) -> MutexGuard<'_, Vault> {
@@ -806,9 +812,25 @@ impl Open {
             secrets,
             browse,
             requested: None,
+            stored_tags: Vec::new(),
         };
         open.refresh(vault);
         open
+    }
+
+    /// What the entry form's tags input suggests: the tags of the sessions and protocol
+    /// profiles and of the entries, each once, in tag order. Known while the vault is locked
+    /// again too, so it needs no unlock.
+    fn tag_suggestions(&self) -> Vec<String> {
+        let mut tags: Vec<String> = self
+            .stored_tags
+            .iter()
+            .chain(self.entries.iter().flat_map(CredentialName::tags))
+            .cloned()
+            .collect();
+        tags.sort_by(|a, b| Tags::order(a, b));
+        tags.dedup();
+        tags
     }
 
     /// Whether something typed in the shown tab is not saved.
@@ -906,6 +928,10 @@ impl Open {
         }
         if let Message::Rotated(result) = message {
             return self.rotated(result, vault);
+        }
+        if let Message::KnownTags(tags) = message {
+            self.stored_tags = tags;
+            return Task::none();
         }
         if self.asking_discard {
             return match message {
@@ -1518,7 +1544,7 @@ impl VaultManager {
                 } else {
                     strings::VAULT_MANAGER_NEW_TITLE
                 },
-                Self::form_view(form),
+                Self::form_view(form, &open.tag_suggestions()),
                 Self::editing_keys(open.asking_discard),
             ),
             View::Rename { name, .. } => (
@@ -1710,7 +1736,7 @@ impl VaultManager {
     }
 
     /// The entry form: its details or its tags, under a strip that switches between the two.
-    fn form_view(form: &EntryForm) -> iced::widget::Column<'_, Message> {
+    fn form_view<'a>(form: &'a EntryForm, known: &[String]) -> iced::widget::Column<'a, Message> {
         let strip = tab_strip(
             FormPage::ALL.map(|page| (page, page.label().to_owned())),
             form.page,
@@ -1720,7 +1746,8 @@ impl VaultManager {
             FormPage::Details => Self::details_view(form).into(),
             FormPage::Tags => column![
                 Self::note(strings::VAULT_ENTRY_TAGS_NOTE),
-                form.tags.view_matching(TAG_LABELS, Message::Tags, |_| true),
+                form.tags
+                    .view_matching(TAG_LABELS, Message::Tags, |_| true, known),
             ]
             .spacing(10)
             .into(),

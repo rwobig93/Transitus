@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use transitus_core::model::{
     ColorProfile, ColorProfileId, Folder, FolderId, HighlightProfile, HighlightProfileId,
     InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, ProfileProtocol, ProtocolProfileId,
-    ProxyChoice, ProxyRef, Session, SessionId, SshConfigProfile, SshConfigProfileId,
+    ProxyChoice, ProxyRef, Session, SessionId, SshConfigProfile, SshConfigProfileId, Tags,
 };
 use transitus_core::profiles::{
     ConnectChange, ConnectLoop, PolicyBaseline, ProtocolProfileSet, SessionSnapshot,
@@ -60,6 +60,8 @@ pub struct SessionInfo {
     pub name: String,
     pub host: String,
     pub folder: Option<FolderId>,
+    /// The session's tags, which the tag inputs suggest.
+    pub tags: Vec<String>,
     name_lc: String,
     host_lc: String,
 }
@@ -79,7 +81,13 @@ impl SessionInfo {
             name,
             host,
             folder,
+            tags: Vec::new(),
         }
+    }
+
+    pub fn with_tags(mut self, tags: Vec<String>) -> Self {
+        self.tags = tags;
+        self
     }
 
     pub fn of(session: &Session) -> Self {
@@ -89,6 +97,7 @@ impl SessionInfo {
             host_of(session),
             session.folder,
         )
+        .with_tags(session.tags.clone())
     }
 
     /// Whether the name or host contains `needle`, which the caller has lower-cased.
@@ -157,6 +166,16 @@ impl ProtocolProfileInfo {
         }
         infos
     }
+
+    /// The session tags the profiles in `set` are applied by, with repeats.
+    fn tags_in(set: &ProtocolProfileSet) -> Vec<String> {
+        ProfileProtocol::ALL
+            .into_iter()
+            .flat_map(|protocol| set.profiles_of(protocol))
+            .flat_map(|profile| profile.tags())
+            .cloned()
+            .collect()
+    }
 }
 
 /// Everything the dialog's pickers offer, read once when the dialog opens.
@@ -178,6 +197,12 @@ pub struct EditorContext {
     /// The vault's credentials (with their labels while the vault is unlocked), set by the
     /// caller; the vault is not read from here.
     pub credentials: Vec<CredentialName>,
+    /// The tags of the sessions, the protocol profiles and the credentials, each once, in the
+    /// order tags are listed; what the tag inputs suggest.
+    pub known_tags: Vec<String>,
+    /// The tags of the sessions and the protocol profiles, which `known_tags` adds those of the
+    /// credentials to.
+    pub(super) stored_tags: Vec<String>,
     /// The local smart card readers an RDP session may redirect. Not read by
     /// [`EditorStore::load_data`]: the PC/SC service can take seconds to answer, so a dialog
     /// lists them on its own once an RDP form shows.
@@ -204,6 +229,31 @@ impl fmt::Debug for EditorContext {
 }
 
 impl EditorContext {
+    /// Sets the tags of the sessions and the protocol profiles, `known_tags` again.
+    fn set_stored_tags(&mut self, tags: Vec<String>) {
+        self.stored_tags = tags;
+        self.refresh_known_tags();
+    }
+
+    /// Replaces the vault credentials, which also changes the tags the inputs suggest.
+    pub fn set_credentials(&mut self, credentials: Vec<CredentialName>) {
+        self.credentials = credentials;
+        self.refresh_known_tags();
+    }
+
+    fn refresh_known_tags(&mut self) {
+        let credential_tags = self.credentials.iter().flat_map(CredentialName::tags);
+        let mut tags: Vec<String> = self
+            .stored_tags
+            .iter()
+            .chain(credential_tags)
+            .cloned()
+            .collect();
+        tags.sort_by(|a, b| Tags::order(a, b));
+        tags.dedup();
+        self.known_tags = tags;
+    }
+
     /// The profiles of `protocol` the protocol profile picker offers.
     pub fn protocol_profiles_of(
         &self,
@@ -344,14 +394,15 @@ impl EditorStore {
     fn protocol_profiles(
         &self,
         provided: &ProvidedProfiles,
-    ) -> (Vec<ProtocolProfileInfo>, ParentProfiles) {
+    ) -> (Vec<ProtocolProfileInfo>, Vec<String>, ParentProfiles) {
         let set = ProtocolProfileSet::load_providing(
             &self.data_root,
             &PolicyBaseline::default(),
             provided,
         );
         let infos = ProtocolProfileInfo::all_in(&set, provided);
-        (infos, ParentProfiles::new(set))
+        let tags = ProtocolProfileInfo::tags_in(&set);
+        (infos, tags, ParentProfiles::new(set))
     }
 
     /// Reads what the pickers offer and, when `edit` names a session, that session. A file that
@@ -405,7 +456,8 @@ impl EditorStore {
         }
         ssh_profiles.sort_by_cached_key(|info| info.name.to_lowercase());
         times.lap("ssh profiles");
-        let (protocol_profiles, parents) = self.protocol_profiles(&ProvidedProfiles::installed());
+        let (protocol_profiles, profile_tags, parents) =
+            self.protocol_profiles(&ProvidedProfiles::installed());
         times.lap("protocol profiles");
         let color_profiles = self.profile_infos::<ColorProfile>()?;
         let highlight_profiles = self.profile_infos::<HighlightProfile>()?;
@@ -415,25 +467,32 @@ impl EditorStore {
         times.lap("shell");
         tracing::debug!(phases = %times, "session editor data read");
 
-        Ok(EditorData {
-            context: EditorContext {
-                folders,
-                sessions,
-                protocol_profiles,
-                parents,
-                ssh_profiles,
-                ssh_algorithms,
-                color_profiles,
-                highlight_profiles,
-                keepalive_profiles,
-                credentials: Vec::new(),
-                smartcard_readers: Vec::new(),
-                smartcard_keys: KeyListing::default(),
-                monitors: Vec::new(),
-                shell,
-            },
-            session,
-        })
+        let stored_tags = sessions
+            .iter()
+            .flat_map(|info| &info.tags)
+            .cloned()
+            .chain(profile_tags)
+            .collect();
+        let mut context = EditorContext {
+            folders,
+            sessions,
+            protocol_profiles,
+            parents,
+            ssh_profiles,
+            ssh_algorithms,
+            color_profiles,
+            highlight_profiles,
+            keepalive_profiles,
+            credentials: Vec::new(),
+            known_tags: Vec::new(),
+            stored_tags: Vec::new(),
+            smartcard_readers: Vec::new(),
+            smartcard_keys: KeyListing::default(),
+            monitors: Vec::new(),
+            shell,
+        };
+        context.set_stored_tags(stored_tags);
+        Ok(EditorData { context, session })
     }
 
     /// Reads what the pickers offer and the sessions `ids` as stored now. A session that cannot
@@ -1089,7 +1148,7 @@ mod tests {
         let mut provided = ProvidedProfiles::default();
         provided.admit(managed).expect("admitted");
 
-        let (infos, parents) = store.protocol_profiles(&provided);
+        let (infos, _, parents) = store.protocol_profiles(&provided);
 
         assert_eq!(infos, listed_by_the_stores(dir.path(), &provided));
         assert_eq!(infos.len(), 8 + 3 + 1 + 1, "built-ins, stored and provided");
@@ -1097,6 +1156,36 @@ mod tests {
         for info in &infos {
             assert!(parents.set().profile(info.profile.id).is_some());
         }
+    }
+
+    #[test]
+    fn the_known_tags_are_the_tags_of_sessions_profiles_and_credentials_once_each_in_tag_order() {
+        use transitus_core::model::{CredentialRef, SshProtocolProfile};
+
+        let lab = folder("Lab", None);
+        let sw = ssh_session("sw", lab.id, "10.0.0.1");
+        let (dir, store) = store_with(&[lab], std::slice::from_ref(&sw));
+        let mut profile = SshProtocolProfile::blank("edge".to_owned());
+        profile.tags = vec!["Edge".to_owned(), "keep".to_owned()];
+        ProfileStore::<SshProtocolProfile>::open(dir.path())
+            .expect("open")
+            .save(&profile)
+            .expect("save");
+
+        let mut context = store.load_data(None, None).expect("load").context;
+        assert_eq!(context.known_tags, ["Edge", "keep"]);
+
+        context.set_credentials(vec![
+            CredentialName::new(CredentialRef::random(), None).with_tags(vec![
+                "prod".to_owned(),
+                "core".to_owned(),
+                "keep".to_owned(),
+            ]),
+        ]);
+        assert_eq!(context.known_tags, ["core", "Edge", "keep", "prod"]);
+
+        context.set_credentials(Vec::new());
+        assert_eq!(context.known_tags, ["Edge", "keep"], "the stored tags stay");
     }
 
     #[test]

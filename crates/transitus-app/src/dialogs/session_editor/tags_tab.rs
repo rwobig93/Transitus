@@ -59,7 +59,11 @@ pub const TAG_LABELS: ListLabels = ListLabels {
 
 /// The tags of the edited session, or of a protocol profile the session tags it is applied by; a
 /// search lists the tags it finds in their text.
-pub fn view<'a>(fields: &FieldView<'_>, form: &'a SessionForm) -> Element<'a, Message> {
+pub fn view<'a>(
+    fields: &FieldView<'_>,
+    form: &'a SessionForm,
+    known: &[String],
+) -> Element<'a, Message> {
     let explained = match form.mode() {
         EditorMode::Session => strings::EDITOR_TAGS_NOTE,
         EditorMode::Profile => strings::PROFILE_TAGS_NOTE,
@@ -69,7 +73,8 @@ pub fn view<'a>(fields: &FieldView<'_>, form: &'a SessionForm) -> Element<'a, Me
         framed(form.general().tags.view_matching(
             TAG_LABELS,
             |edit| Message::Edit(Edit::Tags(edit)),
-            |tag| fields.admits_any(&[tag])
+            |tag| fields.admits_any(&[tag]),
+            known,
         )),
     ]
     .spacing(ROW_GAP)
@@ -77,20 +82,26 @@ pub fn view<'a>(fields: &FieldView<'_>, form: &'a SessionForm) -> Element<'a, Me
 }
 
 /// The tags to add to and to remove from every selected session.
-pub fn bulk_view<'a>(fields: &FieldView<'_>, bulk: &'a BulkForm) -> Element<'a, Message> {
+pub fn bulk_view<'a>(
+    fields: &FieldView<'_>,
+    bulk: &'a BulkForm,
+    known: &[String],
+) -> Element<'a, Message> {
     column![
         note(strings::EDITOR_TAGS_BULK_NOTE),
         SectionHeader::new(strings::EDITOR_TAGS_BULK_ADD),
         framed(bulk.scratch().general().tags.view_matching(
             TAG_LABELS,
             |edit| Message::Edit(Edit::Tags(edit)),
-            |tag| fields.admits_any(&[tag])
+            |tag| fields.admits_any(&[tag]),
+            known,
         )),
         SectionHeader::new(strings::EDITOR_TAGS_BULK_REMOVE),
         framed(bulk.tags_to_remove().view_matching(
             TAG_LABELS,
             |edit: ListEdit| Message::Edit(Edit::TagsRemove(edit)),
-            |tag| fields.admits_any(&[tag])
+            |tag| fields.admits_any(&[tag]),
+            known,
         )),
     ]
     .spacing(ROW_GAP)

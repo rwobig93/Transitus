@@ -3168,6 +3168,7 @@ dependencies = [
  "tracing",
  "transitus-core",
  "transitus-import",
+ "transitus-proto",
  "transitus-rfb",
  "transitus-telnet",
  "transitus-term",

@@ -52,6 +52,9 @@ sha2 = "0.11.0"
 tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tracing = "0.1.44"
 transitus-core = { path = "../crates/transitus-core" }
+# `ssh/src/proxy.rs` reports through `transitus_proto::transport::TransportError`; telnet already
+# pulls transitus-proto in, so this adds no new crates.
+transitus-proto = { path = "../crates/transitus-proto" }
 # transitus-telnet is light (tokio, tokio-util, core, proto) and has a public `fuzz_session`.
 transitus-telnet = { path = "../crates/transitus-telnet" }
 transitus-vault = { path = "../crates/transitus-vault" }

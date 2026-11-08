@@ -479,7 +479,7 @@ fn an_unchanged_gateway_follows_other_edits_through_the_gateway_leg() {
     let Refreshed::Update(next) = hook.refresh() else {
         panic!("the reconnect count applies");
     };
-    assert_eq!(next.connect.attempts, 7);
+    assert_eq!(next.connect.attempts(), 7);
 }
 
 #[tokio::test]

@@ -610,7 +610,7 @@ fn an_automatic_reconnect_follows_an_edited_profile() {
 
     assert_eq!((next.host.as_str(), next.port), ("win.example", 3389));
     assert_eq!(next.security, RdpSecurity::TlsOnly);
-    assert_eq!(next.connect.attempts, 8);
+    assert_eq!(next.connect.attempts(), 8);
     assert!(matches!(hook.refresh(), Refreshed::Keep), "applied once");
 
     desk.default_profile(|profile| profile.endpoint.port = Some(3392));

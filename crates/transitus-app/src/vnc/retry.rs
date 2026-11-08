@@ -12,6 +12,7 @@
 
 use std::sync::Arc;
 
+use transitus_proto::attempts::ConnectAttempts;
 use transitus_rfb::security::IdentityPrompter;
 use transitus_rfb::session::{Respec, RespecHook};
 use zeroize::Zeroizing;
@@ -98,10 +99,13 @@ impl SavedRetry {
         if target == *running {
             return Ok(Respec::Keep);
         }
+        // An edited reconnect count applies from this reconnect on, as for RDP.
+        let attempts =
+            (target.connect != running.connect).then(|| ConnectAttempts::from(&target.connect));
         if target.connects_like(running) {
             let recipe = self.running.with_target(target);
             self.follow_up(recipe);
-            return Ok(Respec::Keep);
+            return Ok(attempts.map_or(Respec::Keep, Respec::Attempts));
         }
         let mut recipe = self.running.with_target(target);
         // The tab's chain connector logs into the jump hosts as the user it was opened for; a
@@ -140,6 +144,7 @@ impl SavedRetry {
         Ok(Respec::Replace {
             connect,
             negotiator,
+            attempts,
         })
     }
 
@@ -366,6 +371,26 @@ mod tests {
             stopped(fixture.retry.respec()).as_deref(),
             Some(strings::VNC_RETRY_STOP_ENDPOINT)
         );
+    }
+
+    #[test]
+    fn an_edited_attempt_count_applies_to_the_reconnect_once_and_keeps_the_connection() {
+        let mut fixture = Fixture::new();
+        let mut edited = fixture.desktop.clone();
+        if let ProtocolConfig::Vnc(config) = &mut edited.protocol {
+            config.connect_attempts = Some(7);
+        }
+        fixture.save(&edited);
+
+        let Respec::Attempts(attempts) = fixture.retry.respec() else {
+            panic!("the new count applies without a new connection");
+        };
+        assert_eq!(attempts.attempts(), 7);
+        assert!(
+            matches!(fixture.retry.respec(), Respec::Keep),
+            "applied once"
+        );
+        assert_eq!(fixture.reported.lock().expect("log").len(), 1);
     }
 
     #[test]

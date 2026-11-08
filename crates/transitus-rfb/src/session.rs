@@ -41,6 +41,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
+use transitus_proto::attempts::ConnectAttempts;
 use transitus_proto::timeout::pausable_timeout;
 
 use crate::client::{RfbClient, ServerMessage};
@@ -1005,11 +1006,17 @@ pub type Connect<S> = Arc<dyn Fn() -> BoxFuture<'static, io::Result<S>> + Send +
 pub enum Respec<S> {
     /// The stream opener and negotiator of the attempt before.
     Keep,
-    /// These from this attempt on; view-only and the connect timeout stay.
+    /// These from this attempt on; view-only stays. `attempts`, when given, also applies as
+    /// for [`Respec::Attempts`].
     Replace {
         connect: Connect<S>,
         negotiator: SecurityNegotiator,
+        attempts: Option<ConnectAttempts>,
     },
+    /// The stream opener and negotiator of the attempt before, with these attempts: the
+    /// connect timeout of each try and how many tries a lost connection gets, counting from the
+    /// next failure on.
+    Attempts(ConnectAttempts),
     /// No more attempts: the connection ends with [`LinkState::Closed`] carrying the reason.
     Stop(String),
 }
@@ -1019,6 +1026,7 @@ impl<S> fmt::Debug for Respec<S> {
         match self {
             Self::Keep => f.write_str("Keep"),
             Self::Replace { .. } => f.write_str("Replace"),
+            Self::Attempts(attempts) => f.debug_tuple("Attempts").field(attempts).finish(),
             Self::Stop(reason) => f.debug_tuple("Stop").field(reason).finish(),
         }
     }
@@ -1237,14 +1245,27 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
                     Respec::Replace {
                         connect,
                         negotiator,
+                        attempts,
                     } => {
                         self.connect = connect;
                         self.negotiator = negotiator;
+                        if let Some(attempts) = attempts {
+                            self.take_attempts(&attempts);
+                        }
                     }
+                    Respec::Attempts(attempts) => self.take_attempts(&attempts),
                     Respec::Stop(reason) => return self.closed(Some(reason)),
                 }
             }
         }
+    }
+
+    /// Takes the connect timeout of each try and the reconnect tries of `attempts`.
+    fn take_attempts(&mut self, attempts: &ConnectAttempts) {
+        if let Some(timeout) = attempts.per_attempt() {
+            self.options.connect_timeout = timeout;
+        }
+        self.policy.max_attempts = attempts.reconnect_tries();
     }
 
     /// Sleeps before a reconnect attempt, still honouring commands: input is dropped (nothing
@@ -2396,6 +2417,7 @@ mod tests {
                 Some(connect) => Respec::Replace {
                     connect,
                     negotiator: negotiator(Some(PASSWORD)),
+                    attempts: None,
                 },
                 None => Respec::Keep,
             });
@@ -2432,6 +2454,35 @@ mod tests {
         connected(&mut connection).await;
         assert_eq!(*asked.lock().unwrap(), [1, 2]);
         assert_eq!(count.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn attempts_from_the_hook_bound_the_reconnect_tries_from_the_next_failure_on() {
+        let attempts = ConnectAttempts::limited(1, Duration::from_secs(30));
+        let (mut connection, mut accepted, count, asked) =
+            spawn_respecting(move |_| Respec::Attempts(attempts));
+        let server = Server::accept(accepted.recv().await.unwrap(), 1, 8, 8).await;
+        connected(&mut connection).await;
+
+        drop(server);
+        drop(accepted.recv().await.unwrap());
+        let closed = until(&mut connection.events, |e| {
+            matches!(e, SessionEvent::Link(LinkState::Closed { .. }))
+        })
+        .await;
+        let SessionEvent::Link(LinkState::Closed { error: Some(error) }) = closed else {
+            panic!("closed with a reason");
+        };
+        assert!(
+            error.contains("gave up after 1 reconnect attempts"),
+            "{error}"
+        );
+        assert_eq!(*asked.lock().unwrap(), [1]);
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            2,
+            "the policy of 3 was cut to 1"
+        );
     }
 
     #[tokio::test(start_paused = true)]

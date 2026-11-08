@@ -545,7 +545,7 @@ async fn rdp_e2e_wrong_nla_credentials_are_refused_without_retrying() {
         RdpSecurity::Nla,
         Dialer::tcp(bad.host.clone(), bad.nla_port),
         Prompter::new(TrustDecision::AcceptOnce),
-        ConnectAttempts::new(RDP_CONNECT_TIMEOUT, 5),
+        ConnectAttempts::limited(5, RDP_CONNECT_TIMEOUT),
     );
     let events = drain(&mut s.events).await;
     let states: Vec<_> = events.iter().filter_map(state).collect();
@@ -637,7 +637,7 @@ async fn connected(events: &mut mpsc::Receiver<RdpEvent>) {
 async fn rdp_e2e_a_killed_link_reconnects_with_backoff_up_to_the_limit() {
     let env = env();
     let link = Link::start((env.host.clone(), env.tls_port)).await;
-    let policy = ConnectAttempts::new(RDP_CONNECT_TIMEOUT, 3);
+    let policy = ConnectAttempts::limited(3, RDP_CONNECT_TIMEOUT);
     let prompter = Prompter::new(TrustDecision::AcceptOnce);
     let mut s = start(
         &env,

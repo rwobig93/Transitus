@@ -13,45 +13,13 @@ use std::time::Duration;
 use ironrdp_connector::ClientConnector;
 use ironrdp_pdu::rdp::session_info::ServerAutoReconnect;
 use ironrdp_session::ActiveStageOutput;
-use transitus_core::model::{ConnectAttemptsSettings, RdpSecurity};
+use transitus_core::model::RdpSecurity;
+use transitus_proto::attempts::ConnectAttempts;
 use transitus_proto::lifecycle::ReconnectPolicy;
 
 use crate::error::RdpError;
+use crate::session::RDP_CONNECT_TIMEOUT;
 use crate::stream::Dialer;
-
-/// How a connect is attempted: each attempt gets `timeout`; a first connect that fails on the
-/// network waits `pause` and tries again, `attempts` times in all. After a lost connection
-/// `attempts` also bounds the reconnect tries, each with `timeout`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ConnectAttempts {
-    pub timeout: Duration,
-    /// Total attempts. 0 makes the single first connect and never reconnects (the settings
-    /// always give at least 1).
-    pub attempts: u32,
-    /// The wait between a first-connect attempt failing and the next starting.
-    pub pause: Duration,
-}
-
-impl ConnectAttempts {
-    pub fn new(timeout: Duration, attempts: u32) -> Self {
-        Self {
-            timeout,
-            attempts,
-            pause: ConnectAttemptsSettings::PAUSE,
-        }
-    }
-
-    /// One first-connect attempt and no reconnect.
-    pub fn off(timeout: Duration) -> Self {
-        Self::new(timeout, 0)
-    }
-}
-
-impl From<&ConnectAttemptsSettings> for ConnectAttempts {
-    fn from(settings: &ConnectAttemptsSettings) -> Self {
-        Self::new(settings.per_attempt(), settings.max_attempts())
-    }
-}
 
 /// Where the next automatic reconnect goes. The credentials, the channels, the display and the
 /// certificate trust stay the session's; the certificate is checked on the new endpoint as on
@@ -146,7 +114,7 @@ pub struct Reconnector {
 impl Reconnector {
     pub fn new(connect: ConnectAttempts) -> Self {
         Self {
-            policy: Self::policy(connect.attempts),
+            policy: Self::policy(&connect),
             connect,
             attempt: 0,
             connects: 1,
@@ -155,8 +123,9 @@ impl Reconnector {
         }
     }
 
-    /// The policy for a session that retries `max_attempts` times (0 turns it off).
-    pub fn policy(max_attempts: u32) -> ReconnectPolicy {
+    /// The policy for a session that reconnects as often as `connect` allows.
+    fn policy(connect: &ConnectAttempts) -> ReconnectPolicy {
+        let max_attempts = connect.reconnect_tries();
         ReconnectPolicy {
             enabled: max_attempts > 0,
             max_attempts,
@@ -171,17 +140,17 @@ impl Reconnector {
 
     /// The bound on one attempt.
     pub fn timeout(&self) -> Duration {
-        self.connect.timeout
+        self.connect.per_attempt().unwrap_or(RDP_CONNECT_TIMEOUT)
     }
 
     /// The total first-connect attempts.
     pub fn connect_attempts(&self) -> u32 {
-        self.connect.attempts.max(1)
+        self.connect.attempts()
     }
 
     /// Replaces the attempts and keeps the count of attempts made.
     pub fn set_connect(&mut self, connect: ConnectAttempts) {
-        self.policy = Self::policy(connect.attempts);
+        self.policy = Self::policy(&connect);
         self.connect = connect;
     }
 
@@ -216,7 +185,7 @@ impl Reconnector {
         Next::Again {
             attempt: self.connects,
             of: self.connect_attempts(),
-            delay: self.connect.pause,
+            delay: self.connect.pause(),
         }
     }
 
@@ -240,12 +209,14 @@ impl Reconnector {
 
 #[cfg(test)]
 mod tests {
+    use transitus_core::model::ConnectAttemptsSettings;
+
     use super::*;
 
     const TIMEOUT: Duration = Duration::from_secs(30);
 
     fn attempts(count: u32) -> Reconnector {
-        Reconnector::new(ConnectAttempts::new(TIMEOUT, count))
+        Reconnector::new(ConnectAttempts::limited(count, TIMEOUT))
     }
 
     fn lost() -> RdpError {
@@ -470,7 +441,7 @@ mod tests {
         ));
 
         let shorter = Duration::from_secs(7);
-        r.set_connect(ConnectAttempts::new(shorter, 2));
+        r.set_connect(ConnectAttempts::limited(2, shorter));
         assert_eq!(r.max_attempts(), 2);
         assert_eq!(r.timeout(), shorter);
         assert!(matches!(

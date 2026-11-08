@@ -70,6 +70,7 @@ use transitus_core::model::RdpSecurity;
 use transitus_display::{
     CursorImage, DesktopSurfaces, DisplayRequest, Rect, RemoteInputEvent, TARGET_FRAME_RATE,
 };
+use transitus_proto::attempts::ConnectAttempts;
 use transitus_proto::transport::{ErrorKind, TransportState};
 
 use crate::channels::webauthn::{self, OperationKind, WebAuthnHub, WebAuthnOutput};
@@ -84,9 +85,7 @@ use crate::kdc::KdcClient;
 use crate::multimonitor::{self, MultiMonitor};
 use crate::negotiation;
 use crate::pins::Fingerprint;
-use crate::reconnect::{
-    ConnectAttempts, Next, Reconnector, Refreshed, ResumeCookie, RetryRefresh, RetryTarget,
-};
+use crate::reconnect::{Next, Reconnector, Refreshed, ResumeCookie, RetryRefresh, RetryTarget};
 use crate::redirect::{RedirectChain, RedirectHop};
 use crate::stream::{Dialer, RdpStream};
 use crate::tls::{
@@ -1766,7 +1765,10 @@ mod tests {
             gateway_trust: None,
             prompter,
             prompt_timeout,
-            reconnector: Reconnector::new(ConnectAttempts::new(RDP_CONNECT_TIMEOUT, max_attempts)),
+            reconnector: Reconnector::new(ConnectAttempts::limited(
+                max_attempts,
+                RDP_CONNECT_TIMEOUT,
+            )),
             refresh,
         };
         run_supervised(driver, supervisor).await
@@ -1870,7 +1872,7 @@ mod tests {
             port: 3391,
             security: RdpSecurity::Nla,
             dialer: Dialer::tcp("edited", 3391),
-            connect: ConnectAttempts::new(RDP_CONNECT_TIMEOUT, max_attempts),
+            connect: ConnectAttempts::limited(max_attempts, RDP_CONNECT_TIMEOUT),
         })
     }
 
@@ -2133,8 +2135,11 @@ mod tests {
             vec![timeout * 10; 3],
             Vec::new(),
         );
-        let (events, attempts) =
-            run_supervised(driver, supervisor_with(ConnectAttempts::new(timeout, 3))).await;
+        let (events, attempts) = run_supervised(
+            driver,
+            supervisor_with(ConnectAttempts::limited(3, timeout)),
+        )
+        .await;
 
         assert_eq!(attempts.len(), 3);
         assert_eq!(
@@ -2192,7 +2197,7 @@ mod tests {
         );
         let (events, attempts) = run_closing(
             driver,
-            supervisor_with(ConnectAttempts::new(RDP_CONNECT_TIMEOUT, 5)),
+            supervisor_with(ConnectAttempts::limited(5, RDP_CONNECT_TIMEOUT)),
             Some(ConnectAttemptsSettings::PAUSE / 2),
         )
         .await;
@@ -2213,8 +2218,11 @@ mod tests {
             delays,
             vec![drawn(Ended::Lost(lost()))],
         );
-        let (events, attempts) =
-            run_supervised(driver, supervisor_with(ConnectAttempts::new(timeout, 3))).await;
+        let (events, attempts) = run_supervised(
+            driver,
+            supervisor_with(ConnectAttempts::limited(3, timeout)),
+        )
+        .await;
 
         assert_eq!(attempts.len(), 4, "the first connect and three tries");
         let tries: Vec<(u32, u32)> = events
@@ -2366,7 +2374,7 @@ mod tests {
             gateway_trust: Some(Arc::new(CertificateTrust::pins_only(gateway_pins.clone()))),
             prompter: Arc::new(Prompter(TrustDecision::AcceptAndRemember, asked.clone())),
             prompt_timeout: RDP_PROMPT_TIMEOUT,
-            reconnector: Reconnector::new(ConnectAttempts::new(RDP_CONNECT_TIMEOUT, 5)),
+            reconnector: Reconnector::new(ConnectAttempts::limited(5, RDP_CONNECT_TIMEOUT)),
             refresh: None,
         };
         let driver = FakeDriver::new(
@@ -3047,7 +3055,7 @@ mod tests {
             ))),
             gateway_trust: None,
             prompter: Arc::new(RejectUntrusted),
-            connect: ConnectAttempts::new(RDP_CONNECT_TIMEOUT, 3),
+            connect: ConnectAttempts::limited(3, RDP_CONNECT_TIMEOUT),
             scale_override: None,
         };
         let framebuffer = SharedFramebuffer::new(Framebuffer::new(1, 1).expect("fb"));

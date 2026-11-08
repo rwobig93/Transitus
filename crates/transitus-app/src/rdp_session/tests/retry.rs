@@ -121,7 +121,7 @@ fn a_reconnect_count_edit_on_the_same_endpoint_applies_once_and_the_tab_keeps_it
 
     let target = update(hook.refresh());
 
-    assert_eq!(target.connect.attempts, 7);
+    assert_eq!(target.connect.attempts(), 7);
     assert!(
         matches!(hook.refresh(), Refreshed::Keep),
         "an applied edit is not applied twice"

@@ -81,7 +81,7 @@ pub use gateway::{
 };
 pub use multimonitor::MultiMonitor;
 pub use pins::{FilePinStore, Fingerprint, MemoryPinStore, PinStore};
-pub use reconnect::{ConnectAttempts, Reconnector, Refreshed, RetryRefresh, RetryTarget};
+pub use reconnect::{Reconnector, Refreshed, RetryRefresh, RetryTarget};
 pub use session::{
     ConnectionInfo, InputProbe, RDP_CONNECT_TIMEOUT, RdpEvent, RdpInput, RdpSession, SessionEnv,
 };
@@ -91,6 +91,7 @@ pub use tls::{
     TrustDecision, TrustProblem, TrustPrompter, UntrustedCertificate,
 };
 pub use transitus_core::model::RdpSecurity;
+pub use transitus_proto::attempts::ConnectAttempts;
 
 /// A boxed, `Send` future (the prompt and dial seams).
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

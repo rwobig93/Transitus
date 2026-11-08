@@ -19,6 +19,9 @@ pub struct ConnectAttempts {
     attempts: u32,
     per_attempt: Option<Duration>,
     pause: Duration,
+    /// Whether a connection that was up and got lost is reconnected, with as many tries as
+    /// `attempts`.
+    reconnects: bool,
 }
 
 impl Default for ConnectAttempts {
@@ -34,6 +37,7 @@ impl ConnectAttempts {
             attempts: 1,
             per_attempt: None,
             pause: Duration::ZERO,
+            reconnects: true,
         }
     }
 
@@ -44,7 +48,47 @@ impl ConnectAttempts {
             attempts: attempts.max(1),
             per_attempt,
             pause,
+            reconnects: true,
         }
+    }
+
+    /// `attempts` in total, each limited to `per_attempt`, the fixed pause of the settings
+    /// apart; none at all makes the single first connect and never reconnects ([`Self::off`]).
+    pub fn limited(attempts: u32, per_attempt: Duration) -> Self {
+        let all = Self::new(attempts, Some(per_attempt), ConnectAttemptsSettings::PAUSE);
+        if attempts == 0 {
+            all.without_reconnect()
+        } else {
+            all
+        }
+    }
+
+    /// One first-connect attempt of `per_attempt` and no reconnect after a lost connection.
+    pub fn off(per_attempt: Duration) -> Self {
+        Self::limited(0, per_attempt)
+    }
+
+    /// These attempts for the first connect only: a lost connection is not reconnected.
+    pub fn without_reconnect(self) -> Self {
+        Self {
+            reconnects: false,
+            ..self
+        }
+    }
+
+    /// Whether a lost connection is reconnected.
+    pub fn reconnects(&self) -> bool {
+        self.reconnects
+    }
+
+    /// How many times a lost connection is reconnected before giving up; none when it is not.
+    pub fn reconnect_tries(&self) -> u32 {
+        if self.reconnects { self.attempts } else { 0 }
+    }
+
+    /// The wait between an attempt failing and the next starting.
+    pub fn pause(&self) -> Duration {
+        self.pause
     }
 
     /// The total attempts, the first included.
@@ -267,6 +311,24 @@ mod tests {
 
     fn three() -> ConnectAttempts {
         ConnectAttempts::new(3, Some(PER), PAUSE)
+    }
+
+    #[test]
+    fn an_off_connect_makes_one_attempt_and_never_reconnects_where_a_limited_one_does() {
+        let off = ConnectAttempts::off(PER);
+        assert_eq!((off.attempts(), off.per_attempt()), (1, Some(PER)));
+        assert!(!off.reconnects());
+
+        let limited = ConnectAttempts::limited(4, PER);
+        assert_eq!(
+            (limited.attempts(), limited.pause()),
+            (4, ConnectAttemptsSettings::PAUSE)
+        );
+        assert!(limited.reconnects());
+        assert!(
+            ConnectAttempts::limited(0, PER).eq(&off),
+            "no attempts is off"
+        );
     }
 
     /// An attempt that takes `took` and then fails (`retryable` says whether it may pass),

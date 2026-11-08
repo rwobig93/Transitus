@@ -1990,7 +1990,9 @@ export type VncSecurityPreference =
 	/** RealVNC RA2/RA2ne (128 and 256 bit). */
 	| "Ra2"
 	/** Apple Remote Desktop. */
-	| "Ard";
+	| "Ard"
+	/** UltraVNC MS-Logon II. */
+	| "MsLogonIi";
 
 export interface VncSessionConfig {
 	/** Show the action bar over the remote desktop; absent inherits (shown). */

@@ -1980,6 +1980,7 @@
 ---| "Tight"
 ---| "Ra2" # RealVNC RA2/RA2ne (128 and 256 bit).
 ---| "Ard" # Apple Remote Desktop.
+---| "MsLogonIi" # UltraVNC MS-Logon II.
 
 ---@class VncSessionConfig
 ---@field action_bar? boolean # Show the action bar over the remote desktop; absent inherits (shown).

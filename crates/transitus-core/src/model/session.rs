@@ -1375,6 +1375,8 @@ pub enum VncSecurityPreference {
     Ra2,
     /// Apple Remote Desktop.
     Ard,
+    /// UltraVNC MS-Logon II.
+    MsLogonIi,
 }
 
 /// How the remote desktop is scaled into the tab.
@@ -3145,5 +3147,17 @@ port = 3389
             SshSessionConfig::validate_username("ops\nroot"),
             Err(FtpConfigError::UsernameControl)
         );
+    }
+
+    #[test]
+    fn the_ms_logon_ii_pin_serialises_by_name_and_reads_back() {
+        let overrides = VncDisplayOverrides {
+            security: Some(VncSecurityPreference::MsLogonIi),
+            ..VncDisplayOverrides::default()
+        };
+        let json = serde_json::to_string(&overrides).unwrap();
+        assert_eq!(json, r#"{"security":"MsLogonIi","username":null}"#);
+        let back: VncDisplayOverrides = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, overrides);
     }
 }

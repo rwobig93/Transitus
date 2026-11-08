@@ -1792,6 +1792,7 @@ fn vnc_view<'a>(fields: &FieldView<'_>, form: &VncForm) -> Element<'a, Message> 
                 VncSecurityPreference::VeNCrypt,
                 VncSecurityPreference::Ra2,
                 VncSecurityPreference::Ard,
+                VncSecurityPreference::MsLogonIi,
                 VncSecurityPreference::VncAuth,
                 VncSecurityPreference::Tight,
                 VncSecurityPreference::None,

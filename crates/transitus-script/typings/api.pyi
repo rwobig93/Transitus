@@ -2412,7 +2412,7 @@ class VncProtocolProfile(TypedDict):
 VncScaleMode: TypeAlias = Literal["Fit", "Smart", "Actual"]
 
 # How a VNC session picks its security type: the strongest both sides support, or one pinned type (the connection fails if the server does not offer it).
-VncSecurityPreference: TypeAlias = Literal["Auto", "None", "VncAuth", "VeNCrypt", "Tight"] | Literal["Ra2"] | Literal["Ard"]
+VncSecurityPreference: TypeAlias = Literal["Auto", "None", "VncAuth", "VeNCrypt", "Tight"] | Literal["Ra2"] | Literal["Ard"] | Literal["MsLogonIi"]
 
 class VncSessionConfig(TypedDict):
 	action_bar: NotRequired[bool | None]

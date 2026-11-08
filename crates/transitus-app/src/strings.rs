@@ -5138,6 +5138,7 @@ pub fn vnc_security_label(
         P::Tight => "Tight",
         P::Ra2 => "RealVNC RA2",
         P::Ard => "Apple Remote Desktop",
+        P::MsLogonIi => "UltraVNC MS-Logon II",
     }
 }
 

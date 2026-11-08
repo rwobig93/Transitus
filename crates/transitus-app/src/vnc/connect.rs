@@ -22,9 +22,9 @@ use transitus_proto::attempts::AttemptSummary;
 use transitus_rfb::RfbError;
 use transitus_rfb::security::BoxFuture;
 use transitus_rfb::security::{
-    ArdSecurity, Credentials, IdentityPrompter, NoneSecurity, PinStore, Ra2Security, Ra2Variant,
-    SecurityNegotiator, SecurityRegistry, ServerTrust, TightSecurity, VENCRYPT_ID,
-    VencryptSecurity, VncAuthSecurity,
+    ArdSecurity, Credentials, IdentityPrompter, MsLogonIiSecurity, NoneSecurity, PinStore,
+    Ra2Security, Ra2Variant, SecurityNegotiator, SecurityRegistry, ServerTrust, TightSecurity,
+    VENCRYPT_ID, VencryptSecurity, VncAuthSecurity,
 };
 use transitus_rfb::session::{
     Connect, ConnectionTask, DrawOp, FramebufferSink, ReconnectPolicy, RfbConnection, SessionEvent,
@@ -107,6 +107,9 @@ impl SecurityChoice<'_> {
             }
             VncSecurityPreference::Ard => {
                 registry.register(Arc::new(ArdSecurity));
+            }
+            VncSecurityPreference::MsLogonIi => {
+                registry.register(Arc::new(MsLogonIiSecurity));
             }
         }
         registry
@@ -1036,6 +1039,18 @@ mod tests {
             user_name: true,
             cleartext_allowed_by: allowed_by,
         }
+    }
+
+    #[test]
+    fn a_pinned_ms_logon_ii_registers_only_that_type() {
+        use transitus_rfb::security::MS_LOGON_II_ID;
+        let settings = VncDisplaySettings {
+            security: VncSecurityPreference::MsLogonIi,
+            ..VncDisplaySettings::default()
+        };
+        let registry = SecurityChoice(&settings).registry();
+        assert!(registry.contains(MS_LOGON_II_ID));
+        assert_eq!((0..=u8::MAX).filter(|id| registry.contains(*id)).count(), 1);
     }
 
     #[test]

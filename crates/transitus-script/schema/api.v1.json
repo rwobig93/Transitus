@@ -7997,6 +7997,11 @@
           "const": "Ard",
           "description": "Apple Remote Desktop.",
           "type": "string"
+        },
+        {
+          "const": "MsLogonIi",
+          "description": "UltraVNC MS-Logon II.",
+          "type": "string"
         }
       ]
     },

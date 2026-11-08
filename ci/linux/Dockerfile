@@ -14,10 +14,10 @@ FROM ${BASE_IMAGE}
 # Rust channel. Kept as a literal default (not read from /rust-toolchain.toml) because the
 # documented build context is ci/linux (see build-image.md), so the repo-root file is not
 # reachable here. Must be bumped in lockstep with /rust-toolchain.toml.
-ARG RUST_VERSION=1.98.1
+ARG RUST_VERSION=1.99.1
 
 # Pinned cargo-tool versions. Bump here, not inline below.
-ARG NEXTEST_VERSION=0.9.146
+ARG NEXTEST_VERSION=0.9.151
 ARG CARGO_DENY_VERSION=0.20.2
 ARG CARGO_AUDIT_VERSION=0.22.2
 ARG GIT_CLIFF_VERSION=2.14.2
@@ -32,7 +32,7 @@ ARG APPIMAGETOOL_TAG=1.9.1
 
 # Checksums, one ARG per pinned download, so a version bump and its checksum change together
 # in a single diff. Sources recorded in ci/linux/build-image.md.
-ARG NEXTEST_SHA256=b64617e8640624e8f9ba99819e37d7971154e97836d7ae4774fed4715501a6aa
+ARG NEXTEST_SHA256=6b284d6fde9670dfb6ee10ea9d9abbc85f95643d3f592472d420d82e257b3a6c
 ARG CARGO_DENY_SHA256=9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
 ARG CARGO_AUDIT_SHA256=7fb9497f8594b389e5fce5ef9b92db08432996895b2e0c5a0167a69ed445c428
 ARG GIT_CLIFF_SHA512=95b0c55ab3e351ca7c0285fbbde8f1e8c42906466a173e6884f5c7ca814523bda44cbd4ab26b0aa28cace4c02c5ee6b553e9742bd9d7df47a73b9ef58ea429a9
@@ -177,8 +177,8 @@ WORKDIR /work
 # prebuilt-binary pattern as nextest/cargo-deny/cargo-audit/git-cliff/cargo-cyclonedx above:
 # a musl static build, not `cargo install --locked`, to avoid a from-source compile on every
 # image rebuild. Version and checksum recorded in ci/linux/build-image.md's re-pin procedure.
-ARG CARGO_ABOUT_VERSION=0.9.2
-ARG CARGO_ABOUT_SHA256=9099a59e820c38a68b9d65f300662a567d56562f9a10f6aa4c7e86c17c2566af
+ARG CARGO_ABOUT_VERSION=0.9.3
+ARG CARGO_ABOUT_SHA256=3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
 
 RUN set -eux; \
     curl -fL -o /tmp/cargo-about.tar.gz \
@@ -197,14 +197,14 @@ RUN set -eux; \
 #   on 2026-09-28 from the downloaded asset after verifying its upstream .minisig with the
 #   minisign author's published key RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3
 #   (https://jedisct1.github.io/minisign/).
-# - glab 1.119.0 (latest release, 2026-09-22): sha256 taken from the release's own
-#   checksums.txt (https://gitlab.com/gitlab-org/cli/-/releases/v1.119.0) and matched
-#   against the downloaded asset on 2026-09-28. `release-cli` is deprecated in favour of
+# - glab 1.128.0 (latest release, 2026-11-03): sha256 taken from the release's own
+#   checksums.txt (https://gitlab.com/gitlab-org/cli/-/releases/v1.128.0) and matched
+#   against the downloaded asset on 2026-11-07. `release-cli` is deprecated in favour of
 #   `glab release create` (https://docs.gitlab.com/cli/release/create/).
 ARG MINISIGN_VERSION=0.12
 ARG MINISIGN_SHA256=9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73
-ARG GLAB_VERSION=1.119.0
-ARG GLAB_SHA256=4d83375d202ffa634eaf627fd9272b610fa599f20f5b711f55d770583eca2b84
+ARG GLAB_VERSION=1.128.0
+ARG GLAB_SHA256=bc024819e7598b19429a199cd87f640d98b2b67416d8ad796f19e4260b57a7c7
 
 RUN set -eux; \
     curl -fL -o /tmp/minisign.tar.gz \

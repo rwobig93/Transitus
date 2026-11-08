@@ -173,7 +173,7 @@ impl InputQueue {
         };
         let fits = channel
             .queued
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |queued| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |queued| {
                 (queued + bytes.len() <= self.0.capacity).then_some(queued + bytes.len())
             })
             .is_ok();

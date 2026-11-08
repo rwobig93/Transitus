@@ -421,7 +421,7 @@ impl ScriptSettings {
             let entry: ScriptEntry = toml::Value::Table(table)
                 .try_into()
                 .map_err(|err: toml::de::Error| at(err.message().to_owned()))?;
-            entry.check().map_err(&at)?;
+            entry.check().map_err(at)?;
             if entries.insert(id.clone(), entry).is_some() {
                 return Err(at(format!("`{id}` is listed more than once")));
             }

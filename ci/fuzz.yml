@@ -87,7 +87,7 @@ fuzz:scheduled:
   variables:
     # Dated nightly, bumped by hand (`rustup toolchain install <name> --profile minimal` must
     # succeed); available dates: https://static.rust-lang.org/dist/
-    FUZZ_TOOLCHAIN: nightly-2026-09-25
+    FUZZ_TOOLCHAIN: nightly-2026-11-05
     # crates.io latest 0.13.2 as of 2026-09-28 (confirmed).
     CARGO_FUZZ_VERSION: "0.13.2"
     FUZZ_SECONDS: "120"

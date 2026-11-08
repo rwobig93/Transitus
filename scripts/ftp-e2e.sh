@@ -23,7 +23,7 @@
 #                                 the `ftp-interop` CI job runs)
 #
 # Environment (Docker form):
-#   FTP_E2E_IMAGE   container image, default public.ecr.aws/docker/library/rust:1.98.1-bookworm
+#   FTP_E2E_IMAGE   container image, default public.ecr.aws/docker/library/rust:1.99.1-bookworm
 #   FTP_E2E_TARGET  named Docker volume for cargo's target dir, default transitus-ftp-target
 set -euo pipefail
 
@@ -55,7 +55,7 @@ run_in_docker() {
         -v "${repo_root}:/src:ro" \
         -v "${FTP_E2E_TARGET:-transitus-ftp-target}:/target" \
         -e CARGO_TARGET_DIR=/target -e SRC=/src \
-        -w /src "${FTP_E2E_IMAGE:-public.ecr.aws/docker/library/rust:1.98.1-bookworm}" \
+        -w /src "${FTP_E2E_IMAGE:-public.ecr.aws/docker/library/rust:1.99.1-bookworm}" \
         bash /src/scripts/ftp-e2e.sh --inside
 }
 

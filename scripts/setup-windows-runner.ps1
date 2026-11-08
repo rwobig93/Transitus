@@ -30,8 +30,8 @@ cargo-about version to install; `cargo xtask package` runs `cargo about generate
 third-party notices. Kept in sync by hand with CARGO_ABOUT_VERSION in ci/linux/Dockerfile.
 
 .PARAMETER CargoAboutSha256
-sha256 of the pinned cargo-about x86_64-pc-windows-msvc.tar.gz release asset, self-computed
-from the exact asset downloaded on 2026-10-05 (it matches the digest GitHub lists for the
+sha256 of the pinned cargo-about x86_64-pc-windows-msvc.tar.gz release asset, taken from the
+release's published .sha256 file on 2026-11-07 (it matches the digest GitHub lists for the
 asset); re-verify against the release page if you bump CargoAboutVersion.
 
 .PARAMETER WixVersion
@@ -80,11 +80,11 @@ param(
 
 	[Parameter(Mandatory = $false)]
 	[ValidateNotNullOrEmpty()]
-	[string]$CargoAboutVersion = "0.9.2",
+	[string]$CargoAboutVersion = "0.9.3",
 
 	[Parameter(Mandatory = $false)]
 	[ValidateNotNullOrEmpty()]
-	[string]$CargoAboutSha256 = "1c03e5890238562497c2d89a3b75b02560af349c1fc3e713d3284f532a5cd748",
+	[string]$CargoAboutSha256 = "9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02",
 
 	[Parameter(Mandatory = $false)]
 	[ValidateNotNullOrEmpty()]

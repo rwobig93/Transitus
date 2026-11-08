@@ -12,14 +12,14 @@
 #
 # Usage: scripts/rdp-smartcard-e2e.sh
 #   RDP_E2E_IMAGE                  xrdp image tag to build and run (default transitus-rdp-xrdp:local)
-#   TRANSITUS_LINUX_IMAGE          client image (default public.ecr.aws/docker/library/rust:1.98.1-bookworm, the CI toolchain)
+#   TRANSITUS_LINUX_IMAGE          client image (default public.ecr.aws/docker/library/rust:1.99.1-bookworm, the CI toolchain)
 #   TRANSITUS_LINUX_TARGET_VOLUME  named volume holding target/ (default transitus-linux-target-<hash>, one per checkout
 #                                  path as in scripts/linux-check.sh); "<name>-cargo" caches downloaded crates, by default
 #                                  the shared transitus-linux-target-cargo
 set -euo pipefail
 
 image="${RDP_E2E_IMAGE:-transitus-rdp-xrdp:local}"
-client_image="${TRANSITUS_LINUX_IMAGE:-public.ecr.aws/docker/library/rust:1.98.1-bookworm}"
+client_image="${TRANSITUS_LINUX_IMAGE:-public.ecr.aws/docker/library/rust:1.99.1-bookworm}"
 container="transitus-rdp-scard-e2e-$$"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source_dir="$(cd "${repo_root}" && (pwd -W 2>/dev/null || pwd))"

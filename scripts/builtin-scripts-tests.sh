@@ -14,7 +14,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=scripts/python-pins.sh
 source scripts/python-pins.sh
-RUFF_VERSION="0.17.1"
+RUFF_VERSION="0.17.4"
 
 typecheck=0
 lint=0

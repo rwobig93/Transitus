@@ -6,7 +6,7 @@ Transitus is a Cargo workspace. Everything repeatable - formatting, lint, tests,
 
 ## Quickstart: build and run
 
-Prerequisites: Git, and the toolchain below for your system. Rust itself comes from [`rust-toolchain.toml`](../../rust-toolchain.toml), which pins channel `1.98.1` with `clippy` and `rustfmt`; `rustup` installs it on the first `cargo` call. The workspace uses edition 2024
+Prerequisites: Git, and the toolchain below for your system. Rust itself comes from [`rust-toolchain.toml`](../../rust-toolchain.toml), which pins channel `1.99.1` with `clippy` and `rustfmt`; `rustup` installs it on the first `cargo` call. The workspace uses edition 2024
 
 1. Clone the repository and open its folder
 2. Build everything

@@ -13,7 +13,7 @@
 #                                  toolchain on PATH (this is what the first form runs)
 #
 # Environment (Docker form):
-#   SFTP_E2E_IMAGE   container image, default public.ecr.aws/docker/library/rust:1.98.1-bookworm
+#   SFTP_E2E_IMAGE   container image, default public.ecr.aws/docker/library/rust:1.99.1-bookworm
 #   SFTP_E2E_TARGET  named Docker volume for cargo's target dir, default transitus-sftp-target
 set -euo pipefail
 
@@ -34,7 +34,7 @@ run_in_docker() {
         -v "${repo_root}:/src:ro" \
         -v "${SFTP_E2E_TARGET:-transitus-sftp-target}:/target" \
         -e CARGO_TARGET_DIR=/target -e SRC=/src \
-        -w /src "${SFTP_E2E_IMAGE:-public.ecr.aws/docker/library/rust:1.98.1-bookworm}" \
+        -w /src "${SFTP_E2E_IMAGE:-public.ecr.aws/docker/library/rust:1.99.1-bookworm}" \
         bash /src/scripts/sftp-e2e.sh --inside
 }
 

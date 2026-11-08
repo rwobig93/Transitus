@@ -98,6 +98,28 @@ pub struct ProtocolDefaultsStore {
 }
 
 impl ProtocolDefaultsStore {
+    fn open(data_root: &Path) -> io::Result<Self> {
+        Ok(Self {
+            store: SingletonStore::open(
+                &data_root.join("profiles").join("protocol"),
+                FILE_NAME,
+                MAX_BACKUPS,
+            )?,
+        })
+    }
+
+    /// The default of every protocol under `data_root`, from one read of the file; none when it
+    /// cannot be read.
+    pub(crate) fn read_all(data_root: &Path) -> ProtocolDefaults {
+        match Self::open(data_root) {
+            Ok(store) => store.read(),
+            Err(err) => {
+                tracing::warn!(error = %err, "the protocol default profiles could not be read");
+                ProtocolDefaults::default()
+            }
+        }
+    }
+
     fn read(&self) -> ProtocolDefaults {
         // Read each time: another handle or process may have changed it since this one opened.
         match self.store.load() {
@@ -113,13 +135,7 @@ impl ProtocolDefaultsStore {
 
 impl<P: ProtocolKind> DefaultFor<P> for ProtocolDefaultsStore {
     fn open_for(data_root: &Path) -> io::Result<Self> {
-        Ok(Self {
-            store: SingletonStore::open(
-                &data_root.join("profiles").join("protocol"),
-                FILE_NAME,
-                MAX_BACKUPS,
-            )?,
-        })
+        Self::open(data_root)
     }
 
     fn get(&self) -> Option<ProtocolProfileId> {

@@ -19,18 +19,15 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use transitus_core::model::{
-    ColorProfile, ColorProfileId, Folder, FolderId, FtpProtocolProfile, HighlightProfile,
-    HighlightProfileId, InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, ProfileProtocol,
-    ProtocolProfileId, ProxyChoice, ProxyRef, RdpProtocolProfile, ScpProtocolProfile,
-    SerialProtocolProfile, Session, SessionId, SftpProtocolProfile, SshConfigProfile,
-    SshConfigProfileId, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
+    ColorProfile, ColorProfileId, Folder, FolderId, HighlightProfile, HighlightProfileId,
+    InlineAlgorithms, KeepaliveProfile, KeepaliveProfileId, ProfileProtocol, ProtocolProfileId,
+    ProxyChoice, ProxyRef, Session, SessionId, SshConfigProfile, SshConfigProfileId,
 };
-use transitus_core::profiles::protocol::ProtocolKind as ProfileKindOf;
 use transitus_core::profiles::{
     ConnectChange, ConnectLoop, PolicyBaseline, ProtocolProfileSet, SessionSnapshot,
     check_connect_through_in,
 };
-use transitus_core::settings::LockedSessionField;
+use transitus_core::settings::{LockedSessionField, ProvidedProfiles};
 use transitus_core::storage::{LoadError, StoreError, TypedStore};
 use transitus_ssh::profile::AlgorithmProfile;
 
@@ -121,6 +118,45 @@ pub trait References {
 pub struct ProtocolProfileInfo {
     pub protocol: ProfileProtocol,
     pub profile: ProfileInfo<ProtocolProfileId>,
+}
+
+/// The protocols whose profiles the picker offers, in the order it lists them.
+const PICKER_PROTOCOLS: [ProfileProtocol; 8] = [
+    ProfileProtocol::Ssh,
+    ProfileProtocol::Sftp,
+    ProfileProtocol::Scp,
+    ProfileProtocol::Telnet,
+    ProfileProtocol::Serial,
+    ProfileProtocol::Rdp,
+    ProfileProtocol::Vnc,
+    ProfileProtocol::Ftp,
+];
+
+impl ProtocolProfileInfo {
+    /// The picker's entries for the profiles in `set`, `provided` being the admin policy's: by
+    /// protocol, then by name ignoring case, as each protocol's profile store lists them.
+    fn all_in(set: &ProtocolProfileSet, provided: &ProvidedProfiles) -> Vec<Self> {
+        let mut infos = Vec::new();
+        for protocol in PICKER_PROTOCOLS {
+            let mut profiles: Vec<ProfileInfo<ProtocolProfileId>> = set
+                .profiles_of(protocol)
+                .map(|profile| ProfileInfo {
+                    id: profile.id(),
+                    name: profile.name().to_owned(),
+                    builtin: profile.id() == protocol.builtin_id(),
+                    managed: provided.contains(profile.id()),
+                })
+                .collect();
+            // The id only orders equal names the same way on every read.
+            profiles.sort_by_cached_key(|info| (info.name.to_lowercase(), info.id.0));
+            infos.extend(
+                profiles
+                    .into_iter()
+                    .map(|profile| Self { protocol, profile }),
+            );
+        }
+        infos
+    }
 }
 
 /// Everything the dialog's pickers offer, read once when the dialog opens.
@@ -303,33 +339,19 @@ impl EditorStore {
         ))
     }
 
-    /// The readable protocol profiles of every protocol.
-    fn protocol_profile_infos(&self) -> io::Result<Vec<ProtocolProfileInfo>> {
-        let mut infos = Vec::new();
-        self.collect_protocol_profiles::<SshProtocolProfile>(&mut infos)?;
-        self.collect_protocol_profiles::<SftpProtocolProfile>(&mut infos)?;
-        self.collect_protocol_profiles::<ScpProtocolProfile>(&mut infos)?;
-        self.collect_protocol_profiles::<TelnetProtocolProfile>(&mut infos)?;
-        self.collect_protocol_profiles::<SerialProtocolProfile>(&mut infos)?;
-        self.collect_protocol_profiles::<RdpProtocolProfile>(&mut infos)?;
-        self.collect_protocol_profiles::<VncProtocolProfile>(&mut infos)?;
-        self.collect_protocol_profiles::<FtpProtocolProfile>(&mut infos)?;
-        Ok(infos)
-    }
-
-    fn collect_protocol_profiles<P: ProfileKindOf>(
+    /// The protocol profile picker's entries and the profiles a session inherits from, from one
+    /// read of the protocol profile files, with the profiles the admin policy `provided`.
+    fn protocol_profiles(
         &self,
-        infos: &mut Vec<ProtocolProfileInfo>,
-    ) -> io::Result<()> {
-        infos.extend(
-            self.profile_infos::<P>()?
-                .into_iter()
-                .map(|profile| ProtocolProfileInfo {
-                    protocol: P::PROTOCOL,
-                    profile,
-                }),
+        provided: &ProvidedProfiles,
+    ) -> (Vec<ProtocolProfileInfo>, ParentProfiles) {
+        let set = ProtocolProfileSet::load_providing(
+            &self.data_root,
+            &PolicyBaseline::default(),
+            provided,
         );
-        Ok(())
+        let infos = ProtocolProfileInfo::all_in(&set, provided);
+        (infos, ParentProfiles::new(set))
     }
 
     /// Reads what the pickers offer and, when `edit` names a session, that session. A file that
@@ -383,10 +405,8 @@ impl EditorStore {
         }
         ssh_profiles.sort_by_cached_key(|info| info.name.to_lowercase());
         times.lap("ssh profiles");
-        let protocol_profiles = self.protocol_profile_infos()?;
-        times.lap("protocol profile list");
-        let parents = self.parent_profiles();
-        times.lap("protocol profile set");
+        let (protocol_profiles, parents) = self.protocol_profiles(&ProvidedProfiles::installed());
+        times.lap("protocol profiles");
         let color_profiles = self.profile_infos::<ColorProfile>()?;
         let highlight_profiles = self.profile_infos::<HighlightProfile>()?;
         let keepalive_profiles = self.profile_infos::<KeepaliveProfile>()?;
@@ -1006,6 +1026,77 @@ mod tests {
             "only the built-ins"
         );
         assert_eq!(context.keepalive_profiles[0].id, keepalive.id);
+    }
+
+    /// What each protocol's profile store lists, with `provided`, in the picker's order.
+    fn listed_by_the_stores(dir: &Path, provided: &ProvidedProfiles) -> Vec<ProtocolProfileInfo> {
+        use transitus_core::model::{
+            FtpProtocolProfile, RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile,
+            SftpProtocolProfile, SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
+        };
+        use transitus_core::profiles::protocol::ProtocolKind as Kind;
+
+        fn of<P: Kind>(dir: &Path, provided: &ProvidedProfiles) -> Vec<ProtocolProfileInfo> {
+            ProfileStore::<P>::open(dir)
+                .expect("open")
+                .with_provided(provided)
+                .list()
+                .expect("list")
+                .into_iter()
+                .map(|entry| ProtocolProfileInfo {
+                    protocol: P::PROTOCOL,
+                    profile: ProfileInfo {
+                        id: entry.id,
+                        name: entry.name,
+                        builtin: entry.builtin,
+                        managed: entry.managed,
+                    },
+                })
+                .collect()
+        }
+        [
+            of::<SshProtocolProfile>(dir, provided),
+            of::<SftpProtocolProfile>(dir, provided),
+            of::<ScpProtocolProfile>(dir, provided),
+            of::<TelnetProtocolProfile>(dir, provided),
+            of::<SerialProtocolProfile>(dir, provided),
+            of::<RdpProtocolProfile>(dir, provided),
+            of::<VncProtocolProfile>(dir, provided),
+            of::<FtpProtocolProfile>(dir, provided),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn the_protocol_profile_picker_lists_what_each_profile_store_lists() {
+        use transitus_core::model::{RdpProtocolProfile, SshProtocolProfile};
+        use transitus_core::settings::ProvidedProfile;
+
+        let (dir, store) = store_with(&[], &[]);
+        let ssh = ProfileStore::<SshProtocolProfile>::open(dir.path()).expect("open");
+        for name in ["lab", "Core", "edge"] {
+            ssh.save(&SshProtocolProfile::blank(name.to_owned()))
+                .expect("save");
+        }
+        ProfileStore::<RdpProtocolProfile>::open(dir.path())
+            .expect("open")
+            .save(&RdpProtocolProfile::blank("Desk".to_owned()))
+            .expect("save");
+        let (managed, _) = ProvidedProfile::from_text(
+            "{ protocol = \"ssh\", id = \"0b9c1f9e-5a4d-4e43-9b0e-2f7c1d6a9e01\", name = \"Managed\" }",
+        )
+        .expect("parses");
+        let mut provided = ProvidedProfiles::default();
+        provided.admit(managed).expect("admitted");
+
+        let (infos, parents) = store.protocol_profiles(&provided);
+
+        assert_eq!(infos, listed_by_the_stores(dir.path(), &provided));
+        assert_eq!(infos.len(), 8 + 3 + 1 + 1, "built-ins, stored and provided");
+        assert!(infos.iter().any(|info| info.profile.managed));
+        for info in &infos {
+            assert!(parents.set().profile(info.profile.id).is_some());
+        }
     }
 
     #[test]

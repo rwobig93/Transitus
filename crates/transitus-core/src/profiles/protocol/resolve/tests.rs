@@ -1999,3 +1999,55 @@ fn a_tag_credential_applies_to_every_protocol_that_signs_in() {
         );
     }
 }
+
+#[test]
+fn a_stored_file_using_a_built_in_id_does_not_replace_the_built_in() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let builtin = SshProtocolProfile::builtin_profile();
+    let impostor = SshProtocolProfile {
+        id: builtin.id,
+        ..SshProtocolProfile::empty("Impostor".to_owned())
+    };
+    TypedStore::<SshProtocolProfile>::open(dir.path(), crate::profiles::MAX_BACKUPS)
+        .expect("open")
+        .save(&impostor)
+        .expect("save");
+
+    let set = ProtocolProfileSet::load(dir.path(), &PolicyBaseline::default());
+
+    assert_eq!(
+        set.profile(builtin.id).map(ProfileLayer::name),
+        Some(builtin.name.as_str())
+    );
+}
+
+#[test]
+fn the_profiles_of_a_protocol_are_its_built_in_stored_and_provided_ones() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let stored = save_profile(dir.path(), Ssh, "Lab", &Layer::default());
+    let _other = save_profile(dir.path(), Rdp, "Desk", &Layer::default());
+    let (provided, managed) = provided_ssh();
+
+    let set = ProtocolProfileSet::load_providing(dir.path(), &PolicyBaseline::default(), &provided);
+
+    let mut ssh: Vec<ProtocolProfileId> = set.profiles_of(Ssh).map(ProfileLayer::id).collect();
+    ssh.sort_by_key(|id| id.0);
+    let mut expected = vec![Ssh.builtin_id(), stored, managed];
+    expected.sort_by_key(|id| id.0);
+    assert_eq!(ssh, expected);
+}
+
+#[test]
+fn every_protocol_default_comes_from_one_read_of_the_defaults_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ssh = save_profile(dir.path(), Ssh, "Lab", &Layer::default());
+    let rdp = save_profile(dir.path(), Rdp, "Desk", &Layer::default());
+    save_default(dir.path(), Ssh, Some(ssh));
+    save_default(dir.path(), Rdp, Some(rdp));
+
+    let set = ProtocolProfileSet::load(dir.path(), &PolicyBaseline::default());
+
+    assert_eq!(set.default_id(Ssh), Some(ssh));
+    assert_eq!(set.default_id(Rdp), Some(rdp));
+    assert_eq!(set.default_id(Telnet), None);
+}

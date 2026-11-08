@@ -28,7 +28,6 @@ use crate::model::{
     TerminalGroupSettings, TerminalOverrides, TerminalSources, VncOverrides, VncProtocolProfile,
     VncSettings, VncSources,
 };
-use crate::profiles::defaults::DefaultFor;
 use crate::profiles::protocol::{
     ProtocolDefaults, ProtocolDefaultsStore, ProtocolKind, TagCandidate, TagCredentialPick,
     TagCredentials, TagMatcher, TagPick,
@@ -430,7 +429,8 @@ macro_rules! protocol_layers {
             profiles: &mut HashMap<ProtocolProfileId, ProfileLayer>,
             defaults: &mut ProtocolDefaults,
         ) {
-            $(load_kind::<$kind>(data_root, profiles, defaults);)*
+            $(load_kind::<$kind>(data_root, profiles);)*
+            *defaults = ProtocolDefaultsStore::read_all(data_root);
         }
 
         /// A profile of `protocol` named `name` that sets what `layer` sets in its groups.
@@ -511,13 +511,11 @@ protocol_layers! {
     LocalShellProtocolProfile, LocalShell { terminal, tab_title }
 }
 
-/// Reads every stored profile of kind `P` and its default pointer. Problems are
-/// logged and leave out what could not be read.
-fn load_kind<P>(
-    data_root: &Path,
-    profiles: &mut HashMap<ProtocolProfileId, ProfileLayer>,
-    defaults: &mut ProtocolDefaults,
-) where
+/// Reads every stored profile of kind `P`. Problems are logged and leave out what could not be
+/// read. A built-in profile wins over a stored file that uses its id, as in
+/// [`ProfileStore::load`](crate::profiles::ProfileStore::load).
+fn load_kind<P>(data_root: &Path, profiles: &mut HashMap<ProtocolProfileId, ProfileLayer>)
+where
     P: ProtocolKind,
     for<'p> ProfileLayer: From<&'p P>,
 {
@@ -528,6 +526,12 @@ fn load_kind<P>(
                 Vec::new()
             });
             for id in ids {
+                if ProfileProtocol::of_builtin(id).is_some() {
+                    tracing::warn!(
+                        "a stored protocol profile file uses a built-in profile's id and is ignored"
+                    );
+                    continue;
+                }
                 match store.load(id) {
                     Ok(loaded) => {
                         profiles.insert(id, ProfileLayer::from(loaded.value()));
@@ -539,13 +543,6 @@ fn load_kind<P>(
             }
         }
         Err(err) => tracing::warn!(error = %err, "a protocol profile store could not be opened"),
-    }
-    match <ProtocolDefaultsStore as DefaultFor<P>>::open_for(data_root) {
-        Ok(store) => defaults.set(
-            P::PROTOCOL,
-            <ProtocolDefaultsStore as DefaultFor<P>>::get(&store),
-        ),
-        Err(err) => tracing::warn!(error = %err, "the protocol default profiles could not be read"),
     }
 }
 
@@ -864,6 +861,14 @@ impl ProtocolProfileSet {
     /// The profile `id`, stored or built in.
     pub fn profile(&self, id: ProtocolProfileId) -> Option<&ProfileLayer> {
         self.profiles.get(&id)
+    }
+
+    /// Every profile of `protocol` in the set (its built-in, the readable stored ones and the
+    /// provided ones), in no particular order.
+    pub fn profiles_of(&self, protocol: ProfileProtocol) -> impl Iterator<Item = &ProfileLayer> {
+        self.profiles
+            .values()
+            .filter(move |profile| profile.protocol == protocol)
     }
 
     /// The default profile pointer of `protocol`, whether or not it still loads.

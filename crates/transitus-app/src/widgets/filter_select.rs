@@ -8,8 +8,8 @@
 //!
 //! iced's `combo_box` is not used: it is not focusable (Tab and `focus(id)` skip it), takes no
 //! `Id`, and matches only ASCII letters and digits. This widget is an iced `text_input` (so it
-//! is focusable with the given `Id` and shows the shared focus ring) plus iced's own menu
-//! overlay.
+//! is focusable with the given `Id` and shows the shared focus ring) plus an own list overlay: a
+//! scrollable of fixed-height rows, so the highlight can be scrolled into view.
 //!
 //! # Keys (while the field has focus)
 //!
@@ -22,8 +22,8 @@
 //! - Escape closes the list; Tab closes it and moves focus on; a press outside closes it
 //!
 //! Ctrl, Alt and Logo chords are never handled. The list is as wide as the field and shows each
-//! option on one line, clipped. The highlight does not scroll the list: with many options,
-//! narrow them by typing.
+//! option on one line, clipped. With [`FilterSelect::menu_height`] below the height of all
+//! options the list scrolls, and Up, Down, Home and End keep the highlighted row in view.
 //!
 //! ```ignore
 //! filter_select(history, &self.query, Message::Query, Message::Chosen)
@@ -34,15 +34,20 @@
 use std::cell::Cell;
 use std::{fmt, mem, slice};
 
+use iced::advanced::Renderer as _;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
+use iced::advanced::text::{self, Renderer as _, Text};
+use iced::advanced::widget::operation::Scrollable as ScrollState;
 use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, overlay};
 use iced::keyboard::key::Named;
-use iced::widget::overlay::menu::{self, Menu};
+use iced::widget::Scrollable;
+use iced::widget::overlay::menu;
+use iced::widget::scrollable::AbsoluteOffset;
 use iced::{
-    Element, Event, Length, Padding, Pixels, Rectangle, Renderer, Size, Theme, Vector, keyboard,
-    mouse, touch,
+    Element, Event, Length, Padding, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector,
+    alignment, border, keyboard, mouse, touch,
 };
 
 use super::key_hook::has_focus;
@@ -207,13 +212,26 @@ where
 type Submit<'a, Message> = Box<dyn Fn() -> Message + 'a>;
 
 /// What the widget keeps between views.
-#[derive(Default)]
 struct State {
     open: bool,
     highlighted: Option<usize>,
     /// An option was clicked while the list stays open; the highlight is dropped on the next view.
     picked: bool,
-    menu: menu::State,
+    /// The row the next list layout scrolls into view after a key moved the highlight.
+    reveal: Option<usize>,
+    list: Tree,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            open: false,
+            highlighted: None,
+            picked: false,
+            reveal: None,
+            list: Tree::empty(),
+        }
+    }
 }
 
 /// The widget behind [`FilterSelect`]: the text input and the list overlay.
@@ -282,6 +300,12 @@ impl<T: Clone, Message> Field<'_, T, Message> {
                 }
             }
             _ => return false,
+        }
+        if matches!(
+            key,
+            Named::ArrowDown | Named::ArrowUp | Named::Home | Named::End
+        ) {
+            state.reveal = state.highlighted;
         }
         true
     }
@@ -457,35 +481,316 @@ where
         let (on_select, on_query, query) = (&self.on_select, &self.on_query, &self.query);
         let (open, picked) = (&mut state.open, &mut state.picked);
         let stay_open = self.stay_open;
-        let mut menu = Menu::new(
-            &mut state.menu,
-            &self.entries,
-            &mut state.highlighted,
-            move |entry| {
+        let text_size = self.text_size.unwrap_or_else(|| renderer.default_size());
+        let rows = Rows {
+            entries: &self.entries,
+            highlighted: &mut state.highlighted,
+            on_select: Box::new(move |entry| {
                 if stay_open {
                     *picked = true;
                 } else {
                     *open = false;
                 }
                 match entry {
-                    Entry::Option(option) => on_select(option),
+                    Entry::Option(option) => on_select(option.clone()),
                     Entry::Empty(_) => on_query(query.clone()),
                 }
-            },
-            None,
-            &self.class,
+            }),
+            text_size,
+            padding: self.padding,
+            class: &*self.class,
+        };
+        let row_height = rows.row_height();
+        let list = Scrollable::new(Element::new(rows)).height(self.menu_height);
+        state.list.diff(&list as &dyn Widget<_, _, _>);
+        Some(overlay::Element::new(Box::new(ListOverlay {
+            position: layout.position() + translation,
+            viewport: *viewport,
+            target_height: bounds.height,
+            width: bounds.width,
+            list,
+            tree: &mut state.list,
+            reveal: state.reveal.take().map(|at| (at, row_height)),
+            class: &*self.class,
+        })))
+    }
+}
+
+/// The open list: a scrollable of [`Rows`] placed under the field, or above it where there is
+/// more room.
+struct ListOverlay<'a, Message> {
+    position: Point,
+    viewport: Rectangle,
+    target_height: f32,
+    width: f32,
+    list: Scrollable<'a, Message>,
+    tree: &'a mut Tree,
+    reveal: Option<(usize, f32)>,
+    class: &'a dyn Fn(&Theme) -> menu::Style,
+}
+
+impl<Message> overlay::Overlay<Message, Theme, Renderer> for ListOverlay<'_, Message> {
+    fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node {
+        let space_below = bounds.height - (self.position.y + self.target_height);
+        let space_above = self.position.y;
+        let limits = layout::Limits::new(
+            Size::ZERO,
+            Size::new(bounds.width - self.position.x, space_below.max(space_above)),
         )
-        .width(bounds.width)
-        .padding(self.padding);
-        if let Some(size) = self.text_size {
-            menu = menu.text_size(size);
+        .width(self.width);
+
+        let node = self.list.layout(self.tree, renderer, &limits);
+        if let Some((row, height)) = self.reveal.take() {
+            let mut reveal = Reveal {
+                top: row as f32 * height,
+                bottom: (row + 1) as f32 * height,
+            };
+            self.list
+                .operate(self.tree, Layout::new(&node), renderer, &mut reveal);
         }
-        Some(menu.overlay(
-            layout.position() + translation,
-            *viewport,
-            bounds.height,
-            self.menu_height,
-        ))
+        let size = node.size();
+        node.move_to(if space_below > space_above {
+            self.position + Vector::new(0.0, self.target_height)
+        } else {
+            self.position - Vector::new(0.0, size.height)
+        })
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let bounds = layout.bounds();
+        self.list.update(
+            self.tree, event, layout, cursor, renderer, clipboard, shell, &bounds,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.list
+            .mouse_interaction(self.tree, layout, cursor, &self.viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        defaults: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        let bounds = layout.bounds();
+        let style = (self.class)(theme);
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds,
+                border: style.border,
+                shadow: style.shadow,
+                ..renderer::Quad::default()
+            },
+            style.background,
+        );
+        self.list.draw(
+            self.tree, renderer, theme, defaults, layout, cursor, &bounds,
+        );
+    }
+}
+
+/// Scrolls a scrollable by the least that brings the rows between `top` and `bottom` (in content
+/// coordinates) into its view.
+struct Reveal {
+    top: f32,
+    bottom: f32,
+}
+
+impl Operation for Reveal {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        _id: Option<&Id>,
+        bounds: Rectangle,
+        _content_bounds: Rectangle,
+        translation: Vector,
+        state: &mut dyn ScrollState,
+    ) {
+        let y = if self.top < translation.y {
+            self.top
+        } else if self.bottom > translation.y + bounds.height {
+            self.bottom - bounds.height
+        } else {
+            return;
+        };
+        state.scroll_to(AbsoluteOffset {
+            x: None,
+            y: Some(y),
+        });
+    }
+}
+
+/// What clicking a row publishes.
+type Pick<'a, T, Message> = Box<dyn FnMut(&Entry<T>) -> Message + 'a>;
+
+/// The rows of the list: one fixed-height line per entry, with the highlight following the
+/// pointer and a pick on a click or touch.
+struct Rows<'a, T, Message> {
+    entries: &'a [Entry<T>],
+    highlighted: &'a mut Option<usize>,
+    on_select: Pick<'a, T, Message>,
+    text_size: Pixels,
+    padding: Padding,
+    class: &'a dyn Fn(&Theme) -> menu::Style,
+}
+
+impl<T, Message> Rows<'_, T, Message> {
+    fn line_height() -> text::LineHeight {
+        text::LineHeight::default()
+    }
+
+    fn row_height(&self) -> f32 {
+        f32::from(Self::line_height().to_absolute(self.text_size)) + self.padding.y()
+    }
+
+    fn row_at(&self, y: f32) -> usize {
+        (y / self.row_height()) as usize
+    }
+}
+
+impl<T: fmt::Display, Message> Widget<Message, Theme, Renderer> for Rows<'_, T, Message> {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Shrink)
+    }
+
+    fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
+        let intrinsic = Size::new(0.0, self.row_height() * self.entries.len() as f32);
+        layout::Node::new(limits.resolve(Length::Fill, Length::Shrink, intrinsic))
+    }
+
+    fn update(
+        &mut self,
+        _: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _: &Renderer,
+        _: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _: &Rectangle,
+    ) {
+        let Some(at) = cursor.position_in(layout.bounds()) else {
+            return;
+        };
+        let row = self.row_at(at.y);
+        match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if *self.highlighted != Some(row) && row < self.entries.len() {
+                    shell.request_redraw();
+                }
+                *self.highlighted = Some(row);
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(entry) = self.highlighted.and_then(|at| self.entries.get(at)) {
+                    shell.publish((self.on_select)(entry));
+                    shell.capture_event();
+                }
+            }
+            Event::Touch(touch::Event::FingerPressed { .. }) => {
+                *self.highlighted = Some(row);
+                if let Some(entry) = self.entries.get(row) {
+                    shell.publish((self.on_select)(entry));
+                    shell.capture_event();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _: &Rectangle,
+        _: &Renderer,
+    ) -> mouse::Interaction {
+        if cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+
+    fn draw(
+        &self,
+        _: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        _: &renderer::Style,
+        layout: Layout<'_>,
+        _: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let style = (self.class)(theme);
+        let bounds = layout.bounds();
+        let height = self.row_height();
+        let offset = viewport.y - bounds.y;
+        let start = (offset / height) as usize;
+        let end = (((offset + viewport.height) / height).ceil() as usize).min(self.entries.len());
+
+        for (at, entry) in self.entries.iter().enumerate().take(end).skip(start) {
+            let selected = *self.highlighted == Some(at);
+            let row = Rectangle {
+                y: bounds.y + height * at as f32,
+                height,
+                ..bounds
+            };
+            if selected {
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds: Rectangle {
+                            x: row.x + style.border.width,
+                            width: row.width - style.border.width * 2.0,
+                            ..row
+                        },
+                        border: border::rounded(style.border.radius),
+                        ..renderer::Quad::default()
+                    },
+                    style.selected_background,
+                );
+            }
+            renderer.fill_text(
+                Text {
+                    content: entry.to_string(),
+                    bounds: Size::new(f32::INFINITY, row.height),
+                    size: self.text_size,
+                    line_height: Self::line_height(),
+                    font: renderer.default_font(),
+                    align_x: text::Alignment::Default,
+                    align_y: alignment::Vertical::Center,
+                    shaping: text::Shaping::default(),
+                    wrapping: text::Wrapping::default(),
+                },
+                Point::new(row.x + self.padding.left, row.center_y()),
+                if selected {
+                    style.selected_text_color
+                } else {
+                    style.text_color
+                },
+                *viewport,
+            );
+        }
     }
 }
 
@@ -756,6 +1061,78 @@ mod tests {
             click(&mut probe, Point::new(20.0, top - ROW - ROW / 2.0)),
             [pick("one")]
         );
+    }
+
+    fn long(names: &[&str], rows: f32) -> Probe<'static, Msg> {
+        let view = filter_select(
+            names.iter().map(ToString::to_string).collect(),
+            "",
+            Msg::Query,
+            Msg::Pick,
+        )
+        .id("pick")
+        .text_size(SIZE)
+        .padding(PAD)
+        .menu_height(ROW * rows)
+        .into();
+        let mut probe = Probe::new(view);
+        probe.apply(iced::widget::operation::focus::<()>("pick"));
+        probe
+    }
+
+    #[test]
+    fn a_highlight_past_the_visible_rows_scrolls_the_list_to_keep_it_in_view() {
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        let mut probe = long(&names, 3.0);
+
+        // The sixth option: the window now shows the fourth to the sixth.
+        for _ in 0..6 {
+            probe.send(&[named_key(Named::ArrowDown)]);
+        }
+
+        assert_eq!(click(&mut probe, at_row(2)), [pick("f")]);
+    }
+
+    #[test]
+    fn end_scrolls_to_the_last_option_and_home_back_to_the_first() {
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        let mut probe = long(&names, 3.0);
+
+        probe.send(&[named_key(Named::ArrowDown)]);
+        probe.send(&[named_key(Named::End)]);
+        probe.send(&[named_key(Named::ArrowUp)]);
+        assert_eq!(click(&mut probe, at_row(2)), [pick("h")], "last in view");
+
+        probe.send(&[named_key(Named::ArrowDown)]);
+        probe.send(&[named_key(Named::Home)]);
+        probe.send(&[named_key(Named::ArrowDown)]);
+        assert_eq!(click(&mut probe, at_row(0)), [pick("a")], "first in view");
+    }
+
+    #[test]
+    fn enter_without_a_highlight_submits_the_typed_text_in_a_scrolling_list() {
+        let view = filter_select(
+            vec![
+                "a".to_owned(),
+                "b".to_owned(),
+                "c".to_owned(),
+                "d".to_owned(),
+            ],
+            "",
+            Msg::Query,
+            Msg::Pick,
+        )
+        .id("pick")
+        .on_submit(Msg::Submit)
+        .text_size(SIZE)
+        .padding(PAD)
+        .menu_height(ROW * 2.0)
+        .into();
+        let mut probe = Probe::new(view);
+        probe.apply(iced::widget::operation::focus::<()>("pick"));
+        probe.send(&[press_key(keyboard::Key::Character("x".into()), Some("x"))]);
+
+        assert_eq!(probe.send(&[named_key(Named::Enter)]), [Msg::Submit]);
     }
 
     #[test]

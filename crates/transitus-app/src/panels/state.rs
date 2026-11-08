@@ -167,6 +167,126 @@ pub enum FolderMode {
     Collapsed,
 }
 
+/// The smallest share of the browser one file browser area keeps in the saved layout. The
+/// browser's pixel minimums apply on top when it is drawn.
+const FILE_SPLIT_MIN: f32 = 0.05;
+
+/// How the file browsers divide their room, as fractions of it: the last sizes the user gave,
+/// one value for every browser of an arrangement, not per session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileSplitPrefs {
+    /// The SFTP drawer: This computer, Server and Transfers side by side.
+    pub drawer: DrawerSplit,
+    /// The SFTP, SCP and FTP tabs: This computer and Server over a full-width Transfers row.
+    pub tab: TabSplit,
+}
+
+/// The column widths of the SFTP drawer, as fractions of its width; Transfers takes the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DrawerSplit {
+    pub local: f32,
+    pub server: f32,
+}
+
+impl DrawerSplit {
+    /// This computer, Server and Transfers at 3:3:4.
+    pub const DEFAULT: Self = Self {
+        local: 0.3,
+        server: 0.3,
+    };
+
+    /// The Transfers column's share.
+    pub fn transfers(&self) -> f32 {
+        1.0 - self.local - self.server
+    }
+
+    /// Each share at least [`FILE_SPLIT_MIN`], Transfers' included; a value that is not a
+    /// number becomes its default.
+    #[must_use]
+    fn sanitized(self) -> Self {
+        let share = |value: f32, default: f32| {
+            if value.is_finite() {
+                value.clamp(FILE_SPLIT_MIN, 1.0 - 2.0 * FILE_SPLIT_MIN)
+            } else {
+                default
+            }
+        };
+        let split = Self {
+            local: share(self.local, Self::DEFAULT.local),
+            server: share(self.server, Self::DEFAULT.server),
+        };
+        // A rounding error below the share is not worth a rescale, which keeps this idempotent.
+        if split.transfers() >= FILE_SPLIT_MIN - 1e-6 {
+            return split;
+        }
+        // Both columns shrink alike when they leave Transfers less than its share.
+        let scale = (1.0 - FILE_SPLIT_MIN) / (split.local + split.server);
+        Self {
+            local: split.local * scale,
+            server: split.server * scale,
+        }
+    }
+}
+
+impl Default for DrawerSplit {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The sizes of an SFTP, SCP or FTP tab, as fractions: This computer's share of the top row's
+/// width (Server takes the rest) and the Transfers row's share of the height.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TabSplit {
+    pub top_columns: f32,
+    pub transfers_height: f32,
+}
+
+impl TabSplit {
+    /// Even columns over a Transfers row a quarter of the height.
+    pub const DEFAULT: Self = Self {
+        top_columns: 0.5,
+        transfers_height: 0.25,
+    };
+
+    /// Each share within [`FILE_SPLIT_MIN`] of either end; a value that is not a number becomes
+    /// its default.
+    #[must_use]
+    fn sanitized(self) -> Self {
+        let share = |value: f32, default: f32| {
+            if value.is_finite() {
+                value.clamp(FILE_SPLIT_MIN, 1.0 - FILE_SPLIT_MIN)
+            } else {
+                default
+            }
+        };
+        Self {
+            top_columns: share(self.top_columns, Self::DEFAULT.top_columns),
+            transfers_height: share(self.transfers_height, Self::DEFAULT.transfers_height),
+        }
+    }
+}
+
+impl Default for TabSplit {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl FileSplitPrefs {
+    /// Every share in its bounds (see [`PanelLayout::sanitized`]).
+    #[must_use]
+    pub fn sanitized(self) -> Self {
+        Self {
+            drawer: self.drawer.sanitized(),
+            tab: self.tab.sanitized(),
+        }
+    }
+}
+
 /// Everything the panel framework persists.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -195,6 +315,11 @@ pub struct PanelLayout {
     /// so also declared before the tables.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connect_width: Option<f32>,
+    /// The file browsers' area sizes; absent until the user resizes one
+    /// ([`PanelLayout::files_split`] then gives the defaults). A table, so declared after the
+    /// plain values.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_split: Option<FileSplitPrefs>,
     pub left: SlotPref,
     pub bottom: SlotPref,
     /// Which parts of the window the View menu shows.
@@ -302,7 +427,13 @@ impl PanelLayout {
             self.drawer_sizes.pop_last();
         }
         self.connect_width = self.connect_width.map(Self::clamp_connect_width);
+        self.files_split = self.files_split.map(FileSplitPrefs::sanitized);
         self
+    }
+
+    /// The file browsers' area sizes: the user's, or the defaults.
+    pub fn files_split(&self) -> FileSplitPrefs {
+        self.files_split.unwrap_or_default()
     }
 
     /// The connect bar's width: the user's, or [`CONNECT_WIDTH_DEFAULT`].
@@ -340,6 +471,7 @@ impl Default for PanelLayout {
             legacy_remember_folders: None,
             drawer: None,
             connect_width: None,
+            files_split: None,
             panels: BTreeMap::new(),
             drawer_sizes: BTreeMap::new(),
         }
@@ -714,6 +846,100 @@ pinned = false
         assert_eq!(load("-4.0"), CONNECT_WIDTH_DEFAULT);
         assert_eq!(load("nan"), CONNECT_WIDTH_DEFAULT);
         assert_eq!(load("640.0"), 640.0);
+    }
+
+    #[test]
+    fn the_file_split_defaults_are_3_3_4_for_the_drawer_and_a_quarter_high_transfers_in_tabs() {
+        let split = PanelLayout::default().files_split();
+
+        assert_eq!((split.drawer.local, split.drawer.server), (0.3, 0.3));
+        assert!((split.drawer.transfers() - 0.4).abs() < 1e-6);
+        assert_eq!(split.tab.top_columns, 0.5);
+        assert_eq!(split.tab.transfers_height, 0.25);
+    }
+
+    #[test]
+    fn file_splits_round_trip_and_an_unset_one_is_not_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        store(&dir).save(&PanelLayout::default()).expect("save");
+        assert!(!written(&dir).contains("files_split"), "{}", written(&dir));
+
+        let mut layout = sample();
+        layout.files_split = Some(FileSplitPrefs {
+            drawer: DrawerSplit {
+                local: 0.25,
+                server: 0.5,
+            },
+            tab: TabSplit {
+                top_columns: 0.375,
+                transfers_height: 0.5,
+            },
+        });
+        store(&dir).save(&layout).expect("save");
+        let loaded = store(&dir).load();
+
+        assert!(loaded.notice.is_none(), "{:?}", loaded.notice);
+        assert_eq!(loaded.layout, layout);
+        assert_eq!(loaded.layout.files_split(), layout.files_split.unwrap());
+    }
+
+    #[test]
+    fn an_old_file_without_file_splits_loads_unchanged_with_the_defaults() {
+        let old = "schema_version = 2\nleft_open_on = \"click\"\nconnect_width = 640.0\n\
+                   [bottom]\nvisible = true\nsize = 260.0\n";
+        let outcome = loaded_from(old);
+
+        assert!(outcome.notice.is_none(), "{:?}", outcome.notice);
+        assert_eq!(outcome.layout.files_split, None);
+        assert_eq!(outcome.layout.files_split(), FileSplitPrefs::default());
+        assert_eq!(outcome.layout.left_open_on, OpenOn::Click);
+        assert_eq!(outcome.layout.connect_width, Some(640.0));
+        assert_eq!(outcome.layout.bottom.size, 260.0);
+        assert_eq!(
+            outcome.layout.schema_version,
+            PanelLayout::LAYOUT_SCHEMA_VERSION
+        );
+    }
+
+    #[test]
+    fn hand_edited_file_splits_are_clamped_and_a_missing_value_is_its_default() {
+        let split = |text: &str| {
+            loaded_from(&format!("schema_version = 2\n{text}"))
+                .layout
+                .files_split()
+        };
+
+        let tab = split("[files_split.tab]\ntransfers_height = 0.6\n");
+        assert_eq!(tab.tab.transfers_height, 0.6);
+        assert_eq!(tab.tab.top_columns, 0.5, "missing: the default");
+        assert_eq!(
+            tab.drawer,
+            DrawerSplit::DEFAULT,
+            "missing table: the defaults"
+        );
+
+        let wild = split(
+            "[files_split.tab]\ntop_columns = -3.0\ntransfers_height = nan\n\
+             [files_split.drawer]\nlocal = nan\nserver = 0.0\n",
+        );
+        assert_eq!(wild.tab.top_columns, FILE_SPLIT_MIN);
+        assert_eq!(wild.tab.transfers_height, 0.25);
+        assert_eq!(wild.drawer.local, 0.3);
+        assert_eq!(wild.drawer.server, FILE_SPLIT_MIN);
+
+        let wide = split("[files_split.drawer]\nlocal = 0.8\nserver = 0.8\n");
+        assert!(
+            (wide.drawer.local - wide.drawer.server).abs() < 1e-6,
+            "{wide:?}"
+        );
+        assert!(
+            (wide.drawer.transfers() - FILE_SPLIT_MIN).abs() < 1e-6,
+            "Transfers keeps its share: {wide:?}"
+        );
+
+        let huge = split("[files_split.tab]\ntop_columns = 7.0\ntransfers_height = 1.0\n");
+        assert_eq!(huge.tab.top_columns, 1.0 - FILE_SPLIT_MIN);
+        assert_eq!(huge.tab.transfers_height, 1.0 - FILE_SPLIT_MIN);
     }
 
     fn customised() -> PanelPref {

@@ -318,24 +318,44 @@ mod tests {
     }
 
     #[test]
-    fn a_colon_in_the_password_is_kept_for_http_basic_but_not_for_socks() {
-        // The client splits `user:pa:ss` at the last colon: HTTP basic joins it back unchanged,
-        // SOCKS would send the wrong username and password.
-        let http = with_credentials(ProxyKind::Http, "user", "pa:ss");
-        let socks = with_credentials(ProxyKind::Socks, "user", "pa:ss");
+    fn a_colon_in_the_password_is_kept_for_both_proxy_kinds() {
+        for kind in [ProxyKind::Http, ProxyKind::Socks] {
+            let proxy = with_credentials(kind, "user", "pa:ss");
 
-        assert!(http.username().is_some());
-        assert_eq!((socks.username(), socks.password()), (None, None));
-        assert_eq!((socks.host(), socks.port()), ("proxy.example", 3128));
+            assert_eq!(proxy.username(), Some("user"), "{kind:?}");
+            assert_eq!(proxy.password(), Some("pa:ss"), "{kind:?}");
+        }
     }
 
     #[test]
-    fn credentials_that_would_move_the_proxy_or_break_its_uri_are_left_out() {
+    fn characters_that_are_special_in_a_uri_are_sent_unchanged() {
+        // The client percent-encodes the login when it builds the proxy URI and decodes it once
+        // when it reads it back, so none of these move the proxy or change what is sent.
         for password in ["a/b", "a#b", "a?b", "a b", "a[b", "pässword"] {
             let proxy = with_credentials(ProxyKind::Http, "user", password);
 
-            assert_eq!((proxy.username(), proxy.password()), (None, None));
+            assert_eq!(proxy.username(), Some("user"), "{password}");
+            assert_eq!(proxy.password(), Some(password), "{password}");
             assert_eq!((proxy.host(), proxy.port()), ("proxy.example", 3128));
+        }
+    }
+
+    #[test]
+    fn a_percent_sign_in_the_credentials_is_sent_literally() {
+        // A literal `%` (or an existing escape such as `%41`) is not decoded a second time.
+        for kind in [ProxyKind::Http, ProxyKind::Socks] {
+            for (user, password) in [
+                ("user", "50%off"),
+                ("user", "a%41b"),
+                ("us%er", "pw"),
+                ("user", "100%"),
+            ] {
+                let proxy = with_credentials(kind, user, password);
+
+                assert_eq!(proxy.username(), Some(user), "{kind:?} {user}");
+                assert_eq!(proxy.password(), Some(password), "{kind:?} {password}");
+                assert_eq!((proxy.host(), proxy.port()), ("proxy.example", 3128));
+            }
         }
     }
 

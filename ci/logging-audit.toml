@@ -7,7 +7,7 @@
 # adjust CONTENT_LOGGING_TARGETS if needed, then update the versions and the date below.
 # Earlier audit dates are not recorded.
 
-audited = "2026-10-29"
+audited = "2026-11-07"
 
 [crates]
 ironrdp-async = "0.12.0"
@@ -39,9 +39,10 @@ ironrdp-svc = "0.10.0"
 ironrdp-tls = "0.3.0"
 ironrdp-tokio = "0.12.0"
 picky = "7.0.0-rc.26"
-picky-asn1 = "0.10.1"
-picky-asn1-der = "0.5.6"
-picky-asn1-x509 = "0.15.4"
+# 2026-11-07: 0.10.2, 0.5.7 and 0.15.6 diffed against the previous versions; no logging macros added or changed.
+picky-asn1 = "0.10.2"
+picky-asn1-der = "0.5.7"
+picky-asn1-x509 = "0.15.6"
 picky-krb = "0.12.4"
 sspi = "0.23.0"
 # The RD Gateway WebSocket (CONTENT_LOGGING_TARGETS caps both at INFO).

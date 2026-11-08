@@ -984,10 +984,10 @@ fn credentials_unlocked_after_start_are_used_by_the_next_check() {
 }
 
 #[test]
-fn a_credential_that_would_change_the_proxy_address_is_left_out() {
+fn a_credential_with_uri_special_characters_is_sent_and_does_not_change_the_proxy_address() {
     let proxy = release_server(FakeRelease::new("1.2.3"));
     let credential = CredentialRef::random();
-    // Unescaped, `/` would end the proxy URI's authority and turn the username into its host.
+    // `/` would end an unescaped proxy URI's authority; the client escapes it instead.
     let auth = FakeProxyAuth::new(credential, true, "a/b");
     let plan = custom_proxy(ProxyKind::Http, proxy.addr().port(), credential);
 
@@ -998,8 +998,9 @@ fn a_credential_that_would_change_the_proxy_address_is_left_out() {
         "{result:?}"
     );
     let sent = connect_auth(&proxy);
+    let expected = basic(PROXY_USER, "a/b");
     assert!(
-        !sent.is_empty() && sent.iter().all(Option::is_none),
+        !sent.is_empty() && sent.iter().all(|header| *header == expected),
         "{sent:?}"
     );
 }

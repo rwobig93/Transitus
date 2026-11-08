@@ -47,7 +47,7 @@ tar = "0.4.46"
 thiserror = "2.0.21"
 tracing = "0.1.44"
 transitus-core = { version = "0.1.0", path = "../transitus-core" }
-ureq = { version = "3.4.2", default-features = false, features = ["platform-verifier", "rustls-no-provider", "socks-proxy", "win-system-proxy"] }
+ureq = { version = "3.5.1", default-features = false, features = ["platform-verifier", "rustls-no-provider", "socks-proxy", "win-system-proxy"] }
 url = "2.5.8"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 

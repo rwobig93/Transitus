@@ -39,7 +39,7 @@ p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkc
 # FIDO: CTAP2 over raw HID (Linux, elevated-only fallback on Windows). Pulls in hidapi
 # with `linux-static-hidraw`, which needs libudev (libudev-dev to build) on Linux.
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
-ctap-hid-fido2 = "3.6.0"
+ctap-hid-fido2 = "3.6.1"
 # Device enumeration, the blocking runner and CTAP status mapping shared with the RDP crate.
 transitus-fido = { version = "0.1.0", path = "../transitus-fido" }
 

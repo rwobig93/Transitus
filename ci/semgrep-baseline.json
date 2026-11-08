@@ -57,9 +57,10 @@
     },
     "is-function-without-parentheses": {
       "disposition": "false positive",
-      "reason": "the rule flags a condition that reads an attribute named is_*; here fixture.is_regex is a bool dataclass field (transitus_sysadmin/testing.py) and ctx.facts.is_root is a @property (transitus_sysadmin/facts.py), so no method call is missing its parentheses",
+      "reason": "the rule flags a condition that reads an attribute named is_*; here fixture.is_regex is a bool dataclass field (transitus_sysadmin/testing.py) ctx.facts.is_root (transitus_sysadmin/facts.py) and EngineAccess.is_docker (builtin-scripts/linux/21-docker-cleanup.py) are @property members, so no method call is missing its parentheses",
       "files": {
         "builtin-scripts/lib/transitus_sysadmin/testing.py": 1,
+        "builtin-scripts/linux/21-docker-cleanup.py": 5,
         "builtin-scripts/linux/30-health-report.py": 1,
         "builtin-scripts/linux/35-firewall-status.py": 1
       }

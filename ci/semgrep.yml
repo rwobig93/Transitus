@@ -14,8 +14,8 @@
 # baseline. The scripts read these variables from this file, so there is one source.
 
 variables:
-  # semgrep/semgrep 1.178.0 (Docker Hub, the version the review triaged), digest checked 2026-10-01.
-  CI_SEMGREP_IMAGE: "semgrep/semgrep@sha256:32e459968daabe7ab86968184a29109b9564aa00392401156f9788452b42786b"
+  # semgrep/semgrep 1.184.0 (Docker Hub, latest stable release), index digest checked 2026-11-08.
+  CI_SEMGREP_IMAGE: "semgrep/semgrep@sha256:cc1b68266f267878b39739373ea9985b9a78e5d64497dd875c8de100b22695ed"
   # semgrep/semgrep-rules `develop` at 2026-09-22 and the SHA-256 of its GitHub archive tarball.
   SEMGREP_RULES_COMMIT: "a84ff9cc2453ca91d581380de4b8b3f272f6f4be"
   SEMGREP_RULES_SHA256: "b227c2d234ffd9c84c4dbd6619a5897a7192637c141baeace3bfc37b0715a887"

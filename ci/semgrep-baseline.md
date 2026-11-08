@@ -8,7 +8,7 @@ This page helps you triage a failing `sast:semgrep-rust` job. `ci/semgrep.yml` r
 
 A finding is keyed by rule name (the last dotted segment of the Semgrep check id, for example `current-exe`) and file path, with an accepted count per pair. Lines are not part of the key, so moving code inside a file does not disturb it. More findings of a rule in a file than the baseline lists fails the job; fewer prints a note to lower the entry. `unsafe-usage` is informational: a new file or a higher count is printed, not failed, because every `unsafe` block already needs a SAFETY comment in review
 
-## Triage on 2026-10-01 (195 findings, Semgrep 1.178.0, semgrep-rules `a84ff9c`)
+## Triage on 2026-11-08 (245 findings, Semgrep 1.184.0, semgrep-rules `a84ff9c`)
 
 Seeded from the first security review (117 findings, all accepted or false positives); the two differ only through the ruleset (a pinned semgrep-rules checkout instead of the registry packs) and the ignore file (`tests/` is no longer scanned)
 
@@ -20,7 +20,7 @@ Seeded from the first security review (117 findings, all accepted or false posit
 | `args-os` | 13 | False positive | Command-line parsing of the program's own arguments, including the `--version` flag and the updater's internal first-argument flags (`--rollback-update`, the MSI relaunch helper, whose values are re-validated) and the arguments passed on to a relaunch; 15-9 `--check-for-updates [--json]` (check only) and the e2e flags `--e2e-update`/`--e2e-crash-on-start` (test builds with the `e2e-update-hooks` feature only, kept out of release packages by `xtask package`); the relaunch after an unrecoverable graphics device loss passes its own arguments on (internal flags stripped, `--after-gpu-reset=<n>` set once) and reads that number back, which only reopens the saved tabs without asking and arms the relaunch loop guard |
 | `args` | 2 | False positive | Command-line parsing of the update test release server's own flags (`crates/transitus-update/src/bin/update-e2e-server.rs`); it only builds with the `e2e-test-hooks` feature, listens on loopback only and is never packaged; the values it takes are validated before use; the process.exec tree test helper in transitus-script host/system.rs reads its own role from argv (test module only) |
 | `insecure-hashes` | 1 | Accept | SHA-1 is mandated by the RA2 VNC security type |
-| `is-function-without-parentheses` | 3 | False positive | `fixture.is_regex` is a bool dataclass field and `ctx.facts.is_root` a `@property`; no method call lacks its parentheses (built-in script library) |
+| `is-function-without-parentheses` | 8 | False positive | `fixture.is_regex` is a bool dataclass field, `ctx.facts.is_root` and `EngineAccess.is_docker` (5 reads in the Docker cleanup script) are `@property` members; no method call lacks its parentheses (built-in script library) |
 | `missing-user-entrypoint` | 4 | Accept | CI-only test-server images (xrdp, wayvnc, x11vnc, tigervnc), never shipped |
 | `arbitrary-sleep` | 2 | False positive | 20 ms retry while the Windows named pipe of the local API is busy, at most 50 times; the capped back-off (50 ms doubling to 1 s, 8 tries) after the local API answers too many requests |
 | `private-key` | 1 | False positive | PEM header names in doc comments, no key material |

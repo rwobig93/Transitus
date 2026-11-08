@@ -48,6 +48,8 @@ pub struct ConnectError {
     pub io: Option<std::io::ErrorKind>,
     pub at: Option<String>,
     pub restriction: Option<Restriction>,
+    /// What brought the connect down, when the transport knows it better than the words say.
+    pub cause: Option<FailureCause>,
 }
 
 impl ConnectError {
@@ -57,6 +59,7 @@ impl ConnectError {
             io: error.io_kind(),
             at: error.failed_at().map(str::to_owned),
             restriction: error.restriction(),
+            cause: None,
         }
     }
 
@@ -68,6 +71,7 @@ impl ConnectError {
             io: error.io_kind(),
             at: error.failed_at().or(at).map(str::to_owned),
             restriction: error.restriction(),
+            cause: None,
         }
     }
 
@@ -796,6 +800,7 @@ mod tests {
             io: Some(std::io::ErrorKind::ConnectionRefused),
             at: Some("h:22".into()),
             restriction: None,
+            cause: None,
         });
         assert_eq!(
             refused.short,

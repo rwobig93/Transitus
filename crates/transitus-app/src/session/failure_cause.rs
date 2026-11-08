@@ -75,6 +75,8 @@ pub enum FailureCause {
     TimedOut,
     SignInFailed,
     HostKeyRejected,
+    /// The server certificate was not trusted: unknown or changed, rejected or never answered.
+    CertificateUntrusted,
     /// The server ended the session and said why (possibly nothing).
     ServerDisconnected(String),
     /// An established connection stopped answering.
@@ -381,6 +383,7 @@ mod tests {
             FailureCause::TimedOut,
             FailureCause::SignInFailed,
             FailureCause::HostKeyRejected,
+            FailureCause::CertificateUntrusted,
             FailureCause::ServerDisconnected(String::new()),
             FailureCause::Unresponsive,
             FailureCause::Lost,

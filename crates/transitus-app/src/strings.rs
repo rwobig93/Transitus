@@ -7714,6 +7714,11 @@ pub fn failure_cause(cause: &crate::session::failure_cause::FailureCause) -> Str
              connecting again"
                 .to_owned()
         }
+        FailureCause::CertificateUntrusted => {
+            "The server's certificate was not trusted. Check that this is the right server \
+             before connecting again"
+                .to_owned()
+        }
         FailureCause::ServerDisconnected(reason) => {
             let reason =
                 crate::session::status_bar::clean_remote_text(reason, FAILURE_SERVER_REASON_CHARS);

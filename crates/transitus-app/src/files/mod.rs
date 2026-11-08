@@ -117,12 +117,14 @@ impl LinkEnd {
         Self::caused(FailureCause::of_text(&detail), detail)
     }
 
-    /// A connect that failed with `error`: its I/O kind names the cause, its words only when it
-    /// has no kind.
+    /// A connect that failed with `error`: the transport's own cause first, then its I/O kind;
+    /// its words only when it has neither.
     pub fn of_connect(error: ConnectError) -> Self {
         Self {
             cause: error
-                .io_cause()
+                .cause
+                .clone()
+                .or_else(|| error.io_cause())
                 .or_else(|| FailureCause::of_text(&error.text)),
             at: error.endpoint(),
             detail: error.text,

@@ -52,6 +52,7 @@ use crate::credential_origin::InheritedUse;
 use crate::file_browser::RemoteSide;
 use crate::session::Sessions;
 use crate::session::connect::ConnectError;
+use crate::session::failure_cause::FailureCause;
 use crate::session::prompt::{CertificateRequest, PromptHub};
 use crate::session::spec::{ConnectSpec, Target, local_username};
 use crate::session::status_bar::clean_remote_text;
@@ -448,6 +449,9 @@ fn failure(err: &FtpError) -> ConnectError {
         io: err.io_kind(),
         at: err.failed_at().map(str::to_owned),
         restriction: None,
+        cause: err
+            .is_untrusted()
+            .then_some(FailureCause::CertificateUntrusted),
     }
 }
 

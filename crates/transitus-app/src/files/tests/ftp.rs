@@ -313,7 +313,12 @@ async fn an_unknown_certificate_is_asked_about_rejected_or_trusted_for_the_sessi
     .await;
 
     rig.h.certificate_answer = Some(TrustDecision::Reject);
-    assert!(rig.down_reason(tab).await.contains("rejected"));
+    let reason = rig.down_reason(tab).await;
+    assert!(reason.contains("rejected"), "{reason}");
+    assert!(
+        reason.starts_with(&FailureCause::CertificateUntrusted.sentence()),
+        "a certificate wording, not the SSH host key one: {reason}"
+    );
     assert_eq!(rig.h.certificates_answered, 1);
     assert_eq!(
         server.count("USER"),

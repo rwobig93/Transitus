@@ -74,6 +74,15 @@ impl FtpError {
         }
     }
 
+    /// The server certificate was not trusted: unknown or changed with no one to vouch for it,
+    /// rejected by the user, or the question went unanswered.
+    pub fn is_untrusted(&self) -> bool {
+        matches!(
+            self,
+            Self::Untrusted(_) | Self::CertificateRejected | Self::CertificatePromptTimedOut
+        )
+    }
+
     /// The server refused the user name or password (ask for other credentials).
     pub fn is_auth(&self) -> bool {
         matches!(self, Self::Login(_))
@@ -209,6 +218,19 @@ mod tests {
         let hop = through_chain(HopFailure::Timeout(Duration::from_secs(1)));
         assert_eq!((hop.io_kind(), hop.failed_at()), (None, None));
         assert_eq!(FtpError::Login("530".into()).io_kind(), None);
+    }
+
+    #[test]
+    fn only_a_certificate_problem_is_untrusted() {
+        for untrusted in [
+            FtpError::CertificateRejected,
+            FtpError::CertificatePromptTimedOut,
+        ] {
+            assert!(untrusted.is_untrusted(), "{untrusted}");
+        }
+        for other in [FtpError::Tls("bad".into()), FtpError::Login("530".into())] {
+            assert!(!other.is_untrusted(), "{other}");
+        }
     }
 
     #[test]

@@ -3125,10 +3125,15 @@ impl App {
         notices
     }
 
-    /// Records the failures like [`Self::record_trigger_failures`] and tells the user about each
-    /// one in a notice, because nobody started the run and watches it.
+    /// Records the failures like [`Self::record_trigger_failures`] and tells the user in a
+    /// notice, because nobody started the run and watches it. The notice is a modal dialog, so
+    /// only the first failure since the list was last read raises one (the first of several
+    /// arriving together); a trigger that keeps failing would otherwise stack a dialog per run.
+    /// Later failures only count in the failures pill.
     fn report_trigger_failures(&mut self, failure: Option<TriggeredFailure>) {
-        for notice in self.record_trigger_failures(failure) {
+        let nothing_unread = self.trigger_failures.unread() == 0;
+        let notices = self.record_trigger_failures(failure);
+        if nothing_unread && let Some(notice) = notices.into_iter().next() {
             self.sessions.notify(notice);
         }
     }
@@ -11221,6 +11226,22 @@ mod tests {
         app.report_trigger_failures(Some(triggered_failure(1)));
         assert_eq!(app.sessions.prompt_count(), before + 1, "one notice");
         assert_eq!(app.trigger_failures.unread(), 1, "counted in the pill");
+
+        app.report_trigger_failures(Some(triggered_failure(3)));
+        assert_eq!(
+            app.sessions.prompt_count(),
+            before + 1,
+            "no second notice while failures are unread"
+        );
+        assert_eq!(app.trigger_failures.unread(), 2, "still counted");
+
+        app.trigger_failures.mark_read();
+        app.report_trigger_failures(Some(triggered_failure(4)));
+        assert_eq!(
+            app.sessions.prompt_count(),
+            before + 2,
+            "a notice again once read"
+        );
 
         let notices = app.record_trigger_failures(Some(triggered_failure(2)));
         assert_eq!(notices.len(), 1);

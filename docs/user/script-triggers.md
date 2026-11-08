@@ -56,7 +56,7 @@ An automatic run is unattended: nobody is there to answer it
 
 ## Failures and where to look
 
-A run that fails is marked failed in the run history like any other run. It also adds to the **script failures** pill in the status bar, such as **2 script failures**, and a notice names the script and the trigger when the run fails. The pill counts failures you have not seen in this session. A run that could not start because a required parameter had no value counts as a failure and raises the notice too. A failed run you start yourself raises no notice and is not counted
+A run that fails is marked failed in the run history like any other run. It also adds to the **script failures** pill in the status bar, such as **2 script failures**, and a notice names the script and the trigger when the run fails. Only the first failure since you last read the list shows a notice; later ones only count in the pill. The pill counts failures you have not seen in this session. A run that could not start because a required parameter had no value counts as a failure and raises the notice too. A failed run you start yourself raises no notice and is not counted
 
 ![The status bar at the bottom of the main window with the red 2 script failures pill beside the Update 0.1.0 available pill](../assets/screenshots/status-pills.png)
 

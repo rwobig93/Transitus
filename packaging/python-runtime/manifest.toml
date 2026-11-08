@@ -3,10 +3,10 @@
 # the GUI (`transitus`) nor the CLI (`transitus-cli`) binary links or invokes
 # this interpreter directly.
 #
-# Release: https://github.com/astral-sh/python-build-standalone/releases/tag/20260924
+# Release: https://github.com/astral-sh/python-build-standalone/releases/tag/20261026
 # `sha256` values below are copied verbatim from that release's own
 # `SHA256SUMS` asset (downloaded and diffed against each `.tar.gz`'s own
-# sha256sum on 2026-09-28 while implementing this file; re-verify both
+# sha256sum on 2026-11-07 while implementing this file; re-verify both
 # against the new release's `SHA256SUMS` when bumping `release`).
 #
 # `install_only` (not `full` or `debug`) is the asset python-build-standalone itself
@@ -16,17 +16,17 @@
 # asset ships `python3.12` (68 MB) and `libpython3.12.so.1.0` (119 MB) with debug info, which
 # pushed the deb and tarball over the GitLab artifact limit; stripped they are 31 and 33 MB.
 # The Windows asset has no such payload (its `.pdb` files are skipped at extraction).
-release = "20260924"
-python_version = "3.12.14"
+release = "20261026"
+python_version = "3.12.16"
 
 [[targets]]
 os = "windows"
 arch = "x86_64"
-asset = "cpython-3.12.14+20260924-x86_64-pc-windows-msvc-install_only.tar.gz"
-sha256 = "c5303174bc29f5205decf6721ac549d4eb41c448f9b8c46cbc562d00348865bb"
+asset = "cpython-3.12.16+20261026-x86_64-pc-windows-msvc-install_only.tar.gz"
+sha256 = "590dfcbe3a34c07301e6332e13e2188b98655cd072b08afa45a7998dc4c22bc5"
 
 [[targets]]
 os = "linux"
 arch = "x86_64"
-asset = "cpython-3.12.14+20260924-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
-sha256 = "269b2c99e4db15b242bf01832f4fea1e8f1a664f273cff519393f296e9820b41"
+asset = "cpython-3.12.16+20261026-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+sha256 = "ce4f6d0a6cfdb3bed6e44c2f9affd85943c76a42e25ad3a259002f31d6fb8a20"

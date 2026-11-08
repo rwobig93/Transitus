@@ -45,9 +45,9 @@ ARG APPIMAGETOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3
 # the interpreter the packages bundle). Keep these three in step with
 # packaging/python-runtime/manifest.toml (the Linux target); when bumping, take the checksum
 # from the release's SHA256SUMS. The build context is ci/linux, so the manifest is not readable here.
-ARG PYTHON_STANDALONE_RELEASE=20260924
-ARG PYTHON_STANDALONE_ASSET=cpython-3.12.14+20260924-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
-ARG PYTHON_STANDALONE_SHA256=269b2c99e4db15b242bf01832f4fea1e8f1a664f273cff519393f296e9820b41
+ARG PYTHON_STANDALONE_RELEASE=20261026
+ARG PYTHON_STANDALONE_ASSET=cpython-3.12.16+20261026-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
+ARG PYTHON_STANDALONE_SHA256=ce4f6d0a6cfdb3bed6e44c2f9affd85943c76a42e25ad3a259002f31d6fb8a20
 
 ENV DEBIAN_FRONTEND=noninteractive \
     RUSTUP_HOME=/usr/local/rustup \

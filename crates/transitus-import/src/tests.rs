@@ -1520,6 +1520,103 @@ fn malformed_username_sections_fail_closed() {
     assert_eq!(usernames(&ok), [Some("ok".to_owned())]);
 }
 
+fn tags_of(bundle: &ImportBundle) -> Vec<Vec<String>> {
+    bundle
+        .credentials
+        .iter()
+        .map(|entry| entry.tags.clone())
+        .collect()
+}
+
+#[test]
+fn credential_tags_round_trip_through_the_payload() {
+    for credentials in [
+        vec![
+            credential("a", Some("both"), Some("alice"))
+                .with_tags(["lab", "prod"])
+                .expect("tags"),
+            credential("b", None, None),
+        ],
+        vec![
+            credential("c", None, None),
+            credential("d", None, None)
+                .with_tags(["edge"])
+                .expect("tags"),
+        ],
+    ] {
+        let bundle = ImportBundle {
+            credentials,
+            ..ImportBundle::default()
+        };
+        let decoded =
+            ImportBundle::from_payload(&bundle.to_payload().expect("encode")).expect("decode");
+
+        assert_eq!(tags_of(&decoded), tags_of(&bundle));
+        assert_eq!(usernames(&decoded), usernames(&bundle));
+        assert!(tags_of(&decoded).iter().any(|tags| !tags.is_empty()));
+    }
+}
+
+/// A file from a build without tags has no tags section, and credentials without tags write
+/// no section either, so both stay byte for byte what such a build reads and writes.
+#[test]
+fn a_payload_without_tags_imports_untagged_and_writes_no_tags_section() {
+    let entries = [
+        credential("a", Some("named"), Some("alice")),
+        credential("b", None, None),
+    ];
+    let bundle = ImportBundle {
+        credentials: entries.into(),
+        ..ImportBundle::default()
+    };
+    let payload = bundle.to_payload().expect("encode");
+
+    let decoded = ImportBundle::from_payload(&payload).expect("decode");
+
+    assert_eq!(tags_of(&decoded), [Vec::<String>::new(), Vec::new()]);
+    assert_eq!(decoded.to_payload().expect("encode").as_slice(), &*payload);
+}
+
+#[test]
+fn malformed_tags_sections_fail_closed() {
+    let id = Uuid::new_v4();
+    let with_section = |section: &[u8]| {
+        let mut payload = payload_without_labels(&[(id, "pw")]);
+        payload.extend(text_slot(None));
+        payload.extend(text_slot(None));
+        payload.extend_from_slice(section);
+        payload
+    };
+    let tag = |tag: &[u8]| {
+        let mut bytes = vec![1];
+        bytes.extend_from_slice(&(tag.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(tag);
+        bytes
+    };
+    let mut trailing = tag(b"ok");
+    trailing.push(0);
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("tag past the end", vec![1, 0, 0, 0, 5, b'a']),
+        ("empty tag", tag(b"")),
+        ("control character", tag(b"a\nb")),
+        ("not UTF-8", tag(&[0xff, 0xfe])),
+        ("too long", tag("x".repeat(257).as_bytes())),
+        ("no tag in the section", vec![0]),
+        ("bytes after the section", trailing),
+    ];
+    for (name, section) in cases {
+        assert!(
+            matches!(
+                ImportBundle::from_payload(&with_section(&section)),
+                Err(ImportError::Malformed(_))
+            ),
+            "{name}"
+        );
+    }
+    let ok = ImportBundle::from_payload(&with_section(&tag(b"ok"))).expect("valid");
+    assert_eq!(tags_of(&ok), [vec!["ok".to_owned()]]);
+}
+
 #[test]
 fn empty_passphrases_are_refused() {
     assert!(matches!(

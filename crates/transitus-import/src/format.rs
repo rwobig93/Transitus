@@ -18,14 +18,20 @@
 //! without labels write, and files they wrote import without labels or usernames. A build
 //! without labels (or usernames) refuses a file that has the section (trailing bytes)
 //! instead of dropping them.
+//!
+//! Tags: when at least one credential has tags, a tags section follows the username section
+//! (and forces the label and username sections, whose presence bytes may then all be zero)
+//! with, per credential in order, a count u8 and that many u32-prefixed tags. Without tags the
+//! section is left out, so such a file is byte for byte what builds without tags write; a build
+//! without tags refuses a file that has it instead of dropping the tags.
 
 use std::path::PathBuf;
 
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 use transitus_vault::{
-    EntryKind, EntryLabel, EntryUsername, KdfParams, NONCE_LEN, SALT_LEN, SealingKey, VaultEntry,
-    VaultError, random_nonce, random_salt,
+    EntryKind, EntryLabel, EntryTags, EntryUsername, KdfParams, NONCE_LEN, SALT_LEN, SealingKey,
+    VaultEntry, VaultError, random_nonce, random_salt,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -237,7 +243,8 @@ impl ImportBundle {
             + TextSection::ALL
                 .iter()
                 .map(|section| section.encoded_len(&credentials))
-                .sum::<usize>();
+                .sum::<usize>()
+            + TagsSection::encoded_len(&credentials);
         let mut out = Zeroizing::new(Vec::with_capacity(len));
         put_prefixed(&mut out, &entities)?;
         out.extend_from_slice(&len_u32(credentials.len())?.to_be_bytes());
@@ -247,6 +254,7 @@ impl ImportBundle {
         for section in TextSection::ALL {
             section.write(&credentials, &mut out)?;
         }
+        TagsSection::write(&credentials, &mut out)?;
         Ok(out)
     }
 
@@ -277,6 +285,7 @@ impl ImportBundle {
         for section in TextSection::ALL {
             section.read(&mut r, &mut credentials)?;
         }
+        TagsSection::read(&mut r, &mut credentials)?;
         if !r.is_empty() {
             return Err(ImportError::Malformed("trailing bytes after payload"));
         }
@@ -302,6 +311,8 @@ struct CredentialFields<'a> {
     label: Option<&'a str>,
     /// Not part of the credential's own layout; see [`TextSection`].
     username: Option<&'a str>,
+    /// Not part of the credential's own layout; see [`TagsSection`].
+    tags: &'a [String],
 }
 
 impl<'a> CredentialFields<'a> {
@@ -335,6 +346,7 @@ impl<'a> CredentialFields<'a> {
                 .username
                 .as_ref()
                 .map(|username| username.expose_secret().as_str()),
+            tags: &entry.tags,
         })
     }
 
@@ -425,8 +437,10 @@ impl TextSection {
                 .any(|fields| section.text(fields).is_some())
         };
         match self {
-            Self::Label => any(Self::Label) || any(Self::Username),
-            Self::Username => any(Self::Username),
+            Self::Label => {
+                any(Self::Label) || any(Self::Username) || TagsSection::written(credentials)
+            }
+            Self::Username => any(Self::Username) || TagsSection::written(credentials),
         }
     }
 
@@ -495,11 +509,74 @@ impl TextSection {
                 _ => return Err(ImportError::Malformed(bad_flag)),
             }
         }
-        // Only written when some credential has a username, so one without any is not ours.
-        if matches!(self, Self::Username) && !present {
+        // Written without a username only to make room for the tags section behind it.
+        if matches!(self, Self::Username) && !present && r.is_empty() {
             return Err(ImportError::Malformed(
                 "credential username section is empty",
             ));
+        }
+        Ok(())
+    }
+}
+
+/// The optional tags section after the text sections: per credential, a count u8 and that many
+/// u32-prefixed UTF-8 tags.
+struct TagsSection;
+
+impl TagsSection {
+    fn written(credentials: &[CredentialFields<'_>]) -> bool {
+        credentials.iter().any(|fields| !fields.tags.is_empty())
+    }
+
+    /// Zero when the section is left out.
+    fn encoded_len(credentials: &[CredentialFields<'_>]) -> usize {
+        if !Self::written(credentials) {
+            return 0;
+        }
+        credentials
+            .iter()
+            .map(|fields| 1 + fields.tags.iter().map(|tag| 4 + tag.len()).sum::<usize>())
+            .sum()
+    }
+
+    fn write(credentials: &[CredentialFields<'_>], out: &mut Vec<u8>) -> Result<()> {
+        if !Self::written(credentials) {
+            return Ok(());
+        }
+        for fields in credentials {
+            let count = u8::try_from(fields.tags.len())
+                .map_err(|_| ImportError::Malformed("too many credential tags"))?;
+            out.push(count);
+            for tag in fields.tags {
+                put_prefixed(out, tag.as_bytes())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads the section if bytes remain; the tags are checked against the vault's rules.
+    fn read(r: &mut Reader<'_>, credentials: &mut [VaultEntry]) -> Result<()> {
+        if r.is_empty() {
+            return Ok(());
+        }
+        let truncated = || ImportError::Malformed("truncated credential tags");
+        fn invalid<E>(_: E) -> ImportError {
+            ImportError::Malformed("credential tags are not valid")
+        }
+        let mut present = false;
+        for entry in credentials {
+            let count = r.u8().ok_or_else(truncated)?;
+            let mut tags = Vec::with_capacity(usize::from(count));
+            for _ in 0..count {
+                let raw = r.prefixed().ok_or_else(truncated)?;
+                tags.push(std::str::from_utf8(raw).map_err(invalid)?.to_owned());
+            }
+            present |= !tags.is_empty();
+            entry.tags = EntryTags::parse(tags).map_err(invalid)?;
+        }
+        // Only written when some credential has tags, so one without any is not ours.
+        if !present {
+            return Err(ImportError::Malformed("credential tags section is empty"));
         }
         Ok(())
     }

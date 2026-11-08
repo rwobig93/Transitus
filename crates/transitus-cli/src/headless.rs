@@ -11,6 +11,7 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{
     ButtonBarId, CredentialRef, ScriptIdentity, ScriptSecretName, SessionId,
 };
+use transitus_core::profiles::protocol::TagCredentials;
 use transitus_core::storage::{FileLock, LockError, ensure_private_dir};
 use transitus_script::api::{
     Api, ApiError, BroadcastCaller, CallOrigin, ErrorKind, ExportJob, ExportWritten, Host,
@@ -23,7 +24,7 @@ use transitus_script::rpc::{
 };
 use transitus_ssh::profile::AlgorithmValidator;
 use transitus_term::stored_rules::HighlightValidator;
-use transitus_vault::{EntryKind, LabelMatch, LabelOutcome, VaultError};
+use transitus_vault::{EntryKind, LabelMatch, LabelOutcome, Vault, VaultError};
 
 use crate::exit::{Exit, Failure};
 use crate::export::ScriptExport;
@@ -165,6 +166,19 @@ impl HeadlessHost {
         ApiError::new(ErrorKind::Unavailable, message)
     }
 
+    /// The tagged entries a session's unset credential resolves by, as the window reads them:
+    /// none without a vault, unknown when the vault cannot be unlocked or read.
+    fn tag_credentials(&self) -> TagCredentials {
+        let Ok(vault) = self.vault() else {
+            return TagCredentials::none();
+        };
+        vault
+            .with_unlocked(Vault::tag_credentials)
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_else(TagCredentials::unknown)
+    }
+
     /// The usernames of `ids`; none when the vault cannot be unlocked, like a locked vault in
     /// the window.
     fn usernames(&self, ids: &[CredentialRef]) -> HashMap<CredentialRef, String> {
@@ -242,6 +256,11 @@ impl Host for HeadlessHost {
     ) -> HostFuture<'_, HashMap<CredentialRef, String>> {
         let names = self.usernames(&ids);
         Box::pin(async move { Ok(names) })
+    }
+
+    fn vault_tag_credentials(&self) -> HostFuture<'_, TagCredentials> {
+        let tagged = self.tag_credentials();
+        Box::pin(async move { Ok(tagged) })
     }
 
     fn vault_find(&self, labels: Vec<String>) -> HostFuture<'_, Vec<VaultMatch>> {
@@ -593,5 +612,59 @@ mod tests {
         assert_eq!(listed[0]["id"], serde_json::json!(entry.id));
         assert!(resolved.is_err(), "no secret method: {resolved:?}");
         assert!(!unattended.lock(), "nothing unlocked the vault");
+    }
+
+    /// Unlocks with the one provisioned keyring entry.
+    struct Provisioned(OneEntry);
+
+    impl crate::environment::KeySources for Provisioned {
+        fn unattended(&self, vault_id: uuid::Uuid) -> transitus_vault::UnattendedKeyringKek {
+            transitus_vault::UnattendedKeyringKek::with_store(Box::new(self.0.clone()), vault_id)
+        }
+
+        fn interactive_keyring(&self, _: uuid::Uuid) -> transitus_vault::KeyringKek {
+            panic!("only the unattended key opens the vault")
+        }
+    }
+
+    /// A headless run resolves a session's unset credential by tag like the window: the tagged
+    /// entry the vault holds is picked, and a host without a vault knows none.
+    #[test]
+    fn a_headless_host_picks_the_tag_credential_like_the_window() {
+        use transitus_vault::{MasterPasswordKek, UnattendedKeyringKek, Vault, VaultEntry};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data = dir.path().join("data");
+        let kek = MasterPasswordKek::for_tests(Secret::new("master".to_owned())).expect("kek");
+        let mut vault = Vault::create(&data.join("vault"), &kek).expect("create");
+        let tagged = VaultEntry::new(EntryKind::Password(Secret::new("pw".to_owned())))
+            .with_label("lab login")
+            .expect("label")
+            .with_tags(["lab"])
+            .expect("tags");
+        let untagged = VaultEntry::new(EntryKind::Password(Secret::new("other".to_owned())));
+        vault.put_entry(&tagged).expect("put");
+        vault.put_entry(&untagged).expect("put");
+        let store = OneEntry::default();
+        let key = UnattendedKeyringKek::with_store(Box::new(store.clone()), vault.id());
+        key.provision().expect("provision");
+        vault.enroll(&key).expect("enroll");
+        vault.lock();
+        let unattended = UnattendedVault::new(data.join("vault"), Arc::new(Provisioned(store)));
+        let host = HeadlessHost::with_vault(Arc::new(unattended));
+        let runtime = crate::runtime().expect("runtime");
+
+        let known = runtime
+            .block_on(host.vault_tag_credentials())
+            .expect("tags");
+        let session_tags = ["lab".to_owned()];
+        let pick = known.pick(&session_tags).expect("the lab credential");
+        assert_eq!(pick.item.id, tagged.id);
+        assert!(known.pick(&["prod".to_owned()]).is_none());
+
+        let without = runtime
+            .block_on(HeadlessHost::default().vault_tag_credentials())
+            .expect("tags");
+        assert!(without.is_known() && without.iter().next().is_none());
     }
 }

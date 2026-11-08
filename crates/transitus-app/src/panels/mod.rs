@@ -117,7 +117,7 @@ use iced::keyboard::{self, Key};
 use iced::{Element, Point, Subscription, Task, event, mouse, window};
 
 use dock::{Dock, DockError};
-use state::{FolderMode, LayoutStore, OpenOn, PanelLayout, ViewItem, ViewPrefs};
+use state::{FileSplitPrefs, FolderMode, LayoutStore, OpenOn, PanelLayout, ViewItem, ViewPrefs};
 
 use crate::strings;
 use crate::widgets::focus_ops::unfocus_all;
@@ -839,6 +839,19 @@ impl<M: Send + 'static> Panels<M> {
     pub fn set_connect_width(&mut self, width: f32) {
         let mut layout = self.dock.layout().clone();
         layout.connect_width = Some(PanelLayout::clamp_connect_width(width));
+        self.dock.apply_layout(layout);
+        self.persist();
+    }
+
+    /// The file browsers' area sizes: the saved ones, or the defaults.
+    pub fn files_split(&self) -> FileSplitPrefs {
+        self.dock.layout().files_split()
+    }
+
+    /// Keeps `prefs` (clamped) as the file browsers' area sizes and saves them.
+    pub fn set_files_split(&mut self, prefs: FileSplitPrefs) {
+        let mut layout = self.dock.layout().clone();
+        layout.files_split = Some(prefs.sanitized());
         self.dock.apply_layout(layout);
         self.persist();
     }

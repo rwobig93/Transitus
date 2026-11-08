@@ -110,7 +110,7 @@ use crate::dialogs::theme_editor::{self, ThemeEditors};
 use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys, focus, popup};
 use crate::dialogs::{vault_manager, vault_setup, vault_unlock};
 use crate::failure_detail::{self, FailureDetail, FailureDetails, Origin};
-use crate::file_browser::{FileCache, HostEvent};
+use crate::file_browser::{FileCache, FileSplits, HostEvent};
 use crate::files::{self, FileSessions};
 use crate::gpu_relaunch::{GpuRelaunch, RelaunchGuard};
 use crate::import_export::picker::{FilePicker, FileRequest, NativePicker, PickKind};
@@ -499,6 +499,10 @@ impl App {
         // Panels are registered by now, so the saved layout applies to all of them.
         app.panels.load_persisted(paths.config_dir());
         app.connect_bar.set_width(app.panels.connect_width());
+        // One set of file browser sizes for every drawer and tab, so a resize shows in all.
+        let file_splits = FileSplits::new(app.panels.files_split());
+        app.files.use_splits(file_splits.clone());
+        app.sftp.use_splits(file_splits);
         app.windows.load_persisted(paths.config_dir());
         if let Some(notice) = window_notice {
             app.sessions.notify(notice);
@@ -2504,6 +2508,11 @@ impl App {
             // A file-manager tab shows a file on this computer in a viewer window.
             if let workspace::Event::ViewFile(request) = event {
                 tasks.push(self.open_viewer(request));
+                continue;
+            }
+            // A file-manager tab's resize ended: the saved layout keeps the sizes.
+            if let workspace::Event::FilesResized(prefs) = event {
+                self.panels.set_files_split(prefs);
                 continue;
             }
             // `Show detail` on a failed tab opens the whole report in a window of its own.

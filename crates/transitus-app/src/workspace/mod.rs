@@ -175,6 +175,7 @@ use tiling::{GridContext, Tiling};
 use crate::files::{FilesTab, TabMessage};
 use crate::panels::row_cues;
 use crate::panels::session_tree::{ConnectMatch, QuickConnect};
+use crate::panels::state::FileSplitPrefs;
 use crate::settings_screen::RowId;
 use crate::strings;
 use crate::style;
@@ -245,6 +246,9 @@ pub enum Event {
     ReconnectRequested { tab: TabId },
     /// A file-manager tab asks to show a file on this computer in a viewer window.
     ViewFile(ViewerRequest),
+    /// A resize of a file-manager tab's areas ended: the host saves these sizes, which every
+    /// browser shows already.
+    FilesResized(FileSplitPrefs),
     /// A tab's failure panel asks to show the whole report.
     FailureDetail { tab: TabId, report: FailureReport },
     /// A tab's failure panel asks for the Settings window at the row that lifts what refused
@@ -1349,9 +1353,15 @@ impl Workspace {
             self.keyboard = true;
             self.tiling.set_focus(pane);
         }
-        self.files_mut(tab)
+        let resized = message.resize_finished();
+        let task = self
+            .files_mut(tab)
             .map_or_else(Task::none, |files| files.update(message))
-            .map(Message::Files)
+            .map(Message::Files);
+        if resized && let Some(files) = self.files(tab) {
+            self.events.push(Event::FilesResized(files.splits().get()));
+        }
+        task
     }
 
     /// The file-manager tab `id`.

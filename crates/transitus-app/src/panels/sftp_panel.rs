@@ -37,7 +37,8 @@ use transitus_ssh::transfer::{DestinationProbe, TransferProtocol, TransferQueue}
 
 use super::{PanelHost, PanelId, Panels, RegisterError, Slot};
 use crate::file_browser::{
-    BrowserSpec, FileBrowser, FileCache, HostEvent, OsFs, RemoteSide, pick_drop_target,
+    Arrangement, BrowserSpec, FileBrowser, FileCache, FileSplits, HostEvent, OsFs, RemoteSide,
+    pick_drop_target,
 };
 pub use crate::file_browser::{Message, NameProblem, PathProblem, Side};
 use crate::session;
@@ -186,6 +187,12 @@ impl SftpPanel {
         self.id.clone()
     }
 
+    /// The drawer's columns, sized by the sizes every drawer shares.
+    fn arranged(mut self, splits: &FileSplits) -> Self {
+        self.browser = self.browser.arranged(Arrangement::Columns, splits);
+        self
+    }
+
     /// Wraps a browser message as the app message that routes it back to this panel.
     fn route(id: &PanelId) -> impl Fn(Message) -> app::Message + use<> {
         let id = id.clone();
@@ -265,6 +272,8 @@ pub struct SftpHost {
     panels: Vec<(SftpKey, PanelId)>,
     /// Where the drawers keep the files they download to open.
     cache: FileCache,
+    /// The column sizes every drawer is drawn with, shared with the app.
+    splits: FileSplits,
 }
 
 impl Default for SftpHost {
@@ -272,6 +281,7 @@ impl Default for SftpHost {
         Self {
             panels: Vec::new(),
             cache: FileCache::unset(),
+            splits: FileSplits::default(),
         }
     }
 }
@@ -280,6 +290,12 @@ impl SftpHost {
     /// The drawers opened from now on keep the files they download to open in `cache`.
     pub fn use_cache(&mut self, cache: FileCache) {
         self.cache = cache;
+    }
+
+    /// The drawers opened from now on are sized by `splits` (the saved sizes, shared with the
+    /// file-manager tabs); a resize in one shows in all and is saved when it ends.
+    pub fn use_splits(&mut self, splits: FileSplits) {
+        self.splits = splits;
     }
 
     /// Opens the panel for a connected session (see the module docs). Fails if the panel of
@@ -334,6 +350,7 @@ impl SftpHost {
         key: SftpKey,
         (panel, load): (SftpPanel, Task<Message>),
     ) -> Result<Task<app::Message>, RegisterError> {
+        let panel = panel.arranged(&self.splits);
         let id = panel.id();
         let load = load.map(SftpPanel::route(&id));
         panels.register(panel, Slot::Bottom)?;
@@ -383,7 +400,11 @@ impl SftpHost {
             }
             Event::Panel(id, message) => {
                 let claims = message.claims_keyboard();
+                let resized = message.resize_finished();
                 let task = Self::deliver(panels, &id, message);
+                if resized {
+                    panels.set_files_split(self.splits.get());
+                }
                 if claims {
                     Task::batch([task, panels.take_focus(&id)])
                 } else {
@@ -879,5 +900,69 @@ mod tests {
         ));
         drop(host.update(&mut panels, Event::Tick));
         drop(host.update(&mut panels, Event::Released));
+    }
+
+    #[tokio::test]
+    async fn every_drawer_draws_with_the_shared_columns_and_a_finished_resize_is_saved() {
+        use crate::file_browser::SplitHandle;
+        use crate::panels::state::FileSplitPrefs;
+        use crate::widgets::split::SplitChange;
+
+        let config = tempfile::tempdir().unwrap();
+        let mut panels = Panels::<app::Message>::default();
+        panels.load_persisted(config.path());
+        let splits = FileSplits::new(panels.files_split());
+        let mut host = SftpHost::default();
+        host.use_splits(splits.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let fs = MemoryFs::new();
+        for key in ["one", "two"] {
+            drop(
+                host.open_for_session(&mut panels, spec(key, &fs, &sftp_queue(&fs), dir.path()))
+                    .unwrap(),
+            );
+        }
+        let (one, two) = (
+            SftpKey::new("one").panel_id(),
+            SftpKey::new("two").panel_id(),
+        );
+        let browser = |panels: &Panels<app::Message>, id: &PanelId| {
+            let panel = panels.host::<SftpPanel>(id).expect("registered");
+            (panel.browser.arrangement(), panel.browser.splits().get())
+        };
+        assert_eq!(browser(&panels, &one).0, Arrangement::Columns);
+
+        let resize = |finished| {
+            Message::Resized(
+                SplitHandle::Panes,
+                SplitChange {
+                    fraction: 0.25,
+                    finished,
+                },
+            )
+        };
+        let expected =
+            Arrangement::Columns.resized(FileSplitPrefs::default(), SplitHandle::Panes, 0.25);
+        drop(host.update(&mut panels, Event::Panel(one.clone(), resize(false))));
+        assert_eq!(
+            browser(&panels, &two),
+            (Arrangement::Columns, expected),
+            "the other drawer follows at once"
+        );
+        assert_eq!(
+            panels.files_split(),
+            FileSplitPrefs::default(),
+            "not saved while the drag goes on"
+        );
+
+        drop(host.update(&mut panels, Event::Panel(one.clone(), resize(true))));
+        assert_eq!(panels.files_split(), expected);
+        let mut restarted = Panels::<app::Message>::default();
+        restarted.load_persisted(config.path());
+        assert_eq!(
+            restarted.files_split(),
+            expected,
+            "the next run starts there"
+        );
     }
 }

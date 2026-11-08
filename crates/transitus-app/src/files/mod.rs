@@ -64,7 +64,7 @@ use transitus_ssh::transfer::TransferQueue;
 
 pub use self::tab::{FilesTab, Status, TabMessage};
 use crate::file_browser::{
-    self, FileCache, HostEvent, LocalFs, OsFs, RemoteSide, pick_drop_target,
+    self, FileCache, FileSplits, HostEvent, LocalFs, OsFs, RemoteSide, pick_drop_target,
 };
 use crate::session::connect::ConnectError;
 use crate::session::failure_cause::{Endpoint, FailureCause};
@@ -287,6 +287,8 @@ pub struct FileSessions {
     local_start: Option<PathBuf>,
     /// Where the tabs keep the files they download to open.
     cache: FileCache,
+    /// The sizes every tab's browser is drawn with, shared with the app.
+    splits: FileSplits,
     /// FTPS certificate trust of every FTP tab, made on first use ([`Self::ftp_trust`]).
     ftp_trust: Option<Arc<transitus_ftp::CertificateTrust>>,
 }
@@ -301,6 +303,7 @@ impl Default for FileSessions {
             local: Arc::new(OsFs),
             local_start: None,
             cache: FileCache::unset(),
+            splits: FileSplits::default(),
             ftp_trust: None,
         }
     }
@@ -319,6 +322,12 @@ impl FileSessions {
     /// of a tab goes with the tab.
     pub fn use_cache(&mut self, cache: FileCache) {
         self.cache = cache;
+    }
+
+    /// The tabs opened from now on are sized by `splits` (the saved sizes, shared with the SFTP
+    /// drawers); a resize in one shows in all.
+    pub fn use_splits(&mut self, splits: FileSplits) {
+        self.splits = splits;
     }
 
     /// The hub's receiver, for tests that deliver connection reports without iced.
@@ -409,7 +418,8 @@ impl FileSessions {
                     self.local.clone(),
                     self.local_start.clone(),
                 )
-                .with_cache(self.cache.clone()),
+                .with_cache(self.cache.clone())
+                .with_splits(self.splits.clone()),
             ))
         };
         let reused = tab.filter(|&tab| match windows.files_tab_mut(tab) {

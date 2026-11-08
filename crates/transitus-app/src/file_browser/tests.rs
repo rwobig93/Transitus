@@ -27,6 +27,7 @@ use crate::panels::row_cues;
 use crate::widgets::key_select::SelectMove;
 
 mod abilities;
+mod arrangement;
 mod local;
 mod multi_action;
 mod multi_select;

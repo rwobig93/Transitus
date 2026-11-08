@@ -18,6 +18,9 @@
 //!   [`pick_drop_target`] chooses which browser receives a drop from the file manager.
 //! - [`FileBrowser::focus_first`], [`FileBrowser::set_visible`] and [`FileBrowser::is_busy`] are
 //!   for the host's focus, visibility and close decisions.
+//! - [`FileBrowser::arranged`] places the areas as an [`Arrangement`] sized by the [`FileSplits`]
+//!   the host shares between its browsers (see `layout`); the host saves the sizes when
+//!   [`Message::resize_finished`] is true for a message it routes.
 //!
 //! # How it works
 //!
@@ -163,6 +166,7 @@ mod complete;
 mod conflict;
 mod effect;
 mod host;
+mod layout;
 mod local_fs;
 mod lookup;
 mod menu;
@@ -200,6 +204,8 @@ pub use self::cache::FileCache;
 use self::conflict::ConflictQueue;
 pub use self::effect::Filesystems;
 pub use self::host::{HostEvent, pick_drop_target};
+use self::layout::BrowserLayout;
+pub use self::layout::{Arrangement, FileSplits, SplitHandle};
 use self::local_fs::LocalDeletePlan;
 pub use self::local_fs::{LocalFs, OsFs};
 use self::menu::PanelMenu;
@@ -605,6 +611,8 @@ pub struct FileBrowser {
     menu: PanelMenu,
     /// Files being opened, opened with or viewed, and the cache folder of the ones from the server.
     opens: FileOpens,
+    /// Where the areas go and how big they are.
+    layout: BrowserLayout,
 }
 
 impl FileBrowser {
@@ -653,6 +661,7 @@ impl FileBrowser {
             reveal: None,
             menu: PanelMenu::new(),
             opens,
+            layout: BrowserLayout::default(),
         };
         let mut effects = Vec::new();
         if browser.is_typed() {

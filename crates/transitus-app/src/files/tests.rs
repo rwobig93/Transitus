@@ -328,6 +328,62 @@ async fn an_sftp_session_opens_a_tab_that_lists_both_sides_and_downloads_over_on
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tab_stacks_its_browser_reports_a_finished_resize_and_the_next_tab_opens_with_it() {
+    use crate::file_browser::{Arrangement, FileSplits, SplitHandle};
+    use crate::panels::state::FileSplitPrefs;
+    use crate::widgets::split::SplitChange;
+
+    let server = SshServer::start_with_sftp(SftpFiles::new()).await;
+    let mut rig = Rig::new(&server);
+    let splits = FileSplits::default();
+    rig.files.use_splits(splits.clone());
+
+    let tab = rig.open(sftp_spec(&server), None);
+    rig.until(tab, |status| *status == Status::Connected).await;
+    assert_eq!(rig.browser(tab).arrangement(), Arrangement::Stacked);
+
+    let window = rig.h.windows.find_tab(tab).expect("open");
+    let id = rig.tab(tab).map(FilesTab::id).expect("tab");
+    let resize = |finished| {
+        workspace::Message::Files(TabMessage::browser(
+            id,
+            Browser::Resized(
+                SplitHandle::Transfers,
+                SplitChange {
+                    fraction: 0.6,
+                    finished,
+                },
+            ),
+        ))
+    };
+    let expected =
+        Arrangement::Stacked.resized(FileSplitPrefs::default(), SplitHandle::Transfers, 0.6);
+    let tiles = rig.h.windows.workspace_mut(window).expect("workspace");
+    drop(tiles.update(resize(false)));
+    assert_eq!(splits.get(), expected, "drawn at once");
+    assert!(
+        !tiles
+            .take_events()
+            .iter()
+            .any(|event| matches!(event, workspace::Event::FilesResized(_))),
+        "nothing to save mid-drag"
+    );
+    drop(tiles.update(resize(true)));
+    assert!(
+        tiles
+            .take_events()
+            .contains(&workspace::Event::FilesResized(expected)),
+        "the end of the resize asks the host to save the sizes"
+    );
+
+    rig.close(tab);
+    let next = rig.open(sftp_spec(&server), None);
+    rig.until(next, |status| *status == Status::Connected).await;
+    assert_eq!(rig.browser(next).arrangement(), Arrangement::Stacked);
+    assert_eq!(rig.browser(next).splits().get(), expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_scp_session_takes_typed_paths_and_never_opens_sftp() {
     let server = SshServer::start_with_sftp(SftpFiles::new()).await;
     let mut rig = Rig::new(&server);

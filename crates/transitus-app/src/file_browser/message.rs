@@ -10,11 +10,13 @@ use transitus_ssh::transfer::{CancelToken, TransferId, TransferRequest};
 use super::action::{Folder, PlanItem};
 use super::browser::{Listing, Side};
 use super::conflict::Answer;
+
 use super::lookup::{CheckTarget, Found, Lookup};
 use super::open::{FileAction, OpenResult};
 use super::typed::RemotePath;
-use super::{PlannedDelete, RemoteChange};
+use super::{PlannedDelete, RemoteChange, SplitHandle};
 use crate::widgets::key_select::SelectMove;
+use crate::widgets::split::SplitChange;
 
 /// What planning a transfer produced, delivered back to the browser.
 #[derive(Clone, Debug, Default)]
@@ -159,6 +161,9 @@ pub enum Message {
     Remove(TransferId),
     ClearFinished,
     DismissNotice,
+    /// A handle between the areas moved (see `layout`); the host saves the sizes once
+    /// [`Message::resize_finished`].
+    Resized(SplitHandle, SplitChange),
 }
 
 impl Message {
@@ -217,6 +222,12 @@ impl Message {
             self,
             Self::NewFolderStart(_) | Self::RenameStart(_) | Self::ChmodFocus
         )
+    }
+
+    /// Whether a resize of the areas is over (a drag ended or a key moved a handle): the host
+    /// saves the sizes then, not on every pointer move.
+    pub fn resize_finished(&self) -> bool {
+        matches!(self, Self::Resized(_, change) if change.finished)
     }
 }
 

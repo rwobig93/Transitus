@@ -1135,6 +1135,12 @@ pub const SFTP_CHMOD_LABEL: &str = "Permissions (octal)";
 pub const SFTP_CHMOD_PLACEHOLDER: &str = "644";
 pub const SFTP_CHMOD_APPLY: &str = "Apply";
 pub const SFTP_QUEUE_HEADING: &str = "Transfers";
+/// The name of the handle between This computer and Server.
+pub const SFTP_SPLIT_PANES_NAME: &str =
+    "Resize This computer and Server (drag, or the arrow keys while it has focus)";
+/// The name of the handle in front of Transfers.
+pub const SFTP_SPLIT_TRANSFERS_NAME: &str =
+    "Resize Transfers (drag, or the arrow keys while it has focus)";
 pub const SFTP_QUEUE_EMPTY: &str = "No transfers yet. Right-click a file and choose Upload or Download, press F5, drag files between the panes, or drop files from your file manager.";
 pub const SFTP_CLEAR_FINISHED: &str = "Clear finished";
 pub const SFTP_CANCEL: &str = "Cancel";

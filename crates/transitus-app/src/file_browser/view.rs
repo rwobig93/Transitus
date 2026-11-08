@@ -108,19 +108,14 @@ pub(super) fn pane_style(theme: &Theme, target: bool) -> container::Style {
 }
 
 impl FileBrowser {
-    /// Both panes, the transfer queue and the notice. The popup is drawn by the host (see
-    /// [`popup`](Self::popup)).
+    /// Both panes, the transfer queue and the notice, placed as the browser's arrangement puts
+    /// them. The popup is drawn by the host (see [`popup`](Self::popup)).
     pub fn view(&self) -> Element<'_, Message> {
-        let panes = row![self.pane_view(Side::Local), self.server_view(),]
-            .spacing(GAP)
-            .height(Length::Fill);
-
-        let body = row![
-            container(panes).width(Length::FillPortion(3)),
-            self.queue_view().width(Length::FillPortion(2)),
-        ]
-        .spacing(GAP)
-        .height(Length::Fill);
+        let body = self.arranged_view(
+            self.pane_view(Side::Local),
+            self.server_view(),
+            self.queue_view().into(),
+        );
         // The notice slot is always the first child, empty or not: the widget tree keeps its
         // shape when a notice appears, so the focused list or button keeps its focus (an F5
         // transfer posts a notice at once). The empty slot must not be zero-sized: a column

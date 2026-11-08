@@ -22,7 +22,9 @@ use transitus_ssh::transfer::paths::display_safe;
 
 use super::{Link, Spawned};
 use crate::dialogs::popup;
-use crate::file_browser::{self, BrowserSpec, FileBrowser, FileCache, LocalFs};
+use crate::file_browser::{
+    self, Arrangement, BrowserSpec, FileBrowser, FileCache, FileSplits, LocalFs,
+};
 use crate::session::status_bar::clean_remote_text;
 use crate::strings;
 use crate::style;
@@ -73,6 +75,11 @@ impl TabMessage {
         matches!(self.input, Input::Reconnect)
     }
 
+    /// Whether a resize of the browser's areas is over: the host saves the sizes.
+    pub fn resize_finished(&self) -> bool {
+        matches!(&self.input, Input::Browser(message) if message.resize_finished())
+    }
+
     /// The file the browser asks the host to show in the viewer, if this message is that ask.
     pub fn view_request(&self) -> Option<ViewerRequest> {
         match &self.input {
@@ -101,6 +108,7 @@ impl TabMessage {
                             | M::PathEdited(..)
                             | M::EditEdited(_)
                             | M::ChmodEdited(_)
+                            | M::Resized(..)
                     )
             }
             Input::Reconnect => true,
@@ -145,6 +153,8 @@ pub struct FilesTab {
     local_start: Option<PathBuf>,
     /// Where the browser keeps the files it downloads to open.
     cache: FileCache,
+    /// The sizes every file-manager tab's browser is drawn with.
+    splits: FileSplits,
     /// Created by the first connection, kept across reconnects.
     browser: Option<FileBrowser>,
     queue: Option<TransferQueue>,
@@ -174,6 +184,7 @@ impl FilesTab {
             local,
             local_start,
             cache: FileCache::unset(),
+            splits: FileSplits::default(),
             browser: None,
             queue: None,
             connection: None,
@@ -187,6 +198,18 @@ impl FilesTab {
     pub fn with_cache(mut self, cache: FileCache) -> Self {
         self.cache = cache;
         self
+    }
+
+    /// The browser is drawn with `splits`, the sizes the host shares with its other browsers.
+    #[must_use]
+    pub fn with_splits(mut self, splits: FileSplits) -> Self {
+        self.splits = splits;
+        self
+    }
+
+    /// The sizes the tab's browser is drawn with.
+    pub fn splits(&self) -> &FileSplits {
+        &self.splits
     }
 
     /// Identifies the tab's messages and widgets for its whole life.
@@ -293,7 +316,11 @@ impl FilesTab {
                     local: self.local.clone(),
                     local_start: self.local_start.clone(),
                 });
-                self.browser = Some(browser.with_cache(&self.cache));
+                self.browser = Some(
+                    browser
+                        .with_cache(&self.cache)
+                        .arranged(Arrangement::Stacked, &self.splits),
+                );
                 load
             }
         };

@@ -713,6 +713,10 @@ impl FileBrowser {
                 self.notice = None;
                 Vec::new()
             }
+            Message::Resized(handle, change) => {
+                self.resize(handle, change);
+                Vec::new()
+            }
         }
     }
 

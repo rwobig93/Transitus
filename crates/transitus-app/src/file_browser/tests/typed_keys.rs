@@ -85,14 +85,26 @@ async fn tab_reaches_the_typed_path_box_after_the_local_list_then_download_and_u
     assert!(local_path < local_list && local_list < typed_path);
     assert_eq!(
         order.len() - typed_path,
-        3,
-        "the typed path box is followed by the two enabled buttons and nothing else: {order:?}"
+        4,
+        "the typed path box is followed by the two enabled buttons and the Transfers handle: \
+         {order:?}"
+    );
+    assert_eq!(
+        order.last(),
+        Some(&Some(format!(
+            "{:?}",
+            rig.browser.split_id(SplitHandle::Transfers)
+        )))
     );
 
     let taps = Probe::new(rig.browser.view()).activate_each(Named::Space);
-    let [.., download, upload] = taps.as_slice() else {
+    let [.., download, upload, handle] = taps.as_slice() else {
         panic!("{taps:?}");
     };
+    assert!(
+        handle.is_empty(),
+        "Space does not move a handle: {handle:?}"
+    );
     assert!(
         matches!(download.as_slice(), [Message::Transfer(Side::Remote)]),
         "Download comes first: {download:?}"

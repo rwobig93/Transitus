@@ -45,7 +45,7 @@ To keep your settings out of the way while developing, put an empty file named `
 
 ### Linux
 
-The CI image is Ubuntu 22.04 on purpose, so packages link against an older glibc. Other distributions work if they provide the same development packages:
+The CI image is Ubuntu 24.04, so packages link against glibc 2.39 and need a distribution with glibc 2.39 or newer (Ubuntu 22.04, Debian 12 and RHEL 9 are below it). Other distributions work if they provide the same development packages:
 
 | Package | Needed for |
 | --- | --- |

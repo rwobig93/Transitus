@@ -4,11 +4,12 @@
 # Built and pushed manually/on schedule (see ci/linux/build-image.md), not part of the
 # application pipeline itself. Consumers are pinned by digest, not by floating tag.
 #
-# Base: Ubuntu 22.04 (glibc 2.35) via Microsoft Container Registry, not Docker Hub:
-# no official Rust image is permitted off Docker Hub. Ubuntu 22.04 rather than 24.04 so
-# AppImages and portable tarballs built in this image link against an older glibc and stay
-# runnable on user systems that have not upgraded to 24.04's glibc 2.39 yet.
-ARG BASE_IMAGE=mcr.microsoft.com/devcontainers/base:ubuntu-22.04
+# Base: Ubuntu 24.04 (glibc 2.39) via Microsoft Container Registry, not Docker Hub:
+# no official Rust image is permitted off Docker Hub. Ubuntu 24.04 is supported until 2029
+# (22.04 ends standard support in April 2027). AppImages and portable tarballs built in this
+# image link against glibc 2.39, so that is the accepted floor on user systems; Ubuntu 22.04,
+# Debian 12 (2.36) and RHEL 9 (2.34) are below it.
+ARG BASE_IMAGE=mcr.microsoft.com/devcontainers/base:ubuntu-24.04
 FROM ${BASE_IMAGE}
 
 # Rust channel. Kept as a literal default (not read from /rust-toolchain.toml) because the
@@ -227,7 +228,7 @@ RUN set -eux; \
 # its own SoftHSM2-backed PKCS#11 test (crates/transitus-smartcard/tests/softhsm.rs). Unpinned
 # apt packages, matching this Dockerfile's existing apt-get block above (no version/checksum
 # pin for anything installed via apt, unlike the prebuilt-binary tools further up) -
-# SoftHSM2 2.6.1-2ubuntu1 and libpcsclite-dev on Ubuntu 22.04 (jammy), checked 2026-09-28.
+# SoftHSM2 and libpcsclite-dev on Ubuntu 24.04 (noble).
 # pcscd itself is deliberately not installed: the SoftHSM2 test talks to libsofthsm2.so
 # directly as a PKCS#11 module and never goes through the PC/SC resource manager, and no
 # reader-facing pcsc.rs test needs a running pcscd in CI (there is no reader to expose).
@@ -246,7 +247,7 @@ ENV TRANSITUS_REQUIRE_SOFTHSM=1
 ENV TRANSITUS_REQUIRE_DBUS=1
 
 # --- Python interpreter for transitus-script's Python tests (python::tests and transitus-cli
-# tests/run_script.rs), which need CPython 3.11+; the Ubuntu 22.04 system python3 is 3.10.
+# tests/run_script.rs), which need CPython 3.11+, so they use this pinned interpreter rather than a distribution python3.
 # Same pinned, checksum-verified prebuilt-binary pattern as the tools above. The archive root
 # is `python/`, so extracting to /opt gives /opt/python/bin/python3.
 # TRANSITUS_PYTHON points the tests at it and TRANSITUS_REQUIRE_PYTHON=1 makes a missing or

@@ -8,7 +8,7 @@
 # The server is the `rpc_fixture` example of transitus-script (a real RpcServer over a throwaway
 # store). It is built in the Rust image (by `script-examples:lua-js`) and handed to the Python
 # job as that job's artifact, because the CI Rust image
-# (Ubuntu 22.04) ships Python 3.10 and the package needs 3.11+ (the generated stubs use
+# (Ubuntu 24.04) carries no Python for the package, which needs 3.11+ (the generated stubs use
 # typing.NotRequired).
 #
 # The built-in sysadmin scripts have their own job at the end (`builtin-scripts:python`, scripts/builtin-scripts-tests.sh):

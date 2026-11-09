@@ -77,7 +77,7 @@ docker run --rm transitus-ci-linux:local glab --version
 
 | Tool | Version | Source checked |
 |---|---|---|
-| Base image | `mcr.microsoft.com/devcontainers/base:ubuntu-22.04` | [devcontainers/images](https://github.com/devcontainers/images), tag list at `https://mcr.microsoft.com/v2/devcontainers/base/tags/list` |
+| Base image | `mcr.microsoft.com/devcontainers/base:ubuntu-24.04` | [devcontainers/images](https://github.com/devcontainers/images), tag list at `https://mcr.microsoft.com/v2/devcontainers/base/tags/list` |
 | Rust | 1.99.1 | `/rust-toolchain.toml` |
 | cargo-nextest | 0.9.151 | [nextest-rs/nextest releases](https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.151) |
 | cargo-deny | 0.20.2 | [EmbarkStudios/cargo-deny releases](https://github.com/EmbarkStudios/cargo-deny/releases/tag/0.20.2) |
@@ -88,9 +88,9 @@ docker run --rm transitus-ci-linux:local glab --version
 | linuxdeploy | `1-alpha-20251107-1` (dated release, not `continuous`) | [linuxdeploy/linuxdeploy releases](https://github.com/linuxdeploy/linuxdeploy/releases/tag/1-alpha-20251107-1) |
 | appimagetool | `1.9.1` (tagged release, not `continuous`), pinned by asset sha256 | [AppImage/appimagetool releases](https://github.com/AppImage/appimagetool/releases/tag/1.9.1) |
 | cargo-about | 0.9.3 | [EmbarkStudios/cargo-about releases](https://github.com/EmbarkStudios/cargo-about/releases/tag/0.9.3) |
-| file | apt package, no separate version pin | Ubuntu 22.04 `file` package (installed alongside the other apt packages above; appimagetool needed it when observed with the continuous build, not re-checked for the pinned release) |
-| desktop-file-utils | apt package, no separate version pin | Ubuntu 22.04 `desktop-file-utils` package (provides `desktop-file-validate`) |
-| dbus-daemon | apt package, no separate version pin; `TRANSITUS_REQUIRE_DBUS=1` is set | Ubuntu 22.04 `dbus-daemon` package (the private bus of the transitus-app logind test) |
+| file | apt package, no separate version pin | Ubuntu 24.04 `file` package (installed alongside the other apt packages above; appimagetool needed it when observed with the continuous build, not re-checked for the pinned release) |
+| desktop-file-utils | apt package, no separate version pin | Ubuntu 24.04 `desktop-file-utils` package (provides `desktop-file-validate`) |
+| dbus-daemon | apt package, no separate version pin; `TRANSITUS_REQUIRE_DBUS=1` is set | Ubuntu 24.04 `dbus-daemon` package (the private bus of the transitus-app logind test) |
 | Python | CPython 3.12.16 from python-build-standalone release `20261026` (`install_only_stripped` Linux asset), pinned by asset sha256, installed to `/opt/python`; `TRANSITUS_PYTHON` and `TRANSITUS_REQUIRE_PYTHON=1` are set | [python-build-standalone releases](https://github.com/astral-sh/python-build-standalone/releases/tag/20261026) |
 | minisign | 0.12 | [jedisct1/minisign releases](https://github.com/jedisct1/minisign/releases/tag/0.12) |
 | glab | 1.128.0 | [gitlab-org/cli releases](https://gitlab.com/gitlab-org/cli/-/releases/v1.128.0) |
@@ -98,7 +98,7 @@ docker run --rm transitus-ci-linux:local glab --version
 All checksums are recorded as `ARG …_SHA256`/`…_SHA512` values in `ci/linux/Dockerfile` next to the version they verify
 They were computed by downloading each asset and comparing against the publisher's own checksum file where one exists (nextest, cargo-deny, cargo-cyclonedx, cargo-about: `.sha256`; git-cliff: `.sha512`; glab: `checksums.txt`)
 cargo-audit, cargo-deb, linuxdeploy, appimagetool and minisign publish no separate checksum file, so their pinned hash is self-computed from the exact asset downloaded on 2026-09-28 - re-verify against the same URL if you ever regenerate this table (minisign's asset was additionally checked against its own `.minisig` signature - see the comment above `ARG MINISIGN_VERSION` in `ci/linux/Dockerfile`)
-`file` is installed from the Ubuntu 22.04 apt repository, not a pinned upstream release, so it has no checksum to track here
+`file` is installed from the Ubuntu 24.04 apt repository, not a pinned upstream release, so it has no checksum to track here
 
 ### Re-pinning appimagetool
 

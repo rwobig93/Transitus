@@ -7,6 +7,7 @@
 - Version bump rule lives in `xtask/src/commands/version.rs`, not git-cliff: git-cliff's bump engine treats a bare `BREAKING CHANGE:` footer as major regardless of `cliff.toml`.
 - Package version: `--version` > `CI_COMMIT_TAG` (v stripped) > `0.0.0-dev`; each package kind writes `SHA256SUMS.<kind>` (ArtifactHashes hashes each artifact once); `xtask release-manifest` merges them.
 - Local Linux packaging on Windows: run in the CI image via Docker with a named volume for `target/`; bind mounts are too slow for python-runtime's ~4500 files.
+- The CI Linux image is Ubuntu 24.04 (glibc 2.39): AppImages, debs and tarballs built in it need glibc 2.39+, so Ubuntu 22.04, Debian 12 (2.36) and RHEL 9 (2.34) are unsupported targets.
 - Git Bash mangles `msiexec /a /qn` args - set `MSYS_NO_PATHCONV=1`.
 - This host has no .NET runtime at all now: run WiX 5 with a portable .NET 8 runtime plus the extracted wix 5.0.2 nupkg in a scratch dir, no global install.
 - The MSI needs WixToolset.UI.wixext and WixToolset.Util.wixext 5.0.2 in the machine cache (`scripts/setup-windows-runner.ps1`, EnsureWixExtension); the CI runner must re-run it before `package:msi` passes.

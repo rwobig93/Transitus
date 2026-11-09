@@ -2,7 +2,8 @@
 //! backup or a move can be scripted or scheduled. A thin wrapper over [`Exporter`]; the file is
 //! the one the Export window writes. Credentials are exported only with `--with-credentials`,
 //! read from the vault with this account's unattended key ([`UnattendedVault`]); the use is
-//! recorded in the vault audit log.
+//! recorded in the vault audit log. A link entry to an external credential source is exported
+//! as the link with the configuration of its source, never with a secret read from the source.
 
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use transitus_core::settings;
 use transitus_core::storage::AtomicWriter;
 use transitus_import::{
     Exporter, ImportBundle, ImportError, ItemKind, Passphrase, ScriptConfigFolder, Selection,
-    SettingsFolder, Stores,
+    SettingsFolder, SourcesFolder, Stores,
 };
 use transitus_script::api::{
     ApiError, ErrorKind, ExportCategory as ApiExportCategory, ExportCount, ExportJob, ExportWritten,
@@ -116,7 +117,10 @@ impl<'a> ExportCommand<'a> {
             .map_err(|err| Failure::internal(format!("the settings cannot be read: {err}")))?;
         let installed = InstalledScripts::new(&effective, &work.paths, &self.env.builtin);
         let scripts = ScriptConfigFolder::new(&work.paths.config, &installed);
-        let exporter = Exporter::new(&work.stores).with_settings(work.settings());
+        let sources = SourcesFolder::new(&work.paths.config);
+        let exporter = Exporter::new(&work.stores)
+            .with_settings(work.settings())
+            .with_credential_sources(&sources);
         // The script settings have no category of their own here: a full export carries them.
         let exporter = if self.args.category.is_empty() {
             exporter.with_script_settings(&scripts)
@@ -189,7 +193,10 @@ impl Counts {
                 ItemKind::ScriptSettings,
                 singleton(entities.script_settings.is_some()),
             ),
-            (ItemKind::Credential, bundle.credentials.len()),
+            (
+                ItemKind::Credential,
+                bundle.credentials.len() + entities.links.len(),
+            ),
         ])
     }
 

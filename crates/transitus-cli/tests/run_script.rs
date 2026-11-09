@@ -14,8 +14,8 @@ use clap::Parser;
 use serde_json::Value;
 use tempfile::TempDir;
 use transitus_cli::{
-    Command, CommandLine, Environment, Exit, FixedPolicy, HeadlessHost, KeySources, Output, Paths,
-    RunScriptArgs, ScriptRun, StoreLock, SystemConsole,
+    Command, CommandLine, Environment, Exit, FixedPolicy, HeadlessHost, InstalledBackends,
+    KeySources, Output, Paths, RunScriptArgs, ScriptRun, SourcePolicy, StoreLock, SystemConsole,
 };
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
@@ -325,7 +325,9 @@ impl Lab {
             policy: Arc::new(FixedPolicy {
                 forbidden: false,
                 script_secrets_forbidden: false,
+                sources: SourcePolicy::default(),
             }),
+            sources: Arc::new(InstalledBackends),
             console: Box::new(SystemConsole),
             account: "test-account".to_owned(),
         }

@@ -79,6 +79,7 @@ mod parameters;
 mod remote;
 mod run;
 mod script_secrets;
+mod sources;
 mod tab_choice;
 mod transfer;
 mod vault_cmd;
@@ -99,7 +100,7 @@ pub use args::{
     ImportArgs, OnConflict, Protocol, RunScriptArgs, ScriptArg, StatusArgs, UnattendedAction,
     VaultAction, VaultArgs,
 };
-pub use audit::{AuditEvent, AuditResult, AuditedSecret, VaultAudit};
+pub use audit::{AuditEvent, AuditResult, AuditedExternal, AuditedSecret, VaultAudit};
 pub use detach::Invocation;
 pub use environment::{
     Console, Environment, FixedPolicy, KeySources, OsKeySources, Paths, SystemConsole,
@@ -115,8 +116,9 @@ pub use run::ScriptRun;
 pub use script_secrets::{
     AllowedScriptGrant, ScriptSecretCall, ScriptSecretDenial, ScriptSecretOutcome,
 };
+pub use sources::{HeadlessSources, InstalledBackends, SourceBackends, SourcePolicy};
 pub use tab_choice::TabChoice;
-pub use vault_cmd::{CONFIRMATION, UnattendedUnlock, UnattendedVault, Unavailable};
+pub use vault_cmd::{CONFIRMATION, EntryReadError, UnattendedUnlock, UnattendedVault, Unavailable};
 pub use vault_tags::VaultTagWrite;
 
 /// The default log file of a detached run, in the log folder.

@@ -7684,6 +7684,8 @@ dependencies = [
  "transitus-ssh",
  "transitus-term",
  "transitus-vault",
+ "transitus-vault-bitwarden",
+ "transitus-vault-keepass",
  "uuid",
  "winresource",
 ]

@@ -13,8 +13,8 @@ use clap::Parser;
 use tempfile::TempDir;
 use transitus_cli::{
     AuditEvent, CONFIRMATION, Command, CommandLine, Console, Environment, Exit, ExportCommand,
-    Failure, KeySources, Output, Paths, ScriptRun, UnattendedAction, UnattendedUnlock,
-    UnattendedVault, UnlockPolicy, VaultAction, VaultAudit,
+    Failure, InstalledBackends, KeySources, Output, Paths, ScriptRun, SourcePolicy,
+    UnattendedAction, UnattendedUnlock, UnattendedVault, UnlockPolicy, VaultAction, VaultAudit,
 };
 use transitus_core::logging::Secret;
 use transitus_core::model::{
@@ -139,6 +139,10 @@ impl UnlockPolicy for TogglePolicy {
 
     fn forbids_script_secrets(&self) -> bool {
         self.script_secrets_forbidden.load(Ordering::SeqCst)
+    }
+
+    fn sources(&self) -> SourcePolicy {
+        SourcePolicy::default()
     }
 
     fn take_warnings(&self) -> Vec<String> {
@@ -343,6 +347,7 @@ impl Lab {
             },
             keys: Arc::new(self.keys()),
             policy: Arc::new(self.policy.clone()),
+            sources: Arc::new(InstalledBackends),
             console: Box::new(self.console.clone()),
             account: ACCOUNT.to_owned(),
         }

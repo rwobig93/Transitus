@@ -18,6 +18,12 @@ path = "src/lib.rs"
 name = "transitus-cli"
 path = "src/main.rs"
 
+# `keepass`: KeePass credential sources in headless runs; packagers may build without it, and
+# KeePass links then fail as a source this build cannot read.
+[features]
+default = ["keepass"]
+keepass = ["dep:transitus-vault-keepass"]
+
 [dependencies]
 # Argument parsing; the same major xtask uses.
 clap = { version = "4.6.7", features = ["derive"] }
@@ -38,6 +44,9 @@ transitus-term = { version = "0.1.0", path = "../transitus-term" }
 # Unattended vault unlock: the vault a headless run or `export --with-credentials` opens with the
 # key in this account's OS keyring, and the `vault unattended` commands that manage that slot.
 transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
+# External credential sources a headless run attaches to the unattended vault.
+transitus-vault-bitwarden = { version = "0.1.0", path = "../transitus-vault-bitwarden" }
+transitus-vault-keepass = { version = "0.1.0", path = "../transitus-vault-keepass", optional = true }
 # The vault id `vault unattended disable --vault-id` takes; also the random pipe name of a
 # headless run's temporary local API on Windows. Same as transitus-core.
 uuid = { version = "1.26.1", features = ["v4"] }

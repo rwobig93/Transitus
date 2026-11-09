@@ -8,6 +8,7 @@
 //! after a warning that names that risk and an exact confirmation phrase, never as root. The
 //! master password is read without echo, never from the command line or the environment.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -17,18 +18,22 @@ use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 use transitus_script::api::ScriptSecretAccess;
 use transitus_vault::{
-    KekProvider, MasterPasswordKek, Slot, UNATTENDED_SERVICE, UnattendedKeyringKek, VAULT_FILE,
-    Vault, VaultError,
+    EntryKind, KekProvider, Loaded, MasterPasswordKek, Opened, PendingFetch, Slot, SourceError,
+    SourceHandle, SourceId, SourceUnlock, UNATTENDED_SERVICE, UnattendedKeyringKek, VAULT_FILE,
+    Vault, VaultEntry, VaultError,
 };
 use uuid::Uuid;
 
 use crate::args::{DisableArgs, EnableArgs, StatusArgs, UnattendedAction};
-use crate::audit::{AuditEvent, AuditRecord, AuditResult, AuditedSecret, VaultAudit};
+use crate::audit::{
+    AuditEvent, AuditRecord, AuditResult, AuditedExternal, AuditedSecret, VaultAudit,
+};
 use crate::environment::{Environment, KeySources, Paths};
 use crate::exit::{Exit, Failure};
 use crate::headless::StoreLock;
 use crate::output::Output;
 use crate::script_secrets::{ScriptSecretCall, ScriptSecretOutcome};
+use crate::sources::{HeadlessSources, StaysLocked};
 
 /// What the user types to turn unattended unlock on.
 pub const CONFIRMATION: &str = "enable unattended unlock";
@@ -133,12 +138,33 @@ fn has_unattended_slot(vault: &Vault, dir: &Path) -> Result<bool, Failure> {
 /// unattended key when first needed. Listing entry ids only opens it (nothing is decrypted);
 /// the first call that needs a secret or a username unlocks it. Every outcome is kept for the
 /// run, so a missing key is reported, not retried, and [`UnattendedVault::lock`] ends it.
+///
+/// The external credential sources of [`UnattendedVault::with_sources`] are attached when the
+/// vault opens and locked with it. A link entry's secret is read with the vault's mutex
+/// released ([`UnattendedVault::read_entry`]).
 pub struct UnattendedVault {
     dir: PathBuf,
     keys: Arc<dyn KeySources>,
     audit: Option<UnlockAudit>,
     forbidden: bool,
+    sources: HeadlessSources,
+    /// Why a source could not be unlocked, so a run tries each source once. Held during a
+    /// source unlock so two reads never unlock at the same time; taken before `state`, never
+    /// while it is held.
+    failed_sources: Mutex<HashMap<SourceId, String>>,
     state: Mutex<State>,
+}
+
+/// Why [`UnattendedVault::read_entry`] returned no entry.
+#[derive(Debug)]
+pub enum EntryReadError {
+    /// The vault cannot be unlocked.
+    Vault(Unavailable),
+    /// The vault refused the entry.
+    Entry(VaultError),
+    /// The entry links to an external source whose secret was not read; the reason names
+    /// neither a secret nor the source's item.
+    External(String),
 }
 
 /// The audit line an unlock writes.
@@ -161,8 +187,18 @@ impl UnattendedVault {
             keys,
             audit: None,
             forbidden: false,
+            sources: HeadlessSources::none(),
+            failed_sources: Mutex::default(),
             state: Mutex::new(State::default()),
         }
+    }
+
+    /// Attaches `sources` to the vault when it opens; their link entries are read through
+    /// [`Self::read_entry`].
+    #[must_use]
+    pub fn with_sources(mut self, sources: HeadlessSources) -> Self {
+        self.sources = sources;
+        self
     }
 
     /// With `forbidden` set (the admin policy forbids unattended unlock) the vault is never
@@ -192,7 +228,7 @@ impl UnattendedVault {
             return Err(Unavailable::forbidden());
         }
         let mut state = self.state();
-        let vault = Self::opened(&self.dir, &mut state)?;
+        let vault = self.opened(&mut state)?;
         vault
             .list_entries()
             .map_err(|err| Unavailable::of(&err, &self.dir))
@@ -260,7 +296,151 @@ impl UnattendedVault {
                 identity: call.script,
                 name: call.name,
             }),
+            external: None,
         })
+    }
+
+    /// The entry `id` with its secret, unlocking the vault on the first call. A link entry's
+    /// secret is read from its source after the vault's mutex is released; a locked source is
+    /// first unlocked with the password of its configured vault entry, never by asking. Each
+    /// source unlock and link read is audited, and one whose audit line cannot be written
+    /// fails: the source is locked again and the value is dropped.
+    pub fn read_entry(&self, id: CredentialRef) -> Result<VaultEntry, EntryReadError> {
+        let opened = self
+            .with_unlocked(|vault| vault.open_entry(id))
+            .map_err(EntryReadError::Vault)?;
+        let (source, read) = match opened {
+            Ok(Opened::Local(loaded)) => return Ok(loaded.into_value()),
+            Ok(Opened::External(pending)) => (pending.link().source, self.fetch(&pending)),
+            Err(VaultError::SourceNotAttached(source)) => {
+                (source, Err(self.sources.not_attached(source)))
+            }
+            Err(err) => return Err(EntryReadError::Entry(err)),
+        };
+        let result = match &read {
+            Ok(_) => AuditResult::Ok,
+            Err(reason) => AuditResult::Failed(reason),
+        };
+        match (
+            self.record_external(AuditEvent::ExternalRead, source, Some(id), result),
+            read,
+        ) {
+            (Err(err), Ok(_)) => Err(EntryReadError::External(format!(
+                "the vault audit log cannot be written, so the credential is not read: {err}"
+            ))),
+            (_, read) => read.map_err(EntryReadError::External),
+        }
+    }
+
+    /// The link's secret from its source, unlocking the source once when it is locked.
+    fn fetch(&self, pending: &PendingFetch) -> Result<VaultEntry, String> {
+        let fetched = match pending.fetch() {
+            Err(VaultError::Source {
+                error: SourceError::Locked,
+                ..
+            }) => {
+                self.unlock_source(pending.source())?;
+                pending.fetch()
+            }
+            fetched => fetched,
+        };
+        fetched
+            .map(Loaded::into_value)
+            .map_err(|err| Self::source_reason(&err))
+    }
+
+    /// Unlocks `handle`'s source from its vault entry; a failure is kept for the run.
+    fn unlock_source(&self, handle: &SourceHandle) -> Result<(), String> {
+        let source = handle.id();
+        let mut failed = self
+            .failed_sources
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(reason) = failed.get(&source) {
+            return Err(reason.clone());
+        }
+        let unlocked = self.try_unlock_source(handle);
+        if let Err(reason) = &unlocked {
+            failed.insert(source, reason.clone());
+        }
+        unlocked
+    }
+
+    fn try_unlock_source(&self, handle: &SourceHandle) -> Result<(), String> {
+        let source = handle.id();
+        let entry = match self.sources.unlock_entry(source) {
+            Ok(entry) => entry,
+            Err(StaysLocked::Forbidden) => {
+                // Nothing was read, so a lost audit line hides no access.
+                let _ = self.record_external(
+                    AuditEvent::ExternalSourceUnlock,
+                    source,
+                    None,
+                    AuditResult::ForbiddenByPolicy,
+                );
+                return Err(StaysLocked::Forbidden.message());
+            }
+            Err(stays) => return Err(stays.message()),
+        };
+        let unlocked = self
+            .with_unlocked(|vault| Self::unlock_password(vault, entry))
+            .map_err(|reason| reason.message().to_owned())
+            .and_then(|password| password)
+            .and_then(|password| {
+                handle
+                    .unlock(SourceUnlock::Password(password))
+                    .map_err(|err| Self::source_reason(&err))
+            });
+        let result = match &unlocked {
+            Ok(()) => AuditResult::Ok,
+            Err(reason) => AuditResult::Failed(reason),
+        };
+        match (
+            self.record_external(
+                AuditEvent::ExternalSourceUnlock,
+                source,
+                Some(entry),
+                result,
+            ),
+            unlocked,
+        ) {
+            (Err(err), Ok(())) => {
+                handle.lock();
+                Err(format!(
+                    "the vault audit log cannot be written, so the credential source stays \
+                     locked: {err}"
+                ))
+            }
+            (_, unlocked) => unlocked,
+        }
+    }
+
+    /// The password in `entry`, which unlocks a source: a local password entry only, never a
+    /// link, so no source unlocks another.
+    fn unlock_password(vault: &Vault, entry: CredentialRef) -> Result<Secret<String>, String> {
+        const ENTRY: &str = "the vault entry that unlocks the credential source";
+        match vault.get_entry(entry) {
+            Ok(loaded) => match loaded.into_value().kind {
+                EntryKind::Password(password) => Ok(password),
+                EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => {
+                    Err(format!("{ENTRY} is not a password"))
+                }
+            },
+            Err(VaultError::ExternalEntry(_)) => {
+                Err(format!("{ENTRY} is a link; it must hold its own password"))
+            }
+            Err(VaultError::EntryNotFound(_)) => Err(format!("{ENTRY} does not exist")),
+            Err(err) => Err(format!("{ENTRY} cannot be read: {err}")),
+        }
+    }
+
+    /// A failed source call as the script and the audit log read it.
+    fn source_reason(err: &VaultError) -> String {
+        match err {
+            VaultError::Source { error, .. } => error.to_string(),
+            VaultError::Locked => "the vault is locked".to_owned(),
+            other => format!("the credential cannot be read: {other}"),
+        }
     }
 
     /// Locks the vault for good and returns whether it had been unlocked.
@@ -280,16 +460,20 @@ impl UnattendedVault {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn opened<'s>(dir: &Path, state: &'s mut State) -> Result<&'s mut Vault, Unavailable> {
+    fn opened<'s>(&self, state: &'s mut State) -> Result<&'s mut Vault, Unavailable> {
         state
             .opened
-            .get_or_insert_with(|| Self::open(dir))
+            .get_or_insert_with(|| self.open())
             .as_mut()
             .map_err(|reason| reason.clone())
     }
 
-    fn open(dir: &Path) -> Result<Vault, Unavailable> {
-        let vault = open_vault(dir).map_err(|err| Unavailable::of(&err, dir))?;
+    fn open(&self) -> Result<Vault, Unavailable> {
+        let dir = &self.dir;
+        let mut vault = open_vault(dir).map_err(|err| Unavailable::of(&err, dir))?;
+        for source in self.sources.attached() {
+            vault.attach_source(Arc::clone(source));
+        }
         match vault.slots() {
             Ok(slots) if slots.contains(&Slot::Unattended) => Ok(vault),
             Ok(_) => Err(Unavailable::of(
@@ -306,7 +490,7 @@ impl UnattendedVault {
             let _ = self.record(None, AuditResult::ForbiddenByPolicy);
             return Err(Unavailable::forbidden());
         }
-        let vault = match Self::opened(&self.dir, state) {
+        let vault = match self.opened(state) {
             Ok(vault) => vault,
             Err(reason) => {
                 // Nothing was opened, so a lost audit line hides no access.
@@ -333,6 +517,26 @@ impl UnattendedVault {
         }
     }
 
+    fn record_external(
+        &self,
+        event: AuditEvent,
+        source: SourceId,
+        entry: Option<CredentialRef>,
+        result: AuditResult<'_>,
+    ) -> std::io::Result<()> {
+        let Some(audit) = &self.audit else {
+            return Ok(());
+        };
+        audit.log.record(&AuditRecord {
+            event,
+            vault: self.opened_id(),
+            result,
+            script: audit.script.as_deref(),
+            secret: None,
+            external: Some(AuditedExternal { source, entry }),
+        })
+    }
+
     fn record(&self, vault: Option<Uuid>, result: AuditResult<'_>) -> std::io::Result<()> {
         let Some(audit) = &self.audit else {
             return Ok(());
@@ -343,6 +547,7 @@ impl UnattendedVault {
             result,
             script: audit.script.as_deref(),
             secret: None,
+            external: None,
         })
     }
 }
@@ -488,6 +693,7 @@ impl<'a> UnattendedUnlock<'a> {
                 result: AuditResult::ForbiddenByPolicy,
                 script: None,
                 secret: None,
+                external: None,
             },
         );
         Failure::new(Exit::Refused, Unavailable::forbidden().message())
@@ -723,6 +929,7 @@ impl<'a> UnattendedUnlock<'a> {
             result: result.into(),
             script: None,
             secret: None,
+            external: None,
         };
         self.write(audit, record);
     }

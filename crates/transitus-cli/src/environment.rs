@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::exit::Failure;
 use crate::output::Output;
+use crate::sources::{InstalledBackends, SourceBackends, SourcePolicy};
 
 /// The directories a run uses: the store, the settings, and where a detached run logs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,8 +73,9 @@ impl KeySources for OsKeySources {
     }
 }
 
-/// What the machine's admin policy says about unattended vault unlock and script secrets. Asked
-/// at every use, so a policy set after unlock was turned on stops that use at once.
+/// What the machine's admin policy says about unattended vault unlock, script secrets and
+/// external credential sources. Asked at every use, so a policy set after unlock was turned on
+/// stops that use at once.
 pub trait UnlockPolicy: Send + Sync {
     /// Whether unattended vault unlock is forbidden: it cannot be turned on and an existing key
     /// is never used.
@@ -81,6 +83,10 @@ pub trait UnlockPolicy: Send + Sync {
 
     /// Whether scripts are forbidden to read or write script secrets (`ForbidScriptSecrets`).
     fn forbids_script_secrets(&self) -> bool;
+
+    /// Which external credential sources a headless run attaches, and whether it may unlock
+    /// them.
+    fn sources(&self) -> SourcePolicy;
 
     /// The problems found in the policy as ready-to-print lines (see [`policy_issue_line`]),
     /// returned on the first call only so a process reports them once.
@@ -107,6 +113,7 @@ pub fn policy_issue_line(issue: &PolicyIssue) -> String {
 struct LoadedPolicy {
     forbids: bool,
     forbids_script_secrets: bool,
+    sources: SourcePolicy,
     warnings: Vec<String>,
 }
 
@@ -126,6 +133,7 @@ impl SystemPolicy {
             LoadedPolicy {
                 forbids: effective.forbid_unattended_vault_unlock,
                 forbids_script_secrets: effective.forbid_script_secrets,
+                sources: SourcePolicy::of(&effective),
                 warnings: issues
                     .iter()
                     .filter(|issue| !issue.is_user_setting())
@@ -145,6 +153,10 @@ impl UnlockPolicy for SystemPolicy {
         self.loaded().forbids_script_secrets
     }
 
+    fn sources(&self) -> SourcePolicy {
+        self.loaded().sources.clone()
+    }
+
     fn take_warnings(&self) -> Vec<String> {
         let loaded = self.loaded();
         if self.reported.swap(true, Ordering::SeqCst) {
@@ -161,6 +173,8 @@ pub struct FixedPolicy {
     pub forbidden: bool,
     /// Scripts may not use script secrets.
     pub script_secrets_forbidden: bool,
+    /// The rules on external credential sources.
+    pub sources: SourcePolicy,
 }
 
 impl UnlockPolicy for FixedPolicy {
@@ -170,6 +184,10 @@ impl UnlockPolicy for FixedPolicy {
 
     fn forbids_script_secrets(&self) -> bool {
         self.script_secrets_forbidden
+    }
+
+    fn sources(&self) -> SourcePolicy {
+        self.sources.clone()
     }
 }
 
@@ -265,6 +283,8 @@ pub struct Environment {
     pub keys: Arc<dyn KeySources>,
     /// The admin policy on unattended vault unlock.
     pub policy: Arc<dyn UnlockPolicy>,
+    /// What builds the external credential sources a headless run attaches to its vault.
+    pub sources: Arc<dyn SourceBackends>,
     /// The terminal `vault unattended` prints to and asks on.
     pub console: Box<dyn Console>,
     /// The name of the account the CLI runs as, for messages and the audit log only.
@@ -287,6 +307,7 @@ impl Environment {
             builtin: BuiltinLibrary::installed(exe_dir),
             keys: Arc::new(OsKeySources),
             policy: Arc::new(SystemPolicy::default()),
+            sources: Arc::new(InstalledBackends),
             console: Box::new(SystemConsole),
             account: current_account(),
         })

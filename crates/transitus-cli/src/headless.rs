@@ -29,7 +29,7 @@ use transitus_vault::{EntryKind, LabelMatch, LabelOutcome, Vault, VaultError};
 use crate::exit::{Exit, Failure};
 use crate::export::ScriptExport;
 use crate::script_secrets::{ScriptSecretCall, ScriptSecretDenial, ScriptSecretOutcome};
-use crate::vault_cmd::{UnattendedVault, Unavailable};
+use crate::vault_cmd::{EntryReadError, UnattendedVault, Unavailable};
 use crate::vault_tags::VaultTagWrite;
 
 /// The live side of a headless run. There is no GUI: no tab is open (tab operations fail with
@@ -37,7 +37,8 @@ use crate::vault_tags::VaultTagWrite;
 /// account opens with its unattended key ([`UnattendedVault`]): listing entry ids only opens
 /// it, and the first password, username or script secret a script asks for unlocks it. Without
 /// unattended unlock every vault call fails with the reason; a host built without a vault has
-/// none. Script secret reads, writes and refusals go to the vault's audit log.
+/// none. Script secret reads, writes and refusals go to the vault's audit log, and so do the
+/// external source unlocks and link reads a password of a link entry needs.
 #[derive(Default)]
 pub struct HeadlessHost {
     vault: Option<Arc<UnattendedVault>>,
@@ -89,27 +90,29 @@ impl HeadlessHost {
         ApiError::new(ErrorKind::Unavailable, reason.message())
     }
 
-    /// The password of entry `id`, mapped like the window's host maps it.
-    fn password(&self, id: CredentialRef) -> Result<Secret<String>, ApiError> {
-        self.vault()?
-            .with_unlocked(|vault| match vault.get_entry(id) {
-                Ok(loaded) => match &loaded.into_value().kind {
-                    EntryKind::Password(password) => {
-                        Ok(Secret::new(password.expose_secret().clone()))
-                    }
-                    EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => {
-                        Err(ApiError::invalid("the vault entry is not a password"))
-                    }
-                },
-                Err(VaultError::EntryNotFound(_)) => {
-                    Err(ApiError::not_found("the vault entry does not exist"))
+    /// The password of entry `id`, mapped like the window's host maps it. A link's password is
+    /// read from its external source with the vault's mutex released (blocking: the source may
+    /// run a program).
+    fn password(vault: &UnattendedVault, id: CredentialRef) -> Result<Secret<String>, ApiError> {
+        match vault.read_entry(id) {
+            Ok(entry) => match entry.kind {
+                EntryKind::Password(password) => Ok(password),
+                EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => {
+                    Err(ApiError::invalid("the vault entry is not a password"))
                 }
-                Err(_) => Err(ApiError::new(
-                    ErrorKind::Unavailable,
-                    "the vault is locked or cannot be read",
-                )),
-            })
-            .map_err(|reason| Self::unavailable(&reason))?
+            },
+            Err(EntryReadError::Vault(reason)) => Err(Self::unavailable(&reason)),
+            Err(EntryReadError::Entry(VaultError::EntryNotFound(_))) => {
+                Err(ApiError::not_found("the vault entry does not exist"))
+            }
+            Err(EntryReadError::Entry(_)) => Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "the vault is locked or cannot be read",
+            )),
+            Err(EntryReadError::External(reason)) => {
+                Err(ApiError::new(ErrorKind::Unavailable, reason))
+            }
+        }
     }
 
     /// The value of the script secret `call` names, read with the unattended key. A read and a
@@ -307,8 +310,16 @@ impl Host for HeadlessHost {
     }
 
     fn resolve_password(&self, id: CredentialRef) -> HostFuture<'_, Secret<String>> {
-        let password = self.password(id);
-        Box::pin(async move { password })
+        let Some(vault) = self.vault.clone() else {
+            return Self::failed(Self::no_gui("the vault"));
+        };
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || Self::password(&vault, id))
+                .await
+                .map_err(|_| {
+                    ApiError::new(ErrorKind::Unavailable, "the vault read was interrupted")
+                })?
+        })
     }
 
     fn script_secret(

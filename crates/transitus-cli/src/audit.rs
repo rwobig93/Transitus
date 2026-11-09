@@ -1,15 +1,17 @@
-//! The vault audit log: one line per use of unattended vault unlock, and per script secret a
-//! headless run reads or writes or is refused, appended to `vault-audit.log` in the log folder.
-//! It names what happened, to which vault, for which account and how it ended; never a secret,
-//! a password, its length or key material.
+//! The vault audit log: one line per use of unattended vault unlock, per script secret a
+//! headless run reads or writes or is refused, and per external credential source a headless
+//! run unlocks and link entry it reads, appended to `vault-audit.log` in the log folder. It
+//! names what happened, to which vault, for which account and how it ended; never a secret, a
+//! password, its length, key material or the id of an item in an external source.
 
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use time::OffsetDateTime;
-use transitus_core::model::{ScriptIdentity, ScriptSecretName};
+use transitus_core::model::{CredentialRef, ScriptIdentity, ScriptSecretName};
 use transitus_core::storage::ensure_private_dir;
+use transitus_vault::SourceId;
 use uuid::Uuid;
 
 use crate::output::timestamp;
@@ -30,6 +32,11 @@ pub enum AuditEvent {
     ScriptSecretRead,
     /// A headless run's script wrote a script secret (`secrets.set`) or was refused one.
     ScriptSecretWrite,
+    /// A headless run unlocked an external credential source with the password of a vault
+    /// entry, or was refused.
+    ExternalSourceUnlock,
+    /// A headless run read the secret of a link entry from its external source, or failed to.
+    ExternalRead,
 }
 
 impl fmt::Display for AuditEvent {
@@ -41,6 +48,8 @@ impl fmt::Display for AuditEvent {
             AuditEvent::ExportWithCredentials => "export-with-credentials",
             AuditEvent::ScriptSecretRead => "script-secret-read",
             AuditEvent::ScriptSecretWrite => "script-secret-write",
+            AuditEvent::ExternalSourceUnlock => "external-source-unlock",
+            AuditEvent::ExternalRead => "external-read",
         })
     }
 }
@@ -65,6 +74,16 @@ pub struct AuditedSecret<'a> {
     pub name: &'a ScriptSecretName,
 }
 
+/// The external source an `external-*` line is about and the vault entry involved: the entry
+/// whose password unlocked the source, or the link entry that was read. Never the id of the
+/// source's item.
+#[derive(Clone, Copy, Debug)]
+pub struct AuditedExternal {
+    pub source: SourceId,
+    /// `None` when no entry was used, such as a policy refusal before any read.
+    pub entry: Option<CredentialRef>,
+}
+
 impl<'a> From<Result<(), &'a str>> for AuditResult<'a> {
     fn from(result: Result<(), &'a str>) -> Self {
         result.map_or_else(Self::Failed, |()| Self::Ok)
@@ -81,6 +100,8 @@ pub struct AuditRecord<'a> {
     pub script: Option<&'a str>,
     /// The script secret of a `script-secret-*` line.
     pub secret: Option<AuditedSecret<'a>>,
+    /// The source and entry of an `external-*` line.
+    pub external: Option<AuditedExternal>,
 }
 
 /// The audit log of one data folder, written as one account.
@@ -144,6 +165,15 @@ impl VaultAudit {
                 Quoted(secret.name.as_str())
             ));
         }
+        if let Some(external) = record.external {
+            let entry = external
+                .entry
+                .map_or_else(|| "-".to_owned(), |id| id.0.hyphenated().to_string());
+            line.push_str(&format!(
+                " source={} entry={entry}",
+                external.source.0.hyphenated()
+            ));
+        }
         match record.result {
             AuditResult::Ok => line.push_str(" result=ok"),
             AuditResult::Failed(reason) => {
@@ -190,6 +220,7 @@ mod tests {
                 result: AuditResult::Ok,
                 script: Some("C:\\jobs\\nightly.lua"),
                 secret: None,
+                external: None,
             },
             at,
         );
@@ -200,6 +231,7 @@ mod tests {
                 result: AuditResult::Failed("wrong master password"),
                 script: None,
                 secret: None,
+                external: None,
             },
             at,
         );
@@ -235,6 +267,7 @@ mod tests {
             result,
             script: Some("sync.lua"),
             secret,
+            external: None,
         };
 
         let read = audit.line(&record(AuditEvent::ScriptSecretRead, AuditResult::Ok), at);
@@ -259,6 +292,50 @@ mod tests {
     }
 
     #[test]
+    fn an_external_line_names_the_source_and_the_entry() {
+        let audit = VaultAudit::new(Path::new("logs"), "svc");
+        let at = OffsetDateTime::from_unix_timestamp(0).expect("time");
+        let source = SourceId(Uuid::from_u128(0xa));
+        let entry = CredentialRef(Uuid::from_u128(0xb));
+        let record = |event, entry, result| AuditRecord {
+            event,
+            vault: None,
+            result,
+            script: Some("job.lua"),
+            secret: None,
+            external: Some(AuditedExternal { source, entry }),
+        };
+
+        let read = audit.line(
+            &record(AuditEvent::ExternalRead, Some(entry), AuditResult::Ok),
+            at,
+        );
+        let refused = audit.line(
+            &record(
+                AuditEvent::ExternalSourceUnlock,
+                None,
+                AuditResult::ForbiddenByPolicy,
+            ),
+            at,
+        );
+
+        assert_eq!(
+            read,
+            format!(
+                "1970-01-01T00:00:00Z external-read vault=- account=\"svc\" script=\"job.lua\" \
+                 source={} entry={} result=ok",
+                source.0.hyphenated(),
+                entry.0.hyphenated()
+            )
+        );
+        assert!(
+            refused.contains(" external-source-unlock ")
+                && refused.ends_with(" entry=- result=forbidden-by-policy"),
+            "{refused}"
+        );
+    }
+
+    #[test]
     fn a_policy_refusal_is_its_own_result_not_a_failure_text() {
         let audit = VaultAudit::new(Path::new("logs"), "svc");
         let at = OffsetDateTime::from_unix_timestamp(0).expect("time");
@@ -270,6 +347,7 @@ mod tests {
                 result: AuditResult::ForbiddenByPolicy,
                 script: None,
                 secret: None,
+                external: None,
             },
             at,
         );
@@ -289,6 +367,7 @@ mod tests {
                 result: AuditResult::Failed("bad\r\n2026 enable result=ok"),
                 script: Some("a\"b"),
                 secret: None,
+                external: None,
             },
             at,
         );
@@ -308,6 +387,7 @@ mod tests {
             result: AuditResult::Ok,
             script: None,
             secret: None,
+            external: None,
         };
 
         audit.record(&record).expect("first");
@@ -335,6 +415,7 @@ mod tests {
                 result: AuditResult::Ok,
                 script: None,
                 secret: None,
+                external: None,
             })
             .expect("record");
 

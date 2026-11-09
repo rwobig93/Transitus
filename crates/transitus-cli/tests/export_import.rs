@@ -17,7 +17,8 @@ use clap::Parser;
 use tempfile::TempDir;
 use transitus_cli::{
     Command, CommandLine, Environment, Exit, ExportCommand, Failure, FixedPolicy, HeadlessHost,
-    ImportCommand, KeySources, Paths, ScriptExport, StoreLock, SystemConsole,
+    ImportCommand, InstalledBackends, KeySources, Paths, ScriptExport, SourcePolicy, StoreLock,
+    SystemConsole,
 };
 use transitus_core::button_bar::{BarAssignments, ButtonAction, EscapedString, SessionBar};
 use transitus_core::logging::Secret;
@@ -324,7 +325,9 @@ impl Lab {
             policy: Arc::new(FixedPolicy {
                 forbidden: false,
                 script_secrets_forbidden: false,
+                sources: SourcePolicy::default(),
             }),
+            sources: Arc::new(InstalledBackends),
             console: Box::new(SystemConsole),
             account: "test-account".to_owned(),
         }
@@ -1025,6 +1028,89 @@ fn on_conflict_rename_imports_a_copy_and_skip_keeps_the_local_item() {
         .expect("load")
         .into_value();
     assert_eq!(kept.description, "edited here");
+}
+
+/// A link entry lives in the vault like any credential, so the CLI withholds it; the source
+/// configuration it points at holds no secret and is added.
+#[test]
+fn links_in_a_file_need_the_vault_and_are_withheld_while_their_source_is_added() {
+    use transitus_core::model::{CredentialSources, SourceKind, SourceUnlock};
+    use transitus_import::{PortableLink, PortableSource};
+    use transitus_vault::{ExternalKind, ExternalLink, LinkEntry, SourceId};
+
+    let source = Lab::new();
+    let planted = plant(&source.data());
+    let source_id = uuid::Uuid::new_v4();
+    let link = LinkEntry::new(ExternalLink {
+        source: SourceId(source_id),
+        item: uuid::Uuid::new_v4(),
+        expects: ExternalKind::Password,
+    })
+    .with_label("kp login")
+    .expect("label");
+    let mut web = planted.web.clone();
+    if let Some(ssh) = web.protocol.ssh_mut() {
+        ssh.credential = Some(CredentialChoice::Use(link.id));
+    }
+    let database = std::env::temp_dir().join("team.kdbx");
+    let bundle = ImportBundle {
+        entities: transitus_import::Entities {
+            sessions: vec![web.clone()],
+            links: vec![PortableLink { entry: link }],
+            credential_sources: vec![PortableSource {
+                id: source_id,
+                name: "Team".to_owned(),
+                kind: SourceKind::KeePass {
+                    database: database.clone(),
+                    key_file: None,
+                },
+            }],
+            ..Default::default()
+        },
+        credentials: Vec::new(),
+        unmapped: Vec::new(),
+    };
+    let file = source.file("with-links.txexport");
+    std::fs::write(&file, bundle.seal(&passphrase(PASSPHRASE)).expect("seal")).expect("write");
+    let target = Lab::new();
+
+    let preview = text(&target.import_file(&file, &[]).expect("previews"));
+    let lines = target
+        .import_file(&file, &["--apply"])
+        .expect("imports without the vault");
+
+    assert!(
+        preview.contains("credential sources in the file: 1"),
+        "{preview}"
+    );
+    let report = text(&lines);
+    assert!(
+        report.contains("1 credential(s) in the file were not imported")
+            && report.contains("kp login"),
+        "{report}"
+    );
+    assert!(report.contains("credential sources added"), "{report}");
+    let imported = Inventory::of(&target.data());
+    let credential = match &imported.sessions[0].protocol {
+        ProtocolConfig::Ssh(ssh) => ssh.credential,
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        !matches!(credential, Some(CredentialChoice::Use(_))),
+        "the reference to the link was cleared"
+    );
+    let sources = SingletonStore::<CredentialSources>::open(
+        &target.config(),
+        CredentialSources::FILE_NAME,
+        5,
+    )
+    .expect("store")
+    .load()
+    .expect("sources")
+    .into_value();
+    let added = sources.get(source_id).expect("the source was added");
+    assert_eq!(added.unlock, SourceUnlock::Ask);
+    assert!(matches!(&added.kind, SourceKind::KeePass { database: path, .. } if *path == database));
 }
 
 #[test]

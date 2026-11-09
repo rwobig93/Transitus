@@ -30,6 +30,7 @@ use crate::headless::{HeadlessHost, StoreLock, TransientApi, refused};
 use crate::output::Output;
 use crate::parameters::RunParameters;
 use crate::remote::{GuiConnection, RemoteApi, RemoteIssuer};
+use crate::sources::HeadlessSources;
 use crate::tab_choice::TabChoice;
 use crate::transfer::STORE_BACKUPS;
 use crate::vault_cmd::UnattendedVault;
@@ -482,7 +483,13 @@ impl<'a> ScriptRun<'a> {
                     VaultAudit::new(&paths.logs, &self.env.account),
                     AuditEvent::Unlock,
                     Some(self.args.script_label()),
-                ),
+                )
+                .with_sources(HeadlessSources::load(
+                    &paths.config,
+                    &paths.data,
+                    &self.env.policy.sources(),
+                    self.env.sources.as_ref(),
+                )),
         );
         let host: Arc<dyn Host> = Arc::new(
             HeadlessHost::with_vault(vault.clone()).with_export(ScriptExport::new(

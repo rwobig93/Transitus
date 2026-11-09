@@ -5,7 +5,9 @@
 //! Import window.
 //!
 //! Credentials in the file are never imported: a headless run has no vault, so their
-//! references are cleared and listed. Settings are rewritten as a whole file, which a running
+//! references are cleared and listed. Link entries to external credential sources live in the
+//! vault too and are withheld the same way; the configuration of the sources they use holds no
+//! secret and is added. Settings are rewritten as a whole file, which a running
 //! Transitus would overwrite from memory, so `--apply-settings` is refused while one runs; every
 //! other write goes through the stores' own locked atomic writes, which the running app's
 //! store watcher picks up.
@@ -18,7 +20,8 @@ use std::path::Path;
 use transitus_core::settings::{self, EffectiveSettings, LockedFields};
 use transitus_import::{
     ImportBundle, ImportError, ImportPreview, ImportReport, ImportTarget, Importer, ItemKind,
-    ItemStatus, NativeImporter, Passphrase, Resolutions, ScriptConfigFolder, ScriptState, format,
+    ItemStatus, NativeImporter, Passphrase, Resolutions, ScriptConfigFolder, ScriptState,
+    SourcesFolder, format,
 };
 use transitus_script::host::ImportHooks;
 use transitus_script::rpc::{RpcClient, RpcError};
@@ -75,15 +78,25 @@ impl<'a> ImportCommand<'a> {
         let installed = InstalledScripts::new(&effective, &work.paths, &self.env.builtin);
         let hooks = ImportHooks::new(installed.library().clone());
         let scripts = ScriptConfigFolder::new(&work.paths.config, &installed);
+        let sources = SourcesFolder::new(&work.paths.config);
         let mut target = ImportTarget::new(&work.stores, &hooks)
             .with_settings(work.settings())
             .with_script_settings(&scripts)
+            .with_credential_sources(&sources)
             .with_local_shells_allowed(self.local_shells_allowed(&effective));
+        let sources = bundle.entities.credential_sources.len();
         let preview = ImportPreview::new(bundle, &target).map_err(|err| failure(&err))?;
         let mut lines = if self.args.apply {
             self.applied(preview, &mut target)?
         } else {
-            self.preview(&preview)
+            let mut lines = self.preview(&preview);
+            if sources > 0 {
+                lines.push(format!(
+                    "credential sources in the file: {sources} (--apply adds the ones not \
+                     configured here)"
+                ));
+            }
+            lines
         };
         lines.extend(withheld.lines());
         Ok(lines)
@@ -237,6 +250,7 @@ impl<'a> ImportCommand<'a> {
         )];
         lines.extend(notes);
         lines.extend(Self::unmapped_lines(&report.unmapped));
+        lines.extend(Self::source_lines(&report));
         if has_settings {
             lines.push(Self::settings_line(&report, self.args.apply_settings));
         }
@@ -306,6 +320,28 @@ impl<'a> ImportCommand<'a> {
             ));
         }
         lines
+    }
+
+    /// What the import did with the credential sources the file holds.
+    fn source_lines(report: &ImportReport) -> Vec<String> {
+        [
+            (
+                report.sources_added.len(),
+                "credential sources added (unlock them in the Credentials window)",
+            ),
+            (
+                report.sources_kept.len(),
+                "credential sources configured here differently, left as they are",
+            ),
+            (
+                report.sources_unusable.len(),
+                "credential sources not added, their paths do not fit this computer",
+            ),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, text)| format!("{text}: {count}"))
+        .collect()
     }
 
     fn settings_line(report: &ImportReport, asked: bool) -> String {
@@ -384,17 +420,32 @@ impl Tally {
 struct Withheld(Vec<String>);
 
 impl Withheld {
-    /// Takes the credentials out of `bundle` and clears the references to them, listing each
-    /// cleared reference as not imported like the Import window does.
+    /// Takes the credentials and link entries out of `bundle` (both need the vault) and clears
+    /// the references to them, listing each cleared reference as not imported like the Import
+    /// window does.
     fn of(bundle: &mut ImportBundle) -> Self {
-        let ids: HashSet<_> = bundle.credentials.iter().map(|entry| entry.id).collect();
+        let links = &bundle.entities.links;
+        let ids: HashSet<_> = bundle
+            .credentials
+            .iter()
+            .map(|entry| entry.id)
+            .chain(links.iter().map(|link| link.entry.id))
+            .collect();
         if ids.is_empty() {
             return Self(Vec::new());
         }
+        let label = |label: Option<&str>| plain(label.unwrap_or("unnamed"));
         let names = bundle
             .credentials
             .drain(..)
-            .map(|entry| plain(entry.label.as_deref().unwrap_or("unnamed")))
+            .map(|entry| label(entry.label.as_deref()))
+            .chain(
+                bundle
+                    .entities
+                    .links
+                    .drain(..)
+                    .map(|link| label(link.entry.label.as_deref())),
+            )
             .collect();
         let cleared = bundle.without_credential_refs(&ids);
         bundle.unmapped.extend(cleared);

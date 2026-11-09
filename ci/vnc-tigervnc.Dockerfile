@@ -1,14 +1,15 @@
 # syntax=docker/dockerfile:1.7
 #
 # TigerVNC test server with classic VNC authentication for the transitus-rfb interop jobs
-# (ci/vnc-interop.yml, `vnc-interop:tigervnc-auth`). The third-party TigerVNC image there only
-# offers security type None; this one covers the DES challenge against a real TigerVNC.
+# (ci/vnc-interop.yml, `vnc-interop:tigervnc-auth` and `vnc-interop:tigervnc`). VNC_SECURITY_TYPES
+# selects classic VNC auth (the DES challenge, default) or None.
 #
 # CI-INTERNAL ONLY: never run this image outside a pipeline network and never publish it
 # publicly. The password below is a TEST-ONLY value baked into the image on purpose; it
 # protects nothing and must never be reused anywhere else.
 #
-# One Xvnc display (:0, 1280x800x24) on 5900 with `-SecurityTypes VncAuth`, password "hunter2".
+# One Xvnc display (:0, 1280x800x24) on 5900 with `-SecurityTypes $VNC_SECURITY_TYPES` (default
+# VncAuth, password "hunter2"; `vnc-interop:tigervnc` sets it to None).
 # Debian 12 ships TigerVNC 1.12, the first release with the Extended Clipboard pseudo-encoding;
 # the apt pin below keeps the build on that series. Clipboard is accepted and sent in both
 # directions.
@@ -32,7 +33,8 @@ FROM ${BASE_IMAGE}
 
 ENV DEBIAN_FRONTEND=noninteractive \
     VNC_GEOMETRY=1280x800 \
-    VNC_PASSWORD=hunter2
+    VNC_PASSWORD=hunter2 \
+    VNC_SECURITY_TYPES=VncAuth
 
 # tigervnc-standalone-server: Xvnc; tigervnc-tools: vncpasswd (obscures the password into the
 # rfbauth file; it is not in tigervnc-common); xclip: sets the X selection. vncconfig comes with
@@ -50,7 +52,7 @@ COPY <<'ENTRYPOINT' /usr/local/bin/start-tigervnc.sh
 #!/bin/sh
 set -eu
 Xvnc :0 -geometry "$VNC_GEOMETRY" -depth 24 -rfbport 5900 \
-    -SecurityTypes VncAuth -rfbauth /etc/vnc/passwd \
+    -SecurityTypes "$VNC_SECURITY_TYPES" -rfbauth /etc/vnc/passwd \
     -AcceptCutText -SendCutText -AlwaysShared -ac \
     -BlacklistThreshold=1000000 &
 xvnc=$!

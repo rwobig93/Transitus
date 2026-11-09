@@ -2,9 +2,9 @@
 # started as job services, and builds the three test-server images of our own.
 #
 # Servers (all CI-internal, test-only credentials, never exposed outside the job network):
-#   tigervnc  ghcr.io/dtinth/xtigervnc-docker (Xtigervnc 1.x, Debian 11): security type None only
-#   tigervnc-auth  ci/vnc-tigervnc.Dockerfile (Xvnc 1.12, Debian 12): 5900 classic VNC auth; it
-#             reports itself as `tigervnc` in TRANSITUS_VNC_SERVER
+#   tigervnc  ci/vnc-tigervnc.Dockerfile (Xvnc 1.12, Debian 12) with VNC_SECURITY_TYPES=None: 5900 None
+#   tigervnc-auth  the same image, 5900 classic VNC auth; both report themselves as `tigervnc` in
+#             TRANSITUS_VNC_SERVER
 #   x11vnc   ci/vnc-x11vnc.Dockerfile: 5900 classic VNC auth, 5901 VeNCrypt (TLS)
 #   wayvnc    ci/vnc-wayvnc.Dockerfile: 5900 None (head 1), 5901 VeNCrypt (TLS + Plain),
 #             5902 None (head 2, the second output of a two-head sway)
@@ -41,7 +41,8 @@
 # by a floating tag. The three own images are built and pushed by `vnc-image:*` below (kaniko,
 # the `.image_build` template in ci/linux-image.yml); those jobs run automatically on a merge
 # request that changes the matching Dockerfile and print the pushed digest. Copy the printed
-# `<image>@sha256:...` into CI_VNC_X11VNC_IMAGE / CI_VNC_WAYVNC_IMAGE / CI_VNC_TIGERVNC_AUTH_IMAGE
+# `<image>@sha256:...` into CI_VNC_X11VNC_IMAGE / CI_VNC_WAYVNC_IMAGE / CI_VNC_TIGERVNC_AUTH_IMAGE (also
+# used by `vnc-interop:tigervnc`)
 # in the same merge request, so its interop jobs test the new image before the merge; nothing
 # builds images after a merge.
 #
@@ -50,7 +51,6 @@
 # `vnc-image:tigervnc` (kaniko) in merge request 20 pipeline 984 on 2026-10-25.
 
 variables:
-  CI_VNC_TIGERVNC_IMAGE: "ghcr.io/dtinth/xtigervnc-docker@sha256:fc44019c8ea34916590ca76e8fd76c15e066fac27b6f013aefe4ce40cd34d94e" # tag `main`, checked 2026-09-29
   CI_VNC_X11VNC_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-x11vnc@sha256:ea9b516de1eac0fe1caafb66105fb5fbab37332ea29e3613f2f93e88f7eb99df" # tag 2026-10-02
   CI_VNC_WAYVNC_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-wayvnc@sha256:13fd637bfa2aea1e13049218cbee8addf76b650aeaf9bccd83636730e0232a57" # built 2026-10-25 (pipeline 984)
   CI_VNC_TIGERVNC_AUTH_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/vnc-tigervnc@sha256:b2afaf65a01e6b2d37d9690270a962250b4d90219587192397c9da81664a7d90" # built 2026-10-25 (pipeline 984)
@@ -127,12 +127,15 @@ variables:
 vnc-interop:tigervnc:
   extends: .vnc_interop
   services:
-    - name: $CI_VNC_TIGERVNC_IMAGE
+    - name: $CI_VNC_TIGERVNC_AUTH_IMAGE
       alias: tigervnc-$CI_JOB_ID
+      variables:
+        VNC_SECURITY_TYPES: None
   variables:
     VNC_SERVER: tigervnc
     VNC_ALIAS: tigervnc-$CI_JOB_ID
-    # The image runs Xtigervnc with `-SecurityTypes None` at its default 1280x800.
+    # The in-repo image (the third-party xtigervnc image started unhealthy and flaked) runs Xvnc
+    # with `-SecurityTypes None` at 1280x800.
     VNC_CASES: "none:5900:1280x800"
     VNC_ENCODINGS: "raw hextile zrle tight"
 

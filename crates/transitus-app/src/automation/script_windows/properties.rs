@@ -1816,7 +1816,8 @@ mod tests {
 
         let mut ui = Ui::new(window.view());
         let mut reached = Vec::new();
-        for _ in 0..20 {
+        let focusable = ui.focusables().len();
+        for _ in 0..focusable {
             ui.tab();
             reached.extend(ui.focused());
         }

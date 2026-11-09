@@ -69,6 +69,7 @@ Settings shows your install type under **Updates** ([Settings](settings.md#updat
 | Windows portable zip, Linux tarball | The update is installed at once and takes effect when you restart. The previous version stays in `.transitus-update/rollback-<version>` next to the program, and your `data` folder is not touched | The same, inside the install window |
 | AppImage | The `.AppImage` file is replaced and takes effect when you restart. The previous file stays next to it as `<file>.previous` | The same, inside the install window |
 | Debian package | Transitus downloads and verifies the package, then shows the command to install it with root rights: `sudo apt install <file>.deb`. It never runs `sudo` itself | Never installs on its own |
+| Flatpak | Not possible: update with `flatpak update`. The update window only announces the release | Notify only |
 | Anything else (a development build, a moved program) | Not possible. The update window offers the release page | Notify only |
 
 An update installs in the scope of the installed MSI, and no setting or policy changes that scope

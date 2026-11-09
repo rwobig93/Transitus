@@ -148,6 +148,7 @@ impl CheckReport {
             InstallKind::PortableZip | InstallKind::PortableTarball => "portable",
             InstallKind::AppImage { .. } => "appimage",
             InstallKind::Deb => "deb",
+            InstallKind::Flatpak => "flatpak",
             InstallKind::Unknown => "unknown",
         }
     }

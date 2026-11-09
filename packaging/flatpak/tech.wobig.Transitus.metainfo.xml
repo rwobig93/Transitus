@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>tech.wobig.Transitus</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Transitus</name>
+  <summary>Terminal, serial, SSH, Telnet, VNC and RDP client</summary>
+  <developer id="tech.wobig">
+    <name>Rick Wobig</name>
+  </developer>
+  <description>
+    <p>Transitus is a connection manager for terminal-style and remote desktop sessions: SSH, SFTP, Telnet, serial ports, local shells, VNC and RDP, with an encrypted credential vault and scripting in Lua, JavaScript and Python.</p>
+    <p>Local shell sessions run inside the Flatpak sandbox. Administrator policy files under /etc/transitus are not read by this package.</p>
+  </description>
+  <launchable type="desktop-id">tech.wobig.Transitus.desktop</launchable>
+  <url type="homepage">https://gitlab.wobig.tech/applications/transitus</url>
+  <url type="bugtracker">https://gitlab.wobig.tech/applications/transitus/-/issues</url>
+  <provides>
+    <binary>transitus</binary>
+    <binary>transitus-cli</binary>
+  </provides>
+  <categories>
+    <category>Network</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+</component>

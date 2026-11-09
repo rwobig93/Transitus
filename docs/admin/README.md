@@ -41,6 +41,7 @@ Start with [deployment.md](deployment.md) to install and apply a first policy, t
 | --- | --- |
 | [kerberos.md](kerberos.md) | Understand and test Kerberos single sign-on for SSH |
 | [smartcard-linux.md](smartcard-linux.md) | Give a Linux user or service account access to smart cards (`pcscd`, polkit) |
+| [flatpak.md](flatpak.md) | Install the Flatpak package, its permissions and what differs inside the sandbox |
 
 ## Where policy lives
 

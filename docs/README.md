@@ -97,6 +97,7 @@ Policy comes from the registry key `HKLM\Software\Policies\Transitus` on Windows
 | --- | --- |
 | [Kerberos](admin/kerberos.md) | Single sign-on for SSH |
 | [Smart cards on Linux](admin/smartcard-linux.md) | pcscd and polkit setup |
+| [Flatpak](admin/flatpak.md) | Install, permissions and limits of the Flatpak package |
 | [RDP smart card sign-in](admin/rdp-smartcard-sign-in.md) | Sign in to RDP servers with a card |
 | [RDP WebAuthn redirection](admin/rdp-webauthn-redirection.md) | Security keys and Windows Hello inside RDP sessions |
 | [RD Gateway](admin/rdp-gateway.md) | Hand out an RD Gateway, with its proxy, firewall and certificate needs |

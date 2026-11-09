@@ -14,7 +14,8 @@
 //!    entry;
 //! 6. apply it for the install type: swap-on-restart for portable zip/tarball and AppImage
 //!    (previous version kept), `msiexec` for MSI (elevation only for per-machine scope, and only
-//!    when the user started the install), notify plus download only for deb; then prune older
+//!    when the user started the install), notify plus download only for deb, nothing for Flatpak,
+//!    which updates the app itself; then prune older
 //!    downloads.
 //!
 //! Any failure leaves the installed version untouched and is logged (no secrets: messages carry
@@ -64,6 +65,9 @@ pub use zip_appimage::{
 /// does every file [`UpdateInstaller`] writes into the download directory.
 const DOWNLOAD_NAME_PREFIX: &str = "transitus-";
 
+/// Present in the root of every Flatpak sandbox, and only there.
+const FLATPAK_INFO: &str = "/.flatpak-info";
+
 /// Install scope of an MSI install: per-user by default, per-machine on request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MsiScope {
@@ -84,6 +88,8 @@ pub enum InstallKind {
     Msi { scope: MsiScope },
     /// The `transitus` Debian package (`/usr/bin/transitus`).
     Deb,
+    /// Flatpak sandbox (`/.flatpak-info`, `FLATPAK_ID`): Flatpak updates the app, never Transitus.
+    Flatpak,
     /// Anything else (a development build, a moved binary): updates are announced only.
     Unknown,
 }
@@ -97,7 +103,7 @@ impl InstallKind {
             Self::AppImage { .. } => Some("appimage"),
             Self::Msi { .. } => Some("msi"),
             Self::Deb => Some("deb"),
-            Self::Unknown => None,
+            Self::Flatpak | Self::Unknown => None,
         }
     }
 
@@ -107,7 +113,7 @@ impl InstallKind {
         match self {
             Self::PortableZip | Self::PortableTarball | Self::AppImage { .. } => true,
             Self::Msi { scope } => *scope == MsiScope::PerUser,
-            Self::Deb | Self::Unknown => false,
+            Self::Deb | Self::Flatpak | Self::Unknown => false,
         }
     }
 }
@@ -126,6 +132,10 @@ pub trait InstallPlatform: Send + Sync {
     }
     /// `true` when dpkg reports the `transitus` package as installed.
     fn deb_package_installed(&self) -> bool;
+    /// `true` when `/.flatpak-info` exists, the file Flatpak puts in every sandbox.
+    fn flatpak_info_present(&self) -> bool {
+        Path::new(FLATPAK_INFO).is_file()
+    }
     /// Puts a copy of `new_exe` in place of the running executable `current_exe`; the new
     /// binary runs from the next start.
     fn replace_running_exe(&self, current_exe: &Path, new_exe: &Path) -> io::Result<()>;
@@ -204,6 +214,8 @@ impl InstallTarget {
     ///   the executable directly - its recorded install location or, for a product registered
     ///   without one, the default folder for its scope ([`InstallPlatform::msi_default_folder`]);
     ///   a development build or a copy elsewhere is `Unknown`;
+    /// - Flatpak (Linux): `FLATPAK_ID` is set or `/.flatpak-info` exists; checked first, because
+    ///   Flatpak owns the files whatever else they look like;
     /// - deb (Linux): the executable is [`DEB_EXECUTABLE`] and dpkg lists the package installed.
     pub fn detect(platform: &dyn InstallPlatform) -> Self {
         Self::detect_for(platform, std::env::consts::OS, std::env::consts::ARCH)
@@ -252,6 +264,9 @@ fn detect_kind(platform: &dyn InstallPlatform, executable: &Path, os: &str) -> I
     let Some(exe_dir) = executable.parent() else {
         return InstallKind::Unknown;
     };
+    if os == "linux" && in_flatpak_sandbox(platform) {
+        return InstallKind::Flatpak;
+    }
     if os == "linux"
         && let Some(image) = appimage_file(platform, executable)
     {
@@ -273,6 +288,13 @@ fn detect_kind(platform: &dyn InstallPlatform, executable: &Path, os: &str) -> I
         return InstallKind::Deb;
     }
     InstallKind::Unknown
+}
+
+fn in_flatpak_sandbox(platform: &dyn InstallPlatform) -> bool {
+    platform
+        .env_var("FLATPAK_ID")
+        .is_some_and(|id| !id.is_empty())
+        || platform.flatpak_info_present()
 }
 
 fn appimage_file(platform: &dyn InstallPlatform, executable: &Path) -> Option<PathBuf> {
@@ -816,6 +838,9 @@ impl UpdateInstaller {
                 version,
                 package: deb::keep_for_manual_install(asset),
             }),
+            InstallKind::Flatpak => Err(InstallError::NotInstallable(
+                "Flatpak installs are updated through Flatpak",
+            )),
             InstallKind::Unknown => Err(InstallError::NotInstallable(
                 "the install type is not recognised",
             )),

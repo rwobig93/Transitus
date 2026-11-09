@@ -421,7 +421,7 @@ impl Model {
     }
 
     fn details(info: &UpdateInfo, kind: &InstallKind) -> Self {
-        let installable = !matches!(kind, InstallKind::Unknown);
+        let installable = !matches!(kind, InstallKind::Unknown | InstallKind::Flatpak);
         let mut model = Self::new(
             "update-details",
             strings::UPDATE_DETAILS_TITLE,
@@ -667,7 +667,7 @@ impl Model {
             Self::new("update-failed", title, Message::Close, ids::CLOSE).line(class.sentence());
         // A rejected download is tried once more by hand; more would only repeat it.
         let retry = retryable || (class.is_rejection() && !ui.rejected_retried);
-        if retry && !matches!(kind, InstallKind::Unknown) {
+        if retry && !matches!(kind, InstallKind::Unknown | InstallKind::Flatpak) {
             model = model.button(Button::primary(
                 ids::RETRY,
                 strings::UPDATE_RETRY,
@@ -822,6 +822,7 @@ fn kind_steps(kind: &InstallKind) -> &'static [&'static str] {
             strings::UPDATE_STEPS_SWAP
         }
         InstallKind::Deb => strings::UPDATE_STEPS_DEB,
+        InstallKind::Flatpak => strings::UPDATE_STEPS_FLATPAK,
         InstallKind::Unknown => strings::UPDATE_STEPS_UNKNOWN,
     }
 }

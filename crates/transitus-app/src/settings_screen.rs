@@ -5005,6 +5005,7 @@ mod tests {
                 "AppImage",
             ),
             (InstallKind::Deb, "Debian package"),
+            (InstallKind::Flatpak, "Flatpak"),
             (InstallKind::Unknown, "Not updatable"),
         ];
         let (mut model, _dir) = model_with(LockedFields::default());

@@ -1,0 +1,105 @@
+# Flatpak manifest for the self-hosted Transitus repository, built by scripts/flatpak/build.sh
+# (see README.md in this folder). The build is offline: crates come from cargo-sources.json,
+# generated from Cargo.lock into the same folder the manifest is built from.
+app-id: tech.wobig.Transitus
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: transitus
+
+# Every entry is a hole in the sandbox; the reason sits next to it. Local shell sessions run
+# inside this sandbox (there is deliberately no org.freedesktop.Flatpak access to spawn on the
+# host), so they see the runtime and the app's own data, not the host's programs or home.
+finish-args:
+  # SSH, Telnet, FTP, RDP, VNC and the update check.
+  - --share=network
+  # Shared memory with the X server for the XWayland fallback.
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  # Serial ports (/dev/tty*) and FIDO security keys (hidraw). Flatpak has no narrower device
+  # class for either, and --device=all also includes the GPU (dri) the renderer needs.
+  - --device=all
+  # SSH agent authentication and agent forwarding use $SSH_AUTH_SOCK.
+  - --socket=ssh-auth
+  # Smart card and NFC security key access: the host pcscd socket (/run/pcscd/pcscd.comm). The
+  # PC/SC client library is built into this app (pcsc-lite module below).
+  - --socket=pcsc
+  # The vault keeps its key-encryption key in the Secret Service (GNOME Keyring, KWallet).
+  - --talk-name=org.freedesktop.secrets
+  # Lock the vault on session lock and suspend (logind signals on the system bus).
+  - --system-talk-name=org.freedesktop.login1
+  # No entry for the file chooser and Open with...: both go through portals, which every
+  # sandbox may call (org.freedesktop.portal.*). Home and other folders stay closed; files are
+  # picked through the portal. The local API socket (xdg-run/transitus) stays closed too; a
+  # host client needs: flatpak override --user --filesystem=xdg-run/transitus tech.wobig.Transitus
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/transitus/cargo
+    CARGO_NET_OFFLINE: 'true'
+    # Replaced by scripts/flatpak/build.sh when a release version is known.
+    TRANSITUS_RELEASE_VERSION: 0.0.0-dev
+
+modules:
+  # The pcsc crate links libpcsclite, which the freedesktop runtime does not ship. Only the
+  # client library is built: the daemon, readers and polkit stay on the host.
+  - name: pcsc-lite
+    buildsystem: meson
+    config-opts:
+      - -Dlibsystemd=false
+      - -Dlibudev=false
+      - -Dpolkit=false
+      - -Dusb=false
+      - -Dserial=false
+    sources:
+      - type: archive
+        url: https://pcsclite.apdu.fr/files/pcsc-lite-2.5.3.tar.xz
+        sha256: fe2bb733ecf95e52768907eb00da9f9f3daf180960283e514a05dcc090afa3bd
+
+  # python-build-standalone, the same interpreter and checksum as
+  # packaging/python-runtime/manifest.toml (keep both in step when the release is bumped). The
+  # archive's top folder is stripped by default, as in the other packages.
+  - name: python-runtime
+    buildsystem: simple
+    only-arches:
+      - x86_64
+    build-commands:
+      - mkdir -p /app/lib/transitus/python-runtime
+      - cp -a . /app/lib/transitus/python-runtime
+    sources:
+      - type: archive
+        url: https://github.com/astral-sh/python-build-standalone/releases/download/20261026/cpython-3.12.16%2B20261026-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
+        sha256: ce4f6d0a6cfdb3bed6e44c2f9affd85943c76a42e25ad3a259002f31d6fb8a20
+
+  - name: transitus
+    buildsystem: simple
+    build-commands:
+      - cargo --offline build --release --locked -p transitus-app -p transitus-cli
+      - install -Dm755 target/release/transitus /app/bin/transitus
+      - install -Dm755 target/release/transitus-cli /app/bin/transitus-cli
+      # The built-in scripts and the Python packages sit next to the runtime, where the script
+      # library and the Python runner look for them (../lib/transitus from the binary).
+      - mkdir -p /app/lib/transitus/builtin-scripts/linux /app/lib/transitus/python-client
+      - cp builtin-scripts/linux/*.py /app/lib/transitus/builtin-scripts/linux/
+      - cp -r examples/python/transitus /app/lib/transitus/python-client/transitus
+      - cp -r builtin-scripts/lib/transitus_sysadmin /app/lib/transitus/python-client/transitus_sysadmin
+      - rm -f /app/lib/transitus/python-client/transitus_sysadmin/testing.py
+      - find /app/lib/transitus -name __pycache__ -type d -prune -exec rm -rf {} +
+      # The launcher entry is the AppImage's own file, renamed to the app id.
+      - sed -e "s/^Icon=.*/Icon=${FLATPAK_ID}/" packaging/appimage/transitus.desktop > ${FLATPAK_ID}.desktop
+      - install -Dm644 ${FLATPAK_ID}.desktop /app/share/applications/${FLATPAK_ID}.desktop
+      - install -Dm644 packaging/appimage/transitus.png /app/share/icons/hicolor/256x256/apps/${FLATPAK_ID}.png
+      - install -Dm644 packaging/flatpak/${FLATPAK_ID}.metainfo.xml /app/share/metainfo/${FLATPAK_ID}.metainfo.xml
+      - install -Dm644 LICENSE /app/share/licenses/${FLATPAK_ID}/LICENSE
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - .git
+          - temp
+      - cargo-sources.json

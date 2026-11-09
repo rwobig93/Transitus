@@ -64,7 +64,10 @@ impl Preflight<'_> {
                 self.target.executable().parent().map(Path::to_path_buf)
             }
             InstallKind::AppImage { image } => image.parent().map(Path::to_path_buf),
-            InstallKind::Msi { .. } | InstallKind::Deb | InstallKind::Unknown => None,
+            InstallKind::Msi { .. }
+            | InstallKind::Deb
+            | InstallKind::Flatpak
+            | InstallKind::Unknown => None,
         }
     }
 

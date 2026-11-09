@@ -197,6 +197,7 @@ struct FakePlatform {
     env: HashMap<&'static str, OsString>,
     msi: Vec<MsiRegistration>,
     deb_installed: bool,
+    flatpak_info: bool,
     replace_error: Option<io::ErrorKind>,
     launch_os_error: Option<i32>,
     replaced: Mutex<Vec<(PathBuf, PathBuf)>>,
@@ -229,6 +230,10 @@ impl InstallPlatform for FakePlatform {
 
     fn deb_package_installed(&self) -> bool {
         self.deb_installed
+    }
+
+    fn flatpak_info_present(&self) -> bool {
+        self.flatpak_info
     }
 
     /// Stands in for self_replace: the target is not running, so a plain copy is the same effect.
@@ -1570,6 +1575,42 @@ fn deb_detection_needs_the_packaged_path_and_dpkg() {
         detect("/opt/transitus/transitus", true),
         InstallKind::Unknown
     );
+}
+
+#[test]
+fn flatpak_detection_needs_the_app_id_or_the_sandbox_file_on_linux_and_wins_over_the_other_kinds() {
+    let temp = tempfile::tempdir().unwrap();
+    let exe = temp.path().join("app/bin/transitus");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, b"exe").unwrap();
+    fs::write(temp.path().join("app/bin/portable"), b"").unwrap();
+    let detect = |flatpak_id: Option<&str>, info: bool, os: &'static str| {
+        let platform = FakePlatform {
+            flatpak_info: info,
+            env: flatpak_id
+                .map(|id| HashMap::from([("FLATPAK_ID", OsString::from(id))]))
+                .unwrap_or_default(),
+            deb_installed: true,
+            ..platform_for(&exe)
+        };
+        InstallTarget::detect_for(&platform, os, "x86_64")
+            .kind()
+            .clone()
+    };
+
+    assert_eq!(
+        detect(Some("tech.wobig.Transitus"), false, "linux"),
+        InstallKind::Flatpak
+    );
+    assert_eq!(detect(None, true, "linux"), InstallKind::Flatpak);
+    assert_eq!(
+        detect(Some(""), false, "linux"),
+        InstallKind::PortableTarball
+    );
+    assert_eq!(detect(None, false, "linux"), InstallKind::PortableTarball);
+    assert_eq!(detect(Some("x"), true, "windows"), InstallKind::PortableZip);
+    assert_eq!(InstallKind::Flatpak.asset_kind(), None);
+    assert!(!InstallKind::Flatpak.supports_automatic_install());
 }
 
 #[test]

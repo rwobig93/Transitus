@@ -1020,6 +1020,7 @@ pub const fn update_install_kind_label(kind: &transitus_update::InstallKind) -> 
         InstallKind::PortableZip | InstallKind::PortableTarball => "Portable",
         InstallKind::AppImage { .. } => "AppImage",
         InstallKind::Deb => "Debian package",
+        InstallKind::Flatpak => "Flatpak",
         InstallKind::Unknown => "Not updatable",
     }
 }
@@ -7396,6 +7397,10 @@ pub const UPDATE_STEPS_SWAP: &[&str] = &[
 pub const UPDATE_STEPS_DEB: &[&str] = &[
     "Transitus downloads and verifies the package",
     "You install it with administrator rights using the command shown afterwards",
+];
+pub const UPDATE_STEPS_FLATPAK: &[&str] = &[
+    "Flatpak installs updates for this copy of Transitus, not Transitus itself",
+    "Run flatpak update, or use your software center",
 ];
 pub const UPDATE_STEPS_UNKNOWN: &[&str] = &[
     "This copy of Transitus cannot update itself",

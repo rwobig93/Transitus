@@ -13,6 +13,7 @@ Transitus ships as an MSI and a portable zip for Windows, and as a `.deb`, an Ap
 | Windows, no installer | `transitus-<version>-windows-x86_64.zip` | portable |
 | Debian and Ubuntu | `transitus-<version>-linux-x86_64.deb` | deb |
 | Other Linux | `transitus-<version>-linux-x86_64.AppImage` or `.tar.gz` | AppImage, portable |
+| Other Linux, sandboxed | a self-built `transitus.flatpak` ([flatpak.md](flatpak.md)) | Flatpak |
 
 None of the Windows binaries is Authenticode-signed, see [smartscreen-and-signing.md](smartscreen-and-signing.md). Integrity comes from the release `SHA256SUMS` and the minisign signature on `release-manifest.json`. Verify both before you stage a package (the [release process](../dev/release-process.md) shows the commands)
 

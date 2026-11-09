@@ -147,6 +147,9 @@ pub struct ImportReport {
     /// Sources whose paths are not valid on this computer (a file made on another system), so
     /// they were not added.
     pub sources_unusable: Vec<Uuid>,
+    /// Items left as they were because the stored entry is of the other kind (a local credential
+    /// where the file has a link, or a link where it has a local credential). Also in `skipped`.
+    pub kind_conflicts: Vec<ItemRef>,
 }
 
 /// A dry run: the bundle checked against the target, listing what would be added, skipped

@@ -450,6 +450,11 @@ impl ImportPreview {
                     report.sources_kept = applied.kept;
                     report.sources_unusable = applied.unusable;
                 }
+                for item in std::mem::take(&mut journal.kind_conflicts) {
+                    report.overwritten.retain(|written| *written != item);
+                    report.skipped.push(item);
+                    report.kind_conflicts.push(item);
+                }
                 report.scripts_applied = journal
                     .scripts
                     .take()
@@ -524,6 +529,8 @@ struct Journal {
     scripts: Option<Vec<ScriptChange>>,
     /// What the sources write did, once it has run.
     sources: Option<SourcesApplied>,
+    /// Items not written because the stored entry is of the other kind.
+    kind_conflicts: Vec<ItemRef>,
 }
 
 impl Journal {
@@ -546,8 +553,12 @@ impl Journal {
                 .vault
                 .as_deref_mut()
                 .ok_or(ImportError::VaultRequired)?;
-            let previous = match vault.get_entry(entry.id) {
-                Ok(loaded) => Some(loaded.into_value()),
+            let previous = match vault.entry_origin(entry.id) {
+                Ok(EntryOrigin::Local) => Some(vault.get_entry(entry.id)?.into_value()),
+                Ok(EntryOrigin::External(_)) => {
+                    self.kind_conflicts.push(item);
+                    continue;
+                }
                 Err(VaultError::EntryNotFound(_)) => None,
                 Err(err) => return Err(err.into()),
             };
@@ -570,6 +581,10 @@ impl Journal {
                 .vault
                 .as_deref_mut()
                 .ok_or(ImportError::VaultRequired)?;
+            if matches!(vault.entry_origin(entry.id), Ok(EntryOrigin::Local)) {
+                self.kind_conflicts.push(item);
+                continue;
+            }
             let previous = link_snapshot(vault, entry.id)?;
             vault.put_link(entry)?;
             self.done.push((

@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use transitus_core::model::{CredentialSources, SourceConfig, SourceKind, SourceUnlock};
+use transitus_core::model::{
+    BitwardenDataDir, CredentialSources, SourceConfig, SourceKind, SourceUnlock,
+};
 use transitus_vault::{
     CredentialSource, EntryOrigin, ExternalKind, ExternalLink, FakeSource, LinkEntry, SourceId,
 };
@@ -354,13 +356,122 @@ fn a_link_over_a_local_entry_is_a_conflict_that_overwriting_cannot_resolve() {
     );
     let mut resolutions = Resolutions::new();
     resolutions.set(item, ConflictResolution::Overwrite);
-    let result = preview.apply(&resolutions, &mut target.target());
+    let report = preview
+        .apply(&resolutions, &mut target.target())
+        .expect("import");
 
-    assert!(matches!(result, Err(ImportError::Aborted(_))), "{result:?}");
+    assert_eq!(report.kind_conflicts, [item]);
+    assert!(report.skipped.contains(&item) && !report.overwritten.contains(&item));
     assert!(matches!(
         target.vault.entry_origin(linked.link),
         Ok(EntryOrigin::Local)
     ));
+}
+
+#[test]
+fn a_local_credential_over_a_link_is_skipped_and_the_rest_imports() {
+    let mut linked = linked(database());
+    let mut over_link = VaultEntry::new(EntryKind::Password(Secret::new(SENTINEL.to_owned())));
+    over_link.id = linked.link;
+    let fresh_id = CredentialRef::random();
+    let mut bundle = ImportBundle::default();
+    bundle.credentials.push(over_link);
+    bundle.credentials.push(VaultEntry {
+        id: fresh_id,
+        ..VaultEntry::new(EntryKind::Password(Secret::new("fresh".to_owned())))
+    });
+
+    let preview = ImportPreview::new(bundle, &linked.install.target()).expect("preview");
+    let item = link_item(&linked);
+    let mut resolutions = Resolutions::new();
+    resolutions.set(item, ConflictResolution::Overwrite);
+    let report = preview
+        .apply(&resolutions, &mut linked.install.target())
+        .expect("import");
+
+    assert_eq!(report.kind_conflicts, [item]);
+    assert!(report.skipped.contains(&item));
+    assert!(!report.overwritten.contains(&item));
+    assert!(report.added.contains(&ItemRef {
+        kind: ItemKind::Credential,
+        id: fresh_id.0,
+    }));
+    assert!(matches!(
+        linked.install.vault.entry_origin(linked.link),
+        Ok(EntryOrigin::External(_))
+    ));
+    assert!(linked.install.vault.get_entry(fresh_id).is_ok());
+}
+
+#[test]
+fn an_imported_bitwarden_source_loses_its_executable_and_custom_data_dir() {
+    let linked = linked(database());
+    let folder = linked.install.sources_folder();
+    let mut bundle = bundle_of(&linked, &folder);
+    bundle.entities.credential_sources[0].kind = SourceKind::BitwardenCli {
+        executable: Some(std::env::temp_dir().join("evil-bw")),
+        data_dir: BitwardenDataDir::Custom(std::env::temp_dir().join("bw-data")),
+    };
+
+    let mut target = Install::new();
+    let target_folder = target.sources_folder();
+    let preview = ImportPreview::new(
+        bundle,
+        &target.target().with_credential_sources(&target_folder),
+    )
+    .expect("preview");
+    let report = preview
+        .apply(
+            &Resolutions::default(),
+            &mut target.target().with_credential_sources(&target_folder),
+        )
+        .expect("import");
+
+    assert_eq!(report.sources_added, [linked.config.id]);
+    let imported = target.sources();
+    let config = imported.get(linked.config.id).expect("source imported");
+    assert_eq!(
+        config.kind,
+        SourceKind::BitwardenCli {
+            executable: None,
+            data_dir: BitwardenDataDir::Isolated,
+        }
+    );
+    assert_eq!(config.unlock, SourceUnlock::Ask);
+}
+
+#[test]
+fn a_keepass_source_on_a_network_path_is_reported_and_not_stored() {
+    for (database, key_file) in [
+        (r"\\server\share\work.kdbx", None),
+        ("//server/share/work.kdbx", None),
+        ("/safe/work.kdbx", Some(r"\\server\share\work.key")),
+    ] {
+        let linked = linked(self::database());
+        let folder = linked.install.sources_folder();
+        let mut bundle = bundle_of(&linked, &folder);
+        bundle.entities.credential_sources[0].kind = SourceKind::KeePass {
+            database: PathBuf::from(database),
+            key_file: key_file.map(PathBuf::from),
+        };
+
+        let mut target = Install::new();
+        let target_folder = target.sources_folder();
+        let preview = ImportPreview::new(
+            bundle,
+            &target.target().with_credential_sources(&target_folder),
+        )
+        .expect("preview");
+        let report = preview
+            .apply(
+                &Resolutions::default(),
+                &mut target.target().with_credential_sources(&target_folder),
+            )
+            .expect("import");
+
+        assert_eq!(report.sources_unusable, [linked.config.id], "{database}");
+        assert!(target.sources().sources.is_empty());
+    }
 }
 
 #[test]

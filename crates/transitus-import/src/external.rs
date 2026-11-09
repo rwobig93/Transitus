@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use transitus_core::logging::Secret;
-use transitus_core::model::{CredentialSources, SourceConfig, SourceKind, SourceUnlock};
+use transitus_core::model::{
+    BitwardenDataDir, CredentialSources, SourceConfig, SourceKind, SourceUnlock,
+};
 use transitus_core::storage::{LoadError, Loaded, SingletonStore};
 use transitus_vault::LinkEntry;
 use uuid::Uuid;
@@ -78,29 +80,53 @@ impl PortableSource {
     }
 
     /// The configuration an import adds: it asks for the unlock secret, whatever the exporting
-    /// computer did.
+    /// computer did, and it names no program or data folder, which a file must not choose.
     pub(crate) fn into_config(self) -> SourceConfig {
         SourceConfig {
             id: self.id,
-            name: self.name,
-            kind: self.kind,
+            name: self.name.clone(),
+            kind: self.local_kind(),
             unlock: SourceUnlock::Ask,
         }
     }
 
+    /// The kind as an import stores it: the Bitwarden CLI is found locally and keeps its own
+    /// isolated data folder, so neither the program that later receives the master password
+    /// nor the folder it works in is taken from a file.
+    fn local_kind(&self) -> SourceKind {
+        match &self.kind {
+            SourceKind::BitwardenCli { .. } => SourceKind::BitwardenCli {
+                executable: None,
+                data_dir: BitwardenDataDir::Isolated,
+            },
+            keepass @ SourceKind::KeePass { .. } => keepass.clone(),
+        }
+    }
+
     pub(crate) fn same_as(&self, config: &SourceConfig) -> bool {
-        self.name == config.name && self.kind == config.kind
+        self.name == config.name && self.local_kind() == config.kind
+    }
+
+    /// Whether a KeePass path points at a network location, which opening it would contact.
+    fn on_network(&self) -> bool {
+        let SourceKind::KeePass { database, key_file } = &self.kind else {
+            return false;
+        };
+        std::iter::once(database)
+            .chain(key_file)
+            .any(|path| is_network_path(path))
     }
 
     /// Whether the source's paths mean something on this computer. A file made elsewhere can
     /// hold a path in another system's form, which the configuration cannot store.
     pub(crate) fn usable_here(&self) -> bool {
-        CredentialSources {
-            sources: vec![self.clone().into_config()],
-            ..CredentialSources::default()
-        }
-        .validate()
-        .is_ok()
+        !self.on_network()
+            && CredentialSources {
+                sources: vec![self.clone().into_config()],
+                ..CredentialSources::default()
+            }
+            .validate()
+            .is_ok()
     }
 
     /// Checks a bundle's sources as a whole: a name each and ids used once. Paths are not
@@ -122,6 +148,16 @@ impl PortableSource {
         }
         Ok(())
     }
+}
+
+/// A UNC path, in either slash form (`\\server\share`, `//server/share`).
+fn is_network_path(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    let mut chars = text.chars();
+    matches!(
+        (chars.next(), chars.next()),
+        (Some('\\' | '/'), Some('\\' | '/'))
+    )
 }
 
 /// Where an export reads the credential source configuration and an import adds to it.

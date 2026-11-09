@@ -270,3 +270,26 @@ fn the_cookie_is_never_persisted_or_shown_and_goes_with_the_tab() {
             .any(|window| window == BITS.as_slice())
     }));
 }
+
+#[test]
+fn a_vault_lock_drops_the_cookie_and_account_so_a_reconnect_asks_for_the_account() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let session = issue_cookie(&mut rdp, tab);
+    let other = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    issue_cookie(&mut rdp, other);
+    lost(&mut rdp, &mut windows, tab);
+
+    rdp.forget_resume();
+
+    assert!(!session.is_held(), "the live session's cookie is cleared");
+    assert!(rdp.entries[&other].resume.password().is_none());
+    reconnect(&mut rdp, &mut windows, tab);
+    assert!(asks_for_password(&rdp), "the account dialog is shown");
+    finish_reconnect(&mut rdp, &mut windows);
+    assert!(
+        !next_config(&rdp, tab).resume.is_held(),
+        "no cookie is sent"
+    );
+}

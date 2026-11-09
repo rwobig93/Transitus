@@ -844,6 +844,14 @@ impl RdpSessions {
         }
     }
 
+    /// Drops every tab's cookie and held account, for the tabs' live sessions too: a locked
+    /// vault takes back what lets a reconnect skip the account dialog.
+    pub fn forget_resume(&mut self) {
+        for entry in self.entries.values_mut() {
+            entry.resume.forget();
+        }
+    }
+
     /// Whether `tab` is an RDP tab.
     #[cfg(test)]
     pub fn contains(&self, tab: TabId) -> bool {

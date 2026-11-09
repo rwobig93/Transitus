@@ -784,6 +784,9 @@ impl App {
         }
         if self.session_lock.state() != vault {
             self.refresh_editor_credentials();
+            if self.session_lock.state() == session_lock::VaultState::Locked {
+                self.rdp.forget_resume();
+            }
             if let Some(event) = self.trigger_events.observe_vault(self.session_lock.state()) {
                 self.automation.trigger_event(event);
             }

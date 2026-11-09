@@ -171,8 +171,22 @@ impl RdpError {
     /// the peer counts as the sign-in being refused. Errors of later steps use
     /// [`Self::from_connector`].
     pub(crate) fn from_credssp(error: &ConnectorError, nla: bool) -> Self {
+        Self::closed_during_sign_in(error, nla)
+    }
+
+    /// [`Self::from_connector`] for an error raised after the security upgrade (and CredSSP)
+    /// until the connection is up. On a connection that sends its password in the Client Info
+    /// PDU of this step ([`crate::RdpConfig::sends_password_on_connect`]), a connection closed
+    /// by the peer counts as the sign-in being refused, as in [`Self::from_credssp`]: a retry
+    /// would send the same password again and could lock the account. Without that password a
+    /// close is a lost connection.
+    pub(crate) fn from_finalize(error: &ConnectorError, password_sent: bool) -> Self {
+        Self::closed_during_sign_in(error, password_sent)
+    }
+
+    fn closed_during_sign_in(error: &ConnectorError, signing_in: bool) -> Self {
         let classified = Self::from_connector(error);
-        if nla && matches!(classified, Self::Io(_)) && closed_by_peer(error) {
+        if signing_in && matches!(classified, Self::Io(_)) && closed_by_peer(error) {
             return Self::Authentication(format!(
                 "the server closed the connection during sign-in, check the account: {}",
                 describe(error)
@@ -404,6 +418,50 @@ mod tests {
         assert!(matches!(
             RdpError::from_credssp(&protocol, true),
             RdpError::Protocol(_)
+        ));
+    }
+
+    #[test]
+    fn a_connection_closed_after_a_tls_only_connect_sent_the_password_is_a_refused_sign_in_never_retried()
+     {
+        let closed = |kind| {
+            ConnectorError::new("read frame by hint", ConnectorErrorKind::Custom)
+                .with_source(io::Error::new(kind, "not enough bytes"))
+        };
+        for kind in [
+            io::ErrorKind::UnexpectedEof,
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::ConnectionAborted,
+            io::ErrorKind::BrokenPipe,
+        ] {
+            let error = RdpError::from_finalize(&closed(kind), true);
+            assert!(
+                matches!(&error, RdpError::Authentication(text) if text.contains("sign-in")),
+                "{kind:?}: {error}"
+            );
+            assert_eq!(error.kind(), ErrorKind::Auth);
+            assert!(!error.is_connect_retryable(), "{kind:?}");
+            assert!(!error.is_transient(), "{kind:?}");
+
+            let lost = RdpError::from_finalize(&closed(kind), false);
+            assert!(
+                matches!(lost, RdpError::Io(_)),
+                "{kind:?} without a password"
+            );
+            assert!(lost.is_connect_retryable());
+        }
+        let timed_out = RdpError::from_finalize(&closed(io::ErrorKind::TimedOut), true);
+        assert!(
+            matches!(timed_out, RdpError::Io(_)),
+            "the peer did not close"
+        );
+        let licensing = ConnectorError::new(
+            "decode during LicenseExchangeState::PlatformChallenge",
+            ConnectorErrorKind::Custom,
+        );
+        assert!(matches!(
+            RdpError::from_finalize(&licensing, true),
+            RdpError::Licensing(_)
         ));
     }
 

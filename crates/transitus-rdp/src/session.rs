@@ -925,7 +925,7 @@ impl Attempt for RdpDriver {
             self.kerberos(target),
         )
         .await
-        .map_err(connector_error)?;
+        .map_err(|e| RdpError::from_finalize(&e, self.config.sends_password_on_connect()))?;
         let result = match outcome {
             ConnectionOutcome::Connected(result) => result,
             ConnectionOutcome::Redirected(pdu) => return Ok(Attempted::Redirected(pdu)),

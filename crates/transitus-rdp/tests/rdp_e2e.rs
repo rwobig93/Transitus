@@ -561,6 +561,59 @@ async fn rdp_e2e_wrong_nla_credentials_are_refused_without_retrying() {
     );
 }
 
+#[tokio::test]
+#[ignore = "needs the RDP test servers (scripts/rdp-e2e.sh)"]
+async fn rdp_e2e_wrong_tls_only_credentials_are_sent_once() {
+    let env = env();
+    let bad = Env {
+        password: "wrong".into(),
+        ..env
+    };
+    let mut s = start(
+        &bad,
+        bad.tls_port,
+        RdpSecurity::TlsOnly,
+        Dialer::tcp(bad.host.clone(), bad.tls_port),
+        Prompter::new(TrustDecision::AcceptOnce),
+        ConnectAttempts::limited(5, RDP_CONNECT_TIMEOUT),
+    );
+
+    // xrdp answers a refused auto-logon with its own sign-in screen: the connection comes up
+    // and stays up. Its session manager takes about two seconds to refuse the password.
+    wait_for(&mut s.events, "the connection", |e| {
+        matches!(e, RdpEvent::Connected(_)).then_some(())
+    })
+    .await;
+    let mut seen = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = s.events.recv().await {
+            seen.push(event);
+        }
+    })
+    .await;
+    assert!(
+        !seen.iter().any(|e| matches!(
+            e,
+            RdpEvent::ConnectRetrying { .. }
+                | RdpEvent::ConnectAttempt { .. }
+                | RdpEvent::Connected(_)
+                | RdpEvent::State(TransportState::Reconnecting | TransportState::Failed(_))
+        )),
+        "{seen:?}"
+    );
+    assert!(
+        !shows_color(&s.framebuffer, [0x33, 0x66, 0x99]),
+        "the wrong password signed in"
+    );
+
+    s.session.disconnect();
+    let rest = drain(&mut s.events).await;
+    assert_eq!(
+        rest.iter().filter_map(state).next_back(),
+        Some(TransportState::Closed)
+    );
+}
+
 /// A TCP relay the test can cut: `kill` drops every relayed connection, `block` refuses new
 /// ones (as a dead link would), `unblock` lets them through again.
 struct Link {

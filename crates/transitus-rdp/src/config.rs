@@ -218,6 +218,16 @@ impl RdpConfig {
         }
     }
 
+    /// Whether the saved password goes to the server inside the connect itself: TLS only with
+    /// auto-logon, in the Client Info PDU after the TLS upgrade. With NLA the password stays in
+    /// CredSSP; a smart card sign-in and an empty password leave it to the server's sign-in
+    /// screen.
+    pub fn sends_password_on_connect(&self) -> bool {
+        self.security_in_use() == RdpSecurity::TlsOnly
+            && !self.signs_in_with_card()
+            && !self.credentials.password().is_empty()
+    }
+
     /// Settles the monitor data of `config` once the server's RDP Negotiation Response is known
     /// (`extended_client_data`: it set EXTENDED_CLIENT_DATA_SUPPORTED). A server without it gets
     /// no monitor blocks (MS-RDPBCGR 2.2.1.3.6), so the monitors are dropped and the desktop
@@ -341,7 +351,7 @@ impl RdpConfig {
                 RoutingCookie::UserName => None,
                 RoutingCookie::Empty => Some(NegoRequestData::cookie(String::new())),
             },
-            autologon: !nla && !card && !self.credentials.password().is_empty(),
+            autologon: self.sends_password_on_connect(),
             enable_audio_playback: false,
             enable_audio_capture: false,
             performance_flags: PerformanceFlags::default(),
@@ -434,12 +444,17 @@ mod tests {
             .connector_config(DesktopLayout::default(), None)
             .expect("config");
         assert!(nla.enable_credssp && !nla.enable_tls && !nla.autologon);
+        assert!(!config.sends_password_on_connect(), "it stays in CredSSP");
 
         config.security = RdpSecurity::TlsOnly;
         let tls = config
             .connector_config(DesktopLayout::default(), None)
             .expect("config");
         assert!(!tls.enable_credssp && tls.enable_tls && tls.autologon);
+        assert!(config.sends_password_on_connect());
+
+        config.credentials = Credentials::new("u", secret(""));
+        assert!(!config.sends_password_on_connect(), "the server asks");
     }
 
     /// Acceptance: smart card sign-in turns NLA off for the session holding the share
@@ -469,6 +484,7 @@ mod tests {
             .expect("config");
         assert!(!connector.enable_credssp && connector.enable_tls);
         assert!(!connector.autologon, "the card signs in, not a password");
+        assert!(!signing_in.sends_password_on_connect());
         let ironrdp_connector::Credentials::UsernamePassword { username, password } =
             &connector.credentials
         else {

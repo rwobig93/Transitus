@@ -90,7 +90,7 @@ from transitus_sysadmin.lvm import (
 
 # region Globals
 
-# Packages that provide growpart; SUSE grows with `parted resizepart` instead (the SLES package name is unverified).
+# Packages that provide growpart. SUSE grows with `parted resizepart` instead, which needs no install (the SUSE package is named `growpart`).
 GROWPART_PACKAGES = {DistroFamily.RHEL: "cloud-utils-growpart", DistroFamily.DEBIAN: "cloud-guest-utils"}
 RPM_MANAGERS = frozenset({PackageManager.DNF5, PackageManager.DNF, PackageManager.YUM})
 EXTENT_SLACK = 8 * 1024 * 1024

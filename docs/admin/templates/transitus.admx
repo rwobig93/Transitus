@@ -290,6 +290,43 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="ForbidKeePassSources" class="Machine" displayName="$(string.ForbidKeePassSources)" explainText="$(string.ForbidKeePassSources_Help)" key="SoftwarePoliciesTransitus" valueName="ForbidKeePassSources">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="ForbidBitwardenCliSource" class="Machine" displayName="$(string.ForbidBitwardenCliSource)" explainText="$(string.ForbidBitwardenCliSource_Help)" key="SoftwarePoliciesTransitus" valueName="ForbidBitwardenCliSource">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="BitwardenCliPath" class="Machine" displayName="$(string.BitwardenCliPath)" explainText="$(string.BitwardenCliPath_Help)" presentation="$(presentation.BitwardenCliPath)" key="SoftwarePoliciesTransitus">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <elements>
+        <text id="BitwardenCliPath_Value" valueName="BitwardenCliPath" maxLength="260" />
+      </elements>
+    </policy>
+    <policy name="ForbidUnattendedExternalSources" class="Machine" displayName="$(string.ForbidUnattendedExternalSources)" explainText="$(string.ForbidUnattendedExternalSources_Help)" key="SoftwarePoliciesTransitus" valueName="ForbidUnattendedExternalSources">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
     <policy name="EscapeStrictMode" class="Machine" displayName="$(string.EscapeStrictMode)" explainText="$(string.EscapeStrictMode_Help)" key="Software\Policies\Transitus" valueName="EscapeStrictMode">
       <parentCategory ref="Transitus" />
       <supportedOn ref="SUPPORTED_Transitus" />

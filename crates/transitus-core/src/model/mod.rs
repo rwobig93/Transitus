@@ -9,6 +9,7 @@ mod broadcast_group;
 mod button_bar;
 mod color_profile;
 mod credential_ref;
+mod credential_source;
 mod highlight_profile;
 mod inherit;
 mod keepalive_profile;
@@ -33,6 +34,10 @@ pub use broadcast_group::{BroadcastGroup, BroadcastGroupId};
 pub use button_bar::{Button, ButtonBar, ButtonBarId};
 pub use color_profile::{ColorProfile, ColorProfileId, Rgb};
 pub use credential_ref::CredentialRef;
+pub use credential_source::{
+    BitwardenDataDir, CredentialSourceError, CredentialSources, SourceConfig, SourceKind,
+    SourceUnlock,
+};
 pub use highlight_profile::{
     HighlightColor, HighlightProfile, HighlightProfileId, HighlightRole, HighlightRule, TextStyle,
 };

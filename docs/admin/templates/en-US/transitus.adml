@@ -138,6 +138,34 @@ If you enable this setting, no script runs on app start, unlock, lock, schedule 
 
 If you disable or do not configure this setting, users may set triggers for their scripts.</string>
 
+      <string id="ForbidKeePassSources">KeePass credential sources</string>
+      <string id="ForbidKeePassSources_Help">Controls whether users may link credentials to KeePass databases.
+
+If you enable this setting, Transitus does not open KeePass sources. Credentials that link to one fail to connect and show that the administrator blocks them. The sources stay in the configuration.
+
+If you disable or do not configure this setting, users may add KeePass sources.</string>
+
+      <string id="ForbidBitwardenCliSource">Bitwarden CLI credential source</string>
+      <string id="ForbidBitwardenCliSource_Help">Controls whether users may link credentials to a Bitwarden vault through the Bitwarden command line (bw).
+
+If you enable this setting, Transitus does not run the Bitwarden CLI. Credentials that link to a Bitwarden source fail to connect and show that the administrator blocks them. The sources stay in the configuration.
+
+If you disable or do not configure this setting, users may add Bitwarden CLI sources.</string>
+
+      <string id="BitwardenCliPath">Bitwarden CLI executable</string>
+      <string id="BitwardenCliPath_Help">Sets the Bitwarden CLI (bw) program every Bitwarden source runs, instead of the one a source names or the first one found on the PATH.
+
+If you enable this setting, enter the absolute path of the executable, for example C:Program FilesBitwardenw.exe. Users cannot change it. A relative path is ignored.
+
+If you disable or do not configure this setting, each source names its executable or Transitus searches the PATH.</string>
+
+      <string id="ForbidUnattendedExternalSources">Unattended use of external credential sources</string>
+      <string id="ForbidUnattendedExternalSources_Help">Controls whether headless runs and scripts may unlock a KeePass or Bitwarden source on their own, with the password stored in the vault.
+
+If you enable this setting, a source that is locked stays locked outside the Transitus window, and credentials that link to it are unavailable there. Sources users unlock in the window keep working.
+
+If you disable or do not configure this setting, a source whose unlock password is a vault entry may be unlocked without asking.</string>
+
       <string id="EscapeStrictMode">Terminal escape sequence strict mode</string>
       <string id="EscapeStrictMode_Help">Controls whether a program in a terminal may make Transitus answer it or touch the clipboard.
 
@@ -402,6 +430,11 @@ If you disable or do not configure this setting, the default (Notify) applies.</
       <presentation id="RdpH264Library">
         <textBox refId="RdpH264Library_Value">
           <label>Absolute path of Cisco's OpenH264 library:</label>
+        </textBox>
+      </presentation>
+      <presentation id="BitwardenCliPath">
+        <textBox refId="BitwardenCliPath_Value">
+          <label>Absolute path of the Bitwarden CLI (bw):</label>
         </textBox>
       </presentation>
       <presentation id="SshAllowedProfiles">

@@ -262,6 +262,19 @@ pub struct AdminPolicy {
     /// and the command line are unaffected. `Some(false)` or absent leaves triggers to the user.
     pub forbid_script_triggers: Option<bool>,
 
+    /// KeePass credential sources: `Some(true)` registers none and fails links to them as
+    /// blocked by policy; `Some(false)` or absent leaves them to the user.
+    pub forbid_keepass_sources: Option<bool>,
+    /// The Bitwarden CLI credential source, with the same meaning as `forbid_keepass_sources`.
+    pub forbid_bitwarden_cli_source: Option<bool>,
+    /// The Bitwarden CLI (`bw`) executable every Bitwarden source runs, instead of the one each
+    /// source names or finds on `PATH`; must be absolute.
+    pub bitwarden_cli_path: Option<PathBuf>,
+    /// Unattended use of external credential sources: `Some(true)` stops headless and script
+    /// runs from unlocking a source from its vault entry; `Some(false)` or absent leaves it to
+    /// the user.
+    pub forbid_unattended_external_sources: Option<bool>,
+
     /// SSH algorithm profiles: `Some(true)` refuses every profile that enables legacy
     /// algorithms, in every session; `Some(false)` or absent leaves that to the user.
     pub ssh_forbid_legacy_algorithms: Option<bool>,
@@ -464,6 +477,19 @@ fn merge_admin_policy(
             base.forbid_script_triggers,
             overlay.forbid_script_triggers,
         ),
+        forbid_keepass_sources: merge_field(
+            base.forbid_keepass_sources,
+            overlay.forbid_keepass_sources,
+        ),
+        forbid_bitwarden_cli_source: merge_field(
+            base.forbid_bitwarden_cli_source,
+            overlay.forbid_bitwarden_cli_source,
+        ),
+        bitwarden_cli_path: merge_field(base.bitwarden_cli_path, overlay.bitwarden_cli_path),
+        forbid_unattended_external_sources: merge_field(
+            base.forbid_unattended_external_sources,
+            overlay.forbid_unattended_external_sources,
+        ),
         ssh_forbid_legacy_algorithms: merge_field(
             base.ssh_forbid_legacy_algorithms,
             overlay.ssh_forbid_legacy_algorithms,
@@ -622,6 +648,10 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "forbid_unattended_vault_unlock",
     "forbid_script_secrets",
     "forbid_script_triggers",
+    "forbid_keepass_sources",
+    "forbid_bitwarden_cli_source",
+    "bitwarden_cli_path",
+    "forbid_unattended_external_sources",
     "ssh_forbid_legacy_algorithms",
     "ssh_allowed_profiles",
     "updates_enabled",
@@ -860,6 +890,23 @@ fn build_admin_policy_from_toml(
         toml_field::<bool>(&mut table, &mut issues, source, "forbid_script_secrets");
     let forbid_script_triggers =
         toml_field::<bool>(&mut table, &mut issues, source, "forbid_script_triggers");
+    let forbid_keepass_sources =
+        toml_field::<bool>(&mut table, &mut issues, source, "forbid_keepass_sources");
+    let forbid_bitwarden_cli_source = toml_field::<bool>(
+        &mut table,
+        &mut issues,
+        source,
+        "forbid_bitwarden_cli_source",
+    );
+    let bitwarden_cli_path =
+        toml_field::<PathBuf>(&mut table, &mut issues, source, "bitwarden_cli_path")
+            .and_then(|path| absolute_library(path, &mut issues, source, "bitwarden_cli_path"));
+    let forbid_unattended_external_sources = toml_field::<bool>(
+        &mut table,
+        &mut issues,
+        source,
+        "forbid_unattended_external_sources",
+    );
     let ssh_forbid_legacy_algorithms = toml_field::<bool>(
         &mut table,
         &mut issues,
@@ -987,6 +1034,10 @@ fn build_admin_policy_from_toml(
             forbid_unattended_vault_unlock,
             forbid_script_secrets,
             forbid_script_triggers,
+            forbid_keepass_sources,
+            forbid_bitwarden_cli_source,
+            bitwarden_cli_path,
+            forbid_unattended_external_sources,
             ssh_forbid_legacy_algorithms,
             ssh_allowed_profiles,
             updates_enabled,
@@ -1817,6 +1868,22 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     let forbid_script_secrets = registry_flag(source, &mut issues, "ForbidScriptSecrets");
     // Security switch: only DWORD 0 or 1 is understood.
     let forbid_script_triggers = registry_flag(source, &mut issues, "ForbidScriptTriggers");
+    // Security switches: only DWORD 0 or 1 is understood.
+    let forbid_keepass_sources = registry_flag(source, &mut issues, "ForbidKeePassSources");
+    let forbid_bitwarden_cli_source =
+        registry_flag(source, &mut issues, "ForbidBitwardenCliSource");
+    let bitwarden_cli_path = registry_string(source, &mut issues, "BitwardenCliPath")
+        .filter(|value| !value.is_empty())
+        .and_then(|value| {
+            absolute_library(
+                PathBuf::from(value),
+                &mut issues,
+                "registry",
+                "BitwardenCliPath",
+            )
+        });
+    let forbid_unattended_external_sources =
+        registry_flag(source, &mut issues, "ForbidUnattendedExternalSources");
 
     // Security switch: only DWORD 0 or 1 is understood.
     let ssh_forbid_legacy_algorithms =
@@ -1924,6 +1991,10 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             forbid_unattended_vault_unlock,
             forbid_script_secrets,
             forbid_script_triggers,
+            forbid_keepass_sources,
+            forbid_bitwarden_cli_source,
+            bitwarden_cli_path,
+            forbid_unattended_external_sources,
             ssh_forbid_legacy_algorithms,
             ssh_allowed_profiles,
             updates_enabled,
@@ -2331,6 +2402,56 @@ mod tests {
     }
 
     #[test]
+    fn the_external_source_keys_map_from_the_registry_and_toml() {
+        let absolute = if cfg!(windows) {
+            r"C:\Tools\bw.exe"
+        } else {
+            "/usr/local/bin/bw"
+        };
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::from([("BitwardenCliPath", absolute.to_string())]),
+            dwords: HashMap::from([
+                ("ForbidKeePassSources", 1),
+                ("ForbidBitwardenCliSource", 0),
+                ("ForbidUnattendedExternalSources", 1),
+            ]),
+        });
+        assert_eq!(policy.forbid_keepass_sources, Some(true));
+        assert_eq!(policy.forbid_bitwarden_cli_source, Some(false));
+        assert_eq!(policy.forbid_unattended_external_sources, Some(true));
+        assert_eq!(policy.bitwarden_cli_path, Some(PathBuf::from(absolute)));
+        assert!(issues.is_empty(), "{issues:?}");
+
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::from([("BitwardenCliPath", "bw".to_string())]),
+            dwords: HashMap::from([("ForbidKeePassSources", 2)]),
+        });
+        assert_eq!(policy.forbid_keepass_sources, None);
+        assert_eq!(policy.bitwarden_cli_path, None);
+        assert_eq!(issues.len(), 2, "{issues:?}");
+
+        let text = format!(
+            "forbid_keepass_sources = true\nforbid_bitwarden_cli_source = false\n\
+             forbid_unattended_external_sources = true\nbitwarden_cli_path = {absolute:?}\n"
+        );
+        let (policy, issues) = parse_policy_toml(&text, "test.toml").expect("toml");
+        assert_eq!(policy.forbid_keepass_sources, Some(true));
+        assert_eq!(policy.forbid_bitwarden_cli_source, Some(false));
+        assert_eq!(policy.forbid_unattended_external_sources, Some(true));
+        assert_eq!(policy.bitwarden_cli_path, Some(PathBuf::from(absolute)));
+        assert!(issues.is_empty(), "{issues:?}");
+
+        let (policy, issues) = parse_policy_toml(
+            "forbid_keepass_sources = 1\nbitwarden_cli_path = \"bw\"\n",
+            "test.toml",
+        )
+        .expect("toml");
+        assert_eq!(policy.forbid_keepass_sources, None);
+        assert_eq!(policy.bitwarden_cli_path, None);
+        assert_eq!(issues.len(), 2, "{issues:?}");
+    }
+
+    #[test]
     fn rdp_h264_switch_and_library_map_from_the_registry_and_toml_and_need_an_absolute_path() {
         let absolute = if cfg!(windows) {
             r"C:\Program Files\OpenH264\openh264-2.7.0-win64.dll"
@@ -2657,6 +2778,9 @@ rdp_gateway_host_locked = true
             "ForbidUnattendedVaultUnlock",
             "ForbidScriptSecrets",
             "ForbidScriptTriggers",
+            "ForbidKeePassSources",
+            "ForbidBitwardenCliSource",
+            "ForbidUnattendedExternalSources",
             "UpdatesEnabled",
             "UpdateCheckIntervalHours",
             "TerminalScrollbackMaxLines",

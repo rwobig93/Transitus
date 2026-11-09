@@ -144,6 +144,20 @@ pub struct EffectiveSettings {
     /// unmanaged. Manual runs, button bars and the command line are unaffected.
     pub forbid_script_triggers: bool,
 
+    /// The admin policy forbids KeePass credential sources; `false` when unmanaged.
+    pub forbid_keepass_sources: bool,
+
+    /// The admin policy forbids the Bitwarden CLI credential source; `false` when unmanaged.
+    pub forbid_bitwarden_cli_source: bool,
+
+    /// The Bitwarden CLI executable the administrator points every Bitwarden source to; `None`
+    /// leaves it to each source. Only an admin policy sets it.
+    pub bitwarden_cli_path: Option<PathBuf>,
+
+    /// The admin policy stops unattended unlocks of external credential sources; `false` when
+    /// unmanaged.
+    pub forbid_unattended_external_sources: bool,
+
     /// Which SSH algorithm profiles sessions may use; unrestricted when unmanaged.
     pub ssh_algorithm_policy: SshAlgorithmPolicy,
 
@@ -394,6 +408,10 @@ pub fn resolve_settings(
     let forbid_unattended_vault_unlock = policy.forbid_unattended_vault_unlock == Some(true);
     let forbid_script_secrets = policy.forbid_script_secrets == Some(true);
     let forbid_script_triggers = policy.forbid_script_triggers == Some(true);
+    let forbid_keepass_sources = policy.forbid_keepass_sources == Some(true);
+    let forbid_bitwarden_cli_source = policy.forbid_bitwarden_cli_source == Some(true);
+    let forbid_unattended_external_sources =
+        policy.forbid_unattended_external_sources == Some(true);
 
     // Not a user setting: only a forbid switch set to `true` or an allow list restricts anything.
     let ssh_algorithm_policy = SshAlgorithmPolicy {
@@ -473,6 +491,10 @@ pub fn resolve_settings(
             forbid_unattended_vault_unlock,
             forbid_script_secrets,
             forbid_script_triggers,
+            forbid_keepass_sources,
+            forbid_bitwarden_cli_source,
+            bitwarden_cli_path: policy.bitwarden_cli_path.clone(),
+            forbid_unattended_external_sources,
             ssh_algorithm_policy,
             updates_enabled,
             background_checks,
@@ -1542,6 +1564,30 @@ mod tests {
         for none in [sites(&[]), sites(&["*", "*.com"])] {
             assert!(!none.allows("login.example.com"), "fail closed");
         }
+    }
+
+    #[test]
+    fn the_external_source_switches_are_off_unless_the_policy_sets_them() {
+        let default = UserSettings::default();
+        let (effective, _) = resolve_settings(&AdminPolicy::default(), None, &default);
+        assert!(!effective.forbid_keepass_sources);
+        assert!(!effective.forbid_bitwarden_cli_source);
+        assert!(!effective.forbid_unattended_external_sources);
+        assert_eq!(effective.bitwarden_cli_path, None);
+
+        let path = std::env::temp_dir().join("bw");
+        let policy = AdminPolicy {
+            forbid_keepass_sources: Some(true),
+            forbid_bitwarden_cli_source: Some(false),
+            forbid_unattended_external_sources: Some(true),
+            bitwarden_cli_path: Some(path.clone()),
+            ..AdminPolicy::default()
+        };
+        let (effective, _) = resolve_settings(&policy, None, &default);
+        assert!(effective.forbid_keepass_sources);
+        assert!(!effective.forbid_bitwarden_cli_source);
+        assert!(effective.forbid_unattended_external_sources);
+        assert_eq!(effective.bitwarden_cli_path, Some(path));
     }
 
     #[test]

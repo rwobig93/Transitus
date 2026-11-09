@@ -26,6 +26,9 @@ pub const SCRIPTS_DIR_NAME: &str = "scripts";
 /// Folder name of the session transcripts, under the data directory.
 pub const SESSION_LOG_DIR_NAME: &str = "session-logs";
 
+/// File name of the external credential source configuration, under the config directory.
+pub const CREDENTIAL_SOURCES_FILE_NAME: &str = "credential-sources.toml";
+
 /// The OS-convention config/data directory pair for non-portable mode. No
 /// third-party crate is used here: `deny.toml`'s license allow-list (MIT,
 /// Apache-2.0, BSD-2/3-Clause, ISC, Zlib, Unicode-3.0, plus an MPL-2.0

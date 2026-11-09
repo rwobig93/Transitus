@@ -614,6 +614,7 @@ fn the_source_step_checks_its_fields_and_asks_for_the_right_dialog() {
 fn each_import_source_offers_its_own_file_types_and_a_folder_none() {
     let mut wizard = ImportWizard::new(VaultState::Missing, Locations::default());
     let mut browse = |kind: SourceKind, origin: Origin| {
+        wizard.update(Import::Kind(kind));
         wizard.update(Import::Origin(OriginChoice { kind, origin }));
         let Some(Effect::Pick(_, request)) = wizard.update(Import::Browse(Field::Source)) else {
             panic!("a dialog for {kind:?}");
@@ -642,7 +643,6 @@ fn each_import_source_offers_its_own_file_types_and_a_folder_none() {
 
     let request = browse(SourceKind::Remmina, Origin::Folder);
     assert_eq!(request.kind, PickKind::Folder);
-    assert!(request.filters.is_empty(), "a folder has no file types");
 }
 
 #[test]

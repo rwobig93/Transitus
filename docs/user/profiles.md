@@ -172,11 +172,13 @@ Keepalive stops idle connections from being dropped by firewalls and NAT. A prof
 
 | Probe | What it does | Range |
 | --- | --- | --- |
-| Protocol keepalive | The connection's own probe, for example SSH keepalive requests, every N seconds. Optional **Give up after missed probes** | 1 to 86,400 seconds, 1 to 100 probes |
+| Protocol keepalive | The connection's own probe, for example SSH keepalive requests, every N seconds. Optional **End the session after missed probes** | 1 to 86,400 seconds, 0 to 100 probes |
 | TCP keepalive | The operating system's probe, starting after N idle seconds | 1 to 86,400 seconds |
 | Custom keepalive | Text or key names (up to 256 bytes of text, up to 16 keys, names made of letters, digits and `+ - _`) to send every N seconds once the connection has been idle for M seconds | Repeat 1 to 86,400 seconds, idle 0 to 86,400 seconds |
 
-SSH sessions use the protocol probe (`keepalive@openssh.com`) and the TCP probe, and give up when the server stops answering. Telnet sessions use the TCP probe and a Telnet NOP as the protocol probe. If the connection ends because the server stopped answering, the tab says so
+SSH sessions use the protocol probe (`keepalive@openssh.com`) and the TCP probe. Telnet sessions use the TCP probe and a Telnet NOP as the protocol probe
+
+An SSH or Telnet session ends when the server leaves that many protocol probes in a row unanswered; any answer starts the count again. The count is the profile's **End the session after missed probes**. While that is empty the **Keepalive miss limit** under [Network in Settings](settings.md#network) applies, 3 by default, and `0` in either place never ends the session. A profile saved by an earlier version without a count now follows Settings, so it ends the session after 3 missed probes where it used to wait for ever. The tab then says "The server stopped answering" and its details name the limit that was reached. Open sessions keep the limit they connected with. A file session (SFTP or SCP) ends only when its profile sets a count
 
 The custom keepalive is written to the session like typed input, only while you are not typing and the host is not sending. SSH sends it through the session channel. Telnet escapes it like typed input, so a carriage return is followed by a NUL unless the connection is in binary mode. A key name the app does not know sends nothing and leaves the connection open
 

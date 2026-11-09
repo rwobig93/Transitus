@@ -545,14 +545,18 @@ fn rules(policy: AlgorithmPolicy) -> AlgorithmRules {
     }
 }
 
-/// The text of why `spec` did not start, or `None` when it connected.
+/// The text of why `spec` did not connect, or `None` when it connected. A setting that refuses the
+/// configuration fails the connection at once, so the answer is whichever of the two comes first.
 async fn refusal(server: &SshServer, rules: AlgorithmRules, spec: ConnectSpec) -> Option<String> {
     let mut h = system_harness_with(Some(server), FakeBackend::new(), rules);
     let tab = connect(&mut h, spec);
+    states_until(&mut h, tab, |state| {
+        is_connected(state) || state.is_disconnected()
+    })
+    .await;
     match state(&h, tab) {
         ConnectionState::Disconnected(reason) => Some(reason.text()),
         _ => {
-            states_until(&mut h, tab, is_connected).await;
             close_tab(&mut h, tab);
             None
         }

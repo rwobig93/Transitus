@@ -83,6 +83,8 @@ pub struct KeepaliveProfile {
     pub id: KeepaliveProfileId,
     pub name: String,
     pub protocol_keepalive: Option<Duration>,
+    /// Unanswered protocol probes in a row after which the session ends; `0` never ends it and
+    /// none follows the Settings value ([`Self::miss_limit`]).
     pub protocol_keepalive_count_max: Option<u32>,
     pub tcp_keepalive: Option<Duration>,
     pub custom: Option<CustomKeepalive>,
@@ -93,6 +95,19 @@ impl KeepaliveProfile {
     /// Current schema version for [`KeepaliveProfile`], consumed by storage
     /// migrations.
     pub const SCHEMA_VERSION: u32 = 1;
+
+    /// Unanswered protocol probes in a row after which the session ends: this profile's own limit,
+    /// else `settings_default`; `0` never ends it.
+    pub fn miss_limit(&self, settings_default: u32) -> u32 {
+        self.protocol_keepalive_count_max
+            .unwrap_or(settings_default)
+    }
+
+    /// This profile with its limit settled: the one it sets, else `settings_default`.
+    pub fn with_miss_limit_default(mut self, settings_default: u32) -> Self {
+        self.protocol_keepalive_count_max = Some(self.miss_limit(settings_default));
+        self
+    }
 }
 
 #[cfg(test)]
@@ -119,6 +134,40 @@ mod tests {
         let reconstructed: KeepaliveProfile = serde_json::from_str(&json).expect("deserialize");
 
         assert_eq!(original, reconstructed);
+    }
+
+    #[test]
+    fn the_profiles_miss_limit_wins_over_the_settings_default() {
+        let profile = |limit| KeepaliveProfile {
+            protocol_keepalive_count_max: limit,
+            id: KeepaliveProfileId::random(),
+            name: "p".into(),
+            protocol_keepalive: None,
+            tcp_keepalive: None,
+            custom: None,
+            schema_version: KeepaliveProfile::SCHEMA_VERSION,
+        };
+
+        assert_eq!(profile(Some(5)).miss_limit(3), 5, "the profile wins");
+        assert_eq!(
+            profile(Some(0)).miss_limit(3),
+            0,
+            "0 never ends, even over 3"
+        );
+        assert_eq!(profile(None).miss_limit(3), 3, "unset follows Settings");
+        assert_eq!(profile(None).miss_limit(0), 0, "Settings 0 never ends");
+        assert_eq!(
+            profile(None)
+                .with_miss_limit_default(3)
+                .protocol_keepalive_count_max,
+            Some(3)
+        );
+        assert_eq!(
+            profile(Some(9))
+                .with_miss_limit_default(3)
+                .protocol_keepalive_count_max,
+            Some(9)
+        );
     }
 
     #[test]

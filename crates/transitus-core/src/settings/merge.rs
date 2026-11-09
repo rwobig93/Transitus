@@ -29,6 +29,9 @@ pub const MAX_TOOLTIP_DELAY_MS: u32 = 5_000;
 /// The most sessions a multi-connect may open before it asks, the top of the setting's range.
 pub const MAX_CONNECT_CONFIRM_ABOVE: u32 = 1_000;
 
+/// The most unanswered keepalive probes in a row the setting may allow, the top of its range.
+pub const MAX_KEEPALIVE_MISS_LIMIT: u32 = 100;
+
 /// The longest session log retention, in days.
 pub const MAX_SESSION_LOG_RETENTION_DAYS: u16 = 3650;
 
@@ -77,6 +80,10 @@ pub struct EffectiveSettings {
     /// Sessions a multi-connect may open before it asks first (`0` never asks): the policy value
     /// when set, else the user's, clamped to 0-[`MAX_CONNECT_CONFIRM_ABOVE`].
     pub connect_confirm_above: u32,
+    /// Unanswered protocol keepalive probes in a row after which an SSH or Telnet session ends
+    /// (`0` never), clamped to 0-[`MAX_KEEPALIVE_MISS_LIMIT`]; only the user sets it. A keepalive
+    /// profile's own limit wins over it.
+    pub keepalive_miss_limit: u32,
     pub update_mode: UpdateMode,
     /// Log terminal sessions: the policy value when it manages it (the resolver's policy baseline,
     /// [`crate::profiles::PolicyBaseline`]), else the user's older Settings value, which the
@@ -415,6 +422,10 @@ pub fn resolve_settings(
                 .tooltip_delay_ms
                 .min(MAX_TOOLTIP_DELAY_MS),
             connect_confirm_above: connect_confirm_above.min(MAX_CONNECT_CONFIRM_ABOVE),
+            keepalive_miss_limit: user
+                .unwrap_or(default)
+                .keepalive_miss_limit
+                .min(MAX_KEEPALIVE_MISS_LIMIT),
             update_mode,
             session_logging_default,
             session_log_retention_days,
@@ -521,6 +532,7 @@ mod tests {
             connect_bar_chord: ConnectBarChord::Off,
             tooltip_delay_ms: UserSettings::DEFAULT_TOOLTIP_DELAY_MS,
             connect_confirm_above: UserSettings::DEFAULT_CONNECT_CONFIRM_ABOVE,
+            keepalive_miss_limit: 9,
             update_mode: UpdateMode::Notify,
             update_checks: false,
             vault_idle_lock_minutes: Some(30),
@@ -925,6 +937,31 @@ mod tests {
         assert_eq!(effective.proxy, user.proxy);
         assert_eq!(effective.pkcs11_module_path, user.pkcs11_module_path);
         assert_eq!(locked, LockedFields::default());
+    }
+
+    #[test]
+    fn the_keepalive_miss_limit_is_the_users_clamped_and_no_policy_locks_it() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        let limit = |user: &UserSettings| {
+            resolve_settings(&policy, Some(user), &default)
+                .0
+                .keepalive_miss_limit
+        };
+        let with = |keepalive_miss_limit| UserSettings {
+            keepalive_miss_limit,
+            ..UserSettings::default()
+        };
+
+        assert_eq!(limit(&with(0)), 0);
+        assert_eq!(limit(&with(7)), 7);
+        assert_eq!(limit(&with(u32::MAX)), MAX_KEEPALIVE_MISS_LIMIT);
+        assert_eq!(
+            resolve_settings(&policy, None, &default)
+                .0
+                .keepalive_miss_limit,
+            UserSettings::DEFAULT_KEEPALIVE_MISS_LIMIT
+        );
     }
 
     #[test]

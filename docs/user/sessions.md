@@ -183,7 +183,7 @@ The warnings pill counts the session's warnings; click it, or Tab to it and pres
 
 ### Keepalive
 
-Sessions use the [keepalive profile](profiles.md#keepalive-profiles) their protocol profile sets, if there is one, unless the **Keepalive profile** row in the terminal settings of the session editor (SSH and Telnet) picks another. With **No profile** the session sends no keepalive
+Sessions use the [keepalive profile](profiles.md#keepalive-profiles) their protocol profile sets, if there is one, unless the **Keepalive profile** row in the terminal settings of the session editor (SSH and Telnet) picks another. With **No profile** the session sends no keepalive. An SSH or Telnet session ends when the profile's protocol keepalive goes unanswered for its missed-probe limit (3 by default), see [Keepalive profiles](profiles.md#keepalive-profiles)
 
 ### Jump hosts and proxies
 
@@ -275,7 +275,7 @@ SSH, Telnet and FTP tabs, and the status line of SFTP, SCP and FTP file-manager 
 | The server refused the sign-in | The user name, password or key was refused | Check the credentials. A refused sign-in is not tried again by itself |
 | The server's host key was not accepted | The key differs from the stored one, or you rejected it | Check that it is the right server before connecting again. See [Host keys](ssh-authentication.md#host-keys) |
 | The server ended the session: *reason* | The server sent a disconnect with its own words | Follow the reason, for example a maintenance notice |
-| The server stopped answering | A file session's keepalive got no reply for too many tries | Check the network. **Reconnect** in the status line |
+| The server stopped answering | The keepalive got no reply for as many probes in a row as the limit allows; the details name the limit | Check the network. **Reconnect** in the status line. Raise the limit in the keepalive profile or in Settings if the link is only slow |
 
 When none of these fits, the tab shows the error as it came. The log and the status bar keep the error as it came too, and **Show detail** has the plain words under `Summary:` and the whole error under `Error:`
 

@@ -87,9 +87,9 @@ impl ProfileValidator<KeepaliveProfile> for KeepaliveValidator {
             if profile.protocol_keepalive.is_none() {
                 problems.push("the probe count needs a protocol keepalive interval".to_owned());
             }
-            if !(1..=MAX_PROBES).contains(&count) {
+            if count > MAX_PROBES {
                 problems.push(format!(
-                    "the probe count must be between 1 and {MAX_PROBES}"
+                    "the probe count must be between 0 and {MAX_PROBES}"
                 ));
             }
         }
@@ -178,7 +178,12 @@ mod tests {
         };
 
         assert_eq!(problems(&counted(None, 3)).len(), 1);
-        assert_eq!(problems(&counted(Some(MIN_INTERVAL), 0)).len(), 1);
+        assert!(
+            KeepaliveValidator
+                .validate(&counted(Some(MIN_INTERVAL), 0))
+                .is_ok(),
+            "0 never ends the session"
+        );
         assert_eq!(
             problems(&counted(Some(MIN_INTERVAL), MAX_PROBES + 1)).len(),
             1

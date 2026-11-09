@@ -180,11 +180,7 @@ impl Draft {
                 problems.push(Problem::ProtocolInterval);
             }
             let count = self.probe_count.trim();
-            if !count.is_empty()
-                && !count
-                    .parse::<u32>()
-                    .is_ok_and(|n| (1..=MAX_PROBES).contains(&n))
-            {
+            if !count.is_empty() && !count.parse::<u32>().is_ok_and(|n| n <= MAX_PROBES) {
                 problems.push(Problem::ProbeCount);
             }
         }
@@ -631,12 +627,14 @@ mod tests {
     fn the_probe_count_is_optional_and_bounded() {
         let mut editor = KeepaliveEditor::open(&base());
         editor.edit(Edit::Protocol(true));
-        assert!(editor.problems().is_empty(), "empty means the default");
+        assert!(editor.problems().is_empty(), "empty follows Settings");
 
-        for bad in ["0", "101", "-1", "two"] {
+        for bad in ["101", "-1", "two"] {
             editor.edit(Edit::ProbeCount(bad.to_owned()));
             assert_eq!(editor.problems(), [Problem::ProbeCount], "{bad}");
         }
+        editor.edit(Edit::ProbeCount("0".to_owned()));
+        assert!(editor.problems().is_empty(), "0 never ends the session");
         editor.edit(Edit::ProbeCount("100".to_owned()));
         assert!(editor.problems().is_empty());
     }

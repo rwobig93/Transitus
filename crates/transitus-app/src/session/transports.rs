@@ -49,6 +49,7 @@ use transitus_core::model::{
     SshAuthMethod, SshConfigProfile, SshConfigProfileId, SshSessionConfig,
 };
 use transitus_core::profiles::{PolicyBaseline, Profiles, ProtocolProfileSet};
+use transitus_core::settings::UserSettings;
 use transitus_core::storage::LoadError;
 use transitus_local::{
     LocalShellTransport, PtyBackend, ShellExit, ShellLaunch, SystemEnv, local_policy,
@@ -58,11 +59,13 @@ use transitus_proto::keepalive::{CustomKeepaliveHook, KeepaliveHooks, ProtocolKe
 use transitus_proto::lifecycle::{ConnectionLifecycle, ReconnectPolicy, Refresh};
 use transitus_proto::restriction::Restriction;
 use transitus_proto::transport::{
-    ConnectTarget, Transport, TransportError, TransportEvent, TransportHalves, TransportState,
+    ConnectTarget, ErrorKind, Transport, TransportError, TransportEvent, TransportHalves,
+    TransportState,
 };
 use transitus_serial::{PortBackend, SerialConfig, SerialControl, SerialTransport};
 use transitus_ssh::BoxFuture;
 use transitus_ssh::agent::{AgentSigner, SystemAgent};
+use transitus_ssh::algorithms::ProfileError;
 use transitus_ssh::auth::{AuthMethodKind, AuthOrder, AuthRegistry, OrderDecider, PasswordSource};
 use transitus_ssh::client::{SshClient, SshConnectConfig};
 use transitus_ssh::credentials::{CredentialError, CredentialProvider, VaultCredentials};
@@ -74,7 +77,9 @@ use transitus_ssh::hostkey::HostKeyPolicy;
 use transitus_ssh::jump::{
     ChainConnector, ChainEnvironment, HopSetupError, ProxyChain, ProxyHop, SshHop, SshHopSetup,
 };
-use transitus_ssh::profile::{AlgorithmPolicy, AlgorithmProfile, LegacyReport, ProfileLibrary};
+use transitus_ssh::profile::{
+    AlgorithmPolicy, AlgorithmProfile, LegacyReport, ProfileLibrary, SelectError,
+};
 use transitus_ssh::prompt::{AuthPause, AuthPrompter};
 use transitus_ssh::proxy::ProxyCredentials;
 use transitus_ssh::pty::{
@@ -877,11 +882,25 @@ fn existing_files<'a>(
 // ---------------------------------------------------------------------------------------------
 
 /// What limits the algorithms an SSH connection may use: which profiles the admin allows, and
-/// whether the host key policy lets legacy host key algorithms into the offer.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// whether the host key policy lets legacy host key algorithms into the offer. It also carries the
+/// Settings value of the keepalive miss limit, read when a connection starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AlgorithmRules {
     pub profiles: AlgorithmPolicy,
     pub host_keys: HostKeyPolicy,
+    /// Unanswered protocol keepalive probes in a row after which a terminal session ends when its
+    /// keepalive profile sets no limit of its own; `0` never ends it.
+    pub keepalive_miss_limit: u32,
+}
+
+impl Default for AlgorithmRules {
+    fn default() -> Self {
+        Self {
+            profiles: AlgorithmPolicy::default(),
+            host_keys: HostKeyPolicy::default(),
+            keepalive_miss_limit: UserSettings::DEFAULT_KEEPALIVE_MISS_LIMIT,
+        }
+    }
 }
 
 /// The profiles a connection uses, read from the data directory at connect time.
@@ -928,6 +947,17 @@ impl ProfileSet {
         }
     }
 
+    /// This set for a terminal session, whose protocol keepalive ends the connection once its miss
+    /// limit is reached: a keepalive profile that sets no limit takes the Settings value in
+    /// `rules`. File sessions keep the keepalive profile as stored.
+    fn ending_on_misses(mut self) -> Self {
+        let settings = self.rules.keepalive_miss_limit;
+        self.keepalive = self
+            .keepalive
+            .map(|profile| profile.with_miss_limit_default(settings));
+        self
+    }
+
     /// The keepalive choice of the SSH default profile under `data_dir`, for a connection that
     /// resolves no session of its own (the jump hosts of an RDP, VNC or FTP chain).
     pub fn default_keepalive(data_dir: &Path) -> Option<ProfileChoice<KeepaliveProfileId>> {
@@ -962,10 +992,10 @@ impl ProfileSet {
     pub fn ssh_profile(
         &self,
         resolved: Option<SshConfigProfileId>,
-    ) -> Result<&AlgorithmProfile, String> {
+    ) -> Result<&AlgorithmProfile, ConfigError> {
         self.ssh_library
             .select(resolved, &self.rules.profiles)
-            .map_err(|err| err.to_string())
+            .map_err(ConfigError::Select)
     }
 
     /// The algorithms a session (or jump host) connects with: its custom set when it has one,
@@ -974,16 +1004,125 @@ impl ProfileSet {
         &self,
         profile: Option<SshConfigProfileId>,
         custom: Option<&InlineAlgorithms>,
-    ) -> Result<Cow<'_, AlgorithmProfile>, String> {
+    ) -> Result<Cow<'_, AlgorithmProfile>, ConfigError> {
         let Some(custom) = custom else {
             return self.ssh_profile(profile).map(Cow::Borrowed);
         };
-        let custom = AlgorithmProfile::try_from(custom).map_err(|err| err.to_string())?;
+        let custom = AlgorithmProfile::try_from(custom).map_err(ConfigError::Invalid)?;
         self.rules
             .profiles
             .check(&custom)
-            .map_err(|err| err.to_string())?;
+            .map_err(ConfigError::Select)?;
         Ok(Cow::Owned(custom))
+    }
+}
+
+/// Why the settings of an SSH connection cannot be turned into a connect config.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfigError {
+    /// The port knock sequence is not valid; the text says which step and limit.
+    Knock(String),
+    /// The algorithm profile cannot be selected: it is gone, or the admin policy refuses it.
+    Select(SelectError),
+    /// The algorithm profile or the session's own algorithm set does not validate.
+    Invalid(ProfileError),
+    /// The host key policy leaves the profile without any host key algorithm to offer; `by` is
+    /// the setting that holds them back.
+    HostKeys {
+        error: ProfileError,
+        by: Restriction,
+    },
+}
+
+impl ConfigError {
+    /// The setting that refused the configuration, when one did.
+    pub fn restriction(&self) -> Option<Restriction> {
+        match self {
+            Self::Select(error) => error.restriction(),
+            Self::HostKeys { by, .. } => Some(*by),
+            Self::Knock(_) | Self::Invalid(_) => None,
+        }
+    }
+
+    /// The error a transport reports for it: a refusing setting is carried along, so the failure
+    /// panel names it.
+    pub fn into_transport(self) -> TransportError {
+        let text = self.to_string();
+        match self.restriction() {
+            Some(by) => TransportError::Restricted {
+                text,
+                kind: ErrorKind::Connect,
+                by,
+            },
+            None => TransportError::Connect(text),
+        }
+    }
+
+    /// The launch for a configuration that cannot connect. A refusing setting is reported by a
+    /// connection that fails at once, so the tab shows the failure panel with that setting; any
+    /// other problem is the reason the session did not start.
+    fn into_launch(self) -> Result<Launch, String> {
+        if self.restriction().is_none() {
+            return Err(self.to_string());
+        }
+        Ok(Launch::spawn(
+            Refused {
+                error: self,
+                events: broadcast::channel(1).0,
+            },
+            ConnectTarget::new(""),
+            ReconnectPolicy::default(),
+            None,
+        ))
+    }
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Knock(text) => f.write_str(text),
+            Self::Select(error) => error.fmt(f),
+            Self::Invalid(error) | Self::HostKeys { error, .. } => error.fmt(f),
+        }
+    }
+}
+
+impl From<ConfigError> for String {
+    fn from(error: ConfigError) -> Self {
+        error.to_string()
+    }
+}
+
+/// A transport that never connects: its connect fails with the configuration error that kept the
+/// real one from being built.
+struct Refused {
+    error: ConfigError,
+    events: broadcast::Sender<TransportEvent>,
+}
+
+impl Transport for Refused {
+    async fn connect(&mut self, _target: ConnectTarget) -> Result<(), TransportError> {
+        Err(self.error.clone().into_transport())
+    }
+
+    fn split(&mut self) -> TransportHalves {
+        unreachable!("a refused connection never connects")
+    }
+
+    async fn resize(&mut self, _cols: u16, _rows: u16) -> Result<(), TransportError> {
+        Ok(())
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        Ok(())
+    }
+
+    fn state(&self) -> TransportState {
+        TransportState::Closed
+    }
+
+    fn subscribe_events(&self) -> broadcast::Receiver<TransportEvent> {
+        self.events.subscribe()
     }
 }
 
@@ -1030,7 +1169,7 @@ impl SshShared {
         profile: Option<SshConfigProfileId>,
         custom: Option<&InlineAlgorithms>,
         knock: &KnockSequence,
-    ) -> Result<SshConnectConfig, String> {
+    ) -> Result<SshConnectConfig, ConfigError> {
         // A stored sequence the policy keeps from being sent is not checked either.
         let knock = if self.knock_forbidden.get() {
             KnockSequence::default()
@@ -1040,13 +1179,20 @@ impl SshShared {
         // The reason names the step and the limit, never a port.
         knock
             .validate()
-            .map_err(|err| crate::strings::knock_invalid(&err))?;
+            .map_err(|err| ConfigError::Knock(crate::strings::knock_invalid(&err)))?;
         let mut config = SshConnectConfig::new(host, port, self.username.clone()).with_knock(knock);
         config.connect_timeout = self.per_attempt;
-        self.profiles
-            .algorithms(profile, custom)?
-            .apply_to(&mut config, &self.profiles.rules.host_keys)
-            .map_err(|err| err.to_string())?;
+        let host_keys = &self.profiles.rules.host_keys;
+        let algorithms = self.profiles.algorithms(profile, custom)?;
+        algorithms
+            .apply_to(&mut config, host_keys)
+            .map_err(|error| match algorithms.withheld_under(host_keys) {
+                Some(withheld) => ConfigError::HostKeys {
+                    error,
+                    by: withheld.by,
+                },
+                None => ConfigError::Invalid(error),
+            })?;
         config.keepalive = self.keepalive.clone();
         config.events = self.events.clone();
         Ok(config)
@@ -1058,7 +1204,7 @@ impl SshShared {
         host: &str,
         port: u16,
         destination: &Destination,
-    ) -> Result<SshConnectConfig, String> {
+    ) -> Result<SshConnectConfig, ConfigError> {
         let mut config = self.config(
             host,
             port,
@@ -1118,7 +1264,7 @@ impl ChainEnvironment for AppChainEnv {
                     &ssh.and_then(|ssh| ssh.options.knock.clone())
                         .unwrap_or_default(),
                 )
-                .map_err(HopSetupError)?;
+                .map_err(|error| HopSetupError(error.to_string()))?;
             let hop_name = ssh
                 .and_then(SshSessionConfig::login_name)
                 .map(str::to_owned)
@@ -1269,7 +1415,7 @@ impl Transport for ChainSshTransport {
             let config = self
                 .shared
                 .destination_config(&host, port, &self.destination)
-                .map_err(TransportError::Connect)?;
+                .map_err(ConfigError::into_transport)?;
             let setup = SshHopSetup::new(
                 config,
                 self.shared.verifier.clone(),
@@ -1525,10 +1671,14 @@ impl SystemConnector {
             .filter(|name| !name.trim().is_empty())
             .ok_or_else(|| "no username".to_owned())?;
         let options = &ssh.options;
-        let profiles = self.profiles(keepalive, ProfileProtocol::Ssh);
-        let legacy = profiles
-            .algorithms(ssh.algorithm_profile, options.algorithm_override.as_ref())?
-            .legacy_report();
+        let profiles = self
+            .profiles(keepalive, ProfileProtocol::Ssh)
+            .ending_on_misses();
+        let legacy =
+            match profiles.algorithms(ssh.algorithm_profile, options.algorithm_override.as_ref()) {
+                Ok(algorithms) => algorithms.legacy_report(),
+                Err(error) => return error.into_launch(),
+            };
         let attempts = ConnectAttempts::from(&ssh.connect);
         let shared = self
             .shared(&username, profiles, Some(tab), ssh.connect.per_attempt())
@@ -1548,7 +1698,10 @@ impl SystemConnector {
             x11: None,
         };
         // The direct connection's config; a chain builds the destination's on each connect.
-        let mut config = shared.destination_config(&ssh.host, ssh.port, &destination)?;
+        let mut config = match shared.destination_config(&ssh.host, ssh.port, &destination) {
+            Ok(config) => config,
+            Err(error) => return error.into_launch(),
+        };
         if ssh.chain.is_some() {
             config.probe = self.env.chain_probe.clone();
         }
@@ -1701,7 +1854,9 @@ impl SystemConnector {
         cols: u16,
         rows: u16,
     ) -> Result<Launch, String> {
-        let profiles = self.profiles(keepalive_choice, ProfileProtocol::Telnet);
+        let profiles = self
+            .profiles(keepalive_choice, ProfileProtocol::Telnet)
+            .ending_on_misses();
         let keepalive_profile = profiles.keepalive.clone();
         let mut telnet = TelnetConfig::from_session(config);
         telnet.cols = cols;
@@ -2000,7 +2155,8 @@ mod tests {
         only_ctr.ciphers = vec!["rot13".into()];
         let refused = profiles
             .algorithms(None, Some(&only_ctr))
-            .expect_err("unknown cipher");
+            .expect_err("unknown cipher")
+            .to_string();
         assert!(refused.contains("rot13"), "{refused}");
     }
 
@@ -2017,7 +2173,8 @@ mod tests {
 
         let refused = profiles
             .algorithms(None, Some(&legacy))
-            .expect_err("legacy custom set");
+            .expect_err("legacy custom set")
+            .to_string();
         assert!(
             refused.contains("forbids legacy SSH algorithms")
                 && refused.contains(AlgorithmProfile::INLINE_NAME),
@@ -2039,7 +2196,8 @@ mod tests {
 
         let refused = profiles
             .algorithms(None, Some(&custom(&AlgorithmProfile::modern())))
-            .expect_err("a custom set is not an allowed profile");
+            .expect_err("a custom set is not an allowed profile")
+            .to_string();
         assert!(
             refused.contains("does not allow SSH algorithm profile")
                 && refused.contains(AlgorithmProfile::INLINE_NAME),
@@ -3484,6 +3642,228 @@ mod tests {
                 .await
                 .expect("no credential is not an error")
                 .is_none()
+        );
+    }
+    // ---- Configuration errors and the keepalive miss limit ----
+
+    fn shared_under(rules: AlgorithmRules) -> SshShared {
+        let connector = connector(false, AlgorithmPolicy::default());
+        connector.shared(
+            "alice",
+            ProfileSet {
+                rules,
+                ..ProfileSet::default()
+            },
+            None,
+            HOP_ATTEMPT,
+        )
+    }
+
+    fn config_error(
+        rules: AlgorithmRules,
+        profile: Option<SshConfigProfileId>,
+        custom: Option<&InlineAlgorithms>,
+        knock: &KnockSequence,
+    ) -> ConfigError {
+        shared_under(rules)
+            .config("host.lan", 22, profile, custom, knock)
+            .expect_err("the configuration is refused")
+    }
+
+    fn only_allowing_modern() -> AlgorithmRules {
+        AlgorithmRules {
+            profiles: AlgorithmPolicy {
+                forbid_legacy: false,
+                allowed_profiles: Some(vec![transitus_ssh::profile::MODERN_PROFILE_ID]),
+            },
+            ..AlgorithmRules::default()
+        }
+    }
+
+    #[test]
+    fn an_invalid_knock_is_a_config_error_without_a_restriction() {
+        let invalid = KnockSequence(vec![transitus_core::model::KnockStep {
+            port: 0,
+            protocol: transitus_core::model::KnockProtocol::Tcp,
+            delay_ms: 0,
+        }]);
+
+        let error = config_error(AlgorithmRules::default(), None, None, &invalid);
+
+        assert!(matches!(error, ConfigError::Knock(_)), "{error:?}");
+        assert!(error.to_string().starts_with("The port knock is not valid"));
+        assert_eq!(error.restriction(), None);
+        assert!(matches!(error.into_transport(), TransportError::Connect(_)));
+    }
+
+    #[test]
+    fn an_unknown_algorithm_profile_is_a_config_error_without_a_restriction() {
+        let error = config_error(
+            AlgorithmRules::default(),
+            Some(SshConfigProfileId::random()),
+            None,
+            &KnockSequence::default(),
+        );
+
+        assert!(
+            matches!(error, ConfigError::Select(SelectError::UnknownProfile(_))),
+            "{error:?}"
+        );
+        assert_eq!(error.restriction(), None);
+        assert!(matches!(error.into_transport(), TransportError::Connect(_)));
+    }
+
+    #[test]
+    fn a_profile_the_admin_does_not_allow_is_refused_by_the_admin_policy() {
+        let rules = only_allowing_modern();
+        let legacy = Some(transitus_ssh::profile::LEGACY_NETWORK_GEAR_PROFILE_ID);
+
+        let error = config_error(rules, legacy, None, &KnockSequence::default());
+
+        assert!(
+            matches!(error, ConfigError::Select(SelectError::NotAllowed { .. })),
+            "{error:?}"
+        );
+        let by =
+            Restriction::admin(transitus_proto::restriction::RestrictedSetting::AlgorithmProfiles);
+        assert_eq!(error.restriction(), Some(by));
+        match error.into_transport() {
+            TransportError::Restricted { kind, by: got, .. } => {
+                assert_eq!((kind, got), (ErrorKind::Connect, by));
+            }
+            other => panic!("expected a restricted error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn legacy_algorithms_the_admin_forbids_are_refused_by_the_admin_policy() {
+        let rules = AlgorithmRules {
+            profiles: AlgorithmPolicy {
+                forbid_legacy: true,
+                allowed_profiles: None,
+            },
+            ..AlgorithmRules::default()
+        };
+        let legacy = custom(&AlgorithmProfile::legacy_network_gear());
+
+        let error = config_error(rules, None, Some(&legacy), &KnockSequence::default());
+
+        assert!(
+            matches!(
+                error,
+                ConfigError::Select(SelectError::LegacyForbidden { .. })
+            ),
+            "{error:?}"
+        );
+        assert!(error.restriction().is_some());
+    }
+
+    #[test]
+    fn a_custom_algorithm_set_that_does_not_validate_is_a_config_error_without_a_restriction() {
+        let mut broken = custom(&AlgorithmProfile::modern());
+        broken.ciphers = vec!["rot13".into()];
+
+        let error = config_error(
+            AlgorithmRules::default(),
+            None,
+            Some(&broken),
+            &KnockSequence::default(),
+        );
+
+        assert!(matches!(error, ConfigError::Invalid(_)), "{error:?}");
+        assert!(error.to_string().contains("rot13"));
+        assert_eq!(error.restriction(), None);
+    }
+
+    #[test]
+    fn a_host_key_policy_that_leaves_no_host_key_is_a_config_error_naming_the_setting() {
+        let mut legacy_only = custom(&AlgorithmProfile::modern());
+        legacy_only.host_key_algorithms = vec!["ssh-rsa".into()];
+        legacy_only.allow_legacy = true;
+        let rules = AlgorithmRules::default();
+        let by = rules.host_keys.legacy_restriction();
+
+        let error = config_error(rules, None, Some(&legacy_only), &KnockSequence::default());
+
+        assert!(matches!(error, ConfigError::HostKeys { .. }), "{error:?}");
+        assert_eq!(error.restriction(), Some(by));
+        assert!(matches!(
+            error.into_transport(),
+            TransportError::Restricted { .. }
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_algorithm_profile_fails_the_connection_naming_the_setting() {
+        let connector = connector(
+            false,
+            AlgorithmPolicy {
+                forbid_legacy: false,
+                allowed_profiles: Some(Vec::new()),
+            },
+        );
+        let spec = quick_spec().with_username("alice");
+
+        let launch = connector
+            .launch(TabId::test(1), &spec, 80, 24)
+            .expect("a refusing setting is reported by the connection");
+
+        super::super::test_support::wait_until(|| {
+            matches!(
+                launch.sources.lifecycle.state(),
+                TransportState::Failed(ErrorKind::Connect)
+            )
+        })
+        .await;
+        let error = launch.errors.take().expect("the error is kept");
+        assert_eq!(
+            error.restriction,
+            Some(Restriction::admin(
+                transitus_proto::restriction::RestrictedSetting::AlgorithmProfiles
+            ))
+        );
+    }
+
+    fn miss_limit_profile(own: Option<u32>) -> KeepaliveProfile {
+        KeepaliveProfile {
+            id: KeepaliveProfileId::random(),
+            name: "probe".into(),
+            protocol_keepalive: Some(Duration::from_secs(30)),
+            protocol_keepalive_count_max: own,
+            tcp_keepalive: None,
+            custom: None,
+            schema_version: KeepaliveProfile::SCHEMA_VERSION,
+        }
+    }
+
+    fn terminal_limit(own: Option<u32>, settings: u32) -> Option<u32> {
+        ProfileSet {
+            keepalive: Some(miss_limit_profile(own)),
+            rules: AlgorithmRules {
+                keepalive_miss_limit: settings,
+                ..AlgorithmRules::default()
+            },
+            ..ProfileSet::default()
+        }
+        .ending_on_misses()
+        .keepalive
+        .and_then(|profile| profile.protocol_keepalive_count_max)
+    }
+
+    #[test]
+    fn a_keepalive_profiles_miss_limit_wins_over_the_settings_value() {
+        assert_eq!(terminal_limit(Some(5), 3), Some(5), "the profile wins");
+        assert_eq!(terminal_limit(Some(0), 3), Some(0), "0 never ends, over 3");
+        assert_eq!(
+            terminal_limit(None, 3),
+            Some(3),
+            "no limit follows Settings"
+        );
+        assert_eq!(terminal_limit(None, 0), Some(0), "Settings 0 never ends");
+        assert_eq!(
+            AlgorithmRules::default().keepalive_miss_limit,
+            3,
+            "the limit is 3 until someone sets another"
         );
     }
 }

@@ -193,7 +193,7 @@ impl SshConnection {
         tokio::spawn(async move {
             loop {
                 match heard.recv().await {
-                    Ok(TransportEvent::KeepaliveTimeout) => {
+                    Ok(TransportEvent::KeepaliveTimeout { .. }) => {
                         silent.store(true, Ordering::SeqCst);
                         if let Some(client) = closed.upgrade() {
                             let _ = client.disconnect().await;

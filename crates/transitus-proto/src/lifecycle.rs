@@ -315,6 +315,17 @@ struct Supervisor<T: Transport> {
     refresh: Option<Refresh<T>>,
 }
 
+/// How long the transport gets to close after its keepalive gave up on the peer.
+const KEEPALIVE_CLOSE_GRACE: Duration = Duration::from_secs(2);
+
+/// Completes when the keepalive scheduler of the connection gave up on the peer; never without one.
+async fn keepalive_tripped_wait(tripped: &Option<CancellationToken>) {
+    match tripped {
+        Some(token) => token.cancelled().await,
+        None => std::future::pending().await,
+    }
+}
+
 fn set_state(
     state: &Arc<Mutex<TransportState>>,
     events: &broadcast::Sender<TransportEvent>,
@@ -428,6 +439,10 @@ impl<T: Transport> Supervisor<T> {
                 )
             });
 
+            let keepalive_tripped = keepalive_scheduler
+                .as_ref()
+                .map(KeepaliveScheduler::tripped);
+
             let TransportHalves {
                 mut reader,
                 mut writer,
@@ -441,6 +456,7 @@ impl<T: Transport> Supervisor<T> {
                         self.set_state(TransportState::Closed);
                         return;
                     }
+                    () = keepalive_tripped_wait(&keepalive_tripped) => break 'io ErrorKind::Keepalive,
                     cmd = self.commands.recv() => match cmd {
                         Some(Command::Write(bytes)) => {
                             activity.mark();
@@ -470,6 +486,10 @@ impl<T: Transport> Supervisor<T> {
                 }
             };
             drop(keepalive_scheduler);
+            if disconnect_reason == ErrorKind::Keepalive {
+                // The peer is not answering, so a graceful close may never return.
+                let _ = tokio::time::timeout(KEEPALIVE_CLOSE_GRACE, self.transport.close()).await;
+            }
 
             let _ = self.events.send(TransportEvent::Disconnected);
             if self.policy.enabled && attempt < self.policy.max_attempts {
@@ -876,6 +896,78 @@ mod tests {
         tokio::time::advance(PAUSE * 5).await;
         settle().await;
         assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
+    }
+
+    /// A lifecycle whose protocol keepalive probes every 10 s and never gets an answer.
+    fn unanswered(limit: Option<u32>) -> ConnectionLifecycle {
+        let hook = crate::keepalive::ProtocolKeepaliveHook::new(|| async {
+            Err(TransportError::Keepalive("no reply".into()))
+        });
+        let profile = KeepaliveProfile {
+            id: KeepaliveProfileId::random(),
+            name: "unanswered".into(),
+            protocol_keepalive: Some(Duration::from_secs(10)),
+            protocol_keepalive_count_max: limit,
+            tcp_keepalive: None,
+            custom: None,
+            schema_version: KeepaliveProfile::SCHEMA_VERSION,
+        };
+        let hooks = KeepaliveHooks {
+            protocol: Some(hook),
+            custom_write: None,
+        };
+        ConnectionLifecycle::spawn(
+            MockTransport::new(MockTransportConfig::default()),
+            ConnectTarget::new("mock"),
+            ReconnectPolicy::default(),
+            Some((profile, hooks)),
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_connection_ends_when_the_keepalive_misses_its_limit_and_not_before() {
+        let lifecycle = unanswered(Some(3));
+        let mut events = lifecycle.subscribe_events();
+        settle().await;
+        assert_eq!(lifecycle.state(), TransportState::Connected);
+
+        for _ in 0..2 {
+            tokio::time::advance(Duration::from_secs(10)).await;
+            settle().await;
+        }
+        assert_eq!(
+            lifecycle.state(),
+            TransportState::Connected,
+            "two misses are under the limit"
+        );
+
+        tokio::time::advance(Duration::from_secs(10)).await;
+        settle().await;
+        assert_eq!(
+            lifecycle.state(),
+            TransportState::Failed(ErrorKind::Keepalive)
+        );
+        let mut seen = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            seen.push(event);
+        }
+        assert!(
+            seen.contains(&TransportEvent::KeepaliveTimeout { missed: 3 }),
+            "{seen:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_limit_of_zero_keeps_the_connection_however_many_probes_go_unanswered() {
+        let lifecycle = unanswered(Some(0));
+        settle().await;
+
+        for _ in 0..100 {
+            tokio::time::advance(Duration::from_secs(10)).await;
+            settle().await;
+        }
+
+        assert_eq!(lifecycle.state(), TransportState::Connected);
     }
 
     #[tokio::test]

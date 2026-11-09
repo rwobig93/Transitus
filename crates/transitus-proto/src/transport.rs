@@ -190,10 +190,13 @@ pub enum TransportState {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TransportEvent {
     StateChanged(TransportState),
-    /// The protocol-native keepalive missed `protocol_keepalive_count_max`
-    /// replies in a row. This does not by itself close the connection -
-    /// the lifecycle/reconnect layer or the UI decides the response.
-    KeepaliveTimeout,
+    /// The protocol-native keepalive missed `missed` replies in a row, its limit
+    /// (`protocol_keepalive_count_max`). The lifecycle ends the connection with
+    /// [`ErrorKind::Keepalive`] right after; a keepalive of a file session without a
+    /// lifecycle leaves the response to its owner.
+    KeepaliveTimeout {
+        missed: u32,
+    },
     /// The transport's read side observed a disconnect (EOF or I/O error).
     Disconnected,
     /// An attempt of a lifecycle's first connect starts.

@@ -32,10 +32,10 @@ use transitus_core::model::{CredentialRef, SocksVersion};
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
     self, AdminPolicy, ConnectBarChord, EffectiveSettings, GraphicsBackend, LockedFields, LogLevel,
-    MAX_CONNECT_CONFIRM_ABOVE, MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS, Osc52Policy,
-    PolicyIssue, PolicyTightening, ProxyKind, ProxyMode, ResultWindowSetting, SettingsError,
-    ThemeChoice, Tightened, TimeWindow, TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays,
-    WindowMode,
+    MAX_CONNECT_CONFIRM_ABOVE, MAX_KEEPALIVE_MISS_LIMIT, MAX_SESSION_LOG_RETENTION_DAYS,
+    MAX_TOOLTIP_DELAY_MS, Osc52Policy, PolicyIssue, PolicyTightening, ProxyKind, ProxyMode,
+    ResultWindowSetting, SettingsError, ThemeChoice, Tightened, TimeWindow, TitleBarStyle,
+    UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
 };
 use transitus_core::storage::Loaded;
 use transitus_proto::restriction::{RestrictedSetting, Restriction};
@@ -130,6 +130,8 @@ pub enum RowId {
     SendConfirmThreshold,
     /// Sessions a multi-connect may open before it asks.
     ConnectConfirm,
+    /// Unanswered keepalive probes in a row after which a session ends.
+    KeepaliveMissLimit,
     /// What opens the session list when it is unpinned.
     SessionListOpenOn,
     /// What opens the Extensibility drawer.
@@ -204,7 +206,8 @@ impl RowId {
         }
     }
 
-    /// The rows of the Network section, in display order.
+    /// The proxy rows of the Network section, in display order.
+    #[cfg(test)]
     const PROXY: [Self; 8] = [
         Self::ProxyMode,
         Self::ProxyKind,
@@ -214,6 +217,19 @@ impl RowId {
         Self::ProxyUser,
         Self::ProxyCredential,
         Self::ProxyApply,
+    ];
+
+    /// The rows of the Network section, in display order: the proxy, then the keepalive limit.
+    const NETWORK: [Self; 9] = [
+        Self::ProxyMode,
+        Self::ProxyKind,
+        Self::ProxyVersion,
+        Self::ProxyHost,
+        Self::ProxyPort,
+        Self::ProxyUser,
+        Self::ProxyCredential,
+        Self::ProxyApply,
+        Self::KeepaliveMissLimit,
     ];
 
     /// The rows of the Panels card of the Panels section, in display order.
@@ -261,6 +277,7 @@ impl RowId {
             Self::WindowMode => strings::DESC_WINDOW_MODE,
             Self::TitleBar => strings::DESC_TITLE_BAR,
             Self::TooltipDelay => strings::DESC_TOOLTIP_DELAY,
+            Self::KeepaliveMissLimit => strings::DESC_KEEPALIVE_MISS_LIMIT,
             Self::ConnectBarChord => strings::DESC_CONNECT_BAR_CHORD,
             Self::WindowMemory => strings::DESC_WINDOW_MEMORY,
             Self::Osc52Write => strings::DESC_OSC52_WRITE,
@@ -527,6 +544,20 @@ impl TooltipDelayMs {
     }
 }
 
+/// A keepalive miss limit typed into the settings: whole probes up to [`MAX_KEEPALIVE_MISS_LIMIT`],
+/// `0` never ending the session.
+struct KeepaliveMissLimit;
+
+impl KeepaliveMissLimit {
+    /// The probes typed in `text`; `None` when it is not a number in range.
+    fn parse(text: &str) -> Option<u32> {
+        text.trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|probes| *probes <= MAX_KEEPALIVE_MISS_LIMIT)
+    }
+}
+
 /// A connect confirmation threshold typed into the settings: whole sessions up to
 /// [`MAX_CONNECT_CONFIRM_ABOVE`], `0` never asking.
 struct ConnectConfirmAbove;
@@ -741,6 +772,7 @@ enum Edit {
     TitleBar(TitleBarStyle),
     TooltipDelay(u32),
     ConnectConfirm(u32),
+    KeepaliveMissLimit(u32),
     ConnectBarChord(ConnectBarChord),
     /// Whether windows of a kind reopen at their last size and position.
     WindowMemory(ChildKind, bool),
@@ -777,6 +809,7 @@ impl Edit {
             Edit::TitleBar(_) => RowId::TitleBar,
             Edit::TooltipDelay(_) => RowId::TooltipDelay,
             Edit::ConnectConfirm(_) => RowId::ConnectConfirm,
+            Edit::KeepaliveMissLimit(_) => RowId::KeepaliveMissLimit,
             Edit::ConnectBarChord(_) => RowId::ConnectBarChord,
             Edit::WindowMemory(..) => RowId::WindowMemory,
             Edit::Osc52(_) => RowId::Osc52Write,
@@ -818,6 +851,7 @@ impl Edit {
             Edit::TitleBar(style) => user.title_bar = *style,
             Edit::TooltipDelay(millis) => user.tooltip_delay_ms = *millis,
             Edit::ConnectConfirm(sessions) => user.connect_confirm_above = *sessions,
+            Edit::KeepaliveMissLimit(probes) => user.keepalive_miss_limit = *probes,
             Edit::ConnectBarChord(chord) => user.connect_bar_chord = *chord,
             Edit::WindowMemory(kind, remembered) => {
                 let name = kind.key().name();
@@ -962,7 +996,7 @@ impl SettingsSection {
                 keywords: "",
             }],
             Self::Network => &[CardScope {
-                rows: &RowId::PROXY,
+                rows: &RowId::NETWORK,
                 keywords: "",
             }],
             Self::Vault => &[CardScope {
@@ -1087,6 +1121,9 @@ pub enum Message {
     ConnectConfirmEdited(String),
     /// Saved when the draft is a valid number of sessions.
     ConnectConfirmSubmitted,
+    KeepaliveMissLimitEdited(String),
+    /// Saved when the draft is a valid number of probes; the next connection uses it.
+    KeepaliveMissLimitSubmitted,
     /// Saved at once; the app applies it to every window (`ConnectBarChordSetting::set_global`).
     ConnectBarChordSelected(ConnectBarChord),
     /// A window kind's switch; saved at once and applied by `WindowModes::set_window_memory`.
@@ -1321,6 +1358,9 @@ pub struct SettingsModel {
     /// refused.
     connect_confirm_draft: String,
     connect_confirm_invalid: bool,
+    /// The keepalive miss limit being typed, and whether the last submitted one was refused.
+    keepalive_draft: String,
+    keepalive_invalid: bool,
     /// The proxy rows' draft, and the vault credentials its picker offers.
     proxy: ProxyForm,
     credentials: Vec<CredentialName>,
@@ -1380,6 +1420,7 @@ impl SettingsModel {
             .unwrap_or_default();
         let tooltip_draft = effective.tooltip_delay_ms.to_string();
         let connect_confirm_draft = effective.connect_confirm_above.to_string();
+        let keepalive_draft = effective.keepalive_miss_limit.to_string();
         let selected = SettingsSection::first(
             policy_issues.iter().any(|issue| !issue.is_user_setting()),
             policy_issues.iter().any(PolicyIssue::is_user_setting),
@@ -1415,6 +1456,8 @@ impl SettingsModel {
             graphics_in_use: None,
             connect_confirm_draft,
             connect_confirm_invalid: false,
+            keepalive_draft,
+            keepalive_invalid: false,
             proxy,
             credentials: Vec::new(),
             requests: Vec::new(),
@@ -1725,6 +1768,7 @@ impl SettingsModel {
             | RowId::BuiltinScriptRuns
             | RowId::TitleBar
             | RowId::TooltipDelay
+            | RowId::KeepaliveMissLimit
             | RowId::ConnectBarChord
             | RowId::WindowMemory
             | RowId::VaultIdleLock
@@ -1980,6 +2024,14 @@ impl SettingsModel {
         }))
         .chain(self.update_rows())
         .chain(self.proxy_rows())
+        .chain(std::iter::once(Row::new(
+            RowId::KeepaliveMissLimit,
+            strings::LABEL_KEEPALIVE_MISS_LIMIT,
+            strings::keepalive_miss_limit_label(self.effective.keepalive_miss_limit),
+            self.row_state(RowId::KeepaliveMissLimit),
+            self.keepalive_invalid
+                .then_some(strings::NOTE_KEEPALIVE_MISS_LIMIT_INVALID),
+        )))
         .chain([
             row(
                 RowId::VaultIdleLock,
@@ -2447,6 +2499,22 @@ impl SettingsModel {
                     return;
                 }
             },
+            Message::KeepaliveMissLimitEdited(draft) => {
+                if self.is_editable(RowId::KeepaliveMissLimit) {
+                    self.keepalive_draft = draft;
+                    self.keepalive_invalid = false;
+                }
+                return;
+            }
+            Message::KeepaliveMissLimitSubmitted => {
+                match KeepaliveMissLimit::parse(&self.keepalive_draft) {
+                    Some(probes) => Edit::KeepaliveMissLimit(probes),
+                    None => {
+                        self.keepalive_invalid = true;
+                        return;
+                    }
+                }
+            }
             Message::ConnectConfirmEdited(draft) => {
                 if self.is_editable(RowId::ConnectConfirm) {
                     self.connect_confirm_draft = draft;
@@ -2788,6 +2856,8 @@ impl SettingsModel {
         self.tooltip_invalid = false;
         self.connect_confirm_draft = effective.connect_confirm_above.to_string();
         self.connect_confirm_invalid = false;
+        self.keepalive_draft = effective.keepalive_miss_limit.to_string();
+        self.keepalive_invalid = false;
         // A proxy being typed stays as typed unless the saved proxy changed.
         if effective.proxy != self.effective.proxy {
             self.proxy.follow(&effective.proxy);
@@ -3595,6 +3665,22 @@ impl SettingsModel {
                     .on_press(Message::SendThresholdSubmitted),
             ]
             .spacing(8)
+            .into(),
+            (RowId::KeepaliveMissLimit, true) => row![
+                style::text_field(
+                    strings::KEEPALIVE_MISS_LIMIT_PLACEHOLDER,
+                    &self.keepalive_draft
+                )
+                .on_input(Message::KeepaliveMissLimitEdited)
+                .on_submit(Message::KeepaliveMissLimitSubmitted)
+                .width(Length::Fixed(100.0)),
+                text(strings::KEEPALIVE_MISS_LIMIT_UNIT),
+                ButtonKind::Secondary
+                    .button(strings::BUTTON_APPLY)
+                    .on_press(Message::KeepaliveMissLimitSubmitted),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center)
             .into(),
             (RowId::ConnectConfirm, true) => row![
                 style::text_field(
@@ -5497,6 +5583,67 @@ mod tests {
         });
         assert_eq!(
             find(&all_locked, RowId::TooltipDelay).state,
+            RowState::Editable
+        );
+    }
+
+    #[test]
+    fn the_keepalive_miss_limit_is_a_whole_number_of_probes_from_0_to_100() {
+        for (text, expected) in [
+            ("0", Some(0)),
+            ("100", Some(100)),
+            (" 3 ", Some(3)),
+            ("", None),
+            ("-1", None),
+            ("101", None),
+            ("1.5", None),
+            ("abc", None),
+        ] {
+            assert_eq!(KeepaliveMissLimit::parse(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_keepalive_miss_limit_row_saves_the_typed_limit_and_no_policy_locks_it() {
+        let (mut model, dir) = saving_model();
+        let row = find(&model, RowId::KeepaliveMissLimit);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.value, "3 probes", "the default");
+
+        model.update(Message::KeepaliveMissLimitEdited(" 0 ".to_owned()));
+        model.update(Message::KeepaliveMissLimitSubmitted);
+
+        assert_eq!(model.effective().keepalive_miss_limit, 0);
+        assert_eq!(
+            find(&model, RowId::KeepaliveMissLimit).value,
+            "Never ends the session"
+        );
+        assert_eq!(
+            SettingsModel::load(dir.path())
+                .effective()
+                .keepalive_miss_limit,
+            0,
+            "reached the disk"
+        );
+
+        for bad in ["", "-1", "101", "abc"] {
+            model.update(Message::KeepaliveMissLimitEdited(bad.to_owned()));
+            model.update(Message::KeepaliveMissLimitSubmitted);
+            assert_eq!(
+                find(&model, RowId::KeepaliveMissLimit).status,
+                Some(strings::NOTE_KEEPALIVE_MISS_LIMIT_INVALID),
+                "{bad:?}"
+            );
+            assert_eq!(model.effective().keepalive_miss_limit, 0, "{bad:?}");
+        }
+
+        let (all_locked, _dir) = model_with(LockedFields {
+            theme: true,
+            window_mode: true,
+            ..LockedFields::default()
+        });
+        assert_eq!(
+            find(&all_locked, RowId::KeepaliveMissLimit).state,
             RowState::Editable
         );
     }
@@ -8192,8 +8339,9 @@ mod tests {
             // The log level list, the session log retention field and its Apply button, then the
             // log file name format field with its Apply and format help buttons.
             (SettingsSection::Logging, 6),
-            // The proxy mode list (System); a custom proxy adds its own fields.
-            (SettingsSection::Network, 1),
+            // The proxy mode list (System) and the keepalive miss limit field with its Apply button;
+            // a custom proxy adds its own fields.
+            (SettingsSection::Network, 3),
             // The session list and drawer trigger lists and the folder state list, then the send
             // line ending list and the send and connect confirmation threshold fields, each with
             // its Apply button.
@@ -8326,21 +8474,27 @@ mod tests {
                 sent[0]
             );
 
-            // Custom HTTP: mode, type, host, port, user name, credential, Apply.
+            // Custom HTTP: mode, type, host, port, user name, credential, Apply, then the keepalive
+            // miss limit field and its Apply.
             model.update(Message::ProxyModeSelected(ProxyModeChoice::Custom));
-            assert_eq!(stops(&mut model, network), 7);
-            let sent = tap_section(&mut model, network, Named::Space, 7);
+            assert_eq!(stops(&mut model, network), 9);
+            let sent = tap_section(&mut model, network, Named::Space, 9);
             assert!(
                 matches!(sent[6][..], [Message::ProxyApplied]),
-                "Apply is the last stop: {:?}",
+                "the proxy Apply follows the credential: {:?}",
                 sent[6]
+            );
+            assert!(
+                matches!(sent[8][..], [Message::KeepaliveMissLimitSubmitted]),
+                "the keepalive Apply is the last stop: {:?}",
+                sent[8]
             );
 
             // Custom SOCKS 5 adds the version list; SOCKS 4a drops the credential list again.
             model.update(Message::ProxyKindSelected(ProxyKind::Socks));
-            assert_eq!(stops(&mut model, network), 8);
+            assert_eq!(stops(&mut model, network), 10);
             model.update(Message::ProxyVersionSelected(SocksVersion::V4a));
-            assert_eq!(stops(&mut model, network), 7);
+            assert_eq!(stops(&mut model, network), 9);
         }
 
         #[test]
@@ -8350,7 +8504,8 @@ mod tests {
                 ..LockedFields::default()
             });
 
-            assert_eq!(stops(&mut model, SettingsSection::Network), 0);
+            // Only the keepalive miss limit field and its Apply remain; no policy locks them.
+            assert_eq!(stops(&mut model, SettingsSection::Network), 2);
         }
 
         #[test]

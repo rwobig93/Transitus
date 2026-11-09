@@ -327,7 +327,9 @@ async fn lifecycle_drives_the_ssh_transport_and_keepalive_scheduler() {
     // While the server answers keepalive@openssh.com, no timeout is reported.
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
-        !drain(&mut events).contains(&TransportEvent::KeepaliveTimeout),
+        !drain(&mut events)
+            .iter()
+            .any(|event| matches!(event, TransportEvent::KeepaliveTimeout { .. })),
         "live server must answer keepalives"
     );
 

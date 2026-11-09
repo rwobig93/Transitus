@@ -26,7 +26,7 @@ Close the settings window when you are done. Ctrl+Shift+B brings the main window
 | File system | See [File system](#file-system) |
 | Import and export | See [Import and export](#import-and-export) |
 | Logging | See [Logging](#logging) |
-| Network | The app-wide proxy, see [Network](#network) |
+| Network | The app-wide proxy and the keepalive miss limit, see [Network](#network) |
 | Panels | What opens the session list and the Extensibility drawer, folder state, send line ending, confirm send above, confirm connect above |
 | Protocol defaults | The **Open protocol profiles** button, see [Protocol defaults](#protocol-defaults) |
 | Smart cards | PKCS#11 module path |
@@ -188,7 +188,7 @@ The **Logging** section sets how much detail the application log records and hol
 
 ### Network
 
-The **Network** section holds the app-wide proxy, which SSH, Telnet, VNC and RDP connections use
+The **Network** section holds the app-wide proxy, which SSH, Telnet, VNC and RDP connections use, and the keepalive miss limit
 
 | Row | Choices | Default | Notes |
 | --- | --- | --- | --- |
@@ -199,6 +199,7 @@ The **Network** section holds the app-wide proxy, which SSH, Telnet, VNC and RDP
 | Proxy user name | Up to 255 bytes, no control characters, or empty | Empty | Custom only. The user name sent to the proxy, or the user id for SOCKS 4 and 4a. Empty uses the user name of the vault entry chosen below |
 | Proxy credential | None, or a vault entry | None | Custom only, not offered for SOCKS 4 and 4a, which send no password. The entry holds the password; it is never stored in `settings.toml`. The list shows the vault's entries once it is unlocked. A password with `/`, `?`, `#`, `[`, a space or a non-ASCII character (or a colon, for SOCKS) cannot be carried by the update check: it then uses the proxy without logging in and logs a warning |
 | Custom proxy | **Apply** | | Custom only. Saves the proxy when every row is valid, and Enter in a field does the same. A row that is not valid says why and nothing is saved. The next connection uses the saved proxy |
+| Keepalive miss limit | A whole number of probes from 0 to 100 | 3 | Type the number and choose **Apply**. How many protocol keepalive probes in a row an SSH or Telnet session lets go unanswered before it ends; 0 never ends it. A keepalive profile that sets its own **End the session after missed probes** uses that instead, see [Keepalive profiles](profiles.md#keepalive-profiles). It applies to connections made afterwards. Stored as `keepalive_miss_limit` in `settings.toml`; a file saved by an earlier version loads 3, and a value above 100 acts as 100. A settings export does not carry it. No administrator policy governs it |
 
 A custom proxy that breaks the rules above when written by hand into `settings.toml` is not used and is listed under **Settings problems**, a section that appears (with a warning mark) only while there is such a value. **Administrator policy problems** is kept for values from an administrator. When an administrator locks the proxy every row shows **Locked** and cannot be changed, see [Administrator policy](#administrator-policy)
 

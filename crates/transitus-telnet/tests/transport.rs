@@ -509,7 +509,10 @@ async fn keepalive_without_a_connection_counts_as_a_miss() {
         TaskProbe::new(),
     );
 
-    assert_eq!(rx.recv().await.unwrap(), TransportEvent::KeepaliveTimeout);
+    assert_eq!(
+        rx.recv().await.unwrap(),
+        TransportEvent::KeepaliveTimeout { missed: 1 }
+    );
     drop(scheduler);
 }
 

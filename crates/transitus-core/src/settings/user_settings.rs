@@ -501,6 +501,13 @@ pub struct UserSettings {
     /// clamps it to [`crate::settings::MAX_CONNECT_CONFIRM_ABOVE`].
     #[serde(default = "default_connect_confirm_above")]
     pub connect_confirm_above: u32,
+    /// Protocol keepalive probes in a row the server may leave unanswered before an SSH or Telnet
+    /// session ends; `0` never ends it. A keepalive profile's own limit wins over it. No admin
+    /// policy governs it. A file written without it loads
+    /// [`UserSettings::DEFAULT_KEEPALIVE_MISS_LIMIT`]; resolution clamps it to
+    /// [`crate::settings::MAX_KEEPALIVE_MISS_LIMIT`].
+    #[serde(default = "default_keepalive_miss_limit")]
+    pub keepalive_miss_limit: u32,
     pub update_mode: UpdateMode,
     /// Whether the app looks for updates by itself, on a schedule; on by default. A manual
     /// "Check now" does not depend on it. An admin policy `updates_enabled` value wins and locks it
@@ -611,6 +618,11 @@ fn default_connect_confirm_above() -> u32 {
     UserSettings::DEFAULT_CONNECT_CONFIRM_ABOVE
 }
 
+/// The serde default of [`UserSettings::keepalive_miss_limit`].
+fn default_keepalive_miss_limit() -> u32 {
+    UserSettings::DEFAULT_KEEPALIVE_MISS_LIMIT
+}
+
 /// The serde default of [`UserSettings::update_checks`].
 fn default_update_checks() -> bool {
     true
@@ -670,6 +682,9 @@ impl UserSettings {
 
     /// The default of [`UserSettings::connect_confirm_above`].
     pub const DEFAULT_CONNECT_CONFIRM_ABOVE: u32 = 5;
+
+    /// The default of [`UserSettings::keepalive_miss_limit`].
+    pub const DEFAULT_KEEPALIVE_MISS_LIMIT: u32 = 3;
 }
 
 impl Default for UserSettings {
@@ -682,6 +697,7 @@ impl Default for UserSettings {
             connect_bar_chord: ConnectBarChord::default(),
             tooltip_delay_ms: default_tooltip_delay_ms(),
             connect_confirm_above: default_connect_confirm_above(),
+            keepalive_miss_limit: default_keepalive_miss_limit(),
             update_mode: UpdateMode::default(),
             update_checks: default_update_checks(),
             vault_idle_lock_minutes: default_vault_idle_lock_minutes(),
@@ -1364,6 +1380,42 @@ mod tests {
     }
 
     #[test]
+    fn the_keepalive_miss_limit_defaults_to_three_persists_and_loads_from_an_old_file() {
+        assert_eq!(UserSettings::default().keepalive_miss_limit, 3);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        let path = dir.path().join("settings.toml");
+
+        for stored in [0, 7, 100] {
+            store
+                .save(&UserSettings {
+                    keepalive_miss_limit: stored,
+                    ..UserSettings::default()
+                })
+                .expect("save");
+            let loaded = store.load().expect("load").into_value();
+            assert_eq!(loaded.keepalive_miss_limit, stored);
+            let text = std::fs::read_to_string(&path).expect("read");
+            assert!(text.contains("schema_version = 1"), "{text}");
+            assert!(
+                text.contains(&format!("keepalive_miss_limit = {stored}")),
+                "{text}"
+            );
+        }
+
+        let old: String = std::fs::read_to_string(&path)
+            .expect("read")
+            .lines()
+            .filter(|line| !line.contains("keepalive_miss_limit"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, old).expect("write");
+        let loaded = store.load().expect("old file loads").into_value();
+        assert_eq!(loaded.keepalive_miss_limit, 3);
+    }
+
+    #[test]
     fn a_settings_file_without_a_title_bar_loads_the_custom_title_bar() {
         assert_eq!(UserSettings::default().title_bar, TitleBarStyle::Custom);
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1845,6 +1897,7 @@ mod tests {
             connect_bar_chord: ConnectBarChord::CtrlShift,
             tooltip_delay_ms: 1300,
             connect_confirm_above: 12,
+            keepalive_miss_limit: 7,
             update_mode: UpdateMode::Auto {
                 install_window: TimeWindow {
                     start_hour: 1,
@@ -1922,6 +1975,7 @@ mod tests {
             connect_bar_chord: ConnectBarChord::Off,
             tooltip_delay_ms: 1300,
             connect_confirm_above: 12,
+            keepalive_miss_limit: 7,
             update_mode: UpdateMode::Auto {
                 install_window: TimeWindow {
                     start_hour: 2,

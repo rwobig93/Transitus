@@ -243,6 +243,8 @@ pub struct SessionConnection {
     ended: Option<String>,
     /// What the SSH layer says brought the session down.
     ended_cause: Option<FailureCause>,
+    /// The unanswered keepalive probes in a row that ended the connection.
+    keepalive_missed: Option<u32>,
     /// How many times the state changed (tests and diagnostics).
     transitions: usize,
     /// The connect timeout of one attempt the protocol enforces, shown against the clock.
@@ -276,6 +278,7 @@ impl SessionConnection {
             connect_error: None,
             ended: None,
             ended_cause: None,
+            keepalive_missed: None,
             transitions: 0,
             timeout: None,
             attempt: None,
@@ -387,8 +390,12 @@ impl SessionConnection {
                 self.gave_up = Some(*summary);
                 false
             }
+            TransportEvent::KeepaliveTimeout { missed } => {
+                self.keepalive_missed = Some(*missed);
+                false
+            }
             // The state change that follows says what happens next (reconnect or failure).
-            TransportEvent::Disconnected | TransportEvent::KeepaliveTimeout => false,
+            TransportEvent::Disconnected => false,
         }
     }
 
@@ -420,9 +427,15 @@ impl SessionConnection {
             TransportState::Reconnecting => ConnectionState::Reconnecting,
             TransportState::Closed => ConnectionState::Disconnected(DisconnectReason::Closed),
             TransportState::Failed(kind) => {
+                let detail = match (kind, self.keepalive_missed) {
+                    (ErrorKind::Keepalive, Some(missed)) => {
+                        Some(strings::keepalive_limit_reached(missed))
+                    }
+                    _ => self.detail(),
+                };
                 ConnectionState::Disconnected(DisconnectReason::from_failure(
                     kind,
-                    self.detail(),
+                    detail,
                     self.was_connected,
                     self.gave_up,
                 ))
@@ -570,6 +583,7 @@ impl SessionConnection {
         self.connect_error = None;
         self.ended = None;
         self.ended_cause = None;
+        self.keepalive_missed = None;
         self.attempt = None;
         self.retrying = None;
         self.signing_in = None;
@@ -637,6 +651,42 @@ mod tests {
             }
         );
         assert!(reason.text().contains("early eof"));
+    }
+
+    #[test]
+    fn a_keepalive_that_reached_its_limit_ends_the_session_naming_the_limit() {
+        let mut c = SessionConnection::new();
+        c.on_state(TransportState::Connected);
+
+        c.on_event(&TransportEvent::KeepaliveTimeout { missed: 3 });
+        assert!(
+            c.state().is_connected(),
+            "the failure follows with the state"
+        );
+        c.on_event(&TransportEvent::Disconnected);
+        c.on_event(&state(TransportState::Failed(ErrorKind::Keepalive)));
+
+        let ConnectionState::Disconnected(reason) = c.state() else {
+            panic!("expected Disconnected, got {:?}", c.state());
+        };
+        assert_eq!(
+            reason,
+            &DisconnectReason::KeepaliveFailed {
+                detail: Some(strings::keepalive_limit_reached(3))
+            }
+        );
+        let report = c.failure().expect("disconnected");
+        assert_eq!(report.reason, FailureReason::KeepaliveFailed);
+        assert!(report.detail.contains("3 unanswered"), "{}", report.detail);
+
+        c.reconnect();
+        c.on_event(&state(TransportState::Failed(ErrorKind::Keepalive)));
+        let report = c.failure().expect("disconnected");
+        assert!(
+            !report.detail.contains("unanswered"),
+            "a new connection forgets the old count: {}",
+            report.detail
+        );
     }
 
     fn failed_end(cause: EndCause, error: &str) -> SessionEnd {

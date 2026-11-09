@@ -212,6 +212,11 @@ pub const DESC_TOOLTIP_DELAY: &str = "How long the pointer rests on an item befo
 pub const TOOLTIP_DELAY_PLACEHOLDER: &str = "0-5000";
 pub const TOOLTIP_DELAY_UNIT: &str = "ms";
 pub const NOTE_TOOLTIP_DELAY_INVALID: &str = "Enter a whole number of milliseconds from 0 to 5000";
+pub const LABEL_KEEPALIVE_MISS_LIMIT: &str = "Keepalive miss limit";
+pub const DESC_KEEPALIVE_MISS_LIMIT: &str = "How many protocol keepalive probes in a row the server may leave unanswered before an SSH or Telnet session ends, from 0 to 100. 0 never ends it. A keepalive profile that sets its own limit uses that one instead. Only sessions that use a keepalive profile with a protocol keepalive send probes";
+pub const KEEPALIVE_MISS_LIMIT_PLACEHOLDER: &str = "0-100";
+pub const KEEPALIVE_MISS_LIMIT_UNIT: &str = "probes";
+pub const NOTE_KEEPALIVE_MISS_LIMIT_INVALID: &str = "Enter a whole number of probes from 0 to 100";
 pub const DESC_OSC52_WRITE: &str =
     "Whether a program on the remote side may set your clipboard (OSC 52)";
 pub const DESC_OSC52_READ: &str =
@@ -3306,14 +3311,14 @@ pub const HIGHLIGHT_TEST_TITLE: &str = "Test the rules";
 
 pub const KEEPALIVE_NEW_NAME: &str = "New keepalive profile";
 pub const KEEPALIVE_PLACEHOLDER_SECONDS: &str = "seconds";
-pub const KEEPALIVE_PLACEHOLDER_PROBES: &str = "default";
+pub const KEEPALIVE_PLACEHOLDER_PROBES: &str = "Settings";
 pub const KEEPALIVE_PLACEHOLDER_TEXT: &str = "Text to send";
 pub const KEEPALIVE_PLACEHOLDER_KEYS: &str = "Key names, for example Enter";
 pub const KEEPALIVE_PROTOCOL: &str = "Protocol keepalive";
 pub const KEEPALIVE_PROTOCOL_NOTE: &str =
     "The connection's own probe, for example SSH keepalive requests";
 pub const KEEPALIVE_INTERVAL: &str = "Probe every (seconds)";
-pub const KEEPALIVE_PROBE_COUNT: &str = "Give up after missed probes";
+pub const KEEPALIVE_PROBE_COUNT: &str = "End the session after missed probes (0 never)";
 pub const KEEPALIVE_TCP: &str = "TCP keepalive";
 pub const KEEPALIVE_TCP_NOTE: &str = "The operating system's probe on the TCP connection";
 pub const KEEPALIVE_IDLE_TIME: &str = "Start after idle (seconds)";
@@ -3743,7 +3748,7 @@ pub const fn keepalive_problem(problem: KeepaliveProblem) -> &'static str {
         KeepaliveProblem::ProtocolInterval => {
             "The protocol probe interval must be 1 to 86400 seconds"
         }
-        KeepaliveProblem::ProbeCount => "The missed probe count must be 1 to 100, or empty",
+        KeepaliveProblem::ProbeCount => "The missed probe count must be 0 to 100, or empty",
         KeepaliveProblem::TcpInterval => "The TCP idle time must be 1 to 86400 seconds",
         KeepaliveProblem::PayloadEmpty => "Enter what the custom keepalive sends",
         KeepaliveProblem::PayloadTooLong => "The text is too long (256 bytes at most)",
@@ -7234,6 +7239,14 @@ pub fn tooltip_delay_label(millis: u32) -> String {
     }
 }
 
+pub fn keepalive_miss_limit_label(probes: u32) -> String {
+    match probes {
+        0 => "Never ends the session".to_owned(),
+        1 => "1 probe".to_owned(),
+        probes => format!("{probes} probes"),
+    }
+}
+
 // Updates: status line indicator, details, confirmation, progress and error dialogs
 pub fn update_available_indicator(version: impl Display) -> String {
     format!("Update {version} available")
@@ -7618,6 +7631,12 @@ pub fn connect_attempts_made(summary: &transitus_proto::attempts::AttemptSummary
         ),
         None => format!("after {} attempts ({total}s in total)", summary.made),
     }
+}
+
+/// Why a session ended when its keepalive probes went unanswered: `missed` is the limit that was
+/// reached.
+pub fn keepalive_limit_reached(missed: u32) -> String {
+    format!("the limit of {missed} unanswered keepalive probes in a row was reached")
 }
 
 /// The panel line of a connect that gave up after several attempts: `Could not connect after 3

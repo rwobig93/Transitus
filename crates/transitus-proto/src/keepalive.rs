@@ -126,6 +126,7 @@ pub struct KeepaliveHooks {
 /// connect.
 pub struct KeepaliveScheduler {
     cancel: CancellationToken,
+    tripped: CancellationToken,
 }
 
 impl KeepaliveScheduler {
@@ -140,13 +141,20 @@ impl KeepaliveScheduler {
         probe: TaskProbe,
     ) -> Self {
         let cancel = CancellationToken::new();
+        let tripped = CancellationToken::new();
         let task_cancel = cancel.clone();
+        let task_tripped = tripped.clone();
         let guard = probe.guard();
         tokio::spawn(async move {
             let _guard = guard;
-            run(profile, hooks, activity, events, task_cancel).await;
+            run(profile, hooks, activity, events, task_cancel, task_tripped).await;
         });
-        Self { cancel }
+        Self { cancel, tripped }
+    }
+
+    /// Cancelled once the protocol keepalive missed its limit: the connection is to be ended.
+    pub fn tripped(&self) -> CancellationToken {
+        self.tripped.clone()
     }
 }
 
@@ -166,8 +174,9 @@ async fn run(
     activity: Arc<ActivityTracker>,
     events: broadcast::Sender<TransportEvent>,
     cancel: CancellationToken,
+    tripped: CancellationToken,
 ) {
-    let protocol_loop = protocol_keepalive_loop(&profile, &hooks, &events, &cancel);
+    let protocol_loop = protocol_keepalive_loop(&profile, &hooks, &events, &cancel, &tripped);
     let custom_loop = custom_keepalive_loop(&profile, &hooks, &activity, &cancel);
     tokio::join!(protocol_loop, custom_loop);
 }
@@ -177,6 +186,7 @@ async fn protocol_keepalive_loop(
     hooks: &KeepaliveHooks,
     events: &broadcast::Sender<TransportEvent>,
     cancel: &CancellationToken,
+    tripped: &CancellationToken,
 ) {
     let (Some(interval), Some(hook)) = (profile.protocol_keepalive, hooks.protocol.as_ref()) else {
         return;
@@ -191,10 +201,14 @@ async fn protocol_keepalive_loop(
             Ok(()) => missed = 0,
             Err(_) => {
                 missed += 1;
+                // A limit of 0 never ends the connection.
                 if let Some(max) = profile.protocol_keepalive_count_max
+                    && max > 0
                     && missed >= max
                 {
-                    let _ = events.send(TransportEvent::KeepaliveTimeout);
+                    let _ = events.send(TransportEvent::KeepaliveTimeout { missed });
+                    tripped.cancel();
+                    return;
                 }
             }
         }
@@ -378,6 +392,7 @@ mod tests {
                 Arc::new(ActivityTracker::new()),
                 events,
                 cancel.clone(),
+                CancellationToken::new(),
             )),
             polls: polls.clone(),
         };
@@ -445,13 +460,71 @@ mod tests {
             rx.try_recv().is_err(),
             "must not time out on the first miss"
         );
+        assert!(!scheduler.tripped().is_cancelled(), "not before the limit");
 
         tokio::time::advance(Duration::from_secs(10)).await;
         settle().await;
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert_eq!(rx.try_recv(), Ok(TransportEvent::KeepaliveTimeout));
+        assert_eq!(
+            rx.try_recv(),
+            Ok(TransportEvent::KeepaliveTimeout { missed: 2 })
+        );
+        assert!(
+            scheduler.tripped().is_cancelled(),
+            "the limit ends the connection"
+        );
+
+        tokio::time::advance(Duration::from_secs(100)).await;
+        settle().await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "the probes stop at the limit"
+        );
 
         let _ = mock;
         drop(scheduler);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_miss_limit_of_zero_never_ends_the_connection() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let failing_calls = calls.clone();
+        let hook = ProtocolKeepaliveHook::new(move || {
+            let failing_calls = failing_calls.clone();
+            async move {
+                failing_calls.fetch_add(1, Ordering::SeqCst);
+                Err(TransportError::Keepalive("no reply".into()))
+            }
+        });
+        let (events, mut rx) = broadcast::channel(8);
+        let mut profile = test_profile(CustomKeepalive {
+            payload: KeepaliveSequence::Text("x".into()),
+            interval: Duration::from_secs(9999),
+            idle_threshold: Duration::from_secs(9999),
+        });
+        profile.protocol_keepalive = Some(Duration::from_secs(10));
+        profile.protocol_keepalive_count_max = Some(0);
+        let hooks = KeepaliveHooks {
+            protocol: Some(hook),
+            custom_write: None,
+        };
+        let scheduler = KeepaliveScheduler::spawn(
+            profile,
+            hooks,
+            Arc::new(ActivityTracker::new()),
+            events,
+            TaskProbe::new(),
+        );
+        settle().await;
+
+        for _ in 0..50 {
+            tokio::time::advance(Duration::from_secs(10)).await;
+            settle().await;
+        }
+
+        assert_eq!(calls.load(Ordering::SeqCst), 50, "it keeps probing");
+        assert!(rx.try_recv().is_err(), "no timeout is reported");
+        assert!(!scheduler.tripped().is_cancelled());
     }
 }

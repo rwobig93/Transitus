@@ -464,6 +464,7 @@ impl Sessions {
         AlgorithmRules {
             profiles: AlgorithmPolicy::from(&effective.ssh_algorithm_policy),
             host_keys: Self::host_key_policy(effective),
+            keepalive_miss_limit: effective.keepalive_miss_limit,
         }
     }
 

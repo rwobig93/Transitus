@@ -97,9 +97,10 @@
       }
     },
     "temp-dir": {      "disposition": "accept",
-      "reason": "fourteen test-only sites (eleven unit tests, the export.write path check that never writes, and the transitus-script host test helpers naming an export file in the temp folder for the scope cases, which the test host refuses to write), and the Python run directory (random name, 0700, create-new)",
+      "reason": "fifteen test-only sites (twelve unit tests, the export.write path check that never writes, and the transitus-script host test helpers naming an export file in the temp folder for the scope cases, which the test host refuses to write), and the Python run directory (random name, 0700, create-new)",
       "files": {
         "crates/transitus-app/src/dialogs/session_editor/protocol_tabs.rs": 3,
+        "crates/transitus-app/src/vnc/connect.rs": 1,
         "crates/transitus-cli/src/sources.rs": 2,
         "crates/transitus-core/src/logging/init.rs": 1,
         "crates/transitus-core/src/model/credential_source.rs": 1,

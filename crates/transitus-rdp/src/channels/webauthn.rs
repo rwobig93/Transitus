@@ -73,7 +73,7 @@ use crate::session::RdpEvent;
 pub const CHANNEL_NAME: &str = ironrdp_rdpewa::CHANNEL_NAME;
 
 /// A backend for one session on this platform: webauthn.dll on Windows (see [`windows`]),
-/// USB security keys over CTAPHID on Linux (see [`linux`]). `None` when the platform cannot
+/// USB and NFC security keys on Linux (see [`linux`]). `None` when the platform cannot
 /// redirect WebAuthn; the channel is then not registered.
 pub fn platform_backend() -> Option<Arc<dyn WebAuthnBackend>> {
     #[cfg(windows)]
@@ -116,7 +116,7 @@ impl fmt::Debug for CeremonyCancel {
 }
 
 /// The platform's access to authenticators (the Windows WebAuthn service, or CTAP2 over USB
-/// HID). Every call runs on the session's thread and must return quickly; a ceremony runs
+/// HID and NFC). Every call runs on the session's thread and must return quickly; a ceremony runs
 /// elsewhere and answers through its [`Reply`].
 pub trait WebAuthnBackend: Send + Sync {
     /// The WebAuthn API version the client reports (API_VERSION).
@@ -140,6 +140,10 @@ pub trait WebAuthnBackend: Send + Sync {
         let _ = (request, reply);
         Err(Hresult::E_NOTIMPL)
     }
+
+    /// The connection or the session ended: stop raw-path work still running (its answer is
+    /// dropped) and dismiss any question it opened.
+    fn cancel_raw(&self) {}
 }
 
 /// What the Allow question shows. Nothing in it but the rpId comes from the server.
@@ -171,10 +175,12 @@ pub trait WebAuthnPrompter: Send + Sync {
         let _ = (rp_id, kind, deadline, cancel);
     }
 
-    /// The security key's PIN for a ceremony of `rp_id`, with `retries` attempts left before
-    /// the key locks. `None` cancels the ceremony. Dropping the future (the server cancelled,
-    /// the timeout passed, the session ended) must dismiss the question. Asked only after the
-    /// Allow question; it is not consent itself.
+    /// The security key's PIN for a ceremony or a credential listing (GET_CREDENTIALS) of
+    /// `rp_id`, with `retries` attempts left before the key locks. `None` cancels the ceremony
+    /// or the listing. Dropping the future (the server cancelled, the timeout passed, the session
+    /// ended) must dismiss the question. A ceremony asks it only after the Allow question, so
+    /// there it is not consent itself; a listing has no Allow question, and a declined PIN
+    /// lists nothing.
     fn pin(&self, rp_id: &str, retries: u32) -> BoxFuture<'static, Option<Secret<String>>> {
         let _ = (rp_id, retries);
         Box::pin(async { None })
@@ -825,6 +831,7 @@ impl WebAuthnHub {
     /// for the owner when a ceremony was running.
     pub(crate) fn cancel_all(&mut self) -> Option<RdpEvent> {
         self.consent = None;
+        self.shared.redirect.backend.cancel_raw();
         let in_flight = {
             let mut state = self.shared.state();
             state.epoch += 1;

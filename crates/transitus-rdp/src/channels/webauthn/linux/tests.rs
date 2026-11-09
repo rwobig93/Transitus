@@ -1,6 +1,6 @@
-//! The HID backend through the real channel pipeline, against virtual security keys that speak
-//! CTAPHID: they reassemble every packet the backend writes, answer CTAP2 commands from a
-//! script and record what they received.
+//! The Linux backend through the real channel pipeline, against virtual security keys: on USB
+//! they speak CTAPHID (they reassemble every packet the backend writes), on NFC they answer
+//! APDUs; either way they answer CTAP2 commands from a script and record what they received.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ironrdp_rdpewa::pdu::{CborKey, CborValue, RpcCommand, WebAuthnResponsePayload, decode_all};
+use sha2::{Digest, Sha256};
+use transitus_fido::ctap::command::CLIENT_PIN;
 use transitus_fido::ctaphid::REPORT_SIZE;
 
 use super::super::tests::{
@@ -38,11 +40,38 @@ const RESPONSE: &[u8] = &[
 
 // ---- a virtual key ----
 
+/// A discoverable credential of [`RP_ID`] on a virtual key.
+#[derive(Clone)]
+struct Stored {
+    id: Vec<u8>,
+    user_id: Vec<u8>,
+    name: &'static str,
+}
+
+impl Stored {
+    fn new(id: &[u8], user_id: &[u8], name: &'static str) -> Self {
+        Self {
+            id: id.to_vec(),
+            user_id: user_id.to_vec(),
+            name,
+        }
+    }
+
+    fn display_name(&self) -> String {
+        self.name.to_uppercase()
+    }
+}
+
 /// What one key does and what it saw.
 struct KeyState {
     product: String,
     client_pin: Option<bool>,
     built_in_uv: bool,
+    /// Offers `authenticatorCredentialManagement` (`credMgmt` and `pinUvAuthToken`).
+    cred_mgmt: bool,
+    credentials: Vec<Stored>,
+    /// The rest of an enumeration in progress.
+    enumerating: VecDeque<Stored>,
     retries: u32,
     /// Holds MakeCredential and GetAssertion with "user presence needed" until CANCEL.
     hold: bool,
@@ -51,7 +80,7 @@ struct KeyState {
     holding: bool,
     outgoing: VecDeque<[u8; REPORT_SIZE]>,
     incoming: Option<(u8, usize, Vec<u8>)>,
-    /// Every report written to the key.
+    /// Every report (USB) or APDU (NFC) sent to the key.
     reports: usize,
     /// Every CTAP2 command (command byte, then CBOR).
     commands: Vec<Vec<u8>>,
@@ -68,6 +97,9 @@ impl Key {
             product: "Fixture Key".to_owned(),
             client_pin: None,
             built_in_uv: false,
+            cred_mgmt: false,
+            credentials: Vec::new(),
+            enumerating: VecDeque::new(),
             retries: RETRIES,
             hold: false,
             demand_pin: false,
@@ -88,6 +120,16 @@ impl Key {
 
     fn with_built_in_uv(self) -> Self {
         self.state().built_in_uv = true;
+        self
+    }
+
+    /// Offers credential management and holds `credentials` for [`RP_ID`].
+    fn with_credentials(self, credentials: &[Stored]) -> Self {
+        {
+            let mut state = self.state();
+            state.cred_mgmt = true;
+            state.credentials = credentials.to_vec();
+        }
         self
     }
 
@@ -155,6 +197,10 @@ fn cbor(entries: Vec<(CborKey, CborValue)>) -> Vec<u8> {
     encode_ctap(&CborValue::Map(entries.into_iter().collect()))
 }
 
+fn text(text: &str) -> CborValue {
+    CborValue::Text(text.to_owned())
+}
+
 impl KeyState {
     fn reply(&mut self, command: u8, data: &[u8]) {
         let cid = if command == INIT { BROADCAST } else { CID };
@@ -169,12 +215,18 @@ impl KeyState {
         if self.built_in_uv {
             options.push((CborKey::text("uv"), CborValue::Bool(true)));
         }
+        if self.cred_mgmt {
+            options.push((CborKey::text("credMgmt"), CborValue::Bool(true)));
+            options.push((CborKey::text("pinUvAuthToken"), CborValue::Bool(true)));
+        }
+        let version = if self.cred_mgmt {
+            "FIDO_2_1"
+        } else {
+            "FIDO_2_0"
+        };
         let mut info = vec![0x00];
         info.extend(cbor(vec![
-            (
-                CborKey::Int(1),
-                CborValue::Array(vec![CborValue::Text("FIDO_2_0".into())]),
-            ),
+            (CborKey::Int(1), CborValue::Array(vec![text(version)])),
             (CborKey::Int(3), CborValue::Bytes(AAGUID.to_vec())),
             (
                 CborKey::Int(4),
@@ -187,6 +239,107 @@ impl KeyState {
             ),
         ]));
         info
+    }
+
+    /// One enumerated credential: status OK, user, descriptor and (first) the total.
+    fn enumerated(credential: &Stored, total: Option<usize>) -> Vec<u8> {
+        let mut entries = vec![
+            (
+                CborKey::Int(6),
+                CborValue::Map(BTreeMap::from([
+                    (
+                        CborKey::text("id"),
+                        CborValue::Bytes(credential.user_id.clone()),
+                    ),
+                    (CborKey::text("name"), text(credential.name)),
+                    (
+                        CborKey::text("displayName"),
+                        text(&credential.display_name()),
+                    ),
+                ])),
+            ),
+            (
+                CborKey::Int(7),
+                CborValue::Map(BTreeMap::from([
+                    (CborKey::text("id"), CborValue::Bytes(credential.id.clone())),
+                    (CborKey::text("type"), text("public-key")),
+                ])),
+            ),
+        ];
+        if let Some(total) = total {
+            entries.push((
+                CborKey::Int(9),
+                CborValue::Unsigned(u64::try_from(total).expect("count")),
+            ));
+        }
+        let mut answer = vec![0x00];
+        answer.extend(cbor(entries));
+        answer
+    }
+
+    /// `authenticatorCredentialManagement`: enumerateCredentialsBegin checks the
+    /// pinUvAuthParam against [`TOKEN`] and the site hash against [`RP_ID`].
+    fn credential_management(&mut self, request: &[u8]) -> Vec<u8> {
+        let map = decode_all(request)
+            .and_then(CborValue::into_map)
+            .expect("credential management map");
+        match map.get(&CborKey::Int(1)).and_then(|sub| sub.as_u64().ok()) {
+            Some(4) => {
+                let params = map.get(&CborKey::Int(2)).expect("subCommandParams");
+                let mut message = vec![0x04];
+                message.extend(encode_ctap(params));
+                let expected = PinToken::from_bytes(TOKEN.to_vec()).auth_param(&message);
+                if map.get(&CborKey::Int(4)) != Some(&CborValue::Bytes(expected))
+                    || map.get(&CborKey::Int(3)) != Some(&CborValue::Unsigned(1))
+                {
+                    // CTAP2_ERR_PIN_AUTH_INVALID
+                    return vec![0x33];
+                }
+                let hash = params
+                    .as_map()
+                    .ok()
+                    .and_then(|params| params.get(&CborKey::Int(1)))
+                    .and_then(|hash| hash.as_bytes().ok());
+                if hash != Some(&Sha256::digest(RP_ID.as_bytes())[..])
+                    || self.credentials.is_empty()
+                {
+                    return vec![NO_CREDENTIALS];
+                }
+                self.enumerating = self.credentials.iter().skip(1).cloned().collect();
+                Self::enumerated(&self.credentials[0], Some(self.credentials.len()))
+            }
+            Some(5) => match self.enumerating.pop_front() {
+                Some(credential) => Self::enumerated(&credential, None),
+                // CTAP2_ERR_NOT_ALLOWED
+                None => vec![0x30],
+            },
+            _ => vec![0x01],
+        }
+    }
+
+    /// The answer to a CTAP2 message; `None` while a held command waits for CANCEL.
+    fn ctap(&mut self, data: Vec<u8>) -> Option<Vec<u8>> {
+        self.commands.push(data.clone());
+        match data.first() {
+            Some(&GET_INFO) => Some(self.info()),
+            Some(&CLIENT_PIN) => {
+                let mut answer = vec![0x00];
+                answer.extend(cbor(vec![(
+                    CborKey::Int(3),
+                    CborValue::Unsigned(u64::from(self.retries)),
+                )]));
+                Some(answer)
+            }
+            Some(0x0A) => Some(self.credential_management(&data[1..])),
+            Some(0x0B) => Some(vec![0x00]),
+            Some(0x01) if self.demand_pin && !has_key(&data[1..], 8) => Some(vec![0x36]),
+            Some(0x01 | 0x02) if self.hold => {
+                self.holding = true;
+                None
+            }
+            Some(0x01 | 0x02) => Some(RESPONSE.to_vec()),
+            _ => Some(vec![0x01]),
+        }
     }
 
     fn message(&mut self, command: u8, data: Vec<u8>) {
@@ -206,27 +359,8 @@ impl KeyState {
                 }
             }
             CBOR => {
-                self.commands.push(data.clone());
-                match data.first() {
-                    Some(&GET_INFO) => {
-                        let info = self.info();
-                        self.reply(CBOR, &info);
-                    }
-                    Some(&CLIENT_PIN) => {
-                        let mut answer = vec![0x00];
-                        answer.extend(cbor(vec![(
-                            CborKey::Int(3),
-                            CborValue::Unsigned(u64::from(self.retries)),
-                        )]));
-                        self.reply(CBOR, &answer);
-                    }
-                    Some(0x0B) => self.reply(CBOR, &[0x00]),
-                    Some(0x01) if self.demand_pin && !has_key(&data[1..], 8) => {
-                        self.reply(CBOR, &[0x36]);
-                    }
-                    Some(0x01 | 0x02) if self.hold => self.holding = true,
-                    Some(0x01 | 0x02) => self.reply(CBOR, RESPONSE),
-                    _ => self.reply(CBOR, &[0x01]),
+                if let Some(answer) = self.ctap(data) {
+                    self.reply(CBOR, &answer);
                 }
             }
             _ => {}
@@ -270,18 +404,66 @@ impl HidIo for KeyIo {
     }
 }
 
+/// A virtual key on an NFC reader: the FIDO applet answers SELECT, chained NFCCTAP_MSG APDUs
+/// carry the CTAP2 message.
+struct CardKey {
+    key: Key,
+    chained: Vec<u8>,
+}
+
+impl CardIo for CardKey {
+    fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>, FidoError> {
+        let mut state = self.key.state();
+        state.reports += 1;
+        let ok = |mut data: Vec<u8>| {
+            data.extend_from_slice(&[0x90, 0x00]);
+            Ok(data)
+        };
+        match apdu {
+            [0x00, 0xA4, 0x04, 0x00, 0x08, aid @ ..]
+                if aid.starts_with(&transitus_fido::nfc::FIDO_AID) =>
+            {
+                ok(b"FIDO_2_0".to_vec())
+            }
+            [cla, 0x10, 0x00, 0x00, length, rest @ ..] => {
+                self.chained
+                    .extend_from_slice(&rest[..usize::from(*length)]);
+                if cla & 0x10 != 0 {
+                    return ok(Vec::new());
+                }
+                let message = std::mem::take(&mut self.chained);
+                // CTAP2_ERR_USER_ACTION_TIMEOUT: an NFC key never holds a command here.
+                ok(state
+                    .ctap(message)
+                    .unwrap_or_else(|| vec![USER_ACTION_TIMEOUT]))
+            }
+            // SW_INS_NOT_SUPPORTED
+            _ => Ok(vec![0x6D, 0x00]),
+        }
+    }
+}
+
 /// The connected virtual keys.
 #[derive(Default)]
 struct Keys {
     keys: Vec<Key>,
+    nfc: Vec<Key>,
     listed: AtomicUsize,
+    /// Every token asked for over a channel.
+    channel_tokens: Mutex<Vec<String>>,
 }
 
 impl Keys {
     fn of(keys: &[&Key]) -> Self {
+        Self::with_nfc(keys, &[])
+    }
+
+    fn with_nfc(keys: &[&Key], nfc: &[&Key]) -> Self {
         Self {
             keys: keys.iter().map(|key| (*key).clone()).collect(),
+            nfc: nfc.iter().map(|key| (*key).clone()).collect(),
             listed: AtomicUsize::new(0),
+            channel_tokens: Mutex::default(),
         }
     }
 
@@ -291,10 +473,15 @@ impl Keys {
             .and_then(|index| self.keys.get(index))
             .ok_or(FidoError::NoDevice)
     }
+
+    fn channel_tokens(&self) -> Vec<String> {
+        self.channel_tokens.lock().expect("tokens").clone()
+    }
 }
 
 impl SecurityKeys for Keys {
     type Io = KeyIo;
+    type Card = CardKey;
 
     fn list(&self) -> Result<Vec<HidDeviceInfo>, FidoError> {
         self.listed.fetch_add(1, Ordering::SeqCst);
@@ -326,17 +513,60 @@ impl SecurityKeys for Keys {
             Err(FidoError::PinInvalid)
         }
     }
+
+    fn list_nfc(&self) -> Result<Vec<NfcDeviceInfo>, FidoError> {
+        Ok((0..self.nfc.len())
+            .map(|index| NfcDeviceInfo {
+                reader: format!("Reader {index}"),
+            })
+            .collect())
+    }
+
+    fn open_nfc(&self, reader: &str) -> Result<CardKey, FidoError> {
+        let key = reader
+            .strip_prefix("Reader ")
+            .and_then(|index| index.parse::<usize>().ok())
+            .and_then(|index| self.nfc.get(index))
+            .ok_or(FidoError::NoDevice)?;
+        Ok(CardKey {
+            key: key.clone(),
+            chained: Vec::new(),
+        })
+    }
+
+    /// The real exchange is tested in `transitus-fido`; here the PIN maps to [`TOKEN`].
+    fn channel_token(
+        &self,
+        _channel: &mut dyn CtapChannel,
+        pin: &str,
+        request: TokenRequest<'_>,
+        _limits: Limits<'_>,
+    ) -> Result<PinToken, FidoError> {
+        self.channel_tokens
+            .lock()
+            .expect("tokens")
+            .push(format!("{request:?}"));
+        if pin == PIN {
+            Ok(PinToken::from_bytes(TOKEN.to_vec()))
+        } else {
+            Err(FidoError::PinInvalid)
+        }
+    }
 }
 
 // ---- harness ----
 
-fn session(keys: &[&Key], prompter: FakePrompter, prompt: bool) -> Harness<HidBackend<Keys>> {
+fn session_with(keys: Keys, prompter: FakePrompter, prompt: bool) -> Harness<HidBackend<Keys>> {
     Harness::with_prompter(
-        HidBackend::with_keys(Keys::of(keys)),
+        HidBackend::with_keys(keys),
         prompter,
         prompt,
         FakeSites::new(true),
     )
+}
+
+fn session(keys: &[&Key], prompter: FakePrompter, prompt: bool) -> Harness<HidBackend<Keys>> {
+    session_with(Keys::of(keys), prompter, prompt)
 }
 
 /// No Allow question; the PIN questions are answered with `pins`.
@@ -364,6 +594,22 @@ fn guarded_map(ceremony: &Ceremony) -> Vec<u8> {
 fn required(mut ceremony: Ceremony) -> Ceremony {
     ceremony.flags = UV_REQUIRED;
     ceremony
+}
+
+/// The entries of a GET_CREDENTIALS answer.
+fn listed(response: &ironrdp_rdpewa::pdu::RdpewaResponse) -> Vec<BTreeMap<CborKey, CborValue>> {
+    assert_eq!(hresult(response), Hresult::S_OK);
+    decode_all(&response.payload)
+        .expect("CBOR")
+        .as_array()
+        .expect("an array")
+        .iter()
+        .map(|entry| entry.as_map().expect("a map").clone())
+        .collect()
+}
+
+fn get_credentials(rp_id: Option<&str>) -> Vec<u8> {
+    command(RpcCommand::GetCredentials, None, rp_id)
 }
 
 // ---- tests ----
@@ -583,27 +829,26 @@ async fn iuvpaa_is_false_and_the_api_version_is_4() {
 }
 
 #[tokio::test]
-async fn the_authenticator_list_names_the_keys_and_credentials_are_not_listed() {
-    let mut h = unprompted(&[&Key::new()], &[]);
+async fn the_authenticator_list_names_the_usb_keys_then_the_nfc_keys() {
+    let mut h = session_with(
+        Keys::with_nfc(&[&Key::new()], &[&Key::new()]),
+        FakePrompter::new(Consent::Deny),
+        false,
+    );
     let list = h
         .answer(1, &command(RpcCommand::GetAuthenticatorList, None, None))
         .await;
     assert_eq!(hresult(&list), Hresult::S_OK);
     let entries = decode_all(&list.payload).expect("CBOR");
     let entries = entries.as_array().expect("array");
-    assert_eq!(entries.len(), 1);
+    assert_eq!(entries.len(), 2);
+    let names: Vec<_> = entries
+        .iter()
+        .map(|entry| entry.as_map().expect("map")[&CborKey::Int(3)].clone())
+        .collect();
+    assert_eq!(names, [text("Fixture Key"), text("Security key")]);
     let entry = entries[0].as_map().expect("map");
-    assert_eq!(
-        entry[&CborKey::Int(3)],
-        CborValue::Text("Fixture Key".into())
-    );
     assert_eq!(entry[&CborKey::Int(5)], CborValue::Bool(false));
-
-    let credentials = command(RpcCommand::GetCredentials, None, Some(RP_ID));
-    assert_eq!(
-        hresult(&h.answer(1, &credentials).await),
-        Hresult::E_NOTIMPL
-    );
 }
 
 #[tokio::test]
@@ -642,4 +887,266 @@ async fn a_key_that_refuses_to_register_without_its_pin_gets_it() {
     assert_eq!(sent[0], guarded_map(&ceremony));
     assert!(has_key(&sent[1], 8) && has_key(&sent[1], 9));
     assert_eq!(h.prompter.pin_asked.lock().expect("pin").len(), 1);
+}
+
+// ---- GET_CREDENTIALS ----
+
+fn alice() -> Stored {
+    Stored::new(b"credential-alice", b"user-alice", "alice@example.com")
+}
+
+fn bob() -> Stored {
+    Stored::new(b"credential-bob", b"user-bob", "bob@example.com")
+}
+
+#[tokio::test]
+async fn get_credentials_lists_the_sites_credentials_after_the_pin() {
+    let key = Key::new().with_pin().with_credentials(&[alice(), bob()]);
+    let mut h = unprompted(&[&key], &[Some(PIN)]);
+    let entries = listed(&h.answer(1, &get_credentials(Some(RP_ID))).await);
+
+    assert_eq!(entries.len(), 2);
+    for (entry, stored) in entries.iter().zip([alice(), bob()]) {
+        let user = BTreeMap::from([
+            (
+                CborKey::text("id"),
+                CborValue::Bytes(stored.user_id.clone()),
+            ),
+            (CborKey::text("name"), text(stored.name)),
+            (CborKey::text("displayName"), text(&stored.display_name())),
+        ]);
+        let expected = BTreeMap::from([
+            (CborKey::Int(0), CborValue::Unsigned(4)),
+            (CborKey::Int(1), CborValue::Bytes(stored.id.clone())),
+            (
+                CborKey::Int(2),
+                CborValue::Map(BTreeMap::from([(CborKey::text("id"), text(RP_ID))])),
+            ),
+            (CborKey::Int(3), CborValue::Map(user)),
+            (CborKey::Int(4), CborValue::Bool(true)),
+            (CborKey::Int(5), CborValue::Bool(false)),
+            (CborKey::Int(6), text("Fixture Key")),
+            (CborKey::Int(7), CborValue::Bytes(Vec::new())),
+            (CborKey::Int(8), CborValue::Bool(false)),
+            (CborKey::Int(9), CborValue::Unsigned(1)),
+        ]);
+        assert_eq!(*entry, expected);
+    }
+    assert_eq!(
+        *h.prompter.pin_asked.lock().expect("pin"),
+        [(RP_ID.to_owned(), RETRIES)]
+    );
+    assert_eq!(
+        h.backend.keys.channel_tokens(),
+        [format!(
+            "{:?}",
+            TokenRequest::Permissions {
+                permissions: 0x04,
+                rp_id: Some(RP_ID)
+            }
+        )],
+        "a token for credential management of this site only"
+    );
+    assert_eq!(
+        key.state().pin_tokens,
+        0,
+        "the token comes over the channel"
+    );
+    assert_eq!(key.sent(0x0A).len(), 2, "begin, then one getNext");
+    assert_eq!(h.prompter.done.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn keys_without_credential_management_or_a_pin_list_nothing_and_ask_nothing() {
+    let no_management = Key::new().with_pin();
+    let no_pin = Key::new().with_credentials(&[alice()]);
+    let mut h = unprompted(&[&no_management, &no_pin], &[Some(PIN)]);
+    let entries = listed(&h.answer(1, &get_credentials(Some(RP_ID))).await);
+    assert!(entries.is_empty());
+    assert!(h.prompter.pin_asked.lock().expect("pin").is_empty());
+    for key in [&no_management, &no_pin] {
+        assert!(key.sent(0x0A).is_empty());
+        assert!(key.sent(CLIENT_PIN).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_declined_listing_pin_lists_nothing_and_is_not_asked_again() {
+    let key = Key::new().with_pin().with_credentials(&[alice()]);
+    let mut h = unprompted(&[&key], &[None, Some(PIN)]);
+    assert!(listed(&h.answer(1, &get_credentials(Some(RP_ID))).await).is_empty());
+    let commands = key.state().commands.len();
+
+    assert!(listed(&h.answer(1, &get_credentials(Some(RP_ID))).await).is_empty());
+    assert_eq!(h.prompter.pin_asked.lock().expect("pin").len(), 1);
+    assert_eq!(
+        key.state().commands.len(),
+        commands,
+        "the key is left alone"
+    );
+    assert!(h.backend.keys.channel_tokens().is_empty());
+}
+
+#[tokio::test]
+async fn a_wrong_listing_pin_asks_again() {
+    let key = Key::new().with_pin().with_credentials(&[alice()]);
+    let mut h = unprompted(&[&key], &[Some("000000"), Some(PIN)]);
+    let entries = listed(&h.answer(1, &get_credentials(Some(RP_ID))).await);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(h.prompter.pin_asked.lock().expect("pin").len(), 2);
+    assert_eq!(h.backend.keys.channel_tokens().len(), 2);
+}
+
+#[tokio::test]
+async fn a_site_without_credentials_and_a_request_without_a_site_list_nothing() {
+    let key = Key::new().with_pin().with_credentials(&[]);
+    let mut h = unprompted(&[&key], &[Some(PIN)]);
+    assert!(listed(&h.answer(1, &get_credentials(Some(RP_ID))).await).is_empty());
+    assert_eq!(key.sent(0x0A).len(), 1);
+
+    let untouched = Key::new().with_pin().with_credentials(&[alice()]);
+    let mut h = unprompted(&[&untouched], &[Some(PIN)]);
+    assert!(listed(&h.answer(1, &get_credentials(None)).await).is_empty());
+    assert_eq!(untouched.state().reports, 0);
+}
+
+#[tokio::test]
+async fn get_credentials_while_a_ceremony_runs_lists_nothing() {
+    let key = Key::new().holding().with_pin().with_credentials(&[alice()]);
+    let mut h = unprompted(&[&key], &[Some(PIN)]);
+    assert!(h.send(1, &Ceremony::get_assertion().encode()).is_none());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !key.state().holding {
+        assert!(
+            Instant::now() < deadline,
+            "the ceremony never reached the key"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    assert!(listed(&h.answer(2, &get_credentials(Some(RP_ID))).await).is_empty());
+    assert!(key.sent(0x0A).is_empty());
+    assert!(h.prompter.pin_asked.lock().expect("pin").is_empty());
+
+    assert_eq!(
+        hresult(&h.answer(2, &cancel(&CANCELLATION_ID)).await),
+        Hresult::S_OK
+    );
+    assert_eq!(hresult(&h.later(1).await), Hresult::NTE_USER_CANCELLED);
+}
+
+#[tokio::test]
+async fn the_credentials_and_pin_stay_out_of_the_log() {
+    let log = capture_log(|| async {
+        let key = Key::new().with_pin().with_credentials(&[alice()]);
+        let mut h = unprompted(&[&key], &[Some(PIN)]);
+        h.answer(1, &get_credentials(Some(RP_ID))).await;
+    })
+    .await;
+    assert!(
+        log.contains("security key"),
+        "the capture sees the backend:\n{log}"
+    );
+    for secret in [PIN, "alice", "credential-alice", "user-alice"] {
+        assert!(!log.contains(secret), "{secret} leaked:\n{log}");
+    }
+}
+
+// ---- NFC ----
+
+#[tokio::test]
+async fn without_a_usb_key_the_nfc_key_on_the_reader_signs() {
+    let card = Key::new();
+    let mut h = session_with(
+        Keys::with_nfc(&[], &[&card]),
+        FakePrompter::new(Consent::Deny),
+        false,
+    );
+    let ceremony = Ceremony::get_assertion().hash_only();
+    let payload = payload(&h.answer(1, &ceremony.encode()).await);
+    assert_eq!(payload.response, RESPONSE);
+    assert_eq!(payload.device_info.provider_type, "Nfc");
+    assert_eq!(payload.device_info.transports, 2);
+    assert_eq!(payload.device_info.aa_guid, AAGUID);
+    assert_eq!(
+        card.sent(OperationKind::GetAssertion.subcommand()),
+        [guarded_map(&ceremony)]
+    );
+}
+
+#[tokio::test]
+async fn an_nfc_key_gets_its_pin_token_over_the_card() {
+    let card = Key::new().with_pin();
+    let mut h = session_with(
+        Keys::with_nfc(&[], &[&card]),
+        FakePrompter::new(Consent::Deny).with_pins(&[Some(PIN)]),
+        false,
+    );
+    let ceremony = required(Ceremony::get_assertion());
+    assert_eq!(
+        payload(&h.answer(1, &ceremony.encode()).await).response,
+        RESPONSE
+    );
+    let map = card.ceremony_map(OperationKind::GetAssertion);
+    let expected = PinToken::from_bytes(TOKEN.to_vec()).auth_param(&ceremony.hash);
+    assert_eq!(map[&CborKey::Int(6)], CborValue::Bytes(expected));
+    assert_eq!(h.backend.keys.channel_tokens(), ["Default"]);
+    assert_eq!(card.state().pin_tokens, 0, "no HID path for a card");
+}
+
+#[tokio::test]
+async fn a_usb_key_is_used_before_an_nfc_key() {
+    let usb = Key::new();
+    let card = Key::new();
+    let mut h = session_with(
+        Keys::with_nfc(&[&usb], &[&card]),
+        FakePrompter::new(Consent::Deny),
+        false,
+    );
+    let response = h.answer(1, &Ceremony::get_assertion().encode()).await;
+    assert_eq!(payload(&response).device_info.provider_type, "Hid");
+    assert_eq!(usb.sent(0x02).len(), 1);
+    assert_eq!(card.state().reports, 0, "the card is not touched");
+}
+
+#[tokio::test]
+async fn nfc_credentials_are_listed_with_the_nfc_transport() {
+    let usb = Key::new().with_pin().with_credentials(&[alice()]);
+    let card = Key::new().with_pin().with_credentials(&[bob()]);
+    let mut h = session_with(
+        Keys::with_nfc(&[&usb], &[&card]),
+        FakePrompter::new(Consent::Deny).with_pins(&[Some(PIN), Some(PIN)]),
+        false,
+    );
+    let entries = listed(&h.answer(1, &get_credentials(Some(RP_ID))).await);
+    let found: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry[&CborKey::Int(1)].clone(),
+                entry[&CborKey::Int(6)].clone(),
+                entry[&CborKey::Int(9)].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                CborValue::Bytes(alice().id),
+                text("Fixture Key"),
+                CborValue::Unsigned(1)
+            ),
+            (
+                CborValue::Bytes(bob().id),
+                text("Security key"),
+                CborValue::Unsigned(2)
+            ),
+        ]
+    );
+    assert_eq!(
+        h.prompter.pin_asked.lock().expect("pin").len(),
+        2,
+        "one PIN per key"
+    );
 }

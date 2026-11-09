@@ -48,7 +48,7 @@ pub enum KeepAlive {
 }
 
 impl KeepAlive {
-    fn from_status(status: u8) -> Self {
+    pub(crate) fn from_status(status: u8) -> Self {
         match status {
             1 => Self::Processing,
             2 => Self::UserPresenceNeeded,

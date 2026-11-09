@@ -21,8 +21,9 @@
 # host. examples/lua/run-command-on-folder.lua needs live SSH targets and is manual-only.
 
 variables:
-  # Python 3.12 on Debian 12 from MCR (not Docker Hub), digest of the `3.12-bookworm` tag checked 2026-09-30.
-  CI_PYTHON_IMAGE: "mcr.microsoft.com/devcontainers/python@sha256:edf22d42b215ab03876d5523aff0e31a0e0c69afb9bd05bc4e2724b2af697a65"
+  # Python 3.12 on Debian 13 (glibc 2.41) from MCR (not Docker Hub), digest of the `3.12-trixie` tag checked 2026-11-09.
+  # The rpc_fixture is built on the Ubuntu 24.04 CI image (glibc 2.39), so this image needs glibc >= 2.39.
+  CI_PYTHON_IMAGE: "mcr.microsoft.com/devcontainers/python@sha256:79a80515d78783e761af1db255e92767c4e887a2d56dbeb85e7753da8c12dc16"
 
 # Both jobs run on every merge request (`.mr_job`, ci/quality.yml), with no `changes:` filter:
 # `main` and schedules no longer run them, so a change elsewhere (transitus-core, the API

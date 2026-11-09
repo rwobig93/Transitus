@@ -59,7 +59,8 @@ variables:
 
 # Shared by the servers. A job sets VNC_SERVER, VNC_ALIAS (service host name) and
 # VNC_CASES, and declares its own `services:` (a service name can be a variable, but the alias
-# has to sit beside it).
+# has to sit beside it). Both carry `-$CI_JOB_ID`, so no other job on the shared runner can resolve
+# the same name.
 # Every merge request runs them (`.mr_job`, ci/quality.yml), with no `changes:` filter: `main`
 # no longer runs them after a merge, so a change elsewhere (a shared crate, the toolchain) must
 # not be able to skip them.
@@ -97,6 +98,21 @@ variables:
           sleep 2
         done
         [ "$ready" -eq 1 ] || { echo "$VNC_ALIAS:$port never answered with an RFB banner" >&2; exit 1; }
+        if [ "$security" = none ]; then
+          # Complete the version handshake and read the security-type list (RFB 3.8: a count byte,
+          # then one byte per type) so a wrong or degraded server fails here with a clear message.
+          offered=$(timeout 5 bash -c '
+            exec 3<>"/dev/tcp/$0/$1"
+            dd bs=1 count=12 <&3 >/dev/null 2>&1
+            printf "RFB 003.008\n" >&3
+            n=$(dd bs=1 count=1 <&3 2>/dev/null | od -An -tu1 | tr -d " ")
+            [ -n "$n" ] && [ "$n" -gt 0 ] && dd bs=1 count="$n" <&3 2>/dev/null | od -An -tu1
+          ' "$VNC_ALIAS" "$port" 2>/dev/null | tr -s ' \n' ' ' || true)
+          case " $offered" in
+            *" 1 "*) ;;
+            *) echo "$VNC_ALIAS:$port offered security types [${offered:-none read}] but not type 1 (None): wrong or degraded server (only type 2 means a VNC Authentication server answered)" >&2; exit 1 ;;
+          esac
+        fi
         echo "==> $VNC_SERVER $security on port $port (expect $size)"
         TRANSITUS_VNC_PORT="$port" TRANSITUS_VNC_SECURITY="$security" TRANSITUS_VNC_EXPECT_SIZE="$size" \
           cargo test -p transitus-rfb --locked -- --ignored "$VNC_TEST_FILTER" --test-threads=1
@@ -112,10 +128,10 @@ vnc-interop:tigervnc:
   extends: .vnc_interop
   services:
     - name: $CI_VNC_TIGERVNC_IMAGE
-      alias: tigervnc
+      alias: tigervnc-$CI_JOB_ID
   variables:
     VNC_SERVER: tigervnc
-    VNC_ALIAS: tigervnc
+    VNC_ALIAS: tigervnc-$CI_JOB_ID
     # The image runs Xtigervnc with `-SecurityTypes None` at its default 1280x800.
     VNC_CASES: "none:5900:1280x800"
     VNC_ENCODINGS: "raw hextile zrle tight"
@@ -124,10 +140,10 @@ vnc-interop:tigervnc-auth:
   extends: .vnc_interop
   services:
     - name: $CI_VNC_TIGERVNC_AUTH_IMAGE
-      alias: tigervnc-auth
+      alias: tigervnc-auth-$CI_JOB_ID
   variables:
     VNC_SERVER: tigervnc
-    VNC_ALIAS: tigervnc-auth
+    VNC_ALIAS: tigervnc-auth-$CI_JOB_ID
     VNC_CASES: "vncauth:5900:1280x800"
     TRANSITUS_VNC_CLIPBOARD: "1"
     VNC_ENCODINGS: "raw hextile zrle tight"
@@ -136,10 +152,10 @@ vnc-interop:x11vnc:
   extends: .vnc_interop
   services:
     - name: $CI_VNC_X11VNC_IMAGE
-      alias: x11vnc
+      alias: x11vnc-$CI_JOB_ID
   variables:
     VNC_SERVER: x11vnc
-    VNC_ALIAS: x11vnc
+    VNC_ALIAS: x11vnc-$CI_JOB_ID
     VNC_CASES: "vncauth:5900:1024x768 vencrypt:5901:1024x768"
     VNC_ENCODINGS: "raw hextile zrle tight"
 
@@ -147,10 +163,10 @@ vnc-interop:wayvnc:
   extends: .vnc_interop
   services:
     - name: $CI_VNC_WAYVNC_IMAGE
-      alias: wayvnc
+      alias: wayvnc-$CI_JOB_ID
   variables:
     VNC_SERVER: wayvnc
-    VNC_ALIAS: wayvnc
+    VNC_ALIAS: wayvnc-$CI_JOB_ID
     # Head 1 without auth and with VeNCrypt, then head 2 (a second, smaller output).
     VNC_CASES: "none:5900:1024x768 vencrypt:5901:1024x768 none:5902:800x600"
     VNC_ENCODINGS: "raw zrle tight"

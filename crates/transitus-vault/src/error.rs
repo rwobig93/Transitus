@@ -3,6 +3,7 @@ use transitus_core::storage::{LoadError, StoreError};
 
 use crate::kek::Slot;
 use crate::script_secret::{MAX_ALLOWED_SCRIPTS, MAX_SCRIPT_SECRETS};
+use crate::source::{SourceError, SourceId};
 
 /// Every failure the vault can report. No variant ever carries key material or plaintext;
 /// keyring backend errors are flattened to their display text, never their payload. Script
@@ -82,6 +83,16 @@ pub enum VaultError {
     ScriptSecretNeedsRepair,
     #[error("script secrets were changed by another process at the same time; retry")]
     ScriptSecretsChanged,
+    /// `error` is also the [`std::error::Error::source`], so a printer that walks the chain
+    /// shows its text twice.
+    #[error("credential source {source}: {error}")]
+    Source {
+        source: SourceId,
+        #[source]
+        error: SourceError,
+    },
+    #[error("no credential source {0} is attached to this vault")]
+    SourceNotAttached(SourceId),
     #[error("the OS random number generator failed")]
     Rng,
     #[error("key derivation failed: {0}")]

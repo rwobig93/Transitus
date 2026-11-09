@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,7 @@ use crate::kek::{KekProvider, Slot};
 use crate::label_cache::{LabelCache, Listed};
 use crate::rotate::PendingRotation;
 use crate::script_secret::ScriptSecretRecord;
+use crate::source::{CredentialSource, SourceId, SourceRegistry};
 
 type Stores = (
     SingletonStore<VaultFile>,
@@ -144,6 +146,8 @@ pub struct Vault {
     /// so [`Vault::find_labels`] still answers, and never persisted.
     labels: LabelCache,
     last_activity: Instant,
+    /// External credential sources; locked whenever this vault locks.
+    sources: SourceRegistry,
 }
 
 impl Vault {
@@ -187,7 +191,9 @@ impl Vault {
             keys: Some(DekRing::new(dek, None, None)),
             labels: LabelCache::default(),
             last_activity: Instant::now(),
+            sources: SourceRegistry::new(),
         };
+        vault.sources.open();
         vault.read_labels();
         Ok(vault)
     }
@@ -206,6 +212,7 @@ impl Vault {
             keys: None,
             labels: LabelCache::default(),
             last_activity: Instant::now(),
+            sources: SourceRegistry::new(),
         })
     }
 
@@ -330,6 +337,7 @@ impl Vault {
             }
         };
         self.keys = Some(DekRing::new(current, file.dek_id, pending));
+        self.sources.open();
         self.read_labels();
         self.last_activity = Instant::now();
         tracing::info!(vault_id = %self.id, %slot, "vault unlocked");
@@ -361,12 +369,31 @@ impl Vault {
         Ok(self.reload()?.rotation.is_some())
     }
 
-    /// Drops (and thereby zeroizes) the in-memory DEKs. Idempotent. Call from idle timeout
-    /// and OS suspend / screen-lock handlers.
+    /// Drops (and thereby zeroizes) the in-memory DEKs and locks every attached source.
+    /// Idempotent. Call from idle timeout and OS suspend / screen-lock handlers.
     pub fn lock(&mut self) {
+        self.sources.lock_all();
         if self.keys.take().is_some() {
             tracing::info!(vault_id = %self.id, "vault locked");
         }
+    }
+
+    /// Attaches an external credential source, replacing (and locking) any source with the
+    /// same id. A source attached while the vault is locked is locked first.
+    pub fn attach_source(&mut self, source: Arc<dyn CredentialSource>) {
+        self.sources.attach(source);
+    }
+
+    /// Detaches and locks a source; returns whether one was attached.
+    pub fn detach_source(&mut self, id: SourceId) -> bool {
+        self.sources.detach(id)
+    }
+
+    /// The attached sources. Take a [`SourceHandle`](crate::SourceHandle) from here and
+    /// release the vault before a slow unlock or fetch; the handle still refuses while the
+    /// vault is locked.
+    pub fn sources(&self) -> &SourceRegistry {
+        &self.sources
     }
 
     /// Decrypts exactly the requested entry. [`Loaded::FromBackup`] means the entry file was
@@ -855,5 +882,13 @@ impl Vault {
         self.keys
             .as_ref()
             .map(|keys| *keys.current().key().as_bytes())
+    }
+}
+
+/// The DEKs zeroize themselves on drop; sources hold their own state and would outlive
+/// the vault through any `Arc` a caller kept, so they are locked here.
+impl Drop for Vault {
+    fn drop(&mut self) {
+        self.sources.lock_all();
     }
 }

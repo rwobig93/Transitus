@@ -21,6 +21,7 @@ use crate::{
 mod find;
 mod labels;
 mod script_secrets;
+mod sources;
 mod tags;
 mod username;
 

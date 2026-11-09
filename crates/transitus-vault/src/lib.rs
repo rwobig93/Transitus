@@ -16,6 +16,8 @@
 //!   salt, nonce) is the AEAD associated data, so any header change fails decryption.
 //! - Memory: keys live in page-aligned, best-effort `mlock`/`VirtualLock`ed pages inside
 //!   [`transitus_core::logging::Secret`] and are zeroized on drop and on [`Vault::lock`].
+//! - External sources ([`CredentialSource`]) unlock only while the vault is unlocked, and
+//!   every vault lock, including drop, locks them all.
 //!
 //! Cargo feature `test-util`: exposes `KeyringStore` and the `with_store` constructors so
 //! tests can use an in-memory keyring, and `MasterPasswordKek::for_tests` (cheap KDF costs). Enable it only under `[dev-dependencies]`; `cargo
@@ -36,6 +38,7 @@ mod label_cache;
 mod rotate;
 mod script_secret;
 mod sealing;
+mod source;
 mod vault;
 
 #[cfg(test)]
@@ -56,5 +59,9 @@ pub use kek::KeyringStore;
 pub use kek::{INTERACTIVE_SERVICE, KekProvider, KeyringKek, MasterPasswordKek, OsKeyring, Slot};
 pub use script_secret::{MAX_ALLOWED_SCRIPTS, MAX_SCRIPT_SECRETS};
 pub use sealing::{NONCE_LEN, SALT_LEN, SealingKey, random_nonce, random_salt};
+pub use source::{
+    CredentialSource, ExternalItem, ExternalKind, ExternalSecret, SourceError, SourceHandle,
+    SourceId, SourceKind, SourceRegistry, SourceState, SourceUnlock,
+};
 pub use transitus_core::storage::Loaded;
 pub use vault::{VAULT_FILE, Vault};

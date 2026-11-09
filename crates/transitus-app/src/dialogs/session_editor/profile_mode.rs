@@ -109,6 +109,7 @@ impl ProfileForm {
             }
             Message::RefreshReaders => return Some(FormTask::Readers),
             Message::ReadersListed { readers, .. } => self.state.set_readers(readers),
+            Message::HostListed { choices, .. } => self.state.set_host(&choices),
             _ => {}
         }
         None

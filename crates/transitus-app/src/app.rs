@@ -137,9 +137,7 @@ use crate::session::sftp::SessionSftp;
 use crate::session::spec::saved_session_id;
 use crate::session::status_bar::{self, BarAction};
 use crate::session::{self, Sessions};
-use crate::session_lock::{
-    self, CredentialName, Deferred, ManagerOpening, SessionLock, VaultAtStart,
-};
+use crate::session_lock::{self, Deferred, ManagerOpening, SessionLock, VaultAtStart};
 use crate::session_warnings::{self, SessionWarningWindows};
 use crate::settings_screen::{self, SettingsModel, SettingsRequest};
 use crate::strings;
@@ -4013,7 +4011,9 @@ impl App {
         if let Some(window) = self.bulk_editors.window_for(sessions) {
             return self.windows.focus_window(window).map(Message::Windows);
         }
-        let (credentials, policy, index) = self.session_editor_inputs();
+        // The vault is listed with the editor's data, off the UI thread.
+        let credentials = session_editor::Credentials::Read(self.session_lock.credential_reader());
+        let (policy, index) = self.session_editor_inputs();
         self.bulk_editors
             .set_pkcs11_module(self.settings.effective().pkcs11_module_path.clone());
         let (window, open) = self.open_child(ChildKind::BulkProperties);
@@ -4869,21 +4869,11 @@ impl App {
         }
     }
 
-    /// What the session editor needs from the rest of the app: the vault's credentials for its
-    /// picker, the fields the administrator policy locks, and the session tree's index of the
-    /// saved sessions for the jump host picker (`None` while the tree has no current copy).
-    fn session_editor_inputs(
-        &self,
-    ) -> (
-        Vec<CredentialName>,
-        FieldPolicy,
-        Option<Vec<session_editor::SessionInfo>>,
-    ) {
-        (
-            self.session_lock.credential_names(),
-            self.session_field_policy(),
-            self.session_index(),
-        )
+    /// What the bulk editor needs from the rest of the app: the fields the administrator policy
+    /// locks, and the session tree's index of the saved sessions for the jump host picker
+    /// (`None` while the tree has no current copy).
+    fn session_editor_inputs(&self) -> (FieldPolicy, Option<Vec<session_editor::SessionInfo>>) {
+        (self.session_field_policy(), self.session_index())
     }
 
     /// The session tree's index of the saved sessions for the jump host picker; `None` while
@@ -7823,6 +7813,7 @@ mod tests {
         assert!(app.session_lock.is_dialog_open());
     }
 
+    mod editor_loads;
     mod main_window_render;
     mod settings_row;
 
@@ -10311,9 +10302,8 @@ mod tests {
             },
         );
 
-        let (credentials, policy, _) = app.session_editor_inputs();
+        let (policy, _) = app.session_editor_inputs();
 
-        assert!(credentials.is_empty(), "no vault is attached");
         assert!(!policy.allows(session_editor::FieldId::Jump));
     }
 
@@ -10339,7 +10329,7 @@ mod tests {
                 ChildWindows::default(),
             )
             .0;
-            app.session_editor_inputs().1
+            app.session_editor_inputs().0
         };
 
         assert!(logging_policy(true).allows(session_editor::FieldId::SessionLogging));

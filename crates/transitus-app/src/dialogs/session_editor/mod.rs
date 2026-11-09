@@ -60,6 +60,7 @@ mod connect_attempts;
 mod fields;
 mod form;
 mod general;
+mod host_probe;
 mod inherit;
 #[cfg(test)]
 mod local_shell_tests;
@@ -111,6 +112,9 @@ pub use self::bulk_editor::BulkEditors;
 pub use self::fields::Choice;
 pub use self::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError, SessionForm};
 pub use self::general::credential_choices;
+pub use self::host_probe::{HostChoices, HostProbe, ReaderSource};
+#[cfg(test)]
+pub use self::host_probe::test_support as host_probe_support;
 // The protocol profile editor's way in.
 pub use self::port_knock::{KnockMode, KnockProblem};
 pub use self::profile_mode::{FormTask, ProfileForm, ProfileUnits};
@@ -254,6 +258,11 @@ pub enum Message {
     Reset(form::FieldId),
     /// Bulk properties: start changing a field that is edited as a whole.
     Touch(form::FieldId),
+    /// The monitors and readers found for the window opened as `generation`.
+    HostListed {
+        generation: u64,
+        choices: Arc<HostChoices>,
+    },
     /// The data for the bulk window opened as `generation` was read.
     BulkLoaded {
         generation: u64,
@@ -312,25 +321,6 @@ struct Dialog {
     requested: Instant,
     /// The loaded form was drawn once (logged with the time it took).
     drawn: AtomicBool,
-}
-
-/// Where the dialog lists the local smart card readers from (tests replace it).
-#[derive(Clone, Copy)]
-struct ReaderSource(fn() -> Vec<String>);
-
-impl Default for ReaderSource {
-    fn default() -> Self {
-        Self(transitus_rdp::SmartCardShare::local_readers)
-    }
-}
-
-impl ReaderSource {
-    /// The readers, listed on a blocking thread: the PC/SC service can take a while to answer.
-    async fn list(self) -> Vec<String> {
-        tokio::task::spawn_blocking(self.0)
-            .await
-            .unwrap_or_default()
-    }
 }
 
 /// What opening the dialog reads: the stores, the local monitors and, when asked, the vault's
@@ -513,14 +503,14 @@ impl SessionEditor {
             } else {
                 Task::none()
             };
-            return Task::batch([focus, dialog.list_rdp_readers(self.readers)]);
+            return Task::batch([focus, dialog.list_rdp_readers(self.readers.clone())]);
         }
         if matches!(message, Message::RefreshReaders) {
             if !matches!(dialog.state, DialogState::Ready(_)) {
                 return Task::none();
             }
             dialog.readers_asked = true;
-            return dialog.list_readers(self.readers);
+            return dialog.list_readers(self.readers.clone());
         }
         if let Message::ReadersListed {
             generation,
@@ -656,7 +646,7 @@ impl SessionEditor {
             return self.restore.restore();
         }
         // The protocol may have just become RDP.
-        Task::batch([focus, dialog.list_rdp_readers(self.readers)])
+        Task::batch([focus, dialog.list_rdp_readers(self.readers.clone())])
     }
 
     /// The dialog filling its window, with the note about open tabs when `live_tabs`; nothing
@@ -888,6 +878,13 @@ impl SessionEditors {
     /// Reads the stored data the editor in `window` waits for, as the task `open` returned would.
     #[cfg(test)]
     pub fn finish_loading(&mut self, window: window::Id) {
+        let loaded = self.loaded_message(window);
+        self.update(window, loaded);
+    }
+
+    /// The answer of the load the task `open` returned would run for the editor in `window`.
+    #[cfg(test)]
+    pub fn loaded_message(&self, window: window::Id) -> Message {
         let editor = &self.editors[&window];
         let (generation, edited) = (editor.generation, editor.edited());
         let dir = self.data_dir.as_deref().expect("data dir");
@@ -896,7 +893,7 @@ impl SessionEditors {
                 .map_err(EditorError::from)
                 .and_then(|store| store.load_data(edited, None)),
         );
-        self.update(window, Message::Loaded { generation, result });
+        Message::Loaded { generation, result }
     }
 
     /// Types `name` into the name field of the editor in `window`.
@@ -2039,7 +2036,7 @@ mod tests {
     fn refreshing_the_readers_lists_them_again_for_this_dialog_only() {
         let lab = folder("Lab", None);
         let (_dir, mut editor) = rdp_editor(&lab, FieldPolicy::default());
-        editor.readers = ReaderSource(fake_readers);
+        editor.readers = ReaderSource::new(fake_readers);
         let generation = editor.generation;
         assert_eq!(editor.update(Message::RefreshReaders).units(), 1);
 
@@ -2071,11 +2068,6 @@ mod tests {
         loading.set_data_dir(std::path::Path::new("."));
         let _ = loading.open_new(None, Vec::new(), FieldPolicy::default(), None);
         assert_eq!(loading.update(Message::RefreshReaders).units(), 0);
-    }
-
-    #[tokio::test]
-    async fn the_reader_source_answers_what_it_lists() {
-        assert_eq!(ReaderSource(fake_readers).list().await, fake_readers());
     }
 
     #[test]

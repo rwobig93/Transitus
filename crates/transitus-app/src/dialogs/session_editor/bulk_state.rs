@@ -71,6 +71,12 @@ impl BulkState {
         self.context.smartcard_readers = readers;
     }
 
+    /// Replaces the monitors and smart card readers the RDP tab offers.
+    pub fn set_host(&mut self, choices: &super::HostChoices) {
+        self.context.monitors.clone_from(&choices.monitors);
+        self.context.smartcard_readers.clone_from(&choices.readers);
+    }
+
     /// Replaces the vault credentials the pickers offer.
     pub fn set_credentials(&mut self, credentials: Vec<crate::session_lock::CredentialName>) {
         self.context.set_credentials(credentials);

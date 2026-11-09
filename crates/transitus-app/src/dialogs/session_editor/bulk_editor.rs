@@ -38,12 +38,12 @@ use super::ssh_smartcard::{KeyLister, KeyListing};
 use super::state::{CancelOutcome, SaveOutcome, Tab};
 use super::store::{EditorError, EditorStore, SessionInfo};
 use super::{
-    EditorIds, FieldPolicy, Message, PADDING, ReaderSource, Updated, general, protocol_tabs,
-    tags_tab,
+    Credentials, EditorIds, FieldPolicy, HostProbe, Message, PADDING, Updated, general,
+    protocol_tabs, tags_tab,
 };
 use crate::dialogs::popup::{self, Popup, PopupButton};
 use crate::dialogs::{FocusRestore, ModalKeys};
-use crate::session_lock::CredentialName;
+use crate::session_lock::{CredentialName, CredentialReader};
 use crate::strings;
 use crate::style;
 use crate::widgets::tab_strip::{tab_pane, tab_strip};
@@ -77,11 +77,15 @@ struct BulkEditor {
     folders: usize,
     /// Which opening this is, so a load that finishes after the window was reopened is ignored.
     generation: u64,
-    credentials: Vec<CredentialName>,
+    /// The credentials the pickers offer once known: listed by the caller, or changed by the
+    /// credential manager while the data loaded. `None` takes the ones the load read.
+    credentials: Option<Vec<CredentialName>>,
     policy: FieldPolicy,
     data_dir: Option<PathBuf>,
     pkcs11_module: Option<PathBuf>,
-    readers: ReaderSource,
+    probe: HostProbe,
+    /// The monitors and readers were asked for in this opening.
+    hosts_asked: bool,
     card_keys: KeyLister,
     /// What had focus before the window opened; given back on close.
     restore: FocusRestore,
@@ -90,10 +94,15 @@ struct BulkEditor {
 }
 
 impl BulkEditor {
-    /// Starts loading the selected sessions and the pickers' choices on the runtime's worker
-    /// threads. `index` is the saved sessions the app holds, which spares reading every file
-    /// for the jump host picker.
-    fn open(&mut self, index: Option<Vec<SessionInfo>>) -> Task<Message> {
+    /// Starts loading the selected sessions and, when asked, the vault's credentials on a
+    /// blocking thread. `index` is the saved sessions the app holds, which spares reading every
+    /// file for the jump host picker. The monitors and readers are listed once the form shows
+    /// ([`Self::list_hosts`]).
+    fn open(
+        &mut self,
+        index: Option<Vec<SessionInfo>>,
+        reader: Option<CredentialReader>,
+    ) -> Task<Message> {
         // Ask what has focus before the window is drawn.
         let capture = FocusRestore::capture().map(Message::Remembered);
         let Some(dir) = self.data_dir.clone() else {
@@ -105,20 +114,38 @@ impl BulkEditor {
         let load = Task::perform(
             async move {
                 Arc::new(
-                    EditorStore::open(&dir)
-                        .map_err(EditorError::from)
-                        .and_then(|store| store.load_bulk(&ids, index))
-                        .map(|mut data| {
-                            data.context.monitors = crate::monitors::local_monitors();
-                            data.context.smartcard_readers =
-                                transitus_rdp::SmartCardShare::local_readers();
-                            data
-                        }),
+                    tokio::task::spawn_blocking(move || read(&dir, &ids, index, reader.as_ref()))
+                        .await
+                        .unwrap_or_else(|err| Err(EditorError::Failed(err.to_string()))),
                 )
             },
             move |result| Message::BulkLoaded { generation, result },
         );
         Task::batch([capture, load])
+    }
+
+    /// Lists the monitors and smart card readers off the UI thread, once per opening and only
+    /// when the form has a remote desktop tab to show them on.
+    fn list_hosts(&mut self) -> Task<Message> {
+        let State::Ready(state) = &self.state else {
+            return Task::none();
+        };
+        if self.hosts_asked
+            || !state
+                .form()
+                .kinds()
+                .contains(&protocol_tabs::ProtocolKind::Rdp)
+        {
+            return Task::none();
+        }
+        self.hosts_asked = true;
+        let generation = self.generation;
+        Task::perform(self.probe.clone().list(), move |choices| {
+            Message::HostListed {
+                generation,
+                choices,
+            }
+        })
     }
 
     /// The keyboard focus the window starts with: the selected tab, since there is no name
@@ -146,7 +173,9 @@ impl BulkEditor {
                     return true;
                 }
                 let mut context = data.context.clone();
-                context.set_credentials(self.credentials.clone());
+                if let Some(credentials) = &self.credentials {
+                    context.set_credentials(credentials.clone());
+                }
                 let mut form = BulkForm::from_sessions(&data.sessions, self.policy.clone());
                 form.set_folders(self.folders);
                 State::Ready(Box::new(BulkState::new(form, context)))
@@ -226,18 +255,33 @@ impl BulkEditor {
                 if self.loaded(&result) {
                     return (self.restore.restore(), true);
                 }
-                return (self.initial_focus(), false);
+                return (
+                    Task::batch([self.initial_focus(), self.list_hosts()]),
+                    false,
+                );
+            }
+            Message::HostListed {
+                generation,
+                choices,
+            } => {
+                if generation == self.generation
+                    && let State::Ready(state) = &mut self.state
+                {
+                    state.set_host(&choices);
+                }
+                return (Task::none(), false);
             }
             Message::RefreshReaders => {
                 let State::Ready(_) = self.state else {
                     return (Task::none(), false);
                 };
                 let generation = self.generation;
-                let task =
-                    Task::perform(self.readers.list(), move |readers| Message::ReadersListed {
+                let task = Task::perform(self.probe.readers().list(), move |readers| {
+                    Message::ReadersListed {
                         generation,
                         readers,
-                    });
+                    }
+                });
                 return (task, false);
             }
             Message::ReadersListed {
@@ -361,6 +405,22 @@ impl BulkEditor {
             State::Loading | State::Failed(_) => None,
         }
     }
+}
+
+/// Reads the stores' files and the vault's credentials; blocks, so it runs on a blocking thread.
+fn read(
+    dir: &std::path::Path,
+    ids: &[SessionId],
+    index: Option<Vec<SessionInfo>>,
+    credentials: Option<&CredentialReader>,
+) -> Result<super::store::BulkData, EditorError> {
+    let mut data = EditorStore::open(dir)
+        .map_err(EditorError::from)
+        .and_then(|store| store.load_bulk(ids, index))?;
+    if let Some(reader) = credentials {
+        data.context.set_credentials(reader.read());
+    }
+    Ok(data)
 }
 
 /// The loaded form: the tab strip, the scrolling fields of the selected tab and, fixed at the
@@ -522,17 +582,21 @@ impl BulkEditors {
     }
 
     /// Opens a fresh editor for `sessions` in the just opened `window`. `credentials` are the
-    /// vault's credential ids for the picker, `policy` the fields the administrator locks and
+    /// vault's credentials for the picker, listed or read with the data, `policy` the fields the administrator locks and
     /// `index` the saved sessions the caller holds (`None` makes the editor read them).
     pub fn open(
         &mut self,
         window: window::Id,
         sessions: &[SessionId],
-        credentials: Vec<CredentialName>,
+        credentials: impl Into<Credentials>,
         policy: FieldPolicy,
         index: Option<Vec<SessionInfo>>,
     ) -> Task<Message> {
         self.opened += 1;
+        let (credentials, reader) = match credentials.into() {
+            Credentials::Listed(names) => (Some(names), None),
+            Credentials::Read(reader) => (None, Some(reader)),
+        };
         let mut editor = BulkEditor {
             selection: sessions.iter().copied().collect(),
             vanished: 0,
@@ -542,13 +606,14 @@ impl BulkEditors {
             policy,
             data_dir: self.data_dir.clone(),
             pkcs11_module: self.pkcs11_module.clone(),
-            readers: ReaderSource::default(),
+            probe: HostProbe::default(),
+            hosts_asked: false,
             card_keys: KeyLister::default(),
             restore: FocusRestore::default(),
             ids: EditorIds::numbered(self.opened),
             state: State::Loading,
         };
-        let task = editor.open(index);
+        let task = editor.open(index, reader);
         self.editors.insert(window, editor);
         task
     }
@@ -600,7 +665,7 @@ impl BulkEditors {
     /// Gives every editor the vault's credentials again (they changed).
     pub fn set_credentials(&mut self, credentials: &[CredentialName]) {
         for editor in self.editors.values_mut() {
-            editor.credentials = credentials.to_vec();
+            editor.credentials = Some(credentials.to_vec());
             if let State::Ready(state) = &mut editor.state {
                 state.set_credentials(credentials.to_vec());
             }
@@ -661,6 +726,8 @@ impl BulkEditors {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use iced::advanced::widget::operation::text_input::TextInput;
     use iced::advanced::widget::{Id, Operation};
     use iced::keyboard::key::Named;
@@ -1735,5 +1802,118 @@ mod tests {
 
         let sent = Ui::new(editors.editors[&window].view()).tap(Named::Escape);
         assert_eq!(format!("{sent:?}"), "[Cancel]");
+    }
+
+    fn of_two(kind: ProtocolKind) -> (tempfile::TempDir, EditorStore, Vec<Session>) {
+        let lab = folder("Lab", None);
+        let sessions = vec![of_kind(kind, "a", &lab), of_kind(kind, "b", &lab)];
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &sessions);
+        (dir, store, sessions)
+    }
+
+    #[tokio::test]
+    async fn a_remote_desktop_selection_lists_the_hosts_once_and_other_selections_never() {
+        use super::super::host_probe::test_support::{counting_probe, outputs};
+
+        for (kind, asked) in [(ProtocolKind::Ssh, 0), (ProtocolKind::Rdp, 1)] {
+            let (dir, store, sessions) = of_two(kind);
+            let (mut editors, window, generation) = opening(dir.path(), &sessions);
+            let (probe, listed) = counting_probe(&["Fake Reader 0"]);
+            editors.editors.get_mut(&window).expect("open").probe = probe;
+            let loaded = || Message::BulkLoaded {
+                generation,
+                result: Arc::new(store.load_bulk(&ids_of(&sessions), None)),
+            };
+
+            let mut found = outputs(editors.update(window, loaded()).task).await;
+
+            assert_eq!(found.len(), asked, "{kind:?}");
+            assert_eq!(listed.load(Ordering::SeqCst), asked, "{kind:?}");
+            if let Some(answer) = found.pop() {
+                let _ = editors.update(window, answer);
+                assert_eq!(
+                    state(&editors, window).context().smartcard_readers,
+                    ["Fake Reader 0"]
+                );
+            }
+            let again = outputs(editors.update(window, loaded()).task).await;
+            assert!(again.is_empty(), "listed once per opening");
+            assert_eq!(listed.load(Ordering::SeqCst), asked);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_hosts_of_a_window_opened_earlier_are_ignored() {
+        use super::super::host_probe::HostChoices;
+
+        let (dir, store, sessions) = of_two(ProtocolKind::Rdp);
+        let (mut editors, window, generation) = opening(dir.path(), &sessions);
+        let result = Arc::new(store.load_bulk(&ids_of(&sessions), None));
+        let _ = editors.update(window, Message::BulkLoaded { generation, result });
+
+        let _ = editors.update(
+            window,
+            Message::HostListed {
+                generation: generation + 1,
+                choices: Arc::new(HostChoices {
+                    monitors: Vec::new(),
+                    readers: vec!["Stale".to_owned()],
+                }),
+            },
+        );
+
+        assert!(
+            state(&editors, window)
+                .context()
+                .smartcard_readers
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_vault_is_read_with_the_load_and_not_when_the_window_opens() {
+        use transitus_core::logging::Secret;
+        use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
+
+        let (dir, store, sessions) = of_two(ProtocolKind::Ssh);
+        let vault_dir = tempfile::tempdir().expect("tempdir");
+        let kek = MasterPasswordKek::for_tests(Secret::new("pass".to_owned())).expect("kek");
+        let mut vault = Vault::create(vault_dir.path(), &kek).expect("vault");
+        let mut entry = VaultEntry::new(EntryKind::Password(Secret::new("pw".to_owned())));
+        entry.label = Some("prod".to_owned());
+        vault.put_entry(&entry).expect("put");
+        let lock = crate::session_lock::SessionLock::new(Some(vault));
+        let mut editors = BulkEditors::default();
+        editors.set_data_dir(dir.path());
+        let window = window::Id::unique();
+
+        let _load = editors.open(
+            window,
+            &ids_of(&sessions),
+            Credentials::Read(lock.credential_reader()),
+            FieldPolicy::default(),
+            None,
+        );
+
+        let editor = &editors.editors[&window];
+        assert!(editor.credentials.is_none(), "not listed on the UI thread");
+        let generation = editor.generation;
+        let data = read(
+            dir.path(),
+            &ids_of(&sessions),
+            None,
+            Some(&lock.credential_reader()),
+        );
+        let _ = editors.update(
+            window,
+            Message::BulkLoaded {
+                generation,
+                result: Arc::new(data),
+            },
+        );
+        let names = &state(&editors, window).context().credentials;
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].label(), Some("prod"));
+        drop(store);
     }
 }

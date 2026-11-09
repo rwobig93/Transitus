@@ -46,7 +46,8 @@ use super::shell::{
 };
 use crate::dialogs::popup::Popup;
 use crate::dialogs::session_editor::{
-    self, EditorContext, EditorStore, FieldId, FieldPolicy, FormTask, ProfileForm, ProfileUnits,
+    self, EditorContext, EditorStore, FieldId, FieldPolicy, FormTask, HostChoices, HostProbe,
+    ProfileForm, ProfileUnits,
 };
 use crate::import_export::picker::FilePicker;
 use crate::session_lock::CredentialName;
@@ -359,7 +360,9 @@ pub fn banner<K: EditedKind>(
 }
 
 /// What the editors of one Protocols tab share: where the stores are, the locks, and what the
-/// pickers offer.
+/// pickers offer. The monitors and smart card readers are not read here: the tab lists them
+/// off the UI thread once an RDP profile is shown ([`ProtocolPane::task`]).
+#[derive(Clone)]
 pub struct Setup {
     data_root: PathBuf,
     policy: FieldPolicy,
@@ -368,13 +371,9 @@ pub struct Setup {
 
 impl Setup {
     fn read(data_root: &Path, policy: FieldPolicy) -> io::Result<Self> {
-        let mut data = EditorStore::open(data_root)?
+        let data = EditorStore::open(data_root)?
             .load_data(None, None)
             .map_err(|err| io::Error::other(strings::editor_error(&err)))?;
-        if !cfg!(test) {
-            data.context.monitors = crate::monitors::local_monitors();
-            data.context.smartcard_readers = transitus_rdp::SmartCardShare::local_readers();
-        }
         Ok(Self {
             data_root: data_root.to_owned(),
             policy,
@@ -418,15 +417,16 @@ pub struct ProtocolEditor<K: EditedKind> {
 }
 
 impl<K: EditedKind> ProtocolEditor<K> {
-    /// Takes the tab's setup, once, and whether the profile is the default and not saved yet,
-    /// after every message.
+    /// Takes the tab's setup (the form is built from the first one) and whether the profile is
+    /// the default and not saved yet, after every message.
     fn attach(&mut self, setup: &Arc<Setup>, is_default: bool, is_new: bool) {
         self.is_default = is_default;
         self.is_new = is_new;
-        if self.setup.is_some() {
+        let attached = self.setup.is_some();
+        self.setup = Some(Arc::clone(setup));
+        if attached {
             return;
         }
-        self.setup = Some(Arc::clone(setup));
         self.form = self.form_of(&self.opened);
         self.read_census();
     }
@@ -454,6 +454,14 @@ impl<K: EditedKind> ProtocolEditor<K> {
             ),
             _ => Census::default(),
         };
+    }
+
+    /// Shows the monitors and readers the form's RDP rows offer, keeping what was edited.
+    fn show_host(&mut self, choices: &Arc<HostChoices>) {
+        let _ = self.form.update(session_editor::Message::HostListed {
+            generation: 0,
+            choices: Arc::clone(choices),
+        });
     }
 
     /// Whether the credential manager was asked for since the last call.
@@ -821,6 +829,8 @@ macro_rules! protocol_panes {
         pub enum ProtocolMessage {
             /// The protocol selector (asks first when the open profile has unsaved changes).
             Protocol(ProfileProtocol),
+            /// The monitors and smart card readers found for the RDP profiles.
+            Host(Arc<HostChoices>),
             $($variant(MessageOf<ProtocolEditor<$kind>>),)+
         }
 
@@ -847,6 +857,16 @@ macro_rules! protocol_panes {
             fn attach(&mut self, setup: &Arc<Setup>) -> Vec<ProtocolChange> {
                 match self {
                     $(Self::$variant(pane) => attach(pane, setup),)+
+                }
+            }
+
+            fn show_host(&mut self, choices: &Arc<HostChoices>) {
+                match self {
+                    $(Self::$variant(pane) => {
+                        if let Some(editor) = pane.shell.editor_mut() {
+                            editor.show_host(choices);
+                        }
+                    })+
                 }
             }
 
@@ -944,7 +964,7 @@ macro_rules! protocol_panes {
                     $(ProtocolMessage::$variant(message) => {
                         <Pane<ProtocolEditor<$kind>> as TabPane>::is_discard(message)
                     })+
-                    ProtocolMessage::Protocol(_) => false,
+                    ProtocolMessage::Protocol(_) | ProtocolMessage::Host(_) => false,
                 }
             }
         }
@@ -987,9 +1007,31 @@ pub struct ProtocolPane {
     changes: Vec<ProtocolChange>,
     /// Why the protocol picked last could not be shown.
     error: Option<String>,
+    probe: HostProbe,
+    /// The monitors and readers were asked for.
+    hosts_asked: bool,
 }
 
 impl ProtocolPane {
+    /// Lists the monitors and smart card readers, once, when the RDP profiles are shown; no
+    /// other protocol asks the PC/SC service.
+    fn list_hosts(&mut self) -> Task<ProtocolMessage> {
+        if self.hosts_asked || self.protocol() != ProfileProtocol::Rdp {
+            return Task::none();
+        }
+        self.hosts_asked = true;
+        Task::perform(self.probe.clone().list(), ProtocolMessage::Host)
+    }
+
+    /// Hands the editors the monitors and readers found.
+    fn host_listed(&mut self, choices: &Arc<HostChoices>) {
+        let setup = Arc::make_mut(&mut self.setup);
+        setup.context.monitors.clone_from(&choices.monitors);
+        setup.context.smartcard_readers.clone_from(&choices.readers);
+        self.pane.show_host(choices);
+        self.after_message();
+    }
+
     /// Whether the open profile asked for the credential manager since the last call.
     pub fn take_credential_request(&mut self) -> bool {
         self.pane.take_credential_request()
@@ -1074,6 +1116,8 @@ impl TabPane for ProtocolPane {
             offers: offers.clone(),
             changes: Vec::new(),
             error: None,
+            probe: HostProbe::default(),
+            hosts_asked: false,
         })
     }
 
@@ -1096,7 +1140,7 @@ impl TabPane for ProtocolPane {
         _picker: &dyn FilePicker,
         _parent: Option<window::Id>,
     ) -> Task<ProtocolMessage> {
-        self.pane.task()
+        Task::batch([self.pane.task(), self.list_hosts()])
     }
 
     fn take_stored_change(&mut self) -> bool {
@@ -1117,6 +1161,10 @@ impl TabPane for ProtocolPane {
     fn update(&mut self, message: ProtocolMessage) -> Outcome {
         if let ProtocolMessage::Protocol(protocol) = message {
             self.select(protocol);
+            return Outcome::Stay;
+        }
+        if let ProtocolMessage::Host(choices) = &message {
+            self.host_listed(choices);
             return Outcome::Stay;
         }
         if !Panes::is_discard(&message) {
@@ -1166,3 +1214,6 @@ impl TabPane for ProtocolPane {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod host_tests;

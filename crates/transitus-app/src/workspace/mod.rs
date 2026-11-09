@@ -894,7 +894,7 @@ impl Workspace {
     }
 
     /// The tabs of the tile that holds `tab`, left to right; none if there is no such tab.
-    fn tile_order(&self, tab: TabId) -> Vec<TabId> {
+    pub(crate) fn tile_order(&self, tab: TabId) -> Vec<TabId> {
         self.tiling
             .find_tab(tab)
             .and_then(|(pane, _)| self.tiling.tile(pane))

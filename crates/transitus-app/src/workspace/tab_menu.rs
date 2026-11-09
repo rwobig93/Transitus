@@ -32,6 +32,8 @@ pub enum TabAction {
     MoveToNewWindow,
     /// Moves the tab into another open window (the Move to window submenu).
     MoveToWindow(window::Id),
+    /// Moves every tab of the tab's tile into another open window, keeping their order.
+    MoveAllToWindow(window::Id),
     Close,
     CloseRight,
     CloseLeft,
@@ -71,6 +73,7 @@ impl TabAction {
             | Self::Properties
             | Self::MoveToNewWindow
             | Self::MoveToWindow(_)
+            | Self::MoveAllToWindow(_)
             | Self::Close
             | Self::Send(_) => Vec::new(),
         }
@@ -83,6 +86,7 @@ impl TabAction {
             Self::Properties => strings::TAB_MENU_PROPERTIES,
             Self::MoveToNewWindow => strings::TAB_MENU_MOVE_TO_NEW_WINDOW,
             Self::MoveToWindow(_) => strings::TAB_MENU_MOVE_TO_WINDOW,
+            Self::MoveAllToWindow(_) => strings::TAB_MENU_MOVE_ALL_TO_WINDOW,
             Self::Close => strings::TAB_MENU_CLOSE,
             Self::CloseRight => strings::TAB_MENU_CLOSE_RIGHT,
             Self::CloseLeft => strings::TAB_MENU_CLOSE_LEFT,
@@ -96,7 +100,9 @@ impl TabAction {
         match self {
             Self::Properties => Some(strings::TAB_MENU_PROPERTIES_QUICK),
             Self::MoveToNewWindow => Some(strings::TAB_MENU_MOVE_ONLY_TAB),
-            Self::MoveToWindow(_) => Some(strings::TAB_MENU_MOVE_NO_WINDOW),
+            Self::MoveToWindow(_) | Self::MoveAllToWindow(_) => {
+                Some(strings::TAB_MENU_MOVE_NO_WINDOW)
+            }
             Self::Disconnect
             | Self::Reconnect
             | Self::Close
@@ -116,7 +122,7 @@ pub struct TabMenuState {
     reconnect: bool,
     properties: bool,
     move_to_new_window: bool,
-    /// Every window of Move to window together.
+    /// Every window of Move to window and Move all tabs to window together.
     move_to_window: bool,
     close: bool,
     close_right: bool,
@@ -153,7 +159,9 @@ impl TabMenuState {
             TabAction::Reconnect => self.reconnect = allowed,
             TabAction::Properties => self.properties = allowed,
             TabAction::MoveToNewWindow => self.move_to_new_window = allowed,
-            TabAction::MoveToWindow(_) => self.move_to_window = allowed,
+            TabAction::MoveToWindow(_) | TabAction::MoveAllToWindow(_) => {
+                self.move_to_window = allowed;
+            }
             TabAction::Close => self.close = allowed,
             TabAction::CloseRight => self.close_right = allowed,
             TabAction::CloseLeft => self.close_left = allowed,
@@ -169,7 +177,7 @@ impl TabMenuState {
             TabAction::Reconnect => self.reconnect,
             TabAction::Properties => self.properties,
             TabAction::MoveToNewWindow => self.move_to_new_window,
-            TabAction::MoveToWindow(_) => self.move_to_window,
+            TabAction::MoveToWindow(_) | TabAction::MoveAllToWindow(_) => self.move_to_window,
             TabAction::Close => self.close,
             TabAction::CloseRight => self.close_right,
             TabAction::CloseLeft => self.close_left,
@@ -309,23 +317,39 @@ impl TabMenu {
                 entries.push(Self::send_menu(tab, open.allowed));
             }
             if action == TabAction::MoveToNewWindow {
-                entries.push(Self::move_menu(tab, open));
+                entries.push(Self::move_menu(
+                    tab,
+                    open,
+                    strings::TAB_MENU_MOVE_TO_WINDOW,
+                    TabAction::MoveToWindow,
+                ));
+                entries.push(Self::move_menu(
+                    tab,
+                    open,
+                    strings::TAB_MENU_MOVE_ALL_TO_WINDOW,
+                    TabAction::MoveAllToWindow,
+                ));
             }
         }
         entries
     }
 
-    /// The Move to window row and its submenu of windows, on while another window is open.
-    fn move_menu(tab: TabId, open: &Open) -> MenuEntry<Message> {
+    /// A row labelled `label` and its submenu of windows, on while another window is open; each
+    /// window runs the action `action` makes for it.
+    fn move_menu(
+        tab: TabId,
+        open: &Open,
+        label: &'static str,
+        action: fn(window::Id) -> TabAction,
+    ) -> MenuEntry<Message> {
         let windows = open
             .move_targets
             .iter()
             .map(|(id, title)| {
-                let action = TabAction::MoveToWindow(*id);
-                MenuItem::new(title.clone(), Message::TabAction(tab, action)).into()
+                MenuItem::new(title.clone(), Message::TabAction(tab, action(*id))).into()
             })
             .collect();
-        let menu = Submenu::new(strings::TAB_MENU_MOVE_TO_WINDOW, windows);
+        let menu = Submenu::new(label, windows);
         if open.allowed.move_to_window {
             menu.into()
         } else {
@@ -441,6 +465,11 @@ mod tests {
                     false,
                     Some(strings::TAB_MENU_MOVE_NO_WINDOW)
                 ),
+                item(
+                    strings::TAB_MENU_MOVE_ALL_TO_WINDOW,
+                    false,
+                    Some(strings::TAB_MENU_MOVE_NO_WINDOW)
+                ),
                 item(strings::TAB_MENU_CLOSE, true, None),
                 item(strings::TAB_MENU_CLOSE_RIGHT, false, None),
                 item(strings::TAB_MENU_CLOSE_LEFT, false, None),
@@ -471,7 +500,7 @@ mod tests {
             rows[at + 1],
             item(strings::TAB_MENU_MOVE_TO_NEW_WINDOW, true, None)
         );
-        assert_eq!(rows[at + 3], item(strings::TAB_MENU_CLOSE, true, None));
+        assert_eq!(rows[at + 4], item(strings::TAB_MENU_CLOSE, true, None));
         assert!(!TabMenuState::default().enabled(TabAction::MoveToNewWindow));
     }
 
@@ -554,7 +583,7 @@ mod tests {
         assert_eq!(
             rows,
             [
-                false, false, false, false, false, false, false, true, false, false, false
+                false, false, false, false, false, false, false, false, true, false, false, false
             ]
         );
     }
@@ -593,7 +622,7 @@ mod tests {
         assert_eq!(
             enabled,
             [
-                false, false, false, false, false, false, true, false, false, false
+                false, false, false, false, false, false, false, true, false, false, false
             ]
         );
     }

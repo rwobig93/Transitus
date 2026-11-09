@@ -2019,6 +2019,19 @@ impl App {
                 .windows
                 .move_tab(tab, MoveTarget::Window(window))
                 .map(Message::Windows),
+            TabAction::MoveAllToWindow(window) => {
+                let tabs = self
+                    .windows
+                    .find_tab(tab)
+                    .and_then(|source| self.windows.workspace(source))
+                    .map(|workspace| workspace.tile_order(tab))
+                    .unwrap_or_default();
+                Task::batch(tabs.into_iter().map(|id| {
+                    self.windows
+                        .move_tab(id, MoveTarget::Window(window))
+                        .map(Message::Windows)
+                }))
+            }
             TabAction::Properties => {
                 let saved = self
                     .find_tab(tab)
@@ -7818,6 +7831,7 @@ mod tests {
 
     mod editor_loads;
     mod main_window_render;
+    mod move_all_tabs;
     mod settings_row;
 
     // ---- Unlock before an RDP or VNC connect ----

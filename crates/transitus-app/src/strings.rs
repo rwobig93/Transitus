@@ -7908,6 +7908,8 @@ pub const TAB_MENU_MOVE_TO_NEW_WINDOW: &str = "Move to new window";
 pub const TAB_MENU_MOVE_ONLY_TAB: &str = "The only tab of its window";
 /// The tab menu entry that lists the windows the tab can move to.
 pub const TAB_MENU_MOVE_TO_WINDOW: &str = "Move to window";
+/// The tab menu entry that lists the windows every tab of the tab's tile can move to.
+pub const TAB_MENU_MOVE_ALL_TO_WINDOW: &str = "Move all tabs to window";
 /// Why Move to window is off: no other window is open.
 pub const TAB_MENU_MOVE_NO_WINDOW: &str = "No other window is open";
 /// Shown in a window while a tab dragged out of it would open in a new window.

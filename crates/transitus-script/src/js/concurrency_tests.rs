@@ -164,6 +164,7 @@ impl ApiBackend for GateBackend {
         &'a self,
         _id: CredentialRef,
         _grant: &'a dyn SecretGrant,
+        _origin: &'a CallOrigin,
         _cancel: &'a CancelToken,
     ) -> BackendFuture<'a, Secret<String>> {
         Box::pin(async { Err(ApiError::new(ErrorKind::Unavailable, "no vault")) })

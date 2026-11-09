@@ -381,6 +381,7 @@ impl ApiBackend for RemoteApi {
         &'a self,
         _id: CredentialRef,
         _grant: &'a dyn SecretGrant,
+        _origin: &'a CallOrigin,
         _cancel: &'a CancelToken,
     ) -> BackendFuture<'a, Secret<String>> {
         Box::pin(async {

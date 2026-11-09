@@ -119,7 +119,11 @@ impl Host for NoGui {
         })
     }
 
-    fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
+    fn resolve_password(
+        &self,
+        _origin: CallOrigin,
+        _id: CredentialRef,
+    ) -> HostFuture<'_, Secret<String>> {
         Box::pin(async { Err(ApiError::not_found("no vault")) })
     }
 }

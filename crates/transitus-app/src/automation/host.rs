@@ -37,7 +37,7 @@ use transitus_term::grid::{Grid, Row};
 use transitus_term::scrollback::Scrollback;
 use transitus_term::shell_capture::Completed;
 use transitus_term::stored_rules::HighlightValidator;
-use transitus_vault::{EntryKind, MAX_ALLOWED_SCRIPTS, Vault, VaultError};
+use transitus_vault::{EntryKind, MAX_ALLOWED_SCRIPTS, SourceError, Vault, VaultError};
 
 use super::Event;
 use super::command::{CaptureStart, CommandRun, CommandTarget};
@@ -56,7 +56,7 @@ use crate::session::connect::ConnectionState;
 use crate::session::forwards::{ActiveForwardInfo, ForwardControl, ForwardKey};
 use crate::session::spec::SessionKey;
 use crate::session::status_bar::Protocol;
-use crate::session_lock::{UnlockHub, VaultSlot};
+use crate::session_lock::{Reader, UnlockHub, VaultSlot};
 use crate::strings;
 use crate::vnc::Reply;
 use crate::vnc::tab::{self as vnc_tab, VncTab};
@@ -725,6 +725,68 @@ impl GuiHost {
         result.map_err(|err| ScriptSecretCall::api_error(&err))
     }
 
+    /// The password of vault entry `id` for the caller `origin`: a link is read from its
+    /// external source off the UI thread. An attended caller whose source is locked is asked to
+    /// unlock it; an unattended one fails with the locked message.
+    pub async fn password_as(
+        &self,
+        origin: &CallOrigin,
+        id: CredentialRef,
+    ) -> Result<Secret<String>, ApiError> {
+        let reader = if origin.attended() {
+            Reader::Attended
+        } else {
+            Reader::Unattended
+        };
+        self.password_for(reader, id).await
+    }
+
+    async fn password_for(
+        &self,
+        reader: Reader,
+        id: CredentialRef,
+    ) -> Result<Secret<String>, ApiError> {
+        let vault = self
+            .vault
+            .get()
+            .ok_or_else(|| ApiError::new(ErrorKind::Unavailable, "the vault is not open"))?;
+        let read = self.vault.sources().read_asking(vault, id, reader).await;
+        match read {
+            Ok(loaded) => match &loaded.into_value().kind {
+                EntryKind::Password(password) => Ok(Secret::new(password.expose_secret().clone())),
+                EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => {
+                    Err(ApiError::invalid("the vault entry is not a password"))
+                }
+            },
+            Err(VaultError::EntryNotFound(_)) => {
+                Err(ApiError::not_found("the vault entry does not exist"))
+            }
+            Err(err @ VaultError::Source { .. }) => {
+                let locked = matches!(
+                    &err,
+                    VaultError::Source {
+                        error: SourceError::Locked,
+                        ..
+                    }
+                );
+                let message = if locked && reader == Reader::Unattended {
+                    format!(
+                        "{err}; an unattended run unlocks a credential source only with the \
+                         vault entry its configuration names, and not where your administrator \
+                         forbids it"
+                    )
+                } else {
+                    err.to_string()
+                };
+                Err(ApiError::new(ErrorKind::Unavailable, message))
+            }
+            Err(_) => Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "the vault is locked or cannot be read",
+            )),
+        }
+    }
+
     /// Adds `script`, the identity the host derived from a script file, to the allowed list of
     /// the script secret `name`, as the user confirmed in a window; returns whether it was added
     /// (`false`: listed already). The value stays as it is. A locked vault asks for the unlock
@@ -1142,23 +1204,12 @@ impl Host for GuiHost {
         })
     }
 
-    fn resolve_password(&self, id: CredentialRef) -> HostFuture<'_, Secret<String>> {
-        let password = self.with_vault(|vault| match vault.get_entry(id) {
-            Ok(loaded) => match &loaded.into_value().kind {
-                EntryKind::Password(password) => Ok(Secret::new(password.expose_secret().clone())),
-                EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => {
-                    Err(ApiError::invalid("the vault entry is not a password"))
-                }
-            },
-            Err(VaultError::EntryNotFound(_)) => {
-                Err(ApiError::not_found("the vault entry does not exist"))
-            }
-            Err(_) => Err(ApiError::new(
-                ErrorKind::Unavailable,
-                "the vault is locked or cannot be read",
-            )),
-        });
-        Box::pin(async move { password })
+    fn resolve_password(
+        &self,
+        origin: CallOrigin,
+        id: CredentialRef,
+    ) -> HostFuture<'_, Secret<String>> {
+        Box::pin(async move { self.password_as(&origin, id).await })
     }
 
     fn script_secret(

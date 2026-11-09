@@ -429,6 +429,7 @@ mod tests {
             &'a self,
             _id: transitus_core::model::CredentialRef,
             _grant: &'a dyn crate::api::SecretGrant,
+            _origin: &'a CallOrigin,
             _cancel: &'a CancelToken,
         ) -> crate::host::BackendFuture<'a, transitus_core::logging::Secret<String>> {
             Box::pin(async { Err(crate::api::ApiError::new(ErrorKind::Unavailable, "remote")) })

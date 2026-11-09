@@ -168,7 +168,11 @@ impl Host for FakeHost {
         Box::pin(async move { Ok(names) })
     }
 
-    fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
+    fn resolve_password(
+        &self,
+        _origin: CallOrigin,
+        _id: CredentialRef,
+    ) -> HostFuture<'_, Secret<String>> {
         Box::pin(async { Ok(Secret::new(SECRET.to_owned())) })
     }
 

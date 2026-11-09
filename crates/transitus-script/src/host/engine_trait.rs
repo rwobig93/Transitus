@@ -228,6 +228,7 @@ impl<'a> RunContext<'a> {
         self.bounded(self.calls.api.resolve_secret(
             id,
             self.capabilities,
+            self.calls.origin,
             self.budget.cancel_token(),
         ))
     }

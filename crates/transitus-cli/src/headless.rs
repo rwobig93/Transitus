@@ -309,7 +309,12 @@ impl Host for HeadlessHost {
         })
     }
 
-    fn resolve_password(&self, id: CredentialRef) -> HostFuture<'_, Secret<String>> {
+    /// Never asks for an unlock, whoever the caller is: a headless run has no dialog.
+    fn resolve_password(
+        &self,
+        _origin: CallOrigin,
+        id: CredentialRef,
+    ) -> HostFuture<'_, Secret<String>> {
         let Some(vault) = self.vault.clone() else {
             return Self::failed(Self::no_gui("the vault"));
         };

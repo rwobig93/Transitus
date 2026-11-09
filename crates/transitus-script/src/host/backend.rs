@@ -50,6 +50,7 @@ pub trait ApiBackend: Send + Sync {
         &'a self,
         id: CredentialRef,
         grant: &'a dyn SecretGrant,
+        origin: &'a CallOrigin,
         cancel: &'a CancelToken,
     ) -> BackendFuture<'a, Secret<String>>;
 
@@ -110,8 +111,9 @@ impl ApiBackend for Api {
         &'a self,
         id: CredentialRef,
         grant: &'a dyn SecretGrant,
+        origin: &'a CallOrigin,
         cancel: &'a CancelToken,
     ) -> BackendFuture<'a, Secret<String>> {
-        Box::pin(Api::resolve_secret(self, id, grant, cancel))
+        Box::pin(Api::resolve_secret(self, id, grant, origin, cancel))
     }
 }

@@ -508,8 +508,13 @@ pub trait Host: Send + Sync {
     }
 
     /// The password of a vault entry. Only [`super::Api::resolve_secret`] calls this, after
-    /// the caller's [`SecretGrant`] allowed it.
-    fn resolve_password(&self, id: CredentialRef) -> HostFuture<'_, Secret<String>>;
+    /// the caller's [`SecretGrant`] allowed it. `origin` is the caller: an attended one may be
+    /// asked to unlock the source of a linked entry, an unattended one never is.
+    fn resolve_password(
+        &self,
+        origin: CallOrigin,
+        id: CredentialRef,
+    ) -> HostFuture<'_, Secret<String>>;
 
     /// The value of the script secret `name` for the run of `script`, read through the vault's
     /// own check of the secret's allowed scripts. Only [`super::Api`] calls this, once the

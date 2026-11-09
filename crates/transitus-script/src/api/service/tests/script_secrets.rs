@@ -374,7 +374,11 @@ async fn a_host_without_a_vault_is_unavailable() {
         ) -> HostFuture<'_, HashMap<CredentialRef, String>> {
             unreachable!()
         }
-        fn resolve_password(&self, _: CredentialRef) -> HostFuture<'_, Secret<String>> {
+        fn resolve_password(
+            &self,
+            _origin: CallOrigin,
+            _: CredentialRef,
+        ) -> HostFuture<'_, Secret<String>> {
             unreachable!()
         }
     }

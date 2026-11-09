@@ -223,7 +223,11 @@ impl Host for FakeGui {
         })
     }
 
-    fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
+    fn resolve_password(
+        &self,
+        _origin: CallOrigin,
+        _id: CredentialRef,
+    ) -> HostFuture<'_, Secret<String>> {
         Box::pin(async { Err(ApiError::denied("never over RPC")) })
     }
 

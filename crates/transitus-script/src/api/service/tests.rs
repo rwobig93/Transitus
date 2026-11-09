@@ -52,6 +52,7 @@ struct FakeHost {
     no_vault: bool,
     label_lookups: Mutex<Vec<Vec<String>>>,
     secret_reads: AtomicUsize,
+    secret_origins: Mutex<Vec<CallOrigin>>,
     validators: ProfileValidators,
     /// What `ui` answers; it never answers when absent.
     ui_answer: Option<UiAnswer>,
@@ -293,8 +294,13 @@ impl Host for FakeHost {
         Box::pin(async move { result })
     }
 
-    fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {
+    fn resolve_password(
+        &self,
+        origin: CallOrigin,
+        _id: CredentialRef,
+    ) -> HostFuture<'_, Secret<String>> {
         self.secret_reads.fetch_add(1, Ordering::SeqCst);
+        self.secret_origins.lock().expect("lock").push(origin);
         Box::pin(async { Ok(Secret::new("hunter2".to_owned())) })
     }
 
@@ -1431,9 +1437,10 @@ async fn the_vault_lists_ids_and_a_secret_needs_a_grant() {
     );
 
     let listed = f.call("vault.list", Value::Null).await.expect("list");
+    let origin = CallOrigin::new("script", false);
     let denied = f
         .api
-        .resolve_secret(id, &Deny, &CancelToken::new())
+        .resolve_secret(id, &Deny, &origin, &CancelToken::new())
         .await
         .expect_err("denied");
 
@@ -1442,10 +1449,14 @@ async fn the_vault_lists_ids_and_a_secret_needs_a_grant() {
     assert_eq!(f.host.secret_reads.load(Ordering::SeqCst), 0);
     let secret = f
         .api
-        .resolve_secret(id, &Allow, &CancelToken::new())
+        .resolve_secret(id, &Allow, &origin, &CancelToken::new())
         .await
         .expect("granted");
     assert_eq!(secret.expose_secret(), "hunter2");
+    let origins = f.host.secret_origins.lock().expect("lock");
+    assert_eq!(origins.len(), 1);
+    assert!(!origins[0].attended());
+    assert_eq!(origins[0].label(), "script");
 }
 
 #[tokio::test]

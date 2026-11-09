@@ -525,12 +525,13 @@ impl Api {
         &self,
         id: CredentialRef,
         grant: &dyn SecretGrant,
+        origin: &CallOrigin,
         cancel: &CancelToken,
     ) -> Result<Secret<String>, ApiError> {
         if !grant.allows(id) {
             return Err(ApiError::denied("no capability to read this vault entry"));
         }
-        live(cancel, self.host.resolve_password(id)).await
+        live(cancel, self.host.resolve_password(origin.clone(), id)).await
     }
 
     /// A `ui.*` request: validated first, answered from its defaults without a dialog when

@@ -26,6 +26,7 @@ mod builtin_scripts;
 mod exit_triggers;
 mod export;
 mod forwards;
+mod link_passwords;
 mod parameters;
 mod properties_secrets;
 mod read_text;
@@ -1564,7 +1565,10 @@ async fn the_gui_host_reads_a_vault_created_after_it_was_built() {
         host.vault_entries().await.expect("the new vault"),
         [entry.id]
     );
-    let password = host.resolve_password(entry.id).await.expect("password");
+    let password = host
+        .resolve_password(transitus_script::api::CallOrigin::anonymous(), entry.id)
+        .await
+        .expect("password");
     assert_eq!(password.expose_secret(), "s3cret");
 }
 

@@ -22,7 +22,7 @@ use transitus_core::model::{
     CredentialRef, CredentialSources, SourceConfig, SourceKind, SourceUnlock,
 };
 use transitus_core::storage::SingletonStore;
-use transitus_script::api::{CancelToken, ErrorKind, Host};
+use transitus_script::api::{CallOrigin, CancelToken, ErrorKind, Host};
 use transitus_script::host::BuiltinLibrary;
 use transitus_script::python::PythonConfig;
 use transitus_script::rpc::{AuthError, TokenStore};
@@ -277,7 +277,7 @@ impl Lab {
         let host = HeadlessHost::with_vault(vault.clone());
         let runtime = transitus_cli::runtime().expect("runtime");
         runtime
-            .block_on(host.resolve_password(self.link))
+            .block_on(host.resolve_password(CallOrigin::anonymous(), self.link))
             .map(|secret| secret.expose_secret().clone())
             .map_err(|err| (err.kind, err.message))
     }

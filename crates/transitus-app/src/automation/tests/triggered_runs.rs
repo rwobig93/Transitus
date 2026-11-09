@@ -27,6 +27,7 @@ pub(super) fn due(script: &str, kind: TriggerKind) -> DueRun {
         cause: kind,
         needs_vault: false,
         not_before: StdDuration::ZERO,
+        ac_power_only: false,
     }
 }
 

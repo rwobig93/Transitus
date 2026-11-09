@@ -10,6 +10,7 @@ use std::time::SystemTime;
 use iced::widget::{column, row, text};
 use iced::{Alignment, Element, Length};
 use transitus_core::model::{ScriptTriggers, TriggerKind, TriggerSpec};
+use transitus_core::settings::{Weekday, Weekdays};
 
 use super::properties::Message;
 use crate::automation::triggers::state::Outcome;
@@ -68,10 +69,15 @@ pub enum ScheduleEdit {
     DailyOn(usize, bool),
     DailyTime(usize, String),
     DailyCatchUp(usize, bool),
+    DailyDay(usize, Weekday),
     DailyRemove(usize),
     AddDaily,
     EveryOn(bool),
     EveryMinutes(String),
+    /// Every trigger runs only on AC power, or not.
+    AcPowerOnly(bool),
+    /// Every trigger gets this many seconds of random spread.
+    Jitter(String),
 }
 
 #[derive(Clone, Debug)]
@@ -89,6 +95,8 @@ pub struct DailyRow {
     time: String,
     catch_up: bool,
     after_secs: u32,
+    days: Weekdays,
+    saved: TriggerSpec,
 }
 
 impl DailyRow {
@@ -102,6 +110,10 @@ impl DailyRow {
 
     pub fn catch_up(&self) -> bool {
         self.catch_up
+    }
+
+    pub fn days(&self) -> Weekdays {
+        self.days
     }
 }
 
@@ -129,6 +141,11 @@ pub struct ScheduleDraft {
     fixed: Vec<FixedRow>,
     daily: Vec<DailyRow>,
     every: EveryRow,
+    /// `None` leaves the AC power choice of each saved trigger as it is.
+    ac_power_only: Option<bool>,
+    /// `None` leaves the random spread of each saved trigger as it is.
+    jitter: Option<String>,
+    saved: ScriptTriggers,
     /// The triggers as the rows first wrote them back, to tell a change from none.
     baseline: Option<ScriptTriggers>,
 }
@@ -163,6 +180,8 @@ impl ScheduleDraft {
                     time: format!("{hour:02}:{minute:02}"),
                     catch_up: spec.catch_up,
                     after_secs: spec.after_secs,
+                    days: spec.days,
+                    saved: *spec,
                 }),
                 _ => None,
             })
@@ -184,6 +203,9 @@ impl ScheduleDraft {
             fixed,
             daily,
             every,
+            ac_power_only: None,
+            jitter: None,
+            saved: saved.clone(),
             baseline: None,
         };
         draft.baseline = draft.triggers().ok();
@@ -229,6 +251,11 @@ impl ScheduleDraft {
                     row.catch_up = catch_up;
                 }
             }
+            ScheduleEdit::DailyDay(at, day) => {
+                if let Some(row) = self.daily.get_mut(at) {
+                    row.days = row.days.toggled(day).unwrap_or(row.days);
+                }
+            }
             ScheduleEdit::DailyRemove(at) => {
                 if at < self.daily.len() {
                     self.daily.remove(at);
@@ -242,11 +269,15 @@ impl ScheduleDraft {
                         time: NEW_DAILY_TIME.to_owned(),
                         catch_up: new.catch_up,
                         after_secs: new.after_secs,
+                        days: new.days,
+                        saved: new,
                     });
                 }
             }
             ScheduleEdit::EveryOn(on) => self.every.on = on,
             ScheduleEdit::EveryMinutes(minutes) => self.every.minutes = minutes,
+            ScheduleEdit::AcPowerOnly(on) => self.ac_power_only = Some(on),
+            ScheduleEdit::Jitter(secs) => self.jitter = Some(secs),
         }
     }
 
@@ -270,7 +301,11 @@ impl ScheduleDraft {
                 enabled: row.on,
                 catch_up: row.catch_up,
                 after_secs: row.after_secs,
-                ..TriggerSpec::new(TriggerKind::DailyAt { hour, minute })
+                days: row.days,
+                ..TriggerSpec {
+                    kind: TriggerKind::DailyAt { hour, minute },
+                    ..row.saved
+                }
             });
         }
         match (&self.every.saved, self.every.on) {
@@ -292,11 +327,51 @@ impl ScheduleDraft {
             }),
             (None, false) => {}
         }
+        let jitter = self.jitter_secs()?;
+        for spec in &mut specs {
+            if let Some(on) = self.ac_power_only {
+                spec.ac_power_only = on;
+            }
+            if let Some(secs) = jitter {
+                spec.jitter_secs = secs;
+            }
+        }
         let triggers = ScriptTriggers::new(specs);
         triggers
             .validate()
             .map_err(|err| strings::schedule_error(err).to_owned())?;
         Ok(triggers)
+    }
+
+    /// The random spread typed in, `None` while it is untouched.
+    fn jitter_secs(&self) -> Result<Option<u32>, String> {
+        let Some(text) = &self.jitter else {
+            return Ok(None);
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(Some(0));
+        }
+        match text.parse::<u32>() {
+            Ok(secs) if secs <= TriggerSpec::MAX_JITTER_SECS => Ok(Some(secs)),
+            _ => Err(strings::SCHEDULE_ERR_JITTER.to_owned()),
+        }
+    }
+
+    /// Whether the AC power choice shows as ticked: the typed choice, else every saved trigger has it.
+    pub fn is_ac_power_only(&self) -> bool {
+        self.ac_power_only.unwrap_or_else(|| {
+            !self.saved.specs().is_empty()
+                && self.saved.specs().iter().all(|spec| spec.ac_power_only)
+        })
+    }
+
+    /// The random spread shown: the typed text, else the largest saved one.
+    pub fn jitter_text(&self) -> String {
+        self.jitter.clone().unwrap_or_else(|| {
+            let most = self.saved.specs().iter().map(|spec| spec.jitter_secs).max();
+            most.unwrap_or(0).to_string()
+        })
     }
 
     fn every_minutes(&self) -> Result<u32, String> {
@@ -420,6 +495,16 @@ impl<'a> ScheduleView<'a> {
                 .spacing(style::SPACE_SM)
                 .align_y(Alignment::Center),
             );
+            let days = Weekday::ALL.map(|day| {
+                Element::from(
+                    key_check(daily.days().contains(day))
+                        .label(strings::weekday_short(day))
+                        .on_toggle_maybe(on.then_some(move |_| {
+                            Message::Schedule(ScheduleEdit::DailyDay(at, day))
+                        })),
+                )
+            });
+            body = body.push(iced::widget::Row::with_children(days).spacing(style::SPACE_SM));
         }
         let every = self.draft.every();
         body = body.push(
@@ -445,6 +530,26 @@ impl<'a> ScheduleView<'a> {
                 .on_press_maybe(
                     (on && self.draft.can_add_daily()).then_some(edit(ScheduleEdit::AddDaily)),
                 ),
+        );
+        body = body.push(
+            key_check(self.draft.is_ac_power_only())
+                .label(strings::SCHEDULE_AC_ONLY)
+                .on_toggle_maybe(
+                    on.then_some(|checked| Message::Schedule(ScheduleEdit::AcPowerOnly(checked))),
+                ),
+        );
+        body = body.push(
+            row![
+                text(strings::SCHEDULE_JITTER).size(style::TEXT_BASE),
+                style::text_field(strings::SCHEDULE_JITTER_HINT, &self.draft.jitter_text())
+                    .width(Length::Fixed(80.0))
+                    .on_input_maybe(
+                        on.then_some(|secs| { Message::Schedule(ScheduleEdit::Jitter(secs)) })
+                    ),
+                text(strings::SCHEDULE_JITTER_UNIT).size(style::TEXT_BASE),
+            ]
+            .spacing(style::SPACE_SM)
+            .align_y(Alignment::Center),
         );
         if let Some(error) = self.draft.error() {
             body = body.push(warning(error));
@@ -630,5 +735,50 @@ mod schedule_draft {
             written.specs()[0].kind,
             TriggerKind::DailyAt { hour: 8, minute: 0 }
         );
+    }
+
+    #[test]
+    fn weekdays_power_and_jitter_are_written_and_untouched_ones_come_back_unchanged() {
+        let odd = TriggerSpec {
+            days: Weekdays::try_from_days([Weekday::Monday, Weekday::Friday]).expect("days"),
+            jitter_secs: 45,
+            ac_power_only: true,
+            ..TriggerSpec::new(TriggerKind::DailyAt { hour: 6, minute: 0 })
+        };
+        let other = TriggerSpec {
+            jitter_secs: 10,
+            ..TriggerSpec::new(TriggerKind::EveryUnlock)
+        };
+        let saved = ScriptTriggers::new(vec![other, odd]);
+        let mut draft = ScheduleDraft::of(&saved);
+        assert!(!draft.is_dirty());
+        assert_eq!(draft.triggers().expect("valid"), saved);
+        assert!(!draft.is_ac_power_only(), "not every trigger has it");
+        assert_eq!(draft.jitter_text(), "45");
+
+        draft.apply(ScheduleEdit::DailyDay(0, Weekday::Wednesday));
+        draft.apply(ScheduleEdit::AcPowerOnly(true));
+        draft.apply(ScheduleEdit::Jitter("120".to_owned()));
+        let written = draft.triggers().expect("valid");
+        assert!(written.specs().iter().all(|s| s.ac_power_only));
+        assert!(written.specs().iter().all(|s| s.jitter_secs == 120));
+        let daily = written.specs().iter().find(|s| s.days != Weekdays::ALL);
+        assert!(daily.expect("daily").days.contains(Weekday::Wednesday));
+
+        draft.apply(ScheduleEdit::Jitter("soon".to_owned()));
+        assert_eq!(draft.error().as_deref(), Some(strings::SCHEDULE_ERR_JITTER));
+        draft.apply(ScheduleEdit::Jitter("3601".to_owned()));
+        assert!(draft.error().is_some());
+    }
+
+    #[test]
+    fn the_last_weekday_cannot_be_unticked() {
+        let mut draft = ScheduleDraft::of(&ScriptTriggers::default());
+        draft.apply(ScheduleEdit::AddDaily);
+        for day in &Weekday::ALL[1..] {
+            draft.apply(ScheduleEdit::DailyDay(0, *day));
+        }
+        draft.apply(ScheduleEdit::DailyDay(0, Weekday::Monday));
+        assert!(draft.daily()[0].days().contains(Weekday::Monday));
     }
 }

@@ -20,10 +20,12 @@ pub enum SkipReason {
     ScriptMissing,
     /// Nothing can run the script.
     EngineUnavailable,
+    /// The trigger runs only on AC power and the computer is on battery.
+    OnBattery,
 }
 
 impl SkipReason {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::PolicyOff,
         Self::PausedByUser,
         Self::VaultLockedAtRun,
@@ -31,6 +33,7 @@ impl SkipReason {
         Self::AlreadyRunning,
         Self::ScriptMissing,
         Self::EngineUnavailable,
+        Self::OnBattery,
     ];
 
     /// The name the trigger state stores; never changes once released.
@@ -43,6 +46,7 @@ impl SkipReason {
             Self::AlreadyRunning => "already_running",
             Self::ScriptMissing => "script_missing",
             Self::EngineUnavailable => "engine_unavailable",
+            Self::OnBattery => "on_battery",
         }
     }
 
@@ -75,9 +79,9 @@ impl SkipReason {
     }
 
     /// Whether a daily time is offered again on the next tick, because the run still going may
-    /// have ended by then. A pause does not retry: what came due while paused is dropped.
+    /// have ended or the computer may be back on AC power by then. A pause does not retry: what came due while paused is dropped.
     pub fn retries(self) -> bool {
-        self == Self::AlreadyRunning
+        matches!(self, Self::AlreadyRunning | Self::OnBattery)
     }
 
     /// The outcome stored for the skip.

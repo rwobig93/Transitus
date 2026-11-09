@@ -22,6 +22,13 @@ A script can have up to 8 triggers. Each kind is used once, apart from **Daily a
 
 **Also run when Transitus starts later that day** under **Daily at** runs a missed time at the next start, wake or tick of the same day. Without it a time runs only within 15 minutes after it
 
+**Daily at** runs every day unless you untick weekdays in its row. A time on a day you left out does not run, and is not made up the next day
+
+Three choices apply to every trigger of the script
+
+- **Spread starts at random by up to** adds a random wait of 0 to the number of seconds you enter (at most 3600) to each start, so several computers do not all start at the same second. It is added to the start delay of **On app start** and comes on top of the 2 second gap between runs. The default is 0, no spread
+- **Only run on AC power** skips a run while the computer runs on battery. A desktop, or a computer whose power source cannot be read, counts as on AC. A skipped **Daily at** time is tried again at the next tick while it may still run
+
 ## What an automatic run can and cannot do
 
 An automatic run is unattended: nobody is there to answer it
@@ -32,6 +39,7 @@ An automatic run is unattended: nobody is there to answer it
 - A run is bound to no tab
 - It opens no result window, whatever the script's **Open result window** choice says. Open the run from the panel's history to read it
 - A script runs one copy at a time. If it is running (by hand or by a trigger) when a trigger fires, that trigger is skipped and its day is not used up, so the next qualifying event runs it
+- With **Only run on AC power** on, a run is skipped while the computer is on battery. The skip is listed in **Schedule** and does not use up the day
 - At most 2 automatic runs go at once, started 2 seconds apart. The others wait their turn
 - Built-in scripts follow **Allow running built-in scripts** under **Settings > Automation**. With it off, their automatic runs are skipped
 - Runs you start yourself, button bar buttons and `transitus-cli` runs are not affected by triggers
@@ -82,7 +90,7 @@ An administrator can switch automatic runs off for everyone with the `ForbidScri
 | **First unlock of the day** | On the first vault unlock of a calendar day | A daily job that needs the vault, such as an inventory sync |
 | **Every unlock** | On every vault unlock, at most once a minute | Work to redo each time you come back to the vault |
 | **On vault lock** | Every time the vault locks, at most once a minute | Cleanup. Only scripts that need no vault access run, because the vault is already locked |
-| **Daily at** | At a local time `HH:MM` | A job at a set hour while Transitus is open |
+| **Daily at** | At a local time `HH:MM`, on every day or on the weekdays you pick | A job at a set hour while Transitus is open, such as a weekday report |
 | **Every** | Every 5 to 1440 minutes while Transitus is running | A poll or a refresh |
 
 ### Triggers versus cron and Task Scheduler
@@ -108,8 +116,10 @@ Transitus triggers and an operating system scheduler do different jobs. Use both
 | The run is missing from the history | The script was already running when the trigger fired, so the trigger was skipped | Wait for the run to end. The next unlock runs it |
 | The run failed at once and names a parameter | A required parameter has no default and no bound secret | Set a **Default value** or a **Vault secret** under **Behaviors** |
 | A built-in script never runs by itself | **Allow running built-in scripts** is off | Turn it on under **Settings > Automation** |
+| A trigger never runs while the laptop is unplugged | **Only run on AC power** is on and the computer is on battery | Plug in the computer, or clear the check box |
+| A daily time did not run today | Today is not one of its ticked weekdays | Tick the day in the row of the time |
 | **On vault lock** does nothing for a script | The script reads the vault, which is locked when this trigger fires | Use a script that needs no secret |
-| **Save** is off in **Properties** | A time or interval is invalid | Read the message under the rows. A time is `HH:MM` and an interval is 5 to 1440 minutes |
+| **Save** is off in **Properties** | A time or interval is invalid | Read the message under the rows. A time is `HH:MM`, an interval is 5 to 1440 minutes and the spread is 0 to 3600 seconds |
 
 ## Next steps
 

@@ -39,7 +39,7 @@ impl TriggerSummary {
     ) -> Option<String> {
         let phrases: Vec<String> = triggers
             .enabled()
-            .map(|spec| strings::trigger_phrase(&spec.kind))
+            .map(strings::trigger_spec_phrase)
             .collect();
         if phrases.is_empty() {
             return None;
@@ -97,6 +97,25 @@ mod trigger_summary {
         );
     }
 
+    #[test]
+    fn weekdays_and_the_ac_power_choice_show_in_the_summary() {
+        use transitus_core::settings::{Weekday, Weekdays};
+
+        let triggers = triggers(vec![
+            TriggerSpec {
+                days: Weekdays::try_from_days([Weekday::Monday, Weekday::Friday]).expect("days"),
+                ac_power_only: true,
+                ..TriggerSpec::new(TriggerKind::DailyAt { hour: 7, minute: 0 })
+            },
+            TriggerSpec::new(TriggerKind::EveryUnlock),
+        ]);
+        assert_eq!(
+            TriggerSummary::of(&triggers, None, None).as_deref(),
+            Some(
+                "Runs: daily 07:00 (Mon, Fri), AC power only, every unlock. Next automatic run: -"
+            )
+        );
+    }
     #[test]
     fn a_suppressed_summary_names_the_reason_and_the_policy_wins() {
         let one = triggers(vec![TriggerSpec::new(TriggerKind::OnVaultLock)]);

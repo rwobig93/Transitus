@@ -19,9 +19,11 @@ use transitus_core::model::{ScriptIdentity, ScriptSettings, SettingsStamp, Trigg
 pub mod events;
 pub mod failures;
 pub mod gate;
+pub mod jitter;
 pub mod launch;
 pub mod next;
 pub mod planner;
+pub mod power;
 pub mod queue;
 pub mod skip;
 pub mod state;

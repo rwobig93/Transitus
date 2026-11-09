@@ -9,10 +9,13 @@
 //! kind = "daily_at"
 //! time = "08:30"
 //! catch_up = false
+//! days = ["mon", "tue", "wed", "thu", "fri"]
 //!
 //! [[script.trigger]]
 //! kind = "every"
 //! minutes = 60
+//! jitter_secs = 120
+//! ac_power_only = true
 //! ```
 //!
 //! The types are pure data. A trigger that cannot be read (an unknown `kind`, a bad time) is
@@ -23,6 +26,8 @@ use std::fmt;
 use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::settings::Weekdays;
 
 /// What starts a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,11 +119,18 @@ pub struct TriggerSpec {
     pub catch_up: bool,
     /// How long after the event the run starts.
     pub after_secs: u32,
+    /// Only meaningful for `DailyAt`: the days of the week the time applies to.
+    pub days: Weekdays,
+    /// Up to this many seconds are added at random to `after_secs` for each run.
+    pub jitter_secs: u32,
+    /// The run is skipped while the computer runs on battery.
+    pub ac_power_only: bool,
 }
 
 impl TriggerSpec {
     pub const APP_START_DELAY_SECS: u32 = 15;
     pub const MAX_AFTER_SECS: u32 = 600;
+    pub const MAX_JITTER_SECS: u32 = 3600;
 
     pub fn new(kind: TriggerKind) -> Self {
         Self {
@@ -126,6 +138,9 @@ impl TriggerSpec {
             enabled: true,
             catch_up: true,
             after_secs: kind.default_after_secs(),
+            days: Weekdays::ALL,
+            jitter_secs: 0,
+            ac_power_only: false,
         }
     }
 
@@ -151,6 +166,7 @@ impl TriggerSpec {
                 Err(TriggersError::BadInterval)
             }
             _ if self.after_secs > Self::MAX_AFTER_SECS => Err(TriggersError::BadDelay),
+            _ if self.jitter_secs > Self::MAX_JITTER_SECS => Err(TriggersError::BadJitter),
             _ => Ok(()),
         }
     }
@@ -171,6 +187,20 @@ struct RawSpec {
     catch_up: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     after_secs: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    days: Option<Weekdays>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    jitter_secs: u32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    ac_power_only: bool,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn yes() -> bool {
@@ -196,6 +226,9 @@ impl From<&TriggerSpec> for RawSpec {
             catch_up: spec.catch_up,
             after_secs: (spec.after_secs != spec.kind.default_after_secs())
                 .then_some(spec.after_secs),
+            days: (!spec.days.is_all()).then_some(spec.days),
+            jitter_secs: spec.jitter_secs,
+            ac_power_only: spec.ac_power_only,
         }
     }
 }
@@ -225,6 +258,9 @@ impl TryFrom<RawSpec> for TriggerSpec {
             enabled: raw.enabled,
             catch_up: raw.catch_up,
             after_secs: raw.after_secs.unwrap_or(kind.default_after_secs()),
+            days: raw.days.unwrap_or_default(),
+            jitter_secs: raw.jitter_secs,
+            ac_power_only: raw.ac_power_only,
         })
     }
 }
@@ -255,6 +291,8 @@ pub enum TriggersError {
     BadInterval,
     #[error("a start delay is longer than 600 seconds")]
     BadDelay,
+    #[error("a start jitter is longer than 3600 seconds")]
+    BadJitter,
 }
 
 /// The triggers of one script.
@@ -339,6 +377,7 @@ impl<'de> Deserialize<'de> for ScriptTriggers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Weekday;
 
     fn spec(kind: TriggerKind) -> TriggerSpec {
         TriggerSpec::new(kind)
@@ -465,6 +504,57 @@ mod tests {
         let back: Holder = toml::from_str("[[trigger]]\nkind = \"app_start\"\n").expect("parse");
         assert_eq!(back.trigger.specs()[0].after_secs, 15);
         assert!(back.trigger.specs()[0].enabled);
+    }
+
+    #[test]
+    fn weekdays_jitter_and_power_round_trip_and_stay_out_of_old_files() {
+        let weekdays = Weekdays::try_from_days([Weekday::Monday, Weekday::Friday]).expect("days");
+        let full = TriggerSpec {
+            days: weekdays,
+            jitter_secs: 90,
+            ac_power_only: true,
+            ..spec(TriggerKind::DailyAt { hour: 7, minute: 5 })
+        };
+        let holder = Holder {
+            trigger: ScriptTriggers::new(vec![full, spec(TriggerKind::EveryUnlock)]),
+        };
+        let text = toml::to_string(&holder).expect("render");
+        assert!(text.contains("days = [\"mon\", \"fri\"]"), "{text}");
+        assert!(text.contains("jitter_secs = 90"), "{text}");
+        assert!(text.contains("ac_power_only = true"), "{text}");
+        assert_eq!(toml::from_str::<Holder>(&text).expect("parse"), holder);
+
+        let plain = toml::to_string(&Holder {
+            trigger: ScriptTriggers::new(vec![daily(8)]),
+        })
+        .expect("render");
+        assert!(
+            !plain.contains("days") && !plain.contains("jitter") && !plain.contains("ac_power"),
+            "{plain}"
+        );
+        let old: Holder =
+            toml::from_str("[[trigger]]\nkind = \"daily_at\"\ntime = \"08:00\"\n").expect("old");
+        let read = old.trigger.specs()[0];
+        assert!(read.days.is_all() && read.jitter_secs == 0 && !read.ac_power_only);
+    }
+
+    #[test]
+    fn a_trigger_without_any_day_is_dropped_and_a_long_jitter_is_refused() {
+        let none: Holder =
+            toml::from_str("[[trigger]]\nkind = \"daily_at\"\ntime = \"08:00\"\ndays = []\n")
+                .expect("parse");
+        assert!(none.trigger.is_empty());
+
+        let long = TriggerSpec {
+            jitter_secs: TriggerSpec::MAX_JITTER_SECS + 1,
+            ..spec(TriggerKind::EveryUnlock)
+        };
+        assert_eq!(check(vec![long]), Err(TriggersError::BadJitter));
+        let edge = TriggerSpec {
+            jitter_secs: TriggerSpec::MAX_JITTER_SECS,
+            ..spec(TriggerKind::EveryUnlock)
+        };
+        assert_eq!(check(vec![edge]), Ok(()));
     }
 
     #[test]

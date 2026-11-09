@@ -6094,6 +6094,7 @@ pub fn trigger_skip_reason(reason: crate::automation::triggers::SkipReason) -> &
         SkipReason::AlreadyRunning => "The script was still running",
         SkipReason::ScriptMissing => "The script file is gone",
         SkipReason::EngineUnavailable => "Scripts cannot run right now",
+        SkipReason::OnBattery => "The computer was running on battery and this trigger runs only on AC power",
     }
 }
 
@@ -6141,6 +6142,11 @@ pub const SCHEDULE_DAILY: &str = "Daily at";
 pub const SCHEDULE_TIME_HINT: &str = "HH:MM";
 pub const SCHEDULE_CATCH_UP: &str = "Also run when Transitus starts later that day";
 pub const SCHEDULE_REMOVE: &str = "Remove";
+pub const SCHEDULE_AC_ONLY: &str = "Only run on AC power";
+pub const SCHEDULE_JITTER: &str = "Spread starts at random by up to";
+pub const SCHEDULE_JITTER_HINT: &str = "Seconds";
+pub const SCHEDULE_JITTER_UNIT: &str = "seconds";
+pub const SCHEDULE_ERR_JITTER: &str = "The random spread needs a whole number of seconds, 3600 at most";
 pub const SCHEDULE_EVERY: &str = "Every";
 pub const SCHEDULE_MINUTES_HINT: &str = "Minutes";
 pub const SCHEDULE_EVERY_UNIT: &str = "minutes while Transitus is running";
@@ -6171,6 +6177,7 @@ pub fn schedule_error(error: transitus_core::model::TriggersError) -> &'static s
         TriggersError::BadTime => SCHEDULE_ERR_TIME,
         TriggersError::BadInterval => SCHEDULE_ERR_INTERVAL_LOW,
         TriggersError::BadDelay => "A start delay is longer than 10 minutes",
+        TriggersError::BadJitter => "A start jitter is longer than 60 minutes",
     }
 }
 
@@ -6199,6 +6206,20 @@ pub fn trigger_phrase(kind: &transitus_core::model::TriggerKind) -> String {
     }
 }
 
+/// A trigger in words for the tooltip: its kind, the weekdays of a daily time and an AC power
+/// requirement.
+pub fn trigger_spec_phrase(spec: &transitus_core::model::TriggerSpec) -> String {
+    use transitus_core::model::TriggerKind;
+    let mut phrase = trigger_phrase(&spec.kind);
+    if matches!(spec.kind, TriggerKind::DailyAt { .. }) && !spec.days.is_all() {
+        phrase = format!("{phrase} ({})", weekdays_text(spec.days));
+    }
+    if spec.ac_power_only {
+        phrase.push_str(", AC power only");
+    }
+    phrase
+}
+
 /// How a trigger's last run ended, in words; `None` has not reported.
 pub fn schedule_outcome(outcome: Option<&crate::automation::triggers::state::Outcome>) -> String {
     use crate::automation::triggers::SkipReason;
@@ -6224,6 +6245,7 @@ fn trigger_skip_short(reason: crate::automation::triggers::SkipReason) -> &'stat
         SkipReason::AlreadyRunning => "the script was still running",
         SkipReason::ScriptMissing => "the script file is gone",
         SkipReason::EngineUnavailable => "scripts could not run",
+        SkipReason::OnBattery => "the computer was on battery",
     }
 }
 

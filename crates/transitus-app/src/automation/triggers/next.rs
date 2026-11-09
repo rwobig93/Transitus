@@ -2,8 +2,9 @@
 
 use std::time::SystemTime;
 
-use chrono::{DateTime, Days, Duration, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Days, Duration, NaiveDate, TimeZone, Utc};
 use transitus_core::model::{TriggerKind, TriggerSpec};
+use transitus_core::settings::Weekday;
 
 use super::planner::DAILY_GRACE_MINUTES;
 
@@ -27,7 +28,7 @@ impl NextRun {
         match spec.kind {
             TriggerKind::DailyAt { hour, minute } => {
                 let today = Self::at(now, hour, minute, 0)?;
-                if !self.ran_today {
+                if !self.ran_today && spec.days.contains(Self::weekday_of(now.date_naive())) {
                     if *now < today {
                         return Some(today);
                     }
@@ -36,7 +37,12 @@ impl NextRun {
                         return Some(now.clone());
                     }
                 }
-                Self::at(now, hour, minute, 1)
+                let ahead = (1..=7).find(|&days| {
+                    now.date_naive()
+                        .checked_add_days(Days::new(days))
+                        .is_some_and(|day| spec.days.contains(Self::weekday_of(day)))
+                })?;
+                Self::at(now, hour, minute, ahead)
             }
             TriggerKind::Every { minutes } => {
                 let due = DateTime::<Utc>::from(self.since) + Duration::minutes(i64::from(minutes));
@@ -47,6 +53,11 @@ impl NextRun {
             | TriggerKind::EveryUnlock
             | TriggerKind::OnVaultLock => None,
         }
+    }
+
+    /// The day of the week of a local calendar day.
+    pub fn weekday_of(day: NaiveDate) -> Weekday {
+        Weekday::ALL[day.weekday().num_days_from_monday() as usize]
     }
 
     /// `hour:minute` on the day `days` after the day of `now`.
@@ -108,6 +119,48 @@ mod next_run {
             daily(false).of(&spec, &at(5, 12, 0)),
             Some(at(6, 8, 30)),
             "past the grace and no catch up"
+        );
+    }
+
+    #[test]
+    fn a_daily_time_with_weekdays_skips_the_days_it_does_not_run_on() {
+        use transitus_core::settings::{Weekday, Weekdays};
+
+        // 2026-03-05 is a Thursday.
+        let on = |days: &[Weekday]| TriggerSpec {
+            days: Weekdays::try_from_days(days.iter().copied()).expect("days"),
+            catch_up: false,
+            ..TriggerSpec::new(EIGHT_THIRTY)
+        };
+        let mon_fri = on(&[Weekday::Monday, Weekday::Friday]);
+        assert_eq!(
+            daily(false).of(&mon_fri, &at(5, 7, 0)),
+            Some(at(6, 8, 30)),
+            "Thursday is not a day, Friday is"
+        );
+        assert_eq!(daily(false).of(&mon_fri, &at(6, 7, 0)), Some(at(6, 8, 30)));
+        assert_eq!(
+            daily(true).of(&mon_fri, &at(6, 9, 0)),
+            Some(at(9, 8, 30)),
+            "after Friday comes Monday"
+        );
+        let weekend = on(&[Weekday::Saturday, Weekday::Sunday]);
+        let now = at(5, 12, 0);
+        assert_eq!(daily(false).of(&weekend, &now), Some(at(7, 8, 30)));
+        let thursday = on(&[Weekday::Thursday]);
+        assert_eq!(
+            daily(true).of(&thursday, &at(5, 9, 0)),
+            Some(at(12, 8, 30)),
+            "the same day next week"
+        );
+        let missed = TriggerSpec {
+            catch_up: true,
+            ..on(&[Weekday::Friday])
+        };
+        assert_eq!(
+            daily(false).of(&missed, &now),
+            Some(at(6, 8, 30)),
+            "a missed time is not made up on a day outside the set"
         );
     }
 

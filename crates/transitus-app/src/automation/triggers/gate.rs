@@ -12,6 +12,7 @@ use transitus_core::model::ScriptIdentity;
 use transitus_script::host::BuiltinRunGate;
 
 use super::planner::DueRun;
+use super::power::{PowerSource, SystemPower};
 use super::skip::SkipReason;
 
 /// What a due run may do now.
@@ -46,6 +47,8 @@ pub struct TriggerGate {
     paused: Arc<AtomicBool>,
     /// Built-in scripts may run through a gated entry point.
     builtin_runs: Arc<AtomicBool>,
+    /// Where AC-only runs learn whether the computer is on battery.
+    power: Arc<dyn PowerSource>,
 }
 
 impl TriggerGate {
@@ -58,7 +61,14 @@ impl TriggerGate {
             forbidden,
             paused,
             builtin_runs,
+            power: Arc::new(SystemPower),
         }
+    }
+
+    /// The gate reading `power` instead of the operating system's power source.
+    pub fn with_power(mut self, power: Arc<dyn PowerSource>) -> Self {
+        self.power = power;
+        self
     }
 
     /// Pauses (`true`) or resumes every trigger from the next due run on; returns whether they
@@ -90,6 +100,9 @@ impl TriggerGate {
                 ScriptPresence::Missing => SkipReason::ScriptMissing,
                 ScriptPresence::NoEngine => SkipReason::EngineUnavailable,
                 ScriptPresence::Ready if scripts.is_running(identity) => SkipReason::AlreadyRunning,
+                ScriptPresence::Ready if due.ac_power_only && !self.power.on_ac() => {
+                    SkipReason::OnBattery
+                }
                 ScriptPresence::Ready => return Admission::Start,
             }
         };
@@ -160,6 +173,7 @@ mod trigger_gate {
             cause: TriggerKind::EveryUnlock,
             needs_vault: false,
             not_before: Duration::ZERO,
+            ac_power_only: false,
         }
     }
 
@@ -205,6 +219,38 @@ mod trigger_gate {
             Admission::Start,
             "the built-in switch leaves library scripts alone"
         );
+    }
+
+    #[derive(Debug)]
+    struct FakePower(AtomicBool);
+
+    impl PowerSource for FakePower {
+        fn on_ac(&self) -> bool {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    #[test]
+    fn an_ac_only_run_is_refused_on_battery_and_other_runs_are_not() {
+        let power = Arc::new(FakePower(AtomicBool::new(false)));
+        let gate = Switches::open().gate().with_power(power.clone());
+        let scripts = Scripts::default();
+        let ac_only = DueRun {
+            ac_power_only: true,
+            ..due("ok.lua")
+        };
+
+        assert_eq!(
+            gate.admit(&ac_only, &scripts),
+            Admission::Skip(SkipReason::OnBattery)
+        );
+        assert_eq!(
+            gate.admit(&due("ok.lua"), &scripts),
+            Admission::Start,
+            "a trigger without the choice runs on battery"
+        );
+        power.0.store(true, Ordering::Relaxed);
+        assert_eq!(gate.admit(&ac_only, &scripts), Admission::Start);
     }
 
     #[test]

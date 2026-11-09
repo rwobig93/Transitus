@@ -1816,7 +1816,7 @@ mod tests {
 
         let mut ui = Ui::new(window.view());
         let mut reached = Vec::new();
-        for _ in 0..12 {
+        for _ in 0..16 {
             ui.tab();
             reached.extend(ui.focused());
         }

@@ -4,6 +4,7 @@ use transitus_core::model::{
     AskSetting, DefaultValue, ScriptEntry, ScriptIdentity, ScriptResultWindow, ScriptSecretName,
     ScriptSettings, ScriptTriggers, TriggerKind, TriggerSpec,
 };
+use transitus_core::settings::{Weekday, Weekdays};
 
 use super::*;
 use crate::scripts::{ScriptCatalog, ScriptConfigFolder, ScriptState};
@@ -307,4 +308,48 @@ fn an_unreadable_settings_file_is_not_overwritten() {
         std::fs::read_to_string(&path).expect("read"),
         "version = 1\n[[script]]\nbogus"
     );
+}
+
+#[test]
+fn weekdays_jitter_and_ac_power_survive_an_export() {
+    let weekdays = Weekdays::try_from_days([Weekday::Monday, Weekday::Thursday]).expect("days");
+    let fancy = ScriptTriggers::new(vec![
+        TriggerSpec {
+            days: weekdays,
+            jitter_secs: 90,
+            ac_power_only: true,
+            ..TriggerSpec::new(TriggerKind::DailyAt { hour: 7, minute: 5 })
+        },
+        TriggerSpec {
+            jitter_secs: 30,
+            ..TriggerSpec::new(TriggerKind::EveryUnlock)
+        },
+    ]);
+    let source = Install::new();
+    source.choose(LIBRARY, |entry| entry.triggers = fancy.clone());
+    let file = source.export_scripts(&ALL);
+
+    let mut target = Install::new();
+    target
+        .import_scripts(&file, &WITHOUT_GONE, true)
+        .expect("import");
+    assert_eq!(target.entry(LIBRARY).triggers, fancy);
+
+    let plain = Install::new();
+    plain.choose(LIBRARY, |entry| entry.triggers = triggers());
+    let bundle = Exporter::new(&plain.stores)
+        .with_script_settings(&ScriptConfigFolder::new(&plain.config(), &ALL))
+        .bundle(&Selection::default())
+        .expect("bundle");
+    let json = serde_json::to_string(&bundle.entities).expect("json");
+    assert!(
+        !json.contains("days") && !json.contains("jitter") && !json.contains("ac_power"),
+        "triggers without the new choices export as before: {json}"
+    );
+    let old: PortableScripts = serde_json::from_str(&format!(
+        r#"{{"scripts":[{{"id":"{LIBRARY}","triggers":[{{"kind":"daily_at","time":"08:00"}}]}}]}}"#
+    ))
+    .expect("an export from before the new choices");
+    let read = old.scripts[0].triggers.specs()[0];
+    assert!(read.days.is_all() && read.jitter_secs == 0 && !read.ac_power_only);
 }

@@ -104,6 +104,7 @@ mod trigger_gate_queue {
             cause: TriggerKind::EveryUnlock,
             needs_vault: false,
             not_before: after,
+            ac_power_only: false,
         }
     }
 

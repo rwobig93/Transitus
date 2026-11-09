@@ -18,6 +18,8 @@ use transitus_core::model::{
     ScriptIdentity, ScriptTriggers, TriggerKind, TriggerKindId, TriggerSpec,
 };
 
+use super::jitter::{Jitter, SeededJitter};
+use super::next::NextRun;
 use super::state::{LocalDay, Outcome, TriggerKey, TriggerRecord, TriggerStateStore};
 use crate::session_lock::VaultState;
 
@@ -67,6 +69,8 @@ pub struct DueRun {
     pub needs_vault: bool,
     /// The launcher waits this long before it starts the run.
     pub not_before: Duration,
+    /// The run is skipped while the computer is on battery.
+    pub ac_power_only: bool,
 }
 
 impl DueRun {
@@ -100,6 +104,7 @@ pub struct TriggerPlanner {
     /// before the launcher has started it.
     daily_handed_out: BTreeMap<TriggerKey, LocalDay>,
     pending: Vec<DueRun>,
+    jitter: Box<dyn Jitter>,
 }
 
 impl TriggerPlanner {
@@ -114,10 +119,17 @@ impl TriggerPlanner {
             edge_ran: BTreeMap::new(),
             daily_handed_out: BTreeMap::new(),
             pending: Vec::new(),
+            jitter: Box::new(SeededJitter::from_entropy()),
         }
     }
 
     /// Whether a script needs the vault to run (a declared secret or a bound one).
+    /// Replaces the source of the random start delays.
+    #[cfg(test)]
+    pub fn set_jitter(&mut self, jitter: impl Jitter + 'static) {
+        self.jitter = Box::new(jitter);
+    }
+
     pub fn set_needs_vault(&mut self, needs_vault: impl Fn(&ScriptIdentity) -> bool + 'static) {
         self.needs_vault = Box::new(needs_vault);
     }
@@ -210,7 +222,10 @@ impl TriggerPlanner {
             let run = DueRun {
                 needs_vault: (self.needs_vault)(&key.identity),
                 cause: spec.kind,
-                not_before: Duration::from_secs(spec.after_secs.into()),
+                not_before: Duration::from_secs(
+                    u64::from(spec.after_secs) + u64::from(self.jitter.up_to(spec.jitter_secs)),
+                ),
+                ac_power_only: spec.ac_power_only,
                 identity: key.identity,
                 trigger: key.kind,
             };
@@ -259,6 +274,12 @@ impl TriggerPlanner {
                     return false;
                 }
                 if history.record(key).is_some_and(|last| last.day == today) {
+                    return false;
+                }
+                if !spec
+                    .days
+                    .contains(NextRun::weekday_of(now.local.date_naive()))
+                {
                     return false;
                 }
                 let at = u32::from(hour) * 60 + u32::from(minute);
@@ -445,6 +466,62 @@ mod trigger_planner {
         let mut lab = Lab::new(vec![spec(kind)]);
         lab.start(kind, Some(Outcome::Skipped { reason: "x".into() }));
         assert!(lab.plan(TriggerEvent::VaultUnlocked).is_empty());
+    }
+
+    #[test]
+    fn a_daily_time_only_fires_on_its_weekdays() {
+        use transitus_core::settings::{Weekday, Weekdays};
+
+        let kind = TriggerKind::DailyAt { hour: 9, minute: 0 };
+        let friday = TriggerSpec {
+            days: Weekdays::try_from_days([Weekday::Friday]).expect("days"),
+            ..spec(kind)
+        };
+        let mut lab = Lab::new(vec![friday]);
+        assert!(
+            lab.plan(TriggerEvent::Tick).is_empty(),
+            "2026-11-05 is a Thursday"
+        );
+        lab.clock.set(2026, 11, 6, 9, 0);
+        assert_eq!(lab.plan(TriggerEvent::Tick).len(), 1, "Friday");
+    }
+
+    #[test]
+    fn jitter_is_added_to_the_delay_within_its_bound() {
+        let mut jittered = spec(TriggerKind::AppStart);
+        jittered.jitter_secs = 30;
+        let mut lab = Lab::new(vec![jittered]);
+        lab.planner.set_jitter(SeededJitter::new(11));
+        let due = lab.plan(TriggerEvent::AppStarted);
+        let delay = due[0].not_before;
+        assert!(
+            delay >= Duration::from_secs(15) && delay <= Duration::from_secs(45),
+            "{delay:?}"
+        );
+
+        let mut again = Lab::new(vec![jittered]);
+        again.planner.set_jitter(SeededJitter::new(11));
+        assert_eq!(
+            again.plan(TriggerEvent::AppStarted)[0].not_before,
+            delay,
+            "the same seed gives the same delay"
+        );
+
+        let mut none = Lab::new(vec![spec(TriggerKind::AppStart)]);
+        none.planner.set_jitter(SeededJitter::new(11));
+        assert_eq!(
+            none.plan(TriggerEvent::AppStarted)[0].not_before,
+            Duration::from_secs(15),
+            "a jitter of 0 adds nothing"
+        );
+    }
+
+    #[test]
+    fn a_due_run_carries_the_ac_power_choice() {
+        let mut on_ac = spec(TriggerKind::EveryUnlock);
+        on_ac.ac_power_only = true;
+        let mut lab = Lab::new(vec![on_ac]);
+        assert!(lab.plan(TriggerEvent::VaultUnlocked)[0].ac_power_only);
     }
 
     #[test]

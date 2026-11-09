@@ -601,6 +601,42 @@ async fn a_program_that_asks_for_the_secret_again_refuses_it_and_is_interrupted(
     assert_eq!(after.expect("the tab is free again").stdout, "again");
 }
 
+/// Right after a refusal the tab is still busy: a command started now would learn the
+/// question as its prompt. Once the shell answers the Ctrl-C with its prompt, the tab is free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_tab_stays_busy_after_a_refused_secret_until_the_prompt_returns() {
+    let transport = RecordingTransport::new();
+    let remote = transport.serve_shell();
+    let (mut ui, tab) = telnet_tab(std::slice::from_ref(&transport)).await;
+    let (origin, handle) = ui.secret_run(SECRET);
+    let mut params = command(tab, "ask-refuse");
+    params.secret_input = Some(SecretInput {
+        handle,
+        prompt: "^Password: $".into(),
+    });
+
+    let task = ui.start(params, origin);
+    // Checked in the step that refused the secret, before the Ctrl-C can have reached the
+    // remote and brought the prompt back.
+    ui.until(|ui| ui.h.sessions.recovering(tab)).await;
+    let right_after = ui.h.sessions.check_capture_free(tab);
+    ui.finish(task).await.expect_err("refused");
+    ui.until(|ui| {
+        let screen = ui.screen(tab);
+        let screen = screen.trim_end();
+        screen.ends_with('$') && screen.contains("^C")
+    })
+    .await;
+    let after = ui.run(command(tab, "echo again")).await;
+    remote.abort();
+
+    assert_eq!(
+        right_after,
+        Err(crate::session::command::CaptureRefusal::Busy)
+    );
+    assert_eq!(after.expect("the tab is free again").stdout, "again");
+}
+
 /// A remote that echoes the secret back gets `<secret>` in the output instead.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_secret_the_remote_echoes_is_hidden_in_the_output() {

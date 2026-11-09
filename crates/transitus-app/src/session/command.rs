@@ -9,7 +9,7 @@
 
 use std::fmt;
 use std::sync::{Arc, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use regex_automata::meta::Regex;
 use transitus_script::api::SecretValue;
@@ -23,6 +23,10 @@ use crate::workspace::TabId;
 
 /// Interrupts the program a refused secret leaves waiting.
 const CTRL_C: u8 = 0x03;
+
+/// How long a tab stays busy after a refused secret, waiting for its prompt to return after
+/// the Ctrl-C.
+const RECOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The exec helper of one SSH client: a tab keeps one per connection, so the helper's limit
 /// of concurrent runs holds for the tab.
@@ -77,6 +81,9 @@ pub struct CommandCapture {
     secret: Option<PendingSecret>,
     /// Set once the secret was typed: the question to watch for coming back.
     answered: Option<Answered>,
+    /// Set when the secret was refused and Ctrl-C sent: since when the tab waits for its
+    /// prompt to return. No call owns the capture then.
+    recovering: Option<Instant>,
 }
 
 /// The question of a secret that was typed, and the line breaks of output since.
@@ -115,6 +122,7 @@ impl CommandCapture {
             typed: typed.trim_end_matches(['\r', '\n']).to_owned(),
             secret,
             answered: None,
+            recovering: None,
         }
     }
 
@@ -163,6 +171,19 @@ impl CommandCapture {
             breaks: 0,
         });
         Some(secret)
+    }
+
+    /// Whether the learned prompt shows as the last line again.
+    fn prompt_back(&self) -> bool {
+        !self.prompt_row.is_empty() && self.machine.tail().trim_end() == self.prompt_row
+    }
+
+    /// Whether the capture only waits for the tab to recover and that is over: the prompt is
+    /// back or the wait ran out.
+    fn recovered(&self, now: Instant) -> bool {
+        self.recovering.is_some_and(|since| {
+            self.prompt_back() || now.saturating_duration_since(since) >= RECOVERY_TIMEOUT
+        })
     }
 
     fn retry(&mut self, secret: PendingSecret) {
@@ -223,7 +244,11 @@ impl Sessions {
         if entry.live.is_none() || !entry.connection.state().is_connected() {
             return Err(CaptureRefusal::NotConnected);
         }
-        if entry.capture.is_some() {
+        if entry
+            .capture
+            .as_ref()
+            .is_some_and(|capture| !capture.recovered(Instant::now()))
+        {
             return Err(CaptureRefusal::Busy);
         }
         Ok(())
@@ -240,6 +265,13 @@ impl Sessions {
         let entry = self.entries.get_mut(&tab).ok_or(CaptureRefusal::NoTab)?;
         if !entry.input.push(typed) {
             return Err(CaptureRefusal::InputFull);
+        }
+        if entry
+            .capture
+            .as_ref()
+            .is_some_and(|held| held.recovering.is_some() && !held.prompt_back())
+        {
+            tracing::warn!("no prompt came back after a refused secret; the tab is free again");
         }
         capture.generation = entry.generation;
         capture.transitions = entry.connection.transitions();
@@ -279,7 +311,7 @@ impl Sessions {
         };
         if capture.asked_again() {
             entry.input.push(&[CTRL_C]);
-            entry.capture = None;
+            capture.recovering = Some(now);
             return Err(CaptureEnd::SecretRefused);
         }
         if let Some(secret) = capture.answer()
@@ -300,7 +332,7 @@ impl Sessions {
             && entry
                 .capture
                 .as_ref()
-                .is_some_and(|capture| capture.id == id)
+                .is_some_and(|capture| capture.id == id && capture.recovering.is_none())
         {
             entry.capture = None;
         }
@@ -312,6 +344,17 @@ impl Sessions {
         self.entries
             .get(&tab)
             .is_some_and(|entry| entry.capture.is_some())
+    }
+
+    /// Tests: whether `tab` holds a capture waiting for its prompt after a refused secret.
+    #[cfg(test)]
+    pub fn recovering(&self, tab: TabId) -> bool {
+        self.entries.get(&tab).is_some_and(|entry| {
+            entry
+                .capture
+                .as_ref()
+                .is_some_and(|capture| capture.recovering.is_some())
+        })
     }
 }
 
@@ -413,6 +456,55 @@ mod tests {
         capture.feed(b"x\r\nsudo password: \r\nsudo password: ");
 
         assert!(!capture.asked_again());
+    }
+
+    fn refused(now: Instant) -> CommandCapture {
+        let mut capture = capture("^Password: $");
+        capture.feed(b"sudo -S -p 'sudo password: ' id -u\r\nPassword: ");
+        capture.answer().expect("asked");
+        capture.feed(b"\r\nPassword: ");
+        assert!(capture.asked_again());
+        capture.recovering = Some(now);
+        capture
+    }
+
+    #[test]
+    fn a_refused_tab_stays_busy_while_the_refused_question_shows() {
+        let now = Instant::now();
+        let capture = refused(now);
+
+        assert!(
+            !capture.prompt_back(),
+            "the learned prompt is never the question"
+        );
+        assert!(!capture.recovered(now));
+    }
+
+    #[test]
+    fn a_refused_tab_is_free_once_the_prompt_returns() {
+        let now = Instant::now();
+        let mut capture = refused(now);
+
+        capture.feed(b"^C\r\n$ ");
+
+        assert!(capture.recovered(now));
+    }
+
+    #[test]
+    fn a_refused_tab_is_free_after_the_timeout_without_a_prompt() {
+        let now = Instant::now();
+        let capture = refused(now);
+
+        assert!(!capture.recovered(now + RECOVERY_TIMEOUT - Duration::from_millis(1)));
+        assert!(capture.recovered(now + RECOVERY_TIMEOUT));
+    }
+
+    #[test]
+    fn a_capture_that_is_not_recovering_is_never_recovered() {
+        let mut capture = capture("^Password: $");
+        capture.feed(b"$ ");
+
+        assert!(!capture.recovered(Instant::now() + RECOVERY_TIMEOUT));
     }
 
     #[test]

@@ -1180,4 +1180,117 @@ mod tests {
             "pixels of the pill changed under a long notice"
         );
     }
+
+    /// The failed runs pill the status bar tests put left of the warnings pill.
+    fn failures_pill(count: usize) -> Element<'static, ()> {
+        crate::widgets::ui::Pill::new(
+            style::PillKind::Danger,
+            strings::trigger_failures_pill(count),
+        )
+        .on_press(())
+        .id("layout-test-failures")
+        .view()
+    }
+
+    /// How many pixels inside `bounds` differ between two renders of the 900 px wide probe.
+    fn differing(a: &[u8], b: &[u8], bounds: iced::Rectangle) -> usize {
+        let mut differing = 0;
+        for y in bounds.y as usize..(bounds.y + bounds.height) as usize {
+            for x in bounds.x as usize..(bounds.x + bounds.width) as usize {
+                let at = (y * 900 + x) * 4;
+                if a[at..at + 4] != b[at..at + 4] {
+                    differing += 1;
+                }
+            }
+        }
+        differing
+    }
+
+    /// Lays `bar` out in a 900 px wide strip: its pixels in `theme`, the bounds of the controls
+    /// with the ids `ids` and everything the layout reported.
+    fn drawn_status(
+        bar: StatusBar<'_, ()>,
+        theme: &Theme,
+        ids: &[&'static str],
+    ) -> (Vec<u8>, Vec<iced::Rectangle>, Placed) {
+        let mut probe = crate::panels::focus_probe::Probe::new(
+            container(status_region(bar.into())).width(900.0).into(),
+        );
+        let mut placed = Placed::default();
+        probe.operate(&mut placed);
+        let bounds = ids.iter().map(|id| bounds_of(&placed, *id)).collect();
+        (probe.pixels(theme), bounds, placed)
+    }
+
+    const BOTH_PILLS: [&str; 2] = ["layout-test-failures", "layout-test-pill"];
+
+    #[test]
+    fn a_long_notice_stays_clear_of_both_pills_in_a_dark_and_a_light_theme() {
+        let long = "Panel layout notice  |  ".to_owned() + &"notice ".repeat(80);
+        let bar = |notice: String| {
+            StatusBar::new(notice)
+                .failures(Some(failures_pill(2)))
+                .warnings(Some(pill(3)))
+        };
+        for theme in [Theme::Dark, Theme::Light] {
+            let (with_text, pills, placed) = drawn_status(bar(long.clone()), &theme, &BOTH_PILLS);
+            let (without, same, _) = drawn_status(bar(String::new()), &theme, &BOTH_PILLS);
+            assert_eq!(pills, same);
+            assert!(pills[0].x + pills[0].width <= pills[1].x, "{pills:?}");
+
+            let cell = placed
+                .containers
+                .iter()
+                .map(|(_, bounds)| *bounds)
+                .filter(|b| b.x < pills[0].x && b.height <= STATUS_BAR_HEIGHT && b.width > 100.0)
+                .min_by(|a, b| (a.x + a.width).total_cmp(&(b.x + b.width)))
+                .expect("the text cell");
+            assert!(
+                cell.x + cell.width <= pills[0].x,
+                "{theme:?}: the text cell stops before the pills: {cell:?} {pills:?}"
+            );
+            for bounds in pills {
+                assert_eq!(
+                    differing(&with_text, &without, bounds),
+                    0,
+                    "{theme:?}: the text painted over a pill at {bounds:?}"
+                );
+            }
+        }
+    }
+
+    /// The detached workspace window's bar has no notice; the long text is the session segment.
+    #[test]
+    fn a_long_session_segment_stays_clear_of_the_pills_of_a_detached_window_bar() {
+        use crate::session::connect::ConnectionState;
+        use crate::session::status_bar::{Protocol, SessionStatus};
+
+        let state = ConnectionState::Connected;
+        let long_host = "switch-".to_owned() + &"long-host-name-".repeat(30);
+        for theme in [Theme::Dark, Theme::Light] {
+            for update in [false, true] {
+                let render = |host: &str| {
+                    let status = SessionStatus::new(Protocol::Telnet, host);
+                    let segment = crate::session::status_bar::view(&status, &state, |_| ());
+                    let bar = StatusBar::new(String::new())
+                        .session(Some(segment))
+                        .failures(Some(failures_pill(2)))
+                        .warnings(Some(pill(3)))
+                        .update(update.then(update_pill));
+                    drawn_status(bar, &theme, &BOTH_PILLS)
+                };
+                let (long, pills, _) = render(&long_host);
+                let (short, same, _) = render("switch:23");
+                assert_eq!(pills, same);
+                // The rounded corners blend with what lies under the pill, so only its body is compared.
+                for bounds in pills {
+                    assert_eq!(
+                        differing(&long, &short, bounds.shrink(4.0)),
+                        0,
+                        "{theme:?} update {update}: the segment painted over a pill at {bounds:?}"
+                    );
+                }
+            }
+        }
+    }
 }

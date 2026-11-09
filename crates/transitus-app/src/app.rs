@@ -7820,6 +7820,8 @@ mod tests {
         assert!(app.session_lock.is_dialog_open());
     }
 
+    mod main_window_render;
+
     // ---- Unlock before an RDP or VNC connect ----
 
     mod unlock_before_connect {

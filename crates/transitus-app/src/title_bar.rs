@@ -505,6 +505,83 @@ fn resize_zones<'a, M: Clone + 'a>(wrap: impl Fn(Message) -> M + 'a) -> Element<
     .into()
 }
 
+/// Where the caption buttons are drawn in a window [`probe::SIZE`] large and what they look like
+/// in a software render, for tests of any window that has the frame.
+#[cfg(test)]
+pub(crate) mod probe {
+    use iced::{Color, Point, Rectangle, Size, Theme};
+
+    use super::{BUTTON_WIDTH, CONTROLS_WIDTH, bar_height, style};
+    use crate::panels::row_cues::paint::{Image, rgb8};
+    use crate::theme::Derived;
+    use crate::windows::WindowRole;
+
+    pub const SIZE: Size<u32> = Size::new(900, 700);
+    /// The least contrast a glyph needs against the button's fill to count as drawn.
+    pub const GLYPH_CONTRAST: f32 = 3.0;
+    pub const MINIMIZE: usize = 0;
+    pub const MAXIMIZE: usize = 1;
+    pub const CLOSE: usize = 2;
+
+    /// The caption buttons of a window with `role` that is `maximized` or restored.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Caption {
+        pub role: WindowRole,
+        pub maximized: bool,
+    }
+
+    impl Caption {
+        /// The button at `index` (minimize, maximize or restore, close), inside the window border.
+        pub fn button(self, index: usize) -> Rectangle {
+            let border = if self.maximized { 0.0 } else { style::BORDER };
+            Rectangle::new(
+                Point::new(
+                    SIZE.width as f32 - border - CONTROLS_WIDTH + index as f32 * BUTTON_WIDTH,
+                    border,
+                ),
+                Size::new(BUTTON_WIDTH, bar_height(self.role)),
+            )
+        }
+
+        /// The middle of the button at `index`, where a pointer hovers it.
+        pub fn centre(self, index: usize) -> Point {
+            self.button(index).center()
+        }
+
+        /// The color just inside the button's left edge at mid height, clear of its glyph and its
+        /// rounded corners.
+        pub fn fill(self, image: &Image, index: usize) -> [u8; 3] {
+            let button = self.button(index);
+            image.rgb(button.x as u32 + 3, button.center_y() as u32)
+        }
+
+        /// The highest contrast any pixel of the button's inner area has against `fill`.
+        pub fn glyph_contrast(self, image: &Image, index: usize, fill: [u8; 3]) -> f32 {
+            let color = |rgb: [u8; 3]| Color::from_rgb8(rgb[0], rgb[1], rgb[2]);
+            let button = self.button(index);
+            let (x, y) = (button.x as u32 + 4, button.y as u32 + 4);
+            let (width, height) = (button.width as u32 - 8, button.height as u32 - 8);
+            let mut best = 1.0_f32;
+            for y in y..y + height {
+                for x in x..x + width {
+                    best = best.max(color(image.rgb(x, y)).relative_contrast(color(fill)));
+                }
+            }
+            best
+        }
+    }
+
+    /// The fill a button rests on in `theme`, as the renderer paints it.
+    pub fn rest_fill(theme: &Theme) -> [u8; 3] {
+        rgb8(Derived::panel_fill(theme))
+    }
+
+    /// Whether two renderings of the same color agree within rounding.
+    pub fn same_color(a: [u8; 3], b: [u8; 3]) -> bool {
+        a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use iced::keyboard::key::Named;
@@ -1057,5 +1134,114 @@ mod tests {
             "[Close]",
             "only the bar's height"
         );
+    }
+
+    /// The window `bar` frames with loud content under the whole bar, pointer at `pointer`.
+    fn caption_pixels(
+        bar: TitleBar,
+        role: WindowRole,
+        theme: &Theme,
+        pointer: Option<Point>,
+    ) -> crate::panels::row_cues::paint::Image {
+        let loud = |_: &Theme| container::Style {
+            background: Some(iced::Color::from_rgb(1.0, 0.0, 1.0).into()),
+            ..Default::default()
+        };
+        let content = stack![
+            container(space())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(loud),
+            text("under the buttons").size(30),
+        ];
+        crate::panels::row_cues::paint::render_settled(
+            bar.frame(content.into(), bar_height(role), std::convert::identity),
+            theme,
+            probe::SIZE,
+            theme.palette().background,
+            pointer,
+        )
+    }
+
+    #[test]
+    fn the_caption_buttons_are_drawn_in_every_theme_maximized_and_restored() {
+        use probe::{Caption, GLYPH_CONTRAST, rest_fill, same_color};
+
+        for theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let (id, theme) = (&theme.id, theme.iced());
+            for role in [WindowRole::Main, WindowRole::Workspace] {
+                for maximized in [false, true] {
+                    let caption = Caption { role, maximized };
+                    let image = caption_pixels(TitleBar::new(maximized, false), role, &theme, None);
+                    for index in 0..3 {
+                        let case = format!("{id} {caption:?} button {index}");
+                        assert!(
+                            same_color(caption.fill(&image, index), rest_fill(&theme)),
+                            "{case}: rests on the bar fill, not the content under it"
+                        );
+                        let glyph = caption.glyph_contrast(&image, index, rest_fill(&theme));
+                        assert!(glyph >= GLYPH_CONTRAST, "{case}: the glyph ({glyph})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_hover_pressed_and_danger_close_fills_each_differ_from_the_rest_fill() {
+        use iced::widget::button::Status;
+        use probe::{CLOSE, Caption, MAXIMIZE, MINIMIZE, rest_fill, same_color};
+
+        use crate::panels::row_cues::paint::rgb8;
+        use crate::theme::Derived;
+
+        let solid = |style: iced::widget::button::Style| match style.background {
+            Some(iced::Background::Color(color)) => rgb8(color),
+            other => panic!("a solid fill, got {other:?}"),
+        };
+        for theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let (id, theme) = (&theme.id, theme.iced());
+            let rest = rest_fill(&theme);
+            let hover = rgb8(Derived::hover_fill(&theme));
+            let danger = solid(style::button_danger(&theme, Status::Hovered));
+
+            for button in [style::button_caption, close_style] {
+                let at_rest = solid(button(&theme, Status::Active));
+                assert!(same_color(at_rest, rest), "{id}: rests on the bar");
+            }
+            for status in [Status::Hovered, Status::Pressed] {
+                let held = solid(style::button_caption(&theme, status));
+                assert!(!same_color(held, rest), "{id}: {status:?} against rest");
+                let closing = solid(close_style(&theme, status));
+                assert!(!same_color(closing, rest), "{id}: close {status:?}");
+                assert!(!same_color(closing, held), "{id}: close is not plain hover");
+            }
+            assert!(!same_color(danger, hover), "{id}: danger against hover");
+
+            // The same, as drawn with the pointer on each button.
+            for maximized in [false, true] {
+                let caption = Caption {
+                    role: WindowRole::Main,
+                    maximized,
+                };
+                for (index, want) in [(MINIMIZE, hover), (MAXIMIZE, hover), (CLOSE, danger)] {
+                    let image = caption_pixels(
+                        TitleBar::new(maximized, false),
+                        caption.role,
+                        &theme,
+                        Some(caption.centre(index)),
+                    );
+                    let shown = caption.fill(&image, index);
+                    let case = format!("{id} maximized {maximized} button {index}");
+                    assert!(same_color(shown, want), "{case}: {shown:?} vs {want:?}");
+                    assert!(!same_color(shown, rest), "{case}: differs from rest");
+                    let other = (index + 1) % 3;
+                    assert!(
+                        same_color(caption.fill(&image, other), rest),
+                        "{case}: the other buttons stay at rest"
+                    );
+                }
+            }
+        }
     }
 }

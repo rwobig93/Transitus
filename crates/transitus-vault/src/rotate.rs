@@ -13,10 +13,11 @@
 //!    gains a `rotation` block (new DEK id, one wrap per slot) next to the current wraps.
 //!    From here [`Vault::unlock`] unwraps both DEKs; reads try both, writes use the new one.
 //! 3. Re-encrypt: one entry at a time under the vault lock, decrypt with the old DEK and
-//!    save under the new one; the entry's label and username are sealed again with it in
-//!    the same file write, so a record never has its blobs under different DEKs. An entry the
-//!    new DEK already opens is skipped, so resuming repeats no work. Script secrets follow
-//!    the entries the same way, all three blobs (name, value, allowed list) in one write.
+//!    save under the new one; the entry's label, username, tags and (for a link entry) link
+//!    are sealed again with it in the same file write, so a record never has its blobs under
+//!    different DEKs. An entry the new DEK already opens is skipped, so resuming repeats no
+//!    work. Script secrets follow the entries the same way, all three blobs (name, value,
+//!    allowed list) in one write.
 //! 4. Purge: under the vault lock, delete every file in `entries/.backups/` and
 //!    `script-secrets/.backups/` and every temp file a crashed write left in `entries/` or
 //!    `script-secrets/`. Step 3 has just backed up each old-DEK ciphertext there, and older
@@ -43,7 +44,8 @@
 //! would give, without locking them out of vaults that were never rotated. The
 //! `script_secrets` flag works the same way: it is set while any script secret exists, so a
 //! build without script secrets refuses the vault instead of rotating `entries/` alone and
-//! leaving every script secret under a DEK it then drops.
+//! leaving every script secret under a DEK it then drops. The `external_links` flag does the
+//! same for link entries, which such a build cannot read.
 //!
 //! What older copies keep: a copy of the folder taken before the commit (a backup, a sync
 //! conflict, a disk image) holds its own snapshot - its `vault.toml` plus a secret that was
@@ -231,14 +233,23 @@ impl Vault {
         if record.id() != id {
             return Err(VaultError::EntryIdMismatch);
         }
-        match self.cipher.decrypt(new, &record) {
-            Ok(_) => return Ok(()),
-            Err(VaultError::Decrypt) => {}
-            Err(err) => return Err(err),
-        }
-        let rotated = self
-            .cipher
-            .encrypt(new, &self.cipher.decrypt(keys.current(), &record)?)?;
+        let rotated = if record.is_link() {
+            match self.cipher.decrypt_link(new, &record) {
+                Ok(_) => return Ok(()),
+                Err(VaultError::Decrypt) => {}
+                Err(err) => return Err(err),
+            }
+            self.cipher
+                .encrypt_link(new, &self.cipher.decrypt_link(keys.current(), &record)?)?
+        } else {
+            match self.cipher.decrypt(new, &record) {
+                Ok(_) => return Ok(()),
+                Err(VaultError::Decrypt) => {}
+                Err(err) => return Err(err),
+            }
+            self.cipher
+                .encrypt(new, &self.cipher.decrypt(keys.current(), &record)?)?
+        };
         self.entries.save(&rotated)?;
         Ok(())
     }

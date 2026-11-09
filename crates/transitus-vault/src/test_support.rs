@@ -6,14 +6,13 @@ use transitus_core::model::CredentialRef;
 use uuid::Uuid;
 
 use crate::dek::Dek;
-use crate::entry::{EntryCipher, EntryKind, EntryRecord, VaultEntry, XChaChaEntryCipher};
+use crate::entry::{
+    EntryCipher, EntryRecord, ExternalLink, LinkEntry, VaultEntry, XChaChaEntryCipher,
+};
 use crate::error::Result;
+pub(crate) use crate::fake_source::FakeSource;
 use crate::kdf::KdfParams;
 use crate::kek::{KeyringKek, KeyringStore, MasterPasswordKek};
-use crate::source::{
-    CredentialSource, ExternalItem, ExternalKind, ExternalSecret, SourceError, SourceId,
-    SourceKind, SourceState, SourceUnlock,
-};
 
 /// Minimum Argon2id cost so tests stay fast; production params are covered by header tests.
 pub(crate) const FAST_KDF: KdfParams = KdfParams {
@@ -124,153 +123,18 @@ impl EntryCipher for CountingCipher {
     fn decrypt_tags(&self, dek: &Dek, record: &EntryRecord) -> Result<Vec<String>> {
         XChaChaEntryCipher.decrypt_tags(dek, record)
     }
-}
 
-/// Hook run inside [`FakeSource::unlock`] after the password check and before the source
-/// counts as unlocked, with no lock of the source held.
-type UnlockHook = Arc<dyn Fn() + Send + Sync>;
-
-struct FakeItem {
-    id: Uuid,
-    title: String,
-    username: Option<String>,
-    password: String,
-}
-
-#[derive(Default)]
-struct FakeState {
-    unlocked: bool,
-    items: Vec<FakeItem>,
-    unlocks: usize,
-    locks: usize,
-    during_unlock: Option<UnlockHook>,
-}
-
-/// In-memory [`CredentialSource`] unlocked by one password, holding password items.
-pub(crate) struct FakeSource {
-    id: SourceId,
-    password: String,
-    state: Mutex<FakeState>,
-}
-
-impl FakeSource {
-    pub(crate) fn new(password: &str) -> Arc<Self> {
-        Arc::new(Self {
-            id: SourceId(Uuid::new_v4()),
-            password: password.to_owned(),
-            state: Mutex::default(),
-        })
+    fn encrypt_link(&self, dek: &Dek, link: &LinkEntry) -> Result<EntryRecord> {
+        XChaChaEntryCipher.encrypt_link(dek, link)
     }
 
-    fn inner(&self) -> std::sync::MutexGuard<'_, FakeState> {
-        self.state.lock().expect("lock")
+    /// Counted like [`EntryCipher::decrypt`]: it opens the secret blob.
+    fn decrypt_link(&self, dek: &Dek, record: &EntryRecord) -> Result<LinkEntry> {
+        self.decrypted.lock().expect("lock").push(record.id());
+        XChaChaEntryCipher.decrypt_link(dek, record)
     }
 
-    /// Adds a password item; returns its id.
-    pub(crate) fn add_item(&self, title: &str, username: Option<&str>, password: &str) -> Uuid {
-        let id = Uuid::new_v4();
-        self.inner().items.push(FakeItem {
-            id,
-            title: title.to_owned(),
-            username: username.map(str::to_owned),
-            password: password.to_owned(),
-        });
-        id
-    }
-
-    pub(crate) fn is_unlocked(&self) -> bool {
-        self.inner().unlocked
-    }
-
-    /// Successful unlocks so far.
-    pub(crate) fn unlocks(&self) -> usize {
-        self.inner().unlocks
-    }
-
-    pub(crate) fn locks(&self) -> usize {
-        self.inner().locks
-    }
-
-    /// Runs `hook` inside every later unlock, e.g. to lock the vault mid-unlock.
-    pub(crate) fn during_unlock(&self, hook: impl Fn() + Send + Sync + 'static) {
-        self.inner().during_unlock = Some(Arc::new(hook));
-    }
-}
-
-impl CredentialSource for FakeSource {
-    fn id(&self) -> SourceId {
-        self.id
-    }
-
-    fn kind(&self) -> SourceKind {
-        SourceKind::KeePass
-    }
-
-    fn state(&self) -> SourceState {
-        if self.is_unlocked() {
-            SourceState::Unlocked
-        } else {
-            SourceState::Locked
-        }
-    }
-
-    fn unlock(&self, secret: SourceUnlock) -> Result<(), SourceError> {
-        let SourceUnlock::Password(password) = secret else {
-            return Err(SourceError::BadUnlock);
-        };
-        if *password.expose_secret() != self.password {
-            return Err(SourceError::BadUnlock);
-        }
-        let hook = self.inner().during_unlock.clone();
-        if let Some(hook) = hook {
-            hook();
-        }
-        let mut state = self.inner();
-        state.unlocked = true;
-        state.unlocks += 1;
-        Ok(())
-    }
-
-    fn lock(&self) {
-        let mut state = self.inner();
-        state.unlocked = false;
-        state.locks += 1;
-    }
-
-    fn fetch(&self, item: Uuid, expects: ExternalKind) -> Result<ExternalSecret, SourceError> {
-        let state = self.inner();
-        if !state.unlocked {
-            return Err(SourceError::Locked);
-        }
-        let found = state
-            .items
-            .iter()
-            .find(|candidate| candidate.id == item)
-            .ok_or(SourceError::NotFound)?;
-        match expects {
-            ExternalKind::Password => Ok(ExternalSecret {
-                username: found.username.clone().map(Secret::new),
-                kind: EntryKind::Password(Secret::new(found.password.clone())),
-            }),
-        }
-    }
-
-    fn browse(&self, query: &str, limit: usize) -> Result<Vec<ExternalItem>, SourceError> {
-        let state = self.inner();
-        if !state.unlocked {
-            return Err(SourceError::Locked);
-        }
-        let query = query.to_lowercase();
-        Ok(state
-            .items
-            .iter()
-            .filter(|item| item.title.to_lowercase().contains(&query))
-            .take(limit)
-            .map(|item| ExternalItem {
-                id: item.id,
-                title: item.title.clone(),
-                username: item.username.clone(),
-            })
-            .collect())
+    fn decrypt_external(&self, dek: &Dek, record: &EntryRecord) -> Result<Option<ExternalLink>> {
+        XChaChaEntryCipher.decrypt_external(dek, record)
     }
 }

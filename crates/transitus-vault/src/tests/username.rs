@@ -103,6 +103,7 @@ fn a_username_round_trips_and_is_stored_only_encrypted() {
             label: Some("prod".to_owned()),
             username: Some(USERNAME_SENTINEL.to_owned()),
             tags: Vec::new(),
+            source: None,
         }]
     );
     assert!(username_part(dir.path(), entry.id).is_some());
@@ -197,12 +198,14 @@ fn username_reads_the_username_without_decrypting_the_secret() {
                 label: None,
                 username: Some("alice".to_owned()),
                 tags: Vec::new(),
+                source: None,
             },
             EntrySummary {
                 id: plain.id,
                 label: None,
                 username: None,
                 tags: Vec::new(),
+                source: None,
             },
         ])
     );

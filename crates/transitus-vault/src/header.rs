@@ -35,6 +35,9 @@ pub(crate) enum Purpose {
     EntryUsername,
     /// The session tags an entry is applied by, sealed apart from its secret, label and username.
     EntryTags,
+    /// Where a link entry's secret lives (source id, item id, expected kind), sealed apart
+    /// from the entry's other blobs.
+    EntryExternal,
     /// A script secret's name, sealed apart from its value and allowed list.
     ScriptSecretName,
     /// A script secret's value.
@@ -97,6 +100,7 @@ impl Header {
             Purpose::ScriptSecretValue => 7,
             Purpose::ScriptSecretAllowed => 8,
             Purpose::EntryTags => 9,
+            Purpose::EntryExternal => 10,
         });
         out.extend_from_slice(self.subject.as_bytes());
         match &self.kdf {
@@ -138,6 +142,7 @@ impl Header {
             7 => Purpose::ScriptSecretValue,
             8 => Purpose::ScriptSecretAllowed,
             9 => Purpose::EntryTags,
+            10 => Purpose::EntryExternal,
             _ => return Err(VaultError::MalformedHeader("unknown purpose")),
         };
         let subject = Uuid::from_bytes(r.array().ok_or_else(truncated)?);
@@ -292,6 +297,7 @@ mod tests {
             Purpose::ScriptSecretValue,
             Purpose::ScriptSecretAllowed,
             Purpose::EntryTags,
+            Purpose::EntryExternal,
         ];
         let mut tags = Vec::new();
         for purpose in purposes {
@@ -301,10 +307,10 @@ mod tests {
             assert_eq!(Header::parse(&bytes).expect("parse").purpose, purpose);
             tags.push(bytes[7]);
         }
-        assert_eq!(tags, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(tags, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 
         let mut unknown = sample(None).to_bytes();
-        unknown[7] = 10;
+        unknown[7] = 11;
         assert!(matches!(
             Header::parse(&unknown),
             Err(VaultError::MalformedHeader("unknown purpose"))

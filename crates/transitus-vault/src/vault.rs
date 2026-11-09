@@ -51,9 +51,9 @@ const SCRIPT_SECRET_BACKUPS: usize = ENTRY_BACKUPS;
 /// Same wait as the store's own lock, which guards single writes only.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// `dek_id`, `rotation` and `script_secrets` are omitted while unset, so a vault that was never
-/// rotated and holds no script secret keeps the exact format older builds write (see the
-/// format note in `rotate.rs`).
+/// `dek_id`, `rotation`, `script_secrets` and `external_links` are omitted while unset, so a
+/// vault that was never rotated and holds no script secret and no link keeps the exact format
+/// older builds write (see the format note in `rotate.rs`).
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct VaultFile {
@@ -69,6 +69,10 @@ pub(crate) struct VaultFile {
     /// (`deny_unknown_fields`) rather than rotating the DEK without re-encrypting them.
     #[serde(default, skip_serializing_if = "is_false")]
     pub(crate) script_secrets: bool,
+    /// Set while any link entry exists. Builds without links reject the file
+    /// (`deny_unknown_fields`) rather than rotating the DEK past records they cannot read.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) external_links: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,7 +121,8 @@ impl Versioned for VaultFile {
 /// A credential vault directory:
 ///
 /// - `vault.toml` - vault id plus one wrapped DEK per key slot (never the DEK itself);
-/// - `entries/<id>.toml` - one encrypted entry per file, with `entries/.backups/`;
+/// - `entries/<id>.toml` - one encrypted entry per file, with `entries/.backups/`; a link
+///   entry ([`Vault::put_link`]) stores where its secret lives instead of the secret;
 /// - `script-secrets/<id>.toml` - one encrypted script secret per file (name, value and allowed
 ///   scripts), with `script-secrets/.backups/`; never listed with the entries (`script_secret.rs`).
 ///
@@ -144,7 +149,7 @@ pub struct Vault {
     pub(crate) keys: Option<DekRing>,
     /// Entry labels as of the last unlock and this process's writes; kept by [`Vault::lock`]
     /// so [`Vault::find_labels`] still answers, and never persisted.
-    labels: LabelCache,
+    pub(crate) labels: LabelCache,
     last_activity: Instant,
     /// External credential sources; locked whenever this vault locks.
     sources: SourceRegistry,
@@ -178,6 +183,7 @@ impl Vault {
                 }],
                 rotation: None,
                 script_secrets: false,
+                external_links: false,
             };
             Ok((new_file, ()))
         })?;
@@ -401,15 +407,32 @@ impl Vault {
     /// earlier value); callers should surface that to the user. An entry that does not
     /// decrypt because another process rotated the DEK since this one unlocked is
     /// [`VaultError::KeyChanged`], not [`VaultError::Decrypt`].
+    ///
+    /// Local entries only: a link entry is [`VaultError::ExternalEntry`], so a caller that has
+    /// not opted into external secrets ([`Vault::open_entry`]) can never copy one into an
+    /// export, a re-saved entry or a log.
     pub fn get_entry(&self, id: CredentialRef) -> Result<Loaded<VaultEntry>> {
         let keys = self.unlocked()?;
         let loaded = self.load_record(id)?;
+        self.decrypt_local(keys, loaded, id)
+    }
+
+    /// The local entry in `loaded`, read as [`Vault::get_entry`] documents.
+    pub(crate) fn decrypt_local(
+        &self,
+        keys: &DekRing,
+        loaded: Loaded<EntryRecord>,
+        id: CredentialRef,
+    ) -> Result<Loaded<VaultEntry>> {
         if loaded.used_backup() {
             tracing::warn!(vault_id = %self.id, "vault entry was read from a backup and may be stale");
         }
         loaded.try_map(|record| {
             if record.id() != id {
                 return Err(VaultError::EntryIdMismatch);
+            }
+            if record.is_link() {
+                return Err(VaultError::ExternalEntry(id));
             }
             match self.cipher.decrypt_with_any(&keys.read_keys(), &record) {
                 Err(VaultError::Decrypt) if self.keys_changed() => Err(VaultError::KeyChanged),
@@ -426,11 +449,21 @@ impl Vault {
     /// Encrypts `entry` under the DEK with a fresh nonce and writes it atomically. The
     /// persisted type can only hold ciphertext. The superseded version is kept as a backup
     /// (see `ENTRY_BACKUPS`). Fails with [`VaultError::KeyChanged`], writing nothing, when
-    /// another process rotated the DEK since this one unlocked.
+    /// another process rotated the DEK since this one unlocked, and with
+    /// [`VaultError::ReadOnlyEntry`] when `entry.id` is a link entry (its label, username and
+    /// tags change through [`Vault::set_details_and_tags`] and the like).
     pub fn put_entry(&mut self, entry: &VaultEntry) -> Result<()> {
         let keys = self.unlocked()?;
         let _lock = self.vault_lock()?;
         self.check_keys(&self.reload()?)?;
+        // An unreadable file is overwritten as before: saving again is how it is repaired.
+        if self
+            .entries
+            .load(entry.id)
+            .is_ok_and(|loaded| loaded.value().is_link())
+        {
+            return Err(VaultError::ReadOnlyEntry(entry.id));
+        }
         let record = self.cipher.encrypt(keys.write_key(), entry)?;
         self.entries.save(&record)?;
         self.labels
@@ -439,18 +472,27 @@ impl Vault {
     }
 
     /// Deletes the entry, every backup of it and any temp file a crashed write of it left
-    /// behind, so no ciphertext of a deleted credential stays on disk.
+    /// behind, so no ciphertext of a deleted credential stays on disk. A link entry is
+    /// deleted the same way (the source item is untouched); deleting the last one clears the
+    /// `vault.toml` links flag.
     pub fn delete_entry(&mut self, id: CredentialRef) -> Result<()> {
         self.unlocked()?;
-        // A rotation in another process must not write the entry back after this.
-        let _lock = self.vault_lock()?;
-        let file_name = format!("{}.toml", id.0);
-        // The entry file goes last: while it stays, the entry is listed and can be deleted again.
-        Self::remove_files_in(self.entries.dir(), |path| {
-            AtomicWriter::temp_target(path) == Some(file_name.as_str())
-        })?;
-        self.entries.purge(id)?;
-        self.labels.remove(id);
+        {
+            // A rotation in another process must not write the entry back after this.
+            let _lock = self.vault_lock()?;
+            let file_name = format!("{}.toml", id.0);
+            // The entry file goes last: while it stays, the entry is listed and can be deleted again.
+            Self::remove_files_in(self.entries.dir(), |path| {
+                AtomicWriter::temp_target(path) == Some(file_name.as_str())
+            })?;
+            self.entries.purge(id)?;
+            self.labels.remove(id);
+        }
+        // The entry is gone either way; a flag left set only keeps older builds out, and the
+        // next delete clears it.
+        if let Err(err) = self.clear_links_flag() {
+            tracing::warn!(vault_id = %self.id, error = %err, "external links flag could not be cleared");
+        }
         Ok(())
     }
 
@@ -536,9 +578,10 @@ impl Vault {
             .collect())
     }
 
-    /// [`Vault::list_labels`] with each entry's username too, decrypting the label and
-    /// username blobs only - no secret is decrypted. A blob that is missing or cannot be
-    /// read yields `None` for that field rather than an error.
+    /// [`Vault::list_labels`] with each entry's username, tags and link source too,
+    /// decrypting those blobs only - no secret blob is opened, a link's included. A blob that
+    /// is missing or cannot be read yields `None` (or empty) for that field rather than an
+    /// error.
     pub fn list_summaries(&self) -> Result<Vec<EntrySummary>> {
         let keys = self.unlocked()?;
         let deks = keys.read_keys();
@@ -551,6 +594,7 @@ impl Vault {
                     label: None,
                     username: None,
                     tags: Vec::new(),
+                    source: None,
                 },
                 Some(record) => EntrySummary {
                     id,
@@ -566,6 +610,12 @@ impl Vault {
                         .cipher
                         .decrypt_tags_with_any(&deks, &record)
                         .unwrap_or_default(),
+                    source: self
+                        .cipher
+                        .decrypt_external_with_any(&deks, &record)
+                        .ok()
+                        .flatten()
+                        .map(|link| link.source),
                 },
             })
             .collect())
@@ -615,7 +665,7 @@ impl Vault {
         }
     }
 
-    fn load_record(&self, id: CredentialRef) -> Result<Loaded<EntryRecord>> {
+    pub(crate) fn load_record(&self, id: CredentialRef) -> Result<Loaded<EntryRecord>> {
         match self.entries.load(id) {
             Ok(loaded) => Ok(loaded),
             Err(LoadError::NotFound(_)) => Err(VaultError::EntryNotFound(id)),
@@ -703,6 +753,7 @@ impl Vault {
         if record.id() != id {
             return Err(VaultError::EntryIdMismatch);
         }
+        // Every change keeps the secret and link blobs, so a link stays a link.
         let resealed = change(self.cipher.as_ref(), keys.current(), &record)?;
         self.entries.save(&resealed)?;
         let label = self

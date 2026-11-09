@@ -20,6 +20,7 @@ use crate::{
 
 mod find;
 mod labels;
+mod links;
 mod script_secrets;
 mod sources;
 mod tags;

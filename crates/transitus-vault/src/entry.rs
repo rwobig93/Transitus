@@ -11,6 +11,7 @@ use crate::codec::{Reader, put_prefixed};
 use crate::dek::Dek;
 use crate::error::{Result, VaultError};
 use crate::header::{Header, Purpose, Sealed};
+use crate::source::{ExternalKind, SourceId};
 
 /// A decrypted credential. Plaintext types deliberately do not implement `Serialize` (a
 /// compile-time assertion below enforces it), so no serde path can write them to disk.
@@ -81,14 +82,135 @@ impl VaultEntry {
     }
 }
 
+/// Where a link entry's secret lives: one item of one external source. Neither id is
+/// secret; the item's title, username and secret stay in the source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ExternalLink {
+    pub source: SourceId,
+    pub item: Uuid,
+    pub expects: ExternalKind,
+}
+
+impl ExternalLink {
+    /// Plaintext layout of the sealed `external` blob: format byte, source id (16 bytes),
+    /// item id (16 bytes), expected kind byte.
+    const FORMAT: u8 = 1;
+    const LEN: usize = 1 + 16 + 16 + 1;
+    const EXPECTS_PASSWORD: u8 = 1;
+
+    fn to_bytes(self) -> Zeroizing<Vec<u8>> {
+        let mut out = Zeroizing::new(Vec::with_capacity(Self::LEN));
+        out.push(Self::FORMAT);
+        out.extend_from_slice(self.source.0.as_bytes());
+        out.extend_from_slice(self.item.as_bytes());
+        out.push(match self.expects {
+            ExternalKind::Password => Self::EXPECTS_PASSWORD,
+        });
+        out
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let malformed = VaultError::MalformedEntry;
+        let mut r = Reader::new(bytes);
+        if r.u8().ok_or(malformed("truncated link"))? != Self::FORMAT {
+            return Err(malformed("unknown link format"));
+        }
+        let source = SourceId(Uuid::from_bytes(
+            r.array().ok_or(malformed("truncated link"))?,
+        ));
+        let item = Uuid::from_bytes(r.array().ok_or(malformed("truncated link"))?);
+        let expects = match r.u8().ok_or(malformed("truncated link"))? {
+            Self::EXPECTS_PASSWORD => ExternalKind::Password,
+            _ => return Err(malformed("unknown expected kind")),
+        };
+        if !r.is_empty() {
+            return Err(malformed("trailing bytes"));
+        }
+        Ok(Self {
+            source,
+            item,
+            expects,
+        })
+    }
+
+    /// Whether `kind` is what this link expects from its item.
+    pub(crate) fn accepts(self, kind: &EntryKind) -> bool {
+        match self.expects {
+            ExternalKind::Password => matches!(kind, EntryKind::Password(_)),
+        }
+    }
+}
+
+/// A vault entry whose secret is read from an external source on each use
+/// ([`crate::Vault::put_link`], [`crate::Vault::open_entry`]). Its label, username and tags are
+/// local metadata, sealed exactly like a [`VaultEntry`]'s; the vault never stores the secret.
+#[derive(Debug)]
+pub struct LinkEntry {
+    pub id: CredentialRef,
+    pub link: ExternalLink,
+    /// As [`VaultEntry::label`].
+    pub label: Option<String>,
+    /// The account name to sign in with; when `None` the source item's username is used.
+    pub username: Option<Secret<String>>,
+    /// As [`VaultEntry::tags`].
+    pub tags: Vec<String>,
+}
+
+impl LinkEntry {
+    /// A new unlabelled link without a local username or tags and with a fresh random id.
+    pub fn new(link: ExternalLink) -> Self {
+        Self {
+            id: CredentialRef::random(),
+            link,
+            label: None,
+            username: None,
+            tags: Vec::new(),
+        }
+    }
+
+    /// Sets the label, trimmed; see [`EntryLabel::parse`] for the rules.
+    pub fn with_label(mut self, label: &str) -> Result<Self> {
+        self.label = Some(EntryLabel::parse(label)?);
+        Ok(self)
+    }
+
+    /// Sets the local username, trimmed; see [`EntryUsername::parse`] for the rules.
+    pub fn with_username(mut self, username: &str) -> Result<Self> {
+        self.username = Some(Secret::new(EntryUsername::parse(username)?));
+        Ok(self)
+    }
+
+    /// Sets the tags; see [`EntryTags::parse`] for the rules.
+    pub fn with_tags<I, S>(mut self, tags: I) -> Result<Self>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.tags = EntryTags::parse(tags)?;
+        Ok(self)
+    }
+}
+
+/// Whether an entry holds its own secret or points at an external source
+/// ([`crate::Vault::entry_origin`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryOrigin {
+    Local,
+    External(ExternalLink),
+}
+
 /// What a vault listing shows for one entry: its label, username and tags, read without
-/// decrypting the secret ([`crate::Vault::list_summaries`]). `Debug` prints the id only.
+/// decrypting the secret ([`crate::Vault::list_summaries`]). `Debug` prints neither the
+/// label, the username nor the tags.
 #[derive(Clone, PartialEq, Eq)]
 pub struct EntrySummary {
     pub id: CredentialRef,
     pub label: Option<String>,
     pub username: Option<String>,
     pub tags: Vec<String>,
+    /// The source a link entry reads its secret from; `None` for an entry that holds its
+    /// own secret, and for a link whose link blob cannot be read.
+    pub source: Option<SourceId>,
 }
 
 impl std::fmt::Debug for EntrySummary {
@@ -98,6 +220,7 @@ impl std::fmt::Debug for EntrySummary {
             .field("has_label", &self.label.is_some())
             .field("has_username", &self.username.is_some())
             .field("tags", &self.tags.len())
+            .field("source", &self.source)
             .finish()
     }
 }
@@ -212,6 +335,7 @@ const _: () = {
     let _ = <VaultEntry as AmbiguousIfSerialize<_>>::some_item;
     let _ = <EntryKind as AmbiguousIfSerialize<_>>::some_item;
     let _ = <EntrySummary as AmbiguousIfSerialize<_>>::some_item;
+    let _ = <LinkEntry as AmbiguousIfSerialize<_>>::some_item;
     let _ = <Dek as AmbiguousIfSerialize<_>>::some_item;
 };
 
@@ -231,6 +355,12 @@ const _: () = {
 /// it has no tags, so older builds keep reading every untagged entry, and 2 with tags, which
 /// older builds refuse as a newer schema instead of dropping the tags. A version 1 record reads
 /// as it is.
+///
+/// `external` came with schema 3 and marks a link entry ([`LinkEntry`]): the sealed source
+/// and item ids its secret is read from. Its `sealed` blob holds only the link kind tag, so
+/// no decoder can take a link for a local secret. Records with `external` are written at 3,
+/// which older builds refuse (version check, and `deny_unknown_fields` for the field); every
+/// other record keeps the version it had before.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EntryRecord {
@@ -243,18 +373,31 @@ pub(crate) struct EntryRecord {
     username: Option<Sealed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tags: Option<Sealed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    external: Option<Sealed>,
 }
 
 impl EntryRecord {
-    const SCHEMA_VERSION: u32 = 2;
+    const SCHEMA_VERSION: u32 = 3;
 
     pub(crate) fn id(&self) -> CredentialRef {
         self.id
     }
 
+    /// Whether this is a link entry; read from the record's shape, nothing is decrypted.
+    pub(crate) fn is_link(&self) -> bool {
+        self.external.is_some()
+    }
+
     /// This record with the oldest schema version that reads it.
     fn versioned(mut self) -> Self {
-        self.schema_version = if self.tags.is_some() { 2 } else { 1 };
+        self.schema_version = if self.external.is_some() {
+            3
+        } else if self.tags.is_some() {
+            2
+        } else {
+            1
+        };
         self
     }
 
@@ -282,6 +425,11 @@ impl EntryRecord {
     pub(crate) fn username_mut(&mut self) -> Option<&mut Sealed> {
         self.username.as_mut()
     }
+
+    #[cfg(test)]
+    pub(crate) fn external_mut(&mut self) -> &mut Option<Sealed> {
+        &mut self.external
+    }
 }
 
 impl Versioned for EntryRecord {
@@ -308,9 +456,10 @@ impl StoredEntity for EntryRecord {
         CredentialRef(uuid)
     }
 
-    // Version 2 only added the optional `tags` blob; a version 1 record reads as it is.
+    // Versions 2 and 3 only added the optional `tags` and `external` blobs; older records
+    // read as they are.
     fn migrator() -> Migrator<Self> {
-        Migrator::new().register(1, Ok)
+        Migrator::new().register(1, Ok).register(2, Ok)
     }
 }
 
@@ -353,6 +502,32 @@ pub(crate) trait EntryCipher: Send + Sync {
 
     /// Decrypts only the tags blob, never the secret. Empty when the record has none.
     fn decrypt_tags(&self, dek: &Dek, record: &EntryRecord) -> Result<Vec<String>>;
+
+    /// Seals a link entry: the link kind tag as its secret, the link in its own blob.
+    fn encrypt_link(&self, dek: &Dek, link: &LinkEntry) -> Result<EntryRecord>;
+
+    /// Decrypts a whole link entry, checking that its secret blob is the link kind tag. A
+    /// label, username or tags that cannot be read do not fail it, as in
+    /// [`EntryCipher::decrypt`]; a link that cannot be read does.
+    fn decrypt_link(&self, dek: &Dek, record: &EntryRecord) -> Result<LinkEntry>;
+
+    /// Decrypts only the link blob, never the secret blob. `None` for an entry that holds
+    /// its own secret.
+    fn decrypt_external(&self, dek: &Dek, record: &EntryRecord) -> Result<Option<ExternalLink>>;
+
+    /// [`EntryCipher::decrypt_with_any`] for a link entry.
+    fn decrypt_link_with_any(&self, deks: &[&Dek], record: &EntryRecord) -> Result<LinkEntry> {
+        first_authenticating(deks, |dek| self.decrypt_link(dek, record))
+    }
+
+    /// [`EntryCipher::decrypt_with_any`] for the link blob alone.
+    fn decrypt_external_with_any(
+        &self,
+        deks: &[&Dek],
+        record: &EntryRecord,
+    ) -> Result<Option<ExternalLink>> {
+        first_authenticating(deks, |dek| self.decrypt_external(dek, record))
+    }
 
     /// [`EntryCipher::decrypt_with_any`] for the tags alone.
     fn decrypt_tags_with_any(&self, deks: &[&Dek], record: &EntryRecord) -> Result<Vec<String>> {
@@ -444,8 +619,7 @@ impl Metadata {
     fn seal(self, dek: &Dek, id: CredentialRef, text: Option<&str>) -> Result<Option<Sealed>> {
         text.map(|text| {
             let text = Zeroizing::new(self.parse(text)?);
-            let header = Header::new(self.purpose(), id.0, None)?;
-            Sealed::seal(dek.key(), &header, text.as_bytes())
+            seal_blob(self.purpose(), dek, id, text.as_bytes())
         })
         .transpose()
     }
@@ -454,18 +628,12 @@ impl Metadata {
         let Some(sealed) = sealed else {
             return Ok(None);
         };
-        let header = sealed.header()?;
-        if header.purpose != self.purpose() || header.kdf.is_some() {
-            return Err(VaultError::MalformedHeader(match self {
-                Self::Label => "not an entry label",
-                Self::Username => "not an entry username",
-                Self::Tags => "not entry tags",
-            }));
-        }
-        let plaintext = sealed.open(&header, dek.key())?;
-        if header.subject != id.0 {
-            return Err(VaultError::EntryIdMismatch);
-        }
+        let not_it = match self {
+            Self::Label => "not an entry label",
+            Self::Username => "not an entry username",
+            Self::Tags => "not entry tags",
+        };
+        let plaintext = open_blob(self.purpose(), not_it, dek, id, sealed)?;
         let text = std::str::from_utf8(&plaintext).map_err(|_| {
             VaultError::MalformedEntry(match self {
                 Self::Label => "label is not UTF-8",
@@ -475,6 +643,54 @@ impl Metadata {
         })?;
         self.parse(text).map(Some)
     }
+
+    /// Every metadata blob of `record`, each `None` (or empty) when it is missing or cannot be
+    /// read; a blob that cannot be read is logged, never fatal.
+    fn read_all(dek: &Dek, record: &EntryRecord) -> (Option<String>, Option<String>, Vec<String>) {
+        let label = Self::Label
+            .open(dek, record.id, record.label.as_ref())
+            .unwrap_or_else(|err| {
+                tracing::warn!(error = %err, "vault entry label could not be read");
+                None
+            });
+        let username = Self::Username
+            .open(dek, record.id, record.username.as_ref())
+            .unwrap_or_else(|err| {
+                tracing::warn!(error = %err, "vault entry username could not be read");
+                None
+            });
+        let tags = Self::open_tags(dek, record.id, record.tags.as_ref()).unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "vault entry tags could not be read");
+            Vec::new()
+        });
+        (label, username, tags)
+    }
+}
+
+/// Seals one blob of entry `id` under `purpose` with a fresh nonce.
+fn seal_blob(purpose: Purpose, dek: &Dek, id: CredentialRef, plaintext: &[u8]) -> Result<Sealed> {
+    let header = Header::new(purpose, id.0, None)?;
+    Sealed::seal(dek.key(), &header, plaintext)
+}
+
+/// Opens one blob of entry `id`, refusing (with `not_it`) a blob sealed for another purpose
+/// and one bound to another entry.
+fn open_blob(
+    purpose: Purpose,
+    not_it: &'static str,
+    dek: &Dek,
+    id: CredentialRef,
+    sealed: &Sealed,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let header = sealed.header()?;
+    if header.purpose != purpose || header.kdf.is_some() {
+        return Err(VaultError::MalformedHeader(not_it));
+    }
+    let plaintext = sealed.open(&header, dek.key())?;
+    if header.subject != id.0 {
+        return Err(VaultError::EntryIdMismatch);
+    }
+    Ok(plaintext)
 }
 
 pub(crate) struct XChaChaEntryCipher;
@@ -496,38 +712,99 @@ impl EntryCipher for XChaChaEntryCipher {
             label: Metadata::Label.seal(dek, entry.id, entry.label.as_deref())?,
             username: Metadata::Username.seal(dek, entry.id, username)?,
             tags: Metadata::seal_tags(dek, entry.id, &entry.tags)?,
+            external: None,
         }
         .versioned())
     }
 
+    /// A link entry is refused before its secret blob is opened.
     fn decrypt(&self, dek: &Dek, record: &EntryRecord) -> Result<VaultEntry> {
-        let header = record.sealed.header()?;
-        if header.purpose != Purpose::Entry || header.kdf.is_some() {
-            return Err(VaultError::MalformedHeader("not a vault entry"));
+        if record.is_link() {
+            return Err(VaultError::ExternalEntry(record.id));
         }
-        let plaintext = record.sealed.open(&header, dek.key())?;
-        if header.subject != record.id.0 {
-            return Err(VaultError::EntryIdMismatch);
-        }
-        let label = self.decrypt_label(dek, record).unwrap_or_else(|err| {
-            tracing::warn!(error = %err, "vault entry label could not be read");
-            None
-        });
-        let username = self.decrypt_username(dek, record).unwrap_or_else(|err| {
-            tracing::warn!(error = %err, "vault entry username could not be read");
-            None
-        });
-        let tags = self.decrypt_tags(dek, record).unwrap_or_else(|err| {
-            tracing::warn!(error = %err, "vault entry tags could not be read");
-            Vec::new()
-        });
+        let plaintext = open_blob(
+            Purpose::Entry,
+            "not a vault entry",
+            dek,
+            record.id,
+            &record.sealed,
+        )?;
+        let Payload::Local(kind) = decode(&plaintext)? else {
+            return Err(VaultError::MalformedEntry("link entry without its link"));
+        };
+        let (label, username, tags) = Metadata::read_all(dek, record);
         Ok(VaultEntry {
             id: record.id,
-            kind: decode(&plaintext)?,
+            kind,
             label,
             username: username.map(Secret::new),
             tags,
         })
+    }
+
+    fn encrypt_link(&self, dek: &Dek, link: &LinkEntry) -> Result<EntryRecord> {
+        let username = link
+            .username
+            .as_ref()
+            .map(|username| username.expose_secret().as_str());
+        Ok(EntryRecord {
+            schema_version: EntryRecord::SCHEMA_VERSION,
+            id: link.id,
+            sealed: seal_blob(Purpose::Entry, dek, link.id, &encode_external()?)?,
+            label: Metadata::Label.seal(dek, link.id, link.label.as_deref())?,
+            username: Metadata::Username.seal(dek, link.id, username)?,
+            tags: Metadata::seal_tags(dek, link.id, &link.tags)?,
+            external: Some(seal_blob(
+                Purpose::EntryExternal,
+                dek,
+                link.id,
+                &link.link.to_bytes(),
+            )?),
+        }
+        .versioned())
+    }
+
+    fn decrypt_link(&self, dek: &Dek, record: &EntryRecord) -> Result<LinkEntry> {
+        let plaintext = open_blob(
+            Purpose::Entry,
+            "not a vault entry",
+            dek,
+            record.id,
+            &record.sealed,
+        )?;
+        if !matches!(decode(&plaintext)?, Payload::External) {
+            return Err(VaultError::MalformedEntry(
+                "link entry holds a local secret",
+            ));
+        }
+        let link = self
+            .decrypt_external(dek, record)?
+            .ok_or(VaultError::MalformedEntry("not a link entry"))?;
+        let (label, username, tags) = Metadata::read_all(dek, record);
+        Ok(LinkEntry {
+            id: record.id,
+            link,
+            label,
+            username: username.map(Secret::new),
+            tags,
+        })
+    }
+
+    fn decrypt_external(&self, dek: &Dek, record: &EntryRecord) -> Result<Option<ExternalLink>> {
+        record
+            .external
+            .as_ref()
+            .map(|sealed| {
+                let plaintext = open_blob(
+                    Purpose::EntryExternal,
+                    "not an entry link",
+                    dek,
+                    record.id,
+                    sealed,
+                )?;
+                ExternalLink::from_bytes(&plaintext)
+            })
+            .transpose()
     }
 
     fn encrypt_label(
@@ -583,6 +860,22 @@ impl EntryCipher for XChaChaEntryCipher {
 const TAG_PASSWORD: u8 = 1;
 const TAG_SSH_KEY: u8 = 2;
 const TAG_KEY_FILE_REF: u8 = 3;
+/// The secret blob of a link entry: no secret, an empty required field.
+const TAG_EXTERNAL: u8 = 4;
+
+/// What a decrypted secret blob holds.
+enum Payload {
+    Local(EntryKind),
+    External,
+}
+
+/// The secret blob plaintext of a link entry: [`TAG_EXTERNAL`] and an empty field.
+fn encode_external() -> Result<Zeroizing<Vec<u8>>> {
+    let mut out = Zeroizing::new(Vec::with_capacity(1 + 4));
+    out.push(TAG_EXTERNAL);
+    put_prefixed(&mut out, &[]).ok_or(VaultError::MalformedEntry("field too long"))?;
+    Ok(out)
+}
 
 /// Plaintext layout: kind tag u8, a length-prefixed required field, and for SSH keys a
 /// presence byte plus the optional length-prefixed passphrase. The buffer is sized up front,
@@ -622,7 +915,7 @@ fn encode(kind: &EntryKind) -> Result<Zeroizing<Vec<u8>>> {
     Ok(out)
 }
 
-fn decode(bytes: &[u8]) -> Result<EntryKind> {
+fn decode(bytes: &[u8]) -> Result<Payload> {
     let truncated = || VaultError::MalformedEntry("truncated");
     let mut r = Reader::new(bytes);
     let string = |r: &mut Reader<'_>| -> Result<Secret<String>> {
@@ -631,6 +924,15 @@ fn decode(bytes: &[u8]) -> Result<EntryKind> {
         Ok(Secret::new(text.to_owned()))
     };
     let kind = match r.u8().ok_or_else(truncated)? {
+        TAG_EXTERNAL => {
+            if !r.prefixed().ok_or_else(truncated)?.is_empty() {
+                return Err(VaultError::MalformedEntry("link entry holds a payload"));
+            }
+            if !r.is_empty() {
+                return Err(VaultError::MalformedEntry("trailing bytes"));
+            }
+            return Ok(Payload::External);
+        }
         TAG_PASSWORD => EntryKind::Password(string(&mut r)?),
         TAG_SSH_KEY => {
             let private_key = Secret::new(r.prefixed().ok_or_else(truncated)?.to_vec());
@@ -650,7 +952,7 @@ fn decode(bytes: &[u8]) -> Result<EntryKind> {
     if !r.is_empty() {
         return Err(VaultError::MalformedEntry("trailing bytes"));
     }
-    Ok(kind)
+    Ok(Payload::Local(kind))
 }
 
 #[cfg(test)]
@@ -834,8 +1136,126 @@ mod tests {
             label: Some("LABEL-SENTINEL".into()),
             username: Some("USERNAME-SENTINEL".into()),
             tags: vec!["TAG-SENTINEL".into()],
+            source: Some(SourceId(Uuid::new_v4())),
         };
         assert!(!format!("{summary:?}").contains("SENTINEL"));
+        let link = LinkEntry::new(sample_link())
+            .with_username("USERNAME-SENTINEL")
+            .expect("username");
+        assert!(!format!("{link:?}").contains("SENTINEL"));
+    }
+
+    fn sample_link() -> ExternalLink {
+        ExternalLink {
+            source: SourceId(Uuid::new_v4()),
+            item: Uuid::new_v4(),
+            expects: ExternalKind::Password,
+        }
+    }
+
+    #[test]
+    fn a_link_round_trips_and_its_secret_blob_is_only_the_link_tag() {
+        let dek = Dek::generate().expect("dek");
+        let link = LinkEntry::new(sample_link())
+            .with_label("from keepass")
+            .expect("label")
+            .with_username("alice")
+            .expect("username")
+            .with_tags(["lab"])
+            .expect("tags");
+        let record = XChaChaEntryCipher.encrypt_link(&dek, &link).expect("seal");
+        assert!(record.is_link());
+        assert_eq!(record.stored_version(), 3);
+
+        let opened = XChaChaEntryCipher
+            .decrypt_link(&dek, &record)
+            .expect("open");
+        assert_eq!(opened.id, link.id);
+        assert_eq!(opened.link, link.link);
+        assert_eq!(opened.label.as_deref(), Some("from keepass"));
+        assert_eq!(
+            opened.username.as_ref().map(|u| u.expose_secret().as_str()),
+            Some("alice")
+        );
+        assert_eq!(opened.tags, ["lab"]);
+        assert_eq!(
+            XChaChaEntryCipher
+                .decrypt_external(&dek, &record)
+                .expect("link"),
+            Some(link.link)
+        );
+
+        let header = record.sealed.header().expect("header");
+        let payload = record.sealed.open(&header, dek.key()).expect("secret blob");
+        assert_eq!(payload.as_slice(), [TAG_EXTERNAL, 0, 0, 0, 0]);
+        assert!(matches!(
+            XChaChaEntryCipher.decrypt(&dek, &record),
+            Err(VaultError::ExternalEntry(id)) if id == link.id
+        ));
+    }
+
+    /// A link stripped of its `external` blob reads as a malformed entry, never as a secret.
+    #[test]
+    fn a_link_without_its_link_blob_is_never_a_secret() {
+        let dek = Dek::generate().expect("dek");
+        let mut record = XChaChaEntryCipher
+            .encrypt_link(&dek, &LinkEntry::new(sample_link()))
+            .expect("seal");
+        *record.external_mut() = None;
+
+        assert!(matches!(
+            XChaChaEntryCipher.decrypt(&dek, &record),
+            Err(VaultError::MalformedEntry(_))
+        ));
+        assert!(XChaChaEntryCipher.decrypt_link(&dek, &record).is_err());
+    }
+
+    /// The link blob opens only as its own entry's link, never as another blob.
+    #[test]
+    fn the_link_blob_cannot_be_swapped_or_moved() {
+        let dek = Dek::generate().expect("dek");
+        let link = LinkEntry::new(sample_link())
+            .with_label("named")
+            .expect("label");
+        let record = XChaChaEntryCipher.encrypt_link(&dek, &link).expect("seal");
+
+        let mut swapped = record.clone();
+        let label = swapped.label_mut().expect("label").clone();
+        *swapped.external_mut() = Some(label);
+        assert!(XChaChaEntryCipher.decrypt_external(&dek, &swapped).is_err());
+        assert!(XChaChaEntryCipher.decrypt_link(&dek, &swapped).is_err());
+
+        let other = XChaChaEntryCipher
+            .encrypt_link(&dek, &LinkEntry::new(sample_link()))
+            .expect("seal");
+        let mut moved = other.clone();
+        moved.external.clone_from(&record.external);
+        assert!(matches!(
+            XChaChaEntryCipher.decrypt_external(&dek, &moved),
+            Err(VaultError::EntryIdMismatch)
+        ));
+    }
+
+    #[test]
+    fn malformed_link_blobs_are_errors_not_panics() {
+        let link = sample_link();
+        let good = link.to_bytes();
+        assert_eq!(ExternalLink::from_bytes(&good).expect("parse"), link);
+        let mut long = good.to_vec();
+        long.push(0);
+        let mut format = good.to_vec();
+        format[0] = 2;
+        let mut kind = good.to_vec();
+        kind[ExternalLink::LEN - 1] = 9;
+        for bad in [&[][..], &good[..10], &long, &format, &kind] {
+            assert!(matches!(
+                ExternalLink::from_bytes(bad),
+                Err(VaultError::MalformedEntry(_))
+            ));
+        }
+        for bad in [&[TAG_EXTERNAL][..], &[TAG_EXTERNAL, 0, 0, 0, 1, 7]] {
+            assert!(matches!(decode(bad), Err(VaultError::MalformedEntry(_))));
+        }
     }
 
     /// The label and username blobs are sealed under different purposes, so neither opens

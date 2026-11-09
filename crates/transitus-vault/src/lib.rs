@@ -18,23 +18,30 @@
 //!   [`transitus_core::logging::Secret`] and are zeroized on drop and on [`Vault::lock`].
 //! - External sources ([`CredentialSource`]) unlock only while the vault is unlocked, and
 //!   every vault lock, including drop, locks them all.
+//! - Link entries ([`Vault::put_link`]) store where a secret lives, never the secret;
+//!   [`Vault::get_entry`] refuses them and [`Vault::open_entry`] hands back a
+//!   [`PendingFetch`] that reads the source only after the caller releases the vault.
 //!
 //! Cargo feature `test-util`: exposes `KeyringStore` and the `with_store` constructors so
-//! tests can use an in-memory keyring, and `MasterPasswordKek::for_tests` (cheap KDF costs). Enable it only under `[dev-dependencies]`; `cargo
-//! xtask lint` fails any workspace member that enables it elsewhere (root `Cargo.toml`'s
-//! `[workspace.metadata.transitus].dev-only-features`).
+//! tests can use an in-memory keyring, `MasterPasswordKek::for_tests` (cheap KDF costs) and
+//! `FakeSource` (an in-memory credential source). Enable it only under `[dev-dependencies]`;
+//! `cargo xtask lint` fails any workspace member that enables it elsewhere (root
+//! `Cargo.toml`'s `[workspace.metadata.transitus].dev-only-features`).
 
 mod aead;
 mod codec;
 mod dek;
 mod entry;
 mod error;
+#[cfg(any(test, feature = "test-util"))]
+mod fake_source;
 mod header;
 mod headless;
 mod kdf;
 mod kek;
 mod key;
 mod label_cache;
+mod link;
 mod rotate;
 mod script_secret;
 mod sealing;
@@ -48,15 +55,18 @@ mod tests;
 
 pub use dek::{Dek, WrappedDek, rewrap};
 pub use entry::{
-    EntryKind, EntryLabel, EntrySummary, EntryTags, EntryUsername, LabelMatch, LabelOutcome,
-    VaultEntry,
+    EntryKind, EntryLabel, EntryOrigin, EntrySummary, EntryTags, EntryUsername, ExternalLink,
+    LabelMatch, LabelOutcome, LinkEntry, VaultEntry,
 };
 pub use error::{Result, VaultError};
+#[cfg(any(test, feature = "test-util"))]
+pub use fake_source::FakeSource;
 pub use headless::{UNATTENDED_SERVICE, UnattendedKeyringKek};
 pub use kdf::KdfParams;
 #[cfg(any(test, feature = "test-util"))]
 pub use kek::KeyringStore;
 pub use kek::{INTERACTIVE_SERVICE, KekProvider, KeyringKek, MasterPasswordKek, OsKeyring, Slot};
+pub use link::{Opened, PendingFetch};
 pub use script_secret::{MAX_ALLOWED_SCRIPTS, MAX_SCRIPT_SECRETS};
 pub use sealing::{NONCE_LEN, SALT_LEN, SealingKey, random_nonce, random_salt};
 pub use source::{

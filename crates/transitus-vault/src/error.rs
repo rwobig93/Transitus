@@ -93,6 +93,20 @@ pub enum VaultError {
     },
     #[error("no credential source {0} is attached to this vault")]
     SourceNotAttached(SourceId),
+    /// [`Vault::get_entry`](crate::Vault::get_entry) on a link entry: its secret lives in an
+    /// external source and is read through [`Vault::open_entry`](crate::Vault::open_entry).
+    #[error("entry {0:?} reads its secret from an external credential source")]
+    ExternalEntry(CredentialRef),
+    /// A write that would replace the secret of a link entry.
+    #[error(
+        "entry {0:?} is a link to an external credential source; its secret cannot be changed here"
+    )]
+    ReadOnlyEntry(CredentialRef),
+    /// [`Vault::put_link`](crate::Vault::put_link) over an entry that holds its own secret.
+    #[error("entry {0:?} holds its own secret; delete it before linking")]
+    LocalEntry(CredentialRef),
+    #[error("external links were changed by another process at the same time; retry")]
+    LinksChanged,
     #[error("the OS random number generator failed")]
     Rng,
     #[error("key derivation failed: {0}")]

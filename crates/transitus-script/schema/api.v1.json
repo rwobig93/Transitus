@@ -4740,7 +4740,7 @@
       ]
     },
     "RdpGateway": {
-      "description": "An RD Gateway: the host and port dialed over HTTPS, and whose credential signs in to it.",
+      "description": "An RD Gateway: the host and port dialed over HTTPS, whose credential signs in to it, when\nconnections use it and the transport they speak to it.",
       "properties": {
         "credential": {
           "$ref": "#/$defs/GatewayCredential",
@@ -4761,6 +4761,10 @@
             "null"
           ]
         },
+        "transport": {
+          "$ref": "#/$defs/RdpGatewayTransport",
+          "description": "How the gateway is spoken to; absent means HTTP."
+        },
         "usage": {
           "$ref": "#/$defs/RdpGatewayUsage",
           "description": "When connections use the gateway; absent means always."
@@ -4779,6 +4783,21 @@
         },
         {
           "$ref": "#/$defs/RdpGateway"
+        }
+      ]
+    },
+    "RdpGatewayTransport": {
+      "description": "How the client speaks to its RD Gateway. Chosen per gateway, never automatically: nothing\nfalls back from one to the other.",
+      "oneOf": [
+        {
+          "const": "http",
+          "description": "The HTTP transport: a WebSocket tunnel, else the two HTTP channels. The default.",
+          "type": "string"
+        },
+        {
+          "const": "rpc_over_http",
+          "description": "RPC over HTTP (MS-RPCH), for gateways without the HTTP transport (Windows Server 2008 R2\nand older). Experimental. The gateway account signs in with a password only.",
+          "type": "string"
         }
       ]
     },

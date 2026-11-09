@@ -326,6 +326,7 @@ mod tests {
                 port,
                 credential: GatewayCredential::SameAsSession,
                 usage,
+                transport: Default::default(),
             }));
         }
         session
@@ -588,15 +589,26 @@ mod tests {
 
         assert!(changed(&stored).is_empty());
         let host = LockedSessionField::RdpGatewayHost;
-        assert_eq!(changed(&through_gateway("other.example", None, always)), [host]);
-        assert_eq!(changed(&through_gateway("gw.example", Some(8443), always)), [host]);
+        assert_eq!(
+            changed(&through_gateway("other.example", None, always)),
+            [host]
+        );
+        assert_eq!(
+            changed(&through_gateway("gw.example", Some(8443), always)),
+            [host]
+        );
         assert_eq!(
             changed(&rdp(RdpChannelSettings::default(), None)),
             [host],
             "removing the gateway changes its host"
         );
         assert!(
-            changed(&through_gateway("gw.example", None, RdpGatewayUsage::BypassLocal)).is_empty(),
+            changed(&through_gateway(
+                "gw.example",
+                None,
+                RdpGatewayUsage::BypassLocal
+            ))
+            .is_empty(),
             "the usage is not the host"
         );
         assert_eq!(

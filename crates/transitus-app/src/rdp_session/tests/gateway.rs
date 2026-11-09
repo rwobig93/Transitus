@@ -22,6 +22,7 @@ fn through_gateway(base: RdpTarget, credential: GatewayCredential) -> RdpTarget 
             endpoint: GatewayEndpoint::new("127.0.0.1", Some(1)).expect("endpoint"),
             credential,
             usage: Default::default(),
+            transport: Default::default(),
             inherited: None,
         }),
         ..base
@@ -189,6 +190,7 @@ fn saved_gateway_session(dir: &Path, credential: Option<CredentialRef>) -> Sessi
             port: Some(1),
             credential: GatewayCredential::SameAsSession,
             usage: Default::default(),
+            transport: Default::default(),
         }));
     }
     TypedStore::<Session>::open(dir, STORE_BACKUPS)
@@ -411,6 +413,15 @@ fn a_reconnect_keeps_an_unchanged_gateway_and_stops_on_any_gateway_edit() {
         matches!(asked.refresh(), Refreshed::Stop(reason) if reason == strings::RDP_RETRY_STOP_GATEWAY),
         "another way to sign in to it"
     );
+    edit(&|gateway| {
+        gateway.credential = GatewayCredential::SameAsSession;
+        gateway.transport = transitus_core::model::RdpGatewayTransport::RpcOverHttp;
+    });
+    let mut legacy = hook(&mut rdp);
+    assert!(
+        matches!(legacy.refresh(), Refreshed::Stop(reason) if reason == strings::RDP_RETRY_STOP_GATEWAY),
+        "another transport"
+    );
 }
 
 #[test]
@@ -505,6 +516,7 @@ async fn the_gateway_dialer_reaches_the_gateway_and_never_the_server() {
             endpoint: GatewayEndpoint::new("127.0.0.1", Some(gateway_port)).expect("endpoint"),
             credential: GatewayCredential::SameAsSession,
             usage: Default::default(),
+            transport: Default::default(),
             inherited: None,
         }),
         ..target(RdpSecurity::Nla)
@@ -568,5 +580,96 @@ fn a_required_gateway_refuses_a_session_without_one_and_forces_every_connection_
     assert_eq!(
         forced.gateway.map(|route| route.usage),
         Some(RdpGatewayUsage::Always)
+    );
+}
+
+#[test]
+fn rpc_over_http_reaches_the_target_and_still_refuses_a_jump_host_or_proxy() {
+    use transitus_core::model::RdpGatewayTransport;
+
+    let gateway = RdpGateway {
+        host: "gw.example.com".into(),
+        port: None,
+        credential: GatewayCredential::SameAsSession,
+        usage: Default::default(),
+        transport: RdpGatewayTransport::RpcOverHttp,
+    };
+    let server = ("win.example", 3389);
+    let target =
+        GatewayTarget::resolve(&gateway, false, &ProxyMode::System, server).expect("connectable");
+    assert_eq!(target.transport, RdpGatewayTransport::RpcOverHttp);
+    assert!(!target.same_as(&GatewayTarget {
+        transport: RdpGatewayTransport::Http,
+        ..target.clone()
+    }));
+
+    assert_eq!(
+        GatewayTarget::resolve(&gateway, true, &ProxyMode::System, server),
+        Err(strings::RDP_GATEWAY_WITH_HOP.to_owned()),
+        "its own jump host or proxy"
+    );
+    let custom = ProxyMode::Custom(ProxyConfig {
+        kind: ProxyKind::Http,
+        host: "proxy.example".into(),
+        port: 3128,
+        credential: None,
+        username: None,
+        socks_version: Default::default(),
+    });
+    assert_eq!(
+        GatewayTarget::resolve(&gateway, false, &custom, server),
+        Err(strings::RDP_GATEWAY_WITH_HOP.to_owned()),
+        "the app-wide proxy"
+    );
+}
+
+/// A saved session behind an RPC over HTTP gateway that signs in with its own credential, and
+/// at the server's screen with the card of a redirected reader.
+fn saved_rpch_card_session(dir: &Path, credential: GatewayCredential) -> Session {
+    use transitus_core::model::{RdpGatewayTransport, RdpShare, RdpSmartCardShare};
+
+    let mut session = saved_gateway_session(dir, None);
+    if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+        config.channels.smartcard = Some(RdpShare::On(RdpSmartCardShare {
+            reader: "Reader 0".into(),
+            sign_in_without_nla: true,
+        }));
+        if let Some(RdpGatewayChoice::Via(gateway)) = &mut config.gateway {
+            gateway.transport = RdpGatewayTransport::RpcOverHttp;
+            gateway.credential = credential;
+        }
+    }
+    TypedStore::<Session>::open(dir, STORE_BACKUPS)
+        .expect("store")
+        .save(&session)
+        .expect("save");
+    session
+}
+
+#[test]
+fn a_smart_card_sign_in_through_rpc_over_http_as_the_session_is_refused_at_connect() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
+    let mut windows = windows();
+
+    let session = saved_rpch_card_session(dir.path(), GatewayCredential::SameAsSession);
+    let target = resolve(&session, &ProxyMode::System, false)
+        .expect("an RDP session")
+        .expect("connectable");
+    let _ = rdp.ask_account(Ok(target), None, false);
+    assert!(rdp.has_prompt(), "a notice");
+    assert!(rdp.prompts.account_request().is_none(), "no account dialog");
+    let _ = rdp.update(Message::Prompt(prompt::Message::Dismiss), &mut windows);
+    assert!(!rdp.has_prompt());
+
+    let asked = saved_rpch_card_session(dir.path(), GatewayCredential::Ask);
+    let target = resolve(&asked, &ProxyMode::System, false)
+        .expect("an RDP session")
+        .expect("connectable");
+    let _ = rdp.ask_account(Ok(target), None, false);
+    assert!(
+        gateway_ask(&rdp).is_some(),
+        "an asked gateway account connects with the card"
     );
 }

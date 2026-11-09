@@ -2406,6 +2406,7 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
             "Choose the vault entry that signs in to the gateway"
         }
         ErrorKind::RdpGatewayWithJump => RDP_GATEWAY_WITH_HOP,
+        ErrorKind::RdpGatewayRpchSmartCard => RDP_GATEWAY_RPCH_SMART_CARD,
         ErrorKind::RdpDrive(problem) => problem.message(),
         ErrorKind::RdpMonitors(error) => {
             use transitus_core::model::RdpMonitorChoiceError as Error;
@@ -2553,6 +2554,15 @@ pub const EDITOR_RDP_GATEWAY_USAGE: &str = "Use the gateway";
 pub const EDITOR_RDP_GATEWAY_USAGE_ALWAYS: &str = "Always";
 pub const EDITOR_RDP_GATEWAY_USAGE_WHEN_DIRECT_FAILS: &str = "Only when a direct connection fails";
 pub const EDITOR_RDP_GATEWAY_USAGE_BYPASS_LOCAL: &str = "Not for local addresses";
+pub const EDITOR_RDP_GATEWAY_TRANSPORT: &str = "Gateway transport";
+pub const EDITOR_RDP_GATEWAY_TRANSPORT_HTTP: &str = "HTTP";
+pub const EDITOR_RDP_GATEWAY_TRANSPORT_RPC: &str = "RPC over HTTP (experimental, legacy gateways)";
+
+/// A session that signs in with its smart card and lets "Same as the session" sign in to an RPC
+/// over HTTP gateway: the editor and the connect say the same.
+pub const RDP_GATEWAY_RPCH_SMART_CARD: &str = "RPC over HTTP cannot sign in to the RD Gateway \
+     with a smart card: set the gateway sign-in to Ask at connect or a vault entry, or use the \
+     HTTP transport";
 
 /// The refusal of a session without an RD Gateway when the policy requires one.
 pub const RDP_GATEWAY_REQUIRED: &str = "This session has no RD Gateway, but the administrator policy requires RDP sessions to connect through one";

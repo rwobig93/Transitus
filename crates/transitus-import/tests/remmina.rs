@@ -705,7 +705,7 @@ fn the_session_credentials_flag_wins_over_separate_gateway_keys() {
 #[test]
 fn gateway_settings_transitus_cannot_express_are_reported_by_key_name() {
     let bundle = parse(&rdp_profile(
-        "gateway_server=gw.test\ngateway_usage=1\ngwtransp=rpc\ngatewayaccesstoken=secret-token-value",
+        "gateway_server=gw.test\ngateway_usage=1\ngwtransp=arm\ngatewayaccesstoken=secret-token-value",
     ))
     .expect("parse");
 
@@ -719,6 +719,7 @@ fn gateway_settings_transitus_cannot_express_are_reported_by_key_name() {
     for supported in [
         "gwtransp=http",
         "gwtransp=auto",
+        "gwtransp=rpc",
         "gateway_usage=0",
         "gateway_usage=1",
         "websockets=1",
@@ -1488,5 +1489,32 @@ fn gateway_usage_maps_to_when_direct_fails_and_defaults_to_always() {
     ] {
         let bundle = parse(&rdp_profile(lines)).expect("parse");
         assert_eq!(gateway_of(&bundle).usage, usage, "{lines}");
+    }
+}
+
+#[test]
+fn gwtransp_rpc_maps_to_rpc_over_http_and_http_or_auto_to_http() {
+    use transitus_core::model::RdpGatewayTransport;
+    for (lines, transport) in [
+        ("gateway_server=gw.test", RdpGatewayTransport::Http),
+        (
+            "gateway_server=gw.test\ngwtransp=http",
+            RdpGatewayTransport::Http,
+        ),
+        (
+            "gateway_server=gw.test\ngwtransp=auto",
+            RdpGatewayTransport::Http,
+        ),
+        (
+            "gateway_server=gw.test\ngwtransp=rpc",
+            RdpGatewayTransport::RpcOverHttp,
+        ),
+        (
+            "gateway_server=gw.test\ngwtransp=arm",
+            RdpGatewayTransport::Http,
+        ),
+    ] {
+        let bundle = parse(&rdp_profile(lines)).expect("parse");
+        assert_eq!(gateway_of(&bundle).transport, transport, "{lines}");
     }
 }

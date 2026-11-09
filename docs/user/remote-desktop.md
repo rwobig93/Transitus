@@ -75,7 +75,7 @@ A session inherits each of these from its [protocol profile](profiles.md#protoco
 | Play remote audio | Off | Plays the remote computer's sound on this computer's default output device. Formats: PCM, ADPCM and G.711 (no Opus or AAC). An administrator can turn it off for every session |
 | Remote action bar | On | The key buttons on an edge of the desktop, see [above](#send-ctrlaltdel-and-other-keys-windows-keeps) |
 | Remote action bar position | Left | Which edge of the desktop the bar sits on: Left, Top, Right or Bottom. Inherited from the RDP profile until you set it |
-| RD Gateway | None | Connect through an RD Gateway: **Custom** takes the gateway host, its port (443 by default) and **Ask at connect**, a vault entry or the session's own credential as the gateway sign-in. The gateway and a jump host or proxy cannot be combined |
+| RD Gateway | None | Connect through an RD Gateway: **Custom** takes the gateway host, its port (443 by default), **Ask at connect**, a vault entry or the session's own credential as the gateway sign-in, when to use the gateway and its transport (HTTP, or RPC over HTTP for legacy gateways). The gateway and a jump host or proxy cannot be combined |
 
 The desktop resolution follows the size of the tab or window, not which tab has focus: switching tabs or tiles does not resize it, and the status bar is always one line high, so a remote desktop is never resized by it. A tab opened behind another connects when you first show it, so it starts at the right size. A session whose vault credential has a username and a password connects straight away, also on a manual reconnect, with no connect dialog (the certificate question still appears for a server you have not trusted yet). It uses the display choice saved with the session, so the monitor picker is not offered. Otherwise the connect dialog opens: its user name starts with the username of the credential while the vault is unlocked, else the name you typed for the session earlier in this run, else empty. The dialog appears when the session has no vault credential, the credential has no username, the vault is locked or the credential is not a password. The name you type is used for that connect and remembered for this run of Transitus only, never saved to the credential; the password comes from the session's vault credential or from the dialog
 
@@ -148,7 +148,7 @@ An RDP session with a [jump host or proxy](sessions.md#jump-hosts-and-proxies), 
 
 ### RD Gateway
 
-An RD Gateway (Remote Desktop Gateway) lets you reach RDP servers inside a network from outside it, over HTTPS to the gateway. Set it in the session's **RD Gateway** row, or let the session inherit it from its [RDP profile](profiles.md#protocol-profiles): the gateway host, its port (443 unless you change it) and who signs in to the gateway
+An RD Gateway (Remote Desktop Gateway) lets you reach RDP servers inside a network from outside it, over HTTPS to the gateway. Set it in the session's **RD Gateway** row, or let the session inherit it from its [RDP profile](profiles.md#protocol-profiles): the gateway host, its port (443 unless you change it), who signs in to the gateway, when it is used and its transport
 
 | Gateway sign-in | What it uses |
 | --- | --- |
@@ -164,6 +164,13 @@ An RD Gateway (Remote Desktop Gateway) lets you reach RDP servers inside a netwo
 | Only when a direct connection fails | Each connection attempt first dials the server directly for at most half the attempt timeout, then goes through the gateway once. The connect attempts and timeout of the session still apply |
 | Not for local addresses | Servers at a local address are dialed directly, all others go through the gateway |
 
+**Gateway transport** sets how Transitus speaks to the gateway. It is never chosen for you, and a failed connection never switches to the other one:
+
+| Gateway transport | When to use it |
+| --- | --- |
+| HTTP | A WebSocket tunnel, else the two HTTP channels. Every gateway from Windows Server 2012 on offers it. The default |
+| RPC over HTTP (experimental, legacy gateways) | For a gateway without the HTTP transport (Windows Server 2008 R2 and older, or one where it is turned off). The gateway account signs in to the HTTP channels as with HTTP and also signs the RPC calls inside them with NTLM. It cannot sign in with a smart card: a session that signs in at the server's screen with its card and leaves the gateway sign-in at the session's own credential is not saved or connected, so choose **Ask at connect** or a vault entry for the gateway |
+
 A local address is an IP address in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 (shared address space, used by overlay networks), 169.254.0.0/16 or 127.0.0.0/8, an IPv6 address in fc00::/7, fe80::/10 or ::1, or a name without a dot. Names are judged as typed and never looked up for this. A server redirect is routed again by its new host
 
 The connect dialog shows the gateway fields below the server's account when it needs them. A gateway account typed there is used for that connection and its automatic reconnects only, and the gateway user name is remembered for this run of Transitus. The status bar shows the route as **via RD Gateway gateway:443 -> server:3389**
@@ -171,7 +178,7 @@ The connect dialog shows the gateway fields below the server's account when it n
 - **Certificates**: the gateway's certificate is checked against your operating system's trust store, then against the gateway certificates you chose to trust before (`rdp/gateway-certificates` in the data folder, kept apart from the servers'), before any password goes to the gateway. An untrusted one opens the **Unknown RD Gateway certificate** question, with the same buttons and keys as the [server question](#server-certificates); a changed one shows both fingerprints. After the gateway, the RDP server's own certificate is checked as usual and may ask its own question
 - **Sign-in**: Transitus signs in to the gateway with Negotiate (Kerberos when it finds a domain controller through DNS or the `SSPI_KDC_URL` environment variable, else NTLM), NTLM or Basic, whichever the gateway offers. With Basic the password is sent inside the TLS connection whose certificate was checked. A refused gateway sign-in is never retried on its own, see [When the connection fails](#when-the-connection-fails)
 - **What the gateway may turn off**: an administrator can make the gateway turn off device redirection. When it turns off the clipboard or drives, the clipboard and the shared folder stay off for that session and the warnings pill says so. Smart card redirection is not affected
-- **Reconnects and redirects**: automatic reconnects and [server redirects](#server-redirection) go through the same gateway with the same account. When you change the gateway, its port or who signs in to it while the tab is disconnected, the tab stops reconnecting and offers **Reconnect**
+- **Reconnects and redirects**: automatic reconnects and [server redirects](#server-redirection) go through the same gateway with the same account and transport. When you change the gateway, its port, who signs in to it or its transport while the tab is disconnected, the tab stops reconnecting and offers **Reconnect**
 - **Administrator policy**: `rdp_gateway_required` refuses a session without a gateway and uses the gateway for every connection whatever **Use the gateway** says; `rdp_gateway_host_locked` keeps the gateway host and port as stored. See the [policy reference](../admin/policy-reference.md)
 - **No jump host or proxy**: the gateway is connected to directly. A session with a gateway and its own jump host or proxy, and every gateway session while an app-wide custom proxy is set or the [system proxy](settings.md#proxy) applies to the gateway's host, does not connect and says "An RD Gateway cannot be combined with a jump host or proxy". It never connects around them. When the gateway is reachable without the system proxy, add its host to `NO_PROXY` or the Windows proxy exceptions. With a use other than **Always**, the server's host must be reachable without the proxy too, because the direct attempt does not go through it
 
@@ -183,7 +190,7 @@ A server behind a Remote Desktop Connection Broker can answer the connection by 
 
 - Only the clipboard, one shared folder, one smart card reader and security keys can be configured for redirection
 - An [RD Gateway](#rd-gateway) cannot be combined with a jump host, a proxy or an app-wide custom proxy
-- RD Gateways that offer only RPC over HTTP (Windows Server 2008 R2 and older) are not supported; the gateway must offer its HTTP transport (WebSocket or the two HTTP channels)
+- RPC over HTTP for legacy RD Gateways is experimental and not tested against a live gateway in CI; it is never chosen automatically
 - Smart card and pluggable (PAA) sign-in to an RD Gateway are not supported
 - A consent message the gateway sends is accepted without being shown, and the gateway's idle timeout is left to the gateway
 - Kerberos during NLA needs a domain controller (KDC) that Transitus can reach directly; a KDC proxy (HTTPS) is not supported

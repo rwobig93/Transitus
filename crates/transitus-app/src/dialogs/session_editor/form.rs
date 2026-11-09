@@ -142,6 +142,7 @@ pub enum FieldId {
     RdpGatewayPort,
     RdpGatewaySignIn,
     RdpGatewayUsage,
+    RdpGatewayTransport,
     RdpGatewayVault,
     // FTP tab
     FtpSecurity,
@@ -204,6 +205,7 @@ impl FieldId {
             | Self::RdpGatewayPort
             | Self::RdpGatewaySignIn
             | Self::RdpGatewayUsage
+            | Self::RdpGatewayTransport
             | Self::RdpGatewayVault => Self::RdpGateway,
             other => other,
         }
@@ -411,6 +413,8 @@ pub enum ErrorKind {
     RdpGatewayCredentialMissing,
     /// A custom gateway on a session that itself connects through a jump host or proxy.
     RdpGatewayWithJump,
+    /// RPC over HTTP with "Same as the session" on a session that signs in with its smart card.
+    RdpGatewayRpchSmartCard,
     RdpDrive(DriveProblem),
     RdpMonitors(transitus_core::model::RdpMonitorChoiceError),
     Forward(RowError),

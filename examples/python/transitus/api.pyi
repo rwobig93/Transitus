@@ -1530,7 +1530,7 @@ class RdpDriveShare(TypedDict):
 RdpDriveShareChoice: TypeAlias = Literal["off"] | RdpDriveShare
 
 class RdpGateway(TypedDict):
-	"""An RD Gateway: the host and port dialed over HTTPS, and whose credential signs in to it."""
+	"""An RD Gateway: the host and port dialed over HTTPS, whose credential signs in to it, when connections use it and the transport they speak to it."""
 
 	credential: NotRequired[GatewayCredential]
 	"""Whose credential signs in to the gateway; absent means the session's own."""
@@ -1538,10 +1538,15 @@ class RdpGateway(TypedDict):
 	"""A host name, an IPv4 address or a bracketed IPv6 address, without scheme, path or port."""
 	port: NotRequired[int | None]
 	"""The port dialed; absent means 443."""
+	transport: NotRequired[RdpGatewayTransport]
+	"""How the gateway is spoken to; absent means HTTP."""
 	usage: NotRequired[RdpGatewayUsage]
 	"""When connections use the gateway; absent means always."""
 
 RdpGatewayChoice: TypeAlias = Literal["none"] | RdpGateway
+
+# How the client speaks to its RD Gateway. Chosen per gateway, never automatically: nothing falls back from one to the other.
+RdpGatewayTransport: TypeAlias = Literal["http", "rpc_over_http"]
 
 # When a session goes through its RD Gateway.
 RdpGatewayUsage: TypeAlias = Literal["always", "when_direct_fails", "bypass_local"]

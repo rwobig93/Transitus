@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
     ClipboardSharing, CredentialRef, GatewayCredential, ProtocolConfig, RDP_GATEWAY_PORT,
-    RdpChannelSettings, RdpDisplayOverrides, RdpGateway, RdpGatewayChoice, RdpGatewayUsage,
-    RdpSecurity, RdpSessionConfig, SshAuthMethod, SshSessionConfig, TransferMode,
+    RdpChannelSettings, RdpDisplayOverrides, RdpGateway, RdpGatewayChoice, RdpGatewayTransport,
+    RdpGatewayUsage, RdpSecurity, RdpSessionConfig, SshAuthMethod, SshSessionConfig, TransferMode,
     VncDisplayOverrides, VncDisplaySettings, VncSessionConfig,
 };
 use transitus_vault::{EntryKind, EntryLabel, EntryUsername, VaultEntry};
@@ -309,23 +309,27 @@ impl<'a> ProfileMapper<'a> {
             Some(usage) if usage.trim() != "0" => RdpGatewayUsage::WhenDirectFails,
             _ => RdpGatewayUsage::Always,
         };
+        // `rpc` is RPC over HTTP. `auto` (HTTP, then RPC) becomes HTTP: Transitus never falls
+        // back from one transport to the other. `arm` (Azure Virtual Desktop) has no equivalent.
+        let gwtransp = file.take("gwtransp");
+        let (transport, unknown_transport) = match gwtransp.as_deref().map(str::trim) {
+            None | Some("http" | "auto") => (RdpGatewayTransport::Http, false),
+            Some("rpc") => (RdpGatewayTransport::RpcOverHttp, false),
+            Some(_) => (RdpGatewayTransport::Http, true),
+        };
         let gateway = RdpGateway {
             host,
             port: Some(port),
             credential,
             usage,
+            transport,
         };
         gateway
             .validate()
             .map_err(|_| Stop::Skip("gateway_server"))?;
-        // The gateway is reached over HTTP or WebSocket.
-        let transport = file.take("gwtransp");
         let token = file.take("gatewayaccesstoken");
         for (name, unsupported) in [
-            (
-                "gwtransp",
-                transport.is_some_and(|mode| !matches!(mode.trim(), "http" | "auto")),
-            ),
+            ("gwtransp", unknown_transport),
             ("gatewayaccesstoken", token.is_some()),
         ] {
             if unsupported {

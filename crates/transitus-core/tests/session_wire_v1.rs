@@ -1783,3 +1783,60 @@ logging = "inherit"
         assert!(toml::from_str::<Session>(&bad).is_err());
     }
 }
+
+mod gateway_transport {
+    use transitus_core::model::{ProtocolConfig, RdpGatewayChoice, RdpGatewayTransport, Session};
+
+    use super::store_read;
+    use super::store_text;
+
+    fn rdp_text(gateway: &str) -> String {
+        format!(
+            r#"id = "11111111-0000-4000-8000-0000000000ac"
+name = "legacy"
+tags = []
+schema_version = 2
+
+[protocol]
+protocol = "Rdp"
+host = "desk.example"
+{gateway}
+
+[terminal]
+logging = "inherit"
+"#
+        )
+    }
+
+    fn transport_of(session: &Session) -> RdpGatewayTransport {
+        let ProtocolConfig::Rdp(rdp) = &session.protocol else {
+            panic!("an RDP session");
+        };
+        match rdp.gateway.as_ref().expect("a gateway") {
+            RdpGatewayChoice::Via(gateway) => gateway.transport,
+            RdpGatewayChoice::None => panic!("a gateway table"),
+        }
+    }
+
+    #[test]
+    fn a_gateway_stored_before_the_transport_existed_reads_as_http_and_saves_without_the_key() {
+        let text = rdp_text("[protocol.gateway]\nhost = \"gw.example\"\nusage = \"bypass_local\"");
+        let session: Session = store_read(&text);
+        assert_eq!(transport_of(&session), RdpGatewayTransport::Http);
+        let saved = store_text(&session);
+        assert!(!saved.contains("transport"), "{saved}");
+        assert!(saved.contains("usage = \"bypass_local\""), "{saved}");
+    }
+
+    #[test]
+    fn rpc_over_http_round_trips_and_an_unknown_transport_is_refused() {
+        let text =
+            rdp_text("[protocol.gateway]\nhost = \"gw.example\"\ntransport = \"rpc_over_http\"");
+        let session: Session = store_read(&text);
+        assert_eq!(transport_of(&session), RdpGatewayTransport::RpcOverHttp);
+        assert!(store_text(&session).contains("transport = \"rpc_over_http\""));
+
+        let bad = rdp_text("[protocol.gateway]\nhost = \"gw.example\"\ntransport = \"auto\"");
+        assert!(toml::from_str::<Session>(&bad).is_err());
+    }
+}

@@ -834,6 +834,7 @@ mod tests {
                 port: Some(8443),
                 credential: GatewayCredential::Ask,
                 usage: Default::default(),
+                transport: Default::default(),
             }),
         }
     }

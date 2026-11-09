@@ -260,8 +260,17 @@ fn a_gateway_failure_comes_out_of_the_dialer_error_as_it_was_sorted() {
 /// A gateway dialer whose tunnels are recorded (gateway, server and whether the gateway
 /// certificate would pass) instead of opened.
 fn recording(trust: Arc<CertificateTrust>, seen: Arc<Mutex<Vec<String>>>) -> Dialer {
+    recording_over(RdpGatewayTransport::Http, trust, seen)
+}
+
+fn recording_over(
+    transport: RdpGatewayTransport,
+    trust: Arc<CertificateTrust>,
+    seen: Arc<Mutex<Vec<String>>>,
+) -> Dialer {
     GatewayDialer {
         gateway: gateway(),
+        transport,
         credentials: Arc::new(GatewayCredentials::new(
             "alice",
             Secret::new("pw".to_owned()),
@@ -271,8 +280,8 @@ fn recording(trust: Arc<CertificateTrust>, seen: Arc<Mutex<Vec<String>>>) -> Dia
         open: Box::new(move |tunnel| {
             let trusted = tunnel.check.check(GATEWAY_CERT, "UnknownIssuer");
             seen.lock().expect("seen").push(format!(
-                "{} -> {}:{} trusted={trusted}",
-                tunnel.gateway, tunnel.server_host, tunnel.server_port
+                "{} -> {}:{} over {:?} trusted={trusted}",
+                tunnel.gateway, tunnel.server_host, tunnel.server_port, tunnel.transport
             ));
             Box::pin(async { Err(io::Error::other("recorded")) })
         }),
@@ -295,9 +304,89 @@ async fn a_redirect_keeps_the_gateway_and_tunnels_to_the_new_server() {
     assert_eq!(
         *seen.lock().expect("seen"),
         [
-            "gw.example:443 -> win1:3389 trusted=false",
-            "gw.example:443 -> win2:3390 trusted=false"
+            "gw.example:443 -> win1:3389 over Http trusted=false",
+            "gw.example:443 -> win2:3390 over Http trusted=false"
         ]
+    );
+}
+
+#[tokio::test]
+async fn rpc_over_http_is_kept_for_every_dial_and_redirect() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let dialer = recording_over(
+        RdpGatewayTransport::RpcOverHttp,
+        trust(Some(GATEWAY_CERT)),
+        seen.clone(),
+    );
+
+    let _ = dialer.dial().await;
+    let _ = dialer
+        .redirected("win2", 3390)
+        .expect("routed")
+        .dial()
+        .await;
+
+    assert_eq!(
+        *seen.lock().expect("seen"),
+        [
+            "gw.example:443 -> win1:3389 over RpcOverHttp trusted=true",
+            "gw.example:443 -> win2:3390 over RpcOverHttp trusted=true"
+        ]
+    );
+}
+
+#[test]
+fn rpc_over_http_redirection_flags_limit_like_the_http_bit_field() {
+    let flags = |change: fn(&mut GwRpchRedirectionFlags)| {
+        let mut flags = GwRpchRedirectionFlags::default();
+        change(&mut flags);
+        GatewayLimits::from_rpch_flags(flags)
+    };
+    let all_off = GatewayLimits {
+        clipboard_off: true,
+        drive_off: true,
+        webauthn_off: true,
+    };
+    assert_eq!(flags(|_| {}), GatewayLimits::default());
+    assert_eq!(
+        flags(|f| f.clipboard_disabled = true),
+        GatewayLimits {
+            clipboard_off: true,
+            ..GatewayLimits::default()
+        }
+    );
+    assert_eq!(
+        flags(|f| f.drive_disabled = true),
+        GatewayLimits {
+            drive_off: true,
+            ..GatewayLimits::default()
+        }
+    );
+    // Printers, ports and Plug and Play devices are never redirected.
+    assert_eq!(
+        flags(|f| {
+            f.printer_disabled = true;
+            f.port_disabled = true;
+            f.pnp_disabled = true;
+        }),
+        GatewayLimits::default()
+    );
+    assert_eq!(flags(|f| f.disable_all = true), all_off);
+    assert_eq!(
+        flags(|f| {
+            f.enable_all = true;
+            f.drive_disabled = true;
+        }),
+        GatewayLimits::default(),
+        "enable all overrides the single flags"
+    );
+    assert_eq!(
+        flags(|f| {
+            f.enable_all = true;
+            f.disable_all = true;
+        }),
+        all_off,
+        "a contradiction fails closed"
     );
 }
 
@@ -342,4 +431,55 @@ fn the_process_provider_makes_default_rustls_configs_buildable() {
         "gw.example:443",
         Some(Arc::new(|_: &[u8], _: &str, _: &str| false)),
     );
+}
+
+#[tokio::test]
+async fn a_future_on_its_own_thread_returns_its_value_and_its_spawned_tasks_run_here() {
+    let value = on_own_thread("test-own-thread", || async {
+        // Spawned onto the caller's runtime, which keeps driving it after the thread ends.
+        let (sent, received) = oneshot::channel();
+        tokio::spawn(async move { sent.send(7).expect("send") });
+        received.await.expect("received") + 1
+    })
+    .await
+    .expect("the thread starts");
+
+    assert_eq!(value, Some(8));
+}
+
+#[tokio::test]
+async fn a_panic_on_its_own_thread_is_none_and_never_reaches_the_caller() {
+    let value = on_own_thread("test-own-thread", || async {
+        panic!("a malformed gateway packet");
+    })
+    .await
+    .expect("the thread starts");
+
+    assert_eq!(value, None::<()>);
+}
+
+#[tokio::test]
+async fn dropping_the_wait_ends_the_future_on_its_own_thread() {
+    struct Dropped(std::sync::mpsc::Sender<()>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    let (dropped, ended) = std::sync::mpsc::channel();
+    let waiting = on_own_thread("test-own-thread", move || async move {
+        let _guard = Dropped(dropped);
+        std::future::pending::<()>().await;
+    });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), waiting)
+            .await
+            .is_err(),
+        "it never ends on its own"
+    );
+
+    ended
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the future was dropped on its thread");
 }

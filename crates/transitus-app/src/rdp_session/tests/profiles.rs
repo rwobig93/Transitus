@@ -116,6 +116,7 @@ fn via(host: &str, credential: GatewayCredential) -> RdpGatewayChoice {
         port: None,
         credential,
         usage: Default::default(),
+        transport: Default::default(),
     })
 }
 
@@ -997,6 +998,7 @@ fn a_gateway_that_may_be_bypassed_is_refused_where_the_server_would_be_proxied()
                 port: None,
                 credential: GatewayCredential::SameAsSession,
                 usage,
+                transport: Default::default(),
             }));
         });
         desk.save(&session);

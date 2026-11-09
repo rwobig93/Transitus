@@ -7,14 +7,17 @@
 //! dials through a [`GatewayLeg`]: the gateway's own certificate trust and the gateway account
 //! resolved at connect (the session's account, a vault entry, or typed in the account dialog),
 //! kept for its automatic reconnects and server redirections. The gateway account's password
-//! stays in a [`Secret`] and every copy is wiped when dropped.
+//! stays in a [`Secret`] and every copy is wiped when dropped. RPC over HTTP signs in to the
+//! gateway with a password only, so a session that would sign in to it with its smart card
+//! ([`GatewayTarget::refuses_card_sign_in`]) is refused with
+//! [`strings::RDP_GATEWAY_RPCH_SMART_CARD`].
 
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
 use transitus_core::logging::Secret;
-use transitus_core::model::{GatewayCredential, RdpGateway, RdpGatewayUsage};
+use transitus_core::model::{GatewayCredential, RdpGateway, RdpGatewayTransport, RdpGatewayUsage};
 use transitus_core::settings::ProxyMode;
 use transitus_rdp::{CertificateTrust, Dialer, GatewayCredentials, GatewayDialer, GatewayEndpoint};
 
@@ -30,6 +33,8 @@ pub struct GatewayTarget {
     pub credential: GatewayCredential,
     /// When connections use the gateway.
     pub usage: RdpGatewayUsage,
+    /// How the gateway is spoken to.
+    pub transport: RdpGatewayTransport,
     /// The credential a protocol profile gave that signs in to the gateway (the session's
     /// inherited one for "Same as the session"); the gateway certificate question names it.
     pub inherited: Option<InheritedUse>,
@@ -61,8 +66,18 @@ impl GatewayTarget {
             endpoint,
             credential: gateway.credential,
             usage: gateway.usage,
+            transport: gateway.transport,
             inherited: None,
         })
+    }
+
+    /// Whether a session that signs in with its smart card (`card_sign_in`) is refused: RPC
+    /// over HTTP cannot sign in to the gateway with a card, and "Same as the session" would
+    /// mean the card. Another gateway sign-in (asked or a vault entry) still connects.
+    pub fn refuses_card_sign_in(&self, card_sign_in: bool) -> bool {
+        card_sign_in
+            && self.transport == RdpGatewayTransport::RpcOverHttp
+            && self.credential == GatewayCredential::SameAsSession
     }
 
     /// `RD Gateway gateway -> server` for the status bar.
@@ -75,11 +90,12 @@ impl GatewayTarget {
         InheritedUse::note_of(self.inherited.as_ref())
     }
 
-    /// Whether `other` is the same gateway signed in to the same way.
+    /// Whether `other` is the same gateway signed in to and spoken to the same way.
     pub fn same_as(&self, other: &Self) -> bool {
         self.endpoint == other.endpoint
             && self.credential == other.credential
             && self.usage == other.usage
+            && self.transport == other.transport
     }
 }
 
@@ -167,6 +183,7 @@ impl GatewayLeg {
         let password = Secret::new(self.account.password.expose_secret().clone());
         GatewayDialer::dialer(
             gateway.endpoint.clone(),
+            gateway.transport,
             GatewayCredentials::new(&self.account.account, password),
             self.trust.clone(),
             self.client_name.clone(),

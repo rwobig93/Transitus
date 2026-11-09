@@ -1047,7 +1047,7 @@ export interface RdpDriveShare {
 
 export type RdpDriveShareChoice = "off" | RdpDriveShare;
 
-/** An RD Gateway: the host and port dialed over HTTPS, and whose credential signs in to it. */
+/** An RD Gateway: the host and port dialed over HTTPS, whose credential signs in to it, when connections use it and the transport they speak to it. */
 export interface RdpGateway {
 	/** Whose credential signs in to the gateway; absent means the session's own. */
 	credential?: GatewayCredential;
@@ -1055,11 +1055,20 @@ export interface RdpGateway {
 	host: string;
 	/** The port dialed; absent means 443. */
 	port?: number | null;
+	/** How the gateway is spoken to; absent means HTTP. */
+	transport?: RdpGatewayTransport;
 	/** When connections use the gateway; absent means always. */
 	usage?: RdpGatewayUsage;
 }
 
 export type RdpGatewayChoice = "none" | RdpGateway;
+
+/** How the client speaks to its RD Gateway. Chosen per gateway, never automatically: nothing falls back from one to the other. */
+export type RdpGatewayTransport =
+	/** The HTTP transport: a WebSocket tunnel, else the two HTTP channels. The default. */
+	| "http"
+	/** RPC over HTTP (MS-RPCH), for gateways without the HTTP transport (Windows Server 2008 R2 and older). Experimental. The gateway account signs in with a password only. */
+	| "rpc_over_http";
 
 /** When a session goes through its RD Gateway. */
 export type RdpGatewayUsage =

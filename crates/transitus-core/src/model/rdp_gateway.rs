@@ -1,5 +1,5 @@
 //! The RD Gateway an RDP session reaches its server through: a host and port to dial over HTTPS,
-//! and whose credential signs in to the gateway. It is one inheritable unit
+//! whose credential signs in to the gateway, when it is used and how it is spoken to. It is one inheritable unit
 //! ([`RdpGatewayChoice`]), so a protocol profile can hand a gateway to every session that uses it.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -141,6 +141,29 @@ impl RdpGatewayUsage {
     }
 }
 
+/// How the client speaks to its RD Gateway. Chosen per gateway, never automatically: nothing
+/// falls back from one to the other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RdpGatewayTransport {
+    /// The HTTP transport: a WebSocket tunnel, else the two HTTP channels. The default.
+    #[default]
+    Http,
+    /// RPC over HTTP (MS-RPCH), for gateways without the HTTP transport (Windows Server 2008 R2
+    /// and older). Experimental. The gateway account signs in with a password only.
+    RpcOverHttp,
+}
+
+impl RdpGatewayTransport {
+    pub const ALL: [Self; 2] = [Self::Http, Self::RpcOverHttp];
+
+    /// Whether this is the default, which the stored table leaves out.
+    pub fn is_default(&self) -> bool {
+        *self == Self::Http
+    }
+}
+
 /// How one connection attempt reaches the server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GatewayRoute {
@@ -196,7 +219,8 @@ impl LocalAddress {
     }
 }
 
-/// An RD Gateway: the host and port dialed over HTTPS, and whose credential signs in to it.
+/// An RD Gateway: the host and port dialed over HTTPS, whose credential signs in to it, when
+/// connections use it and the transport they speak to it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct RdpGateway {
@@ -211,6 +235,9 @@ pub struct RdpGateway {
     /// When connections use the gateway; absent means always.
     #[serde(default, skip_serializing_if = "RdpGatewayUsage::is_default")]
     pub usage: RdpGatewayUsage,
+    /// How the gateway is spoken to; absent means HTTP.
+    #[serde(default, skip_serializing_if = "RdpGatewayTransport::is_default")]
+    pub transport: RdpGatewayTransport,
 }
 
 impl RdpGateway {
@@ -306,6 +333,7 @@ mod tests {
             port,
             credential: GatewayCredential::SameAsSession,
             usage: RdpGatewayUsage::Always,
+            transport: RdpGatewayTransport::Http,
         }
     }
 
@@ -468,6 +496,28 @@ mod tests {
         .unwrap();
         assert!(text.contains("usage = \"when_direct_fails\""), "{text}");
         assert!(toml::from_str::<RdpGateway>("host = \"gw\"\nusage = \"never\"").is_err());
+    }
+
+    #[test]
+    fn the_transport_is_left_out_while_it_is_http_and_round_trips_otherwise() {
+        let read: RdpGateway = toml::from_str("host = \"gw\"").expect("read");
+        assert_eq!(read.transport, RdpGatewayTransport::Http);
+        assert!(!toml::to_string(&read).unwrap().contains("transport"));
+
+        let legacy = RdpGateway {
+            transport: RdpGatewayTransport::RpcOverHttp,
+            ..gateway("gw", None)
+        };
+        let text = toml::to_string(&legacy).expect("toml");
+        assert!(text.contains("transport = \"rpc_over_http\""), "{text}");
+        assert_eq!(toml::from_str::<RdpGateway>(&text).unwrap(), legacy);
+        let json = serde_json::to_string(&legacy).expect("json");
+        assert_eq!(serde_json::from_str::<RdpGateway>(&json).unwrap(), legacy);
+
+        for bad in ["auto", "rpc", "HTTP"] {
+            let text = format!("host = \"gw\"\ntransport = \"{bad}\"");
+            assert!(toml::from_str::<RdpGateway>(&text).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! self-signed certificate, Basic sign-in, a WebSocket tunnel and MS-TSGU packets, relaying to a
 //! TCP backend. No Windows RD Gateway runs in CI; NTLM and Negotiate sign-in, the dual HTTP
 //! fallback, reauthentication, consent and service messages are checked by hand against a real
-//! one.
+//! one. RPC over HTTP is checked up to its HTTP layer (the channel requests, the certificate and
+//! the sign-in); its RPC exchange and data path need a real legacy gateway.
 //!
 //! The fast tests relay to an echo server. The ignored ones put a whole `RdpSession` through the
 //! fake to the xrdp server of `ci/rdp-xrdp.Dockerfile`: `scripts/rdp-e2e.sh` runs them with the
@@ -25,7 +26,7 @@ use fake_gateway::{
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 use transitus_core::logging::Secret;
-use transitus_core::model::ClipboardSharing;
+use transitus_core::model::{ClipboardSharing, RdpGatewayTransport};
 use transitus_display::{Framebuffer, SharedFramebuffer};
 use transitus_proto::transport::{ErrorKind, TransportState};
 use transitus_rdp::{
@@ -104,13 +105,33 @@ impl Rig {
     }
 
     fn dialer_for(&self, server: &str, port: u16, password: &str) -> Dialer {
+        self.dialer_over(RdpGatewayTransport::Http, server, port, password)
+    }
+
+    fn dialer_over(
+        &self,
+        transport: RdpGatewayTransport,
+        server: &str,
+        port: u16,
+        password: &str,
+    ) -> Dialer {
         GatewayDialer::dialer(
             self.endpoint.clone(),
+            transport,
             GatewayCredentials::new(&self.account, Secret::new(password.to_owned())),
             self.trust(),
             CLIENT_NAME,
             server,
             port,
+        )
+    }
+
+    fn rpch_dialer(&self, password: &str) -> Dialer {
+        self.dialer_over(
+            RdpGatewayTransport::RpcOverHttp,
+            SERVER,
+            SERVER_PORT,
+            password,
         )
     }
 
@@ -335,6 +356,80 @@ impl TrustPrompter for Prompter {
         let decision = self.decision;
         Box::pin(async move { decision })
     }
+}
+
+/// Whether every request the fake saw opened an RPC over HTTP channel, and there were some.
+fn only_rpc_channels(requests: &[String]) -> bool {
+    !requests.is_empty()
+        && requests.iter().all(|request| {
+            request.starts_with("RPC_IN_DATA /rpc/rpcproxy.dll?")
+                || request.starts_with("RPC_OUT_DATA /rpc/rpcproxy.dll?")
+        })
+}
+
+#[tokio::test]
+async fn rpc_over_http_opens_rpc_proxy_channels_and_never_the_http_transport() {
+    let rig = Rig::start(|_| {}).await;
+    rig.pin_certificate();
+
+    let error = dial_error(&rig.rpch_dialer(&rig.password)).await;
+
+    let requests = rig.gateway.requests();
+    assert!(only_rpc_channels(&requests), "{requests:?}");
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.starts_with("RPC_IN_DATA")),
+        "{requests:?}"
+    );
+    assert!(
+        error.starts_with(&format!(
+            "could not connect to {SERVER}:{SERVER_PORT} through the RD Gateway {}",
+            rig.endpoint
+        )),
+        "{error}"
+    );
+    assert!(rig.gateway.channels().is_empty(), "no MS-TSGU tunnel");
+}
+
+#[tokio::test]
+async fn rpc_over_http_checks_the_gateway_certificate_before_any_request() {
+    let rig = Rig::start(|_| {}).await;
+    let dialer = rig.rpch_dialer(&rig.password);
+
+    assert_eq!(
+        dial_error(&dialer).await,
+        format!(
+            "the RD Gateway certificate of {} is not trusted",
+            rig.endpoint
+        )
+    );
+    assert!(rig.gateway.requests().is_empty(), "nothing was sent");
+
+    rig.pin_certificate();
+    let _ = dial_error(&dialer).await;
+    assert!(only_rpc_channels(&rig.gateway.requests()));
+}
+
+#[tokio::test]
+async fn rpc_over_http_refusals_are_gateway_sign_in_failures() {
+    let rig = Rig::start(|options| options.rpch_status = "403 Forbidden").await;
+    rig.pin_certificate();
+
+    assert_eq!(
+        dial_error(&rig.rpch_dialer("not the password")).await,
+        format!(
+            "the RD Gateway refused the sign-in: {} answered HTTP 401, check the gateway account",
+            rig.endpoint
+        )
+    );
+    assert_eq!(
+        dial_error(&rig.rpch_dialer(&rig.password)).await,
+        format!(
+            "the RD Gateway refused the sign-in: {} answered HTTP 403, check the gateway account",
+            rig.endpoint
+        )
+    );
 }
 
 fn no_reconnect() -> ConnectAttempts {

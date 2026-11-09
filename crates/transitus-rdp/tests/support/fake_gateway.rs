@@ -4,6 +4,11 @@
 //!
 //! It offers Basic sign-in and the WebSocket transport only. NTLM, Negotiate, the dual HTTP
 //! fallback, reauthentication, consent and service messages need a real gateway.
+//!
+//! RPC over HTTP (MS-RPCH) is spoken only as far as its HTTP layer: the `RPC_IN_DATA` and
+//! `RPC_OUT_DATA` channel requests are recorded and signed in with Basic, then answered with
+//! [`GatewayOptions::rpch_status`]. The RPC exchange inside the channels (NTLM-signed calls)
+//! needs a real gateway.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -77,6 +82,8 @@ pub struct GatewayOptions {
     pub backend: SocketAddr,
     /// Refuses the tunnel authorization with this HRESULT (a connection authorization policy).
     pub refuse_tunnel_auth: Option<u32>,
+    /// The status line an RPC over HTTP channel request gets once signed in.
+    pub rpch_status: &'static str,
 }
 
 impl GatewayOptions {
@@ -88,6 +95,7 @@ impl GatewayOptions {
             redirection_flags: None,
             backend,
             refuse_tunnel_auth: None,
+            rpch_status: "503 Service Unavailable",
         }
     }
 }
@@ -103,6 +111,7 @@ pub struct RequestedChannel {
 struct Seen {
     channels: Vec<RequestedChannel>,
     client_names: Vec<String>,
+    requests: Vec<String>,
 }
 
 struct Shared {
@@ -170,6 +179,11 @@ impl FakeGateway {
         self.shared.seen().client_names.clone()
     }
 
+    /// The method and path of every HTTP request, in order.
+    pub fn requests(&self) -> Vec<String> {
+        self.shared.seen().requests.clone()
+    }
+
     /// Closes the open channels with `status` (2.2.10.23), as a gateway does when its policy
     /// ends a connection.
     pub fn close_channels(&self, status: u32) {
@@ -195,7 +209,8 @@ impl Shared {
     }
 
     /// One client connection: the sign-in requests (`RDG_OUT_DATA`) on a kept-alive HTTP/1.1
-    /// connection, then, once signed in, the WebSocket tunnel.
+    /// connection, then, once signed in, the WebSocket tunnel. An RPC over HTTP channel request
+    /// is signed in the same way and then answered with `rpch_status`.
     async fn serve(self: Arc<Self>, acceptor: TlsAcceptor, tcp: TcpStream) {
         // A client that distrusts the certificate ends the handshake itself.
         let Ok(mut tls) = acceptor.accept(tcp).await else {
@@ -203,9 +218,19 @@ impl Shared {
         };
         let mut closed = self.close.subscribe();
         while let Some(request) = Request::read(&mut tls).await {
-            if request.method != "RDG_OUT_DATA" {
+            self.seen()
+                .requests
+                .push(format!("{} {}", request.method, request.path));
+            let rpch = matches!(request.method.as_str(), "RPC_IN_DATA" | "RPC_OUT_DATA");
+            if !rpch && request.method != "RDG_OUT_DATA" {
                 let _ = tls
                     .write_all(&Reply::empty("405 Method Not Allowed", ""))
+                    .await;
+                return;
+            }
+            if rpch && self.signed_in(&request) {
+                let _ = tls
+                    .write_all(&Reply::empty(self.options.rpch_status, ""))
                     .await;
                 return;
             }
@@ -552,9 +577,11 @@ impl EchoBackend {
 }
 
 /// The head of an HTTP/1.1 request, read a byte at a time so nothing after it (the first
-/// WebSocket frame) is consumed. The clients here send no body.
+/// WebSocket frame) is consumed. The clients here send no body (an RPC over HTTP channel
+/// holds its body back until the gateway accepts the request, which the fake never does).
 struct Request {
     method: String,
+    path: String,
     headers: Vec<(String, String)>,
 }
 
@@ -572,12 +599,18 @@ impl Request {
         }
         let head = String::from_utf8(head).ok()?;
         let mut lines = head.split("\r\n");
-        let method = lines.next()?.split(' ').next()?.to_owned();
+        let mut request_line = lines.next()?.split(' ');
+        let method = request_line.next()?.to_owned();
+        let path = request_line.next()?.to_owned();
         let headers = lines
             .filter_map(|line| line.split_once(':'))
             .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
             .collect();
-        Some(Self { method, headers })
+        Some(Self {
+            method,
+            path,
+            headers,
+        })
     }
 
     fn header(&self, name: &str) -> Option<&str> {

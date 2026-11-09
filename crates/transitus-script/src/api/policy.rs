@@ -559,6 +559,7 @@ mod tests {
                 port: None,
                 credential: GatewayCredential::SameAsSession,
                 usage: Default::default(),
+                transport: Default::default(),
             }));
         }
         let denied = policy

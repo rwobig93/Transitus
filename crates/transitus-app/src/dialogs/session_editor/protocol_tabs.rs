@@ -52,7 +52,7 @@ use transitus_core::model::{
 };
 use transitus_core::model::{
     CredentialRef, GatewayCredential, RdpGateway, RdpGatewayChoice, RdpGatewayError,
-    RdpGatewayUsage,
+    RdpGatewayTransport, RdpGatewayUsage,
 };
 use transitus_core::model::{
     DataBits, FlowControl, FtpSecurity, FtpSessionConfig, LocalShellConfig, Parity, ProtocolConfig,
@@ -708,6 +708,8 @@ pub enum RdpEdit {
     GatewayVault(Option<CredentialRef>),
     /// When the gateway is used.
     GatewayUsage(RdpGatewayUsage),
+    /// How the gateway is spoken to.
+    GatewayTransport(RdpGatewayTransport),
 }
 
 impl RdpEdit {
@@ -732,6 +734,7 @@ impl RdpEdit {
             Self::GatewaySignIn(_) => FieldId::RdpGatewaySignIn,
             Self::GatewayVault(_) => FieldId::RdpGatewayVault,
             Self::GatewayUsage(_) => FieldId::RdpGatewayUsage,
+            Self::GatewayTransport(_) => FieldId::RdpGatewayTransport,
         }
     }
 }
@@ -895,6 +898,7 @@ pub struct GatewayForm {
     pub sign_in: GatewaySignIn,
     pub vault: Option<CredentialRef>,
     pub usage: RdpGatewayUsage,
+    pub transport: RdpGatewayTransport,
 }
 
 impl GatewayForm {
@@ -906,6 +910,7 @@ impl GatewayForm {
         if let Some(gateway) = stored.and_then(RdpGatewayChoice::via) {
             form.host.clone_from(&gateway.host);
             form.usage = gateway.usage;
+            form.transport = gateway.transport;
             form.port = gateway
                 .port
                 .map(|port| port.to_string())
@@ -917,6 +922,15 @@ impl GatewayForm {
             };
         }
         form
+    }
+
+    /// Whether a custom gateway over RPC over HTTP would sign in with the session's smart card
+    /// (`card_sign_in`), which that transport cannot do.
+    fn refuses_card_sign_in(&self, card_sign_in: bool) -> bool {
+        card_sign_in
+            && self.is_custom()
+            && self.transport == RdpGatewayTransport::RpcOverHttp
+            && self.sign_in == GatewaySignIn::SameAsSession
     }
 
     /// Whether the unit sets a custom gateway.
@@ -960,6 +974,7 @@ impl GatewayForm {
             port,
             credential,
             usage: self.usage,
+            transport: self.transport,
         };
         match gateway.validate() {
             Ok(()) => {}
@@ -985,6 +1000,7 @@ impl GatewayForm {
             RdpEdit::GatewaySignIn(sign_in) => self.sign_in = sign_in,
             RdpEdit::GatewayVault(vault) => self.vault = vault,
             RdpEdit::GatewayUsage(usage) => self.usage = usage,
+            RdpEdit::GatewayTransport(transport) => self.transport = transport,
             _ => {}
         }
     }
@@ -1260,7 +1276,19 @@ impl RdpForm {
         }
         if policy.allows(FieldId::RdpGateway) {
             self.gateway.validate(errors);
+            if self.gateway.refuses_card_sign_in(self.signs_in_with_card()) {
+                errors.push(FormError::new(
+                    FieldId::RdpGatewaySignIn,
+                    ErrorKind::RdpGatewayRpchSmartCard,
+                ));
+            }
         }
+    }
+
+    /// Whether the form signs in with the card of a reader it sets. A sign-in inherited from a
+    /// profile is checked when the session connects.
+    fn signs_in_with_card(&self) -> bool {
+        self.smartcard_sign_in && matches!(self.smartcard.get(), Some(Some(_)))
     }
 }
 
@@ -2147,8 +2175,15 @@ const fn usage_label(usage: RdpGatewayUsage) -> &'static str {
     }
 }
 
+const fn transport_label(transport: RdpGatewayTransport) -> &'static str {
+    match transport {
+        RdpGatewayTransport::Http => strings::EDITOR_RDP_GATEWAY_TRANSPORT_HTTP,
+        RdpGatewayTransport::RpcOverHttp => strings::EDITOR_RDP_GATEWAY_TRANSPORT_RPC,
+    }
+}
+
 /// The RD Gateway group of the RDP tab: the unit's pick (inherit, none or custom) and, once the
-/// session sets a custom gateway, its host, port and sign-in.
+/// session sets a custom gateway, its host, port, sign-in, usage and transport.
 fn rdp_gateway_rows<'a>(
     fields: &FieldView<'_>,
     form: &RdpForm,
@@ -2285,6 +2320,27 @@ fn rdp_gateway_rows<'a>(
                 usages,
                 Some(&usage),
                 move |value| edit(RdpEdit::GatewayUsage(value)),
+            )
+        },
+    ));
+    let transports: Vec<Choice<RdpGatewayTransport>> = RdpGatewayTransport::ALL
+        .into_iter()
+        .map(|value| Choice {
+            value,
+            label: transport_label(value).to_owned(),
+        })
+        .collect();
+    let transport = gateway.transport;
+    group = group.push(below.row(
+        FieldId::RdpGatewayTransport,
+        strings::EDITOR_RDP_GATEWAY_TRANSPORT,
+        transport_label(transport).to_owned(),
+        move || {
+            below.choice(
+                FieldId::RdpGatewayTransport,
+                transports,
+                Some(&transport),
+                move |value| edit(RdpEdit::GatewayTransport(value)),
             )
         },
     ));
@@ -3714,6 +3770,7 @@ mod tests {
                 port: Some(8443),
                 credential: GatewayCredential::Ask,
                 usage: Default::default(),
+                transport: Default::default(),
             }))
         );
         let reopened = ProtocolForms::from_config(&ProtocolConfig::Rdp(saved.clone()));
@@ -3768,6 +3825,73 @@ mod tests {
                 ProtocolForms::from_config(&ProtocolConfig::Rdp(saved_rdp(&forms, stored.clone())));
             assert_eq!(reopened.rdp.gateway.usage, usage);
         }
+    }
+
+    #[test]
+    fn the_gateway_transport_is_written_only_for_rpc_over_http_and_reopens_as_saved() {
+        use transitus_core::model::{RdpGatewayChoice, RdpGatewayTransport};
+
+        let stored = stored_rdp();
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
+        gateway_edit(&mut forms, RdpEdit::GatewayMode(GatewayMode::Custom));
+        gateway_edit(&mut forms, RdpEdit::GatewayHost("gw.example.com".into()));
+        let transport_of = |forms: &ProtocolForms| match saved_rdp(forms, stored.clone()).gateway {
+            Some(RdpGatewayChoice::Via(gateway)) => gateway.transport,
+            other => panic!("a gateway, found {other:?}"),
+        };
+        assert_eq!(transport_of(&forms), RdpGatewayTransport::Http);
+
+        gateway_edit(
+            &mut forms,
+            RdpEdit::GatewayTransport(RdpGatewayTransport::RpcOverHttp),
+        );
+        assert_eq!(transport_of(&forms), RdpGatewayTransport::RpcOverHttp);
+        let reopened =
+            ProtocolForms::from_config(&ProtocolConfig::Rdp(saved_rdp(&forms, stored.clone())));
+        assert_eq!(
+            reopened.rdp.gateway.transport,
+            RdpGatewayTransport::RpcOverHttp
+        );
+    }
+
+    #[test]
+    fn rpc_over_http_refuses_the_sessions_smart_card_as_the_gateway_sign_in() {
+        use transitus_core::model::RdpGatewayTransport;
+
+        let stored = stored_rdp();
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored));
+        let refused = |forms: &ProtocolForms| {
+            forms
+                .validate(ProtocolKind::Rdp, &none())
+                .iter()
+                .any(|error| {
+                    error.field == FieldId::RdpGatewaySignIn
+                        && error.kind == ErrorKind::RdpGatewayRpchSmartCard
+                })
+        };
+        gateway_edit(&mut forms, RdpEdit::GatewayMode(GatewayMode::Custom));
+        gateway_edit(&mut forms, RdpEdit::GatewayHost("gw.example.com".into()));
+        gateway_edit(
+            &mut forms,
+            RdpEdit::SmartCardReader(Some("Reader 0".into())),
+        );
+        gateway_edit(&mut forms, RdpEdit::SmartCardSignIn(true));
+        assert!(!refused(&forms), "HTTP asks for the gateway account");
+
+        gateway_edit(
+            &mut forms,
+            RdpEdit::GatewayTransport(RdpGatewayTransport::RpcOverHttp),
+        );
+        assert!(refused(&forms));
+
+        gateway_edit(&mut forms, RdpEdit::GatewaySignIn(GatewaySignIn::Ask));
+        assert!(!refused(&forms), "an asked gateway account serves");
+        gateway_edit(
+            &mut forms,
+            RdpEdit::GatewaySignIn(GatewaySignIn::SameAsSession),
+        );
+        gateway_edit(&mut forms, RdpEdit::SmartCardSignIn(false));
+        assert!(!refused(&forms), "the session's password serves");
     }
 
     #[test]
@@ -5247,6 +5371,7 @@ mod tests {
                         port: None,
                         credential: GatewayCredential::Ask,
                         usage: Default::default(),
+                        transport: Default::default(),
                     })),
                     ..RdpOverrides::default()
                 },

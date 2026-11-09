@@ -2307,6 +2307,7 @@ mod tests {
                 port: None,
                 credential: GatewayCredential::Use(CredentialRef::random()),
                 usage: Default::default(),
+                transport: Default::default(),
             })),
         };
         let text = toml::to_string(&config).expect("serialize");
@@ -2376,6 +2377,7 @@ port = 3389
             port: Some(8443),
             credential: GatewayCredential::Use(credential),
             usage: Default::default(),
+            transport: Default::default(),
         };
         let mut config: RdpSessionConfig = toml::from_str(
             "host = \"win.example\"

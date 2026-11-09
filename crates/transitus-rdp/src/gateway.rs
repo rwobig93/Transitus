@@ -4,13 +4,24 @@
 //! # Route
 //!
 //! The gateway is reached directly. `ironrdp-mstsgu` opens its own TCP connections (a second one
-//! for the dual HTTP fallback, more for reauthentication) and only honours `HTTPS_PROXY` and
-//! `NO_PROXY` from the environment, so a gateway cannot be combined with a jump host, a proxy or
-//! the app-wide custom proxy; the app refuses such a session instead of going direct. A
-//! WebSocket tunnel is tried first, the dual HTTP channel second. The gateway account signs in
-//! with Negotiate (Kerberos when sspi finds a KDC, else NTLM), NTLM or Basic, whichever the
-//! gateway offers; smart card and pluggable (PAA) sign-in are not supported. A consent message
-//! is accepted without asking (the library cannot ask on its validating connect path).
+//! for the dual HTTP fallback or the RPC over HTTP OUT channel, more for channel recycling and
+//! reauthentication) and only honours `HTTPS_PROXY` and `NO_PROXY` from the environment, so a
+//! gateway cannot be combined with a jump host, a proxy or the app-wide custom proxy; the app
+//! refuses such a session instead of going direct. A consent message is accepted without asking
+//! (the library cannot ask on its validating connect path).
+//!
+//! # Transport
+//!
+//! The session picks one ([`RdpGatewayTransport`]); nothing falls back to the other.
+//!
+//! - HTTP ([`GwClient`]): a WebSocket tunnel first, the dual HTTP channel second. The gateway
+//!   account signs in with Negotiate (Kerberos when sspi finds a KDC, else NTLM), NTLM or Basic,
+//!   whichever the gateway offers.
+//! - RPC over HTTP ([`RpchStream`], experimental, for gateways without the HTTP transport): the
+//!   IN and OUT channels sign in over HTTP the same way, and the RPC calls inside them are
+//!   signed with NTLM for the same account.
+//!
+//! Smart card and pluggable (PAA) sign-in to the gateway are not supported on either.
 //!
 //! The RDP leg inside the tunnel is unchanged: TLS, pins and CredSSP still name the RDP server,
 //! and a server redirection keeps the gateway and tunnels to the new server
@@ -32,9 +43,9 @@
 //! The gateway's device redirection flags turn the clipboard and the shared folder off for that
 //! connection ([`GatewayLimits`]); "disable all" also turns WebAuthn redirection off. Smart cards
 //! stay, as RD Gateway never includes them. The
-//! gateway's idle timeout is not enforced. `ironrdp-mstsgu` still asserts on some gateway
+//! gateway's idle timeout is not enforced. `ironrdp-mstsgu` still asserts on some HTTP gateway
 //! packets: the connect runs on a task of its own and the established tunnel on the library's
-//! task, so a malformed packet fails the connect or ends the stream, never the session thread.
+//! tasks, so a malformed packet fails the connect or ends the stream, never the session thread.
 
 use std::fmt;
 use std::io;
@@ -43,18 +54,22 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
-use ironrdp_mstsgu::{GwClient, GwConnectTarget, GwErrorKind, gateway_code_label};
+use ironrdp_mstsgu::{
+    GwClient, GwConnectTarget, GwErrorKind, GwRpchRedirectionFlags, RpchStream, gateway_code_label,
+};
 use ironrdp_tls::{CertificateValidation, CertificateValidationCallback};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::oneshot;
 use tokio_rustls::rustls::crypto::ring;
 use transitus_core::logging::Secret;
+use transitus_core::model::RdpGatewayTransport;
 use zeroize::Zeroize as _;
 
 use crate::BoxFuture;
 use crate::config::endpoint_of;
 use crate::error::{RdpError, describe};
 use crate::pins::Fingerprint;
-use crate::stream::{Connection, Dialer, sync_stream};
+use crate::stream::{Connection, Dialer, RdpStream, sync_stream};
 use crate::tls::{CertificateRole, CertificateTrust, KnownCertificates, UntrustedCertificate};
 
 /// Longest DNS host name.
@@ -209,6 +224,18 @@ impl GatewayLimits {
         }
     }
 
+    /// The limits of an RPC over HTTP tunnel, whose authorization answers single flags instead
+    /// of a bit field; read the same way as [`Self::from_redirection_flags`].
+    pub fn from_rpch_flags(flags: GwRpchRedirectionFlags) -> Self {
+        let bit = |on: bool, bit: u32| if on { bit } else { 0 };
+        Self::from_redirection_flags(Some(
+            bit(flags.enable_all, REDIR_ENABLE_ALL)
+                | bit(flags.disable_all, REDIR_DISABLE_ALL)
+                | bit(flags.drive_disabled, REDIR_DISABLE_DRIVE)
+                | bit(flags.clipboard_disabled, REDIR_DISABLE_CLIPBOARD),
+        ))
+    }
+
     /// Whether anything is turned off.
     pub fn any(self) -> bool {
         self.clipboard_off || self.drive_off || self.webauthn_off
@@ -234,6 +261,7 @@ impl GatewayFailure {
 /// Builds the [`Dialer`] of a session behind an RD Gateway (see the module docs).
 pub struct GatewayDialer {
     gateway: GatewayEndpoint,
+    transport: RdpGatewayTransport,
     credentials: Arc<GatewayCredentials>,
     trust: Arc<CertificateTrust>,
     client_name: String,
@@ -243,11 +271,12 @@ pub struct GatewayDialer {
 type OpenFn = dyn Fn(Tunnel) -> BoxFuture<'static, io::Result<Connection>> + Send + Sync;
 
 impl GatewayDialer {
-    /// A dialer to `server_host:server_port` through `gateway`, signing in with `credentials`
-    /// and checking the gateway certificate against `trust` (the gateway's own, not the
-    /// servers'). `client_name` is what the gateway logs for this client.
+    /// A dialer to `server_host:server_port` through `gateway` over `transport`, signing in
+    /// with `credentials` and checking the gateway certificate against `trust` (the gateway's
+    /// own, not the servers'). `client_name` is what the gateway logs for this client.
     pub fn dialer(
         gateway: GatewayEndpoint,
+        transport: RdpGatewayTransport,
         credentials: GatewayCredentials,
         trust: Arc<CertificateTrust>,
         client_name: impl Into<String>,
@@ -256,6 +285,7 @@ impl GatewayDialer {
     ) -> Dialer {
         Self {
             gateway,
+            transport,
             credentials: Arc::new(credentials),
             trust,
             client_name: client_name.into(),
@@ -283,6 +313,7 @@ impl GatewayDialer {
             .map_err(|error| GatewayFailure(error).into_io())?;
         (self.open)(Tunnel {
             gateway: self.gateway.clone(),
+            transport: self.transport,
             credentials: self.credentials.clone(),
             client_name: self.client_name.clone(),
             server_host,
@@ -293,9 +324,10 @@ impl GatewayDialer {
     }
 }
 
-/// One tunnel to open: through `gateway` to `server_host:server_port`.
+/// One tunnel to open: through `gateway` over `transport` to `server_host:server_port`.
 struct Tunnel {
     gateway: GatewayEndpoint,
+    transport: RdpGatewayTransport,
     credentials: Arc<GatewayCredentials>,
     client_name: String,
     server_host: String,
@@ -306,38 +338,63 @@ struct Tunnel {
 impl Tunnel {
     async fn open(self) -> io::Result<Connection> {
         let gateway = self.gateway.clone();
+        let transport = self.transport;
         let server = endpoint_of(&self.server_host, self.server_port);
-        let mut task = AbortOnDrop(tokio::spawn(self.connect()));
-        let (client, local_addr) = match (&mut task.0).await {
-            Ok(connected) => connected.map_err(|error| GatewayFailure(error).into_io())?,
-            Err(_) => {
-                return Err(GatewayFailure(RdpError::Protocol(format!(
-                    "the RD Gateway {gateway} sent a message this client cannot read"
-                )))
-                .into_io());
-            }
+        let unreadable = || {
+            RdpError::Protocol(format!(
+                "the RD Gateway {gateway} sent a message this client cannot read"
+            ))
         };
-        let limits =
-            GatewayLimits::from_redirection_flags(client.tunnel_policy().redirection_flags);
-        tracing::info!(%gateway, %server, ?limits, "RD Gateway tunnel open");
+        // A panic in the library's connect (a malformed gateway packet) ends only the task or
+        // thread the connect runs on.
+        let connected = match transport {
+            RdpGatewayTransport::Http => {
+                let mut task = AbortOnDrop(tokio::spawn(self.connect_http()));
+                (&mut task.0).await.unwrap_or_else(|_| Err(unreadable()))
+            }
+            RdpGatewayTransport::RpcOverHttp => self
+                .connect_rpch_on_thread()
+                .await
+                .unwrap_or_else(|| Err(unreadable())),
+        };
+        let (opened, local_addr) = connected.map_err(|error| GatewayFailure(error).into_io())?;
+        let limits = opened.limits();
+        tracing::info!(%gateway, %server, ?transport, ?limits, "RD Gateway tunnel open");
         Ok(Connection::through_gateway(
-            sync_stream(PacketSizedWrites::new(client)),
+            opened.into_stream(),
             local_addr,
             limits,
         ))
     }
 
-    async fn connect(self) -> Result<(GwClient, SocketAddr), RdpError> {
-        let server = endpoint_of(&self.server_host, self.server_port);
-        // `GwConnectTarget`'s `Debug` prints the password: it is built here only and never
-        // formatted or logged.
-        let mut target = GwConnectTarget {
+    /// What the library connects to. `GwConnectTarget`'s `Debug` prints the password: it is
+    /// built here only, never formatted or logged, and its password is wiped after the connect.
+    fn target(&self) -> GwConnectTarget {
+        GwConnectTarget {
             gw_endpoint: self.gateway.authority(),
             gw_user: self.credentials.account.clone(),
             gw_pass: self.credentials.password.expose_secret().clone(),
             smart_card: None,
-            server: self.server_host,
-        };
+            server: self.server_host.clone(),
+        }
+    }
+
+    /// A failed connect: the certificate question when the callback refused the gateway's
+    /// certificate, else the library's error (`kind`, described by `detail`) sorted.
+    fn failure(&self, kind: &GwErrorKind, detail: String) -> RdpError {
+        match self.check.refused() {
+            Some(untrusted) => RdpError::Untrusted(Box::new(untrusted)),
+            None => classify(
+                kind,
+                detail,
+                &self.gateway,
+                &endpoint_of(&self.server_host, self.server_port),
+            ),
+        }
+    }
+
+    async fn connect_http(self) -> Result<(Opened, SocketAddr), RdpError> {
+        let mut target = self.target();
         let connected = GwClient::connect_with_port_and_certificate_validation(
             &target,
             &self.client_name,
@@ -347,10 +404,99 @@ impl Tunnel {
         )
         .await;
         target.gw_pass.zeroize();
-        connected.map_err(|error| match self.check.refused() {
-            Some(untrusted) => RdpError::Untrusted(Box::new(untrusted)),
-            None => classify(error.kind(), describe(&error), &self.gateway, &server),
-        })
+        connected
+            .map(|(client, local)| (Opened::Http(client), local))
+            .map_err(|error| self.failure(error.kind(), describe(&error)))
+    }
+
+    async fn connect_rpch(self) -> Result<(Opened, SocketAddr), RdpError> {
+        let mut target = self.target();
+        let connected = RpchStream::connect_with_port_and_certificate_validation(
+            &target,
+            &self.client_name,
+            self.server_port,
+            CertificateValidation::Strict,
+            Some(self.check.callback()),
+        )
+        .await;
+        target.gw_pass.zeroize();
+        connected
+            .map(|(stream, local)| (Opened::Rpch(stream), local))
+            .map_err(|error| self.failure(error.kind(), describe(&error)))
+    }
+
+    /// [`Self::connect_rpch`] on a thread of its own ([`on_own_thread`]); `None` when that
+    /// thread panicked.
+    ///
+    /// rustc cannot prove the library's RPC over HTTP connect future `Send` (its channel
+    /// provider is implemented for `'static` trait objects only, and the auto trait check asks
+    /// for every lifetime), so it can be neither spawned nor boxed into a dial.
+    async fn connect_rpch_on_thread(self) -> Option<Result<(Opened, SocketAddr), RdpError>> {
+        let endpoint = format!(
+            "{} through the RD Gateway {}",
+            endpoint_of(&self.server_host, self.server_port),
+            self.gateway
+        );
+        match on_own_thread("rd-gateway-rpch", move || self.connect_rpch()).await {
+            Ok(connected) => connected,
+            Err(source) => Some(Err(RdpError::Connect { endpoint, source })),
+        }
+    }
+}
+
+/// Runs the future `make` builds on a new thread named `name`, for a future that is not `Send`;
+/// `Ok(None)` when it panicked, `Err` when the thread could not start. The thread drives it
+/// through the current runtime's handle, so the tasks it spawns run on that runtime, which must
+/// keep running meanwhile (awaiting this does). Dropping the returned future ends it.
+async fn on_own_thread<T, F, Fut>(name: &str, make: F) -> io::Result<Option<T>>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: Future<Output = T>,
+{
+    let runtime = tokio::runtime::Handle::current();
+    let (done, outcome) = oneshot::channel();
+    let (cancel, cancelled) = oneshot::channel::<()>();
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(move || {
+            runtime.block_on(async move {
+                tokio::select! {
+                    value = make() => {
+                        let _ = done.send(value);
+                    }
+                    _ = cancelled => {}
+                }
+            });
+        })?;
+    let value = outcome.await.ok();
+    drop(cancel);
+    Ok(value)
+}
+
+/// A tunnel the gateway opened, before it becomes the session's stream.
+enum Opened {
+    Http(GwClient),
+    Rpch(RpchStream),
+}
+
+impl Opened {
+    fn limits(&self) -> GatewayLimits {
+        match self {
+            Self::Http(client) => {
+                GatewayLimits::from_redirection_flags(client.tunnel_policy().redirection_flags)
+            }
+            Self::Rpch(stream) => GatewayLimits::from_rpch_flags(stream.redirection_flags()),
+        }
+    }
+
+    fn into_stream(self) -> Box<dyn RdpStream> {
+        match self {
+            Self::Http(client) => sync_stream(PacketSizedWrites::new(client)),
+            // `RpchStream` takes at most 16 KiB of each write and splits every RPC call into
+            // fragments of the size the gateway negotiated, so no write is too large for it.
+            Self::Rpch(stream) => sync_stream(stream),
+        }
     }
 }
 

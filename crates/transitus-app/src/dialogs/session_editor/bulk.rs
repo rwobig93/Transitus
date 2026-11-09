@@ -304,6 +304,7 @@ impl BulkForm {
             | FieldId::RdpGatewayPort
             | FieldId::RdpGatewaySignIn
             | FieldId::RdpGatewayUsage
+            | FieldId::RdpGatewayTransport
             | FieldId::RdpGatewayVault => only(ProtocolKind::Rdp),
         }
     }
@@ -667,6 +668,7 @@ impl BulkForm {
                 | FieldId::RdpGatewayPort
                 | FieldId::RdpGatewaySignIn
                 | FieldId::RdpGatewayUsage
+                | FieldId::RdpGatewayTransport
                 | FieldId::RdpGatewayVault
                 | FieldId::TerminalCopyOnSelect
                 | FieldId::TerminalConfirmPaste
@@ -702,6 +704,7 @@ const fn group(field: FieldId) -> FieldId {
         | FieldId::RdpGatewayPort
         | FieldId::RdpGatewaySignIn
         | FieldId::RdpGatewayUsage
+        | FieldId::RdpGatewayTransport
         | FieldId::RdpGatewayVault => FieldId::RdpGateway,
         other => other,
     }

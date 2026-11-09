@@ -1078,6 +1078,15 @@ impl RdpSessions {
         let card_sign_in = self
             .gate
             .signs_in_with_card(&self.channel_settings(&target.key));
+        if target
+            .gateway
+            .as_ref()
+            .is_some_and(|gateway| gateway.refuses_card_sign_in(card_sign_in))
+        {
+            self.prompts
+                .notice(strings::RDP_GATEWAY_RPCH_SMART_CARD.to_owned());
+            return Effects::task(focus_input());
+        }
         let needs_password =
             !card_sign_in && (force_password || self.vault_password(target.credential).is_none());
         let key = target.key.to_string();

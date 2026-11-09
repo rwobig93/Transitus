@@ -3297,6 +3297,7 @@ dependencies = [
  "transitus-telnet",
  "transitus-term",
  "transitus-vault",
+ "uuid",
  "zeroize",
 ]
 

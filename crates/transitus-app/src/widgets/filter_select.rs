@@ -1063,6 +1063,33 @@ mod tests {
         );
     }
 
+    fn narrow_field() -> Probe<'static, Msg> {
+        let view = filter_select(vec!["one".to_owned()], "", Msg::Query, Msg::Pick)
+            .id("pick")
+            .text_size(SIZE)
+            .padding(PAD)
+            .width(100.0)
+            .into();
+        let mut probe = Probe::new(view);
+        probe.apply(iced::widget::operation::focus::<()>("pick"));
+        probe.send(&[named_key(Named::ArrowDown)]);
+        probe
+    }
+
+    #[test]
+    fn the_list_is_as_wide_as_the_field_and_no_wider() {
+        let row = ROW + ROW / 2.0;
+
+        assert_eq!(
+            click(&mut narrow_field(), Point::new(90.0, row)),
+            [pick("one")]
+        );
+        assert!(
+            click(&mut narrow_field(), Point::new(150.0, row)).is_empty(),
+            "right of the field is outside the list"
+        );
+    }
+
     fn long(names: &[&str], rows: f32) -> Probe<'static, Msg> {
         let view = filter_select(
             names.iter().map(ToString::to_string).collect(),

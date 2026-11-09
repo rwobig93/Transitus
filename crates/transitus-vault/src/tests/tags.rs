@@ -171,3 +171,22 @@ fn tag_credentials_are_unknown_until_unlocked_and_remembered_after_a_lock() {
     vault.delete_entry(tagged.id).expect("delete");
     assert_eq!(vault.tag_credentials().expect("tags").iter().count(), 0);
 }
+
+#[test]
+fn a_relocked_vault_lists_the_tags_as_last_written_for_suggestions() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut vault = Vault::create(dir.path(), &password_kek("master")).expect("create");
+    let first = password_entry("one").with_tags(["lab"]).expect("tags");
+    let second = password_entry("two").with_tags(["old"]).expect("tags");
+    vault.put_entry(&first).expect("put");
+    vault.put_entry(&second).expect("put");
+    vault
+        .set_tags(second.id, &tags(&["prod", "edge"]))
+        .expect("retag");
+    vault.lock();
+
+    let known = vault.tag_credentials().expect("tags");
+    let mut listed: Vec<String> = known.iter().flat_map(|c| c.tags.clone()).collect();
+    listed.sort();
+    assert_eq!(listed, tags(&["edge", "lab", "prod"]));
+}

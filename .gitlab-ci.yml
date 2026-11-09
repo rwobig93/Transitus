@@ -47,7 +47,7 @@ variables:
   # $CI_LINUX_IMAGE` so the pin is updated in exactly one place.
   #
   # Built and pushed by the `ci-linux-image` job (ci/linux-image.yml) on 2026-11-08.
-  CI_LINUX_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/ci-linux@sha256:190de395ac12a8a79e40ca2be040e2f0748ce0560623a9a606a61bd2c6e6e5f1" # Rust 1.99.1, built 2026-11-08
+  CI_LINUX_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/ci-linux@sha256:e9f737007b576d33154f6af50de9ba600b0d35cf1b264f204f2381220dba3bdb" # Ubuntu 24.04, Rust 1.99.1, built 2026-11-09
   # Selects what a schedule pipeline runs; set it as a variable of the pipeline schedule (CI/CD >
   # Schedules), which overrides this empty default. Read by ci/fuzz.yml only: deny:advisories
   # runs on every schedule, and nothing else runs on schedules at all.

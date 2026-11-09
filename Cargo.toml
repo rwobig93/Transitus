@@ -23,6 +23,7 @@ members = [
     "crates/transitus-gpu-recovery",
     "xtask",
     "crates/transitus-vault-keepass",
+    "crates/transitus-vault-bitwarden",
 ]
 
 [workspace.package]

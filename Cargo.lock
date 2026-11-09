@@ -8064,6 +8064,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "transitus-vault-bitwarden"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "transitus-core",
+ "transitus-vault",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "transitus-vault-keepass"
 version = "0.1.0"
 dependencies = [

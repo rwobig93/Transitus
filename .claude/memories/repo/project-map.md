@@ -57,6 +57,7 @@ No prose, no exhaustive file listings.
 - crates/transitus-core/src/storage/store.rs - StoredEntity::migrator(): per-type migration steps every TypedStore::open applies
 - crates/transitus-vault - credential vault: DEK/KEK key slots, Argon2id, XChaCha20-Poly1305, keyring + master-password KEKs, headless provider; source.rs CredentialSource trait + SourceRegistry/SourceHandle (external credential sources, locked with the vault), link.rs link entries (put_link, open_entry/PendingFetch), fake_source.rs FakeSource (test-util)
 - crates/transitus-vault-keepass - read-only KeePass (KDBX) CredentialSource: KeePassSource (capped reads, reload on file change), tests/fixtures genuine KeePassXC database
+- crates/transitus-vault-bitwarden - read-only Bitwarden CLI CredentialSource: BitwardenSource runs `bw` (cleared env, BW_SESSION env only, isolated BITWARDENCLI_APPDATA_DIR by default, timeouts, caps), ShellCommand login line for the UI; tests drive the transitus-fake-bw bin
 - crates/transitus-vault/src/sealing.rs - public SealingKey/random_salt/random_nonce: passphrase sealing for files outside the vault (used by the native export)
 - crates/transitus-vault/src/tests/username.rs - credential username tests (set_username/set_details re-seal metadata only, survive rotation); tests/tags.rs (credential tags)
 - crates/transitus-vault/src/rotate.rs - DEK rotation (rotate_dek), crash-safe on-disk protocol and recovery notes

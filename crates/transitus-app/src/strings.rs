@@ -2549,6 +2549,13 @@ pub const EDITOR_RDP_GATEWAY_CUSTOM: &str = "Custom";
 pub const EDITOR_RDP_GATEWAY_SAME: &str = "Same as the session";
 pub const EDITOR_RDP_GATEWAY_ASK: &str = "Ask at connect";
 pub const EDITOR_RDP_GATEWAY_VAULT_ENTRY: &str = "Vault entry";
+pub const EDITOR_RDP_GATEWAY_USAGE: &str = "Use the gateway";
+pub const EDITOR_RDP_GATEWAY_USAGE_ALWAYS: &str = "Always";
+pub const EDITOR_RDP_GATEWAY_USAGE_WHEN_DIRECT_FAILS: &str = "Only when a direct connection fails";
+pub const EDITOR_RDP_GATEWAY_USAGE_BYPASS_LOCAL: &str = "Not for local addresses";
+
+/// The refusal of a session without an RD Gateway when the policy requires one.
+pub const RDP_GATEWAY_REQUIRED: &str = "This session has no RD Gateway, but the administrator policy requires RDP sessions to connect through one";
 
 /// What a gateway reads as in a caption: none, or `host:port`.
 pub fn rdp_gateway_words(choice: &transitus_core::model::RdpGatewayChoice) -> String {
@@ -2570,6 +2577,7 @@ pub fn editor_locked_change(field: transitus_core::settings::LockedSessionField)
         Locked::RdpWebAuthn => "RDP WebAuthn redirection",
         Locked::RdpWebAuthnPrompt => "RDP WebAuthn request prompt",
         Locked::RdpAudioOutput => "RDP audio output",
+        Locked::RdpGatewayHost => "RDP RD Gateway host",
         Locked::RdpTlsOnly => "RDP without NLA",
         Locked::SshPortForwarding => "SSH port forwarding",
         Locked::SshNonLoopbackBinds => "SSH forwards beyond loopback",
@@ -4219,6 +4227,7 @@ pub fn policy_tightened(tightened: Tightened) -> String {
         Tightened::RdpWebAuthn => "WebAuthn redirection",
         Tightened::RdpWebAuthnPrompt => "WebAuthn requests without asking first",
         Tightened::RdpAudioOutput => "remote audio",
+        Tightened::RdpGatewayRequired => "RDP sessions without an RD Gateway",
         Tightened::RdpTlsOnly => "RDP without network level authentication",
         Tightened::SshPortForwarding => "SSH port forwarding",
         Tightened::SshNonLoopbackBinds => "SSH forwards that listen beyond this computer",

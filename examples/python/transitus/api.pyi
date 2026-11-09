@@ -1538,8 +1538,13 @@ class RdpGateway(TypedDict):
 	"""A host name, an IPv4 address or a bracketed IPv6 address, without scheme, path or port."""
 	port: NotRequired[int | None]
 	"""The port dialed; absent means 443."""
+	usage: NotRequired[RdpGatewayUsage]
+	"""When connections use the gateway; absent means always."""
 
 RdpGatewayChoice: TypeAlias = Literal["none"] | RdpGateway
+
+# When a session goes through its RD Gateway.
+RdpGatewayUsage: TypeAlias = Literal["always", "when_direct_fails", "bypass_local"]
 
 class RdpMonitorChoice(TypedDict):
 	"""The local monitors an RDP session uses. Monitors are remembered by OS name and the ones left out are stored, so a monitor plugged in later starts selected."""

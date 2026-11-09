@@ -14,6 +14,8 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
+use transitus_core::model::{GatewayRoute, RdpGatewayUsage};
+
 use crate::BoxFuture;
 use crate::gateway::GatewayLimits;
 
@@ -127,6 +129,54 @@ impl Dialer {
                 }
                 let local_addr = stream.local_addr()?;
                 Ok(Connection::new(Box::new(stream), local_addr))
+            })
+        })
+    }
+
+    /// A dialer to `host:port` that reaches it through `direct`, through `gateway`, or through
+    /// `direct` and then `gateway`, as `usage` says of each destination (a server redirection is
+    /// routed again for its new host). A direct attempt that fails or takes longer than
+    /// `direct_budget` falls back to the gateway, once; the caller's attempt timeout still
+    /// bounds both together. Both dialers must be routed ([`Self::routed`]).
+    pub fn by_usage(
+        host: impl Into<String>,
+        port: u16,
+        usage: RdpGatewayUsage,
+        direct_budget: Duration,
+        direct: Self,
+        gateway: Self,
+    ) -> Self {
+        Self::routed(host, port, move |host, port| {
+            let (direct, gateway) = (
+                direct.redirected(host, port),
+                gateway.redirected(host, port),
+            );
+            let host = host.to_owned();
+            Box::pin(async move {
+                let (Some(direct), Some(gateway)) = (direct, gateway) else {
+                    return Err(io::Error::other(
+                        "a dialer of a fixed destination has no route",
+                    ));
+                };
+                match usage.route(&host) {
+                    GatewayRoute::Gateway => gateway.dial().await,
+                    GatewayRoute::Direct => direct.dial().await,
+                    GatewayRoute::DirectThenGateway => {
+                        match tokio::time::timeout(direct_budget, direct.dial()).await {
+                            Ok(Ok(connection)) => Ok(connection),
+                            Ok(Err(error)) => {
+                                tracing::info!(kind = ?error.kind(), "the direct connection failed, trying the RD Gateway");
+                                gateway.dial().await
+                            }
+                            Err(_) => {
+                                tracing::info!(
+                                    "the direct connection timed out, trying the RD Gateway"
+                                );
+                                gateway.dial().await
+                            }
+                        }
+                    }
+                }
             })
         })
     }
@@ -323,5 +373,128 @@ mod tests {
         let dialer = Dialer::new(|| Box::pin(async { Err(io::Error::other("closed")) }));
 
         assert!(dialer.redirected("h", 1).is_none());
+    }
+
+    type Calls = Arc<Mutex<Vec<String>>>;
+
+    /// A routed dialer that records `label@host` per dial, then succeeds or fails.
+    fn recording(label: &'static str, calls: &Calls, outcome: Result<(), ()>) -> Dialer {
+        let calls = calls.clone();
+        Dialer::routed("unused", 0, move |host, _port| {
+            calls.lock().expect("calls").push(format!("{label}@{host}"));
+            Box::pin(async move {
+                match outcome {
+                    Ok(()) => {
+                        let (near, _far) = tokio::io::duplex(8);
+                        Ok(Connection::tunnelled(sync_stream(near)))
+                    }
+                    Err(()) => Err(io::Error::from(io::ErrorKind::ConnectionRefused)),
+                }
+            })
+        })
+    }
+
+    fn choosing(
+        usage: RdpGatewayUsage,
+        host: &str,
+        direct: Result<(), ()>,
+        gateway: Result<(), ()>,
+    ) -> (Dialer, Calls) {
+        let calls = Calls::default();
+        let dialer = Dialer::by_usage(
+            host,
+            3389,
+            usage,
+            Duration::from_secs(5),
+            recording("direct", &calls, direct),
+            recording("gateway", &calls, gateway),
+        );
+        (dialer, calls)
+    }
+
+    fn dialed(calls: &Calls) -> Vec<String> {
+        calls.lock().expect("calls").clone()
+    }
+
+    #[tokio::test]
+    async fn a_failed_direct_attempt_falls_back_to_the_gateway_once() {
+        let (dialer, calls) = choosing(
+            RdpGatewayUsage::WhenDirectFails,
+            "srv.example.com",
+            Err(()),
+            Ok(()),
+        );
+        dialer.dial().await.expect("the gateway connects");
+        assert_eq!(
+            dialed(&calls),
+            ["direct@srv.example.com", "gateway@srv.example.com"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_direct_attempt_that_connects_never_touches_the_gateway() {
+        let (dialer, calls) = choosing(
+            RdpGatewayUsage::WhenDirectFails,
+            "srv.example.com",
+            Ok(()),
+            Ok(()),
+        );
+        dialer.dial().await.expect("direct connects");
+        assert_eq!(dialed(&calls), ["direct@srv.example.com"]);
+    }
+
+    #[tokio::test]
+    async fn when_both_fail_each_is_tried_once_and_the_gateway_error_is_returned() {
+        let (dialer, calls) = choosing(
+            RdpGatewayUsage::WhenDirectFails,
+            "srv.example.com",
+            Err(()),
+            Err(()),
+        );
+        assert!(dialer.dial().await.is_err());
+        assert_eq!(dialed(&calls).len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_direct_attempt_that_hangs_gives_way_to_the_gateway_at_its_budget() {
+        let calls = Calls::default();
+        let hanging = Dialer::routed("unused", 0, |_, _| {
+            Box::pin(std::future::pending::<io::Result<Connection>>())
+        });
+        let dialer = Dialer::by_usage(
+            "srv.example.com",
+            3389,
+            RdpGatewayUsage::WhenDirectFails,
+            Duration::from_secs(5),
+            hanging,
+            recording("gateway", &calls, Ok(())),
+        );
+        let started = tokio::time::Instant::now();
+        dialer.dial().await.expect("the gateway connects");
+        assert_eq!(started.elapsed(), Duration::from_secs(5));
+        assert_eq!(dialed(&calls), ["gateway@srv.example.com"]);
+    }
+
+    #[tokio::test]
+    async fn always_uses_only_the_gateway_and_bypass_local_splits_by_address() {
+        let (dialer, calls) = choosing(RdpGatewayUsage::Always, "10.0.0.5", Ok(()), Ok(()));
+        dialer.dial().await.expect("dial");
+        assert_eq!(dialed(&calls), ["gateway@10.0.0.5"]);
+
+        let (dialer, calls) = choosing(RdpGatewayUsage::BypassLocal, "10.0.0.5", Ok(()), Ok(()));
+        dialer.dial().await.expect("dial");
+        assert_eq!(dialed(&calls), ["direct@10.0.0.5"]);
+
+        let moved = dialer.redirected("srv.example.com", 3389).expect("routed");
+        moved.dial().await.expect("dial");
+        assert_eq!(
+            dialed(&calls),
+            ["direct@10.0.0.5", "gateway@srv.example.com"],
+            "a redirection is routed again by its new host"
+        );
+
+        let (dialer, calls) = choosing(RdpGatewayUsage::BypassLocal, "fileserver", Ok(()), Ok(()));
+        dialer.dial().await.expect("dial");
+        assert_eq!(dialed(&calls), ["direct@fileserver"], "dotless is local");
     }
 }

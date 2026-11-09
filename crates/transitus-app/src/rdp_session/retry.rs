@@ -90,6 +90,9 @@ impl SavedRetry {
                 ))
             })?
             .map_err(|reason| strings::rdp_retry_stop_route(&reason))?;
+        let target = target
+            .under(&self.gate)
+            .map_err(|reason| reason.to_owned())?;
         if !target.host.eq_ignore_ascii_case(&self.running.host) || target.port != self.running.port
         {
             return Err(strings::RDP_RETRY_STOP_ENDPOINT.to_owned());

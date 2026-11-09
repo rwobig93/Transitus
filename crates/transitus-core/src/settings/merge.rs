@@ -222,6 +222,8 @@ pub struct LockedFields {
     pub rdp_allow_tls_only: bool,
     /// The admin policy turned RDP audio output off, likewise.
     pub rdp_audio_output: bool,
+    /// The admin policy locks the RD Gateway host and port of sessions, likewise.
+    pub rdp_gateway_host: bool,
     /// The admin policy forbids SSH port forwarding, likewise.
     pub ssh_port_forwarding: bool,
     /// The admin policy forbids SSH forwards beyond loopback, likewise.
@@ -352,6 +354,8 @@ pub fn resolve_settings(
     let rdp_webauthn_prompt_forced = policy.rdp_webauthn_prompt == Some(true);
     let rdp_tls_only_off = policy.rdp_allow_tls_only == Some(false);
     let rdp_audio_off = policy.rdp_audio_output == Some(false);
+    let rdp_gateway_required = policy.rdp_gateway_required == Some(true);
+    let rdp_gateway_host_locked = policy.rdp_gateway_host_locked == Some(true);
     let rdp_channels = RdpChannelGate {
         clipboard: !rdp_clipboard_off,
         drive_redirection: !rdp_drive_off,
@@ -361,6 +365,7 @@ pub fn resolve_settings(
         webauthn_prompt_forced: rdp_webauthn_prompt_forced,
         tls_only: !rdp_tls_only_off,
         audio_output: !rdp_audio_off,
+        gateway_required: rdp_gateway_required,
     };
 
     // Allow switches likewise: only a policy that turns a forwarding feature off changes anything.
@@ -494,6 +499,7 @@ pub fn resolve_settings(
             rdp_webauthn_prompt: rdp_webauthn_prompt_forced,
             rdp_allow_tls_only: rdp_tls_only_off,
             rdp_audio_output: rdp_audio_off,
+            rdp_gateway_host: rdp_gateway_host_locked,
             ssh_port_forwarding: ssh_port_forwarding_off,
             ssh_non_loopback_binds: ssh_non_loopback_binds_off,
             ssh_agent_forwarding: ssh_agent_forwarding_off,
@@ -1235,6 +1241,29 @@ mod tests {
         };
         let (effective, locked) = resolve_settings(&policy, None, &default);
         assert!(effective.rdp_channels.audio_output && !locked.rdp_audio_output);
+    }
+
+    /// The gateway switches act only when `true`: required gates every session, the host lock
+    /// locks only the host and port.
+    #[test]
+    fn the_gateway_switches_gate_and_lock_only_when_true() {
+        let default = UserSettings::default();
+        let (effective, locked) = resolve_settings(&AdminPolicy::default(), None, &default);
+        assert!(!effective.rdp_channels.gateway_required && !locked.rdp_gateway_host);
+        let required = AdminPolicy {
+            rdp_gateway_required: Some(true),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&required, None, &default);
+        assert!(effective.rdp_channels.gateway_required);
+        assert!(!locked.rdp_gateway_host, "required locks nothing by itself");
+        let host = AdminPolicy {
+            rdp_gateway_host_locked: Some(true),
+            rdp_gateway_required: Some(false),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&host, None, &default);
+        assert!(!effective.rdp_channels.gateway_required && locked.rdp_gateway_host);
     }
 
     /// Each SSH forwarding switch gates and locks only itself; `true` allows and locks nothing.

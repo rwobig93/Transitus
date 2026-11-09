@@ -156,13 +156,24 @@ An RD Gateway (Remote Desktop Gateway) lets you reach RDP servers inside a netwo
 | A vault entry | The entry's user name and password. When the vault is locked or the entry lacks either, the connect dialog asks for the gateway account |
 | Ask at connect | The connect dialog asks for the gateway user name and password every time |
 
+**Use the gateway** sets when the session goes through it:
+
+| Use the gateway | What happens |
+| --- | --- |
+| Always | Every connection goes through the gateway. The default |
+| Only when a direct connection fails | Each connection attempt first dials the server directly for at most half the attempt timeout, then goes through the gateway once. The connect attempts and timeout of the session still apply |
+| Not for local addresses | Servers at a local address are dialed directly, all others go through the gateway |
+
+A local address is an IP address in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 (shared address space, used by overlay networks), 169.254.0.0/16 or 127.0.0.0/8, an IPv6 address in fc00::/7, fe80::/10 or ::1, or a name without a dot. Names are judged as typed and never looked up for this. A server redirect is routed again by its new host
+
 The connect dialog shows the gateway fields below the server's account when it needs them. A gateway account typed there is used for that connection and its automatic reconnects only, and the gateway user name is remembered for this run of Transitus. The status bar shows the route as **via RD Gateway gateway:443 -> server:3389**
 
 - **Certificates**: the gateway's certificate is checked against your operating system's trust store, then against the gateway certificates you chose to trust before (`rdp/gateway-certificates` in the data folder, kept apart from the servers'), before any password goes to the gateway. An untrusted one opens the **Unknown RD Gateway certificate** question, with the same buttons and keys as the [server question](#server-certificates); a changed one shows both fingerprints. After the gateway, the RDP server's own certificate is checked as usual and may ask its own question
 - **Sign-in**: Transitus signs in to the gateway with Negotiate (Kerberos when it finds a domain controller through DNS or the `SSPI_KDC_URL` environment variable, else NTLM), NTLM or Basic, whichever the gateway offers. With Basic the password is sent inside the TLS connection whose certificate was checked. A refused gateway sign-in is never retried on its own, see [When the connection fails](#when-the-connection-fails)
 - **What the gateway may turn off**: an administrator can make the gateway turn off device redirection. When it turns off the clipboard or drives, the clipboard and the shared folder stay off for that session and the warnings pill says so. Smart card redirection is not affected
 - **Reconnects and redirects**: automatic reconnects and [server redirects](#server-redirection) go through the same gateway with the same account. When you change the gateway, its port or who signs in to it while the tab is disconnected, the tab stops reconnecting and offers **Reconnect**
-- **No jump host or proxy**: the gateway is connected to directly. A session with a gateway and its own jump host or proxy, and every gateway session while an app-wide custom proxy is set or the [system proxy](settings.md#proxy) applies to the gateway's host, does not connect and says "An RD Gateway cannot be combined with a jump host or proxy". It never connects around them. When the gateway is reachable without the system proxy, add its host to `NO_PROXY` or the Windows proxy exceptions
+- **Administrator policy**: `rdp_gateway_required` refuses a session without a gateway and uses the gateway for every connection whatever **Use the gateway** says; `rdp_gateway_host_locked` keeps the gateway host and port as stored. See the [policy reference](../admin/policy-reference.md)
+- **No jump host or proxy**: the gateway is connected to directly. A session with a gateway and its own jump host or proxy, and every gateway session while an app-wide custom proxy is set or the [system proxy](settings.md#proxy) applies to the gateway's host, does not connect and says "An RD Gateway cannot be combined with a jump host or proxy". It never connects around them. When the gateway is reachable without the system proxy, add its host to `NO_PROXY` or the Windows proxy exceptions. With a use other than **Always**, the server's host must be reachable without the proxy too, because the direct attempt does not go through it
 
 ### Server redirection
 

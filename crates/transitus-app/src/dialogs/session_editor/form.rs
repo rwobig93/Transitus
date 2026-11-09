@@ -141,6 +141,7 @@ pub enum FieldId {
     RdpGatewayHost,
     RdpGatewayPort,
     RdpGatewaySignIn,
+    RdpGatewayUsage,
     RdpGatewayVault,
     // FTP tab
     FtpSecurity,
@@ -202,6 +203,7 @@ impl FieldId {
             Self::RdpGatewayHost
             | Self::RdpGatewayPort
             | Self::RdpGatewaySignIn
+            | Self::RdpGatewayUsage
             | Self::RdpGatewayVault => Self::RdpGateway,
             other => other,
         }
@@ -310,6 +312,7 @@ impl FieldPolicy {
                 LockedSessionField::RdpWebAuthn => FieldId::RdpWebAuthn,
                 LockedSessionField::RdpWebAuthnPrompt => FieldId::RdpWebAuthnPrompt,
                 LockedSessionField::RdpAudioOutput => FieldId::RdpAudioOutput,
+                LockedSessionField::RdpGatewayHost => FieldId::RdpGateway,
                 LockedSessionField::RdpTlsOnly => FieldId::RdpNla,
                 LockedSessionField::SshPortForwarding => FieldId::Forwarding,
                 LockedSessionField::SshNonLoopbackBinds => FieldId::ForwardBinds,

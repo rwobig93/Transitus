@@ -715,6 +715,7 @@ fn every_credential_a_profile_reports_can_be_cleared() {
         host: "gw.example.com".into(),
         port: None,
         credential: GatewayCredential::Use(held),
+            usage: Default::default(),
     }));
     let mut vnc = profile_of!(VncProtocolProfile);
     vnc.connect_through.connect_through = hop();
@@ -824,6 +825,7 @@ fn gateway_session(name: &str, credential: GatewayCredential) -> Session {
             host: "gw.example.com".into(),
             port: None,
             credential,
+            usage: Default::default(),
         })),
     });
     session

@@ -1261,6 +1261,8 @@ pub struct RdpChannelGate {
     pub tls_only: bool,
     /// Audio output is allowed.
     pub audio_output: bool,
+    /// Every RDP session must connect through an RD Gateway, whatever its gateway usage says.
+    pub gateway_required: bool,
 }
 
 impl Default for RdpChannelGate {
@@ -1274,6 +1276,7 @@ impl Default for RdpChannelGate {
             webauthn_prompt_forced: false,
             tls_only: true,
             audio_output: true,
+            gateway_required: false,
         }
     }
 }
@@ -1312,6 +1315,11 @@ impl RdpChannelGate {
     /// Whether a session with `security` may connect: TLS only needs [`Self::tls_only`].
     pub fn permits(&self, security: RdpSecurity) -> bool {
         security == RdpSecurity::Nla || self.tls_only
+    }
+
+    /// Whether a session may connect with or without a gateway (`has_gateway`).
+    pub fn permits_route(&self, has_gateway: bool) -> bool {
+        has_gateway || !self.gateway_required
     }
 }
 
@@ -2298,6 +2306,7 @@ mod tests {
                 host: "gw.example.com".into(),
                 port: None,
                 credential: GatewayCredential::Use(CredentialRef::random()),
+                usage: Default::default(),
             })),
         };
         let text = toml::to_string(&config).expect("serialize");
@@ -2366,6 +2375,7 @@ port = 3389
             host: "gw.example.com".into(),
             port: Some(8443),
             credential: GatewayCredential::Use(credential),
+            usage: Default::default(),
         };
         let mut config: RdpSessionConfig = toml::from_str(
             "host = \"win.example\"
@@ -2634,6 +2644,17 @@ port = 3389
         };
         assert!(forbidden.permits(RdpSecurity::Nla));
         assert!(!forbidden.permits(RdpSecurity::TlsOnly));
+    }
+
+    #[test]
+    fn the_gate_requires_a_gateway_only_when_the_policy_says_so() {
+        assert!(RdpChannelGate::default().permits_route(false));
+        let required = RdpChannelGate {
+            gateway_required: true,
+            ..RdpChannelGate::default()
+        };
+        assert!(!required.permits_route(false));
+        assert!(required.permits_route(true));
     }
 
     /// Every gate acts on the resolved channels: a unit the session leaves unset is restricted

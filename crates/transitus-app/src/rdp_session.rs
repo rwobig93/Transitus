@@ -74,8 +74,8 @@ use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
     ConnectAttemptsSettings, CredentialRef, GatewayCredential, ProfileProtocol, ProtocolConfig,
-    ProxyChoice, RdpBarPosition, RdpChannelGate, RdpChannelSettings, RdpMonitorChoice, RdpSecurity,
-    RdpSettings, RemoteDesktopUiSettings, Session, SessionId,
+    ProxyChoice, RdpBarPosition, RdpChannelGate, RdpChannelSettings, RdpGatewayUsage,
+    RdpMonitorChoice, RdpSecurity, RdpSettings, RemoteDesktopUiSettings, Session, SessionId,
 };
 use transitus_core::settings::{
     EffectiveSettings, LockedFields, ProxyMode, SiteAllowlist, Tightened,
@@ -246,7 +246,12 @@ impl RdpTarget {
         let (gateway, chain) = match settings.gateway.via() {
             Some(gateway) => {
                 let own_route = connection.connect_through != ProxyChoice::Direct;
-                match GatewayTarget::resolve(gateway, own_route, proxy) {
+                match GatewayTarget::resolve(
+                    gateway,
+                    own_route,
+                    proxy,
+                    (&rdp.host, rdp.dial_port()),
+                ) {
                     Ok(gateway) => (Some(gateway), None),
                     Err(refused) => return Some(Err(refused)),
                 }
@@ -395,7 +400,12 @@ impl RdpTarget {
     ) -> Result<Dialer, String> {
         if let Some(target) = &self.gateway {
             let leg = gateway.ok_or_else(|| strings::SESSION_NOT_AVAILABLE.to_owned())?;
-            return Ok(leg.dialer(target, &self.host, self.port));
+            return Ok(leg.dialer(
+                target,
+                &self.host,
+                self.port,
+                self.connect.per_attempt() / 2,
+            ));
         }
         let Some(chain) = &self.chain else {
             return Ok(Dialer::tcp(self.host.clone(), self.port));
@@ -450,6 +460,20 @@ impl RdpTarget {
             && self.chain == other.chain
             && self.same_gateway(other)
             && self.connect == other.connect
+    }
+
+    /// This target under the admin policy `gate`: refused when the policy requires an RD Gateway and
+    /// the session has none, and sent through the gateway on every connection when it does.
+    pub fn under(mut self, gate: &RdpChannelGate) -> Result<Self, &'static str> {
+        if !gate.permits_route(self.gateway.is_some()) {
+            return Err(strings::RDP_GATEWAY_REQUIRED);
+        }
+        if let Some(gateway) = &mut self.gateway
+            && gate.gateway_required
+        {
+            gateway.usage = RdpGatewayUsage::Always;
+        }
+        Ok(self)
     }
 
     /// Whether `other` goes through the same RD Gateway signed in to the same way, or neither
@@ -1043,6 +1067,13 @@ impl RdpSessions {
                 .notice(strings::RDP_TLS_ONLY_FORBIDDEN.to_owned());
             return Effects::task(focus_input());
         }
+        let target = match target.under(&self.gate) {
+            Ok(target) => target,
+            Err(notice) => {
+                self.prompts.notice(notice.to_owned());
+                return Effects::task(focus_input());
+            }
+        };
         // A session signing in with its smart card sends no password.
         let card_sign_in = self
             .gate
@@ -1324,6 +1355,15 @@ impl RdpSessions {
             entry
                 .connection
                 .not_started(strings::RDP_TLS_ONLY_FORBIDDEN.to_owned());
+            return Effects::none();
+        }
+        if let Some(entry) = self.entries.get_mut(&tab)
+            && !gate.permits_route(entry.target.gateway.is_some())
+        {
+            entry.waiting = None;
+            entry
+                .connection
+                .not_started(strings::RDP_GATEWAY_REQUIRED.to_owned());
             return Effects::none();
         }
         let Some(key) = self.entries.get(&tab).map(|entry| entry.target.key.clone()) else {

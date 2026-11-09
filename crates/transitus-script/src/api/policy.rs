@@ -152,6 +152,7 @@ fn locked(field: LockedSessionField) -> ApiError {
         LockedSessionField::RdpWebAuthn => "RDP WebAuthn redirection",
         LockedSessionField::RdpWebAuthnPrompt => "RDP WebAuthn request prompt",
         LockedSessionField::RdpAudioOutput => "RDP audio output",
+        LockedSessionField::RdpGatewayHost => "RDP gateway host",
         LockedSessionField::RdpTlsOnly => "RDP without NLA",
         LockedSessionField::SshPortForwarding => "SSH port forwarding",
         LockedSessionField::SshNonLoopbackBinds => "SSH forwards beyond loopback",
@@ -539,6 +540,33 @@ mod tests {
         assert_eq!(
             denied.message,
             "RDP audio output is locked by the administrator policy"
+        );
+    }
+
+    #[test]
+    fn a_locked_gateway_host_refuses_naming_one_by_name() {
+        use transitus_core::model::{GatewayCredential, RdpGateway, RdpGatewayChoice};
+
+        let policy = SessionPolicy::new(LockedFields {
+            rdp_gateway_host: true,
+            ..LockedFields::default()
+        });
+        let stored = rdp(RdpChannelSettings::default(), None);
+        let mut next = stored.clone();
+        if let ProtocolConfig::Rdp(config) = &mut next.protocol {
+            config.gateway = Some(RdpGatewayChoice::Via(RdpGateway {
+                host: "gw.example".into(),
+                port: None,
+                credential: GatewayCredential::SameAsSession,
+                usage: Default::default(),
+            }));
+        }
+        let denied = policy
+            .check(&no_profiles(), Some(&stored), &next)
+            .expect_err("the gateway host is locked");
+        assert_eq!(
+            denied.message,
+            "RDP gateway host is locked by the administrator policy"
         );
     }
 

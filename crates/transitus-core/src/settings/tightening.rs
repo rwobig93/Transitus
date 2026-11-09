@@ -15,6 +15,7 @@ pub enum Tightened {
     RdpWebAuthn,
     RdpWebAuthnPrompt,
     RdpAudioOutput,
+    RdpGatewayRequired,
     RdpTlsOnly,
     SshPortForwarding,
     SshNonLoopbackBinds,
@@ -40,6 +41,7 @@ impl Tightened {
             Self::RdpWebAuthn => "rdp-webauthn",
             Self::RdpWebAuthnPrompt => "rdp-webauthn-prompt",
             Self::RdpAudioOutput => "rdp-audio-output",
+            Self::RdpGatewayRequired => "rdp-gateway-required",
             Self::RdpTlsOnly => "rdp-tls-only",
             Self::SshPortForwarding => "ssh-port-forwarding",
             Self::SshNonLoopbackBinds => "ssh-non-loopback-binds",
@@ -98,6 +100,11 @@ impl PolicyTightening {
                 Tightened::RdpAudioOutput,
                 old_rdp.audio_output,
                 new_rdp.audio_output,
+            ),
+            (
+                Tightened::RdpGatewayRequired,
+                !old_rdp.gateway_required,
+                !new_rdp.gateway_required,
             ),
             (Tightened::RdpTlsOnly, old_rdp.tls_only, new_rdp.tls_only),
             (
@@ -198,6 +205,9 @@ mod tests {
             (Tightened::RdpAudioOutput, |s| {
                 s.rdp_channels.audio_output = false;
             }),
+            (Tightened::RdpGatewayRequired, |s| {
+                s.rdp_channels.gateway_required = true;
+            }),
             (Tightened::RdpTlsOnly, |s| s.rdp_channels.tls_only = false),
             (Tightened::SshPortForwarding, |s| {
                 s.ssh_forwarding_gate.port_forwarding = false;
@@ -268,6 +278,7 @@ mod tests {
                 "rdp-webauthn",
                 "rdp-webauthn-prompt",
                 "rdp-audio-output",
+                "rdp-gateway-required",
                 "rdp-tls-only",
                 "ssh-port-forwarding",
                 "ssh-non-loopback-binds",

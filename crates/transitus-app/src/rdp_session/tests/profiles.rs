@@ -115,6 +115,7 @@ fn via(host: &str, credential: GatewayCredential) -> RdpGatewayChoice {
         host: host.into(),
         port: None,
         credential,
+        usage: Default::default(),
     })
 }
 
@@ -978,4 +979,48 @@ fn a_tab_whose_saved_session_is_gone_keeps_its_action_bar_and_title() {
     reapply(&mut desk, &mut windows);
 
     assert!(!tab_action_bar(&mut windows, tab));
+}
+
+#[test]
+fn a_gateway_that_may_be_bypassed_is_refused_where_the_server_would_be_proxied() {
+    use transitus_core::model::RdpGatewayUsage;
+    use transitus_core::settings::SystemProxy;
+
+    use crate::session::spec::test_proxy::Injected;
+
+    let desk = Desk::new();
+    let session_with = |usage: RdpGatewayUsage| {
+        let mut session = bare("win.example");
+        set_rdp(&mut session, |config| {
+            config.gateway = Some(RdpGatewayChoice::Via(RdpGateway {
+                host: "gw.example.com".into(),
+                port: None,
+                credential: GatewayCredential::SameAsSession,
+                usage,
+            }));
+        });
+        desk.save(&session);
+        session
+    };
+    let _system = Injected::new(SystemProxy::from_env(|name| match name {
+        "HTTPS_PROXY" => Some("http://corp-proxy:3128".to_owned()),
+        "NO_PROXY" => Some("gw.example.com".to_owned()),
+        _ => None,
+    }));
+    let outcome = |usage| {
+        desk.target_with(&session_with(usage), &ProxyMode::System, false)
+            .map(|_| ())
+    };
+
+    assert_eq!(outcome(RdpGatewayUsage::Always), Ok(()));
+    for usage in [
+        RdpGatewayUsage::WhenDirectFails,
+        RdpGatewayUsage::BypassLocal,
+    ] {
+        assert_eq!(
+            outcome(usage),
+            Err(strings::RDP_GATEWAY_WITH_HOP.to_owned()),
+            "{usage:?} would dial the proxied server directly"
+        );
+    }
 }

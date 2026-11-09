@@ -236,6 +236,7 @@ mod tests {
                 host: "gw.example.com".to_owned(),
                 port: None,
                 credential,
+            usage: Default::default(),
             }))
         };
         for (name, choice) in [

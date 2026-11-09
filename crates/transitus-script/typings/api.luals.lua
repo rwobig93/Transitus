@@ -1277,8 +1277,15 @@
 ---@field credential? GatewayCredential # Whose credential signs in to the gateway; absent means the session's own.
 ---@field host string # A host name, an IPv4 address or a bracketed IPv6 address, without scheme, path or port.
 ---@field port? integer # The port dialed; absent means 443.
+---@field usage? RdpGatewayUsage # When connections use the gateway; absent means always.
 
 ---@alias RdpGatewayChoice "none"|RdpGateway
+
+--- When a session goes through its RD Gateway.
+---@alias RdpGatewayUsage
+---| "always" # Every connection goes through the gateway. The default.
+---| "when_direct_fails" # One direct attempt first; the gateway only when that attempt fails.
+---| "bypass_local" # Servers at a local address ([`LocalAddress`]) are dialed directly, all others through the gateway.
 
 --- The local monitors an RDP session uses. Monitors are remembered by OS name and the ones left out are stored, so a monitor plugged in later starts selected.
 ---@class RdpMonitorChoice

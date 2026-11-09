@@ -210,7 +210,7 @@
         </enum>
       </elements>
     </policy>
-    <policy name="GraphicsBackend" class="Machine" displayName="$(string.GraphicsBackend)" explainText="$(string.GraphicsBackend_Help)" presentation="$(presentation.GraphicsBackend)" key="SoftwarePoliciesTransitus">
+    <policy name="GraphicsBackend" class="Machine" displayName="$(string.GraphicsBackend)" explainText="$(string.GraphicsBackend_Help)" presentation="$(presentation.GraphicsBackend)" key="Software\Policies\Transitus">
       <parentCategory ref="Transitus" />
       <supportedOn ref="SUPPORTED_Transitus" />
       <elements>
@@ -280,7 +280,7 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
-    <policy name="ForbidScriptTriggers" class="Machine" displayName="$(string.ForbidScriptTriggers)" explainText="$(string.ForbidScriptTriggers_Help)" key="SoftwarePoliciesTransitus" valueName="ForbidScriptTriggers">
+    <policy name="ForbidScriptTriggers" class="Machine" displayName="$(string.ForbidScriptTriggers)" explainText="$(string.ForbidScriptTriggers_Help)" key="Software\Policies\Transitus" valueName="ForbidScriptTriggers">
       <parentCategory ref="Transitus" />
       <supportedOn ref="SUPPORTED_Transitus" />
       <enabledValue>
@@ -412,6 +412,26 @@
       </disabledValue>
     </policy>
     <policy name="RdpAudioOutput" class="Machine" displayName="$(string.RdpAudioOutput)" explainText="$(string.RdpAudioOutput_Help)" key="Software\Policies\Transitus" valueName="RdpAudioOutput">
+      <parentCategory ref="Transitus_RemoteDesktop" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="RdpGatewayRequired" class="Machine" displayName="$(string.RdpGatewayRequired)" explainText="$(string.RdpGatewayRequired_Help)" key="Software\Policies\Transitus" valueName="RdpGatewayRequired">
+      <parentCategory ref="Transitus_RemoteDesktop" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="RdpGatewayHostLocked" class="Machine" displayName="$(string.RdpGatewayHostLocked)" explainText="$(string.RdpGatewayHostLocked_Help)" key="Software\Policies\Transitus" valueName="RdpGatewayHostLocked">
       <parentCategory ref="Transitus_RemoteDesktop" />
       <supportedOn ref="SUPPORTED_Transitus" />
       <enabledValue>

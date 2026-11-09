@@ -46,6 +46,8 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | RDP WebAuthn request prompt | `RdpWebAuthnPrompt` (DWORD) | `rdp_webauthn_prompt` | `1` or `true` forces the prompt, `0` or `false` leaves it to each session | each session decides |
 | RDP WebAuthn allowed sites | `RdpWebAuthnAllowedSites` (string) | `rdp_webauthn_allowed_sites` | host names, comma-separated string on Windows, array of strings in TOML | every site allowed |
 | RDP audio output | `RdpAudioOutput` (DWORD) | `rdp_audio_output` | `0` or `1`, `false` or `true` | allowed (each session starts with it off) |
+| RDP sessions require an RD Gateway | `RdpGatewayRequired` (DWORD) | `rdp_gateway_required` | `1` or `true` refuses a session without a gateway and sends every connection through it, `0` or `false` leaves it to each session | each session decides |
+| Lock the RD Gateway host | `RdpGatewayHostLocked` (DWORD) | `rdp_gateway_host_locked` | `1` or `true` keeps the gateway host and port of a session as stored, `0` or `false` leaves them to each session | each session decides |
 | RDP sessions without NLA (TLS only) | `RdpAllowTlsOnly` (DWORD) | `rdp_allow_tls_only` | `0` or `1`, `false` or `true` | allowed |
 | SSH port forwarding | `SshPortForwarding` (DWORD) | `ssh_port_forwarding` | `0` or `1`, `false` or `true` | allowed |
 | SSH forwards beyond loopback | `SshNonLoopbackBinds` (DWORD) | `ssh_non_loopback_binds` | `0` or `1`, `false` or `true` | allowed, with the forward's own opt-in |

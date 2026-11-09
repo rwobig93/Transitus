@@ -1055,9 +1055,20 @@ export interface RdpGateway {
 	host: string;
 	/** The port dialed; absent means 443. */
 	port?: number | null;
+	/** When connections use the gateway; absent means always. */
+	usage?: RdpGatewayUsage;
 }
 
 export type RdpGatewayChoice = "none" | RdpGateway;
+
+/** When a session goes through its RD Gateway. */
+export type RdpGatewayUsage =
+	/** Every connection goes through the gateway. The default. */
+	| "always"
+	/** One direct attempt first; the gateway only when that attempt fails. */
+	| "when_direct_fails"
+	/** Servers at a local address ([`LocalAddress`]) are dialed directly, all others through the gateway. */
+	| "bypass_local";
 
 /** The local monitors an RDP session uses. Monitors are remembered by OS name and the ones left out are stored, so a monitor plugged in later starts selected. */
 export interface RdpMonitorChoice {

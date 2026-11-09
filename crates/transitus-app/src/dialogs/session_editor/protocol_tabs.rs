@@ -52,6 +52,7 @@ use transitus_core::model::{
 };
 use transitus_core::model::{
     CredentialRef, GatewayCredential, RdpGateway, RdpGatewayChoice, RdpGatewayError,
+    RdpGatewayUsage,
 };
 use transitus_core::model::{
     DataBits, FlowControl, FtpSecurity, FtpSessionConfig, LocalShellConfig, Parity, ProtocolConfig,
@@ -705,6 +706,8 @@ pub enum RdpEdit {
     GatewaySignIn(GatewaySignIn),
     /// The vault entry that signs in to the gateway.
     GatewayVault(Option<CredentialRef>),
+    /// When the gateway is used.
+    GatewayUsage(RdpGatewayUsage),
 }
 
 impl RdpEdit {
@@ -728,6 +731,7 @@ impl RdpEdit {
             Self::GatewayPort(_) => FieldId::RdpGatewayPort,
             Self::GatewaySignIn(_) => FieldId::RdpGatewaySignIn,
             Self::GatewayVault(_) => FieldId::RdpGatewayVault,
+            Self::GatewayUsage(_) => FieldId::RdpGatewayUsage,
         }
     }
 }
@@ -890,6 +894,7 @@ pub struct GatewayForm {
     pub port: String,
     pub sign_in: GatewaySignIn,
     pub vault: Option<CredentialRef>,
+    pub usage: RdpGatewayUsage,
 }
 
 impl GatewayForm {
@@ -900,6 +905,7 @@ impl GatewayForm {
         };
         if let Some(gateway) = stored.and_then(RdpGatewayChoice::via) {
             form.host.clone_from(&gateway.host);
+            form.usage = gateway.usage;
             form.port = gateway
                 .port
                 .map(|port| port.to_string())
@@ -953,6 +959,7 @@ impl GatewayForm {
             host: self.host.trim().to_owned(),
             port,
             credential,
+            usage: self.usage,
         };
         match gateway.validate() {
             Ok(()) => {}
@@ -977,6 +984,7 @@ impl GatewayForm {
             RdpEdit::GatewayPort(port) => self.port = port,
             RdpEdit::GatewaySignIn(sign_in) => self.sign_in = sign_in,
             RdpEdit::GatewayVault(vault) => self.vault = vault,
+            RdpEdit::GatewayUsage(usage) => self.usage = usage,
             _ => {}
         }
     }
@@ -2131,6 +2139,14 @@ fn rdp_view<'a>(
         .into()
 }
 
+const fn usage_label(usage: RdpGatewayUsage) -> &'static str {
+    match usage {
+        RdpGatewayUsage::Always => strings::EDITOR_RDP_GATEWAY_USAGE_ALWAYS,
+        RdpGatewayUsage::WhenDirectFails => strings::EDITOR_RDP_GATEWAY_USAGE_WHEN_DIRECT_FAILS,
+        RdpGatewayUsage::BypassLocal => strings::EDITOR_RDP_GATEWAY_USAGE_BYPASS_LOCAL,
+    }
+}
+
 /// The RD Gateway group of the RDP tab: the unit's pick (inherit, none or custom) and, once the
 /// session sets a custom gateway, its host, port and sign-in.
 fn rdp_gateway_rows<'a>(
@@ -2251,6 +2267,27 @@ fn rdp_gateway_rows<'a>(
             },
         ));
     }
+    let usages: Vec<Choice<RdpGatewayUsage>> = RdpGatewayUsage::ALL
+        .into_iter()
+        .map(|value| Choice {
+            value,
+            label: usage_label(value).to_owned(),
+        })
+        .collect();
+    let usage = gateway.usage;
+    group = group.push(below.row(
+        FieldId::RdpGatewayUsage,
+        strings::EDITOR_RDP_GATEWAY_USAGE,
+        usage_label(usage).to_owned(),
+        move || {
+            below.choice(
+                FieldId::RdpGatewayUsage,
+                usages,
+                Some(&usage),
+                move |value| edit(RdpEdit::GatewayUsage(value)),
+            )
+        },
+    ));
     fields.headed(mark, strings::EDITOR_GROUP_RDP_GATEWAY, group.into())
 }
 
@@ -3676,6 +3713,7 @@ mod tests {
                 host: "gw.example.com".into(),
                 port: Some(8443),
                 credential: GatewayCredential::Ask,
+                usage: Default::default(),
             }))
         );
         let reopened = ProtocolForms::from_config(&ProtocolConfig::Rdp(saved.clone()));
@@ -3704,6 +3742,32 @@ mod tests {
 
         forms.edit(ProtocolEdit::Reset(FieldId::RdpGateway));
         assert_eq!(saved_rdp(&forms, vaulted), stored, "back to inheriting");
+    }
+
+    #[test]
+    fn the_gateway_usage_is_written_when_not_the_default_and_reopens_as_saved() {
+        use transitus_core::model::{RdpGatewayChoice, RdpGatewayUsage};
+
+        let stored = stored_rdp();
+        let mut forms = ProtocolForms::from_config(&ProtocolConfig::Rdp(stored.clone()));
+        gateway_edit(&mut forms, RdpEdit::GatewayMode(GatewayMode::Custom));
+        gateway_edit(&mut forms, RdpEdit::GatewayHost("gw.example.com".into()));
+        let usage_of = |forms: &ProtocolForms| match saved_rdp(forms, stored.clone()).gateway {
+            Some(RdpGatewayChoice::Via(gateway)) => gateway.usage,
+            other => panic!("a gateway, found {other:?}"),
+        };
+        assert_eq!(usage_of(&forms), RdpGatewayUsage::Always);
+
+        for usage in [
+            RdpGatewayUsage::WhenDirectFails,
+            RdpGatewayUsage::BypassLocal,
+        ] {
+            gateway_edit(&mut forms, RdpEdit::GatewayUsage(usage));
+            assert_eq!(usage_of(&forms), usage);
+            let reopened =
+                ProtocolForms::from_config(&ProtocolConfig::Rdp(saved_rdp(&forms, stored.clone())));
+            assert_eq!(reopened.rdp.gateway.usage, usage);
+        }
     }
 
     #[test]
@@ -5182,6 +5246,7 @@ mod tests {
                         host: "gw.example.com".into(),
                         port: None,
                         credential: GatewayCredential::Ask,
+                        usage: Default::default(),
                     })),
                     ..RdpOverrides::default()
                 },

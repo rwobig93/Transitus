@@ -27,6 +27,8 @@ pub enum LockedSessionField {
     RdpWebAuthnPrompt,
     /// Changing RDP audio output.
     RdpAudioOutput,
+    /// Changing the host or port of the RD Gateway.
+    RdpGatewayHost,
     /// Running an RDP session without NLA; only a change to TLS only counts, so a session can
     /// always be saved with NLA.
     RdpTlsOnly,
@@ -43,7 +45,7 @@ pub enum LockedSessionField {
 }
 
 impl LockedSessionField {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Proxy,
         Self::RdpClipboard,
         Self::RdpDrive,
@@ -52,6 +54,7 @@ impl LockedSessionField {
         Self::RdpWebAuthn,
         Self::RdpWebAuthnPrompt,
         Self::RdpAudioOutput,
+        Self::RdpGatewayHost,
         Self::RdpTlsOnly,
         Self::SshPortForwarding,
         Self::SshNonLoopbackBinds,
@@ -70,6 +73,7 @@ impl LockedSessionField {
             Self::RdpWebAuthn => locked.rdp_webauthn_redirection,
             Self::RdpWebAuthnPrompt => locked.rdp_webauthn_prompt,
             Self::RdpAudioOutput => locked.rdp_audio_output,
+            Self::RdpGatewayHost => locked.rdp_gateway_host,
             Self::RdpTlsOnly => locked.rdp_allow_tls_only,
             Self::SshPortForwarding => locked.ssh_port_forwarding,
             Self::SshNonLoopbackBinds => locked.ssh_non_loopback_binds,
@@ -151,6 +155,8 @@ struct Facts {
     forwards: Vec<PortForwardSpec>,
     agent_forwarding: bool,
     x11: X11Mode,
+    /// The RD Gateway host and port; `None` without a gateway.
+    gateway: Option<(String, Option<u16>)>,
     knock: KnockSequence,
 }
 
@@ -165,6 +171,7 @@ impl Facts {
             agent_forwarding: false,
             x11: X11Mode::Off,
             knock: KnockSequence::default(),
+            gateway: None,
         }
     }
 
@@ -180,6 +187,7 @@ impl Facts {
             channels: rdp
                 .as_ref()
                 .map_or_else(RdpChannelSettings::default, RdpSettings::channels),
+            gateway: rdp.as_ref().and_then(Self::gateway_of),
             security: rdp.map_or_else(RdpSecurity::default, |rdp| rdp.security),
             forwards: ssh.forwards,
             agent_forwarding: ssh.agent_forwarding,
@@ -198,6 +206,7 @@ impl Facts {
                 .connect_through()
                 .map_or(baseline.connect_through, |(choice, _)| choice.clone()),
             channels: rdp.map_or(baseline.channels, RdpSettings::channels),
+            gateway: rdp.and_then(Self::gateway_of),
             security: rdp.map_or(baseline.security, |rdp| rdp.security),
             forwards: ssh.map_or(baseline.forwards, |ssh| ssh.forwards.clone()),
             agent_forwarding: ssh.is_some_and(|ssh| ssh.agent_forwarding),
@@ -223,6 +232,7 @@ impl Facts {
         );
         Self {
             connect_through: hop.connect_through,
+            gateway: Self::gateway_of(&rdp),
             channels: rdp.channels(),
             security: rdp.security,
             forwards: ssh.forwards,
@@ -230,6 +240,12 @@ impl Facts {
             x11: ssh.x11.mode,
             knock: connection.knock,
         }
+    }
+
+    fn gateway_of(rdp: &RdpSettings) -> Option<(String, Option<u16>)> {
+        rdp.gateway
+            .via()
+            .map(|gateway| (gateway.host.clone(), gateway.port))
     }
 
     /// Whether `self`, the value after an edit, changes `field` against `old`.
@@ -249,6 +265,7 @@ impl Facts {
             LockedSessionField::RdpAudioOutput => {
                 self.channels.audio_output != old.channels.audio_output
             }
+            LockedSessionField::RdpGatewayHost => self.gateway != old.gateway,
             LockedSessionField::RdpTlsOnly => {
                 self.security == RdpSecurity::TlsOnly && old.security != RdpSecurity::TlsOnly
             }
@@ -289,15 +306,29 @@ fn sign_in(channels: &RdpChannelSettings) -> bool {
 mod tests {
     use super::*;
     use crate::model::{
-        ClipboardSharing, FolderId, KnockProtocol, KnockStep, ProxyRef, RdpChannelOverrides,
-        RdpDisplayOverrides, RdpDriveShare, RdpProtocolProfile, RdpSecurity, RdpSessionConfig,
-        RdpShare, RdpSmartCardShare, SessionId, SshProtocolProfile, SshSessionConfig,
-        SshSessionOptions, TerminalSettings, X11Settings,
+        ClipboardSharing, FolderId, GatewayCredential, KnockProtocol, KnockStep, ProxyRef,
+        RdpChannelOverrides, RdpDisplayOverrides, RdpDriveShare, RdpGateway, RdpGatewayChoice,
+        RdpGatewayUsage, RdpProtocolProfile, RdpSecurity, RdpSessionConfig, RdpShare,
+        RdpSmartCardShare, SessionId, SshProtocolProfile, SshSessionConfig, SshSessionOptions,
+        TerminalSettings, X11Settings,
     };
     use crate::profiles::{PolicyBaseline, ProfileStore, Profiles, ProtocolProfileSet};
 
     fn rdp(channels: RdpChannelSettings, proxy: Option<ProxyRef>) -> Session {
         with_security(RdpSecurity::Nla, channels, proxy)
+    }
+
+    fn through_gateway(host: &str, port: Option<u16>, usage: RdpGatewayUsage) -> Session {
+        let mut session = rdp(RdpChannelSettings::default(), None);
+        if let ProtocolConfig::Rdp(config) = &mut session.protocol {
+            config.gateway = Some(RdpGatewayChoice::Via(RdpGateway {
+                host: host.into(),
+                port,
+                credential: GatewayCredential::SameAsSession,
+                usage,
+            }));
+        }
+        session
     }
 
     fn with_security(
@@ -344,6 +375,7 @@ mod tests {
             rdp_webauthn_redirection: true,
             rdp_webauthn_prompt: true,
             rdp_audio_output: true,
+            rdp_gateway_host: true,
             rdp_allow_tls_only: true,
             ssh_port_forwarding: true,
             ssh_non_loopback_binds: true,
@@ -426,6 +458,13 @@ mod tests {
                     ..LockedFields::default()
                 },
                 LockedSessionField::RdpAudioOutput,
+            ),
+            (
+                LockedFields {
+                    rdp_gateway_host: true,
+                    ..LockedFields::default()
+                },
+                LockedSessionField::RdpGatewayHost,
             ),
             (
                 LockedFields {
@@ -518,8 +557,8 @@ mod tests {
                 rdp(channels_with(|c| c.audio_output = true), None),
             ),
             (
-                LockedSessionField::RdpTlsOnly,
-                with_security(RdpSecurity::TlsOnly, RdpChannelSettings::default(), None),
+                LockedSessionField::RdpGatewayHost,
+                through_gateway("gw.example", None, RdpGatewayUsage::Always),
             ),
         ];
         for (field, next) in &edits {
@@ -534,6 +573,44 @@ mod tests {
         assert_eq!(
             changed_locked_fields(&all_locked(), Some(&with_card), &signing_in),
             [LockedSessionField::RdpSmartCardSignIn]
+        );
+    }
+
+    #[test]
+    fn a_locked_gateway_host_refuses_a_new_host_or_port_and_allows_the_rest() {
+        let locked = LockedFields {
+            rdp_gateway_host: true,
+            ..LockedFields::default()
+        };
+        let always = RdpGatewayUsage::Always;
+        let stored = through_gateway("gw.example", None, always);
+        let changed = |next: &Session| changed_locked_fields(&locked, Some(&stored), next);
+
+        assert!(changed(&stored).is_empty());
+        let host = LockedSessionField::RdpGatewayHost;
+        assert_eq!(changed(&through_gateway("other.example", None, always)), [host]);
+        assert_eq!(changed(&through_gateway("gw.example", Some(8443), always)), [host]);
+        assert_eq!(
+            changed(&rdp(RdpChannelSettings::default(), None)),
+            [host],
+            "removing the gateway changes its host"
+        );
+        assert!(
+            changed(&through_gateway("gw.example", None, RdpGatewayUsage::BypassLocal)).is_empty(),
+            "the usage is not the host"
+        );
+        assert_eq!(
+            changed_locked_fields(&locked, None, &stored),
+            [host],
+            "a new session cannot name a gateway host"
+        );
+        assert!(
+            changed_locked_fields(
+                &LockedFields::default(),
+                Some(&stored),
+                &through_gateway("x", None, always)
+            )
+            .is_empty()
         );
     }
 

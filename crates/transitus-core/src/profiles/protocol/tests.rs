@@ -1006,6 +1006,7 @@ fn the_gateway_round_trips_on_the_rdp_kind_checks_its_host_and_an_older_profile_
         host: "gw.example.com".to_owned(),
         port: Some(8443),
         credential: GatewayCredential::Use(credential),
+            usage: Default::default(),
     });
     profile.rdp.gateway = Some(via.clone());
     rdp.store.save(&profile).expect("save");
@@ -1024,6 +1025,7 @@ fn the_gateway_round_trips_on_the_rdp_kind_checks_its_host_and_an_older_profile_
         host: "https://gw".to_owned(),
         port: None,
         credential: GatewayCredential::Ask,
+            usage: Default::default(),
     }));
     let problems = profile.problems();
     assert_eq!(problems.len(), 1, "{problems:?}");

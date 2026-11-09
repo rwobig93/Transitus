@@ -204,6 +204,14 @@ pub struct AdminPolicy {
     /// RDP audio output (remote sound played on this computer), with the same meaning as
     /// `rdp_clipboard`. Each session has it off until the user turns it on.
     pub rdp_audio_output: Option<bool>,
+    /// RDP sessions must connect through an RD Gateway: `Some(true)` refuses a session without
+    /// one at connect time and uses the gateway for every connection (the usage setting is
+    /// ignored); `Some(false)` or absent leaves it to each session.
+    pub rdp_gateway_required: Option<bool>,
+    /// The RD Gateway host and port of a session cannot be changed in the editor or by the
+    /// automation API: `Some(true)` locks them as stored (or as a protocol profile gives them);
+    /// `Some(false)` or absent leaves them to each session.
+    pub rdp_gateway_host_locked: Option<bool>,
     /// RDP sessions without NLA (TLS only): `Some(false)` forbids them - the editor locks the
     /// choice to NLA and a TLS-only session is refused at connect time; `Some(true)` or absent
     /// leaves it to each session.
@@ -416,6 +424,11 @@ fn merge_admin_policy(
             overlay.rdp_webauthn_allowed_sites,
         ),
         rdp_audio_output: merge_field(base.rdp_audio_output, overlay.rdp_audio_output),
+        rdp_gateway_required: merge_field(base.rdp_gateway_required, overlay.rdp_gateway_required),
+        rdp_gateway_host_locked: merge_field(
+            base.rdp_gateway_host_locked,
+            overlay.rdp_gateway_host_locked,
+        ),
         rdp_allow_tls_only: merge_field(base.rdp_allow_tls_only, overlay.rdp_allow_tls_only),
         ssh_port_forwarding: merge_field(base.ssh_port_forwarding, overlay.ssh_port_forwarding),
         ssh_non_loopback_binds: merge_field(
@@ -586,6 +599,8 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "rdp_webauthn_prompt",
     "rdp_webauthn_allowed_sites",
     "rdp_audio_output",
+    "rdp_gateway_required",
+    "rdp_gateway_host_locked",
     "rdp_allow_tls_only",
     "ssh_port_forwarding",
     "ssh_non_loopback_binds",
@@ -796,6 +811,10 @@ fn build_admin_policy_from_toml(
         record_rejected_sites(&mut issues, source, "rdp_webauthn_allowed_sites", sites);
     }
     let rdp_audio_output = toml_field::<bool>(&mut table, &mut issues, source, "rdp_audio_output");
+    let rdp_gateway_required =
+        toml_field::<bool>(&mut table, &mut issues, source, "rdp_gateway_required");
+    let rdp_gateway_host_locked =
+        toml_field::<bool>(&mut table, &mut issues, source, "rdp_gateway_host_locked");
     let rdp_allow_tls_only =
         toml_field::<bool>(&mut table, &mut issues, source, "rdp_allow_tls_only");
     let ssh_port_forwarding =
@@ -938,6 +957,8 @@ fn build_admin_policy_from_toml(
             rdp_webauthn_prompt,
             rdp_webauthn_allowed_sites,
             rdp_audio_output,
+            rdp_gateway_required,
+            rdp_gateway_host_locked,
             rdp_allow_tls_only,
             ssh_port_forwarding,
             ssh_non_loopback_binds,
@@ -1627,6 +1648,7 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// `RdpWebAuthnRedirection` (DWORD, 0 turns WebAuthn redirection off; likewise),
 /// `RdpWebAuthnPrompt` (DWORD, 1 forces the WebAuthn request prompt, 0 leaves it to each session; likewise),
 /// `RdpAudioOutput` (DWORD, 0 turns audio output off; likewise),
+/// `RdpGatewayRequired` and `RdpGatewayHostLocked` (DWORDs, 1 requires an RD Gateway / locks its host, 0 leaves it to each session; likewise),
 /// `RdpAllowTlsOnly` (DWORD, 0 forbids RDP sessions without NLA; likewise),
 /// `SshPortForwarding`, `SshNonLoopbackBinds`, `SshAgentForwarding` and `SshX11Forwarding`
 /// (DWORDs, 0 forbids that SSH forwarding, 1 leaves it allowed; other values are rejected),
@@ -1723,6 +1745,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     let rdp_webauthn_allowed_sites =
         registry_site_list(source, &mut issues, "RdpWebAuthnAllowedSites");
     let rdp_audio_output = registry_flag(source, &mut issues, "RdpAudioOutput");
+    let rdp_gateway_required = registry_flag(source, &mut issues, "RdpGatewayRequired");
+    let rdp_gateway_host_locked = registry_flag(source, &mut issues, "RdpGatewayHostLocked");
     let rdp_allow_tls_only = registry_flag(source, &mut issues, "RdpAllowTlsOnly");
     let ssh_port_forwarding = registry_flag(source, &mut issues, "SshPortForwarding");
     let ssh_non_loopback_binds = registry_flag(source, &mut issues, "SshNonLoopbackBinds");
@@ -1834,6 +1858,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             rdp_webauthn_prompt,
             rdp_webauthn_allowed_sites,
             rdp_audio_output,
+            rdp_gateway_required,
+            rdp_gateway_host_locked,
             rdp_allow_tls_only,
             ssh_port_forwarding,
             ssh_non_loopback_binds,
@@ -2253,6 +2279,56 @@ mod tests {
     }
 
     #[test]
+    fn rdp_gateway_switches_map_from_registry_dwords_and_toml_booleans_and_merge_by_file() {
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::new(),
+            dwords: HashMap::from([("RdpGatewayRequired", 1), ("RdpGatewayHostLocked", 0)]),
+        });
+        assert_eq!(policy.rdp_gateway_required, Some(true));
+        assert_eq!(policy.rdp_gateway_host_locked, Some(false));
+        assert!(issues.is_empty());
+        let (policy, issues) = parse_policy_toml(
+            "rdp_gateway_required = true
+rdp_gateway_host_locked = true
+",
+            "test.toml",
+        )
+        .expect("toml");
+        assert_eq!(policy.rdp_gateway_required, Some(true));
+        assert_eq!(policy.rdp_gateway_host_locked, Some(true));
+        assert!(issues.is_empty(), "known keys");
+        let merged =
+            merge_admin_policy(AdminPolicy::default(), policy, "test.toml", &mut Vec::new());
+        let merged = merge_admin_policy(
+            merged,
+            AdminPolicy {
+                rdp_gateway_required: Some(false),
+                ..AdminPolicy::default()
+            },
+            "test.toml",
+            &mut Vec::new(),
+        );
+        assert_eq!(
+            merged.rdp_gateway_required,
+            Some(false),
+            "the later file wins"
+        );
+        assert_eq!(merged.rdp_gateway_host_locked, Some(true));
+
+        let (policy, issues) = parse_policy_toml(
+            "rdp_gateway_required = 1
+",
+            "test.toml",
+        )
+        .expect("toml");
+        assert_eq!(
+            policy.rdp_gateway_required, None,
+            "an integer is not a boolean"
+        );
+        assert_eq!(issues.len(), 1);
+    }
+
+    #[test]
     fn rdp_allow_tls_only_switch_maps_from_a_registry_dword_and_a_toml_boolean() {
         let (policy, issues) = map_registry_policy(&MockSource {
             strings: HashMap::new(),
@@ -2383,7 +2459,7 @@ mod tests {
     #[test]
     fn rdp_switches_accept_only_0_or_1_from_the_registry() {
         type Field = fn(&AdminPolicy) -> Option<bool>;
-        let switches: [(&str, Field); 8] = [
+        let switches: [(&str, Field); 10] = [
             ("RdpClipboard", |policy| policy.rdp_clipboard),
             ("RdpDriveRedirection", |policy| policy.rdp_drive_redirection),
             ("RdpSmartCardRedirection", |policy| {
@@ -2397,6 +2473,10 @@ mod tests {
             }),
             ("RdpWebAuthnPrompt", |policy| policy.rdp_webauthn_prompt),
             ("RdpAudioOutput", |policy| policy.rdp_audio_output),
+            ("RdpGatewayRequired", |policy| policy.rdp_gateway_required),
+            ("RdpGatewayHostLocked", |policy| {
+                policy.rdp_gateway_host_locked
+            }),
             ("RdpAllowTlsOnly", |policy| policy.rdp_allow_tls_only),
         ];
         for (name, field) in switches {
@@ -2455,6 +2535,8 @@ mod tests {
             "RdpWebAuthnRedirection",
             "RdpWebAuthnPrompt",
             "RdpAudioOutput",
+            "RdpGatewayRequired",
+            "RdpGatewayHostLocked",
             "RdpAllowTlsOnly",
             "SshPortForwarding",
             "SshNonLoopbackBinds",

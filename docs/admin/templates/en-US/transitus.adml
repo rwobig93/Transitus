@@ -244,6 +244,20 @@ If you disable this setting, Transitus does not offer audio output to RDP server
 
 If you enable or do not configure this setting, each session decides. Audio output is off in a session until the user turns it on.</string>
 
+      <string id="RdpGatewayRequired">RDP sessions require an RD Gateway</string>
+      <string id="RdpGatewayRequired_Help">Controls whether Remote Desktop sessions must connect through an RD Gateway.
+
+If you enable this setting, a session without an RD Gateway is refused at connect time and every connection goes through the gateway, whatever the session's gateway usage says (direct attempts and the bypass for local addresses are not used).
+
+If you disable or do not configure this setting, each session decides whether it uses a gateway and when.</string>
+
+      <string id="RdpGatewayHostLocked">Lock the RD Gateway host of RDP sessions</string>
+      <string id="RdpGatewayHostLocked_Help">Controls whether users can change the RD Gateway host and port of a Remote Desktop session.
+
+If you enable this setting, the editor and the automation API keep the gateway host and port of a session as stored, or as a protocol profile gives them, and refuse a change. The gateway usage and sign-in stay editable.
+
+If you disable or do not configure this setting, each session decides.</string>
+
       <string id="RdpAllowTlsOnly">RDP sessions without NLA (TLS only)</string>
       <string id="RdpAllowTlsOnly_Help">Controls whether a Remote Desktop session may turn off Network Level Authentication and use TLS only, with the server's own sign-in screen after connecting.
 

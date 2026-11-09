@@ -11,9 +11,10 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use transitus_core::logging::Secret;
-use transitus_core::model::{GatewayCredential, RdpGateway};
+use transitus_core::model::{GatewayCredential, RdpGateway, RdpGatewayUsage};
 use transitus_core::settings::ProxyMode;
 use transitus_rdp::{CertificateTrust, Dialer, GatewayCredentials, GatewayDialer, GatewayEndpoint};
 
@@ -27,6 +28,8 @@ pub struct GatewayTarget {
     pub endpoint: GatewayEndpoint,
     /// Whose credential signs in to the gateway.
     pub credential: GatewayCredential,
+    /// When connections use the gateway.
+    pub usage: RdpGatewayUsage,
     /// The credential a protocol profile gave that signs in to the gateway (the session's
     /// inherited one for "Same as the session"); the gateway certificate question names it.
     pub inherited: Option<InheritedUse>,
@@ -40,6 +43,7 @@ impl GatewayTarget {
         gateway: &RdpGateway,
         own_route: bool,
         proxy: &ProxyMode,
+        server: (&str, u16),
     ) -> Result<Self, String> {
         let endpoint = GatewayEndpoint::new(&gateway.host, gateway.port)
             .map_err(|err| strings::rdp_gateway_invalid(&err))?;
@@ -47,9 +51,16 @@ impl GatewayTarget {
         if own_route || app_wide_hop(proxy, endpoint.host(), endpoint.port()).is_some() {
             return Err(strings::RDP_GATEWAY_WITH_HOP.to_owned());
         }
+        // A direct leg would reach the server around an app-wide proxy.
+        if gateway.usage != RdpGatewayUsage::Always
+            && app_wide_hop(proxy, server.0, server.1).is_some()
+        {
+            return Err(strings::RDP_GATEWAY_WITH_HOP.to_owned());
+        }
         Ok(Self {
             endpoint,
             credential: gateway.credential,
+            usage: gateway.usage,
             inherited: None,
         })
     }
@@ -66,7 +77,9 @@ impl GatewayTarget {
 
     /// Whether `other` is the same gateway signed in to the same way.
     pub fn same_as(&self, other: &Self) -> bool {
-        self.endpoint == other.endpoint && self.credential == other.credential
+        self.endpoint == other.endpoint
+            && self.credential == other.credential
+            && self.usage == other.usage
     }
 }
 
@@ -127,8 +140,30 @@ impl GatewayLeg {
         self.trust.clone()
     }
 
-    /// Dials `host:port` through `gateway` with this leg's account and trust.
-    pub fn dialer(&self, gateway: &GatewayTarget, host: &str, port: u16) -> Dialer {
+    /// Dials `host:port` as the gateway's usage says: through the gateway with this leg's account
+    /// and trust, directly, or directly for at most `direct_budget` and then through the gateway.
+    pub fn dialer(
+        &self,
+        gateway: &GatewayTarget,
+        host: &str,
+        port: u16,
+        direct_budget: Duration,
+    ) -> Dialer {
+        let through = self.through(gateway, host, port);
+        match gateway.usage {
+            RdpGatewayUsage::Always => through,
+            usage => Dialer::by_usage(
+                host,
+                port,
+                usage,
+                direct_budget,
+                Dialer::tcp(host, port),
+                through,
+            ),
+        }
+    }
+
+    fn through(&self, gateway: &GatewayTarget, host: &str, port: u16) -> Dialer {
         let password = Secret::new(self.account.password.expose_secret().clone());
         GatewayDialer::dialer(
             gateway.endpoint.clone(),

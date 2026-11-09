@@ -3,9 +3,9 @@ use std::path::PathBuf;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
     ClipboardSharing, CredentialRef, GatewayCredential, ProtocolConfig, RDP_GATEWAY_PORT,
-    RdpChannelSettings, RdpDisplayOverrides, RdpGateway, RdpGatewayChoice, RdpSecurity,
-    RdpSessionConfig, SshAuthMethod, SshSessionConfig, TransferMode, VncDisplayOverrides,
-    VncDisplaySettings, VncSessionConfig,
+    RdpChannelSettings, RdpDisplayOverrides, RdpGateway, RdpGatewayChoice, RdpGatewayUsage,
+    RdpSecurity, RdpSessionConfig, SshAuthMethod, SshSessionConfig, TransferMode,
+    VncDisplayOverrides, VncDisplaySettings, VncSessionConfig,
 };
 use transitus_vault::{EntryKind, EntryLabel, EntryUsername, VaultEntry};
 
@@ -304,23 +304,24 @@ impl<'a> ProfileMapper<'a> {
             host
         };
         let credential = self.gateway_credential(file, key, extra, credentials)?;
+        // A set `gateway_usage` is Remmina's "detect": the gateway when the direct attempt fails.
+        let usage = match file.take("gateway_usage") {
+            Some(usage) if usage.trim() != "0" => RdpGatewayUsage::WhenDirectFails,
+            _ => RdpGatewayUsage::Always,
+        };
         let gateway = RdpGateway {
             host,
             port: Some(port),
             credential,
+            usage,
         };
         gateway
             .validate()
             .map_err(|_| Stop::Skip("gateway_server"))?;
-        // Transitus connects through a set gateway always, over HTTP or WebSocket.
-        let usage = file.take("gateway_usage");
+        // The gateway is reached over HTTP or WebSocket.
         let transport = file.take("gwtransp");
         let token = file.take("gatewayaccesstoken");
         for (name, unsupported) in [
-            (
-                "gateway_usage",
-                usage.is_some_and(|usage| usage.trim() != "0"),
-            ),
             (
                 "gwtransp",
                 transport.is_some_and(|mode| !matches!(mode.trim(), "http" | "auto")),

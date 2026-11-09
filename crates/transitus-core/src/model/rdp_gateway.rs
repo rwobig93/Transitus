@@ -2,7 +2,7 @@
 //! and whose credential signs in to the gateway. It is one inheritable unit
 //! ([`RdpGatewayChoice`]), so a protocol profile can hand a gateway to every session that uses it.
 
-use std::net::Ipv6Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::de::IntoDeserializer;
 use serde::de::value::{Error as ValueError, StrDeserializer};
@@ -107,6 +107,95 @@ pub enum RdpGatewayError {
     ZeroPort,
 }
 
+/// When a session goes through its RD Gateway.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RdpGatewayUsage {
+    /// Every connection goes through the gateway. The default.
+    #[default]
+    Always,
+    /// One direct attempt first; the gateway only when that attempt fails.
+    WhenDirectFails,
+    /// Servers at a local address ([`LocalAddress`]) are dialed directly, all others through
+    /// the gateway.
+    BypassLocal,
+}
+
+impl RdpGatewayUsage {
+    pub const ALL: [Self; 3] = [Self::Always, Self::WhenDirectFails, Self::BypassLocal];
+
+    /// Whether this is the default, which the stored table leaves out.
+    pub fn is_default(&self) -> bool {
+        *self == Self::Always
+    }
+
+    /// The route a connection attempt to `host` takes under this usage.
+    pub fn route(self, host: &str) -> GatewayRoute {
+        match self {
+            Self::Always => GatewayRoute::Gateway,
+            Self::WhenDirectFails => GatewayRoute::DirectThenGateway,
+            Self::BypassLocal if LocalAddress::is_local(host) => GatewayRoute::Direct,
+            Self::BypassLocal => GatewayRoute::Gateway,
+        }
+    }
+}
+
+/// How one connection attempt reaches the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GatewayRoute {
+    /// Straight to the server.
+    Direct,
+    /// Through the gateway.
+    Gateway,
+    /// Straight to the server, then through the gateway when that fails.
+    DirectThenGateway,
+}
+
+/// Whether a server host is on a local network, judged from the text alone: nothing is
+/// resolved, because a lookup only to classify would leak the name and the dial resolves it
+/// anyway.
+///
+/// Local are IPv4 literals in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 (shared
+/// address space, used by overlay networks), 169.254.0.0/16 and 127.0.0.0/8; IPv6 literals in
+/// fc00::/7, fe80::/10 and ::1 (an IPv4-mapped address by its IPv4 rules); and names without a
+/// dot. A name with a dot, a trailing one included, is not local.
+pub struct LocalAddress;
+
+impl LocalAddress {
+    pub fn is_local(host: &str) -> bool {
+        let host = host.trim();
+        let bare = host
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .unwrap_or(host);
+        if bare.is_empty() {
+            return false;
+        }
+        match bare.parse::<IpAddr>() {
+            Ok(IpAddr::V4(address)) => Self::local_v4(address),
+            Ok(IpAddr::V6(address)) => match address.to_ipv4_mapped() {
+                Some(mapped) => Self::local_v4(mapped),
+                None => Self::local_v6(address),
+            },
+            Err(_) => !bare.contains(['.', ':']),
+        }
+    }
+
+    fn local_v4(address: Ipv4Addr) -> bool {
+        let [a, b, ..] = address.octets();
+        address.is_private()
+            || address.is_loopback()
+            || address.is_link_local()
+            || (a == 100 && (64..=127).contains(&b))
+    }
+
+    fn local_v6(address: Ipv6Addr) -> bool {
+        let first = address.segments()[0];
+        address.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
+    }
+}
+
 /// An RD Gateway: the host and port dialed over HTTPS, and whose credential signs in to it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
@@ -119,6 +208,9 @@ pub struct RdpGateway {
     /// Whose credential signs in to the gateway; absent means the session's own.
     #[serde(default)]
     pub credential: GatewayCredential,
+    /// When connections use the gateway; absent means always.
+    #[serde(default, skip_serializing_if = "RdpGatewayUsage::is_default")]
+    pub usage: RdpGatewayUsage,
 }
 
 impl RdpGateway {
@@ -213,6 +305,7 @@ mod tests {
             host: host.to_owned(),
             port,
             credential: GatewayCredential::SameAsSession,
+            usage: RdpGatewayUsage::Always,
         }
     }
 
@@ -349,6 +442,91 @@ mod tests {
         assert_eq!(
             gateway("gw", Some(0)).validate(),
             Err(RdpGatewayError::ZeroPort)
+        );
+    }
+
+    #[test]
+    fn usage_is_left_out_of_the_table_while_it_is_the_default() {
+        let read: RdpGateway = toml::from_str("host = \"gw\"").expect("read");
+        assert_eq!(read.usage, RdpGatewayUsage::Always);
+        assert!(!toml::to_string(&read).unwrap().contains("usage"));
+        for usage in [
+            RdpGatewayUsage::WhenDirectFails,
+            RdpGatewayUsage::BypassLocal,
+        ] {
+            let gateway = RdpGateway {
+                usage,
+                ..gateway("gw", None)
+            };
+            let text = toml::to_string(&gateway).expect("toml");
+            assert_eq!(toml::from_str::<RdpGateway>(&text).unwrap(), gateway);
+        }
+        let text = toml::to_string(&RdpGateway {
+            usage: RdpGatewayUsage::WhenDirectFails,
+            ..gateway("gw", None)
+        })
+        .unwrap();
+        assert!(text.contains("usage = \"when_direct_fails\""), "{text}");
+        assert!(toml::from_str::<RdpGateway>("host = \"gw\"\nusage = \"never\"").is_err());
+    }
+
+    #[test]
+    fn private_ranges_and_dotless_names_are_local() {
+        for local in [
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "100.64.0.1",
+            "100.127.255.255",
+            "169.254.10.10",
+            "127.0.0.1",
+            "::1",
+            "[::1]",
+            "fd12:3456::1",
+            "[fc00::7]",
+            "fe80::1",
+            "::ffff:10.0.0.5",
+            "fileserver",
+            "LOCALHOST",
+        ] {
+            assert!(LocalAddress::is_local(local), "{local}");
+        }
+        for remote in [
+            "8.8.8.8",
+            "172.15.0.1",
+            "172.32.0.1",
+            "192.169.0.1",
+            "100.63.255.255",
+            "100.128.0.1",
+            "11.0.0.1",
+            "2001:db8::1",
+            "[2001:db8::1]",
+            "fec0::1",
+            "::ffff:8.8.8.8",
+            "server.example.com",
+            "server.corp",
+            "server.",
+            "",
+            "  ",
+        ] {
+            assert!(!LocalAddress::is_local(remote), "{remote:?}");
+        }
+    }
+
+    #[test]
+    fn each_usage_picks_its_route() {
+        use GatewayRoute::*;
+        assert_eq!(RdpGatewayUsage::Always.route("10.0.0.1"), Gateway);
+        assert_eq!(
+            RdpGatewayUsage::WhenDirectFails.route("example.com"),
+            DirectThenGateway
+        );
+        assert_eq!(RdpGatewayUsage::BypassLocal.route("10.0.0.1"), Direct);
+        assert_eq!(RdpGatewayUsage::BypassLocal.route("srv"), Direct);
+        assert_eq!(
+            RdpGatewayUsage::BypassLocal.route("srv.example.com"),
+            Gateway
         );
     }
 }

@@ -710,10 +710,7 @@ fn gateway_settings_transitus_cannot_express_are_reported_by_key_name() {
     .expect("parse");
 
     assert_eq!(gateway_of(&bundle).host, "gw.test");
-    assert_eq!(
-        unmapped(&bundle, "p"),
-        ["gateway_usage", "gwtransp", "gatewayaccesstoken"]
-    );
+    assert_eq!(unmapped(&bundle, "p"), ["gwtransp", "gatewayaccesstoken"]);
     assert!(
         !format!("{:?}", bundle.unmapped).contains("secret-token-value"),
         "no values"
@@ -723,6 +720,7 @@ fn gateway_settings_transitus_cannot_express_are_reported_by_key_name() {
         "gwtransp=http",
         "gwtransp=auto",
         "gateway_usage=0",
+        "gateway_usage=1",
         "websockets=1",
     ] {
         let bundle = parse(&rdp_profile(&format!(
@@ -1472,4 +1470,23 @@ fn settings_that_differ_from_the_defaults_stay_explicit() {
         panic!("vnc session");
     };
     assert_eq!(config.display.view_only, Some(true));
+}
+
+#[test]
+fn gateway_usage_maps_to_when_direct_fails_and_defaults_to_always() {
+    use transitus_core::model::RdpGatewayUsage;
+    for (lines, usage) in [
+        ("gateway_server=gw.test", RdpGatewayUsage::Always),
+        (
+            "gateway_server=gw.test\ngateway_usage=0",
+            RdpGatewayUsage::Always,
+        ),
+        (
+            "gateway_server=gw.test\ngateway_usage=1",
+            RdpGatewayUsage::WhenDirectFails,
+        ),
+    ] {
+        let bundle = parse(&rdp_profile(lines)).expect("parse");
+        assert_eq!(gateway_of(&bundle).usage, usage, "{lines}");
+    }
 }

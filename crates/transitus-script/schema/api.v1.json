@@ -4760,6 +4760,10 @@
             "integer",
             "null"
           ]
+        },
+        "usage": {
+          "$ref": "#/$defs/RdpGatewayUsage",
+          "description": "When connections use the gateway; absent means always."
         }
       },
       "required": [
@@ -4775,6 +4779,26 @@
         },
         {
           "$ref": "#/$defs/RdpGateway"
+        }
+      ]
+    },
+    "RdpGatewayUsage": {
+      "description": "When a session goes through its RD Gateway.",
+      "oneOf": [
+        {
+          "const": "always",
+          "description": "Every connection goes through the gateway. The default.",
+          "type": "string"
+        },
+        {
+          "const": "when_direct_fails",
+          "description": "One direct attempt first; the gateway only when that attempt fails.",
+          "type": "string"
+        },
+        {
+          "const": "bypass_local",
+          "description": "Servers at a local address ([`LocalAddress`]) are dialed directly, all others through\nthe gateway.",
+          "type": "string"
         }
       ]
     },

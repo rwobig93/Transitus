@@ -21,6 +21,7 @@ fn through_gateway(base: RdpTarget, credential: GatewayCredential) -> RdpTarget 
         gateway: Some(GatewayTarget {
             endpoint: GatewayEndpoint::new("127.0.0.1", Some(1)).expect("endpoint"),
             credential,
+            usage: Default::default(),
             inherited: None,
         }),
         ..base
@@ -187,6 +188,7 @@ fn saved_gateway_session(dir: &Path, credential: Option<CredentialRef>) -> Sessi
             host: "127.0.0.1".into(),
             port: Some(1),
             credential: GatewayCredential::SameAsSession,
+            usage: Default::default(),
         }));
     }
     TypedStore::<Session>::open(dir, STORE_BACKUPS)
@@ -502,6 +504,7 @@ async fn the_gateway_dialer_reaches_the_gateway_and_never_the_server() {
         gateway: Some(GatewayTarget {
             endpoint: GatewayEndpoint::new("127.0.0.1", Some(gateway_port)).expect("endpoint"),
             credential: GatewayCredential::SameAsSession,
+            usage: Default::default(),
             inherited: None,
         }),
         ..target(RdpSecurity::Nla)
@@ -531,4 +534,39 @@ async fn the_gateway_dialer_reaches_the_gateway_and_never_the_server() {
         "the gateway was dialled"
     );
     accepted.abort();
+}
+
+#[test]
+fn a_required_gateway_refuses_a_session_without_one_and_forces_every_connection_through_it() {
+    use transitus_core::model::{RdpChannelGate, RdpGatewayUsage};
+
+    let required = RdpChannelGate {
+        gateway_required: true,
+        ..RdpChannelGate::default()
+    };
+    let direct = target(RdpSecurity::Nla);
+    assert_eq!(
+        direct.clone().under(&required).map(|_| ()),
+        Err(strings::RDP_GATEWAY_REQUIRED)
+    );
+    assert!(direct.under(&RdpChannelGate::default()).is_ok());
+
+    let mut gateway = through_gateway(target(RdpSecurity::Nla), GatewayCredential::Ask);
+    if let Some(route) = &mut gateway.gateway {
+        route.usage = RdpGatewayUsage::BypassLocal;
+    }
+    let free = gateway
+        .clone()
+        .under(&RdpChannelGate::default())
+        .expect("allowed");
+    assert_eq!(
+        free.gateway.map(|route| route.usage),
+        Some(RdpGatewayUsage::BypassLocal),
+        "without the policy the session's usage stands"
+    );
+    let forced = gateway.under(&required).expect("has a gateway");
+    assert_eq!(
+        forced.gateway.map(|route| route.usage),
+        Some(RdpGatewayUsage::Always)
+    );
 }

@@ -1727,3 +1727,59 @@ mod connection_units {
         );
     }
 }
+
+mod gateway_usage {
+    use transitus_core::model::{ProtocolConfig, RdpGatewayChoice, RdpGatewayUsage, Session};
+
+    use super::store_read;
+    use super::store_text;
+
+    fn rdp_text(gateway: &str) -> String {
+        format!(
+            r#"id = "11111111-0000-4000-8000-0000000000ab"
+name = "desk"
+tags = []
+schema_version = 2
+
+[protocol]
+protocol = "Rdp"
+host = "desk.example"
+{gateway}
+
+[terminal]
+logging = "inherit"
+"#
+        )
+    }
+
+    fn usage_of(session: &Session) -> RdpGatewayUsage {
+        let ProtocolConfig::Rdp(rdp) = &session.protocol else {
+            panic!("an RDP session");
+        };
+        match rdp.gateway.as_ref().expect("a gateway") {
+            RdpGatewayChoice::Via(gateway) => gateway.usage,
+            RdpGatewayChoice::None => panic!("a gateway table"),
+        }
+    }
+
+    #[test]
+    fn a_gateway_stored_before_usage_existed_reads_as_always_and_saves_without_the_key() {
+        let text = rdp_text("[protocol.gateway]\nhost = \"gw.example\"\ncredential = \"ask\"");
+        let session: Session = store_read(&text);
+        assert_eq!(usage_of(&session), RdpGatewayUsage::Always);
+        let saved = store_text(&session);
+        assert!(!saved.contains("usage"), "{saved}");
+        assert!(saved.contains("host = \"gw.example\""), "{saved}");
+    }
+
+    #[test]
+    fn a_non_default_usage_round_trips_and_an_unknown_one_is_refused() {
+        let text = rdp_text("[protocol.gateway]\nhost = \"gw.example\"\nusage = \"bypass_local\"");
+        let session: Session = store_read(&text);
+        assert_eq!(usage_of(&session), RdpGatewayUsage::BypassLocal);
+        assert!(store_text(&session).contains("usage = \"bypass_local\""));
+
+        let bad = rdp_text("[protocol.gateway]\nhost = \"gw.example\"\nusage = \"sometimes\"");
+        assert!(toml::from_str::<Session>(&bad).is_err());
+    }
+}

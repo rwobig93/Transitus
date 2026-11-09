@@ -846,6 +846,11 @@ impl Sessions {
         (vault, unlock)
     }
 
+    /// The rules link entries of the vault are read by, for file sessions.
+    pub fn external_sources(&self) -> crate::session_lock::ExternalSources {
+        self.vault.sources().clone()
+    }
+
     /// Tests: file sessions read credentials from `vault`, asking `unlock` while it is locked.
     #[cfg(test)]
     pub fn set_vault(&mut self, vault: Arc<Mutex<Vault>>, unlock: Option<UnlockHub>) {

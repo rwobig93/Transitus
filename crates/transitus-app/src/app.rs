@@ -108,7 +108,7 @@ use crate::dialogs::profile_editors::{self, ProfileEditors};
 use crate::dialogs::session_editor::{self, BulkEditors, FieldPolicy, SessionEditors};
 use crate::dialogs::theme_editor::{self, ThemeEditors};
 use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys, focus, popup};
-use crate::dialogs::{vault_manager, vault_setup, vault_unlock};
+use crate::dialogs::{source_unlock, vault_manager, vault_setup, vault_unlock};
 use crate::failure_detail::{self, FailureDetail, FailureDetails, Origin};
 use crate::file_browser::{FileCache, FileSplits, HostEvent};
 use crate::files::{self, FileSessions};
@@ -182,6 +182,8 @@ pub enum Message {
     SessionLock(session_lock::Message),
     /// The vault unlock dialog.
     VaultUnlock(vault_unlock::Message),
+    /// The credential source unlock dialog.
+    SourceUnlock(source_unlock::Message),
     /// The "Create vault" dialog.
     VaultSetup(vault_setup::Message),
     /// The credential manager.
@@ -499,6 +501,11 @@ impl App {
             paths.data_dir(),
             library_root.clone(),
             paths.vault_dir(),
+        );
+        app.session_lock.configure_sources(
+            paths.config_dir(),
+            paths.data_dir(),
+            session_lock::SourcePolicy::of(app.settings.effective()),
         );
         let open = open.chain(app.session_lock.open_at_start().map(Message::VaultUnlock));
         let vault_requests = app.session_lock.request_task().map(Message::SessionLock);
@@ -1163,6 +1170,8 @@ impl App {
                 );
                 self.session_lock
                     .set_forbid_script_secrets(self.settings.effective().forbid_script_secrets);
+                self.session_lock
+                    .set_source_policy(session_lock::SourcePolicy::of(self.settings.effective()));
                 // New tabs and reconnects use the policy and host key choices saved now.
                 self.sessions.refresh_policy(self.settings.effective());
                 self.sessions.set_scrollback_cap(
@@ -1237,15 +1246,35 @@ impl App {
             Message::SessionLock(session_lock::Message::Manage) => {
                 return self.open_vault_manager();
             }
+            Message::SessionLock(session_lock::Message::SourceRequested(source)) => {
+                return self
+                    .session_lock
+                    .source_requested(source)
+                    .map(Message::SourceUnlock);
+            }
             Message::SessionLock(message) => {
                 return self.session_lock.update(message).map(Message::VaultUnlock);
             }
-            Message::VaultUnlock(message) => {
-                let (task, resumed) = self.session_lock.dialog_update(message);
-                // Connects that waited for the dialog go on, with the vault or without it.
-                let mut tasks = vec![task.map(Message::VaultUnlock)];
+            Message::SourceUnlock(message) => {
+                let (task, resumed) = self.session_lock.source_dialog_update(message);
+                // Connects that waited for the dialog go on, with the source or without it.
+                let mut tasks = vec![task.map(Message::SourceUnlock)];
                 for deferred in resumed {
                     tasks.push(self.resume(deferred));
+                }
+                return Task::batch(tasks);
+            }
+            Message::VaultUnlock(message) => {
+                let (task, resumed) = self.session_lock.dialog_update(message);
+                // Connects that waited for the dialog go on, with the vault or without it; one
+                // whose credential's source is locked waits for that source's dialog next.
+                let mut tasks = vec![task.map(Message::VaultUnlock)];
+                for deferred in resumed {
+                    let ids = self.deferred_sessions(deferred);
+                    match self.defer_for_sources(ids, deferred) {
+                        Some(waiting) => tasks.push(waiting),
+                        None => tasks.push(self.resume(deferred)),
+                    }
                 }
                 if self.session_lock.manager_after_unlock() {
                     tasks.push(self.open_vault_manager());
@@ -2135,23 +2164,64 @@ impl App {
     /// session needs a stored credential from it; `None` connects now.
     fn defer_tab(&mut self, tab: TabId, deferred: Deferred) -> Option<Task<Message>> {
         let id = self.find_tab(tab)?.session().and_then(saved_session_id)?;
-        self.session_lock
-            .defer(self.sessions.data_dir(), [id], deferred)
-            .map(|task| task.map(Message::VaultUnlock))
+        self.defer_ids(vec![id], deferred)
     }
 
     /// Asks to unlock the vault before the RDP and VNC tabs just restored into `window`
     /// connect, when one of them needs a stored credential from it; `None` restores now.
     fn defer_restore(&mut self, window: window::Id) -> Option<Task<Message>> {
-        let ids: Vec<_> = self
-            .windows
-            .workspace(window)?
-            .tabs()
-            .filter_map(|tab| saved_session_id(tab.session()?))
-            .collect();
+        let ids = self.restored_sessions(window);
+        self.defer_ids(ids, Deferred::Restore(window))
+    }
+
+    /// The saved sessions of the tabs in `window`.
+    fn restored_sessions(&self, window: window::Id) -> Vec<SessionId> {
+        self.windows
+            .workspace(window)
+            .map(|workspace| {
+                workspace
+                    .tabs()
+                    .filter_map(|tab| saved_session_id(tab.session()?))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Holds `deferred`, a connect of saved sessions `ids`, for the vault unlock dialog, else
+    /// for the unlock dialog of the credential source it needs; `None` connects now.
+    fn defer_ids(&mut self, ids: Vec<SessionId>, deferred: Deferred) -> Option<Task<Message>> {
+        if let Some(task) =
+            self.session_lock
+                .defer(self.sessions.data_dir(), ids.iter().copied(), deferred)
+        {
+            return Some(task.map(Message::VaultUnlock));
+        }
+        self.defer_for_sources(ids, deferred)
+    }
+
+    /// Holds `deferred` for the unlock dialog of a locked credential source one of `ids` needs.
+    fn defer_for_sources(
+        &mut self,
+        ids: Vec<SessionId>,
+        deferred: Deferred,
+    ) -> Option<Task<Message>> {
         self.session_lock
-            .defer(self.sessions.data_dir(), ids, Deferred::Restore(window))
-            .map(|task| task.map(Message::VaultUnlock))
+            .defer_sources(self.sessions.data_dir(), ids, deferred)
+            .map(|task| task.map(Message::SourceUnlock))
+    }
+
+    /// The saved sessions `deferred` connects.
+    fn deferred_sessions(&self, deferred: Deferred) -> Vec<SessionId> {
+        match deferred {
+            Deferred::Connect(id) => vec![id],
+            Deferred::RdpReconnect(tab) | Deferred::RdpRetry(tab) | Deferred::VncReconnect(tab) => {
+                self.find_tab(tab)
+                    .and_then(|tab| tab.session().and_then(saved_session_id))
+                    .into_iter()
+                    .collect()
+            }
+            Deferred::Restore(window) => self.restored_sessions(window),
+        }
     }
 
     /// Goes on with what waited for the unlock dialog, with the vault or without it.
@@ -3095,6 +3165,9 @@ impl App {
     ) -> Element<'a, Message> {
         match self.session_lock.unlock_owner() {
             Some(owner) if self.windows.window_for(owner) == window => {
+                let base = self
+                    .session_lock
+                    .source_overlay(base, Message::SourceUnlock);
                 self.session_lock.overlay(base, Message::VaultUnlock)
             }
             _ => base,
@@ -3998,11 +4071,9 @@ impl App {
     /// vault first asks to unlock it and runs once the dialog closes (see `session_lock`).
     fn unlock_or_session_tree_action(&mut self, action: session_tree::Action) -> Task<Message> {
         if let session_tree::Action::Connect(id) = &action
-            && let Some(task) = self
-                .session_lock
-                .defer_connect(self.sessions.data_dir(), *id)
+            && let Some(task) = self.defer_ids(vec![*id], Deferred::Connect(*id))
         {
-            return task.map(Message::VaultUnlock);
+            return task;
         }
         self.session_tree_action(action)
     }
@@ -5089,6 +5160,7 @@ impl App {
         crate::vnc::ConnectEnv {
             data_dir: sessions.data_dir(),
             vault: session_lock.vault(),
+            sources: session_lock.sources().clone(),
             proxy: &settings.effective().proxy,
             locked_proxy: settings.locked().proxy,
             forbid_changed_identity_update: settings.effective().forbid_changed_identity_update,

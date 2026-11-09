@@ -31,7 +31,7 @@
 //! the connection (`FtpFs::lost`): the tab goes down with the reason and offers a reconnect.
 //! Disconnect, a reconnect or closing the tab signs out the idle connections.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use transitus_core::logging::Secret;
 use transitus_core::model::{CredentialChoice, CredentialRef, FtpSessionConfig};
@@ -56,7 +56,7 @@ use crate::session::failure_cause::FailureCause;
 use crate::session::prompt::{CertificateRequest, PromptHub};
 use crate::session::spec::{ConnectSpec, Target, local_username};
 use crate::session::status_bar::clean_remote_text;
-use crate::session_lock::UnlockHub;
+use crate::session_lock::{ExternalSources, Reader, UnlockHub};
 use crate::strings;
 
 /// Longest error text shown, in characters.
@@ -87,13 +87,19 @@ enum Read {
 }
 
 impl Read {
-    /// `credential` from `vault`; a missing or unreadable entry supplies nothing.
-    fn credential(vault: Option<&Mutex<Vault>>, credential: Option<CredentialRef>) -> Self {
+    /// `credential` from `vault`, a link's source read with the vault released; a missing or
+    /// unreadable entry supplies nothing. A locked source is asked about through `sources`'
+    /// hub when `reader` is attended.
+    async fn credential(
+        vault: Option<&Arc<Mutex<Vault>>>,
+        sources: &ExternalSources,
+        credential: Option<CredentialRef>,
+        reader: Reader,
+    ) -> Self {
         let (Some(vault), Some(id)) = (vault, credential) else {
             return Self::Found(Stored::default());
         };
-        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
-        match vault.get_entry(id) {
+        match sources.read_asking(Arc::clone(vault), id, reader).await {
             Ok(loaded) => {
                 let VaultEntry { kind, username, .. } = loaded.into_value();
                 Self::Found(Stored {
@@ -150,6 +156,7 @@ struct Inner {
     hub: Option<PromptHub>,
     vault: Option<Arc<Mutex<Vault>>>,
     unlock: Option<UnlockHub>,
+    sources: ExternalSources,
     /// The certificate question's line about the inherited login the session signs in with.
     sign_in: Option<String>,
     /// Shown at each connect: an inherited login was withheld or is sent unencrypted.
@@ -188,6 +195,7 @@ impl FtpFiles {
                 hub: sessions.prompt_hub(),
                 vault,
                 unlock,
+                sources: sessions.external_sources(),
                 sign_in: InheritedUse::note_of(target.inherited_login.as_ref()),
                 notice: InheritedUse::notice_of(target.inherited_login.as_ref()),
             }),
@@ -327,15 +335,20 @@ impl Inner {
     /// The vault credential, asking once to unlock a locked vault.
     async fn stored(&self) -> Stored {
         let credential = self.config.credential.and_then(CredentialChoice::id);
-        let read = || Read::credential(self.vault.as_deref(), credential);
-        match read() {
+        let reader = if self.unlock.is_some() {
+            Reader::Attended
+        } else {
+            Reader::Unattended
+        };
+        let read = || Read::credential(self.vault.as_ref(), &self.sources, credential, reader);
+        match read().await {
             Read::Found(stored) => stored,
             Read::Locked => {
                 let unlocked = match &self.unlock {
                     Some(unlock) => unlock.ask().await,
                     None => false,
                 };
-                match read() {
+                match read().await {
                     Read::Found(stored) if unlocked => stored,
                     Read::Found(_) | Read::Locked => Stored::default(),
                 }

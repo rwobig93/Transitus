@@ -93,7 +93,7 @@ use transitus_rdp::{
     sync_stream,
 };
 use transitus_ssh::jump::{ChainConnector, ProxyChain, SessionLookup};
-use transitus_vault::EntryKind;
+use transitus_vault::{EntryKind, VaultError};
 
 use self::channels::{PASTE_FALLBACK, TabChannels};
 use self::gateway::{GatewayAccount, GatewayLeg, GatewayTarget};
@@ -124,7 +124,7 @@ use crate::session::status_bar::{
     BarAction, SessionDetails, SessionSegment, SftpButton, action_button, clean_remote_text,
     offered_actions,
 };
-use crate::session_lock::VaultSlot;
+use crate::session_lock::{Reader, VaultSlot};
 use crate::strings;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::window_modes::{self, WindowModes};
@@ -1164,11 +1164,25 @@ impl RdpSessions {
             .map(str::to_owned)
     }
 
-    /// The password of `credential` from the unlocked vault.
+    /// The password of `credential` from the unlocked vault; a linked credential's is read from
+    /// its source with the vault released. The connect waited for a locked source's unlock
+    /// dialog before it got here (`SessionLock::defer_sources`), so a source still locked means
+    /// the user skipped it and the account dialog asks for the password.
     fn vault_password(&self, credential: Option<CredentialRef>) -> Option<Secret<String>> {
         let vault = self.vault.get()?;
-        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = vault.get_entry(credential?).ok()?.into_value();
+        let read = self
+            .vault
+            .sources()
+            .read(&vault, credential?, Reader::Attended);
+        let entry = match read {
+            Ok(loaded) => loaded.into_value(),
+            Err(err) => {
+                if !matches!(err, VaultError::Locked | VaultError::EntryNotFound(_)) {
+                    tracing::warn!(error = %err, "the RDP credential could not be read from the vault");
+                }
+                return None;
+            }
+        };
         match entry.kind {
             EntryKind::Password(password) => Some(password),
             EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => None,

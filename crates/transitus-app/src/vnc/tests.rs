@@ -287,6 +287,7 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
     let env = ConnectEnv {
         data_dir: Some(dir.path()),
         vault: Some(Arc::new(Mutex::new(vault))),
+        sources: crate::session_lock::ExternalSources::default(),
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
@@ -382,6 +383,7 @@ async fn a_missing_password_fails_closed_and_is_reported_in_the_tab() {
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
+        sources: crate::session_lock::ExternalSources::default(),
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
@@ -437,6 +439,7 @@ async fn a_tight_server_asks_for_the_password_and_the_typed_one_connects_with_th
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
+        sources: crate::session_lock::ExternalSources::default(),
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
@@ -502,6 +505,7 @@ fn connecting_tab(
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
+        sources: crate::session_lock::ExternalSources::default(),
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update,
@@ -650,6 +654,7 @@ async fn open_focus_tab(
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
+        sources: crate::session_lock::ExternalSources::default(),
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
@@ -855,6 +860,7 @@ pub(crate) async fn open_key_tab(
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
+        sources: crate::session_lock::ExternalSources::default(),
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
@@ -974,6 +980,7 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
+        sources: crate::session_lock::ExternalSources::default(),
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
@@ -1169,6 +1176,7 @@ impl Data {
         ConnectEnv {
             data_dir: Some(self.dir.path()),
             vault: Some(self.vault.clone()),
+            sources: crate::session_lock::ExternalSources::default(),
             proxy: &self.proxy,
             locked_proxy: false,
             forbid_changed_identity_update: false,
@@ -1837,6 +1845,7 @@ async fn two_restored_tabs_ask_for_their_passwords_separately() {
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
+        sources: crate::session_lock::ExternalSources::default(),
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
@@ -1935,6 +1944,7 @@ async fn text_sent_to_a_vnc_tab_reaches_the_server_as_key_events_once_it_is_conn
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
+        sources: crate::session_lock::ExternalSources::default(),
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
@@ -2058,6 +2068,7 @@ async fn ctrl_alt_del_from_the_action_bar_or_the_tab_menu_reaches_the_server() {
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
+        sources: crate::session_lock::ExternalSources::default(),
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,
@@ -2552,6 +2563,7 @@ async fn a_quick_tab_reconnects_by_itself_to_its_own_target() {
     let env = ConnectEnv {
         data_dir: None,
         vault: None,
+        sources: crate::session_lock::ExternalSources::default(),
         proxy: &ProxyMode::System,
         locked_proxy: false,
         forbid_changed_identity_update: false,

@@ -56,9 +56,19 @@
 //!
 //! # What locking clears
 //!
-//! [`Vault::lock`] drops (and zeroizes) the data key. The app keeps no decrypted entry: every
-//! reader decrypts one entry when it needs it and drops it after use. Connections that are
-//! already open keep running with what they signed in with.
+//! [`Vault::lock`] drops (and zeroizes) the data key and locks every external credential
+//! source. The app keeps no decrypted entry: every reader decrypts one entry when it needs it
+//! and drops it after use. Connections that are already open keep running with what they
+//! signed in with.
+//!
+//! # External credential sources
+//!
+//! The sources of `credential-sources.toml` the policy allows are attached to the vault when it
+//! is attached and again at each unlock ([`ExternalSources::sync`]). A credential that links to
+//! a locked source unlocks it from its vault entry when it has one; otherwise SSH and file
+//! sessions ask through `SourceUnlockHub`, and an RDP or VNC connect waits for the source
+//! unlock dialog ([`SessionLock::defer_sources`]). Skip works as for the vault, with a
+//! cool-down per source.
 
 use std::cell::OnceCell;
 use std::fmt;
@@ -74,10 +84,11 @@ use transitus_core::model::{CredentialRef, ProtocolConfig, Session, SessionId};
 use transitus_core::profiles::protocol::{TagCredentials, TaggedCredential};
 use transitus_core::storage::TypedStore;
 use transitus_script::host::ScriptIdentities;
-use transitus_vault::{KeyringKek, MasterPasswordKek, VAULT_FILE, Vault};
+use transitus_vault::{KeyringKek, MasterPasswordKek, SourceId, SourceUnlock, VAULT_FILE, Vault};
 use uuid::Uuid;
 
 use crate::dialogs::home::DialogOwner;
+use crate::dialogs::source_unlock::{self, Asked, SourceUnlockDialog};
 use crate::dialogs::vault_manager::{self, Sources, VaultManager};
 use crate::dialogs::vault_setup::{self, Chosen, CreateAttempt, Keks, SetupFailure, VaultSetup};
 use crate::dialogs::vault_unlock::{self, Failure, Opened, Request, UnlockMethod, VaultUnlock};
@@ -88,8 +99,10 @@ use crate::workspace::TabId;
 use crate::{layout, strings, style};
 
 mod slot;
+mod sources;
 
 pub use slot::VaultSlot;
+pub use sources::{ExternalSources, Reader, SourcePolicy, locked_source};
 
 /// How often the app checks for a resume and for the idle time.
 pub const TICK_INTERVAL: Duration = Duration::from_secs(2);
@@ -166,6 +179,8 @@ pub enum Message {
     Manage,
     /// The OS reported a screen lock or a suspend.
     SessionEvent(SessionEvent),
+    /// A credential reader asked through `SourceUnlockHub` to unlock this source.
+    SourceRequested(SourceId),
 }
 
 /// A vault entry as pickers and the credential manager show it: its id and, while the vault is
@@ -615,6 +630,16 @@ pub struct SessionLock {
     /// The manager was asked for while the vault was locked: open it once the unlock dialog
     /// closes with the vault unlocked.
     manager_pending: bool,
+    /// The same sources the vault slot carries.
+    sources: ExternalSources,
+    source_rx: Option<mpsc::UnboundedReceiver<SourceId>>,
+    source_dialog: SourceUnlockDialog,
+    /// What waits for the source unlock dialog to close.
+    source_deferred: Vec<Deferred>,
+    /// Where the source configuration and the application data are; unknown until
+    /// [`SessionLock::configure_sources`].
+    source_dirs: Option<(PathBuf, PathBuf)>,
+    source_policy: SourcePolicy,
 }
 
 impl SessionLock {
@@ -623,8 +648,12 @@ impl SessionLock {
             .as_ref()
             .map_or(UnlockMethod::Unavailable, UnlockMethod::of);
         let (hub, hub_rx) = UnlockHub::new();
+        let (sources, source_rx) = ExternalSources::new();
         let mut lock = Self {
-            vault: VaultSlot::from(vault.map(|vault| Arc::new(Mutex::new(vault)))),
+            vault: VaultSlot::with_sources(
+                vault.map(|vault| Arc::new(Mutex::new(vault))),
+                sources.clone(),
+            ),
             method,
             state: VaultState::Missing,
             detector: ResumeDetector::new(Instant::now(), SystemTime::now()),
@@ -640,9 +669,48 @@ impl SessionLock {
             keks: Keks::default(),
             manager: VaultManager::default(),
             manager_pending: false,
+            sources,
+            source_rx: Some(source_rx),
+            source_dialog: SourceUnlockDialog::default(),
+            source_deferred: Vec::new(),
+            source_dirs: None,
+            source_policy: SourcePolicy::default(),
         };
         lock.refresh_state();
         lock
+    }
+
+    /// Where the source configuration (`config_dir`) and isolated `bw` data (`data_dir`) are,
+    /// and what the policy allows; attaches the configured sources to the vault.
+    pub fn configure_sources(&mut self, config_dir: &Path, data_dir: &Path, policy: SourcePolicy) {
+        self.source_dirs = Some((config_dir.to_owned(), data_dir.to_owned()));
+        self.source_policy = policy;
+        self.reload_sources();
+    }
+
+    /// Applies a changed policy to the attached sources: a newly forbidden kind is detached.
+    pub fn set_source_policy(&mut self, policy: SourcePolicy) {
+        if self.source_policy != policy {
+            self.source_policy = policy;
+            self.reload_sources();
+        }
+    }
+
+    /// Reads `credential-sources.toml` again and attaches what it names; the credential
+    /// manager calls this after it saved the file. Unchanged sources stay unlocked.
+    pub fn reload_sources(&mut self) {
+        let (Some((config_dir, data_dir)), Some(vault)) = (&self.source_dirs, self.vault.get())
+        else {
+            return;
+        };
+        let config = ExternalSources::load_config(config_dir);
+        self.sources
+            .sync(&mut guard(&vault), &config, &self.source_policy, data_dir);
+    }
+
+    /// The app's external credential sources (configuration, hub), shared with the vault slot.
+    pub fn sources(&self) -> &ExternalSources {
+        &self.sources
     }
 
     /// Where a new vault is created (`vault_dir`) and where the settings (`config_dir`), the
@@ -864,9 +932,10 @@ impl SessionLock {
         self.hub.clone()
     }
 
-    /// The task that delivers [`UnlockHub`] requests; start it once at boot.
+    /// The task that delivers [`UnlockHub`] and `SourceUnlockHub` requests; start it once at
+    /// boot.
     pub fn request_task(&mut self) -> Task<Message> {
-        match self.hub_rx.take() {
+        let vault = match self.hub_rx.take() {
             Some(rx) => Task::run(
                 iced::futures::stream::unfold(rx, |mut rx| async move {
                     rx.recv().await.map(|()| ((), rx))
@@ -874,7 +943,17 @@ impl SessionLock {
                 |()| Message::Requested,
             ),
             None => Task::none(),
-        }
+        };
+        let sources = match self.source_rx.take() {
+            Some(rx) => Task::run(
+                iced::futures::stream::unfold(rx, |mut rx| async move {
+                    rx.recv().await.map(|source| (source, rx))
+                }),
+                Message::SourceRequested,
+            ),
+            None => Task::none(),
+        };
+        Task::batch([vault, sources])
     }
 
     pub fn state(&self) -> VaultState {
@@ -919,10 +998,10 @@ impl SessionLock {
         self.manager.set_window(window);
     }
 
-    /// Whether one of the vault's modal dialogs (unlock, create) is open. The credential manager
-    /// is a window of its own, not a modal.
+    /// Whether one of the vault's modal dialogs (unlock, create, source unlock) is open. The
+    /// credential manager is a window of its own, not a modal.
     pub fn is_dialog_open(&self) -> bool {
-        self.dialog.is_open() || self.setup.is_open()
+        self.dialog.is_open() || self.setup.is_open() || self.source_dialog.is_open()
     }
 
     /// Whether the "Create vault" dialog is open; it is drawn in the main window.
@@ -930,9 +1009,10 @@ impl SessionLock {
         self.setup.is_open()
     }
 
-    /// Who the unlock dialog is for while it is open: whoever used the app last.
+    /// Who the unlock dialogs (vault, source) are for while one is open: whoever used the app
+    /// last.
     pub fn unlock_owner(&self) -> Option<DialogOwner> {
-        self.dialog.is_open().then_some(DialogOwner::Recent)
+        (self.dialog.is_open() || self.source_dialog.is_open()).then_some(DialogOwner::Recent)
     }
 
     /// Closes the credential manager without a window to show it in: the window was closed
@@ -980,9 +1060,9 @@ impl SessionLock {
                     }
                 }
             }
-            // The app opens these through `open_setup` and `open_manager`: their dialogs
-            // answer with their own message types.
-            Message::Create | Message::Manage => {}
+            // The app opens these through `open_setup`, `open_manager` and `source_requested`:
+            // their dialogs answer with their own message types.
+            Message::Create | Message::Manage | Message::SourceRequested(_) => {}
         }
         Task::none()
     }
@@ -1036,7 +1116,182 @@ impl SessionLock {
         )
     }
 
+    /// Opens the source unlock dialog for a `SourceUnlockHub` request about `source`. A
+    /// request while the dialog shows another source waits for it to close; one for a source
+    /// that cannot be unlocked now (the vault locked, the source gone) is refused.
+    pub fn source_requested(&mut self, source: SourceId) -> Task<source_unlock::Message> {
+        if !self.sources.hub().has_waiting(source) || self.source_dialog.is_open() {
+            return Task::none();
+        }
+        match self.asked(source) {
+            Some(asked) => self.source_dialog.open(asked, Opened::OnDemand),
+            None => {
+                self.sources.hub().answer(source, false);
+                Task::none()
+            }
+        }
+    }
+
+    /// What the dialog shows for `source`; `None` while the vault is locked or the source is
+    /// not attached.
+    fn asked(&self, source: SourceId) -> Option<Asked> {
+        if self.state != VaultState::Unlocked {
+            return None;
+        }
+        let vault = self.vault.get()?;
+        guard(&vault).sources().get(source)?;
+        let config = self.sources.config(source);
+        let name = config
+            .as_ref()
+            .map_or_else(|| source.to_string(), |config| config.name.clone());
+        let empty_allowed = config.is_some_and(|config| {
+            matches!(
+                config.kind,
+                transitus_core::model::SourceKind::KeePass {
+                    key_file: Some(_),
+                    ..
+                }
+            )
+        });
+        Some(Asked {
+            source,
+            name,
+            empty_allowed,
+        })
+    }
+
+    /// Hands a message to the source unlock dialog. Returns its task and, once it closed, the
+    /// connects that waited for it, in the order they asked (to go on now, unlocked or not).
+    /// The dialog then opens for the next source a reader waits for.
+    pub fn source_dialog_update(
+        &mut self,
+        message: source_unlock::Message,
+    ) -> (Task<source_unlock::Message>, Vec<Deferred>) {
+        let (task, request) = self.source_dialog.update(message);
+        match request {
+            None => (task, Vec::new()),
+            Some(source_unlock::Request::Attempt {
+                source,
+                secret,
+                min_time,
+            }) => (
+                Task::batch([task, self.source_attempt(source, secret, min_time)]),
+                Vec::new(),
+            ),
+            Some(source_unlock::Request::Closed { source }) => {
+                let unlocked = self.source_unlocked(source);
+                let deferred = std::mem::take(&mut self.source_deferred);
+                self.sources.hub().answer_at(
+                    source,
+                    unlocked,
+                    !deferred.is_empty(),
+                    Instant::now(),
+                );
+                let next = self
+                    .sources
+                    .hub()
+                    .next_waiting()
+                    .map_or_else(Task::none, |next| self.source_requested(next));
+                (Task::batch([task, next]), deferred)
+            }
+        }
+    }
+
+    fn source_unlocked(&self, source: SourceId) -> bool {
+        self.vault.get().is_some_and(|vault| {
+            guard(&vault)
+                .sources()
+                .get(source)
+                .is_some_and(|handle| handle.state() == transitus_vault::SourceState::Unlocked)
+        })
+    }
+
+    /// Runs a source unlock on a blocking thread (a KeePass key derivation or `bw unlock` takes
+    /// a while), with the vault released.
+    fn source_attempt(
+        &self,
+        source: SourceId,
+        secret: SourceUnlock,
+        min_time: Duration,
+    ) -> Task<source_unlock::Message> {
+        let handle = self
+            .vault
+            .get()
+            .and_then(|vault| guard(&vault).sources().get(source));
+        let Some(handle) = handle else {
+            return Task::done(source_unlock::Message::Finished(Err(
+                source_unlock::Failure::Other(strings::SOURCE_UNLOCK_GONE.to_owned()),
+            )));
+        };
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let started = Instant::now();
+                    let result = handle.unlock(secret).map_err(|err| {
+                        tracing::info!(source = %handle.id(), error = %err, "the credential source was not unlocked");
+                        source_unlock::Failure::of(&err)
+                    });
+                    std::thread::sleep(min_time.saturating_sub(started.elapsed()));
+                    result
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    Err(source_unlock::Failure::Other(
+                        strings::SOURCE_UNLOCK_INTERRUPTED.to_owned(),
+                    ))
+                })
+            },
+            source_unlock::Message::Finished,
+        )
+    }
+
+    /// Holds back `deferred` when one of the saved sessions `ids` is an RDP or VNC session whose
+    /// credential links to a locked source that unlocks by asking, and opens the source unlock
+    /// dialog; it goes on when the dialog closes ([`SessionLock::source_dialog_update`]). `None`
+    /// goes on now: the vault is not unlocked (see [`SessionLock::defer`]), no such source, or
+    /// the user skipped it a moment ago. RDP and VNC read their credential on the UI thread,
+    /// where nothing can wait for an answer.
+    pub fn defer_sources(
+        &mut self,
+        data_dir: Option<&Path>,
+        ids: impl IntoIterator<Item = SessionId>,
+        deferred: Deferred,
+    ) -> Option<Task<source_unlock::Message>> {
+        if self.state != VaultState::Unlocked {
+            return None;
+        }
+        let vault = self.vault.get()?;
+        let data_dir = data_dir?;
+        let store = TypedStore::<Session>::open(data_dir, STORE_BACKUPS).ok()?;
+        let inputs = ProfileInputs::with_vault(self.vault.clone());
+        let profiles = OnceCell::new();
+        let source = ids.into_iter().find_map(|id| {
+            let session = store.load(id).ok()?.into_value();
+            if !matches!(
+                session.protocol,
+                ProtocolConfig::Rdp(_) | ProtocolConfig::Vnc(_)
+            ) {
+                return None;
+            }
+            let profiles = profiles.get_or_init(|| inputs.load(Some(data_dir)));
+            if !inputs.reads_credential(profiles, &session) {
+                return None;
+            }
+            let credential = inputs.credential(profiles, &session)?;
+            self.sources.awaits_unlock(&guard(&vault), credential)
+        })?;
+        if self.source_dialog.is_open() && self.source_dialog.source() != Some(source) {
+            return None;
+        }
+        let asked = self.asked(source)?;
+        if !self.source_deferred.contains(&deferred) {
+            self.source_deferred.push(deferred);
+        }
+        Some(self.source_dialog.open(asked, Opened::OnDemand))
+    }
+
     /// Holds back the connect of saved session `id` ([`SessionLock::defer`]).
+    #[cfg(test)]
     pub fn defer_connect(
         &mut self,
         data_dir: Option<&Path>,
@@ -1156,6 +1411,7 @@ impl SessionLock {
     /// Reads the state from the vault. Only called when no unlock attempt runs, so the wait is
     /// at most one entry read. A vault that is not unlocked closes the credential manager.
     fn refresh_state(&mut self) {
+        let was = self.state;
         self.state = match self.vault.get().as_deref() {
             None => VaultState::Missing,
             Some(vault) if guard(vault).is_unlocked() => VaultState::Unlocked,
@@ -1163,6 +1419,9 @@ impl SessionLock {
         };
         if self.state != VaultState::Unlocked {
             self.manager.discard();
+        } else if was != VaultState::Unlocked {
+            // An edit of the source configuration applies at the next unlock.
+            self.reload_sources();
         }
     }
 
@@ -1245,6 +1504,16 @@ impl SessionLock {
         wrap: impl Fn(vault_unlock::Message) -> M + 'a,
     ) -> Element<'a, M> {
         self.dialog.overlay(base, wrap)
+    }
+
+    /// Draws the source unlock dialog over `base` while it is open; the vault's unlock dialog
+    /// goes over it ([`Self::overlay`]).
+    pub fn source_overlay<'a, M: 'a>(
+        &'a self,
+        base: Element<'a, M>,
+        wrap: impl Fn(source_unlock::Message) -> M + 'a,
+    ) -> Element<'a, M> {
+        self.source_dialog.overlay(base, wrap)
     }
 
     /// Draws the "Create vault" dialog over `base` (the main window) while it is open. The unlock

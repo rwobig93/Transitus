@@ -36,6 +36,11 @@ screenshots = []
 # check of `xtask lint`.
 gpu-fault-injection = []
 
+# KeePass databases as external credential sources. On by default; packagers can build without it
+# to leave the KDBX parser and its ciphers out.
+default = ["keepass"]
+keepass = ["dep:transitus-vault-keepass"]
+
 # Consumed by `cargo deb` (invoked from xtask/src/commands/package/deb.rs).
 # `transitus-cli`'s binary and the staged THIRD-PARTY-NOTICES/python-runtime/python-client
 # (produced by PackageLayout into target/package/stage/deb/, a fixed path
@@ -148,6 +153,10 @@ transitus-term = { version = "0.1.0", path = "../transitus-term" }
 # Startup health check, `--rollback-update` and the relaunch helper in main.rs; the update service wires the service.
 transitus-update = { version = "0.1.0", path = "../transitus-update" }
 transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
+# External credential sources: the Bitwarden CLI (a subprocess, no heavy dependencies) and, behind
+# the `keepass` feature, KeePass databases.
+transitus-vault-bitwarden = { version = "0.1.0", path = "../transitus-vault-bitwarden" }
+transitus-vault-keepass = { version = "0.1.0", path = "../transitus-vault-keepass", optional = true }
 # Session keys of restored tabs are session ids (UUIDs); same version transitus-core uses. `v4`
 # (already on through transitus-core): the run_command marker nonce.
 uuid = { version = "1.26.1", features = ["v4"] }

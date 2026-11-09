@@ -1351,6 +1351,7 @@ mod tests {
                 inherited_login: None,
             },
             vault: None,
+            sources: crate::session_lock::ExternalSources::default(),
             pins: Arc::new(MemoryPinStore::new()),
             forbid_changed_identity_update,
             chains: None,

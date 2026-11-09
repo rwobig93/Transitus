@@ -68,7 +68,7 @@
 use std::collections::HashSet;
 use std::iter;
 use std::path::Path;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use iced::futures::future::BoxFuture;
@@ -90,7 +90,7 @@ use transitus_core::variables::{
     VariableResolver,
 };
 use transitus_script::api::ButtonAnswers;
-use transitus_vault::{EntryKind, VaultError};
+use transitus_vault::{EntryKind, SourceError, SourceId, VaultError};
 use zeroize::Zeroizing;
 
 use super::button_gate::{ButtonGate, FocusKind, GroupReach, NoTextTab, Reason};
@@ -103,7 +103,7 @@ use crate::modal_gate::ModalGate;
 use crate::session::Sessions;
 use crate::session::spec::SessionKey;
 use crate::session::status_bar::ClippedLine;
-use crate::session_lock::{UnlockHub, VaultSlot};
+use crate::session_lock::{ExternalSources, Reader, UnlockHub, VaultSlot};
 use crate::strings;
 use crate::style;
 use crate::vnc::input::Refusal;
@@ -134,28 +134,54 @@ const TICK: Duration = Duration::from_secs(1);
 const TEXT_SIZE: f32 = 12.0;
 const GAP: f32 = 4.0;
 
+/// The credential source a vault reference last found locked; the panel's unlock ask unlocks
+/// it before the click resumes.
+type LockedSource = Arc<Mutex<Option<SourceId>>>;
+
 /// Reads passwords and usernames from the app's vault, one credential at a time, at the moment
-/// of writing.
+/// of writing. A credential that links to an external source is read from it with the vault
+/// released; a locked source reads as a locked vault and is remembered for [`BarUnlock`].
 #[derive(Default)]
-pub struct VaultSecrets(VaultSlot);
+pub struct VaultSecrets {
+    vault: VaultSlot,
+    locked: LockedSource,
+}
 
 impl VaultSecrets {
-    fn read_error(err: &VaultError) -> SecretError {
+    pub fn new(vault: VaultSlot) -> Self {
+        Self {
+            vault,
+            locked: LockedSource::default(),
+        }
+    }
+
+    fn read_error(&self, err: &VaultError) -> SecretError {
         match err {
             VaultError::Locked => SecretError::Locked,
             VaultError::EntryNotFound(_) => SecretError::NotFound,
-            _ => SecretError::Unavailable,
+            VaultError::Source {
+                source,
+                error: SourceError::Locked,
+            } => {
+                *self.locked.lock().unwrap_or_else(PoisonError::into_inner) = Some(*source);
+                SecretError::Locked
+            }
+            _ => {
+                tracing::warn!(error = %err, "a button's credential could not be read");
+                SecretError::Unavailable
+            }
         }
     }
 }
 
 impl SecretSource for VaultSecrets {
     fn password(&self, credential: CredentialRef) -> Result<Secret<String>, SecretError> {
-        let vault = self.0.get().ok_or(SecretError::Unavailable)?;
-        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = vault
-            .get_entry(credential)
-            .map_err(|err| Self::read_error(&err))?
+        let vault = self.vault.get().ok_or(SecretError::Unavailable)?;
+        let entry = self
+            .vault
+            .sources()
+            .read(&vault, credential, Reader::Attended)
+            .map_err(|err| self.read_error(&err))?
             .into_value();
         match &entry.kind {
             EntryKind::Password(password) => Ok(Secret::new(password.expose_secret().clone())),
@@ -164,17 +190,17 @@ impl SecretSource for VaultSecrets {
     }
 
     fn username(&self, credential: CredentialRef) -> Result<Secret<String>, SecretError> {
-        let vault = self.0.get().ok_or(SecretError::Unavailable)?;
+        let vault = self.vault.get().ok_or(SecretError::Unavailable)?;
         let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
         vault
             .username(credential)
-            .map_err(|err| Self::read_error(&err))?
+            .map_err(|err| self.read_error(&err))?
             .map(Secret::new)
             .ok_or(SecretError::NoUsername)
     }
 
     fn exists(&self, credential: CredentialRef) -> Option<bool> {
-        let vault = self.0.get()?;
+        let vault = self.vault.get()?;
         let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
         vault
             .list_entries()
@@ -194,6 +220,31 @@ impl UnlockAsk for UnlockHub {
     fn ask(&self) -> BoxFuture<'static, bool> {
         let hub = self.clone();
         Box::pin(async move { hub.ask().await })
+    }
+}
+
+/// The panel's unlock ask: the credential source a reference found locked when there is one,
+/// else the vault.
+struct BarUnlock {
+    vault: UnlockHub,
+    sources: ExternalSources,
+    locked: LockedSource,
+}
+
+impl UnlockAsk for BarUnlock {
+    fn ask(&self) -> BoxFuture<'static, bool> {
+        let locked = self
+            .locked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        match locked {
+            Some(source) => {
+                let hub = self.sources.hub().clone();
+                Box::pin(async move { hub.ask(source).await })
+            }
+            None => UnlockAsk::ask(&self.vault),
+        }
     }
 }
 
@@ -647,6 +698,8 @@ pub struct ButtonBarPanel {
     secrets: Box<dyn SecretSource>,
     /// Where a click asks to unlock a locked vault; `None` without a vault or in tests.
     unlock: Option<Arc<dyn UnlockAsk>>,
+    /// The sources and locked-source cell of the vault secrets, for the unlock ask.
+    unlock_cell: Option<(ExternalSources, LockedSource)>,
     hooks: Box<dyn ScriptHooks>,
     pending: Option<Pending>,
     notice: Option<String>,
@@ -675,6 +728,7 @@ impl Default for ButtonBarPanel {
             send_to: SendChoice::default(),
             secrets: Box::new(VaultSecrets::default()),
             unlock: None,
+            unlock_cell: None,
             hooks: Box::new(NoScriptEngine),
             pending: None,
             notice: None,
@@ -716,7 +770,9 @@ impl ButtonBarPanel {
         vault: VaultSlot,
         poll: Duration,
     ) {
-        self.secrets = Box::new(VaultSecrets(vault));
+        let secrets = VaultSecrets::new(vault);
+        self.unlock_cell = Some((secrets.vault.sources().clone(), Arc::clone(&secrets.locked)));
+        self.secrets = Box::new(secrets);
         self.broadcast = TypedStore::open(data_dir, BROADCAST_BACKUPS)
             .and_then(|groups| {
                 SingletonStore::open(config_dir, PREFS_FILE, BROADCAST_BACKUPS)
@@ -772,9 +828,17 @@ impl ButtonBarPanel {
         self.repo = Some(repo);
     }
 
-    /// Where a click asks the user to unlock the vault; without it a locked vault just says so.
+    /// Where a click asks the user to unlock the vault, or the credential source a reference
+    /// found locked (once the panel is open); without it a locked vault just says so.
     pub fn set_unlock(&mut self, hub: UnlockHub) {
-        self.unlock = Some(Arc::new(hub));
+        self.unlock = Some(match self.unlock_cell.clone() {
+            Some((sources, locked)) => Arc::new(BarUnlock {
+                vault: hub,
+                sources,
+                locked,
+            }),
+            None => Arc::new(hub),
+        });
     }
 
     /// Replaces the script engine (the library hooks, set by `Automation::open`).
@@ -2123,7 +2187,7 @@ mod tests {
         vault.put_entry(&entry).expect("put");
         vault.put_entry(&key).expect("put");
         let vault = Arc::new(Mutex::new(vault));
-        let secrets = VaultSecrets(VaultSlot::filled(vault.clone()));
+        let secrets = VaultSecrets::new(VaultSlot::filled(vault.clone()));
 
         let password = secrets.password(entry_id).expect("password");
         assert_eq!(password.expose_secret(), PASSWORD);

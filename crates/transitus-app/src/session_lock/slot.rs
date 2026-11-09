@@ -7,21 +7,40 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use transitus_core::profiles::protocol::TagCredentials;
 use transitus_vault::Vault;
 
+use super::sources::ExternalSources;
+
 /// Where the app's vault is, if it has one. Cheap to clone; clones share the slot, so a vault
 /// created after a holder was built is read by that holder's next lookup. Never hold the slot
-/// across a vault operation: [`VaultSlot::get`] hands out the vault's own handle.
+/// across a vault operation: [`VaultSlot::get`] hands out the vault's own handle. The slot also
+/// carries the app's [`ExternalSources`], so every holder reads link entries by the same rules.
 #[derive(Clone, Default)]
-pub struct VaultSlot(Arc<RwLock<Option<Arc<Mutex<Vault>>>>>);
+pub struct VaultSlot {
+    vault: Arc<RwLock<Option<Arc<Mutex<Vault>>>>>,
+    sources: ExternalSources,
+}
 
 impl VaultSlot {
+    /// A slot holding `vault`, if any, whose link entries are read by `sources`' rules.
+    pub fn with_sources(vault: Option<Arc<Mutex<Vault>>>, sources: ExternalSources) -> Self {
+        Self {
+            vault: Arc::new(RwLock::new(vault)),
+            sources,
+        }
+    }
+
+    /// The external credential sources link entries of the vault read from.
+    pub fn sources(&self) -> &ExternalSources {
+        &self.sources
+    }
+
     /// A slot that holds `vault` from the start.
     pub fn filled(vault: Arc<Mutex<Vault>>) -> Self {
-        Self(Arc::new(RwLock::new(Some(vault))))
+        Self::with_sources(Some(vault), ExternalSources::default())
     }
 
     /// The vault, when there is one (locked or not).
     pub fn get(&self) -> Option<Arc<Mutex<Vault>>> {
-        self.0
+        self.vault
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -30,7 +49,7 @@ impl VaultSlot {
     /// Puts `vault` in the slot when it is empty; `false` when it already held one (which
     /// stays).
     pub fn fill(&self, vault: Arc<Mutex<Vault>>) -> bool {
-        let mut slot = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self.vault.write().unwrap_or_else(PoisonError::into_inner);
         if slot.is_some() {
             return false;
         }
@@ -53,7 +72,7 @@ impl VaultSlot {
     }
 
     pub fn is_filled(&self) -> bool {
-        self.0
+        self.vault
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some()
@@ -132,7 +151,7 @@ mod tests {
         let held = slot.get().expect("vault");
         let _vault = held.lock().expect("vault lock");
         assert!(
-            slot.0.try_write().is_ok(),
+            slot.vault.try_write().is_ok(),
             "the slot is free while the vault is used"
         );
     }

@@ -7,7 +7,7 @@
 //! opt-in ([`VncTarget::inheriting`]).
 
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -47,6 +47,7 @@ use crate::session::ChainSource;
 use crate::session::spec::{
     CredentialUsername, SavedResolver, endpoint, local_username, quick_chain, session_chain,
 };
+use crate::session_lock::{ExternalSources, Reader};
 use crate::strings;
 use crate::widgets::failure_panel::{FailureReason, FailureReport, says_timed_out};
 use crate::workspace::{TabId, TitleRule};
@@ -368,6 +369,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> VncIo for T {}
 pub struct Recipe {
     pub target: VncTarget,
     pub vault: Option<Arc<Mutex<Vault>>>,
+    /// The rules link entries of the vault are read by.
+    pub sources: ExternalSources,
     pub pins: Arc<dyn PinStore>,
     /// Admin policy: a changed server identity is never accepted.
     pub forbid_changed_identity_update: bool,
@@ -402,16 +405,22 @@ impl std::fmt::Debug for Recipe {
 }
 
 impl Recipe {
-    /// Whether a stored password is available (vault unlocked, credential set).
+    /// Whether a stored password is available (vault unlocked, credential set, a linked
+    /// credential's source unlocked). Calls no source, so it is cheap to ask often.
     pub fn has_stored_password(&self) -> bool {
-        self.stored_password().is_some()
+        let (Some(credential), Some(vault)) = (self.target.credential, self.vault.as_ref()) else {
+            return false;
+        };
+        self.sources.password_ready(vault, credential)
     }
 
+    /// The stored password, a linked credential's read from its source with the vault
+    /// released (an RDP or VNC connect waited for the source's unlock dialog before it got
+    /// here, see `SessionLock::defer_sources`).
     fn stored_password(&self) -> Option<Zeroizing<Vec<u8>>> {
         let credential = self.target.credential?;
         let vault = self.vault.as_ref()?;
-        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
-        match vault.get_entry(credential) {
+        match self.sources.read(vault, credential, Reader::Attended) {
             Ok(loaded) => match loaded.into_value().kind {
                 EntryKind::Password(secret) => {
                     Some(Zeroizing::new(secret.expose_secret().as_bytes().to_vec()))
@@ -458,8 +467,7 @@ impl Recipe {
         let Some(vault) = self.vault.as_ref() else {
             return true;
         };
-        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
-        vault.get_entry(credential).is_err()
+        !self.sources.readable(vault, credential)
     }
 
     /// The credential's username from the unlocked vault.
@@ -971,6 +979,7 @@ mod tests {
                 inherited_login: None,
             },
             vault: Some(Arc::new(Mutex::new(vault))),
+            sources: crate::session_lock::ExternalSources::default(),
             pins: Arc::new(MemoryPinStore::new()),
             forbid_changed_identity_update: false,
             chains: None,

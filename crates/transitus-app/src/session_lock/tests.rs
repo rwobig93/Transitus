@@ -1638,3 +1638,5 @@ async fn a_jump_host_from_a_profile_reads_its_credential_through_the_unlock_path
     let entry = reading.await.expect("task").expect("read after the unlock");
     assert_eq!(password_of(&entry), "hunter2");
 }
+
+mod sources;

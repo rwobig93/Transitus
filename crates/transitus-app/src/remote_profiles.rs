@@ -75,6 +75,17 @@ impl ProfileInputs {
             .is_some_and(|used| used.withheld() && used.login.credential)
     }
 
+    /// The stored credential connecting `session` over `profiles` signs in with, its own or a
+    /// profile's (a tagged credential once the vault named it). Ask
+    /// [`reads_credential`](Self::reads_credential) first: a withheld credential is not read.
+    pub fn credential(
+        &self,
+        profiles: &ProtocolProfileSet,
+        session: &Session,
+    ) -> Option<CredentialRef> {
+        profiles.materialise(session).protocol.credential()
+    }
+
     /// `saved` resolved against the profiles under `dir` as they are now.
     pub fn resolve(&self, dir: &Path, saved: SavedSession) -> ResolvedSession {
         let profiles = self.load(Some(dir));

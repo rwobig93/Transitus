@@ -20,15 +20,15 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use transitus_core::model::{CredentialRef, PortForwardSpec};
 use transitus_ssh::client::SshClient;
-use transitus_ssh::credentials::{CredentialError, CredentialProvider, VaultCredentials};
+use transitus_ssh::credentials::CredentialError;
 use transitus_ssh::forward::socks::SocksCredentials;
 use transitus_ssh::forward::{
     ActiveForward, ForwardId, ForwardKind, ForwardManager, ForwardPolicy, PortForward,
 };
-use transitus_vault::{EntryKind, Vault};
+use transitus_vault::{EntryKind, Vault, VaultEntry};
 
-use super::spec::CredentialUsername;
 use super::transports::ClientTap;
+use crate::session_lock::{ExternalSources, Reader};
 use crate::strings;
 use crate::workspace::LiveGuard;
 
@@ -163,50 +163,58 @@ impl ForwardControl {
 }
 
 /// Reads the login a SOCKS forward asks its clients for from the vault each time the forward
-/// starts (the first connect and every reconnect). A locked vault is not unlocked here: nobody
-/// is asked, so a reconnect stays unattended and the forward just does not start.
+/// starts (the first connect and every reconnect). A locked vault or credential source is not
+/// unlocked by asking here: nobody is asked, so a reconnect stays unattended and the forward
+/// just does not start. A source that unlocks from its vault entry does so as for any
+/// unattended reader.
 #[derive(Clone, Default)]
-pub struct SocksLogins(Option<Arc<Mutex<Vault>>>);
+pub struct SocksLogins {
+    vault: Option<Arc<Mutex<Vault>>>,
+    sources: ExternalSources,
+}
 
 impl fmt::Debug for SocksLogins {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("SocksLogins")
-            .field(&self.0.is_some())
+            .field(&self.vault.is_some())
             .finish()
     }
 }
 
 impl SocksLogins {
     pub fn new(vault: Option<Arc<Mutex<Vault>>>) -> Self {
-        Self(vault)
+        Self {
+            vault,
+            sources: ExternalSources::default(),
+        }
+    }
+
+    /// Reads link entries by the app's `sources` rules.
+    pub fn with_sources(mut self, sources: ExternalSources) -> Self {
+        self.sources = sources;
+        self
     }
 
     /// The user name and password of the vault password entry `credential`, or what is wrong
     /// with it in words for the status bar.
     async fn read(&self, credential: CredentialRef) -> Result<SocksCredentials, String> {
         let vault = self
-            .0
+            .vault
             .clone()
             .ok_or_else(|| strings::SESSION_SOCKS_LOGIN_NO_VAULT.to_owned())?;
-        let password = match VaultCredentials::new(vault.clone())
-            .resolve(credential)
+        let VaultEntry { kind, username, .. } = self
+            .sources
+            .read_off_thread(vault, credential, Reader::Unattended)
             .await
-        {
-            Ok(EntryKind::Password(password)) => password,
-            Ok(_) => return Err(strings::SESSION_SOCKS_LOGIN_NOT_A_PASSWORD.to_owned()),
-            Err(err) => return Err(strings::session_socks_login_unreadable(&err)),
+            .map_err(|err| strings::session_socks_login_unreadable(&CredentialError::from(err)))?
+            .into_value();
+        let EntryKind::Password(password) = kind else {
+            return Err(strings::SESSION_SOCKS_LOGIN_NOT_A_PASSWORD.to_owned());
         };
-        let username = match CredentialUsername::read(Some(&*vault), Some(credential)) {
-            CredentialUsername::Found(name) => name,
-            CredentialUsername::Locked => {
-                return Err(strings::session_socks_login_unreadable(
-                    &CredentialError::Locked,
-                ));
-            }
-            CredentialUsername::Absent => {
-                return Err(strings::SESSION_SOCKS_LOGIN_NO_USERNAME.to_owned());
-            }
-        };
+        let username = username
+            .map(|name| name.expose_secret().clone())
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| strings::SESSION_SOCKS_LOGIN_NO_USERNAME.to_owned())?;
         SocksCredentials::new(username, password)
             .map_err(|_| strings::SESSION_SOCKS_LOGIN_LENGTH.to_owned())
     }

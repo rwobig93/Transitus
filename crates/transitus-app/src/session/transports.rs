@@ -68,7 +68,7 @@ use transitus_ssh::agent::{AgentSigner, SystemAgent};
 use transitus_ssh::algorithms::ProfileError;
 use transitus_ssh::auth::{AuthMethodKind, AuthOrder, AuthRegistry, OrderDecider, PasswordSource};
 use transitus_ssh::client::{SshClient, SshConnectConfig};
-use transitus_ssh::credentials::{CredentialError, CredentialProvider, VaultCredentials};
+use transitus_ssh::credentials::{CredentialError, CredentialProvider};
 use transitus_ssh::error::SshError;
 use transitus_ssh::events::SshEvent;
 use transitus_ssh::fido::{CounterStore, FidoKeySource, FidoKeySpec, FidoSigner};
@@ -102,7 +102,7 @@ use super::pump::PumpSources;
 use super::spec::{ConnectSpec, CredentialUsername, SavedResolver, SessionKey, SshTarget, Target};
 use super::status_bar::Warning;
 use crate::credential_origin::InheritedUse;
-use crate::session_lock::{UnlockHub, VaultSlot};
+use crate::session_lock::{ExternalSources, Reader, UnlockHub, VaultSlot, locked_source};
 use crate::workspace::TabId;
 
 // ---------------------------------------------------------------------------------------------
@@ -614,28 +614,87 @@ pub struct AuthFactory {
 /// Reads stored credentials from the vault; when it is locked, asks the user to unlock it (at
 /// most once for the registry it belongs to) and reads again. Skipping leaves the read failing
 /// as locked, so authentication goes on to the password prompt.
+///
+/// A credential that links to an external source is read with the vault released
+/// ([`ExternalSources`]); a locked source unlocks from its vault entry when it has one, else
+/// the user is asked through the source's hub (also at most once per registry) and the read
+/// runs once more. Without a hub (an unattended connect) nobody is asked.
 pub struct UnlockingCredentials {
-    inner: VaultCredentials,
-    unlock: UnlockHub,
+    vault: Arc<Mutex<Vault>>,
+    sources: ExternalSources,
+    unlock: Option<UnlockHub>,
     asked: AtomicBool,
-    /// Held while the unlock waits, so the authentication timeout leaves it out.
+    asked_source: AtomicBool,
+    /// Held while an unlock waits, so the authentication timeout leaves it out.
     pause: Option<AuthPause>,
 }
 
 impl UnlockingCredentials {
     pub fn new(vault: Arc<Mutex<Vault>>, unlock: UnlockHub) -> Self {
         Self {
-            inner: VaultCredentials::new(vault),
-            unlock,
+            unlock: Some(unlock),
+            ..Self::unattended(vault)
+        }
+    }
+
+    /// Credentials for a connect nobody watches: nothing is ever asked.
+    pub fn unattended(vault: Arc<Mutex<Vault>>) -> Self {
+        Self {
+            vault,
+            sources: ExternalSources::default(),
+            unlock: None,
             asked: AtomicBool::new(false),
+            asked_source: AtomicBool::new(false),
             pause: None,
         }
+    }
+
+    /// Reads link entries by the app's `sources` rules.
+    pub fn with_sources(mut self, sources: ExternalSources) -> Self {
+        self.sources = sources;
+        self
     }
 
     /// Holds `pause` while an unlock waits on the user.
     pub fn with_pause(mut self, pause: AuthPause) -> Self {
         self.pause = Some(pause);
         self
+    }
+
+    fn reader(&self) -> Reader {
+        if self.unlock.is_some() {
+            Reader::Attended
+        } else {
+            Reader::Unattended
+        }
+    }
+
+    /// One read; a locked source is asked about once, while the user can answer.
+    async fn read(&self, credential: CredentialRef) -> Result<EntryKind, CredentialError> {
+        let reader = self.reader();
+        let mut read = self
+            .sources
+            .read_off_thread(Arc::clone(&self.vault), credential, reader)
+            .await;
+        if let Some(source) = locked_source(&read)
+            && reader == Reader::Attended
+            && !self.asked_source.swap(true, Ordering::SeqCst)
+        {
+            let held = self.pause.as_ref().map(AuthPause::hold);
+            let unlocked = self.sources.hub().ask(source).await;
+            drop(held);
+            if unlocked {
+                read = self
+                    .sources
+                    .read_off_thread(Arc::clone(&self.vault), credential, reader)
+                    .await;
+            }
+        }
+        let loaded = read.map_err(CredentialError::from)?;
+        if loaded.used_backup() {
+            tracing::warn!("ssh credential was read from a vault backup and may be stale");
+        }
+        Ok(loaded.into_value().kind)
     }
 }
 
@@ -645,17 +704,20 @@ impl CredentialProvider for UnlockingCredentials {
         credential: CredentialRef,
     ) -> BoxFuture<'_, Result<EntryKind, CredentialError>> {
         Box::pin(async move {
-            let first = self.inner.resolve(credential).await;
+            let first = self.read(credential).await;
+            let Some(unlock) = &self.unlock else {
+                return first;
+            };
             if !matches!(first, Err(CredentialError::Locked))
                 || self.asked.swap(true, Ordering::SeqCst)
             {
                 return first;
             }
             let held = self.pause.as_ref().map(AuthPause::hold);
-            let unlocked = self.unlock.ask().await;
+            let unlocked = unlock.ask().await;
             drop(held);
             if unlocked {
-                self.inner.resolve(credential).await
+                self.read(credential).await
             } else {
                 first
             }
@@ -737,15 +799,17 @@ impl AuthFactory {
     /// Reads the vault; an unlock it asks for holds `pause` (an authentication's) meanwhile.
     fn credentials(&self, pause: Option<&AuthPause>) -> Option<Arc<dyn CredentialProvider>> {
         let vault = self.vault.get()?;
+        let sources = self.vault.sources().clone();
         Some(match &self.unlock {
             Some(unlock) => {
-                let provider = UnlockingCredentials::new(vault, unlock.clone());
+                let provider =
+                    UnlockingCredentials::new(vault, unlock.clone()).with_sources(sources);
                 Arc::new(match pause {
                     Some(pause) => provider.with_pause(pause.clone()),
                     None => provider,
                 })
             }
-            None => Arc::new(VaultCredentials::new(vault)),
+            None => Arc::new(UnlockingCredentials::unattended(vault).with_sources(sources)),
         })
     }
 
@@ -1785,7 +1849,8 @@ impl SystemConnector {
             tap: tap.clone(),
             specs: options.forwards.clone(),
             policy: ssh.forward_policy,
-            logins: SocksLogins::new(self.env.auth.vault.get()),
+            logins: SocksLogins::new(self.env.auth.vault.get())
+                .with_sources(self.env.auth.vault.sources().clone()),
         });
         launch.ssh_client = Some(tap);
         launch.legacy = Some(legacy);

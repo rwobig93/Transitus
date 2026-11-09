@@ -4109,6 +4109,12 @@ pub fn session_socks_login_unreadable(error: &CredentialError) -> String {
             "the SOCKS login credential is no longer in the vault".to_owned()
         }
         CredentialError::WrongKind { .. } => SESSION_SOCKS_LOGIN_NOT_A_PASSWORD.to_owned(),
+        CredentialError::SourceLocked(_) => "the SOCKS login cannot be read while its \
+            credential source is locked; unlock it and reconnect"
+            .to_owned(),
+        CredentialError::SourceBlocked => {
+            "the SOCKS login credential's source is blocked by policy".to_owned()
+        }
         CredentialError::Vault(_) => {
             "the SOCKS login credential could not be read from the vault".to_owned()
         }
@@ -6796,6 +6802,29 @@ pub fn vault_wrong_password(failures: u32) -> String {
 
 pub fn vault_unlock_failed(reason: &str) -> String {
     format!("The vault could not be unlocked: {reason}")
+}
+
+// Credential source unlock
+pub const SOURCE_UNLOCK_TITLE: &str = "Unlock a credential source";
+pub const SOURCE_UNLOCK_PLACEHOLDER: &str = "Password";
+pub const SOURCE_UNLOCK_PLACEHOLDER_OPTIONAL: &str =
+    "Password (empty when the key file alone opens it)";
+pub const SOURCE_UNLOCK_INTERRUPTED: &str = "the unlock was interrupted";
+pub const SOURCE_UNLOCK_GONE: &str = "the credential source is no longer set up";
+
+/// The source unlock dialog's intro for source `name`; `on_demand` when a connection asked.
+pub fn source_unlock_intro(name: &str, on_demand: bool) -> String {
+    if on_demand {
+        format!(
+            "A connection needs a credential from {name}. Type its password to use it, or enter credentials instead: the source stays locked and the connections waiting now ask for their own login, used once"
+        )
+    } else {
+        format!("Type the password of {name}. With Skip it stays locked")
+    }
+}
+
+pub fn source_unlock_failed(reason: &str) -> String {
+    format!("The credential source could not be unlocked: {reason}")
 }
 
 pub fn vault_open_failed(reason: &str) -> String {

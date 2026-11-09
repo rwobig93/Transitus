@@ -287,6 +287,7 @@ mod tests {
             let recipe = Recipe {
                 target,
                 vault: None,
+                sources: crate::session_lock::ExternalSources::default(),
                 pins: Arc::new(MemoryPinStore::new()),
                 forbid_changed_identity_update: false,
                 chains: None,

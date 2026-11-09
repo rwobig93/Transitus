@@ -1,13 +1,11 @@
 //! The update proxy's credentials from the vault: the custom proxy setting names a vault entry,
 //! read each time the update service prepares a request, so it works once the vault is unlocked.
 
-use std::sync::PoisonError;
-
 use transitus_core::model::CredentialRef;
 use transitus_update::{ProxyAuth, ProxyAuthSource};
 use transitus_vault::{EntryKind, VaultEntry, VaultError};
 
-use crate::session_lock::VaultSlot;
+use crate::session_lock::{Reader, VaultSlot};
 
 /// Reads the update proxy's credential from the shared vault slot, so a vault created while the
 /// app runs is used by the next read.
@@ -22,14 +20,15 @@ impl VaultProxyAuth {
 }
 
 impl ProxyAuthSource for VaultProxyAuth {
-    /// A Password entry with a username. The vault lock is released before this returns, so no
-    /// network call ever waits on it.
+    /// A Password entry with a username. The vault lock is released before this returns, and
+    /// before a linked credential's source is read, so no network call ever waits on it. The
+    /// update service asks nobody: a locked source counts as unreadable.
     fn resolve(&self, credential: CredentialRef) -> Option<ProxyAuth> {
         let vault = self.vault.get()?;
-        let read = vault
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_entry(credential);
+        let read = self
+            .vault
+            .sources()
+            .read(&vault, credential, Reader::Unattended);
         let VaultEntry { kind, username, .. } = match read {
             Ok(loaded) => loaded.into_value(),
             Err(VaultError::Locked) => return None,

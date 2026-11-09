@@ -93,6 +93,7 @@ use crate::remote_profiles::{ProfileInputs, QuickProfile};
 pub use crate::remote_prompt::Reply;
 use crate::session::ChainSource;
 use crate::session::spec::{SavedResolver, SavedSession, folder_for_title};
+use crate::session_lock::ExternalSources;
 use crate::strings;
 use crate::widgets::remote_display;
 use crate::window_modes::{self, WindowModes};
@@ -207,6 +208,8 @@ pub enum Message {
 pub struct ConnectEnv<'a> {
     pub data_dir: Option<&'a Path>,
     pub vault: Option<Arc<Mutex<Vault>>>,
+    /// The rules link entries of the vault are read by.
+    pub sources: ExternalSources,
     pub proxy: &'a ProxyMode,
     /// The admin policy locks the proxy: a session's own jump host is ignored.
     pub locked_proxy: bool,
@@ -411,6 +414,7 @@ impl VncSessions {
         }
         let mut recipe = Recipe {
             vault: env.vault.clone(),
+            sources: env.sources.clone(),
             pins: self.pins(env.data_dir),
             forbid_changed_identity_update: env.forbid_changed_identity_update,
             chains: None,

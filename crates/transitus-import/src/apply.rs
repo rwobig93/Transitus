@@ -8,12 +8,13 @@ use std::collections::HashSet;
 
 use subtle::{Choice, ConstantTimeEq};
 use transitus_core::button_bar::{BarAssignments, ButtonAction, ScriptHooks};
+use transitus_core::logging::Secret;
 use transitus_core::model::{
     CredentialRef, ProfileProtocol, ProtocolConfig, ProtocolProfileId, ScriptEntry, ScriptIdentity,
     SessionId,
 };
 use transitus_core::storage::{LoadError, Loaded};
-use transitus_vault::{EntryKind, Vault, VaultEntry, VaultError};
+use transitus_vault::{EntryKind, EntryOrigin, LinkEntry, Vault, VaultEntry, VaultError};
 use uuid::Uuid;
 
 use crate::bundle::{
@@ -21,6 +22,7 @@ use crate::bundle::{
     credential_label, credential_ref, merge_assignments,
 };
 use crate::error::{ImportError, Result};
+use crate::external::SourcesAccess;
 use crate::importer::{
     ConflictResolution, ImportPreview, ImportReport, ItemNote, ItemStatus, PreviewItem, Renamed,
     Resolutions,
@@ -40,6 +42,7 @@ pub struct ImportTarget<'a> {
     hooks: &'a dyn ScriptHooks,
     settings: Option<&'a dyn SettingsAccess>,
     scripts: Option<&'a dyn ScriptConfigAccess>,
+    sources: Option<&'a dyn SourcesAccess>,
     /// Whether local shell sessions open here; when not, the preview notes each one.
     local_shells_allowed: bool,
 }
@@ -52,6 +55,7 @@ impl<'a> ImportTarget<'a> {
             hooks,
             settings: None,
             scripts: None,
+            sources: None,
             local_shells_allowed: true,
         }
     }
@@ -76,6 +80,14 @@ impl<'a> ImportTarget<'a> {
     #[must_use]
     pub fn with_script_settings(mut self, scripts: &'a dyn ScriptConfigAccess) -> Self {
         self.scripts = Some(scripts);
+        self
+    }
+
+    /// Where imported credential sources are added. Without it a bundle that holds sources
+    /// leaves them out; its link entries are still imported.
+    #[must_use]
+    pub fn with_credential_sources(mut self, sources: &'a dyn SourcesAccess) -> Self {
+        self.sources = Some(sources);
         self
     }
 
@@ -109,7 +121,7 @@ impl<'a> ImportTarget<'a> {
             }
         }
         let mut items = Vec::new();
-        if !bundle.credentials.is_empty() {
+        if !bundle.credentials.is_empty() || !bundle.entities.links.is_empty() {
             let vault = self
                 .vault
                 .as_deref()
@@ -123,6 +135,12 @@ impl<'a> ImportTarget<'a> {
                 item: credential_ref(entry),
                 name: credential_label(entry),
                 status: credentials.status(entry),
+                note: None,
+            }));
+            items.extend(bundle.entities.links.iter().map(|link| PreviewItem {
+                item: link_ref(&link.entry),
+                name: link_label(&link.entry),
+                status: credentials.link_status(&link.entry),
                 note: None,
             }));
         }
@@ -204,6 +222,54 @@ impl<'a> ImportTarget<'a> {
     }
 }
 
+/// What [`Journal::write_sources`] did.
+#[derive(Default)]
+struct SourcesApplied {
+    added: Vec<Uuid>,
+    kept: Vec<Uuid>,
+    unusable: Vec<Uuid>,
+}
+
+fn link_ref(entry: &LinkEntry) -> ItemRef {
+    ItemRef {
+        kind: ItemKind::Credential,
+        id: entry.id.0,
+    }
+}
+
+/// A display name for a link: its label, or else what it is.
+fn link_label(entry: &LinkEntry) -> String {
+    entry
+        .label
+        .clone()
+        .unwrap_or_else(|| "linked credential".to_owned())
+}
+
+/// The link entry stored under `id`, rebuilt from its link and its local details without
+/// opening any secret; `None` when the id holds nothing.
+fn link_snapshot(vault: &Vault, id: CredentialRef) -> Result<Option<LinkEntry>> {
+    let link = match vault.entry_origin(id) {
+        Ok(EntryOrigin::External(link)) => link,
+        Ok(EntryOrigin::Local) => return Err(VaultError::LocalEntry(id).into()),
+        Err(VaultError::EntryNotFound(_)) => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let summary = vault
+        .list_summaries()?
+        .into_iter()
+        .find(|summary| summary.id == id);
+    Ok(Some(LinkEntry {
+        id,
+        link,
+        label: summary.as_ref().and_then(|summary| summary.label.clone()),
+        username: summary
+            .as_ref()
+            .and_then(|summary| summary.username.clone())
+            .map(Secret::new),
+        tags: summary.map(|summary| summary.tags).unwrap_or_default(),
+    }))
+}
+
 /// Classifies incoming credentials against the vault, decrypting one existing entry at a
 /// time and dropping it straight after the comparison.
 struct CredentialClassifier<'a> {
@@ -216,9 +282,27 @@ impl CredentialClassifier<'_> {
         if !self.existing.contains(&incoming.id) {
             return ItemStatus::New;
         }
-        // An entry that cannot be read is not known to match, so it needs a resolution.
-        match self.vault.get_entry(incoming.id) {
-            Ok(loaded) if loaded.value().kind.same_content(&incoming.kind) => ItemStatus::Identical,
+        // An entry that cannot be read is not known to match, so it needs a resolution. A link
+        // is never the same as an entry holding its own secret.
+        match self.vault.entry_origin(incoming.id) {
+            Ok(EntryOrigin::Local) => match self.vault.get_entry(incoming.id) {
+                Ok(loaded) if loaded.value().kind.same_content(&incoming.kind) => {
+                    ItemStatus::Identical
+                }
+                _ => ItemStatus::Conflict,
+            },
+            _ => ItemStatus::Conflict,
+        }
+    }
+
+    /// A link is the same when it points at the same item of the same source; its local label,
+    /// username and tags are not compared, as for any credential.
+    fn link_status(&self, incoming: &LinkEntry) -> ItemStatus {
+        if !self.existing.contains(&incoming.id) {
+            return ItemStatus::New;
+        }
+        match self.vault.entry_origin(incoming.id) {
+            Ok(EntryOrigin::External(link)) if link == incoming.link => ItemStatus::Identical,
             _ => ItemStatus::Conflict,
         }
     }
@@ -361,6 +445,11 @@ impl ImportPreview {
                     report.settings_applied = applied.applied;
                     report.settings_locked = applied.locked;
                 }
+                if let Some(applied) = journal.sources.take() {
+                    report.sources_added = applied.added;
+                    report.sources_kept = applied.kept;
+                    report.sources_unusable = applied.unusable;
+                }
                 report.scripts_applied = journal
                     .scripts
                     .take()
@@ -409,6 +498,15 @@ enum Undo {
         previous: PortableSettings,
         keys: Vec<SettingKey>,
     },
+    /// A link entry as it was; `None` when the id held nothing.
+    Link {
+        id: CredentialRef,
+        previous: Option<LinkEntry>,
+    },
+    /// Sources an import added, which an undo removes again.
+    Sources {
+        added: Vec<Uuid>,
+    },
     /// The choices of one script as they were.
     Script {
         id: ScriptIdentity,
@@ -424,6 +522,8 @@ struct Journal {
     settings: Option<SettingsApplied>,
     /// What the script settings write found, once it has run.
     scripts: Option<Vec<ScriptChange>>,
+    /// What the sources write did, once it has run.
+    sources: Option<SourcesApplied>,
 }
 
 impl Journal {
@@ -436,6 +536,7 @@ impl Journal {
         defaults: &[DefaultPointer],
         target: &mut ImportTarget<'_>,
     ) -> Result<()> {
+        self.write_sources(bundle, target)?;
         for entry in &bundle.credentials {
             let item = credential_ref(entry);
             if !writes.contains(&item) {
@@ -459,6 +560,26 @@ impl Journal {
                 },
             ));
         }
+        for link in &bundle.entities.links {
+            let entry = &link.entry;
+            let item = link_ref(entry);
+            if !writes.contains(&item) {
+                continue;
+            }
+            let vault = target
+                .vault
+                .as_deref_mut()
+                .ok_or(ImportError::VaultRequired)?;
+            let previous = link_snapshot(vault, entry.id)?;
+            vault.put_link(entry)?;
+            self.done.push((
+                item,
+                Undo::Link {
+                    id: entry.id,
+                    previous,
+                },
+            ));
+        }
         Entities::visit_kinds(&mut EntityWriter {
             journal: self,
             stores: target.stores,
@@ -477,6 +598,42 @@ impl Journal {
         }
         self.write_settings(bundle, writes, target)?;
         self.write_scripts(bundle, writes, target)
+    }
+
+    /// Adds the imported credential sources the target does not have yet. A source id that is
+    /// already configured keeps the local source: its settings are the user's, and the links
+    /// that name it keep working. Nothing is unlocked or contacted, so a source whose files do
+    /// not exist here is added all the same; one whose paths are not valid here is reported and
+    /// left out.
+    fn write_sources(&mut self, bundle: &ImportBundle, target: &ImportTarget<'_>) -> Result<()> {
+        let incoming = &bundle.entities.credential_sources;
+        let Some(access) = target.sources.filter(|_| !incoming.is_empty()) else {
+            return Ok(());
+        };
+        let mut applied = SourcesApplied::default();
+        access.update(&mut |config| {
+            applied = SourcesApplied::default();
+            for source in incoming {
+                match config.get(source.id) {
+                    None if !source.usable_here() => applied.unusable.push(source.id),
+                    None => {
+                        config.sources.push(source.clone().into_config());
+                        applied.added.push(source.id);
+                    }
+                    Some(existing) if source.same_as(existing) => {}
+                    Some(_) => applied.kept.push(source.id),
+                }
+            }
+        })?;
+        if !applied.added.is_empty() {
+            let added = applied.added.clone();
+            self.done.push((
+                ItemRef::singleton(ItemKind::Credential),
+                Undo::Sources { added },
+            ));
+        }
+        self.sources = Some(applied);
+        Ok(())
     }
 
     /// Merges the imported bar assignments into the stored ones, under the store's lock.
@@ -595,6 +752,19 @@ impl Journal {
                     .map_err(ImportError::from),
                 Undo::Settings { previous, keys } => match target.settings {
                     Some(access) => access.update(&mut |user| previous.write_keys(&keys, user)),
+                    None => Err(ImportError::SettingsUnavailable),
+                },
+                Undo::Link { id, previous } => match target.vault.as_deref_mut() {
+                    Some(vault) => match &previous {
+                        Some(entry) => vault.put_link(entry),
+                        None => vault.delete_entry(id),
+                    }
+                    .map_err(ImportError::from),
+                    None => Err(ImportError::VaultRequired),
+                },
+                Undo::Sources { added } => match target.sources {
+                    Some(access) => access
+                        .update(&mut |config| config.sources.retain(|s| !added.contains(&s.id))),
                     None => Err(ImportError::SettingsUnavailable),
                 },
                 Undo::Script { id, previous } => match target.scripts {

@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 
 use transitus_core::button_bar::{BarAssignments, ButtonAction};
+use transitus_core::logging::Secret;
 use transitus_core::model::{
     BroadcastGroupId, ButtonBarId, ColorProfileId, CredentialRef, Folder, FolderId,
     HighlightProfileId, KeepaliveProfileId, PortForwardSpec, ProfileProtocol, ProtocolProfileId,
@@ -9,10 +10,11 @@ use transitus_core::model::{
 };
 use transitus_core::profiles::protocol::ProtocolDefaults;
 use transitus_core::storage::{LoadError, StoredEntity, TypedStore};
-use transitus_vault::{KdfParams, Vault, VaultEntry, VaultError};
+use transitus_vault::{EntryOrigin, KdfParams, LinkEntry, Vault, VaultEntry, VaultError};
 
 use crate::bundle::{DefaultPointer, Entities, ImportBundle};
 use crate::error::{ImportError, Result};
+use crate::external::{PortableLink, PortableSource, SourcesAccess};
 use crate::format::Passphrase;
 use crate::protocol::{ProfileLinks, ProfileRefs, protocol_kinds};
 use crate::scripts::{PortableScripts, ScriptConfigAccess};
@@ -121,6 +123,7 @@ pub struct Exporter<'a> {
     vault: Option<&'a Vault>,
     settings: Option<&'a dyn SettingsAccess>,
     scripts: Option<&'a dyn ScriptConfigAccess>,
+    sources: Option<&'a dyn SourcesAccess>,
     pub(crate) kdf: KdfParams,
 }
 
@@ -131,6 +134,7 @@ impl<'a> Exporter<'a> {
             vault: None,
             settings: None,
             scripts: None,
+            sources: None,
             kdf: KdfParams::RECOMMENDED,
         }
     }
@@ -147,6 +151,14 @@ impl<'a> Exporter<'a> {
     #[must_use]
     pub fn with_script_settings(mut self, scripts: &'a dyn ScriptConfigAccess) -> Self {
         self.scripts = Some(scripts);
+        self
+    }
+
+    /// Where the sources of exported link entries are read from. Without it a link is exported
+    /// without its source, which an import then leaves for the user to set up.
+    #[must_use]
+    pub fn with_credential_sources(mut self, sources: &'a dyn SourcesAccess) -> Self {
+        self.sources = Some(sources);
         self
     }
 
@@ -229,11 +241,13 @@ impl<'a> Exporter<'a> {
             refs.iter().filter_map(|refs| refs.algorithm),
         )?;
         entities.protocol_defaults = self.protocol_defaults(&entities)?;
-        let credentials = if selection.include_credentials {
+        let (credentials, links) = if selection.include_credentials {
             self.credentials(&sessions, &entities)?
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
+        entities.credential_sources = self.credential_sources(&links)?;
+        entities.links = links;
         entities.sessions = sessions;
         Ok(ImportBundle {
             entities,
@@ -317,7 +331,14 @@ impl<'a> Exporter<'a> {
         Ok(any.then_some(defaults))
     }
 
-    fn credentials(&self, sessions: &[Session], entities: &Entities) -> Result<Vec<VaultEntry>> {
+    /// The local credentials and the link entries the export refers to. A link is exported as
+    /// the link it is: its source and item ids and its local label, username and tags. Its
+    /// secret is never read.
+    fn credentials(
+        &self,
+        sessions: &[Session],
+        entities: &Entities,
+    ) -> Result<(Vec<VaultEntry>, Vec<PortableLink>)> {
         let vault = self
             .vault
             .filter(|vault| vault.is_unlocked())
@@ -363,15 +384,59 @@ impl<'a> Exporter<'a> {
         refs.sort_by_key(|credential| credential.0);
         refs.dedup();
         let mut entries = Vec::with_capacity(refs.len());
+        let mut links = Vec::new();
+        let mut summaries = None;
         for credential in refs {
-            match vault.get_entry(credential) {
-                Ok(entry) => entries.push(entry.into_value()),
+            match vault.entry_origin(credential) {
+                Ok(EntryOrigin::Local) => match vault.get_entry(credential) {
+                    Ok(entry) => entries.push(entry.into_value()),
+                    Err(VaultError::EntryNotFound(_)) => {}
+                    Err(err) => return Err(err.into()),
+                },
+                Ok(EntryOrigin::External(link)) => {
+                    // The listing reads the local details without opening any secret.
+                    let summaries = match &mut summaries {
+                        Some(summaries) => summaries,
+                        none => none.insert(vault.list_summaries()?),
+                    };
+                    let summary = summaries.iter().find(|summary| summary.id == credential);
+                    links.push(PortableLink {
+                        entry: LinkEntry {
+                            id: credential,
+                            link,
+                            label: summary.and_then(|summary| summary.label.clone()),
+                            username: summary
+                                .and_then(|summary| summary.username.clone())
+                                .map(Secret::new),
+                            tags: summary
+                                .map(|summary| summary.tags.clone())
+                                .unwrap_or_default(),
+                        },
+                    });
+                }
                 // A dangling reference has no secret to export.
                 Err(VaultError::EntryNotFound(_)) => {}
                 Err(err) => return Err(err.into()),
             }
         }
-        Ok(entries)
+        Ok((entries, links))
+    }
+
+    /// The configured sources the exported links use, without how they are unlocked.
+    fn credential_sources(&self, links: &[PortableLink]) -> Result<Vec<PortableSource>> {
+        let Some(access) = self.sources.filter(|_| !links.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let used: HashSet<_> = links.iter().map(|link| link.entry.link.source.0).collect();
+        let mut sources: Vec<PortableSource> = access
+            .current()?
+            .sources
+            .iter()
+            .filter(|source| used.contains(&source.id))
+            .map(PortableSource::of)
+            .collect();
+        sources.sort_by_key(|source| source.id);
+        Ok(sources)
     }
 }
 

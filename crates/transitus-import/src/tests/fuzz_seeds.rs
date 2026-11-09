@@ -11,7 +11,7 @@ use super::*;
 
 const SEED_NAME: &str = "protocol_profiles";
 
-fn corpus_dir() -> PathBuf {
+pub(super) fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/import_native")
 }
 

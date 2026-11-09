@@ -18,6 +18,7 @@ mod apply;
 mod bundle;
 mod error;
 mod export;
+mod external;
 pub mod format;
 mod ids;
 mod importer;
@@ -40,6 +41,7 @@ pub use apply::ImportTarget;
 pub use bundle::{Entities, ImportBundle, ItemKind, ItemRef, MAX_ITEMS_PER_KIND, RENAMED_SUFFIX};
 pub use error::{ImportError, Result};
 pub use export::{Exporter, ProfileRef, Selection};
+pub use external::{PortableLink, PortableSource, SourcesAccess, SourcesFolder};
 pub use format::{Envelope, Passphrase};
 pub use importer::{
     ConflictResolution, ImportPreview, ImportReport, Importer, ItemNote, ItemStatus, PreviewItem,

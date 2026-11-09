@@ -716,13 +716,13 @@ fn foreign_corrupt_and_future_files_are_rejected_before_any_key_derivation_or_wr
     let mut target = Install::new();
 
     let mut future = file.clone();
-    future[VERSION_AT..VERSION_AT + 2].copy_from_slice(&2u16.to_be_bytes());
+    future[VERSION_AT..VERSION_AT + 2].copy_from_slice(&3u16.to_be_bytes());
     let mut foreign = file.clone();
     foreign[0] = b'X';
     type Expected = fn(&ImportError) -> bool;
     let cases: [(&str, Vec<u8>, Expected); 6] = [
         ("future version", future, |e| {
-            matches!(e, ImportError::UnsupportedVersion(2))
+            matches!(e, ImportError::UnsupportedVersion(3))
         }),
         ("foreign magic", foreign, |e| {
             matches!(e, ImportError::NotAnExport)
@@ -1842,6 +1842,7 @@ fn a_session_an_older_build_exported_imports_with_its_values() {
     ));
 }
 
+mod external;
 mod fuzz_seeds;
 mod local_shell;
 mod portable;

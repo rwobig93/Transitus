@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use transitus_core::model::ScriptIdentity;
+use uuid::Uuid;
 
 use crate::apply::ImportTarget;
 use crate::bundle::{ImportBundle, ItemRef};
@@ -138,6 +139,14 @@ pub struct ImportReport {
     pub scripts_applied: Vec<ScriptIdentity>,
     /// Scripts the source holds choices for that are not installed here, so they were skipped.
     pub scripts_missing: Vec<ScriptIdentity>,
+    /// Credential sources an import added to the configuration.
+    pub sources_added: Vec<Uuid>,
+    /// Sources the file holds that differ from the one configured here under the same id; the
+    /// configured one was kept.
+    pub sources_kept: Vec<Uuid>,
+    /// Sources whose paths are not valid on this computer (a file made on another system), so
+    /// they were not added.
+    pub sources_unusable: Vec<Uuid>,
 }
 
 /// A dry run: the bundle checked against the target, listing what would be added, skipped

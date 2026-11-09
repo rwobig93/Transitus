@@ -24,23 +24,35 @@
 //! with, per credential in order, a count u8 and that many u32-prefixed tags. Without tags the
 //! section is left out, so such a file is byte for byte what builds without tags write; a build
 //! without tags refuses a file that has it instead of dropping the tags.
+//!
+//! External credential sources: a link entry is a credential of kind [`TAG_EXTERNAL`] whose
+//! field is the source id 16 | item id 16 | expected kind u8, and it takes part in the label,
+//! username and tags sections like any credential (links follow the local credentials). The
+//! sources the links use are a `credential_sources` array in the entity JSON. A file with
+//! either is written with [`FORMAT_VERSION_EXTERNAL`], so builds that cannot read links refuse
+//! it by version; every other file keeps [`FORMAT_VERSION`] and its exact bytes.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 use transitus_vault::{
-    EntryKind, EntryLabel, EntryTags, EntryUsername, KdfParams, NONCE_LEN, SALT_LEN, SealingKey,
-    VaultEntry, VaultError, random_nonce, random_salt,
+    EntryKind, EntryLabel, EntryTags, EntryUsername, ExternalKind, ExternalLink, KdfParams,
+    LinkEntry, NONCE_LEN, SALT_LEN, SealingKey, SourceId, VaultEntry, VaultError, random_nonce,
+    random_salt,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::bundle::{Entities, ImportBundle, ItemKind, MAX_ITEMS_PER_KIND};
 use crate::error::{ImportError, Result};
+use crate::external::PortableLink;
 
 pub const MAGIC: [u8; 8] = *b"TXEXPORT";
 pub const FORMAT_VERSION: u16 = 1;
+/// The version of a file that holds link entries or credential sources.
+pub const FORMAT_VERSION_EXTERNAL: u16 = 2;
 /// Largest export file accepted or produced; checked before anything else is parsed.
 pub const MAX_FILE_LEN: usize = 64 * 1024 * 1024;
 
@@ -52,6 +64,9 @@ pub const HEADER_LEN: usize = MAGIC.len() + 2 + 1 + 1 + 3 * 4 + SALT_LEN + NONCE
 const TAG_PASSWORD: u8 = 1;
 const TAG_SSH_KEY: u8 = 2;
 const TAG_KEY_FILE_REF: u8 = 3;
+const TAG_EXTERNAL: u8 = 4;
+const LINK_LEN: usize = 16 + 16 + 1;
+const LINK_EXPECTS_PASSWORD: u8 = 1;
 
 /// A non-empty export passphrase, zeroized on drop. It protects one export file and is
 /// unrelated to the vault's master password.
@@ -131,7 +146,7 @@ impl<'a> Envelope<'a> {
         }
         let truncated = || ImportError::Malformed("truncated header");
         let version = r.u16().ok_or_else(truncated)?;
-        if version != FORMAT_VERSION {
+        if version != FORMAT_VERSION && version != FORMAT_VERSION_EXTERNAL {
             return Err(ImportError::UnsupportedVersion(version));
         }
         if r.u8().ok_or_else(truncated)? != CIPHER_XCHACHA20_POLY1305 {
@@ -173,13 +188,14 @@ impl<'a> Envelope<'a> {
         payload: &[u8],
         passphrase: &Passphrase,
         params: KdfParams,
+        version: u16,
     ) -> Result<Vec<u8>> {
         let kdf = Kdf {
             params,
             salt: random_salt().map_err(ImportError::from_crypto)?,
         };
         let nonce = random_nonce().map_err(ImportError::from_crypto)?;
-        Self::seal_with(payload, passphrase, kdf, &nonce)
+        Self::seal_with(payload, passphrase, kdf, &nonce, version)
     }
 
     fn seal_with(
@@ -187,6 +203,7 @@ impl<'a> Envelope<'a> {
         passphrase: &Passphrase,
         kdf: Kdf,
         nonce: &[u8; NONCE_LEN],
+        version: u16,
     ) -> Result<Vec<u8>> {
         if HEADER_LEN + payload.len() + TAG_LEN > MAX_FILE_LEN {
             return Err(ImportError::TooLarge {
@@ -196,7 +213,7 @@ impl<'a> Envelope<'a> {
         Kdf::check(kdf.params)?;
         let mut file = Vec::with_capacity(HEADER_LEN + payload.len() + TAG_LEN);
         file.extend_from_slice(&MAGIC);
-        file.extend_from_slice(&FORMAT_VERSION.to_be_bytes());
+        file.extend_from_slice(&version.to_be_bytes());
         file.push(CIPHER_XCHACHA20_POLY1305);
         file.push(KDF_ARGON2ID_V13);
         file.extend_from_slice(&kdf.params.m_cost_kib.to_be_bytes());
@@ -220,7 +237,12 @@ impl ImportBundle {
     }
 
     pub(crate) fn seal_with(&self, passphrase: &Passphrase, kdf: KdfParams) -> Result<Vec<u8>> {
-        Envelope::seal(&self.to_payload()?, passphrase, kdf)
+        let version = if self.has_external_credentials() {
+            FORMAT_VERSION_EXTERNAL
+        } else {
+            FORMAT_VERSION
+        };
+        Envelope::seal(&self.to_payload()?, passphrase, kdf, version)
     }
 
     /// Encodes the bundle as a native payload into one pre-sized, zeroize-on-drop buffer.
@@ -232,6 +254,7 @@ impl ImportBundle {
             .credentials
             .iter()
             .map(CredentialFields::of)
+            .chain(self.entities.links.iter().map(CredentialFields::of_link))
             .collect::<Result<Vec<_>>>()?;
         let len = 4
             + entities.len()
@@ -278,16 +301,24 @@ impl ImportBundle {
         if count > MAX_ITEMS_PER_KIND {
             return Err(ImportError::TooMany(ItemKind::Credential));
         }
-        let mut credentials = Vec::new();
+        let mut decoded = Vec::new();
         for _ in 0..count {
-            credentials.push(CredentialFields::read(&mut r)?);
+            decoded.push(CredentialFields::read(&mut r)?);
         }
         for section in TextSection::ALL {
-            section.read(&mut r, &mut credentials)?;
+            section.read(&mut r, &mut decoded)?;
         }
-        TagsSection::read(&mut r, &mut credentials)?;
+        TagsSection::read(&mut r, &mut decoded)?;
         if !r.is_empty() {
             return Err(ImportError::Malformed("trailing bytes after payload"));
+        }
+        let mut entities = entities;
+        let mut credentials = Vec::new();
+        for item in decoded {
+            match item {
+                Decoded::Local(entry) => credentials.push(entry),
+                Decoded::Link(entry) => entities.links.push(PortableLink { entry }),
+            }
         }
         let mut bundle = Self {
             entities,
@@ -304,7 +335,7 @@ impl ImportBundle {
 struct CredentialFields<'a> {
     id: Uuid,
     tag: u8,
-    required: &'a [u8],
+    required: Cow<'a, [u8]>,
     /// `Some` only for SSH keys: the optional passphrase.
     optional: Option<Option<&'a [u8]>>,
     /// Not part of the credential's own layout; see [`TextSection`].
@@ -318,22 +349,24 @@ struct CredentialFields<'a> {
 impl<'a> CredentialFields<'a> {
     fn of(entry: &'a VaultEntry) -> Result<Self> {
         let (tag, required, optional) = match &entry.kind {
-            EntryKind::Password(password) => {
-                (TAG_PASSWORD, password.expose_secret().as_bytes(), None)
-            }
+            EntryKind::Password(password) => (
+                TAG_PASSWORD,
+                Cow::Borrowed(password.expose_secret().as_bytes()),
+                None,
+            ),
             EntryKind::SshKey {
                 private_key,
                 passphrase,
             } => (
                 TAG_SSH_KEY,
-                private_key.expose_secret().as_slice(),
+                Cow::Borrowed(private_key.expose_secret().as_slice()),
                 Some(passphrase.as_ref().map(|p| p.expose_secret().as_bytes())),
             ),
             EntryKind::KeyFileRef(path) => {
                 let path = path
                     .to_str()
                     .ok_or(ImportError::Malformed("key file path is not UTF-8"))?;
-                (TAG_KEY_FILE_REF, path.as_bytes(), None)
+                (TAG_KEY_FILE_REF, Cow::Borrowed(path.as_bytes()), None)
             }
         };
         Ok(Self {
@@ -341,6 +374,29 @@ impl<'a> CredentialFields<'a> {
             tag,
             required,
             optional,
+            label: entry.label.as_deref(),
+            username: entry
+                .username
+                .as_ref()
+                .map(|username| username.expose_secret().as_str()),
+            tags: &entry.tags,
+        })
+    }
+
+    /// A link carries only where its secret lives, never the secret.
+    fn of_link(link: &'a PortableLink) -> Result<Self> {
+        let entry = &link.entry;
+        let mut required = Vec::with_capacity(LINK_LEN);
+        required.extend_from_slice(entry.link.source.0.as_bytes());
+        required.extend_from_slice(entry.link.item.as_bytes());
+        required.push(match entry.link.expects {
+            ExternalKind::Password => LINK_EXPECTS_PASSWORD,
+        });
+        Ok(Self {
+            id: entry.id.0,
+            tag: TAG_EXTERNAL,
+            required: Cow::Owned(required),
+            optional: None,
             label: entry.label.as_deref(),
             username: entry
                 .username
@@ -362,7 +418,7 @@ impl<'a> CredentialFields<'a> {
     fn write(&self, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(self.id.as_bytes());
         out.push(self.tag);
-        put_prefixed(out, self.required)?;
+        put_prefixed(out, &self.required)?;
         if let Some(field) = self.optional {
             out.push(u8::from(field.is_some()));
             if let Some(bytes) = field {
@@ -373,7 +429,7 @@ impl<'a> CredentialFields<'a> {
     }
 
     /// Each secret is copied exactly once, from the zeroized payload into its `Secret`.
-    fn read(r: &mut Reader<'_>) -> Result<VaultEntry> {
+    fn read(r: &mut Reader<'_>) -> Result<Decoded> {
         let truncated = || ImportError::Malformed("truncated credential");
         let id = CredentialRef(Uuid::from_bytes(r.array().ok_or_else(truncated)?));
         let text = |r: &mut Reader<'_>| -> Result<Secret<String>> {
@@ -397,15 +453,70 @@ impl<'a> CredentialFields<'a> {
                 }
             }
             TAG_KEY_FILE_REF => EntryKind::KeyFileRef(PathBuf::from(text(r)?.expose_secret())),
+            TAG_EXTERNAL => return Self::read_link(id, r.prefixed().ok_or_else(truncated)?),
             _ => return Err(ImportError::Malformed("unknown credential kind")),
         };
-        Ok(VaultEntry {
+        Ok(Decoded::Local(VaultEntry {
             id,
             kind,
             label: None,
             username: None,
             tags: Vec::new(),
-        })
+        }))
+    }
+
+    fn read_link(id: CredentialRef, field: &[u8]) -> Result<Decoded> {
+        let malformed = || ImportError::Malformed("malformed credential link");
+        if field.len() != LINK_LEN {
+            return Err(malformed());
+        }
+        let (source, rest) = field.split_at(16);
+        let (item, expects) = rest.split_at(16);
+        let expects = match expects {
+            [LINK_EXPECTS_PASSWORD] => ExternalKind::Password,
+            _ => return Err(malformed()),
+        };
+        let uuid = |bytes: &[u8]| Uuid::from_slice(bytes).map_err(|_| malformed());
+        Ok(Decoded::Link(LinkEntry {
+            id,
+            link: ExternalLink {
+                source: SourceId(uuid(source)?),
+                item: uuid(item)?,
+                expects,
+            },
+            label: None,
+            username: None,
+            tags: Vec::new(),
+        }))
+    }
+}
+
+/// One credential read from a payload, before the bundle sorts links from local entries.
+enum Decoded {
+    Local(VaultEntry),
+    Link(LinkEntry),
+}
+
+impl Decoded {
+    fn set_label(&mut self, label: String) {
+        match self {
+            Self::Local(entry) => entry.label = Some(label),
+            Self::Link(entry) => entry.label = Some(label),
+        }
+    }
+
+    fn set_username(&mut self, username: Secret<String>) {
+        match self {
+            Self::Local(entry) => entry.username = Some(username),
+            Self::Link(entry) => entry.username = Some(username),
+        }
+    }
+
+    fn set_tags(&mut self, tags: Vec<String>) {
+        match self {
+            Self::Local(entry) => entry.tags = tags,
+            Self::Link(entry) => entry.tags = tags,
+        }
     }
 }
 
@@ -470,7 +581,7 @@ impl TextSection {
     }
 
     /// Reads the section if bytes remain; the text is checked against the vault's rules.
-    fn read(self, r: &mut Reader<'_>, credentials: &mut [VaultEntry]) -> Result<()> {
+    fn read(self, r: &mut Reader<'_>, credentials: &mut [Decoded]) -> Result<()> {
         if r.is_empty() {
             return Ok(());
         }
@@ -497,12 +608,11 @@ impl TextSection {
                         std::str::from_utf8(raw).map_err(|_| ImportError::Malformed(invalid))?;
                     let invalid = |_| ImportError::Malformed(invalid);
                     match self {
-                        Self::Label => {
-                            entry.label = Some(EntryLabel::parse(text).map_err(invalid)?)
-                        }
+                        Self::Label => entry.set_label(EntryLabel::parse(text).map_err(invalid)?),
                         Self::Username => {
-                            entry.username =
-                                Some(Secret::new(EntryUsername::parse(text).map_err(invalid)?));
+                            entry.set_username(Secret::new(
+                                EntryUsername::parse(text).map_err(invalid)?,
+                            ));
                         }
                     }
                 }
@@ -555,7 +665,7 @@ impl TagsSection {
     }
 
     /// Reads the section if bytes remain; the tags are checked against the vault's rules.
-    fn read(r: &mut Reader<'_>, credentials: &mut [VaultEntry]) -> Result<()> {
+    fn read(r: &mut Reader<'_>, credentials: &mut [Decoded]) -> Result<()> {
         if r.is_empty() {
             return Ok(());
         }
@@ -572,7 +682,7 @@ impl TagsSection {
                 tags.push(std::str::from_utf8(raw).map_err(invalid)?.to_owned());
             }
             present |= !tags.is_empty();
-            entry.tags = EntryTags::parse(tags).map_err(invalid)?;
+            entry.set_tags(EntryTags::parse(tags).map_err(invalid)?);
         }
         // Only written when some credential has tags, so one without any is not ours.
         if !present {
@@ -689,8 +799,14 @@ mod tests {
         };
         let nonce = *b"nonce-nonce-nonce-nonce!";
 
-        let file =
-            Envelope::seal_with(GOLDEN_PAYLOAD, &golden_passphrase(), kdf, &nonce).expect("seal");
+        let file = Envelope::seal_with(
+            GOLDEN_PAYLOAD,
+            &golden_passphrase(),
+            kdf,
+            &nonce,
+            FORMAT_VERSION,
+        )
+        .expect("seal");
 
         assert_eq!(file, GOLDEN);
     }
@@ -707,7 +823,7 @@ mod tests {
             t_cost: 1,
             p_cost: 1,
         };
-        let file = Envelope::seal(b"payload", &passphrase, params).expect("seal");
+        let file = Envelope::seal(b"payload", &passphrase, params, FORMAT_VERSION).expect("seal");
         let envelope = Envelope::parse(&file).expect("parse");
         assert_eq!(
             envelope.open(&passphrase).expect("open").as_slice(),

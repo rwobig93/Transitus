@@ -19,6 +19,7 @@ use transitus_vault::{EntryKind, VaultEntry};
 use uuid::Uuid;
 
 use crate::error::{ImportError, Result};
+use crate::external::{PortableLink, PortableSource};
 use crate::importer::UnmappedField;
 use crate::protocol::{ProfileLinks, clear_forward_credentials, protocol_kinds};
 use crate::scripts::PortableScripts;
@@ -154,6 +155,14 @@ pub struct Entities {
     /// for byte what older builds write. A build without this key refuses a bundle that has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script_settings: Option<PortableScripts>,
+    /// The sources the links use, without how they are unlocked; written only when present, so
+    /// a bundle without them is byte for byte what older builds write.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credential_sources: Vec<PortableSource>,
+    /// Link entries; not part of the entity data (see [`PortableLink`]): the payload carries
+    /// them in its credential section.
+    #[serde(skip)]
+    pub links: Vec<PortableLink>,
 }
 
 /// Everything one import brings in, produced by an [`crate::Importer`] or an export without
@@ -206,16 +215,34 @@ impl ImportBundle {
         if let Some(scripts) = &self.entities.script_settings {
             scripts.validate()?;
         }
-        if self.credentials.len() > MAX_ITEMS_PER_KIND {
+        let links = &self.entities.links;
+        if self.credentials.len() + links.len() > MAX_ITEMS_PER_KIND
+            || self.entities.credential_sources.len() > MAX_ITEMS_PER_KIND
+        {
             return Err(ImportError::TooMany(ItemKind::Credential));
         }
-        let mut seen = HashSet::with_capacity(self.credentials.len());
-        for entry in &self.credentials {
-            if !seen.insert(entry.id) {
-                return Err(ImportError::DuplicateId(credential_ref(entry)));
+        let mut seen = HashSet::with_capacity(self.credentials.len() + links.len());
+        let ids = self
+            .credentials
+            .iter()
+            .map(|entry| entry.id)
+            .chain(links.iter().map(|link| link.entry.id));
+        for id in ids {
+            if !seen.insert(id) {
+                return Err(ImportError::DuplicateId(ItemRef {
+                    kind: ItemKind::Credential,
+                    id: id.0,
+                }));
             }
         }
+        PortableSource::validate_all(&self.entities.credential_sources)?;
         Ok(())
+    }
+
+    /// Whether the bundle holds links or sources, which only the file format that knows
+    /// external credential sources can carry.
+    pub fn has_external_credentials(&self) -> bool {
+        !self.entities.links.is_empty() || !self.entities.credential_sources.is_empty()
     }
 
     /// Clears the session, proxy and gateway references to the credentials in `ids`, which an

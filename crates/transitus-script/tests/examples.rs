@@ -779,3 +779,75 @@ fn the_inventory_sync_guide_uses_only_names_the_scripts_and_the_command_line_dec
         "a unit file must not carry the token"
     );
 }
+
+/// The tags each fixture device carries, by the device's position (1-based) in the fixture.
+fn fixture_device_tags(product: &str) -> BTreeMap<usize, Vec<String>> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/inventory")
+        .join(product)
+        .join("devices.json");
+    let devices: Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("read devices")).expect("json");
+    devices["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .enumerate()
+        .map(|(index, device)| {
+            let mut names: Vec<String> = device["tags"]
+                .as_array()
+                .expect("tags")
+                .iter()
+                .map(|tag| tag["name"].as_str().expect("tag name").to_lowercase())
+                .collect();
+            names.sort();
+            (index + 1, names)
+        })
+        .collect()
+}
+
+/// `DEVICE_TAGS` of the Python sync tests, which assert the sessions' tags against it.
+fn expected_device_tags() -> BTreeMap<usize, Vec<String>> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/python/tests/test_inventory_sync.py");
+    let source = std::fs::read_to_string(path).expect("read the sync tests");
+    let table = source
+        .lines()
+        .find_map(|line| line.strip_prefix("DEVICE_TAGS = {"))
+        .and_then(|rest| rest.strip_suffix('}'))
+        .expect("the DEVICE_TAGS table");
+    table
+        .split("), ")
+        .map(|entry| {
+            let (number, names) = entry.split_once(": (").expect("number: (names");
+            let mut names: Vec<String> = names
+                .trim_end_matches(')')
+                .split(',')
+                .map(|name| name.trim().trim_matches('"').to_owned())
+                .filter(|name| !name.is_empty())
+                .collect();
+            names.sort();
+            (number.trim().parse().expect("device number"), names)
+        })
+        .collect()
+}
+
+#[test]
+fn the_inventory_fixtures_carry_the_tags_the_sync_tests_expect_on_the_sessions() {
+    let expected = expected_device_tags();
+    assert!(!expected.is_empty());
+    for product in ["netbox", "nautobot"] {
+        let fixture = fixture_device_tags(product);
+        for (number, names) in &expected {
+            assert_eq!(
+                fixture.get(number),
+                Some(names),
+                "{product} device {number}"
+            );
+        }
+        assert!(
+            expected.values().any(|names| names.len() > 1),
+            "a device with several tags is covered"
+        );
+    }
+}

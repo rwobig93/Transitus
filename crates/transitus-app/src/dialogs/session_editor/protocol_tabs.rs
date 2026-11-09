@@ -4560,6 +4560,31 @@ mod tests {
     }
 
     #[test]
+    fn choosing_ultravnc_ms_logon_ii_connects_with_only_that_security_type() {
+        use transitus_rfb::security::MS_LOGON_II_ID;
+
+        assert_eq!(
+            strings::vnc_security_label(VncSecurityPreference::MsLogonIi),
+            "UltraVNC MS-Logon II"
+        );
+        let mut forms = ProtocolForms::from_config(&blank_config(ProtocolKind::Vnc));
+        forms.edit(ProtocolEdit::Vnc(VncEdit::Security(
+            VncSecurityPreference::MsLogonIi,
+        )));
+        let mut config = blank_config(ProtocolKind::Vnc);
+        forms.apply(&mut config, &FieldPolicy::default());
+
+        let ProtocolConfig::Vnc(saved) = config else {
+            panic!("vnc config");
+        };
+        let settings = saved.display_settings();
+        assert_eq!(settings.security, VncSecurityPreference::MsLogonIi);
+        let registry = crate::vnc::connect::SecurityChoice(&settings).registry();
+        assert!(registry.contains(MS_LOGON_II_ID));
+        assert_eq!((0..=u8::MAX).filter(|id| registry.contains(*id)).count(), 1);
+    }
+
+    #[test]
     fn the_vnc_tab_writes_its_settings_and_leaves_locked_and_general_fields_alone() {
         let ProtocolConfig::Vnc(mut stored) = blank_config(ProtocolKind::Vnc) else {
             panic!("vnc config");

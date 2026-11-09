@@ -611,6 +611,41 @@ fn the_source_step_checks_its_fields_and_asks_for_the_right_dialog() {
 }
 
 #[test]
+fn each_import_source_offers_its_own_file_types_and_a_folder_none() {
+    let mut wizard = ImportWizard::new(VaultState::Missing, Locations::default());
+    let mut browse = |kind: SourceKind, origin: Origin| {
+        wizard.update(Import::Origin(OriginChoice { kind, origin }));
+        let Some(Effect::Pick(_, request)) = wizard.update(Import::Browse(Field::Source)) else {
+            panic!("a dialog for {kind:?}");
+        };
+        wizard.update(Import::Picked(Field::Source, None));
+        request
+    };
+
+    let request = browse(SourceKind::SecureCrt, Origin::File);
+    assert_eq!(request.kind, PickKind::OpenFile);
+    assert_eq!(request.filters.len(), 1);
+    assert_eq!(request.filters[0].name, strings::IMPORT_FILTER_SECURECRT);
+    assert_eq!(request.filters[0].extensions, ["xml", "ini"]);
+
+    let request = browse(SourceKind::Putty, Origin::File);
+    assert_eq!(request.filters[0].name, strings::IMPORT_FILTER_PUTTY);
+    assert_eq!(request.filters[0].extensions, ["reg"]);
+
+    let request = browse(SourceKind::Remmina, Origin::File);
+    assert_eq!(request.filters[0].name, strings::IMPORT_FILTER_REMMINA);
+    assert_eq!(request.filters[0].extensions, ["remmina"]);
+
+    let request = browse(SourceKind::SshConfig, Origin::File);
+    assert_eq!(request.kind, PickKind::OpenFile);
+    assert!(request.filters.is_empty(), "the file has no extension");
+
+    let request = browse(SourceKind::Remmina, Origin::Folder);
+    assert_eq!(request.kind, PickKind::Folder);
+    assert!(request.filters.is_empty(), "a folder has no file types");
+}
+
+#[test]
 fn remmina_passwords_need_the_vault_and_go_into_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (target, _kek) = vault(dir.path());

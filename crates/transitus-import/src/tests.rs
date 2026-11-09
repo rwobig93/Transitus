@@ -586,6 +586,34 @@ fn credentials_round_trip_only_on_explicit_request() {
 }
 
 #[test]
+fn a_tagged_credential_keeps_its_tags_through_an_export_file_into_a_fresh_vault() {
+    let mut source = Install::new();
+    let tagged = VaultEntry::new(EntryKind::Password(Secret::new("tagged pw".to_owned())))
+        .with_tags(["prod", "lab"])
+        .expect("tags");
+    source.vault.put_entry(&tagged).expect("put entry");
+    let bar = bar("Ops", &format!("{{vault-user:{}}}\\r", tagged.id.0));
+    source.save(&bar);
+    let selection = Selection {
+        button_bars: vec![bar.id],
+        include_credentials: true,
+        ..Selection::default()
+    };
+    let file = source.export(&selection);
+
+    let mut target = Install::new();
+    target.import(&file, &Resolutions::new()).expect("import");
+
+    let imported = target
+        .vault
+        .get_entry(tagged.id)
+        .expect("entry")
+        .into_value();
+    assert_eq!(imported.tags, tagged.tags);
+    assert!(!imported.tags.is_empty());
+}
+
+#[test]
 fn credentials_need_an_unlocked_vault_on_both_ends() {
     let mut source = Install::new();
     let sample = Sample::seed(&mut source);

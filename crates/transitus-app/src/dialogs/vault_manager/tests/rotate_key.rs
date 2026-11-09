@@ -29,7 +29,12 @@ fn ask_rotation(
     }
     match send(manager, vault, Message::ConfirmRotate) {
         Some(Request::Rotate(rotation)) => Some(rotation),
-        Some(Request::Lock | Request::ChangePassword(_)) => panic!("not a rotation"),
+        Some(
+            Request::Lock
+            | Request::ChangePassword(_)
+            | Request::ReloadSources
+            | Request::UnlockSource(_),
+        ) => panic!("not a rotation"),
         None => None,
     }
 }

@@ -6827,6 +6827,194 @@ pub fn source_unlock_failed(reason: &str) -> String {
     format!("The credential source could not be unlocked: {reason}")
 }
 
+// Credential manager: sources tab, link picker and source badges
+pub const VAULT_MANAGER_TAB_SOURCES: &str = "Sources";
+pub const VAULT_MANAGER_ADD_FROM_SOURCE: &str = "Add from source...";
+pub const VAULT_MANAGER_LINK_ADDED: &str =
+    "The credential was added. Its secret stays in the source";
+pub const VAULT_ENTRY_LINKED_SECRET: &str = "Secret";
+
+/// The badge a credential that reads its secret from an external source carries.
+pub const fn source_badge(kind: Option<transitus_vault::SourceKind>) -> &'static str {
+    match kind {
+        Some(transitus_vault::SourceKind::KeePass) => "KeePass",
+        Some(transitus_vault::SourceKind::BitwardenCli) => "Bitwarden",
+        None => "External",
+    }
+}
+
+pub fn credential_with_source(name: &str, badge: &str) -> String {
+    format!("{name} [{badge}]")
+}
+
+pub fn vault_entry_linked_note(badge: &str) -> String {
+    format!(
+        "The secret stays in the {badge} source and is read from it each time it is used; it cannot be changed here"
+    )
+}
+
+pub fn vault_entry_linked_value(badge: &str) -> String {
+    format!("Read from {badge} when used")
+}
+
+pub const LINK_PICKER_TITLE: &str = "Add from a credential source";
+pub const LINK_PICKER_NOTE: &str = "Adds a credential that reads its secret from the source each time it is used. Only its title and user name are kept in the vault";
+pub const LINK_PICKER_SOURCE: &str = "Source";
+pub const LINK_PICKER_QUERY: &str = "Search";
+pub const LINK_PICKER_QUERY_PLACEHOLDER: &str = "Part of the item's title";
+pub const LINK_PICKER_SEARCH: &str = "Search";
+pub const LINK_PICKER_SEARCHING: &str = "Searching...";
+pub const LINK_PICKER_NO_RESULTS: &str = "No item matches";
+pub const LINK_PICKER_NO_SOURCES: &str =
+    "No credential source is in use. Add one on the Sources tab first";
+pub const LINK_PICKER_LOCKED: &str = "The source is locked. Unlock it, then search again";
+
+pub fn link_picker_failed(reason: &str) -> String {
+    format!("The source could not be searched: {reason}")
+}
+
+pub fn link_picker_item(title: &str, username: Option<&str>) -> String {
+    match username {
+        Some(username) => credential_with_username(title, username),
+        None => title.to_owned(),
+    }
+}
+
+pub const SOURCES_EMPTY: &str = "No credential sources yet. A source lets you use passwords stored in a KeePass database or a Bitwarden account without copying them into the vault";
+pub const SOURCES_NEW_TITLE: &str = "New credential source";
+pub const SOURCES_EDIT_TITLE: &str = "Edit credential source";
+pub const SOURCES_NAME: &str = "Name";
+pub const SOURCES_NAME_PLACEHOLDER: &str = "Work passwords";
+pub const SOURCES_KIND: &str = "Kind";
+pub const SOURCES_DATABASE: &str = "Database";
+pub const SOURCES_DATABASE_PLACEHOLDER: &str = "Full path of the .kdbx file";
+pub const SOURCES_KEY_FILE: &str = "Key file";
+pub const SOURCES_KEY_FILE_PLACEHOLDER: &str = "Optional, full path";
+pub const SOURCES_EXECUTABLE: &str = "bw program";
+pub const SOURCES_EXECUTABLE_PLACEHOLDER: &str = "Empty finds bw on PATH";
+pub const SOURCES_DATA_DIR: &str = "bw data";
+pub const SOURCES_CUSTOM_DIR: &str = "Folder";
+pub const SOURCES_CUSTOM_DIR_PLACEHOLDER: &str = "Full path of the folder";
+pub const SOURCES_UNLOCK_MODE: &str = "Unlock";
+pub const SOURCES_UNLOCK_ENTRY: &str = "Password entry";
+pub const SOURCES_UNLOCK_ASK_NOTE: &str =
+    "You are asked for the password when a connection needs the source";
+pub const SOURCES_UNLOCK_ENTRY_NOTE: &str = "The password is read from that vault entry when the source is used, so scripts and reconnects can unlock it too";
+pub const SOURCES_BROWSE: &str = "Browse...";
+pub const SOURCES_UNLOCK: &str = "Unlock source";
+pub const SOURCES_LOCK: &str = "Lock source";
+pub const SOURCES_POLICY_KINDS: &str = "Your administrator does not allow every kind of source";
+pub const SOURCES_POLICY_NO_KINDS: &str =
+    "Your administrator does not allow any kind of credential source, so none can be added";
+pub const SOURCES_POLICY_EXECUTABLE: &str =
+    "Your administrator chose the bw program; it cannot be changed here";
+pub const SOURCES_BW_DETECTING: &str = "Looking for bw...";
+pub const SOURCES_BW_NOT_FOUND: &str =
+    "bw was not found. Install the Bitwarden CLI or choose its file";
+pub const SOURCES_ISOLATED_NOTE: &str = "bw keeps this source's data in a folder of its own, so locking it never locks your own bw sessions";
+pub const SOURCES_USER_DEFAULT_WARNING: &str = "Warning: locking this source also locks every bw session you use in your own terminals, because they share one data folder";
+pub const SOURCES_LOGIN_HEADING: &str =
+    "Sign in once by running this in a terminal, then unlock the source here";
+pub const SOURCES_LOGIN_COPY: &str = "Copy command";
+pub const SOURCES_LOGIN_UNAVAILABLE: &str =
+    "Choose the bw program first to get the sign-in command";
+pub const SOURCES_LOGIN_USER_DEFAULT: &str =
+    "Sign in with `bw login` in your own terminal, then unlock the source here";
+pub const SOURCES_DELETE_TITLE: &str = "Delete credential source";
+pub const SOURCES_UNLOCK_ENTRY_REFUSED: &str =
+    "That entry cannot unlock a source: choose a stored password, not a linked credential";
+pub const SOURCES_PICK_DATABASE_TITLE: &str = "Choose the KeePass database";
+pub const SOURCES_PICK_KEY_TITLE: &str = "Choose the key file";
+pub const SOURCES_PICK_EXECUTABLE_TITLE: &str = "Choose the bw program";
+pub const SOURCES_PICK_DIR_TITLE: &str = "Choose the folder for bw's data";
+pub const SOURCES_DATABASE_FILTER: &str = "KeePass databases";
+pub const SOURCES_NAME_REQUIRED: &str = "Give the source a name";
+pub const SOURCES_DATABASE_REQUIRED: &str = "Give the full path of the database";
+pub const SOURCES_CUSTOM_DIR_REQUIRED: &str = "Give the full path of the folder";
+pub const SOURCES_UNLOCK_ENTRY_REQUIRED: &str = "Choose the password entry that unlocks the source";
+
+pub const fn sources_kind(kind: crate::dialogs::vault_manager::KindChoice) -> &'static str {
+    use crate::dialogs::vault_manager::KindChoice;
+    match kind {
+        KindChoice::KeePass => "KeePass database",
+        KindChoice::Bitwarden => "Bitwarden CLI",
+    }
+}
+
+pub const fn sources_data_dir(mode: crate::dialogs::vault_manager::DataDirChoice) -> &'static str {
+    use crate::dialogs::vault_manager::DataDirChoice;
+    match mode {
+        DataDirChoice::Isolated => "Its own folder (recommended)",
+        DataDirChoice::UserDefault => "The bw default folder",
+        DataDirChoice::Custom => "A folder I choose",
+    }
+}
+
+pub const fn sources_unlock_mode(
+    mode: crate::dialogs::vault_manager::UnlockChoice,
+) -> &'static str {
+    use crate::dialogs::vault_manager::UnlockChoice;
+    match mode {
+        UnlockChoice::Ask => "Ask me for the password",
+        UnlockChoice::VaultEntry => "Use a password stored in the vault",
+    }
+}
+
+pub fn sources_state(state: &crate::dialogs::vault_manager::SourceStateText) -> String {
+    use crate::dialogs::vault_manager::SourceStateText;
+    match state {
+        SourceStateText::Locked => "Locked".to_owned(),
+        SourceStateText::Unlocked => "Unlocked".to_owned(),
+        SourceStateText::Unavailable(reason) => format!("Unavailable: {reason}"),
+        SourceStateText::Blocked => "Blocked by policy".to_owned(),
+        SourceStateText::NotInUse => "Not in use".to_owned(),
+    }
+}
+
+pub fn sources_row(name: &str, kind: &str, state: &str) -> String {
+    format!("{name} - {kind} - {state}")
+}
+
+pub fn sources_bw_found(path: &Path, version: Option<&str>) -> String {
+    match version {
+        Some(version) => format!("bw {version} at {}", path.display()),
+        None => format!("bw at {}", path.display()),
+    }
+}
+
+pub fn sources_problem(error: &transitus_core::model::CredentialSourceError) -> String {
+    use transitus_core::model::CredentialSourceError;
+    match error {
+        CredentialSourceError::EmptyName => SOURCES_NAME_REQUIRED.to_owned(),
+        CredentialSourceError::DuplicateId(_) => {
+            "Another source already has this identity".to_owned()
+        }
+        CredentialSourceError::NotAbsolute { path, .. } => {
+            format!("`{}` is not a full path", path.display())
+        }
+    }
+}
+
+pub fn sources_unreadable(reason: &str) -> String {
+    format!("The credential sources could not be read, so they cannot be changed: {reason}")
+}
+
+pub fn sources_save_failed(reason: &str) -> String {
+    format!("The credential sources could not be saved: {reason}")
+}
+
+pub fn sources_delete_question(name: &str, linked: usize) -> String {
+    match linked {
+        0 => format!("Delete the credential source {name}?"),
+        1 => format!(
+            "Delete the credential source {name}? One credential links to it and cannot be read until the source is added again"
+        ),
+        count => format!(
+            "Delete the credential source {name}? {count} credentials link to it and cannot be read until the source is added again"
+        ),
+    }
+}
+
 pub fn vault_open_failed(reason: &str) -> String {
     format!("The credential vault could not be opened, so Transitus runs without it: {reason}")
 }
@@ -6918,6 +7106,7 @@ pub const VAULT_MANAGER_RENAME_TITLE: &str = "Rename credential";
 pub const VAULT_MANAGER_DELETE_TITLE: &str = "Delete credential";
 pub const VAULT_MANAGER_BACK: &str = "Back";
 pub const VAULT_MANAGER_SAVE: &str = "Save";
+pub const VAULT_MANAGER_ADD: &str = "Add";
 pub const VAULT_MANAGER_KEEP: &str = "Keep";
 pub const VAULT_MANAGER_DISCARD_QUESTION: &str = "Discard what you typed?";
 pub const VAULT_MANAGER_DISCARD: &str = "Discard";
@@ -7088,6 +7277,7 @@ pub const fn vault_entry_kind(kind: EntryChoice) -> &'static str {
         EntryChoice::Password => "Password",
         EntryChoice::SshKey => "SSH key",
         EntryChoice::KeyFile => "Key file reference",
+        EntryChoice::Linked => "Linked to a source",
     }
 }
 

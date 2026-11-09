@@ -1297,7 +1297,15 @@ impl App {
                 if !self.session_lock.is_manager_open() {
                     self.refresh_editor_credentials();
                 }
-                return task.map(Message::VaultManager);
+                let task = task.map(Message::VaultManager);
+                // The source unlock dialog is drawn in the main window.
+                return match self.session_lock.manager_source_unlock() {
+                    Some(unlock) => {
+                        let unlock = self.on_main_window(unlock.map(Message::SourceUnlock));
+                        Task::batch([task, unlock])
+                    }
+                    None => task,
+                };
             }
             // The credential manager has a window of its own; the editor stays open and gets the
             // changed credentials when it closes (`refresh_editor_credentials`).

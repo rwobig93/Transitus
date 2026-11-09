@@ -1426,8 +1426,10 @@ mod keyboard {
         let expected = [
             Some(Ui::<Message>::named(TAB_ID)),
             None,
+            None,
             Some(format!("{:?}", row_id(0))),
             Some(Ui::<Message>::named(NEW_ID)),
+            Some(Ui::<Message>::named(ADD_FROM_SOURCE_ID)),
             Some(Ui::<Message>::named(EDIT_ID)),
             Some(Ui::<Message>::named(RENAME_ID)),
             Some(Ui::<Message>::named(DELETE_ID)),
@@ -1454,6 +1456,7 @@ mod keyboard {
         let order: Vec<Option<String>> = ui.focusables().into_iter().map(|(id, _)| id).collect();
         let expected: Vec<Option<String>> = [
             Some(TAB_ID),
+            None,
             None,
             // The form's Details and Tags pages.
             None,
@@ -1548,6 +1551,8 @@ mod keyboard {
 }
 
 mod allowed_scripts;
+mod external_sources;
+mod links;
 mod master_password;
 mod rotate_key;
 mod script_secrets;

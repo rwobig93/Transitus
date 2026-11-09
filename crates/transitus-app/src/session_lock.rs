@@ -195,6 +195,15 @@ pub struct CredentialName {
     /// The session tags the entry is applied by; also known while the vault is locked again
     /// after an unlock, from the vault's memory of it.
     tags: Vec<String>,
+    /// The external source of a link entry.
+    source: Option<LinkedSource>,
+}
+
+/// The source a link entry reads its secret from, and its kind while the source is attached.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LinkedSource {
+    id: SourceId,
+    kind: Option<transitus_vault::SourceKind>,
 }
 
 impl fmt::Debug for CredentialName {
@@ -212,6 +221,7 @@ impl CredentialName {
             label: Self::cleaned(label),
             username: None,
             tags: Vec::new(),
+            source: None,
         }
     }
 
@@ -225,6 +235,16 @@ impl CredentialName {
         self
     }
 
+    /// Marks the entry as a link to `source`, whose kind is `kind` while it is attached.
+    pub fn with_source(
+        mut self,
+        source: SourceId,
+        kind: Option<transitus_vault::SourceKind>,
+    ) -> Self {
+        self.source = Some(LinkedSource { id: source, kind });
+        self
+    }
+
     /// Every entry of `vault`, sorted for display: with its label, username and tags while the
     /// vault is unlocked (decrypting those only, never a secret), the id and the tags the vault
     /// remembers from its last unlock while it is locked.
@@ -234,9 +254,16 @@ impl CredentialName {
                 .list_summaries()?
                 .into_iter()
                 .map(|summary| {
-                    Self::new(summary.id, summary.label)
+                    let name = Self::new(summary.id, summary.label)
                         .with_username(summary.username)
-                        .with_tags(summary.tags)
+                        .with_tags(summary.tags);
+                    match summary.source {
+                        Some(source) => name.with_source(
+                            source,
+                            vault.sources().get(source).map(|handle| handle.kind()),
+                        ),
+                        None => name,
+                    }
                 })
                 .collect()
         } else {
@@ -282,16 +309,36 @@ impl CredentialName {
         &self.tags
     }
 
+    /// The username, made safe to draw.
+    pub fn username(&self) -> Option<&str> {
+        self.username.as_deref()
+    }
+
+    /// The source a link entry reads its secret from; `None` for an entry with its own secret
+    /// and while the vault is locked.
+    pub fn source(&self) -> Option<SourceId> {
+        self.source.map(|source| source.id)
+    }
+
+    /// The badge naming the source of a link entry.
+    pub fn badge(&self) -> Option<&'static str> {
+        self.source.map(|source| strings::source_badge(source.kind))
+    }
+
     /// The label, or the short id when there is none (or the vault is locked), followed by
-    /// the username when there is one.
+    /// the username when there is one, and the source badge of a link entry.
     pub fn display(&self) -> String {
         let name = self
             .label
             .clone()
             .unwrap_or_else(|| strings::credential_label(self.id));
-        match &self.username {
+        let named = match &self.username {
             Some(username) => strings::credential_with_username(&name, username),
             None => name,
+        };
+        match self.badge() {
+            Some(badge) => strings::credential_with_source(&named, badge),
+            None => named,
         }
     }
 
@@ -640,6 +687,9 @@ pub struct SessionLock {
     /// [`SessionLock::configure_sources`].
     source_dirs: Option<(PathBuf, PathBuf)>,
     source_policy: SourcePolicy,
+    /// A source the credential manager asked to unlock with the dialog; taken by
+    /// [`SessionLock::manager_source_unlock`].
+    source_unlock_asked: Option<SourceId>,
 }
 
 impl SessionLock {
@@ -675,6 +725,7 @@ impl SessionLock {
             source_deferred: Vec::new(),
             source_dirs: None,
             source_policy: SourcePolicy::default(),
+            source_unlock_asked: None,
         };
         lock.refresh_state();
         lock
@@ -686,6 +737,7 @@ impl SessionLock {
         self.source_dirs = Some((config_dir.to_owned(), data_dir.to_owned()));
         self.source_policy = policy;
         self.reload_sources();
+        self.share_sources();
     }
 
     /// Applies a changed policy to the attached sources: a newly forbidden kind is detached.
@@ -693,6 +745,29 @@ impl SessionLock {
         if self.source_policy != policy {
             self.source_policy = policy;
             self.reload_sources();
+            self.share_sources();
+        }
+    }
+
+    /// Gives the credential manager's Sources tab the configuration folder, the sources and
+    /// the policy.
+    fn share_sources(&mut self) {
+        let env =
+            self.source_dirs
+                .as_ref()
+                .map(|(config_dir, data_dir)| vault_manager::SourcesEnv {
+                    config_dir: config_dir.clone(),
+                    data_dir: data_dir.clone(),
+                    external: self.sources.clone(),
+                    policy: self.source_policy.clone(),
+                });
+        self.manager.set_sources(env);
+    }
+
+    /// Reads the sources' states again for the credential manager's Sources tab.
+    fn refresh_manager_sources(&mut self) {
+        if let Some(vault) = self.vault.get() {
+            self.manager.refresh_sources(&guard(&vault));
         }
     }
 
@@ -877,8 +952,55 @@ impl SessionLock {
             Some(vault_manager::Request::Rotate(rotation)) => {
                 Task::batch([task, self.rotate_key(rotation, vault)])
             }
+            Some(vault_manager::Request::ReloadSources) => {
+                self.reload_sources();
+                self.refresh_manager_sources();
+                task
+            }
+            Some(vault_manager::Request::UnlockSource(source)) => {
+                Task::batch([task, self.unlock_source(source, vault)])
+            }
             None => task,
         }
+    }
+
+    /// Starts unlocking `source` for the credential manager: from its vault entry on a
+    /// blocking thread, or, when it asks for its password, with the source unlock dialog (see
+    /// [`SessionLock::manager_source_unlock`]).
+    fn unlock_source(
+        &mut self,
+        source: SourceId,
+        vault: Arc<Mutex<Vault>>,
+    ) -> Task<vault_manager::Message> {
+        let entry = match self.sources.config(source).map(|config| config.unlock) {
+            Some(transitus_core::model::SourceUnlock::VaultEntry(entry)) => entry,
+            _ => {
+                self.source_unlock_asked = Some(source);
+                return Task::none();
+            }
+        };
+        let Some(handle) = guard(&vault).sources().get(source) else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    ExternalSources::unlock_from_entry(&vault, &handle, entry)
+                        .map_err(|err| err.to_string())
+                })
+                .await
+                .unwrap_or_else(|_| Err(strings::SOURCE_UNLOCK_INTERRUPTED.to_owned()))
+            },
+            move |result| vault_manager::Message::SourceUnlocked(source, result),
+        )
+    }
+
+    /// Opens the source unlock dialog for a source the credential manager asked to unlock and
+    /// that asks for its password; the caller runs the task. Ask after every manager message.
+    pub fn manager_source_unlock(&mut self) -> Option<Task<source_unlock::Message>> {
+        let source = self.source_unlock_asked.take()?;
+        let asked = self.asked(source)?;
+        Some(self.source_dialog.open(asked, Opened::ByUser))
     }
 
     /// Runs a data key rotation on a blocking thread (it re-encrypts everything and holds the
@@ -1180,6 +1302,7 @@ impl SessionLock {
             ),
             Some(source_unlock::Request::Closed { source }) => {
                 let unlocked = self.source_unlocked(source);
+                self.refresh_manager_sources();
                 let deferred = std::mem::take(&mut self.source_deferred);
                 self.sources.hub().answer_at(
                     source,

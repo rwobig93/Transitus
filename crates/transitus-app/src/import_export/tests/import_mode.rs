@@ -1103,3 +1103,62 @@ fn a_file_without_default_profiles_offers_no_option() {
         "the preview offers the option as a checkbox"
     );
 }
+
+fn bundle_with_link() -> transitus_import::ImportBundle {
+    use transitus_import::{Entities, ImportBundle, PortableLink};
+    use transitus_vault::{ExternalKind, ExternalLink, LinkEntry, SourceId};
+
+    let link = LinkEntry::new(ExternalLink {
+        source: SourceId(uuid::Uuid::new_v4()),
+        item: uuid::Uuid::new_v4(),
+        expects: ExternalKind::Password,
+    })
+    .with_label("database")
+    .expect("label");
+    ImportBundle {
+        entities: Entities {
+            links: vec![PortableLink { entry: link }],
+            ..Entities::default()
+        },
+        credentials: Vec::new(),
+        unmapped: Vec::new(),
+    }
+}
+
+#[test]
+fn a_bundle_of_links_waits_for_the_vault_like_credentials() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (target, kek) = vault(dir.path());
+    target.lock().expect("vault").lock();
+    let mut service = ImportExport::default();
+    service.set_data_dir(&dir.path().join("target-data"));
+    service.set_vault(Some(target.clone()));
+
+    let waiting = service
+        .prepare(super::super::service::Loaded::new(bundle_with_link()))
+        .map_err(|error| error.to_string())
+        .expect("prepared");
+    assert_eq!(waiting.waiting_credentials(), 1, "the link waits");
+    assert!(
+        waiting
+            .items()
+            .iter()
+            .all(|item| item.item.kind != ItemKind::Credential),
+        "nothing is classified without the vault"
+    );
+
+    target.lock().expect("vault").unlock(&kek).expect("unlock");
+    let checked = service
+        .prepare(super::super::service::Loaded::new(bundle_with_link()))
+        .map_err(|error| error.to_string())
+        .expect("prepared");
+    assert_eq!(checked.waiting_credentials(), 0);
+    assert_eq!(
+        checked
+            .items()
+            .iter()
+            .filter(|item| item.item.kind == ItemKind::Credential)
+            .count(),
+        1
+    );
+}

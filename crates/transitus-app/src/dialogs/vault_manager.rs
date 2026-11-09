@@ -98,10 +98,12 @@
 
 mod allowed_scripts;
 mod key_file;
+mod link_picker;
 mod master_password;
 mod references;
 mod rotate_key;
 mod script_secrets;
+mod sources;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -116,18 +118,21 @@ use transitus_core::profiles::protocol::TagCredentials;
 use transitus_script::host::ScriptIdentities;
 use transitus_ssh::keys::{KeyFormat, detect_format, key_text};
 use transitus_vault::{
-    EntryKind, EntryLabel, EntryUsername, KekProvider, Slot, UnattendedKeyringKek, Vault,
-    VaultEntry,
+    EntryKind, EntryLabel, EntryOrigin, EntryUsername, KekProvider, Slot, SourceId,
+    UnattendedKeyringKek, Vault, VaultEntry,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use self::allowed_scripts::{Browse, ScriptOffers};
 use self::key_file::{KeyFile, KeyFileError};
+use self::link_picker::LinkPicker;
 pub use self::master_password::{Change, Changed, KeyFailure};
 pub use self::references::{Sources, Uses};
 pub use self::rotate_key::Rotation;
 use self::script_secrets::ScriptSecrets;
+use self::sources::SourcesTab;
+pub use self::sources::{DataDirChoice, KindChoice, SourceStateText, SourcesEnv, UnlockChoice};
 use super::ModalKeys;
 use super::popup::{self, Popup, PopupButton};
 use super::secret_field::{Reveal, SecretField};
@@ -144,6 +149,7 @@ use crate::widgets::tab_strip::{TAB_PADDING, tab_pane, tab_strip};
 use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
 pub const NEW_ID: &str = "vault-manager-new";
+pub const ADD_FROM_SOURCE_ID: &str = "vault-manager-add-from-source";
 pub const EDIT_ID: &str = "vault-manager-edit";
 pub const RENAME_ID: &str = "vault-manager-rename";
 pub const DELETE_ID: &str = "vault-manager-delete";
@@ -185,6 +191,9 @@ pub enum EntryChoice {
     Password,
     SshKey,
     KeyFile,
+    /// A credential that reads its secret from an external source; never chosen for a new
+    /// entry (the link picker makes those).
+    Linked,
 }
 
 impl EntryChoice {
@@ -200,7 +209,7 @@ impl EntryChoice {
 
     /// Whether the form has typed secrets for "Show".
     fn has_typed_secret(self) -> bool {
-        self != Self::KeyFile
+        matches!(self, Self::Password | Self::SshKey)
     }
 }
 
@@ -210,19 +219,21 @@ impl fmt::Display for EntryChoice {
     }
 }
 
-/// The two tabs of the window.
+/// The tabs of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Credentials,
+    Sources,
     ScriptSecrets,
 }
 
 impl Tab {
-    const ALL: [Self; 2] = [Self::Credentials, Self::ScriptSecrets];
+    const ALL: [Self; 3] = [Self::Credentials, Self::Sources, Self::ScriptSecrets];
 
     fn label(self) -> &'static str {
         match self {
             Self::Credentials => strings::VAULT_MANAGER_TAB_CREDENTIALS,
+            Self::Sources => strings::VAULT_MANAGER_TAB_SOURCES,
             Self::ScriptSecrets => strings::VAULT_MANAGER_TAB_SCRIPT_SECRETS,
         }
     }
@@ -234,6 +245,14 @@ pub enum Message {
     Tab(Tab),
     /// A message of the script secrets tab.
     Secrets(script_secrets::Message),
+    /// A message of the sources tab.
+    Sources(sources::Message),
+    /// A message of the "Add from source" picker.
+    Picker(link_picker::Message),
+    /// Open the "Add from source" picker.
+    AddFromSource,
+    /// An unlock of a source from its vault entry ended.
+    SourceUnlocked(SourceId, Result<(), String>),
     Select(CredentialRef),
     New,
     Edit,
@@ -300,6 +319,12 @@ impl fmt::Debug for Message {
             Self::Hide(generation) => return write!(f, "Hide({generation})"),
             Self::Tab(tab) => return write!(f, "Tab({tab:?})"),
             Self::Secrets(message) => return write!(f, "Secrets({message:?})"),
+            Self::Sources(message) => return write!(f, "Sources({message:?})"),
+            Self::Picker(message) => return write!(f, "Picker({message:?})"),
+            Self::SourceUnlocked(source, result) => {
+                return write!(f, "SourceUnlocked({source}, ok: {})", result.is_ok());
+            }
+            Self::AddFromSource => "AddFromSource",
             Self::PasswordChanged(result) => return write!(f, "PasswordChanged({result:?})"),
             Self::Rotated(result) => return write!(f, "Rotated({result:?})"),
             Self::KnownTags(tags) => return write!(f, "KnownTags({})", tags.len()),
@@ -375,6 +400,12 @@ pub enum Request {
     ChangePassword(Change),
     /// Run the data key rotation on a blocking thread and answer with [`Message::Rotated`].
     Rotate(Rotation),
+    /// `credential-sources.toml` changed: attach the sources it names, then call
+    /// [`VaultManager::refresh_sources`].
+    ReloadSources,
+    /// Unlock a source: from its vault entry (answer with [`Message::SourceUnlocked`]) or, when
+    /// it asks for its password, with the source unlock dialog.
+    UnlockSource(SourceId),
 }
 
 /// The add or edit form.
@@ -403,6 +434,8 @@ struct EntryForm {
     original_tags: Vec<String>,
     page: FormPage,
     reveal: Reveal,
+    /// The badge of the source a linked entry reads its secret from.
+    linked: Option<&'static str>,
 }
 
 /// The two pages of the entry form.
@@ -460,12 +493,30 @@ impl EntryForm {
             original_tags: tags,
             page: FormPage::Details,
             reveal: Reveal::default(),
+            linked: None,
         }
     }
 
     /// The form for entry `name`: its kind, username (and key file path) read from the entry,
-    /// whose secret is dropped at once.
+    /// whose secret is dropped at once. A link has no secret to read: its form changes the
+    /// label, username and tags only.
     fn edit(vault: &Vault, name: &CredentialName) -> Result<Self, String> {
+        let origin = vault
+            .entry_origin(name.id)
+            .map_err(|err| strings::vault_entry_unreadable(&err.to_string()))?;
+        if let EntryOrigin::External(link) = origin {
+            let kind = vault.sources().get(link.source).map(|handle| handle.kind());
+            let mut form = Self::with(
+                Some(name.id),
+                EntryChoice::Linked,
+                name.label().unwrap_or_default().to_owned(),
+                name.username().unwrap_or_default().to_owned(),
+                String::new(),
+                name.tags().to_vec(),
+            );
+            form.linked = Some(strings::source_badge(kind));
+            return Ok(form);
+        }
         let entry = vault
             .get_entry(name.id)
             .map_err(|err| strings::vault_entry_unreadable(&err.to_string()))?
@@ -617,6 +668,8 @@ impl EntryForm {
                 }
                 Ok(Some(EntryKind::KeyFileRef(PathBuf::from(path))))
             }
+            // The secret stays in the source.
+            EntryChoice::Linked => Ok(None),
         }
     }
 
@@ -666,6 +719,8 @@ enum View {
     ChangePassword(Box<master_password::Form>),
     /// The question before the data key is rotated, and its progress.
     Rotate(Box<rotate_key::Question>),
+    /// The picker that adds a credential linked to an item of a source.
+    Picker(Box<LinkPicker>),
 }
 
 impl View {
@@ -674,7 +729,9 @@ impl View {
             Self::Form(form) => form.is_dirty(),
             Self::Rename { name, original, .. } => name != original,
             Self::ChangePassword(form) => form.is_dirty(),
-            Self::List | Self::Delete(_) | Self::TurnOff | Self::Rotate(_) => false,
+            Self::List | Self::Delete(_) | Self::TurnOff | Self::Rotate(_) | Self::Picker(_) => {
+                false
+            }
         }
     }
 
@@ -683,9 +740,12 @@ impl View {
         match self {
             Self::ChangePassword(form) => form.is_busy(),
             Self::Rotate(question) => question.is_busy(),
-            Self::List | Self::Form(_) | Self::Rename { .. } | Self::Delete(_) | Self::TurnOff => {
-                false
-            }
+            Self::List
+            | Self::Form(_)
+            | Self::Rename { .. }
+            | Self::Delete(_)
+            | Self::TurnOff
+            | Self::Picker(_) => false,
         }
     }
 }
@@ -771,6 +831,7 @@ struct Open {
     /// The tab to show once the discard question is answered with Discard.
     leaving: Option<Tab>,
     secrets: ScriptSecrets,
+    sources: SourcesTab,
     browse: Browse,
     /// What the last message asks the owner to run.
     requested: Option<Request>,
@@ -792,6 +853,7 @@ impl Open {
         retire: Retire,
         forbidden: bool,
         secrets: ScriptSecrets,
+        sources: SourcesTab,
         browse: Browse,
     ) -> Self {
         let mut open = Self {
@@ -810,11 +872,13 @@ impl Open {
             tab: Tab::Credentials,
             leaving: None,
             secrets,
+            sources,
             browse,
             requested: None,
             stored_tags: Vec::new(),
         };
         open.refresh(vault);
+        open.sources.refresh(vault);
         open
     }
 
@@ -837,6 +901,7 @@ impl Open {
     fn is_dirty(&self) -> bool {
         match self.tab {
             Tab::Credentials => self.view.is_dirty(),
+            Tab::Sources => self.sources.is_dirty(),
             Tab::ScriptSecrets => self.secrets.is_dirty(),
         }
     }
@@ -845,6 +910,7 @@ impl Open {
     fn in_list(&self) -> bool {
         match self.tab {
             Tab::Credentials => matches!(self.view, View::List),
+            Tab::Sources => self.sources.is_list(),
             Tab::ScriptSecrets => self.secrets.is_list(),
         }
     }
@@ -856,6 +922,7 @@ impl Open {
                 self.view,
                 View::Form(_) | View::Rename { .. } | View::ChangePassword(_) | View::Rotate(_)
             ),
+            Tab::Sources => self.sources.is_editing(),
             Tab::ScriptSecrets => self.secrets.is_editing(),
         }
     }
@@ -905,6 +972,8 @@ impl Open {
     fn focus_list(&self) -> Task<Message> {
         if self.tab == Tab::ScriptSecrets {
             self.secrets.focus_list()
+        } else if self.tab == Tab::Sources {
+            self.sources.focus_list()
         } else if self.entries.is_empty() {
             focus(NEW_ID)
         } else {
@@ -933,6 +1002,14 @@ impl Open {
             self.stored_tags = tags;
             return Task::none();
         }
+        if let Message::SourceUnlocked(_, result) = message {
+            self.sources.unlocked(result, &guard(vault));
+            return Task::none();
+        }
+        if let Message::Sources(sources::Message::Detected(detected)) = message {
+            self.sources.set_detected(detected);
+            return Task::none();
+        }
         if self.asking_discard {
             return match message {
                 Message::KeepEditing | Message::Back => self.keep_editing(),
@@ -948,10 +1025,41 @@ impl Open {
         if self.tab == Tab::ScriptSecrets {
             return self.update_secrets(message, vault);
         }
+        if self.tab == Tab::Sources {
+            return self.update_sources(message, vault);
+        }
         let in_list = matches!(self.view, View::List);
         match message {
             Message::Select(id) if in_list => self.selected = Some(id),
             Message::New if in_list => return self.show(View::Form(Box::new(EntryForm::new()))),
+            Message::AddFromSource if in_list => {
+                let mut picker = LinkPicker::new(&guard(vault), self.sources.env());
+                let search = picker.start(vault);
+                self.view = View::Picker(Box::new(picker));
+                self.error = None;
+                self.notice = None;
+                return Task::batch([search, focus(link_picker::QUERY_ID)]);
+            }
+            Message::Picker(message) => {
+                let View::Picker(picker) = &mut self.view else {
+                    return Task::none();
+                };
+                let (task, done) = picker.update(message, vault);
+                match done {
+                    Some(link_picker::Done::Added(id)) => {
+                        self.refresh(&guard(vault));
+                        self.selected = Some(id);
+                        let back = self.back_to_list();
+                        self.notice = Some(strings::VAULT_MANAGER_LINK_ADDED);
+                        return Task::batch([task, back]);
+                    }
+                    Some(link_picker::Done::Unlock(source)) => {
+                        self.requested = Some(Request::UnlockSource(source));
+                    }
+                    None => {}
+                }
+                return task;
+            }
             Message::Edit if in_list => {
                 let Some(name) = self.selected() else {
                     return Task::none();
@@ -1039,7 +1147,7 @@ impl Open {
             }
             Message::Back => match self.view {
                 View::List => {}
-                View::Delete(_) | View::TurnOff => return self.back_to_list(),
+                View::Delete(_) | View::TurnOff | View::Picker(_) => return self.back_to_list(),
                 View::ChangePassword(_) | View::Rotate(_) if self.view.is_busy() => {}
                 View::Rotate(_) => return self.back_to_list(),
                 View::Form(_) | View::Rename { .. } | View::ChangePassword(_)
@@ -1069,11 +1177,32 @@ impl Open {
         }
     }
 
+    /// Handles a message while the sources tab is shown.
+    fn update_sources(&mut self, message: Message, vault: &Mutex<Vault>) -> Task<Message> {
+        let task = match message {
+            Message::Back if self.sources.is_list() => Task::none(),
+            Message::Back if self.sources.is_dirty() => self.ask_discard(false),
+            Message::Back => self.back_to_list(),
+            Message::Save => self.sources.save(vault),
+            Message::ConfirmDelete => self.sources.confirm_delete(vault),
+            Message::Sources(message) => {
+                self.sources
+                    .update(message, vault, &self.entries, &self.browse)
+            }
+            other => self.edit(other),
+        };
+        if let Some(request) = self.sources.take_request() {
+            self.requested = Some(request);
+        }
+        task
+    }
+
     /// Shows `tab`, asking first to discard what is typed in the one shown.
     fn switch_tab(&mut self, tab: Tab, vault: &Mutex<Vault>) -> Task<Message> {
         let question = matches!(self.view, View::Delete(_) | View::TurnOff)
             || self.is_busy()
-            || self.secrets.is_question();
+            || self.secrets.is_question()
+            || self.sources.is_question();
         if tab == self.tab || question {
             return Task::none();
         }
@@ -1086,14 +1215,20 @@ impl Open {
 
     /// Drops what was typed and returns to the list, or to the other tab asked for.
     fn discard(&mut self, vault: &Mutex<Vault>) -> Task<Message> {
-        if self.leaving == Some(Tab::ScriptSecrets) {
-            self.secrets.refresh(&guard(vault));
+        match self.leaving {
+            Some(Tab::ScriptSecrets) => self.secrets.refresh(&guard(vault)),
+            Some(Tab::Sources) => self.sources.refresh(&guard(vault)),
+            Some(Tab::Credentials) | None => {}
         }
         self.back_to_list()
     }
 
     /// Typing and the form's own buttons.
     fn edit(&mut self, message: Message) -> Task<Message> {
+        if self.tab == Tab::Sources {
+            message.wipe();
+            return Task::none();
+        }
         if self.tab == Tab::ScriptSecrets {
             return match message {
                 Message::Secrets(message) => self.secrets.update(message, &self.browse),
@@ -1113,7 +1248,7 @@ impl Open {
             }
             View::ChangePassword(form) => form.update(message),
             View::Rotate(question) => question.update(message),
-            View::List | View::Delete(_) | View::TurnOff => {
+            View::List | View::Delete(_) | View::TurnOff | View::Picker(_) => {
                 message.wipe();
                 Task::none()
             }
@@ -1142,6 +1277,7 @@ impl Open {
             View::ChangePassword(_) => focus(master_password::CURRENT_ID),
             View::Rotate(_) => popup::focus(ROTATE_POPUP),
             View::List | View::Form(_) | View::Rename { .. } => focus(NAME_ID),
+            View::Picker(_) => focus(link_picker::QUERY_ID),
         };
         self.error = None;
         self.notice = None;
@@ -1158,6 +1294,7 @@ impl Open {
                 focus(master_password::CURRENT_ID)
             }
             Tab::Credentials => focus(NAME_ID),
+            Tab::Sources => self.sources.focus_form(),
             Tab::ScriptSecrets => self.secrets.focus_form(),
         }
     }
@@ -1167,14 +1304,19 @@ impl Open {
     fn back_to_list(&mut self) -> Task<Message> {
         self.view = View::List;
         self.secrets.reset();
+        self.sources.reset();
+        let mut detect = Task::none();
         if let Some(tab) = self.leaving.take() {
             self.tab = tab;
             self.error = None;
             self.notice = None;
+            if tab == Tab::Sources && self.sources.needs_detection() {
+                detect = self.sources.detect();
+            }
         }
         self.asking_discard = false;
         self.closing = false;
-        self.focus_list()
+        Task::batch([self.focus_list(), detect])
     }
 
     /// Takes the answer of a master password change: back to the list on success, the form
@@ -1270,7 +1412,8 @@ impl Open {
             | View::Delete(_)
             | View::TurnOff
             | View::ChangePassword(_)
-            | View::Rotate(_) => {
+            | View::Rotate(_)
+            | View::Picker(_) => {
                 return Task::none();
             }
         };
@@ -1298,6 +1441,8 @@ pub struct VaultManager {
     secrets_forbidden: bool,
     /// The scripts the allowed lists can offer; given the same way.
     offers: ScriptOffers,
+    /// Where the sources tab finds the configuration; given to each dialog that opens.
+    sources_env: Option<SourcesEnv>,
     browse: Browse,
 }
 
@@ -1324,6 +1469,7 @@ impl VaultManager {
             forbidden: false,
             secrets_forbidden: false,
             offers: ScriptOffers::default(),
+            sources_env: None,
             browse,
         }
     }
@@ -1365,6 +1511,22 @@ impl VaultManager {
         }
     }
 
+    /// Sets what the sources tab needs (the configuration folder, the sources, the policy); an
+    /// open dialog uses it at once.
+    pub fn set_sources(&mut self, env: Option<SourcesEnv>) {
+        self.sources_env = env.clone();
+        if let Some(open) = &mut self.open {
+            open.sources.set_env(env);
+        }
+    }
+
+    /// Reads the sources tab again: the configuration and each source's state.
+    pub fn refresh_sources(&mut self, vault: &Vault) {
+        if let Some(open) = &mut self.open {
+            open.sources.refresh(vault);
+        }
+    }
+
     /// Sets whether the administrator forbids scripts to use script secrets, which the tab
     /// says; an open dialog shows it at once.
     pub fn set_script_secrets_forbidden(&mut self, forbidden: bool) {
@@ -1394,6 +1556,7 @@ impl VaultManager {
             self.retire.clone(),
             self.forbidden,
             ScriptSecrets::new(self.offers.clone(), self.secrets_forbidden),
+            SourcesTab::new(self.sources_env.clone()),
             self.browse.clone(),
         );
         let focus = open.focus_list();
@@ -1472,6 +1635,7 @@ impl VaultManager {
         let open = self.open.as_ref()?;
         let (title, content, keys) = match open.tab {
             Tab::Credentials => Self::credentials_page(open),
+            Tab::Sources => Self::sources_page(open),
             Tab::ScriptSecrets => Self::secrets_page(open),
         };
         let strip = tab_strip(
@@ -1493,6 +1657,7 @@ impl VaultManager {
                 Some(question.popup())
             }
             (Tab::Credentials, _) => None,
+            (Tab::Sources, _) => open.sources.question(),
             (Tab::ScriptSecrets, _) => open.secrets.question(),
         };
         let question = question.or_else(|| {
@@ -1523,6 +1688,13 @@ impl VaultManager {
                 strings::VAULT_MANAGER_TITLE,
                 Self::list_view(open),
                 ModalKeys::new("vault-manager").cancel(Message::Back),
+            ),
+            View::Picker(picker) => (
+                strings::LINK_PICKER_TITLE,
+                picker.view(),
+                ModalKeys::new("vault-manager")
+                    .cancel(Message::Back)
+                    .default_action(Message::Picker(link_picker::Message::Add)),
             ),
             View::Rotate(_) => (
                 strings::VAULT_MANAGER_TITLE,
@@ -1562,7 +1734,7 @@ impl VaultManager {
         }
         // A form can be taller than a window made small.
         let content: Element<'_, Message> = match &open.view {
-            View::Form(_) | View::ChangePassword(_) => style::scroll(content)
+            View::Form(_) | View::ChangePassword(_) | View::Picker(_) => style::scroll(content)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into(),
@@ -1573,6 +1745,28 @@ impl VaultManager {
             | View::Rename { .. } => content.into(),
         };
         (title, content, keys)
+    }
+
+    /// The title, pane content and keys of the sources tab.
+    fn sources_page(open: &Open) -> (&'static str, Element<'_, Message>, ModalKeys<Message>) {
+        let sources = &open.sources;
+        let keys = if sources.is_editing() {
+            Self::editing_keys(open.asking_discard)
+        } else if sources.is_question() {
+            ModalKeys::new("vault-manager").cancel(Message::Back)
+        } else {
+            ModalKeys::new("vault-manager").cancel(Message::Close)
+        };
+        let content = sources.body();
+        let content: Element<'_, Message> = if sources.is_editing() {
+            style::scroll(content)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            content.into()
+        };
+        (sources.title(), content, keys)
     }
 
     /// The title, pane content and keys of the script secrets tab.
@@ -1643,6 +1837,10 @@ impl VaultManager {
                         .button(strings::VAULT_MANAGER_NEW)
                         .id(NEW_ID)
                         .on_press(Message::New),
+                    ButtonKind::Secondary
+                        .button(strings::VAULT_MANAGER_ADD_FROM_SOURCE)
+                        .id(ADD_FROM_SOURCE_ID)
+                        .on_press(Message::AddFromSource),
                     pick(strings::VAULT_MANAGER_EDIT, EDIT_ID, Message::Edit),
                     pick(strings::VAULT_MANAGER_RENAME, RENAME_ID, Message::Rename),
                     pick(strings::VAULT_MANAGER_DELETE, DELETE_ID, Message::Delete),
@@ -1783,6 +1981,15 @@ impl VaultManager {
         };
         content = content.push(Self::labelled(strings::VAULT_ENTRY_KIND, kind));
         match form.kind {
+            EntryChoice::Linked => {
+                let badge = form.linked.unwrap_or(strings::source_badge(None));
+                content = content
+                    .push(Self::labelled(
+                        strings::VAULT_ENTRY_LINKED_SECRET,
+                        text(strings::vault_entry_linked_value(badge)),
+                    ))
+                    .push(Self::note(strings::vault_entry_linked_note(badge)));
+            }
             EntryChoice::Password => {
                 content = content.push(Self::labelled(
                     if editing {

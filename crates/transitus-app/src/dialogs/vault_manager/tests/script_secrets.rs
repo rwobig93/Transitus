@@ -580,6 +580,7 @@ mod keyboard {
 
         let expected = [
             None,
+            None,
             named(TAB_ID),
             Some(format!("{:?}", Id::from("vault-manager-secret-0"))),
             named(secrets::NEW_ID),
@@ -611,6 +612,7 @@ mod keyboard {
         let mut ui = Ui::new(manager.view().expect("dialog"));
 
         let expected = [
+            None,
             None,
             named(TAB_ID),
             named(secrets::NAME_ID),

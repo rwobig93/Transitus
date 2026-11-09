@@ -29,7 +29,8 @@ use transitus_import::{
     ItemKind, MAX_REG_EXPORT_BYTES, NativeImporter, Passphrase, PortableScripts, PreviewItem,
     PuttyDir, PuttyHostKey, PuttyImport, PuttyImporter, RemminaImporter, RemminaSecret,
     Resolutions, ScriptCatalog, ScriptChange, ScriptConfigFolder, SecureCrtImporter, Selection,
-    SettingChange, SettingKey, SettingsFolder, SshConfigImporter, Stores, UnmappedField, format,
+    SettingChange, SettingKey, SettingsFolder, SourcesFolder, SshConfigImporter, Stores,
+    UnmappedField, format,
 };
 use transitus_script::host::{BuiltinLibrary, ImportHooks, ScriptLibrary};
 use transitus_ssh::known_hosts::{KnownHostsStore, parse_known_hosts};
@@ -442,6 +443,12 @@ impl ImportExport {
         self.config_dir.as_deref().map(SettingsFolder::new)
     }
 
+    /// The credential sources file of the config folder, which an export reads and an import adds
+    /// sources to.
+    fn sources_folder(&self) -> Option<SourcesFolder> {
+        self.config_dir.as_deref().map(SourcesFolder::new)
+    }
+
     /// Whether the admin policy lets local shell sessions open, read when an import is checked
     /// so the preview notes local shell sessions that will not. The note is only advice: when
     /// the settings cannot be read, local shells count as allowed.
@@ -521,6 +528,11 @@ impl ImportExport {
         };
         let exporter = match &scripts {
             Some(scripts) => exporter.with_script_settings(scripts),
+            None => exporter,
+        };
+        let sources = self.sources_folder();
+        let exporter = match &sources {
+            Some(sources) => exporter.with_credential_sources(sources),
             None => exporter,
         };
         if !selection.include_credentials {
@@ -670,17 +682,21 @@ impl ImportExport {
         let settings = self.settings_folder();
         let catalog = self.script_catalog().map_err(ImportFailure::Check)?;
         let scripts = self.script_folder(&catalog, true);
+        let sources = self.sources_folder();
         let local_shells = self.local_shells_allowed();
         let Loaded { bundle, host_keys } = loaded;
         let mut vault = self.lock_vault();
         let unlocked = vault.as_deref().is_some_and(Vault::is_unlocked);
-        if bundle.credentials.is_empty() || unlocked {
+        // Links need the vault like credentials do: it holds their entries.
+        let needs_vault = !bundle.credentials.is_empty() || !bundle.entities.links.is_empty();
+        if !needs_vault || unlocked {
             let target = Self::target(
                 &stores,
                 &hooks,
                 vault.as_deref_mut(),
                 settings.as_ref(),
                 scripts.as_ref(),
+                sources.as_ref(),
                 local_shells,
             );
             let preview = ImportPreview::new(bundle, &target).map_err(ImportFailure::Check)?;
@@ -696,7 +712,13 @@ impl ImportExport {
             credentials: Vec::new(),
             unmapped: bundle.unmapped.clone(),
         };
-        let left_out = bundle.credentials.iter().map(|entry| entry.id).collect();
+        rest.entities.links.clear();
+        let left_out = bundle
+            .credentials
+            .iter()
+            .map(|entry| entry.id)
+            .chain(bundle.entities.links.iter().map(|link| link.entry.id))
+            .collect();
         let cleared = rest.without_credential_refs(&left_out);
         let preview = ImportPreview::new(
             rest,
@@ -706,6 +728,7 @@ impl ImportExport {
                 None,
                 settings.as_ref(),
                 scripts.as_ref(),
+                sources.as_ref(),
                 local_shells,
             ),
         )
@@ -729,6 +752,7 @@ impl ImportExport {
         let settings = self.settings_folder();
         let catalog = self.script_catalog().map_err(ImportFailure::Apply)?;
         let scripts = self.script_folder(&catalog, true);
+        let sources = self.sources_folder();
         let local_shells = self.local_shells_allowed();
         let mut vault = self.lock_vault();
         let mut target = Self::target(
@@ -737,6 +761,7 @@ impl ImportExport {
             vault.as_deref_mut(),
             settings.as_ref(),
             scripts.as_ref(),
+            sources.as_ref(),
             local_shells,
         );
         let report = job
@@ -787,9 +812,13 @@ impl ImportExport {
         vault: Option<&'a mut Vault>,
         settings: Option<&'a SettingsFolder>,
         scripts: Option<&'a ScriptConfigFolder<'a>>,
+        sources: Option<&'a SourcesFolder>,
         local_shells: bool,
     ) -> ImportTarget<'a> {
         let mut target = ImportTarget::new(stores, hooks).with_local_shells_allowed(local_shells);
+        if let Some(sources) = sources {
+            target = target.with_credential_sources(sources);
+        }
         if let Some(vault) = vault {
             target = target.with_vault(vault);
         }
@@ -915,7 +944,7 @@ pub struct Loaded {
 }
 
 impl Loaded {
-    fn new(bundle: ImportBundle) -> Self {
+    pub(super) fn new(bundle: ImportBundle) -> Self {
         Self {
             bundle,
             host_keys: Vec::new(),
@@ -986,9 +1015,9 @@ impl Prepared {
 
     /// The credentials waiting for an unlocked vault.
     pub fn waiting_credentials(&self) -> usize {
-        self.waiting
-            .as_ref()
-            .map_or(0, |bundle| bundle.credentials.len())
+        self.waiting.as_ref().map_or(0, |bundle| {
+            bundle.credentials.len() + bundle.entities.links.len()
+        })
     }
 
     /// Leaves the waiting credentials out of the import.

@@ -108,6 +108,11 @@ impl Browse {
         self.parent = parent;
     }
 
+    /// Shows the dialog `request` describes in front of the window.
+    pub(super) fn request(&self, request: FileRequest) -> Task<Option<PathBuf>> {
+        self.picker.pick(self.parent, request)
+    }
+
     fn pick(&self) -> Task<Message> {
         let request = FileRequest::new(PickKind::OpenFile, strings::ALLOWED_SCRIPTS_BROWSE_TITLE)
             .filter(FileFilter {

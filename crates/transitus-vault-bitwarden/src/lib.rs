@@ -246,6 +246,19 @@ impl BitwardenSource {
         SourceError::Unavailable(reason.to_owned())
     }
 
+    /// The version `bw --version` prints, first line only; `None` while no executable is known
+    /// or the call fails. Blocking; call off the UI thread.
+    pub fn version(&self) -> Option<String> {
+        let cli = self.cli.as_ref().ok()?;
+        let output = run(cli, &["--version"], &[], cli.limits().call_timeout).ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let printed = String::from_utf8_lossy(&output.stdout);
+        let line = printed.lines().next()?.trim();
+        (!line.is_empty() && line.len() <= 64).then(|| line.to_owned())
+    }
+
     /// Refuses a known-bad release: from the npm package before running anything, then
     /// from `bw --version`.
     fn check_version(&self, cli: &Cli) -> Result<(), SourceError> {

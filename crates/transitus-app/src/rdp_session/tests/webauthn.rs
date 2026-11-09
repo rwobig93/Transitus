@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use transitus_core::settings::SiteAllowlist;
 use transitus_rdp::channels::webauthn::{
     AllowRequest, CeremonyCancel, GuardedOperation, Hresult, OperationId, OperationKind,
-    Reply as BackendReply, SiteFilter, WebAuthnBackend, WebAuthnPrompter,
+    PinPurpose, Reply as BackendReply, SiteFilter, WebAuthnBackend, WebAuthnPrompter,
 };
 use transitus_rdp::{ChannelConfig, ConnectionInfo, Fingerprint, GatewayLimits};
 
@@ -330,7 +330,7 @@ async fn a_question_the_session_gave_up_on_is_withdrawn_and_closing_the_tab_deni
     );
 
     let waiting = t.prompter.allow(request("b.example.com"));
-    let key = t.prompter.pin("b.example.com", 5);
+    let key = t.prompter.pin("b.example.com", 5, PinPurpose::Ceremony);
     t.deliver();
     assert_eq!(t.rdp.prompts.webauthn_pending(), 2);
     t.rdp.close(t.tab);
@@ -343,7 +343,7 @@ async fn a_question_the_session_gave_up_on_is_withdrawn_and_closing_the_tab_deni
 async fn the_pin_typed_in_the_dialog_reaches_the_backend_and_is_never_printed() {
     let mut t = Tab::new();
 
-    let key = t.prompter.pin("login.example.com", 7);
+    let key = t.prompter.pin("login.example.com", 7, PinPurpose::Ceremony);
     t.deliver();
     assert_eq!(t.rdp.prompts.webauthn_pending(), 1);
     t.answer(prompt::Message::Submit);
@@ -360,7 +360,7 @@ async fn the_pin_typed_in_the_dialog_reaches_the_backend_and_is_never_printed() 
     assert_eq!(pin.expose_secret(), "246810");
     assert!(!t.rdp.has_prompt());
 
-    let cancelled = t.prompter.pin("login.example.com", 7);
+    let cancelled = t.prompter.pin("login.example.com", 7, PinPurpose::Ceremony);
     t.deliver();
     t.answer(prompt::Message::Cancel);
     assert!(cancelled.await.is_none(), "Cancel cancels the ceremony");
@@ -370,7 +370,7 @@ async fn the_pin_typed_in_the_dialog_reaches_the_backend_and_is_never_printed() 
 async fn the_ending_ceremony_takes_its_pin_question_down() {
     let mut t = Tab::new();
 
-    let key = t.prompter.pin("login.example.com", 3);
+    let key = t.prompter.pin("login.example.com", 3, PinPurpose::Ceremony);
     t.deliver();
     t.prompter.done();
     t.deliver();
@@ -381,7 +381,7 @@ async fn the_ending_ceremony_takes_its_pin_question_down() {
 #[test]
 fn pin_questions_show_no_pin_in_debug_output() {
     let mut t = Tab::new();
-    drop(t.prompter.pin("login.example.com", 3));
+    drop(t.prompter.pin("login.example.com", 3, PinPurpose::Ceremony));
     let ask = t.asks.try_recv().expect("posted");
     let printed = format!("{ask:?}");
     assert!(printed.contains("login.example.com"), "{printed}");
@@ -514,7 +514,7 @@ fn the_pin_question_replaces_the_touch_dialog_of_the_chosen_key() {
         &cancel,
     );
     t.deliver();
-    let _pin = t.prompter.pin("a.example.com", 5);
+    let _pin = t.prompter.pin("a.example.com", 5, PinPurpose::Ceremony);
     t.deliver();
     assert_eq!(t.rdp.prompts.webauthn_pending(), 1);
     assert!(!t.rdp.has_touch_countdown(), "the PIN question is on top");
@@ -620,4 +620,35 @@ fn a_tab_without_webauthn_is_not_warned_about_it() {
     rdp.policy_tightened(&[Tightened::RdpWebAuthnSites, Tightened::RdpWebAuthn]);
     let (_, warnings) = rdp.status(tab).expect("status");
     assert_eq!(warnings, [strings::RDP_DRIVE_SHARED_WARNING]);
+}
+
+fn pin_ask_texts(purpose: PinPurpose) -> (&'static str, String) {
+    let mut t = Tab::new();
+    drop(t.prompter.pin("login.example.com", 4, purpose));
+    let Ok(WebAuthnAsk::Pin(ask)) = t.asks.try_recv() else {
+        panic!("a PIN question was posted");
+    };
+    prompt::pin_texts(&ask, &ask.rp_id)
+}
+
+#[test]
+fn a_listing_pin_question_names_the_session_and_site_and_what_the_pin_reveals() {
+    let (title, text) = pin_ask_texts(PinPurpose::Listing);
+    assert_eq!(title, strings::RDP_WEBAUTHN_LISTING_PIN_TITLE);
+    assert_eq!(
+        text,
+        strings::rdp_webauthn_listing_pin_intro("Win", "login.example.com", 4)
+    );
+    assert!(text.contains("Win") && text.contains("login.example.com"));
+    assert!(text.contains("accounts"), "{text}");
+}
+
+#[test]
+fn a_sign_in_pin_question_keeps_the_sign_in_text() {
+    let (title, text) = pin_ask_texts(PinPurpose::Ceremony);
+    assert_eq!(title, strings::RDP_WEBAUTHN_PIN_TITLE);
+    assert_eq!(
+        text,
+        strings::rdp_webauthn_pin_intro("login.example.com", 4)
+    );
 }

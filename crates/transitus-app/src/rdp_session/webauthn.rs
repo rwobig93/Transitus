@@ -20,7 +20,8 @@ use transitus_core::logging::Secret;
 use transitus_core::settings::SiteAllowlist;
 use transitus_rdp::BoxFuture;
 use transitus_rdp::channels::webauthn::{
-    AllowRequest, CeremonyCancel, OperationKind, SiteFilter, WebAuthnBackend, WebAuthnPrompter,
+    AllowRequest, CeremonyCancel, OperationKind, PinPurpose, SiteFilter, WebAuthnBackend,
+    WebAuthnPrompter,
 };
 
 use crate::remote_prompt::Reply;
@@ -98,9 +99,13 @@ pub struct AllowAsk {
 #[derive(Clone, Debug)]
 pub struct PinAsk {
     pub tab: TabId,
+    /// The saved name of the session.
+    pub session: String,
     pub rp_id: String,
     /// Attempts left before the key locks.
     pub retries: u32,
+    /// What the PIN unlocks: a sign-in or a listing of the accounts saved for the site.
+    pub purpose: PinPurpose,
     pub reply: PinReply,
 }
 
@@ -175,12 +180,19 @@ impl WebAuthnPrompter for AppWebAuthnPrompter {
         });
     }
 
-    fn pin(&self, rp_id: &str, retries: u32) -> BoxFuture<'static, Option<Secret<String>>> {
+    fn pin(
+        &self,
+        rp_id: &str,
+        retries: u32,
+        purpose: PinPurpose,
+    ) -> BoxFuture<'static, Option<Secret<String>>> {
         let (tx, rx) = oneshot::channel();
         let sent = self.asks.send(WebAuthnAsk::Pin(PinAsk {
             tab: self.tab,
+            session: self.session.clone(),
             rp_id: rp_id.to_owned(),
             retries,
+            purpose,
             reply: Reply::new(tx),
         }));
         Box::pin(async move {

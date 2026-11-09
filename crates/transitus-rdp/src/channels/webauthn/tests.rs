@@ -323,6 +323,7 @@ pub(super) struct FakePrompter {
     pins: Mutex<std::collections::VecDeque<Option<String>>>,
     /// Every PIN question: the rpId and the retries shown.
     pub(super) pin_asked: Mutex<Vec<(String, u32)>>,
+    pub(super) pin_purposes: Mutex<Vec<PinPurpose>>,
     pub(super) touched: Mutex<Vec<(String, OperationKind)>>,
     /// The handle each touch notice carried.
     pub(super) cancels: Mutex<Vec<CeremonyCancel>>,
@@ -337,6 +338,7 @@ impl FakePrompter {
             dismissed: Arc::new(AtomicBool::new(false)),
             pins: Mutex::default(),
             pin_asked: Mutex::default(),
+            pin_purposes: Mutex::default(),
             touched: Mutex::default(),
             cancels: Mutex::default(),
             done: std::sync::atomic::AtomicUsize::new(0),
@@ -382,7 +384,16 @@ impl WebAuthnPrompter for FakePrompter {
         self.cancels.lock().expect("cancels").push(cancel.clone());
     }
 
-    fn pin(&self, rp_id: &str, retries: u32) -> BoxFuture<'static, Option<Secret<String>>> {
+    fn pin(
+        &self,
+        rp_id: &str,
+        retries: u32,
+        purpose: PinPurpose,
+    ) -> BoxFuture<'static, Option<Secret<String>>> {
+        self.pin_purposes
+            .lock()
+            .expect("pin purposes")
+            .push(purpose);
         self.pin_asked
             .lock()
             .expect("pin asked")

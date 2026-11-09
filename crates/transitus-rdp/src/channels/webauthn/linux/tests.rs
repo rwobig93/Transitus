@@ -685,6 +685,10 @@ async fn a_required_pin_inserts_the_auth_param_over_the_server_hash() {
             *h.prompter.pin_asked.lock().expect("pin"),
             [(RP_ID.to_owned(), RETRIES)]
         );
+        assert_eq!(
+            *h.prompter.pin_purposes.lock().expect("purposes"),
+            [PinPurpose::Ceremony]
+        );
     }
 }
 
@@ -994,6 +998,10 @@ async fn a_wrong_listing_pin_asks_again() {
     let entries = listed(&h.answer(1, &get_credentials(Some(RP_ID))).await);
     assert_eq!(entries.len(), 1);
     assert_eq!(h.prompter.pin_asked.lock().expect("pin").len(), 2);
+    assert_eq!(
+        *h.prompter.pin_purposes.lock().expect("purposes"),
+        [PinPurpose::Listing; 2]
+    );
     assert_eq!(h.backend.keys.channel_tokens().len(), 2);
 }
 

@@ -65,8 +65,8 @@ use transitus_fido::select::{Selection, select_by_touch};
 use transitus_fido::{FidoError, run_blocking};
 
 use super::{
-    CeremonyCancel, GuardedOperation, Hresult, OperationId, OperationKind, Reply, UvRequirement,
-    WebAuthnBackend, WebAuthnPrompter, encode_ctap,
+    CeremonyCancel, GuardedOperation, Hresult, OperationId, OperationKind, PinPurpose, Reply,
+    UvRequirement, WebAuthnBackend, WebAuthnPrompter, encode_ctap,
 };
 
 /// The WebAuthn API version reported (FreeRDP reports the same).
@@ -361,6 +361,7 @@ impl<K: SecurityKeys> HidBackend<K> {
                 keys: self.keys.clone(),
                 prompter: prompter.clone(),
                 rp_id: rp_id.clone(),
+                purpose: PinPurpose::Listing,
                 stop,
                 deadline: Instant::now() + LISTING_TIMEOUT,
                 runtime: runtime.clone(),
@@ -416,6 +417,7 @@ impl<K: SecurityKeys> WebAuthnBackend for HidBackend<K> {
                 keys: self.keys.clone(),
                 prompter: prompter.clone(),
                 rp_id: operation.rp_id().to_owned(),
+                purpose: PinPurpose::Ceremony,
                 stop,
                 deadline: Instant::now() + operation.timeout(),
                 runtime: runtime.clone(),
@@ -712,6 +714,7 @@ struct Access<K> {
     keys: Arc<K>,
     prompter: Arc<dyn WebAuthnPrompter>,
     rp_id: String,
+    purpose: PinPurpose,
     stop: Arc<Stop>,
     deadline: Instant,
     runtime: Handle,
@@ -753,7 +756,7 @@ impl<K: SecurityKeys> Access<K> {
     /// runs out (the question is dismissed then).
     fn ask_pin(&self, retries: u32) -> Option<Secret<String>> {
         let remaining = self.remaining().ok()?;
-        let question = self.prompter.pin(&self.rp_id, retries);
+        let question = self.prompter.pin(&self.rp_id, retries, self.purpose);
         let cancelled = self.stop.token.clone();
         let (answer, answered) = oneshot::channel();
         self.runtime.spawn(async move {

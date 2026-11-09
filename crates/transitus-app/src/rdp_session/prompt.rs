@@ -28,7 +28,7 @@ use std::time::Instant;
 use iced::Element;
 use iced::widget::{column, row, space, text};
 use transitus_core::logging::Secret;
-use transitus_rdp::channels::webauthn::OperationKind;
+use transitus_rdp::channels::webauthn::{OperationKind, PinPurpose};
 use transitus_rdp::{CertificateRole, TrustDecision, TrustProblem, UntrustedCertificate};
 use zeroize::Zeroizing;
 
@@ -639,13 +639,33 @@ fn touch_view(ask: &TouchAsk) -> Element<'_, Message> {
     .into()
 }
 
+/// The title and text of the PIN question: a listing names the session and the site and says
+/// what the PIN lets the server see.
+pub(super) fn pin_texts(ask: &PinAsk, rp_id: &str) -> (&'static str, String) {
+    match ask.purpose {
+        PinPurpose::Ceremony => (
+            strings::RDP_WEBAUTHN_PIN_TITLE,
+            strings::rdp_webauthn_pin_intro(rp_id, ask.retries),
+        ),
+        PinPurpose::Listing => (
+            strings::RDP_WEBAUTHN_LISTING_PIN_TITLE,
+            strings::rdp_webauthn_listing_pin_intro(
+                &clean_remote_text(&ask.session, MAX_RP_ID),
+                rp_id,
+                ask.retries,
+            ),
+        ),
+    }
+}
+
 /// The security key PIN question.
 fn pin_view<'a>(ask: &PinAsk, pin: &str) -> Element<'a, Message> {
     let rp_id = clean_remote_text(&ask.rp_id, MAX_RP_ID);
+    let (title, intro) = pin_texts(ask, &rp_id);
     let submit = ButtonKind::Primary.button(strings::RDP_WEBAUTHN_PIN_SUBMIT);
     column![
-        WindowHeader::new(strings::RDP_WEBAUTHN_PIN_TITLE),
-        text(strings::rdp_webauthn_pin_intro(&rp_id, ask.retries)).size(13),
+        WindowHeader::new(title),
+        text(intro).size(13),
         style::text_field(strings::RDP_WEBAUTHN_PIN_PLACEHOLDER, pin)
             .id(INPUT_ID)
             .secure(true)

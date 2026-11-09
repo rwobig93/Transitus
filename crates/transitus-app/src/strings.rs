@@ -5579,6 +5579,7 @@ pub const RDP_WEBAUTHN_ALLOW_TITLE: &str = "Allow a security key request?";
 pub const RDP_WEBAUTHN_ALLOW: &str = "Allow";
 pub const RDP_WEBAUTHN_DENY: &str = "Deny";
 pub const RDP_WEBAUTHN_PIN_TITLE: &str = "Security key PIN";
+pub const RDP_WEBAUTHN_LISTING_PIN_TITLE: &str = "Security key PIN to list accounts";
 pub const RDP_WEBAUTHN_PIN_PLACEHOLDER: &str = "PIN";
 pub const RDP_WEBAUTHN_PIN_SUBMIT: &str = "Continue";
 pub const RDP_WEBAUTHN_UNAVAILABLE_WARNING: &str = "WebAuthn redirection is on for this session, but this computer cannot use a security key \
@@ -5611,6 +5612,14 @@ pub fn rdp_webauthn_allow_timeout(seconds: u64) -> String {
 pub fn rdp_webauthn_pin_intro(rp_id: &str, retries: u32) -> String {
     format!(
         "Enter the PIN of your security key for {rp_id}. {retries} attempts left before it locks"
+    )
+}
+
+pub fn rdp_webauthn_listing_pin_intro(session: &str, rp_id: &str, retries: u32) -> String {
+    format!(
+        "The session {session} asks which accounts are saved on your security key for {rp_id}. \
+         Entering the PIN lets the server see those account names. Cancel to share nothing. \
+         {retries} attempts left before the key locks"
     )
 }
 

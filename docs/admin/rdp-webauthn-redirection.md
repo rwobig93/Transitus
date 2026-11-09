@@ -9,7 +9,7 @@ WebAuthn redirection lets a website or app inside a Remote Desktop session sign 
 | Client | Authenticators | Notes |
 | --- | --- | --- |
 | Windows | Security keys and Windows Hello | Uses Windows' own WebAuthn component, the one Remote Desktop Connection uses. Windows shows its own security dialog for PIN and touch |
-| Linux | USB security keys | PIN and touch prompts appear in the tab. There is no platform authenticator, and NFC and Bluetooth keys are not used |
+| Linux | USB and NFC security keys | PIN and touch prompts appear in the tab. NFC keys need `pcscd` and a PC/SC reader, see [Linux device access](#linux-device-access). There is no platform authenticator, and Bluetooth keys are not used |
 
 SSH, VNC, Telnet, serial and FTP sessions have no WebAuthn redirection. SSH sign-in with a security key uses the `sk-*` key support and, for agent forwarding, the system agent
 
@@ -65,3 +65,19 @@ A gateway that turns off all device redirection also turns WebAuthn redirection 
 ## Linux device access
 
 Transitus reads and writes the key's `/dev/hidraw*` node. systemd 244 and later grants that to the signed-in user through the `70-uaccess` rule for FIDO keys. Check with `ls -l /dev/hidraw*` after plugging the key in, and see [deployment](deployment.md) for the other runtime requirements
+
+### NFC keys
+
+- NFC keys are used through `pcscd` and a PC/SC reader, the service the smart card redirection also needs; see [smartcard-linux.md](smartcard-linux.md). A sign-in or registration uses an NFC key only when no USB key is connected
+- Put the NFC key on the reader before the request arrives. Transitus does not wait for a key to be presented, and a request that finds no key is answered as "no authenticator"
+- Keep the key on the reader until the request ends. NFC has no cancel command, so a cancel takes effect between two exchanges with the key
+
+## Listing the accounts on a key
+
+A website can ask the server to list the passkeys the key holds for its site (GET_CREDENTIALS). On Linux the tab answers it like this:
+
+- There is no Allow prompt for a listing. The only question is the key PIN dialog, which for a listing is titled "Security key PIN to list accounts" and names the session and the website
+- Entering the PIN lets the server see the account names saved on the key for that website. Cancelling the dialog shares nothing, and the same session does not ask again for a listing
+- Only keys that have a PIN and support credential management are listed. A key without a PIN answers with an empty list
+- Only PIN/UV auth protocol 1 is supported for the PIN exchange
+- The site list still applies: a listing for a site outside `RdpWebAuthnAllowedSites` is refused before any dialog

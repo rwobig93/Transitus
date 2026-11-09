@@ -158,6 +158,16 @@ pub struct AllowRequest {
     pub timeout: Duration,
 }
 
+/// What a PIN question unlocks, so the dialog can say what entering the PIN lets happen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinPurpose {
+    /// A sign-in or registration.
+    Ceremony,
+    /// A credential listing (GET_CREDENTIALS): the server learns which accounts the key holds
+    /// for the site.
+    Listing,
+}
+
 /// Asks the user before a ceremony reaches the authenticator, and (for a backend that talks to
 /// a security key itself, as on Linux) during the ceremony. Windows shows its own dialog for
 /// the latter, so only `allow` is called there.
@@ -181,8 +191,13 @@ pub trait WebAuthnPrompter: Send + Sync {
     /// ended) must dismiss the question. A ceremony asks it only after the Allow question, so
     /// there it is not consent itself; a listing has no Allow question, and a declined PIN
     /// lists nothing.
-    fn pin(&self, rp_id: &str, retries: u32) -> BoxFuture<'static, Option<Secret<String>>> {
-        let _ = (rp_id, retries);
+    fn pin(
+        &self,
+        rp_id: &str,
+        retries: u32,
+        purpose: PinPurpose,
+    ) -> BoxFuture<'static, Option<Secret<String>>> {
+        let _ = (rp_id, retries, purpose);
         Box::pin(async { None })
     }
 

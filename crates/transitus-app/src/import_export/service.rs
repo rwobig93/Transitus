@@ -21,16 +21,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use iced::Task;
+use transitus_core::model::ScriptIdentity;
 use transitus_core::settings;
 use transitus_core::storage::{AtomicWriteError, AtomicWriter};
 use transitus_import::{
     Exporter, ImportBundle, ImportError, ImportPreview, ImportReport, ImportTarget, Importer,
-    ItemKind, MAX_REG_EXPORT_BYTES, NativeImporter, Passphrase, PreviewItem, PuttyDir,
-    PuttyHostKey, PuttyImport, PuttyImporter, RemminaImporter, RemminaSecret, Resolutions,
-    SecureCrtImporter, Selection, SettingChange, SettingKey, SettingsFolder, SshConfigImporter,
-    Stores, UnmappedField, format,
+    ItemKind, MAX_REG_EXPORT_BYTES, NativeImporter, Passphrase, PortableScripts, PreviewItem,
+    PuttyDir, PuttyHostKey, PuttyImport, PuttyImporter, RemminaImporter, RemminaSecret,
+    Resolutions, ScriptCatalog, ScriptChange, ScriptConfigFolder, SecureCrtImporter, Selection,
+    SettingChange, SettingKey, SettingsFolder, SshConfigImporter, Stores, UnmappedField, format,
 };
-use transitus_script::host::{ImportHooks, ScriptLibrary};
+use transitus_script::host::{BuiltinLibrary, ImportHooks, ScriptLibrary};
 use transitus_ssh::known_hosts::{KnownHostsStore, parse_known_hosts};
 use transitus_vault::Vault;
 use zeroize::Zeroize;
@@ -54,12 +55,13 @@ pub enum Category {
     BroadcastGroups,
     BarAssignments,
     Settings,
+    ScriptSettings,
     Credentials,
 }
 
 impl Category {
     /// Every category in the order the window lists them.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::FoldersAndSessions,
         Self::ColorProfiles,
         Self::HighlightProfiles,
@@ -70,6 +72,7 @@ impl Category {
         Self::BroadcastGroups,
         Self::BarAssignments,
         Self::Settings,
+        Self::ScriptSettings,
         Self::Credentials,
     ];
 
@@ -86,6 +89,7 @@ impl Category {
             ItemKind::BroadcastGroup => Self::BroadcastGroups,
             ItemKind::BarAssignments => Self::BarAssignments,
             ItemKind::Settings => Self::Settings,
+            ItemKind::ScriptSettings => Self::ScriptSettings,
             ItemKind::Credential => Self::Credentials,
         }
     }
@@ -181,7 +185,7 @@ pub struct Preview {
 
 impl Preview {
     /// Kinds in the order the window lists them.
-    const KINDS: [ItemKind; 12] = [
+    const KINDS: [ItemKind; 13] = [
         ItemKind::Folder,
         ItemKind::Session,
         ItemKind::ColorProfile,
@@ -193,6 +197,7 @@ impl Preview {
         ItemKind::BroadcastGroup,
         ItemKind::BarAssignments,
         ItemKind::Settings,
+        ItemKind::ScriptSettings,
         ItemKind::Credential,
     ];
 
@@ -274,6 +279,11 @@ impl Preview {
                     .iter()
                     .flat_map(|_| SettingKey::ALL)
                     .map(strings::setting_label)
+                    .collect(),
+                ItemKind::ScriptSettings => entities
+                    .script_settings
+                    .iter()
+                    .flat_map(PortableScripts::names)
                     .collect(),
                 ItemKind::Credential => bundle
                     .credentials
@@ -385,6 +395,22 @@ impl fmt::Display for ExportError {
     }
 }
 
+/// The scripts installed on this computer, which imported script settings are matched against.
+struct InstalledScripts {
+    library: ScriptLibrary,
+    builtin: BuiltinLibrary,
+}
+
+impl ScriptCatalog for InstalledScripts {
+    fn contains(&self, id: &ScriptIdentity) -> bool {
+        if id.is_builtin() {
+            self.builtin.resolve(id.as_str()).is_ok()
+        } else {
+            !id.is_file() && self.library.resolve(id.as_str()).is_ok()
+        }
+    }
+}
+
 /// Export and import over the app's stores and vault. Cheap to clone: background work takes a
 /// clone with it.
 #[derive(Clone, Default)]
@@ -426,6 +452,26 @@ impl ImportExport {
         })
     }
 
+    /// The scripts installed here: the user library and the built-in scripts.
+    fn script_catalog(&self) -> Result<InstalledScripts, ImportError> {
+        Ok(InstalledScripts {
+            library: self.library()?,
+            builtin: BuiltinLibrary::installed(&crate::automation::python::current_exe_dir()),
+        })
+    }
+
+    /// The script settings file of the config folder; `None` without one or when `wanted` is off.
+    fn script_folder<'a>(
+        &self,
+        catalog: &'a InstalledScripts,
+        wanted: bool,
+    ) -> Option<ScriptConfigFolder<'a>> {
+        self.config_dir
+            .as_deref()
+            .filter(|_| wanted)
+            .map(|dir| ScriptConfigFolder::new(dir, catalog))
+    }
+
     fn library(&self) -> Result<ScriptLibrary, ImportError> {
         Ok(match &self.library_root {
             Some(root) => ScriptLibrary::new(root.clone()),
@@ -465,9 +511,16 @@ impl ImportExport {
             .selection(Selection::everything(&stores)?, plan.credentials_available);
         // Without a settings folder there are no settings to read.
         selection.settings &= folder.is_some();
+        let catalog = self.script_catalog()?;
+        let scripts =
+            self.script_folder(&catalog, plan.categories.contains(Category::ScriptSettings));
         let exporter = Exporter::new(&stores);
         let exporter = match &folder {
             Some(folder) => exporter.with_settings(folder),
+            None => exporter,
+        };
+        let exporter = match &scripts {
+            Some(scripts) => exporter.with_script_settings(scripts),
             None => exporter,
         };
         if !selection.include_credentials {
@@ -615,6 +668,8 @@ impl ImportExport {
         let stores = self.stores().map_err(ImportFailure::Check)?;
         let hooks = ImportHooks::new(self.library().map_err(ImportFailure::Check)?);
         let settings = self.settings_folder();
+        let catalog = self.script_catalog().map_err(ImportFailure::Check)?;
+        let scripts = self.script_folder(&catalog, true);
         let local_shells = self.local_shells_allowed();
         let Loaded { bundle, host_keys } = loaded;
         let mut vault = self.lock_vault();
@@ -625,6 +680,7 @@ impl ImportExport {
                 &hooks,
                 vault.as_deref_mut(),
                 settings.as_ref(),
+                scripts.as_ref(),
                 local_shells,
             );
             let preview = ImportPreview::new(bundle, &target).map_err(ImportFailure::Check)?;
@@ -644,7 +700,14 @@ impl ImportExport {
         let cleared = rest.without_credential_refs(&left_out);
         let preview = ImportPreview::new(
             rest,
-            &Self::target(&stores, &hooks, None, settings.as_ref(), local_shells),
+            &Self::target(
+                &stores,
+                &hooks,
+                None,
+                settings.as_ref(),
+                scripts.as_ref(),
+                local_shells,
+            ),
         )
         .map_err(ImportFailure::Check)?;
         Ok(Prepared {
@@ -664,6 +727,8 @@ impl ImportExport {
         let stores = self.stores().map_err(ImportFailure::Apply)?;
         let hooks = ImportHooks::new(self.library().map_err(ImportFailure::Apply)?);
         let settings = self.settings_folder();
+        let catalog = self.script_catalog().map_err(ImportFailure::Apply)?;
+        let scripts = self.script_folder(&catalog, true);
         let local_shells = self.local_shells_allowed();
         let mut vault = self.lock_vault();
         let mut target = Self::target(
@@ -671,6 +736,7 @@ impl ImportExport {
             &hooks,
             vault.as_deref_mut(),
             settings.as_ref(),
+            scripts.as_ref(),
             local_shells,
         );
         let report = job
@@ -720,11 +786,15 @@ impl ImportExport {
         hooks: &'a ImportHooks,
         vault: Option<&'a mut Vault>,
         settings: Option<&'a SettingsFolder>,
+        scripts: Option<&'a ScriptConfigFolder<'a>>,
         local_shells: bool,
     ) -> ImportTarget<'a> {
         let mut target = ImportTarget::new(stores, hooks).with_local_shells_allowed(local_shells);
         if let Some(vault) = vault {
             target = target.with_vault(vault);
+        }
+        if let Some(scripts) = scripts {
+            target = target.with_script_settings(scripts);
         }
         match settings {
             Some(settings) => target.with_settings(settings),
@@ -902,6 +972,16 @@ impl Prepared {
     /// The settings that differ from the ones here, each marked when an administrator manages it.
     pub fn settings_changes(&self) -> &[SettingChange] {
         self.preview.settings_changes()
+    }
+
+    /// Whether the source holds script settings, which the user may apply here with the settings.
+    pub fn has_script_settings(&self) -> bool {
+        self.preview.has_script_settings()
+    }
+
+    /// Each script the source holds choices for and what an import does with it.
+    pub fn script_changes(&self) -> &[ScriptChange] {
+        self.preview.script_changes()
     }
 
     /// The credentials waiting for an unlocked vault.

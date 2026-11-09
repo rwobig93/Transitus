@@ -12,7 +12,8 @@ use transitus_core::model::{
 };
 use transitus_core::storage::{StoredEntity, TypedStore};
 use transitus_import::{
-    ImportBundle, Importer, ItemKind, NativeImporter, Passphrase, ProfileRef, Selection, SettingKey,
+    ImportBundle, Importer, ItemKind, NativeImporter, Passphrase, PortableScripts, ProfileRef,
+    Selection, SettingKey,
 };
 use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
 
@@ -280,6 +281,14 @@ fn counts(bundle: &ImportBundle) -> Vec<(ItemKind, usize)> {
             ItemKind::Settings,
             entities.settings.iter().count() * SettingKey::ALL.len(),
         ),
+        (
+            ItemKind::ScriptSettings,
+            entities
+                .script_settings
+                .iter()
+                .flat_map(PortableScripts::names)
+                .count(),
+        ),
         (ItemKind::Credential, bundle.credentials.len()),
     ]
 }
@@ -417,6 +426,7 @@ fn unticking_categories_leaves_them_out_of_the_file_and_the_counts_match_the_pre
             (ItemKind::BroadcastGroup, 0),
             (ItemKind::BarAssignments, 0),
             (ItemKind::Settings, 0),
+            (ItemKind::ScriptSettings, 0),
             (ItemKind::Credential, 0),
         ]
     );
@@ -886,9 +896,9 @@ fn the_export_mode_draws_its_controls_for_every_vault_state() {
                 .any(|(id, _)| *id == named(export_view::FIRST_ID)),
             "{vault:?}: {focusables:?}"
         );
-        // Two mode tabs, ten checkboxes, two passphrase fields, Show, Close and Export, plus
+        // Two mode tabs, eleven checkboxes, two passphrase fields, Show, Close and Export, plus
         // the credentials box when the vault is unlocked or Unlock when it is locked.
-        let expected = if vault == VaultState::Missing { 17 } else { 18 };
+        let expected = if vault == VaultState::Missing { 18 } else { 19 };
         assert_eq!(focusables.len(), expected, "{vault:?}: {focusables:?}");
     }
 }

@@ -1,9 +1,12 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use transitus_core::model::ScriptIdentity;
+
 use crate::apply::ImportTarget;
 use crate::bundle::{ImportBundle, ItemRef};
 use crate::error::Result;
+use crate::scripts::ScriptChange;
 use crate::settings::{SettingChange, SettingKey};
 
 /// A source format Transitus can import. Every importer turns untrusted source bytes into an
@@ -131,6 +134,10 @@ pub struct ImportReport {
     pub settings_applied: Vec<SettingKey>,
     /// The settings that differ but an administrator manages, so they were left as they are.
     pub settings_locked: Vec<SettingKey>,
+    /// The scripts whose choices an import changed.
+    pub scripts_applied: Vec<ScriptIdentity>,
+    /// Scripts the source holds choices for that are not installed here, so they were skipped.
+    pub scripts_missing: Vec<ScriptIdentity>,
 }
 
 /// A dry run: the bundle checked against the target, listing what would be added, skipped
@@ -140,6 +147,7 @@ pub struct ImportPreview {
     pub(crate) bundle: ImportBundle,
     items: Vec<PreviewItem>,
     settings: Vec<SettingChange>,
+    scripts: Vec<ScriptChange>,
     pub(crate) make_defaults: bool,
     pub(crate) apply_settings: bool,
 }
@@ -148,11 +156,12 @@ impl ImportPreview {
     /// Validates the bundle (structure, script hooks, vault availability for credentials)
     /// and classifies every item against `target`.
     pub fn new(bundle: ImportBundle, target: &ImportTarget<'_>) -> Result<Self> {
-        let (items, settings) = target.classify(&bundle)?;
+        let (items, settings, scripts) = target.classify(&bundle)?;
         Ok(Self {
             bundle,
             items,
             settings,
+            scripts,
             make_defaults: false,
             apply_settings: false,
         })
@@ -201,6 +210,18 @@ impl ImportPreview {
     /// Whether the source holds settings at all.
     pub fn has_settings(&self) -> bool {
         self.bundle.entities.settings.is_some()
+    }
+
+    /// Every script the source holds choices for and what an import does with it; empty when
+    /// the source has none.
+    pub fn script_changes(&self) -> &[ScriptChange] {
+        &self.scripts
+    }
+
+    /// Whether the source holds script settings at all. [`Self::apply_imported_settings`]
+    /// covers them too: they change only on that opt-in.
+    pub fn has_script_settings(&self) -> bool {
+        self.bundle.entities.script_settings.is_some()
     }
 
     /// Whether [`Self::apply`] changes the settings listed by [`Self::settings_changes`], except

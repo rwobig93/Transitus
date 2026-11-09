@@ -433,6 +433,15 @@ fn done_view(outcome: &ImportOutcome) -> Element<'_, Message> {
             card = card.push(text(strings::import_settings_line(label, &names)));
         }
     }
+    for (label, ids) in [
+        (strings::IMPORT_SCRIPTS_APPLIED, &report.scripts_applied),
+        (strings::IMPORT_SCRIPTS_MISSING, &report.scripts_missing),
+    ] {
+        if !ids.is_empty() {
+            let names: Vec<&str> = ids.iter().map(|id| id.as_str()).collect();
+            card = card.push(text(strings::import_settings_line(label, &names)));
+        }
+    }
     if let Some(host_keys) = &outcome.host_keys {
         card = card.push(text(strings::import_host_keys_result(host_keys)));
     }

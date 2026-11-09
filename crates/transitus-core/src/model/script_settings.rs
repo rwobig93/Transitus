@@ -151,7 +151,8 @@ impl ScriptEntry {
         self.parameters.retain(|param| !param.is_empty());
     }
 
-    fn check(&self) -> Result<(), String> {
+    /// Checks the limits a saved entry keeps: parameter count, names and default values.
+    pub fn check(&self) -> Result<(), String> {
         if self.parameters.len() > ScriptSettings::MAX_PARAMS_PER_SCRIPT {
             return Err(format!(
                 "it has more than {} parameters",
@@ -449,6 +450,11 @@ impl LoadedSettings {
     /// Why the file is ignored, when it is invalid.
     pub fn problem(&self) -> Option<&str> {
         self.entries.as_ref().err().map(String::as_str)
+    }
+
+    /// Every script with choices, or why the file is ignored.
+    pub fn entries(&self) -> Result<&BTreeMap<ScriptIdentity, ScriptEntry>, &str> {
+        self.entries.as_ref().map_err(String::as_str)
     }
 
     /// The triggers of `identity`; none when there are none or the file is invalid.

@@ -500,12 +500,18 @@ impl Review {
                     change.locked,
                 ))
             })
+            .chain(
+                prepared
+                    .script_changes()
+                    .iter()
+                    .map(|change| clean(&strings::import_script_change(change))),
+            )
             .collect();
         Self {
             has_defaults: prepared.has_default_profiles(),
             make_defaults: false,
             settings,
-            has_settings: prepared.has_settings(),
+            has_settings: prepared.has_settings() || prepared.has_script_settings(),
             apply_settings: false,
             prepared,
             choices: HashMap::new(),

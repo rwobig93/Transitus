@@ -21,6 +21,7 @@ use uuid::Uuid;
 use crate::error::{ImportError, Result};
 use crate::importer::UnmappedField;
 use crate::protocol::{ProfileLinks, clear_forward_credentials, protocol_kinds};
+use crate::scripts::PortableScripts;
 use crate::settings::PortableSettings;
 use crate::stores::Stores;
 
@@ -45,6 +46,8 @@ pub enum ItemKind {
     BarAssignments,
     /// The portable user settings; one item, no id of its own.
     Settings,
+    /// The per-script choices and triggers; one item, no id of its own.
+    ScriptSettings,
     Credential,
 }
 
@@ -62,6 +65,7 @@ impl fmt::Display for ItemKind {
             Self::BroadcastGroup => "broadcast group",
             Self::BarAssignments => "button bar assignments",
             Self::Settings => "settings",
+            Self::ScriptSettings => "script settings",
             Self::Credential => "credential",
         })
     }
@@ -70,7 +74,10 @@ impl fmt::Display for ItemKind {
 impl ItemKind {
     /// Whether the kind is one item without an id of its own (see [`ItemRef::singleton`]).
     pub fn is_singleton(self) -> bool {
-        matches!(self, Self::BarAssignments | Self::Settings)
+        matches!(
+            self,
+            Self::BarAssignments | Self::Settings | Self::ScriptSettings
+        )
     }
 }
 
@@ -143,6 +150,10 @@ pub struct Entities {
     /// Applied only when the user asks ([`crate::ImportPreview::apply_imported_settings`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<PortableSettings>,
+    /// Script choices and triggers; written only when present, so a bundle without them is byte
+    /// for byte what older builds write. A build without this key refuses a bundle that has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_settings: Option<PortableScripts>,
 }
 
 /// Everything one import brings in, produced by an [`crate::Importer`] or an export without
@@ -191,6 +202,9 @@ impl ImportBundle {
         }
         if let Some(settings) = &self.entities.settings {
             settings.validate()?;
+        }
+        if let Some(scripts) = &self.entities.script_settings {
+            scripts.validate()?;
         }
         if self.credentials.len() > MAX_ITEMS_PER_KIND {
             return Err(ImportError::TooMany(ItemKind::Credential));

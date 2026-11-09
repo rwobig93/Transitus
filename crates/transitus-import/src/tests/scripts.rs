@@ -1,0 +1,310 @@
+//! Export and import of the script choices and triggers.
+
+use transitus_core::model::{
+    AskSetting, DefaultValue, ScriptEntry, ScriptIdentity, ScriptResultWindow, ScriptSecretName,
+    ScriptSettings, ScriptTriggers, TriggerKind, TriggerSpec,
+};
+
+use super::*;
+use crate::scripts::{ScriptCatalog, ScriptConfigFolder, ScriptState};
+
+const SECRET_NAME: &str = "netbox-token";
+const LIBRARY: &str = "network/backup.lua";
+const BUILTIN: &str = "builtin:sysadmin/audit.py";
+const GONE: &str = "network/gone.lua";
+
+struct Installed(&'static [&'static str]);
+
+impl ScriptCatalog for Installed {
+    fn contains(&self, id: &ScriptIdentity) -> bool {
+        self.0.contains(&id.as_str())
+    }
+}
+
+fn id(text: &str) -> ScriptIdentity {
+    ScriptIdentity::parse(text).expect("identity")
+}
+
+fn triggers() -> ScriptTriggers {
+    ScriptTriggers::new(vec![
+        TriggerSpec::new(TriggerKind::AppStart),
+        TriggerSpec {
+            enabled: false,
+            ..TriggerSpec::new(TriggerKind::Every { minutes: 30 })
+        },
+    ])
+}
+
+impl Install {
+    fn scripts(&self) -> ScriptSettings {
+        ScriptSettings::in_config_dir(&self.config())
+    }
+
+    fn choose(&self, script: &str, change: impl FnOnce(&mut ScriptEntry)) {
+        self.scripts().update(&id(script), change).expect("update");
+    }
+
+    fn entry(&self, script: &str) -> ScriptEntry {
+        self.scripts().load().for_script(&id(script))
+    }
+
+    /// Choices for three library scripts, one of them with a secret binding, and one outside
+    /// the library.
+    fn choose_everything(&self) {
+        self.choose(LIBRARY, |entry| {
+            entry.ask = Some(AskSetting::Always);
+            entry.result_window = Some(ScriptResultWindow::Never);
+            entry.parameter_mut("folder").default = Some(DefaultValue::Text("/srv".into()));
+            entry.parameter_mut("limit").default = Some(DefaultValue::Integer(7));
+            entry.parameter_mut("token").secret =
+                Some(ScriptSecretName::parse(SECRET_NAME).expect("secret"));
+            entry.triggers = triggers();
+        });
+        self.choose(BUILTIN, |entry| entry.ask = Some(AskSetting::Never));
+        self.choose(GONE, |entry| entry.ask = Some(AskSetting::Always));
+        self.choose("file:/home/me/tool.py", |entry| {
+            entry.ask = Some(AskSetting::Always)
+        });
+    }
+
+    fn export_scripts(&self, catalog: &dyn ScriptCatalog) -> Vec<u8> {
+        let folder = ScriptConfigFolder::new(&self.config(), catalog);
+        Exporter::new(&self.stores)
+            .with_script_settings(&folder)
+            .with_kdf(FAST)
+            .export(&Selection::default(), &passphrase(PASSPHRASE))
+            .expect("export")
+    }
+
+    fn import_scripts(
+        &mut self,
+        bytes: &[u8],
+        catalog: &dyn ScriptCatalog,
+        apply: bool,
+    ) -> Result<Outcome> {
+        let folder = ScriptConfigFolder::new(&self.config(), catalog);
+        let bundle = NativeImporter::new(passphrase(PASSPHRASE)).parse(bytes)?;
+        let mut target =
+            ImportTarget::new(&self.stores, &NoScriptEngine).with_script_settings(&folder);
+        let mut preview = ImportPreview::new(bundle, &target)?;
+        preview.apply_imported_settings(apply);
+        let seen = Outcome {
+            has_scripts: preview.has_script_settings(),
+            changes: preview.script_changes().to_vec(),
+            items: preview.items().to_vec(),
+            report: ImportReport::default(),
+        };
+        let report = preview.apply(&Resolutions::all(ConflictResolution::Skip), &mut target)?;
+        Ok(Outcome { report, ..seen })
+    }
+}
+
+struct Outcome {
+    has_scripts: bool,
+    changes: Vec<crate::ScriptChange>,
+    items: Vec<PreviewItem>,
+    report: ImportReport,
+}
+
+const ALL: Installed = Installed(&[LIBRARY, BUILTIN, GONE]);
+const WITHOUT_GONE: Installed = Installed(&[LIBRARY, BUILTIN]);
+
+#[test]
+fn script_choices_and_triggers_round_trip() {
+    let source = Install::new();
+    source.choose_everything();
+    let file = source.export_scripts(&ALL);
+
+    let mut target = Install::new();
+    let Outcome {
+        changes, report, ..
+    } = target
+        .import_scripts(&file, &WITHOUT_GONE, true)
+        .expect("import");
+
+    let kept = target.entry(LIBRARY);
+    assert_eq!(kept.ask, Some(AskSetting::Always));
+    assert_eq!(kept.result_window, Some(ScriptResultWindow::Never));
+    assert_eq!(
+        kept.parameter("folder").and_then(|p| p.default.clone()),
+        Some(DefaultValue::Text("/srv".into()))
+    );
+    assert_eq!(
+        kept.parameter("limit").and_then(|p| p.default.clone()),
+        Some(DefaultValue::Integer(7))
+    );
+    assert_eq!(kept.triggers, triggers());
+    assert_eq!(target.entry(BUILTIN).ask, Some(AskSetting::Never));
+
+    assert_eq!(report.scripts_applied, [id(BUILTIN), id(LIBRARY)]);
+    assert_eq!(report.scripts_missing, [id(GONE)]);
+    assert_eq!(
+        changes
+            .iter()
+            .filter(|change| change.state == ScriptState::Missing)
+            .count(),
+        1
+    );
+    assert!(
+        target.entry(GONE).is_empty(),
+        "a missing script is not written"
+    );
+    assert!(
+        target.entry("file:/home/me/tool.py").is_empty(),
+        "a script outside the library is not exported"
+    );
+}
+
+#[test]
+fn no_secret_binding_is_exported_or_imported() {
+    let source = Install::new();
+    source.choose_everything();
+    let folder = ScriptConfigFolder::new(&source.config(), &ALL);
+    let bundle = Exporter::new(&source.stores)
+        .with_script_settings(&folder)
+        .bundle(&Selection::default())
+        .expect("bundle");
+    let json = serde_json::to_string(&bundle.entities).expect("json");
+    assert!(json.contains("/srv"), "the defaults are exported: {json}");
+    assert!(!json.contains(SECRET_NAME), "{json}");
+    assert!(!json.contains("secret"), "{json}");
+
+    let mut target = Install::new();
+    target.choose(LIBRARY, |entry| {
+        entry.parameter_mut("token").secret =
+            Some(ScriptSecretName::parse("local-token").expect("secret"));
+    });
+    let file = source.export_scripts(&ALL);
+    target
+        .import_scripts(&file, &WITHOUT_GONE, true)
+        .expect("import");
+    let entry = target.entry(LIBRARY);
+    assert_eq!(
+        entry.parameter("token").and_then(|p| p.secret.clone()),
+        Some(ScriptSecretName::parse("local-token").expect("secret")),
+        "a binding made here stays"
+    );
+    assert_eq!(entry.ask, Some(AskSetting::Always));
+}
+
+#[test]
+fn the_choices_apply_only_when_asked() {
+    let source = Install::new();
+    source.choose_everything();
+    let file = source.export_scripts(&ALL);
+
+    let mut target = Install::new();
+    let Outcome {
+        has_scripts,
+        report,
+        ..
+    } = target
+        .import_scripts(&file, &WITHOUT_GONE, false)
+        .expect("import");
+    assert!(has_scripts);
+    assert!(report.scripts_applied.is_empty());
+    assert!(target.entry(LIBRARY).is_empty());
+    assert!(
+        report
+            .skipped
+            .contains(&ItemRef::singleton(ItemKind::ScriptSettings))
+    );
+}
+
+#[test]
+fn choices_already_here_are_identical() {
+    let source = Install::new();
+    source.choose_everything();
+    let file = source.export_scripts(&ALL);
+
+    let mut target = Install::new();
+    target
+        .import_scripts(&file, &ALL, true)
+        .expect("first import");
+    let Outcome { items, report, .. } = target
+        .import_scripts(&file, &ALL, true)
+        .expect("second import");
+    let item = items
+        .iter()
+        .find(|item| item.item.kind == ItemKind::ScriptSettings)
+        .expect("item");
+    assert_eq!(item.status, ItemStatus::Identical);
+    assert!(report.scripts_applied.is_empty());
+}
+
+#[test]
+fn an_export_from_before_script_settings_still_imports() {
+    let mut source = Install::new();
+    source.save(&ssh_session("a", None));
+    source.choose_everything();
+    // No script access attached: the file is what builds without this category write.
+    let file = source.export(&Selection::everything(&source.stores).expect("everything"));
+
+    let bundle = NativeImporter::new(passphrase(PASSPHRASE))
+        .parse(&file)
+        .expect("parse");
+    let json = serde_json::to_string(&bundle.entities).expect("json");
+    assert!(!json.contains("script_settings"), "{json}");
+    assert!(bundle.entities.script_settings.is_none());
+
+    let Outcome {
+        has_scripts,
+        report,
+        ..
+    } = source
+        .import_scripts(&file, &ALL, true)
+        .expect("import with script access");
+    assert!(!has_scripts);
+    assert!(
+        !report
+            .added
+            .contains(&ItemRef::singleton(ItemKind::ScriptSettings))
+    );
+}
+
+#[test]
+fn triggers_that_do_not_read_are_dropped_and_ones_over_the_limit_are_left_out() {
+    let ok = r#"{"kind":"app_start"}"#;
+    let bad = r#"{"kind":"someday"}"#;
+    let read = |triggers: String| -> PortableScripts {
+        serde_json::from_str(&format!(
+            r#"{{"scripts":[{{"id":"{LIBRARY}","ask":"always","triggers":[{triggers}]}}]}}"#
+        ))
+        .expect("scripts")
+    };
+
+    let scripts = read(format!("{ok},{bad}"));
+    assert_eq!(scripts.scripts[0].triggers.specs().len(), 1);
+
+    let many = vec![r#"{"kind":"every","minutes":10}"#; ScriptTriggers::MAX + 1].join(",");
+    let scripts = read(many);
+    let target = Install::new();
+    target.choose(LIBRARY, |entry| entry.triggers = triggers());
+    let folder = ScriptConfigFolder::new(&target.config(), &WITHOUT_GONE);
+    let changes = scripts.changes(&folder).expect("changes");
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].triggers_dropped);
+
+    let mut written = Vec::new();
+    scripts.apply(&folder, &mut written).expect("apply");
+    let entry = target.entry(LIBRARY);
+    assert_eq!(entry.ask, Some(AskSetting::Always));
+    assert_eq!(entry.triggers, triggers(), "the triggers here stay");
+}
+
+#[test]
+fn an_unreadable_settings_file_is_not_overwritten() {
+    let source = Install::new();
+    source.choose_everything();
+    let file = source.export_scripts(&ALL);
+
+    let mut target = Install::new();
+    std::fs::create_dir_all(target.config()).expect("config");
+    let path = target.config().join(ScriptSettings::FILE_NAME);
+    std::fs::write(&path, "version = 1\n[[script]]\nbogus").expect("write");
+    assert!(target.import_scripts(&file, &ALL, true).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("read"),
+        "version = 1\n[[script]]\nbogus"
+    );
+}

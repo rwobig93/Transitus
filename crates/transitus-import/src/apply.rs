@@ -9,7 +9,8 @@ use std::collections::HashSet;
 use subtle::{Choice, ConstantTimeEq};
 use transitus_core::button_bar::{BarAssignments, ButtonAction, ScriptHooks};
 use transitus_core::model::{
-    CredentialRef, ProfileProtocol, ProtocolConfig, ProtocolProfileId, SessionId,
+    CredentialRef, ProfileProtocol, ProtocolConfig, ProtocolProfileId, ScriptEntry, ScriptIdentity,
+    SessionId,
 };
 use transitus_core::storage::{LoadError, Loaded};
 use transitus_vault::{EntryKind, Vault, VaultEntry, VaultError};
@@ -24,6 +25,7 @@ use crate::importer::{
     ConflictResolution, ImportPreview, ImportReport, ItemNote, ItemStatus, PreviewItem, Renamed,
     Resolutions,
 };
+use crate::scripts::{ScriptChange, ScriptConfigAccess, ScriptState};
 use crate::settings::{
     PortableSettings, SettingChange, SettingKey, SettingsAccess, SettingsApplied,
 };
@@ -37,6 +39,7 @@ pub struct ImportTarget<'a> {
     vault: Option<&'a mut Vault>,
     hooks: &'a dyn ScriptHooks,
     settings: Option<&'a dyn SettingsAccess>,
+    scripts: Option<&'a dyn ScriptConfigAccess>,
     /// Whether local shell sessions open here; when not, the preview notes each one.
     local_shells_allowed: bool,
 }
@@ -48,6 +51,7 @@ impl<'a> ImportTarget<'a> {
             vault: None,
             hooks,
             settings: None,
+            scripts: None,
             local_shells_allowed: true,
         }
     }
@@ -66,6 +70,15 @@ impl<'a> ImportTarget<'a> {
         self
     }
 
+    /// Where imported script settings are matched against the installed scripts and written.
+    /// Without it a bundle that holds script settings leaves them out: the item is listed as
+    /// skipped.
+    #[must_use]
+    pub fn with_script_settings(mut self, scripts: &'a dyn ScriptConfigAccess) -> Self {
+        self.scripts = Some(scripts);
+        self
+    }
+
     /// Whether local shell sessions open on this computer (they do unless set). Local shell
     /// sessions are imported either way; when they do not open, the preview notes each one.
     #[must_use]
@@ -79,7 +92,7 @@ impl<'a> ImportTarget<'a> {
     pub(crate) fn classify(
         &self,
         bundle: &ImportBundle,
-    ) -> Result<(Vec<PreviewItem>, Vec<SettingChange>)> {
+    ) -> Result<(Vec<PreviewItem>, Vec<SettingChange>, Vec<ScriptChange>)> {
         bundle.validate()?;
         // Same rule as the bar import: a hook nobody registered fails the import rather
         // than becoming a button that does nothing.
@@ -164,7 +177,30 @@ impl<'a> ImportTarget<'a> {
                 note: None,
             });
         }
-        Ok((items, changes))
+        let mut scripts = Vec::new();
+        if let Some(incoming) = &bundle.entities.script_settings {
+            let status = match self.scripts {
+                Some(access) => {
+                    scripts = incoming.changes(access)?;
+                    if scripts
+                        .iter()
+                        .any(|change| change.state == ScriptState::Changed)
+                    {
+                        ItemStatus::New
+                    } else {
+                        ItemStatus::Identical
+                    }
+                }
+                None => ItemStatus::Identical,
+            };
+            items.push(PreviewItem {
+                item: ItemRef::singleton(ItemKind::ScriptSettings),
+                name: ItemKind::ScriptSettings.to_string(),
+                status,
+                note: None,
+            });
+        }
+        Ok((items, changes, scripts))
     }
 }
 
@@ -267,7 +303,7 @@ impl ImportPreview {
         let mut bundle = self.bundle;
         let make_defaults = self.make_defaults;
         let apply_settings = self.apply_settings;
-        let (items, _) = target.classify(&bundle)?;
+        let (items, _, script_changes) = target.classify(&bundle)?;
         let mut report = ImportReport {
             unmapped: std::mem::take(&mut bundle.unmapped),
             ..ImportReport::default()
@@ -277,7 +313,10 @@ impl ImportPreview {
         for preview in &items {
             let item = preview.item;
             match preview.status {
-                ItemStatus::New if item.kind == ItemKind::Settings && !apply_settings => {
+                ItemStatus::New
+                    if matches!(item.kind, ItemKind::Settings | ItemKind::ScriptSettings)
+                        && !apply_settings =>
+                {
                     report.skipped.push(item);
                 }
                 ItemStatus::New => {
@@ -322,6 +361,19 @@ impl ImportPreview {
                     report.settings_applied = applied.applied;
                     report.settings_locked = applied.locked;
                 }
+                report.scripts_applied = journal
+                    .scripts
+                    .take()
+                    .into_iter()
+                    .flatten()
+                    .filter(|change| change.state == ScriptState::Changed)
+                    .map(|change| change.id)
+                    .collect();
+                report.scripts_missing = script_changes
+                    .into_iter()
+                    .filter(|change| change.state == ScriptState::Missing)
+                    .map(|change| change.id)
+                    .collect();
                 tracing::info!(
                     added = report.added.len(),
                     overwritten = report.overwritten.len(),
@@ -357,6 +409,11 @@ enum Undo {
         previous: PortableSettings,
         keys: Vec<SettingKey>,
     },
+    /// The choices of one script as they were.
+    Script {
+        id: ScriptIdentity,
+        previous: ScriptEntry,
+    },
 }
 
 /// Completed writes in order, each with its undo.
@@ -365,6 +422,8 @@ struct Journal {
     done: Vec<(ItemRef, Undo)>,
     /// What the settings write did, once it has run.
     settings: Option<SettingsApplied>,
+    /// What the script settings write found, once it has run.
+    scripts: Option<Vec<ScriptChange>>,
 }
 
 impl Journal {
@@ -416,7 +475,8 @@ impl Journal {
             };
             self.done.push((item, Undo::Default { protocol, previous }));
         }
-        self.write_settings(bundle, writes, target)
+        self.write_settings(bundle, writes, target)?;
+        self.write_scripts(bundle, writes, target)
     }
 
     /// Merges the imported bar assignments into the stored ones, under the store's lock.
@@ -486,6 +546,31 @@ impl Journal {
         Ok(())
     }
 
+    /// Applies the imported choices of the scripts that are installed here.
+    fn write_scripts(
+        &mut self,
+        bundle: &ImportBundle,
+        writes: &HashSet<ItemRef>,
+        target: &ImportTarget<'_>,
+    ) -> Result<()> {
+        let item = ItemRef::singleton(ItemKind::ScriptSettings);
+        let (Some(incoming), Some(access)) =
+            (bundle.entities.script_settings.as_ref(), target.scripts)
+        else {
+            return Ok(());
+        };
+        if !writes.contains(&item) {
+            return Ok(());
+        }
+        let mut written = Vec::new();
+        let result = incoming.apply(access, &mut written);
+        for (id, previous) in written {
+            self.done.push((item, Undo::Script { id, previous }));
+        }
+        self.scripts = Some(result?);
+        Ok(())
+    }
+
     /// Reverses every completed write, newest first, and reports what could not be undone.
     fn roll_back(self, cause: ImportError, target: &mut ImportTarget<'_>) -> ImportError {
         let mut remaining = Vec::new();
@@ -510,6 +595,10 @@ impl Journal {
                     .map_err(ImportError::from),
                 Undo::Settings { previous, keys } => match target.settings {
                     Some(access) => access.update(&mut |user| previous.write_keys(&keys, user)),
+                    None => Err(ImportError::SettingsUnavailable),
+                },
+                Undo::Script { id, previous } => match target.scripts {
+                    Some(access) => access.update(&id, &mut |entry| *entry = previous.clone()),
                     None => Err(ImportError::SettingsUnavailable),
                 },
             };

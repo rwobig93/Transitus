@@ -26,6 +26,7 @@ mod native;
 mod protocol;
 mod putty;
 mod remmina;
+mod scripts;
 mod securecrt;
 mod settings;
 mod ssh_config;
@@ -53,6 +54,10 @@ pub use putty::{
     PuttyHostKey, PuttyImport, PuttyImporter, PuttyRecords, PuttySource, RawSession, SessionName,
 };
 pub use remmina::{RemminaImporter, RemminaSecret};
+pub use scripts::{
+    PortableParameter, PortableScript, PortableScripts, ScriptCatalog, ScriptChange,
+    ScriptConfigAccess, ScriptConfigFolder, ScriptState,
+};
 pub use securecrt::SecureCrtImporter;
 pub use settings::{
     PortableSettings, SettingChange, SettingKey, SettingsAccess, SettingsApplied, SettingsFolder,

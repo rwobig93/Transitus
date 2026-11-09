@@ -407,6 +407,7 @@ pub const fn export_category(category: crate::import_export::service::Category) 
         Category::BroadcastGroups => "Broadcast groups",
         Category::BarAssignments => "Button bar assignments",
         Category::Settings => "Settings",
+        Category::ScriptSettings => "Script settings",
         Category::Credentials => "Credentials",
     }
 }
@@ -463,6 +464,21 @@ pub fn import_settings_line(label: &str, names: &[&str]) -> String {
     format!("{label}: {}", names.join(", "))
 }
 
+/// One script of an imported script settings section; a script that is not installed here keeps
+/// nothing, and triggers over the limits leave the ones here as they are.
+pub fn import_script_change(change: &transitus_import::ScriptChange) -> String {
+    use transitus_import::ScriptState;
+    let id = change.id.as_str();
+    match change.state {
+        ScriptState::Changed if change.triggers_dropped => {
+            format!("{id}: choices change; the file's triggers break the limits, so the triggers stay")
+        }
+        ScriptState::Changed => format!("{id}: choices change"),
+        ScriptState::Same => format!("{id}: same as here"),
+        ScriptState::Missing => format!("{id}: not installed here, skipped"),
+    }
+}
+
 const fn item_kind_plural(kind: transitus_import::ItemKind) -> &'static str {
     use transitus_import::ItemKind;
     match kind {
@@ -477,6 +493,7 @@ const fn item_kind_plural(kind: transitus_import::ItemKind) -> &'static str {
         ItemKind::BroadcastGroup => "Broadcast groups",
         ItemKind::BarAssignments => "Button bar assignments",
         ItemKind::Settings => "Settings",
+        ItemKind::ScriptSettings => "Script settings",
         ItemKind::Credential => "Credentials",
     }
 }
@@ -555,10 +572,12 @@ pub const IMPORT_DEFAULTS_OPTION: &str =
 pub const IMPORT_DEFAULTS_NOTE: &str = "The file names the profile that was the default of a protocol where it was exported. Left unticked, they are imported as ordinary profiles and the defaults here stay as they are";
 pub const IMPORT_SETTINGS: &str = "Settings";
 pub const IMPORT_SETTINGS_OPTION: &str = "Apply imported settings";
-pub const IMPORT_SETTINGS_NOTE: &str = "The file holds settings. Left unticked, the settings here stay as they are. Settings an administrator manages are never changed";
+pub const IMPORT_SETTINGS_NOTE: &str = "The file holds settings. Left unticked, the settings here stay as they are. Settings an administrator manages are never changed. Script settings apply to the scripts installed here; secret bindings are never part of a file";
 pub const IMPORT_SETTINGS_SAME: &str = "The settings in the file match the ones here";
 pub const IMPORT_SETTINGS_APPLIED: &str = "Settings changed";
 pub const IMPORT_SETTINGS_LOCKED: &str = "Settings left alone (managed by an administrator)";
+pub const IMPORT_SCRIPTS_APPLIED: &str = "Script settings changed";
+pub const IMPORT_SCRIPTS_MISSING: &str = "Script settings skipped (script not installed here)";
 pub const IMPORT_CREDENTIALS: &str = "Credentials";
 pub const IMPORT_CREDENTIALS_LOCKED: &str =
     "The vault is locked. Unlock it to check and import them, or import without them";
@@ -688,6 +707,7 @@ const fn item_kind_singular(kind: transitus_import::ItemKind) -> &'static str {
         ItemKind::BroadcastGroup => "Broadcast group",
         ItemKind::BarAssignments => "Button bar assignments",
         ItemKind::Settings => "Settings",
+        ItemKind::ScriptSettings => "Script settings",
         ItemKind::Credential => "Credential",
     }
 }

@@ -1846,3 +1846,4 @@ mod fuzz_seeds;
 mod local_shell;
 mod portable;
 mod protocol_profiles;
+mod scripts;

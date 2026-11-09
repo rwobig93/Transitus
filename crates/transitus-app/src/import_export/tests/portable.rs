@@ -199,6 +199,45 @@ fn settings_are_exported_when_ticked_without_the_local_ones_and_the_login_follow
 }
 
 #[test]
+fn script_settings_are_exported_when_ticked_and_never_carry_a_secret_binding() {
+    use transitus_core::model::{AskSetting, ScriptIdentity, ScriptSecretName, ScriptSettings};
+
+    let mut data = Data::new();
+    let config = config_dir(&data);
+    data.service.set_config_dir(&config);
+    let identity = ScriptIdentity::parse("network/backup.lua").expect("identity");
+    ScriptSettings::in_config_dir(&config)
+        .update(&identity, |entry| {
+            entry.ask = Some(AskSetting::Always);
+            entry.parameter_mut("token").secret =
+                Some(ScriptSecretName::parse("netbox-token").expect("secret"));
+        })
+        .expect("script settings");
+
+    let preview = data.preview(Categories::default(), false);
+    assert_eq!(
+        group_of(&preview, ItemKind::ScriptSettings).names,
+        ["network/backup.lua"]
+    );
+
+    let (_, path) = data.export(Categories::default(), false);
+    let bytes = std::fs::read(&path).expect("read");
+    let bundle = NativeImporter::new(passphrase())
+        .parse(&bytes)
+        .expect("parse");
+    let json = serde_json::to_string(&bundle.entities.script_settings).expect("json");
+    assert!(json.contains("always"), "{json}");
+    assert!(!json.contains("netbox-token"), "{json}");
+
+    let mut categories = Categories::default();
+    categories.set(Category::ScriptSettings, false);
+    assert_eq!(
+        data.preview(categories, false)
+            .count(ItemKind::ScriptSettings),
+        0
+    );
+}
+#[test]
 fn a_service_without_a_config_folder_leaves_the_settings_out() {
     let data = Data::new();
 

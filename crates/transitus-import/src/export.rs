@@ -15,6 +15,7 @@ use crate::bundle::{DefaultPointer, Entities, ImportBundle};
 use crate::error::{ImportError, Result};
 use crate::format::Passphrase;
 use crate::protocol::{ProfileLinks, ProfileRefs, protocol_kinds};
+use crate::scripts::{PortableScripts, ScriptConfigAccess};
 use crate::settings::{PortableSettings, SettingsAccess};
 use crate::stores::Stores;
 
@@ -119,6 +120,7 @@ pub struct Exporter<'a> {
     stores: &'a Stores,
     vault: Option<&'a Vault>,
     settings: Option<&'a dyn SettingsAccess>,
+    scripts: Option<&'a dyn ScriptConfigAccess>,
     pub(crate) kdf: KdfParams,
 }
 
@@ -128,6 +130,7 @@ impl<'a> Exporter<'a> {
             stores,
             vault: None,
             settings: None,
+            scripts: None,
             kdf: KdfParams::RECOMMENDED,
         }
     }
@@ -136,6 +139,14 @@ impl<'a> Exporter<'a> {
     #[must_use]
     pub fn with_settings(mut self, settings: &'a dyn SettingsAccess) -> Self {
         self.settings = Some(settings);
+        self
+    }
+
+    /// Where the script choices and triggers are read from. An export with this attached holds
+    /// them (secret bindings left out, see [`PortableScripts`]); without it, none.
+    #[must_use]
+    pub fn with_script_settings(mut self, scripts: &'a dyn ScriptConfigAccess) -> Self {
+        self.scripts = Some(scripts);
         self
     }
 
@@ -181,6 +192,11 @@ impl<'a> Exporter<'a> {
         entities.broadcast_groups = groups;
         entities.bar_assignments = self.assignments(selection, &sessions, &mut entities)?;
         entities.settings = self.settings(selection)?;
+        entities.script_settings = self
+            .scripts
+            .map(|access| access.current())
+            .transpose()?
+            .and_then(|entries| PortableScripts::of(&entries));
 
         let refs: Vec<ProfileRefs> = sessions
             .iter()

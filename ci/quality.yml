@@ -159,6 +159,19 @@ lint:linux:
     - bash scripts/xtask.sh fmt-check
     - bash scripts/xtask.sh lint
 
+# The fuzz/ workspace is outside `cargo xtask ci` and builds nothing else in the pipeline, yet it
+# compiles transitus-ssh/-rdp/-ftp sources by `#[path]`: an import added to one of those files
+# breaks only the scheduled fuzz job unless this check type-checks it on the merge request.
+# Stable is enough here; nightly and the sanitizer flags are only needed by `xtask fuzz`.
+lint:fuzz:
+  extends:
+    - .linux_job
+    - .mr_job
+  stage: lint
+  timeout: 15m
+  script:
+    - cargo check --manifest-path fuzz/Cargo.toml --locked --all-targets
+
 # The Windows runner runs one job at a time (lint, test, package in turn), so the Windows
 # timeouts follow the healthy durations alone.
 lint:windows:
@@ -169,6 +182,7 @@ lint:windows:
   # Healthy 271-322 s (pipelines 946-953).
   timeout: 15m
   script:
+    - .\scripts\ci\check-windows-toolchain.ps1
     - .\scripts\xtask.ps1 lint
 
 # --- test ------------------------------------------------------------------------------------

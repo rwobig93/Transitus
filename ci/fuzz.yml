@@ -18,6 +18,7 @@
 #               scp_parser, scp_ls (the SCP shell file system's `ls` reader), ftp_listing
 #               (transitus-ftp listing and reply readers)
 # A new target in fuzz/Cargo.toml must be added to the script below, or it is never scheduled.
+# Merge requests only type-check this workspace (`lint:fuzz` in ci/quality.yml); fuzzing runs here.
 # Local equivalent (on a Windows host use `scripts/fuzz-docker.sh run --target <name> ...`):
 #   bash scripts/xtask.sh fuzz --target vt_parser --target grid_ops ... --seconds 120
 #

@@ -152,6 +152,7 @@ fn locked(field: LockedSessionField) -> ApiError {
         LockedSessionField::RdpWebAuthn => "RDP WebAuthn redirection",
         LockedSessionField::RdpWebAuthnPrompt => "RDP WebAuthn request prompt",
         LockedSessionField::RdpAudioOutput => "RDP audio output",
+        LockedSessionField::RdpH264 => "RDP H.264 graphics",
         LockedSessionField::RdpGatewayHost => "RDP gateway host",
         LockedSessionField::RdpTlsOnly => "RDP without NLA",
         LockedSessionField::SshPortForwarding => "SSH port forwarding",
@@ -540,6 +541,26 @@ mod tests {
         assert_eq!(
             denied.message,
             "RDP audio output is locked by the administrator policy"
+        );
+    }
+
+    #[test]
+    fn locked_h264_refuses_turning_it_on_by_name() {
+        let policy = SessionPolicy::new(LockedFields {
+            rdp_h264: true,
+            ..LockedFields::default()
+        });
+        let stored = rdp(RdpChannelSettings::default(), None);
+        let drawing = RdpChannelSettings {
+            h264: true,
+            ..RdpChannelSettings::default()
+        };
+        let denied = policy
+            .check(&no_profiles(), Some(&stored), &rdp(drawing, None))
+            .expect_err("H.264 is locked");
+        assert_eq!(
+            denied.message,
+            "RDP H.264 graphics is locked by the administrator policy"
         );
     }
 

@@ -455,6 +455,7 @@ fn a_redirect_shows_where_the_session_went_until_it_connects_to_the_saved_server
             certificate: transitus_rdp::Fingerprint::of(b"certificate"),
             endpoint: endpoint.to_owned(),
             gateway_limits: None,
+            h264_unavailable: None,
         })
     };
     let summary = |rdp: &RdpSessions| rdp.status(tab).expect("status").0;

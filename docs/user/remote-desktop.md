@@ -73,6 +73,7 @@ A session inherits each of these from its [protocol profile](profiles.md#protoco
 | Security keys and Windows Hello (WebAuthn) | Off | Lets websites and apps in the remote session use this computer's security keys and Windows Hello. See [Security keys and Windows Hello](#security-keys-and-windows-hello) |
 | Ask me before each request | On | Shows an Allow prompt before each security key request reaches your key. Only used while the row above is on. An administrator can force it on |
 | Play remote audio | Off | Plays the remote computer's sound on this computer's default output device. Formats: PCM, ADPCM and G.711 (no Opus or AAC). An administrator can turn it off for every session |
+| Use H.264 graphics | Off | Lets the server draw through the graphics pipeline with H.264 video, smoother for video and moving content. Needs Cisco's OpenH264 library, which Transitus does not include: see [H.264 graphics](#h264-graphics). Without the library the session draws as before and the tab warns why. An administrator can turn it off for every session |
 | Remote action bar | On | The key buttons on an edge of the desktop, see [above](#send-ctrlaltdel-and-other-keys-windows-keeps) |
 | Remote action bar position | Left | Which edge of the desktop the bar sits on: Left, Top, Right or Bottom. Inherited from the RDP profile until you set it |
 | RD Gateway | None | Connect through an RD Gateway: **Custom** takes the gateway host, its port (443 by default), **Ask at connect**, a vault entry or the session's own credential as the gateway sign-in, when to use the gateway and its transport (HTTP, or RPC over HTTP for legacy gateways). The gateway and a jump host or proxy cannot be combined |
@@ -182,6 +183,17 @@ The connect dialog shows the gateway fields below the server's account when it n
 - **Administrator policy**: `rdp_gateway_required` refuses a session without a gateway and uses the gateway for every connection whatever **Use the gateway** says; `rdp_gateway_host_locked` keeps the gateway host and port as stored. See the [policy reference](../admin/policy-reference.md)
 - **No jump host or proxy**: the gateway is connected to directly. A session with a gateway and its own jump host or proxy, and every gateway session while an app-wide custom proxy is set or the [system proxy](settings.md#proxy) applies to the gateway's host, does not connect and says "An RD Gateway cannot be combined with a jump host or proxy". It never connects around them. When the gateway is reachable without the system proxy, add its host to `NO_PROXY` or the Windows proxy exceptions. With a use other than **Always**, the server's host must be reachable without the proxy too, because the direct attempt does not go through it
 
+### H.264 graphics
+
+With **Use H.264 graphics** on, a Windows server can send the desktop as H.264 video (the RDP graphics pipeline), which looks smoother for video and moving content. Transitus decodes it with Cisco's OpenH264 library, which you download from Cisco yourself so that Cisco's patent licence covers it:
+
+1. Download the file for your computer from Cisco: `https://ciscobinary.openh264.org/openh264-2.7.0-win64.dll.bz2` on Windows, `https://ciscobinary.openh264.org/libopenh264-2.7.0-linux64.8.so.bz2` on Linux (other platforms are listed on the [administrator page](../admin/rdp-h264.md#get-ciscos-library))
+2. Unpack it and keep its name (7-Zip on Windows, `bzip2 -d` on Linux)
+3. Put it in a folder named `openh264` in the [data folder](settings.md#where-files-live): `%LOCALAPPDATA%\Transitus\openh264\` on Windows, `~/.local/share/Transitus/openh264/` on Linux
+4. Turn on **Use H.264 graphics** in the session and connect
+
+Transitus checks the file against the SHA-256 Cisco publishes before loading it, at each connect; any other file or version is refused. When H.264 cannot be used the session still connects and draws with RemoteFX or bitmaps, and the tab shows a warning with the reason. An administrator may provide the library in another folder or turn H.264 off, see [RDP H.264 graphics](../admin/rdp-h264.md)
+
 ### Server redirection
 
 A server behind a Remote Desktop Connection Broker can answer the connection by sending you to the session host that holds your session, while connecting or later. Transitus follows up to 3 such redirects in a row, through the same jump host, proxy or RD Gateway, and the status bar shows **redirected to host:port** next to the server you saved. The session host's certificate is checked like any server's, and the certificate question names that host, so your password goes to it only after you trust it; the certificate the broker sends along is not trusted. After a lost connection the reconnect starts at the saved server again, which sends you back to your session
@@ -194,7 +206,7 @@ A server behind a Remote Desktop Connection Broker can answer the connection by 
 - Smart card and pluggable (PAA) sign-in to an RD Gateway are not supported
 - A consent message the gateway sends is accepted without being shown, and the gateway's idle timeout is left to the gateway
 - Kerberos during NLA needs a domain controller (KDC) that Transitus can reach directly; a KDC proxy (HTTPS) is not supported
-- The graphics pipeline extension (EGFX, H.264) is not offered; the server draws with RemoteFX or plain bitmaps
+- H.264 graphics use AVC420 only (no AVC444 full colour), and only with Cisco's OpenH264 2.7.0 library; with H.264 off the server draws with RemoteFX or plain bitmaps
 - Sound plays on the default output device only, in PCM, ADPCM or G.711; a server that offers only Opus or AAC plays nothing, and the remote microphone is not redirected
 - Smart card readers with a PIN pad cannot verify a PIN on the reader
 - Security keys on Linux are USB only: no NFC or Bluetooth keys, no keys that speak only the older U2F protocol, and no Windows Hello
@@ -266,6 +278,7 @@ For a server with several screens, **Split screens** shows one screen per window
 | No security key prompt appears in the remote session | The row is off in the session, an administrator turned it off, or the server does not allow WebAuthn redirection | Turn on **Security keys and Windows Hello (WebAuthn)** in the session, check the warnings pill, and ask the server administrator to allow redirection (the policy "Do not allow WebAuthn redirection" must not be enabled) |
 | Linux: the key is not detected | The key is not plugged in, or its `/dev/hidraw` node is not readable by you | Replug the key and check `ls -l /dev/hidraw*`; systemd 244 and later grants the signed-in user access |
 | Windows: the tab warns that this Windows version cannot answer a security key request | The server sends only a hash of the request and this Windows version cannot answer that kind | Update Windows, or use a server that sends the full request |
+| The tab warns that H.264 graphics are off for this connection | The OpenH264 library is missing, is not Cisco's 2.7.0 file for this computer, or did not load; the warning names which | Follow [H.264 graphics](#h264-graphics) and keep the file name Cisco gives it |
 | VNC says the server does not offer the security type | The session pins a type the server lacks | Set **Strongest available**, or the type the server offers |
 
 ## Next steps

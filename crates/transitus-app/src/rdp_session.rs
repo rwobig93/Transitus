@@ -88,8 +88,9 @@ use transitus_proto::attempts::Retrying;
 use transitus_proto::transport::{TransportError, TransportEvent, TransportState};
 use transitus_rdp::{
     BoxFuture, CertificateRole, CertificateTrust, ConnectAttempts, Connection, Credentials,
-    DesktopLayout, Dialer, FilePinStore, MultiMonitor, RdpConfig, RdpEvent, RdpSession,
-    RoutingCookie, SessionEnv, TrustDecision, TrustPrompter, UntrustedCertificate, sync_stream,
+    DesktopLayout, Dialer, FilePinStore, H264Library, MultiMonitor, RdpConfig, RdpEvent,
+    RdpSession, RoutingCookie, SessionEnv, TrustDecision, TrustPrompter, UntrustedCertificate,
+    sync_stream,
 };
 use transitus_ssh::jump::{ChainConnector, ProxyChain, SessionLookup};
 use transitus_vault::EntryKind;
@@ -713,6 +714,9 @@ pub struct RdpSessions {
     tracker: Option<LiveTracker>,
     /// The channels the admin policy allows, as of the latest connect.
     gate: RdpChannelGate,
+    /// The OpenH264 library the admin policy names, as of the latest connect; `None` looks in
+    /// the data folder.
+    h264_library: Option<PathBuf>,
     /// The proxy settings as of the latest connect, to read a saved session again on reconnect.
     proxy: ProxyMode,
     locked_proxy: bool,
@@ -757,6 +761,7 @@ impl Default for RdpSessions {
             monitor_source: crate::monitors::local_monitors,
             tracker: None,
             gate: RdpChannelGate::default(),
+            h264_library: None,
             proxy: ProxyMode::default(),
             locked_proxy: false,
             profiles: ProfileInputs::default(),
@@ -906,8 +911,18 @@ impl RdpSessions {
     fn remember_policy(&mut self, effective: &EffectiveSettings, locked: &LockedFields) {
         self.gate = effective.rdp_channels;
         self.sites.clone_from(&effective.rdp_webauthn_sites);
+        self.h264_library.clone_from(&effective.rdp_h264_library);
         self.proxy.clone_from(&effective.proxy);
         self.locked_proxy = locked.proxy;
+    }
+
+    /// Where a connect looks for Cisco's OpenH264 library: the administrator's path, else the
+    /// `openh264` folder of the data folder.
+    fn h264_library(&self) -> Option<H264Library> {
+        match &self.h264_library {
+            Some(path) => Some(H264Library::at(path.clone())),
+            None => self.data_dir.as_deref().and_then(H264Library::in_data_dir),
+        }
     }
 
     /// Connects a quick connect when it is RDP; `None` otherwise.
@@ -921,6 +936,7 @@ impl RdpSessions {
         }
         self.gate = effective.rdp_channels;
         self.sites.clone_from(&effective.rdp_webauthn_sites);
+        self.h264_library.clone_from(&effective.rdp_h264_library);
         self.proxy.clone_from(&effective.proxy);
         let target = self.quick_target(request, request.port_typed, &effective.proxy)?;
         Some(self.ask_account(target, None, false))
@@ -1387,6 +1403,7 @@ impl RdpSessions {
         let webauthn_backend = self.webauthn_backend;
         let sites = self.sites.clone();
         let webauthn_asks = self.webauthn_asks.clone();
+        let h264_library = self.h264_library();
         let Some(entry) = self.entries.get_mut(&tab) else {
             return Effects::none();
         };
@@ -1435,6 +1452,7 @@ impl RdpSessions {
                 }),
             },
         );
+        channels.offer_h264(&mut config.channels, h264_library);
         entry.channels = channels;
         entry.webauthn = WebAuthnStatus::default();
         entry.tightened.clear();
@@ -2020,6 +2038,7 @@ impl RdpSessions {
                 if let Some(limits) = info.gateway_limits {
                     entry.channels.limit(limits, entry.session.as_ref());
                 }
+                entry.channels.connected_h264(info.h264_unavailable);
                 // A reconnect after a lost link starts at the saved server again.
                 entry.redirected =
                     (info.endpoint != entry.target.endpoint()).then_some(info.endpoint);
@@ -2128,6 +2147,7 @@ impl RdpSessions {
     ) -> Effects {
         self.gate = effective.rdp_channels;
         self.sites.clone_from(&effective.rdp_webauthn_sites);
+        self.h264_library.clone_from(&effective.rdp_h264_library);
         match event {
             workspace::Event::RemoteDisplay { tab, event } => self.on_display(tab, event, windows),
             workspace::Event::TabClosed { tab, .. } => {
@@ -2593,6 +2613,9 @@ impl Entry {
         }
         if self.channels.webauthn_unsupported() {
             warnings.push(Cow::Borrowed(strings::RDP_WEBAUTHN_UNSUPPORTED_WARNING));
+        }
+        if let Some(reason) = self.channels.h264_unavailable() {
+            warnings.push(Cow::Owned(strings::rdp_h264_unavailable(reason)));
         }
         warnings.extend(
             self.webauthn

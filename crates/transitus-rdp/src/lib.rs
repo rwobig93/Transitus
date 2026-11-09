@@ -30,13 +30,16 @@
 //!   it opens its own connections, so no jump host or proxy in front of a gateway, and some
 //!   `assert!`s remain on gateway packets. KDC proxy (MS-KKDCP) is not used.
 //! - Codecs: RemoteFX, planar, interleaved RLE and uncompressed bitmaps through
-//!   `ironrdp-session`. EGFX (`ironrdp-egfx` 0.3) only decodes AVC420 (needs an H.264 decoder)
-//!   and uncompressed surfaces itself; not offered. Bulk compression is off: the connector cannot
-//!   decompress the Share Data PDUs of a Deactivate-Reactivate sequence.
+//!   `ironrdp-session`. The graphics pipeline (`ironrdp-egfx` 0.5, [`graphics`]) is offered only
+//!   when a session turns H.264 on and Cisco's OpenH264 library passes its pinned hash; it then
+//!   advertises AVC420 (capability sets 8.1 and 8), never AVC444, and `ironrdp-session`
+//!   composites its surfaces into the session image. Bulk compression is off: the connector
+//!   cannot decompress the Share Data PDUs of a Deactivate-Reactivate sequence.
 //! - Resize and desktop scale: `ironrdp-displaycontrol` monitor layouts ([`display`]);
 //!   multi-monitor layouts and what IronRDP lacks for them in [`multimonitor`].
 //! - Virtual channels ([`channels`]): clipboard text (`ironrdp-cliprdr`) and one shared
-//!   folder (`ironrdp-rdpdr`, our own confined backend), both off by default; no audio output.
+//!   folder (`ironrdp-rdpdr`, our own confined backend), both off by default; audio output
+//!   (`ironrdp-rdpsnd`), off by default.
 //!   One local smart card reader over RDPDR, off by default, replayed on local PC/SC.
 //!   WebAuthn requests (MS-RDPEWA) behind a request guard, a site filter and an Allow prompt.
 //!
@@ -58,6 +61,7 @@ mod credssp;
 pub mod display;
 pub mod error;
 pub mod gateway;
+pub mod graphics;
 pub mod input;
 mod kdc;
 pub mod multimonitor;
@@ -79,6 +83,7 @@ pub use gateway::{
     GatewayCredentials, GatewayDialer, GatewayEndpoint, GatewayEndpointError, GatewayLimits,
     ensure_process_provider,
 };
+pub use graphics::{H264Library, H264Unavailable};
 pub use multimonitor::MultiMonitor;
 pub use pins::{FilePinStore, Fingerprint, MemoryPinStore, PinStore};
 pub use reconnect::{Reconnector, Refreshed, RetryRefresh, RetryTarget};

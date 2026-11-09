@@ -112,7 +112,7 @@
     "unsafe-usage": {
       "disposition": "accept",
       "informational": true,
-      "reason": "reviewed FFI files (Win32, WebAuthn, CNG, SSPI, GSSAPI, rlimits, msiexec, the update relaunch and rollback prompt, the RDP shared folder's handle-relative NT calls, the Snap Layouts window subclass, the session lock and suspend message window, the Open with dialog, the local shell ConPTY, the watchdog debugger check) and one bench; every block carries a SAFETY comment, enforced by review. Informational: a new file is printed as a note, not a failure",
+      "reason": "reviewed FFI files (Win32, WebAuthn, CNG, SSPI, GSSAPI, rlimits, msiexec, the update relaunch and rollback prompt, the RDP shared folder's handle-relative NT calls, the RDP OpenH264 library load after its pinned-hash check and its version query, the Snap Layouts window subclass, the session lock and suspend message window, the Open with dialog, the local shell ConPTY, the watchdog debugger check) and one bench; every block carries a SAFETY comment, enforced by review. Informational: a new file is printed as a note, not a failure",
       "files": {
         "crates/transitus-app/src/console.rs": 6,
         "crates/transitus-app/src/keyboard_layout/windows.rs": 2,
@@ -125,6 +125,7 @@
         "crates/transitus-app/src/watchdog.rs": 1,
         "crates/transitus-local/src/windows.rs": 14,
         "crates/transitus-rdp/src/channels/drive/windows.rs": 7,
+        "crates/transitus-rdp/src/graphics/load.rs": 2,
         "crates/transitus-script/src/host/process_tree/windows.rs": 12,
         "crates/transitus-script/src/python/limits_unix.rs": 1,
         "crates/transitus-script/src/python/limits_windows.rs": 6,

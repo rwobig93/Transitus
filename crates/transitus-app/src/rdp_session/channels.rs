@@ -28,6 +28,10 @@
 //!   and no policy forces it.
 //! - **Audio output:** off by default; the server's sound plays on the default output device
 //!   (the admin policy wins). An RD Gateway does not turn it off.
+//! - **H.264 graphics ([`TabChannels::offer_h264`]):** off by default; the server may draw through
+//!   the graphics pipeline with H.264 when Cisco's OpenH264 library is found (the admin policy
+//!   wins and may name the library). Without it the session draws as before, with a standing
+//!   warning naming the reason.
 //!
 //! Directions that are off are refused again by `transitus_rdp` itself. Clipboard text is never
 //! logged.
@@ -42,7 +46,8 @@ use transitus_display::{
     ClipboardBridge, ClipboardContent, ClipboardError, KeyEvent, RemoteInputEvent, Scancode,
 };
 use transitus_rdp::{
-    ChannelConfig, DriveShare, GatewayLimits, RdpSession, SmartCardShare, WebAuthnRedirect,
+    ChannelConfig, DriveShare, GatewayLimits, H264Library, H264Unavailable, RdpSession,
+    SmartCardShare, WebAuthnRedirect,
 };
 
 use super::Message;
@@ -75,6 +80,10 @@ pub struct TabChannels {
     webauthn_unsupported: bool,
     /// The server's sound plays on this computer.
     audio_output: bool,
+    /// The server may draw with H.264.
+    h264: bool,
+    /// Why the connection draws without H.264 although the session asked for it.
+    h264_unavailable: Option<H264Unavailable>,
     /// What an RD Gateway turned off that the session would have shared.
     gateway_off: GatewayLimits,
     bridge: ClipboardBridge,
@@ -261,6 +270,7 @@ impl TabChannels {
             webauthn: allowed.webauthn,
             webauthn_prompt: allowed.webauthn_prompt,
             audio_output: allowed.audio_output,
+            h264: allowed.h264,
             ..Self::default()
         };
         let config = ChannelConfig {
@@ -269,8 +279,36 @@ impl TabChannels {
             smartcard,
             webauthn: None,
             audio_output: allowed.audio_output,
+            // The library is named by `offer_h264`.
+            h264: None,
         };
         (config, channels, notice)
+    }
+
+    /// Lets the server draw with H.264 through `library` when the session turned it on and the
+    /// policy allows it (as [`Self::plan`] decided). Without a library (no data folder and no
+    /// policy path, or a platform Cisco publishes none for) the session draws as before.
+    pub fn offer_h264(&mut self, config: &mut ChannelConfig, library: Option<H264Library>) {
+        if !self.h264 {
+            return;
+        }
+        match library {
+            Some(library) => config.h264 = Some(library),
+            None => {
+                self.h264 = false;
+                self.h264_unavailable = Some(H264Unavailable::UnsupportedPlatform);
+            }
+        }
+    }
+
+    /// The connection drew without H.264 for this reason, or with it (`None`).
+    pub fn connected_h264(&mut self, unavailable: Option<H264Unavailable>) {
+        self.h264_unavailable = unavailable;
+    }
+
+    /// Why the session asked for H.264 and draws without it (a standing warning).
+    pub fn h264_unavailable(&self) -> Option<&H264Unavailable> {
+        self.h264_unavailable.as_ref()
     }
 
     /// Registers WebAuthn redirection in `config` when the session has it on: the platform's
@@ -372,6 +410,7 @@ impl TabChannels {
             Tightened::RdpWebAuthn | Tightened::RdpWebAuthnSites => self.webauthn,
             Tightened::RdpWebAuthnPrompt => self.webauthn && !self.webauthn_prompt,
             Tightened::RdpAudioOutput => self.audio_output,
+            Tightened::RdpH264 => self.h264,
             _ => false,
         }
     }
@@ -663,6 +702,58 @@ mod tests {
             ClipboardSharing::Both,
             "only audio is off"
         );
+    }
+
+    /// H.264 reaches the connection only when the session turns it on and the policy allows
+    /// it; the library place comes from the caller, and none leaves the classic codecs.
+    #[test]
+    fn h264_follows_the_session_and_the_admin_lock_forces_it_off() {
+        let library = || Some(H264Library::at("/data/openh264/libopenh264.so"));
+        let (mut config, mut channels, _) =
+            TabChannels::plan(&RdpChannelSettings::default(), RdpChannelGate::default());
+        channels.offer_h264(&mut config, library());
+        assert_eq!(config.h264, None, "off by default");
+        assert!(!channels.uses(Tightened::RdpH264));
+
+        let drawing = RdpChannelSettings {
+            h264: true,
+            ..RdpChannelSettings::default()
+        };
+        let (mut config, mut channels, _) = TabChannels::plan(&drawing, RdpChannelGate::default());
+        assert_eq!(config.h264, None, "named by offer_h264 only");
+        channels.offer_h264(&mut config, library());
+        assert_eq!(config.h264, library());
+        assert!(channels.uses(Tightened::RdpH264));
+        assert_eq!(channels.h264_unavailable(), None);
+
+        let locked = RdpChannelGate {
+            h264: false,
+            ..RdpChannelGate::default()
+        };
+        let (mut config, mut channels, _) = TabChannels::plan(&drawing, locked);
+        channels.offer_h264(&mut config, library());
+        assert_eq!(config.h264, None, "the admin lock wins");
+        assert!(!channels.uses(Tightened::RdpH264));
+        assert_eq!(
+            config.clipboard,
+            ClipboardSharing::Both,
+            "only H.264 is off"
+        );
+
+        let (mut config, mut channels, _) = TabChannels::plan(&drawing, RdpChannelGate::default());
+        channels.offer_h264(&mut config, None);
+        assert_eq!(config.h264, None);
+        assert_eq!(
+            channels.h264_unavailable(),
+            Some(&H264Unavailable::UnsupportedPlatform)
+        );
+        channels.connected_h264(Some(H264Unavailable::Missing {
+            path: "/data/openh264/libopenh264.so".into(),
+        }));
+        assert!(matches!(
+            channels.h264_unavailable(),
+            Some(H264Unavailable::Missing { .. })
+        ));
     }
 
     #[test]

@@ -23,6 +23,7 @@ Start with [deployment.md](deployment.md) to install and apply a first policy, t
 | [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md) | `RdpSmartCardNlaFallback` (and how smart card sign-in to RDP works) |
 | [rdp-webauthn-redirection.md](rdp-webauthn-redirection.md) | `RdpWebAuthnRedirection`, `RdpWebAuthnPrompt`, `RdpWebAuthnAllowedSites` (and how security keys work in RDP sessions) |
 | [rdp-nla-policy.md](rdp-nla-policy.md) | `RdpAllowTlsOnly` (forbid RDP sessions without NLA) |
+| [rdp-h264.md](rdp-h264.md) | `RdpH264`, `RdpH264Library` (and how to get Cisco's OpenH264 library for RDP H.264 graphics) |
 | [ssh-forwarding-policy.md](ssh-forwarding-policy.md) | `SshPortForwarding`, `SshNonLoopbackBinds`, `SshAgentForwarding`, `SshX11Forwarding` (forbid SSH forwarding) |
 | [local-shell-policy.md](local-shell-policy.md) | `LocalShellSessions` (forbid local shell sessions) |
 | [ssh-port-knocking-policy.md](ssh-port-knocking-policy.md) | `SshPortKnocking` (forbid SSH port knocking) |

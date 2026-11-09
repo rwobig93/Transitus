@@ -279,6 +279,7 @@ fn what_the_gateway_turned_off_stays_off_with_a_warning_each() {
                 drive_off: true,
                 ..GatewayLimits::default()
             }),
+            h264_unavailable: None,
         }),
     );
 

@@ -80,6 +80,7 @@ use crate::credssp::run_credssp;
 use crate::display::{DesktopLayout, ResizeNegotiator};
 use crate::error::RdpError;
 use crate::gateway::GatewayLimits;
+use crate::graphics::{GraphicsOffer, H264Unavailable};
 use crate::input::InputEncoder;
 use crate::kdc::KdcClient;
 use crate::multimonitor::{self, MultiMonitor};
@@ -180,6 +181,9 @@ pub struct ConnectionInfo {
     pub endpoint: String,
     /// What the RD Gateway the connection goes through turned off; `None` without a gateway.
     pub gateway_limits: Option<GatewayLimits>,
+    /// Why the session asked for H.264 but this connection draws without the graphics
+    /// pipeline; `None` when it uses it or did not ask.
+    pub h264_unavailable: Option<H264Unavailable>,
 }
 
 /// Everything a session needs besides its [`RdpConfig`].
@@ -683,6 +687,9 @@ struct Active {
     writer: Writer,
     stage: ActiveStage,
     image: DecodedImage,
+    /// The size the framebuffers have: the graphics pipeline resizes `image` itself on a
+    /// `ResetGraphics`, which the framebuffers then follow.
+    size: (u16, u16),
     activation: ironrdp_connector::connection_activation::ConnectionActivationFactory,
     /// Set by the display control channel when the server's capabilities arrive.
     display_control: Arc<AtomicBool>,
@@ -809,6 +816,7 @@ struct Established {
     layout: DesktopLayout,
     endpoint: String,
     gateway_limits: Option<GatewayLimits>,
+    h264_unavailable: Option<H264Unavailable>,
 }
 
 /// The real [`Driver`]: IronRDP over the dialled stream.
@@ -877,6 +885,8 @@ impl Attempt for RdpDriver {
             &self.config.client_name,
             gateway_limits.unwrap_or_default(),
         );
+        let h264_unavailable =
+            GraphicsOffer::open(self.config.channels.h264.as_ref()).attach(&mut connector);
         let connector_error = |e: ironrdp_connector::ConnectorError| RdpError::from_connector(&e);
 
         let mut framed = TokioFramed::new(connection.stream);
@@ -937,6 +947,7 @@ impl Attempt for RdpDriver {
             layout,
             endpoint,
             gateway_limits,
+            h264_unavailable,
         }))
     }
 }
@@ -990,6 +1001,7 @@ impl RdpDriver {
             layout,
             endpoint,
             gateway_limits,
+            h264_unavailable,
         } = established;
         self.channels.connected(&result);
 
@@ -1014,6 +1026,7 @@ impl RdpDriver {
             writer,
             stage,
             image,
+            size: (size.width, size.height),
             activation: result.activation_factory,
             display_control,
             monitors_announced,
@@ -1023,6 +1036,7 @@ impl RdpDriver {
             certificate,
             endpoint,
             gateway_limits,
+            h264_unavailable,
         }))
         .await;
         cx.emit(desktop_event(size.width, size.height, &cx.negotiator))
@@ -1153,6 +1167,7 @@ impl RdpDriver {
                     ));
                 }
                 self.resize_framebuffer(desktop_size.width, desktop_size.height)?;
+                active.size = (desktop_size.width, desktop_size.height);
                 return Ok(Reactivated::Desktop(
                     desktop_size.width,
                     desktop_size.height,
@@ -1272,6 +1287,12 @@ impl RdpDriver {
                 Ok(outputs) => outputs,
                 Err(err) => return Ended::Lost(RdpError::from_session(&err)),
             };
+            if let Some((width, height)) = output_resized(active) {
+                if let Err(err) = self.resize_framebuffer(width, height) {
+                    return Ended::Lost(err);
+                }
+                cx.emit(desktop_event(width, height, &cx.negotiator)).await;
+            }
             let mut drew = false;
             for output in outputs {
                 self.config.resume.observe(&output);
@@ -1483,6 +1504,16 @@ async fn sleep_until(deadline: Option<Instant>) {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,
     }
+}
+
+/// The new size of the session image when the graphics pipeline resized it (a `ResetGraphics`
+/// in the PDU just processed), recorded as the framebuffers' size from now on.
+fn output_resized(active: &mut Active) -> Option<(u16, u16)> {
+    let size = (active.image.width(), active.image.height());
+    (size != active.size).then(|| {
+        active.size = size;
+        size
+    })
 }
 
 fn desktop_event(width: u16, height: u16, negotiator: &ResizeNegotiator) -> RdpEvent {

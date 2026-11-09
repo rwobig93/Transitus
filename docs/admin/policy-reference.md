@@ -25,7 +25,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 
 ## Settings
 
-34 settings, 43 registry values plus the `ProtocolProfiles` subkey. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
+36 settings, 45 registry values plus the `ProtocolProfiles` subkey. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
 
 | Setting | Registry value | TOML key | Allowed values | Unmanaged default |
 | --- | --- | --- | --- | --- |
@@ -46,6 +46,8 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | RDP WebAuthn request prompt | `RdpWebAuthnPrompt` (DWORD) | `rdp_webauthn_prompt` | `1` or `true` forces the prompt, `0` or `false` leaves it to each session | each session decides |
 | RDP WebAuthn allowed sites | `RdpWebAuthnAllowedSites` (string) | `rdp_webauthn_allowed_sites` | host names, comma-separated string on Windows, array of strings in TOML | every site allowed |
 | RDP audio output | `RdpAudioOutput` (DWORD) | `rdp_audio_output` | `0` or `1`, `false` or `true` | allowed (each session starts with it off) |
+| RDP graphics pipeline with H.264 | `RdpH264` (DWORD) | `rdp_h264` | `0` or `1`, `false` or `true` | allowed (each session starts with it off; see [RDP H.264](rdp-h264.md)) |
+| OpenH264 library for RDP H.264 | `RdpH264Library` (string) | `rdp_h264_library` | an absolute path to Cisco's OpenH264 library file | `openh264` in each user's data folder |
 | RDP sessions require an RD Gateway | `RdpGatewayRequired` (DWORD) | `rdp_gateway_required` | `1` or `true` refuses a session without a gateway and sends every connection through it, `0` or `false` leaves it to each session | each session decides |
 | Lock the RD Gateway host | `RdpGatewayHostLocked` (DWORD) | `rdp_gateway_host_locked` | `1` or `true` keeps the gateway host and port of a session as stored, `0` or `false` leaves them to each session | each session decides |
 | RDP sessions without NLA (TLS only) | `RdpAllowTlsOnly` (DWORD) | `rdp_allow_tls_only` | `0` or `1`, `false` or `true` | allowed |

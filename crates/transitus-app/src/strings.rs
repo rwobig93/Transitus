@@ -2587,6 +2587,7 @@ pub fn editor_locked_change(field: transitus_core::settings::LockedSessionField)
         Locked::RdpWebAuthn => "RDP WebAuthn redirection",
         Locked::RdpWebAuthnPrompt => "RDP WebAuthn request prompt",
         Locked::RdpAudioOutput => "RDP audio output",
+        Locked::RdpH264 => "RDP H.264 graphics",
         Locked::RdpGatewayHost => "RDP RD Gateway host",
         Locked::RdpTlsOnly => "RDP without NLA",
         Locked::SshPortForwarding => "SSH port forwarding",
@@ -4242,6 +4243,7 @@ pub fn policy_tightened(tightened: Tightened) -> String {
         Tightened::RdpWebAuthn => "WebAuthn redirection",
         Tightened::RdpWebAuthnPrompt => "WebAuthn requests without asking first",
         Tightened::RdpAudioOutput => "remote audio",
+        Tightened::RdpH264 => "H.264 graphics",
         Tightened::RdpGatewayRequired => "RDP sessions without an RD Gateway",
         Tightened::RdpTlsOnly => "RDP without network level authentication",
         Tightened::SshPortForwarding => "SSH port forwarding",
@@ -5593,6 +5595,18 @@ pub const EDITOR_RDP_AUDIO_OUTPUT: &str = "Play remote audio";
 pub const EDITOR_RDP_AUDIO_OUTPUT_HELP: &str =
     "Plays the remote computer's sound on this computer's default output device";
 pub const EDITOR_RDP_AUDIO_OUTPUT_LOCKED: &str = "Your administrator does not allow remote audio";
+
+// RDP H.264 graphics
+pub const EDITOR_RDP_H264: &str = "Use H.264 graphics";
+pub const EDITOR_RDP_H264_HELP: &str = "Lets the server draw with H.264 video through Cisco's \
+     OpenH264 library, which you download from Cisco; without the library the session draws as \
+     before. See the remote desktop guide for where to put it";
+pub const EDITOR_RDP_H264_LOCKED: &str = "Your administrator does not allow H.264 graphics";
+
+/// The standing warning of a session that asked for H.264 and draws without it.
+pub fn rdp_h264_unavailable(reason: &transitus_rdp::H264Unavailable) -> String {
+    format!("H.264 graphics are off for this connection: {reason}")
+}
 
 // RDP smart card
 pub const EDITOR_RDP_SMARTCARD: &str = "Smart card reader";

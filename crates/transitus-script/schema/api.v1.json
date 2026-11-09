@@ -4656,6 +4656,13 @@
           ],
           "description": "The one local folder the server may use as a drive; absent inherits (none)."
         },
+        "h264": {
+          "description": "Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present;\nabsent inherits (off). The admin policy can forbid it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "smartcard": {
           "anyOf": [
             {
@@ -4897,6 +4904,13 @@
             }
           ],
           "description": "The RD Gateway the session reaches the server through; none connects directly."
+        },
+        "h264": {
+          "description": "Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is\npresent. Off by default; the admin policy can forbid it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "monitors": {
           "anyOf": [
@@ -5166,6 +5180,10 @@
           "$ref": "#/$defs/RdpGatewayChoice",
           "description": "The RD Gateway the session reaches the server through; none connects directly."
         },
+        "h264": {
+          "description": "Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is\npresent. Off by default; the admin policy can forbid it.",
+          "type": "boolean"
+        },
         "monitors": {
           "$ref": "#/$defs/RdpMonitorChoice"
         },
@@ -5197,6 +5215,7 @@
         "webauthn",
         "webauthn_prompt",
         "audio_output",
+        "h264",
         "action_bar_position",
         "gateway"
       ],

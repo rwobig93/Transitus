@@ -204,6 +204,12 @@ pub struct AdminPolicy {
     /// RDP audio output (remote sound played on this computer), with the same meaning as
     /// `rdp_clipboard`. Each session has it off until the user turns it on.
     pub rdp_audio_output: Option<bool>,
+    /// The RDP graphics pipeline with H.264, with the same meaning as `rdp_clipboard`. Each
+    /// session has it off until the user turns it on.
+    pub rdp_h264: Option<bool>,
+    /// The OpenH264 library (Cisco's binary) RDP sessions load for H.264, instead of the one in
+    /// the user's data folder; must be absolute.
+    pub rdp_h264_library: Option<PathBuf>,
     /// RDP sessions must connect through an RD Gateway: `Some(true)` refuses a session without
     /// one at connect time and uses the gateway for every connection (the usage setting is
     /// ignored); `Some(false)` or absent leaves it to each session.
@@ -424,6 +430,8 @@ fn merge_admin_policy(
             overlay.rdp_webauthn_allowed_sites,
         ),
         rdp_audio_output: merge_field(base.rdp_audio_output, overlay.rdp_audio_output),
+        rdp_h264: merge_field(base.rdp_h264, overlay.rdp_h264),
+        rdp_h264_library: merge_field(base.rdp_h264_library, overlay.rdp_h264_library),
         rdp_gateway_required: merge_field(base.rdp_gateway_required, overlay.rdp_gateway_required),
         rdp_gateway_host_locked: merge_field(
             base.rdp_gateway_host_locked,
@@ -599,6 +607,8 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "rdp_webauthn_prompt",
     "rdp_webauthn_allowed_sites",
     "rdp_audio_output",
+    "rdp_h264",
+    "rdp_h264_library",
     "rdp_gateway_required",
     "rdp_gateway_host_locked",
     "rdp_allow_tls_only",
@@ -811,6 +821,10 @@ fn build_admin_policy_from_toml(
         record_rejected_sites(&mut issues, source, "rdp_webauthn_allowed_sites", sites);
     }
     let rdp_audio_output = toml_field::<bool>(&mut table, &mut issues, source, "rdp_audio_output");
+    let rdp_h264 = toml_field::<bool>(&mut table, &mut issues, source, "rdp_h264");
+    let rdp_h264_library =
+        toml_field::<PathBuf>(&mut table, &mut issues, source, "rdp_h264_library")
+            .and_then(|path| absolute_library(path, &mut issues, source, "rdp_h264_library"));
     let rdp_gateway_required =
         toml_field::<bool>(&mut table, &mut issues, source, "rdp_gateway_required");
     let rdp_gateway_host_locked =
@@ -957,6 +971,8 @@ fn build_admin_policy_from_toml(
             rdp_webauthn_prompt,
             rdp_webauthn_allowed_sites,
             rdp_audio_output,
+            rdp_h264,
+            rdp_h264_library,
             rdp_gateway_required,
             rdp_gateway_host_locked,
             rdp_allow_tls_only,
@@ -1360,6 +1376,27 @@ fn registry_profile_list(
 
 /// Reports every entry of a site list that [`SiteAllowlist`] drops, so the administrator sees
 /// why a site is refused. The list itself stays as written; the effective settings re-validate it.
+/// `path` when it is absolute; a relative path would depend on the working directory of the
+/// process loading the library, so it is reported and left unmanaged.
+fn absolute_library(
+    path: PathBuf,
+    issues: &mut Vec<PolicyIssue>,
+    source: &str,
+    key: &str,
+) -> Option<PathBuf> {
+    if path.is_absolute() {
+        return Some(path);
+    }
+    PolicyIssue::record(
+        issues,
+        source,
+        key,
+        path.display().to_string(),
+        "not an absolute path; the setting is ignored",
+    );
+    None
+}
+
 fn record_rejected_sites(
     issues: &mut Vec<PolicyIssue>,
     source: &str,
@@ -1648,6 +1685,8 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// `RdpWebAuthnRedirection` (DWORD, 0 turns WebAuthn redirection off; likewise),
 /// `RdpWebAuthnPrompt` (DWORD, 1 forces the WebAuthn request prompt, 0 leaves it to each session; likewise),
 /// `RdpAudioOutput` (DWORD, 0 turns audio output off; likewise),
+/// `RdpH264` (DWORD, 0 turns the graphics pipeline with H.264 off; likewise), `RdpH264Library`
+/// (string, an absolute path to Cisco's OpenH264 library; empty leaves it unmanaged),
 /// `RdpGatewayRequired` and `RdpGatewayHostLocked` (DWORDs, 1 requires an RD Gateway / locks its host, 0 leaves it to each session; likewise),
 /// `RdpAllowTlsOnly` (DWORD, 0 forbids RDP sessions without NLA; likewise),
 /// `SshPortForwarding`, `SshNonLoopbackBinds`, `SshAgentForwarding` and `SshX11Forwarding`
@@ -1745,6 +1784,17 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     let rdp_webauthn_allowed_sites =
         registry_site_list(source, &mut issues, "RdpWebAuthnAllowedSites");
     let rdp_audio_output = registry_flag(source, &mut issues, "RdpAudioOutput");
+    let rdp_h264 = registry_flag(source, &mut issues, "RdpH264");
+    let rdp_h264_library = registry_string(source, &mut issues, "RdpH264Library")
+        .filter(|value| !value.is_empty())
+        .and_then(|value| {
+            absolute_library(
+                PathBuf::from(value),
+                &mut issues,
+                "registry",
+                "RdpH264Library",
+            )
+        });
     let rdp_gateway_required = registry_flag(source, &mut issues, "RdpGatewayRequired");
     let rdp_gateway_host_locked = registry_flag(source, &mut issues, "RdpGatewayHostLocked");
     let rdp_allow_tls_only = registry_flag(source, &mut issues, "RdpAllowTlsOnly");
@@ -1858,6 +1908,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             rdp_webauthn_prompt,
             rdp_webauthn_allowed_sites,
             rdp_audio_output,
+            rdp_h264,
+            rdp_h264_library,
             rdp_gateway_required,
             rdp_gateway_host_locked,
             rdp_allow_tls_only,
@@ -2279,6 +2331,60 @@ mod tests {
     }
 
     #[test]
+    fn rdp_h264_switch_and_library_map_from_the_registry_and_toml_and_need_an_absolute_path() {
+        let absolute = if cfg!(windows) {
+            r"C:\Program Files\OpenH264\openh264-2.7.0-win64.dll"
+        } else {
+            "/opt/openh264/libopenh264-2.7.0-linux64.8.so"
+        };
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::from([("RdpH264Library", absolute.to_string())]),
+            dwords: HashMap::from([("RdpH264", 0)]),
+        });
+        assert_eq!(policy.rdp_h264, Some(false));
+        assert_eq!(policy.rdp_h264_library, Some(PathBuf::from(absolute)));
+        assert_eq!(policy.rdp_audio_output, None);
+        assert!(issues.is_empty(), "{issues:?}");
+
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::from([("RdpH264Library", "openh264.dll".to_string())]),
+            dwords: HashMap::new(),
+        });
+        assert_eq!(policy.rdp_h264_library, None, "a relative path is ignored");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "RdpH264Library");
+        let (policy, issues) = map_registry_policy(&MockSource {
+            strings: HashMap::from([("RdpH264Library", String::new())]),
+            dwords: HashMap::new(),
+        });
+        assert_eq!(policy.rdp_h264_library, None, "empty is unmanaged");
+        assert!(issues.is_empty());
+
+        let text = format!("rdp_h264 = true\nrdp_h264_library = {absolute:?}\n");
+        let (policy, issues) = parse_policy_toml(&text, "test.toml").expect("toml");
+        assert_eq!(policy.rdp_h264, Some(true));
+        assert_eq!(policy.rdp_h264_library, Some(PathBuf::from(absolute)));
+        assert!(issues.is_empty(), "known keys: {issues:?}");
+        let merged = merge_admin_policy(
+            policy,
+            AdminPolicy {
+                rdp_h264: Some(false),
+                ..AdminPolicy::default()
+            },
+            "test.toml",
+            &mut Vec::new(),
+        );
+        assert_eq!(merged.rdp_h264, Some(false), "the later file wins");
+        assert_eq!(merged.rdp_h264_library, Some(PathBuf::from(absolute)));
+
+        let (policy, issues) =
+            parse_policy_toml("rdp_h264_library = \"lib/openh264.so\"\n", "test.toml")
+                .expect("toml");
+        assert_eq!(policy.rdp_h264_library, None);
+        assert_eq!(issues.len(), 1);
+    }
+
+    #[test]
     fn rdp_gateway_switches_map_from_registry_dwords_and_toml_booleans_and_merge_by_file() {
         let (policy, issues) = map_registry_policy(&MockSource {
             strings: HashMap::new(),
@@ -2459,7 +2565,7 @@ rdp_gateway_host_locked = true
     #[test]
     fn rdp_switches_accept_only_0_or_1_from_the_registry() {
         type Field = fn(&AdminPolicy) -> Option<bool>;
-        let switches: [(&str, Field); 10] = [
+        let switches: [(&str, Field); 11] = [
             ("RdpClipboard", |policy| policy.rdp_clipboard),
             ("RdpDriveRedirection", |policy| policy.rdp_drive_redirection),
             ("RdpSmartCardRedirection", |policy| {
@@ -2473,6 +2579,7 @@ rdp_gateway_host_locked = true
             }),
             ("RdpWebAuthnPrompt", |policy| policy.rdp_webauthn_prompt),
             ("RdpAudioOutput", |policy| policy.rdp_audio_output),
+            ("RdpH264", |policy| policy.rdp_h264),
             ("RdpGatewayRequired", |policy| policy.rdp_gateway_required),
             ("RdpGatewayHostLocked", |policy| {
                 policy.rdp_gateway_host_locked
@@ -2520,6 +2627,7 @@ rdp_gateway_host_locked = true
             "LogLevel",
             "GraphicsBackend",
             "Pkcs11ModulePath",
+            "RdpH264Library",
             "ProxyMode",
             "UpdateMode",
         ] {
@@ -2535,6 +2643,7 @@ rdp_gateway_host_locked = true
             "RdpWebAuthnRedirection",
             "RdpWebAuthnPrompt",
             "RdpAudioOutput",
+            "RdpH264",
             "RdpGatewayRequired",
             "RdpGatewayHostLocked",
             "RdpAllowTlsOnly",

@@ -132,6 +132,8 @@ pub enum FieldId {
     RdpWebAuthnPrompt,
     // RDP audio output
     RdpAudioOutput,
+    // RDP graphics pipeline with H.264
+    RdpH264,
     /// The remote action bar over the display.
     RdpActionBar,
     /// The edge of the display the remote action bar sits on.
@@ -314,6 +316,7 @@ impl FieldPolicy {
                 LockedSessionField::RdpWebAuthn => FieldId::RdpWebAuthn,
                 LockedSessionField::RdpWebAuthnPrompt => FieldId::RdpWebAuthnPrompt,
                 LockedSessionField::RdpAudioOutput => FieldId::RdpAudioOutput,
+                LockedSessionField::RdpH264 => FieldId::RdpH264,
                 LockedSessionField::RdpGatewayHost => FieldId::RdpGateway,
                 LockedSessionField::RdpTlsOnly => FieldId::RdpNla,
                 LockedSessionField::SshPortForwarding => FieldId::Forwarding,

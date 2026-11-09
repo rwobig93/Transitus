@@ -115,6 +115,9 @@ pub struct EffectiveSettings {
     /// The sites RDP WebAuthn requests may name; `None` (no administrator list) allows every
     /// site, a list with no valid entry allows none.
     pub rdp_webauthn_sites: Option<SiteAllowlist>,
+    /// The OpenH264 library the administrator points RDP sessions to; `None` leaves the
+    /// per-user default place. Only an admin policy sets it.
+    pub rdp_h264_library: Option<PathBuf>,
     /// What SSH sessions may forward (port forwarding, binds beyond loopback, agent, X11); only
     /// an admin policy restricts it.
     pub ssh_forwarding_gate: SshForwardingGate,
@@ -222,6 +225,8 @@ pub struct LockedFields {
     pub rdp_allow_tls_only: bool,
     /// The admin policy turned RDP audio output off, likewise.
     pub rdp_audio_output: bool,
+    /// The admin policy turned the RDP graphics pipeline with H.264 off, likewise.
+    pub rdp_h264: bool,
     /// The admin policy locks the RD Gateway host and port of sessions, likewise.
     pub rdp_gateway_host: bool,
     /// The admin policy forbids SSH port forwarding, likewise.
@@ -354,6 +359,7 @@ pub fn resolve_settings(
     let rdp_webauthn_prompt_forced = policy.rdp_webauthn_prompt == Some(true);
     let rdp_tls_only_off = policy.rdp_allow_tls_only == Some(false);
     let rdp_audio_off = policy.rdp_audio_output == Some(false);
+    let rdp_h264_off = policy.rdp_h264 == Some(false);
     let rdp_gateway_required = policy.rdp_gateway_required == Some(true);
     let rdp_gateway_host_locked = policy.rdp_gateway_host_locked == Some(true);
     let rdp_channels = RdpChannelGate {
@@ -365,6 +371,7 @@ pub fn resolve_settings(
         webauthn_prompt_forced: rdp_webauthn_prompt_forced,
         tls_only: !rdp_tls_only_off,
         audio_output: !rdp_audio_off,
+        h264: !rdp_h264_off,
         gateway_required: rdp_gateway_required,
     };
 
@@ -457,6 +464,7 @@ pub fn resolve_settings(
                 .rdp_webauthn_allowed_sites
                 .as_deref()
                 .map(|entries| SiteAllowlist::parse(entries).0),
+            rdp_h264_library: policy.rdp_h264_library.clone(),
             ssh_forwarding_gate,
             local_shells_allowed: !local_shells_off,
             ssh_port_knocking: !ssh_port_knocking_off,
@@ -499,6 +507,7 @@ pub fn resolve_settings(
             rdp_webauthn_prompt: rdp_webauthn_prompt_forced,
             rdp_allow_tls_only: rdp_tls_only_off,
             rdp_audio_output: rdp_audio_off,
+            rdp_h264: rdp_h264_off,
             rdp_gateway_host: rdp_gateway_host_locked,
             ssh_port_forwarding: ssh_port_forwarding_off,
             ssh_non_loopback_binds: ssh_non_loopback_binds_off,
@@ -1241,6 +1250,30 @@ mod tests {
         };
         let (effective, locked) = resolve_settings(&policy, None, &default);
         assert!(effective.rdp_channels.audio_output && !locked.rdp_audio_output);
+
+        // H.264: `false` forbids and locks only it; the library path passes through.
+        let (effective, locked) = resolve_settings(&AdminPolicy::default(), None, &default);
+        assert!(effective.rdp_channels.h264 && !locked.rdp_h264);
+        assert_eq!(effective.rdp_h264_library, None);
+        let policy = AdminPolicy {
+            rdp_h264: Some(false),
+            rdp_h264_library: Some(PathBuf::from("/opt/cisco/libopenh264.so")),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert!(!effective.rdp_channels.h264 && locked.rdp_h264);
+        assert_eq!(
+            RdpChannelGate {
+                h264: true,
+                ..effective.rdp_channels
+            },
+            RdpChannelGate::default(),
+            "the other channels stay allowed"
+        );
+        assert_eq!(
+            effective.rdp_h264_library.as_deref(),
+            Some(std::path::Path::new("/opt/cisco/libopenh264.so"))
+        );
     }
 
     /// The gateway switches act only when `true`: required gates every session, the host lock

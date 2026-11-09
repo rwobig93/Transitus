@@ -1256,6 +1256,7 @@
 ---@field audio_output? boolean # Play the server's sound on this computer's default output device; absent inherits (off). The admin policy can forbid it.
 ---@field clipboard? VncClipboard # Clipboard text directions; absent inherits (both).
 ---@field drive? RdpDriveShareChoice # The one local folder the server may use as a drive; absent inherits (none).
+---@field h264? boolean # Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present; absent inherits (off). The admin policy can forbid it.
 ---@field smartcard? RdpSmartCardShareChoice # The one local smart card reader the server may use; absent inherits (none).
 ---@field webauthn? boolean # Redirect WebAuthn requests of the server to this computer's Windows Hello or security keys; absent inherits (off). The admin policy can forbid it.
 ---@field webauthn_prompt? boolean # Ask the user to allow or deny every redirected WebAuthn request; absent inherits (on). The admin policy can force it on.
@@ -1306,6 +1307,7 @@
 ---@field clipboard? VncClipboard
 ---@field drive? RdpDriveShareChoice
 ---@field gateway? RdpGatewayChoice # The RD Gateway the session reaches the server through; none connects directly.
+---@field h264? boolean # Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present. Off by default; the admin policy can forbid it.
 ---@field monitors? RdpMonitorChoice
 ---@field scale? RdpScale
 ---@field security? RdpSecurity
@@ -1355,6 +1357,7 @@
 ---@field clipboard VncClipboard
 ---@field drive RdpDriveShareChoice
 ---@field gateway RdpGatewayChoice # The RD Gateway the session reaches the server through; none connects directly.
+---@field h264 boolean # Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present. Off by default; the admin policy can forbid it.
 ---@field monitors RdpMonitorChoice
 ---@field scale RdpScale
 ---@field security RdpSecurity

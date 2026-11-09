@@ -175,6 +175,7 @@ impl Session {
                 clear_if(&mut c.channels.webauthn, &rdp.webauthn);
                 clear_if(&mut c.channels.webauthn_prompt, &rdp.webauthn_prompt);
                 clear_if(&mut c.channels.audio_output, &rdp.audio_output);
+                clear_if(&mut c.channels.h264, &rdp.h264);
             }
             ProtocolConfig::Vnc(c) => {
                 let vnc = VncSettings::builtin();
@@ -1101,6 +1102,7 @@ impl RdpSessionConfig {
             webauthn: self.channels.webauthn,
             webauthn_prompt: self.channels.webauthn_prompt,
             audio_output: self.channels.audio_output,
+            h264: self.channels.h264,
             action_bar_position: self.action_bar_position,
             gateway: self.gateway.clone(),
         }
@@ -1145,6 +1147,10 @@ pub struct RdpChannelOverrides {
     /// The admin policy can forbid it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_output: Option<bool>,
+    /// Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present;
+    /// absent inherits (off). The admin policy can forbid it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h264: Option<bool>,
 }
 
 /// The units a file that stores `settings` loads as (every value set, a missing share unset),
@@ -1158,6 +1164,7 @@ impl From<RdpChannelSettings> for RdpChannelOverrides {
             webauthn: Some(settings.webauthn),
             webauthn_prompt: Some(settings.webauthn_prompt),
             audio_output: Some(settings.audio_output),
+            h264: Some(settings.h264),
         }
     }
 }
@@ -1191,6 +1198,9 @@ pub struct RdpChannelSettings {
     /// Whether the server's sound plays on this computer's default output device. Off by
     /// default; the admin policy wins.
     pub audio_output: bool,
+    /// Whether the server may draw through the graphics pipeline with H.264, decoded by Cisco's
+    /// OpenH264 library when it is present. Off by default; the admin policy wins.
+    pub h264: bool,
 }
 
 impl Default for RdpChannelSettings {
@@ -1202,6 +1212,7 @@ impl Default for RdpChannelSettings {
             webauthn: false,
             webauthn_prompt: true,
             audio_output: false,
+            h264: false,
         }
     }
 }
@@ -1261,6 +1272,8 @@ pub struct RdpChannelGate {
     pub tls_only: bool,
     /// Audio output is allowed.
     pub audio_output: bool,
+    /// The graphics pipeline with H.264 is allowed.
+    pub h264: bool,
     /// Every RDP session must connect through an RD Gateway, whatever its gateway usage says.
     pub gateway_required: bool,
 }
@@ -1276,6 +1289,7 @@ impl Default for RdpChannelGate {
             webauthn_prompt_forced: false,
             tls_only: true,
             audio_output: true,
+            h264: true,
             gateway_required: false,
         }
     }
@@ -1302,6 +1316,7 @@ impl RdpChannelGate {
             webauthn: settings.webauthn && self.webauthn_redirection,
             webauthn_prompt: settings.webauthn_prompt || self.webauthn_prompt_forced,
             audio_output: settings.audio_output && self.audio_output,
+            h264: settings.h264 && self.h264,
         }
     }
 
@@ -2586,6 +2601,43 @@ port = 3389
             },
             playing,
             "only audio output changed"
+        );
+    }
+
+    #[test]
+    fn h264_defaults_to_off_and_the_gate_forbids_only_it() {
+        let older: RdpChannelSettings =
+            toml::from_str("clipboard = \"Both\"\n").expect("an older table");
+        assert!(!older.h264);
+        assert_eq!(RdpChannelOverrides::default().h264, None);
+        assert!(!RdpSettings::builtin().channels().h264);
+
+        let drawing = RdpChannelSettings {
+            audio_output: true,
+            h264: true,
+            ..RdpChannelSettings::default()
+        };
+        let text = toml::to_string(&drawing).expect("serialize");
+        assert_eq!(
+            toml::from_str::<RdpChannelSettings>(&text).unwrap(),
+            drawing
+        );
+        assert_eq!(RdpChannelOverrides::from(drawing.clone()).h264, Some(true));
+        assert_eq!(RdpChannelGate::default().apply(&drawing), drawing);
+
+        let classic = RdpChannelGate {
+            h264: false,
+            ..RdpChannelGate::default()
+        }
+        .apply(&drawing);
+        assert!(!classic.h264);
+        assert_eq!(
+            RdpChannelSettings {
+                h264: true,
+                ..classic
+            },
+            drawing,
+            "only H.264 changed"
         );
     }
 

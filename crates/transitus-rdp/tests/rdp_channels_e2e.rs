@@ -97,6 +97,7 @@ async fn rdp_channels_e2e_clipboard_text_round_trips_with_xrdp() {
         smartcard: None,
         webauthn: None,
         audio_output: false,
+        h264: None,
     });
     wait_for(&mut events, "connection", |e| {
         matches!(e, RdpEvent::Connected(_))
@@ -215,6 +216,7 @@ async fn rdp_channels_e2e_only_the_shared_folder_is_visible_to_xrdp() {
         smartcard: None,
         webauthn: None,
         audio_output: false,
+        h264: None,
     });
     wait_for(&mut events, "connection", |e| {
         matches!(e, RdpEvent::Connected(_))

@@ -167,7 +167,7 @@ impl fmt::Display for ProtocolKind {
 /// takes back to the inherited value through [`ProtocolEdit::Reset`]. The other SSH tab units
 /// (the forwards, X11, the smart card key and the algorithms) keep drafts of their own shape and
 /// reset through `SshForm::reset` too.
-const UNIT_FIELDS: [FieldId; 35] = [
+const UNIT_FIELDS: [FieldId; 36] = [
     FieldId::SshUsername,
     FieldId::SshAuthMethod,
     FieldId::SshDelegation,
@@ -197,6 +197,7 @@ const UNIT_FIELDS: [FieldId; 35] = [
     FieldId::RdpWebAuthn,
     FieldId::RdpWebAuthnPrompt,
     FieldId::RdpAudioOutput,
+    FieldId::RdpH264,
     FieldId::RdpActionBar,
     FieldId::RdpActionBarPosition,
     FieldId::RdpGateway,
@@ -694,6 +695,8 @@ pub enum RdpEdit {
     WebAuthnPrompt(bool),
     /// Play the server's sound on this computer.
     AudioOutput(bool),
+    /// Let the server draw with H.264.
+    H264(bool),
     /// Show the action bar over the remote desktop.
     ActionBar(bool),
     /// The edge of the remote desktop the action bar sits on.
@@ -726,6 +729,7 @@ impl RdpEdit {
             Self::WebAuthn(_) => FieldId::RdpWebAuthn,
             Self::WebAuthnPrompt(_) => FieldId::RdpWebAuthnPrompt,
             Self::AudioOutput(_) => FieldId::RdpAudioOutput,
+            Self::H264(_) => FieldId::RdpH264,
             Self::ActionBar(_) => FieldId::RdpActionBar,
             Self::ActionBarPosition(_) => FieldId::RdpActionBarPosition,
             Self::GatewayMode(_) => FieldId::RdpGateway,
@@ -1062,6 +1066,8 @@ pub struct RdpForm {
     pub webauthn_prompt: Unit<bool>,
     /// Play the server's sound on the default output device (off by default).
     pub audio_output: Unit<bool>,
+    /// The graphics pipeline with H.264 (off by default).
+    pub h264: Unit<bool>,
     /// The action bar over the remote desktop.
     pub action_bar: Unit<bool>,
     /// The edge of the remote desktop the action bar sits on; the left one by default.
@@ -1096,6 +1102,7 @@ impl RdpForm {
             webauthn: Unit::new(channels.webauthn),
             webauthn_prompt: Unit::new(channels.webauthn_prompt),
             audio_output: Unit::new(channels.audio_output),
+            h264: Unit::new(channels.h264),
             action_bar: Unit::new(config.action_bar),
             action_bar_position: Unit::new(config.action_bar_position),
             gateway: GatewayForm::from_config(config.gateway.as_ref()),
@@ -1132,6 +1139,7 @@ impl RdpForm {
             RdpEdit::WebAuthn(on) => self.webauthn.set(on),
             RdpEdit::WebAuthnPrompt(on) => self.webauthn_prompt.set(on),
             RdpEdit::AudioOutput(on) => self.audio_output.set(on),
+            RdpEdit::H264(on) => self.h264.set(on),
             RdpEdit::ActionBar(on) => self.action_bar.set(on),
             RdpEdit::ActionBarPosition(position) => self.action_bar_position.set(position),
             edit => self.gateway.edit(edit),
@@ -1152,6 +1160,7 @@ impl RdpForm {
             FieldId::RdpWebAuthn => self.webauthn.reset(),
             FieldId::RdpWebAuthnPrompt => self.webauthn_prompt.reset(),
             FieldId::RdpAudioOutput => self.audio_output.reset(),
+            FieldId::RdpH264 => self.h264.reset(),
             FieldId::RdpActionBar => self.action_bar.reset(),
             FieldId::RdpActionBarPosition => self.action_bar_position.reset(),
             FieldId::RdpGateway => self.gateway.mode.reset(),
@@ -1239,6 +1248,9 @@ impl RdpForm {
         }
         if policy.allows(FieldId::RdpAudioOutput) {
             channels.audio_output = self.audio_output.stored();
+        }
+        if policy.allows(FieldId::RdpH264) {
+            channels.h264 = self.h264.stored();
         }
         if policy.allows(FieldId::RdpActionBar) {
             config.action_bar = self.action_bar.stored();
@@ -2157,6 +2169,7 @@ fn rdp_view<'a>(
         .push(rdp_smartcard_sign_in_rows(fields, form))
         .push(rdp_webauthn_rows(fields, form))
         .push(rdp_audio_row(fields, form))
+        .push(rdp_h264_row(fields, form))
         .push(action_bar_row(
             fields,
             FieldId::RdpActionBar,
@@ -2832,6 +2845,34 @@ fn rdp_audio_row<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, Mess
         strings::vnc_yes_no(on).to_owned(),
         on,
         |on| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(RdpEdit::AudioOutput(on)))),
+    )
+}
+
+/// The H.264 graphics row of the RDP tab: off unless the session turns it on, and locked off by
+/// an administrator who forbids it.
+fn rdp_h264_row<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, Message> {
+    let rows = UnitRows::new(fields);
+    let group = fields.form.resolution().effective().rdp.as_ref();
+    let inherited = rows.inherited(group, RdpSettings::builtin, |s| &s.h264, |r| r.h264);
+    let locked = fields.form.field_state(FieldId::RdpH264) == RowState::AdminLocked;
+    let on = !locked && *form.h264.shown(&inherited.value);
+    let mut notes = vec![strings::EDITOR_RDP_H264_HELP];
+    if locked {
+        notes.push(strings::EDITOR_RDP_H264_LOCKED);
+    }
+    let unit_state = state(
+        form.h264.is_set(),
+        strings::vnc_yes_no(inherited.value),
+        &inherited.source,
+    );
+    fields.noted_unit_toggle_row(
+        FieldId::RdpH264,
+        strings::EDITOR_RDP_H264,
+        &notes,
+        &unit_state,
+        strings::vnc_yes_no(on).to_owned(),
+        on,
+        |on| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(RdpEdit::H264(on)))),
     )
 }
 
@@ -5063,6 +5104,7 @@ mod tests {
             (Rdp, rdp(RdpEdit::WebAuthn(false))),
             (Rdp, rdp(RdpEdit::WebAuthnPrompt(true))),
             (Rdp, rdp(RdpEdit::AudioOutput(false))),
+            (Rdp, rdp(RdpEdit::H264(false))),
             (Rdp, rdp(RdpEdit::ActionBar(true))),
             (Rdp, rdp(RdpEdit::ActionBarPosition(RdpBarPosition::Left))),
             (Rdp, rdp(RdpEdit::GatewayMode(GatewayMode::None))),

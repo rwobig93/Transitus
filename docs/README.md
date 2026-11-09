@@ -86,6 +86,7 @@ Policy comes from the registry key `HKLM\Software\Policies\Transitus` on Windows
 | [Changed server identities policy](admin/changed-identity-policy.md) | Forbid accepting a changed host key, certificate or VNC identity |
 | [Update check policy](admin/update-check-policy.md) | Turn update checks off or set their schedule |
 | [RDP without NLA policy](admin/rdp-nla-policy.md) | Forbid RDP sessions without Network Level Authentication |
+| [RDP H.264 graphics](admin/rdp-h264.md) | Provide Cisco's OpenH264 library and allow or forbid H.264 in RDP sessions |
 | [SSH forwarding policy](admin/ssh-forwarding-policy.md) | Forbid SSH port, agent and X11 forwarding |
 | [Local shell policy](admin/local-shell-policy.md) | Forbid local shell sessions |
 | [SSH port knocking policy](admin/ssh-port-knocking-policy.md) | Forbid SSH port knocking |

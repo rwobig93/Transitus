@@ -297,6 +297,7 @@ impl BulkForm {
             | FieldId::RdpWebAuthn
             | FieldId::RdpWebAuthnPrompt
             | FieldId::RdpAudioOutput
+            | FieldId::RdpH264
             | FieldId::RdpActionBar
             | FieldId::RdpActionBarPosition
             | FieldId::RdpGateway
@@ -647,6 +648,7 @@ impl BulkForm {
                     protocols.rdp.webauthn_prompt = typed.rdp.webauthn_prompt;
                 }
                 FieldId::RdpAudioOutput => protocols.rdp.audio_output = typed.rdp.audio_output,
+                FieldId::RdpH264 => protocols.rdp.h264 = typed.rdp.h264,
                 FieldId::RdpSmartCardSignIn => {
                     protocols.rdp.smartcard_sign_in = typed.rdp.smartcard_sign_in;
                 }
@@ -2139,6 +2141,40 @@ mod tests {
         store.save_bulk(&bulk).expect("valid");
         for session in &sessions {
             assert_eq!(audio(session.id), None, "{}", session.name);
+        }
+    }
+
+    #[test]
+    fn the_h264_row_sets_every_rdp_session_and_resets_to_inherited() {
+        let lab = folder("Lab", None);
+        let sessions: Vec<Session> = ["a", "b"]
+            .into_iter()
+            .map(|name| {
+                let mut session = of_kind(ProtocolKind::Rdp, lab.id);
+                session.id = SessionId::random();
+                session.name = name.to_owned();
+                session
+            })
+            .collect();
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &sessions);
+        let h264 = |id| match stored(dir.path(), id).protocol {
+            ProtocolConfig::Rdp(config) => config.channels.h264,
+            other => panic!("rdp, found {other:?}"),
+        };
+        let mut bulk = form(&sessions);
+        assert!(bulk.applies_to_all(FieldId::RdpH264));
+
+        bulk.edit(Edit::Protocol(ProtocolEdit::Rdp(RdpEdit::H264(true))))
+            .expect("H.264 on");
+        store.save_bulk(&bulk).expect("valid");
+        for session in &sessions {
+            assert_eq!(h264(session.id), Some(true), "{}", session.name);
+        }
+
+        bulk.edit(reset(FieldId::RdpH264)).expect("reset");
+        store.save_bulk(&bulk).expect("valid");
+        for session in &sessions {
+            assert_eq!(h264(session.id), None, "{}", session.name);
         }
     }
 

@@ -297,6 +297,9 @@ inheritable! {
         /// Play the server's sound on this computer's default output device. Off by default;
         /// the admin policy can forbid it.
         audio_output: plain bool,
+        /// Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is
+        /// present. Off by default; the admin policy can forbid it.
+        h264: plain bool,
         /// The edge of the desktop the remote action bar sits on.
         action_bar_position: plain RdpBarPosition,
         /// The RD Gateway the session reaches the server through; none connects directly.
@@ -316,6 +319,7 @@ impl RdpSettings {
             webauthn: false,
             webauthn_prompt: true,
             audio_output: false,
+            h264: false,
             action_bar_position: RdpBarPosition::default(),
             gateway: RdpGatewayChoice::None,
         }
@@ -330,6 +334,7 @@ impl RdpSettings {
             webauthn: self.webauthn,
             webauthn_prompt: self.webauthn_prompt,
             audio_output: self.audio_output,
+            h264: self.h264,
         }
     }
 }
@@ -828,6 +833,7 @@ mod tests {
             webauthn: true,
             webauthn_prompt: false,
             audio_output: true,
+            h264: true,
             action_bar_position: RdpBarPosition::Bottom,
             gateway: RdpGatewayChoice::Via(RdpGateway {
                 host: "gw.example.com".into(),
@@ -1607,6 +1613,7 @@ attempts = 2
                 webauthn: false,
                 webauthn_prompt: true,
                 audio_output: false,
+                h264: false,
                 action_bar_position: RdpBarPosition::Left,
                 gateway: RdpGatewayChoice::None,
             }

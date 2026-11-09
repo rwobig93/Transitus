@@ -2,6 +2,7 @@
 //! as a drive over RDPDR ([`drive`]); one local smart card reader over RDPDR too
 //! ([`smartcard`]); WebAuthn requests over the `WebAuthN_Channel` dynamic channel
 //! ([`webauthn`]); the server's sound on the default output device over RDPSND ([`audio`]).
+//! The graphics pipeline is a dynamic channel too, offered by [`crate::graphics`].
 //! Every channel is off unless the session turns it on
 //! ([`ChannelConfig`]), and a channel that is off is not offered to the server at all.
 //!
@@ -93,6 +94,10 @@ pub struct ChannelConfig {
     pub webauthn: Option<WebAuthnRedirect>,
     /// The server's sound plays on the default output device ([`audio`]).
     pub audio_output: bool,
+    /// The graphics pipeline with H.264 through Cisco's OpenH264 library at this place
+    /// ([`crate::graphics`]); without it, or when the library cannot be used, the server draws
+    /// with the classic codecs.
+    pub h264: Option<crate::graphics::H264Library>,
 }
 
 /// The RDPDR backend of a connection: the shared folder and the smart card reader, whichever
@@ -532,6 +537,7 @@ mod tests {
             )),
             webauthn: None,
             audio_output: false,
+            h264: None,
         });
         let everything = (true, Some((true, true)));
         assert_eq!(offered(&mut channels, GatewayLimits::default()), everything);

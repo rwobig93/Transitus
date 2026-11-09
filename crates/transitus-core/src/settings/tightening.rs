@@ -15,6 +15,7 @@ pub enum Tightened {
     RdpWebAuthn,
     RdpWebAuthnPrompt,
     RdpAudioOutput,
+    RdpH264,
     RdpGatewayRequired,
     RdpTlsOnly,
     SshPortForwarding,
@@ -41,6 +42,7 @@ impl Tightened {
             Self::RdpWebAuthn => "rdp-webauthn",
             Self::RdpWebAuthnPrompt => "rdp-webauthn-prompt",
             Self::RdpAudioOutput => "rdp-audio-output",
+            Self::RdpH264 => "rdp-h264",
             Self::RdpGatewayRequired => "rdp-gateway-required",
             Self::RdpTlsOnly => "rdp-tls-only",
             Self::SshPortForwarding => "ssh-port-forwarding",
@@ -101,6 +103,7 @@ impl PolicyTightening {
                 old_rdp.audio_output,
                 new_rdp.audio_output,
             ),
+            (Tightened::RdpH264, old_rdp.h264, new_rdp.h264),
             (
                 Tightened::RdpGatewayRequired,
                 !old_rdp.gateway_required,
@@ -205,6 +208,7 @@ mod tests {
             (Tightened::RdpAudioOutput, |s| {
                 s.rdp_channels.audio_output = false;
             }),
+            (Tightened::RdpH264, |s| s.rdp_channels.h264 = false),
             (Tightened::RdpGatewayRequired, |s| {
                 s.rdp_channels.gateway_required = true;
             }),
@@ -278,6 +282,7 @@ mod tests {
                 "rdp-webauthn",
                 "rdp-webauthn-prompt",
                 "rdp-audio-output",
+                "rdp-h264",
                 "rdp-gateway-required",
                 "rdp-tls-only",
                 "ssh-port-forwarding",

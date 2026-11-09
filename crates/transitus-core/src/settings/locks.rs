@@ -27,6 +27,8 @@ pub enum LockedSessionField {
     RdpWebAuthnPrompt,
     /// Changing RDP audio output.
     RdpAudioOutput,
+    /// Changing the RDP graphics pipeline with H.264.
+    RdpH264,
     /// Changing the host or port of the RD Gateway.
     RdpGatewayHost,
     /// Running an RDP session without NLA; only a change to TLS only counts, so a session can
@@ -45,7 +47,7 @@ pub enum LockedSessionField {
 }
 
 impl LockedSessionField {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Proxy,
         Self::RdpClipboard,
         Self::RdpDrive,
@@ -54,6 +56,7 @@ impl LockedSessionField {
         Self::RdpWebAuthn,
         Self::RdpWebAuthnPrompt,
         Self::RdpAudioOutput,
+        Self::RdpH264,
         Self::RdpGatewayHost,
         Self::RdpTlsOnly,
         Self::SshPortForwarding,
@@ -73,6 +76,7 @@ impl LockedSessionField {
             Self::RdpWebAuthn => locked.rdp_webauthn_redirection,
             Self::RdpWebAuthnPrompt => locked.rdp_webauthn_prompt,
             Self::RdpAudioOutput => locked.rdp_audio_output,
+            Self::RdpH264 => locked.rdp_h264,
             Self::RdpGatewayHost => locked.rdp_gateway_host,
             Self::RdpTlsOnly => locked.rdp_allow_tls_only,
             Self::SshPortForwarding => locked.ssh_port_forwarding,
@@ -265,6 +269,7 @@ impl Facts {
             LockedSessionField::RdpAudioOutput => {
                 self.channels.audio_output != old.channels.audio_output
             }
+            LockedSessionField::RdpH264 => self.channels.h264 != old.channels.h264,
             LockedSessionField::RdpGatewayHost => self.gateway != old.gateway,
             LockedSessionField::RdpTlsOnly => {
                 self.security == RdpSecurity::TlsOnly && old.security != RdpSecurity::TlsOnly
@@ -376,6 +381,7 @@ mod tests {
             rdp_webauthn_redirection: true,
             rdp_webauthn_prompt: true,
             rdp_audio_output: true,
+            rdp_h264: true,
             rdp_gateway_host: true,
             rdp_allow_tls_only: true,
             ssh_port_forwarding: true,
@@ -459,6 +465,13 @@ mod tests {
                     ..LockedFields::default()
                 },
                 LockedSessionField::RdpAudioOutput,
+            ),
+            (
+                LockedFields {
+                    rdp_h264: true,
+                    ..LockedFields::default()
+                },
+                LockedSessionField::RdpH264,
             ),
             (
                 LockedFields {
@@ -556,6 +569,10 @@ mod tests {
             (
                 LockedSessionField::RdpAudioOutput,
                 rdp(channels_with(|c| c.audio_output = true), None),
+            ),
+            (
+                LockedSessionField::RdpH264,
+                rdp(channels_with(|c| c.h264 = true), None),
             ),
             (
                 LockedSessionField::RdpGatewayHost,
@@ -930,6 +947,7 @@ mod tests {
                 webauthn: Some(false),
                 webauthn_prompt: Some(true),
                 audio_output: Some(false),
+                h264: Some(false),
             },
             Some(RdpSecurity::Nla),
         );

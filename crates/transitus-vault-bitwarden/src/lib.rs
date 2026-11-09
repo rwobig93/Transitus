@@ -26,7 +26,7 @@ mod version;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::Duration;
 
@@ -63,12 +63,92 @@ pub fn wait_for_locks(within: Duration) -> bool {
     LockRuns::process().wait(Some(within))
 }
 
+/// Runs `bw lock` for every live source that holds a session key or is unlocking, then
+/// waits at most `within` for every `bw lock` this process started; `true` when none still
+/// runs. For the end of a process whose sources may never be dropped. Safe to call again.
+pub fn lock_all_and_wait(within: Duration) -> bool {
+    let live: Vec<_> = {
+        let mut tracked = TRACKED.lock().unwrap_or_else(PoisonError::into_inner);
+        tracked.retain(|entry| entry.state.strong_count() > 0);
+        tracked
+            .iter()
+            .filter_map(|entry| {
+                Some((
+                    entry.id,
+                    entry.state.upgrade()?,
+                    Arc::clone(&entry.cli),
+                    Arc::clone(&entry.lock_runs),
+                ))
+            })
+            .collect()
+    };
+    for (id, state, cli, lock_runs) in &live {
+        lock_state(*id, state, cli, lock_runs, true);
+    }
+    wait_for_locks(within)
+}
+
+/// Bumps the epoch, drops the session key and runs `bw lock` in the background when a
+/// session was held or, with `include_unlocking`, an unlock is running.
+fn lock_state(
+    id: SourceId,
+    state: &Mutex<State>,
+    cli: &Arc<Cli>,
+    lock_runs: &Arc<LockRuns>,
+    include_unlocking: bool,
+) {
+    let (previous, unlocking) = {
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.epoch = state.epoch.wrapping_add(1);
+        (state.session.take(), state.unlocking > 0)
+    };
+    if previous.is_some() || (include_unlocking && unlocking) {
+        drop(previous);
+        spawn_lock(id, cli, lock_runs, None);
+    }
+}
+
+/// Runs `bw lock` on a background thread; returns at once. With `after`, the lock waits
+/// first for what a killed call left running.
+fn spawn_lock(id: SourceId, cli: &Arc<Cli>, lock_runs: &Arc<LockRuns>, after: Option<Lingering>) {
+    let cli = Arc::clone(cli);
+    let lock_run = LockRun::start(Arc::clone(lock_runs));
+    let spawned = thread::Builder::new()
+        .name("bw-lock".to_owned())
+        .spawn(move || {
+            // Owned by the thread, so the call counts as running until the thread ends.
+            let _lock_run = lock_run;
+            if let Some(lingering) = after
+                && !lingering.wait_ended(cli.limits().unlock_timeout)
+            {
+                tracing::warn!(source = %id, "a killed bw call still runs; locking anyway");
+            }
+            match run(
+                &cli,
+                &["lock", "--nointeraction"],
+                &[],
+                cli.limits().call_timeout,
+            ) {
+                Ok(output) if output.status.success() => {}
+                Ok(output) => tracing::warn!(
+                    source = %id,
+                    code = output.status.code(),
+                    "bw lock failed"
+                ),
+                Err(error) => tracing::warn!(source = %id, %error, "bw lock failed"),
+            }
+        });
+    if spawned.is_err() {
+        tracing::warn!(source = %id, "could not start bw lock");
+    }
+}
+
 /// A Bitwarden account reached through the `bw` CLI.
 pub struct BitwardenSource {
     id: SourceId,
     /// `Err` holds why no executable can be run; the source is `Unavailable` then.
     cli: Result<Arc<Cli>, &'static str>,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
     /// `bw lock` calls still running. An unlock waits for them, so a lock started earlier
     /// cannot end the session the unlock is about to open.
     lock_runs: Arc<LockRuns>,
@@ -82,6 +162,29 @@ struct State {
     /// Why the last call found the source unusable (no signed-in account, a refused
     /// version). Cleared by a successful unlock.
     unavailable: Option<String>,
+    /// Unlocks running now; their session key is not held yet.
+    unlocking: usize,
+}
+
+/// The shared parts of a source that started an unlock, enough to lock it without owning it.
+struct Tracked {
+    id: SourceId,
+    cli: Arc<Cli>,
+    state: Weak<Mutex<State>>,
+    lock_runs: Arc<LockRuns>,
+}
+
+/// Sources that started an unlock. Held weakly, so a dropped source is not kept alive.
+static TRACKED: Mutex<Vec<Tracked>> = Mutex::new(Vec::new());
+
+/// Counts an unlock in [`State::unlocking`] until dropped.
+struct Unlocking<'a>(&'a Mutex<State>);
+
+impl Drop for Unlocking<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.unlocking = state.unlocking.saturating_sub(1);
+    }
 }
 
 impl BitwardenSource {
@@ -133,7 +236,7 @@ impl BitwardenSource {
         Self {
             id,
             cli,
-            state: Mutex::default(),
+            state: Arc::default(),
             lock_runs: Arc::default(),
         }
     }
@@ -353,42 +456,30 @@ impl BitwardenSource {
         self.lock_runs.wait(Some(within))
     }
 
-    /// Runs `bw lock` on a background thread; returns at once. With `after`, the lock waits
-    /// first for what a killed call left running.
     fn spawn_cli_lock(&self, after: Option<Lingering>) {
-        let Ok(cli) = self.cli() else {
-            return;
-        };
-        let id = self.id;
-        let lock_run = LockRun::start(Arc::clone(&self.lock_runs));
-        let spawned = thread::Builder::new()
-            .name("bw-lock".to_owned())
-            .spawn(move || {
-                // Owned by the thread, so the call counts as running until the thread ends.
-                let _lock_run = lock_run;
-                if let Some(lingering) = after
-                    && !lingering.wait_ended(cli.limits().unlock_timeout)
-                {
-                    tracing::warn!(source = %id, "a killed bw call still runs; locking anyway");
-                }
-                match run(
-                    &cli,
-                    &["lock", "--nointeraction"],
-                    &[],
-                    cli.limits().call_timeout,
-                ) {
-                    Ok(output) if output.status.success() => {}
-                    Ok(output) => tracing::warn!(
-                        source = %id,
-                        code = output.status.code(),
-                        "bw lock failed"
-                    ),
-                    Err(error) => tracing::warn!(source = %id, %error, "bw lock failed"),
-                }
-            });
-        if spawned.is_err() {
-            tracing::warn!(source = %id, "could not start bw lock");
+        if let Ok(cli) = self.cli() {
+            spawn_lock(self.id, &cli, &self.lock_runs, after);
         }
+    }
+
+    /// Makes this source reachable by [`lock_all_and_wait`] and counts the unlock that
+    /// follows until the returned guard drops.
+    fn track_unlock(&self, cli: &Arc<Cli>) -> Unlocking<'_> {
+        self.inner().unlocking += 1;
+        let mut tracked = TRACKED.lock().unwrap_or_else(PoisonError::into_inner);
+        tracked.retain(|entry| entry.state.strong_count() > 0);
+        if !tracked
+            .iter()
+            .any(|entry| Weak::ptr_eq(&entry.state, &Arc::downgrade(&self.state)))
+        {
+            tracked.push(Tracked {
+                id: self.id,
+                cli: Arc::clone(cli),
+                state: Arc::downgrade(&self.state),
+                lock_runs: Arc::clone(&self.lock_runs),
+            });
+        }
+        Unlocking(&self.state)
     }
 }
 
@@ -451,6 +542,7 @@ impl CredentialSource for BitwardenSource {
             return Err(SourceError::BadUnlock);
         }
         let cli = self.cli()?;
+        let _unlocking = self.track_unlock(&cli);
         self.lock_runs.wait(None);
         let epoch = self.inner().epoch;
         self.check_version(&cli)?;
@@ -509,14 +601,11 @@ impl CredentialSource for BitwardenSource {
     /// session was held; returns at once ([`BitwardenSource::wait_for_locks`],
     /// [`wait_for_locks`]).
     fn lock(&self) {
-        let previous = {
+        if let Ok(cli) = &self.cli {
+            lock_state(self.id, &self.state, cli, &self.lock_runs, false);
+        } else {
             let mut state = self.inner();
             state.epoch = state.epoch.wrapping_add(1);
-            state.session.take()
-        };
-        if previous.is_some() {
-            drop(previous);
-            self.spawn_cli_lock(None);
         }
     }
 

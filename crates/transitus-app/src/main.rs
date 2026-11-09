@@ -195,14 +195,17 @@ fn run() -> ExitCode {
     tracing::info!(attempts = ?plan.attempts(), "graphics backend order");
     BackendPlan::set_global(plan);
     watchdog::UiWatchdog::spawn();
-    match GpuLossGuard::run(|| app::run(paths, vault, graphics, log)) {
+    let code = match GpuLossGuard::run(|| app::run(paths, vault, graphics, log)) {
         Some(Ok(())) => ExitCode::SUCCESS,
         Some(Err(err)) => {
             StartupFailure::report(&err.to_string());
             ExitCode::FAILURE
         }
         None => ExitCode::from(console::EXIT_GPU_LOST),
-    }
+    };
+    // The window loop may end without dropping the app state, so lock what is still unlocked.
+    transitus_vault_bitwarden::lock_all_and_wait(transitus_vault_bitwarden::LOCK_WAIT);
+    code
 }
 
 #[cfg(test)]

@@ -31,6 +31,11 @@ finish-args:
   - --talk-name=org.freedesktop.secrets
   # Lock the vault on session lock and suspend (logind signals on the system bus).
   - --system-talk-name=org.freedesktop.login1
+  # Bluetooth (BLE) FIDO security keys for RDP WebAuthn go through BlueZ on the system bus.
+  - --system-talk-name=org.bluez
+  # RDP audio output (off by default, turned on per session) plays
+  # through the host sound server. PipeWire serves this socket too. Transitus never records.
+  - --socket=pulseaudio
   # No entry for the file chooser and Open with...: both go through portals, which every
   # sandbox may call (org.freedesktop.portal.*). Home and other folders stay closed; files are
   # picked through the portal. The local API socket (xdg-run/transitus) stays closed too; a

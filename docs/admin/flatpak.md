@@ -44,6 +44,8 @@ Transitus asks for these permissions and no more. Each one is there for a featur
 | `--socket=pcsc` | Smart cards and NFC security keys through the host `pcscd` |
 | `--talk-name=org.freedesktop.secrets` | Keeping the vault key in the system keyring |
 | `--system-talk-name=org.freedesktop.login1` | Locking the vault when the session locks or the computer suspends |
+| `--system-talk-name=org.bluez` | Bluetooth (BLE) FIDO security keys for RDP WebAuthn |
+| `--socket=pulseaudio` | Playing RDP session sound, when turned on for a session. Transitus never records |
 
 Open and save dialogs and Open with... go through desktop portals, which need no permission. Your home folder is not shared: choose key files, imports and download folders in the portal's file chooser, or share a folder yourself
 

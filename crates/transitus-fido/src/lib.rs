@@ -1,13 +1,15 @@
 //! Shared FIDO security key transport for the SSH security key signer and the RDP WebAuthn
-//! redirection: HID device enumeration, CTAPHID framing, CTAP2 over NFC (PC/SC), touch-to-select
-//! among several keys, PIN tokens, credential management and panic-isolated blocking execution.
+//! redirection: HID device enumeration, CTAPHID framing, CTAP2 over NFC (PC/SC) and BLE (BlueZ),
+//! touch-to-select among several keys, PIN tokens, credential management and panic-isolated
+//! blocking execution.
 //! Application protocols (SSH sk-* signing, MS-RDPEWA) stay in their own crates.
 //!
 //! PIN tokens come from ctap-hid-fido2 on a HID path ([`pin::PinToken::obtain`]) or from this
 //! crate's PIN/UV auth protocol 1 over any [`ctap::CtapChannel`] ([`pin::ClientPin`]).
 //!
-//! Nothing here logs report or APDU contents, CBOR, PINs or tokens.
+//! Nothing here logs report, APDU or BLE fragment contents, CBOR, PINs or tokens.
 
+pub mod ble;
 pub mod blocking;
 pub mod credman;
 pub mod ctap;

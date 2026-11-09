@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use ironrdp_rdpewa::pdu::{CborKey, CborValue, RpcCommand, WebAuthnResponsePayload, decode_all};
 use sha2::{Digest, Sha256};
+use transitus_fido::ble::{self as ble, Assembler};
 use transitus_fido::ctap::command::CLIENT_PIN;
 use transitus_fido::ctaphid::REPORT_SIZE;
 
@@ -80,12 +81,14 @@ struct KeyState {
     holding: bool,
     outgoing: VecDeque<[u8; REPORT_SIZE]>,
     incoming: Option<(u8, usize, Vec<u8>)>,
-    /// Every report (USB) or APDU (NFC) sent to the key.
+    /// Every report (USB), APDU (NFC) or fragment (BLE) sent to the key.
     reports: usize,
     /// Every CTAP2 command (command byte, then CBOR).
     commands: Vec<Vec<u8>>,
     cancels: usize,
     pin_tokens: usize,
+    /// The revision written to fidoServiceRevisionBitfield over BLE.
+    ble_revision: Option<u8>,
 }
 
 #[derive(Clone)]
@@ -110,6 +113,7 @@ impl Key {
             commands: Vec::new(),
             cancels: 0,
             pin_tokens: 0,
+            ble_revision: None,
         })))
     }
 
@@ -443,12 +447,77 @@ impl CardIo for CardKey {
     }
 }
 
+/// The fragment size of a virtual BLE key: the smallest allowed, so most messages are split.
+const BLE_FRAGMENT: usize = 20;
+
+/// A virtual key over BLE: it offers U2F 1.2 and FIDO2, puts the MSG and CANCEL frames written
+/// to its control point together and notifies its answers in fragments.
+struct BleKey {
+    key: Key,
+    assembler: Assembler,
+    outgoing: VecDeque<Vec<u8>>,
+}
+
+impl BleIo for BleKey {
+    fn read_control_point_length(&mut self) -> Result<Vec<u8>, FidoError> {
+        Ok(u16::try_from(BLE_FRAGMENT)
+            .expect("small")
+            .to_be_bytes()
+            .to_vec())
+    }
+
+    fn read_service_revision(&mut self) -> Result<Vec<u8>, FidoError> {
+        Ok(vec![0x40 | ble::REVISION_FIDO2])
+    }
+
+    fn write_service_revision(&mut self, revision: u8) -> Result<(), FidoError> {
+        self.key.state().ble_revision = Some(revision);
+        Ok(())
+    }
+
+    fn write_control_point(&mut self, fragment: &[u8]) -> Result<(), FidoError> {
+        let message = self.assembler.push(fragment)?;
+        let answer = {
+            let mut state = self.key.state();
+            state.reports += 1;
+            match message {
+                Some((ble::cmd::MSG, data)) => state.ctap(data),
+                Some((ble::cmd::CANCEL, _)) => {
+                    state.cancels += 1;
+                    // CTAP2_ERR_KEEPALIVE_CANCEL answers the held request.
+                    std::mem::take(&mut state.holding).then(|| vec![0x2D])
+                }
+                _ => None,
+            }
+        };
+        if let Some(answer) = answer {
+            self.outgoing
+                .extend(ble::fragments(ble::cmd::MSG, &answer, BLE_FRAGMENT)?);
+        }
+        Ok(())
+    }
+
+    fn receive_status(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, FidoError> {
+        if let Some(fragment) = self.outgoing.pop_front() {
+            return Ok(Some(fragment));
+        }
+        let holding = self.key.state().holding;
+        std::thread::sleep(timeout.min(Duration::from_millis(2)));
+        Ok(holding.then(|| vec![ble::cmd::KEEPALIVE, 0x00, 0x01, 0x02]))
+    }
+}
+
 /// The connected virtual keys.
 #[derive(Default)]
 struct Keys {
     keys: Vec<Key>,
     nfc: Vec<Key>,
     listed: AtomicUsize,
+    ble: Vec<Key>,
+    /// BlueZ answers (there is a system bus and bluetoothd).
+    bluetooth: bool,
+    /// The BLE keys are connected already.
+    ble_connected: bool,
     /// Every token asked for over a channel.
     channel_tokens: Mutex<Vec<String>>,
 }
@@ -462,8 +531,34 @@ impl Keys {
         Self {
             keys: keys.iter().map(|key| (*key).clone()).collect(),
             nfc: nfc.iter().map(|key| (*key).clone()).collect(),
+            ble: Vec::new(),
+            bluetooth: true,
+            ble_connected: true,
             listed: AtomicUsize::new(0),
             channel_tokens: Mutex::default(),
+        }
+    }
+
+    fn with_ble(keys: &[&Key], nfc: &[&Key], ble: &[&Key]) -> Self {
+        Self {
+            ble: ble.iter().map(|key| (*key).clone()).collect(),
+            ..Self::with_nfc(keys, nfc)
+        }
+    }
+
+    /// No system bus or no bluetoothd: listing BLE keys fails.
+    fn without_bluetooth(self) -> Self {
+        Self {
+            bluetooth: false,
+            ..self
+        }
+    }
+
+    /// The BLE keys are paired but not connected.
+    fn ble_disconnected(self) -> Self {
+        Self {
+            ble_connected: false,
+            ..self
         }
     }
 
@@ -482,6 +577,7 @@ impl Keys {
 impl SecurityKeys for Keys {
     type Io = KeyIo;
     type Card = CardKey;
+    type Ble = BleKey;
 
     fn list(&self) -> Result<Vec<HidDeviceInfo>, FidoError> {
         self.listed.fetch_add(1, Ordering::SeqCst);
@@ -531,6 +627,36 @@ impl SecurityKeys for Keys {
         Ok(CardKey {
             key: key.clone(),
             chained: Vec::new(),
+        })
+    }
+
+    fn list_ble(&self) -> Result<Vec<BleDeviceInfo>, FidoError> {
+        if !self.bluetooth {
+            return Err(FidoError::Backend("BlueZ: no system bus".into()));
+        }
+        Ok(self
+            .ble
+            .iter()
+            .enumerate()
+            .map(|(index, key)| BleDeviceInfo {
+                path: format!("/org/bluez/hci0/dev_{index}"),
+                address: format!("C0:FF:EE:00:00:{index:02X}"),
+                name: format!("{} (BLE)", key.state().product),
+                connected: self.ble_connected,
+            })
+            .collect())
+    }
+
+    fn open_ble(&self, path: &str, _limits: Limits<'_>) -> Result<BleKey, FidoError> {
+        let key = path
+            .strip_prefix("/org/bluez/hci0/dev_")
+            .and_then(|index| index.parse::<usize>().ok())
+            .and_then(|index| self.ble.get(index))
+            .ok_or(FidoError::NoDevice)?;
+        Ok(BleKey {
+            key: key.clone(),
+            assembler: Assembler::default(),
+            outgoing: VecDeque::new(),
         })
     }
 
@@ -1157,4 +1283,190 @@ async fn nfc_credentials_are_listed_with_the_nfc_transport() {
         2,
         "one PIN per key"
     );
+}
+
+// ---- BLE ----
+
+#[tokio::test]
+async fn without_usb_or_nfc_keys_the_paired_ble_key_signs() {
+    let key = Key::new();
+    let mut h = session_with(
+        Keys::with_ble(&[], &[], &[&key]),
+        FakePrompter::new(Consent::Deny),
+        false,
+    );
+    let ceremony = Ceremony::get_assertion().hash_only();
+    let payload = payload(&h.answer(1, &ceremony.encode()).await);
+    assert_eq!(payload.response, RESPONSE);
+    assert_eq!(payload.device_info.provider_type, "Ble");
+    assert_eq!(payload.device_info.transports, 4);
+    assert_eq!(payload.device_info.product, "Fixture Key (BLE)");
+    assert_eq!(payload.device_info.aa_guid, AAGUID);
+    assert_eq!(
+        key.sent(OperationKind::GetAssertion.subcommand()),
+        [guarded_map(&ceremony)]
+    );
+    assert_eq!(key.state().ble_revision, Some(0x20), "FIDO2 selected");
+}
+
+#[tokio::test]
+async fn a_ble_key_gets_its_pin_token_over_the_link() {
+    let key = Key::new().with_pin();
+    let mut h = session_with(
+        Keys::with_ble(&[], &[], &[&key]),
+        FakePrompter::new(Consent::Deny).with_pins(&[Some(PIN)]),
+        false,
+    );
+    let ceremony = required(Ceremony::get_assertion());
+    assert_eq!(
+        payload(&h.answer(1, &ceremony.encode()).await).response,
+        RESPONSE
+    );
+    let map = key.ceremony_map(OperationKind::GetAssertion);
+    let expected = PinToken::from_bytes(TOKEN.to_vec()).auth_param(&ceremony.hash);
+    assert_eq!(map[&CborKey::Int(6)], CborValue::Bytes(expected));
+    assert_eq!(h.backend.keys.channel_tokens(), ["Default"]);
+    assert_eq!(key.state().pin_tokens, 0, "no HID path for a BLE key");
+}
+
+#[tokio::test]
+async fn usb_and_nfc_keys_are_used_before_a_ble_key() {
+    let usb = Key::new();
+    let ble = Key::new();
+    let mut h = session_with(
+        Keys::with_ble(&[&usb], &[], &[&ble]),
+        FakePrompter::new(Consent::Deny),
+        false,
+    );
+    let response = h.answer(1, &Ceremony::get_assertion().encode()).await;
+    assert_eq!(payload(&response).device_info.provider_type, "Hid");
+
+    let card = Key::new();
+    let mut h = session_with(
+        Keys::with_ble(&[], &[&card], &[&ble]),
+        FakePrompter::new(Consent::Deny),
+        false,
+    );
+    let response = h.answer(1, &Ceremony::get_assertion().encode()).await;
+    assert_eq!(payload(&response).device_info.provider_type, "Nfc");
+    assert_eq!(ble.state().reports, 0, "the BLE key is not touched");
+}
+
+#[tokio::test]
+async fn the_authenticator_list_names_usb_nfc_then_ble_keys() {
+    let mut h = session_with(
+        Keys::with_ble(&[&Key::new()], &[&Key::new()], &[&Key::new()]),
+        FakePrompter::new(Consent::Deny),
+        false,
+    );
+    let list = h
+        .answer(1, &command(RpcCommand::GetAuthenticatorList, None, None))
+        .await;
+    assert_eq!(hresult(&list), Hresult::S_OK);
+    let names: Vec<_> = decode_all(&list.payload)
+        .expect("CBOR")
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|entry| entry.as_map().expect("map")[&CborKey::Int(3)].clone())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            text("Fixture Key"),
+            text("Security key"),
+            text("Fixture Key (BLE)")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn without_bluetooth_usb_and_nfc_keys_are_still_listed_and_used() {
+    let mut h = session_with(
+        Keys::with_ble(&[&Key::new()], &[&Key::new()], &[&Key::new()]).without_bluetooth(),
+        FakePrompter::new(Consent::Deny),
+        false,
+    );
+    let list = h
+        .answer(1, &command(RpcCommand::GetAuthenticatorList, None, None))
+        .await;
+    assert_eq!(hresult(&list), Hresult::S_OK);
+    assert_eq!(
+        decode_all(&list.payload)
+            .expect("CBOR")
+            .as_array()
+            .expect("array")
+            .len(),
+        2
+    );
+
+    let card = Key::new();
+    let mut h = session_with(
+        Keys::with_ble(&[], &[&card], &[&Key::new()]).without_bluetooth(),
+        FakePrompter::new(Consent::Deny),
+        false,
+    );
+    let response = h.answer(1, &Ceremony::get_assertion().encode()).await;
+    assert_eq!(payload(&response).device_info.provider_type, "Nfc");
+
+    let mut h = session_with(
+        Keys::with_ble(&[], &[], &[&Key::new()]).without_bluetooth(),
+        FakePrompter::new(Consent::Deny),
+        false,
+    );
+    let response = h.answer(1, &Ceremony::get_assertion().encode()).await;
+    assert_eq!(
+        payload(&response).response,
+        [0x2E],
+        "no authenticator, not a failure"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_while_the_ble_key_waits_for_a_touch_sends_the_ble_cancel() {
+    let key = Key::new().holding();
+    let mut h = session_with(
+        Keys::with_ble(&[], &[], &[&key]),
+        FakePrompter::new(Consent::Deny),
+        false,
+    );
+    assert!(h.send(1, &Ceremony::get_assertion().encode()).is_none());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while h.prompter.touched.lock().expect("touched").is_empty() {
+        assert!(Instant::now() < deadline, "no touch notice");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(key.state().cancels, 0);
+
+    assert_eq!(
+        hresult(&h.answer(2, &cancel(&CANCELLATION_ID)).await),
+        Hresult::S_OK
+    );
+    assert_eq!(hresult(&h.later(1).await), Hresult::NTE_USER_CANCELLED);
+    assert_eq!(key.state().cancels, 1, "the key got the BLE CANCEL");
+}
+
+#[tokio::test]
+async fn ble_credentials_are_listed_only_from_a_connected_key() {
+    let key = Key::new().with_pin().with_credentials(&[alice()]);
+    let mut h = session_with(
+        Keys::with_ble(&[], &[], &[&key]),
+        FakePrompter::new(Consent::Deny).with_pins(&[Some(PIN)]),
+        false,
+    );
+    let entries = listed(&h.answer(1, &get_credentials(Some(RP_ID))).await);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0][&CborKey::Int(1)], CborValue::Bytes(alice().id));
+    assert_eq!(entries[0][&CborKey::Int(6)], text("Fixture Key (BLE)"));
+    assert_eq!(entries[0][&CborKey::Int(9)], CborValue::Unsigned(4));
+
+    let asleep = Key::new().with_pin().with_credentials(&[alice()]);
+    let mut h = session_with(
+        Keys::with_ble(&[], &[], &[&asleep]).ble_disconnected(),
+        FakePrompter::new(Consent::Deny).with_pins(&[Some(PIN)]),
+        false,
+    );
+    assert!(listed(&h.answer(1, &get_credentials(Some(RP_ID))).await).is_empty());
+    assert_eq!(asleep.state().reports, 0, "a listing does not wake the key");
+    assert!(h.prompter.pin_asked.lock().expect("pin").is_empty());
 }

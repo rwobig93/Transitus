@@ -59,8 +59,9 @@ pub use model::{
     BroadcastResult, BroadcastTarget, ButtonBarSummary, CommandMode, CommandOutput, CompletedBy,
     Event, FindVaultRequest, Folder, GetScriptSecretRequest, LineEnding, NewProfile, Profile,
     ProfileDeleted, ProfileKind, ProfileSummary, RunInfo, ScreenText, ScriptSecretAnswer,
-    ScriptSecretSaved, ScriptSecretValue, SendResult, Session, SetScriptSecretRequest, TabId,
-    TabInfo, TabKind, TabState, VaultMatch, VaultMatchReason, VaultMatches, VaultRef, WaitMatch,
+    ScriptSecretSaved, ScriptSecretValue, SendResult, Session, SetScriptSecretRequest,
+    SetVaultTagsRequest, TabId, TabInfo, TabKind, TabState, VaultEntryRequest, VaultMatch,
+    VaultMatchReason, VaultMatches, VaultRef, VaultTags, WaitMatch,
 };
 pub use policy::SessionPolicy;
 pub use prompt::{SecretKeeper, UiAnswer, UiPrompt};

@@ -458,6 +458,7 @@ pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Val
     let (folder, session) = (folder.0.to_string(), session.0.to_string());
     let bar = ButtonBarId::random().0.to_string();
     let profile = uuid::Uuid::new_v4().to_string();
+    let credential = uuid::Uuid::new_v4().to_string();
     let keepalive = json!({
         "kind": "keepalive", "id": profile, "name": "keep", "schema_version": 1,
         "protocol_keepalive": { "secs": 30, "nanos": 0 },
@@ -611,6 +612,16 @@ pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Val
             "vault.find",
             json!({ "labels": ["netops-ro"] }),
             Scope::VaultList,
+        ),
+        (
+            "vault.set_tags",
+            json!({ "id": credential, "tags": ["core"] }),
+            Scope::CredentialsWrite,
+        ),
+        (
+            "vault.clear_tags",
+            json!({ "id": credential }),
+            Scope::CredentialsWrite,
         ),
         (
             "secrets.get",

@@ -23,7 +23,7 @@ use super::host::{
 };
 use super::model::{
     BroadcastResult, CommandOutput, ScriptSecretAnswer, ScriptSecretSaved, ScriptSecretValue,
-    TabId, VaultMatches, VaultRef, WaitMatch,
+    TabId, VaultMatches, VaultRef, VaultTags, WaitMatch,
 };
 use super::policy::SessionPolicy;
 use super::prompt::UiPrompt;
@@ -448,6 +448,14 @@ impl Api {
                 let matches = live(cancel, host.vault_find(labels)).await?;
                 to_json(VaultMatches { matches })
             }
+            Request::SetVaultTags(p) => {
+                let (id, tags) = p.checked()?;
+                to_json(self.set_vault_tags(id, tags, origin, cancel).await?)
+            }
+            Request::ClearVaultTags(p) => to_json(
+                self.set_vault_tags(p.id, Vec::new(), origin, cancel)
+                    .await?,
+            ),
             Request::GetScriptSecret(p) => {
                 let caller = self.admit_script_secret(origin, &p.name, ScriptSecretAccess::Read)?;
                 let read =
@@ -611,6 +619,20 @@ impl Api {
         live(cancel, self.host.export_write(origin.clone(), job)).await
     }
 
+    /// `vault.set_tags` and `vault.clear_tags` (empty `tags`): the result echoes the tags the
+    /// host stored, which are the checked ones, and nothing else of the entry.
+    async fn set_vault_tags(
+        &self,
+        id: CredentialRef,
+        tags: Vec<String>,
+        origin: &CallOrigin,
+        cancel: &CancelToken,
+    ) -> Result<VaultTags, ApiError> {
+        let write = self.host.set_vault_tags(origin.clone(), id, tags.clone());
+        live(cancel, write).await?;
+        Ok(VaultTags { id, tags })
+    }
+
     /// `tabs.run_command`: a `secret_input` handle is resolved for the caller's run first (the
     /// host gets the secret in the spec, never the handle), then the host runs the command
     /// until it finishes, the caller's cancel or the timeout.
@@ -700,6 +722,8 @@ impl<'a> LocalShellReach<'a> {
             | R::ListButtonBars(_)
             | R::ListVault(_)
             | R::FindVault(_)
+            | R::SetVaultTags(_)
+            | R::ClearVaultTags(_)
             | R::GetScriptSecret(_)
             | R::SetScriptSecret(_)
             | R::WriteExport(_)
@@ -774,6 +798,8 @@ impl HoldReach {
             | R::ListButtonBars(_)
             | R::ListVault(_)
             | R::FindVault(_)
+            | R::SetVaultTags(_)
+            | R::ClearVaultTags(_)
             | R::GetScriptSecret(_)
             | R::SetScriptSecret(_)
             | R::WriteExport(_)
@@ -865,6 +891,8 @@ impl TextRead {
             | R::ListButtonBars(_)
             | R::ListVault(_)
             | R::FindVault(_)
+            | R::SetVaultTags(_)
+            | R::ClearVaultTags(_)
             | R::GetScriptSecret(_)
             | R::SetScriptSecret(_)
             | R::WriteExport(_)

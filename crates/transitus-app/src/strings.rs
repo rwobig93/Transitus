@@ -5746,6 +5746,7 @@ pub fn scripts_scope_hint(scope: transitus_script::rpc::Scope) -> Option<&'stati
         Scope::TabsRead => Some("can read terminal output"),
         Scope::TabsAny => Some("can act on any tab"),
         Scope::TabsLocal => Some("can run commands in local shells on this computer"),
+        Scope::CredentialsWrite => Some("can change which credential tagged sessions sign in with"),
         _ => None,
     }
 }

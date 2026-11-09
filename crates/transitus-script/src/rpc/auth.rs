@@ -74,6 +74,11 @@ pub enum Scope {
     /// List vault entry ids (never secrets).
     #[serde(rename = "vault:list")]
     VaultList,
+    /// Set and clear the tags of vault entries (`vault.set_tags`, `vault.clear_tags`). Tags pick
+    /// the credential of a session that names none, so this decides which entry such a session
+    /// signs in with; it never reads or writes a secret, a label or a user name.
+    #[serde(rename = "credentials:write")]
+    CredentialsWrite,
     /// Read script secrets (`secrets.get`): only those the run's manifest lists under `secrets`
     /// and whose allowed scripts name the run's script.
     #[serde(rename = "secrets:read")]
@@ -106,7 +111,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 14] = [
+    pub const ALL: [Scope; 15] = [
         Scope::SessionsRead,
         Scope::SessionsWrite,
         Scope::ProfilesWrite,
@@ -114,6 +119,7 @@ impl Scope {
         Scope::TabsWrite,
         Scope::TabsExec,
         Scope::VaultList,
+        Scope::CredentialsWrite,
         Scope::SecretsRead,
         Scope::SecretsWrite,
         Scope::ExportWrite,
@@ -163,6 +169,7 @@ impl Scope {
             | R::InvokeButton(_) => Some(Scope::TabsWrite),
             R::RunCommand(_) => Some(Scope::TabsExec),
             R::ListVault(_) | R::FindVault(_) => Some(Scope::VaultList),
+            R::SetVaultTags(_) | R::ClearVaultTags(_) => Some(Scope::CredentialsWrite),
             R::GetScriptSecret(_) => Some(Scope::SecretsRead),
             R::SetScriptSecret(_) => Some(Scope::SecretsWrite),
             R::WriteExport(_) => Some(Scope::ExportWrite),
@@ -186,6 +193,7 @@ impl Scope {
             Scope::TabsWrite => "tabs:write",
             Scope::TabsExec => "tabs:exec",
             Scope::VaultList => "vault:list",
+            Scope::CredentialsWrite => "credentials:write",
             Scope::SecretsRead => "secrets:read",
             Scope::SecretsWrite => "secrets:write",
             Scope::ExportWrite => "export:write",
@@ -892,6 +900,7 @@ mod tests {
                 "tabs:write",
                 "tabs:exec",
                 "vault:list",
+                "credentials:write",
                 "secrets:read",
                 "secrets:write",
                 "export:write",
@@ -947,6 +956,46 @@ mod tests {
             .expect("request");
 
         assert_eq!(Scope::required_for(&request), Some(Scope::VaultList));
+    }
+
+    #[test]
+    fn changing_vault_entry_tags_needs_credentials_write_which_no_other_scope_includes() {
+        let id = transitus_core::model::CredentialRef::random().0.to_string();
+        let set = Request::from_json(
+            "vault.set_tags",
+            serde_json::json!({ "id": id, "tags": ["core"] }),
+        )
+        .expect("set");
+        let clear =
+            Request::from_json("vault.clear_tags", serde_json::json!({ "id": id })).expect("clear");
+        let auth = authenticator();
+        let others: Vec<Scope> = Scope::ALL
+            .into_iter()
+            .filter(|scope| *scope != Scope::CredentialsWrite)
+            .collect();
+        let without = auth
+            .issue_scoped(&others, Duration::from_secs(60))
+            .expect("token");
+        let with = auth
+            .issue_scoped(&[Scope::CredentialsWrite], Duration::from_secs(60))
+            .expect("token");
+        let (without, with) = (principal_of(&auth, &without), principal_of(&auth, &with));
+
+        for request in [&set, &clear] {
+            let needed = Scope::required_for(request);
+            assert_eq!(
+                needed,
+                Some(Scope::CredentialsWrite),
+                "{}",
+                request.method()
+            );
+            assert_eq!(
+                auth.authorize(&without, needed),
+                Err(Denial::MissingScope(Scope::CredentialsWrite))
+            );
+            assert_eq!(auth.authorize(&with, needed), Ok(()));
+        }
+        assert_eq!(Scope::CredentialsWrite.as_str(), "credentials:write");
     }
 
     #[test]
@@ -1054,7 +1103,7 @@ mod tests {
 
     #[test]
     fn every_scope_round_trips_through_its_wire_name() {
-        assert_eq!(Scope::ALL.len(), 14);
+        assert_eq!(Scope::ALL.len(), 15);
         assert_eq!(
             serde_json::from_value::<Scope>(serde_json::json!("tabs:local")).expect("parse"),
             Scope::TabsLocal

@@ -2867,6 +2867,7 @@
           ]
         },
         "protocol_keepalive_count_max": {
+          "description": "Unanswered protocol probes in a row after which the session ends; `0` never ends it and\nnone follows the Settings value.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -3248,6 +3249,7 @@
               ]
             },
             "protocol_keepalive_count_max": {
+              "description": "Unanswered protocol probes in a row after which the session ends; `0` never ends it and\nnone follows the Settings value.",
               "format": "uint32",
               "minimum": 0,
               "type": [
@@ -6332,6 +6334,29 @@
       ],
       "type": "object"
     },
+    "SetVaultTagsRequest": {
+      "additionalProperties": false,
+      "description": "The vault entry `vault.set_tags` tags and its new tags.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/VaultId",
+          "description": "The entry, by the id `vault.list` or `vault.find` returned."
+        },
+        "tags": {
+          "description": "The entry's tags, replacing the ones it has: 1 to 32 distinct tags, each trimmed, 1 to\n256 characters without commas or control characters, the rules of the session editor.\nCase matters; an exact repeat is dropped. `vault.clear_tags` removes them all.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "tags"
+      ],
+      "type": "object"
+    },
     "SftpProtocolProfile": {
       "description": "The defaults of SFTP file sessions (independent of the SSH profiles).",
       "properties": {
@@ -7686,6 +7711,20 @@
         }
       ]
     },
+    "VaultEntryRequest": {
+      "additionalProperties": false,
+      "description": "One vault entry by id.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/VaultId",
+          "description": "The entry, by the id `vault.list` or `vault.find` returned."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "VaultId": {
       "description": "Id of a vault entry; never the secret itself.",
       "format": "uuid",
@@ -7777,6 +7816,26 @@
       },
       "required": [
         "id"
+      ],
+      "type": "object"
+    },
+    "VaultTags": {
+      "description": "The result of `vault.set_tags` and `vault.clear_tags`: the entry and the tags it has now.\nNever a secret, a label or a user name.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/VaultId"
+        },
+        "tags": {
+          "description": "As stored: trimmed, without repeats and sorted; empty after `vault.clear_tags`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "tags"
       ],
       "type": "object"
     },
@@ -8210,7 +8269,7 @@
   "title": "Transitus automation API",
   "x-api-version": {
     "major": 1,
-    "minor": 5
+    "minor": 6
   },
   "x-errors": {
     "api": {
@@ -8630,6 +8689,26 @@
       },
       "result": {
         "$ref": "#/$defs/VaultMatches"
+      }
+    },
+    {
+      "description": "Replaces the tags of a vault entry, the tags that pick the credential of a session that names none. Needs the `credentials:write` scope, which no other scope includes: a tag can make such a session sign in with this entry. The tags follow the rules of the session editor; an empty list is refused, `vault.clear_tags` removes them. Only the tags change: the secret, label and user name stay as they are and never come back. The vault must be unlocked: a locked vault is `unavailable` (an attended run in the app asks to unlock it first, a headless run unlocks with the unattended key), an id no entry has is `not_found`.",
+      "name": "vault.set_tags",
+      "params": {
+        "$ref": "#/$defs/SetVaultTagsRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/VaultTags"
+      }
+    },
+    {
+      "description": "Removes every tag of a vault entry, under the checks of `vault.set_tags` with the `credentials:write` scope.",
+      "name": "vault.clear_tags",
+      "params": {
+        "$ref": "#/$defs/VaultEntryRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/VaultTags"
       }
     },
     {

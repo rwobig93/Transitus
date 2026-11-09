@@ -16,6 +16,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use transitus_cli::{
     AllowedScriptGrant, ScriptExport, ScriptSecretCall, ScriptSecretDenial, ScriptSecretOutcome,
+    VaultTagWrite,
 };
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
@@ -819,6 +820,31 @@ fn log_script_secret(
     }
 }
 
+/// The log line of a script's tag write on vault entry `id`: a change as info, a failure as a
+/// warning. Names the run, the entry and how many tags it has now, never the tags, which the
+/// vault keeps sealed like labels.
+fn log_vault_tags(
+    origin: &CallOrigin,
+    id: CredentialRef,
+    tags: &[String],
+    result: &Result<(), VaultError>,
+) {
+    match result {
+        Ok(()) => tracing::info!(
+            run = origin.label(),
+            credential = %id.0,
+            tags = tags.len(),
+            "vault entry tags changed by a script"
+        ),
+        Err(err) => tracing::warn!(
+            run = origin.label(),
+            credential = %id.0,
+            reason = %err,
+            "vault entry tags not changed"
+        ),
+    }
+}
+
 impl From<InvokeError> for ApiError {
     fn from(error: InvokeError) -> Self {
         match error {
@@ -1061,6 +1087,23 @@ impl Host for GuiHost {
             .map(transitus_cli::vault_matches)
             .unwrap_or_else(|_| labels.into_iter().map(VaultMatch::unavailable).collect());
         Box::pin(async move { Ok(matches) })
+    }
+
+    fn set_vault_tags(
+        &self,
+        origin: CallOrigin,
+        id: CredentialRef,
+        tags: Vec<String>,
+    ) -> HostFuture<'_, ()> {
+        Box::pin(async move {
+            let write = VaultTagWrite { id, tags: &tags };
+            let result = match self.unlocked_vault(&origin).await {
+                Ok(vault) => write.apply(&mut guard(&vault)),
+                Err(err) => Err(err),
+            };
+            log_vault_tags(&origin, id, &tags, &result);
+            result.map_err(|err| VaultTagWrite::api_error(&err))
+        })
     }
 
     fn export_write(&self, _origin: CallOrigin, job: ExportJob) -> HostFuture<'_, ExportWritten> {

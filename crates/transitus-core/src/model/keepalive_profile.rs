@@ -84,7 +84,7 @@ pub struct KeepaliveProfile {
     pub name: String,
     pub protocol_keepalive: Option<Duration>,
     /// Unanswered protocol probes in a row after which the session ends; `0` never ends it and
-    /// none follows the Settings value ([`Self::miss_limit`]).
+    /// none follows the Settings value.
     pub protocol_keepalive_count_max: Option<u32>,
     pub tcp_keepalive: Option<Duration>,
     pub custom: Option<CustomKeepalive>,

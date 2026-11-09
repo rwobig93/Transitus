@@ -36,6 +36,7 @@ mod tab_binding;
 mod tab_hold;
 mod ui;
 mod vault_find;
+mod vault_tags;
 
 /// A host that records what it was asked to do; `wait_for` never matches.
 #[derive(Default)]
@@ -88,6 +89,12 @@ struct FakeHost {
     forward_refusal: Option<(ErrorKind, String)>,
     /// What `vault_tag_credentials` answers; unknown when absent.
     tagged: Option<transitus_core::profiles::protocol::TagCredentials>,
+    /// The tags of each entry of `vault`, as `set_vault_tags` left them.
+    vault_tags: Mutex<HashMap<CredentialRef, Vec<String>>>,
+    /// Every `set_vault_tags` call that reached the host.
+    tag_writes: Mutex<Vec<(CallOrigin, CredentialRef, Vec<String>)>>,
+    /// Fails `set_vault_tags` as a locked vault does.
+    vault_locked: bool,
 }
 
 impl Host for FakeHost {
@@ -263,6 +270,27 @@ impl Host for FakeHost {
             })
             .collect();
         Box::pin(async move { Ok(matches) })
+    }
+
+    fn set_vault_tags(
+        &self,
+        origin: CallOrigin,
+        id: CredentialRef,
+        tags: Vec<String>,
+    ) -> HostFuture<'_, ()> {
+        self.tag_writes
+            .lock()
+            .expect("lock")
+            .push((origin, id, tags.clone()));
+        let result = if self.vault_locked {
+            Err(ApiError::new(ErrorKind::Unavailable, "the vault is locked"))
+        } else if !self.vault.contains(&id) {
+            Err(ApiError::not_found("the vault entry does not exist"))
+        } else {
+            self.vault_tags.lock().expect("lock").insert(id, tags);
+            Ok(())
+        };
+        Box::pin(async move { result })
     }
 
     fn resolve_password(&self, _id: CredentialRef) -> HostFuture<'_, Secret<String>> {

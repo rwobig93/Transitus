@@ -36,8 +36,9 @@ const BLOCK_MARKERS: [&str; 2] = [MANIFEST_MARKER, PARAMETERS_MARKER];
 ///
 /// `api` lists the automation API scopes of the run, in the vocabulary of the local API's
 /// scoped tokens and of Python manifests ([`Scope`]: `sessions:read`, `sessions:write`,
-/// `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `secrets:read`,
-/// `secrets:write`, `ui:prompt`, `tabs:any`, `tabs:local`); every method but `api.version`,
+/// `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `credentials:write`,
+/// `secrets:read`, `secrets:write`, `export:write`, `tabs:forward`, `ui:prompt`, `tabs:any`,
+/// `tabs:local`); every method but `api.version`,
 /// `run.info`, `run.set_progress` and `run.set_result` needs the scope
 /// [`Scope::required_for`] names.
 /// No `api` key grants no scope. The decision, and what the scopes do not contain:
@@ -433,6 +434,8 @@ fn saved_protocol(request: &Request) -> Option<&ProtocolConfig> {
         | R::InvokeButton(_)
         | R::ListVault(_)
         | R::FindVault(_)
+        | R::SetVaultTags(_)
+        | R::ClearVaultTags(_)
         | R::GetScriptSecret(_)
         | R::SetScriptSecret(_)
         | R::WriteExport(_)
@@ -727,6 +730,50 @@ mod tests {
         let no_grant = grant(&[Scope::ExportWrite], &[]).check_request(&export(&allowed.join("a")));
         let err = no_grant.expect_err("no filesystem capability");
         assert_eq!(err.kind, ErrorKind::PermissionDenied, "{err}");
+    }
+
+    /// Tag writes need `credentials:write` itself: neither an empty manifest, `vault:list`, a
+    /// `vault` entry nor every other scope grants it.
+    #[test]
+    fn changing_vault_entry_tags_needs_the_credentials_write_scope() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let id = CredentialRef::random();
+        let calls = [
+            Request::from_json(
+                "vault.set_tags",
+                serde_json::json!({ "id": id, "tags": ["core"] }),
+            )
+            .expect("set"),
+            Request::from_json("vault.clear_tags", serde_json::json!({ "id": id })).expect("clear"),
+        ];
+        let grant = |api: Vec<Scope>| {
+            let manifest = Manifest {
+                api,
+                vault: vec![id],
+                ..Manifest::default()
+            };
+            Capabilities::grant(&manifest, dir.path()).expect("granted")
+        };
+        let others = Scope::ALL
+            .into_iter()
+            .filter(|scope| *scope != Scope::CredentialsWrite)
+            .collect();
+
+        for denied in [
+            grant(Vec::new()),
+            grant(vec![Scope::VaultList]),
+            grant(others),
+        ] {
+            for call in &calls {
+                let err = denied.check_request(call).expect_err(call.method());
+                assert_eq!(err.kind, ErrorKind::PermissionDenied, "{err}");
+                assert!(err.message.contains("`credentials:write`"), "{err}");
+            }
+        }
+        let granted = grant(vec![Scope::CredentialsWrite]);
+        for call in &calls {
+            assert!(granted.check_request(call).is_ok(), "{}", call.method());
+        }
     }
 
     #[cfg(unix)]

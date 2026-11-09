@@ -1,4 +1,4 @@
-// Transitus automation API 1.5 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+// Transitus automation API 1.6 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 /** Starts a port forward on a connected SSH tab. */
 export interface AddForwardRequest {
@@ -761,6 +761,7 @@ export interface KeepaliveProfile {
 	id: string;
 	name: string;
 	protocol_keepalive?: Duration | null;
+	/** Unanswered protocol probes in a row after which the session ends; `0` never ends it and none follows the Settings value. */
 	protocol_keepalive_count_max?: number | null;
 	schema_version: number;
 	tcp_keepalive?: Duration | null;
@@ -1523,6 +1524,14 @@ export interface SetScriptSecretRequest {
 	value: ScriptSecretValue;
 }
 
+/** The vault entry `vault.set_tags` tags and its new tags. */
+export interface SetVaultTagsRequest {
+	/** The entry, by the id `vault.list` or `vault.find` returned. */
+	id: VaultId;
+	/** The entry's tags, replacing the ones it has: 1 to 32 distinct tags, each trimmed, 1 to 256 characters without commas or control characters, the rules of the session editor. Case matters; an exact repeat is dropped. `vault.clear_tags` removes them all. */
+	tags: string[];
+}
+
 /** The defaults of SFTP file sessions (independent of the SSH profiles). */
 export interface SftpProtocolProfile {
 	connect?: ConnectAttemptsOverrides;
@@ -1892,6 +1901,12 @@ export type ValueSource =
 	/** The built-in baseline. */
 	| { source: "built_in" };
 
+/** One vault entry by id. */
+export interface VaultEntryRequest {
+	/** The entry, by the id `vault.list` or `vault.find` returned. */
+	id: VaultId;
+}
+
 /** Id of a vault entry; never the secret itself. */
 export type VaultId = string;
 
@@ -1924,6 +1939,13 @@ export interface VaultRef {
 	id: VaultId;
 	/** Set only for ids in the run's manifest `vault` list while the vault is unlocked. */
 	username?: string | null;
+}
+
+/** The result of `vault.set_tags` and `vault.clear_tags`: the entry and the tags it has now. Never a secret, a label or a user name. */
+export interface VaultTags {
+	id: VaultId;
+	/** As stored: trimmed, without repeats and sorted; empty after `vault.clear_tags`. */
+	tags: string[];
 }
 
 /** Clipboard directions a VNC session allows (deny by default, like OSC 52). */
@@ -2210,6 +2232,10 @@ export interface Transitus {
 		list(): Promise<VaultRef[]>;
 		/** Looks up vault entries by label without unlocking the vault: for each label (exact, case-sensitive after trimming) the id of the one entry that has it, or `id` null with a `reason` of `missing`, `ambiguous` (several entries share the label) or `unavailable` (the vault was not unlocked since the app started, or there is none). Labels are read when the vault is unlocked, so a rename made by another process shows after the next unlock. Only the labels asked for are answered; no list of labels, user name or secret is returned. */
 		find(params: FindVaultRequest): Promise<VaultMatches>;
+		/** Replaces the tags of a vault entry, the tags that pick the credential of a session that names none. Needs the `credentials:write` scope, which no other scope includes: a tag can make such a session sign in with this entry. The tags follow the rules of the session editor; an empty list is refused, `vault.clear_tags` removes them. Only the tags change: the secret, label and user name stay as they are and never come back. The vault must be unlocked: a locked vault is `unavailable` (an attended run in the app asks to unlock it first, a headless run unlocks with the unattended key), an id no entry has is `not_found`. */
+		set_tags(params: SetVaultTagsRequest): Promise<VaultTags>;
+		/** Removes every tag of a vault entry, under the checks of `vault.set_tags` with the `credentials:write` scope. */
+		clear_tags(params: VaultEntryRequest): Promise<VaultTags>;
 		/** Reads the secret of a vault entry. The secret is opaque: it prints as `<secret>` and is accepted only as the `text` of `tabs.send_text`. Needs a matching `vault` entry in the script's manifest; fails with `permission_denied` without one. */
 		resolve(params: ResolveParams): Promise<Secret>;
 	};

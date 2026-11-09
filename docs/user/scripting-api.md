@@ -10,7 +10,7 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 
 | Group | Calls |
 | --- | --- |
-| `transitus.api` | `version`: `{ major, minor }`, 1.5 in this release. A new minor number only adds calls, parameters or events, or fields to a result that used to be null; a removal or change bumps the major number |
+| `transitus.api` | `version`: `{ major, minor }`, 1.6 in this release. A new minor number only adds calls, parameters or events, or fields to a result that used to be null; a removal or change bumps the major number |
 | `transitus.run` | `info`: the run's own binding, see [Tab binding](scripting-capabilities.md#tab-binding); `set_progress` and `set_result`: how far the run is and what it found, see [Show progress and a result](#show-progress-and-a-result) |
 | `transitus.sessions` | `list`, `get` (what the session stores), `get_effective` (what a connect resolves, with where each value comes from, see [Profiles](#profiles)), `create`, `update`, `move`, `delete`, `connect` |
 | `transitus.folders` | `list`, `create`, `rename`, `move`, `delete` (empty folders only) |
@@ -18,7 +18,7 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 | `transitus.tabs` | `list`, `disconnect`, `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `read_text` (read history in pages that continue where the last read ended, see [Read terminal text](#read-terminal-text)), `wait_for`, `run_command` (run a command and get what it printed, see [Run a command on a tab](#run-a-command-on-a-tab)) |
 | `transitus.broadcast` | `send`, the same as [Send to several sessions](broadcast.md); `send` takes `keys: true` to read `{key:NAME}` tokens as the send panel does (not together with `line_ending`) |
 | `transitus.button_bars` | `list`, `invoke` (`tab`, `bar`, `button`; `answers` gives the values of the button's `{prompt:Label}` questions by label and `use_defaults = true` lets the rest take their defaults, see [Button bars](button-bars.md)) |
-| `transitus.vault` | `list` entry ids, plus the user name of the entries the manifest `vault` key lists while the vault is unlocked (a locked vault gives ids only); `find` maps entry labels to ids, see [Find a vault entry by label](#find-a-vault-entry-by-label). Credential secrets are never returned by the API |
+| `transitus.vault` | `list` entry ids, plus the user name of the entries the manifest `vault` key lists while the vault is unlocked (a locked vault gives ids only); `find` maps entry labels to ids, see [Find a vault entry by label](#find-a-vault-entry-by-label); `set_tags` and `clear_tags` change an entry's tags, see [Tag a vault entry](#tag-a-vault-entry). Credential secrets are never returned by the API |
 | `transitus.secrets` | `get` the value of a script secret, `set` (create or replace) one, see [Script secrets](scripting-secrets.md#script-secrets) |
 | `transitus.export` | `write` an encrypted export file of the saved configuration, see [Write an export](#write-an-export) |
 | `transitus.ui` | `confirm`, `select`, `choose`, `checklist`, `input`, `form`, `secret`: ask the user a question in a dialog, see [Ask the user](scripting-dialogs.md#ask-the-user) |
@@ -203,6 +203,34 @@ if match.id then
   print("credential", match.id)
 else
   print("no credential: " .. match.reason)
+end
+```
+
+## Tag a vault entry
+
+`vault.set_tags` and `vault.clear_tags` change the tags of a vault entry, the tags that pick the credential of a saved session that has none of its own (see [Credentials applied by tag](vault.md#credentials-applied-by-tag)). They need the `credentials:write` scope, which no other scope includes and nothing grants by default
+
+| Call | Parameters | Result |
+| --- | --- | --- |
+| `vault.set_tags` | `id`, `tags` | `{ id, tags }` with the tags as stored |
+| `vault.clear_tags` | `id` | `{ id, tags }` with `tags` empty |
+
+- `id` is an entry id from `vault.list` or `vault.find`. An id no entry has fails with `not_found`
+- `tags` replaces every tag the entry has. The rules are those of the **Tags** tab: 1 to 32 tags, each trimmed, 1 to 256 characters without commas or control characters. Case matters, an exact repeat is dropped and the result is sorted. Anything else fails with `invalid_request` and changes nothing. An empty list fails too; use `vault.clear_tags` to remove the tags
+- Only the tags change. The password or key, the name and the user name stay as they are, and the result never holds them
+- The vault must be unlocked. A locked vault fails with `unavailable`; a run you attend in the window asks you to unlock it first, and a headless run (`transitus-cli run-script` without a window) unlocks it with its [unattended key](vault.md#unattended-unlock)
+
+A tag decides which password or key a tagged session sends when it connects, so give `credentials:write` only to scripts you trust with that choice
+
+```lua
+-- transitus:capabilities
+-- api = ["vault:list", "credentials:write"]
+
+local found = transitus.vault.find{ labels = { "netops-ro" } }
+local id = found.matches[1].id
+if id then
+  local entry = transitus.vault.set_tags{ id = id, tags = { "core", "lab" } }
+  print("tags", table.concat(entry.tags, ", "))
 end
 ```
 

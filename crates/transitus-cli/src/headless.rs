@@ -30,6 +30,7 @@ use crate::exit::{Exit, Failure};
 use crate::export::ScriptExport;
 use crate::script_secrets::{ScriptSecretCall, ScriptSecretDenial, ScriptSecretOutcome};
 use crate::vault_cmd::{UnattendedVault, Unavailable};
+use crate::vault_tags::VaultTagWrite;
 
 /// The live side of a headless run. There is no GUI: no tab is open (tab operations fail with
 /// `NotFound`, as for any closed tab) and nothing can connect. The vault is the one the run's
@@ -274,6 +275,24 @@ impl Host for HeadlessHost {
             None => labels.into_iter().map(VaultMatch::unavailable).collect(),
         };
         Box::pin(async move { Ok(matches) })
+    }
+
+    /// Writes with the unattended key; the unlock it may need is audited like every unattended
+    /// unlock, the write itself changes no secret and is not.
+    fn set_vault_tags(
+        &self,
+        _origin: CallOrigin,
+        id: CredentialRef,
+        tags: Vec<String>,
+    ) -> HostFuture<'_, ()> {
+        let write = VaultTagWrite { id, tags: &tags };
+        let written = self.vault().and_then(|vault| {
+            vault
+                .with_unlocked_mut(|unlocked| write.apply(unlocked))
+                .map_err(|reason| Self::unavailable(&reason))?
+                .map_err(|err| VaultTagWrite::api_error(&err))
+        });
+        Box::pin(async move { written })
     }
 
     fn export_write(&self, _origin: CallOrigin, job: ExportJob) -> HostFuture<'_, ExportWritten> {

@@ -84,6 +84,7 @@ Every script, in any of the three languages, reaches the automation API only wit
 | `tabs:write` | Connect saved sessions, disconnect and type into tabs, broadcast, run buttons |
 | `tabs:exec` | Run commands on terminal tabs and read what they print (`tabs.run_command`); not part of `tabs:write` |
 | `vault:list` | List vault entry ids (never secrets) |
+| `credentials:write` | Set and clear the tags of vault entries (`vault.set_tags`, `vault.clear_tags`), which pick the credential of a session that has none; never a password, key, name or user name |
 | `export:write` | Write an encrypted export file of the saved configuration, without credentials (`export.write`) |
 | `tabs:forward` | List, start and stop the port forwards of a connected SSH tab (`tabs.forwards`, `tabs.add_forward`, `tabs.remove_forward`); opens listeners, so it is not part of `tabs:write` |
 | `ui:prompt` | Asks you questions, reaches nothing else |

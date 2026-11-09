@@ -19,7 +19,7 @@ A script gets nothing but `transitus.api.version` unless its manifest asks for m
 
 | Key | Grants | Through |
 | --- | --- | --- |
-| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `secrets:read`, `secrets:write`, `export:write`, `tabs:forward`, `ui:prompt`, `tabs:any`, `tabs:local` | The [API](scripting-api.md#the-api) groups |
+| `api` | The listed API scopes: `sessions:read`, `sessions:write`, `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `credentials:write`, `secrets:read`, `secrets:write`, `export:write`, `tabs:forward`, `ui:prompt`, `tabs:any`, `tabs:local` | The [API](scripting-api.md#the-api) groups |
 | `secrets` | Name the listed [script secrets](scripting-secrets.md#script-secrets), exactly; each secret must also allow the script, and reading or writing needs `secrets:read` or `secrets:write` | `transitus.secrets.get`, `set` |
 | `filesystem` | Read and write below the listed folders or files. Relative entries start at the script's folder | `transitus.fs.read`, `write`, `list` |
 | `exec` | Run exactly the listed programs | `transitus.process.exec` |
@@ -44,7 +44,7 @@ A run acts on one tab only: the tab it was started from. Transitus enforces this
 
 - A call on another tab fails with `tab_out_of_scope`, and a run bound to no tab fails every tab call with `tab_not_bound`. The calls that act on a tab are `tabs.disconnect`, `tabs.forwards`, `tabs.add_forward`, `tabs.remove_forward`, `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `read_text`, `wait_for`, `run_command`, `button_bars.invoke`, `broadcast.send` and a `ui` question that names a `tab`
 - `broadcast.send` must name the run's tab with `target = { kind = "tabs", tabs = { TAB } }`; the other targets (`current_tab`, `all_tabs_in_window`, `all_tiles_in_view`, `group`) can reach other tabs and are refused
-- `tabs.list`, the `sessions`, `folders` and `profiles` groups, `vault.list`, `vault.find`, `secrets.get` and `secrets.set` work on any tab, and a `ui` question without a `tab` opens in the window of the run's tab
+- `tabs.list`, the `sessions`, `folders` and `profiles` groups, `vault.list`, `vault.find`, `vault.set_tags`, `vault.clear_tags`, `secrets.get` and `secrets.set` work on any tab, and a `ui` question without a `tab` opens in the window of the run's tab
 - A tab the script opens itself with `sessions.connect` is another tab: acting on it needs `tabs:any`
 - A local shell tab also needs `tabs:local` for `send_text`, `send_keys`, `run_command` (shell mode only: exec mode needs an SSH tab) and `button_bars.invoke`, and a `broadcast.send` whose target includes a local shell tab fails with `tab_out_of_scope` without sending anything. `tabs.list` marks such a tab with `local_shell: true`
 - Once the run's tab is closed, or when it is a restored tab that has not connected yet (connect it, then start the script again), its next tab call fails with `tab_gone`

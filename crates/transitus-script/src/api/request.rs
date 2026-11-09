@@ -26,7 +26,8 @@ use super::model::{
     CommandOutput, FindVaultRequest, Folder, FolderIdSchema, GetScriptSecretRequest, LineEnding,
     NewProfile, Profile, ProfileDeleted, ProfileIdSchema, ProfileKind, ProfileSummary, RunInfo,
     ScreenText, ScriptSecretAnswer, ScriptSecretSaved, SendResult, Session, SessionIdSchema,
-    SetScriptSecretRequest, TabId, TabInfo, VaultMatches, VaultRef, WaitMatch,
+    SetScriptSecretRequest, SetVaultTagsRequest, TabId, TabInfo, VaultEntryRequest, VaultMatches,
+    VaultRef, VaultTags, WaitMatch,
 };
 use super::report::{SetProgressRequest, SetResultRequest};
 use super::text::{ReadTextRequest, TextPage};
@@ -1425,6 +1426,10 @@ methods! {
     ListVault = "vault.list", NoParams => Vec<VaultRef>;
     /// Looks up vault entries by label without unlocking the vault: for each label (exact, case-sensitive after trimming) the id of the one entry that has it, or `id` null with a `reason` of `missing`, `ambiguous` (several entries share the label) or `unavailable` (the vault was not unlocked since the app started, or there is none). Labels are read when the vault is unlocked, so a rename made by another process shows after the next unlock. Only the labels asked for are answered; no list of labels, user name or secret is returned.
     FindVault = "vault.find", FindVaultRequest => VaultMatches;
+    /// Replaces the tags of a vault entry, the tags that pick the credential of a session that names none. Needs the `credentials:write` scope, which no other scope includes: a tag can make such a session sign in with this entry. The tags follow the rules of the session editor; an empty list is refused, `vault.clear_tags` removes them. Only the tags change: the secret, label and user name stay as they are and never come back. The vault must be unlocked: a locked vault is `unavailable` (an attended run in the app asks to unlock it first, a headless run unlocks with the unattended key), an id no entry has is `not_found`.
+    SetVaultTags = "vault.set_tags", SetVaultTagsRequest => VaultTags, serial;
+    /// Removes every tag of a vault entry, under the checks of `vault.set_tags` with the `credentials:write` scope.
+    ClearVaultTags = "vault.clear_tags", VaultEntryRequest => VaultTags, serial;
     /// The value of a script secret, a value the user stored in the vault for scripts (such as an API token). Needs the `secrets:read` scope, the name listed under the `secrets` key of the script's manifest, and the script on the secret's allowed scripts (Credentials > Script secrets), checked in that order; a script without the scope learns nothing about which secrets exist. A caller that is not a script run is refused, and so is every call while an admin policy forbids script secrets. A locked vault is `unavailable` (an attended run in the app asks to unlock it first), a name no secret has is `not_found`. The run's progress and result show `<secret>` instead of the value, and so does output the app or a headless `transitus-cli` run captures; a run forwarded by `transitus-cli` to the running app cannot hide it in its own output, so never print it.
     GetScriptSecret = "secrets.get", GetScriptSecretRequest => ScriptSecretAnswer;
     /// Creates or replaces the value of a script secret, under the checks of `secrets.get` with the `secrets:write` scope. A new secret allows only the writing script; an existing one is replaced only when its allowed scripts name the writing script, and its allowed scripts never change. Scripts cannot list, rename or delete script secrets.
@@ -1500,6 +1505,8 @@ impl Request {
             | R::ListButtonBars(_)
             | R::ListVault(_)
             | R::FindVault(_)
+            | R::SetVaultTags(_)
+            | R::ClearVaultTags(_)
             | R::GetScriptSecret(_)
             | R::SetScriptSecret(_)
             | R::WriteExport(_) => TabTargets::None,
@@ -2093,7 +2100,7 @@ mod tests {
     }
 
     #[test]
-    fn exactly_the_ui_methods_run_command_and_secret_writes_run_alone() {
+    fn exactly_the_ui_methods_run_command_and_vault_writes_run_alone() {
         let serial: Vec<&str> = Request::METHODS
             .iter()
             .filter(|info| info.serial)
@@ -2104,6 +2111,8 @@ mod tests {
             "run.set_progress",
             "run.set_result",
             "tabs.run_command",
+            "vault.set_tags",
+            "vault.clear_tags",
             "secrets.set",
         ];
         expected.extend(ui_requests().map(|(method, _)| method));
@@ -2176,6 +2185,8 @@ mod tests {
         ("button_bars.invoke", Reach::Tab1),
         ("vault.list", Reach::NoTab),
         ("vault.find", Reach::NoTab),
+        ("vault.set_tags", Reach::NoTab),
+        ("vault.clear_tags", Reach::NoTab),
         ("secrets.get", Reach::NoTab),
         ("secrets.set", Reach::NoTab),
         ("export.write", Reach::NoTab),

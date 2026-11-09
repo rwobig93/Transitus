@@ -488,6 +488,25 @@ pub trait Host: Send + Sync {
         Box::pin(async { Ok(TagCredentials::unknown()) })
     }
 
+    /// Replaces the tags of vault entry `id` with `tags`, which [`super::Api`] has checked
+    /// against the session tag rules; an empty list removes them. Only the entry's tags change.
+    /// Needs the unlocked vault: a host that can ask the user to unlock does so for an attended
+    /// `origin`, otherwise a locked vault fails `Unavailable`; an id no entry has is `NotFound`.
+    /// The tags are never logged. A host without a vault keeps this default.
+    fn set_vault_tags(
+        &self,
+        _origin: CallOrigin,
+        _id: CredentialRef,
+        _tags: Vec<String>,
+    ) -> HostFuture<'_, ()> {
+        Box::pin(async {
+            Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "no vault: this host cannot change vault entry tags",
+            ))
+        })
+    }
+
     /// The password of a vault entry. Only [`super::Api::resolve_secret`] calls this, after
     /// the caller's [`SecretGrant`] allowed it.
     fn resolve_password(&self, id: CredentialRef) -> HostFuture<'_, Secret<String>>;

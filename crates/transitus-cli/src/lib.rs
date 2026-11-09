@@ -82,6 +82,7 @@ mod script_secrets;
 mod tab_choice;
 mod transfer;
 mod vault_cmd;
+mod vault_tags;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -116,6 +117,7 @@ pub use script_secrets::{
 };
 pub use tab_choice::TabChoice;
 pub use vault_cmd::{CONFIRMATION, UnattendedUnlock, UnattendedVault, Unavailable};
+pub use vault_tags::VaultTagWrite;
 
 /// The default log file of a detached run, in the log folder.
 pub const DETACHED_LOG: &str = "transitus-cli.log";

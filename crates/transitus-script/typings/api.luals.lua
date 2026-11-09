@@ -1,5 +1,5 @@
 ---@meta
--- Transitus automation API 1.5 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+-- Transitus automation API 1.6 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 --- Starts a port forward on a connected SSH tab.
 ---@class AddForwardRequest
@@ -609,7 +609,7 @@
 ---@field id string
 ---@field name string
 ---@field protocol_keepalive? Duration
----@field protocol_keepalive_count_max? integer
+---@field protocol_keepalive_count_max? integer # Unanswered protocol probes in a row after which the session ends; `0` never ends it and none follows the Settings value.
 ---@field schema_version integer
 ---@field tcp_keepalive? Duration
 
@@ -692,7 +692,7 @@
 ---@field kind "keepalive"
 ---@field name string
 ---@field protocol_keepalive? Duration
----@field protocol_keepalive_count_max? integer
+---@field protocol_keepalive_count_max? integer # Unanswered protocol probes in a row after which the session ends; `0` never ends it and none follows the Settings value.
 ---@field schema_version? integer
 ---@field tcp_keepalive? Duration
 
@@ -904,7 +904,7 @@
 ---@field id string
 ---@field name string
 ---@field protocol_keepalive? Duration
----@field protocol_keepalive_count_max? integer
+---@field protocol_keepalive_count_max? integer # Unanswered protocol probes in a row after which the session ends; `0` never ends it and none follows the Settings value.
 ---@field schema_version integer
 ---@field tcp_keepalive? Duration
 
@@ -1600,6 +1600,11 @@
 ---@field name ScriptSecretName # The script secret's name, exactly as the script's manifest lists it under `secrets`.
 ---@field value ScriptSecretValue
 
+--- The vault entry `vault.set_tags` tags and its new tags.
+---@class SetVaultTagsRequest
+---@field id VaultId # The entry, by the id `vault.list` or `vault.find` returned.
+---@field tags string[] # The entry's tags, replacing the ones it has: 1 to 32 distinct tags, each trimmed, 1 to 256 characters without commas or control characters, the rules of the session editor. Case matters; an exact repeat is dropped. `vault.clear_tags` removes them all.
+
 --- The defaults of SFTP file sessions (independent of the SSH profiles).
 ---@class SftpProtocolProfile
 ---@field connect? ConnectAttemptsOverrides
@@ -1906,6 +1911,10 @@
 --- Where one resolved value came from, naming the profile for the two profile layers.
 ---@alias ValueSource ValueSourceSession|ValueSourceProfile|ValueSourceTagProfile|ValueSourceDefaultProfile|ValueSourceTagCredential|ValueSourcePolicy|ValueSourceBuiltIn
 
+--- One vault entry by id.
+---@class VaultEntryRequest
+---@field id VaultId # The entry, by the id `vault.list` or `vault.find` returned.
+
 --- Id of a vault entry; never the secret itself.
 ---@alias VaultId string
 
@@ -1929,6 +1938,11 @@
 ---@class VaultRef
 ---@field id VaultId
 ---@field username? string # Set only for ids in the run's manifest `vault` list while the vault is unlocked.
+
+--- The result of `vault.set_tags` and `vault.clear_tags`: the entry and the tags it has now. Never a secret, a label or a user name.
+---@class VaultTags
+---@field id VaultId
+---@field tags string[] # As stored: trimmed, without repeats and sorted; empty after `vault.clear_tags`.
 
 --- Clipboard directions a VNC session allows (deny by default, like OSC 52).
 ---@alias VncClipboard "Off"|"ToRemote"|"FromRemote"|"Both"
@@ -2116,6 +2130,8 @@
 ---@class TransitusVault
 ---@field list fun(): VaultRef[] # Vault entries by id; an in-app script also gets the user name of the entries its manifest `vault` list names while the vault is unlocked. No password is ever returned.
 ---@field find fun(params: FindVaultRequest): VaultMatches # Looks up vault entries by label without unlocking the vault: for each label (exact, case-sensitive after trimming) the id of the one entry that has it, or `id` null with a `reason` of `missing`, `ambiguous` (several entries share the label) or `unavailable` (the vault was not unlocked since the app started, or there is none). Labels are read when the vault is unlocked, so a rename made by another process shows after the next unlock. Only the labels asked for are answered; no list of labels, user name or secret is returned.
+---@field set_tags fun(params: SetVaultTagsRequest): VaultTags # Replaces the tags of a vault entry, the tags that pick the credential of a session that names none. Needs the `credentials:write` scope, which no other scope includes: a tag can make such a session sign in with this entry. The tags follow the rules of the session editor; an empty list is refused, `vault.clear_tags` removes them. Only the tags change: the secret, label and user name stay as they are and never come back. The vault must be unlocked: a locked vault is `unavailable` (an attended run in the app asks to unlock it first, a headless run unlocks with the unattended key), an id no entry has is `not_found`.
+---@field clear_tags fun(params: VaultEntryRequest): VaultTags # Removes every tag of a vault entry, under the checks of `vault.set_tags` with the `credentials:write` scope.
 ---@field resolve fun(params: ResolveParams): Secret # Reads the secret of a vault entry. The secret is opaque: it prints as `<secret>` and is accepted only as the `text` of `tabs.send_text`. Needs a matching `vault` entry in the script's manifest; fails with `permission_denied` without one.
 
 ---@class TransitusSecrets

@@ -522,6 +522,52 @@ pub struct VaultMatches {
     pub matches: Vec<VaultMatch>,
 }
 
+/// The vault entry `vault.set_tags` tags and its new tags.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetVaultTagsRequest {
+    /// The entry, by the id `vault.list` or `vault.find` returned.
+    pub id: CredentialRef,
+    /// The entry's tags, replacing the ones it has: 1 to 32 distinct tags, each trimmed, 1 to
+    /// 256 characters without commas or control characters, the rules of the session editor.
+    /// Case matters; an exact repeat is dropped. `vault.clear_tags` removes them all.
+    #[schemars(length(min = 1))]
+    pub tags: Vec<String>,
+}
+
+impl SetVaultTagsRequest {
+    /// The tags trimmed, without repeats and sorted as the entry stores them, or why they are
+    /// refused. An empty list is refused so a script that computed no tags does not clear an
+    /// entry by accident.
+    pub fn checked(self) -> Result<(CredentialRef, Vec<String>), ApiError> {
+        if self.tags.is_empty() {
+            return Err(ApiError::invalid(
+                "tags is empty; vault.clear_tags removes an entry's tags",
+            ));
+        }
+        let tags = domain::Tags::normalize(&self.tags)
+            .map_err(|err| ApiError::invalid(err.to_string()))?;
+        Ok((self.id, tags))
+    }
+}
+
+/// One vault entry by id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VaultEntryRequest {
+    /// The entry, by the id `vault.list` or `vault.find` returned.
+    pub id: CredentialRef,
+}
+
+/// The result of `vault.set_tags` and `vault.clear_tags`: the entry and the tags it has now.
+/// Never a secret, a label or a user name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VaultTags {
+    pub id: CredentialRef,
+    /// As stored: trimmed, without repeats and sorted; empty after `vault.clear_tags`.
+    pub tags: Vec<String>,
+}
+
 /// The value of a script secret on its way between the vault and a script: 1 to 4096 bytes of
 /// UTF-8 without NUL, as given ([`ScriptSecretValueRule`]). Clones share one copy, wiped when
 /// the last is dropped; `Debug` never shows it. It serializes as the plain string, since the

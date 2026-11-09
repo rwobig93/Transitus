@@ -434,6 +434,46 @@ fn lock_drops_the_session_and_runs_bw_lock_without_waiting() {
 }
 
 #[test]
+fn dropping_an_unlocked_source_runs_bw_lock_before_returning() {
+    let mut slow_lock = script();
+    slow_lock["sleep_ms"] = serde_json::json!({ "lock": 800 });
+    let fake = Fake::new(slow_lock);
+    let source = unlocked(&fake, DataDir::Isolated);
+    drop(source);
+    assert!(
+        fake.finished("lock"),
+        "the drop returned before bw lock ended"
+    );
+    assert_eq!(fake.calls_named("lock").len(), 1);
+}
+
+#[test]
+fn dropping_a_locked_source_runs_nothing() {
+    let fake = Fake::new(script());
+    drop(fake.source(DataDir::Isolated));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(fake.calls().is_empty());
+}
+
+#[test]
+fn a_timed_out_unlock_is_followed_by_bw_lock() {
+    let mut slow_unlock = script();
+    slow_unlock["sleep_ms"] = serde_json::json!({ "unlock": 3000 });
+    let fake = Fake::new(slow_unlock);
+    let source = fake.source(DataDir::Isolated).with_limits(Limits {
+        unlock_timeout: Duration::from_millis(300),
+        call_timeout: Duration::from_secs(30),
+        ..Limits::default()
+    });
+    assert_eq!(source.unlock(password(PASSWORD)), Err(SourceError::Timeout));
+    assert_eq!(source.state(), SourceState::Locked);
+    assert!(source.wait_for_locks(Duration::from_secs(20)));
+    let call = fake.calls_named("lock");
+    assert_eq!(call.len(), 1, "no bw lock after the timed-out unlock");
+    assert_eq!(call[0].env(SESSION_VAR), None);
+}
+
+#[test]
 fn locking_a_source_that_never_unlocked_runs_nothing() {
     let fake = Fake::new(script());
     let source = fake.source(DataDir::Isolated);

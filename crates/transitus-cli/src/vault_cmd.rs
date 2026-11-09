@@ -443,7 +443,9 @@ impl UnattendedVault {
         }
     }
 
-    /// Locks the vault for good and returns whether it had been unlocked.
+    /// Locks the vault and its sources for good and returns whether it had been unlocked.
+    /// Waits up to [`transitus_vault_bitwarden::LOCK_WAIT`] for the `bw lock` calls a
+    /// Bitwarden source runs in the background, so the process does not end before them.
     pub fn lock(&self) -> bool {
         let mut state = self.state();
         let was_unlocked = matches!(state.unlocked, Some(Ok(())));
@@ -453,6 +455,9 @@ impl UnattendedVault {
         state.unlocked = Some(Err(Unavailable(
             "the vault was locked when the run ended".to_owned(),
         )));
+        drop(state);
+        // Bounded: a `bw lock` still running after it is left to the source's own thread.
+        let _ = transitus_vault_bitwarden::wait_for_locks(transitus_vault_bitwarden::LOCK_WAIT);
         was_unlocked
     }
 
@@ -549,6 +554,14 @@ impl UnattendedVault {
             secret: None,
             external: None,
         })
+    }
+}
+
+impl Drop for UnattendedVault {
+    /// A run that ends without [`UnattendedVault::lock`] (an error path) still locks the vault
+    /// and its sources, and waits for their background `bw lock` calls.
+    fn drop(&mut self) {
+        self.lock();
     }
 }
 

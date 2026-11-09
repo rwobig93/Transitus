@@ -136,19 +136,31 @@ impl Cli {
         secrets: &[(&str, &str)],
         timeout: Duration,
     ) -> Result<Output, RunError> {
+        self.run_or_linger(args, secrets, timeout)
+            .map_err(|(error, _)| error)
+    }
+
+    /// [`Self::run`], handing back with the error of a call that was killed what it may have
+    /// left running.
+    pub fn run_or_linger(
+        &self,
+        args: &[&str],
+        secrets: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<Output, (RunError, Option<Lingering>)> {
         let mut child = self
             .command(args, secrets)
             .spawn()
-            .map_err(|error| RunError::Spawn(error.kind()))?;
+            .map_err(|error| (RunError::Spawn(error.kind()), None))?;
         let events = self.read_streams(&mut child);
-        let result = self.wait(&mut child, &events, Instant::now() + timeout);
-        if result.is_err() {
-            // Killing the direct child also ends the call when it is the CLI itself; an npm
-            // shim's `node` grandchild may outlive it, and its readers end with its pipes.
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        result
+        self.wait(&mut child, &events, Instant::now() + timeout)
+            .map_err(|error| {
+                // Killing the direct child also ends the call when it is the CLI itself; a
+                // wrapper's `node` grandchild may outlive it ([`Lingering`]).
+                let _ = child.kill();
+                let _ = child.wait();
+                (error, Some(Lingering { events }))
+            })
     }
 
     fn command(&self, args: &[&str], secrets: &[(&str, &str)]) -> Command {
@@ -251,6 +263,32 @@ impl Cli {
                     // Both streams are in; only the exit status is outstanding.
                     thread::sleep(POLL.min(deadline.saturating_duration_since(now)));
                 }
+            }
+        }
+    }
+}
+
+/// The output pipes of a killed call. A grandchild that holds them (the `node` under a shell
+/// wrapper) keeps them open while it runs; one that does not, such as the `node` under an npm
+/// `bw.cmd` shim on Windows, can outlive them.
+pub(crate) struct Lingering {
+    events: Receiver<Event>,
+}
+
+impl Lingering {
+    /// Waits at most `within` for every process of the call to end, i.e. for both pipe
+    /// readers to finish; `true` when they did. What the call still printed is dropped
+    /// zeroized.
+    pub fn wait_ended(self, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        loop {
+            match self
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(event) => drop(event),
+                Err(RecvTimeoutError::Disconnected) => return true,
+                Err(RecvTimeoutError::Timeout) => return false,
             }
         }
     }

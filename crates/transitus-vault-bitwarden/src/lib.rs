@@ -20,13 +20,15 @@
 
 mod command_line;
 mod item;
+mod lock_runs;
 mod runner;
 mod version;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread::{self, JoinHandle};
+use std::thread;
+use std::time::Duration;
 
 use transitus_core::logging::Secret;
 use transitus_core::model::{SourceConfig, SourceKind as ConfigKind};
@@ -39,7 +41,8 @@ use uuid::Uuid;
 pub use crate::command_line::ShellCommand;
 pub use crate::item::MAX_SEARCH_CHARS;
 use crate::item::{FetchedItem, ListedItem, SearchRefusal, Status};
-use crate::runner::{Cli, Output, RunError};
+use crate::lock_runs::{LockRun, LockRuns};
+use crate::runner::{Cli, Lingering, Output, RunError};
 pub use crate::runner::{DATA_DIR_VAR, INHERITED_ENV, Limits, SESSION_VAR};
 pub use crate::version::REFUSED_VERSIONS;
 
@@ -49,6 +52,16 @@ const NOT_FOUND_ON_PATH: &str = "the Bitwarden CLI (bw) was not found on PATH";
 const NOT_ABSOLUTE: &str = "the Bitwarden CLI path is not absolute";
 /// Prefix of the variable that carries the master password to `bw unlock`.
 const PASSWORD_VAR_PREFIX: &str = "TRANSITUS_BW_";
+/// How long a dropped source, or a process about to end, waits for its `bw lock` calls.
+pub const LOCK_WAIT: Duration = Duration::from_secs(5);
+
+/// Waits at most `within` for every `bw lock` this process started, so it does not end
+/// before they leave the CLI's data directories locked; `true` when none still runs. A
+/// source runs `bw lock` in the background ([`CredentialSource::lock`] returns at once), so
+/// call this after the final lock, before the process exits.
+pub fn wait_for_locks(within: Duration) -> bool {
+    LockRuns::process().wait(Some(within))
+}
 
 /// A Bitwarden account reached through the `bw` CLI.
 pub struct BitwardenSource {
@@ -58,7 +71,7 @@ pub struct BitwardenSource {
     state: Mutex<State>,
     /// `bw lock` calls still running. An unlock waits for them, so a lock started earlier
     /// cannot end the session the unlock is about to open.
-    pending_locks: Mutex<Vec<JoinHandle<()>>>,
+    lock_runs: Arc<LockRuns>,
 }
 
 #[derive(Default)]
@@ -101,8 +114,9 @@ impl BitwardenSource {
     }
 
     /// Replaces the default time and size limits.
-    pub fn with_limits(self, limits: Limits) -> Self {
-        let cli = self.cli.map(|cli| {
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        let cli = std::mem::replace(&mut self.cli, Err(NOT_ABSOLUTE));
+        self.cli = cli.map(|cli| {
             let cli = Arc::try_unwrap(cli).unwrap_or_else(|shared| {
                 Cli::new(
                     shared.executable().to_owned(),
@@ -112,7 +126,7 @@ impl BitwardenSource {
             });
             Arc::new(cli.with_limits(limits))
         });
-        Self { cli, ..self }
+        self
     }
 
     fn with_cli(id: SourceId, cli: Result<Arc<Cli>, &'static str>) -> Self {
@@ -120,7 +134,7 @@ impl BitwardenSource {
             id,
             cli,
             state: Mutex::default(),
-            pending_locks: Mutex::default(),
+            lock_runs: Arc::default(),
         }
     }
 
@@ -333,15 +347,30 @@ impl BitwardenSource {
         }
     }
 
-    /// Runs `bw lock` on a background thread; returns at once.
-    fn spawn_cli_lock(&self) {
+    /// Waits at most `within` for the `bw lock` calls this source started; `true` when none
+    /// still runs. [`CredentialSource::lock`] does not wait for them.
+    pub fn wait_for_locks(&self, within: Duration) -> bool {
+        self.lock_runs.wait(Some(within))
+    }
+
+    /// Runs `bw lock` on a background thread; returns at once. With `after`, the lock waits
+    /// first for what a killed call left running.
+    fn spawn_cli_lock(&self, after: Option<Lingering>) {
         let Ok(cli) = self.cli() else {
             return;
         };
         let id = self.id;
+        let lock_run = LockRun::start(Arc::clone(&self.lock_runs));
         let spawned = thread::Builder::new()
             .name("bw-lock".to_owned())
             .spawn(move || {
+                // Owned by the thread, so the call counts as running until the thread ends.
+                let _lock_run = lock_run;
+                if let Some(lingering) = after
+                    && !lingering.wait_ended(cli.limits().unlock_timeout)
+                {
+                    tracing::warn!(source = %id, "a killed bw call still runs; locking anyway");
+                }
                 match run(
                     &cli,
                     &["lock", "--nointeraction"],
@@ -357,28 +386,20 @@ impl BitwardenSource {
                     Err(error) => tracing::warn!(source = %id, %error, "bw lock failed"),
                 }
             });
-        match spawned {
-            Ok(handle) => {
-                let mut pending = self
-                    .pending_locks
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                pending.retain(|handle| !handle.is_finished());
-                pending.push(handle);
-            }
-            Err(_) => tracing::warn!(source = %id, "could not start bw lock"),
+        if spawned.is_err() {
+            tracing::warn!(source = %id, "could not start bw lock");
         }
     }
+}
 
-    fn wait_for_pending_locks(&self) {
-        let pending = std::mem::take(
-            &mut *self
-                .pending_locks
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        for handle in pending {
-            let _ = handle.join();
+impl Drop for BitwardenSource {
+    /// Locks a source still holding a session, so the CLI's data directory is not left
+    /// unlocked under a key nobody holds any more, and waits up to [`LOCK_WAIT`] for its
+    /// `bw lock` calls.
+    fn drop(&mut self) {
+        self.lock();
+        if !self.lock_runs.wait(Some(LOCK_WAIT)) {
+            tracing::warn!(source = %self.id, "bw lock still runs as the source is dropped");
         }
     }
 }
@@ -430,12 +451,11 @@ impl CredentialSource for BitwardenSource {
             return Err(SourceError::BadUnlock);
         }
         let cli = self.cli()?;
-        self.wait_for_pending_locks();
+        self.lock_runs.wait(None);
         let epoch = self.inner().epoch;
         self.check_version(&cli)?;
         let variable = format!("{PASSWORD_VAR_PREFIX}{}", Uuid::new_v4().simple());
-        let output = run(
-            &cli,
+        let ran = cli.run_or_linger(
             &[
                 "unlock",
                 "--raw",
@@ -445,14 +465,27 @@ impl CredentialSource for BitwardenSource {
             ],
             &[(&variable, password.expose_secret())],
             cli.limits().unlock_timeout,
-        )?;
+        );
         drop(password);
+        let output = match ran {
+            Ok(output) => output,
+            Err((error, lingering)) => {
+                if lingering.is_some() {
+                    // A killed unlock may still finish in a grandchild (a wrapper's `node`)
+                    // and leave the CLI unlocked; lock after it, as far as its pipes tell.
+                    self.spawn_cli_lock(lingering);
+                }
+                return Err(source_error(error));
+            }
+        };
         if !output.status.success() {
             return Err(self.unlock_failure(&cli, &output));
         }
-        let session = item::session_key(&output.stdout)
-            .map(Secret::new)
-            .ok_or_else(|| unreadable("bw unlock"))?;
+        let Some(session) = item::session_key(&output.stdout).map(Secret::new) else {
+            // The CLI reported success, so it may hold a session this source cannot use.
+            self.spawn_cli_lock(None);
+            return Err(unreadable("bw unlock"));
+        };
         let committed = {
             let mut state = self.inner();
             if state.epoch == epoch {
@@ -467,13 +500,14 @@ impl CredentialSource for BitwardenSource {
             Ok(())
         } else {
             // Locked while unlocking: the CLI holds a session nobody will use; end it.
-            self.spawn_cli_lock();
+            self.spawn_cli_lock(None);
             Err(SourceError::Locked)
         }
     }
 
     /// Drops the session key (zeroized), then runs `bw lock` in the background when a
-    /// session was held.
+    /// session was held; returns at once ([`BitwardenSource::wait_for_locks`],
+    /// [`wait_for_locks`]).
     fn lock(&self) {
         let previous = {
             let mut state = self.inner();
@@ -482,7 +516,7 @@ impl CredentialSource for BitwardenSource {
         };
         if previous.is_some() {
             drop(previous);
-            self.spawn_cli_lock();
+            self.spawn_cli_lock(None);
         }
     }
 
@@ -607,11 +641,14 @@ fn run(
     secrets: &[(&str, &str)],
     timeout: std::time::Duration,
 ) -> Result<Output, SourceError> {
-    cli.run(args, secrets, timeout)
-        .map_err(|error| match error {
-            RunError::Timeout => SourceError::Timeout,
-            other => SourceError::Unavailable(other.to_string()),
-        })
+    cli.run(args, secrets, timeout).map_err(source_error)
+}
+
+fn source_error(error: RunError) -> SourceError {
+    match error {
+        RunError::Timeout => SourceError::Timeout,
+        other => SourceError::Unavailable(other.to_string()),
+    }
 }
 
 /// A failure the source does not recognise. Stderr is never logged or shown: it may echo a

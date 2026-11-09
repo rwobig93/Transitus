@@ -97,8 +97,8 @@ use transitus_ssh::smartcard::CardKeyInfo;
 use self::fields::FieldView;
 use self::search::{Hits, TabCounts};
 use self::ssh_smartcard::{KeyLister, KeyListing};
-use self::state::{CancelOutcome, EditorState, SaveOutcome};
 pub use self::state::Tab;
+use self::state::{CancelOutcome, EditorState, SaveOutcome};
 use self::store::{EditorData, PhaseTimes};
 use super::popup::{self, Popup, PopupButton};
 use super::{FocusRestore, ModalKeys};
@@ -113,9 +113,9 @@ pub use self::bulk_editor::BulkEditors;
 pub use self::fields::Choice;
 pub use self::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError, SessionForm};
 pub use self::general::credential_choices;
-pub use self::host_probe::{HostChoices, HostProbe, ReaderSource};
 #[cfg(test)]
 pub use self::host_probe::test_support as host_probe_support;
+pub use self::host_probe::{HostChoices, HostProbe, ReaderSource};
 // The protocol profile editor's way in.
 pub use self::port_knock::{KnockMode, KnockProblem};
 pub use self::profile_mode::{FormTask, ProfileForm, ProfileUnits};

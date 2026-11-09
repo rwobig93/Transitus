@@ -471,7 +471,9 @@ pub fn import_script_change(change: &transitus_import::ScriptChange) -> String {
     let id = change.id.as_str();
     match change.state {
         ScriptState::Changed if change.triggers_dropped => {
-            format!("{id}: choices change; the file's triggers break the limits, so the triggers stay")
+            format!(
+                "{id}: choices change; the file's triggers break the limits, so the triggers stay"
+            )
         }
         ScriptState::Changed => format!("{id}: choices change"),
         ScriptState::Same => format!("{id}: same as here"),
@@ -6140,7 +6142,9 @@ pub fn trigger_skip_reason(reason: crate::automation::triggers::SkipReason) -> &
         SkipReason::AlreadyRunning => "The script was still running",
         SkipReason::ScriptMissing => "The script file is gone",
         SkipReason::EngineUnavailable => "Scripts cannot run right now",
-        SkipReason::OnBattery => "The computer was running on battery and this trigger runs only on AC power",
+        SkipReason::OnBattery => {
+            "The computer was running on battery and this trigger runs only on AC power"
+        }
     }
 }
 
@@ -6199,7 +6203,8 @@ pub const SCHEDULE_AC_ONLY: &str = "Only run on AC power";
 pub const SCHEDULE_JITTER: &str = "Spread starts at random by up to";
 pub const SCHEDULE_JITTER_HINT: &str = "Seconds";
 pub const SCHEDULE_JITTER_UNIT: &str = "seconds";
-pub const SCHEDULE_ERR_JITTER: &str = "The random spread needs a whole number of seconds, 3600 at most";
+pub const SCHEDULE_ERR_JITTER: &str =
+    "The random spread needs a whole number of seconds, 3600 at most";
 pub const SCHEDULE_EVERY: &str = "Every";
 pub const SCHEDULE_MINUTES_HINT: &str = "Minutes";
 pub const SCHEDULE_EVERY_UNIT: &str = "minutes while Transitus is running";

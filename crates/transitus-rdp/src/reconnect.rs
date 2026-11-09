@@ -8,14 +8,18 @@
 //! A session spawned with a [`RetryRefresh`] asks it before every reconnect where the retry
 //! goes ([`Refreshed`]): the owner may point it at another endpoint or stop retrying.
 
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ironrdp_connector::ClientConnector;
 use ironrdp_pdu::rdp::session_info::ServerAutoReconnect;
 use ironrdp_session::ActiveStageOutput;
+use transitus_core::logging::Secret;
 use transitus_core::model::RdpSecurity;
 use transitus_proto::attempts::ConnectAttempts;
 use transitus_proto::lifecycle::ReconnectPolicy;
+use zeroize::Zeroize;
 
 use crate::error::RdpError;
 use crate::session::RDP_CONNECT_TIMEOUT;
@@ -68,34 +72,94 @@ pub enum Next {
     GiveUp,
 }
 
-/// The server's auto-reconnect cookie of one session: kept in memory for the session's
-/// automatic reconnects, sent on the next connect so the server can reattach the logon, and
-/// never persisted or logged (its `Debug` is redacted by IronRDP).
-#[derive(Default)]
-pub(crate) struct ResumeCookie(Option<ServerAutoReconnect>);
+/// The length of the random part of a server's auto-reconnect cookie (MS-RDPBCGR 2.2.4.2).
+const RANDOM_BITS: usize = 16;
+
+/// The server's auto-reconnect cookie: the value as the server sent it, zeroed when dropped.
+struct CookieBits {
+    logon_id: u32,
+    random_bits: [u8; RANDOM_BITS],
+}
+
+impl Zeroize for CookieBits {
+    fn zeroize(&mut self) {
+        self.logon_id.zeroize();
+        self.random_bits.zeroize();
+    }
+}
+
+/// The server's auto-reconnect cookie of one tab's sessions, sent on the next connect so the
+/// server can reattach the logon. Clones share one cookie: the owner passes it in through
+/// [`crate::RdpConfig::resume`], the session keeps it current, and the owner's next session
+/// carries it on. Memory only: it is never persisted or logged, and is zeroed when the last
+/// clone drops it.
+#[derive(Clone, Default)]
+pub struct ResumeCookie(Arc<Mutex<Option<Secret<CookieBits>>>>);
 
 impl ResumeCookie {
+    /// A cookie as a server issued it: for tests of code that carries one.
+    pub fn held(logon_id: u32, random_bits: [u8; RANDOM_BITS]) -> Self {
+        let cookie = Self::default();
+        cookie.set(Some(CookieBits {
+            logon_id,
+            random_bits,
+        }));
+        cookie
+    }
+
+    /// Whether there is a cookie for the next connect.
+    pub fn is_held(&self) -> bool {
+        self.slot().is_some()
+    }
+
+    /// Forgets the cookie, for every clone.
+    pub fn clear(&self) {
+        self.set(None);
+    }
+
     /// Takes the cookie out of a session output, or drops it when the server rejected the
     /// one it was given (the connect then falls back to the full sign-in); other outputs
     /// leave it alone. The server hands out a new cookie now and then, the latest one counts.
-    pub(crate) fn observe(&mut self, output: &ActiveStageOutput) {
+    pub(crate) fn observe(&self, output: &ActiveStageOutput) {
         match output {
-            ActiveStageOutput::AutoReconnectCookie(cookie) => self.0 = Some(cookie.clone()),
-            ActiveStageOutput::AutoReconnectFailed => self.0 = None,
+            ActiveStageOutput::AutoReconnectCookie(cookie) => self.set(Some(CookieBits {
+                logon_id: cookie.logon_id,
+                random_bits: cookie.random_bits,
+            })),
+            ActiveStageOutput::AutoReconnectFailed => self.clear(),
             _ => {}
         }
     }
 
     /// The connector for the next connect, carrying the cookie if there is one.
     pub(crate) fn apply(&self, connector: ClientConnector) -> ClientConnector {
-        match &self.0 {
-            Some(cookie) => connector.with_auto_reconnect_cookie(cookie.clone()),
+        let cookie = self.slot().as_ref().map(|bits| {
+            let bits = bits.expose_secret();
+            ServerAutoReconnect {
+                logon_id: bits.logon_id,
+                random_bits: bits.random_bits,
+            }
+        });
+        match cookie {
+            Some(cookie) => connector.with_auto_reconnect_cookie(cookie),
             None => connector,
         }
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.0 = None;
+    fn set(&self, bits: Option<CookieBits>) {
+        *self.slot() = bits.map(Secret::new);
+    }
+
+    fn slot(&self) -> MutexGuard<'_, Option<Secret<CookieBits>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl fmt::Debug for ResumeCookie {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResumeCookie")
+            .field("held", &self.is_held())
+            .finish()
     }
 }
 
@@ -333,7 +397,7 @@ mod tests {
 
     #[test]
     fn the_latest_cookie_is_sent_on_the_next_connect_until_the_server_rejects_it() {
-        let mut keeper = ResumeCookie::default();
+        let keeper = ResumeCookie::default();
         assert_eq!(
             sent_logon(&keeper),
             None,
@@ -356,6 +420,62 @@ mod tests {
         keeper.observe(&cookie(3));
         keeper.clear();
         assert_eq!(sent_logon(&keeper), None);
+    }
+
+    fn config() -> crate::RdpConfig {
+        crate::RdpConfig::new(
+            "h",
+            3389,
+            crate::Credentials::new("u", transitus_core::logging::Secret::new("p".to_owned())),
+        )
+    }
+
+    #[test]
+    fn the_owner_keeps_the_cookie_its_session_was_given_and_passes_it_to_the_next_session() {
+        let tab = ResumeCookie::default();
+        let mut first = config();
+        first.resume = tab.clone();
+
+        first.resume.observe(&cookie(9));
+        assert!(tab.is_held(), "the owner sees the session's cookie");
+        let mut next = config();
+        next.resume = tab.clone();
+        assert_eq!(
+            sent_logon(&next.resume),
+            Some(9),
+            "the next session sends it"
+        );
+
+        first
+            .resume
+            .observe(&ActiveStageOutput::AutoReconnectFailed);
+        assert!(
+            !tab.is_held(),
+            "a rejected cookie is gone for the owner too"
+        );
+        assert_eq!(sent_logon(&next.resume), None);
+
+        assert!(
+            !config().resume.is_held(),
+            "a new config starts without one"
+        );
+    }
+
+    #[test]
+    fn the_cookie_never_shows_in_debug_output() {
+        let bits = [
+            0xA5, 0x5A, 0xC3, 0x3C, 0x96, 0x69, 0xF0, 0x0F, 1, 2, 3, 4, 5, 6, 7, 8,
+        ];
+        let mut config = config();
+        config.resume = ResumeCookie::held(0x005E_C2E7, bits);
+        assert!(config.resume.is_held());
+
+        for shown in [format!("{config:?}"), format!("{:?}", config.resume)] {
+            assert!(shown.contains("held: true"), "{shown}");
+            for secret in ["6210279", "5ec2e7", "5EC2E7", "165, 90", "a55a", "A55A"] {
+                assert!(!shown.contains(secret), "{secret} in {shown}");
+            }
+        }
     }
 
     #[test]

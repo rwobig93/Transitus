@@ -21,8 +21,9 @@
 //! `<data>/rdp/certificates`); an untrusted one becomes a dialog here and nothing is accepted
 //! without the user. NLA is on unless the session opts out, and then the status bar shows a
 //! standing warning for the life of the tab. Passwords come from the vault or the dialog, live
-//! in `Secret`s and are never logged; manual reconnects ask again, and after a refused sign-in
-//! they ask for the password even when the vault has one. Automatic reconnects ask nothing: a
+//! in `Secret`s and are never logged; manual reconnects ask again unless the tab holds the
+//! server's auto-reconnect cookie ([`resume`]), and after a refused sign-in they ask for the
+//! password even when the vault has one. Automatic reconnects ask nothing: a
 //! saved session is read again before each and stops them when an edit needs the user
 //! ([`retry`]). Sessions with a proxy or
 //! jump host, and sessions behind an app-wide custom proxy, connect through the chain
@@ -54,6 +55,7 @@ pub mod gateway;
 pub mod keys;
 pub mod monitor_picker;
 pub mod prompt;
+pub mod resume;
 pub mod retry;
 pub mod tab;
 pub mod webauthn;
@@ -96,6 +98,7 @@ use self::channels::{PASTE_FALLBACK, TabChannels};
 use self::gateway::{GatewayAccount, GatewayLeg, GatewayTarget};
 use self::monitor_picker::{MonitorPicker, MonitorSetup};
 use self::prompt::{AccountRequest, GatewayAsk, Outcome, PromptQueue, TrustAsk, TrustReply};
+use self::resume::TabResume;
 use self::retry::{Retargeted, SavedRetry};
 use self::tab::{RdpTab, SharedSnapshot, Snapshot, TabAction};
 use self::webauthn::{
@@ -524,13 +527,16 @@ pub enum Message {
     },
 }
 
-/// A connect the vault credential answers completely (username, and password or smart card), so
+/// A connect the vault credential answers completely (username, and password or smart card), or
+/// a manual reconnect that resumes the server's session with the tab's account ([`resume`]), so
 /// no account dialog is shown; the monitors are the run or saved choice.
 #[derive(Clone, Debug)]
 pub struct DirectConnect {
     request: AccountRequest,
     username: String,
     monitors: Option<MonitorSetup>,
+    /// The password is the one the tab's previous session signed in with.
+    resume: bool,
 }
 
 /// What the account dialog asks for even when the vault has it: the server password after the
@@ -641,6 +647,8 @@ struct Entry {
     gateway_account: Option<GatewayAccount>,
     /// Where an automatic reconnect of a saved session went ([`retry`]).
     retargeted: Retargeted,
+    /// The server's auto-reconnect cookie and the account a manual reconnect resumes with.
+    resume: TabResume,
     /// What the tab body shows ([`RdpTab`]).
     chrome: SharedSnapshot,
     _guard: Option<LiveGuard>,
@@ -1056,6 +1064,16 @@ impl RdpSessions {
                 request,
                 username,
                 monitors: monitors.setup(),
+                resume: false,
+            };
+            return Effects::task(Task::done(Message::Connect(Box::new(direct))));
+        }
+        if let Some(username) = self.resume_username(&request, retype) {
+            let direct = DirectConnect {
+                request,
+                username,
+                monitors: monitors.setup(),
+                resume: true,
             };
             return Effects::task(Task::done(Message::Connect(Box::new(direct))));
         }
@@ -1065,6 +1083,21 @@ impl RdpSessions {
             .unwrap_or_default();
         self.prompts.ask_account(request, username, monitors);
         Effects::task(focus_input())
+    }
+
+    /// The user name a reconnect of `request`'s tab resumes the server's session with, instead
+    /// of asking: the tab holds the server's auto-reconnect cookie and the account that signed
+    /// in, and neither server nor RD Gateway refused a sign-in and nothing is to be typed again.
+    fn resume_username(&self, request: &AccountRequest, retype: Retype) -> Option<String> {
+        let entry = self.entries.get(&request.tab?)?;
+        let refused = entry.auth_failed || entry.gateway_refused;
+        if refused || retype.password || retype.gateway || request.gateway.is_some() {
+            return None;
+        }
+        entry
+            .resume
+            .username_for(&entry.target, &request.target)
+            .map(str::to_owned)
     }
 
     /// The password of `credential` from the unlocked vault.
@@ -1186,7 +1219,6 @@ impl RdpSessions {
                 .insert(key.clone(), gateway.account().to_owned());
         }
         self.usernames.insert(key.clone(), username.clone());
-        let credentials = Credentials::new(&username, password);
         let mut window_task = Task::none();
         let tab = match tab.filter(|tab| display(windows, *tab).is_some()) {
             Some(tab) => tab,
@@ -1227,14 +1259,22 @@ impl RdpSessions {
             keyboard_layout,
             self.tracker.as_ref().map(LiveTracker::guard),
         );
-        entry.waiting = Some(credentials);
         entry.gateway_account = gateway;
         entry.monitors = monitors;
         if let Some(previous) = previous {
             entry.generation = previous.generation + 1;
             entry.auth_failed = previous.auth_failed;
             entry.request = previous.request;
+            entry.resume = previous.resume;
+            entry
+                .resume
+                .signing_in(Some(&previous.target), &entry.target, &username, &password);
+        } else {
+            entry
+                .resume
+                .signing_in(None, &entry.target, &username, &password);
         }
+        entry.waiting = Some(Credentials::new(&username, password));
         let generation = entry.generation;
         let known_size = entry.request.is_some() || entry.monitors.is_some();
         self.prompts.end_webauthn(tab);
@@ -1312,21 +1352,9 @@ impl RdpSessions {
             },
             None => DesktopSurfaces::whole(framebuffer),
         };
+        let mut config = entry.session_config(credentials);
         let target = &entry.target;
-        let mut config = RdpConfig::new(target.host.clone(), target.port, credentials);
-        config.security = target.security;
-        if target.inherited_login.is_some() {
-            config.routing_cookie = RoutingCookie::Empty;
-        }
         let keyboard_layout = entry.keyboard_layout;
-        config.keyboard_layout = keyboard_layout;
-        if let Some(request) = entry.request {
-            config.desktop = DesktopLayout::from_request(request, target.scale_percent);
-        }
-        config.monitors = entry
-            .monitors
-            .as_ref()
-            .map(|setup| MultiMonitor::new(setup.layout.clone(), setup.span));
         config.channels = channel_config;
         let mut channels = channels;
         channels.redirect_webauthn(
@@ -1508,6 +1536,8 @@ impl RdpSessions {
             entry.connection.disconnect_by_user();
             entry.waiting = None;
             entry.gateway_account = None;
+            // A session the user ended is not resumed.
+            entry.resume.forget();
             entry.channels.release(entry.session.as_ref());
             if let Some(session) = &entry.session {
                 session.disconnect();
@@ -1683,6 +1713,9 @@ impl RdpSessions {
                 };
                 entry.connection.pump_ended();
                 entry.session = None;
+                entry
+                    .resume
+                    .session_ended(entry.auth_failed || entry.gateway_refused);
                 entry.channels.release(None);
                 entry.webauthn.finished();
                 entry.sync_chrome(tab);
@@ -1710,8 +1743,15 @@ impl RdpSessions {
                     request,
                     username,
                     monitors,
+                    resume,
                 } = *direct;
-                self.open(request, username, None, None, monitors, windows)
+                // Gone since (the user disconnected): the vault or the dialog answers instead.
+                let password = request
+                    .tab
+                    .filter(|_| resume)
+                    .and_then(|tab| self.entries.get(&tab))
+                    .and_then(|entry| entry.resume.password());
+                self.open(request, username, password, None, monitors, windows)
             }
             Message::Prompt(message) => match self.prompts.update(message) {
                 Outcome::Connect {
@@ -2311,9 +2351,31 @@ impl Entry {
             gateway_refused: false,
             gateway_account: None,
             retargeted: Retargeted::default(),
+            resume: TabResume::default(),
             chrome,
             _guard: guard,
         }
+    }
+
+    /// The settings of the session the tab starts now, signing in with `credentials`, before
+    /// its channels: the target, the desktop and the tab's auto-reconnect cookie.
+    fn session_config(&self, credentials: Credentials) -> RdpConfig {
+        let target = &self.target;
+        let mut config = RdpConfig::new(target.host.clone(), target.port, credentials);
+        config.security = target.security;
+        if target.inherited_login.is_some() {
+            config.routing_cookie = RoutingCookie::Empty;
+        }
+        config.keyboard_layout = self.keyboard_layout;
+        if let Some(request) = self.request {
+            config.desktop = DesktopLayout::from_request(request, target.scale_percent);
+        }
+        config.monitors = self
+            .monitors
+            .as_ref()
+            .map(|setup| MultiMonitor::new(setup.layout.clone(), setup.span));
+        config.resume = self.resume.cookie.clone();
+        config
     }
 
     /// Keeps the first connect's attempts in step with the lifecycle: a connection that came up

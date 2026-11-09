@@ -16,6 +16,7 @@ use crate::channels::ChannelConfig;
 use crate::display::DesktopLayout;
 use crate::error::RdpError;
 use crate::multimonitor::MultiMonitor;
+use crate::reconnect::ResumeCookie;
 use crate::redirect::RedirectHop;
 
 /// US English, the keyboard layout sent when the platform's is unknown. Keys go out as
@@ -164,6 +165,9 @@ pub struct RdpConfig {
     pub channels: ChannelConfig,
     /// What the routing cookie sent before the TLS handshake carries.
     pub routing_cookie: RoutingCookie,
+    /// The server's auto-reconnect cookie the connect sends, kept current by the session for
+    /// its reconnects; a clone of the owner's carries it into the owner's next session.
+    pub resume: ResumeCookie,
 }
 
 impl RdpConfig {
@@ -179,6 +183,7 @@ impl RdpConfig {
             monitors: None,
             channels: ChannelConfig::default(),
             routing_cookie: RoutingCookie::default(),
+            resume: ResumeCookie::default(),
         }
     }
 

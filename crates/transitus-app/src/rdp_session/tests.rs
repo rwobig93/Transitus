@@ -19,6 +19,7 @@ use crate::session::test_support::policy;
 mod attempts;
 mod gateway;
 mod profiles;
+mod resume;
 mod retry;
 mod tunnel;
 mod webauthn;

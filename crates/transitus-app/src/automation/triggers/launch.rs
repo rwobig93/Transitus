@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use transitus_core::model::{ScriptIdentity, TriggerKind};
+use transitus_core::model::{ScriptIdentity, TriggerKind, TriggerKindId};
 use transitus_script::api::RunKey;
 use transitus_script::host::{
     BuiltinLibrary, LibraryScript, ScriptGrants, ScriptHost, ScriptLibrary,
@@ -39,16 +39,19 @@ pub enum TriggerLaunch {
 impl TriggerLaunch {
     /// What the vault says about starting a run of `cause` now: `None` when it may start. A
     /// run that reads the vault waits for the next unlock, except an on-lock run, which only
-    /// ever happens with the vault locked and is skipped.
+    /// ever happens with the vault locked, and an exit run, which has no next unlock to wait
+    /// for: both are skipped.
     pub fn vault_verdict(cause: TriggerKind, needs_vault: bool, unlocked: bool) -> Option<Self> {
         if !needs_vault || unlocked {
             return None;
         }
-        Some(if cause == TriggerKind::OnVaultLock {
-            Self::Skipped(SkipReason::VaultLockedAtRun)
-        } else {
-            Self::NeedsVault
-        })
+        Some(
+            if matches!(cause, TriggerKind::OnVaultLock | TriggerKind::AppExit) {
+                Self::Skipped(SkipReason::VaultLockedAtRun)
+            } else {
+                Self::NeedsVault
+            },
+        )
     }
 }
 
@@ -145,6 +148,22 @@ impl TriggerRuns {
     /// How many triggered runs are under way.
     pub fn in_flight(&self) -> usize {
         self.reading.len() + self.started.len()
+    }
+
+    /// How many runs of the trigger kind `kind` are reading their secrets or started and not
+    /// ended.
+    pub fn in_flight_of(&self, kind: &TriggerKindId) -> usize {
+        let of = |key: &&TriggerKey| &key.kind == kind;
+        self.reading.iter().filter(of).count() + self.started.values().filter(of).count()
+    }
+
+    /// The started runs of the trigger kind `kind` that have not ended.
+    pub fn started_of(&self, kind: &TriggerKindId) -> Vec<RunId> {
+        self.started
+            .iter()
+            .filter(|(_, key)| &key.kind == kind)
+            .map(|(run, _)| *run)
+            .collect()
     }
 
     /// Whether a run of `identity` is reading its secrets, so it is about to start.

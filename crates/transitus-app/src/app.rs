@@ -261,6 +261,10 @@ pub enum Message {
     ConnectTick,
     /// Redraws the elapsed time of the script runs on show.
     ScriptsTick,
+    /// While the app waits for the exit scripts: checks their progress and the time limit.
+    ExitTick,
+    /// Closes the app without waiting for the exit scripts any longer.
+    ExitScriptsSkip,
     /// Moves the pulse of the application name's glow while an update is on offer.
     GlowTick(iced::time::Instant),
     /// Once per second: reads what the renderer rebuilds report (`render_health`).
@@ -302,6 +306,10 @@ const SESSION_BACKUPS: usize = 5;
 /// How often the renderer's rebuild state is read: a few atomic loads and one log summary.
 /// It is also the once-a-second message that keeps the UI watchdog's heartbeat beating.
 const RENDER_HEALTH_POLL: Duration = Duration::from_secs(1);
+/// How often the wait for the exit scripts looks at its time limit.
+const EXIT_POLL: Duration = Duration::from_millis(200);
+/// The widget scope of the question shown while the exit scripts run.
+const EXIT_SCRIPTS_POPUP: &str = "exit-scripts";
 
 /// Who asked for a connect.
 #[derive(Clone, Copy)]
@@ -680,12 +688,14 @@ impl App {
         settings.set_broken_themes(themes.error_paths());
         let theme_store = ThemeStore::new(settings.config_dir());
         let escape_policy = SharedEscapePolicy::new(settings.escape_policy());
-        let (windows, open) = WindowModes::with_title_bar(
+        let (mut windows, open) = WindowModes::with_title_bar(
             settings.effective().window_mode,
             settings.effective().title_bar,
             escape_policy.clone(),
             window_states,
         );
+        // Closing the main window waits for the scripts that run at exit.
+        windows.hold_exit(true);
         let mut panels = Panels::default();
         let mut tree = SessionTree::new();
         tree.set_confirm_connect_above(settings.effective().connect_confirm_above);
@@ -784,6 +794,7 @@ impl App {
         let profiles_focused = self.is_profiles_focus(&message);
         let ticked = matches!(message, Message::SessionLock(session_lock::Message::Tick));
         let task = self.route(message);
+        let closing = self.begin_exit_scripts();
         if profiles_focused {
             self.refresh_profile_editor_offers();
         }
@@ -821,6 +832,7 @@ impl App {
             .automation
             .pump_triggers(&mut self.panels)
             .map(Message::Automation);
+        let leaving = self.finish_exit_scripts();
         self.report_trigger_failures(None);
         let held_changed = self.refresh_tab_status();
         self.sync_session_details();
@@ -839,6 +851,8 @@ impl App {
         };
         let batch = Task::batch([
             task,
+            closing,
+            leaving,
             held,
             triggered,
             self.sync_import_export_window(),
@@ -1439,7 +1453,8 @@ impl App {
             Message::ViewerRequest(request) => return self.open_viewer(request),
             // `update` moves the connect clocks on after every message.
             Message::ConnectTick => return Task::none(),
-            Message::ScriptsTick => return Task::none(),
+            Message::ScriptsTick | Message::ExitTick => return Task::none(),
+            Message::ExitScriptsSkip => self.automation.skip_exit(),
             Message::Viewer(window, message) => {
                 let updated = self.viewers.update(window, message);
                 let task = updated
@@ -3360,12 +3375,64 @@ impl App {
             Some(popup) => popup::over(base, popup.map(Message::Windows)),
             None => base,
         };
+        let base = if self.automation.is_exiting() {
+            popup::over(base, Self::exit_scripts_popup())
+        } else {
+            base
+        };
         match &self.folder_picker {
             Some(open) => {
                 crate::dialogs::modal(base, open.picker.view().map(Message::FolderPicker))
             }
             None => base,
         }
+    }
+
+    /// The main window was asked to close for good: starts the exit scripts and keeps the window
+    /// open while they run, or closes it at once when there are none. A second request while
+    /// they run stops the wait.
+    fn begin_exit_scripts(&mut self) -> Task<Message> {
+        if !self.windows.take_exit_requested() {
+            return Task::none();
+        }
+        if self.automation.is_exiting() {
+            self.automation.skip_exit();
+            return Task::none();
+        }
+        let started = self.automation.begin_exit(
+            std::time::Instant::now(),
+            crate::automation::triggers::planner::Now::system(),
+        );
+        if started {
+            tracing::info!("running the exit scripts before closing");
+            return Task::none();
+        }
+        self.windows.release_exit().map(Message::Windows)
+    }
+
+    /// Closes the main window once the exit scripts finished, ran out of time or were skipped.
+    fn finish_exit_scripts(&mut self) -> Task<Message> {
+        let Some(progress) = self
+            .automation
+            .exit_progress(std::time::Instant::now(), &mut self.panels)
+        else {
+            return Task::none();
+        };
+        tracing::info!(?progress, "the exit scripts are over; closing");
+        self.windows.release_exit().map(Message::Windows)
+    }
+
+    /// What the main window shows while the app waits for the exit scripts.
+    fn exit_scripts_popup<'a>() -> popup::Popup<'a, Message> {
+        popup::Popup::new(
+            EXIT_SCRIPTS_POPUP,
+            strings::EXIT_SCRIPTS_TITLE,
+            Message::ExitScriptsSkip,
+        )
+        .text(strings::EXIT_SCRIPTS_BODY)
+        .button(
+            popup::PopupButton::new(strings::EXIT_SCRIPTS_SKIP, Message::ExitScriptsSkip).safe(),
+        )
     }
 
     /// The main window's content in Session-list mode: the session tree.
@@ -3438,6 +3505,7 @@ impl App {
                 .map(|(window, message)| Message::Viewer(window, message)),
             self.connect_tick_subscription(),
             self.scripts_tick_subscription(),
+            self.exit_tick_subscription(),
             self.glow_subscription(),
             iced::time::every(RENDER_HEALTH_POLL).map(Message::RenderHealthTick),
         ])
@@ -3595,6 +3663,16 @@ impl App {
             Some(ScriptsPanel::TICK)
         } else {
             None
+        }
+    }
+
+    /// Wakes the app while it waits for the exit scripts, so the time limit is checked without
+    /// any other message arriving.
+    fn exit_tick_subscription(&self) -> Subscription<Message> {
+        if self.automation.is_exiting() {
+            iced::time::every(EXIT_POLL).map(|_| Message::ExitTick)
+        } else {
+            Subscription::none()
         }
     }
 

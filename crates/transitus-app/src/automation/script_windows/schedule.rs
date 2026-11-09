@@ -40,10 +40,11 @@ pub enum FixedKind {
     SessionConnected,
     SessionDisconnected,
     NetworkChange,
+    AppExit,
 }
 
 impl FixedKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::AppStart,
         Self::FirstUnlockOfDay,
         Self::EveryUnlock,
@@ -51,6 +52,7 @@ impl FixedKind {
         Self::SessionConnected,
         Self::SessionDisconnected,
         Self::NetworkChange,
+        Self::AppExit,
     ];
 
     fn kind(self) -> TriggerKind {
@@ -62,6 +64,7 @@ impl FixedKind {
             Self::SessionConnected => TriggerKind::SessionConnected,
             Self::SessionDisconnected => TriggerKind::SessionDisconnected,
             Self::NetworkChange => TriggerKind::NetworkChange,
+            Self::AppExit => TriggerKind::AppExit,
         }
     }
 
@@ -74,6 +77,7 @@ impl FixedKind {
             Self::SessionConnected => strings::SCHEDULE_SESSION_CONNECTED,
             Self::SessionDisconnected => strings::SCHEDULE_SESSION_DISCONNECTED,
             Self::NetworkChange => strings::SCHEDULE_NETWORK_CHANGE,
+            Self::AppExit => strings::SCHEDULE_APP_EXIT,
         }
     }
 

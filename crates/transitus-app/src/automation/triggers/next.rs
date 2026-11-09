@@ -55,7 +55,8 @@ impl NextRun {
             | TriggerKind::OnVaultLock
             | TriggerKind::SessionConnected
             | TriggerKind::SessionDisconnected
-            | TriggerKind::NetworkChange => None,
+            | TriggerKind::NetworkChange
+            | TriggerKind::AppExit => None,
         }
     }
 

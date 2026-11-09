@@ -62,6 +62,9 @@ pub enum TriggerKind {
     NetworkChange,
     /// At the times of the trigger's 5-field cron expression, in local time.
     Cron,
+    /// The app is closing; the app waits at most `TriggerSpec::EXIT_WAIT_SECS` seconds for the
+    /// runs of this trigger and then quits regardless.
+    AppExit,
 }
 
 impl TriggerKind {
@@ -98,6 +101,7 @@ impl TriggerKind {
             Self::SessionDisconnected => "session_disconnected",
             Self::NetworkChange => "network_change",
             Self::Cron => "cron",
+            Self::AppExit => "app_exit",
         }
     }
 }
@@ -115,7 +119,7 @@ impl TriggerKindId {
 
     /// Reads a stored key back; `None` for text that is not the key of any kind.
     pub fn parse(text: &str) -> Option<Self> {
-        const WORDS: [&str; 9] = [
+        const WORDS: [&str; 10] = [
             "app_start",
             "first_unlock_of_day",
             "every_unlock",
@@ -125,6 +129,7 @@ impl TriggerKindId {
             "session_disconnected",
             "network_change",
             "cron",
+            "app_exit",
         ];
         let valid = WORDS.contains(&text)
             || text
@@ -244,6 +249,8 @@ impl TriggerSpec {
     pub const APP_START_DELAY_SECS: u32 = 15;
     pub const MAX_AFTER_SECS: u32 = 600;
     pub const MAX_JITTER_SECS: u32 = 3600;
+    /// How long the app waits for the runs of the exit trigger before it quits regardless.
+    pub const EXIT_WAIT_SECS: u64 = 10;
 
     pub fn new(kind: TriggerKind) -> Self {
         Self {
@@ -391,6 +398,7 @@ impl TryFrom<RawSpec> for TriggerSpec {
             "session_disconnected" => TriggerKind::SessionDisconnected,
             "network_change" => TriggerKind::NetworkChange,
             "cron" => TriggerKind::Cron,
+            "app_exit" => TriggerKind::AppExit,
             other => return Err(format!("unknown trigger kind `{other}`")),
         };
         let cron = match (kind, raw.cron) {
@@ -848,6 +856,27 @@ mod tests {
             TriggerKindId::parse("cron").map(|id| id.to_string()),
             Some("cron".to_owned())
         );
+    }
+
+    #[test]
+    fn the_app_exit_trigger_round_trips_is_used_once_and_has_no_delay() {
+        let holder = Holder {
+            trigger: ScriptTriggers::new(vec![spec(TriggerKind::AppExit)]),
+        };
+        let text = toml::to_string(&holder).expect("render");
+        assert!(text.contains("kind = \"app_exit\""), "{text}");
+        assert!(!text.contains("after_secs"), "{text}");
+        assert_eq!(toml::from_str::<Holder>(&text).expect("parse"), holder);
+        assert_eq!(
+            TriggerKindId::parse("app_exit").map(|id| id.to_string()),
+            Some("app_exit".to_owned())
+        );
+        assert_eq!(spec(TriggerKind::AppExit).after_secs, 0);
+        assert_eq!(
+            check(vec![spec(TriggerKind::AppExit), spec(TriggerKind::AppExit)]),
+            Err(TriggersError::Duplicate)
+        );
+        assert_eq!(TriggerSpec::EXIT_WAIT_SECS, 10);
     }
 
     #[test]

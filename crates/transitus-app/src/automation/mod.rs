@@ -72,7 +72,7 @@ use iced::Task;
 use tokio::sync::mpsc;
 use transitus_cli::ScriptExport;
 use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, ScriptHooks};
-use transitus_core::model::{FolderId, ScriptIdentity, ScriptSettings, SessionId};
+use transitus_core::model::{FolderId, ScriptIdentity, ScriptSettings, SessionId, TriggerKind};
 use transitus_core::profiles::PolicyBaseline;
 use transitus_core::settings::{EffectiveSettings, LockedFields, ResultWindowSetting};
 use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host, RunKey};
@@ -101,8 +101,9 @@ use self::triggers::TriggerKey;
 use self::triggers::planner::Now as TriggerNow;
 use self::triggers::state::Outcome as TriggerOutcome;
 use self::triggers::{
-    Admission, BoundTrigger, DueRun, ScriptPresence, SkipReason, TriggerEvent, TriggerGate,
-    TriggerHub, TriggerLaunch, TriggerRuns, TriggerScripts, TriggeredFailure, VaultNeeds,
+    Admission, BoundTrigger, DueRun, EXIT_LIMIT, ExitProgress, ExitWait, ScriptPresence,
+    SkipReason, TriggerEvent, TriggerGate, TriggerHub, TriggerLaunch, TriggerRuns, TriggerScripts,
+    TriggeredFailure, VaultNeeds,
 };
 use crate::dialogs::home::DialogOwner;
 use crate::panels::Panels;
@@ -295,6 +296,8 @@ pub struct Automation {
     network: triggers::NetworkChanges,
     /// The administrator forbids scripts to run by themselves; read per due run.
     triggers_forbidden: Arc<AtomicBool>,
+    /// The wait for the exit runs, while the app closes.
+    exit: Option<ExitWait>,
     /// The runs the triggers started, or are about to.
     trigger_runs: TriggerRuns,
     /// Triggered launches that were refused, until [`Self::take_refused_triggers`] hands them over.
@@ -355,6 +358,7 @@ impl Default for Automation {
             session_watch: triggers::SessionWatch::default(),
             network: triggers::NetworkChanges::system(),
             triggers_forbidden,
+            exit: None,
             trigger_runs: TriggerRuns::default(),
             refused_triggers: Vec::new(),
             next_runs_minute: None,
@@ -695,6 +699,9 @@ impl Automation {
         panels: &mut Panels<crate::app::Message>,
     ) -> Task<Message> {
         self.poll_network(now);
+        if self.exit.is_some() {
+            return self.pump_exit(panels);
+        }
         for due in self.take_due_triggers() {
             match self.admit_trigger(&due) {
                 Admission::Start => self.triggers.enqueue(due, now),
@@ -722,6 +729,94 @@ impl Automation {
                 self.triggers.started_one(now);
             }
             tasks.push(task);
+        }
+        Task::batch(tasks)
+    }
+
+    /// Starts the runs of the exit trigger: they begin at once, bound to no tab and unattended
+    /// like any triggered run, so a question or a locked vault fails the run instead of holding
+    /// the app. Returns whether the app has to wait for them; call [`Self::exit_progress`] after
+    /// every pump until it says the wait is over.
+    pub fn begin_exit(&mut self, now: Instant, at: TriggerNow) -> bool {
+        let usable = self.exit.is_none()
+            && self.triggers.is_open()
+            && !self.triggers_forbidden.load(Ordering::Relaxed)
+            && !self.triggers_paused();
+        if !usable {
+            return false;
+        }
+        self.triggers.event(TriggerEvent::AppExiting, at);
+        for due in self.take_due_triggers() {
+            match self.admit_trigger(&due) {
+                Admission::Start => self.triggers.enqueue(due, now),
+                Admission::Skip(reason) => {
+                    self.settle_trigger(due, &TriggerLaunch::Skipped(reason))
+                }
+            }
+        }
+        if self.exit_outstanding() == 0 {
+            return false;
+        }
+        self.exit = Some(ExitWait::begin(now, EXIT_LIMIT));
+        true
+    }
+
+    /// Whether the app is waiting for the exit runs.
+    pub fn is_exiting(&self) -> bool {
+        self.exit.is_some()
+    }
+
+    /// The user chose to close without waiting for the exit runs.
+    pub fn skip_exit(&mut self) {
+        if let Some(wait) = &mut self.exit {
+            wait.skip();
+        }
+    }
+
+    /// How the wait for the exit runs stands at `now`; `None` while it goes on or when there is
+    /// none. When it is over the runs still going are cancelled and the wait is forgotten, so
+    /// the caller closes the app.
+    pub fn exit_progress(
+        &mut self,
+        now: Instant,
+        panels: &mut Panels<crate::app::Message>,
+    ) -> Option<ExitProgress> {
+        let progress = self.exit.as_ref()?.progress(now, self.exit_outstanding());
+        if !progress.is_over() {
+            return None;
+        }
+        self.exit = None;
+        self.triggers.drop_waiting();
+        if let Some(panel) = panels.host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id()) {
+            for run in self.trigger_runs.started_of(&TriggerKind::AppExit.id()) {
+                panel.update(panel::Message::Cancel(run));
+            }
+        }
+        Some(progress)
+    }
+
+    /// The exit runs that wait to start or have not ended.
+    fn exit_outstanding(&self) -> usize {
+        self.triggers.waiting_exit() + self.trigger_runs.in_flight_of(&TriggerKind::AppExit.id())
+    }
+
+    /// Starts the waiting exit runs. Whatever else came due while the app closes is dropped.
+    fn pump_exit(&mut self, panels: &mut Panels<crate::app::Message>) -> Task<Message> {
+        drop(self.take_due_triggers());
+        let Some(panel) = panels.host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id()) else {
+            return Task::none();
+        };
+        let exit = TriggerKind::AppExit.id();
+        let mut tasks = Vec::new();
+        while let Some(due) = self
+            .triggers
+            .next_exit_to_start(self.trigger_runs.in_flight_of(&exit))
+        {
+            if let Admission::Skip(reason) = self.admit_trigger(&due) {
+                self.settle_trigger(due, &TriggerLaunch::Skipped(reason));
+                continue;
+            }
+            tasks.push(self.launch_triggered(due, panel).1);
         }
         Task::batch(tasks)
     }

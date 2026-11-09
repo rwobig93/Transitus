@@ -54,6 +54,8 @@ pub enum TriggerEvent {
     SessionConnected(SessionRef),
     /// A connection of a saved session ended for good, or its tab closed while it was up.
     SessionDisconnected(SessionRef),
+    /// The app is closing and waits for the exit runs.
+    AppExiting,
 }
 
 /// The time of an event: the monotonic clock times intervals, the local clock times days.
@@ -256,16 +258,20 @@ impl TriggerPlanner {
             let run = DueRun {
                 needs_vault: (self.needs_vault)(&key.identity),
                 cause: spec.kind,
-                not_before: Duration::from_secs(
-                    u64::from(spec.after_secs) + u64::from(self.jitter.up_to(spec.jitter_secs)),
-                ),
+                not_before: if spec.kind == TriggerKind::AppExit {
+                    Duration::ZERO
+                } else {
+                    Duration::from_secs(
+                        u64::from(spec.after_secs) + u64::from(self.jitter.up_to(spec.jitter_secs)),
+                    )
+                },
                 ac_power_only: spec.ac_power_only,
                 identity: key.identity,
                 trigger: key.kind,
             };
             let waits_for_unlock = run.needs_vault
                 && self.vault != VaultState::Unlocked
-                && spec.kind != TriggerKind::OnVaultLock;
+                && !matches!(spec.kind, TriggerKind::OnVaultLock | TriggerKind::AppExit);
             if !waits_for_unlock {
                 due.push(run);
             } else {
@@ -304,6 +310,7 @@ impl TriggerPlanner {
                 }
             }
             (TriggerKind::NetworkChange, TriggerEvent::NetworkChanged) => true,
+            (TriggerKind::AppExit, TriggerEvent::AppExiting) => true,
             (TriggerKind::Cron, TriggerEvent::Tick | TriggerEvent::Resumed) => self
                 .cron_checked
                 .get(key)
@@ -361,6 +368,7 @@ impl TriggerPlanner {
             | TriggerKind::SessionConnected
             | TriggerKind::SessionDisconnected
             | TriggerKind::NetworkChange
+            | TriggerKind::AppExit
             | TriggerKind::Cron => {}
         }
     }

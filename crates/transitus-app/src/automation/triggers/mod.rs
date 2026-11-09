@@ -6,6 +6,7 @@
 //! - [`events`] turns the app's own changes into those events, [`watch`] the connection
 //!   states of the open tabs into session connect and disconnect changes and [`network`] the
 //!   changes of the network into one debounced change;
+//! - [`exit`] is the wait for the runs of the exit trigger;
 //! - [`launch`] is what starting a due run with nobody there needs, and [`skip`] why one did
 //!   not start;
 //! - [`TriggerHub`] ties them to the user's trigger settings and queues the runs that are due
@@ -19,6 +20,7 @@ use chrono::{DateTime, Local};
 use transitus_core::model::{ScriptIdentity, ScriptSettings, SettingsStamp, TriggerSpec};
 
 pub mod events;
+pub mod exit;
 pub mod failures;
 pub mod gate;
 pub mod jitter;
@@ -34,6 +36,7 @@ pub mod summary;
 pub mod watch;
 
 pub use events::TriggerEvents;
+pub use exit::{EXIT_LIMIT, ExitProgress, ExitWait};
 pub use failures::{FAILURES_PILL, TriggerFailures, TriggeredFailure};
 pub use gate::{Admission, ScriptPresence, TriggerGate, TriggerScripts};
 pub use launch::{BoundTrigger, TriggerLaunch, TriggerRuns, VaultNeeds};
@@ -160,6 +163,16 @@ impl TriggerHub {
     /// the settings (every event and a Properties save read them again).
     pub fn wants_network_changes(&self) -> bool {
         self.planner.wants_network_changes()
+    }
+
+    /// The next queued exit run to start with `in_flight` exit runs under way.
+    pub fn next_exit_to_start(&mut self, in_flight: usize) -> Option<DueRun> {
+        self.queue.next_exit(in_flight)
+    }
+
+    /// How many exit runs wait to start.
+    pub fn waiting_exit(&self) -> usize {
+        self.queue.waiting_exit()
     }
 
     /// Whether a script reads the vault, so its runs wait for an unlock.

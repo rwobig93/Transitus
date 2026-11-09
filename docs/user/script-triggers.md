@@ -2,7 +2,7 @@
 
 Audience: users
 
-A script can run by itself while Transitus is open: at app start, when the vault unlocks or locks, when a saved session connects or disconnects, when the network changes, at a time of day, on a cron schedule or at an interval. This page shows how to set that up, what an automatic run can and cannot do, and where to look when one fails
+A script can run by itself while Transitus is open: at app start, when the vault unlocks or locks, when a saved session connects or disconnects, when the network changes, when Transitus closes, at a time of day, on a cron schedule or at an interval. This page shows how to set that up, what an automatic run can and cannot do, and where to look when one fails
 
 ## Quickstart
 
@@ -25,6 +25,8 @@ A script can have up to 8 triggers. Each kind is used once, apart from **Daily a
 **Daily at** runs every day unless you untick weekdays in its row. A time on a day you left out does not run, and is not made up the next day
 
 **When the network changes** runs the script after an interface or address came, went or changed, such as joining another Wi-Fi network, plugging in a cable or starting a VPN. Changes within 5 seconds of each other count as one run, which starts after the network has been quiet for 5 seconds. Transitus only watches the network while a script uses this trigger
+
+**When Transitus closes** runs the script as the app shuts down, see [Exit scripts](#exit-scripts)
 
 **Cron** takes a 5-field expression: minute, hour, day of month, month and day of week, for example `*/15 8-18 * * mon-fri`. Seconds and years are not accepted. It is read in local time. A time that does not exist when the clock goes forward is skipped. Like **Every**, it does not make up times that passed while Transitus was closed, asleep or paused
 
@@ -99,6 +101,7 @@ An administrator can switch automatic runs off for everyone with the `ForbidScri
 | **When a session connects** | Each time a saved session of the chosen scope becomes connected | Work that follows a login, such as a health check of the host |
 | **When a session disconnects** | Each time such a connection ends | Cleanup or a note of when you left |
 | **When the network changes** | After the network has been quiet for 5 seconds following a change | Work that depends on where you are, such as reconnecting tunnels or syncing after joining the office network |
+| **When Transitus closes** | When you close the main window, waiting at most 10 seconds | Cleanup or a last sync, such as saving a note or stopping a tunnel |
 | **Cron** | At the times of a 5-field cron expression, in local time | Schedules a daily time cannot say, such as every 15 minutes on weekdays |
 | **Daily at** | At a local time `HH:MM`, on every day or on the weekdays you pick | A job at a set hour while Transitus is open, such as a weekday report |
 | **Every** | Every 5 to 1440 minutes while Transitus is running | A poll or a refresh |
@@ -114,6 +117,16 @@ A session trigger reacts to the connection of a saved session, whichever protoco
 - Every connection that matches runs the script, so opening ten sessions at once asks for ten runs. A script runs one copy at a time, so runs that find it busy are skipped, see [What an automatic run can and cannot do](#what-an-automatic-run-can-and-cannot-do). The script is not told which session it was, so use `tabs.list` to look at the open tabs
 - Sessions opened before the trigger was saved do not run it
 - The scope uses the ids of your saved sessions and folders. A native export carries them as they are, and an import keeps the ids of the sessions it adds, so the scope works on a computer that imported the same sessions. A session imported as a renamed copy has a new id and is not in the scope. An id that matches no session here matches nothing and does no harm
+
+### Exit scripts
+
+A script with **When Transitus closes** runs when you close Transitus for good: the close button or the title bar close of the main window, after the question about active sessions or unsaved changes is answered
+
+- A box **Running exit scripts...** covers the window while they run. Transitus closes when they have all ended, or after 10 seconds at the latest, whichever comes first. A run still going then is cancelled. **Close now** in the box, or closing the window a second time, stops the wait
+- The runs start at once, up to 4 at a time. The start delay and the spread of random seconds do not apply
+- A run is unattended like every automatic run. A question without a default fails the run, and a script that reads a script secret is skipped when the vault is locked, because there is no later unlock to wait for. Nothing opens that could keep Transitus from closing
+- Pause automatic runs, the administrator policy and **Only run on AC power** apply as for the other triggers: with automatic runs paused or forbidden Transitus closes at once
+- These ways of leaving run no exit scripts: the restart into an installed update, the restart after a lost graphics device, and the end of the session by the operating system (log off, shut down) or by a killed process. Transitus is not given the time there
 
 ### Triggers versus cron and Task Scheduler
 
@@ -144,6 +157,7 @@ Transitus triggers and an operating system scheduler do different jobs. Use both
 | Fewer runs than sessions that connected | A run is skipped while the script is still running | Let the script finish quickly, or limit the scope |
 | **On vault lock** does nothing for a script | The script reads the vault, which is locked when this trigger fires | Use a script that needs no secret |
 | **Save** is off in **Properties** | A time, a cron expression or an interval is invalid | Read the message under the rows. A time is `HH:MM`, a cron expression has 5 fields, an interval is 5 to 1440 minutes and the spread is 0 to 3600 seconds |
+| Transitus closes without waiting for the exit script | Triggers are paused or forbidden, the window was closed a second time, or the script reads the vault and the vault was locked | Clear the pause, close once, or use a script that needs no secret |
 | A network change trigger never runs | Linux: NetworkManager is not running or the system bus is not reachable. Other systems than Windows and Linux report no network changes | Use a trigger that does not depend on the network, or run NetworkManager |
 
 ## Next steps

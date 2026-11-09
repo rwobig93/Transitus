@@ -265,6 +265,10 @@ pub struct WindowModes {
     pending_switch: Option<WindowMode>,
     /// A close of the main window waiting for the user's confirmation, with what it would end.
     pending_exit: Option<PendingExit>,
+    /// Whether closing the main window waits for the app to say the exit may go on.
+    exit_hold: bool,
+    /// The main window was asked to close while [`Self::hold_exit`] was on.
+    exit_requested: bool,
     /// Workspace events for the session integration, tagged with their window.
     events: Vec<(window::Id, workspace::Event)>,
     /// The main window closed; the app is exiting.
@@ -326,6 +330,8 @@ impl WindowModes {
             pending_windows: Vec::new(),
             pending_switch: None,
             pending_exit: None,
+            exit_hold: false,
+            exit_requested: false,
             events: Vec::new(),
             shutting_down: false,
             monitors: MonitorWindows::default(),
@@ -921,10 +927,38 @@ impl WindowModes {
     /// never asks.
     pub fn request_exit(&mut self, sessions: usize, unsaved: usize) -> Task<Message> {
         if sessions == 0 && unsaved == 0 {
-            return self.registry.close(self.main);
+            return self.close_main();
         }
         self.pending_exit = Some(PendingExit { sessions, unsaved });
         Task::none()
+    }
+
+    /// Closes the main window, or with [`Self::hold_exit`] on only notes the request for
+    /// [`Self::take_exit_requested`].
+    fn close_main(&mut self) -> Task<Message> {
+        if self.exit_hold {
+            self.exit_requested = true;
+            return Task::none();
+        }
+        self.registry.close(self.main)
+    }
+
+    /// Makes a confirmed request to close the main window wait for the app (`true`), which
+    /// answers it with [`Self::release_exit`]. Off, the window closes at once.
+    pub fn hold_exit(&mut self, hold: bool) {
+        self.exit_hold = hold;
+    }
+
+    /// Whether the main window was asked to close since the last call, after the question about
+    /// active sessions and unsaved editors was answered.
+    pub fn take_exit_requested(&mut self) -> bool {
+        std::mem::take(&mut self.exit_requested)
+    }
+
+    /// Closes the main window, which ends the app, and holds no more requests.
+    pub fn release_exit(&mut self) -> Task<Message> {
+        self.exit_hold = false;
+        self.registry.close(self.main)
     }
 
     // ---- Modes ----
@@ -1148,7 +1182,7 @@ impl WindowModes {
                 Task::none()
             }
             Message::ConfirmExit => match self.pending_exit.take() {
-                Some(_) => self.registry.close(self.main),
+                Some(_) => self.close_main(),
                 None => Task::none(),
             },
             Message::CancelExit => {
@@ -2126,6 +2160,37 @@ mod tests {
     fn the_main_window_reports_a_close_request_instead_of_closing() {
         let request = WindowModes::main_request(&ChildWindows::default(), Vec::new);
         assert!(!request.settings().exit_on_close_request);
+    }
+
+    #[test]
+    fn a_held_exit_leaves_the_window_open_until_the_app_releases_it() {
+        let mut h = Harness::new(WindowMode::Central);
+        h.modes.hold_exit(true);
+
+        let task = h.modes.request_exit(0, 0);
+
+        assert_eq!(task.units(), 0, "nothing closes while the exit is held");
+        assert_eq!(main_lifecycle(&h), Some(windows::Lifecycle::Open));
+        assert!(h.modes.take_exit_requested());
+        assert!(!h.modes.take_exit_requested(), "one request, noted once");
+
+        let released = h.modes.release_exit();
+
+        assert_eq!(released.units(), 1);
+        assert_eq!(main_lifecycle(&h), Some(windows::Lifecycle::Closing));
+    }
+
+    #[test]
+    fn a_held_exit_after_the_question_waits_for_the_app_too() {
+        let mut h = Harness::new(WindowMode::Central);
+        h.modes.hold_exit(true);
+        let _ = h.modes.request_exit(2, 0);
+
+        h.send(Message::ConfirmExit);
+
+        assert_eq!(h.modes.pending_exit(), None);
+        assert_eq!(main_lifecycle(&h), Some(windows::Lifecycle::Open));
+        assert!(h.modes.take_exit_requested());
     }
 
     #[test]

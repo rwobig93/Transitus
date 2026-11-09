@@ -447,3 +447,24 @@ fn network_change_and_cron_triggers_are_exported_and_apply_on_import() {
         .collect();
     assert_eq!(kept, [TriggerKind::NetworkChange]);
 }
+
+#[test]
+fn an_app_exit_trigger_is_exported_and_applies_on_import() {
+    let triggers = ScriptTriggers::new(vec![TriggerSpec::new(TriggerKind::AppExit)]);
+    let source = Install::new();
+    source.choose(LIBRARY, |entry| entry.triggers = triggers.clone());
+    let file = source.export_scripts(&ALL);
+
+    let mut target = Install::new();
+    target
+        .import_scripts(&file, &WITHOUT_GONE, true)
+        .expect("import");
+    assert_eq!(target.entry(LIBRARY).triggers, triggers);
+
+    let bundle = Exporter::new(&source.stores)
+        .with_script_settings(&ScriptConfigFolder::new(&source.config(), &ALL))
+        .bundle(&Selection::default())
+        .expect("bundle");
+    let json = serde_json::to_string(&bundle.entities).expect("json");
+    assert!(json.contains("app_exit"), "{json}");
+}

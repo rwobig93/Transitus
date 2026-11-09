@@ -3220,6 +3220,11 @@ pub const WINDOW_MODE_SWITCH_ACCEPT: &str = "Close tabs and switch";
 // --- Closing the application with active sessions or unsaved editors ---
 pub const EXIT_CONFIRM_TITLE: &str = "Close Transitus";
 pub const EXIT_CONFIRM_ACCEPT: &str = "Close application";
+pub const EXIT_SCRIPTS_TITLE: &str = "Closing Transitus";
+pub const EXIT_SCRIPTS_BODY: &str = "Running exit scripts...
+
+Transitus closes when they finish, after 10 seconds at the latest";
+pub const EXIT_SCRIPTS_SKIP: &str = "Close now";
 
 /// Asks before closing the main window ends `sessions` connected or connecting sessions and
 /// loses the changes of `unsaved` editor windows; names the parts that are not zero.
@@ -6168,6 +6173,7 @@ pub const SCHEDULE_VAULT_LOCK: &str = "On vault lock";
 pub const SCHEDULE_SESSION_CONNECTED: &str = "When a session connects";
 pub const SCHEDULE_SESSION_DISCONNECTED: &str = "When a session disconnects";
 pub const SCHEDULE_NETWORK_CHANGE: &str = "When the network changes";
+pub const SCHEDULE_APP_EXIT: &str = "When Transitus closes";
 pub const SCHEDULE_CRON: &str = "Cron";
 pub const SCHEDULE_CRON_HINT: &str = "min hour day month weekday";
 pub const SCHEDULE_SCOPE_ANY: &str = "Any session";
@@ -6266,6 +6272,7 @@ pub fn trigger_phrase(kind: &transitus_core::model::TriggerKind) -> String {
         TriggerKind::SessionDisconnected => "session disconnects".to_owned(),
         TriggerKind::NetworkChange => "network change".to_owned(),
         TriggerKind::Cron => "cron".to_owned(),
+        TriggerKind::AppExit => "app exit".to_owned(),
     }
 }
 

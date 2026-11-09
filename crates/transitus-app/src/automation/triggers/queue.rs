@@ -6,11 +6,15 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
+use transitus_core::model::TriggerKind;
+
 use super::planner::DueRun;
 use super::state::TriggerKey;
 
 /// The most triggered runs under way at once.
 pub const MAX_CONCURRENT_TRIGGERED: usize = 2;
+/// The most exit runs under way at once.
+pub const MAX_CONCURRENT_EXIT: usize = 4;
 /// The least time between two triggered starts.
 pub const STAGGER: Duration = Duration::from_secs(2);
 /// The most runs kept waiting; the oldest goes first when it is full.
@@ -64,6 +68,27 @@ impl TriggerQueue {
             .iter()
             .position(|queued| queued.ready_at <= now)?;
         self.waiting.remove(index).map(|queued| queued.run)
+    }
+
+    /// The next waiting exit run, with no delay and no stagger: the app is closing and each
+    /// second counts. At most [`MAX_CONCURRENT_EXIT`] go at once.
+    pub fn next_exit(&mut self, in_flight: usize) -> Option<DueRun> {
+        if in_flight >= MAX_CONCURRENT_EXIT {
+            return None;
+        }
+        let index = self
+            .waiting
+            .iter()
+            .position(|queued| queued.run.cause == TriggerKind::AppExit)?;
+        self.waiting.remove(index).map(|queued| queued.run)
+    }
+
+    /// How many exit runs wait.
+    pub fn waiting_exit(&self) -> usize {
+        self.waiting
+            .iter()
+            .filter(|queued| queued.run.cause == TriggerKind::AppExit)
+            .count()
     }
 
     /// A run taken with [`Self::next`] started at `now`.

@@ -2419,6 +2419,47 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_vault_shows_a_stored_credential_by_id_alone_not_its_label_or_as_missing() {
+        use super::general::credential_options;
+        use transitus_core::logging::Secret;
+        use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
+
+        let lab = folder("Lab", None);
+        let (dir, _store) = store_with(std::slice::from_ref(&lab), &[]);
+        let vault_dir = tempfile::tempdir().expect("tempdir");
+        let kek = MasterPasswordKek::for_tests(Secret::new("pass".to_owned())).expect("kek");
+        let mut vault = Vault::create(vault_dir.path(), &kek).expect("vault");
+        let mut entry = VaultEntry::new(EntryKind::Password(Secret::new("pw".to_owned())));
+        entry.label = Some("prod".to_owned());
+        vault.put_entry(&entry).expect("put");
+        vault.lock();
+        let lock = crate::session_lock::SessionLock::new(Some(vault));
+
+        let data = EditorLoad {
+            dir: dir.path().to_owned(),
+            edit: None,
+            index: None,
+            credentials: Some(lock.credential_reader()),
+            requested: Instant::now(),
+        }
+        .read()
+        .expect("load");
+
+        let options = credential_options(&data.context, Some(entry.id));
+        let shown = options
+            .iter()
+            .find(|choice| choice.value == Some(entry.id))
+            .expect("the stored credential stays offered");
+        assert_eq!(shown.label, strings::credential_label(entry.id));
+        assert!(!shown.label.contains("prod"), "the label is encrypted");
+        assert_eq!(
+            options.iter().filter(|c| c.value == Some(entry.id)).count(),
+            1,
+            "no second 'not in the vault' entry"
+        );
+    }
+
+    #[test]
     fn an_rdp_form_lists_the_readers_once_and_other_forms_never_ask() {
         let lab = folder("Lab", None);
         let rdp = Session {

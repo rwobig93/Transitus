@@ -502,6 +502,7 @@ impl App {
         app.files.use_splits(file_splits.clone());
         app.sftp.use_splits(file_splits);
         app.windows.load_persisted(paths.config_dir());
+        let open = open.chain(app.windows.reopen_saved_windows().map(Message::Windows));
         if let Some(notice) = window_notice {
             app.sessions.notify(notice);
         }
@@ -635,10 +636,14 @@ impl App {
     /// drawing and are gone.
     fn after_gpu_reset_start(&mut self) -> Task<Message> {
         let main = self.windows.main_window();
-        let restore = self.update(Message::Windows(window_modes::Message::Workspace(
-            main,
-            workspace::Message::RestoreAccepted,
-        )));
+        let others = self.windows.windows_offering_restore();
+        let restore = std::iter::once(main).chain(others).map(|window| {
+            self.update(Message::Windows(window_modes::Message::Workspace(
+                window,
+                workspace::Message::RestoreAccepted,
+            )))
+        });
+        let restore = Task::batch(restore.collect::<Vec<_>>());
         self.sessions
             .notify(strings::RESTARTED_AFTER_GPU_RESET.to_owned());
         restore
@@ -7832,6 +7837,7 @@ mod tests {
     mod editor_loads;
     mod main_window_render;
     mod move_all_tabs;
+    mod restore_windows;
     mod settings_row;
 
     // ---- Unlock before an RDP or VNC connect ----

@@ -1,8 +1,9 @@
 //! Starting Transitus again after a graphics device loss it cannot recover from in place.
 //!
 //! The new process gets `--after-gpu-reset=<attempt>`, reopens the saved tabs without asking and
-//! says so (`App::after_gpu_reset_start`). Only the main window's layout is saved
-//! (`workspace-layout.toml`), so tabs of other workspace windows are not restored.
+//! says so (`App::after_gpu_reset_start`). The main window's layout is saved in
+//! `workspace-layout.toml` and the other workspace windows in `workspace-windows.toml`; both are
+//! restored.
 //!
 //! A GPU that stays broken would restart Transitus forever. Every start records its time in
 //! `gpu-relaunch.toml`; a second relaunch in a row within [`LOOP_WINDOW`] of that start is

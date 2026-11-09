@@ -90,7 +90,9 @@
 //! With [`Workspace::load_persisted`] the layout is saved to `workspace-layout.toml` in the
 //! config directory after every change (divider drags are debounced) and offered for restore on
 //! the next launch when it holds more than a fresh start does. Saving is paused while the offer
-//! is open. A missing, corrupt or oversized file means a fresh start (see `persist`).
+//! is open. A missing, corrupt or oversized file means a fresh start (see `persist`). The host
+//! keeps the other windows' layouts in `workspace-windows.toml` ([`SavedWindows`]) and offers
+//! each through [`Workspace::offer_restore`].
 //!
 //! # Shortcuts
 //!
@@ -164,7 +166,8 @@ pub use content::{
     Chrome, ChromeMessage, ConnState, Content, LiveGuard, LiveTracker, SessionOverlay, Tab, TabId,
     TabSignal, TitleRule,
 };
-use persist::{SavedLayout, SavedTab, WorkspaceStore};
+pub use persist::{SavedLayout, SavedWindow, SavedWindows, WindowsStore};
+use persist::{SavedTab, WorkspaceStore};
 pub use tab_menu::{TabAction, TabMenu, TabMenuState};
 use tab_scroll::TabScroll;
 pub use tabs::Tile;
@@ -560,6 +563,22 @@ impl Workspace {
                     Some(strings::workspace_layout_unavailable(&err.to_string()));
             }
         }
+    }
+
+    /// The layout as it would be saved now.
+    pub fn snapshot(&self) -> SavedLayout {
+        SavedLayout::capture(&self.tiling)
+    }
+
+    /// Offers `layout` for restore like a layout loaded from disk, without saving this
+    /// workspace: the host keeps it with the other windows.
+    pub fn offer_restore(&mut self, layout: SavedLayout) {
+        self.persistence.offer = Some(layout);
+    }
+
+    /// Whether a restore offer is waiting for the user's answer.
+    pub fn has_restore_offer(&self) -> bool {
+        self.persistence.offer.is_some()
     }
 
     // ---- Host API ----

@@ -26,11 +26,16 @@ use super::content::{MAX_TITLE_CHARS, Tab, sanitize_text};
 use super::tabs::Tile;
 use super::tiling::{MAX_RATIO, MIN_RATIO, Tiling};
 use crate::strings;
+use crate::window_state::Geometry;
 
 /// File name inside the config directory.
 const LAYOUT_FILE_NAME: &str = "workspace-layout.toml";
+/// File name of the secondary windows inside the config directory.
+const WINDOWS_FILE_NAME: &str = "workspace-windows.toml";
 /// Rotating backups kept; the layout is cheap to recreate.
 const MAX_LAYOUT_BACKUPS: usize = 3;
+/// Most secondary windows accepted from a file.
+pub const MAX_WINDOWS: usize = 16;
 
 /// Deepest split nesting accepted from a file.
 pub const MAX_DEPTH: usize = 16;
@@ -128,11 +133,13 @@ pub enum LayoutError {
     NestedTooDeeply,
     TilesOverLimit,
     TabsOverLimit,
+    WindowsOverLimit,
 }
 
 impl fmt::Display for LayoutError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::WindowsOverLimit => write!(f, "more than {MAX_WINDOWS} windows"),
             Self::NestedTooDeeply => write!(f, "splits are nested deeper than {MAX_DEPTH}"),
             Self::TilesOverLimit => write!(f, "more than {MAX_TILES} tiles"),
             Self::TabsOverLimit => write!(f, "more than {MAX_TABS} tabs"),
@@ -278,6 +285,123 @@ impl Versioned for SavedLayout {
 
     fn schema_version(&self) -> u32 {
         self.schema_version
+    }
+}
+
+/// One saved secondary window: where it was and the tiles and tabs it held.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedWindow {
+    /// Where the window was; `None` when it was never confirmed on screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<Geometry>,
+    pub root: SavedNode,
+}
+
+impl SavedWindow {
+    /// The layout this window reopens with.
+    pub fn layout(&self) -> SavedLayout {
+        SavedLayout {
+            schema_version: SavedLayout::LAYOUT_SCHEMA_VERSION,
+            root: self.root.clone(),
+        }
+    }
+
+    fn tab_count(&self) -> usize {
+        self.layout().tab_count()
+    }
+}
+
+/// The secondary windows of a run, in the order they were opened. The main window's layout is
+/// not part of this: it lives in `workspace-layout.toml`, so a build that predates this file
+/// reads that file unchanged.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedWindows {
+    pub schema_version: u32,
+    pub windows: Vec<SavedWindow>,
+}
+
+impl Default for SavedWindows {
+    fn default() -> Self {
+        Self {
+            schema_version: Self::WINDOWS_SCHEMA_VERSION,
+            windows: Vec::new(),
+        }
+    }
+}
+
+impl SavedWindows {
+    /// The current schema version of the file.
+    pub const WINDOWS_SCHEMA_VERSION: u32 = 1;
+
+    /// Whether `other` holds the same windows with the same tiles and tabs, whatever their
+    /// geometry: moving or resizing a window is not worth a save of its own.
+    pub fn same_layouts(&self, other: &Self) -> bool {
+        self.windows.len() == other.windows.len()
+            && self
+                .windows
+                .iter()
+                .zip(&other.windows)
+                .all(|(a, b)| a.root == b.root)
+    }
+
+    /// Checks the bounds (windows and tabs together) and cleans every value. Windows with no
+    /// tab are dropped and a geometry that cannot be a real window is forgotten.
+    pub fn sanitized(mut self) -> Result<Self, LayoutError> {
+        self.windows.retain(|window| window.tab_count() > 0);
+        if self.windows.len() > MAX_WINDOWS {
+            return Err(LayoutError::WindowsOverLimit);
+        }
+        let mut counts = Counts::default();
+        for window in &mut self.windows {
+            sanitize_node(&mut window.root, 0, &mut counts)?;
+            window.geometry = window.geometry.and_then(Geometry::sanitized);
+        }
+        Ok(self)
+    }
+}
+
+impl Versioned for SavedWindows {
+    const SCHEMA_VERSION: u32 = SavedWindows::WINDOWS_SCHEMA_VERSION;
+
+    fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+}
+
+/// The saved secondary windows in the config directory.
+pub struct WindowsStore {
+    store: SingletonStore<SavedWindows>,
+}
+
+impl WindowsStore {
+    pub fn open(config_dir: &Path) -> io::Result<Self> {
+        Ok(Self {
+            store: SingletonStore::open(config_dir, WINDOWS_FILE_NAME, MAX_LAYOUT_BACKUPS)?,
+        })
+    }
+
+    /// Loads the saved windows. A missing, unreadable or out-of-bounds file means no windows to
+    /// reopen; the main window's own layout notice covers what the user needs to hear.
+    pub fn load(&self) -> SavedWindows {
+        match self.store.load() {
+            Ok(loaded) => match loaded.into_value().sanitized() {
+                Ok(windows) => windows,
+                Err(err) => {
+                    tracing::warn!(error = %err, "saved workspace windows rejected");
+                    SavedWindows::default()
+                }
+            },
+            Err(LoadError::NotFound(_)) => SavedWindows::default(),
+            Err(err) => {
+                tracing::warn!(error = %err, "saved workspace windows could not be loaded");
+                SavedWindows::default()
+            }
+        }
+    }
+
+    pub fn save(&self, windows: &SavedWindows) -> Result<(), StoreError> {
+        self.store.save(windows)
     }
 }
 
@@ -877,5 +1001,114 @@ mod tests {
             unreachable!("a tile")
         };
         assert_eq!(tile.tabs[0].split_monitors.len(), MAX_SPLIT_MONITORS);
+    }
+
+    fn saved_window(x: f32, tabs: Vec<SavedTab>) -> SavedWindow {
+        SavedWindow {
+            geometry: Some(Geometry {
+                size: iced::Size::new(900.0, 600.0),
+                position: Some(iced::Point::new(x, 80.0)),
+                maximized: false,
+                scale: Some(1.0),
+            }),
+            root: tile(tabs),
+        }
+    }
+
+    fn windows_store(dir: &tempfile::TempDir) -> WindowsStore {
+        WindowsStore::open(dir.path()).expect("open store")
+    }
+
+    #[test]
+    fn two_secondary_windows_round_trip_with_their_placement_and_tabs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let saved = SavedWindows {
+            windows: vec![
+                saved_window(10.0, vec![saved_tab("a", "terminal", Some("s1"))]),
+                SavedWindow {
+                    geometry: None,
+                    root: sample().root,
+                },
+            ],
+            ..SavedWindows::default()
+        };
+
+        windows_store(&dir).save(&saved).expect("save");
+
+        assert_eq!(windows_store(&dir).load(), saved);
+    }
+
+    #[test]
+    fn a_single_layout_file_from_before_secondary_windows_were_saved_still_loads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join(LAYOUT_FILE_NAME),
+            "schema_version = 1\n[root]\nnode = \"split\"\naxis = \"vertical\"\nratio = 0.4\n\
+             [root.a]\nnode = \"tile\"\nactive = 0\n\
+             [[root.a.tabs]]\ntitle = \"router\"\nkind = \"terminal\"\nsession = \"s1\"\n\
+             [root.b]\nnode = \"tile\"\nactive = 0\n\
+             [[root.b.tabs]]\ntitle = \"switch\"\nkind = \"ssh\"\n",
+        )
+        .expect("write");
+
+        let outcome = store(&dir).load();
+
+        let layout = outcome.layout.expect("the old file loads");
+        assert!(outcome.notice.is_none());
+        assert_eq!((layout.tile_count(), layout.tab_count()), (2, 2));
+        assert!(
+            windows_store(&dir).load().windows.is_empty(),
+            "no secondary windows were saved"
+        );
+    }
+
+    #[test]
+    fn saved_windows_without_tabs_are_dropped_and_a_bad_geometry_is_forgotten() {
+        let mut bad = saved_window(0.0, vec![saved_tab("a", "terminal", None)]);
+        bad.geometry = Some(Geometry::sized(iced::Size::new(f32::NAN, 600.0)));
+        let windows = SavedWindows {
+            windows: vec![saved_window(0.0, vec![]), bad],
+            ..SavedWindows::default()
+        };
+
+        let clean = windows.sanitized().expect("within bounds");
+
+        assert_eq!(clean.windows.len(), 1);
+        assert_eq!(clean.windows[0].geometry, None);
+    }
+
+    #[test]
+    fn too_many_saved_windows_or_tabs_across_them_are_rejected() {
+        let one = |n| saved_window(0.0, vec![saved_tab("t", "terminal", None); n]);
+        let windows = |count, tabs| SavedWindows {
+            windows: (0..count).map(|_| one(tabs)).collect(),
+            ..SavedWindows::default()
+        };
+
+        assert!(windows(MAX_WINDOWS, 1).sanitized().is_ok());
+        assert_eq!(
+            windows(MAX_WINDOWS + 1, 1).sanitized().err(),
+            Some(LayoutError::WindowsOverLimit)
+        );
+        assert_eq!(
+            windows(2, MAX_TABS / 2 + 1).sanitized().err(),
+            Some(LayoutError::TabsOverLimit)
+        );
+    }
+
+    #[test]
+    fn moving_a_window_is_not_a_layout_change() {
+        let at = |x| SavedWindows {
+            windows: vec![saved_window(x, vec![saved_tab("a", "terminal", None)])],
+            ..SavedWindows::default()
+        };
+        let other = SavedWindows {
+            windows: vec![saved_window(0.0, vec![saved_tab("b", "terminal", None)])],
+            ..SavedWindows::default()
+        };
+
+        assert!(at(0.0).same_layouts(&at(500.0)));
+        assert!(!at(0.0).same_layouts(&other));
+        assert!(!at(0.0).same_layouts(&SavedWindows::default()));
     }
 }

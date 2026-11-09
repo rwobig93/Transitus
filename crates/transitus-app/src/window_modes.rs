@@ -110,10 +110,11 @@ use crate::widgets::action_bar::FullscreenChange;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::widgets::script_hold::ScriptHold;
 use crate::widgets::terminal::{Terminal, TerminalTheme};
-use crate::window_state::Placement;
+use crate::window_state::{Geometry, Placement};
 use crate::windows::{self, ClosedWindow, Lifecycle, WindowRegistry, WindowRequest, WindowRole};
 use crate::workspace::{
-    self, Chrome, ChromeMessage, Content, LiveTracker, Tab, TabId, TitleRule, Workspace,
+    self, Chrome, ChromeMessage, Content, LiveTracker, SavedWindow, SavedWindows, Tab, TabId,
+    TitleRule, WindowsStore, Workspace,
 };
 
 /// The kind of the mode-switch popup. Its Cancel button is the safe answer, so it is the button
@@ -253,6 +254,13 @@ pub struct WindowModes {
     escape_policy: SharedEscapePolicy,
     /// Where the main workspace saves its layout; `None` in tests that never touch the disk.
     config_dir: Option<PathBuf>,
+    /// Where the secondary windows are saved (Central mode only).
+    windows_store: Option<WindowsStore>,
+    /// The secondary windows as last written, to skip saves when nothing changed.
+    saved_windows: Option<SavedWindows>,
+    /// Secondary windows of an earlier run, waiting for [`Self::reopen_saved_windows`]; nothing
+    /// is saved meanwhile, so they are not lost.
+    pending_windows: Vec<SavedWindow>,
     /// A switch waiting for the user's confirmation.
     pending_switch: Option<WindowMode>,
     /// A close of the main window waiting for the user's confirmation, with what it would end.
@@ -313,6 +321,9 @@ impl WindowModes {
             tracker,
             escape_policy,
             config_dir: None,
+            windows_store: None,
+            saved_windows: None,
+            pending_windows: Vec::new(),
             pending_switch: None,
             pending_exit: None,
             events: Vec::new(),
@@ -343,18 +354,121 @@ impl WindowModes {
     }
 
     /// Saves and restores the main workspace's layout in `config_dir` (now and after every
-    /// switch to Central mode).
+    /// switch to Central mode). In Central mode it also reads the secondary windows an earlier
+    /// run left; [`Self::reopen_saved_windows`] opens them.
     pub fn load_persisted(&mut self, config_dir: &Path) {
         self.config_dir = Some(config_dir.to_owned());
         if let Some(workspace) = &mut self.main_workspace {
             workspace.load_persisted(config_dir);
         }
+        if self.mode == WindowMode::Central {
+            match WindowsStore::open(config_dir) {
+                Ok(store) => {
+                    self.pending_windows = store.load().windows;
+                    self.windows_store = Some(store);
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "secondary windows cannot be stored");
+                }
+            }
+        }
     }
 
-    /// Writes the main workspace's layout now, for a close that skips the usual save.
+    /// Writes the main workspace's layout and the secondary windows now, for a close that skips
+    /// the usual save.
     pub fn save_layout_now(&mut self) {
         if let Some(workspace) = &mut self.main_workspace {
             workspace.persist_now();
+        }
+        self.persist_windows(true);
+    }
+
+    /// Opens the secondary windows [`Self::load_persisted`] read, each where it was (see
+    /// [`Geometry::resolve`]) and offering to restore its tabs like the main window does.
+    pub fn reopen_saved_windows(&mut self) -> Task<Message> {
+        self.reopen_windows_on(monitors::local_monitors)
+    }
+
+    fn reopen_windows_on(&mut self, monitors: impl FnOnce() -> Vec<Monitor>) -> Task<Message> {
+        let saved = std::mem::take(&mut self.pending_windows);
+        if saved.is_empty() {
+            return Task::none();
+        }
+        let monitors = monitors();
+        let mut tasks = Vec::new();
+        for window in saved {
+            let request = Self::saved_window_request(window.geometry, &monitors);
+            let (id, open) = self.registry.open(WindowRole::Workspace, &request);
+            let mut workspace = Workspace::empty(self.escape_policy.clone(), self.tracker.clone());
+            workspace.set_modal(self.modal);
+            workspace.offer_restore(window.layout());
+            self.windows.insert(id, workspace);
+            tasks.push(open.discard());
+        }
+        Task::batch(tasks)
+    }
+
+    /// How a secondary window opens: as it was left when that fits the monitors, else by default.
+    fn saved_window_request(geometry: Option<Geometry>, monitors: &[Monitor]) -> WindowRequest {
+        let placement = match geometry {
+            Some(saved) => {
+                saved.resolve(monitors, WORKSPACE_WINDOW_SIZE, WORKSPACE_WINDOW_MIN_SIZE)
+            }
+            None => Placement::opening(WORKSPACE_WINDOW_SIZE),
+        };
+        WindowRequest::restored(placement, WORKSPACE_WINDOW_MIN_SIZE).asking_before_close()
+    }
+
+    /// The secondary windows showing a restore offer the user has not answered.
+    pub fn windows_offering_restore(&self) -> Vec<window::Id> {
+        self.windows
+            .iter()
+            .filter(|(_, workspace)| workspace.has_restore_offer())
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Writes the secondary windows with their tabs when they changed (`force`: also when only
+    /// a window moved). Paused while a restore is pending or offered and during a tab drag, and
+    /// outside Central mode and once the app is closing, where the windows are not the user's
+    /// layout any more.
+    fn persist_windows(&mut self, force: bool) {
+        if self.shutting_down || !self.pending_windows.is_empty() {
+            return;
+        }
+        let Some(store) = &self.windows_store else {
+            return;
+        };
+        if self.mode != WindowMode::Central
+            || self
+                .windows
+                .values()
+                .any(|workspace| workspace.has_restore_offer() || workspace.drag_state().is_some())
+        {
+            return;
+        }
+        let snapshot = SavedWindows {
+            windows: self
+                .windows
+                .iter()
+                .filter(|(_, workspace)| workspace.tabs().next().is_some())
+                .map(|(id, workspace)| SavedWindow {
+                    geometry: self.registry.restored_geometry(*id),
+                    root: workspace.snapshot().root,
+                })
+                .collect(),
+            ..SavedWindows::default()
+        };
+        match &self.saved_windows {
+            Some(saved) if *saved == snapshot || (!force && saved.same_layouts(&snapshot)) => {
+                return;
+            }
+            None if snapshot.windows.is_empty() => return,
+            _ => {}
+        }
+        match store.save(&snapshot) {
+            Ok(()) => self.saved_windows = Some(snapshot),
+            Err(err) => tracing::error!(error = %err, "secondary windows could not be saved"),
         }
     }
 
@@ -537,6 +651,7 @@ impl WindowModes {
 
     /// Takes the workspace events the session integration acts on (see the module docs).
     pub fn take_events(&mut self) -> Vec<(window::Id, workspace::Event)> {
+        self.persist_windows(false);
         std::mem::take(&mut self.events)
     }
 
@@ -998,6 +1113,10 @@ impl WindowModes {
                     &message,
                     windows::Message::Event(id, window::Event::Unfocused) if *id == self.main
                 );
+                let workspace_unfocused = matches!(
+                    &message,
+                    windows::Message::Event(id, window::Event::Unfocused) if self.windows.contains_key(id)
+                );
                 let focus_change = match &message {
                     windows::Message::Event(id, window::Event::Focused) => Some((*id, true)),
                     windows::Message::Event(id, window::Event::Unfocused) => Some((*id, false)),
@@ -1009,6 +1128,9 @@ impl WindowModes {
                 }
                 if main_unfocused {
                     self.save_main_geometry();
+                }
+                if workspace_unfocused || main_unfocused {
+                    self.persist_windows(true);
                 }
                 let teardown = match update.closed {
                     Some(closed) => self.window_closed(closed),
@@ -1104,7 +1226,7 @@ impl WindowModes {
         if self
             .windows
             .get(&id)
-            .is_some_and(|w| w.tabs().next().is_none())
+            .is_some_and(|w| w.tabs().next().is_none() && !w.has_restore_offer())
         {
             self.registry.close(id)
         } else {
@@ -1384,6 +1506,7 @@ impl WindowModes {
         }
         match closed.role {
             WindowRole::Main => {
+                self.persist_windows(true);
                 if let Some(restored) = closed.restored {
                     self.children.remember_main(restored);
                 }
@@ -1402,6 +1525,7 @@ impl WindowModes {
             WindowRole::Workspace => {
                 if let Some(workspace) = self.windows.remove(&closed.id) {
                     self.retire(closed.id, workspace);
+                    self.persist_windows(false);
                 }
                 Task::none()
             }
@@ -1619,7 +1743,6 @@ mod tests {
     use transitus_term::security_gate::EscapePolicy;
 
     use super::*;
-    use crate::window_state::Geometry;
 
     fn policy() -> SharedEscapePolicy {
         SharedEscapePolicy::new(EscapePolicy::default())
@@ -3939,6 +4062,31 @@ mod tests {
             "the monitor it was on is gone: {:?}",
             request.settings().position
         );
+    }
+
+    #[test]
+    fn a_saved_secondary_window_opens_where_it_was_or_by_default() {
+        let monitors = [display(0, 1920, true), display(-1920, 1920, false)];
+        let request = WindowModes::saved_window_request(Some(remembered(-1500.0, true)), &monitors);
+        let settings = request.settings();
+        assert_eq!(settings.size, Size::new(1000.0, 700.0));
+        assert!(
+            matches!(settings.position, Position::Specific(at) if at == Point::new(-1500.0, 100.0))
+        );
+        assert!(settings.maximized);
+        assert_eq!(settings.min_size, Some(WORKSPACE_WINDOW_MIN_SIZE));
+
+        let gone =
+            WindowModes::saved_window_request(Some(remembered(-1500.0, false)), &monitors[..1]);
+        assert!(
+            matches!(gone.settings().position, Position::Specific(at) if at == Point::new(460.0, 190.0)),
+            "the monitor it was on is gone: {:?}",
+            gone.settings().position
+        );
+
+        let unknown = WindowModes::saved_window_request(None, &monitors);
+        assert_eq!(unknown.settings().size, WORKSPACE_WINDOW_SIZE);
+        assert!(matches!(unknown.settings().position, Position::Default));
     }
 
     #[test]

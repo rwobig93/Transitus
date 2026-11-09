@@ -164,6 +164,12 @@ impl ProfileForm {
         self.state.set_credentials(credentials);
     }
 
+    /// Offers the pickers `context` and `credentials` instead, keeping what was edited.
+    pub fn set_context(&mut self, context: EditorContext, credentials: Vec<CredentialName>) {
+        self.state.set_context(context);
+        self.state.set_credentials(credentials);
+    }
+
     /// The question before the cleartext opt-in is turned on, as a popup of kind `scope`, while
     /// it is asked.
     pub fn question(&self, scope: &'static str) -> Option<Popup<'static, Message>> {

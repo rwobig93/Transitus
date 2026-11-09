@@ -5544,6 +5544,8 @@ pub const EDITOR_RDP_WEBAUTHN_PROMPT_OFF_WARNING: &str = "Without the prompt, re
 // RDP smart card
 pub const EDITOR_RDP_SMARTCARD: &str = "Smart card reader";
 pub const EDITOR_RDP_SMARTCARD_NONE: &str = "None";
+/// Shown on the monitor and smart card reader rows until they are listed.
+pub const EDITOR_RDP_HOSTS_LISTING: &str = "Listing...";
 pub const EDITOR_RDP_SMARTCARD_REFRESH: &str = "Refresh readers";
 pub const EDITOR_RDP_SMARTCARD_WARNING: &str = "The server can use the card in this reader \
      while the session is connected: it asks for the PIN itself, and a server that tries \

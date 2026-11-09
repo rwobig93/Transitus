@@ -2093,9 +2093,19 @@ fn rdp_view<'a>(
             |value| ProtocolEdit::Rdp(RdpEdit::Scale(value)),
         ))
         .push(rdp_gateway_rows(fields, form, context))
-        .push(rdp_monitor_rows(fields, form, &context.monitors))
+        .push(rdp_monitor_rows(
+            fields,
+            form,
+            &context.monitors,
+            context.listing_hosts,
+        ))
         .push(rdp_channel_rows(fields, form))
-        .push(rdp_smartcard_rows(fields, form, &context.smartcard_readers))
+        .push(rdp_smartcard_rows(
+            fields,
+            form,
+            &context.smartcard_readers,
+            context.listing_hosts,
+        ))
         .push(rdp_smartcard_sign_in_rows(fields, form))
         .push(rdp_webauthn_rows(fields, form))
         .push(action_bar_row(
@@ -2283,6 +2293,7 @@ fn rdp_monitor_rows<'a>(
     fields: &FieldView<'_>,
     form: &RdpForm,
     monitors: &[Monitor],
+    listing: bool,
 ) -> Element<'a, Message> {
     let rows = UnitRows::new(fields);
     let inherited = rows.inherited(
@@ -2293,7 +2304,7 @@ fn rdp_monitor_rows<'a>(
     );
     let own = form.monitors.is_set();
     let choice = form.monitors.shown(&inherited.value).clone();
-    if monitors.is_empty() && choice.is_default() && !own {
+    if monitors.is_empty() && choice.is_default() && !own && !listing {
         return column![].into();
     }
     let words = |choice: &RdpMonitorChoice| {
@@ -2314,6 +2325,9 @@ fn rdp_monitor_rows<'a>(
         &state,
         shown,
         move || {
+            if listing {
+                return text(strings::EDITOR_RDP_HOSTS_LISTING).into();
+            }
             monitor_picker::choice_view(&monitors, &choice, true, move |change| {
                 let edit = match &base {
                     Some(base) => RdpEdit::MonitorsOver(base.clone(), change),
@@ -2497,6 +2511,7 @@ fn rdp_smartcard_rows<'a>(
     fields: &FieldView<'_>,
     form: &RdpForm,
     readers: &[String],
+    listing: bool,
 ) -> Element<'a, Message> {
     let rdp = |edit: RdpEdit| Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(edit)));
     let inherited = inherited_smartcard(fields);
@@ -2518,6 +2533,9 @@ fn rdp_smartcard_rows<'a>(
         {
             let current = current.clone();
             move || {
+                if listing {
+                    return text(strings::EDITOR_RDP_HOSTS_LISTING).into();
+                }
                 row![
                     fields.choice(
                         FieldId::RdpSmartCard,
@@ -2991,7 +3009,7 @@ mod tests {
                 smartcard: Unit::new(Some(smartcard.map(Into::into))),
                 ..RdpForm::default()
             };
-            natural_height(rdp_smartcard_rows(&fields, &form, &[]))
+            natural_height(rdp_smartcard_rows(&fields, &form, &[], false))
         };
 
         let added = height(Some("reader")) - height(None);

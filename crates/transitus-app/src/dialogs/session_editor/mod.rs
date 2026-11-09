@@ -97,7 +97,8 @@ use transitus_ssh::smartcard::CardKeyInfo;
 use self::fields::FieldView;
 use self::search::{Hits, TabCounts};
 use self::ssh_smartcard::{KeyLister, KeyListing};
-use self::state::{CancelOutcome, EditorState, SaveOutcome, Tab};
+use self::state::{CancelOutcome, EditorState, SaveOutcome};
+pub use self::state::Tab;
 use self::store::{EditorData, PhaseTimes};
 use super::popup::{self, Popup, PopupButton};
 use super::{FocusRestore, ModalKeys};
@@ -1003,6 +1004,8 @@ impl Dialog {
                 match form {
                     Some(form) => {
                         let mut context = data.context.clone();
+                        // This dialog reads the monitors with its data and lists the readers itself.
+                        context.listing_hosts = false;
                         if let Some(credentials) = &self.credentials {
                             context.credentials.clone_from(credentials);
                         }

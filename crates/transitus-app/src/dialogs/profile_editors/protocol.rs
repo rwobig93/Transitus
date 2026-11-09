@@ -369,7 +369,44 @@ pub struct Setup {
     context: EditorContext,
 }
 
+/// What reading a tab's [`Setup`] off the UI thread answered.
+#[derive(Clone)]
+pub struct SetupRead(Arc<Result<Setup, String>>);
+
+impl std::fmt::Debug for SetupRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_ok() {
+            "SetupRead(Ok)"
+        } else {
+            "SetupRead(Err)"
+        })
+    }
+}
+
 impl Setup {
+    /// The setup before the stores are read: the locks, and nothing for the pickers to offer.
+    fn unread(data_root: &Path, policy: FieldPolicy) -> Self {
+        Self {
+            data_root: data_root.to_owned(),
+            policy,
+            context: {
+                let mut context = EditorContext::default();
+                context.listing_hosts = true;
+                context
+            },
+        }
+    }
+
+    /// Reads the stores on a blocking thread.
+    async fn read_blocking(data_root: PathBuf, policy: FieldPolicy) -> SetupRead {
+        let read = tokio::task::spawn_blocking(move || {
+            Self::read(&data_root, policy).map_err(|err| err.to_string())
+        })
+        .await
+        .unwrap_or_else(|err| Err(err.to_string()));
+        SetupRead(Arc::new(read))
+    }
+
     fn read(data_root: &Path, policy: FieldPolicy) -> io::Result<Self> {
         let data = EditorStore::open(data_root)?
             .load_data(None, None)
@@ -429,6 +466,13 @@ impl<K: EditedKind> ProtocolEditor<K> {
         }
         self.form = self.form_of(&self.opened);
         self.read_census();
+    }
+
+    /// Offers the form the stores' read, keeping what was edited.
+    fn reload(&mut self, setup: &Arc<Setup>) {
+        self.setup = Some(Arc::clone(setup));
+        self.form
+            .set_context(setup.context.clone(), self.credentials.to_vec());
     }
 
     fn form_of(&self, profile: &K) -> ProfileForm {
@@ -831,6 +875,8 @@ macro_rules! protocol_panes {
             Protocol(ProfileProtocol),
             /// The monitors and smart card readers found for the RDP profiles.
             Host(Arc<HostChoices>),
+            /// The profile stores the pickers offer were read.
+            Setup(SetupRead),
             $($variant(MessageOf<ProtocolEditor<$kind>>),)+
         }
 
@@ -865,6 +911,16 @@ macro_rules! protocol_panes {
                     $(Self::$variant(pane) => {
                         if let Some(editor) = pane.shell.editor_mut() {
                             editor.show_host(choices);
+                        }
+                    })+
+                }
+            }
+
+            fn reload(&mut self, setup: &Arc<Setup>) {
+                match self {
+                    $(Self::$variant(pane) => {
+                        if let Some(editor) = pane.shell.editor_mut() {
+                            editor.reload(setup);
                         }
                     })+
                 }
@@ -964,7 +1020,9 @@ macro_rules! protocol_panes {
                     $(ProtocolMessage::$variant(message) => {
                         <Pane<ProtocolEditor<$kind>> as TabPane>::is_discard(message)
                     })+
-                    ProtocolMessage::Protocol(_) | ProtocolMessage::Host(_) => false,
+                    ProtocolMessage::Protocol(_)
+                    | ProtocolMessage::Host(_)
+                    | ProtocolMessage::Setup(_) => false,
                 }
             }
         }
@@ -1010,9 +1068,59 @@ pub struct ProtocolPane {
     probe: HostProbe,
     /// The monitors and readers were asked for.
     hosts_asked: bool,
+    /// What the monitors and readers listing found, once it did.
+    hosts: Option<Arc<HostChoices>>,
+    setup_state: SetupState,
+}
+
+/// Where reading the profile stores for the pickers stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SetupState {
+    /// Not asked for yet: the tab asks on its first task.
+    Unread,
+    Reading,
+    Done,
 }
 
 impl ProtocolPane {
+    /// Reads the profile stores the pickers offer, once, off the UI thread.
+    fn read_setup(&mut self) -> Task<ProtocolMessage> {
+        if self.setup_state != SetupState::Unread {
+            return Task::none();
+        }
+        self.setup_state = SetupState::Reading;
+        let policy = self.setup.policy.clone();
+        Task::perform(
+            Setup::read_blocking(self.data_root.clone(), policy),
+            ProtocolMessage::Setup,
+        )
+    }
+
+    /// Answers the read of the stores the way the task does, on the calling thread.
+    #[cfg(test)]
+    pub(crate) fn read_now(&mut self) {
+        let read =
+            Setup::read(&self.data_root, self.setup.policy.clone()).map_err(|e| e.to_string());
+        self.setup_read(&SetupRead(Arc::new(read)));
+    }
+
+    /// Hands the editors what the stores read, keeping what they hold; a failed read is shown.
+    fn setup_read(&mut self, read: &SetupRead) {
+        self.setup_state = SetupState::Done;
+        match read.0.as_ref() {
+            Ok(read) => {
+                let mut setup = read.clone();
+                if let Some(choices) = &self.hosts {
+                    setup.context.set_host(choices);
+                }
+                self.setup = Arc::new(setup);
+                self.pane.reload(&self.setup);
+            }
+            Err(reason) => self.error = Some(strings::profile_store_unavailable(reason)),
+        }
+        self.after_message();
+    }
+
     /// Lists the monitors and smart card readers, once, when the RDP profiles are shown; no
     /// other protocol asks the PC/SC service.
     fn list_hosts(&mut self) -> Task<ProtocolMessage> {
@@ -1025,9 +1133,8 @@ impl ProtocolPane {
 
     /// Hands the editors the monitors and readers found.
     fn host_listed(&mut self, choices: &Arc<HostChoices>) {
-        let setup = Arc::make_mut(&mut self.setup);
-        setup.context.monitors.clone_from(&choices.monitors);
-        setup.context.smartcard_readers.clone_from(&choices.readers);
+        self.hosts = Some(Arc::clone(choices));
+        Arc::make_mut(&mut self.setup).context.set_host(choices);
         self.pane.show_host(choices);
         self.after_message();
     }
@@ -1090,6 +1197,9 @@ impl ProtocolPane {
             .align_y(iced::Alignment::Center),
         ]
         .spacing(style::SPACE_XS);
+        if self.setup_state != SetupState::Done && self.error.is_none() {
+            content = content.push(text(strings::EDITOR_LOADING));
+        }
         if let Some(error) = &self.error {
             content = content.push(text(error.clone()).style(text::danger));
         }
@@ -1106,7 +1216,7 @@ impl TabPane for ProtocolPane {
     type Message = ProtocolMessage;
 
     fn open(data_root: &Path, offers: &PaneOffers) -> io::Result<Self> {
-        let setup = Arc::new(Setup::read(data_root, offers.policy.clone())?);
+        let setup = Arc::new(Setup::unread(data_root, offers.policy.clone()));
         let pane = Panes::open(ProfileProtocol::Ssh, data_root, offers)?;
         Ok(Self {
             pane,
@@ -1118,6 +1228,8 @@ impl TabPane for ProtocolPane {
             error: None,
             probe: HostProbe::default(),
             hosts_asked: false,
+            hosts: None,
+            setup_state: SetupState::Unread,
         })
     }
 
@@ -1140,7 +1252,7 @@ impl TabPane for ProtocolPane {
         _picker: &dyn FilePicker,
         _parent: Option<window::Id>,
     ) -> Task<ProtocolMessage> {
-        Task::batch([self.pane.task(), self.list_hosts()])
+        Task::batch([self.pane.task(), self.read_setup(), self.list_hosts()])
     }
 
     fn take_stored_change(&mut self) -> bool {
@@ -1165,6 +1277,10 @@ impl TabPane for ProtocolPane {
         }
         if let ProtocolMessage::Host(choices) = &message {
             self.host_listed(choices);
+            return Outcome::Stay;
+        }
+        if let ProtocolMessage::Setup(read) = &message {
+            self.setup_read(read);
             return Outcome::Stay;
         }
         if !Panes::is_discard(&message) {
@@ -1217,3 +1333,6 @@ mod tests;
 
 #[cfg(test)]
 mod host_tests;
+
+#[cfg(test)]
+mod load_tests;

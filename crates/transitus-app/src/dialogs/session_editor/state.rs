@@ -150,8 +150,13 @@ impl EditorState {
 
     /// Replaces the monitors and smart card readers the RDP tab offers.
     pub fn set_host(&mut self, choices: &super::HostChoices) {
-        self.context.monitors.clone_from(&choices.monitors);
-        self.context.smartcard_readers.clone_from(&choices.readers);
+        self.context.set_host(choices);
+    }
+
+    /// Replaces everything the pickers offer, keeping the form as edited.
+    pub fn set_context(&mut self, context: EditorContext) {
+        self.form.set_parents(Self::parents_of(&context));
+        self.context = context;
     }
 
     /// Replaces the vault credentials the pickers offer, whose tags also decide what the

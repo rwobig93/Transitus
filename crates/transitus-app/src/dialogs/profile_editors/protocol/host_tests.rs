@@ -11,6 +11,7 @@ fn pane_with_probe(dir: &tempfile::TempDir) -> (ProtocolPane, Arc<std::sync::ato
     let mut pane = ProtocolPane::open(dir.path(), &PaneOffers::default()).expect("open");
     let (probe, listed) = counting_probe(&["Fake Reader 0"]);
     pane.probe = probe;
+    pane.read_now();
     (pane, listed)
 }
 

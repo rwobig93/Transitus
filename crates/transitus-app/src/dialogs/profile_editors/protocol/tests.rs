@@ -75,7 +75,8 @@ fn fixture_in(dir: tempfile::TempDir, policy: FieldPolicy) -> Fixture {
         policy,
         ..PaneOffers::default()
     };
-    let pane = ProtocolPane::open(dir.path(), &offers).expect("open");
+    let mut pane = ProtocolPane::open(dir.path(), &offers).expect("open");
+    pane.read_now();
     Fixture { dir, pane }
 }
 
@@ -145,7 +146,7 @@ impl Fixture {
     }
 }
 
-fn session(name: &str, profile: Option<ProtocolProfileId>) -> Session {
+pub(super) fn session(name: &str, profile: Option<ProtocolProfileId>) -> Session {
     Session {
         accent: None,
         id: SessionId::random(),
@@ -165,7 +166,7 @@ fn session(name: &str, profile: Option<ProtocolProfileId>) -> Session {
     }
 }
 
-fn save_sessions(dir: &tempfile::TempDir, sessions: &[&Session]) {
+pub(super) fn save_sessions(dir: &tempfile::TempDir, sessions: &[&Session]) {
     let store = TypedStore::<Session>::open(dir.path(), MAX_BACKUPS).expect("sessions");
     for session in sessions {
         store.save(session).expect("save session");
@@ -198,7 +199,7 @@ impl Operation for Texts {
     }
 }
 
-fn texts<M>(view: Element<'_, M>) -> Vec<String> {
+pub(super) fn texts<M>(view: Element<'_, M>) -> Vec<String> {
     let mut texts = Texts(Vec::new());
     Probe::new(view).operate(&mut texts);
     texts.0
@@ -1295,7 +1296,8 @@ fn fixture_providing(
         provided: Arc::new(provided),
         ..PaneOffers::default()
     };
-    let pane = ProtocolPane::open(dir.path(), &offers).expect("open");
+    let mut pane = ProtocolPane::open(dir.path(), &offers).expect("open");
+    pane.read_now();
     Fixture { dir, pane }
 }
 

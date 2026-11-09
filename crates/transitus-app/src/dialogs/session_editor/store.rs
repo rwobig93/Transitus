@@ -211,6 +211,9 @@ pub struct EditorContext {
     pub smartcard_keys: KeyListing,
     /// The local monitors an RDP session may use, listed when the dialog opens.
     pub monitors: Vec<transitus_display::Monitor>,
+    /// The monitors and readers are still being listed; the RDP rows say so until
+    /// [`Self::set_host`] answers.
+    pub listing_hosts: bool,
     /// The name of the shell a local shell session starts on this computer, detected when the
     /// dialog opens.
     pub shell: String,
@@ -233,6 +236,13 @@ impl EditorContext {
     fn set_stored_tags(&mut self, tags: Vec<String>) {
         self.stored_tags = tags;
         self.refresh_known_tags();
+    }
+
+    /// Replaces the monitors and smart card readers the RDP rows offer.
+    pub fn set_host(&mut self, choices: &super::HostChoices) {
+        self.monitors.clone_from(&choices.monitors);
+        self.smartcard_readers.clone_from(&choices.readers);
+        self.listing_hosts = false;
     }
 
     /// Replaces the vault credentials, which also changes the tags the inputs suggest.
@@ -489,6 +499,7 @@ impl EditorStore {
             smartcard_readers: Vec::new(),
             smartcard_keys: KeyListing::default(),
             monitors: Vec::new(),
+            listing_hosts: true,
             shell,
         };
         context.set_stored_tags(stored_tags);

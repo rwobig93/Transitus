@@ -634,7 +634,7 @@ impl ProfileEditors {
                     pending_switch: None,
                     pending_bar: None,
                 });
-                return self.initial_focus();
+                return Task::batch([self.initial_focus(), self.edit_task()]);
             }
             Message::EditBar(bar) => {
                 let ty = ProfileType::ButtonBar;
@@ -660,6 +660,7 @@ impl ProfileEditors {
                     return Task::none();
                 }
                 self.leave(Some(ty), None);
+                work = self.edit_task();
             }
             Message::Close => self.leave(None, None),
             message => {
@@ -1873,6 +1874,22 @@ mod tests {
         );
         let _ = send_ssh(&mut editors, ShellMessage::Discard);
         assert!(!editors.is_open());
+    }
+
+    #[test]
+    fn opening_the_protocols_tab_reads_its_stores_in_a_task_and_other_tabs_ask_for_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+
+        let color = editors.update(Message::Open(ProfileType::Color));
+        let protocols = editors.update(Message::Open(ProfileType::Protocols));
+
+        assert_eq!(color.units(), 1, "the focus only");
+        assert_eq!(protocols.units(), 2, "the focus and the read of the stores");
+        let switched = editors.update(Message::Switch(ProfileType::Color));
+        let back = editors.update(Message::Switch(ProfileType::Protocols));
+        assert_eq!(switched.units(), 0);
+        assert_eq!(back.units(), 1, "switching back reads the stores again");
     }
 
     #[test]

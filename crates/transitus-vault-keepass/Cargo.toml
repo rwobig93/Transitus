@@ -1,0 +1,25 @@
+[package]
+name = "transitus-vault-keepass"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Read-only KDBX parsing. `save_kdbx4`, `challenge_response`, `totp` and `utilities` stay off:
+# this source never writes a database, and the optional features pull USB, TOTP and CLI crates.
+keepass = { version = "0.17.0", default-features = false }
+thiserror = "2.0.21"
+tracing = "0.1.44"
+transitus-core = { version = "0.1.0", path = "../transitus-core" }
+transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
+uuid = "1.26.1"
+zeroize = "1.9.0"
+
+[dev-dependencies]
+# Writing KDBX4 test databases only.
+keepass = { version = "0.17.0", default-features = false, features = ["save_kdbx4"] }
+tempfile = "3.27.0"

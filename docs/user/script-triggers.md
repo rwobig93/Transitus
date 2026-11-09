@@ -2,7 +2,7 @@
 
 Audience: users
 
-A script can run by itself while Transitus is open: at app start, when the vault unlocks or locks, when a saved session connects or disconnects, at a time of day or at an interval. This page shows how to set that up, what an automatic run can and cannot do, and where to look when one fails
+A script can run by itself while Transitus is open: at app start, when the vault unlocks or locks, when a saved session connects or disconnects, when the network changes, at a time of day, on a cron schedule or at an interval. This page shows how to set that up, what an automatic run can and cannot do, and where to look when one fails
 
 ## Quickstart
 
@@ -23,6 +23,10 @@ A script can have up to 8 triggers. Each kind is used once, apart from **Daily a
 **Also run when Transitus starts later that day** under **Daily at** runs a missed time at the next start, wake or tick of the same day. Without it a time runs only within 15 minutes after it
 
 **Daily at** runs every day unless you untick weekdays in its row. A time on a day you left out does not run, and is not made up the next day
+
+**When the network changes** runs the script after an interface or address came, went or changed, such as joining another Wi-Fi network, plugging in a cable or starting a VPN. Changes within 5 seconds of each other count as one run, which starts after the network has been quiet for 5 seconds. Transitus only watches the network while a script uses this trigger
+
+**Cron** takes a 5-field expression: minute, hour, day of month, month and day of week, for example `*/15 8-18 * * mon-fri`. Seconds and years are not accepted. It is read in local time. A time that does not exist when the clock goes forward is skipped. Like **Every**, it does not make up times that passed while Transitus was closed, asleep or paused
 
 **When a session connects** and **When a session disconnects** react to your saved sessions. Under each one a list limits it to **Any session**, one folder or one session. The folder choice covers the sessions saved directly in that folder, not those in its subfolders. To react to several chosen sessions, add a `sessions = ["<session id>", ...]` line (up to 64 ids) to the trigger in `script-settings.toml`, see [Session triggers](#session-triggers)
 
@@ -94,6 +98,8 @@ An administrator can switch automatic runs off for everyone with the `ForbidScri
 | **On vault lock** | Every time the vault locks, at most once a minute | Cleanup. Only scripts that need no vault access run, because the vault is already locked |
 | **When a session connects** | Each time a saved session of the chosen scope becomes connected | Work that follows a login, such as a health check of the host |
 | **When a session disconnects** | Each time such a connection ends | Cleanup or a note of when you left |
+| **When the network changes** | After the network has been quiet for 5 seconds following a change | Work that depends on where you are, such as reconnecting tunnels or syncing after joining the office network |
+| **Cron** | At the times of a 5-field cron expression, in local time | Schedules a daily time cannot say, such as every 15 minutes on weekdays |
 | **Daily at** | At a local time `HH:MM`, on every day or on the weekdays you pick | A job at a set hour while Transitus is open, such as a weekday report |
 | **Every** | Every 5 to 1440 minutes while Transitus is running | A poll or a refresh |
 
@@ -137,7 +143,8 @@ Transitus triggers and an operating system scheduler do different jobs. Use both
 | A session trigger did not run when a session opened | The session was in the scope but connected before the trigger was saved, it is not a saved session (quick connect), or the connection failed | Pick **Any session** to test, and connect again after saving |
 | Fewer runs than sessions that connected | A run is skipped while the script is still running | Let the script finish quickly, or limit the scope |
 | **On vault lock** does nothing for a script | The script reads the vault, which is locked when this trigger fires | Use a script that needs no secret |
-| **Save** is off in **Properties** | A time or interval is invalid | Read the message under the rows. A time is `HH:MM`, an interval is 5 to 1440 minutes and the spread is 0 to 3600 seconds |
+| **Save** is off in **Properties** | A time, a cron expression or an interval is invalid | Read the message under the rows. A time is `HH:MM`, a cron expression has 5 fields, an interval is 5 to 1440 minutes and the spread is 0 to 3600 seconds |
+| A network change trigger never runs | Linux: NetworkManager is not running or the system bus is not reachable. Other systems than Windows and Linux report no network changes | Use a trigger that does not depend on the network, or run NetworkManager |
 
 ## Next steps
 

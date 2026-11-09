@@ -291,6 +291,8 @@ pub struct Automation {
     triggers: TriggerHub,
     /// The connection of each open tab as the triggers last saw it.
     session_watch: triggers::SessionWatch,
+    /// The network watcher of this platform, running while a script uses the trigger.
+    network: triggers::NetworkChanges,
     /// The administrator forbids scripts to run by themselves; read per due run.
     triggers_forbidden: Arc<AtomicBool>,
     /// The runs the triggers started, or are about to.
@@ -351,6 +353,7 @@ impl Default for Automation {
             builtin_runs,
             triggers: TriggerHub::default(),
             session_watch: triggers::SessionWatch::default(),
+            network: triggers::NetworkChanges::system(),
             triggers_forbidden,
             trigger_runs: TriggerRuns::default(),
             refused_triggers: Vec::new(),
@@ -639,6 +642,23 @@ impl Automation {
         }
     }
 
+    /// Starts or stops the network watcher as the triggers need it and feeds a settled change to
+    /// the triggers. The watcher stays off while the triggers are forbidden or paused.
+    fn poll_network(&mut self, now: Instant) {
+        let wanted = !self.triggers_forbidden.load(Ordering::Relaxed)
+            && !self.triggers_paused()
+            && self.triggers.wants_network_changes();
+        if self.network.poll(wanted, now) {
+            self.trigger_event(TriggerEvent::NetworkChanged);
+        }
+    }
+
+    /// Replaces the network watcher, for the app's tests.
+    #[cfg(test)]
+    pub fn use_network_watcher(&mut self, watcher: Box<dyn triggers::NetworkWatcher>) {
+        self.network = triggers::NetworkChanges::new(watcher);
+    }
+
     /// Feeds `event` to the triggers as of `now`, for the app's tests that move the clock.
     #[cfg(test)]
     pub fn trigger_event_at(&mut self, event: TriggerEvent, now: TriggerNow) {
@@ -674,6 +694,7 @@ impl Automation {
         now: Instant,
         panels: &mut Panels<crate::app::Message>,
     ) -> Task<Message> {
+        self.poll_network(now);
         for due in self.take_due_triggers() {
             match self.admit_trigger(&due) {
                 Admission::Start => self.triggers.enqueue(due, now),

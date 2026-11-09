@@ -85,7 +85,8 @@ pub use script_settings::{
     ScriptSettings, ScriptSettingsError, SettingsStamp,
 };
 pub use script_triggers::{
-    ScriptTriggers, SessionScope, TriggerKind, TriggerKindId, TriggerSpec, TriggersError,
+    CronError, CronSchedule, ScriptTriggers, SessionScope, TriggerKind, TriggerKindId, TriggerSpec,
+    TriggersError,
 };
 pub use session::{
     ClipboardSharing, RdpChannelGate, RdpChannelOverrides, RdpChannelSettings, RdpDriveShare,

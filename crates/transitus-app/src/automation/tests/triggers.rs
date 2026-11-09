@@ -304,3 +304,49 @@ async fn a_session_connect_runs_the_script_once_and_a_reconnect_does_not_run_it_
         "closing the tab ends the connection once"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_network_change_runs_the_script_once_when_the_network_settles_and_the_watcher_follows_the_trigger()
+ {
+    use crate::automation::triggers::network::FakeWatcher;
+
+    let mut rig = Rig::new(no_tab());
+    rig.write("net.lua", "print('net')");
+    let (watcher, source) = FakeWatcher::new();
+    rig.automation.use_network_watcher(Box::new(watcher));
+    let start = Clock::start();
+    let pump = |rig: &mut Rig, seconds: u64| {
+        let task = rig.automation.pump_triggers_at(
+            start.monotonic + Duration::from_secs(seconds),
+            &mut rig.panels,
+        );
+        rig.deliver(task);
+    };
+
+    pump(&mut rig, 0);
+    assert!(!source.is_running(), "no script uses the trigger");
+
+    rig.with_triggers(&["net.lua"], TriggerKind::NetworkChange);
+    rig.automation.triggers_changed();
+    pump(&mut rig, 1);
+    assert!(source.is_running(), "a script uses it now");
+
+    source.change();
+    source.change();
+    pump(&mut rig, 2);
+    source.change();
+    pump(&mut rig, 5);
+    assert!(rig.nothing_started(), "the network is still settling");
+    pump(&mut rig, 6);
+    assert!(rig.nothing_started(), "1 s after the last change");
+
+    pump(&mut rig, 11);
+    pump(&mut rig, 80);
+    let (succeeded, lines) = rig.finished().await;
+    assert!(succeeded && lines == ["net"], "{lines:?}");
+    assert_eq!(rig.history(), ["net.lua"], "one run for the whole burst");
+
+    rig.automation.set_triggers_paused(true);
+    pump(&mut rig, 90);
+    assert!(!source.is_running(), "paused triggers need no watcher");
+}

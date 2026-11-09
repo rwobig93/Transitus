@@ -20,6 +20,10 @@
 //! [[script.trigger]]
 //! kind = "session_connected"
 //! folder = "5b3f0c1e-7a0e-4a52-9d4b-0d2f7e9a1c11"
+//!
+//! [[script.trigger]]
+//! kind = "cron"
+//! cron = "*/15 8-18 * * mon-fri"
 //! ```
 //!
 //! The types are pure data. A trigger that cannot be read (an unknown `kind`, a bad time) is
@@ -53,6 +57,11 @@ pub enum TriggerKind {
     SessionConnected,
     /// A saved session in the trigger's [`SessionScope`] has disconnected.
     SessionDisconnected,
+    /// The computer's network changed (an interface or address came, went or changed); several
+    /// changes in quick succession count as one.
+    NetworkChange,
+    /// At the times of the trigger's 5-field cron expression, in local time.
+    Cron,
 }
 
 impl TriggerKind {
@@ -87,6 +96,8 @@ impl TriggerKind {
             Self::Every { .. } => "every",
             Self::SessionConnected => "session_connected",
             Self::SessionDisconnected => "session_disconnected",
+            Self::NetworkChange => "network_change",
+            Self::Cron => "cron",
         }
     }
 }
@@ -104,7 +115,7 @@ impl TriggerKindId {
 
     /// Reads a stored key back; `None` for text that is not the key of any kind.
     pub fn parse(text: &str) -> Option<Self> {
-        const WORDS: [&str; 7] = [
+        const WORDS: [&str; 9] = [
             "app_start",
             "first_unlock_of_day",
             "every_unlock",
@@ -112,6 +123,8 @@ impl TriggerKindId {
             "every",
             "session_connected",
             "session_disconnected",
+            "network_change",
+            "cron",
         ];
         let valid = WORDS.contains(&text)
             || text
@@ -162,6 +175,48 @@ impl SessionScope {
     }
 }
 
+/// A 5-field cron expression (minute hour day-of-month month day-of-week).
+///
+/// Seconds and years are refused, so a stored expression has one meaning on every build. The
+/// times are those of the time zone the caller evaluates in: a time that falls into the hour the
+/// clock skips when it goes forward runs when that hour ends, one that occurs twice when the
+/// clock goes back runs at its first occurrence only.
+#[derive(Clone, Debug)]
+pub struct CronSchedule(croner::Cron);
+
+impl CronSchedule {
+    pub fn parse(text: &str) -> Result<Self, CronError> {
+        use croner::parser::{CronParser, Seconds, Year};
+
+        let text = text.trim();
+        if text.split_whitespace().count() != Self::FIELDS {
+            return Err(CronError(format!("`{text}` does not have 5 fields")));
+        }
+        CronParser::builder()
+            .seconds(Seconds::Disallowed)
+            .year(Year::Disallowed)
+            .build()
+            .parse(text)
+            .map(Self)
+            .map_err(|err| CronError(err.to_string()))
+    }
+
+    /// The first matching time after `after`, `None` when there is none in the supported range.
+    pub fn next_after<Tz: chrono::TimeZone>(
+        &self,
+        after: &chrono::DateTime<Tz>,
+    ) -> Option<chrono::DateTime<Tz>> {
+        self.0.find_next_occurrence(after, false).ok()
+    }
+
+    const FIELDS: usize = 5;
+}
+
+/// Why a cron expression is refused.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct CronError(String);
+
 /// One trigger of a script.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TriggerSpec {
@@ -180,6 +235,9 @@ pub struct TriggerSpec {
     pub ac_power_only: bool,
     /// Only meaningful for the session kinds: which sessions count.
     pub scope: SessionScope,
+    /// Only meaningful for `Cron`: the 5-field expression (minute hour day-of-month month
+    /// day-of-week).
+    pub cron: String,
 }
 
 impl TriggerSpec {
@@ -197,6 +255,7 @@ impl TriggerSpec {
             jitter_secs: 0,
             ac_power_only: false,
             scope: SessionScope::Any,
+            cron: String::new(),
         }
     }
 
@@ -220,6 +279,9 @@ impl TriggerSpec {
             }
             TriggerKind::Every { minutes } if !ScriptTriggers::EVERY_MINUTES.contains(&minutes) => {
                 Err(TriggersError::BadInterval)
+            }
+            TriggerKind::Cron if CronSchedule::parse(&self.cron).is_err() => {
+                Err(TriggersError::BadCron)
             }
             _ if self.kind.is_session() && !self.scope.within_limits() => {
                 Err(TriggersError::BadScope)
@@ -256,6 +318,8 @@ struct RawSpec {
     sessions: Option<Vec<SessionId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     folder: Option<FolderId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cron: Option<String>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -300,6 +364,7 @@ impl From<&TriggerSpec> for RawSpec {
                 SessionScope::Folder(folder) if spec.kind.is_session() => Some(*folder),
                 _ => None,
             },
+            cron: (spec.kind == TriggerKind::Cron).then(|| spec.cron.clone()),
         }
     }
 }
@@ -324,7 +389,17 @@ impl TryFrom<RawSpec> for TriggerSpec {
             },
             "session_connected" => TriggerKind::SessionConnected,
             "session_disconnected" => TriggerKind::SessionDisconnected,
+            "network_change" => TriggerKind::NetworkChange,
+            "cron" => TriggerKind::Cron,
             other => return Err(format!("unknown trigger kind `{other}`")),
+        };
+        let cron = match (kind, raw.cron) {
+            (TriggerKind::Cron, expression) => {
+                let expression = expression.ok_or("`cron` needs a `cron` expression")?;
+                CronSchedule::parse(&expression).map_err(|err| err.to_string())?;
+                expression
+            }
+            _ => String::new(),
         };
         let scope = match (raw.sessions, raw.folder) {
             _ if !kind.is_session() => SessionScope::Any,
@@ -348,6 +423,7 @@ impl TryFrom<RawSpec> for TriggerSpec {
             jitter_secs: raw.jitter_secs,
             ac_power_only: raw.ac_power_only,
             scope,
+            cron,
         })
     }
 }
@@ -382,6 +458,8 @@ pub enum TriggersError {
     BadJitter,
     #[error("a session trigger names 1 to 64 sessions")]
     BadScope,
+    #[error("a cron expression needs 5 fields: minute, hour, day of month, month, day of week")]
+    BadCron,
 }
 
 /// The triggers of one script.
@@ -737,6 +815,80 @@ mod tests {
             TriggerKindId::parse("session_disconnected").map(|id| id.to_string()),
             Some("session_disconnected".to_owned())
         );
+    }
+
+    fn cron(expression: &str) -> TriggerSpec {
+        TriggerSpec {
+            cron: expression.to_owned(),
+            ..spec(TriggerKind::Cron)
+        }
+    }
+
+    #[test]
+    fn only_five_field_cron_expressions_are_accepted() {
+        for good in ["* * * * *", "*/15 8-18 * * mon-fri", " 0 3 1 jan * "] {
+            assert_eq!(check(vec![cron(good)]), Ok(()), "{good}");
+        }
+        for bad in [
+            "",
+            "* * * *",
+            "0 * * * * *",
+            "0 0 12 * * * 2030",
+            "61 * * * *",
+            "nonsense",
+            "@daily",
+        ] {
+            assert_eq!(check(vec![cron(bad)]), Err(TriggersError::BadCron), "{bad}");
+        }
+        assert_eq!(
+            check(vec![cron("* * * * *"), cron("0 * * * *")]),
+            Err(TriggersError::Duplicate)
+        );
+        assert_eq!(
+            TriggerKindId::parse("cron").map(|id| id.to_string()),
+            Some("cron".to_owned())
+        );
+    }
+
+    #[test]
+    fn cron_and_network_triggers_round_trip_and_a_bad_expression_is_dropped_on_load() {
+        let holder = Holder {
+            trigger: ScriptTriggers::new(vec![
+                cron("*/10 * * * *"),
+                spec(TriggerKind::NetworkChange),
+            ]),
+        };
+        let text = toml::to_string(&holder).expect("render");
+        assert!(text.contains("cron = \"*/10 * * * *\""), "{text}");
+        assert!(text.contains("kind = \"network_change\""), "{text}");
+        assert_eq!(toml::from_str::<Holder>(&text).expect("parse"), holder);
+
+        let stray: Holder = toml::from_str(
+            "[[trigger]]
+kind = \"every_unlock\"
+cron = \"* * * * *\"
+",
+        )
+        .expect("parse");
+        assert!(stray.trigger.specs()[0].cron.is_empty());
+        let plain = toml::to_string(&stray).expect("render");
+        assert!(!plain.contains("cron"), "{plain}");
+
+        for body in [
+            "",
+            "cron = \"* * * * * *\"
+",
+            "cron = \"soon\"
+",
+        ] {
+            let dropped: Holder = toml::from_str(&format!(
+                "[[trigger]]
+kind = \"cron\"
+{body}"
+            ))
+            .expect("parse");
+            assert!(dropped.trigger.is_empty(), "{body}");
+        }
     }
 
     #[test]

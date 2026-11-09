@@ -405,3 +405,45 @@ fn session_trigger_scopes_are_exported_with_the_ids_and_apply_on_import() {
         .collect();
     assert_eq!(kept, [TriggerKind::SessionDisconnected]);
 }
+
+#[test]
+fn network_change_and_cron_triggers_are_exported_and_apply_on_import() {
+    let triggers = ScriptTriggers::new(vec![
+        TriggerSpec::new(TriggerKind::NetworkChange),
+        TriggerSpec {
+            cron: "*/15 8-18 * * mon-fri".to_owned(),
+            ..TriggerSpec::new(TriggerKind::Cron)
+        },
+    ]);
+    let source = Install::new();
+    source.choose(LIBRARY, |entry| entry.triggers = triggers.clone());
+    let file = source.export_scripts(&ALL);
+
+    let mut target = Install::new();
+    target
+        .import_scripts(&file, &WITHOUT_GONE, true)
+        .expect("import");
+    assert_eq!(target.entry(LIBRARY).triggers, triggers);
+
+    let bundle = Exporter::new(&source.stores)
+        .with_script_settings(&ScriptConfigFolder::new(&source.config(), &ALL))
+        .bundle(&Selection::default())
+        .expect("bundle");
+    let json = serde_json::to_string(&bundle.entities).expect("json");
+    assert!(
+        json.contains("network_change") && json.contains("*/15 8-18 * * mon-fri"),
+        "{json}"
+    );
+
+    let unreadable: PortableScripts = serde_json::from_str(&format!(
+        r#"{{"scripts":[{{"id":"{LIBRARY}","triggers":[{{"kind":"cron"}},{{"kind":"cron","cron":"0 0 * * * *"}},{{"kind":"network_change"}}]}}]}}"#
+    ))
+    .expect("a cron trigger that cannot be read drops only itself");
+    let kept: Vec<_> = unreadable.scripts[0]
+        .triggers
+        .specs()
+        .iter()
+        .map(|spec| spec.kind)
+        .collect();
+    assert_eq!(kept, [TriggerKind::NetworkChange]);
+}

@@ -3,8 +3,9 @@
 //! - [`state`] is what the triggers remember between runs of the app;
 //! - [`planner`] decides which triggers are due after an event;
 //! - [`summary`] says in words which triggers a script has;
-//! - [`events`] turns the app's own changes into those events, and [`watch`] the connection
-//!   states of the open tabs into session connect and disconnect changes;
+//! - [`events`] turns the app's own changes into those events, [`watch`] the connection
+//!   states of the open tabs into session connect and disconnect changes and [`network`] the
+//!   changes of the network into one debounced change;
 //! - [`launch`] is what starting a due run with nobody there needs, and [`skip`] why one did
 //!   not start;
 //! - [`TriggerHub`] ties them to the user's trigger settings and queues the runs that are due
@@ -22,6 +23,7 @@ pub mod failures;
 pub mod gate;
 pub mod jitter;
 pub mod launch;
+pub mod network;
 pub mod next;
 pub mod planner;
 pub mod power;
@@ -35,6 +37,7 @@ pub use events::TriggerEvents;
 pub use failures::{FAILURES_PILL, TriggerFailures, TriggeredFailure};
 pub use gate::{Admission, ScriptPresence, TriggerGate, TriggerScripts};
 pub use launch::{BoundTrigger, TriggerLaunch, TriggerRuns, VaultNeeds};
+pub use network::{NetworkChanges, NetworkWatcher};
 pub use next::NextRun;
 pub use planner::{DueRun, Now, SessionRef, TriggerEvent, TriggerHistory, TriggerPlanner};
 pub use queue::TriggerQueue;
@@ -151,6 +154,12 @@ impl TriggerHub {
     /// again on the next tick.
     pub fn retry_later(&mut self, key: &TriggerKey) {
         self.planner.forget_handout(key);
+    }
+
+    /// Whether an enabled trigger of a script reacts to a network change, as of the last read of
+    /// the settings (every event and a Properties save read them again).
+    pub fn wants_network_changes(&self) -> bool {
+        self.planner.wants_network_changes()
     }
 
     /// Whether a script reads the vault, so its runs wait for an unlock.

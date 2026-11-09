@@ -45,6 +45,8 @@ pub enum TriggerEvent {
     /// Also the event of the on-lock trigger.
     VaultLocked,
     Tick,
+    /// The network changed and settled: changes in quick succession arrive as one.
+    NetworkChanged,
     /// The machine woke from sleep (or the clock jumped).
     Resumed,
     /// A connection of a saved session was established; a reconnect of the same connection is
@@ -115,6 +117,8 @@ pub struct TriggerPlanner {
     /// The day a daily time was handed out on, so the next tick does not hand it out again
     /// before the launcher has started it.
     daily_handed_out: BTreeMap<TriggerKey, LocalDay>,
+    /// When each cron trigger was last looked at; a cron time between then and a tick is due.
+    cron_checked: BTreeMap<TriggerKey, DateTime<Local>>,
     pending: Vec<DueRun>,
     jitter: Box<dyn Jitter>,
 }
@@ -130,6 +134,7 @@ impl TriggerPlanner {
             interval_ran: BTreeMap::new(),
             edge_ran: BTreeMap::new(),
             daily_handed_out: BTreeMap::new(),
+            cron_checked: BTreeMap::new(),
             pending: Vec::new(),
             jitter: Box::new(SeededJitter::from_entropy()),
         }
@@ -164,6 +169,7 @@ impl TriggerPlanner {
         let live = self.keys();
         self.pending.retain(|run| live.contains(&run.key()));
         self.interval_ran.retain(|key, _| live.contains(key));
+        self.cron_checked.retain(|key, _| live.contains(key));
         self.edge_ran.retain(|key, _| live.contains(key));
         self.daily_handed_out.retain(|key, _| live.contains(key));
     }
@@ -186,6 +192,14 @@ impl TriggerPlanner {
                     .map(|spec| TriggerKey::new(identity.clone(), spec.kind.id()))
             })
             .collect()
+    }
+
+    /// Whether an enabled trigger reacts to a network change, so a watcher is worth running.
+    pub fn wants_network_changes(&self) -> bool {
+        self.config
+            .values()
+            .flatten()
+            .any(|spec| spec.kind == TriggerKind::NetworkChange)
     }
 
     /// Forgets that the daily time of `key` was handed out today, so the next tick offers it
@@ -226,6 +240,14 @@ impl TriggerPlanner {
                 let key = TriggerKey::new(identity.clone(), spec.kind.id());
                 if self.is_due(event, spec, &key, now, history) {
                     found.push((key, spec.clone()));
+                }
+            }
+        }
+        if matches!(event, TriggerEvent::Tick | TriggerEvent::Resumed) {
+            for (identity, specs) in &self.config {
+                for spec in specs.iter().filter(|spec| spec.kind == TriggerKind::Cron) {
+                    let key = TriggerKey::new(identity.clone(), spec.kind.id());
+                    self.cron_checked.insert(key, now.local);
                 }
             }
         }
@@ -281,6 +303,11 @@ impl TriggerPlanner {
                     }
                 }
             }
+            (TriggerKind::NetworkChange, TriggerEvent::NetworkChanged) => true,
+            (TriggerKind::Cron, TriggerEvent::Tick | TriggerEvent::Resumed) => self
+                .cron_checked
+                .get(key)
+                .is_some_and(|since| NextRun::cron_due(&spec.cron, since, &now.local)),
             (TriggerKind::DailyAt { hour, minute }, TriggerEvent::Tick | TriggerEvent::Resumed) => {
                 if self.daily_handed_out.get(key) == Some(&today) {
                     return false;
@@ -332,7 +359,9 @@ impl TriggerPlanner {
             TriggerKind::AppStart
             | TriggerKind::FirstUnlockOfDay
             | TriggerKind::SessionConnected
-            | TriggerKind::SessionDisconnected => {}
+            | TriggerKind::SessionDisconnected
+            | TriggerKind::NetworkChange
+            | TriggerKind::Cron => {}
         }
     }
 }
@@ -707,6 +736,73 @@ mod trigger_planner {
             lab.plan(TriggerEvent::Tick).is_empty(),
             "no burst after waking"
         );
+    }
+
+    fn cron(expression: &str) -> TriggerSpec {
+        TriggerSpec {
+            cron: expression.to_owned(),
+            ..spec(TriggerKind::Cron)
+        }
+    }
+
+    #[test]
+    fn a_cron_time_passed_since_the_last_look_is_due_once_and_a_long_sleep_gives_one_run() {
+        let mut lab = Lab::new(vec![cron("30 9 * * *")]);
+        assert!(
+            lab.plan(TriggerEvent::Tick).is_empty(),
+            "the first look only notes the time"
+        );
+        lab.advance(MINUTE * 29);
+        assert!(lab.plan(TriggerEvent::Tick).is_empty());
+        lab.advance(MINUTE * 2);
+        let due = lab.plan(TriggerEvent::Tick);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].cause, TriggerKind::Cron);
+        lab.advance(MINUTE);
+        assert!(lab.plan(TriggerEvent::Tick).is_empty(), "not twice");
+
+        lab.advance(MINUTE * 60 * 72);
+        assert_eq!(lab.plan(TriggerEvent::Resumed).len(), 1, "no backlog");
+        assert!(lab.plan(TriggerEvent::Tick).is_empty());
+    }
+
+    #[test]
+    fn a_cron_trigger_ignores_events_that_are_not_ticks() {
+        let mut lab = Lab::new(vec![cron("* * * * *")]);
+        lab.plan(TriggerEvent::Tick);
+        lab.advance(MINUTE * 5);
+        assert!(lab.plan(TriggerEvent::VaultUnlocked).is_empty());
+        assert!(lab.plan(TriggerEvent::NetworkChanged).is_empty());
+        assert_eq!(lab.plan(TriggerEvent::Tick).len(), 1);
+    }
+
+    #[test]
+    fn a_network_change_runs_only_the_network_triggers_and_asks_for_the_watcher() {
+        let mut lab = Lab::new(vec![
+            spec(TriggerKind::NetworkChange),
+            spec(TriggerKind::EveryUnlock),
+        ]);
+        assert!(lab.planner.wants_network_changes());
+        let due = lab.plan(TriggerEvent::NetworkChanged);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].cause, TriggerKind::NetworkChange);
+        assert_eq!(
+            lab.plan(TriggerEvent::NetworkChanged).len(),
+            1,
+            "every settled change runs it"
+        );
+
+        let off = TriggerSpec {
+            enabled: false,
+            ..spec(TriggerKind::NetworkChange)
+        };
+        assert!(
+            !Lab::new(vec![off, spec(TriggerKind::EveryUnlock)])
+                .planner
+                .wants_network_changes(),
+            "a switched off trigger needs no watcher"
+        );
+        assert!(!Lab::new(vec![]).planner.wants_network_changes());
     }
 
     #[test]

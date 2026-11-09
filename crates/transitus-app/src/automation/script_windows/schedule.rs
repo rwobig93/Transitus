@@ -27,6 +27,8 @@ use crate::widgets::ui::ButtonKind;
 const NEW_DAILY_TIME: &str = "08:00";
 /// The interval a new "every" row starts with, in minutes.
 const NEW_EVERY_MINUTES: u32 = 60;
+/// The expression a new cron row starts with: every day at 08:00.
+const NEW_CRON_EXPRESSION: &str = "0 8 * * *";
 
 /// A trigger kind that is a plain switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,16 +39,18 @@ pub enum FixedKind {
     OnVaultLock,
     SessionConnected,
     SessionDisconnected,
+    NetworkChange,
 }
 
 impl FixedKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::AppStart,
         Self::FirstUnlockOfDay,
         Self::EveryUnlock,
         Self::OnVaultLock,
         Self::SessionConnected,
         Self::SessionDisconnected,
+        Self::NetworkChange,
     ];
 
     fn kind(self) -> TriggerKind {
@@ -57,6 +61,7 @@ impl FixedKind {
             Self::OnVaultLock => TriggerKind::OnVaultLock,
             Self::SessionConnected => TriggerKind::SessionConnected,
             Self::SessionDisconnected => TriggerKind::SessionDisconnected,
+            Self::NetworkChange => TriggerKind::NetworkChange,
         }
     }
 
@@ -68,6 +73,7 @@ impl FixedKind {
             Self::OnVaultLock => strings::SCHEDULE_VAULT_LOCK,
             Self::SessionConnected => strings::SCHEDULE_SESSION_CONNECTED,
             Self::SessionDisconnected => strings::SCHEDULE_SESSION_DISCONNECTED,
+            Self::NetworkChange => strings::SCHEDULE_NETWORK_CHANGE,
         }
     }
 
@@ -134,6 +140,8 @@ pub enum ScheduleEdit {
     AddDaily,
     EveryOn(bool),
     EveryMinutes(String),
+    CronOn(bool),
+    CronExpression(String),
     /// Every trigger runs only on AC power, or not.
     AcPowerOnly(bool),
     /// Every trigger gets this many seconds of random spread.
@@ -197,12 +205,31 @@ impl EveryRow {
     }
 }
 
+/// The "cron expression" row.
+#[derive(Clone, Debug)]
+pub struct CronRow {
+    on: bool,
+    expression: String,
+    saved: Option<TriggerSpec>,
+}
+
+impl CronRow {
+    pub fn is_on(&self) -> bool {
+        self.on
+    }
+
+    pub fn expression(&self) -> &str {
+        &self.expression
+    }
+}
+
 /// The triggers of one script being edited.
 #[derive(Clone, Debug)]
 pub struct ScheduleDraft {
     fixed: Vec<FixedRow>,
     daily: Vec<DailyRow>,
     every: EveryRow,
+    cron: CronRow,
     /// `None` leaves the AC power choice of each saved trigger as it is.
     ac_power_only: Option<bool>,
     /// `None` leaves the random spread of each saved trigger as it is.
@@ -265,10 +292,19 @@ impl ScheduleDraft {
             },
             saved: every_spec,
         };
+        let cron_spec = find(TriggerKind::Cron);
+        let cron = CronRow {
+            on: cron_spec.as_ref().is_some_and(|spec| spec.enabled),
+            expression: cron_spec
+                .as_ref()
+                .map_or_else(|| NEW_CRON_EXPRESSION.to_owned(), |spec| spec.cron.clone()),
+            saved: cron_spec,
+        };
         let mut draft = Self {
             fixed,
             daily,
             every,
+            cron,
             ac_power_only: None,
             jitter: None,
             saved: saved.clone(),
@@ -296,6 +332,10 @@ impl ScheduleDraft {
 
     pub fn every(&self) -> &EveryRow {
         &self.every
+    }
+
+    pub fn cron(&self) -> &CronRow {
+        &self.cron
     }
 
     /// Whether another daily time can be added.
@@ -355,6 +395,8 @@ impl ScheduleDraft {
             }
             ScheduleEdit::EveryOn(on) => self.every.on = on,
             ScheduleEdit::EveryMinutes(minutes) => self.every.minutes = minutes,
+            ScheduleEdit::CronOn(on) => self.cron.on = on,
+            ScheduleEdit::CronExpression(expression) => self.cron.expression = expression,
             ScheduleEdit::AcPowerOnly(on) => self.ac_power_only = Some(on),
             ScheduleEdit::Jitter(secs) => self.jitter = Some(secs),
         }
@@ -412,6 +454,26 @@ impl ScheduleDraft {
             }
             (Some(saved), false) => specs.push(TriggerSpec {
                 enabled: false,
+                ..saved.clone()
+            }),
+            (None, false) => {}
+        }
+        match (&self.cron.saved, self.cron.on) {
+            (_, true) => {
+                let base = self
+                    .cron
+                    .saved
+                    .clone()
+                    .unwrap_or_else(|| TriggerSpec::new(TriggerKind::Cron));
+                specs.push(TriggerSpec {
+                    enabled: true,
+                    cron: self.cron.expression.trim().to_owned(),
+                    ..base
+                });
+            }
+            (Some(saved), false) => specs.push(TriggerSpec {
+                enabled: false,
+                cron: self.cron.expression.trim().to_owned(),
                 ..saved.clone()
             }),
             (None, false) => {}
@@ -619,6 +681,24 @@ impl<'a> ScheduleView<'a> {
             .spacing(style::SPACE_SM)
             .align_y(Alignment::Center),
         );
+        let cron = self.draft.cron();
+        body =
+            body.push(
+                row![
+                    key_check(cron.is_on())
+                        .label(strings::SCHEDULE_CRON)
+                        .on_toggle_maybe(on.then_some(|checked| {
+                            Message::Schedule(ScheduleEdit::CronOn(checked))
+                        })),
+                    style::text_field(strings::SCHEDULE_CRON_HINT, cron.expression())
+                        .width(Length::Fixed(200.0))
+                        .on_input_maybe(on.then_some(|expression| {
+                            Message::Schedule(ScheduleEdit::CronExpression(expression))
+                        })),
+                ]
+                .spacing(style::SPACE_SM)
+                .align_y(Alignment::Center),
+            );
         body = body.push(
             ButtonKind::Secondary
                 .compact(strings::SCHEDULE_ADD)
@@ -943,5 +1023,66 @@ mod schedule_draft {
         }
         draft.apply(ScheduleEdit::DailyDay(0, Weekday::Monday));
         assert!(draft.daily()[0].days().contains(Weekday::Monday));
+    }
+}
+
+#[cfg(test)]
+mod schedule_draft_cron_and_network {
+    use super::*;
+
+    #[test]
+    fn ticking_the_network_change_adds_it_like_any_switch() {
+        let mut draft = ScheduleDraft::of(&ScriptTriggers::default());
+        draft.apply(ScheduleEdit::Fixed(FixedKind::NetworkChange, true));
+        assert_eq!(
+            draft.triggers().expect("valid"),
+            ScriptTriggers::new(vec![TriggerSpec::new(TriggerKind::NetworkChange)])
+        );
+    }
+
+    #[test]
+    fn a_cron_row_writes_its_expression_and_refuses_one_that_is_not_five_fields() {
+        let mut draft = ScheduleDraft::of(&ScriptTriggers::default());
+        assert!(!draft.cron().is_on());
+        assert!(
+            !draft.is_dirty(),
+            "an unticked row with the sample leaves no trace"
+        );
+
+        draft.apply(ScheduleEdit::CronOn(true));
+        draft.apply(ScheduleEdit::CronExpression(
+            " */15 8-18 * * mon-fri ".to_owned(),
+        ));
+        let written = draft.triggers().expect("valid");
+        assert_eq!(written.specs()[0].kind, TriggerKind::Cron);
+        assert_eq!(written.specs()[0].cron, "*/15 8-18 * * mon-fri");
+        assert!(draft.is_dirty());
+
+        for bad in ["", "0 0 * * * *", "every day"] {
+            draft.apply(ScheduleEdit::CronExpression(bad.to_owned()));
+            assert_eq!(
+                draft.error().as_deref(),
+                Some(strings::schedule_error(
+                    transitus_core::model::TriggersError::BadCron
+                )),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_saved_cron_trigger_comes_back_unchanged_and_unticking_keeps_it_switched_off() {
+        let saved = ScriptTriggers::new(vec![TriggerSpec {
+            cron: "0 3 * * 1".to_owned(),
+            ..TriggerSpec::new(TriggerKind::Cron)
+        }]);
+        let mut draft = ScheduleDraft::of(&saved);
+        assert!(draft.cron().is_on() && draft.cron().expression() == "0 3 * * 1");
+        assert!(!draft.is_dirty());
+        assert_eq!(draft.triggers().expect("valid"), saved);
+
+        draft.apply(ScheduleEdit::CronOn(false));
+        let off = draft.triggers().expect("valid");
+        assert!(!off.specs()[0].enabled && off.specs()[0].cron == "0 3 * * 1");
     }
 }

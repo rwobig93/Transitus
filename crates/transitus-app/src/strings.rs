@@ -6157,6 +6157,9 @@ pub const SCHEDULE_EVERY_UNLOCK: &str = "Every unlock";
 pub const SCHEDULE_VAULT_LOCK: &str = "On vault lock";
 pub const SCHEDULE_SESSION_CONNECTED: &str = "When a session connects";
 pub const SCHEDULE_SESSION_DISCONNECTED: &str = "When a session disconnects";
+pub const SCHEDULE_NETWORK_CHANGE: &str = "When the network changes";
+pub const SCHEDULE_CRON: &str = "Cron";
+pub const SCHEDULE_CRON_HINT: &str = "min hour day month weekday";
 pub const SCHEDULE_SCOPE_ANY: &str = "Any session";
 pub const SCHEDULE_DAILY: &str = "Daily at";
 pub const SCHEDULE_TIME_HINT: &str = "HH:MM";
@@ -6199,6 +6202,9 @@ pub fn schedule_error(error: transitus_core::model::TriggersError) -> &'static s
         TriggersError::BadDelay => "A start delay is longer than 10 minutes",
         TriggersError::BadJitter => "A start jitter is longer than 60 minutes",
         TriggersError::BadScope => "A session trigger names 1 to 64 sessions",
+        TriggersError::BadCron => {
+            "A cron expression needs 5 fields: minute hour day-of-month month day-of-week"
+        }
     }
 }
 
@@ -6248,6 +6254,8 @@ pub fn trigger_phrase(kind: &transitus_core::model::TriggerKind) -> String {
         TriggerKind::Every { minutes } => format!("every {minutes} min"),
         TriggerKind::SessionConnected => "session connects".to_owned(),
         TriggerKind::SessionDisconnected => "session disconnects".to_owned(),
+        TriggerKind::NetworkChange => "network change".to_owned(),
+        TriggerKind::Cron => "cron".to_owned(),
     }
 }
 
@@ -6256,6 +6264,9 @@ pub fn trigger_phrase(kind: &transitus_core::model::TriggerKind) -> String {
 pub fn trigger_spec_phrase(spec: &transitus_core::model::TriggerSpec) -> String {
     use transitus_core::model::TriggerKind;
     let mut phrase = trigger_phrase(&spec.kind);
+    if spec.kind == TriggerKind::Cron {
+        phrase = format!("{phrase} {}", spec.cron);
+    }
     if matches!(spec.kind, TriggerKind::DailyAt { .. }) && !spec.days.is_all() {
         phrase = format!("{phrase} ({})", weekdays_text(spec.days));
     }

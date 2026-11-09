@@ -160,11 +160,16 @@ zeroize = "1.9.0"
 # `Win32_UI_Controls` (`WM_MOUSELEAVE`) serve Snap Layouts on the custom title bar (`snap_layouts`).
 # `Win32_System_RemoteDesktop` (session lock notification), `Win32_System_Power` (suspend
 # notification) and `Win32_System_LibraryLoader` (the module handle of its window class) serve the
-# screen lock and suspend events of the vault lock (`os_session`).
+# screen lock and suspend events of the vault lock (`os_session`). `Win32_NetworkManagement_IpHelper`
+# (with `Win32_NetworkManagement_Ndis` and `Win32_Networking_WinSock`) is `NotifyIpInterfaceChange`
+# of the network change trigger (`automation/triggers/network`).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",

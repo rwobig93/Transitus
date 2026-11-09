@@ -273,6 +273,10 @@ pub struct Automation {
     script_params: ParamCache,
     /// The tab scopes read from the library scripts, for the button bars to grey out buttons.
     tab_needs: TabNeedsCache,
+    /// Counts the times the library was listed; the tab scopes are read from disk once per count.
+    library_generation: u64,
+    /// The generation the credential manager's offers were last given.
+    offers_generation: u64,
     /// The user's choice whether a finished run's result window opens by itself.
     result_window: ResultWindowSetting,
     /// What each running script says about opening its result window.
@@ -337,6 +341,8 @@ impl Default for Automation {
             unlock: None,
             script_params: ParamCache::default(),
             tab_needs: TabNeedsCache::default(),
+            library_generation: 0,
+            offers_generation: 0,
             result_window: ResultWindowSetting::default(),
             opens_result: HashMap::new(),
             builtin_enabled: true,
@@ -1460,20 +1466,27 @@ impl Automation {
         Arc::new(self.script_params.scan(scripts.registry(), files))
     }
 
-    /// What the scripts `names` need of their tab; a file is read again only when it or the
-    /// grants file changed. Empty while the library or the script host is missing.
+    /// What the scripts `names` need of their tab; the disk is looked at only after the library
+    /// was listed again, and a file is read again only when it or the grants file changed. Empty while the library or the script host is missing.
     pub fn script_tab_needs(&mut self, names: &[String]) -> Arc<TabNeeds> {
         let (Some(library), Some(scripts)) = (&self.library, &self.scripts) else {
             return Arc::default();
         };
-        let files = names.iter().filter_map(|name| {
-            let path = self.builtin.resolve_in(library, name).ok()?;
-            Some((name.clone(), path))
-        });
-        Arc::new(
-            self.tab_needs
-                .scan(scripts.registry(), self.grants.as_ref(), files),
-        )
+        let builtin = &self.builtin;
+        Arc::new(self.tab_needs.scan(
+            scripts.registry(),
+            self.grants.as_ref(),
+            self.library_generation,
+            names,
+            |name| builtin.resolve_in(library, name).ok(),
+        ))
+    }
+
+    /// Whether the library was listed again since the last call, which is when what is offered
+    /// of it needs to be given again.
+    pub fn take_library_changed(&mut self) -> bool {
+        std::mem::replace(&mut self.offers_generation, self.library_generation)
+            != self.library_generation
     }
 
     /// The built-in scripts, none while they are turned off; a folder that cannot be read counts
@@ -1524,7 +1537,8 @@ impl Automation {
 
     /// Lists the library into the panel at once; the returned task reads the manifests off the
     /// UI thread and delivers them to the panel.
-    fn refresh(&self, panel: &mut ScriptsPanel) -> Task<Message> {
+    fn refresh(&mut self, panel: &mut ScriptsPanel) -> Task<Message> {
+        self.library_generation += 1;
         let (Some(library), Some(scripts)) = (&self.library, &self.scripts) else {
             panel.set_notice(strings::SCRIPTS_UNAVAILABLE.to_owned());
             return Task::none();

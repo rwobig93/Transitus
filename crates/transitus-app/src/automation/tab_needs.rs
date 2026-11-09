@@ -68,6 +68,19 @@ struct ReadNeeds {
     needs: Option<ScriptTabNeeds>,
 }
 
+impl ReadNeeds {
+    /// A script whose file was not found; never trusted by its stamp.
+    fn unknown() -> Self {
+        Self {
+            stamp: Stamp {
+                script: None,
+                grants: None,
+            },
+            needs: None,
+        }
+    }
+}
+
 /// The modification times a read depends on: the script and the grants file that may grant a
 /// script without a manifest.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -96,41 +109,57 @@ impl Stamp {
     }
 }
 
-/// Reads the tab needs of the library scripts, and reads a file again only when it or the
+/// Reads the tab needs of the library scripts. A read is kept for as long as the library
+/// generation it was made in lasts; a new generation reads a file again only when it or the
 /// grants file changed.
 #[derive(Default)]
 pub struct TabNeedsCache {
     read: HashMap<String, ReadNeeds>,
+    generation: Option<u64>,
 }
 
 impl TabNeedsCache {
-    /// The needs of the scripts `files` (name and file); a script whose manifest cannot be read
-    /// or whose engine is not known is left out.
+    /// The needs of the scripts `names`, whose files `resolve` finds; a script whose manifest
+    /// cannot be read or whose engine is not known is left out. Within one `generation` a name
+    /// read before is answered without touching the disk.
     pub fn scan(
         &mut self,
         registry: &EngineRegistry,
         grants: Option<&ScriptGrants>,
-        files: impl IntoIterator<Item = (String, PathBuf)>,
+        generation: u64,
+        names: &[String],
+        resolve: impl Fn(&str) -> Option<PathBuf>,
     ) -> TabNeeds {
+        let current = self.generation == Some(generation);
         let mut read = HashMap::new();
         let mut loaded: Option<LoadedGrants> = None;
-        for (name, path) in files {
-            let stamp = Stamp::of(&path, grants);
-            let kept = self
-                .read
-                .remove(&name)
-                .filter(|known| stamp.trusts(known.stamp));
-            let entry = kept.unwrap_or_else(|| {
-                let grants = loaded
-                    .get_or_insert_with(|| grants.map(ScriptGrants::load).unwrap_or_default());
-                ReadNeeds {
-                    stamp,
-                    needs: Self::read_needs(registry, grants, &path),
+        for name in names {
+            let known = self.read.remove(name);
+            let entry = match known {
+                Some(known) if current => known,
+                known => {
+                    let Some(path) = resolve(name) else {
+                        read.insert(name.clone(), ReadNeeds::unknown());
+                        continue;
+                    };
+                    let stamp = Stamp::of(&path, grants);
+                    known
+                        .filter(|known| stamp.trusts(known.stamp))
+                        .unwrap_or_else(|| {
+                            let grants = loaded.get_or_insert_with(|| {
+                                grants.map(ScriptGrants::load).unwrap_or_default()
+                            });
+                            ReadNeeds {
+                                stamp,
+                                needs: Self::read_needs(registry, grants, &path),
+                            }
+                        })
                 }
-            });
-            read.insert(name, entry);
+            };
+            read.insert(name.clone(), entry);
         }
         self.read = read;
+        self.generation = Some(generation);
         TabNeeds {
             by_script: self
                 .read

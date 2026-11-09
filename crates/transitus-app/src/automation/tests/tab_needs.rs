@@ -94,11 +94,58 @@ async fn a_file_is_read_again_only_when_its_modification_time_changed() {
     );
 
     touch(&path, stamp + Duration::from_secs(5));
+    let _ = rig.update(Message::Panel(panel::Message::Refresh));
     assert_eq!(
         needs_of(&mut rig, "act.lua"),
         Some(ScriptTabNeeds::None),
         "a new time is"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_disk_is_not_looked_at_until_the_library_changes() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("act.lua", &scripted("\"tabs:write\""));
+    assert_eq!(
+        needs_of(&mut rig, "act.lua"),
+        Some(ScriptTabNeeds::Bound { local: false })
+    );
+
+    let path = rig
+        .automation
+        .library
+        .as_ref()
+        .expect("library")
+        .root()
+        .join("act.lua");
+    rig.write("act.lua", &scripted("\"sessions:read\""));
+    touch(
+        &path,
+        std::time::SystemTime::now() + Duration::from_secs(60),
+    );
+    assert_eq!(
+        needs_of(&mut rig, "act.lua"),
+        Some(ScriptTabNeeds::Bound { local: false }),
+        "a sync with no library change does not stat the script"
+    );
+
+    let _ = rig.update(Message::Panel(panel::Message::Refresh));
+    assert_eq!(
+        needs_of(&mut rig, "act.lua"),
+        Some(ScriptTabNeeds::None),
+        "the next listing reads the changed file"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_listing_of_the_library_is_reported_once_for_the_offers() {
+    let mut rig = Rig::new(no_tab());
+    assert!(rig.automation.take_library_changed(), "listed when opened");
+    assert!(!rig.automation.take_library_changed());
+
+    let _ = rig.update(Message::Panel(panel::Message::Refresh));
+    assert!(rig.automation.take_library_changed());
+    assert!(!rig.automation.take_library_changed());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

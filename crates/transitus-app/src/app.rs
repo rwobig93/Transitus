@@ -1700,6 +1700,12 @@ impl App {
                     &mut self.panels,
                 );
                 let task = outcome.task.map(Message::Automation);
+                if self.automation.take_library_changed() {
+                    self.session_lock.set_script_offers(
+                        self.automation.script_names(),
+                        self.automation.script_identities(),
+                    );
+                }
                 // A run pressed in the Scripts drawer was attempted: Close on action applies.
                 let task = if outcome.attempted_from_panel {
                     Task::batch([task, self.panels.action_done(&ScriptsPanel::panel_id())])

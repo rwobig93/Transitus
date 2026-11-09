@@ -191,6 +191,12 @@ impl ScriptSecrets {
         self.offers = offers;
     }
 
+    /// The scripts the allowed lists offer for `query`.
+    #[cfg(test)]
+    pub(super) fn offered(&self, query: &str) -> Vec<String> {
+        self.offers.options(&[], query)
+    }
+
     pub fn set_forbidden(&mut self, forbidden: bool) {
         self.forbidden = forbidden;
     }

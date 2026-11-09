@@ -159,6 +159,19 @@ fn a_script_secret_is_added_and_listed_by_name() {
 }
 
 #[test]
+fn offers_given_while_the_window_is_open_replace_the_scripts_it_offers() {
+    let (_dir, vault) = vault();
+    let mut manager = on_secrets(&vault);
+    assert!(open(&manager).secrets.offered("fresh").is_empty());
+
+    let mut listed = library().to_vec();
+    listed.push("fresh.lua".to_owned());
+    manager.set_script_offers(Some(Arc::from(listed)), None);
+
+    assert_eq!(open(&manager).secrets.offered("fresh"), ["fresh.lua"]);
+}
+
+#[test]
 fn a_taken_or_invalid_name_or_a_missing_value_shows_the_error_and_keeps_the_form() {
     let (_dir, vault) = vault();
     let mut manager = on_secrets(&vault);

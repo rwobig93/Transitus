@@ -197,12 +197,10 @@ pub struct SessionOptions {
     pub jpeg_quality: Option<u8>,
     /// Tight zlib level 0-9; `None` leaves it to the server.
     pub compression_level: Option<u8>,
-    /// Bound on each connect attempt, first connect and reconnects alike, identity questions
-    /// excluded.
-    pub connect_timeout: Duration,
-    /// Total attempts of the first connect: a transport failure waits [`CONNECT_PAUSE`] and
-    /// tries again until they are used up (0 counts as 1).
-    pub connect_attempts: u32,
+    /// The first connect's total attempts, the pause between them and the bound on each
+    /// attempt (first connect and reconnects alike, identity questions excluded; without one
+    /// [`DEFAULT_CONNECT_TIMEOUT`] applies).
+    pub connect: ConnectAttempts,
     /// Offer only this real encoding (plus the Raw and CopyRect baseline) so the server has
     /// no other choice; `None` offers every decoder. For interop tests.
     pub only_encoding: Option<ForcedEncoding>,
@@ -215,8 +213,7 @@ impl Default for SessionOptions {
             view_only: false,
             jpeg_quality: None,
             compression_level: Some(2),
-            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
-            connect_attempts: 1,
+            connect: ConnectAttempts::new(1, Some(DEFAULT_CONNECT_TIMEOUT), CONNECT_PAUSE),
             only_encoding: None,
         }
     }
@@ -324,8 +321,12 @@ pub enum LinkState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvent {
     Link(LinkState),
-    /// The kind of I/O error behind the [`LinkState::Closed`] error that follows.
-    ErrorSource(std::io::ErrorKind),
+    /// The kind of I/O error behind the [`LinkState::Closed`] error that follows, and the
+    /// `host:port` it failed at when that is known (a jump host that refused).
+    ErrorSource {
+        io: std::io::ErrorKind,
+        at: Option<String>,
+    },
     Connected(SessionInfo),
     /// Updates reached the sink since the owner last called
     /// [`SessionHandle::redraw_taken`]; at most one is outstanding at a time.
@@ -1165,7 +1166,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
     async fn run(mut self) {
         let mut attempt = 0u32;
         let mut was_up = false;
-        let of = self.options.connect_attempts.max(1);
+        let of = self.options.connect.attempts();
         let mut connects = 1u32;
         if !self.events.send(SessionEvent::Link(LinkState::Connecting {
             attempt: 1,
@@ -1175,7 +1176,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
             return;
         }
         loop {
-            let timeout = self.options.connect_timeout;
+            let timeout = self.connect_timeout();
             let connecting = connect_once(&self.connect, &self.negotiator, &self.options);
             let outcome = pausable_timeout(timeout, self.negotiator.prompting(), connecting)
                 .await
@@ -1206,7 +1207,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
             }
             if !was_up {
                 connects += 1;
-                if !self.wait(CONNECT_PAUSE).await {
+                if !self.wait(self.options.connect.pause()).await {
                     return;
                 }
                 let state = LinkState::Connecting {
@@ -1260,11 +1261,22 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
         }
     }
 
+    /// The bound on one connect attempt.
+    fn connect_timeout(&self) -> Duration {
+        self.options
+            .connect
+            .per_attempt()
+            .unwrap_or(DEFAULT_CONNECT_TIMEOUT)
+    }
+
     /// Takes the connect timeout of each try and the reconnect tries of `attempts`.
     fn take_attempts(&mut self, attempts: &ConnectAttempts) {
-        if let Some(timeout) = attempts.per_attempt() {
-            self.options.connect_timeout = timeout;
-        }
+        let timeout = attempts.per_attempt().unwrap_or(self.connect_timeout());
+        self.options.connect = ConnectAttempts::new(
+            self.options.connect.attempts(),
+            Some(timeout),
+            self.options.connect.pause(),
+        );
         self.policy.max_attempts = attempts.reconnect_tries();
     }
 
@@ -1298,8 +1310,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
     /// Ends the connection with `text` as the reason `error` brought it down, ahead of it the
     /// I/O error behind it when there is one.
     fn failed(&self, error: &RfbError, text: String) {
-        if let Some(kind) = error.io_kind() {
-            let _ = self.events.send(SessionEvent::ErrorSource(kind));
+        if let Some(io) = error.io_kind() {
+            let at = error.failed_at().map(str::to_owned);
+            let _ = self.events.send(SessionEvent::ErrorSource { io, at });
         }
         self.closed(Some(text));
     }
@@ -1698,7 +1711,7 @@ mod tests {
         let (mut connection, mut accepted, count, _) = spawn(
             Some(b"wrong"),
             SessionOptions {
-                connect_attempts: 5,
+                connect: ConnectAttempts::new(5, Some(DEFAULT_CONNECT_TIMEOUT), CONNECT_PAUSE),
                 ..SessionOptions::default()
             },
             ReconnectPolicy::default(),
@@ -1963,12 +1976,15 @@ mod tests {
             Box::new(Recorder::default()),
         );
         let source = until(&mut failing.events, |e| {
-            matches!(e, SessionEvent::ErrorSource(_))
+            matches!(e, SessionEvent::ErrorSource { .. })
         })
         .await;
         assert_eq!(
             source,
-            SessionEvent::ErrorSource(io::ErrorKind::ConnectionRefused)
+            SessionEvent::ErrorSource {
+                io: io::ErrorKind::ConnectionRefused,
+                at: None
+            }
         );
         let closed = until(&mut failing.events, |e| {
             matches!(e, SessionEvent::Link(LinkState::Closed { .. }))
@@ -1978,6 +1994,36 @@ mod tests {
             closed,
             SessionEvent::Link(LinkState::Closed { error: Some(_) })
         ));
+    }
+
+    #[tokio::test]
+    async fn a_hop_that_refuses_is_named_in_the_error_source() {
+        use transitus_proto::transport::TransportError;
+        let mut failing = RfbConnection::spawn(
+            || {
+                let refused = TransportError::Network {
+                    text: "refused".to_owned(),
+                    kind: io::ErrorKind::ConnectionRefused,
+                    at: Some("jump.lan:22".to_owned()),
+                };
+                std::future::ready(Err::<DuplexStream, _>(refused.into_io()))
+            },
+            negotiator(None),
+            SessionOptions::default(),
+            ReconnectPolicy::default(),
+            Box::new(Recorder::default()),
+        );
+        let source = until(&mut failing.events, |e| {
+            matches!(e, SessionEvent::ErrorSource { .. })
+        })
+        .await;
+        assert_eq!(
+            source,
+            SessionEvent::ErrorSource {
+                io: io::ErrorKind::ConnectionRefused,
+                at: Some("jump.lan:22".to_owned()),
+            }
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -2043,7 +2089,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_refused_first_connect_is_attempted_again_after_the_pause_up_to_the_attempts() {
         let options = SessionOptions {
-            connect_attempts: 3,
+            connect: ConnectAttempts::new(3, Some(DEFAULT_CONNECT_TIMEOUT), CONNECT_PAUSE),
             ..SessionOptions::default()
         };
         let (mut connection, starts) = refusing(options);
@@ -2076,8 +2122,7 @@ mod tests {
     async fn a_first_connect_that_times_out_is_attempted_again_with_the_configured_timeout() {
         let timeout = Duration::from_secs(7);
         let options = SessionOptions {
-            connect_timeout: timeout,
-            connect_attempts: 3,
+            connect: ConnectAttempts::new(3, Some(timeout), CONNECT_PAUSE),
             ..SessionOptions::default()
         };
         let (mut connection, mut accepted, count, _) =
@@ -2103,7 +2148,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn disconnecting_during_the_pause_stops_the_attempts() {
         let options = SessionOptions {
-            connect_attempts: 5,
+            connect: ConnectAttempts::new(5, Some(DEFAULT_CONNECT_TIMEOUT), CONNECT_PAUSE),
             ..SessionOptions::default()
         };
         let (mut connection, starts) = refusing(options);
@@ -2127,8 +2172,7 @@ mod tests {
     async fn a_reconnect_makes_at_most_the_attempts_each_with_the_connect_timeout() {
         let timeout = Duration::from_secs(7);
         let options = SessionOptions {
-            connect_timeout: timeout,
-            connect_attempts: 5,
+            connect: ConnectAttempts::new(5, Some(timeout), CONNECT_PAUSE),
             ..SessionOptions::default()
         };
         let policy = ReconnectPolicy {

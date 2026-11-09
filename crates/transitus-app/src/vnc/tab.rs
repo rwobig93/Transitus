@@ -148,7 +148,7 @@ pub struct VncTab {
     /// Why the attempt before the one in progress failed, as the connecting card says it.
     last_attempt_error: Option<String>,
     /// The kind of I/O error behind the error the connection closes with next.
-    error_io: Option<std::io::ErrorKind>,
+    error_source: Option<(std::io::ErrorKind, Option<String>)>,
     /// What went wrong when the connection ended with an error.
     failure: Option<FailureReport>,
     /// The display takes the keyboard when the connection comes up (a first connect, or one the
@@ -212,7 +212,7 @@ impl VncTab {
             clock: None,
             first_connect: FirstConnect::default(),
             last_attempt_error: None,
-            error_io: None,
+            error_source: None,
             failure: None,
             claim_on_connect: false,
             start_pending: false,
@@ -482,20 +482,24 @@ impl VncTab {
         self.failure = error
             .as_deref()
             .map(|error| failure_report(error, was_connected, attempts, sentence.as_deref()));
-        self.error_io = None;
+        self.error_source = None;
         self.clock = None;
         self.last_attempt_error = None;
         self.state = TabState::Closed { error };
     }
 
-    /// The cause the closing error's I/O kind names, in plain words. It names the server's
-    /// machine and port unless a jump host may be the one that failed.
+    /// The cause the closing error's I/O kind names, in plain words. It names the endpoint that
+    /// failed: the jump host the error names, else the server's machine and port unless a jump
+    /// host may be the one that failed.
     fn cause_sentence(&self) -> Option<String> {
-        let cause = self.error_io.and_then(FailureCause::of_io)?;
+        let (io, at) = self.error_source.as_ref()?;
+        let cause = FailureCause::of_io(*io)?;
         let target = &self.recipe.target;
-        let endpoint = target.chain.is_none().then(|| Endpoint {
-            host: target.host.clone(),
-            port: target.port,
+        let endpoint = at.as_deref().and_then(Endpoint::parse).or_else(|| {
+            target.chain.is_none().then(|| Endpoint {
+                host: target.host.clone(),
+                port: target.port,
+            })
         });
         Some(cause.sentence_at(endpoint.as_ref()))
     }
@@ -764,7 +768,7 @@ impl VncTab {
                 // Each attempt has a timeout of its own, after a back-off wait.
                 self.clock = Some(ConnectClock::start(Instant::now(), None));
             }
-            SessionEvent::ErrorSource(kind) => self.error_io = Some(kind),
+            SessionEvent::ErrorSource { io, at } => self.error_source = Some((io, at)),
             SessionEvent::Link(LinkState::Closed { error }) => {
                 self.needs_password = error.as_deref() == Some(RfbError::CREDENTIALS_REQUIRED_TEXT);
                 self.close(error);
@@ -1571,7 +1575,10 @@ mod tests {
         let _ = tab.on_session_event(
             &mut display,
             0,
-            SessionEvent::ErrorSource(std::io::ErrorKind::ConnectionRefused),
+            SessionEvent::ErrorSource {
+                io: std::io::ErrorKind::ConnectionRefused,
+                at: None,
+            },
         );
         let _ = tab.on_session_event(
             &mut display,
@@ -1590,6 +1597,48 @@ mod tests {
             reports[0].note.as_deref(),
             Some("rfb transport I/O error: timed out after 20 s")
         );
+    }
+
+    /// The failure panel text of a tab behind a jump chain whose connect ended with `source`.
+    fn refused_through_a_jump_host(at: Option<&str>) -> String {
+        use crate::widgets::failure_panel::probe as failures;
+
+        let (mut tab, mut display) = attempting();
+        let target = &mut Arc::make_mut(&mut tab.recipe).target;
+        target.host = "vnc.lan".to_owned();
+        target.port = 5901;
+        target.chain =
+            Some(transitus_ssh::jump::ProxyChain::direct("vnc.lan", 5901).expect("chain"));
+        let _ = tab.on_session_event(&mut display, 0, connecting(1, 3));
+        let _ = tab.on_session_event(
+            &mut display,
+            0,
+            SessionEvent::ErrorSource {
+                io: std::io::ErrorKind::ConnectionRefused,
+                at: at.map(str::to_owned),
+            },
+        );
+        let _ = tab.on_session_event(&mut display, 0, closed_with("connect failed: refused"));
+        failures::reports(tab.view(&display))[0].short.clone()
+    }
+
+    #[test]
+    fn a_refusing_jump_host_is_named_in_the_failure_panel() {
+        let short = refused_through_a_jump_host(Some("jump.lan:2222"));
+        assert!(
+            short.contains("port 2222 of jump.lan") && short.contains("refused"),
+            "{short}"
+        );
+        assert!(
+            !short.contains("vnc.lan"),
+            "the destination did not refuse: {short}"
+        );
+    }
+
+    #[test]
+    fn an_unnamed_hop_failure_does_not_blame_the_destination() {
+        let short = refused_through_a_jump_host(None);
+        assert!(!short.contains("vnc.lan"), "{short}");
     }
 
     #[test]

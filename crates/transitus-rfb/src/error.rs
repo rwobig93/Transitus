@@ -85,6 +85,17 @@ impl RfbError {
             _ => None,
         }
     }
+
+    /// The `host:port` a failed connect went to when the dialer says: the jump host that
+    /// refused. A direct connect carries none.
+    pub fn failed_at(&self) -> Option<&str> {
+        match self {
+            Self::Io(error) => {
+                transitus_proto::transport::TransportError::in_io(error)?.failed_at()
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Why the client left a security type the server offered out of its choice.

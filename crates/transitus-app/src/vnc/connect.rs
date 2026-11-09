@@ -18,7 +18,7 @@ use transitus_core::model::{
 use transitus_core::settings::ProxyMode;
 use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_display::{Framebuffer, Rect, SharedFramebuffer};
-use transitus_proto::attempts::AttemptSummary;
+use transitus_proto::attempts::{AttemptSummary, ConnectAttempts};
 use transitus_proto::transport::TransportError;
 use transitus_rfb::RfbError;
 use transitus_rfb::security::BoxFuture;
@@ -431,8 +431,7 @@ impl Recipe {
     fn connect_limits(&self) -> (SessionOptions, ReconnectPolicy) {
         let options = SessionOptions {
             view_only: self.target.settings.view_only,
-            connect_timeout: self.target.connect.per_attempt(),
-            connect_attempts: self.target.connect.max_attempts(),
+            connect: ConnectAttempts::from(&self.target.connect),
             ..SessionOptions::default()
         };
         let policy = ReconnectPolicy {
@@ -991,8 +990,10 @@ mod tests {
 
         let (options, policy) = recipe.connect_limits();
 
-        assert_eq!(options.connect_timeout, std::time::Duration::from_secs(12));
-        assert_eq!(options.connect_attempts, 4);
+        assert_eq!(
+            options.connect,
+            ConnectAttempts::limited(4, std::time::Duration::from_secs(12))
+        );
         assert_eq!(policy.max_attempts, 4, "reconnects make as many tries");
     }
 

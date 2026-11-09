@@ -40,6 +40,11 @@ trait Fetch {
     fn get(&self, url: &str) -> Result<String>;
 }
 
+/// The error for a lookup that did not complete; every failed request reports it.
+fn request_failed(url: &str, status: &str, detail: &str) -> anyhow::Error {
+    anyhow::anyhow!("request to {url} failed ({status}); deps-audit needs network access: {detail}")
+}
+
 struct CurlFetch;
 
 impl Fetch for CurlFetch {
@@ -49,11 +54,11 @@ impl Fetch for CurlFetch {
             .output()
             .context("failed to spawn `curl`; is it on PATH?")?;
         if !output.status.success() {
-            bail!(
-                "request to {url} failed ({}); deps-audit needs network access: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
+            return Err(request_failed(
+                url,
+                &output.status.to_string(),
+                String::from_utf8_lossy(&output.stderr).trim(),
+            ));
         }
         String::from_utf8(output.stdout).with_context(|| format!("{url} returned non-UTF-8"))
     }
@@ -590,6 +595,35 @@ version = "0.21.7"
         let mut audit = Audit::new(&fetch, Duration::ZERO);
         let err = audit.crates("workspace", METADATA, LOCK).unwrap_err();
         assert!(err.to_string().contains("no canned response"), "{err}");
+    }
+
+    struct Offline;
+
+    impl Fetch for Offline {
+        fn get(&self, url: &str) -> Result<String> {
+            Err(request_failed(
+                url,
+                "exit status: 6",
+                "Could not resolve host",
+            ))
+        }
+    }
+
+    #[test]
+    fn offline_tools_audit_errors_with_network_message() {
+        let mut audit = Audit::new(&Offline, Duration::ZERO);
+        let err = audit
+            .tools("ARG NEXTEST_VERSION=0.9.146\n", "MYPY_VERSION=\"2.4.0\"\n")
+            .unwrap_err();
+        assert!(err.to_string().contains("needs network access"), "{err}");
+        assert!(err.to_string().contains("exit status: 6"), "{err}");
+    }
+
+    #[test]
+    fn offline_crates_audit_errors_with_network_message() {
+        let mut audit = Audit::new(&Offline, Duration::ZERO);
+        let err = audit.crates("workspace", METADATA, LOCK).unwrap_err();
+        assert!(err.to_string().contains("needs network access"), "{err}");
     }
 
     #[test]

@@ -51,7 +51,9 @@ impl NextRun {
             TriggerKind::AppStart
             | TriggerKind::FirstUnlockOfDay
             | TriggerKind::EveryUnlock
-            | TriggerKind::OnVaultLock => None,
+            | TriggerKind::OnVaultLock
+            | TriggerKind::SessionConnected
+            | TriggerKind::SessionDisconnected => None,
         }
     }
 

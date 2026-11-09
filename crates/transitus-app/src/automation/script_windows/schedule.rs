@@ -9,7 +9,9 @@ use std::time::SystemTime;
 
 use iced::widget::{column, row, text};
 use iced::{Alignment, Element, Length};
-use transitus_core::model::{ScriptTriggers, TriggerKind, TriggerSpec};
+use transitus_core::model::{
+    FolderId, ScriptTriggers, SessionId, SessionScope, TriggerKind, TriggerSpec,
+};
 use transitus_core::settings::{Weekday, Weekdays};
 
 use super::properties::Message;
@@ -18,6 +20,7 @@ use crate::local_time::LocalTime;
 use crate::strings;
 use crate::style;
 use crate::widgets::key_check::key_check;
+use crate::widgets::key_select::key_select;
 use crate::widgets::ui::ButtonKind;
 
 /// The time a new daily row starts with.
@@ -32,14 +35,18 @@ pub enum FixedKind {
     FirstUnlockOfDay,
     EveryUnlock,
     OnVaultLock,
+    SessionConnected,
+    SessionDisconnected,
 }
 
 impl FixedKind {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::AppStart,
         Self::FirstUnlockOfDay,
         Self::EveryUnlock,
         Self::OnVaultLock,
+        Self::SessionConnected,
+        Self::SessionDisconnected,
     ];
 
     fn kind(self) -> TriggerKind {
@@ -48,6 +55,8 @@ impl FixedKind {
             Self::FirstUnlockOfDay => TriggerKind::FirstUnlockOfDay,
             Self::EveryUnlock => TriggerKind::EveryUnlock,
             Self::OnVaultLock => TriggerKind::OnVaultLock,
+            Self::SessionConnected => TriggerKind::SessionConnected,
+            Self::SessionDisconnected => TriggerKind::SessionDisconnected,
         }
     }
 
@@ -57,7 +66,56 @@ impl FixedKind {
             Self::FirstUnlockOfDay => strings::SCHEDULE_FIRST_UNLOCK,
             Self::EveryUnlock => strings::SCHEDULE_EVERY_UNLOCK,
             Self::OnVaultLock => strings::SCHEDULE_VAULT_LOCK,
+            Self::SessionConnected => strings::SCHEDULE_SESSION_CONNECTED,
+            Self::SessionDisconnected => strings::SCHEDULE_SESSION_DISCONNECTED,
         }
+    }
+
+    fn has_scope(self) -> bool {
+        self.kind().is_session()
+    }
+}
+
+/// One entry of the list that picks which sessions a session trigger reacts to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopeChoice {
+    pub scope: SessionScope,
+    pub label: String,
+}
+
+impl ScopeChoice {
+    pub fn any() -> Self {
+        Self {
+            scope: SessionScope::Any,
+            label: strings::SCHEDULE_SCOPE_ANY.to_owned(),
+        }
+    }
+}
+
+impl ScopeChoice {
+    /// The choices for the saved `folders` (with their paths) and `sessions`: folders first,
+    /// then sessions by name.
+    pub fn list(
+        folders: &[(FolderId, String)],
+        sessions: impl IntoIterator<Item = (SessionId, String)>,
+    ) -> Vec<Self> {
+        let mut sessions: Vec<_> = sessions.into_iter().collect();
+        sessions.sort_by_cached_key(|(_, name)| name.to_lowercase());
+        let folders = folders.iter().map(|(id, path)| Self {
+            scope: SessionScope::Folder(*id),
+            label: strings::schedule_scope_folder(path),
+        });
+        let sessions = sessions.into_iter().map(|(id, name)| Self {
+            scope: SessionScope::Sessions(vec![id]),
+            label: strings::schedule_scope_session(&name),
+        });
+        folders.chain(sessions).collect()
+    }
+}
+
+impl std::fmt::Display for ScopeChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
     }
 }
 
@@ -65,6 +123,8 @@ impl FixedKind {
 #[derive(Clone, Debug)]
 pub enum ScheduleEdit {
     Fixed(FixedKind, bool),
+    /// The sessions a session trigger reacts to.
+    Scope(FixedKind, SessionScope),
     /// A daily time row is switched on or off.
     DailyOn(usize, bool),
     DailyTime(usize, String),
@@ -86,6 +146,8 @@ struct FixedRow {
     on: bool,
     /// The trigger as saved, so its other choices come back unchanged.
     saved: Option<TriggerSpec>,
+    /// Only used by the session kinds.
+    scope: SessionScope,
 }
 
 /// A "daily at" row.
@@ -158,7 +220,7 @@ impl ScheduleDraft {
                 .specs()
                 .iter()
                 .find(|spec| spec.kind.id() == kind.id())
-                .copied()
+                .cloned()
         };
         let fixed = FixedKind::ALL
             .into_iter()
@@ -166,7 +228,11 @@ impl ScheduleDraft {
                 let spec = find(kind.kind());
                 FixedRow {
                     kind,
-                    on: spec.is_some_and(|spec| spec.enabled),
+                    on: spec.as_ref().is_some_and(|spec| spec.enabled),
+                    scope: spec
+                        .as_ref()
+                        .map(|spec| spec.scope.clone())
+                        .unwrap_or_default(),
                     saved: spec,
                 }
             })
@@ -181,7 +247,7 @@ impl ScheduleDraft {
                     catch_up: spec.catch_up,
                     after_secs: spec.after_secs,
                     days: spec.days,
-                    saved: *spec,
+                    saved: spec.clone(),
                 }),
                 _ => None,
             })
@@ -190,10 +256,10 @@ impl ScheduleDraft {
             .specs()
             .iter()
             .find(|spec| matches!(spec.kind, TriggerKind::Every { .. }))
-            .copied();
+            .cloned();
         let every = EveryRow {
-            on: every_spec.is_some_and(|spec| spec.enabled),
-            minutes: match every_spec.map(|spec| spec.kind) {
+            on: every_spec.as_ref().is_some_and(|spec| spec.enabled),
+            minutes: match every_spec.as_ref().map(|spec| spec.kind) {
                 Some(TriggerKind::Every { minutes }) => minutes.to_string(),
                 _ => NEW_EVERY_MINUTES.to_string(),
             },
@@ -216,6 +282,14 @@ impl ScheduleDraft {
         self.fixed.iter().any(|row| row.kind == kind && row.on)
     }
 
+    /// The sessions the session trigger `kind` reacts to.
+    pub fn scope(&self, kind: FixedKind) -> &SessionScope {
+        self.fixed
+            .iter()
+            .find(|row| row.kind == kind)
+            .map_or(&SessionScope::Any, |row| &row.scope)
+    }
+
     pub fn daily(&self) -> &[DailyRow] {
         &self.daily
     }
@@ -234,6 +308,11 @@ impl ScheduleDraft {
             ScheduleEdit::Fixed(kind, on) => {
                 if let Some(row) = self.fixed.iter_mut().find(|row| row.kind == kind) {
                     row.on = on;
+                }
+            }
+            ScheduleEdit::Scope(kind, scope) => {
+                if let Some(row) = self.fixed.iter_mut().find(|row| row.kind == kind) {
+                    row.scope = scope;
                 }
             }
             ScheduleEdit::DailyOn(at, on) => {
@@ -285,12 +364,21 @@ impl ScheduleDraft {
     pub fn triggers(&self) -> Result<ScriptTriggers, String> {
         let mut specs = Vec::new();
         for row in &self.fixed {
+            let scope = if row.kind.has_scope() {
+                row.scope.clone()
+            } else {
+                SessionScope::Any
+            };
             match (&row.saved, row.on) {
                 (Some(saved), on) => specs.push(TriggerSpec {
                     enabled: on,
-                    ..*saved
+                    scope,
+                    ..saved.clone()
                 }),
-                (None, true) => specs.push(TriggerSpec::new(row.kind.kind())),
+                (None, true) => specs.push(TriggerSpec {
+                    scope,
+                    ..TriggerSpec::new(row.kind.kind())
+                }),
                 (None, false) => {}
             }
         }
@@ -304,7 +392,7 @@ impl ScheduleDraft {
                 days: row.days,
                 ..TriggerSpec {
                     kind: TriggerKind::DailyAt { hour, minute },
-                    ..row.saved
+                    ..row.saved.clone()
                 }
             });
         }
@@ -314,6 +402,7 @@ impl ScheduleDraft {
                 let base = self
                     .every
                     .saved
+                    .clone()
                     .unwrap_or_else(|| TriggerSpec::new(TriggerKind::Every { minutes }));
                 specs.push(TriggerSpec {
                     kind: TriggerKind::Every { minutes },
@@ -323,7 +412,7 @@ impl ScheduleDraft {
             }
             (Some(saved), false) => specs.push(TriggerSpec {
                 enabled: false,
-                ..*saved
+                ..saved.clone()
             }),
             (None, false) => {}
         }
@@ -422,6 +511,8 @@ pub struct ScheduleContext {
     pub last: Vec<(TriggerKind, LastRun)>,
     /// When the script starts next by itself; `None` shows `-`.
     pub next: Option<SystemTime>,
+    /// The folders and sessions a session trigger can be limited to, besides any session.
+    pub scopes: Vec<ScopeChoice>,
 }
 
 impl Default for ScheduleContext {
@@ -432,6 +523,7 @@ impl Default for ScheduleContext {
             builtin_runs: true,
             last: Vec::new(),
             next: None,
+            scopes: Vec::new(),
         }
     }
 }
@@ -468,6 +560,9 @@ impl<'a> ScheduleView<'a> {
                         Message::Schedule(ScheduleEdit::Fixed(kind, checked))
                     })),
             );
+            if kind.has_scope() {
+                body = body.push(self.scope_list(kind, on));
+            }
         }
         for (at, daily) in self.draft.daily().iter().enumerate() {
             let time = style::text_field(strings::SCHEDULE_TIME_HINT, daily.time())
@@ -560,6 +655,33 @@ impl<'a> ScheduleView<'a> {
             body = body.push(warning(warning_text));
         }
         body.into()
+    }
+
+    /// The list that limits the session trigger `kind` to some sessions. A saved choice the list
+    /// does not hold (several sessions, a session that is gone) is listed too, so it is shown
+    /// and kept until another is picked.
+    fn scope_list(&self, kind: FixedKind, editable: bool) -> Element<'a, Message> {
+        let current = self.draft.scope(kind).clone();
+        let mut choices = vec![ScopeChoice::any()];
+        choices.extend(self.context.scopes.iter().cloned());
+        let selected = match choices.iter().find(|choice| choice.scope == current) {
+            Some(choice) => choice.clone(),
+            None => {
+                let choice = ScopeChoice {
+                    label: strings::schedule_scope_other(&current),
+                    scope: current,
+                };
+                choices.push(choice.clone());
+                choice
+            }
+        };
+        // A list with nothing to pick shows the choice and offers no change.
+        let options = if editable { choices } else { Vec::new() };
+        key_select(options, Some(selected), move |choice: ScopeChoice| {
+            Message::Schedule(ScheduleEdit::Scope(kind, choice.scope))
+        })
+        .width(Length::Fixed(320.0))
+        .into()
     }
 
     /// The next automatic start of the script in words, `-` when it has none.
@@ -769,6 +891,47 @@ mod schedule_draft {
         assert_eq!(draft.error().as_deref(), Some(strings::SCHEDULE_ERR_JITTER));
         draft.apply(ScheduleEdit::Jitter("3601".to_owned()));
         assert!(draft.error().is_some());
+    }
+
+    #[test]
+    fn a_session_trigger_keeps_its_scope_and_takes_a_picked_one() {
+        let (a, b) = (SessionId::random(), SessionId::random());
+        let two = SessionScope::Sessions(vec![a, b]);
+        let saved = ScriptTriggers::new(vec![TriggerSpec {
+            scope: two.clone(),
+            ..TriggerSpec::new(TriggerKind::SessionConnected)
+        }]);
+        let mut draft = ScheduleDraft::of(&saved);
+        assert!(!draft.is_dirty());
+        assert_eq!(draft.triggers().expect("valid"), saved);
+        assert_eq!(draft.scope(FixedKind::SessionConnected), &two);
+
+        let folder = SessionScope::Folder(FolderId::random());
+        draft.apply(ScheduleEdit::Scope(
+            FixedKind::SessionConnected,
+            folder.clone(),
+        ));
+        assert!(draft.is_dirty());
+        assert_eq!(draft.triggers().expect("valid").specs()[0].scope, folder);
+
+        draft.apply(ScheduleEdit::Fixed(FixedKind::SessionDisconnected, true));
+        let written = draft.triggers().expect("valid");
+        assert_eq!(written.specs().len(), 2);
+        assert_eq!(written.specs()[1].scope, SessionScope::Any);
+    }
+
+    #[test]
+    fn the_scope_list_offers_folders_then_sessions_by_name() {
+        let folder = FolderId::random();
+        let (zed, abe) = (SessionId::random(), SessionId::random());
+        let choices = ScopeChoice::list(
+            &[(folder, "/Lab".to_owned())],
+            [(zed, "zed".to_owned()), (abe, "Abe".to_owned())],
+        );
+        let labels: Vec<_> = choices.iter().map(|choice| choice.label.as_str()).collect();
+        assert_eq!(labels, ["Folder /Lab", "Session Abe", "Session zed"]);
+        assert_eq!(choices[0].scope, SessionScope::Folder(folder));
+        assert_eq!(choices[1].scope, SessionScope::Sessions(vec![abe]));
     }
 
     #[test]

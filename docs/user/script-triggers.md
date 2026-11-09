@@ -2,7 +2,7 @@
 
 Audience: users
 
-A script can run by itself while Transitus is open: at app start, when the vault unlocks or locks, at a time of day or at an interval. This page shows how to set that up, what an automatic run can and cannot do, and where to look when one fails
+A script can run by itself while Transitus is open: at app start, when the vault unlocks or locks, when a saved session connects or disconnects, at a time of day or at an interval. This page shows how to set that up, what an automatic run can and cannot do, and where to look when one fails
 
 ## Quickstart
 
@@ -23,6 +23,8 @@ A script can have up to 8 triggers. Each kind is used once, apart from **Daily a
 **Also run when Transitus starts later that day** under **Daily at** runs a missed time at the next start, wake or tick of the same day. Without it a time runs only within 15 minutes after it
 
 **Daily at** runs every day unless you untick weekdays in its row. A time on a day you left out does not run, and is not made up the next day
+
+**When a session connects** and **When a session disconnects** react to your saved sessions. Under each one a list limits it to **Any session**, one folder or one session. The folder choice covers the sessions saved directly in that folder, not those in its subfolders. To react to several chosen sessions, add a `sessions = ["<session id>", ...]` line (up to 64 ids) to the trigger in `script-settings.toml`, see [Session triggers](#session-triggers)
 
 Three choices apply to every trigger of the script
 
@@ -90,8 +92,22 @@ An administrator can switch automatic runs off for everyone with the `ForbidScri
 | **First unlock of the day** | On the first vault unlock of a calendar day | A daily job that needs the vault, such as an inventory sync |
 | **Every unlock** | On every vault unlock, at most once a minute | Work to redo each time you come back to the vault |
 | **On vault lock** | Every time the vault locks, at most once a minute | Cleanup. Only scripts that need no vault access run, because the vault is already locked |
+| **When a session connects** | Each time a saved session of the chosen scope becomes connected | Work that follows a login, such as a health check of the host |
+| **When a session disconnects** | Each time such a connection ends | Cleanup or a note of when you left |
 | **Daily at** | At a local time `HH:MM`, on every day or on the weekdays you pick | A job at a set hour while Transitus is open, such as a weekday report |
 | **Every** | Every 5 to 1440 minutes while Transitus is running | A poll or a refresh |
+
+### Session triggers
+
+A session trigger reacts to the connection of a saved session, whichever protocol it uses: SSH, SFTP, SCP, FTP, Telnet, serial, local shell, RDP and VNC
+
+- A session counts as connected when its tab reaches **Connected**. A connection that drops and comes back by itself (reconnecting) is the same connection, so **When a session connects** does not run again for it
+- A connection ends when its tab shows disconnected or failed, when you connect it again by hand, or when you close the tab while it is up. **When a session disconnects** runs once for that
+- A connect that fails, or a tab that never got connected, runs neither trigger. A quick connect that is not a saved session runs neither
+- Two tabs of one session are two connections
+- Every connection that matches runs the script, so opening ten sessions at once asks for ten runs. A script runs one copy at a time, so runs that find it busy are skipped, see [What an automatic run can and cannot do](#what-an-automatic-run-can-and-cannot-do). The script is not told which session it was, so use `tabs.list` to look at the open tabs
+- Sessions opened before the trigger was saved do not run it
+- The scope uses the ids of your saved sessions and folders. A native export carries them as they are, and an import keeps the ids of the sessions it adds, so the scope works on a computer that imported the same sessions. A session imported as a renamed copy has a new id and is not in the scope. An id that matches no session here matches nothing and does no harm
 
 ### Triggers versus cron and Task Scheduler
 
@@ -118,6 +134,8 @@ Transitus triggers and an operating system scheduler do different jobs. Use both
 | A built-in script never runs by itself | **Allow running built-in scripts** is off | Turn it on under **Settings > Automation** |
 | A trigger never runs while the laptop is unplugged | **Only run on AC power** is on and the computer is on battery | Plug in the computer, or clear the check box |
 | A daily time did not run today | Today is not one of its ticked weekdays | Tick the day in the row of the time |
+| A session trigger did not run when a session opened | The session was in the scope but connected before the trigger was saved, it is not a saved session (quick connect), or the connection failed | Pick **Any session** to test, and connect again after saving |
+| Fewer runs than sessions that connected | A run is skipped while the script is still running | Let the script finish quickly, or limit the scope |
 | **On vault lock** does nothing for a script | The script reads the vault, which is locked when this trigger fires | Use a script that needs no secret |
 | **Save** is off in **Properties** | A time or interval is invalid | Read the message under the rows. A time is `HH:MM`, an interval is 5 to 1440 minutes and the spread is 0 to 3600 seconds |
 

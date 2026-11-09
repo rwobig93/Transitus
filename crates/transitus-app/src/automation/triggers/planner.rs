@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Timelike};
 use transitus_core::model::{
-    ScriptIdentity, ScriptTriggers, TriggerKind, TriggerKindId, TriggerSpec,
+    FolderId, ScriptIdentity, ScriptTriggers, SessionId, TriggerKind, TriggerKindId, TriggerSpec,
 };
 
 use super::jitter::{Jitter, SeededJitter};
@@ -30,6 +30,13 @@ pub const MAX_DAILY_ATTEMPTS: u8 = 3;
 /// Without catch-up a daily time still runs within this many minutes after it.
 pub const DAILY_GRACE_MINUTES: u32 = 15;
 
+/// A saved session a connection event is about, with the folder it is saved in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionRef {
+    pub session: SessionId,
+    pub folder: Option<FolderId>,
+}
+
 /// What happened in the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TriggerEvent {
@@ -40,6 +47,11 @@ pub enum TriggerEvent {
     Tick,
     /// The machine woke from sleep (or the clock jumped).
     Resumed,
+    /// A connection of a saved session was established; a reconnect of the same connection is
+    /// not one.
+    SessionConnected(SessionRef),
+    /// A connection of a saved session ended for good, or its tab closed while it was up.
+    SessionDisconnected(SessionRef),
 }
 
 /// The time of an event: the monotonic clock times intervals, the local clock times days.
@@ -144,7 +156,7 @@ impl TriggerPlanner {
             .into_iter()
             .filter(|(identity, _)| !identity.is_file())
             .map(|(identity, triggers)| {
-                let specs: Vec<_> = triggers.enabled().copied().collect();
+                let specs: Vec<_> = triggers.enabled().cloned().collect();
                 (identity.clone(), specs)
             })
             .filter(|(_, specs)| !specs.is_empty())
@@ -213,7 +225,7 @@ impl TriggerPlanner {
             for spec in specs {
                 let key = TriggerKey::new(identity.clone(), spec.kind.id());
                 if self.is_due(event, spec, &key, now, history) {
-                    found.push((key, *spec));
+                    found.push((key, spec.clone()));
                 }
             }
         }
@@ -286,6 +298,10 @@ impl TriggerPlanner {
                 let minutes = now.local.hour() * 60 + now.local.minute();
                 minutes >= at && (spec.catch_up || minutes - at < DAILY_GRACE_MINUTES)
             }
+            (TriggerKind::SessionConnected, TriggerEvent::SessionConnected(at))
+            | (TriggerKind::SessionDisconnected, TriggerEvent::SessionDisconnected(at)) => {
+                spec.scope.matches(at.session, at.folder)
+            }
             (TriggerKind::Every { minutes }, TriggerEvent::Tick | TriggerEvent::Resumed) => {
                 let since = self.interval_ran.get(key).copied().unwrap_or(self.started);
                 now.monotonic.saturating_duration_since(since)
@@ -313,7 +329,10 @@ impl TriggerPlanner {
                 self.daily_handed_out
                     .insert(key.clone(), LocalDay::of(now.local));
             }
-            TriggerKind::AppStart | TriggerKind::FirstUnlockOfDay => {}
+            TriggerKind::AppStart
+            | TriggerKind::FirstUnlockOfDay
+            | TriggerKind::SessionConnected
+            | TriggerKind::SessionDisconnected => {}
         }
     }
 }
@@ -322,6 +341,8 @@ impl TriggerPlanner {
 mod trigger_planner {
     use super::super::state::DayClock;
     use super::super::state::trigger_state::FixedDayClock;
+    use transitus_core::model::SessionScope;
+
     use super::*;
 
     type History = BTreeMap<TriggerKey, TriggerRecord>;
@@ -490,7 +511,7 @@ mod trigger_planner {
     fn jitter_is_added_to_the_delay_within_its_bound() {
         let mut jittered = spec(TriggerKind::AppStart);
         jittered.jitter_secs = 30;
-        let mut lab = Lab::new(vec![jittered]);
+        let mut lab = Lab::new(vec![jittered.clone()]);
         lab.planner.set_jitter(SeededJitter::new(11));
         let due = lab.plan(TriggerEvent::AppStarted);
         let delay = due[0].not_before;
@@ -499,7 +520,7 @@ mod trigger_planner {
             "{delay:?}"
         );
 
-        let mut again = Lab::new(vec![jittered]);
+        let mut again = Lab::new(vec![jittered.clone()]);
         again.planner.set_jitter(SeededJitter::new(11));
         assert_eq!(
             again.plan(TriggerEvent::AppStarted)[0].not_before,
@@ -522,6 +543,90 @@ mod trigger_planner {
         on_ac.ac_power_only = true;
         let mut lab = Lab::new(vec![on_ac]);
         assert!(lab.plan(TriggerEvent::VaultUnlocked)[0].ac_power_only);
+    }
+
+    fn session_in(folder: Option<FolderId>) -> SessionRef {
+        SessionRef {
+            session: SessionId::random(),
+            folder,
+        }
+    }
+
+    fn scoped(kind: TriggerKind, scope: SessionScope) -> TriggerSpec {
+        TriggerSpec {
+            scope,
+            ..spec(kind)
+        }
+    }
+
+    #[test]
+    fn session_triggers_follow_their_own_event_and_every_event_of_a_kind_is_due() {
+        let mut lab = Lab::new(vec![
+            spec(TriggerKind::SessionConnected),
+            spec(TriggerKind::SessionDisconnected),
+        ]);
+        let one = session_in(None);
+        let due = lab.plan(TriggerEvent::SessionConnected(one));
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].cause, TriggerKind::SessionConnected);
+        let due = lab.plan(TriggerEvent::SessionDisconnected(one));
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].cause, TriggerKind::SessionDisconnected);
+
+        assert_eq!(
+            lab.plan(TriggerEvent::SessionConnected(session_in(None)))
+                .len(),
+            1,
+            "another connection a moment later"
+        );
+        assert!(lab.plan(TriggerEvent::VaultUnlocked).is_empty());
+        assert!(lab.plan(TriggerEvent::Tick).is_empty());
+    }
+
+    #[test]
+    fn a_session_selector_matches_any_the_listed_sessions_or_the_folder() {
+        let (lab_folder, other_folder) = (FolderId::random(), FolderId::random());
+        let inside = session_in(Some(lab_folder));
+        let outside = session_in(Some(other_folder));
+        let loose = session_in(None);
+        let due = |scope: SessionScope, at: SessionRef| {
+            Lab::new(vec![scoped(TriggerKind::SessionConnected, scope)])
+                .plan(TriggerEvent::SessionConnected(at))
+                .len()
+        };
+
+        for at in [inside, outside, loose] {
+            assert_eq!(due(SessionScope::Any, at), 1);
+        }
+        let listed = SessionScope::Sessions(vec![inside.session, loose.session]);
+        assert_eq!(due(listed.clone(), inside), 1);
+        assert_eq!(due(listed.clone(), loose), 1);
+        assert_eq!(due(listed, outside), 0);
+
+        let folder = SessionScope::Folder(lab_folder);
+        assert_eq!(due(folder.clone(), inside), 1);
+        assert_eq!(due(folder.clone(), outside), 0);
+        assert_eq!(due(folder, loose), 0);
+    }
+
+    #[test]
+    fn a_run_for_a_session_waits_for_the_unlock_when_it_needs_the_vault() {
+        let mut lab = Lab::new(vec![spec(TriggerKind::SessionConnected)]);
+        lab.planner.set_needs_vault(|_| true);
+        lab.planner.set_vault(VaultState::Locked);
+        assert!(
+            lab.plan(TriggerEvent::SessionConnected(session_in(None)))
+                .is_empty()
+        );
+        assert!(
+            lab.plan(TriggerEvent::SessionConnected(session_in(None)))
+                .is_empty()
+        );
+        assert_eq!(
+            lab.plan(TriggerEvent::VaultUnlocked).len(),
+            1,
+            "held once for both"
+        );
     }
 
     #[test]

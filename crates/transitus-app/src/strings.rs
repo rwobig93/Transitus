@@ -6146,6 +6146,9 @@ pub const SCHEDULE_APP_START: &str = "On app start";
 pub const SCHEDULE_FIRST_UNLOCK: &str = "First unlock of the day";
 pub const SCHEDULE_EVERY_UNLOCK: &str = "Every unlock";
 pub const SCHEDULE_VAULT_LOCK: &str = "On vault lock";
+pub const SCHEDULE_SESSION_CONNECTED: &str = "When a session connects";
+pub const SCHEDULE_SESSION_DISCONNECTED: &str = "When a session disconnects";
+pub const SCHEDULE_SCOPE_ANY: &str = "Any session";
 pub const SCHEDULE_DAILY: &str = "Daily at";
 pub const SCHEDULE_TIME_HINT: &str = "HH:MM";
 pub const SCHEDULE_CATCH_UP: &str = "Also run when Transitus starts later that day";
@@ -6186,6 +6189,29 @@ pub fn schedule_error(error: transitus_core::model::TriggersError) -> &'static s
         TriggersError::BadInterval => SCHEDULE_ERR_INTERVAL_LOW,
         TriggersError::BadDelay => "A start delay is longer than 10 minutes",
         TriggersError::BadJitter => "A start jitter is longer than 60 minutes",
+        TriggersError::BadScope => "A session trigger names 1 to 64 sessions",
+    }
+}
+
+/// A session trigger's choice of sessions in the Schedule list: a saved folder path or session
+/// name.
+pub fn schedule_scope_folder(path: &str) -> String {
+    format!("Folder {path}")
+}
+
+pub fn schedule_scope_session(name: &str) -> String {
+    format!("Session {name}")
+}
+
+/// A saved choice the lists of folders and sessions do not hold: several sessions, or one that
+/// is gone.
+pub fn schedule_scope_other(scope: &transitus_core::model::SessionScope) -> String {
+    use transitus_core::model::SessionScope;
+    match scope {
+        SessionScope::Any => SCHEDULE_SCOPE_ANY.to_owned(),
+        SessionScope::Sessions(ids) if ids.len() == 1 => "1 other session".to_owned(),
+        SessionScope::Sessions(ids) => format!("{} sessions", ids.len()),
+        SessionScope::Folder(_) => "A folder that no longer exists".to_owned(),
     }
 }
 
@@ -6211,6 +6237,8 @@ pub fn trigger_phrase(kind: &transitus_core::model::TriggerKind) -> String {
         TriggerKind::OnVaultLock => "vault lock".to_owned(),
         TriggerKind::DailyAt { hour, minute } => format!("daily {hour:02}:{minute:02}"),
         TriggerKind::Every { minutes } => format!("every {minutes} min"),
+        TriggerKind::SessionConnected => "session connects".to_owned(),
+        TriggerKind::SessionDisconnected => "session disconnects".to_owned(),
     }
 }
 
@@ -6221,6 +6249,15 @@ pub fn trigger_spec_phrase(spec: &transitus_core::model::TriggerSpec) -> String 
     let mut phrase = trigger_phrase(&spec.kind);
     if matches!(spec.kind, TriggerKind::DailyAt { .. }) && !spec.days.is_all() {
         phrase = format!("{phrase} ({})", weekdays_text(spec.days));
+    }
+    if spec.kind.is_session() {
+        use transitus_core::model::SessionScope;
+        match &spec.scope {
+            SessionScope::Any => {}
+            SessionScope::Sessions(ids) if ids.len() == 1 => phrase.push_str(" (1 session)"),
+            SessionScope::Sessions(ids) => phrase.push_str(&format!(" ({} sessions)", ids.len())),
+            SessionScope::Folder(_) => phrase.push_str(" (one folder)"),
+        }
     }
     if spec.ac_power_only {
         phrase.push_str(", AC power only");

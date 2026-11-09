@@ -5,13 +5,17 @@
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
-use transitus_core::model::{ScriptSettings, ScriptTriggers, TriggerKind, TriggerSpec};
+use transitus_core::model::{
+    FolderId, ScriptSettings, ScriptTriggers, SessionId, SessionScope, TriggerKind, TriggerSpec,
+};
+use transitus_script::api;
 
 use super::parameters::{Rig, no_tab};
 use super::script_secrets::{identity, lock, unlock};
 use super::triggered_runs::{rig_with_vault, write_bound_login};
 use super::*;
 use crate::automation::triggers::planner::Now;
+use crate::automation::triggers::{LinkPhase, TabLink};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -206,4 +210,97 @@ async fn the_next_run_comes_from_the_schedule_and_a_pause_or_a_script_without_on
     assert_eq!(rig.automation.next_run(&daily, morning), None, "paused");
     rig.automation.set_triggers_paused(false);
     assert_eq!(rig.automation.next_run(&daily, morning), Some(expected));
+}
+
+impl Rig {
+    /// Shows the triggers the open tabs `links` at `at`, lets the launcher act and delivers
+    /// what it asks the app to read.
+    fn tabs_seen(&mut self, links: &[TabLink], folder: Option<FolderId>, at: Clock) {
+        self.automation.feed_session_links(links, |_| folder);
+        for later in [Duration::ZERO, Duration::from_secs(60)] {
+            let task = self
+                .automation
+                .pump_triggers_at(at.monotonic + later, &mut self.panels);
+            self.deliver(task);
+        }
+    }
+}
+
+fn tab_link(tab: u64, session: SessionId, phase: LinkPhase) -> TabLink {
+    TabLink {
+        tab: api::TabId(tab),
+        session,
+        phase,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_connect_runs_the_script_once_and_a_reconnect_does_not_run_it_again() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("hello.lua", "print('hello')");
+    let (session, other) = (SessionId::random(), SessionId::random());
+    let settings = ScriptSettings::in_config_dir(rig.h.dir.path());
+    settings
+        .set_triggers(
+            &identity("hello.lua"),
+            ScriptTriggers::new(vec![
+                TriggerSpec {
+                    scope: SessionScope::Sessions(vec![session]),
+                    ..TriggerSpec::new(TriggerKind::SessionConnected)
+                },
+                TriggerSpec::new(TriggerKind::SessionDisconnected),
+            ]),
+        )
+        .expect("triggers");
+    let start = Clock::start();
+
+    rig.tabs_seen(&[tab_link(1, session, LinkPhase::Connecting)], None, start);
+    assert!(rig.nothing_started(), "connecting is not connected");
+
+    rig.tabs_seen(
+        &[
+            tab_link(1, session, LinkPhase::Connected),
+            tab_link(2, other, LinkPhase::Connected),
+        ],
+        None,
+        start.after(MINUTE),
+    );
+    let (succeeded, lines) = rig.finished().await;
+    assert!(succeeded && lines == ["hello"], "{lines:?}");
+    assert_eq!(
+        rig.automation.take_seen_triggers(),
+        ["hello.lua session_connected"],
+        "the session in scope, not the other one"
+    );
+
+    for (minutes, phase) in [
+        (2, LinkPhase::Reconnecting),
+        (3, LinkPhase::Reconnecting),
+        (4, LinkPhase::Connected),
+    ] {
+        rig.tabs_seen(
+            &[
+                tab_link(1, session, phase),
+                tab_link(2, other, LinkPhase::Connected),
+            ],
+            None,
+            start.after(MINUTE * minutes),
+        );
+    }
+    assert!(
+        rig.automation.take_seen_triggers().is_empty(),
+        "a reconnect of the same connection fires nothing"
+    );
+    assert_eq!(rig.history(), ["hello.lua"]);
+
+    rig.tabs_seen(
+        &[tab_link(2, other, LinkPhase::Connected)],
+        None,
+        start.after(MINUTE * 5),
+    );
+    assert_eq!(
+        rig.automation.take_seen_triggers(),
+        ["hello.lua session_disconnected"],
+        "closing the tab ends the connection once"
+    );
 }

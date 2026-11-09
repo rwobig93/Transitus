@@ -116,6 +116,30 @@ mod trigger_summary {
             )
         );
     }
+
+    #[test]
+    fn session_triggers_name_their_event_and_how_far_they_are_limited() {
+        use transitus_core::model::{FolderId, SessionId, SessionScope};
+
+        let triggers = triggers(vec![
+            TriggerSpec::new(TriggerKind::SessionConnected),
+            TriggerSpec {
+                scope: SessionScope::Sessions(vec![SessionId::random(), SessionId::random()]),
+                ..TriggerSpec::new(TriggerKind::SessionDisconnected)
+            },
+            TriggerSpec {
+                scope: SessionScope::Folder(FolderId::random()),
+                ..TriggerSpec::new(TriggerKind::SessionConnected)
+            },
+        ]);
+        assert_eq!(
+            TriggerSummary::of(&triggers, None, None).as_deref(),
+            Some(
+                "Runs: session connects, session disconnects (2 sessions), session connects (one folder). Next automatic run: -"
+            )
+        );
+    }
+
     #[test]
     fn a_suppressed_summary_names_the_reason_and_the_policy_wins() {
         let one = triggers(vec![TriggerSpec::new(TriggerKind::OnVaultLock)]);

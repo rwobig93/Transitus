@@ -802,6 +802,20 @@ impl App {
         if ticked {
             self.automation.trigger_event(TriggerEvent::Tick);
         }
+        if !pointer_move {
+            let tree = self.panels.host::<SessionTree>(&SessionTree::panel_id());
+            self.automation.watch_sessions(
+                &mut self.sessions,
+                &mut self.rdp,
+                &mut self.windows,
+                |id| {
+                    tree.and_then(SessionTree::session_index)?
+                        .into_iter()
+                        .find(|info| info.id == id)?
+                        .folder
+                },
+            );
+        }
         // After every message, so a tick, an unlock and the end of a run each start what may.
         let triggered = self
             .automation
@@ -4300,9 +4314,18 @@ impl App {
         let Some(details) = self.scripts_panel().and_then(|panel| panel.details(&name)) else {
             return Task::none();
         };
-        let schedule = self
+        let mut schedule = self
             .automation
             .schedule_context(details.caps.identity.as_ref());
+        if let Some(tree) = self.panels.host::<SessionTree>(&SessionTree::panel_id()) {
+            schedule.scopes = script_windows::schedule::ScopeChoice::list(
+                &tree.folder_paths(),
+                tree.session_index()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|info| (info.id, info.name)),
+            );
+        }
         let window = PropertiesWindow::new(name.clone(), details)
             .with_schedule(schedule)
             .with_store(self.automation.settings_store())

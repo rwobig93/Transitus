@@ -72,7 +72,7 @@ use iced::Task;
 use tokio::sync::mpsc;
 use transitus_cli::ScriptExport;
 use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, ScriptHooks};
-use transitus_core::model::{ScriptIdentity, ScriptSettings, SessionId};
+use transitus_core::model::{FolderId, ScriptIdentity, ScriptSettings, SessionId};
 use transitus_core::profiles::PolicyBaseline;
 use transitus_core::settings::{EffectiveSettings, LockedFields, ResultWindowSetting};
 use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host, RunKey};
@@ -289,6 +289,8 @@ pub struct Automation {
     builtin_runs: Arc<AtomicBool>,
     /// What makes scripts run by themselves: the user's triggers and the runs that came due.
     triggers: TriggerHub,
+    /// The connection of each open tab as the triggers last saw it.
+    session_watch: triggers::SessionWatch,
     /// The administrator forbids scripts to run by themselves; read per due run.
     triggers_forbidden: Arc<AtomicBool>,
     /// The runs the triggers started, or are about to.
@@ -348,6 +350,7 @@ impl Default for Automation {
             builtin_enabled: true,
             builtin_runs,
             triggers: TriggerHub::default(),
+            session_watch: triggers::SessionWatch::default(),
             triggers_forbidden,
             trigger_runs: TriggerRuns::default(),
             refused_triggers: Vec::new(),
@@ -502,6 +505,7 @@ impl Automation {
             next: identity
                 .and_then(|identity| self.next_run(identity, now))
                 .map(SystemTime::from),
+            ..ScheduleContext::default()
         }
     }
 
@@ -598,6 +602,41 @@ impl Automation {
     /// Feeds `event` to the triggers. Dropped while the script engine is not available.
     pub fn trigger_event(&mut self, event: TriggerEvent) {
         self.triggers.event(event, TriggerNow::system());
+    }
+
+    /// Feeds the session triggers the connections and disconnections of the open tabs since the
+    /// last call. `folder_of` gives the folder a saved session is in; it is asked only for a
+    /// session that changed.
+    pub fn watch_sessions(
+        &mut self,
+        sessions: &mut Sessions,
+        rdp: &mut RdpSessions,
+        windows: &mut WindowModes,
+        folder_of: impl Fn(SessionId) -> Option<FolderId>,
+    ) {
+        let links = self.live(sessions, rdp, windows).session_links();
+        self.feed_session_links(&links, folder_of);
+    }
+
+    fn feed_session_links(
+        &mut self,
+        links: &[triggers::TabLink],
+        folder_of: impl Fn(SessionId) -> Option<FolderId>,
+    ) {
+        for change in self.session_watch.observe(links) {
+            let reference = |session| triggers::SessionRef {
+                session,
+                folder: folder_of(session),
+            };
+            self.trigger_event(match change {
+                triggers::SessionChange::Connected(session) => {
+                    TriggerEvent::SessionConnected(reference(session))
+                }
+                triggers::SessionChange::Disconnected(session) => {
+                    TriggerEvent::SessionDisconnected(reference(session))
+                }
+            });
+        }
     }
 
     /// Feeds `event` to the triggers as of `now`, for the app's tests that move the clock.

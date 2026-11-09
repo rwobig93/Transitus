@@ -84,7 +84,9 @@ pub use script_settings::{
     AskSetting, DefaultValue, LoadedSettings, ParamOverride, ScriptEntry, ScriptResultWindow,
     ScriptSettings, ScriptSettingsError, SettingsStamp,
 };
-pub use script_triggers::{ScriptTriggers, TriggerKind, TriggerKindId, TriggerSpec, TriggersError};
+pub use script_triggers::{
+    ScriptTriggers, SessionScope, TriggerKind, TriggerKindId, TriggerSpec, TriggersError,
+};
 pub use session::{
     ClipboardSharing, RdpChannelGate, RdpChannelOverrides, RdpChannelSettings, RdpDriveShare,
     RdpMonitorChoice, RdpMonitorChoiceError, RdpSmartCardShare,

@@ -580,6 +580,14 @@ impl SessionTree {
         }
     }
 
+    /// Every folder with its path (`A / B`), sorted by path; empty until the sessions have loaded.
+    pub fn folder_paths(&self) -> Vec<(FolderId, String)> {
+        if !self.is_loaded() {
+            return Vec::new();
+        }
+        self.model.move_request(Vec::new()).folders().to_vec()
+    }
+
     /// The color the session `id` is marked with.
     pub fn accent_of(&self, id: SessionId) -> Option<SessionAccent> {
         self.model.session(id)?.accent

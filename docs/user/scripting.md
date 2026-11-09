@@ -153,7 +153,7 @@ A `secret` parameter takes no default. Under **Vault secret** you can bind it to
 
 ### Run a script by itself
 
-The **Schedule** section at the end of **Properties** says when a script runs without you: at app start, on the first or every vault unlock, on vault lock, daily at a time or every few minutes. It is saved with the rest of your choices for the script, and only library and built-in scripts take it
+The **Schedule** section at the end of **Properties** says when a script runs without you: at app start, on the first or every vault unlock, on vault lock, when a saved session connects or disconnects, daily at a time or every few minutes. It is saved with the rest of your choices for the script, and only library and built-in scripts take it
 
 - A time or interval that cannot be used is explained under the rows and **Save** stays off until it is fixed
 - Under the rows the window shows when each trigger last ran and how it ended, and warns when a trigger cannot work: a required parameter without a default (set one under **Behaviors**), a script that reads the vault and so waits for the next unlock, automatic runs paused, built-in scripts not allowed to run

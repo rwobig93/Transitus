@@ -16,6 +16,10 @@
 //! minutes = 60
 //! jitter_secs = 120
 //! ac_power_only = true
+//!
+//! [[script.trigger]]
+//! kind = "session_connected"
+//! folder = "5b3f0c1e-7a0e-4a52-9d4b-0d2f7e9a1c11"
 //! ```
 //!
 //! The types are pure data. A trigger that cannot be read (an unknown `kind`, a bad time) is
@@ -27,6 +31,7 @@ use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::{FolderId, SessionId};
 use crate::settings::Weekdays;
 
 /// What starts a run.
@@ -44,9 +49,18 @@ pub enum TriggerKind {
     DailyAt { hour: u8, minute: u8 },
     /// Every `minutes` while the app runs.
     Every { minutes: u32 },
+    /// A saved session in the trigger's [`SessionScope`] has connected.
+    SessionConnected,
+    /// A saved session in the trigger's [`SessionScope`] has disconnected.
+    SessionDisconnected,
 }
 
 impl TriggerKind {
+    /// Whether the trigger reacts to a saved session, so its [`SessionScope`] matters.
+    pub fn is_session(&self) -> bool {
+        matches!(self, Self::SessionConnected | Self::SessionDisconnected)
+    }
+
     /// The stable key of the kind: the state file and history labels use it.
     pub fn id(&self) -> TriggerKindId {
         TriggerKindId(match self {
@@ -71,6 +85,8 @@ impl TriggerKind {
             Self::OnVaultLock => "on_vault_lock",
             Self::DailyAt { .. } => "daily_at",
             Self::Every { .. } => "every",
+            Self::SessionConnected => "session_connected",
+            Self::SessionDisconnected => "session_disconnected",
         }
     }
 }
@@ -88,12 +104,14 @@ impl TriggerKindId {
 
     /// Reads a stored key back; `None` for text that is not the key of any kind.
     pub fn parse(text: &str) -> Option<Self> {
-        const WORDS: [&str; 5] = [
+        const WORDS: [&str; 7] = [
             "app_start",
             "first_unlock_of_day",
             "every_unlock",
             "on_vault_lock",
             "every",
+            "session_connected",
+            "session_disconnected",
         ];
         let valid = WORDS.contains(&text)
             || text
@@ -109,8 +127,43 @@ impl fmt::Display for TriggerKindId {
     }
 }
 
+/// Which saved sessions a session trigger reacts to.
+///
+/// Ids are the session and folder ids of the store. A native export carries them as they are and
+/// an import keeps the ids of the sessions it adds, so a scope keeps working on a computer that
+/// imported the same sessions; an id that matches no session here matches nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SessionScope {
+    #[default]
+    Any,
+    /// These sessions (at most [`SessionScope::MAX_SESSIONS`]).
+    Sessions(Vec<SessionId>),
+    /// The sessions saved directly in this folder, not those in its subfolders.
+    Folder(FolderId),
+}
+
+impl SessionScope {
+    pub const MAX_SESSIONS: usize = 64;
+
+    /// Whether a session saved in `folder` is in scope.
+    pub fn matches(&self, session: SessionId, folder: Option<FolderId>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Sessions(ids) => ids.contains(&session),
+            Self::Folder(wanted) => folder == Some(*wanted),
+        }
+    }
+
+    fn within_limits(&self) -> bool {
+        match self {
+            Self::Sessions(ids) => (1..=Self::MAX_SESSIONS).contains(&ids.len()),
+            _ => true,
+        }
+    }
+}
+
 /// One trigger of a script.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TriggerSpec {
     pub kind: TriggerKind,
     pub enabled: bool,
@@ -125,6 +178,8 @@ pub struct TriggerSpec {
     pub jitter_secs: u32,
     /// The run is skipped while the computer runs on battery.
     pub ac_power_only: bool,
+    /// Only meaningful for the session kinds: which sessions count.
+    pub scope: SessionScope,
 }
 
 impl TriggerSpec {
@@ -141,6 +196,7 @@ impl TriggerSpec {
             days: Weekdays::ALL,
             jitter_secs: 0,
             ac_power_only: false,
+            scope: SessionScope::Any,
         }
     }
 
@@ -164,6 +220,9 @@ impl TriggerSpec {
             }
             TriggerKind::Every { minutes } if !ScriptTriggers::EVERY_MINUTES.contains(&minutes) => {
                 Err(TriggersError::BadInterval)
+            }
+            _ if self.kind.is_session() && !self.scope.within_limits() => {
+                Err(TriggersError::BadScope)
             }
             _ if self.after_secs > Self::MAX_AFTER_SECS => Err(TriggersError::BadDelay),
             _ if self.jitter_secs > Self::MAX_JITTER_SECS => Err(TriggersError::BadJitter),
@@ -193,6 +252,10 @@ struct RawSpec {
     jitter_secs: u32,
     #[serde(default, skip_serializing_if = "is_false")]
     ac_power_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sessions: Option<Vec<SessionId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<FolderId>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -229,6 +292,14 @@ impl From<&TriggerSpec> for RawSpec {
             days: (!spec.days.is_all()).then_some(spec.days),
             jitter_secs: spec.jitter_secs,
             ac_power_only: spec.ac_power_only,
+            sessions: match &spec.scope {
+                SessionScope::Sessions(ids) if spec.kind.is_session() => Some(ids.clone()),
+                _ => None,
+            },
+            folder: match &spec.scope {
+                SessionScope::Folder(folder) if spec.kind.is_session() => Some(*folder),
+                _ => None,
+            },
         }
     }
 }
@@ -251,7 +322,22 @@ impl TryFrom<RawSpec> for TriggerSpec {
             "every" => TriggerKind::Every {
                 minutes: raw.minutes.ok_or("`every` needs `minutes`")?,
             },
+            "session_connected" => TriggerKind::SessionConnected,
+            "session_disconnected" => TriggerKind::SessionDisconnected,
             other => return Err(format!("unknown trigger kind `{other}`")),
+        };
+        let scope = match (raw.sessions, raw.folder) {
+            _ if !kind.is_session() => SessionScope::Any,
+            (Some(_), Some(_)) => return Err("`sessions` and `folder` exclude each other".into()),
+            (Some(ids), None) => {
+                let scope = SessionScope::Sessions(ids);
+                if !scope.within_limits() {
+                    return Err("`sessions` needs 1 to 64 session ids".into());
+                }
+                scope
+            }
+            (None, Some(folder)) => SessionScope::Folder(folder),
+            (None, None) => SessionScope::Any,
         };
         Ok(Self {
             kind,
@@ -261,6 +347,7 @@ impl TryFrom<RawSpec> for TriggerSpec {
             days: raw.days.unwrap_or_default(),
             jitter_secs: raw.jitter_secs,
             ac_power_only: raw.ac_power_only,
+            scope,
         })
     }
 }
@@ -293,6 +380,8 @@ pub enum TriggersError {
     BadDelay,
     #[error("a start jitter is longer than 3600 seconds")]
     BadJitter,
+    #[error("a session trigger names 1 to 64 sessions")]
+    BadScope,
 }
 
 /// The triggers of one script.
@@ -534,7 +623,7 @@ mod tests {
         );
         let old: Holder =
             toml::from_str("[[trigger]]\nkind = \"daily_at\"\ntime = \"08:00\"\n").expect("old");
-        let read = old.trigger.specs()[0];
+        let read = old.trigger.specs()[0].clone();
         assert!(read.days.is_all() && read.jitter_secs == 0 && !read.ac_power_only);
     }
 
@@ -555,6 +644,99 @@ mod tests {
             ..spec(TriggerKind::EveryUnlock)
         };
         assert_eq!(check(vec![edge]), Ok(()));
+    }
+
+    #[test]
+    fn a_session_scope_matches_any_listed_sessions_or_the_direct_folder() {
+        let (a, b, folder, other) = (
+            SessionId::random(),
+            SessionId::random(),
+            FolderId::random(),
+            FolderId::random(),
+        );
+        assert!(SessionScope::Any.matches(a, None));
+        let listed = SessionScope::Sessions(vec![a]);
+        assert!(listed.matches(a, None) && !listed.matches(b, None));
+        let in_folder = SessionScope::Folder(folder);
+        assert!(in_folder.matches(a, Some(folder)));
+        assert!(!in_folder.matches(a, Some(other)) && !in_folder.matches(a, None));
+    }
+
+    #[test]
+    fn session_scopes_round_trip_and_stay_out_of_other_kinds_and_old_files() {
+        let (a, b, folder) = (SessionId::random(), SessionId::random(), FolderId::random());
+        let holder = Holder {
+            trigger: ScriptTriggers::new(vec![
+                TriggerSpec {
+                    scope: SessionScope::Sessions(vec![a, b]),
+                    ..spec(TriggerKind::SessionConnected)
+                },
+                TriggerSpec {
+                    scope: SessionScope::Folder(folder),
+                    ..spec(TriggerKind::SessionDisconnected)
+                },
+            ]),
+        };
+        let text = toml::to_string(&holder).expect("render");
+        assert!(text.contains("kind = \"session_connected\""), "{text}");
+        assert!(
+            text.contains(&format!("folder = \"{}\"", folder.0)),
+            "{text}"
+        );
+        assert_eq!(toml::from_str::<Holder>(&text).expect("parse"), holder);
+
+        let any = toml::to_string(&Holder {
+            trigger: ScriptTriggers::new(vec![spec(TriggerKind::SessionConnected)]),
+        })
+        .expect("render");
+        assert!(
+            !any.contains("sessions") && !any.contains("folder"),
+            "{any}"
+        );
+
+        let stray: Holder = toml::from_str(&format!(
+            "[[trigger]]\nkind = \"every_unlock\"\nfolder = \"{}\"\n",
+            folder.0
+        ))
+        .expect("parse");
+        assert_eq!(stray.trigger.specs()[0].scope, SessionScope::Any);
+    }
+
+    #[test]
+    fn a_bad_session_scope_is_dropped_on_load_and_refused_on_save() {
+        let id = SessionId::random();
+        let folder = FolderId::random();
+        for body in [
+            "sessions = []".to_owned(),
+            format!("sessions = [\"{}\"]\nfolder = \"{}\"", id.0, folder.0),
+        ] {
+            let holder: Holder = toml::from_str(&format!(
+                "[[trigger]]\nkind = \"session_connected\"\n{body}\n"
+            ))
+            .expect("parse");
+            assert!(holder.trigger.is_empty(), "{body}");
+        }
+        let none = TriggerSpec {
+            scope: SessionScope::Sessions(Vec::new()),
+            ..spec(TriggerKind::SessionConnected)
+        };
+        assert_eq!(check(vec![none]), Err(TriggersError::BadScope));
+        let many = TriggerSpec {
+            scope: SessionScope::Sessions(vec![id; SessionScope::MAX_SESSIONS + 1]),
+            ..spec(TriggerKind::SessionConnected)
+        };
+        assert_eq!(check(vec![many]), Err(TriggersError::BadScope));
+        assert_eq!(
+            check(vec![
+                spec(TriggerKind::SessionConnected),
+                spec(TriggerKind::SessionConnected)
+            ]),
+            Err(TriggersError::Duplicate)
+        );
+        assert_eq!(
+            TriggerKindId::parse("session_disconnected").map(|id| id.to_string()),
+            Some("session_disconnected".to_owned())
+        );
     }
 
     #[test]

@@ -44,6 +44,7 @@ use super::command::{CaptureStart, CommandRun, CommandTarget};
 use super::holds::TabHolds;
 use super::prompt::PromptId;
 use super::run_board::RunBoard;
+use super::triggers::{LinkPhase, TabLink};
 use crate::files::{self, FilesTab};
 use crate::panels::button_bar_panel::InvokeError;
 use crate::panels::button_gate::Reason;
@@ -210,8 +211,37 @@ impl HostCall {
 impl Live<'_> {
     /// Every open tab of every window, in window and tab order.
     pub fn tabs(&mut self) -> Vec<TabInfo> {
-        let open: Vec<(TabId, Option<SessionId>, String, TabKind)> = self
-            .windows
+        let open = self.open_tabs();
+        open.into_iter()
+            .map(|(tab, session, title, kind)| TabInfo {
+                id: api::TabId(tab.get()),
+                session,
+                title,
+                kind,
+                state: self.state(tab, kind),
+                local_shell: kind == TabKind::Terminal && self.is_local_shell(tab),
+            })
+            .collect()
+    }
+
+    /// The open tabs of saved sessions with their connection state, for the session triggers.
+    pub fn session_links(&mut self) -> Vec<TabLink> {
+        let open = self.open_tabs();
+        open.into_iter()
+            .filter_map(|(tab, session, _, kind)| {
+                Some(TabLink {
+                    tab: api::TabId(tab.get()),
+                    session: session?,
+                    phase: LinkPhase::of(&self.state(tab, kind)),
+                })
+            })
+            .collect()
+    }
+
+    /// Every tab that shows a session, with the saved session it was opened from, its title and
+    /// what it shows.
+    fn open_tabs(&self) -> Vec<(TabId, Option<SessionId>, String, TabKind)> {
+        self.windows
             .workspaces()
             .flat_map(|(_, workspace)| workspace.tabs())
             .filter_map(|tab| {
@@ -226,16 +256,6 @@ impl Live<'_> {
                     _ => None,
                 };
                 Some((tab.id(), session, tab.title().to_owned(), kind))
-            })
-            .collect();
-        open.into_iter()
-            .map(|(tab, session, title, kind)| TabInfo {
-                id: api::TabId(tab.get()),
-                session,
-                title,
-                kind,
-                state: self.state(tab, kind),
-                local_shell: kind == TabKind::Terminal && self.is_local_shell(tab),
             })
             .collect()
     }

@@ -2,7 +2,7 @@
 
 use transitus_core::model::{
     AskSetting, DefaultValue, ScriptEntry, ScriptIdentity, ScriptResultWindow, ScriptSecretName,
-    ScriptSettings, ScriptTriggers, TriggerKind, TriggerSpec,
+    ScriptSettings, ScriptTriggers, SessionScope, TriggerKind, TriggerSpec,
 };
 use transitus_core::settings::{Weekday, Weekdays};
 
@@ -350,6 +350,58 @@ fn weekdays_jitter_and_ac_power_survive_an_export() {
         r#"{{"scripts":[{{"id":"{LIBRARY}","triggers":[{{"kind":"daily_at","time":"08:00"}}]}}]}}"#
     ))
     .expect("an export from before the new choices");
-    let read = old.scripts[0].triggers.specs()[0];
+    let read = old.scripts[0].triggers.specs()[0].clone();
     assert!(read.days.is_all() && read.jitter_secs == 0 && !read.ac_power_only);
+}
+
+#[test]
+fn session_trigger_scopes_are_exported_with_the_ids_and_apply_on_import() {
+    use transitus_core::model::{FolderId, SessionId};
+
+    let (session, folder) = (SessionId::random(), FolderId::random());
+    let scoped = ScriptTriggers::new(vec![
+        TriggerSpec {
+            scope: SessionScope::Sessions(vec![session]),
+            ..TriggerSpec::new(TriggerKind::SessionConnected)
+        },
+        TriggerSpec {
+            scope: SessionScope::Folder(folder),
+            ..TriggerSpec::new(TriggerKind::SessionDisconnected)
+        },
+    ]);
+    let source = Install::new();
+    source.choose(LIBRARY, |entry| entry.triggers = scoped.clone());
+    let file = source.export_scripts(&ALL);
+
+    let mut target = Install::new();
+    target
+        .import_scripts(&file, &WITHOUT_GONE, true)
+        .expect("import");
+    assert_eq!(
+        target.entry(LIBRARY).triggers,
+        scoped,
+        "the ids travel as they are and the scopes come back whole"
+    );
+
+    let bundle = Exporter::new(&source.stores)
+        .with_script_settings(&ScriptConfigFolder::new(&source.config(), &ALL))
+        .bundle(&Selection::default())
+        .expect("bundle");
+    let json = serde_json::to_string(&bundle.entities).expect("json");
+    assert!(
+        json.contains(&session.0.to_string()) && json.contains(&folder.0.to_string()),
+        "{json}"
+    );
+
+    let none: PortableScripts = serde_json::from_str(&format!(
+        r#"{{"scripts":[{{"id":"{LIBRARY}","triggers":[{{"kind":"session_connected","sessions":[]}},{{"kind":"session_disconnected"}}]}}]}}"#
+    ))
+    .expect("a scope that cannot be read drops only its trigger");
+    let kept: Vec<_> = none.scripts[0]
+        .triggers
+        .specs()
+        .iter()
+        .map(|spec| spec.kind)
+        .collect();
+    assert_eq!(kept, [TriggerKind::SessionDisconnected]);
 }

@@ -253,6 +253,28 @@ Named vault values that scripts read, such as an API token: see [Script secrets]
 
 How Transitus names a script for a secret's allowed list: see [The script's identity](scripting-secrets.md#the-scripts-identity)
 
+## Linked credentials in scripts
+
+A [credential that links to a KeePass or Bitwarden source](vault.md#credential-sources) is used like any other: list its id under `vault` in the manifest and call `transitus.vault.resolve(id)` in a Lua or JavaScript script. The call reads the secret from the source at that moment, so it is never part of the script, its output or its log. Python scripts and the local API never get a credential, linked or not, see [Capabilities](scripting-capabilities.md)
+
+```lua
+-- transitus:capabilities
+-- vault = ["6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10"]
+local password = transitus.vault.resolve("6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10")
+```
+
+What happens when the source is locked depends on who runs the script:
+
+| Run | A locked source |
+| --- | --- |
+| Attended: from the window, a button or **Run** in the Scripts panel | **Unlock a credential source** opens and waits for you. **Skip** ends the call with `unavailable`. If the source is set to **Use a password stored in the vault**, it unlocks without asking |
+| Unattended: a scheduled or `--non-interactive` run, or the local API | Never asks. The source unlocks only from its vault password entry, and only while the administrator has not set `ForbidUnattendedExternalSources`. Otherwise the call fails with `unavailable` and `the credential source is locked` |
+| Headless `transitus-cli run-script` | The same as unattended, with the vault opened by [unattended unlock](vault.md#unattended-unlock). The call fails with `unavailable` when the source asks for its password, or when the policy forbids unattended unlocks |
+
+A source that the administrator blocks, or that is not set up on this computer, fails the call with a message saying so. `transitus.vault.find` and `transitus.vault.list` need nothing from the source: the names and user names of linked credentials are in the vault
+
+A headless run writes an `external-read` line for every linked credential it reads and an `external-source-unlock` line for every source it unlocks to `vault-audit.log`, with the source and the vault entry and never an item id or a value. See [Audit log](vault.md#audit-log). The window writes the same to its log
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
@@ -263,6 +285,7 @@ How Transitus names a script for a secret's allowed list: see [The script's iden
 | ``script secret `NAME` is not listed in this script's manifest`` | The manifest's `secrets` key does not name the secret | Add the name to `secrets`. See [Script secrets](scripting-secrets.md#script-secrets) |
 | ``script `SCRIPT` is not allowed to use script secret `NAME` `` | The secret's allowed scripts do not name this script, or the script was renamed or moved | Allow `SCRIPT` for the secret in the vault. See [The script's identity](scripting-secrets.md#the-scripts-identity) |
 | ``no script secret `NAME` `` | No script secret has the name, or it was renamed | Create it, or fix the name in the script |
+| `the credential source is locked` from `transitus.vault.resolve` | The credential links to a source that is locked, and the run cannot ask: it is unattended or headless, the source asks for its password, or the administrator forbids unattended unlocks | Set the source to **Use a password stored in the vault**, or run the script from the window. See [Linked credentials in scripts](#linked-credentials-in-scripts) |
 | `only a script run can read script secrets` | The caller is not a script Transitus or `transitus-cli` runs, for example a program using the per-install token | Run the code as a script |
 | `your administrator does not allow scripts to use script secrets` | The `ForbidScriptSecrets` policy is on | Ask your administrator, see the [policy reference](../admin/policy-reference.md) |
 | `tab_out_of_scope` error: `this run is bound to tab 3 and may not act on tab 7` | The script acts on a tab other than the one it was started from, or broadcasts to a target that is not its tab | Start it from the tab it should act on, or add `tabs:any` to its manifest. See [Tab binding](scripting-capabilities.md#tab-binding) |

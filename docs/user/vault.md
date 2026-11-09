@@ -24,7 +24,7 @@ SSH keys in `~/.ssh` and the SSH agent keep working as before, and are not part 
 
 Choose **Credentials** (the key icon) in the toolbar while the vault is unlocked, or **Manage credentials...** under the **Credential** list in the session dialog (which asks you to unlock the vault first when it is locked). The list shows each entry by its name, followed by its username in brackets when it has one, for example `prod bastion (deploy)`
 
-The manager opens in a window of its own, centered over the main window and opening at the size you last gave it; choosing it again brings that window forward. It has two tabs under the title: **Credentials**, described here, and [**Script secrets**](#script-secrets). New, Edit and Rename show their form in the same window, and the discard and delete questions appear over it. Switching tabs with a form that holds typed text asks first, like leaving the form. The window's close button closes the manager, asking first if a form holds typed text
+The manager opens in a window of its own, centered over the main window and opening at the size you last gave it; choosing it again brings that window forward. It has three tabs under the title: **Credentials**, described here, [**Script secrets**](#script-secrets) and [**Sources**](#credential-sources). New, Edit and Rename show their form in the same window, and the discard and delete questions appear over it. Switching tabs with a form that holds typed text asks first, like leaving the form. The window's close button closes the manager, asking first if a form holds typed text
 
 | Action | What it does |
 | --- | --- |
@@ -90,6 +90,74 @@ Each secret has its own list of allowed scripts, edited in its form. A script ou
 - A script's **Properties** window can also add that script to the list of a secret that one of its `secret` parameters is bound to, after asking, and adds nothing else (see [Bind a secret parameter to a script secret](scripting.md#bind-a-secret-parameter-to-a-script-secret))
 
 Scripts can use script secrets only when they are not forbidden: an administrator can turn script secrets off with the `ForbidScriptSecrets` policy ([policy reference](../admin/policy-reference.md)). The tab still works then and says `Scripts may not read script secrets on this computer`. A script secret is read in the window while the vault is unlocked; when it is locked the window asks you to unlock it, and a headless `transitus-cli` run needs [unattended unlock](#unattended-unlock). The manifest `secrets` key and the scopes are described in [Script secrets](scripting.md#script-secrets). Script secrets are not part of an export
+
+## Credential sources
+
+A credential source lets sessions, button bars and scripts use passwords that stay in a KeePass database or a Bitwarden account. Transitus keeps a link in the vault and reads the secret from the source each time it is used. Sources are read-only: Transitus never changes a database or an account
+
+Prerequisites: the vault is created and unlocked. For KeePass, a KDBX file (KDB, KDBX3 and KDBX4 open, up to 64 MiB) and its password or key file. For Bitwarden, the [Bitwarden CLI](https://bitwarden.com/help/cli/) (`bw`) installed and a Bitwarden account. The CLI release 2026.4.0 is refused: update it
+
+### Add a KeePass source
+
+1. In the credential manager, open the **Sources** tab and choose **New**
+2. Under **Kind**, choose **KeePass database**
+3. Give the source a **Name**, the full path of the `.kdbx` file under **Database** (or **Browse...**) and, if the database uses one, its **Key file**
+4. Under **Unlock**, choose **Ask me for the password**, or **Use a password stored in the vault** and pick that vault entry (see [How a source is unlocked](#how-a-source-is-unlocked))
+5. Choose **Save**. The source shows `Locked` in the list
+
+### Add a Bitwarden source
+
+1. In the **Sources** tab, choose **New** and under **Kind** choose **Bitwarden CLI**
+2. Give the source a **Name**. Under **bw program**, leave the field empty to use `bw` from your `PATH`, or choose the file. The tab shows which `bw` it found and its version. An administrator can pin the program, then it cannot be changed here
+3. Leave **bw data** on **Its own folder (recommended)**. `bw` then keeps this source's sign-in and unlocked state in a folder of its own inside the Transitus data folder, so locking the source never locks the `bw` sessions you use in your own terminals. **The bw default folder** shares the folder of your own `bw`, and locking the source then locks those sessions too; the form warns about it. **A folder I choose** uses a folder you name
+4. Choose **Unlock** as for KeePass, then **Save**
+5. Sign in once. The form shows a `bw login` command for the source's data folder once it knows the `bw` program. Choose **Copy command**, paste it in a terminal and sign in. The command sets the data folder for that one run, so it signs in the folder Transitus uses and not your own `bw`
+
+   ```bash
+   BITWARDENCLI_APPDATA_DIR='/home/me/.local/share/Transitus/credential-sources/6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10/bitwarden-cli' '/usr/bin/bw' login
+   ```
+
+   With **The bw default folder**, run `bw login` in your own terminal. Use `bw config server` first when you use a self-hosted server. Transitus signs in nothing itself: it only unlocks, reads and locks
+
+A source that shows `Unavailable: sign in with bw login first` has no sign-in in its data folder yet
+
+### How a source is unlocked
+
+| Unlock | What happens |
+| --- | --- |
+| **Ask me for the password** | When a connection needs a credential from a locked source, **Unlock a credential source** opens and asks for the master password (for KeePass, empty when the key file alone opens the database). **Skip** or **Enter credentials instead** leaves it locked, and the connection asks for its own login, used once. You can also choose **Unlock source** in the Sources tab |
+| **Use a password stored in the vault** | Transitus reads the password from the named Password entry of the vault when the source is used, so reconnects, button bars and [scripts](scripting.md#linked-credentials-in-scripts) can unlock it without you. The entry must be a stored password, not a linked credential |
+
+### Add a credential from a source
+
+1. In the **Credentials** tab, choose **Add from source...**
+2. Choose the **Source**. It has to be unlocked: choose **Unlock** in the dialog or **Unlock source** in the Sources tab first, or the dialog says `The source is locked. Unlock it, then search again`
+3. Type part of the item's title under **Search** and choose **Search**. The list shows up to 50 items with their user names
+4. Choose the item, then **Add**
+
+The new credential is listed with a badge, for example `prod db [KeePass]`, and every place that takes a credential accepts it: the session **Credential** list, protocol profiles, tags, button bars and scripts. Only Bitwarden items of the Login kind can be added; a KeePass entry without a password cannot be read. Its **Secret** field reads `Read from KeePass when used` and cannot be edited: change the secret in KeePass or Bitwarden. **Rename**, **Delete** and the user name and tags work like for any credential. **Delete** removes the link only, never the item in the source. Deleting a source asks first and says how many credentials link to it; they cannot be read until the source is added again
+
+### What a link stores
+
+A link keeps these in the vault, encrypted like any entry: the name (the item's title), the user name copied when you added it, tags, the id of the source and the id of the item in it. It never keeps the password or any other field of the item, and Transitus keeps no copy of a secret it read from a source. The user name is a copy: a later change of it in the source is not picked up. The source's own settings (paths, `bw` program, unlock mode) are in `credential-sources.toml` in the config folder, and hold no secret. A vault that holds a link is refused by older versions of Transitus
+
+### Locking and sources
+
+Sources lock exactly when the vault locks, by any of the ways in [Locking](#locking), and the vault's **Screen lock and sleep** setting decides for sources too. Locking drops what Transitus holds of a source: for KeePass the opened database and the key, for Bitwarden the session key, and `bw lock` runs for the source's data folder. Connections that are already open keep running. Unlocking the vault does not unlock sources; they unlock when a credential needs them
+
+While a KeePass source is unlocked, Transitus keeps its opened database in memory, because the file is encrypted as a whole. This is the same exposure as holding the password, which opens the file anyway. See the [security model](../dev/security-model.md#external-credential-sources) for what else is not protected
+
+If the file changes while the source is unlocked, for example KeePassXC saves it, Transitus reads it again
+
+### Import and export
+
+A [native export](import-export.md) carries a link as the item's name, user name, tags and ids, and the settings of the sources the links use (name, kind, file paths and the `bw` program), never a password or how a source is unlocked. An export never asks a source for a secret, so it also works while a source is locked. Such a file is a newer format that older versions refuse
+
+An import adds the sources it does not have yet and leaves a source with the same id as it is. Nothing is unlocked or contacted. Each added source is set to **Ask me for the password** and may show `Unavailable` until you point it at the database or `bw` on this computer under **Edit**, and, for Bitwarden, sign in. A source whose paths are not valid on this system is reported and left out, and its links stay and fail until you add the source again. Imports from PuTTY, SecureCRT, Remmina and OpenSSH config are not affected
+
+### Administrator policy
+
+An administrator can turn off KeePass sources, Bitwarden sources, pin the `bw` program and forbid unattended source unlocks. A credential that links to a source the policy blocks fails and shows `blocked by policy`. See the [policy reference](../admin/policy-reference.md)
 
 ## Unlocking
 
@@ -158,7 +226,7 @@ What the operating system reports:
 
 Reading a credential is not use: connections, reconnects, scripts, button bars and the automation API reading from the vault do not delay the inactivity lock, so automated fetches cannot keep an unattended vault unlocked
 
-Locking wipes the data key from memory. Connections that are already open keep running; the next one that needs a stored credential asks to unlock the vault again
+Locking wipes the data key from memory and locks every [credential source](#locking-and-sources). Connections that are already open keep running; the next one that needs a stored credential asks to unlock the vault again
 
 ## Unattended unlock
 
@@ -237,6 +305,13 @@ A headless run also adds a line for every [script secret](scripting.md#script-se
 2026-10-21T02:00:02Z script-secret-read vault=6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10 account="svc-transitus" script="netbox_sync.py" identity="network/netbox_sync.py" secret="nautobot" result=denied condition=not-in-manifest
 ```
 
+A headless run that reads a credential linked to an [external source](#credential-sources) adds an `external-read` line, and one that unlocks a source with its vault password entry adds an `external-source-unlock` line. Both name the source and the vault entry (for a read the link, for an unlock the password entry; `-` when nothing was read), and the result: `ok`, `failed` with a reason, or `forbidden-by-policy`. They never hold an item id, a password or any other value. A line that cannot be written fails the call: the value is dropped and the source is locked again
+
+```text
+2026-10-21T02:00:03Z external-source-unlock vault=6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10 account="svc-transitus" script="rotate.lua" source=0c9d5b1e-6e0a-4d7c-8b3a-5d2f1e9a7c44 entry=a3b2c1d0-1111-4222-8333-444455556666 result=ok
+2026-10-21T02:00:03Z external-read vault=6f1c2d1e-3b7a-4f0e-9c55-2b1d9e7a4c10 account="svc-transitus" script="rotate.lua" source=0c9d5b1e-6e0a-4d7c-8b3a-5d2f1e9a7c44 entry=9e8d7c6b-2222-4333-8444-555566667777 result=ok
+```
+
 ## Files
 
 The app's vault is the `vault` folder in the data folder (`data\vault` next to the program in portable mode). A vault is a folder with `vault.toml` (the vault id and one wrapped data key per slot, never the data key itself) and `entries/<id>.toml`, one encrypted entry per file with its own `.backups` folder. [Script secrets](scripting.md#script-secrets) are kept the same way in `script-secrets/<id>.toml`, apart from the credentials, with their name, value and allowed scripts encrypted. While at least one script secret exists, versions of Transitus from before script secrets existed refuse to open the vault, so they cannot change its keys without the script secrets. All changes are made under a lock shared by the window and the command line. While a rotation is unfinished, `vault.toml` also holds the new data key wrapped for every slot. Versions of Transitus from before rotation existed refuse to open a vault once a rotation has started, also after it finished. Entry files without a name read as before. Versions from before entry names existed refuse an entry file that has a name instead of reading it without the name, and fall back to the previous version of that entry if it has one, which they report as possibly outdated. Entry files without a username read as before, and versions from before entry usernames existed refuse an entry file that has a username in the same way
@@ -258,6 +333,11 @@ The app's vault is the `vault` folder in the data folder (`data\vault` next to t
 | Exit code 8, `this account holds no unattended key for this vault` | Unattended unlock was turned on by another account, or its key was removed from the keyring | Run `transitus-cli vault unattended disable`, then `enable`, as the account the job runs as |
 | Exit code 8, `the OS keyring of this account is not reachable` | A Windows task without a stored password, or no unlocked Secret Service for a Linux job | See [Where it works](#where-it-works) |
 | Exit code 8, `wrong master password` from `enable` or `disable` | The master password was mistyped | Run the command again; nothing was changed |
+| `The credential source is locked` or **Unlock a credential source** opens | A credential links to a source that is locked, and its unlock is **Ask me for the password** | Type the source's password, or choose **Unlock source** in the Sources tab first |
+| `Unavailable: sign in with bw login first` on a Bitwarden source | `bw` has no sign-in in the source's data folder | Copy the command from the source's form and run it in a terminal, see [Add a Bitwarden source](#add-a-bitwarden-source) |
+| `bw was not found. Install the Bitwarden CLI or choose its file` | `bw` is not on the `PATH` | Install it, or choose the file under **bw program** |
+| A credential reads `blocked by policy` | Your administrator turned off that kind of source | Ask your administrator, see the [policy reference](../admin/policy-reference.md) |
+| A headless run says the credential source is locked | The source asks for its password, or the administrator forbids unattended unlocks | Set the source to **Use a password stored in the vault**, see [Linked credentials in scripts](scripting.md#linked-credentials-in-scripts) |
 
 ## Next steps
 

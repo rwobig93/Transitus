@@ -22,10 +22,9 @@
 //!   `BeginTransaction` and `EndTransaction`.
 //! - `Control` and `GetAttrib` run on the card thread of their handle (inside a transaction
 //!   too), which is what PIN pad readers need: the server asks the reader for its features and
-//!   has the PIN entered on the reader. The control code is passed through unchanged, as
-//!   Windows' own redirection does; Windows and pcsc-lite number codes differently
-//!   (`SCARD_CTL_CODE`), so on pcsc-lite only codes the local driver recognises get through.
-//!   Attribute ids are the same on both; one `pcsc` cannot name is unsupported.
+//!   has the PIN entered on the reader. Only the feature request and the reader's own PIN
+//!   features get through, their codes translated between the Windows and pcsc-lite numbering
+//!   ([`control`]). Attribute ids are the same on both; one `pcsc` cannot name is unsupported.
 //! - Calls it decodes but this module does not implement (`SetAttrib`, `Reconnect`, `State`,
 //!   `LocateCards*`, reader groups) and `ScardCall::Unsupported` are answered with
 //!   `SCARD_E_UNSUPPORTED_FEATURE`. An IOCTL code it does not know fails to decode and gets no
@@ -52,6 +51,7 @@
 //! - Its cache calls are answered from a bounded in-memory cache ([`MAX_CACHE_ITEMS`] items of
 //!   at most [`MAX_CACHE_ITEM`] bytes, [`MAX_CACHE_BYTES`] in all, oldest dropped first) that
 //!   is cleared when the card leaves or is reset and with the session.
+//! - Reader control is limited to PIN entry on the reader ([`control`]).
 //! - Contexts and card handles are numbers of our own, checked on every call (a handle must
 //!   belong to the context it names); a direct connection (no card) is refused.
 //!
@@ -77,6 +77,7 @@
 //! `RdpConfig` then offers TLS only, without auto-logon and without sending a password, for
 //! that session alone; the caller shows the standing warning and applies the admin policy.
 
+mod control;
 mod decode;
 
 use std::collections::{HashMap, VecDeque};
@@ -85,6 +86,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use self::control::{ControlCodes, ReaderControl};
 pub(crate) use self::decode::lenient_call;
 use ironrdp_core::{EncodeResult, WriteCursor, cast_length, ensure_size};
 use ironrdp_pdu::utils::{CharacterSet, encoded_multistring_len, write_multistring_to_cursor};
@@ -559,6 +561,7 @@ pub(crate) struct SmartCardRedirect {
     cards: HashMap<u32, CardSlot>,
     cache: CardCache,
     next_id: u32,
+    codes: ControlCodes,
 }
 
 impl fmt::Debug for SmartCardRedirect {
@@ -572,6 +575,15 @@ impl fmt::Debug for SmartCardRedirect {
 
 impl SmartCardRedirect {
     pub(crate) fn new(share: &SmartCardShare, replies: Replies) -> Self {
+        Self::with_control_codes(share, replies, ControlCodes::local())
+    }
+
+    /// A redirect whose local PC/SC service numbers control codes as `codes` says.
+    pub(crate) fn with_control_codes(
+        share: &SmartCardShare,
+        replies: Replies,
+        codes: ControlCodes,
+    ) -> Self {
         Self {
             reader: Arc::from(share.reader.as_str()),
             host: share.host.clone(),
@@ -580,6 +592,7 @@ impl SmartCardRedirect {
             cards: HashMap::new(),
             cache: CardCache::default(),
             next_id: 1,
+            codes,
         }
     }
 
@@ -814,6 +827,7 @@ impl SmartCardRedirect {
             handle,
             replies: self.replies.clone(),
             cache: self.cache.clone(),
+            codes: self.codes,
         };
         let host = self.host.clone();
         let connect = connect.clone();
@@ -1107,6 +1121,7 @@ struct CardWorker {
     handle: u32,
     replies: Replies,
     cache: CardCache,
+    codes: ControlCodes,
 }
 
 impl CardWorker {
@@ -1153,10 +1168,13 @@ impl CardWorker {
             req,
             connect(ReturnCode::Success, self.handle, protocol),
         );
+        let mut control = ReaderControl::new(self.codes);
         while let Some(job) = queue.blocking_recv() {
             match job.op {
                 CardOp::Begin => {
-                    if let Some(disconnect) = self.transaction(card.as_mut(), job.req, &mut queue) {
+                    let transaction =
+                        self.transaction(card.as_mut(), job.req, &mut queue, &mut control);
+                    if let Some(disconnect) = transaction {
                         let (req, disposition) = disconnect;
                         let code = self.disconnect(card, disposition);
                         reply(&self.replies, req, Answer::Long(code));
@@ -1176,7 +1194,7 @@ impl CardWorker {
                     return;
                 }
                 op => {
-                    let answer = io(card.as_ref(), op);
+                    let answer = io(card.as_ref(), op, &mut control);
                     reply(&self.replies, job.req, answer);
                 }
             }
@@ -1196,6 +1214,7 @@ impl CardWorker {
         card: &mut dyn HostCard,
         begin: DeviceControlRequest<ScardIoCtlCode>,
         queue: &mut mpsc::Receiver<CardJob>,
+        control: &mut ReaderControl,
     ) -> Option<(DeviceControlRequest<ScardIoCtlCode>, CardDisposition)> {
         let mut begin = Some(begin);
         let mut end = None;
@@ -1226,7 +1245,7 @@ impl CardWorker {
                         disconnect = Some((job.req, disposition));
                         return CardDisposition::Leave;
                     }
-                    op => reply(replies, job.req, io(card, op)),
+                    op => reply(replies, job.req, io(card, op, control)),
                 }
             }
             CardDisposition::Leave
@@ -1257,7 +1276,7 @@ fn requested_protocols(call: &ConnectCall) -> Option<u32> {
 }
 
 /// A card call that needs no transaction bookkeeping.
-fn io(card: &dyn CardIo, op: CardOp) -> Answer {
+fn io(card: &dyn CardIo, op: CardOp, control: &mut ReaderControl) -> Answer {
     match op {
         CardOp::Transmit(call) => {
             if call.send_buffer.len() > MAX_COMMAND {
@@ -1289,21 +1308,7 @@ fn io(card: &dyn CardIo, op: CardOp) -> Answer {
                 atr: CardData(Vec::new()),
             },
         },
-        CardOp::Control(call) => {
-            if call.in_buffer.len() > MAX_CONTROL {
-                return Answer::Control(ReturnCode::InvalidParameter, CardData(Vec::new()));
-            }
-            let room = if call.out_buffer_is_null {
-                0
-            } else {
-                usize::try_from(call.out_buffer_size)
-                    .map_or(MAX_CONTROL, |len| len.min(MAX_CONTROL))
-            };
-            match card.control(call.control_code, &call.in_buffer, room) {
-                Ok(response) => Answer::Control(ReturnCode::Success, CardData(response)),
-                Err(code) => Answer::Control(return_code(code), CardData(Vec::new())),
-            }
-        }
+        CardOp::Control(call) => control.control(card, &call),
         CardOp::GetAttrib(call) => {
             let failed = |code| Answer::Attrib {
                 code,

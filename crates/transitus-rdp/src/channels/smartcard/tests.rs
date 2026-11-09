@@ -170,12 +170,18 @@ impl CardIo for FakeCard {
 
     fn control(&self, code: u32, input: &[u8], max_response: usize) -> ScardResult<Vec<u8>> {
         self.note(&format!("control {code:#x}"));
-        match code {
-            GET_FEATURE if FEATURES.len() <= max_response => Ok(FEATURES.to_vec()),
-            GET_FEATURE => Err(ScardCode(0x8010_0008)),
-            // Echoes its input, standing in for a verify-on-the-reader command.
-            ECHO => Ok(input.to_vec()),
-            _ => Err(ScardCode::UNSUPPORTED_FEATURE),
+        let features = match code {
+            GET_FEATURE => Some(FEATURES),
+            LITE_GET_FEATURE => Some(LITE_FEATURES),
+            _ => None,
+        };
+        match features {
+            Some(list) if list.len() <= max_response => Ok(list.to_vec()),
+            Some(_) => Err(ScardCode(0x8010_0008)),
+            // The reader carries out every code it knows, offered or not; an echo of the input
+            // stands in for a verify on the reader.
+            None if READER_CODES.contains(&code) => Ok(input.to_vec()),
+            None => Err(ScardCode::UNSUPPORTED_FEATURE),
         }
     }
 
@@ -188,12 +194,45 @@ impl CardIo for FakeCard {
     }
 }
 
-/// A PIN pad reader's feature query (CM_IOCTL_GET_FEATURE_REQUEST on Windows).
+/// A PIN pad reader's feature query (CM_IOCTL_GET_FEATURE_REQUEST), in the Windows and the
+/// pcsc-lite numbering.
 const GET_FEATURE: u32 = 0x0031_3520;
-const FEATURES: &[u8] = &[0x06, 0x04, 0x00, 0x31, 0x34, 0x24];
+const LITE_GET_FEATURE: u32 = 0x4200_0D48;
+/// FEATURE_VERIFY_PIN_DIRECT, FEATURE_GET_TLV_PROPERTIES and FEATURE_CCID_ESC_COMMAND as a
+/// Windows driver offers them.
+const VERIFY: u32 = 0x0031_3424;
+const PROPERTIES: u32 = 0x0031_3428;
+const ESCAPE: u32 = 0x0031_342C;
+#[rustfmt::skip]
+const FEATURES: &[u8] = &[
+    0x06, 4, 0x00, 0x31, 0x34, 0x24,
+    0x12, 4, 0x00, 0x31, 0x34, 0x28,
+    0x13, 4, 0x00, 0x31, 0x34, 0x2C,
+];
+/// The same reader under pcsc-lite: CCID driver codes (`SCARD_CTL_CODE(0x330000 + tag)`) and
+/// FEATURE_IFD_PIN_PROPERTIES at `SCARD_CTL_CODE(0xC00)`.
+const LITE_VERIFY: u32 = 0x4233_0006;
+const LITE_PIN_PROPERTIES: u32 = 0x4200_0C00;
+const LITE_ESCAPE: u32 = 0x4233_0013;
+#[rustfmt::skip]
+const LITE_FEATURES: &[u8] = &[
+    0x06, 4, 0x42, 0x33, 0x00, 0x06,
+    0x0A, 4, 0x42, 0x00, 0x0C, 0x00,
+    0x13, 4, 0x42, 0x33, 0x00, 0x13,
+];
+/// A code the reader carries out but does not offer (a vendor command).
+const VENDOR_COMMAND: u32 = 0x0031_3600;
+const READER_CODES: &[u32] = &[
+    VERIFY,
+    PROPERTIES,
+    ESCAPE,
+    VENDOR_COMMAND,
+    LITE_VERIFY,
+    LITE_PIN_PROPERTIES,
+    LITE_ESCAPE,
+];
 const VENDOR_NAME: u32 = 0x0001_0100;
 const VENDOR: &[u8] = b"PinPad Co";
-const ECHO: u32 = 0x0031_3600;
 
 impl HostCard for FakeCard {
     fn transaction(
@@ -222,12 +261,17 @@ struct Harness {
 }
 
 impl Harness {
+    /// A harness whose fake PC/SC service numbers control codes the Windows way.
     fn new() -> Self {
+        Self::with_codes(ControlCodes::Windows)
+    }
+
+    fn with_codes(codes: ControlCodes) -> Self {
         let host = Arc::new(FakeHost::default());
         let (tx, replies) = mpsc::unbounded_channel();
         let share = SmartCardShare::with_host(SELECTED, host.clone());
         Self {
-            redirect: SmartCardRedirect::new(&share, tx),
+            redirect: SmartCardRedirect::with_control_codes(&share, tx, codes),
             host,
             replies,
             early: HashMap::new(),
@@ -1101,22 +1145,130 @@ impl Harness {
     }
 }
 
+impl FakeHost {
+    /// How many control calls with `code` reached the reader.
+    fn controls(&self, code: u32) -> usize {
+        let entry = format!("control {code:#x}");
+        self.log().iter().filter(|seen| **seen == entry).count()
+    }
+}
+
+fn echoed(data: &[u8]) -> Answer {
+    Answer::Control(ReturnCode::Success, CardData(data.to_vec()))
+}
+
+fn refused() -> Answer {
+    Answer::Control(ReturnCode::UnsupportedFeature, CardData(Vec::new()))
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn reader_control_reaches_the_card_with_the_servers_code() {
+async fn the_feature_request_and_offered_pin_features_reach_the_reader() {
     let mut h = Harness::new();
     let card = h.connected().await;
+    // The reader's list less the CCID escape.
     assert_eq!(
         h.control(card, GET_FEATURE, &[], 1024).await,
-        Answer::Control(ReturnCode::Success, CardData(FEATURES.to_vec()))
+        echoed(&FEATURES[..12])
     );
     assert_eq!(
-        h.control(card, ECHO, b"verify", 1024).await,
-        Answer::Control(ReturnCode::Success, CardData(b"verify".to_vec()))
+        h.control(card, GET_FEATURE, &[], 1024).await,
+        echoed(&FEATURES[..12])
     );
-    assert!(
-        h.host.log().contains(&"control 0x313520".to_owned()),
-        "the code is passed through as the server chose it"
+    assert_eq!(
+        h.host.controls(GET_FEATURE),
+        1,
+        "the list is read once per handle"
     );
+    assert_eq!(
+        h.control(card, VERIFY, b"verify", 1024).await,
+        echoed(b"verify")
+    );
+    assert_eq!(h.host.controls(VERIFY), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codes_the_reader_does_not_offer_for_pin_entry_never_reach_it() {
+    let mut h = Harness::new();
+    let card = h.connected().await;
+    // Before and after the server has asked for the features.
+    assert_eq!(h.control(card, VENDOR_COMMAND, b"x", 64).await, refused());
+    h.control(card, GET_FEATURE, &[], 1024).await;
+    for code in [VENDOR_COMMAND, ESCAPE, LITE_VERIFY, 0] {
+        assert_eq!(h.control(card, code, b"x", 64).await, refused());
+    }
+    for code in [VENDOR_COMMAND, ESCAPE, LITE_VERIFY, 0] {
+        assert_eq!(h.host.controls(code), 0, "{code:#x} reached the reader");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_feature_learnt_on_an_earlier_handle_works_on_a_new_one() {
+    let mut h = Harness::new();
+    let first = h.connected().await;
+    h.control(first, GET_FEATURE, &[], 1024).await;
+    let second = h.connected().await;
+    assert_eq!(h.control(second, VERIFY, b"pin", 64).await, echoed(b"pin"));
+    assert_eq!(h.host.controls(GET_FEATURE), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pcsc_lite_codes_are_translated_both_ways() {
+    let mut h = Harness::with_codes(ControlCodes::PcscLite);
+    let card = h.connected().await;
+    // VERIFY_PIN_DIRECT has no Windows form and becomes SCARD_CTL_CODE(3406); the PIN
+    // properties at SCARD_CTL_CODE(0xC00) keep their function number.
+    let verify = 0x0031_3538;
+    let properties = 0x0031_3000;
+    #[rustfmt::skip]
+    let expected = [
+        0x06, 4, 0x00, 0x31, 0x35, 0x38,
+        0x0A, 4, 0x00, 0x31, 0x30, 0x00,
+    ];
+    assert_eq!(
+        h.control(card, GET_FEATURE, &[], 1024).await,
+        echoed(&expected)
+    );
+    assert_eq!(h.host.controls(LITE_GET_FEATURE), 1);
+    assert_eq!(h.host.controls(GET_FEATURE), 0);
+    assert_eq!(h.control(card, verify, b"pin", 64).await, echoed(b"pin"));
+    assert_eq!(h.control(card, properties, &[], 64).await, echoed(&[]));
+    assert_eq!(h.host.controls(LITE_VERIFY), 1);
+    assert_eq!(h.host.controls(LITE_PIN_PROPERTIES), 1);
+    // The reader's own codes, and the escape under the code it would get, are refused.
+    for code in [LITE_VERIFY, LITE_ESCAPE, 0x0031_356C] {
+        assert_eq!(h.control(card, code, b"x", 64).await, refused());
+    }
+    assert_eq!(h.host.controls(LITE_ESCAPE), 0);
+}
+
+#[test]
+fn feature_lists_are_filtered_and_translated() {
+    use super::control::{Feature, pin_features, server_tlv};
+
+    assert_eq!(ControlCodes::Windows.ctl_code(3400), GET_FEATURE);
+    assert_eq!(ControlCodes::PcscLite.ctl_code(3400), LITE_GET_FEATURE);
+    #[rustfmt::skip]
+    let tlv = [
+        0x06, 2, 0xAA, 0xBB,             // wrong length: skipped
+        0x07, 4, 0x42, 0x00, 0x00, 0x10, // MODIFY_PIN_DIRECT at SCARD_CTL_CODE(0x10)
+        0x07, 4, 0x42, 0x00, 0x00, 0x11, // the same tag again
+        0x0B, 4, 0x42, 0x00, 0x0D, 0x48, // ABORT under the feature request's own code
+        0x09, 4, 0x42, 0x33, 0x00, 0x09, // MCT_UNIVERSAL: not a PIN feature
+        0x12, 4, 0x42, 0x33,             // truncated
+    ];
+    let features = pin_features(ControlCodes::PcscLite, &tlv);
+    assert_eq!(
+        features,
+        [Feature {
+            tag: 0x07,
+            local: 0x4200_0010,
+            server: 0x0031_0040,
+        }]
+    );
+    // Back through a Windows host the list reads the same.
+    let seen = pin_features(ControlCodes::Windows, &server_tlv(&features));
+    assert_eq!(seen[0].server, features[0].server);
+    assert_eq!(seen[0].local, features[0].server);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1157,7 +1309,7 @@ async fn reader_control_needs_a_handle_of_this_session() {
     }
     let oversize = vec![0u8; MAX_CONTROL + 1];
     assert_eq!(
-        h.control((context, handle), ECHO, &oversize, 16)
+        h.control((context, handle), VERIFY, &oversize, 16)
             .await
             .code(),
         ReturnCode::InvalidParameter

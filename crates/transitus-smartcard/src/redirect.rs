@@ -179,8 +179,10 @@ pub trait CardIo {
     fn status(&self) -> ScardResult<CardStatusInfo>;
 
     /// `SCardControl`: sends `input` to the reader driver under `code`, the response at most
-    /// `max_response` bytes. The code is the one the caller gave, unchanged. Hosts without
-    /// reader control answer `SCARD_E_UNSUPPORTED_FEATURE`.
+    /// `max_response` bytes. `code` is in the local service's numbering (`SCARD_CTL_CODE`
+    /// differs between WinSCard and pcsc-lite) and goes to the driver unchanged; the caller
+    /// decides which codes are safe to send. Hosts without reader control answer
+    /// `SCARD_E_UNSUPPORTED_FEATURE`.
     fn control(&self, code: u32, input: &[u8], max_response: usize) -> ScardResult<Vec<u8>> {
         let _ = (code, input, max_response);
         Err(ScardCode::UNSUPPORTED_FEATURE)
@@ -353,8 +355,6 @@ fn control(
     input: &[u8],
     max_response: usize,
 ) -> ScardResult<Vec<u8>> {
-    // Windows and pcsc-lite number control codes differently (`SCARD_CTL_CODE`); like Windows'
-    // own redirection, the code the server chose goes to the local service as it is.
     let mut buffer = vec![0u8; max_response];
     let response = card.control(dword(code), input, &mut buffer)?;
     Ok(response.to_vec())

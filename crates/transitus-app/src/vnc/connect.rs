@@ -486,7 +486,7 @@ impl Recipe {
     fn stored_password(&self) -> Option<Zeroizing<Vec<u8>>> {
         let credential = self.target.credential?;
         let vault = self.vault.as_ref()?;
-        Stored::of(self.sources.read(vault, credential, Reader::Attended)).password
+        Stored::of(self.sources.read(vault, credential, Reader::Unattended)).password
     }
 
     /// Starts reading the stored password for a connect the tab starts: a local entry at once,
@@ -1087,6 +1087,50 @@ mod tests {
             follow: None,
         };
         (recipe, dir)
+    }
+
+    #[test]
+    fn a_reconnect_does_not_unlock_a_source_from_a_vault_entry_when_the_policy_forbids_it() {
+        use transitus_core::logging::Secret;
+        use transitus_core::model::{
+            SourceConfig, SourceKind as ConfigKind, SourceUnlock as ConfigUnlock,
+        };
+        use transitus_vault::{
+            CredentialSource, ExternalKind, ExternalLink, FakeSource, LinkEntry,
+        };
+
+        let (mut recipe, _dir) = recipe_with_credential(None);
+        let vault = recipe.vault.clone().expect("vault");
+        let fake = FakeSource::new("kdbx pass");
+        let item = fake.add_item("host", Some("dba"), "from the source");
+        let link = LinkEntry::new(ExternalLink {
+            source: fake.id(),
+            item,
+            expects: ExternalKind::Password,
+        });
+        let unlock = VaultEntry::new(EntryKind::Password(Secret::new("kdbx pass".to_owned())));
+        {
+            let mut vault = vault.lock().expect("vault");
+            vault.attach_source(fake.clone());
+            vault.put_link(&link).expect("link");
+            vault.put_entry(&unlock).expect("unlock entry");
+        }
+        recipe.target.credential = Some(link.id);
+        recipe.sources.set_rule_for_tests(
+            SourceConfig {
+                id: fake.id().0,
+                name: "Team KeePass".to_owned(),
+                kind: ConfigKind::KeePass {
+                    database: std::env::temp_dir().join("team.kdbx"),
+                    key_file: None,
+                },
+                unlock: ConfigUnlock::VaultEntry(unlock.id),
+            },
+            true,
+        );
+
+        assert!(recipe.stored_password().is_none());
+        assert!(!fake.is_unlocked());
     }
 
     #[test]

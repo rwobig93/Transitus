@@ -238,6 +238,29 @@ async fn an_unattended_read_does_not_unlock_from_a_vault_entry_when_the_policy_f
     assert_eq!(password_of(&attended), ITEM_PASSWORD);
 }
 
+#[tokio::test]
+async fn a_vault_lock_closes_the_source_dialog_and_refuses_the_waiting_readers() {
+    let mut rig = Rig::new();
+    let reading = read(&rig.provider(), rig.link);
+    let source = rig.requests.recv().await.expect("a source unlock request");
+    let _ = rig.lock.source_requested(source);
+    let _ = rig
+        .lock
+        .source_dialog_update(source_unlock::Message::Input(SOURCE_PASSWORD.to_owned()));
+    assert!(rig.lock.source_dialog.is_open());
+
+    rig.lock.lock();
+
+    assert!(!rig.lock.source_dialog.is_open());
+    assert!(!rig.lock.is_dialog_open());
+    let outcome = tokio::time::timeout(Duration::from_secs(5), reading)
+        .await
+        .expect("the reader returned")
+        .expect("task");
+    assert!(outcome.is_err(), "the read did not get the entry");
+    assert!(!rig.fake.is_unlocked());
+}
+
 #[test]
 fn a_link_is_refused_as_a_source_unlock_entry() {
     let rig = Rig::new();

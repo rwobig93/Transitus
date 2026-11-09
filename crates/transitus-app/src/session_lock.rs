@@ -1555,6 +1555,10 @@ impl SessionLock {
         };
         if self.state != VaultState::Unlocked {
             self.manager.discard();
+            if let Some(source) = self.source_dialog.abandon() {
+                // Readers waiting on the dialog return as refused instead of staying blocked.
+                self.sources.hub().answer(source, false);
+            }
         } else if was != VaultState::Unlocked {
             // An edit of the source configuration applies at the next unlock.
             self.reload_sources();

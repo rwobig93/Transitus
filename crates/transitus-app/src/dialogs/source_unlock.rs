@@ -255,6 +255,14 @@ impl SourceUnlockDialog {
         !open.busy && (open.asked.empty_allowed || !open.draft.is_empty())
     }
 
+    /// Closes the dialog whatever it does, wiping what was typed, and returns the source it
+    /// asked about. For a vault lock, which ends an attempt's use of the source too.
+    pub fn abandon(&mut self) -> Option<SourceId> {
+        let open = self.open.take()?;
+        drop(self.restore.restore::<Message>());
+        Some(open.asked.source)
+    }
+
     fn close(&mut self) -> (Task<Message>, Option<Request>) {
         let Some(open) = self.open.take() else {
             return (Task::none(), None);

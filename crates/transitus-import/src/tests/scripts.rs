@@ -277,7 +277,7 @@ fn triggers_that_do_not_read_are_dropped_and_ones_over_the_limit_are_left_out() 
     let scripts = read(format!("{ok},{bad}"));
     assert_eq!(scripts.scripts[0].triggers.specs().len(), 1);
 
-    let many = vec![r#"{"kind":"every","minutes":10}"#; ScriptTriggers::MAX + 1].join(",");
+    let many = [r#"{"kind":"every","minutes":10}"#; ScriptTriggers::MAX + 1].join(",");
     let scripts = read(many);
     let target = Install::new();
     target.choose(LIBRARY, |entry| entry.triggers = triggers());

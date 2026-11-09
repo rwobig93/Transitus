@@ -1218,7 +1218,7 @@ mod tests {
         );
         let mut placed = Placed::default();
         probe.operate(&mut placed);
-        let bounds = ids.iter().map(|id| bounds_of(&placed, *id)).collect();
+        let bounds = ids.iter().map(|id| bounds_of(&placed, id)).collect();
         (probe.pixels(theme), bounds, placed)
     }
 

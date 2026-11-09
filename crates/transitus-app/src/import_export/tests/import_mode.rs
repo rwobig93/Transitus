@@ -77,9 +77,12 @@ impl Wizard {
                 Some(Effect::Prepare(generation, loaded)) => {
                     Import::Prepared(generation, handoff(self.service.prepare(loaded)))
                 }
-                Some(Effect::Apply(job)) => {
-                    Import::Applied(self.service.apply(job).map_err(|e| e.to_string()))
-                }
+                Some(Effect::Apply(job)) => Import::Applied(
+                    self.service
+                        .apply(job)
+                        .map(Box::new)
+                        .map_err(|e| e.to_string()),
+                ),
                 other => return other,
             };
             effect = self.wizard.update(answer);

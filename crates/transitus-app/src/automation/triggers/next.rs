@@ -343,7 +343,7 @@ mod cron_next_run {
         assert_eq!(found, at(3, 29, 12, 0));
         assert_eq!(found.offset(), &Shift(SUMMER));
         assert_eq!(
-            found.signed_duration_since(before.clone()).num_minutes(),
+            found.signed_duration_since(before).num_minutes(),
             23 * 60 + 30 - 60,
             "the day is an hour shorter"
         );

@@ -66,6 +66,7 @@ impl TriggerGate {
     }
 
     /// The gate reading `power` instead of the operating system's power source.
+    #[cfg(test)]
     pub fn with_power(mut self, power: Arc<dyn PowerSource>) -> Self {
         self.power = power;
         self

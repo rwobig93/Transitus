@@ -40,7 +40,9 @@ pub use exit::{EXIT_LIMIT, ExitProgress, ExitWait};
 pub use failures::{FAILURES_PILL, TriggerFailures, TriggeredFailure};
 pub use gate::{Admission, ScriptPresence, TriggerGate, TriggerScripts};
 pub use launch::{BoundTrigger, TriggerLaunch, TriggerRuns, VaultNeeds};
-pub use network::{NetworkChanges, NetworkWatcher};
+pub use network::NetworkChanges;
+#[cfg(test)]
+pub use network::NetworkWatcher;
 pub use next::NextRun;
 pub use planner::{DueRun, Now, SessionRef, TriggerEvent, TriggerHistory, TriggerPlanner};
 pub use queue::TriggerQueue;

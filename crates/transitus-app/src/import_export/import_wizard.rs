@@ -287,7 +287,7 @@ pub enum Message {
     WithoutCredentials,
     Import,
     /// The import ended.
-    Applied(Result<ImportOutcome, String>),
+    Applied(Result<Box<ImportOutcome>, String>),
     /// Back to the source.
     Back,
     /// The Close button; the window handles it.
@@ -392,7 +392,10 @@ impl Effect {
                 .service
                 .prepare_task(loaded)
                 .map(move |result| Message::Prepared(generation, result)),
-            Some(Self::Apply(job)) => env.service.apply_task(job).map(Message::Applied),
+            Some(Self::Apply(job)) => env
+                .service
+                .apply_task(job)
+                .map(|result| Message::Applied(result.map(Box::new))),
             Some(Self::Focus(id)) => iced::widget::operation::focus(Id::new(id)),
             Some(Self::Applied { settings, profiles }) => {
                 let focus = iced::widget::operation::focus(Id::new(CLOSE_ID));
@@ -595,7 +598,7 @@ pub(super) enum Step {
     Preview(Box<Review>),
     /// The import is being written; the window asks before it closes.
     Applying(Cancel),
-    Done(ImportOutcome),
+    Done(Box<ImportOutcome>),
     Failed(String),
 }
 

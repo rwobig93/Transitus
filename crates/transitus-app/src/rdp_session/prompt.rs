@@ -35,6 +35,7 @@ use zeroize::Zeroizing;
 use super::RdpTarget;
 use super::gateway::GatewayAccount;
 use super::monitor_picker::{self, MonitorPicker};
+use super::vault_read::VaultPasswords;
 use super::webauthn::{AllowAsk, PinAsk, TouchAsk, timeout_seconds};
 use crate::dialogs::ModalKeys;
 use crate::dialogs::home::DialogOwner;
@@ -82,6 +83,18 @@ pub struct AccountRequest {
     /// The RD Gateway account to ask for as well; `None` when the gateway needs none typed (or
     /// there is no gateway).
     pub gateway: Option<GatewayAsk>,
+    /// The vault credentials read when the connect started, which the connect signs in with
+    /// unless the dialog asked for them.
+    pub passwords: VaultPasswords,
+}
+
+impl AccountRequest {
+    /// The line the dialog adds about the stored credentials: a source the policy blocks.
+    pub fn credential_note(&self) -> Option<&'static str> {
+        self.passwords
+            .blocked()
+            .then_some(strings::CREDENTIAL_SOURCE_BLOCKED)
+    }
 }
 
 /// The RD Gateway part of the account dialog.
@@ -726,6 +739,9 @@ fn account_view<'a>(
     } else {
         content = content.push(text(strings::RDP_PASSWORD_FROM_VAULT).size(13));
     }
+    if let Some(note) = request.credential_note() {
+        content = content.push(text(note).size(13));
+    }
     if let (Some(ask), Some(draft)) = (&request.gateway, gateway) {
         content = content
             .push(text(strings::rdp_gateway_account_intro(&ask.endpoint)).size(13))
@@ -891,6 +907,7 @@ mod tests {
                 needs_password: true,
                 card_sign_in: false,
                 gateway: None,
+                passwords: VaultPasswords::default(),
             },
             String::new(),
             MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
@@ -923,6 +940,7 @@ mod tests {
                     endpoint: "gw.example.com:443".into(),
                     username: String::new(),
                 }),
+                passwords: VaultPasswords::default(),
             },
             r"CORP\alice".into(),
             MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
@@ -1009,6 +1027,7 @@ mod tests {
                 needs_password: true,
                 card_sign_in: false,
                 gateway: None,
+                passwords: VaultPasswords::default(),
             },
             String::new(),
             MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
@@ -1032,6 +1051,7 @@ mod tests {
                 needs_password: false,
                 card_sign_in: true,
                 gateway: None,
+                passwords: VaultPasswords::default(),
             },
             String::new(),
             MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
@@ -1070,6 +1090,7 @@ mod tests {
                 needs_password: false,
                 card_sign_in: false,
                 gateway: None,
+                passwords: VaultPasswords::default(),
             },
             "alice".into(),
             MonitorPicker::new(
@@ -1380,6 +1401,7 @@ mod tests {
                 needs_password,
                 card_sign_in: false,
                 gateway: None,
+                passwords: VaultPasswords::default(),
             },
             "alice".into(),
             MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),
@@ -1436,6 +1458,7 @@ mod tests {
                 needs_password: true,
                 card_sign_in: false,
                 gateway: None,
+                passwords: VaultPasswords::default(),
             },
             String::new(),
             MonitorPicker::new(Vec::new(), &RdpMonitorChoice::default()),

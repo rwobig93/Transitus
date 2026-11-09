@@ -78,7 +78,7 @@ use transitus_rfb::session::{LinkState, ReconnectPolicy, SessionEvent};
 use transitus_ssh::jump::ChainConnector;
 use transitus_vault::Vault;
 
-use self::connect::{Follow, Recipe, VncTarget};
+use self::connect::{Follow, Recipe, Stored, VncTarget};
 use self::multimonitor::{Request, Resync, SplitPlan, SplitSource, VncSplits, fit_to_monitors};
 use self::pins::FilePinStore;
 use self::prompt::{IdentityAsk, Outcome, PromptQueue};
@@ -199,6 +199,13 @@ pub enum Message {
         generation: u64,
         recipe: Arc<Recipe>,
         rule: Box<TitleRule>,
+    },
+    /// The stored password of `tab`'s connection number `generation` was fetched from its
+    /// credential source off the UI thread; the connection starts with it.
+    StoredRead {
+        tab: TabId,
+        generation: u64,
+        stored: Arc<Stored>,
     },
     /// The dialog on screen ([`prompt`]) was answered or typed into.
     Prompt(prompt::Message),
@@ -983,7 +990,7 @@ impl VncSessions {
         let (host, port) = vnc.host_port();
         let title = strings::vnc_password_title(&crate::session::spec::endpoint(host, port));
         self.prompts
-            .ask_password(tab, generation, title, vnc.summary());
+            .ask_password(tab, generation, title, vnc.password_summary());
         focus_prompt()
     }
 
@@ -1036,7 +1043,8 @@ impl VncSessions {
             Message::Reconnect { .. } => return Task::none(),
             Message::Session { tab, .. }
             | Message::ClipboardReceived { tab, .. }
-            | Message::Retargeted { tab, .. } => tab,
+            | Message::Retargeted { tab, .. }
+            | Message::StoredRead { tab, .. } => tab,
         };
         // A closed tab's events are dropped.
         let Some((display, vnc)) = windows.display_tab_mut::<VncTab>(tab) else {
@@ -1112,6 +1120,12 @@ impl VncSessions {
                     vnc.use_recipe(recipe, display);
                     windows.set_tab_title_rule(tab, *rule);
                 }
+                Task::none()
+            }
+            Message::StoredRead {
+                generation, stored, ..
+            } => {
+                vnc.stored_read(generation, &stored);
                 Task::none()
             }
             Message::Prompt(_)

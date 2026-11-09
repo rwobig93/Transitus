@@ -362,3 +362,43 @@ fn an_rdp_connect_whose_credential_links_to_a_locked_source_waits_for_its_dialog
             .is_none()
     );
 }
+
+#[test]
+fn an_rdp_connect_whose_gateway_credential_links_to_a_locked_source_waits_for_its_dialog() {
+    use transitus_core::model::{GatewayCredential, RdpGateway, RdpGatewayChoice};
+
+    let mut rig = Rig::new();
+    let own = rig.put_password("server password");
+    let mut rdp = rdp_session(Some(own));
+    let ProtocolConfig::Rdp(config) = &mut rdp.protocol else {
+        unreachable!("an RDP session");
+    };
+    config.gateway = Some(RdpGatewayChoice::Via(RdpGateway {
+        host: "gw.example".into(),
+        port: None,
+        credential: GatewayCredential::Use(rig.link),
+        usage: Default::default(),
+        transport: Default::default(),
+    }));
+    save(rig.data_dir(), &rdp);
+    let deferred = Deferred::Connect(rdp.id);
+    let data_dir = rig.data_dir().to_owned();
+
+    assert!(
+        rig.lock
+            .defer_sources(Some(&data_dir), [rdp.id], deferred)
+            .is_some(),
+        "the gateway's source is asked for before the connect"
+    );
+    assert_eq!(rig.lock.source_dialog.source(), Some(rig.fake.id()));
+    let (_, resumed) = rig.lock.source_dialog_update(source_unlock::Message::Skip);
+    assert_eq!(resumed, vec![deferred]);
+
+    // Unlocked, the gateway's link holds nothing back.
+    rig.unlock_source();
+    assert!(
+        rig.lock
+            .defer_sources(Some(&data_dir), [rdp.id], Deferred::Connect(rdp.id))
+            .is_none()
+    );
+}

@@ -47,7 +47,9 @@
 //! dialog as connections use) and then resumes each plan at the chunk that needed it, so the
 //! text before it is not sent twice. One request covers every target of a click; a plan that
 //! was already asked about fails with the notice instead of asking again. The automation
-//! [`ButtonBarPanel::invoke`] never asks.
+//! [`ButtonBarPanel::invoke`] never asks. A credential that links to an external source is read
+//! from it off the UI thread before the chunk that uses it is written ([`Message::Fetched`]);
+//! a source the policy blocks fails the send with the policy's notice.
 //!
 //! # Edits from other processes
 //!
@@ -65,6 +67,7 @@
 //! closes, and the watcher would catch up within its poll anyway. Bars also arrive through
 //! Import (an exported bar copied to the clipboard) and leave through Export.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::iter;
 use std::path::Path;
@@ -84,13 +87,15 @@ use transitus_core::logging::Secret;
 use transitus_core::model::{
     BroadcastGroup, BroadcastGroupId, ButtonBar, ButtonBarId, CredentialRef, SessionId,
 };
-use transitus_core::storage::{LoadError, SingletonStore, StoreChange, StoreWatcher, TypedStore};
+use transitus_core::storage::{
+    LoadError, Loaded, SingletonStore, StoreChange, StoreWatcher, TypedStore,
+};
 use transitus_core::variables::{
     DateTime, PromptAnswers, PromptSpec, ResolveError, SecretError, SecretSource, SessionContext,
-    VariableResolver,
+    Variable, VariableResolver,
 };
 use transitus_script::api::ButtonAnswers;
-use transitus_vault::{EntryKind, SourceError, SourceId, VaultError};
+use transitus_vault::{EntryKind, Opened, SourceError, SourceId, VaultEntry, VaultError};
 use zeroize::Zeroizing;
 
 use super::button_gate::{ButtonGate, FocusKind, GroupReach, NoTextTab, Reason};
@@ -103,7 +108,7 @@ use crate::modal_gate::ModalGate;
 use crate::session::Sessions;
 use crate::session::spec::SessionKey;
 use crate::session::status_bar::ClippedLine;
-use crate::session_lock::{ExternalSources, Reader, UnlockHub, VaultSlot};
+use crate::session_lock::{ExternalSources, Reader, UnlockHub, VaultSlot, is_source_blocked};
 use crate::strings;
 use crate::style;
 use crate::vnc::input::Refusal;
@@ -175,14 +180,22 @@ impl VaultSecrets {
 }
 
 impl SecretSource for VaultSecrets {
+    /// A local entry's password. A link's is fetched off the UI thread before the chunk that
+    /// uses it is written ([`LinkReader`]); one that was not reads as unavailable.
     fn password(&self, credential: CredentialRef) -> Result<Secret<String>, SecretError> {
         let vault = self.vault.get().ok_or(SecretError::Unavailable)?;
-        let entry = self
+        let opened = self
             .vault
             .sources()
-            .read(&vault, credential, Reader::Attended)
-            .map_err(|err| self.read_error(&err))?
-            .into_value();
+            .open(&vault, credential)
+            .map_err(|err| self.read_error(&err))?;
+        let entry = match opened {
+            Opened::Local(loaded) => loaded.into_value(),
+            Opened::External(_) => {
+                tracing::warn!("a button's linked credential was not fetched before the write");
+                return Err(SecretError::Unavailable);
+            }
+        };
         match &entry.kind {
             EntryKind::Password(password) => Ok(Secret::new(password.expose_secret().clone())),
             EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => Err(SecretError::NoPassword),
@@ -206,6 +219,157 @@ impl SecretSource for VaultSecrets {
             .list_entries()
             .ok()
             .map(|entries| entries.contains(&credential))
+    }
+}
+
+/// What fetching one linked credential gave the chunk that uses it.
+enum LinkRead {
+    Password(Secret<String>),
+    Failed(SecretError),
+    /// The link's source is locked: the panel's unlock ask offers to unlock it.
+    Locked(SourceId),
+    /// The administrator policy blocks the link's source.
+    Blocked,
+}
+
+impl LinkRead {
+    fn of(read: transitus_vault::Result<Loaded<VaultEntry>>) -> Self {
+        match read {
+            Ok(loaded) => match loaded.into_value().kind {
+                EntryKind::Password(password) => Self::Password(password),
+                EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => {
+                    Self::Failed(SecretError::NoPassword)
+                }
+            },
+            Err(VaultError::Source {
+                source,
+                error: SourceError::Locked,
+            }) => Self::Locked(source),
+            Err(err) if is_source_blocked(&err) => Self::Blocked,
+            Err(VaultError::Locked) => Self::Failed(SecretError::Locked),
+            Err(VaultError::EntryNotFound(_)) => Self::Failed(SecretError::NotFound),
+            Err(err) => {
+                tracing::warn!(error = %err, "a button's credential could not be read");
+                Self::Failed(SecretError::Unavailable)
+            }
+        }
+    }
+}
+
+/// The linked credentials one chunk of a plan reads the password of, fetched off the UI thread
+/// before the chunk is written, or found blocked. The passwords are wiped when it drops.
+struct ChunkLinks {
+    /// The chunk of the plan they were read for.
+    chunk: usize,
+    reads: Vec<(CredentialRef, LinkRead)>,
+}
+
+impl ChunkLinks {
+    fn get(&self, credential: CredentialRef) -> Option<&LinkRead> {
+        self.reads
+            .iter()
+            .find(|(id, _)| *id == credential)
+            .map(|(_, read)| read)
+    }
+}
+
+/// What a chunk's linked credentials need before it is written.
+enum LinkOpening {
+    /// Nothing to fetch; `Some` when a link's source is blocked.
+    Ready(Option<ChunkLinks>),
+    /// Their sources are read off the UI thread first.
+    Fetch(BoxFuture<'static, ChunkLinks>),
+}
+
+/// Opens the vault credentials a chunk reads the password of, so the links among them are read
+/// from their sources off the UI thread (a source may take seconds) before the chunk is
+/// written. Local entries are left to [`VaultSecrets`].
+struct LinkReader {
+    vault: VaultSlot,
+    /// Shared with [`VaultSecrets`] and [`BarUnlock`].
+    locked: LockedSource,
+}
+
+impl LinkReader {
+    fn open(&self, chunk: usize, segments: &[Segment], reader: Reader) -> LinkOpening {
+        let Some(vault) = self.vault.get() else {
+            return LinkOpening::Ready(None);
+        };
+        let sources = self.vault.sources();
+        let mut pending = Vec::new();
+        let mut blocked = Vec::new();
+        let mut seen = HashSet::new();
+        for segment in segments {
+            let Segment::Variable(Variable::Vault(id)) = segment else {
+                continue;
+            };
+            if !seen.insert(*id) {
+                continue;
+            }
+            match sources.open(&vault, *id) {
+                Ok(Opened::External(fetch)) => pending.push((*id, fetch)),
+                Err(err) if is_source_blocked(&err) => blocked.push((*id, LinkRead::Blocked)),
+                Ok(Opened::Local(_)) | Err(_) => {}
+            }
+        }
+        // A blocked link fails the chunk whatever the others give.
+        if !blocked.is_empty() {
+            return LinkOpening::Ready(Some(ChunkLinks {
+                chunk,
+                reads: blocked,
+            }));
+        }
+        if pending.is_empty() {
+            return LinkOpening::Ready(None);
+        }
+        let sources = sources.clone();
+        LinkOpening::Fetch(Box::pin(async move {
+            let mut reads = Vec::with_capacity(pending.len());
+            for (id, fetch) in pending {
+                let read = sources
+                    .fetch_off_thread(Arc::clone(&vault), fetch, reader)
+                    .await;
+                reads.push((id, LinkRead::of(read)));
+            }
+            ChunkLinks { chunk, reads }
+        }))
+    }
+}
+
+/// The secrets one chunk resolves with: the links read for it, then the vault.
+struct ChunkSecrets<'a> {
+    vault: &'a dyn SecretSource,
+    links: Option<&'a ChunkLinks>,
+    locked: Option<&'a LockedSource>,
+    /// Set when a password was refused because its source is blocked.
+    blocked: Cell<bool>,
+}
+
+impl SecretSource for ChunkSecrets<'_> {
+    fn password(&self, credential: CredentialRef) -> Result<Secret<String>, SecretError> {
+        match self.links.and_then(|links| links.get(credential)) {
+            None => self.vault.password(credential),
+            Some(LinkRead::Password(password)) => Ok(Secret::new(password.expose_secret().clone())),
+            Some(LinkRead::Failed(err)) => Err(*err),
+            Some(LinkRead::Locked(source)) => {
+                if let Some(locked) = self.locked {
+                    *locked.lock().unwrap_or_else(PoisonError::into_inner) = Some(*source);
+                }
+                Err(SecretError::Locked)
+            }
+            Some(LinkRead::Blocked) => {
+                self.blocked.set(true);
+                Err(SecretError::Unavailable)
+            }
+        }
+    }
+
+    fn username(&self, credential: CredentialRef) -> Result<Secret<String>, SecretError> {
+        self.vault.username(credential)
+    }
+
+    fn exists(&self, credential: CredentialRef) -> Option<bool> {
+        self.vault.exists(credential)
     }
 }
 
@@ -336,6 +500,10 @@ pub struct SendPlan {
     /// Set once the user was asked to unlock the vault for this plan: a vault that is locked
     /// again after that fails the send instead of asking a second time.
     asked_unlock: bool,
+    /// Who sends: a click, or the automation API, which is never asked anything.
+    reader: Reader,
+    /// The linked credentials read for chunk `next`, kept only until it is written.
+    links: Option<Arc<ChunkLinks>>,
 }
 
 impl SendPlan {
@@ -352,6 +520,17 @@ impl SendPlan {
             text,
             next: 0,
             asked_unlock: false,
+            reader: Reader::Attended,
+            links: None,
+        }
+    }
+
+    /// The plan going on at chunk `next` with nothing read for it yet.
+    fn at(&self, next: usize) -> Self {
+        Self {
+            next,
+            links: None,
+            ..self.clone()
         }
     }
 
@@ -415,14 +594,17 @@ enum SendError {
     /// The vault is locked: the plan, set to resume at the chunk that needs it (the chunks
     /// before it were already written), can go on once the vault is unlocked.
     VaultLocked(Box<SendPlan>),
+    /// The chunk the plan resumes at reads linked credentials: it goes on once the future has
+    /// read them off the UI thread ([`ButtonBarPanel::after_fetch`]).
+    Fetch(Box<SendPlan>, BoxFuture<'static, ChunkLinks>),
 }
 
 impl SendError {
-    /// The notice for a caller that does not ask to unlock.
+    /// The notice for a caller that does not ask to unlock; a fetch is never one.
     fn into_notice(self) -> String {
         match self {
             Self::Failed(notice) => notice,
-            Self::VaultLocked(_) => strings::BUTTON_BARS_VAULT_LOCKED.to_owned(),
+            Self::VaultLocked(_) | Self::Fetch(..) => strings::BUTTON_BARS_VAULT_LOCKED.to_owned(),
         }
     }
 }
@@ -557,6 +739,8 @@ pub enum Message {
     /// The user answered the request to unlock the vault for the plans that waited on it
     /// (`true` once it is unlocked).
     VaultAnswered(Vec<SendPlan>, bool),
+    /// The linked credentials of the plan's next chunk were read from their sources; write it.
+    Fetched(SendPlan),
     Export,
     Import,
     ClipboardRead(Option<String>),
@@ -591,6 +775,7 @@ impl std::fmt::Debug for Message {
                 .field(plans)
                 .field(unlocked)
                 .finish(),
+            Self::Fetched(plan) => f.debug_tuple("Fetched").field(plan).finish(),
             Self::Export => f.write_str("Export"),
             Self::Import => f.write_str("Import"),
             Self::ClipboardRead(text) => f.debug_tuple("ClipboardRead").field(text).finish(),
@@ -700,6 +885,9 @@ pub struct ButtonBarPanel {
     unlock: Option<Arc<dyn UnlockAsk>>,
     /// The sources and locked-source cell of the vault secrets, for the unlock ask.
     unlock_cell: Option<(ExternalSources, LockedSource)>,
+    /// Reads linked credentials off the UI thread before a chunk uses them; `None` without
+    /// the app's vault (tests).
+    links: Option<LinkReader>,
     hooks: Box<dyn ScriptHooks>,
     pending: Option<Pending>,
     notice: Option<String>,
@@ -729,6 +917,7 @@ impl Default for ButtonBarPanel {
             secrets: Box::new(VaultSecrets::default()),
             unlock: None,
             unlock_cell: None,
+            links: None,
             hooks: Box::new(NoScriptEngine),
             pending: None,
             notice: None,
@@ -772,6 +961,10 @@ impl ButtonBarPanel {
     ) {
         let secrets = VaultSecrets::new(vault);
         self.unlock_cell = Some((secrets.vault.sources().clone(), Arc::clone(&secrets.locked)));
+        self.links = Some(LinkReader {
+            vault: secrets.vault.clone(),
+            locked: Arc::clone(&secrets.locked),
+        });
         self.secrets = Box::new(secrets);
         self.broadcast = TypedStore::open(data_dir, BROADCAST_BACKUPS)
             .and_then(|groups| {
@@ -1178,6 +1371,12 @@ impl ButtonBarPanel {
             Message::VaultAnswered(_, false) => {
                 self.notice = Some(strings::BUTTON_BARS_VAULT_LOCKED.to_owned());
             }
+            // Written as a resumed send is: held while a modal dialog is open.
+            Message::Fetched(plan) => {
+                if let Some(plan) = self.modal.admit(plan) {
+                    return self.run(plan, sink);
+                }
+            }
             Message::Export => return self.export(),
             Message::Import => return iced::clipboard::read().map(Message::ClipboardRead),
             Message::ClipboardRead(text) => self.import(text),
@@ -1318,10 +1517,13 @@ impl ButtonBarPanel {
             }
             ButtonAction::SendString(text) => {
                 let kind = session.text_kind().map_err(InvokeError::Refused)?;
-                let plan = SendPlan::new(&session, kind, text).scripted(answers)?;
-                self.advance(&plan, sink)
-                    .map(|written| written.task)
-                    .map_err(|err| InvokeError::Failed(err.into_notice()))
+                let mut plan = SendPlan::new(&session, kind, text).scripted(answers)?;
+                plan.reader = Reader::Unattended;
+                match self.advance(&plan, sink) {
+                    Ok(written) => Ok(written.task),
+                    Err(SendError::Fetch(plan, fetch)) => Ok(Self::after_fetch(*plan, fetch)),
+                    Err(err) => Err(InvokeError::Failed(err.into_notice())),
+                }
             }
         }
     }
@@ -1345,7 +1547,7 @@ impl ButtonBarPanel {
     fn deliver(&mut self, send: GroupSend, sink: &dyn SendSink) -> Task<Message> {
         self.acted = true;
         let (mut tasks, mut failure, mut failed, mut skipped) = (Vec::new(), None, 0, 0);
-        let mut locked = Vec::new();
+        let (mut locked, mut fetching) = (Vec::new(), false);
         for plan in &send.plans {
             match self.advance(plan, sink) {
                 Ok(written) => {
@@ -1357,10 +1559,15 @@ impl ButtonBarPanel {
                     failure = Some(err);
                 }
                 Err(SendError::VaultLocked(plan)) => locked.push(*plan),
+                Err(SendError::Fetch(plan, fetch)) => {
+                    fetching = true;
+                    tasks.push(Self::after_fetch(*plan, fetch));
+                }
             }
         }
-        // The count is reported only when nothing waits on the vault: those sends finish later.
-        self.notice = if send.is_reported() && locked.is_empty() {
+        // The count is reported only when nothing waits on the vault or a credential source:
+        // those sends finish later.
+        self.notice = if send.is_reported() && locked.is_empty() && !fetching {
             Some(strings::button_bars_group_sent(
                 send.plans.len() - failed,
                 &send.not_connected,
@@ -1413,7 +1620,19 @@ impl ButtonBarPanel {
                 Task::none()
             }
             Err(SendError::VaultLocked(plan)) => self.ask_unlock(vec![*plan]),
+            Err(SendError::Fetch(plan, fetch)) => Self::after_fetch(*plan, fetch),
         }
+    }
+
+    /// The task that reads `plan`'s linked credentials off the UI thread and comes back as
+    /// [`Message::Fetched`] to write the chunk that needs them.
+    fn after_fetch(plan: SendPlan, fetch: BoxFuture<'static, ChunkLinks>) -> Task<Message> {
+        Task::perform(fetch, move |links| {
+            Message::Fetched(SendPlan {
+                links: Some(Arc::new(links)),
+                ..plan
+            })
+        })
     }
 
     fn advance(&self, plan: &SendPlan, sink: &dyn SendSink) -> Result<Written, SendError> {
@@ -1422,10 +1641,8 @@ impl ButtonBarPanel {
         for (index, chunk) in chunks.iter().enumerate().skip(plan.next) {
             match chunk {
                 Chunk::Delay(delay) => {
-                    let mut resume = plan.clone();
-                    resume.next = index + 1;
                     return Ok(Written {
-                        task: sleep(*delay, resume),
+                        task: sleep(*delay, plan.at(index + 1)),
                         skipped,
                     });
                 }
@@ -1441,7 +1658,8 @@ impl ButtonBarPanel {
     /// Resolves the chunk `index` (`segments`) and hands it to the session; the only place a
     /// secret is read. A VNC tab is typed into, and the number of characters it had no key for
     /// comes back. A tab a script run holds, or a locked vault, stops the chunk before anything
-    /// of it is written.
+    /// of it is written; so does a linked credential not read yet, which is read off the UI
+    /// thread first ([`SendError::Fetch`]).
     fn write(
         &self,
         plan: &SendPlan,
@@ -1452,13 +1670,37 @@ impl ButtonBarPanel {
         if let Some(script) = sink.held_by(plan.tab) {
             return Err(SendError::Failed(strings::scripts_tab_busy(&script)));
         }
+        let decided;
+        let links = match plan.links.as_deref().filter(|links| links.chunk == index) {
+            Some(links) => Some(links),
+            None => match self
+                .links
+                .as_ref()
+                .map(|reader| reader.open(index, segments, plan.reader))
+            {
+                None | Some(LinkOpening::Ready(None)) => None,
+                Some(LinkOpening::Ready(Some(blocked))) => {
+                    decided = blocked;
+                    Some(&decided)
+                }
+                Some(LinkOpening::Fetch(fetch)) => {
+                    return Err(SendError::Fetch(Box::new(plan.at(index)), fetch));
+                }
+            },
+        };
+        let secrets = ChunkSecrets {
+            vault: &*self.secrets,
+            links,
+            locked: self.links.as_ref().map(|reader| &reader.locked),
+            blocked: Cell::new(false),
+        };
         let resolved = VariableResolver {
             context: &plan.context,
-            secrets: &*self.secrets,
+            secrets: &secrets,
             answers: &plan.answers,
         }
         .resolve(segments)
-        .map_err(|err| self.resolve_failure(plan, index, &err))?;
+        .map_err(|err| self.resolve_failure(plan, index, &err, secrets.blocked.get()))?;
         tracing::debug!(tab = ?plan.tab, sent = resolved.log_text(), "button bar text sent");
         match plan.kind {
             TabKind::Terminal => resolved
@@ -1474,8 +1716,18 @@ impl ButtonBarPanel {
         }
     }
 
-    /// A locked vault asks to be unlocked, once per plan; any other failure is a notice.
-    fn resolve_failure(&self, plan: &SendPlan, chunk: usize, err: &ResolveError) -> SendError {
+    /// A locked vault asks a click's user to unlock it, once per plan; a source the policy
+    /// blocks (`blocked`) says so; any other failure is a notice.
+    fn resolve_failure(
+        &self,
+        plan: &SendPlan,
+        chunk: usize,
+        err: &ResolveError,
+        blocked: bool,
+    ) -> SendError {
+        if blocked {
+            return SendError::Failed(strings::CREDENTIAL_SOURCE_BLOCKED.to_owned());
+        }
         let locked = matches!(
             err,
             ResolveError::Secret {
@@ -1483,11 +1735,9 @@ impl ButtonBarPanel {
                 ..
             }
         );
-        if locked && self.unlock.is_some() && !plan.asked_unlock {
-            SendError::VaultLocked(Box::new(SendPlan {
-                next: chunk,
-                ..plan.clone()
-            }))
+        if locked && self.unlock.is_some() && !plan.asked_unlock && plan.reader == Reader::Attended
+        {
+            SendError::VaultLocked(Box::new(plan.at(chunk)))
         } else {
             SendError::Failed(strings::button_bars_resolve_error(err))
         }
@@ -2639,6 +2889,8 @@ mod tests {
                 .expect("parses"),
             next: 0,
             asked_unlock: false,
+            reader: Reader::Attended,
+            links: None,
         };
 
         let _pause = panel.run(plan.clone(), &sink);
@@ -5215,5 +5467,87 @@ mod tests {
         assert_eq!(refused(&panel), [refusal("Go", Reason::GroupTakesNoText)]);
         panel.set_no_text(Vec::new());
         assert_eq!(refused(&panel), [refusal("Go", Reason::GroupNotOpen)]);
+    }
+
+    /// A panel over `linked`'s vault with one button that sends `credential`'s password.
+    fn linked_panel(
+        dir: &tempfile::TempDir,
+        linked: &crate::session_lock::link_fixture::LinkedVault,
+        credential: CredentialRef,
+    ) -> ButtonBarPanel {
+        let mut panel = ButtonBarPanel::default();
+        panel.open(dir.path(), dir.path(), linked.slot());
+        let bar = bar(
+            "ops",
+            &[("Pass", send(&format!("{{vault:{}}}\r", credential.0)))],
+        );
+        panel.save_bar(&bar).expect("save bar");
+        panel.bars.push(bar);
+        panel.sort_bars();
+        panel.set_active(Some(active(None)));
+        panel
+    }
+
+    #[tokio::test]
+    async fn a_linked_password_is_read_off_the_ui_thread_before_its_chunk_is_written() {
+        use iced::futures::StreamExt as _;
+
+        let linked = crate::session_lock::link_fixture::LinkedVault::new(None, PASSWORD);
+        let elsewhere = linked.fetches_elsewhere();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = linked_panel(&dir, &linked, linked.link);
+        let sink = Recorder::default();
+
+        let reading = panel.update(Message::Pressed(0), &sink);
+
+        assert_eq!(
+            linked.fake.fetches(),
+            0,
+            "the click returned before the source was read"
+        );
+        assert!(
+            sink.written().is_empty(),
+            "nothing is written before the password"
+        );
+        let stream = iced_runtime::task::into_stream(reading).expect("a task");
+        let fetched: Vec<Message> = stream
+            .filter_map(|action| async move {
+                match action {
+                    iced_runtime::Action::Output(message) => Some(message),
+                    _ => None,
+                }
+            })
+            .collect()
+            .await;
+        assert_eq!(linked.fake.fetches(), 1);
+        assert!(
+            elsewhere.load(Ordering::SeqCst),
+            "fetched off the calling thread"
+        );
+        assert!(matches!(fetched.as_slice(), [Message::Fetched(_)]));
+        for message in fetched {
+            let _ = panel.update(message, &sink);
+        }
+        assert_eq!(sink.written(), format!("{PASSWORD}\r").into_bytes());
+        assert_eq!(linked.fake.fetches(), 1, "read once");
+        assert_eq!(panel.notice, None);
+    }
+
+    #[test]
+    fn a_link_to_a_blocked_source_names_the_policy_and_writes_nothing() {
+        let linked = crate::session_lock::link_fixture::LinkedVault::new(None, PASSWORD);
+        let blocked = linked.blocked_link();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panel = linked_panel(&dir, &linked, blocked);
+        let sink = Recorder::default();
+
+        let _ = panel.update(Message::Pressed(0), &sink);
+
+        assert!(sink.written().is_empty());
+        assert_eq!(
+            panel.notice.as_deref(),
+            Some(strings::CREDENTIAL_SOURCE_BLOCKED)
+        );
+        assert_eq!(linked.fake.fetches(), 0);
     }
 }

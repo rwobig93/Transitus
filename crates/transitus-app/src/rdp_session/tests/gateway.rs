@@ -674,3 +674,79 @@ fn a_smart_card_sign_in_through_rpc_over_http_as_the_session_is_refused_at_conne
         "an asked gateway account connects with the card"
     );
 }
+
+#[tokio::test]
+async fn a_linked_gateway_credential_is_read_once_off_the_ui_thread() {
+    use std::sync::atomic::Ordering;
+
+    use super::links::{feed, outputs_waiting, sessions};
+    use crate::session_lock::link_fixture::LinkedVault;
+
+    let linked = LinkedVault::new(Some("gw-carol"), "gw from the source");
+    let elsewhere = linked.fetches_elsewhere();
+    let server = linked.put_password("alice", "pw");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut rdp = sessions(&linked, &dir);
+    let mut windows = windows();
+    let base = with_credential(&local(target(RdpSecurity::Nla)), Some(server));
+
+    let effects = rdp.ask_account(
+        Ok(through_gateway(base, GatewayCredential::Use(linked.link))),
+        None,
+        false,
+    );
+
+    assert_eq!(
+        linked.fake.fetches(),
+        0,
+        "update returned before the source was read"
+    );
+    let read = outputs_waiting(effects.task).await;
+    assert!(
+        elsewhere.load(Ordering::SeqCst),
+        "fetched off the calling thread"
+    );
+    feed(&mut rdp, &mut windows, read);
+    assert!(!rdp.has_prompt(), "both accounts come from the vault");
+    assert_eq!(linked.fake.fetches(), 1, "read once for the whole connect");
+    let tab = first_tab(&windows);
+    assert_eq!(
+        rdp.entries[&tab]
+            .waiting
+            .as_ref()
+            .expect("waiting")
+            .username(),
+        "alice"
+    );
+    assert_eq!(
+        waiting_gateway(&rdp, tab),
+        ("gw-carol".into(), "gw from the source".into())
+    );
+}
+
+#[tokio::test]
+async fn one_link_for_the_server_and_the_gateway_is_read_once() {
+    use super::links::{feed, outputs_waiting, sessions};
+    use crate::session_lock::link_fixture::LinkedVault;
+
+    let linked = LinkedVault::new(Some("carol"), "shared secret");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut rdp = sessions(&linked, &dir);
+    let mut windows = windows();
+    let base = with_credential(&local(target(RdpSecurity::Nla)), Some(linked.link));
+
+    let effects = rdp.ask_account(
+        Ok(through_gateway(base, GatewayCredential::Use(linked.link))),
+        None,
+        false,
+    );
+    let read = outputs_waiting(effects.task).await;
+    feed(&mut rdp, &mut windows, read);
+
+    assert_eq!(linked.fake.fetches(), 1);
+    let tab = first_tab(&windows);
+    assert_eq!(
+        waiting_gateway(&rdp, tab),
+        ("carol".into(), "shared secret".into())
+    );
+}

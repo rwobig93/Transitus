@@ -15,6 +15,7 @@
 //! owned by `VncSessions`; the tab is told whether one waits on it ([`VncTab::set_asking`]),
 //! which pauses its connect clock and marks the tab.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -39,7 +40,7 @@ use transitus_ssh::jump::ChainConnector;
 use transitus_vault::Vault;
 use zeroize::Zeroizing;
 
-use super::connect::{Recipe, failure_report};
+use super::connect::{Password, Recipe, Stored, StoredRead, failure_report};
 use super::input::{KeyStrokes, MAX_EVENTS, Outbound, Refusal, VncInput};
 use super::multimonitor::{MonitorSplit, MonitorTarget, Request, SplitSource};
 use super::prompt::Asked;
@@ -141,6 +142,11 @@ pub struct VncTab {
     spawned_with: Option<Vec<u8>>,
     /// The connection ended because the server needs a password nobody gave.
     needs_password: bool,
+    /// The stored password of the connect in progress is being fetched from its credential
+    /// source off the UI thread; set to `true` when the user disconnects meanwhile.
+    fetching: Option<Arc<AtomicBool>>,
+    /// The stored credential of the latest connect links to a source the policy blocks.
+    source_blocked: bool,
     /// The connect clock while connecting or reconnecting, paused while a question is open.
     clock: Option<ConnectClock>,
     /// The attempts of the first connect, until it comes up or gives up.
@@ -209,6 +215,8 @@ impl VncTab {
             #[cfg(test)]
             spawned_with: None,
             needs_password: false,
+            fetching: None,
+            source_blocked: false,
             clock: None,
             first_connect: FirstConnect::default(),
             last_attempt_error: None,
@@ -405,7 +413,9 @@ impl VncTab {
     }
 
     /// Connects with `typed`, a password from the password dialog that replaces the stored
-    /// one for this connection only.
+    /// one for this connection only. Without one the stored password is read first; a linked
+    /// credential's is fetched off the UI thread and the connection starts when
+    /// [`Message::StoredRead`] brings it ([`Self::stored_read`]).
     fn connect_with(&mut self, typed: Option<&[u8]>) {
         let Some(tab) = self.tab else {
             return;
@@ -417,11 +427,67 @@ impl VncTab {
         self.start_pending = false;
         self.live = None;
         self.needs_password = false;
+        self.fetching = None;
+        self.source_blocked = false;
         self.generation += 1;
         if tokio::runtime::Handle::try_current().is_err() {
             self.close(Some(strings::VNC_NO_RUNTIME.to_owned()));
             return;
         }
+        if let Some(typed) = typed {
+            self.spawn_connection(Password::Typed(typed));
+            return;
+        }
+        match self.recipe.stored_read() {
+            StoredRead::Now(stored) => self.connect_stored(&stored),
+            StoredRead::Fetch(read) => {
+                let cancelled = Arc::new(AtomicBool::new(false));
+                self.fetching = Some(Arc::clone(&cancelled));
+                let hub = self.hub.clone();
+                let generation = self.generation;
+                tokio::spawn(async move {
+                    let stored = read.await;
+                    hub.send(Message::StoredRead {
+                        tab,
+                        generation,
+                        stored: Arc::new(stored),
+                    })
+                });
+                self.state = TabState::Connecting;
+                self.failure = None;
+                let timeout = self.recipe.target.connect.per_attempt();
+                self.clock = Some(ConnectClock::start(Instant::now(), Some(timeout)));
+            }
+        }
+    }
+
+    /// The stored password of connection `generation` was fetched from its source: the
+    /// connection starts with it, unless the user disconnected meanwhile.
+    pub fn stored_read(&mut self, generation: u64, stored: &Stored) {
+        if !self.is_current(generation) {
+            return;
+        }
+        let Some(cancelled) = self.fetching.take() else {
+            return;
+        };
+        if cancelled.load(Ordering::SeqCst) {
+            self.close(None);
+            return;
+        }
+        self.connect_stored(stored);
+    }
+
+    fn connect_stored(&mut self, stored: &Stored) {
+        self.source_blocked = stored.blocked;
+        let password = stored.password.as_deref().map(Vec::as_slice);
+        self.spawn_connection(Password::Stored(password));
+    }
+
+    /// Starts the connection of the current generation, signing in with `password`.
+    fn spawn_connection(&mut self, password: Password<'_>) {
+        let Some(tab) = self.tab else {
+            return;
+        };
         let generation = self.generation;
         let prompter = Arc::new(TabPrompter {
             hub: self.hub.clone(),
@@ -448,7 +514,7 @@ impl VncTab {
         match self.recipe.spawn(
             self.framebuffer.clone(),
             self.split.clone(),
-            typed,
+            password,
             tab,
             prompter,
             deliver,
@@ -560,8 +626,12 @@ impl VncTab {
         self.recipe.forbid_changed_identity_update
     }
 
-    /// Ends the connection and keeps the tab, as the tab menu and Ctrl+Shift+D do.
+    /// Ends the connection and keeps the tab, as the tab menu and Ctrl+Shift+D do. A connect
+    /// still fetching its stored password ends when the fetch returns.
     pub fn disconnect(&self) {
+        if let Some(cancelled) = &self.fetching {
+            cancelled.store(true, Ordering::SeqCst);
+        }
         if let Some(handle) = self.handle() {
             handle.close();
         }
@@ -1084,6 +1154,17 @@ impl VncTab {
         }
     }
 
+    /// Where the tab stands as the password dialog says it, with the policy's word when the
+    /// stored credential's source is blocked.
+    pub fn password_summary(&self) -> String {
+        let summary = self.summary();
+        if self.source_blocked {
+            format!("{summary}; {}", strings::CREDENTIAL_SOURCE_BLOCKED)
+        } else {
+            summary
+        }
+    }
+
     /// Whether the ended connection calls for the password dialog: no password is stored, and
     /// the server needs one or refused the one typed in.
     pub fn wants_password(&self) -> bool {
@@ -1319,7 +1400,10 @@ mod tests {
     use transitus_rfb::session::{ReconnectPolicy, SessionState};
     use transitus_rfb::version::ProtocolVersion;
 
+    use transitus_core::model::CredentialRef;
+
     use super::*;
+    use crate::session_lock::link_fixture::LinkedVault;
     use crate::vnc::VncKey;
     use crate::vnc::connect::VncTarget;
 
@@ -1363,6 +1447,94 @@ mod tests {
 
     fn connected(tab: &mut VncTab, security: NegotiatedSecurity) {
         tab.negotiated(&mut RemoteDisplay::blank(), 0, security);
+    }
+
+    /// A tab whose target signs in with `credential` of `linked`'s vault, to a closed port.
+    fn tab_reading(
+        linked: &LinkedVault,
+        credential: CredentialRef,
+    ) -> (VncTab, tokio::sync::mpsc::UnboundedReceiver<Message>) {
+        let (tab, rx) = tab();
+        let mut recipe = (*tab.recipe).clone();
+        recipe.target.host = "127.0.0.1".into();
+        recipe.target.port = 1;
+        recipe.target.credential = Some(credential);
+        recipe.vault = Some(Arc::clone(&linked.vault));
+        recipe.sources = linked.sources.clone();
+        let (tx, rx2) = tokio::sync::mpsc::unbounded_channel();
+        drop(rx);
+        (VncTab::new(Arc::new(recipe), Hub(tx)).0, rx2)
+    }
+
+    #[tokio::test]
+    async fn a_linked_password_is_read_off_the_ui_thread_before_the_connection_starts() {
+        let linked = LinkedVault::new(None, "from the source");
+        let elsewhere = linked.fetches_elsewhere();
+        let (mut tab, mut hub) = tab_reading(&linked, linked.link);
+
+        tab.start(TabId::test(1));
+
+        assert_eq!(
+            linked.fake.fetches(),
+            0,
+            "start returned before the source was read"
+        );
+        assert_eq!(tab.state, TabState::Connecting);
+        assert!(tab.live.is_none(), "no connection before the password");
+        let Some(Message::StoredRead {
+            generation, stored, ..
+        }) = hub.recv().await
+        else {
+            panic!("the fetched password comes back");
+        };
+        assert_eq!(linked.fake.fetches(), 1);
+        assert!(
+            elsewhere.load(Ordering::SeqCst),
+            "fetched off the calling thread"
+        );
+        assert_eq!(
+            stored.password.as_deref().map(Vec::as_slice),
+            Some(b"from the source".as_slice())
+        );
+        tab.stored_read(generation, &stored);
+        assert!(tab.live.is_some(), "the connection started with it");
+    }
+
+    #[tokio::test]
+    async fn a_disconnect_while_the_password_is_read_ends_the_connect() {
+        let linked = LinkedVault::new(None, "from the source");
+        let (mut tab, mut hub) = tab_reading(&linked, linked.link);
+
+        tab.start(TabId::test(1));
+        tab.disconnect();
+        let Some(Message::StoredRead {
+            generation, stored, ..
+        }) = hub.recv().await
+        else {
+            panic!("the fetched password comes back");
+        };
+        tab.stored_read(generation, &stored);
+
+        assert!(tab.live.is_none(), "no connection after the disconnect");
+        assert!(matches!(tab.state, TabState::Closed { error: None }));
+    }
+
+    #[tokio::test]
+    async fn a_link_to_a_blocked_source_connects_without_it_and_names_the_policy() {
+        let linked = LinkedVault::new(None, "from the source");
+        let blocked = linked.blocked_link();
+        let (mut tab, _hub) = tab_reading(&linked, blocked);
+
+        tab.start(TabId::test(1));
+
+        assert!(tab.live.is_some(), "nothing to read off the UI thread");
+        assert!(
+            tab.password_summary()
+                .ends_with(strings::CREDENTIAL_SOURCE_BLOCKED),
+            "{}",
+            tab.password_summary()
+        );
+        assert_eq!(linked.fake.fetches(), 0);
     }
 
     #[test]

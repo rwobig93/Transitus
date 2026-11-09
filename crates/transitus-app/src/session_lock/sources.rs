@@ -20,7 +20,9 @@
 //! more; an unattended reader does that only while `forbid_unattended_external_sources` is off.
 //! [`ExternalSources::read_asking`] runs the source on the blocking pool and, for an attended
 //! reader, asks the user through [`SourceUnlockHub`] when the source is still locked, then
-//! retries once.
+//! retries once. Code on the UI thread opens the entry there ([`ExternalSources::open`], cheap)
+//! and hands a link to [`ExternalSources::fetch_off_thread`] or
+//! [`ExternalSources::fetch_asking`] in a task, so no source runs on the UI thread.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -284,6 +286,13 @@ impl ExternalSources {
         rules.forbid_unattended = forbid_unattended;
     }
 
+    /// Tests: counts source `id` as one the policy blocks, without a configuration file.
+    #[cfg(test)]
+    pub(crate) fn block_for_tests(&self, id: SourceId) {
+        let mut rules = self.rules.write().unwrap_or_else(PoisonError::into_inner);
+        rules.blocked.insert(id);
+    }
+
     /// The vault entry source `id` unlocks from, when its configuration names one.
     fn unlock_entry(&self, id: SourceId) -> Option<CredentialRef> {
         match self.rules().configs.get(&id)?.unlock {
@@ -410,18 +419,73 @@ impl ExternalSources {
         id: CredentialRef,
         reader: Reader,
     ) -> transitus_vault::Result<Loaded<VaultEntry>> {
-        let pending = match self.open(&vault, id)? {
-            Opened::Local(loaded) => return Ok(loaded),
-            Opened::External(pending) => pending,
+        match self.open(&vault, id)? {
+            Opened::Local(loaded) => Ok(loaded),
+            Opened::External(pending) => self.fetch_off_thread(vault, pending, reader).await,
+        }
+    }
+
+    /// [`Self::fetch`] on the blocking pool, for a link opened with [`Self::open`] on a thread
+    /// that must not wait for a source (the UI thread).
+    pub async fn fetch_off_thread(
+        &self,
+        vault: Arc<Mutex<Vault>>,
+        pending: PendingFetch,
+        reader: Reader,
+    ) -> transitus_vault::Result<Loaded<VaultEntry>> {
+        self.fetch_keeping(vault, pending, reader).await.0
+    }
+
+    /// [`Self::fetch_off_thread`] that, for an attended reader whose source is still locked,
+    /// asks the user through the hub and, once it is unlocked, fetches once more.
+    pub async fn fetch_asking(
+        &self,
+        vault: Arc<Mutex<Vault>>,
+        pending: PendingFetch,
+        reader: Reader,
+    ) -> transitus_vault::Result<Loaded<VaultEntry>> {
+        let (first, pending) = self
+            .fetch_keeping(Arc::clone(&vault), pending, reader)
+            .await;
+        let Some(pending) = pending.filter(|_| reader == Reader::Attended) else {
+            return first;
         };
+        match locked_source(&first) {
+            Some(source) if self.hub.ask(source).await => {
+                self.fetch_keeping(vault, pending, reader).await.0
+            }
+            _ => first,
+        }
+    }
+
+    /// Fetches `pending` on the blocking pool and hands it back for another try; `None` when
+    /// the blocking task was lost.
+    async fn fetch_keeping(
+        &self,
+        vault: Arc<Mutex<Vault>>,
+        pending: PendingFetch,
+        reader: Reader,
+    ) -> (
+        transitus_vault::Result<Loaded<VaultEntry>>,
+        Option<PendingFetch>,
+    ) {
         let source = pending.source().id();
         let sources = self.clone();
-        tokio::task::spawn_blocking(move || sources.fetch(&vault, &pending, reader))
-            .await
-            .unwrap_or(Err(VaultError::Source {
-                source,
-                error: SourceError::Unavailable("the read was interrupted".to_owned()),
-            }))
+        let fetched = tokio::task::spawn_blocking(move || {
+            let read = sources.fetch(&vault, &pending, reader);
+            (read, pending)
+        })
+        .await;
+        match fetched {
+            Ok((read, pending)) => (read, Some(pending)),
+            Err(_) => (
+                Err(VaultError::Source {
+                    source,
+                    error: SourceError::Unavailable("the read was interrupted".to_owned()),
+                }),
+                None,
+            ),
+        }
     }
 
     /// Whether `id` gives a password now without calling a source: a local password entry, or
@@ -483,6 +547,17 @@ pub fn locked_source<T>(result: &transitus_vault::Result<T>) -> Option<SourceId>
         }) => Some(*source),
         _ => None,
     }
+}
+
+/// Whether a read failed because the policy blocks the link's source.
+pub fn is_source_blocked(err: &VaultError) -> bool {
+    matches!(
+        err,
+        VaultError::Source {
+            error: SourceError::Forbidden,
+            ..
+        }
+    )
 }
 
 /// How credential readers ask the UI to unlock one source: one dialog answers every reader

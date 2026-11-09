@@ -9,7 +9,7 @@ use transitus_core::storage::TypedStore;
 use transitus_core::tab_title::TabTitleMode;
 use transitus_display::Monitor;
 use transitus_proto::transport::{ErrorKind, TransportState};
-use transitus_vault::Vault;
+use transitus_vault::{EntryKind, Vault};
 
 use super::tab::Body;
 use super::*;
@@ -18,6 +18,7 @@ use crate::session::test_support::policy;
 
 mod attempts;
 mod gateway;
+mod links;
 mod profiles;
 mod resume;
 mod retry;

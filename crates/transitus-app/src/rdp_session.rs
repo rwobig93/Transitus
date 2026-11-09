@@ -21,7 +21,9 @@
 //! `<data>/rdp/certificates`); an untrusted one becomes a dialog here and nothing is accepted
 //! without the user. NLA is on unless the session opts out, and then the status bar shows a
 //! standing warning for the life of the tab. Passwords come from the vault or the dialog, live
-//! in `Secret`s and are never logged; manual reconnects ask again unless the tab holds the
+//! in `Secret`s and are never logged. The vault credentials of a connect (server and RD
+//! Gateway) are read once when it starts, a linked credential's off the UI thread
+//! ([`vault_read`]); manual reconnects ask again unless the tab holds the
 //! server's auto-reconnect cookie ([`resume`]), and after a refused sign-in they ask for the
 //! password even when the vault has one. Automatic reconnects ask nothing: a
 //! saved session is read again before each and stops them when an edit needs the user
@@ -58,6 +60,7 @@ pub mod prompt;
 pub mod resume;
 pub mod retry;
 pub mod tab;
+mod vault_read;
 pub mod webauthn;
 
 use std::borrow::Cow;
@@ -93,7 +96,6 @@ use transitus_rdp::{
     sync_stream,
 };
 use transitus_ssh::jump::{ChainConnector, ProxyChain, SessionLookup};
-use transitus_vault::{EntryKind, VaultError};
 
 use self::channels::{PASTE_FALLBACK, TabChannels};
 use self::gateway::{GatewayAccount, GatewayLeg, GatewayTarget};
@@ -102,6 +104,7 @@ use self::prompt::{AccountRequest, GatewayAsk, Outcome, PromptQueue, TrustAsk, T
 use self::resume::TabResume;
 use self::retry::{Retargeted, SavedRetry};
 use self::tab::{RdpTab, SharedSnapshot, Snapshot, TabAction};
+use self::vault_read::{Reading, VaultPasswords};
 use self::webauthn::{
     AppWebAuthnPrompter, BackendSource, PolicySiteFilter, TouchAsk, WebAuthnAsk, WebAuthnStatus,
     WebAuthnWiring,
@@ -124,7 +127,7 @@ use crate::session::status_bar::{
     BarAction, SessionDetails, SessionSegment, SftpButton, action_button, clean_remote_text,
     offered_actions,
 };
-use crate::session_lock::{Reader, VaultSlot};
+use crate::session_lock::VaultSlot;
 use crate::strings;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::window_modes::{self, WindowModes};
@@ -520,6 +523,8 @@ pub enum Message {
     Prompt(prompt::Message),
     /// A connect whose credential needs no dialog.
     Connect(Box<DirectConnect>),
+    /// A connect whose linked credentials were fetched from their sources off the UI thread.
+    VaultRead(Box<VaultRead>),
     /// A button of the status bar.
     Bar(TabId, BarAction),
     /// A button of the tab body ([`RdpTab`]).
@@ -562,6 +567,16 @@ pub struct DirectConnect {
     monitors: Option<MonitorSetup>,
     /// The password is the one the tab's previous session signed in with.
     resume: bool,
+}
+
+/// A connect that waited for its vault credentials ([`vault_read`]) and goes on with them.
+#[derive(Clone, Debug)]
+pub struct VaultRead {
+    target: RdpTarget,
+    tab: Option<TabId>,
+    retype: Retype,
+    card_sign_in: bool,
+    passwords: VaultPasswords,
 }
 
 /// What the account dialog asks for even when the vault has it: the server password after the
@@ -1063,7 +1078,9 @@ impl RdpSessions {
         self.ask_account_retyping(target, tab, retype)
     }
 
-    /// [`Self::ask_account`], asking for what `retype` names even when the vault has it.
+    /// [`Self::ask_account`], asking for what `retype` names even when the vault has it. The
+    /// vault credentials are read first; a linked one is fetched off the UI thread and the connect
+    /// goes on at [`Message::VaultRead`].
     fn ask_account_retyping(
         &mut self,
         target: Result<RdpTarget, String>,
@@ -1103,20 +1120,63 @@ impl RdpSessions {
                 .notice(strings::RDP_GATEWAY_RPCH_SMART_CARD.to_owned());
             return Effects::task(focus_input());
         }
-        let needs_password =
-            !card_sign_in && (force_password || self.vault_password(target.credential).is_none());
+        // Read once for the whole connect: what is asked for again is not read.
+        let server = target
+            .credential
+            .filter(|_| !card_sign_in && !force_password);
+        let gateway = target
+            .gateway
+            .as_ref()
+            .and_then(|gateway| gateway.credential.id())
+            .filter(|_| !retype.gateway);
+        match VaultPasswords::start(&self.vault, server, gateway) {
+            Reading::Ready(passwords) => {
+                self.ask_with(target, tab, retype, card_sign_in, passwords)
+            }
+            Reading::Fetching(read) => {
+                let waiting = VaultRead {
+                    target,
+                    tab,
+                    retype,
+                    card_sign_in,
+                    passwords: VaultPasswords::default(),
+                };
+                Effects::task(Task::perform(read, move |passwords| {
+                    Message::VaultRead(Box::new(VaultRead {
+                        passwords,
+                        ..waiting
+                    }))
+                }))
+            }
+        }
+    }
+
+    /// The rest of [`Self::ask_account_retyping`] once the vault credentials are read: connect
+    /// at once when they answer everything, else open the account dialog.
+    fn ask_with(
+        &mut self,
+        target: RdpTarget,
+        tab: Option<TabId>,
+        retype: Retype,
+        card_sign_in: bool,
+        passwords: VaultPasswords,
+    ) -> Effects {
+        let force_password = retype.password;
+        let needs_password = !card_sign_in && (force_password || !passwords.has_server_password());
         let key = target.key.to_string();
-        let credential_username =
-            CredentialUsername::read(self.vault.get().as_deref(), target.credential).found();
+        let credential_username = passwords.server_username().or_else(|| {
+            CredentialUsername::read(self.vault.get().as_deref(), target.credential).found()
+        });
         let monitors =
             MonitorPicker::new((self.monitor_source)(), &self.monitor_choice(&target.key));
-        let gateway = self.gateway_ask(&target, card_sign_in, retype.gateway);
+        let gateway = self.gateway_ask(&target, card_sign_in, retype.gateway, &passwords);
         let request = AccountRequest {
             target,
             tab,
             needs_password,
             card_sign_in,
             gateway,
+            passwords,
         };
         // The credentials answer everything the dialog would ask: connect without it.
         if !force_password
@@ -1164,38 +1224,29 @@ impl RdpSessions {
             .map(str::to_owned)
     }
 
-    /// The password of `credential` from the unlocked vault; a linked credential's is read from
-    /// its source with the vault released. The connect waited for a locked source's unlock
-    /// dialog before it got here (`SessionLock::defer_sources`), so a source still locked means
-    /// the user skipped it and the account dialog asks for the password.
-    fn vault_password(&self, credential: Option<CredentialRef>) -> Option<Secret<String>> {
-        let vault = self.vault.get()?;
-        let read = self
-            .vault
-            .sources()
-            .read(&vault, credential?, Reader::Attended);
-        let entry = match read {
-            Ok(loaded) => loaded.into_value(),
-            Err(err) => {
-                if !matches!(err, VaultError::Locked | VaultError::EntryNotFound(_)) {
-                    tracing::warn!(error = %err, "the RDP credential could not be read from the vault");
-                }
-                return None;
-            }
-        };
-        match entry.kind {
-            EntryKind::Password(password) => Some(password),
-            EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => None,
-        }
+    /// Whether the vault is there and unlocked: what was read from it before the account
+    /// dialog serves the connect only then.
+    fn vault_unlocked(&self) -> bool {
+        self.vault.get().is_some_and(|vault| {
+            vault
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_unlocked()
+        })
     }
 
-    /// The user name and password of vault entry `id`, when the vault is unlocked and has both.
-    fn vault_account(&self, id: CredentialRef) -> Option<GatewayAccount> {
-        let username = CredentialUsername::read(self.vault.get().as_deref(), Some(id)).found()?;
-        Some(GatewayAccount::new(
-            &username,
-            self.vault_password(Some(id))?,
-        ))
+    /// The RD Gateway account vault entry `id` gave this connect (`passwords`), when it has a
+    /// user name and a password.
+    fn vault_account(
+        &self,
+        id: CredentialRef,
+        passwords: &VaultPasswords,
+    ) -> Option<GatewayAccount> {
+        let password = passwords.gateway_password()?;
+        let username = passwords
+            .gateway_username()
+            .or_else(|| CredentialUsername::read(self.vault.get().as_deref(), Some(id)).found())?;
+        Some(GatewayAccount::new(&username, password))
     }
 
     /// The RD Gateway part of the account dialog for `target`; `None` without a gateway or when
@@ -1207,22 +1258,26 @@ impl RdpSessions {
         target: &RdpTarget,
         card_sign_in: bool,
         retype: bool,
+        passwords: &VaultPasswords,
     ) -> Option<GatewayAsk> {
         let gateway = target.gateway.as_ref()?;
         let ask = retype
             || match gateway.credential {
                 GatewayCredential::SameAsSession => card_sign_in,
                 GatewayCredential::Ask => true,
-                GatewayCredential::Use(id) => self.vault_account(id).is_none(),
+                GatewayCredential::Use(id) => self.vault_account(id, passwords).is_none(),
             };
         if !ask {
             return None;
         }
-        let username =
-            CredentialUsername::read(self.vault.get().as_deref(), gateway.credential.id())
-                .found()
-                .or_else(|| self.gateway_usernames.get(&target.key.to_string()).cloned())
-                .unwrap_or_default();
+        let username = passwords
+            .gateway_username()
+            .or_else(|| {
+                CredentialUsername::read(self.vault.get().as_deref(), gateway.credential.id())
+                    .found()
+            })
+            .or_else(|| self.gateway_usernames.get(&target.key.to_string()).cloned())
+            .unwrap_or_default();
         Some(GatewayAsk {
             endpoint: gateway.endpoint.authority(),
             username,
@@ -1230,17 +1285,19 @@ impl RdpSessions {
     }
 
     /// The account that signs in to `target`'s RD Gateway: the one the dialog asked for
-    /// (`typed`), else the session's account (`username`, `password`) for "Same as the
-    /// session", else the gateway's vault entry. `Ok(None)` without a gateway; `Err` when it is
-    /// not at hand (the vault locked after the dialog) and has to be asked for.
+    /// (`typed`), else the session's account (`signed_in`: user name, password) for "Same as the
+    /// session", else the gateway's vault entry as `passwords` read it. `Ok(None)` without a
+    /// gateway; `Err` when it is not at hand (the vault locked after the dialog) and has to be
+    /// asked for.
     fn gateway_account(
         &self,
         target: &RdpTarget,
         typed: Option<GatewayAccount>,
-        username: &str,
-        password: &Secret<String>,
+        signed_in: (&str, &Secret<String>),
         card_sign_in: bool,
+        passwords: &VaultPasswords,
     ) -> Result<Option<GatewayAccount>, ()> {
+        let (username, password) = signed_in;
         let Some(gateway) = &target.gateway else {
             return Ok(None);
         };
@@ -1252,7 +1309,7 @@ impl RdpSessions {
                 username,
                 Secret::new(password.expose_secret().clone()),
             ))),
-            GatewayCredential::Use(id) => self.vault_account(id).map(Some).ok_or(()),
+            GatewayCredential::Use(id) => self.vault_account(id, passwords).map(Some).ok_or(()),
             GatewayCredential::SameAsSession | GatewayCredential::Ask => Err(()),
         }
     }
@@ -1272,14 +1329,21 @@ impl RdpSessions {
             target,
             tab,
             card_sign_in,
+            passwords,
             ..
         } = request;
+        // Read when the connect started; a vault locked since takes them back.
+        let passwords = if self.vault_unlocked() {
+            passwords
+        } else {
+            VaultPasswords::default()
+        };
         let key = target.key.to_string();
         let password = if card_sign_in {
             // The card signs in at the server's screen; no password is looked up or sent.
             Secret::new(String::new())
         } else {
-            match password.or_else(|| self.vault_password(target.credential)) {
+            match password.or_else(|| passwords.server_password()) {
                 Some(password) => password,
                 None => {
                     // The vault locked between the dialog and now: ask again.
@@ -1287,9 +1351,13 @@ impl RdpSessions {
                 }
             }
         };
-        let Ok(gateway) =
-            self.gateway_account(&target, gateway, &username, &password, card_sign_in)
-        else {
+        let Ok(gateway) = self.gateway_account(
+            &target,
+            gateway,
+            (&username, &password),
+            card_sign_in,
+            &passwords,
+        ) else {
             return self.ask_account(Ok(target), tab, false);
         };
         if let Some(gateway) = &gateway {
@@ -1841,6 +1909,20 @@ impl RdpSessions {
                     .and_then(|tab| self.entries.get(&tab))
                     .and_then(|entry| entry.resume.password());
                 self.open(request, username, password, None, monitors, windows)
+            }
+            Message::VaultRead(read) => {
+                let VaultRead {
+                    target,
+                    tab,
+                    retype,
+                    card_sign_in,
+                    passwords,
+                } = *read;
+                // The tab was closed while its credentials were fetched.
+                if tab.is_some_and(|tab| display(windows, tab).is_none()) {
+                    return Effects::none();
+                }
+                self.ask_with(target, tab, retype, card_sign_in, passwords)
             }
             Message::Prompt(message) => match self.prompts.update(message) {
                 Outcome::Connect {

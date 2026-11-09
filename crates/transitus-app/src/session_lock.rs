@@ -67,8 +67,8 @@
 //! is attached and again at each unlock ([`ExternalSources::sync`]). A credential that links to
 //! a locked source unlocks it from its vault entry when it has one; otherwise SSH and file
 //! sessions ask through `SourceUnlockHub`, and an RDP or VNC connect waits for the source
-//! unlock dialog ([`SessionLock::defer_sources`]). Skip works as for the vault, with a
-//! cool-down per source.
+//! unlock dialog first ([`SessionLock::defer_sources`]). Skip works as for the vault, with a
+//! cool-down per source. Every source call runs off the UI thread.
 
 use std::cell::OnceCell;
 use std::fmt;
@@ -98,11 +98,13 @@ use crate::widgets::icon::Icon;
 use crate::workspace::TabId;
 use crate::{layout, strings, style};
 
+#[cfg(test)]
+pub(crate) mod link_fixture;
 mod slot;
 mod sources;
 
 pub use slot::VaultSlot;
-pub use sources::{ExternalSources, Reader, SourcePolicy, locked_source};
+pub use sources::{ExternalSources, Reader, SourcePolicy, is_source_blocked, locked_source};
 
 /// How often the app checks for a resume and for the idle time.
 pub const TICK_INTERVAL: Duration = Duration::from_secs(2);
@@ -1369,11 +1371,11 @@ impl SessionLock {
     }
 
     /// Holds back `deferred` when one of the saved sessions `ids` is an RDP or VNC session whose
-    /// credential links to a locked source that unlocks by asking, and opens the source unlock
-    /// dialog; it goes on when the dialog closes ([`SessionLock::source_dialog_update`]). `None`
-    /// goes on now: the vault is not unlocked (see [`SessionLock::defer`]), no such source, or
-    /// the user skipped it a moment ago. RDP and VNC read their credential on the UI thread,
-    /// where nothing can wait for an answer.
+    /// credential (or RD Gateway credential) links to a locked source that unlocks by asking,
+    /// and opens the source unlock dialog; it goes on when the dialog closes
+    /// ([`SessionLock::source_dialog_update`]). `None` goes on now: the vault is not unlocked
+    /// (see [`SessionLock::defer`]), no such source, or the user skipped it a moment ago. One
+    /// dialog before the connect serves every tab a restore or reconnect starts, in order.
     pub fn defer_sources(
         &mut self,
         data_dir: Option<&Path>,
@@ -1397,11 +1399,22 @@ impl SessionLock {
                 return None;
             }
             let profiles = profiles.get_or_init(|| inputs.load(Some(data_dir)));
-            if !inputs.reads_credential(profiles, &session) {
-                return None;
-            }
-            let credential = inputs.credential(profiles, &session)?;
-            self.sources.awaits_unlock(&guard(&vault), credential)
+            let own = inputs
+                .reads_credential(profiles, &session)
+                .then(|| inputs.credential(profiles, &session))
+                .flatten();
+            let gateway = match &profiles.materialise(&session).protocol {
+                ProtocolConfig::Rdp(rdp) => rdp
+                    .settings()
+                    .gateway
+                    .via()
+                    .and_then(|gateway| gateway.credential.id()),
+                _ => None,
+            };
+            let vault = guard(&vault);
+            own.into_iter()
+                .chain(gateway)
+                .find_map(|credential| self.sources.awaits_unlock(&vault, credential))
         })?;
         if self.source_dialog.is_open() && self.source_dialog.source() != Some(source) {
             return None;

@@ -6811,6 +6811,10 @@ pub const SOURCE_UNLOCK_PLACEHOLDER_OPTIONAL: &str =
     "Password (empty when the key file alone opens it)";
 pub const SOURCE_UNLOCK_INTERRUPTED: &str = "the unlock was interrupted";
 pub const SOURCE_UNLOCK_GONE: &str = "the credential source is no longer set up";
+/// A stored credential links to a source the administrator policy blocks: RDP and VNC dialogs
+/// and the button bar say so instead of "locked or not available".
+pub const CREDENTIAL_SOURCE_BLOCKED: &str =
+    "The stored credential comes from a credential source that is blocked by policy";
 
 /// The source unlock dialog's intro for source `name`; `on_demand` when a connection asked.
 pub fn source_unlock_intro(name: &str, on_demand: bool) -> String {

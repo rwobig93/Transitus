@@ -16,6 +16,7 @@ use transitus_core::model::{
     VncDisplaySettings, VncSecurityPreference,
 };
 use transitus_core::settings::ProxyMode;
+use transitus_core::storage::Loaded;
 use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_display::{Framebuffer, Rect, SharedFramebuffer};
 use transitus_proto::attempts::{AttemptSummary, ConnectAttempts};
@@ -32,7 +33,7 @@ use transitus_rfb::session::{
     SessionHandle, SessionOptions,
 };
 use transitus_ssh::jump::{ChainConnector, ProxyChain, SessionLookup};
-use transitus_vault::{EntryKind, Vault, VaultError};
+use transitus_vault::{EntryKind, Opened, SourceError, Vault, VaultEntry, VaultError};
 use zeroize::Zeroizing;
 
 use super::VncKey;
@@ -47,7 +48,7 @@ use crate::session::ChainSource;
 use crate::session::spec::{
     CredentialUsername, SavedResolver, endpoint, local_username, quick_chain, session_chain,
 };
-use crate::session_lock::{ExternalSources, Reader};
+use crate::session_lock::{ExternalSources, Reader, is_source_blocked};
 use crate::strings;
 use crate::widgets::failure_panel::{FailureReason, FailureReport, says_timed_out};
 use crate::workspace::{TabId, TitleRule};
@@ -364,6 +365,71 @@ impl VncTarget {
 pub trait VncIo: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> VncIo for T {}
 
+/// The password a connection signs in with.
+#[derive(Clone, Copy)]
+pub enum Password<'a> {
+    /// Typed into the password dialog; it also serves the connection's own automatic
+    /// reconnects to the same server.
+    Typed(&'a [u8]),
+    /// The stored one, read before the connection started; `None` when there is none.
+    Stored(Option<&'a [u8]>),
+}
+
+/// The stored password as a connect read it.
+#[derive(Clone, Default)]
+pub struct Stored {
+    pub password: Option<Zeroizing<Vec<u8>>>,
+    /// The credential links to a source the administrator policy blocks.
+    pub blocked: bool,
+}
+
+impl Stored {
+    fn of(read: transitus_vault::Result<Loaded<VaultEntry>>) -> Self {
+        match read {
+            Ok(loaded) => Self {
+                password: match loaded.into_value().kind {
+                    EntryKind::Password(secret) => {
+                        Some(Zeroizing::new(secret.expose_secret().as_bytes().to_vec()))
+                    }
+                    EntryKind::SshKey { .. } | EntryKind::KeyFileRef(_) => None,
+                },
+                blocked: false,
+            },
+            Err(err) if is_source_blocked(&err) => Self {
+                password: None,
+                blocked: true,
+            },
+            Err(
+                VaultError::Locked
+                | VaultError::EntryNotFound(_)
+                | VaultError::Source {
+                    error: SourceError::Locked,
+                    ..
+                },
+            ) => Self::default(),
+            Err(err) => {
+                tracing::warn!(error = %err, "the VNC credential could not be read from the vault");
+                Self::default()
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for Stored {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Stored")
+            .field("password", &self.password.is_some())
+            .field("blocked", &self.blocked)
+            .finish()
+    }
+}
+
+/// Reading the stored password of a connect: done, or a link's fetch from its source.
+pub enum StoredRead {
+    Now(Stored),
+    Fetch(BoxFuture<'static, Stored>),
+}
+
 /// How a tab's connections are made, kept for reconnects.
 #[derive(Clone)]
 pub struct Recipe {
@@ -415,23 +481,33 @@ impl Recipe {
     }
 
     /// The stored password, a linked credential's read from its source with the vault
-    /// released (an RDP or VNC connect waited for the source's unlock dialog before it got
-    /// here, see `SessionLock::defer_sources`).
+    /// released. Blocking: for the automatic reconnects ([`SavedRetry`]), which run off the UI
+    /// thread; a connect the tab starts reads it with [`Self::stored_read`].
     fn stored_password(&self) -> Option<Zeroizing<Vec<u8>>> {
         let credential = self.target.credential?;
         let vault = self.vault.as_ref()?;
-        match self.sources.read(vault, credential, Reader::Attended) {
-            Ok(loaded) => match loaded.into_value().kind {
-                EntryKind::Password(secret) => {
-                    Some(Zeroizing::new(secret.expose_secret().as_bytes().to_vec()))
-                }
-                _ => None,
-            },
-            Err(VaultError::Locked | VaultError::EntryNotFound(_)) => None,
-            Err(err) => {
-                tracing::warn!(error = %err, "the VNC credential could not be read from the vault");
-                None
+        Stored::of(self.sources.read(vault, credential, Reader::Attended)).password
+    }
+
+    /// Starts reading the stored password for a connect the tab starts: a local entry at once,
+    /// a linked credential's from its source off the UI thread (a source may take seconds). A
+    /// locked source that unlocks by asking is asked about once more through the source unlock
+    /// hub (the connect of a saved session waited for its dialog already, see
+    /// `SessionLock::defer_sources`, so a skip a moment ago is not asked again).
+    pub fn stored_read(&self) -> StoredRead {
+        let (Some(credential), Some(vault)) = (self.target.credential, self.vault.as_ref()) else {
+            return StoredRead::Now(Stored::default());
+        };
+        match self.sources.open(vault, credential) {
+            Ok(Opened::Local(loaded)) => StoredRead::Now(Stored::of(Ok(loaded))),
+            Ok(Opened::External(pending)) => {
+                let sources = self.sources.clone();
+                let vault = Arc::clone(vault);
+                StoredRead::Fetch(Box::pin(async move {
+                    Stored::of(sources.fetch_asking(vault, pending, Reader::Attended).await)
+                }))
             }
+            Err(err) => StoredRead::Now(Stored::of(Err(err))),
         }
     }
 
@@ -476,8 +552,19 @@ impl Recipe {
     }
 
     /// The session's username, else the credential's; the typed password when there is one,
-    /// else the stored one.
+    /// else the stored one (read now, blocking).
     fn credentials(&self, typed: Option<&[u8]>) -> Credentials {
+        match typed {
+            Some(password) => self.credentials_with(Password::Typed(password)),
+            None => {
+                let stored = self.stored_password();
+                self.credentials_with(Password::Stored(stored.as_deref().map(Vec::as_slice)))
+            }
+        }
+    }
+
+    /// The session's username, else the credential's, and `password`.
+    fn credentials_with(&self, password: Password<'_>) -> Credentials {
         let mut credentials = Credentials::new();
         if let Some(username) = self
             .target
@@ -486,23 +573,32 @@ impl Recipe {
         {
             credentials = credentials.with_username(username);
         }
-        match typed {
-            Some(password) => credentials.with_password(password),
-            None => match self.stored_password() {
-                Some(password) => credentials.with_password(password.to_vec()),
-                None => credentials,
-            },
+        match password {
+            Password::Typed(password) | Password::Stored(Some(password)) => {
+                credentials.with_password(password)
+            }
+            Password::Stored(None) => credentials,
         }
     }
 
+    /// The negotiator of an automatic reconnect: the typed password, else the stored one, read
+    /// now (blocking, off the UI thread).
     pub fn negotiator(
         &self,
         typed: Option<&[u8]>,
         prompter: Arc<dyn IdentityPrompter>,
     ) -> SecurityNegotiator {
+        self.negotiator_with(self.credentials(typed), prompter)
+    }
+
+    fn negotiator_with(
+        &self,
+        credentials: Credentials,
+        prompter: Arc<dyn IdentityPrompter>,
+    ) -> SecurityNegotiator {
         SecurityNegotiator::new(self.target.host.clone(), self.target.port)
             .with_registry(self.target.registry())
-            .with_credentials(self.credentials(typed))
+            .with_credentials(credentials)
             .with_trust(
                 ServerTrust::new(self.pins.clone(), prompter)
                     .with_forbid_changed_update(self.forbid_changed_identity_update),
@@ -551,23 +647,27 @@ impl Recipe {
         Ok(connect)
     }
 
-    /// Starts a connection that decodes into `framebuffer` (and the monitor windows of `split`,
-    /// VNC multi-monitor) and reports through `deliver`. A saved session's automatic reconnects read the
-    /// session again and tell `retargets` what they switched to; a jump route they open asks
-    /// its questions for `tab`.
+    /// Starts a connection that signs in with `password`, decodes into `framebuffer` (and the
+    /// monitor windows of `split`, VNC multi-monitor) and reports through `deliver`. A saved
+    /// session's automatic reconnects read the session again and tell `retargets` what they
+    /// switched to; a jump route they open asks its questions for `tab`.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         &self,
         framebuffer: SharedFramebuffer,
         split: MonitorSplit,
-        typed: Option<&[u8]>,
+        password: Password<'_>,
         tab: TabId,
         prompter: Arc<dyn IdentityPrompter>,
         deliver: impl Fn(SessionEvent) -> bool + Send + Sync + 'static,
         retargets: Retargets,
     ) -> Result<(SessionHandle, ConnectionTask), String> {
         let connect = self.connector()?;
-        let negotiator = self.negotiator(typed, prompter.clone());
+        let negotiator = self.negotiator_with(self.credentials_with(password), prompter.clone());
+        let typed = match password {
+            Password::Typed(typed) => Some(typed),
+            Password::Stored(_) => None,
+        };
         let (options, policy) = self.connect_limits();
         let sink = Box::new(SplitSink::new(framebuffer, split));
         let respec = self.follow.clone().map(|follow| {

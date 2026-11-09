@@ -20,10 +20,15 @@
 //!   context (pcsc-lite serialises the calls of one context, so a card must not share the one a
 //!   status change is blocked on). A card thread holds a transaction open between the server's
 //!   `BeginTransaction` and `EndTransaction`.
-//! - Calls it decodes but this module does not implement (`Control`, `GetAttrib`, `SetAttrib`,
-//!   `Reconnect`, `State`, `LocateCards*`, reader groups) and `ScardCall::Unsupported` are
-//!   answered with `SCARD_E_UNSUPPORTED_FEATURE`; PIN pad readers (`Control`) therefore cannot
-//!   verify a PIN on the reader. An IOCTL code it does not know fails to decode and gets no
+//! - `Control` and `GetAttrib` run on the card thread of their handle (inside a transaction
+//!   too), which is what PIN pad readers need: the server asks the reader for its features and
+//!   has the PIN entered on the reader. The control code is passed through unchanged, as
+//!   Windows' own redirection does; Windows and pcsc-lite number codes differently
+//!   (`SCARD_CTL_CODE`), so on pcsc-lite only codes the local driver recognises get through.
+//!   Attribute ids are the same on both; one `pcsc` cannot name is unsupported.
+//! - Calls it decodes but this module does not implement (`SetAttrib`, `Reconnect`, `State`,
+//!   `LocateCards*`, reader groups) and `ScardCall::Unsupported` are answered with
+//!   `SCARD_E_UNSUPPORTED_FEATURE`. An IOCTL code it does not know fails to decode and gets no
 //!   reply (the message is dropped as for any optional channel).
 //! - Its `ListReaders_Return` takes a character set since 0.9 (UTF-16 only before);
 //!   [`ReaderList`] encodes both and stays.
@@ -86,10 +91,11 @@ use ironrdp_pdu::utils::{CharacterSet, encoded_multistring_len, write_multistrin
 use ironrdp_rdpdr::pdu::efs::{DeviceControlRequest, DeviceControlResponse, NtStatus};
 use ironrdp_rdpdr::pdu::esc::{
     CardProtocol, CardState as WireCardState, CardStateFlags, ConnectCall, ConnectReturn,
-    EstablishContextReturn, GetDeviceTypeIdReturn, GetReaderIconReturn, GetStatusChangeCall,
-    GetStatusChangeReturn, LongReturn, ReadCacheCall, ReadCacheReturn, ReaderStateCommonCall,
-    ReturnCode, ScardCall, ScardContext, ScardHandle, ScardIoCtlCode, StatusReturn, TransmitCall,
-    TransmitReturn, WriteCacheCall, ndr, rpce,
+    ControlCall, ControlReturn, EstablishContextReturn, GetAttribCall, GetAttribReturn,
+    GetDeviceTypeIdReturn, GetReaderIconReturn, GetStatusChangeCall, GetStatusChangeReturn,
+    LongReturn, ReadCacheCall, ReadCacheReturn, ReaderStateCommonCall, ReturnCode, ScardCall,
+    ScardContext, ScardHandle, ScardIoCtlCode, StatusReturn, TransmitCall, TransmitReturn,
+    WriteCacheCall, ndr, rpce,
 };
 use tokio::sync::mpsc;
 use transitus_smartcard::redirect::{
@@ -109,6 +115,10 @@ pub const MAX_READER_STATES: usize = 16;
 pub const MAX_COMMAND: usize = 65_544;
 /// The longest response APDU: 65536 data bytes and the status word.
 pub const MAX_RESPONSE: usize = 65_538;
+/// The largest `SCardControl` input or output (MS-RDPESC 2.2.2.20).
+pub const MAX_CONTROL: usize = 66_560;
+/// The largest reader or card attribute (MS-RDPESC 2.2.3.12).
+pub const MAX_ATTRIB: usize = 65_536;
 /// Calls waiting per context or card.
 pub const QUEUE: usize = 32;
 /// Cache items per session: a card keeps a few certificate containers and their metadata.
@@ -215,6 +225,13 @@ pub enum Answer {
     DeviceType(ReturnCode),
     Cache(ReturnCode, CardData),
     Icon(ReturnCode),
+    Control(ReturnCode, CardData),
+    /// `size` set: only the length is reported (the call gave no buffer, or it was too small).
+    Attrib {
+        code: ReturnCode,
+        data: CardData,
+        size: Option<u32>,
+    },
 }
 
 impl Answer {
@@ -229,6 +246,8 @@ impl Answer {
             | Self::DeviceType(code)
             | Self::Cache(code, _)
             | Self::Icon(code)
+            | Self::Control(code, _)
+            | Self::Attrib { code, .. }
             | Self::Connect { code, .. }
             | Self::Status { code, .. } => *code,
         }
@@ -263,6 +282,12 @@ impl Answer {
             ScardCall::GetDeviceTypeIdCall(_) => Self::DeviceType(code),
             ScardCall::ReadCacheCall(_) => Self::Cache(code, CardData(Vec::new())),
             ScardCall::GetReaderIconCall(_) => Self::Icon(code),
+            ScardCall::ControlCall(_) => Self::Control(code, CardData(Vec::new())),
+            ScardCall::GetAttribCall(_) => Self::Attrib {
+                code,
+                data: CardData(Vec::new()),
+                size: None,
+            },
             _ => Self::Long(code),
         }
     }
@@ -321,6 +346,13 @@ impl Answer {
             Self::DeviceType(code) => Box::new(GetDeviceTypeIdReturn::new(code, READER_TYPE_USB)),
             Self::Cache(code, data) => Box::new(ReadCacheReturn::new(code, data.0)),
             Self::Icon(code) => Box::new(GetReaderIconReturn::new(code, Vec::new())),
+            Self::Control(code, data) => Box::new(ControlReturn::new(code, data.0)),
+            Self::Attrib {
+                code,
+                size: Some(size),
+                ..
+            } => Box::new(GetAttribReturn::attr_probe(code, size)),
+            Self::Attrib { code, data, .. } => Box::new(GetAttribReturn::new(code, data.0)),
         };
         DeviceControlResponse::new(req, NtStatus::SUCCESS, Some(body))
     }
@@ -508,6 +540,8 @@ enum CardOp {
     Disconnect(CardDisposition),
     Transmit(TransmitCall),
     Status,
+    Control(ControlCall),
+    GetAttrib(GetAttribCall),
 }
 
 struct CardSlot {
@@ -617,6 +651,24 @@ impl SmartCardRedirect {
             ScardCall::StatusCall(status) => {
                 return self.route_to_card(&status.handle, req.clone(), CardOp::Status, &call);
             }
+            ScardCall::ControlCall(control) => {
+                let handle = control.handle;
+                return self.route_to_card(
+                    &handle,
+                    req.clone(),
+                    CardOp::Control(control.clone()),
+                    &call,
+                );
+            }
+            ScardCall::GetAttribCall(attrib) => {
+                let handle = attrib.handle;
+                return self.route_to_card(
+                    &handle,
+                    req.clone(),
+                    CardOp::GetAttrib(attrib.clone()),
+                    &call,
+                );
+            }
             ScardCall::GetDeviceTypeIdCall(device) => {
                 Answer::DeviceType(if !self.contexts.contains_key(&device.context.value()) {
                     ReturnCode::InvalidHandle
@@ -647,8 +699,6 @@ impl SmartCardRedirect {
             | ScardCall::LocateCardsByAtrCall(_)
             | ScardCall::ReconnectCall(_)
             | ScardCall::StateCall(_)
-            | ScardCall::ControlCall(_)
-            | ScardCall::GetAttribCall(_)
             | ScardCall::SetAttribCall(_)
             | ScardCall::GetTransmitCountCall(_)
             | ScardCall::ContextAndStringCall(_)
@@ -1239,6 +1289,52 @@ fn io(card: &dyn CardIo, op: CardOp) -> Answer {
                 atr: CardData(Vec::new()),
             },
         },
+        CardOp::Control(call) => {
+            if call.in_buffer.len() > MAX_CONTROL {
+                return Answer::Control(ReturnCode::InvalidParameter, CardData(Vec::new()));
+            }
+            let room = if call.out_buffer_is_null {
+                0
+            } else {
+                usize::try_from(call.out_buffer_size)
+                    .map_or(MAX_CONTROL, |len| len.min(MAX_CONTROL))
+            };
+            match card.control(call.control_code, &call.in_buffer, room) {
+                Ok(response) => Answer::Control(ReturnCode::Success, CardData(response)),
+                Err(code) => Answer::Control(return_code(code), CardData(Vec::new())),
+            }
+        }
+        CardOp::GetAttrib(call) => {
+            let failed = |code| Answer::Attrib {
+                code,
+                data: CardData(Vec::new()),
+                size: None,
+            };
+            let value = match card.get_attrib(call.attr_id, MAX_ATTRIB) {
+                Ok(value) => value,
+                Err(code) => return failed(return_code(code)),
+            };
+            let size = u32::try_from(value.len()).unwrap_or(u32::MAX);
+            if call.attr_is_null {
+                Answer::Attrib {
+                    code: ReturnCode::Success,
+                    data: CardData(Vec::new()),
+                    size: Some(size),
+                }
+            } else if size > call.attr_length {
+                Answer::Attrib {
+                    code: ReturnCode::InsufficientBuffer,
+                    data: CardData(Vec::new()),
+                    size: Some(size),
+                }
+            } else {
+                Answer::Attrib {
+                    code: ReturnCode::Success,
+                    data: CardData(value),
+                    size: None,
+                }
+            }
+        }
         CardOp::Begin | CardOp::End(_) | CardOp::Disconnect(_) => {
             Answer::Long(ReturnCode::InternalError)
         }

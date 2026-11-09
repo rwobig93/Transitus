@@ -13,7 +13,7 @@ use std::fmt;
 use std::time::Duration;
 
 use pcsc::ffi::DWORD;
-use pcsc::{Context, Disposition, Protocols, Scope, ShareMode, State, Status};
+use pcsc::{Attribute, Context, Disposition, Protocols, Scope, ShareMode, State, Status};
 
 /// A PC/SC return code (`SCARD_E_*`, `SCARD_W_*`) in the Windows numbering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +177,22 @@ pub trait CardIo {
     /// (`SCARD_E_INSUFFICIENT_BUFFER` otherwise).
     fn transmit(&self, command: &[u8], max_response: usize) -> ScardResult<Vec<u8>>;
     fn status(&self) -> ScardResult<CardStatusInfo>;
+
+    /// `SCardControl`: sends `input` to the reader driver under `code`, the response at most
+    /// `max_response` bytes. The code is the one the caller gave, unchanged. Hosts without
+    /// reader control answer `SCARD_E_UNSUPPORTED_FEATURE`.
+    fn control(&self, code: u32, input: &[u8], max_response: usize) -> ScardResult<Vec<u8>> {
+        let _ = (code, input, max_response);
+        Err(ScardCode::UNSUPPORTED_FEATURE)
+    }
+
+    /// `SCardGetAttrib` for the `SCARD_ATTR_*` value `attribute`, at most `max_len` bytes. Hosts
+    /// without attributes, and attributes the host does not know, answer
+    /// `SCARD_E_UNSUPPORTED_FEATURE`.
+    fn get_attrib(&self, attribute: u32, max_len: usize) -> ScardResult<Vec<u8>> {
+        let _ = (attribute, max_len);
+        Err(ScardCode::UNSUPPORTED_FEATURE)
+    }
 }
 
 /// A connected card.
@@ -331,6 +347,77 @@ fn status(card: &pcsc::Card) -> ScardResult<CardStatusInfo> {
     })
 }
 
+fn control(
+    card: &pcsc::Card,
+    code: u32,
+    input: &[u8],
+    max_response: usize,
+) -> ScardResult<Vec<u8>> {
+    // Windows and pcsc-lite number control codes differently (`SCARD_CTL_CODE`); like Windows'
+    // own redirection, the code the server chose goes to the local service as it is.
+    let mut buffer = vec![0u8; max_response];
+    let response = card.control(dword(code), input, &mut buffer)?;
+    Ok(response.to_vec())
+}
+
+/// Every attribute `pcsc` can name; `SCARD_ATTR_*` values (class in the high word, tag in the
+/// low) are the same on Windows and pcsc-lite.
+const ATTRIBUTES: &[Attribute] = &[
+    Attribute::VendorName,
+    Attribute::VendorIfdType,
+    Attribute::VendorIfdVersion,
+    Attribute::VendorIfdSerialNo,
+    Attribute::ChannelId,
+    Attribute::AsyncProtocolTypes,
+    Attribute::DefaultClk,
+    Attribute::MaxClk,
+    Attribute::DefaultDataRate,
+    Attribute::MaxDataRate,
+    Attribute::MaxIfsd,
+    Attribute::SyncProtocolTypes,
+    Attribute::PowerMgmtSupport,
+    Attribute::UserToCardAuthDevice,
+    Attribute::UserAuthInputDevice,
+    Attribute::Characteristics,
+    Attribute::CurrentProtocolType,
+    Attribute::CurrentClk,
+    Attribute::CurrentF,
+    Attribute::CurrentD,
+    Attribute::CurrentN,
+    Attribute::CurrentW,
+    Attribute::CurrentIfsc,
+    Attribute::CurrentIfsd,
+    Attribute::CurrentBwt,
+    Attribute::CurrentCwt,
+    Attribute::CurrentEbcEncoding,
+    Attribute::ExtendedBwt,
+    Attribute::IccPresence,
+    Attribute::IccInterfaceStatus,
+    Attribute::CurrentIoState,
+    Attribute::AtrString,
+    Attribute::IccTypePerAtr,
+    Attribute::EscReset,
+    Attribute::EscCancel,
+    Attribute::EscAuthrequest,
+    Attribute::Maxinput,
+    Attribute::DeviceUnit,
+    Attribute::DeviceInUse,
+    Attribute::DeviceFriendlyName,
+    Attribute::DeviceSystemName,
+    Attribute::SupressT1IfsRequest,
+];
+
+fn get_attrib(card: &pcsc::Card, attribute: u32, max_len: usize) -> ScardResult<Vec<u8>> {
+    let attribute = ATTRIBUTES
+        .iter()
+        .copied()
+        .find(|known| *known as u32 == attribute)
+        .ok_or(ScardCode::UNSUPPORTED_FEATURE)?;
+    let mut buffer = vec![0u8; max_len];
+    let value = card.get_attribute(attribute, &mut buffer)?;
+    Ok(value.to_vec())
+}
+
 /// A card borrowed inside a transaction.
 struct Borrowed<'a>(&'a pcsc::Card);
 
@@ -342,6 +429,14 @@ impl CardIo for Borrowed<'_> {
     fn status(&self) -> ScardResult<CardStatusInfo> {
         status(self.0)
     }
+
+    fn control(&self, code: u32, input: &[u8], max_response: usize) -> ScardResult<Vec<u8>> {
+        control(self.0, code, input, max_response)
+    }
+
+    fn get_attrib(&self, attribute: u32, max_len: usize) -> ScardResult<Vec<u8>> {
+        get_attrib(self.0, attribute, max_len)
+    }
 }
 
 impl CardIo for PcscCard {
@@ -351,6 +446,14 @@ impl CardIo for PcscCard {
 
     fn status(&self) -> ScardResult<CardStatusInfo> {
         status(&self.card)
+    }
+
+    fn control(&self, code: u32, input: &[u8], max_response: usize) -> ScardResult<Vec<u8>> {
+        control(&self.card, code, input, max_response)
+    }
+
+    fn get_attrib(&self, attribute: u32, max_len: usize) -> ScardResult<Vec<u8>> {
+        get_attrib(&self.card, attribute, max_len)
     }
 }
 
@@ -412,6 +515,34 @@ mod tests {
         assert_eq!(CardDisposition::from_wire(1), CardDisposition::Reset);
         assert_eq!(CardDisposition::from_wire(3), CardDisposition::Eject);
         assert_eq!(CardDisposition::from_wire(99), CardDisposition::Leave);
+    }
+
+    #[test]
+    fn attribute_ids_follow_the_class_and_tag_layout() {
+        // SCARD_ATTR_VALUE(class, tag) = class << 16 | tag, as on Windows.
+        assert_eq!(Attribute::VendorName as u32, 0x0001_0100);
+        assert_eq!(Attribute::AtrString as u32, 0x0009_0303);
+    }
+
+    #[test]
+    fn hosts_without_reader_control_refuse_it() {
+        struct Plain;
+        impl CardIo for Plain {
+            fn transmit(&self, _: &[u8], _: usize) -> ScardResult<Vec<u8>> {
+                Ok(Vec::new())
+            }
+            fn status(&self) -> ScardResult<CardStatusInfo> {
+                Err(ScardCode::NOT_TRANSACTED)
+            }
+        }
+        assert_eq!(
+            Plain.control(0x0031_3520, &[], 16),
+            Err(ScardCode::UNSUPPORTED_FEATURE)
+        );
+        assert_eq!(
+            Plain.get_attrib(0x0001_0100, 16),
+            Err(ScardCode::UNSUPPORTED_FEATURE)
+        );
     }
 
     /// No reader (and maybe no PC/SC service) in CI: listing never panics.

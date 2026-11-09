@@ -8,9 +8,9 @@ use ironrdp_core::encode_vec;
 use ironrdp_rdpdr::pdu::RdpdrPdu;
 use ironrdp_rdpdr::pdu::efs::{DeviceIoRequest, MajorFunction, MinorFunction};
 use ironrdp_rdpdr::pdu::esc::{
-    ConnectCommon, ContextCall, ControlCall, EstablishContextCall, GetDeviceTypeIdCall,
-    HCardAndDispositionCall, ListReadersCall, ReadCacheCommon, ReaderState, SCardIORequest, Scope,
-    StatusCall, WriteCacheCommon,
+    ConnectCommon, ContextCall, ControlCall, EstablishContextCall, GetAttribCall,
+    GetDeviceTypeIdCall, HCardAndDispositionCall, ListReadersCall, ReadCacheCommon, ReaderState,
+    SCardIORequest, Scope, StatusCall, WriteCacheCommon,
 };
 use transitus_smartcard::redirect::{CardStatusInfo, ScardResult};
 
@@ -167,7 +167,33 @@ impl CardIo for FakeCard {
             atr: ATR.to_vec(),
         })
     }
+
+    fn control(&self, code: u32, input: &[u8], max_response: usize) -> ScardResult<Vec<u8>> {
+        self.note(&format!("control {code:#x}"));
+        match code {
+            GET_FEATURE if FEATURES.len() <= max_response => Ok(FEATURES.to_vec()),
+            GET_FEATURE => Err(ScardCode(0x8010_0008)),
+            // Echoes its input, standing in for a verify-on-the-reader command.
+            ECHO => Ok(input.to_vec()),
+            _ => Err(ScardCode::UNSUPPORTED_FEATURE),
+        }
+    }
+
+    fn get_attrib(&self, attribute: u32, max_len: usize) -> ScardResult<Vec<u8>> {
+        self.note("get_attrib");
+        match attribute {
+            VENDOR_NAME => Ok(VENDOR.iter().copied().take(max_len).collect()),
+            _ => Err(ScardCode::UNSUPPORTED_FEATURE),
+        }
+    }
 }
+
+/// A PIN pad reader's feature query (CM_IOCTL_GET_FEATURE_REQUEST on Windows).
+const GET_FEATURE: u32 = 0x0031_3520;
+const FEATURES: &[u8] = &[0x06, 0x04, 0x00, 0x31, 0x34, 0x24];
+const VENDOR_NAME: u32 = 0x0001_0100;
+const VENDOR: &[u8] = b"PinPad Co";
+const ECHO: u32 = 0x0031_3600;
 
 impl HostCard for FakeCard {
     fn transaction(
@@ -616,20 +642,11 @@ async fn server_supplied_sizes_are_bounded() {
 #[tokio::test(flavor = "multi_thread")]
 async fn calls_without_a_local_counterpart_are_answered_directly() {
     let mut h = Harness::new();
-    // A PIN pad reader's feature query (CM_IOCTL_GET_FEATURE_REQUEST), decoded by IronRDP.
-    let control = ScardCall::ControlCall(ControlCall {
-        handle: ScardHandle::new(ScardContext::new(1), 2),
-        control_code: 0x0031_3520,
-        in_buffer: Vec::new(),
-        out_buffer_is_null: false,
-        out_buffer_size: 1024,
-    });
-    for call in [ScardCall::Unsupported, control] {
-        assert_eq!(
-            h.call(ScardIoCtlCode::Control, call).await,
-            Answer::Long(ReturnCode::UnsupportedFeature)
-        );
-    }
+    assert_eq!(
+        h.call(ScardIoCtlCode::Control, ScardCall::Unsupported)
+            .await,
+        Answer::Long(ReturnCode::UnsupportedFeature)
+    );
     let direct = ScardCall::ConnectCall(ConnectCall {
         reader: SELECTED.to_owned(),
         common: ConnectCommon {
@@ -1044,4 +1061,182 @@ async fn the_cache_is_cleared_with_the_session() {
         cache.read(&read_call(context, 1, "cert", 0)).code(),
         ReturnCode::CacheItemNotFound
     );
+}
+
+// ---- Reader control (PIN pad readers) ----
+
+impl Harness {
+    async fn connected(&mut self) -> (u32, u32) {
+        let context = self.establish().await;
+        let Answer::Connect {
+            code: ReturnCode::Success,
+            handle,
+            ..
+        } = self.connect(context, SELECTED).await
+        else {
+            panic!("connect");
+        };
+        (context, handle)
+    }
+
+    async fn control(&mut self, card: (u32, u32), code: u32, input: &[u8], room: u32) -> Answer {
+        let call = ScardCall::ControlCall(ControlCall {
+            handle: ScardHandle::new(ScardContext::new(card.0), card.1),
+            control_code: code,
+            in_buffer: input.to_vec(),
+            out_buffer_is_null: false,
+            out_buffer_size: room,
+        });
+        self.call(ScardIoCtlCode::Control, call).await
+    }
+
+    async fn attrib(&mut self, card: (u32, u32), id: u32, is_null: bool, room: u32) -> Answer {
+        let call = ScardCall::GetAttribCall(GetAttribCall {
+            handle: ScardHandle::new(ScardContext::new(card.0), card.1),
+            attr_id: id,
+            attr_is_null: is_null,
+            attr_length: room,
+        });
+        self.call(ScardIoCtlCode::GetAttrib, call).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reader_control_reaches_the_card_with_the_servers_code() {
+    let mut h = Harness::new();
+    let card = h.connected().await;
+    assert_eq!(
+        h.control(card, GET_FEATURE, &[], 1024).await,
+        Answer::Control(ReturnCode::Success, CardData(FEATURES.to_vec()))
+    );
+    assert_eq!(
+        h.control(card, ECHO, b"verify", 1024).await,
+        Answer::Control(ReturnCode::Success, CardData(b"verify".to_vec()))
+    );
+    assert!(
+        h.host.log().contains(&"control 0x313520".to_owned()),
+        "the code is passed through as the server chose it"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reader_control_works_inside_a_transaction_and_maps_errors() {
+    let mut h = Harness::new();
+    let card = h.connected().await;
+    let begin = Harness::card_call(card.0, card.1, 0);
+    h.call(ScardIoCtlCode::BeginTransaction, begin).await;
+    assert_eq!(
+        h.control(card, GET_FEATURE, &[], 1024).await.code(),
+        ReturnCode::Success
+    );
+    // The reply does not fit the server's buffer.
+    assert_eq!(
+        h.control(card, GET_FEATURE, &[], 2).await,
+        Answer::Control(ReturnCode::InsufficientBuffer, CardData(Vec::new()))
+    );
+    assert_eq!(
+        h.control(card, 0x0031_9999, &[], 16).await,
+        Answer::Control(ReturnCode::UnsupportedFeature, CardData(Vec::new()))
+    );
+    let end = Harness::card_call(card.0, card.1, 0);
+    assert_eq!(
+        h.call(ScardIoCtlCode::EndTransaction, end).await,
+        Answer::Long(ReturnCode::Success)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reader_control_needs_a_handle_of_this_session() {
+    let mut h = Harness::new();
+    let (context, handle) = h.connected().await;
+    for card in [(context, handle + 7), (context + 7, handle)] {
+        assert_eq!(
+            h.control(card, GET_FEATURE, &[], 16).await,
+            Answer::Control(ReturnCode::InvalidHandle, CardData(Vec::new()))
+        );
+    }
+    let oversize = vec![0u8; MAX_CONTROL + 1];
+    assert_eq!(
+        h.control((context, handle), ECHO, &oversize, 16)
+            .await
+            .code(),
+        ReturnCode::InvalidParameter
+    );
+    assert!(
+        !h.host
+            .log()
+            .iter()
+            .any(|entry| entry.starts_with("control"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn attributes_are_read_with_the_size_rules_of_scard_get_attrib() {
+    let mut h = Harness::new();
+    let card = h.connected().await;
+    let ok = |data: &[u8]| Answer::Attrib {
+        code: ReturnCode::Success,
+        data: CardData(data.to_vec()),
+        size: None,
+    };
+    assert_eq!(h.attrib(card, VENDOR_NAME, false, 64).await, ok(VENDOR));
+    let size = u32::try_from(VENDOR.len()).expect("length");
+    // No buffer: only the length.
+    assert_eq!(
+        h.attrib(card, VENDOR_NAME, true, 0).await,
+        Answer::Attrib {
+            code: ReturnCode::Success,
+            data: CardData(Vec::new()),
+            size: Some(size),
+        }
+    );
+    // A buffer that is too small.
+    assert_eq!(
+        h.attrib(card, VENDOR_NAME, false, 3).await,
+        Answer::Attrib {
+            code: ReturnCode::InsufficientBuffer,
+            data: CardData(Vec::new()),
+            size: Some(size),
+        }
+    );
+    assert_eq!(
+        h.attrib(card, 0x0001_0101, false, 64).await.code(),
+        ReturnCode::UnsupportedFeature
+    );
+    assert_eq!(
+        h.attrib((card.0, card.1 + 7), VENDOR_NAME, false, 64)
+            .await
+            .code(),
+        ReturnCode::InvalidHandle
+    );
+}
+
+#[test]
+fn control_and_attribute_replies_encode() {
+    let encoded = |answer: Answer, code| {
+        let pdu = RdpdrPdu::DeviceControlResponse(answer.into_response(request(code, 9)));
+        encode_vec(&pdu).expect("encode")
+    };
+    let control = encoded(
+        Answer::Control(ReturnCode::Success, CardData(vec![1, 2, 3])),
+        ScardIoCtlCode::Control,
+    );
+    assert!(control.windows(3).any(|w| w == [1, 2, 3]));
+    let probe = encoded(
+        Answer::Attrib {
+            code: ReturnCode::Success,
+            data: CardData(Vec::new()),
+            size: Some(9),
+        },
+        ScardIoCtlCode::GetAttrib,
+    );
+    let full = encoded(
+        Answer::Attrib {
+            code: ReturnCode::Success,
+            data: CardData(vec![7; 9]),
+            size: None,
+        },
+        ScardIoCtlCode::GetAttrib,
+    );
+    assert!(full.len() > probe.len());
 }

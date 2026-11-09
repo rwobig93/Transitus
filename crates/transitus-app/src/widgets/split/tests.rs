@@ -436,3 +436,33 @@ fn the_panes_still_get_their_events() {
 
     assert_eq!(probe.tap(Named::Enter), [Seen::Pressed("second")]);
 }
+
+#[test]
+fn a_double_click_on_the_handle_puts_the_default_back_and_starts_no_drag() {
+    let mut probe = probe(SplitState::new(0.25, 0.6));
+    let grab = on_handle(100.0);
+    let _ = probe.send_at(&[moved(grab)], grab);
+
+    assert!(probe.send_at(&[press()], grab).is_empty());
+    assert!(probe.send_at(&[release()], grab).is_empty());
+    let seen = probe.send_at(&[press()], grab);
+    assert!(finished(0.6)(&seen), "{seen:?}");
+
+    let away = Point::new(grab.x + 40.0, 50.0);
+    assert!(
+        probe.send_at(&[moved(away)], away).is_empty(),
+        "the second press did not begin a drag"
+    );
+}
+
+#[test]
+fn two_presses_far_apart_are_not_a_double_click() {
+    let mut probe = probe(SplitState::new(0.25, 0.6));
+    let grab = on_handle(100.0);
+    let _ = probe.send_at(&[moved(grab)], grab);
+    let _ = probe.send_at(&[press(), release()], grab);
+
+    let elsewhere = Point::new(grab.x, grab.y + 20.0);
+    let _ = probe.send_at(&[moved(elsewhere)], elsewhere);
+    assert!(probe.send_at(&[press()], elsewhere).is_empty());
+}

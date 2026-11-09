@@ -169,6 +169,23 @@ To keep the window quick, the viewer reads only so much
 
 Up to two transfers run at a time. Each row shows the direction, the name, `done of total`, and a state: `Waiting`, `Transferring`, `Cancelling`, `Done`, `Completed with warnings`, `Skipped (already there)`, `Cancelled` or `Failed: reason`. A note from the transfer, such as that the source changed and the transfer started over, shows below the state. **Cancel** stops a running transfer, **Resume** continues an SFTP or FTP transfer that failed part way from the bytes already received (in the Extensibility drawer the connection must still be open; a file-manager tab keeps its queue across a reconnect), **Retry** (**Restart** next to Resume, and on SCP rows) repeats a failed or cancelled transfer from zero without asking again, **Remove** drops a row and deletes the part a failed SFTP or FTP transfer kept, **Clear finished** drops every finished row, and **Dismiss** closes a notice
 
+### Resize the panes
+
+A thin line in the gap between two areas is a handle. In the Extensibility drawer the three areas sit side by side at about 3:3:4 (**This computer**, **Server**, **Transfers**). In a file-manager tab the two file panes sit side by side over a full-width **Transfers** row that is a quarter of the height
+
+- Drag the handle between **This computer** and **Server** to trade width between them. The handle in front of **Transfers** resizes **Transfers** only, and the file panes keep their ratio
+- Press Tab to reach a handle (a focus ring shows it, between the two areas it divides), then use the keys below. The pointer is a resize cursor over a handle
+- Every browser of the same kind follows a resize at once: two open file-manager tabs, or two drawers, always have the same sizes. The drawer and the file-manager tabs keep separate sizes
+- Transitus saves the sizes when a resize ends and uses them again after a restart
+- An area stops at its minimum: 180 pixels wide for a file pane and for the drawer's **Transfers**, 160 pixels high for the file panes of a tab and 80 pixels for its **Transfers** row. A window too small for both minimums shows the default proportions
+
+| Key on a focused handle | Effect |
+| --- | --- |
+| Left, Right (Up, Down for the **Transfers** row of a tab) | Move the handle by 16 pixels |
+| Shift with an arrow | Move the handle by 64 pixels |
+| Home, End | Give the first area its smallest or its largest size |
+| Enter, or a double click on the handle | Put the default sizes back |
+
 ## Safety
 
 - A download is written to a temporary file and renamed when complete, so an interrupted or cancelled transfer never leaves a partial file under the real name. A failed SFTP or FTP transfer keeps its `.transitus-part` file next to the destination so **Resume** can continue from it. Cancelling a transfer removes its temporary file, except for a transfer you resumed: that one keeps it. **Remove**, **Clear finished** and closing the tab delete the temporary file of a failed or cancelled transfer

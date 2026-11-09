@@ -8,9 +8,11 @@ use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use transitus_core::logging::Secret;
+use transitus_core::settings;
 use transitus_core::storage::AtomicWriter;
 use transitus_import::{
-    Exporter, ImportBundle, ImportError, ItemKind, Passphrase, Selection, SettingsFolder, Stores,
+    Exporter, ImportBundle, ImportError, ItemKind, Passphrase, ScriptConfigFolder, Selection,
+    SettingsFolder, Stores,
 };
 use transitus_script::api::{
     ApiError, ErrorKind, ExportCategory as ApiExportCategory, ExportCount, ExportJob, ExportWritten,
@@ -21,7 +23,7 @@ use crate::audit::{AuditEvent, VaultAudit};
 use crate::environment::Environment;
 use crate::exit::{Exit, Failure};
 use crate::output::Output;
-use crate::transfer::{PassphraseInput, Workspace, failure};
+use crate::transfer::{InstalledScripts, PassphraseInput, Workspace, failure};
 use crate::vault_cmd::UnattendedVault;
 
 /// One `export` run.
@@ -110,7 +112,17 @@ impl<'a> ExportCommand<'a> {
             Selection::everything(&work.stores)
                 .map_err(|err| Failure::internal(format!("the store cannot be read: {err}")))?,
         );
+        let (effective, _, _) = settings::load_effective(&work.paths.config)
+            .map_err(|err| Failure::internal(format!("the settings cannot be read: {err}")))?;
+        let installed = InstalledScripts::new(&effective, &work.paths, &self.env.builtin);
+        let scripts = ScriptConfigFolder::new(&work.paths.config, &installed);
         let exporter = Exporter::new(&work.stores).with_settings(work.settings());
+        // The script settings have no category of their own here: a full export carries them.
+        let exporter = if self.args.category.is_empty() {
+            exporter.with_script_settings(&scripts)
+        } else {
+            exporter
+        };
         if !self.args.with_credentials {
             return exporter.bundle(&selection).map_err(|err| failure(&err));
         }
@@ -173,6 +185,10 @@ impl Counts {
                 singleton(entities.bar_assignments.is_some()),
             ),
             (ItemKind::Settings, singleton(entities.settings.is_some())),
+            (
+                ItemKind::ScriptSettings,
+                singleton(entities.script_settings.is_some()),
+            ),
             (ItemKind::Credential, bundle.credentials.len()),
         ])
     }

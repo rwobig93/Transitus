@@ -22,10 +22,10 @@ use transitus_cli::{
 use transitus_core::button_bar::{BarAssignments, ButtonAction, EscapedString, SessionBar};
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    BroadcastGroup, BroadcastGroupId, Button, ButtonBar, ButtonBarId, ColorProfile, ColorProfileId,
-    CredentialChoice, CredentialRef, Folder, FolderId, LocalShellConfig, ProtocolConfig, Rgb,
-    Session, SessionId, SshAuthMethod, SshProtocolProfile, SshSessionConfig, TerminalSettings,
-    TransferMode,
+    AskSetting, BroadcastGroup, BroadcastGroupId, Button, ButtonBar, ButtonBarId, ColorProfile,
+    ColorProfileId, CredentialChoice, CredentialRef, Folder, FolderId, LocalShellConfig,
+    ProtocolConfig, Rgb, ScriptIdentity, ScriptSettings, Session, SessionId, SshAuthMethod,
+    SshProtocolProfile, SshSessionConfig, TerminalSettings, TransferMode,
 };
 use transitus_core::profiles::DefaultFor;
 use transitus_core::profiles::protocol::ProtocolDefaultsStore;
@@ -488,6 +488,133 @@ fn export_narrows_to_the_categories_and_still_brings_what_they_use() {
     assert!(!report.contains("color profile"), "{report}");
     assert!(!report.contains("settings"), "{report}");
     assert!(!report.contains("button bar assignments"), "{report}");
+}
+
+const SCRIPT: &str = "net/backup.lua";
+
+fn script_id() -> ScriptIdentity {
+    ScriptIdentity::parse(SCRIPT).expect("identity")
+}
+
+/// Installs the library script `net/backup.lua` in the lab's script library.
+fn install_script(lab: &Lab) {
+    let dir = lab.data().join("scripts").join("net");
+    std::fs::create_dir_all(&dir).expect("library folder");
+    std::fs::write(dir.join("backup.lua"), "").expect("script");
+}
+
+/// Sets the ask choice of the installed script `SCRIPT`.
+fn choose_ask(lab: &Lab, ask: AskSetting) {
+    ScriptSettings::in_config_dir(&lab.config())
+        .update(&script_id(), |entry| entry.ask = Some(ask))
+        .expect("script settings");
+}
+
+fn ask_of(lab: &Lab) -> Option<AskSetting> {
+    ScriptSettings::in_config_dir(&lab.config())
+        .load()
+        .for_script(&script_id())
+        .ask
+}
+
+fn export_args(lab: &Lab, file: &Path, extra: &[&str]) -> Vec<String> {
+    let mut line = vec![
+        file.display().to_string(),
+        "--passphrase-stdin".to_owned(),
+        "--data-dir".to_owned(),
+        lab.data().display().to_string(),
+    ];
+    line.extend(extra.iter().map(|arg| (*arg).to_owned()));
+    line
+}
+
+fn export_scripts(lab: &Lab, file: &Path, extra: &[&str]) -> Vec<String> {
+    let line = export_args(lab, file, extra);
+    let line: Vec<&str> = line.iter().map(String::as_str).collect();
+    lab.export(&line, &pass(PASSPHRASE)).expect("export")
+}
+
+fn bundle_of(file: &Path) -> ImportBundle {
+    NativeImporter::new(passphrase(PASSPHRASE))
+        .parse(&std::fs::read(file).expect("file"))
+        .expect("opens with the passphrase")
+}
+
+#[test]
+fn a_full_export_carries_the_script_settings_and_a_narrowed_one_does_not() {
+    let source = Lab::new();
+    plant(&source.data());
+    install_script(&source);
+    choose_ask(&source, AskSetting::Always);
+
+    let full = source.file("full.txexport");
+    let report = text(&export_scripts(&source, &full, &[]));
+    assert!(report.contains("script settings: 1"), "{report}");
+    let carried = bundle_of(&full)
+        .entities
+        .script_settings
+        .expect("the script settings section");
+    assert_eq!(carried.names().count(), 1);
+
+    let narrowed = source.file("bars.txexport");
+    let report = text(&export_scripts(
+        &source,
+        &narrowed,
+        &["--category", "button-bars"],
+    ));
+    assert!(!report.contains("script settings"), "{report}");
+    assert!(bundle_of(&narrowed).entities.script_settings.is_none());
+}
+
+#[test]
+fn imported_script_settings_apply_only_with_apply_settings_and_only_for_installed_scripts() {
+    let source = Lab::new();
+    plant(&source.data());
+    install_script(&source);
+    choose_ask(&source, AskSetting::Always);
+    let file = source.file("scripts.txexport");
+    export_scripts(&source, &file, &[]);
+
+    let target = Lab::new();
+    plant_settings_default(&target.config());
+    install_script(&target);
+
+    let preview = text(&target.import_file(&file, &[]).expect("preview"));
+    assert!(
+        preview.contains("script settings --apply-settings would change: net/backup.lua"),
+        "{preview}"
+    );
+    assert_eq!(ask_of(&target), None);
+
+    let lines = text(&target.import_file(&file, &["--apply"]).expect("import"));
+    assert!(
+        lines.contains("script settings in the file were not applied (--apply-settings)"),
+        "{lines}"
+    );
+    assert_eq!(ask_of(&target), None);
+
+    let lines = text(
+        &target
+            .import_file(&file, &["--apply", "--apply-settings"])
+            .expect("import with settings"),
+    );
+    assert!(
+        lines.contains("script settings applied: net/backup.lua"),
+        "{lines}"
+    );
+    assert_eq!(ask_of(&target), Some(AskSetting::Always));
+
+    let bare = Lab::new();
+    let lines = text(
+        &bare
+            .import_file(&file, &["--apply", "--apply-settings"])
+            .expect("import without the script"),
+    );
+    assert!(
+        lines.contains("script settings skipped, not installed here: net/backup.lua"),
+        "{lines}"
+    );
+    assert_eq!(ask_of(&bare), None);
 }
 
 #[test]

@@ -15,19 +15,18 @@ use std::fs::File;
 use std::io::{BufRead, Read};
 use std::path::Path;
 
-use transitus_core::paths::SCRIPTS_DIR_NAME;
-use transitus_core::settings::{self, EffectiveSettings, LockedFields, ScriptLibrarySetting};
+use transitus_core::settings::{self, EffectiveSettings, LockedFields};
 use transitus_import::{
     ImportBundle, ImportError, ImportPreview, ImportReport, ImportTarget, Importer, ItemKind,
-    ItemStatus, NativeImporter, Passphrase, Resolutions, format,
+    ItemStatus, NativeImporter, Passphrase, Resolutions, ScriptConfigFolder, ScriptState, format,
 };
-use transitus_script::host::{ImportHooks, ScriptLibrary};
+use transitus_script::host::ImportHooks;
 use transitus_script::rpc::{RpcClient, RpcError};
 
 use crate::args::ImportArgs;
-use crate::environment::{Environment, Paths};
+use crate::environment::Environment;
 use crate::exit::{Exit, Failure};
-use crate::transfer::{PassphraseInput, Workspace, failure};
+use crate::transfer::{InstalledScripts, PassphraseInput, Workspace, failure};
 
 /// How many credentials a run lists by name before it only counts the rest.
 const LISTED_CREDENTIALS: usize = 20;
@@ -73,9 +72,12 @@ impl<'a> ImportCommand<'a> {
         )?;
         let (effective, _, _) = settings::load_effective(&work.paths.config)
             .map_err(|err| Failure::internal(format!("the settings cannot be read: {err}")))?;
-        let hooks = ImportHooks::new(Self::library(&effective, &work.paths));
+        let installed = InstalledScripts::new(&effective, &work.paths, &self.env.builtin);
+        let hooks = ImportHooks::new(installed.library().clone());
+        let scripts = ScriptConfigFolder::new(&work.paths.config, &installed);
         let mut target = ImportTarget::new(&work.stores, &hooks)
             .with_settings(work.settings())
+            .with_script_settings(&scripts)
             .with_local_shells_allowed(self.local_shells_allowed(&effective));
         let preview = ImportPreview::new(bundle, &target).map_err(|err| failure(&err))?;
         let mut lines = if self.args.apply {
@@ -135,14 +137,6 @@ impl<'a> ImportCommand<'a> {
             return Err(ImportError::TooLarge { limit });
         }
         Ok(bytes)
-    }
-
-    /// The library imported button bars are checked against: the folder the settings name,
-    /// else `scripts` in the data directory, as the app resolves it.
-    fn library(effective: &EffectiveSettings, paths: &Paths) -> ScriptLibrary {
-        let root = ScriptLibrarySetting::new(effective.script_library_dir.as_deref())
-            .root_or(paths.data.join(SCRIPTS_DIR_NAME));
-        ScriptLibrary::new(root)
     }
 
     /// Whether local shell sessions open here: as the platform's policy says, or with
@@ -209,6 +203,7 @@ impl<'a> ImportCommand<'a> {
                 }));
             }
         }
+        lines.extend(Self::script_preview_lines(preview));
         if preview.has_default_profiles() {
             lines.push(
                 "the file names default protocol profiles; --make-defaults adopts them".to_owned(),
@@ -227,6 +222,7 @@ impl<'a> ImportCommand<'a> {
             .apply_imported_settings(self.args.apply_settings);
         // `apply` consumes the preview.
         let has_settings = preview.has_settings();
+        let has_script_settings = preview.has_script_settings();
         let defaults = preview.has_default_profiles() && !self.args.make_defaults;
         let notes = Self::note_lines(&preview);
         let report = preview
@@ -244,6 +240,9 @@ impl<'a> ImportCommand<'a> {
         if has_settings {
             lines.push(Self::settings_line(&report, self.args.apply_settings));
         }
+        if has_script_settings {
+            lines.extend(Self::script_result_lines(&report, self.args.apply_settings));
+        }
         if defaults {
             lines.push(
                 "default protocol profiles in the file were not made defaults (--make-defaults)"
@@ -251,6 +250,62 @@ impl<'a> ImportCommand<'a> {
             );
         }
         Ok(lines)
+    }
+
+    /// The scripts the file holds choices for and what --apply-settings would do with each.
+    fn script_preview_lines(preview: &ImportPreview) -> Vec<String> {
+        let names = |state: ScriptState| {
+            preview
+                .script_changes()
+                .iter()
+                .filter(|change| change.state == state)
+                .map(|change| plain(change.id.as_str()))
+                .collect::<Vec<_>>()
+        };
+        let (changed, missing) = (names(ScriptState::Changed), names(ScriptState::Missing));
+        let mut lines = Vec::new();
+        if preview.has_script_settings() && changed.is_empty() && missing.is_empty() {
+            lines.push("script settings: the same as here".to_owned());
+        }
+        if !changed.is_empty() {
+            lines.push(format!(
+                "script settings --apply-settings would change: {}",
+                changed.join(", ")
+            ));
+        }
+        if !missing.is_empty() {
+            lines.push(format!(
+                "script settings skipped, not installed here: {}",
+                missing.join(", ")
+            ));
+        }
+        lines
+    }
+
+    fn script_result_lines(report: &ImportReport, asked: bool) -> Vec<String> {
+        let names = |ids: &[transitus_core::model::ScriptIdentity]| {
+            ids.iter()
+                .map(|id| plain(id.as_str()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut lines = Vec::new();
+        if !asked {
+            lines
+                .push("script settings in the file were not applied (--apply-settings)".to_owned());
+        } else if !report.scripts_applied.is_empty() {
+            lines.push(format!(
+                "script settings applied: {}",
+                names(&report.scripts_applied)
+            ));
+        }
+        if !report.scripts_missing.is_empty() {
+            lines.push(format!(
+                "script settings skipped, not installed here: {}",
+                names(&report.scripts_missing)
+            ));
+        }
+        lines
     }
 
     fn settings_line(report: &ImportReport, asked: bool) -> String {

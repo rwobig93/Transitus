@@ -7,9 +7,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use transitus_core::logging::Secret;
-use transitus_core::settings::LockedFields;
+use transitus_core::model::ScriptIdentity;
+use transitus_core::paths::SCRIPTS_DIR_NAME;
+use transitus_core::settings::{EffectiveSettings, LockedFields, ScriptLibrarySetting};
 use transitus_core::storage::{LockError, StoreError};
-use transitus_import::{ImportError, Passphrase, SettingsFolder, Stores};
+use transitus_import::{ImportError, Passphrase, ScriptCatalog, SettingsFolder, Stores};
+use transitus_script::host::{BuiltinLibrary, ScriptLibrary};
 
 use crate::environment::{Environment, Paths};
 use crate::exit::{Exit, Failure};
@@ -103,6 +106,40 @@ impl Workspace {
 
     pub fn settings(&self) -> &SettingsFolder {
         &self.settings
+    }
+}
+
+/// The scripts installed here, which exported script settings are read for and imported ones
+/// are matched against: the user library and the built-in scripts.
+pub struct InstalledScripts {
+    library: ScriptLibrary,
+    builtin: BuiltinLibrary,
+}
+
+impl InstalledScripts {
+    /// The library folder the settings name, else `scripts` in the data directory, as the app
+    /// resolves it.
+    pub fn new(effective: &EffectiveSettings, paths: &Paths, builtin: &BuiltinLibrary) -> Self {
+        let root = ScriptLibrarySetting::new(effective.script_library_dir.as_deref())
+            .root_or(paths.data.join(SCRIPTS_DIR_NAME));
+        Self {
+            library: ScriptLibrary::new(root),
+            builtin: builtin.clone(),
+        }
+    }
+
+    pub fn library(&self) -> &ScriptLibrary {
+        &self.library
+    }
+}
+
+impl ScriptCatalog for InstalledScripts {
+    fn contains(&self, id: &ScriptIdentity) -> bool {
+        if id.is_builtin() {
+            self.builtin.resolve(id.as_str()).is_ok()
+        } else {
+            !id.is_file() && self.library.resolve(id.as_str()).is_ok()
+        }
     }
 }
 

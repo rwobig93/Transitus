@@ -1,20 +1,32 @@
-//! Highlight overhead against raw terminal throughput.
+//! Highlight cost against absolute budgets.
 //!
-//! The VT parser is not part of this bench: the "raw" baseline is the
-//! Grid path only (`Grid::write` printing plus CR/LF committing rows to
-//! scrollback), fed the same corpus. Overhead is the extra time the
-//! highlight engine needs on top of that baseline, compared as
-//! `grid_plus_highlight` vs `grid_only` at 100 active rules (the 7 bundled
-//! network gear rules plus 93 generated ones). Each row is highlighted once,
-//! when it commits to scrollback. Target: under 20%.
+//! The highlight engine is judged by its own cost per 200 000 lines, not as a ratio over the
+//! parser: with the fast VT parser a 20% overhead would need about 300 MB/s of multi-rule regex
+//! scanning, which no per-line regex engine reaches. `highlight_budget/<case>` runs
+//! `HighlightEngine::apply_committed` over rows already committed to scrollback (no grid or
+//! parser work in the timing). Budgets are enforced through a criterion baseline, not a failing
+//! check: save one on a known-good build with
+//! `cargo bench -p transitus-term --bench highlight_throughput -- highlight_budget --save-baseline main`
+//! and compare later runs with `--baseline main`; a regression past the table is a bug.
 //!
-//! The ratio is only meaningful against a slow baseline. Since the VT parser
-//! work the real parse+print path costs about 0.2 s for the 12 MB
-//! corpus of the performance review, so the same
-//! highlight work reads as +150% to +230% there; 20% of that base (about
-//! 0.04 s, 300 MB/s of multi-rule regex matching) is not reachable by any
-//! regex engine that scans each line, so the highlight fix tracks the absolute cost
-//! instead. Measured on the Windows dev host (release, minimum of 7 runs,
+//! | case                   | lines   | budget  | measured (Windows dev host, release, criterion median) |
+//! |------------------------|---------|---------|---------|
+//! | `7_rules`              | 200 000 | 0.25 s  | 0.249 s |
+//! | `100_rules`            | 200 000 | 0.30 s  | 0.249 s |
+//! | `no_match_7_rules`     | 200 000 | 0.10 s  | 0.082 s |
+//! | `7_rules_non_ascii`    |  20 000 | none    | 1.48 s (74 us per row) |
+//! | `100_rules_non_ascii`  |  20 000 | none    | 10.8 s (540 us per row) |
+//!
+//! The non-ASCII cases (rows with a CJK and box-drawing tail, patterns with `\b`) are tracked,
+//! not budgeted. A pattern set holding a Unicode `\b` makes `regex-automata`'s lazy DFA quit on
+//! the first non-ASCII byte of a row and the meta engine reruns the whole row on the PikeVM, so
+//! these rows cost 6 to 40 times an ASCII row at the same rule count (about 74 us per row with 7
+//! rules, 540 us with 100). That fallback is in `regex-automata` 0.4.18 (`meta/strategy.rs`) and
+//! is tracked here, not budgeted. Pure-ASCII rows stay on the lazy DFA.
+//!
+//! Earlier ratio-based notes. The comparison `grid_plus_highlight` vs `grid_only` at 100 active
+//! rules (the 7 bundled network gear rules plus 93 generated ones) highlights each row once,
+//! when it commits to scrollback. Measured on the Windows dev host (release, minimum of 7 runs,
 //! 200 000 network gear lines, `HighlightEngine::apply_committed` only):
 //! 0.35 s (7 rules) / 0.40 s (100 rules) before the highlight fix, 0.23 s / 0.25 s after
 //! (ASCII rows scanned without a byte-to-column table, no literal prefilter
@@ -47,6 +59,11 @@ const ROWS: usize = 24;
 const COLS: usize = 120;
 const LINES: usize = 8_000;
 const RULES: usize = 100;
+/// Lines per absolute-budget run.
+const BUDGET_LINES: usize = 200_000;
+/// Lines per non-ASCII run; the Unicode path costs 10 to 500 us per row, so a full 200 000
+/// lines would take minutes per sample. Scale by 10 to compare with the budgets.
+const NON_ASCII_LINES: usize = 20_000;
 /// Lines per built-in profile run.
 const BUILTIN_LINES: usize = 200_000;
 /// Lines fed between highlight passes (roughly one frame of output).
@@ -186,6 +203,83 @@ fn grid_plus_highlight(lines: &[String], profile: &Arc<CompiledProfile>) {
     black_box((&grid, &sb, engine.stats()));
 }
 
+/// A scrollback holding `lines` committed rows, so a pass measures the highlight engine alone.
+fn committed(lines: &[String]) -> Scrollback {
+    let mut grid = Grid::new(ROWS, COLS);
+    let mut sb = Scrollback::new(ScrollbackConfig {
+        max_lines: lines.len() + ROWS,
+        max_bytes: usize::MAX,
+    });
+    for line in lines {
+        print_line(&mut grid, &mut sb, line);
+    }
+    sb
+}
+
+/// The corpus repeated to `count` lines, each with `tail` appended.
+fn budget_lines(count: usize, tail: &str) -> Vec<String> {
+    corpus()
+        .iter()
+        .cycle()
+        .take(count)
+        .map(|l| format!("{l}{tail}"))
+        .collect()
+}
+
+/// Lines that no network gear rule matches.
+fn quiet_lines() -> Vec<String> {
+    (0..BUDGET_LINES)
+        .map(|i| format!("    some plain output without anything notable on line {i} of the run"))
+        .collect()
+}
+
+/// Highlight pass over every committed row, the cost the absolute budgets in the module
+/// documentation apply to.
+fn highlight_budget(c: &mut Criterion) {
+    let gear = Arc::new(
+        HighlightProfile::network_gear()
+            .compile()
+            .expect("compiles"),
+    );
+    let hundred = profile_with_rules(RULES);
+    let cases = [
+        ("7_rules", &gear, budget_lines(BUDGET_LINES, "")),
+        ("100_rules", &hundred, budget_lines(BUDGET_LINES, "")),
+        ("no_match_7_rules", &gear, quiet_lines()),
+        (
+            "100_rules_non_ascii",
+            &hundred,
+            budget_lines(
+                NON_ASCII_LINES,
+                " \u{65e5}\u{672c}\u{8a9e} \u{2502} \u{251c}\u{2500}",
+            ),
+        ),
+        (
+            "7_rules_non_ascii",
+            &gear,
+            budget_lines(
+                NON_ASCII_LINES,
+                " \u{65e5}\u{672c}\u{8a9e} \u{2502} \u{251c}\u{2500}",
+            ),
+        ),
+    ];
+    let mut group = c.benchmark_group("highlight_budget");
+    group.sample_size(10);
+    for (name, profile, lines) in cases {
+        let sb = committed(&lines);
+        let bytes: usize = lines.iter().map(String::len).sum();
+        group.throughput(Throughput::Bytes(bytes as u64));
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let mut engine = HighlightEngine::new(ProfileSelection::new(Some(profile.clone())));
+                engine.apply_committed(&sb, &FrameBudget::unlimited());
+                black_box(engine.stats())
+            })
+        });
+    }
+    group.finish();
+}
+
 fn highlight_throughput(c: &mut Criterion) {
     let lines = corpus();
     let bytes: usize = lines.iter().map(String::len).sum();
@@ -247,5 +341,10 @@ fn builtin_profiles(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, highlight_throughput, builtin_profiles);
+criterion_group!(
+    benches,
+    highlight_budget,
+    highlight_throughput,
+    builtin_profiles
+);
 criterion_main!(benches);

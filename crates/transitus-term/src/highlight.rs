@@ -980,4 +980,31 @@ mod tests {
         assert!(!budget.should_stop(0, &mut next_check));
         assert!(budget.should_stop(1, &mut next_check));
     }
+
+    #[test]
+    fn non_ascii_rows_keep_unicode_semantics() {
+        let rule = |i: usize, p: &str| HighlightRule {
+            name: format!("r{i}"),
+            pattern: p.to_owned(),
+            priority: i32::try_from(i).unwrap(),
+            group: None,
+            overlay: Overlay::default(),
+        };
+        let profile = HighlightProfile {
+            name: "t".to_owned(),
+            rules: vec![rule(0, r"\w+"), rule(1, r"\bup\b")],
+        }
+        .compile()
+        .expect("test profile compiles");
+        let spans = profile.spans_in("caf\u{e9} up");
+        let word = &spans[0];
+        assert_eq!(
+            (word.start, word.end),
+            (0, 5),
+            "word characters include the accented letter"
+        );
+        // A Unicode word character next to `up` is not a boundary.
+        assert!(profile.spans_in("\u{e9}up").iter().all(|s| s.rule != 1));
+        assert!(profile.spans_in("up").iter().any(|s| s.rule == 1));
+    }
 }

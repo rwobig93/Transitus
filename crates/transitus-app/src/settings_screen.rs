@@ -1509,7 +1509,7 @@ impl SettingsModel {
     /// Scrolls the page to `row` and focuses its first control. Runs against the page as it is
     /// drawn, so the row's section has to be showing (see [`reveal`](Self::reveal)).
     pub fn show_row<M: Send + 'static>(row: RowId) -> Task<M> {
-        iced_runtime::task::widget(FindRow::new(row.widget_id()))
+        iced::advanced::widget::operate(FindRow::new(row.widget_id()))
     }
 
     /// Moves keyboard focus to the selected entry of the section list, after Up or Down changed

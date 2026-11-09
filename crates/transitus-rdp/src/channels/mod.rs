@@ -1,7 +1,8 @@
 //! RDP virtual channels: clipboard text over CLIPRDR ([`clipboard`]) and one local folder
 //! as a drive over RDPDR ([`drive`]); one local smart card reader over RDPDR too
 //! ([`smartcard`]); WebAuthn requests over the `WebAuthN_Channel` dynamic channel
-//! ([`webauthn`]). Every channel is off unless the session turns it on
+//! ([`webauthn`]); the server's sound on the default output device over RDPSND ([`audio`]).
+//! Every channel is off unless the session turns it on
 //! ([`ChannelConfig`]), and a channel that is off is not offered to the server at all.
 //!
 //! # IronRDP channel crates (2026-10 release train, read 2026-10)
@@ -13,10 +14,11 @@
 //!   `ironrdp-rdpdr-native` is not used); requests it does not implement (flush, security,
 //!   newer IRPs) are refused, and IronRDP itself refuses unknown information classes. Smart
 //!   card calls (MS-RDPESC) are decoded too; what it leaves out is listed in [`smartcard`].
-//! - `ironrdp-rdpsnd` 0.11: audio output is not offered (0.9 only played the version 8 `Wave2`
-//!   PDU; 0.11 also takes the `WaveInfo` + `Wave` of older servers such as xrdp, not yet tried
-//!   here). A silent rdpsnd channel with no formats rides along with RDPDR, because Windows
-//!   servers only use RDPDR when rdpsnd is present too.
+//! - `ironrdp-rdpsnd` 0.11 with `ironrdp-rdpsnd-native` 0.8: the `WaveInfo` + `Wave` PDUs of
+//!   older servers such as xrdp and the version 8 `Wave2` PDU, played through CPAL when the
+//!   session turns audio output on ([`audio`]). Otherwise a silent rdpsnd channel with no
+//!   formats rides along with RDPDR, because Windows servers only use RDPDR when rdpsnd is
+//!   present too.
 //!
 //! # Robustness
 //!
@@ -26,6 +28,7 @@
 //! session instead of exhausting memory, and a failure on one of these optional channels is
 //! logged (without content) and dropped instead of ending the session.
 
+pub mod audio;
 pub mod clipboard;
 pub mod drive;
 pub mod smartcard;
@@ -44,7 +47,7 @@ use ironrdp_rdpdr::pdu::efs::{
 };
 use ironrdp_rdpdr::pdu::esc::{ScardCall, ScardIoCtlCode};
 use ironrdp_rdpdr::{Rdpdr, RdpdrBackend};
-use ironrdp_rdpsnd::client::{NoopRdpsndBackend, Rdpsnd};
+use ironrdp_rdpsnd::client::Rdpsnd;
 use ironrdp_session::ActiveStage;
 use ironrdp_svc::{
     CompressionCondition, SvcClientProcessor, SvcMessage, SvcProcessor, SvcProcessorMessages,
@@ -88,6 +91,8 @@ pub struct ChannelConfig {
     /// WebAuthn requests of the server's browser go to the local authenticator ([`webauthn`]);
     /// without it the client has no `WebAuthN_Channel` listener and the server cannot open one.
     pub webauthn: Option<WebAuthnRedirect>,
+    /// The server's sound plays on the default output device ([`audio`]).
+    pub audio_output: bool,
 }
 
 /// The RDPDR backend of a connection: the shared folder and the smart card reader, whichever
@@ -170,6 +175,8 @@ pub(crate) struct Channels {
     clipboard: Option<ClipboardChannel>,
     drive: Option<DriveShare>,
     smartcard: Option<SmartCardShare>,
+    /// The server's sound plays on the default output device.
+    audio_output: bool,
     /// Answers of the smart card threads of the current connection.
     smartcard_replies: Option<mpsc::UnboundedReceiver<Reply>>,
     /// MCS ids of the optional channels of the current connection.
@@ -186,6 +193,7 @@ impl Channels {
             clipboard: ClipboardChannel::new(config.clipboard),
             drive: config.drive.clone(),
             smartcard: config.smartcard.clone(),
+            audio_output: config.audio_output,
             smartcard_replies: None,
             optional: Vec::new(),
             control: Vec::new(),
@@ -219,9 +227,13 @@ impl Channels {
         if let Some(clipboard) = self.clipboard.as_mut().filter(|_| !limits.clipboard_off) {
             connector.attach_static_channel(clipboard.processor());
         }
-        if let Some(rdpdr) = self.rdpdr(client_name, limits) {
+        let rdpdr = self.rdpdr(client_name, limits);
+        let with_rdpdr = rdpdr.is_some();
+        if let Some(rdpdr) = rdpdr {
             connector.attach_static_channel(rdpdr);
-            connector.attach_static_channel(Rdpsnd::new(Box::new(NoopRdpsndBackend)));
+        }
+        if self.audio_output || with_rdpdr {
+            connector.attach_static_channel(audio::rdpsnd_channel(self.audio_output));
         }
     }
 
@@ -519,6 +531,7 @@ mod tests {
                 std::sync::Arc::new(NoService),
             )),
             webauthn: None,
+            audio_output: false,
         });
         let everything = (true, Some((true, true)));
         assert_eq!(offered(&mut channels, GatewayLimits::default()), everything);
@@ -541,6 +554,54 @@ mod tests {
             (true, Some((false, true)))
         );
         assert_eq!(offered(&mut channels, GatewayLimits::default()), everything);
+    }
+
+    /// The handler behind the `rdpsnd` channel a new connection offers, by its debug name.
+    fn rdpsnd_handler(channels: &mut Channels) -> Option<&'static str> {
+        use crate::config::{Credentials, RdpConfig};
+        use crate::display::DesktopLayout;
+
+        let config = RdpConfig::new("h", 3389, Credentials::new("alice", "pw".to_owned().into()))
+            .connector_config(DesktopLayout::default(), None)
+            .expect("config");
+        let mut connector = ClientConnector::new(config, "127.0.0.1:3389".parse().expect("addr"));
+        channels.attach(&mut connector, "client", GatewayLimits::default());
+        let rdpsnd = connector
+            .static_channels
+            .get_by_type::<Rdpsnd>()?
+            .channel_processor_downcast_ref::<Rdpsnd>()
+            .expect("an rdpsnd processor");
+        let debug = format!("{rdpsnd:?}");
+        ["handler: AudioOutput", "handler: NoopRdpsndBackend"]
+            .into_iter()
+            .find(|handler| debug.contains(handler))
+            .or(Some("unknown"))
+    }
+
+    /// Audio output on plays through the CPAL backend, with or without RDPDR; off, the channel
+    /// is only the silent companion of RDPDR, and absent without it.
+    #[test]
+    fn the_audio_toggle_picks_the_rdpsnd_backend() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let drive = || Some(DriveShare::new(dir.path()).expect("share"));
+        let cases = [
+            (false, false, None),
+            (false, true, Some("handler: NoopRdpsndBackend")),
+            (true, false, Some("handler: AudioOutput")),
+            (true, true, Some("handler: AudioOutput")),
+        ];
+        for (audio_output, with_drive, expected) in cases {
+            let mut channels = Channels::new(&ChannelConfig {
+                drive: if with_drive { drive() } else { None },
+                audio_output,
+                ..ChannelConfig::default()
+            });
+            assert_eq!(
+                rdpsnd_handler(&mut channels),
+                expected,
+                "audio {audio_output}, drive {with_drive}"
+            );
+        }
     }
 
     #[test]

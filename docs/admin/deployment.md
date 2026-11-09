@@ -118,6 +118,8 @@ The tarball is extracted and run in place, with the same `portable` marker as th
 
 An AppImage cannot declare dependencies and the tarball is not installed by a package manager, so neither pulls in a file-chooser provider. The host needs an XDG desktop portal for file choosers (for example `xdg-desktop-portal-gtk`) or `zenity`, otherwise the open and save dialogs do not appear
 
+Both also need the host's ALSA library (`libasound.so.2`, package `libasound2` or `libasound2t64`), which every desktop install has: Transitus links it for RDP audio output and does not start without it. AppImages never bundle it, so it matches the host's sound setup (PipeWire and PulseAudio play through its plugins)
+
 ## Built-in scripts
 
 Every package carries a read-only `builtin-scripts` folder with the scripts the Scripts panel lists as Built-in (the `linux` scripts, run through the bundled Python runtime), plus the `transitus_sysadmin` helper they import inside `python-client`. Where the folders land:

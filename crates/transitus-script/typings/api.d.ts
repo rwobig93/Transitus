@@ -1016,6 +1016,8 @@ export type RdpBarPosition =
 
 /** The channels an RDP session stores; a unit left out inherits. */
 export interface RdpChannelOverrides {
+	/** Play the server's sound on this computer's default output device; absent inherits (off). The admin policy can forbid it. */
+	audio_output?: boolean | null;
 	/** Clipboard text directions; absent inherits (both). */
 	clipboard?: VncClipboard | null;
 	/** The one local folder the server may use as a drive; absent inherits (none). */
@@ -1071,6 +1073,8 @@ export interface RdpMonitorChoice {
 export interface RdpOverrides {
 	/** The edge of the desktop the remote action bar sits on. */
 	action_bar_position?: RdpBarPosition | null;
+	/** Play the server's sound on this computer's default output device. Off by default; the admin policy can forbid it. */
+	audio_output?: boolean | null;
 	clipboard?: VncClipboard | null;
 	drive?: RdpDriveShareChoice | null;
 	/** The RD Gateway the session reaches the server through; none connects directly. */
@@ -1140,6 +1144,8 @@ export interface RdpSessionConfig {
 export interface RdpSettings {
 	/** The edge of the desktop the remote action bar sits on. */
 	action_bar_position: RdpBarPosition;
+	/** Play the server's sound on this computer's default output device. Off by default; the admin policy can forbid it. */
+	audio_output: boolean;
 	clipboard: VncClipboard;
 	drive: RdpDriveShareChoice;
 	/** The RD Gateway the session reaches the server through; none connects directly. */

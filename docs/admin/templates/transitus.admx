@@ -411,6 +411,16 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="RdpAudioOutput" class="Machine" displayName="$(string.RdpAudioOutput)" explainText="$(string.RdpAudioOutput_Help)" key="Software\Policies\Transitus" valueName="RdpAudioOutput">
+      <parentCategory ref="Transitus_RemoteDesktop" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
     <policy name="RdpAllowTlsOnly" class="Machine" displayName="$(string.RdpAllowTlsOnly)" explainText="$(string.RdpAllowTlsOnly_Help)" key="Software\Policies\Transitus" valueName="RdpAllowTlsOnly">
       <parentCategory ref="Transitus_RemoteDesktop" />
       <supportedOn ref="SUPPORTED_Transitus" />

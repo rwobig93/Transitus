@@ -72,6 +72,7 @@ A session inherits each of these from its [protocol profile](profiles.md#protoco
 | Smart card reader | None | One local reader, redirected to the server. **Refresh readers** lists the readers again without closing the editor. See below |
 | Security keys and Windows Hello (WebAuthn) | Off | Lets websites and apps in the remote session use this computer's security keys and Windows Hello. See [Security keys and Windows Hello](#security-keys-and-windows-hello) |
 | Ask me before each request | On | Shows an Allow prompt before each security key request reaches your key. Only used while the row above is on. An administrator can force it on |
+| Play remote audio | Off | Plays the remote computer's sound on this computer's default output device. Formats: PCM, ADPCM and G.711 (no Opus or AAC). An administrator can turn it off for every session |
 | Remote action bar | On | The key buttons on an edge of the desktop, see [above](#send-ctrlaltdel-and-other-keys-windows-keeps) |
 | Remote action bar position | Left | Which edge of the desktop the bar sits on: Left, Top, Right or Bottom. Inherited from the RDP profile until you set it |
 | RD Gateway | None | Connect through an RD Gateway: **Custom** takes the gateway host, its port (443 by default) and **Ask at connect**, a vault entry or the session's own credential as the gateway sign-in. The gateway and a jump host or proxy cannot be combined |
@@ -176,7 +177,7 @@ A server behind a Remote Desktop Connection Broker can answer the connection by 
 - A consent message the gateway sends is accepted without being shown, and the gateway's idle timeout is left to the gateway
 - Kerberos during NLA needs a domain controller (KDC) that Transitus can reach directly; a KDC proxy (HTTPS) is not supported
 - The graphics pipeline extension (EGFX, H.264) is not offered; the server draws with RemoteFX or plain bitmaps
-- Sound from the server is not played
+- Sound plays on the default output device only, in PCM, ADPCM or G.711; a server that offers only Opus or AAC plays nothing, and the remote microphone is not redirected
 - Smart card readers with a PIN pad cannot verify a PIN on the reader
 - Security keys on Linux are USB only: no NFC or Bluetooth keys, no keys that speak only the older U2F protocol, and no Windows Hello
 - Servers that send only a hash of the request to sign depend on Windows' own component on Windows; if it cannot answer, the tab warns that this Windows version cannot answer the request

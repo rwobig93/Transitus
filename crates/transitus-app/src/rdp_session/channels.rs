@@ -26,6 +26,8 @@
 //! - **WebAuthn ([`TabChannels::redirect_webauthn`]):** off by default; the server's browser
 //!   signs in with a local authenticator after the Allow question, unless the user turned it off
 //!   and no policy forces it.
+//! - **Audio output:** off by default; the server's sound plays on the default output device
+//!   (the admin policy wins). An RD Gateway does not turn it off.
 //!
 //! Directions that are off are refused again by `transitus_rdp` itself. Clipboard text is never
 //! logged.
@@ -71,6 +73,8 @@ pub struct TabChannels {
     webauthn_unavailable: bool,
     /// The server sent requests this computer cannot answer.
     webauthn_unsupported: bool,
+    /// The server's sound plays on this computer.
+    audio_output: bool,
     /// What an RD Gateway turned off that the session would have shared.
     gateway_off: GatewayLimits,
     bridge: ClipboardBridge,
@@ -256,6 +260,7 @@ impl TabChannels {
                 .is_some_and(SmartCardShare::signs_in_without_nla),
             webauthn: allowed.webauthn,
             webauthn_prompt: allowed.webauthn_prompt,
+            audio_output: allowed.audio_output,
             ..Self::default()
         };
         let config = ChannelConfig {
@@ -263,6 +268,7 @@ impl TabChannels {
             drive,
             smartcard,
             webauthn: None,
+            audio_output: allowed.audio_output,
         };
         (config, channels, notice)
     }
@@ -365,6 +371,7 @@ impl TabChannels {
             Tightened::RdpSmartCardSignIn => self.card_sign_in,
             Tightened::RdpWebAuthn | Tightened::RdpWebAuthnSites => self.webauthn,
             Tightened::RdpWebAuthnPrompt => self.webauthn && !self.webauthn_prompt,
+            Tightened::RdpAudioOutput => self.audio_output,
             _ => false,
         }
     }
@@ -627,6 +634,35 @@ mod tests {
         assert!(!channels.shares_drive() && notice.is_none());
         assert!(!channels.shares_smartcard());
         assert!(!channels.wants_local(&[click()]));
+    }
+
+    /// Audio output is off unless the session turns it on, and the admin lock turns it off
+    /// whatever the session says.
+    #[test]
+    fn audio_output_follows_the_session_and_the_admin_lock_forces_it_off() {
+        let (config, channels, _) =
+            TabChannels::plan(&RdpChannelSettings::default(), RdpChannelGate::default());
+        assert!(!config.audio_output && !channels.uses(Tightened::RdpAudioOutput));
+
+        let playing = RdpChannelSettings {
+            audio_output: true,
+            ..RdpChannelSettings::default()
+        };
+        let (config, channels, _) = TabChannels::plan(&playing, RdpChannelGate::default());
+        assert!(config.audio_output && channels.uses(Tightened::RdpAudioOutput));
+
+        let locked = RdpChannelGate {
+            audio_output: false,
+            ..RdpChannelGate::default()
+        };
+        let (config, channels, notice) = TabChannels::plan(&playing, locked);
+        assert!(!config.audio_output, "the admin lock wins");
+        assert!(!channels.uses(Tightened::RdpAudioOutput) && notice.is_none());
+        assert_eq!(
+            config.clipboard,
+            ClipboardSharing::Both,
+            "only audio is off"
+        );
     }
 
     #[test]

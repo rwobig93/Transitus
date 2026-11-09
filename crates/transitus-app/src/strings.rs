@@ -2569,6 +2569,7 @@ pub fn editor_locked_change(field: transitus_core::settings::LockedSessionField)
         Locked::RdpSmartCardSignIn => "RDP smart card sign-in without NLA",
         Locked::RdpWebAuthn => "RDP WebAuthn redirection",
         Locked::RdpWebAuthnPrompt => "RDP WebAuthn request prompt",
+        Locked::RdpAudioOutput => "RDP audio output",
         Locked::RdpTlsOnly => "RDP without NLA",
         Locked::SshPortForwarding => "SSH port forwarding",
         Locked::SshNonLoopbackBinds => "SSH forwards beyond loopback",
@@ -4217,6 +4218,7 @@ pub fn policy_tightened(tightened: Tightened) -> String {
         Tightened::RdpSmartCardSignIn => "signing in with a redirected smart card",
         Tightened::RdpWebAuthn => "WebAuthn redirection",
         Tightened::RdpWebAuthnPrompt => "WebAuthn requests without asking first",
+        Tightened::RdpAudioOutput => "remote audio",
         Tightened::RdpTlsOnly => "RDP without network level authentication",
         Tightened::SshPortForwarding => "SSH port forwarding",
         Tightened::SshNonLoopbackBinds => "SSH forwards that listen beyond this computer",
@@ -5561,6 +5563,12 @@ pub const EDITOR_RDP_WEBAUTHN_PROMPT_HELP: &str = "Shows the website and the rem
 pub const EDITOR_RDP_WEBAUTHN_PROMPT_LOCKED: &str = "Your administrator requires the prompt";
 pub const EDITOR_RDP_WEBAUTHN_PROMPT_OFF_WARNING: &str = "Without the prompt, requests from the \
      server reach your security key without Transitus asking you first.";
+
+// RDP audio output
+pub const EDITOR_RDP_AUDIO_OUTPUT: &str = "Play remote audio";
+pub const EDITOR_RDP_AUDIO_OUTPUT_HELP: &str =
+    "Plays the remote computer's sound on this computer's default output device";
+pub const EDITOR_RDP_AUDIO_OUTPUT_LOCKED: &str = "Your administrator does not allow remote audio";
 
 // RDP smart card
 pub const EDITOR_RDP_SMARTCARD: &str = "Smart card reader";

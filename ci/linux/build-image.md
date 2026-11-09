@@ -91,6 +91,7 @@ docker run --rm transitus-ci-linux:local glab --version
 | file | apt package, no separate version pin | Ubuntu 24.04 `file` package (installed alongside the other apt packages above; appimagetool needed it when observed with the continuous build, not re-checked for the pinned release) |
 | desktop-file-utils | apt package, no separate version pin | Ubuntu 24.04 `desktop-file-utils` package (provides `desktop-file-validate`) |
 | dbus-daemon | apt package, no separate version pin; `TRANSITUS_REQUIRE_DBUS=1` is set | Ubuntu 24.04 `dbus-daemon` package (the private bus of the transitus-app logind test) |
+| libasound2-dev | apt package, no separate version pin | Ubuntu 24.04 `libasound2-dev` package (ALSA headers and pkg-config file; `alsa-sys` links libasound for RDP audio output through cpal) |
 | Python | CPython 3.12.16 from python-build-standalone release `20261026` (`install_only_stripped` Linux asset), pinned by asset sha256, installed to `/opt/python`; `TRANSITUS_PYTHON` and `TRANSITUS_REQUIRE_PYTHON=1` are set | [python-build-standalone releases](https://github.com/astral-sh/python-build-standalone/releases/tag/20261026) |
 | minisign | 0.12 | [jedisct1/minisign releases](https://github.com/jedisct1/minisign/releases/tag/0.12) |
 | glab | 1.128.0 | [gitlab-org/cli releases](https://gitlab.com/gitlab-org/cli/-/releases/v1.128.0) |

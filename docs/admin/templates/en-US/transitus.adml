@@ -237,6 +237,13 @@ If you disable this setting, the option is forbidden: a session asking for it ke
 
 If you enable or do not configure this setting, each session decides.</string>
 
+      <string id="RdpAudioOutput">RDP audio output</string>
+      <string id="RdpAudioOutput_Help">Controls whether Remote Desktop sessions play the server's sound on this computer.
+
+If you disable this setting, Transitus does not offer audio output to RDP servers, so no remote sound plays, and the per-session option is locked off.
+
+If you enable or do not configure this setting, each session decides. Audio output is off in a session until the user turns it on.</string>
+
       <string id="RdpAllowTlsOnly">RDP sessions without NLA (TLS only)</string>
       <string id="RdpAllowTlsOnly_Help">Controls whether a Remote Desktop session may turn off Network Level Authentication and use TLS only, with the server's own sign-in screen after connecting.
 

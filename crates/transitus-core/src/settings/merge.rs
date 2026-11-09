@@ -220,6 +220,8 @@ pub struct LockedFields {
     pub rdp_webauthn_prompt: bool,
     /// The admin policy forbids RDP sessions without NLA, likewise.
     pub rdp_allow_tls_only: bool,
+    /// The admin policy turned RDP audio output off, likewise.
+    pub rdp_audio_output: bool,
     /// The admin policy forbids SSH port forwarding, likewise.
     pub ssh_port_forwarding: bool,
     /// The admin policy forbids SSH forwards beyond loopback, likewise.
@@ -349,6 +351,7 @@ pub fn resolve_settings(
     let rdp_webauthn_off = policy.rdp_webauthn_redirection == Some(false);
     let rdp_webauthn_prompt_forced = policy.rdp_webauthn_prompt == Some(true);
     let rdp_tls_only_off = policy.rdp_allow_tls_only == Some(false);
+    let rdp_audio_off = policy.rdp_audio_output == Some(false);
     let rdp_channels = RdpChannelGate {
         clipboard: !rdp_clipboard_off,
         drive_redirection: !rdp_drive_off,
@@ -357,6 +360,7 @@ pub fn resolve_settings(
         webauthn_redirection: !rdp_webauthn_off,
         webauthn_prompt_forced: rdp_webauthn_prompt_forced,
         tls_only: !rdp_tls_only_off,
+        audio_output: !rdp_audio_off,
     };
 
     // Allow switches likewise: only a policy that turns a forwarding feature off changes anything.
@@ -489,6 +493,7 @@ pub fn resolve_settings(
             rdp_webauthn_redirection: rdp_webauthn_off,
             rdp_webauthn_prompt: rdp_webauthn_prompt_forced,
             rdp_allow_tls_only: rdp_tls_only_off,
+            rdp_audio_output: rdp_audio_off,
             ssh_port_forwarding: ssh_port_forwarding_off,
             ssh_non_loopback_binds: ssh_non_loopback_binds_off,
             ssh_agent_forwarding: ssh_agent_forwarding_off,
@@ -1205,6 +1210,31 @@ mod tests {
         assert!(
             effective.rdp_channels.smartcard_nla_fallback && !locked.rdp_smartcard_nla_fallback
         );
+
+        // Audio output: `false` forbids and locks only it, `true` or absent allows.
+        let (effective, locked) = resolve_settings(&AdminPolicy::default(), None, &default);
+        assert!(effective.rdp_channels.audio_output && !locked.rdp_audio_output);
+        let policy = AdminPolicy {
+            rdp_audio_output: Some(false),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert!(!effective.rdp_channels.audio_output);
+        assert!(locked.rdp_audio_output);
+        assert_eq!(
+            RdpChannelGate {
+                audio_output: true,
+                ..effective.rdp_channels
+            },
+            RdpChannelGate::default(),
+            "the other channels stay allowed"
+        );
+        let policy = AdminPolicy {
+            rdp_audio_output: Some(true),
+            ..AdminPolicy::default()
+        };
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert!(effective.rdp_channels.audio_output && !locked.rdp_audio_output);
     }
 
     /// Each SSH forwarding switch gates and locks only itself; `true` allows and locks nothing.

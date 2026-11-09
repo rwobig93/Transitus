@@ -13,8 +13,8 @@ workspace = true
 # the sans-IO connector/session crates and the tokio framing carry the RDP leg, whose TLS is our
 # own (`tls` module): `ironrdp-tls` checks only native roots and always honours SSLKEYLOGFILE.
 # Virtual channels (`channels` module): cliprdr for clipboard text, rdpdr with our own drive
-# backend (`ironrdp-rdpdr-native` escapes the shared folder), rdpsnd only as the silent companion
-# Windows needs next to rdpdr (its client cannot play pre-v8 audio; no audio output yet).
+# backend (`ironrdp-rdpdr-native` escapes the shared folder), rdpsnd for audio output when a
+# session turns it on and otherwise as the silent companion Windows needs next to rdpdr.
 ironrdp-cliprdr = "0.9.0"
 # sspi stays 0.23.0 until a connector release pins picky >= 7.0.0-rc.27 (sspi 0.23.1 needs it).
 ironrdp-connector = "0.12.0"
@@ -37,6 +37,10 @@ ironrdp-rdpdr = "0.9.0"
 # GET_AUTHENTICATOR_LIST itself and hides the raw request the Windows plugin backend needs.
 ironrdp-rdpewa = "0.2.0"
 ironrdp-rdpsnd = "0.11.0"
+# Audio output (`channels::audio`): the CPAL playback backend (cpal Apache-2.0; ALSA on Linux,
+# which needs libasound2-dev to build; WASAPI on Windows). No default features: Opus and AAC stay
+# off, so it decodes only PCM, ADPCM and G.711.
+ironrdp-rdpsnd-native = { version = "0.8.0", default-features = false }
 ironrdp-session = "0.13.0"
 # `ChannelFlags` for the multi-monitor layout PDU (encode_dvc_messages); already in the tree.
 ironrdp-svc = "0.10.0"

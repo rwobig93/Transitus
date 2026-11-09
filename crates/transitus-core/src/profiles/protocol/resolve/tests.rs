@@ -2051,3 +2051,27 @@ fn every_protocol_default_comes_from_one_read_of_the_defaults_file() {
     assert_eq!(set.default_id(Rdp), Some(rdp));
     assert_eq!(set.default_id(Telnet), None);
 }
+
+#[test]
+fn audio_output_resolves_session_over_profile_over_built_in() {
+    let read = |effective: &Effective<'_>| {
+        let rdp = effective.rdp.as_ref().expect("rdp");
+        (rdp.settings.audio_output, rdp.sources.audio_output)
+    };
+    let mut set = set_without_profiles();
+    let mut layer = Layer::default();
+    layer.rdp.audio_output = Some(true);
+    let profile = profile_of(Rdp, "Playing", &layer);
+    let profile_id = profile.id();
+    set.insert(profile);
+
+    let mut session = blank(Rdp);
+    assert_eq!(read(&set.resolve(&session)), (false, Source::BuiltIn));
+    session.protocol_profile = Some(profile_id);
+    assert_eq!(read(&set.resolve(&session)), (true, Source::Profile));
+    let ProtocolConfig::Rdp(config) = &mut session.protocol else {
+        unreachable!("an RDP session")
+    };
+    config.channels.audio_output = Some(false);
+    assert_eq!(read(&set.resolve(&session)), (false, Source::Session));
+}

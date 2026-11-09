@@ -174,6 +174,7 @@ impl Session {
                 clear_if(&mut c.channels.smartcard, &rdp.smartcard);
                 clear_if(&mut c.channels.webauthn, &rdp.webauthn);
                 clear_if(&mut c.channels.webauthn_prompt, &rdp.webauthn_prompt);
+                clear_if(&mut c.channels.audio_output, &rdp.audio_output);
             }
             ProtocolConfig::Vnc(c) => {
                 let vnc = VncSettings::builtin();
@@ -1099,6 +1100,7 @@ impl RdpSessionConfig {
             smartcard: self.channels.smartcard.clone(),
             webauthn: self.channels.webauthn,
             webauthn_prompt: self.channels.webauthn_prompt,
+            audio_output: self.channels.audio_output,
             action_bar_position: self.action_bar_position,
             gateway: self.gateway.clone(),
         }
@@ -1139,6 +1141,10 @@ pub struct RdpChannelOverrides {
     /// The admin policy can force it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webauthn_prompt: Option<bool>,
+    /// Play the server's sound on this computer's default output device; absent inherits (off).
+    /// The admin policy can forbid it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_output: Option<bool>,
 }
 
 /// The units a file that stores `settings` loads as (every value set, a missing share unset),
@@ -1151,6 +1157,7 @@ impl From<RdpChannelSettings> for RdpChannelOverrides {
             smartcard: settings.smartcard.map(RdpShare::On),
             webauthn: Some(settings.webauthn),
             webauthn_prompt: Some(settings.webauthn_prompt),
+            audio_output: Some(settings.audio_output),
         }
     }
 }
@@ -1181,6 +1188,9 @@ pub struct RdpChannelSettings {
     /// prompt shows the site and the remote host; a timeout denies. On by default, and the admin
     /// policy can force it. Read only while `webauthn` is on.
     pub webauthn_prompt: bool,
+    /// Whether the server's sound plays on this computer's default output device. Off by
+    /// default; the admin policy wins.
+    pub audio_output: bool,
 }
 
 impl Default for RdpChannelSettings {
@@ -1191,6 +1201,7 @@ impl Default for RdpChannelSettings {
             smartcard: None,
             webauthn: false,
             webauthn_prompt: true,
+            audio_output: false,
         }
     }
 }
@@ -1248,6 +1259,8 @@ pub struct RdpChannelGate {
     /// A session may run without NLA (TLS only). When `false` the editor and the automation API
     /// refuse a TLS-only session and the connect path refuses one already stored.
     pub tls_only: bool,
+    /// Audio output is allowed.
+    pub audio_output: bool,
 }
 
 impl Default for RdpChannelGate {
@@ -1260,6 +1273,7 @@ impl Default for RdpChannelGate {
             webauthn_redirection: true,
             webauthn_prompt_forced: false,
             tls_only: true,
+            audio_output: true,
         }
     }
 }
@@ -1284,6 +1298,7 @@ impl RdpChannelGate {
                 }),
             webauthn: settings.webauthn && self.webauthn_redirection,
             webauthn_prompt: settings.webauthn_prompt || self.webauthn_prompt_forced,
+            audio_output: settings.audio_output && self.audio_output,
         }
     }
 
@@ -2520,6 +2535,46 @@ port = 3389
         let overrides = RdpChannelOverrides::from(set);
         assert_eq!(overrides.webauthn, Some(true));
         assert_eq!(overrides.webauthn_prompt, Some(false));
+    }
+
+    #[test]
+    fn audio_output_defaults_to_off_and_the_gate_forbids_only_it() {
+        let older: RdpChannelSettings =
+            toml::from_str("clipboard = \"Both\"\n").expect("an older table");
+        assert!(!older.audio_output);
+        assert_eq!(RdpChannelOverrides::default().audio_output, None);
+        assert!(!RdpSettings::builtin().channels().audio_output);
+
+        let playing = RdpChannelSettings {
+            webauthn: true,
+            audio_output: true,
+            ..RdpChannelSettings::default()
+        };
+        let text = toml::to_string(&playing).expect("serialize");
+        assert_eq!(
+            toml::from_str::<RdpChannelSettings>(&text).unwrap(),
+            playing
+        );
+        assert_eq!(
+            RdpChannelOverrides::from(playing.clone()).audio_output,
+            Some(true)
+        );
+        assert_eq!(RdpChannelGate::default().apply(&playing), playing);
+
+        let silenced = RdpChannelGate {
+            audio_output: false,
+            ..RdpChannelGate::default()
+        }
+        .apply(&playing);
+        assert!(!silenced.audio_output);
+        assert_eq!(
+            RdpChannelSettings {
+                audio_output: true,
+                ..silenced
+            },
+            playing,
+            "only audio output changed"
+        );
     }
 
     /// Smart card sign-in without NLA is per session, off for sessions saved before it,

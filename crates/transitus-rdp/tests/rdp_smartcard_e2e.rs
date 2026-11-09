@@ -60,6 +60,7 @@ fn start(reader: &str) -> (RdpSession, mpsc::Receiver<RdpEvent>) {
         drive: None,
         smartcard: Some(SmartCardShare::new(reader)),
         webauthn: None,
+        audio_output: false,
     };
     let env = SessionEnv {
         dialer: Dialer::tcp(host, port),

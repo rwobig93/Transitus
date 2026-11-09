@@ -130,6 +130,8 @@ pub enum FieldId {
     // RDP WebAuthn redirection and its request prompt
     RdpWebAuthn,
     RdpWebAuthnPrompt,
+    // RDP audio output
+    RdpAudioOutput,
     /// The remote action bar over the display.
     RdpActionBar,
     /// The edge of the display the remote action bar sits on.
@@ -307,6 +309,7 @@ impl FieldPolicy {
                 LockedSessionField::RdpSmartCardSignIn => FieldId::RdpSmartCardSignIn,
                 LockedSessionField::RdpWebAuthn => FieldId::RdpWebAuthn,
                 LockedSessionField::RdpWebAuthnPrompt => FieldId::RdpWebAuthnPrompt,
+                LockedSessionField::RdpAudioOutput => FieldId::RdpAudioOutput,
                 LockedSessionField::RdpTlsOnly => FieldId::RdpNla,
                 LockedSessionField::SshPortForwarding => FieldId::Forwarding,
                 LockedSessionField::SshNonLoopbackBinds => FieldId::ForwardBinds,

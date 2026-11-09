@@ -25,6 +25,8 @@ pub enum LockedSessionField {
     RdpWebAuthn,
     /// Changing the WebAuthn request prompt.
     RdpWebAuthnPrompt,
+    /// Changing RDP audio output.
+    RdpAudioOutput,
     /// Running an RDP session without NLA; only a change to TLS only counts, so a session can
     /// always be saved with NLA.
     RdpTlsOnly,
@@ -41,7 +43,7 @@ pub enum LockedSessionField {
 }
 
 impl LockedSessionField {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Proxy,
         Self::RdpClipboard,
         Self::RdpDrive,
@@ -49,6 +51,7 @@ impl LockedSessionField {
         Self::RdpSmartCardSignIn,
         Self::RdpWebAuthn,
         Self::RdpWebAuthnPrompt,
+        Self::RdpAudioOutput,
         Self::RdpTlsOnly,
         Self::SshPortForwarding,
         Self::SshNonLoopbackBinds,
@@ -66,6 +69,7 @@ impl LockedSessionField {
             Self::RdpSmartCardSignIn => locked.rdp_smartcard_nla_fallback,
             Self::RdpWebAuthn => locked.rdp_webauthn_redirection,
             Self::RdpWebAuthnPrompt => locked.rdp_webauthn_prompt,
+            Self::RdpAudioOutput => locked.rdp_audio_output,
             Self::RdpTlsOnly => locked.rdp_allow_tls_only,
             Self::SshPortForwarding => locked.ssh_port_forwarding,
             Self::SshNonLoopbackBinds => locked.ssh_non_loopback_binds,
@@ -242,6 +246,9 @@ impl Facts {
             LockedSessionField::RdpWebAuthnPrompt => {
                 self.channels.webauthn_prompt != old.channels.webauthn_prompt
             }
+            LockedSessionField::RdpAudioOutput => {
+                self.channels.audio_output != old.channels.audio_output
+            }
             LockedSessionField::RdpTlsOnly => {
                 self.security == RdpSecurity::TlsOnly && old.security != RdpSecurity::TlsOnly
             }
@@ -336,6 +343,7 @@ mod tests {
             rdp_smartcard_nla_fallback: true,
             rdp_webauthn_redirection: true,
             rdp_webauthn_prompt: true,
+            rdp_audio_output: true,
             rdp_allow_tls_only: true,
             ssh_port_forwarding: true,
             ssh_non_loopback_binds: true,
@@ -411,6 +419,13 @@ mod tests {
                     ..LockedFields::default()
                 },
                 LockedSessionField::RdpWebAuthnPrompt,
+            ),
+            (
+                LockedFields {
+                    rdp_audio_output: true,
+                    ..LockedFields::default()
+                },
+                LockedSessionField::RdpAudioOutput,
             ),
             (
                 LockedFields {
@@ -497,6 +512,10 @@ mod tests {
             (
                 LockedSessionField::RdpWebAuthnPrompt,
                 rdp(channels_with(|c| c.webauthn_prompt = false), None),
+            ),
+            (
+                LockedSessionField::RdpAudioOutput,
+                rdp(channels_with(|c| c.audio_output = true), None),
             ),
             (
                 LockedSessionField::RdpTlsOnly,
@@ -821,6 +840,7 @@ mod tests {
                 smartcard: Some(RdpShare::Off),
                 webauthn: Some(false),
                 webauthn_prompt: Some(true),
+                audio_output: Some(false),
             },
             Some(RdpSecurity::Nla),
         );

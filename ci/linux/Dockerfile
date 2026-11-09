@@ -271,3 +271,11 @@ ENV TRANSITUS_PYTHON=/opt/python/bin/python3 \
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libudev-dev \
     && rm -rf /var/lib/apt/lists/*
+
+# --- Appended for RDP audio output: libasound2-dev, for transitus-rdp's playback backend
+# (ironrdp-rdpsnd-native -> cpal -> alsa-sys, which links libasound via pkg-config on Linux).
+# Unpinned apt package, matching the blocks above. Runtime needs libasound2t64, which every
+# desktop install has (PipeWire and PulseAudio play through its plugins).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libasound2-dev \
+    && rm -rf /var/lib/apt/lists/*

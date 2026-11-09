@@ -294,6 +294,9 @@ inheritable! {
         /// site and the remote host; no answer in time denies. On by default; the admin policy
         /// can force it on.
         webauthn_prompt: plain bool,
+        /// Play the server's sound on this computer's default output device. Off by default;
+        /// the admin policy can forbid it.
+        audio_output: plain bool,
         /// The edge of the desktop the remote action bar sits on.
         action_bar_position: plain RdpBarPosition,
         /// The RD Gateway the session reaches the server through; none connects directly.
@@ -312,6 +315,7 @@ impl RdpSettings {
             smartcard: RdpShare::Off,
             webauthn: false,
             webauthn_prompt: true,
+            audio_output: false,
             action_bar_position: RdpBarPosition::default(),
             gateway: RdpGatewayChoice::None,
         }
@@ -325,6 +329,7 @@ impl RdpSettings {
             smartcard: self.smartcard.clone().into_option(),
             webauthn: self.webauthn,
             webauthn_prompt: self.webauthn_prompt,
+            audio_output: self.audio_output,
         }
     }
 }
@@ -822,6 +827,7 @@ mod tests {
             }),
             webauthn: true,
             webauthn_prompt: false,
+            audio_output: true,
             action_bar_position: RdpBarPosition::Bottom,
             gateway: RdpGatewayChoice::Via(RdpGateway {
                 host: "gw.example.com".into(),
@@ -1598,6 +1604,7 @@ attempts = 2
                 smartcard: RdpShare::Off,
                 webauthn: false,
                 webauthn_prompt: true,
+                audio_output: false,
                 action_bar_position: RdpBarPosition::Left,
                 gateway: RdpGatewayChoice::None,
             }

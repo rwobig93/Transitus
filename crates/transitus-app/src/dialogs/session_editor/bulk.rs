@@ -296,6 +296,7 @@ impl BulkForm {
             | FieldId::RdpSmartCardSignIn
             | FieldId::RdpWebAuthn
             | FieldId::RdpWebAuthnPrompt
+            | FieldId::RdpAudioOutput
             | FieldId::RdpActionBar
             | FieldId::RdpActionBarPosition
             | FieldId::RdpGateway
@@ -643,6 +644,7 @@ impl BulkForm {
                 FieldId::RdpWebAuthnPrompt => {
                     protocols.rdp.webauthn_prompt = typed.rdp.webauthn_prompt;
                 }
+                FieldId::RdpAudioOutput => protocols.rdp.audio_output = typed.rdp.audio_output,
                 FieldId::RdpSmartCardSignIn => {
                     protocols.rdp.smartcard_sign_in = typed.rdp.smartcard_sign_in;
                 }
@@ -2095,6 +2097,42 @@ mod tests {
         store.save_bulk(&bulk).expect("valid");
         for session in &sessions {
             assert_eq!(channels(session.id), (Some(true), None));
+        }
+    }
+
+    #[test]
+    fn the_audio_output_row_sets_every_rdp_session_and_resets_to_inherited() {
+        let lab = folder("Lab", None);
+        let sessions: Vec<Session> = ["a", "b"]
+            .into_iter()
+            .map(|name| {
+                let mut session = of_kind(ProtocolKind::Rdp, lab.id);
+                session.id = SessionId::random();
+                session.name = name.to_owned();
+                session
+            })
+            .collect();
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &sessions);
+        let audio = |id| match stored(dir.path(), id).protocol {
+            ProtocolConfig::Rdp(config) => config.channels.audio_output,
+            other => panic!("rdp, found {other:?}"),
+        };
+        let mut bulk = form(&sessions);
+        assert!(bulk.applies_to_all(FieldId::RdpAudioOutput));
+
+        bulk.edit(Edit::Protocol(ProtocolEdit::Rdp(RdpEdit::AudioOutput(
+            true,
+        ))))
+        .expect("audio on");
+        store.save_bulk(&bulk).expect("valid");
+        for session in &sessions {
+            assert_eq!(audio(session.id), Some(true), "{}", session.name);
+        }
+
+        bulk.edit(reset(FieldId::RdpAudioOutput)).expect("reset");
+        store.save_bulk(&bulk).expect("valid");
+        for session in &sessions {
+            assert_eq!(audio(session.id), None, "{}", session.name);
         }
     }
 

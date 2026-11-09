@@ -48,8 +48,9 @@ resolve_linux_volumes "$source_dir"
 
 # apt packages: libpcsclite-dev (smart cards), softhsm2 (PKCS#11 tests), libxkbcommon-dev
 # (transitus-app), libudev-dev + pkg-config (FIDO through hidapi), python3 (3.11 in bookworm,
-# the Python runner tests), dbus-daemon (the private bus of the transitus-app logind test).
-apt_packages="libpcsclite-dev softhsm2 python3 libxkbcommon-dev libudev-dev pkg-config dbus-daemon"
+# the Python runner tests), dbus-daemon (the private bus of the transitus-app logind test),
+# libasound2-dev (RDP audio output through cpal and ALSA).
+apt_packages="libpcsclite-dev softhsm2 python3 libxkbcommon-dev libudev-dev pkg-config dbus-daemon libasound2-dev"
 
 if [ "$1" = "--workspace" ]; then
     if [ "$#" -ne 1 ]; then

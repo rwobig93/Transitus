@@ -1499,6 +1499,8 @@ RdpBarPosition: TypeAlias = Literal["Left", "Top", "Right", "Bottom"]
 class RdpChannelOverrides(TypedDict):
 	"""The channels an RDP session stores; a unit left out inherits."""
 
+	audio_output: NotRequired[bool | None]
+	"""Play the server's sound on this computer's default output device; absent inherits (off). The admin policy can forbid it."""
 	clipboard: NotRequired[VncClipboard | None]
 	"""Clipboard text directions; absent inherits (both)."""
 	drive: NotRequired[RdpDriveShareChoice | None]
@@ -1554,6 +1556,8 @@ class RdpOverrides(TypedDict):
 
 	action_bar_position: NotRequired[RdpBarPosition | None]
 	"""The edge of the desktop the remote action bar sits on."""
+	audio_output: NotRequired[bool | None]
+	"""Play the server's sound on this computer's default output device. Off by default; the admin policy can forbid it."""
 	clipboard: NotRequired[VncClipboard | None]
 	drive: NotRequired[RdpDriveShareChoice | None]
 	gateway: NotRequired[RdpGatewayChoice | None]
@@ -1618,6 +1622,8 @@ class RdpSettings(TypedDict):
 
 	action_bar_position: RdpBarPosition
 	"""The edge of the desktop the remote action bar sits on."""
+	audio_output: bool
+	"""Play the server's sound on this computer's default output device. Off by default; the admin policy can forbid it."""
 	clipboard: VncClipboard
 	drive: RdpDriveShareChoice
 	gateway: RdpGatewayChoice

@@ -145,6 +145,7 @@ impl ProtocolUnits for RdpProtocolProfile {
                 smartcard,
                 webauthn,
                 webauthn_prompt,
+                audio_output,
                 action_bar_position,
                 gateway,
             } = self.rdp.clone();
@@ -159,6 +160,7 @@ impl ProtocolUnits for RdpProtocolProfile {
                 smartcard,
                 webauthn,
                 webauthn_prompt,
+                audio_output,
             };
             config.action_bar = self.remote_desktop.action_bar;
         }

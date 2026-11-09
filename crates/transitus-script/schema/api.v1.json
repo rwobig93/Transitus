@@ -4627,6 +4627,13 @@
     "RdpChannelOverrides": {
       "description": "The channels an RDP session stores; a unit left out inherits.",
       "properties": {
+        "audio_output": {
+          "description": "Play the server's sound on this computer's default output device; absent inherits (off).\nThe admin policy can forbid it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "clipboard": {
           "anyOf": [
             {
@@ -4809,6 +4816,13 @@
             }
           ],
           "description": "The edge of the desktop the remote action bar sits on."
+        },
+        "audio_output": {
+          "description": "Play the server's sound on this computer's default output device. Off by default;\nthe admin policy can forbid it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "clipboard": {
           "anyOf": [
@@ -5095,6 +5109,10 @@
           "$ref": "#/$defs/RdpBarPosition",
           "description": "The edge of the desktop the remote action bar sits on."
         },
+        "audio_output": {
+          "description": "Play the server's sound on this computer's default output device. Off by default;\nthe admin policy can forbid it.",
+          "type": "boolean"
+        },
         "clipboard": {
           "$ref": "#/$defs/VncClipboard"
         },
@@ -5135,6 +5153,7 @@
         "smartcard",
         "webauthn",
         "webauthn_prompt",
+        "audio_output",
         "action_bar_position",
         "gateway"
       ],

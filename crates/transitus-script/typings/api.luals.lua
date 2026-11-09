@@ -1253,6 +1253,7 @@
 
 --- The channels an RDP session stores; a unit left out inherits.
 ---@class RdpChannelOverrides
+---@field audio_output? boolean # Play the server's sound on this computer's default output device; absent inherits (off). The admin policy can forbid it.
 ---@field clipboard? VncClipboard # Clipboard text directions; absent inherits (both).
 ---@field drive? RdpDriveShareChoice # The one local folder the server may use as a drive; absent inherits (none).
 ---@field smartcard? RdpSmartCardShareChoice # The one local smart card reader the server may use; absent inherits (none).
@@ -1288,6 +1289,7 @@
 --- RDP security, display and what the session shares with the server.
 ---@class RdpOverrides
 ---@field action_bar_position? RdpBarPosition # The edge of the desktop the remote action bar sits on.
+---@field audio_output? boolean # Play the server's sound on this computer's default output device. Off by default; the admin policy can forbid it.
 ---@field clipboard? VncClipboard
 ---@field drive? RdpDriveShareChoice
 ---@field gateway? RdpGatewayChoice # The RD Gateway the session reaches the server through; none connects directly.
@@ -1336,6 +1338,7 @@
 --- The resolved values of [`RdpOverrides`].
 ---@class RdpSettings
 ---@field action_bar_position RdpBarPosition # The edge of the desktop the remote action bar sits on.
+---@field audio_output boolean # Play the server's sound on this computer's default output device. Off by default; the admin policy can forbid it.
 ---@field clipboard VncClipboard
 ---@field drive RdpDriveShareChoice
 ---@field gateway RdpGatewayChoice # The RD Gateway the session reaches the server through; none connects directly.

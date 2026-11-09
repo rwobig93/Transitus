@@ -151,6 +151,7 @@ fn locked(field: LockedSessionField) -> ApiError {
         LockedSessionField::RdpSmartCardSignIn => "RDP smart card sign-in without NLA",
         LockedSessionField::RdpWebAuthn => "RDP WebAuthn redirection",
         LockedSessionField::RdpWebAuthnPrompt => "RDP WebAuthn request prompt",
+        LockedSessionField::RdpAudioOutput => "RDP audio output",
         LockedSessionField::RdpTlsOnly => "RDP without NLA",
         LockedSessionField::SshPortForwarding => "SSH port forwarding",
         LockedSessionField::SshNonLoopbackBinds => "SSH forwards beyond loopback",
@@ -518,6 +519,26 @@ mod tests {
         assert_eq!(
             denied.message,
             "RDP drive redirection is locked by the administrator policy"
+        );
+    }
+
+    #[test]
+    fn locked_audio_output_refuses_turning_it_on_by_name() {
+        let policy = SessionPolicy::new(LockedFields {
+            rdp_audio_output: true,
+            ..LockedFields::default()
+        });
+        let stored = rdp(RdpChannelSettings::default(), None);
+        let playing = RdpChannelSettings {
+            audio_output: true,
+            ..RdpChannelSettings::default()
+        };
+        let denied = policy
+            .check(&no_profiles(), Some(&stored), &rdp(playing, None))
+            .expect_err("audio output is locked");
+        assert_eq!(
+            denied.message,
+            "RDP audio output is locked by the administrator policy"
         );
     }
 

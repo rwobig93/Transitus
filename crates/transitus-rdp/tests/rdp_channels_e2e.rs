@@ -96,6 +96,7 @@ async fn rdp_channels_e2e_clipboard_text_round_trips_with_xrdp() {
         drive: None,
         smartcard: None,
         webauthn: None,
+        audio_output: false,
     });
     wait_for(&mut events, "connection", |e| {
         matches!(e, RdpEvent::Connected(_))
@@ -213,6 +214,7 @@ async fn rdp_channels_e2e_only_the_shared_folder_is_visible_to_xrdp() {
         drive: Some(DriveShare::new(&share).expect("drive")),
         smartcard: None,
         webauthn: None,
+        audio_output: false,
     });
     wait_for(&mut events, "connection", |e| {
         matches!(e, RdpEvent::Connected(_))

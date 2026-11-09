@@ -21,10 +21,12 @@ mod proxy;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use iced::advanced::widget::Id;
+use iced::advanced::widget::operation::{Focusable, Outcome, Scrollable};
+use iced::advanced::widget::{Id, Operation};
+use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::tooltip::Position;
 use iced::widget::{column, container, row, space, text};
-use iced::{Element, Length, Padding, Task};
+use iced::{Element, Length, Padding, Rectangle, Task, Vector};
 use transitus_core::broadcast::LineEnding;
 use transitus_core::model::{CredentialRef, SocksVersion};
 use transitus_core::paths::AppPaths;
@@ -184,6 +186,11 @@ const GRAPHICS_BACKENDS: [GraphicsBackend; 5] = [
 ];
 
 impl RowId {
+    /// The widget id of the container that holds the row.
+    fn widget_id(self) -> Id {
+        Id::from(format!("settings-row-{self:?}"))
+    }
+
     /// The row that lifts `restriction`, when it is a user setting this screen shows.
     pub fn lifting(restriction: &Restriction) -> Option<Self> {
         if !restriction.is_user_setting() {
@@ -1497,6 +1504,12 @@ impl SettingsModel {
             self.filter.clear();
         }
         self.selected = section;
+    }
+
+    /// Scrolls the page to `row` and focuses its first control. Runs against the page as it is
+    /// drawn, so the row's section has to be showing (see [`reveal`](Self::reveal)).
+    pub fn show_row<M: Send + 'static>(row: RowId) -> Task<M> {
+        iced_runtime::task::widget(FindRow::new(row.widget_id()))
     }
 
     /// Moves keyboard focus to the selected entry of the section list, after Up or Down changed
@@ -2833,6 +2846,7 @@ impl SettingsModel {
                     .padding(16)
                     .width(Length::Fill),
             )
+            .id(SCROLL_ID)
             .height(Length::Fill),
         );
         let divider = container(space::vertical())
@@ -3736,7 +3750,7 @@ impl SettingsModel {
         if let Some(status) = row.status {
             cell = cell.push(text(status).size(12).style(secondary_text));
         }
-        cell.into()
+        container(cell).id(row.id.widget_id()).into()
     }
 }
 
@@ -3767,6 +3781,115 @@ const SECTION_LIST_WIDTH: f32 = 232.0;
 
 /// The widget id of the search box above the section list.
 const SEARCH_ID: Id = Id::new("settings-search");
+
+/// The widget id of the scrollable page on the right.
+pub(crate) const SCROLL_ID: Id = Id::new("settings-scroll");
+
+/// Finds a row of the page, then hands over to [`ScrollToRow`].
+struct FindRow {
+    row: Id,
+    content_top: Option<f32>,
+    row_top: Option<f32>,
+}
+
+impl FindRow {
+    fn new(row: Id) -> Self {
+        Self {
+            row,
+            content_top: None,
+            row_top: None,
+        }
+    }
+}
+
+impl<T: 'static> Operation<T> for FindRow {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        _: Rectangle,
+        content_bounds: Rectangle,
+        _: Vector,
+        _: &mut dyn Scrollable,
+    ) {
+        if id == Some(&SCROLL_ID) {
+            self.content_top = Some(content_bounds.y);
+        }
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(&self.row) {
+            self.row_top = Some(bounds.y);
+        }
+    }
+
+    fn finish(&self) -> Outcome<T> {
+        match (self.content_top, self.row_top) {
+            (Some(content), Some(row)) => Outcome::Chain(Box::new(ScrollToRow {
+                row: self.row.clone(),
+                offset: (row - content - style::SPACE_MD).max(0.0),
+                inside: false,
+                entering: false,
+                focused: false,
+            })),
+            _ => Outcome::None,
+        }
+    }
+}
+
+/// Scrolls the page to `offset` and moves the keyboard focus to the first control of a row.
+struct ScrollToRow {
+    row: Id,
+    offset: f32,
+    inside: bool,
+    /// Set by the row's container, whose children are visited next.
+    entering: bool,
+    focused: bool,
+}
+
+impl<T: 'static> Operation<T> for ScrollToRow {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        if std::mem::take(&mut self.entering) {
+            let outer = std::mem::replace(&mut self.inside, true);
+            operate(self);
+            self.inside = outer;
+        } else {
+            operate(self);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        _: Rectangle,
+        _: Rectangle,
+        _: Vector,
+        state: &mut dyn Scrollable,
+    ) {
+        if id == Some(&SCROLL_ID) {
+            state.scroll_to(AbsoluteOffset {
+                x: None,
+                y: Some(self.offset),
+            });
+        }
+    }
+
+    fn container(&mut self, id: Option<&Id>, _: Rectangle) {
+        self.entering = id == Some(&self.row);
+    }
+
+    fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+        if self.inside && !self.focused {
+            state.focus();
+            self.focused = true;
+        } else {
+            state.unfocus();
+        }
+    }
+}
 
 /// One folder of the File system section: its name, its path and the Open button, which says
 /// why it is unavailable while the folder does not exist.
@@ -5168,6 +5291,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_log_level_select_offers_the_five_levels_in_order() {
+        let labels = LOG_LEVELS.map(strings::log_level_label);
+        assert_eq!(labels, ["Error", "Warning", "Info", "Debug", "Trace"]);
+    }
+
+    #[test]
+    fn showing_a_row_scrolls_to_it_and_focuses_its_own_control() {
+        use crate::panels::focus_probe::Probe;
+
+        let (mut model, _dir) = model_with(LockedFields::default());
+        model.reveal(RowId::HostKeyLegacy);
+        let themes = ThemeCatalog::builtin();
+        let size = iced::Size::new(1000.0, 260.0);
+        let at = |row: RowId| {
+            let mut probe = Probe::sized(model.view(&themes), size);
+            assert_eq!(probe.apply(SettingsModel::show_row::<Message>(row)), 1);
+            probe.focused_position().expect("a focused control")
+        };
+
+        let tofu = at(RowId::HostKeyTofu);
+        let strict = at(RowId::HostKeyStrictKex);
+        let legacy = at(RowId::HostKeyLegacy);
+
+        assert!(tofu < strict && strict < legacy, "{tofu} {strict} {legacy}");
+    }
     #[test]
     fn the_search_finds_the_log_level() {
         let (mut model, _dir) = model_with(LockedFields::default());
@@ -8777,6 +8926,28 @@ mod tests {
             );
         }
 
+        #[test]
+        fn the_page_shows_only_the_intro_and_the_folders() {
+            let (paths, _exe) = portable_paths();
+            create_all(&paths);
+            let (model, _dir) = model_for(&paths, &FolderLog::default());
+            let themes = ThemeCatalog::builtin();
+
+            let shown = view_texts(model.view(&themes));
+            let list = view_texts(model.section_list()).len();
+
+            let mut expected = vec![
+                strings::SECTION_FILE_SYSTEM.to_owned(),
+                strings::FILE_SYSTEM_INTRO.to_owned(),
+                strings::FILE_SYSTEM_PORTABLE.to_owned(),
+            ];
+            for folder in model.folders() {
+                expected.push(folder.kind.label().to_owned());
+                expected.push(folder.path.display().to_string());
+                expected.push(strings::BUTTON_OPEN_FOLDER.to_owned());
+            }
+            assert_eq!(shown[list..], expected[..]);
+        }
         #[test]
         fn the_scripts_folder_is_the_configured_script_library() {
             let (paths, exe) = portable_paths();

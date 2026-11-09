@@ -283,6 +283,7 @@ mod tests {
     enum Pressed {
         Retry,
         Detail(FailureReport),
+        Settings(RowId),
     }
 
     #[test]
@@ -307,5 +308,25 @@ mod tests {
         assert_eq!(ui.tap(Named::Enter), [Pressed::Retry]);
         ui.focus(SHOW_DETAIL_ID);
         assert_eq!(ui.tap(Named::Enter), [Pressed::Detail(report)]);
+    }
+
+    #[test]
+    fn a_failure_behind_a_user_setting_offers_open_settings_first_then_retry_then_show_detail() {
+        use transitus_proto::restriction::{RestrictedSetting, Restriction};
+
+        let report =
+            FailureReport::new(FailureReason::ConnectFailed, "no common host key algorithm")
+                .with_restriction(Restriction::user(RestrictedSetting::LegacyHostKeys));
+        assert_eq!(report.settings_row(), Some(RowId::HostKeyLegacy));
+        let panel = FailurePanel::new(report.clone(), Pressed::Detail(report.clone()))
+            .open_settings(report.settings_row(), Pressed::Settings)
+            .action(strings::FAILURE_RETRY, RETRY_ID, Pressed::Retry)
+            .view();
+
+        let buttons: Vec<String> = crate::credential_origin::probe::texts(panel)
+            .into_iter()
+            .filter(|shown| ["Open settings", "Retry", "Show detail"].contains(&shown.as_str()))
+            .collect();
+        assert_eq!(buttons, ["Open settings", "Retry", "Show detail"]);
     }
 }

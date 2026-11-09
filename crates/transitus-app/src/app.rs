@@ -4378,10 +4378,13 @@ impl App {
         self.open_child(ChildKind::Settings).1
     }
 
-    /// [`open_settings`](Self::open_settings) showing the section that holds `row`.
+    /// [`open_settings`](Self::open_settings) showing the section that holds `row`, scrolled to
+    /// the row with its control focused.
     fn open_settings_at(&mut self, row: settings_screen::RowId) -> Task<Message> {
         self.settings.reveal(row);
-        self.open_settings()
+        // The page that shows the row is drawn after this update; the operations wait one hop.
+        let show = Task::future(async {}).then(move |()| SettingsModel::show_row(row));
+        Task::batch([self.open_settings(), show])
     }
 
     /// The first window of `role` that is not closing.
@@ -7821,6 +7824,7 @@ mod tests {
     }
 
     mod main_window_render;
+    mod settings_row;
 
     // ---- Unlock before an RDP or VNC connect ----
 

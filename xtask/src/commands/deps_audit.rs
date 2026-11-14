@@ -23,10 +23,8 @@ const CRATES_IO_DELAY: Duration = Duration::from_secs(1);
 const DOCKER_TOOLS: &[(&str, &str)] = &[
     ("NEXTEST_VERSION", "nextest-rs/nextest"),
     ("CARGO_DENY_VERSION", "EmbarkStudios/cargo-deny"),
-    ("CARGO_AUDIT_VERSION", "rustsec/rustsec"),
     ("GIT_CLIFF_VERSION", "orhun/git-cliff"),
     ("CARGO_DEB_VERSION", "kornelski/cargo-deb"),
-    ("CARGO_CYCLONEDX_VERSION", "CycloneDX/cyclonedx-rust-cargo"),
     ("LINUXDEPLOY_VERSION", "linuxdeploy/linuxdeploy"),
     ("APPIMAGETOOL_TAG", "AppImage/appimagetool"),
     (

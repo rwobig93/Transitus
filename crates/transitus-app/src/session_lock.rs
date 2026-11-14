@@ -685,6 +685,9 @@ pub struct SessionLock {
     source_dialog: SourceUnlockDialog,
     /// What waits for the source unlock dialog to close.
     source_deferred: Vec<Deferred>,
+    /// What waited for the source unlock dialog when a vault lock closed it; taken by
+    /// [`SessionLock::take_released`].
+    released: Vec<Deferred>,
     /// Where the source configuration and the application data are; unknown until
     /// [`SessionLock::configure_sources`].
     source_dirs: Option<(PathBuf, PathBuf)>,
@@ -725,6 +728,7 @@ impl SessionLock {
             source_rx: Some(source_rx),
             source_dialog: SourceUnlockDialog::default(),
             source_deferred: Vec::new(),
+            released: Vec::new(),
             source_dirs: None,
             source_policy: SourcePolicy::default(),
             source_unlock_asked: None,
@@ -1536,6 +1540,12 @@ impl SessionLock {
         }
     }
 
+    /// The connects a vault lock released from the source unlock dialog, in the order they
+    /// asked; they go on now and end with the source locked.
+    pub fn take_released(&mut self) -> Vec<Deferred> {
+        std::mem::take(&mut self.released)
+    }
+
     /// Locks the vault if one is attached; locking an already locked vault is a no-op.
     pub fn lock(&mut self) {
         if let Some(vault) = self.vault.get() {
@@ -1558,6 +1568,7 @@ impl SessionLock {
             if let Some(source) = self.source_dialog.abandon() {
                 // Readers waiting on the dialog return as refused instead of staying blocked.
                 self.sources.hub().answer(source, false);
+                self.released.append(&mut self.source_deferred);
             }
         } else if was != VaultState::Unlocked {
             // An edit of the source configuration applies at the next unlock.

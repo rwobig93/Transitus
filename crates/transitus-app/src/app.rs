@@ -801,6 +801,15 @@ impl App {
         let profiles_focused = self.is_profiles_focus(&message);
         let ticked = matches!(message, Message::SessionLock(session_lock::Message::Tick));
         let task = self.route(message);
+        // A vault lock (idle, screen lock, manual) closed the source dialog: the connects that
+        // waited for it go on and fail with the locked source instead of staying pending.
+        let released: Vec<_> = self
+            .session_lock
+            .take_released()
+            .into_iter()
+            .map(|deferred| self.resume(deferred))
+            .collect();
+        let task = Task::batch(std::iter::once(task).chain(released));
         let closing = self.begin_exit_scripts();
         if profiles_focused {
             self.refresh_profile_editor_offers();

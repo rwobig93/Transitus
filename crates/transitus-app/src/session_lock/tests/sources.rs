@@ -262,6 +262,36 @@ async fn a_vault_lock_closes_the_source_dialog_and_refuses_the_waiting_readers()
 }
 
 #[test]
+fn a_vault_lock_releases_the_connects_waiting_for_the_source_dialog_once() {
+    let mut rig = Rig::new();
+    let rdp = rdp_session(Some(rig.link));
+    save(rig.data_dir(), &rdp);
+    let deferred = Deferred::Connect(rdp.id);
+    let data_dir = rig.data_dir().to_owned();
+    assert!(
+        rig.lock
+            .defer_sources(Some(&data_dir), [rdp.id], deferred)
+            .is_some()
+    );
+    assert!(rig.lock.source_dialog.is_open());
+
+    rig.lock.lock();
+
+    assert!(!rig.lock.source_dialog.is_open());
+    assert_eq!(rig.lock.take_released(), vec![deferred]);
+    assert!(rig.lock.take_released().is_empty());
+}
+
+#[test]
+fn a_vault_lock_without_a_source_dialog_releases_nothing() {
+    let mut rig = Rig::new();
+
+    rig.lock.lock();
+
+    assert!(rig.lock.take_released().is_empty());
+}
+
+#[test]
 fn a_link_is_refused_as_a_source_unlock_entry() {
     let rig = Rig::new();
     let vault = rig.vault();

@@ -333,9 +333,9 @@ mod tests {
     use iced::advanced::widget::{Id, Operation};
     use iced::{Element, Rectangle};
     use transitus_core::model::{
-        ConnectAttemptsOverrides, FolderId, ProtocolProfileId, RdpProtocolProfile,
-        SerialProtocolProfile, SessionId, SshProtocolProfile, TabTitleMode, TelnetProtocolProfile,
-        TerminalOverrides, TerminalSettings,
+        ConnectAttemptsOverrides, ConnectAttemptsSettings, FolderId, ProtocolProfileId,
+        RdpProtocolProfile, SerialProtocolProfile, SessionId, SshProtocolProfile, TabTitleMode,
+        TelnetProtocolProfile, TerminalOverrides, TerminalSettings,
     };
     use transitus_core::profiles::{ProfileStore, Profiles};
 
@@ -559,7 +559,7 @@ mod tests {
         let (dir, _store) = store_with(&[], &[]);
         let quick = SshProtocolProfile {
             connect: ConnectAttemptsOverrides {
-                timeout_secs: Some(5),
+                timeout_secs: Some(12),
                 attempts: Some(2),
             },
             ..SshProtocolProfile::empty("Quick".to_owned())
@@ -573,16 +573,22 @@ mod tests {
         form.set_parents(context.parents.clone());
 
         let built_in = protocol_texts(&form, &context);
+        let baseline = ConnectAttemptsSettings::SSH;
+        let timeout = baseline.per_attempt().as_secs().to_string();
+        let attempts = baseline.max_attempts().to_string();
         assert!(
-            built_in.contains(&caption("10", "Built-in")),
+            built_in.contains(&caption(&timeout, "Built-in")),
             "{built_in:?}"
         );
-        assert!(built_in.contains(&caption("3", "Built-in")), "{built_in:?}");
+        assert!(
+            built_in.contains(&caption(&attempts, "Built-in")),
+            "{built_in:?}"
+        );
 
         form.edit(Edit::ProtocolProfile(Some(quick.id)))
             .expect("profile");
         let inherited = protocol_texts(&form, &context);
-        assert!(inherited.contains(&caption("5", "Quick")), "{inherited:?}");
+        assert!(inherited.contains(&caption("12", "Quick")), "{inherited:?}");
         assert!(inherited.contains(&caption("2", "Quick")), "{inherited:?}");
         let units = |form: &SessionForm| {
             let own = form.new_session_record().protocol.connect_overrides();
@@ -602,7 +608,7 @@ mod tests {
             "the other row still inherits: {own:?}"
         );
         assert!(
-            !own.contains(&caption("5", "Quick")),
+            !own.contains(&caption("12", "Quick")),
             "the overridden row no longer says it inherits: {own:?}"
         );
 

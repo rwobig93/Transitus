@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use transitus_core::model::ConnectAttemptsSettings;
 use transitus_serial::fake::FakeBackend;
 use transitus_ssh::verifier::{HostKeyVerifier, PinnedHostKeys};
 
@@ -75,7 +76,10 @@ async fn a_closed_telnet_port_takes_every_attempt_against_its_limit_and_says_so(
         panic!("{:?}", state(&h, tab));
     };
     assert_eq!((summary.made, summary.of), (3, 3));
-    assert_eq!(summary.per_attempt, Some(Duration::from_secs(15)));
+    assert_eq!(
+        summary.per_attempt,
+        Some(ConnectAttemptsSettings::TELNET.per_attempt())
+    );
     assert!(summary.total >= Duration::from_secs(4), "two pauses");
     assert!(detail.contains(&closed.port().to_string()), "{detail}");
 
@@ -123,7 +127,11 @@ async fn a_refused_ssh_password_is_not_tried_again() {
         "{:?}",
         state(&h, tab)
     );
-    assert!(labels.contains("Attempt 1 of 3 / 10s"), "{labels:?}");
+    let first = format!(
+        "Attempt 1 of 3 / {}s",
+        ConnectAttemptsSettings::SSH.per_attempt().as_secs()
+    );
+    assert!(labels.contains(&first), "{labels:?}");
     assert!(
         labels.iter().all(|label| !label.starts_with("Attempt 2")),
         "one attempt only: {labels:?}"

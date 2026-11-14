@@ -158,7 +158,7 @@ impl FtpConnectConfig {
 
 #[cfg(test)]
 mod tests {
-    use transitus_core::model::FtpConfigError;
+    use transitus_core::model::{ConnectAttemptsSettings, FtpConfigError};
 
     use super::*;
 
@@ -197,7 +197,11 @@ mod tests {
     #[test]
     fn a_connect_attempt_takes_the_sessions_limit_and_replies_keep_theirs() {
         let config = FtpConnectConfig::from_session(&session(), None, None).expect("ok");
-        assert_eq!(config.connect_timeout, Duration::from_secs(15), "baseline");
+        assert_eq!(
+            config.connect_timeout,
+            ConnectAttemptsSettings::FTP.per_attempt(),
+            "baseline"
+        );
         assert_eq!(config.timeout, DEFAULT_TIMEOUT);
         let own = FtpSessionConfig {
             connect_timeout_secs: Some(4),

@@ -64,6 +64,8 @@ pub fn connect_target(session: &TelnetSessionConfig) -> ConnectTarget {
 
 #[cfg(test)]
 mod tests {
+    use transitus_core::model::ConnectAttemptsSettings;
+
     use super::*;
 
     fn session(host: &str) -> TelnetSessionConfig {
@@ -90,7 +92,7 @@ mod tests {
     fn the_connect_timeout_is_the_limit_of_one_attempt() {
         assert_eq!(
             TelnetConfig::from_session(&session("h")).connect_timeout,
-            Duration::from_secs(15),
+            ConnectAttemptsSettings::TELNET.per_attempt(),
             "the Telnet baseline"
         );
         let own = TelnetSessionConfig {

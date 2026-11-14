@@ -661,7 +661,7 @@ pub struct SshSessionConfig {
     /// key; absent in sessions saved before they existed.
     #[serde(default, skip_serializing_if = "SshSessionOptions::is_default")]
     pub options: SshSessionOptions,
-    /// Seconds one connect attempt may take; absent inherits (10).
+    /// Seconds one connect attempt may take; absent inherits (5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect_timeout_secs: Option<u16>,
     /// Total connect attempts, the first included; absent inherits (3).
@@ -769,7 +769,7 @@ pub struct TelnetSessionConfig {
     /// nothing; absent inherits (off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_cleartext_credential: Option<bool>,
-    /// Seconds one connect attempt may take; absent inherits (15).
+    /// Seconds one connect attempt may take; absent inherits (5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect_timeout_secs: Option<u16>,
     /// Total connect attempts, the first included; absent inherits (3).
@@ -1602,7 +1602,7 @@ pub struct FtpSessionConfig {
     /// nothing; absent inherits (off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_cleartext_credential: Option<bool>,
-    /// Seconds one connect attempt may take; absent inherits (15).
+    /// Seconds one connect attempt may take; absent inherits (5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect_timeout_secs: Option<u16>,
     /// Total connect attempts, the first included; absent inherits (3).
@@ -3121,15 +3121,15 @@ port = 3389
         };
         let ssh = || ProtocolConfig::Ssh(SshSessionConfig::default());
 
-        let baseline = with(ssh(), 10, 3);
+        let baseline = with(ssh(), 5, 3);
         assert_eq!((baseline.timeout_secs, baseline.attempts), (None, None));
         let other = with(ssh(), 11, 4);
         assert_eq!((other.timeout_secs, other.attempts), (Some(11), Some(4)));
-        // 10 x 3 is the baseline of SSH, not of RDP (30 x 5).
-        let rdp_other = with(rdp(), 10, 3);
+        // 5 x 3 is the baseline of SSH, not of RDP (30 x 5).
+        let rdp_other = with(rdp(), 5, 3);
         assert_eq!(
             (rdp_other.timeout_secs, rdp_other.attempts),
-            (Some(10), Some(3))
+            (Some(5), Some(3))
         );
         let rdp_baseline = with(rdp(), 30, 5);
         assert_eq!(

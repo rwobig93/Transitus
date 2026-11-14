@@ -333,6 +333,22 @@ impl GeneralForm {
         }
     }
 
+    /// Changes the protocol of a saved session: the port, protocol profile, jump host or proxy,
+    /// cleartext opt-in and terminal choices start over as in a new session of `protocol`. The
+    /// name, host, color, folder, tags, notes and tab title stay, and so does the credential
+    /// unless `protocol` has none.
+    pub fn switch_protocol(&mut self, protocol: ProtocolKind) {
+        self.set_protocol(protocol);
+        self.protocol_profile = None;
+        self.port = None;
+        self.cleartext = None;
+        self.jump = JumpDraft::Inherit;
+        self.terminal = self.terminal.restarted();
+        if !protocol.has_credential() {
+            self.credential = CredentialUnit::default();
+        }
+    }
+
     /// Unsets the connection unit of `field`, so it inherits; any other field is left alone.
     pub fn reset(&mut self, field: FieldId) {
         match field {

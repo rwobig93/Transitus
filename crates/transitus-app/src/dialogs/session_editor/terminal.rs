@@ -103,6 +103,14 @@ impl TerminalForm {
         }
     }
 
+    /// The choices of a new session, except the one that keeps a session's output from scripts,
+    /// which is a privacy choice and stays.
+    pub fn restarted(&self) -> Self {
+        let mut form = Self::default();
+        form.settings.scripts_read_blocked = self.settings.scripts_read_blocked;
+        form
+    }
+
     /// Whether sessions of `kind` have a terminal and so these choices.
     pub const fn applies_to(kind: ProtocolKind) -> bool {
         matches!(

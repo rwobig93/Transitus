@@ -736,14 +736,14 @@ impl SessionForm {
         self.general != self.initial.0 || self.protocols != self.initial.1
     }
 
-    /// Whether `field` can be edited. The protocol of an existing session or a profile is fixed
-    /// (its protocol settings would not carry over), which shows as [`RowState::Fixed`].
+    /// Whether `field` can be edited. The protocol of a profile is fixed (a profile serves one
+    /// protocol), which shows as [`RowState::Fixed`].
     pub fn field_state(&self, field: FieldId) -> RowState {
         if self.policy.frozen {
             RowState::Fixed
         } else if !self.policy.allows(field) {
             RowState::AdminLocked
-        } else if field == FieldId::Protocol && (!self.is_new || self.mode == EditorMode::Profile) {
+        } else if field == FieldId::Protocol && self.mode == EditorMode::Profile {
             RowState::Fixed
         } else if self.local_shell_locked() {
             RowState::AdminLocked
@@ -762,9 +762,35 @@ impl SessionForm {
             return Err(Rejected(field));
         }
         self.switched_to_local = false;
+        if let Edit::Kind(kind) = &edit
+            && self.asks_before_switching(*kind)
+        {
+            self.general.switch_protocol(*kind);
+            self.protocols = ProtocolForms::default();
+        }
         self.apply_edit(edit);
         self.refresh();
         Ok(())
+    }
+
+    /// Whether picking `kind` changes the protocol of a saved session, which starts its
+    /// protocol fields over (see [`GeneralForm::switch_protocol`]) and so is asked about first.
+    pub fn asks_before_switching(&self, kind: ProtocolKind) -> bool {
+        !self.is_new && self.mode == EditorMode::Session && kind != self.kind()
+    }
+
+    /// Whether picking `kind` would be applied: the protocol row is editable and local shells
+    /// are on when `kind` is one.
+    pub fn accepts_kind(&self, kind: ProtocolKind) -> bool {
+        self.field_state(FieldId::Protocol) == RowState::Editable
+            && (kind != ProtocolKind::LocalShell || self.policy.local_shells_allowed())
+    }
+
+    /// The protocol the session was opened with; none for a new session.
+    pub(super) fn opened_kind(&self) -> Option<ProtocolKind> {
+        self.base
+            .as_ref()
+            .map(|session| ProtocolKind::of(&session.protocol))
     }
 
     /// Whether committing the host draft switches this form to a local shell: a new session
@@ -888,6 +914,11 @@ impl SessionForm {
     pub fn apply_to(&self, session: &mut Session) {
         if ProtocolKind::of(&session.protocol) != self.kind() {
             session.protocol = blank_config(self.kind());
+            session.protocol_profile = None;
+            session.terminal = TerminalSettings {
+                scripts_read_blocked: session.terminal.scripts_read_blocked,
+                ..TerminalSettings::default()
+            };
         }
         self.general.apply(session, &self.policy);
         self.protocols.apply(&mut session.protocol, &self.policy);
@@ -1086,16 +1117,55 @@ mod tests {
     }
 
     #[test]
-    fn the_protocol_of_an_existing_session_is_fixed() {
-        let folder = FolderId::random();
-        let session = filled(folder).new_session_record();
-        let mut form = SessionForm::from_session(&session, FieldPolicy::default());
-        assert_eq!(form.field_state(FieldId::Protocol), RowState::Fixed);
+    fn the_protocol_of_a_profile_is_fixed_and_that_of_a_saved_session_is_not() {
+        let profile = transitus_core::model::SshProtocolProfile::empty("Lab".to_owned());
+        let mut profile_form = SessionForm::for_profile(&profile, FieldPolicy::default());
+        assert_eq!(profile_form.field_state(FieldId::Protocol), RowState::Fixed);
 
-        let refused = form.edit(Edit::Kind(ProtocolKind::Telnet));
+        let refused = profile_form.edit(Edit::Kind(ProtocolKind::Telnet));
 
         assert_eq!(refused, Err(Rejected(FieldId::Protocol)));
-        assert_eq!(form.kind(), ProtocolKind::Ssh);
+        assert_eq!(profile_form.kind(), ProtocolKind::Ssh);
+
+        let session = filled(FolderId::random()).new_session_record();
+        let mut form = SessionForm::from_session(&session, FieldPolicy::default());
+        assert_eq!(form.field_state(FieldId::Protocol), RowState::Editable);
+        form.edit(Edit::Kind(ProtocolKind::Telnet)).expect("telnet");
+        assert_eq!(form.kind(), ProtocolKind::Telnet);
+    }
+
+    #[test]
+    fn switching_a_saved_session_starts_every_protocol_field_over_but_a_new_one_keeps_them() {
+        let mut saved = SessionForm::from_session(
+            &filled(FolderId::random()).new_session_record(),
+            FieldPolicy::default(),
+        );
+        saved.edit(Edit::Port("2222".to_owned())).expect("port");
+        saved
+            .edit(Edit::Protocol(ProtocolEdit::Ssh(SshEdit::Auth(
+                SshAuthMethod::Agent,
+            ))))
+            .expect("auth");
+        saved
+            .edit(Edit::Terminal(TerminalEdit::WordDelimiters("|".to_owned())))
+            .expect("delimiters");
+        saved
+            .edit(Edit::Kind(ProtocolKind::Telnet))
+            .expect("telnet");
+        assert_eq!(saved.general().port, None);
+        assert_eq!(saved.general().terminal.word_delimiters(), None);
+        assert_eq!(saved.protocols(), &ProtocolForms::default());
+        saved.edit(Edit::Kind(ProtocolKind::Ssh)).expect("ssh");
+        assert_eq!(
+            saved.protocols(),
+            &ProtocolForms::default(),
+            "going back does not bring the old values back"
+        );
+
+        let mut new = filled(FolderId::random());
+        new.edit(Edit::Port("2222".to_owned())).expect("port");
+        new.edit(Edit::Kind(ProtocolKind::Telnet)).expect("telnet");
+        assert_eq!(new.general().port.as_deref(), Some("2222"));
     }
 
     #[test]

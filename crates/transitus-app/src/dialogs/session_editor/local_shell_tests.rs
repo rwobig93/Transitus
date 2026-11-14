@@ -432,7 +432,7 @@ fn an_existing_local_shell_under_policy_off_is_read_only_but_shows_its_kind() {
         form.field_state(FieldId::Description),
         RowState::AdminLocked
     );
-    assert_eq!(form.field_state(FieldId::Protocol), RowState::Fixed);
+    assert_eq!(form.field_state(FieldId::Protocol), RowState::AdminLocked);
     assert!(form.edit(Edit::Name("renamed".to_owned())).is_err());
     assert_eq!(form.general().name, "shell");
 

@@ -10,6 +10,7 @@
 //! - Save validates first; a form with errors is not written and the tab of the first error is
 //!   shown. A failed write leaves the dialog open with the reason.
 //! - Cancel closes at once when nothing changed, and otherwise asks once whether to discard.
+//! - Picking another protocol for a saved session asks first, as it starts the protocol fields over.
 //! - Turning on the cleartext opt-in asks first; a save refused because the session connects
 //!   through itself by what it inherits offers to set it to connect directly.
 
@@ -87,6 +88,9 @@ pub struct EditorState {
     confirm_discard: bool,
     /// The question before the cleartext opt-in is turned on is showing.
     confirm_cleartext: bool,
+    /// The protocol picked for a saved session, waiting for the answer to the question that
+    /// says what the switch resets.
+    pending_protocol: Option<ProtocolKind>,
     /// The name of the edited session when a save was refused because it connects through
     /// itself by what it inherits, which "connect directly" fixes.
     loop_fix: Option<String>,
@@ -110,6 +114,7 @@ impl EditorState {
             show_errors: false,
             confirm_discard: false,
             confirm_cleartext: false,
+            pending_protocol: None,
             loop_fix: None,
             save_error: None,
             jump_filter: String::new(),
@@ -209,6 +214,26 @@ impl EditorState {
         self.confirm_discard
     }
 
+    /// The protocol waiting for the answer to the switch question.
+    pub fn pending_protocol(&self) -> Option<ProtocolKind> {
+        self.pending_protocol
+    }
+
+    /// Whether the switch to `kind` would clear the session's credential, which `kind` lacks.
+    pub fn switch_drops_credential(&self, kind: ProtocolKind) -> bool {
+        !kind.has_credential() && self.form.general().credential.is_some()
+    }
+
+    /// The answer to the switch question: `confirm` changes the protocol, otherwise the form
+    /// stays as it was.
+    pub fn answer_protocol_switch(&mut self, confirm: bool) {
+        if let Some(kind) = self.pending_protocol.take()
+            && confirm
+        {
+            self.apply_edit(Edit::Kind(kind));
+        }
+    }
+
     pub fn save_error(&self) -> Option<&str> {
         self.save_error.as_deref()
     }
@@ -234,6 +259,18 @@ impl EditorState {
     pub fn edit(&mut self, edit: Edit) {
         self.confirm_discard = false;
         self.confirm_cleartext = false;
+        self.pending_protocol = None;
+        if let Edit::Kind(kind) = &edit
+            && self.form.accepts_kind(*kind)
+            && self.form.asks_before_switching(*kind)
+        {
+            self.pending_protocol = Some(*kind);
+            return;
+        }
+        self.apply_edit(edit);
+    }
+
+    fn apply_edit(&mut self, edit: Edit) {
         match self.form.edit(edit) {
             Ok(()) => {
                 self.save_error = None;
@@ -269,6 +306,7 @@ impl EditorState {
     /// Asks before the cleartext opt-in is turned on; nothing is asked while it cannot be edited.
     pub fn ask_cleartext(&mut self) {
         self.confirm_discard = false;
+        self.pending_protocol = None;
         self.confirm_cleartext =
             self.form.field_state(FieldId::CleartextCredential) == RowState::Editable;
     }
@@ -310,6 +348,7 @@ impl EditorState {
 
     pub fn request_cancel(&mut self) -> CancelOutcome {
         self.confirm_cleartext = false;
+        self.pending_protocol = None;
         if self.form.is_dirty() && !self.confirm_discard {
             self.confirm_discard = true;
             CancelOutcome::Confirm
@@ -327,6 +366,7 @@ impl EditorState {
         self.show_errors = true;
         self.confirm_discard = false;
         self.confirm_cleartext = false;
+        self.pending_protocol = None;
         self.save_error = None;
         self.loop_fix = None;
         if let Some(first) = self.form.validate(&self.context).first() {
@@ -380,13 +420,14 @@ impl EditorState {
 #[cfg(test)]
 mod tests {
     use transitus_core::model::{
-        CredentialRef, FolderId, ProtocolConfig, ProxyRef, SessionAccent, SessionId, SshAuthMethod,
-        SshConfigProfile, SshConfigProfileId,
+        CredentialRef, FolderId, ProtocolConfig, ProtocolProfileId, ProxyRef, Session,
+        SessionAccent, SessionId, SshAuthMethod, SshConfigProfile, SshConfigProfileId,
+        WordDelimiters,
     };
     use transitus_core::storage::TypedStore;
 
     use super::super::form::{ErrorKind, FieldId, FieldPolicy, FormError};
-    use super::super::general::JumpDraft;
+    use super::super::general::{CredentialUnit, JumpDraft};
     use super::super::protocol_tabs::{ProtocolEdit, SerialEdit, SshEdit};
     use super::super::store::test_support::*;
     use super::*;
@@ -1136,5 +1177,145 @@ mod tests {
         assert_eq!(state.save(&store), SaveOutcome::Saved);
 
         assert_eq!(stored(&dir, sw.id), sw);
+    }
+
+    /// A saved SSH session with every protocol field set and the shared fields filled.
+    fn configured_ssh(folder: FolderId, credential: CredentialRef) -> Session {
+        let mut s = ssh_session("core", folder, "10.0.0.1");
+        s.notes = "rack 4".to_owned();
+        s.accent = Some(SessionAccent::Gray);
+        s.protocol_profile = Some(ProtocolProfileId::random());
+        s.terminal.word_delimiters = WordDelimiters::new("|");
+        s.terminal.scripts_read_blocked = true;
+        if let ProtocolConfig::Ssh(config) = &mut s.protocol {
+            config.port = Some(2222);
+            config.credential = Some(credential.into());
+            config.proxy = Some(ProxyRef::http("proxy.example", 3128, None).into());
+        }
+        s
+    }
+
+    #[test]
+    fn switching_a_saved_session_to_rdp_asks_then_resets_the_protocol_fields_and_keeps_the_rest() {
+        let lab = folder("Lab", None);
+        let credential = CredentialRef::random();
+        let ssh = configured_ssh(lab.id, credential);
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&ssh));
+        let mut state = open_edit(&store, ssh.id, FieldPolicy::default());
+
+        state.edit(Edit::Kind(ProtocolKind::Rdp));
+        assert_eq!(state.pending_protocol(), Some(ProtocolKind::Rdp));
+        assert_eq!(
+            state.form().kind(),
+            ProtocolKind::Ssh,
+            "nothing changed yet"
+        );
+        state.answer_protocol_switch(true);
+        assert_eq!(state.pending_protocol(), None);
+        let mut as_new = SessionForm::new_session(None, FieldPolicy::default());
+        as_new.edit(Edit::Kind(ProtocolKind::Rdp)).expect("rdp");
+        assert_eq!(
+            state.form().protocols(),
+            as_new.protocols(),
+            "the protocol drafts are those of a new RDP session"
+        );
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+
+        let saved = stored(&dir, ssh.id);
+        let ProtocolConfig::Rdp(config) = &saved.protocol else {
+            panic!("rdp config, got {:?}", saved.protocol);
+        };
+        assert_eq!(config.host, "10.0.0.1");
+        assert_eq!(config.port, None, "the port inherits the RDP default");
+        assert_eq!(saved.protocol.proxy(), None);
+        assert_eq!(saved.protocol.credential(), Some(credential));
+        assert_eq!(saved.protocol_profile, None);
+        assert_eq!(saved.name, "core");
+        assert_eq!(saved.folder, Some(lab.id));
+        assert_eq!(saved.tags, ssh.tags);
+        assert_eq!(saved.notes, "rack 4");
+        assert_eq!(saved.accent, Some(SessionAccent::Gray));
+        assert_eq!(saved.terminal.word_delimiters, WordDelimiters::default());
+        assert!(
+            saved.terminal.scripts_read_blocked,
+            "a privacy choice stays"
+        );
+    }
+
+    #[test]
+    fn cancelling_the_switch_question_leaves_the_session_as_it_was() {
+        let lab = folder("Lab", None);
+        let ssh = configured_ssh(lab.id, CredentialRef::random());
+        let (_dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&ssh));
+        let mut state = open_edit(&store, ssh.id, FieldPolicy::default());
+
+        state.edit(Edit::Kind(ProtocolKind::Telnet));
+        state.answer_protocol_switch(false);
+
+        assert_eq!(state.pending_protocol(), None);
+        assert_eq!(state.form().kind(), ProtocolKind::Ssh);
+        assert!(!state.form().is_dirty());
+        assert_eq!(state.form().draft(), ssh);
+
+        state.edit(Edit::Kind(ProtocolKind::Ssh));
+        assert_eq!(
+            state.pending_protocol(),
+            None,
+            "the same protocol asks nothing"
+        );
+    }
+
+    #[test]
+    fn switching_to_a_local_shell_clears_the_credential_and_says_so() {
+        let lab = folder("Lab", None);
+        let ssh = configured_ssh(lab.id, CredentialRef::random());
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&ssh));
+        let mut state = open_edit(&store, ssh.id, FieldPolicy::default());
+
+        state.edit(Edit::Kind(ProtocolKind::LocalShell));
+        let kind = state.pending_protocol().expect("asked");
+        assert!(state.switch_drops_credential(kind));
+        assert!(
+            strings::editor_protocol_switch_prompt(kind, true).contains("credential is cleared")
+        );
+        assert!(
+            !strings::editor_protocol_switch_prompt(ProtocolKind::Rdp, false)
+                .contains("credential")
+        );
+        state.answer_protocol_switch(true);
+        assert_eq!(state.form().general().credential, CredentialUnit::default());
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+
+        let saved = stored(&dir, ssh.id);
+        assert!(matches!(saved.protocol, ProtocolConfig::LocalShell(_)));
+        assert_eq!(saved.name, "core");
+    }
+
+    #[test]
+    fn a_new_session_switches_protocol_without_asking() {
+        let (_dir, store) = store_with(&[], &[]);
+        let mut state = open_new(&store, None, FieldPolicy::default());
+
+        state.edit(Edit::Kind(ProtocolKind::Telnet));
+
+        assert_eq!(state.pending_protocol(), None);
+        assert_eq!(state.form().kind(), ProtocolKind::Telnet);
+    }
+
+    #[test]
+    fn a_protocol_changed_elsewhere_while_the_editor_is_open_is_still_refused() {
+        let lab = folder("Lab", None);
+        let ssh = ssh_session("core", lab.id, "10.0.0.1");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&ssh));
+        let mut state = open_edit(&store, ssh.id, FieldPolicy::default());
+        let mut elsewhere = ssh.clone();
+        elsewhere.protocol = super::super::protocol_tabs::blank_config(ProtocolKind::Telnet);
+        TypedStore::<Session>::open(dir.path(), 1)
+            .expect("open")
+            .save(&elsewhere)
+            .expect("save");
+        state.edit(Edit::Name("renamed".to_owned()));
+
+        assert_eq!(state.save(&store), SaveOutcome::Failed);
     }
 }

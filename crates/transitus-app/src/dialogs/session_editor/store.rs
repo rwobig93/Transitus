@@ -567,7 +567,7 @@ impl EditorStore {
             (None, form.new_session_record())
         } else {
             let mut stored = self.sessions.load(form.id())?.into_value();
-            if ProtocolKind::of(&stored.protocol) != form.kind() {
+            if Some(ProtocolKind::of(&stored.protocol)) != form.opened_kind() {
                 return Err(EditorError::ProtocolChanged);
             }
             let before = stored.clone();

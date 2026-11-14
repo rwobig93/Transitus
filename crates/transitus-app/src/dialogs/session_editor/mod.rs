@@ -142,6 +142,9 @@ const DISCARD_POPUP: &str = "session-editor-discard";
 /// The kind of the question before the cleartext opt-in is turned on.
 const CLEARTEXT_POPUP: &str = "session-editor-cleartext";
 
+/// The kind of the question before a saved session changes protocol.
+const PROTOCOL_SWITCH_POPUP: &str = "session-editor-protocol-switch";
+
 /// The focus ids of one editor's controls. A focus operation reaches every open window, so each
 /// editor numbers its own and focusing one window's name field leaves the others alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -245,6 +248,8 @@ pub enum Message {
     AskCleartext,
     /// The answer to the cleartext question: `true` turns the opt-in on.
     CleartextAnswered(bool),
+    /// The answer to the protocol switch question: `true` changes the protocol.
+    ProtocolSwitchAnswered(bool),
     /// After a save refused because the session connects through itself by what it inherits:
     /// set it to connect directly.
     ConnectDirectly,
@@ -555,6 +560,10 @@ impl SessionEditor {
             }
             (DialogState::Ready(state), Message::Edit(edit)) => {
                 state.edit(edit);
+                if state.pending_protocol().is_some() {
+                    // "Cancel" takes focus; changing the protocol needs a deliberate move.
+                    focus = popup::focus(PROTOCOL_SWITCH_POPUP);
+                }
                 false
             }
             (DialogState::Ready(state), Message::CommitHost) => {
@@ -631,6 +640,10 @@ impl SessionEditor {
             }
             (DialogState::Ready(state), Message::CleartextAnswered(allow)) => {
                 state.answer_cleartext(allow);
+                false
+            }
+            (DialogState::Ready(state), Message::ProtocolSwitchAnswered(confirm)) => {
+                state.answer_protocol_switch(confirm);
                 false
             }
             (DialogState::Ready(state), Message::ConnectDirectly) => {
@@ -951,6 +964,9 @@ impl Dialog {
             DialogState::Ready(state) if state.is_confirming_discard() => keys
                 .cancel(Message::KeepEditing)
                 .default_action(Message::KeepEditing),
+            DialogState::Ready(state) if state.pending_protocol().is_some() => keys
+                .cancel(Message::ProtocolSwitchAnswered(false))
+                .default_action(Message::ProtocolSwitchAnswered(false)),
             DialogState::Ready(state) if state.is_confirming_cleartext() => keys
                 .cancel(Message::CleartextAnswered(false))
                 .default_action(Message::CleartextAnswered(false)),
@@ -1118,6 +1134,11 @@ fn ready_view<'a>(
         popup::over(form, discard_question())
     } else if state.is_confirming_cleartext() {
         popup::over(form, cleartext_question())
+    } else if let Some(kind) = state.pending_protocol() {
+        popup::over(
+            form,
+            protocol_switch_question(kind, state.switch_drops_credential(kind)),
+        )
     } else {
         form
     }
@@ -1153,6 +1174,34 @@ fn show_first_match(state: &mut EditorState, ids: &EditorIds) {
     if let Some(counts) = editor_counts(state, ids, true) {
         state.select_tab(counts.landing(state.tab()));
     }
+}
+
+/// The question before a saved session changes to protocol `kind`, stating what it resets. "Cancel"
+/// is its safe answer and leaves the form as it was.
+fn protocol_switch_question(kind: ProtocolKind, drops_credential: bool) -> Popup<'static, Message> {
+    Popup::new(
+        PROTOCOL_SWITCH_POPUP,
+        strings::EDITOR_PROTOCOL_SWITCH_TITLE,
+        Message::ProtocolSwitchAnswered(false),
+    )
+    .text(strings::editor_protocol_switch_prompt(
+        kind,
+        drops_credential,
+    ))
+    .button(
+        PopupButton::new(
+            strings::EDITOR_CANCEL,
+            Message::ProtocolSwitchAnswered(false),
+        )
+        .safe(),
+    )
+    .button(
+        PopupButton::new(
+            strings::EDITOR_PROTOCOL_SWITCH_CONFIRM,
+            Message::ProtocolSwitchAnswered(true),
+        )
+        .danger(),
+    )
 }
 
 /// The question before the cleartext opt-in is turned on, stating the risk. "Cancel" is its safe

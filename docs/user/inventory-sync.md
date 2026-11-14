@@ -234,6 +234,8 @@ would done: 1 created, 1 updated, 1 deleted, 1 conflicts
 
 What a run owns and when it deletes is in [Ownership and safety](inventory-sync-reference.md#ownership-and-safety)
 
+A synced session can change its [protocol](sessions.md#create-and-edit-a-session) in its properties: a run owns the host, not the protocol, so the change is kept on later runs
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |

@@ -2831,6 +2831,21 @@ pub const EDITOR_CLEARTEXT_FTP_TLS_NOTE: &str =
 pub const EDITOR_CLEARTEXT_TITLE: &str = "Send the credential unencrypted?";
 pub const EDITOR_CLEARTEXT_PROMPT: &str = "The credential can be read by anyone on the network path between this computer and the server. Send it unencrypted anyway?";
 pub const EDITOR_CLEARTEXT_ALLOW: &str = "Send unencrypted";
+pub const EDITOR_PROTOCOL_SWITCH_TITLE: &str = "Change the protocol?";
+pub const EDITOR_PROTOCOL_SWITCH_CONFIRM: &str = "Change protocol";
+
+/// What changing a saved session to `kind` resets; `drops_credential` adds that its credential goes.
+pub fn editor_protocol_switch_prompt(kind: ProtocolKind, drops_credential: bool) -> String {
+    let label = protocol_kind_label(kind);
+    let credential = if drops_credential {
+        format!(" The credential is cleared, because {label} sessions have none.")
+    } else {
+        String::new()
+    };
+    format!(
+        "The port, protocol profile, jump host or proxy, protocol settings and terminal settings go back to what a new {label} session starts with. The name, host, color, folder, tags and notes are kept.{credential} Nothing changes until you save, and open tabs of this session keep running as they are."
+    )
+}
 pub const EDITOR_FORWARDS_OVERRIDE: &str = "Override";
 pub const EDITOR_FORWARDS_OVERRIDDEN: &str = "overridden";
 pub const EDITOR_FORWARDS_OVERRIDDEN_NONE: &str = "overridden - no forwards";

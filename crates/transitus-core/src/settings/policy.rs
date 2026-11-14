@@ -304,6 +304,10 @@ pub struct AdminPolicy {
     /// 0..=[`MAX_CONNECT_CONFIRM_ABOVE`] (0 never asks). Absent leaves it to the user.
     pub connect_confirm_above: Option<u32>,
 
+    /// Whether session tabs close once their session was connected and then disconnected. Absent
+    /// leaves it to the user.
+    pub close_tab_on_disconnect: Option<bool>,
+
     /// SSH host key checking, each field managed on its own: `tofu = Some(false)` refuses unknown
     /// hosts instead of asking, `strict_kex_required = Some(true)` refuses servers without strict
     /// KEX, `allow_legacy_hostkey_algos = Some(false)` forbids legacy host key algorithms. A set
@@ -505,6 +509,10 @@ fn merge_admin_policy(
             base.terminal_scrollback_max_lines,
             overlay.terminal_scrollback_max_lines,
         ),
+        close_tab_on_disconnect: merge_field(
+            base.close_tab_on_disconnect,
+            overlay.close_tab_on_disconnect,
+        ),
         connect_confirm_above: merge_field(
             base.connect_confirm_above,
             overlay.connect_confirm_above,
@@ -659,6 +667,7 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "escape_strict_mode",
     "terminal_scrollback_max_lines",
     "connect_confirm_above",
+    "close_tab_on_disconnect",
     "ssh_host_key_tofu",
     "ssh_strict_kex_required",
     "ssh_allow_legacy_host_key_algorithms",
@@ -964,6 +973,8 @@ fn build_admin_policy_from_toml(
         }
     });
 
+    let close_tab_on_disconnect =
+        toml_field::<bool>(&mut table, &mut issues, source, "close_tab_on_disconnect");
     let connect_confirm_above =
         toml_field::<u32>(&mut table, &mut issues, source, "connect_confirm_above").and_then(
             |sessions| match validate_connect_confirm_above(sessions) {
@@ -1045,6 +1056,7 @@ fn build_admin_policy_from_toml(
             escape_strict_mode,
             terminal_scrollback_max_lines,
             connect_confirm_above,
+            close_tab_on_disconnect,
             ssh_host_key,
             protocol_profiles,
         },
@@ -1758,7 +1770,8 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// values are rejected), `EscapeStrictMode` (DWORD, 1 turns terminal strict mode on, 0 locks it
 /// off; other values are rejected), `TerminalScrollbackMaxLines` (DWORD, 0-100000 lines; other
 /// values are rejected), `ConnectConfirmAbove` (DWORD, 0-1000 sessions; other values are
-/// rejected), `SshHostKeyTofu` (DWORD, 0 refuses unknown SSH hosts, 1
+/// rejected), `CloseTabOnDisconnect` (DWORD, 1 closes session tabs once disconnected, 0 locks that
+/// off; other values are rejected), `SshHostKeyTofu` (DWORD, 0 refuses unknown SSH hosts, 1
 /// locks the prompt on), `SshStrictKexRequired` (DWORD, 1 refuses servers without strict KEX)
 /// and `SshAllowLegacyHostKeyAlgorithms` (DWORD, 0 forbids legacy host key algorithms, 1 allows
 /// them); other values of the three are rejected.
@@ -1928,6 +1941,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             }
         });
 
+    let close_tab_on_disconnect = registry_flag(source, &mut issues, "CloseTabOnDisconnect");
     let connect_confirm_above = registry_dword(source, &mut issues, "ConnectConfirmAbove")
         .and_then(|raw| match validate_connect_confirm_above(raw) {
             Ok(sessions) => Some(sessions),
@@ -2002,6 +2016,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             escape_strict_mode,
             terminal_scrollback_max_lines,
             connect_confirm_above,
+            close_tab_on_disconnect,
             ssh_host_key,
             protocol_profiles,
         },
@@ -2785,6 +2800,7 @@ rdp_gateway_host_locked = true
             "UpdateCheckIntervalHours",
             "TerminalScrollbackMaxLines",
             "ConnectConfirmAbove",
+            "CloseTabOnDisconnect",
         ] {
             expect_one_issue(wrong_string(key), key, "expected REG_DWORD, found REG_SZ");
         }
@@ -3305,6 +3321,58 @@ rdp_gateway_host_locked = true
             Some(false),
             "a file that leaves the key out does not unset it"
         );
+    }
+
+    #[test]
+    fn close_tab_on_disconnect_maps_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+        let registry = |value: Option<u32>| {
+            map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: value
+                    .map(|v| HashMap::from([("CloseTabOnDisconnect", v)]))
+                    .unwrap_or_default(),
+            })
+        };
+        assert_eq!(registry(Some(1)).0.close_tab_on_disconnect, Some(true));
+        assert_eq!(registry(Some(0)).0.close_tab_on_disconnect, Some(false));
+        let (absent, issues) = registry(None);
+        assert_eq!(absent.close_tab_on_disconnect, None);
+        assert!(issues.is_empty());
+        let (policy, issues) = registry(Some(2));
+        assert_eq!(policy.close_tab_on_disconnect, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "CloseTabOnDisconnect");
+
+        let (policy, issues) =
+            parse_policy_toml("close_tab_on_disconnect = true\n", "test.toml").expect("toml");
+        assert_eq!(policy.close_tab_on_disconnect, Some(true));
+        assert!(issues.is_empty());
+        let (policy, issues) =
+            parse_policy_toml("close_tab_on_disconnect = 1\n", "test.toml").expect("toml");
+        assert_eq!(policy.close_tab_on_disconnect, None);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "close_tab_on_disconnect");
+    }
+
+    #[test]
+    fn a_later_policy_file_overrides_close_tab_on_disconnect() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("10-base.toml"),
+            "close_tab_on_disconnect = true\n",
+        )
+        .expect("write base");
+        let (policy, _) = merge_policy_files(dir.path());
+        assert_eq!(policy.close_tab_on_disconnect, Some(true));
+
+        std::fs::write(
+            dir.path().join("20-override.toml"),
+            "close_tab_on_disconnect = false\n",
+        )
+        .expect("write override");
+        let (policy, issues) = merge_policy_files(dir.path());
+        assert_eq!(policy.close_tab_on_disconnect, Some(false));
+        assert!(issues.is_empty());
     }
 
     const SSH_HOST_KEY_KEYS: [(&str, &str); 3] = [

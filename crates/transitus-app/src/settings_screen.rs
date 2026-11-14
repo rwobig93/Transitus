@@ -137,6 +137,8 @@ pub enum RowId {
     /// What opens the Extensibility drawer.
     DrawerOpenOn,
     FolderState,
+    /// Close a session tab once its session was connected and then disconnected.
+    CloseTabOnDisconnect,
     HostKeyTofu,
     HostKeyStrictKex,
     HostKeyLegacy,
@@ -239,6 +241,9 @@ impl RowId {
         Self::FolderState,
     ];
 
+    /// The rows of the Tabs card of the Panels section, in display order.
+    const TABS: [Self; 1] = [Self::CloseTabOnDisconnect];
+
     /// The rows of the Send to sessions card of the Panels section, in display order.
     const SEND: [Self; 3] = [
         Self::SendLineEnding,
@@ -302,6 +307,7 @@ impl RowId {
             Self::SessionListOpenOn => strings::DESC_SESSION_LIST_OPEN_ON,
             Self::DrawerOpenOn => strings::DESC_DRAWER_OPEN_ON,
             Self::FolderState => strings::DESC_FOLDER_STATE,
+            Self::CloseTabOnDisconnect => strings::DESC_CLOSE_TAB_ON_DISCONNECT,
             Self::UpdateReleases => strings::DESC_UPDATE_RELEASES,
             Self::HostKeyTofu => strings::DESC_HOST_KEY_TOFU,
             Self::HostKeyStrictKex => strings::DESC_HOST_KEY_STRICT_KEX,
@@ -785,6 +791,7 @@ enum Edit {
     UpdateMode(UpdateMode),
     VaultIdleLock(Option<u32>),
     VaultScreenLock(bool),
+    CloseTabOnDisconnect(bool),
     SessionLogRetention(Option<u16>),
     HostKeyTofu(Option<bool>),
     HostKeyStrictKex(Option<bool>),
@@ -820,6 +827,7 @@ impl Edit {
             Edit::UpdateMode(_) => RowId::UpdateMode,
             Edit::VaultIdleLock(_) => RowId::VaultIdleLock,
             Edit::VaultScreenLock(_) => RowId::VaultScreenLock,
+            Edit::CloseTabOnDisconnect(_) => RowId::CloseTabOnDisconnect,
             Edit::SessionLogRetention(_) => RowId::SessionLogRetention,
             Edit::HostKeyTofu(_) => RowId::HostKeyTofu,
             Edit::HostKeyStrictKex(_) => RowId::HostKeyStrictKex,
@@ -869,6 +877,7 @@ impl Edit {
             Edit::UpdateMode(mode) => user.update_mode = mode.clone(),
             Edit::VaultIdleLock(minutes) => user.vault_idle_lock_minutes = *minutes,
             Edit::VaultScreenLock(on) => user.lock_vault_on_screen_lock = *on,
+            Edit::CloseTabOnDisconnect(on) => user.close_tab_on_disconnect = *on,
             Edit::SessionLogRetention(days) => user.session_log_retention_days = *days,
             Edit::HostKeyTofu(choice) => user.ssh_host_key.tofu = *choice,
             Edit::HostKeyStrictKex(choice) => user.ssh_host_key.strict_kex_required = *choice,
@@ -1010,6 +1019,10 @@ impl SettingsSection {
                 },
                 CardScope {
                     rows: &RowId::SEND,
+                    keywords: "",
+                },
+                CardScope {
+                    rows: &RowId::TABS,
                     keywords: "",
                 },
             ],
@@ -1157,6 +1170,7 @@ pub enum Message {
     UpdateNow,
     VaultIdleLockSelected(IdleLockChoice),
     VaultScreenLockToggled(bool),
+    CloseTabOnDisconnectToggled(bool),
     SessionLogRetentionEdited(String),
     SessionLogRetentionSubmitted,
     SessionListOpenOnSelected(OpenOn),
@@ -1758,6 +1772,7 @@ impl SettingsModel {
             RowId::Pkcs11Module => self.locked.pkcs11_module_path,
             RowId::LocalApi => self.locked.local_api_enabled,
             RowId::ConnectConfirm => self.locked.connect_confirm_above,
+            RowId::CloseTabOnDisconnect => self.locked.close_tab_on_disconnect,
             RowId::PauseScriptTriggers => self.effective.forbid_script_triggers,
             RowId::GraphicsBackend => self.locked.graphics_backend,
             RowId::LogLevel => self.locked.log_level,
@@ -2048,6 +2063,7 @@ impl SettingsModel {
         ])
         .chain(self.send_rows())
         .chain(self.panel_rows())
+        .chain(self.tab_rows())
         .chain(self.host_key_rows())
         .chain(std::iter::once(Row::new(
             RowId::SessionLogRetention,
@@ -2218,6 +2234,18 @@ impl SettingsModel {
                 strings::folder_mode_label(self.folder_mode).to_owned(),
             ),
         ]
+    }
+
+    /// The Tabs card of the Panels section.
+    fn tab_rows(&self) -> Vec<Row> {
+        let state = self.row_state(RowId::CloseTabOnDisconnect);
+        vec![Row::new(
+            RowId::CloseTabOnDisconnect,
+            strings::LABEL_CLOSE_TAB_ON_DISCONNECT,
+            strings::on_off_label(self.effective.close_tab_on_disconnect).to_owned(),
+            state,
+            (state == RowState::AdminLocked).then_some(strings::LOCKED_BY_POLICY),
+        )]
     }
 
     /// The SSH host keys section: the policy's value while the administrator sets one, else the
@@ -2633,6 +2661,7 @@ impl SettingsModel {
             }
             Message::VaultIdleLockSelected(IdleLockChoice(minutes)) => Edit::VaultIdleLock(minutes),
             Message::VaultScreenLockToggled(on) => Edit::VaultScreenLock(on),
+            Message::CloseTabOnDisconnectToggled(on) => Edit::CloseTabOnDisconnect(on),
             Message::SessionLogRetentionEdited(draft) => {
                 if self.is_editable(RowId::SessionLogRetention) {
                     self.retention_draft = draft;
@@ -3243,6 +3272,7 @@ impl SettingsModel {
             SettingsSection::Panels => later(1)
                 .map(|scope| self.rows_card(strings::SECTION_SEND_TO_SESSIONS, scope))
                 .into_iter()
+                .chain(later(2).map(|scope| self.rows_card(strings::SECTION_TABS, scope)))
                 .collect(),
             SettingsSection::Appearance => later(1)
                 .map(|scope| self.windows_card(scope))
@@ -3635,6 +3665,12 @@ impl SettingsModel {
                 .label(strings::VAULT_SCREEN_LOCK_ENABLE)
                 .on_toggle(Message::VaultScreenLockToggled)
                 .into(),
+            (RowId::CloseTabOnDisconnect, true) => {
+                key_check(self.effective.close_tab_on_disconnect)
+                    .label(strings::CLOSE_TAB_ON_DISCONNECT_ENABLE)
+                    .on_toggle(Message::CloseTabOnDisconnectToggled)
+                    .into()
+            }
             (RowId::SessionListOpenOn, true) => open_on_select(
                 self.session_list_open_on,
                 Message::SessionListOpenOnSelected,
@@ -6260,7 +6296,7 @@ mod tests {
         let more = model.more_cards(SettingsSection::Panels);
         assert_eq!(
             more.iter().map(SectionCard::title).collect::<Vec<_>>(),
-            [strings::SECTION_SEND_TO_SESSIONS]
+            [strings::SECTION_SEND_TO_SESSIONS, strings::SECTION_TABS]
         );
         assert_eq!(strings::SECTION_SEND_TO_SESSIONS, "Send to sessions");
         assert_eq!(
@@ -6284,6 +6320,54 @@ mod tests {
             assert!(listed.contains(row), "{row:?}");
         }
         assert!(!RowId::SEND.iter().any(|row| RowId::PANELS.contains(row)));
+        assert_eq!(RowId::TABS, [RowId::CloseTabOnDisconnect]);
+        assert!(listed.contains(&RowId::CloseTabOnDisconnect));
+    }
+
+    #[test]
+    fn the_close_tab_row_is_off_by_default_and_persists_on_and_off() {
+        let (mut model, dir) = saving_model();
+        let row = find(&model, RowId::CloseTabOnDisconnect);
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(row.value, "Off");
+        assert!(row.description.is_some());
+
+        model.update(Message::CloseTabOnDisconnectToggled(true));
+        assert!(model.effective().close_tab_on_disconnect);
+        let reloaded = SettingsModel::load(dir.path());
+        assert!(
+            reloaded.effective().close_tab_on_disconnect,
+            "reached the disk"
+        );
+        assert_eq!(find(&reloaded, RowId::CloseTabOnDisconnect).value, "On");
+
+        model.update(Message::CloseTabOnDisconnectToggled(false));
+        assert!(
+            !SettingsModel::load(dir.path())
+                .effective()
+                .close_tab_on_disconnect
+        );
+    }
+
+    #[test]
+    fn a_policy_locks_the_close_tab_row_and_its_value_wins() {
+        let (mut model, _dir) = saving_model();
+        model.update(Message::CloseTabOnDisconnectToggled(true));
+        model.effective.close_tab_on_disconnect = false;
+        model.locked = LockedFields {
+            close_tab_on_disconnect: true,
+            ..LockedFields::default()
+        };
+        let row = find(&model, RowId::CloseTabOnDisconnect);
+        assert_eq!(row.state, RowState::AdminLocked);
+        assert_eq!(row.value, "Off");
+        assert_eq!(row.status, Some(strings::LOCKED_BY_POLICY));
+
+        model.update(Message::CloseTabOnDisconnectToggled(true));
+        assert!(
+            !model.effective().close_tab_on_disconnect,
+            "a locked row does not take the edit"
+        );
     }
 
     #[test]
@@ -8353,8 +8437,8 @@ mod tests {
             (SettingsSection::Network, 3),
             // The session list and drawer trigger lists and the folder state list, then the send
             // line ending list and the send and connect confirmation threshold fields, each with
-            // its Apply button.
-            (SettingsSection::Panels, 8),
+            // its Apply button, then the close tab on disconnect switch.
+            (SettingsSection::Panels, 9),
             // The Open protocol profiles button.
             (SettingsSection::ProtocolDefaults, 1),
             // The PKCS#11 field and its Apply button.

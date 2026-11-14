@@ -526,6 +526,11 @@ pub struct UserSettings {
     /// existed loads as off.
     #[serde(default = "default_lock_vault_on_screen_lock")]
     pub lock_vault_on_screen_lock: bool,
+    /// Whether a session tab closes by itself once its session was connected and then
+    /// disconnected; a tab whose connect failed stays. Off by default; an admin policy value wins
+    /// and locks it. A file written before this setting existed loads as off.
+    #[serde(default = "default_close_tab_on_disconnect")]
+    pub close_tab_on_disconnect: bool,
     /// Whether sessions logged their transcript unless they chose otherwise; `false` per the
     /// security research default of session logging being opt-in. Legacy: the protocol default
     /// profiles took it over, so no UI writes it. It is still read and written back unchanged so
@@ -653,6 +658,11 @@ fn default_lock_vault_on_screen_lock() -> bool {
     false
 }
 
+/// The serde default of [`UserSettings::close_tab_on_disconnect`].
+fn default_close_tab_on_disconnect() -> bool {
+    false
+}
+
 /// [`UserSettings::vault_idle_lock_minutes`] as a plain number with `0` for never: TOML has no
 /// null, and a missing key has to mean the default.
 mod idle_minutes {
@@ -702,6 +712,7 @@ impl Default for UserSettings {
             update_checks: default_update_checks(),
             vault_idle_lock_minutes: default_vault_idle_lock_minutes(),
             lock_vault_on_screen_lock: default_lock_vault_on_screen_lock(),
+            close_tab_on_disconnect: default_close_tab_on_disconnect(),
             session_logging_default: false,
             session_log_retention_days: None,
             session_log_name_format: None,
@@ -1827,6 +1838,41 @@ mod tests {
     }
 
     #[test]
+    fn close_tab_on_disconnect_is_off_by_default_persists_and_loads_off_from_an_old_file() {
+        assert!(!UserSettings::default().close_tab_on_disconnect);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        store
+            .save(&UserSettings {
+                close_tab_on_disconnect: true,
+                theme: ThemeChoice::Light,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let path = dir.path().join("settings.toml");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("close_tab_on_disconnect = true"), "{text}");
+        assert!(
+            store
+                .load()
+                .expect("load")
+                .into_value()
+                .close_tab_on_disconnect
+        );
+
+        let old: String = text
+            .lines()
+            .filter(|line| !line.contains("close_tab_on_disconnect"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, old).expect("write");
+        let loaded = store.load().expect("an old file loads").into_value();
+        assert!(!loaded.close_tab_on_disconnect);
+        assert_eq!(loaded.theme, ThemeChoice::Light, "other fields kept");
+    }
+
+    #[test]
     fn the_legacy_keys_load_and_survive_an_edit_of_another_setting() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store: SingletonStore<UserSettings> =
@@ -1911,6 +1957,7 @@ mod tests {
             update_checks: false,
             vault_idle_lock_minutes: None,
             lock_vault_on_screen_lock: true,
+            close_tab_on_disconnect: true,
             session_logging_default: true,
             session_log_retention_days: None,
             session_log_name_format: Some("{date}_{host}.log".to_owned()),
@@ -1988,6 +2035,7 @@ mod tests {
             update_checks: false,
             vault_idle_lock_minutes: Some(60),
             lock_vault_on_screen_lock: true,
+            close_tab_on_disconnect: true,
             session_logging_default: true,
             session_log_retention_days: None,
             session_log_name_format: None,

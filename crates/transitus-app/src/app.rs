@@ -163,6 +163,7 @@ use crate::window_modes::{self, ModeDecision, MoveTarget, WindowModes};
 use crate::windows::{self, Lifecycle, WindowRole};
 use crate::workspace::{self, TabAction, TabId, TabMenuState};
 
+mod auto_close;
 #[cfg(feature = "screenshots")]
 mod dev_screenshots;
 
@@ -408,6 +409,8 @@ pub struct App {
     paste_reviews: PasteReviews,
     /// A close of tabs a script run holds, waiting for the user to confirm it.
     pending_close: Option<PendingClose>,
+    /// Which session tabs were connected, for `close_tab_on_disconnect`.
+    auto_close: auto_close::AutoClose,
     /// The tab whose details popup is open (one at a time, drawn in the tab's window).
     session_details: Option<TabId>,
     /// The toolbar's View menu: shows and hides the session list, the drawer and the status bar.
@@ -772,6 +775,7 @@ impl App {
             glow: updates::GlowPulse::default(),
             paste_reviews: PasteReviews::default(),
             pending_close: None,
+            auto_close: auto_close::AutoClose::default(),
             session_details: None,
             view_menu: ContextMenuState::new(layout::VIEW_BUTTON),
             view_menu_by_chord: false,
@@ -851,6 +855,7 @@ impl App {
         let leaving = self.finish_exit_scripts();
         self.report_trigger_failures(None);
         let held_changed = self.refresh_tab_status();
+        let disconnected = self.close_disconnected_tabs();
         self.sync_session_details();
         self.refresh_update_activity();
         self.sync_script_runs();
@@ -869,6 +874,7 @@ impl App {
             task,
             closing,
             leaving,
+            disconnected,
             held,
             triggered,
             self.sync_import_export_window(),
@@ -2463,6 +2469,24 @@ impl App {
                 workspace.set_broadcast_members(&members);
             }
         }
+    }
+
+    /// Closes the session tabs that were connected and are disconnected now, while the setting
+    /// `close_tab_on_disconnect` is on. The tab states are those [`Self::refresh_tab_status`] set.
+    fn close_disconnected_tabs(&mut self) -> Task<Message> {
+        let tabs: Vec<_> = self
+            .windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .map(|tab| (tab.id(), tab.connection(), self.tab_held(tab.id())))
+            .collect();
+        let enabled = self.settings.effective().close_tab_on_disconnect;
+        let closing = self.auto_close.observe(tabs, enabled);
+        Task::batch(
+            closing
+                .into_iter()
+                .map(|tab| self.tab_action(tab, TabAction::Close)),
+        )
     }
 
     /// Gives every window's tabs the state of their terminal or RDP session and whether a

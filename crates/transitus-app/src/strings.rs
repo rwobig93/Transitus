@@ -424,6 +424,7 @@ pub const fn setting_label(key: transitus_import::SettingKey) -> &'static str {
         SettingKey::UpdateChecks => "Background update checks",
         SettingKey::VaultIdleLock => "Vault idle lock",
         SettingKey::LockOnScreenLock => "Lock the vault on screen lock and sleep",
+        SettingKey::CloseTabOnDisconnect => "Close tab on disconnect",
         SettingKey::SessionLogRetention => "Session log retention",
         SettingKey::Osc52Policy => "OSC 52 clipboard writes",
         SettingKey::Proxy => "Proxy",
@@ -6645,6 +6646,10 @@ pub const LABEL_SESSION_LIST_OPEN_ON: &str = "Session list opens on";
 pub const DESC_SESSION_LIST_OPEN_ON: &str = "Hover opens the session list when the pointer reaches its tab on the left edge; Click waits for a click on the tab. It applies while the list is not pinned. F6 opens it either way";
 pub const LABEL_DRAWER_OPEN_ON: &str = "Extensibility opens on";
 pub const DESC_DRAWER_OPEN_ON: &str = "The Extensibility drawer holds Send to sessions, the button bars, scripts and SFTP. Hover opens it when the pointer reaches its tab along the bottom edge; Click waits for a click on the tab. Ctrl+Alt+Down opens it either way";
+pub const SECTION_TABS: &str = "Tabs";
+pub const LABEL_CLOSE_TAB_ON_DISCONNECT: &str = "Close tab on disconnect";
+pub const CLOSE_TAB_ON_DISCONNECT_ENABLE: &str = "Close a session tab when its session disconnects";
+pub const DESC_CLOSE_TAB_ON_DISCONNECT: &str = "Closes a session tab of any protocol once its session was connected and then ended, lost its connection or was disconnected by you. A tab whose connection failed stays open with the reason and Retry, and a tab a running script holds stays open. An administrator can set this for you";
 pub const LABEL_FOLDER_STATE: &str = "Folder state";
 pub const DESC_FOLDER_STATE: &str = "Remember reopens the folders of the session list as you left them; Expanded opens every folder and Collapsed closes every folder each time Transitus starts";
 

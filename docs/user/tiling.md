@@ -66,6 +66,7 @@ A tab of a session that has a [color](sessions.md#create-and-edit-a-session) als
 | Resize | Drag the divider. Neither side can shrink below 5 percent |
 | Maximize or restore | Ctrl+Shift+X. The other tiles stay alive and keep running while hidden |
 | Move focus | Click, or Alt+Shift+Arrow keys to the tile in that direction |
+| Close a tab when it disconnects | Turn on **Close tab on disconnect** under **Panels & tabs** in [Settings](settings.md). A tab that was connected then closes when its session ends, drops or is disconnected; a tab whose connect failed stays |
 | Reconnect a disconnected tab | Ctrl+Shift+R, or press Enter in the tab's terminal while it shows Disconnected. Enter is not sent to the host then and works in SSH, Telnet and serial tabs only: remote desktop tabs use their **Retry** button |
 | Type into a remote desktop | Click it, or press Ctrl+Shift+K while its tile has focus. Ctrl+Shift+K again gives the keyboard back. See [Remote desktop](remote-desktop.md#keyboard) |
 | Close a tile | **X** button at the right end of the tab bar, shown while there is more than one tile. It closes the tile and all its tabs. Close the last tab to empty a single tile |

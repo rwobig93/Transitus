@@ -176,6 +176,9 @@ pub struct EffectiveSettings {
     /// The vault locks when the OS reports a screen lock: the user's switch, no admin policy
     /// sets it.
     pub lock_vault_on_screen_lock: bool,
+    /// Session tabs close once their session was connected and then disconnected: the policy
+    /// value when set (it wins either way), else the user's switch.
+    pub close_tab_on_disconnect: bool,
     /// Terminal escape-sequence strict mode is on; `false` when unmanaged, so terminals keep the
     /// validated defaults.
     pub escape_strict_mode: bool,
@@ -283,6 +286,8 @@ pub struct LockedFields {
     pub terminal_scrollback_max_lines: bool,
     /// The admin policy manages `connect_confirm_above`.
     pub connect_confirm_above: bool,
+    /// The admin policy manages `close_tab_on_disconnect`.
+    pub close_tab_on_disconnect: bool,
     /// The admin policy manages whether unknown SSH hosts prompt (`ssh_host_key_tofu`).
     pub ssh_host_key_tofu: bool,
     /// The admin policy manages whether servers without strict KEX are refused.
@@ -357,6 +362,11 @@ pub fn resolve_settings(
         policy.connect_confirm_above.as_ref(),
         user.map(|u| &u.connect_confirm_above),
         &default.connect_confirm_above,
+    );
+    let (close_tab_on_disconnect, close_tab_on_disconnect_locked) = resolve_field(
+        policy.close_tab_on_disconnect.as_ref(),
+        user.map(|u| &u.close_tab_on_disconnect),
+        &default.close_tab_on_disconnect,
     );
     let (pkcs11_module_path, pkcs11_module_path_locked) = resolve_field(
         policy.pkcs11_module_path.as_ref(),
@@ -501,6 +511,7 @@ pub fn resolve_settings(
             update_check_interval_hours,
             vault_idle_lock_minutes,
             lock_vault_on_screen_lock: user.unwrap_or(default).lock_vault_on_screen_lock,
+            close_tab_on_disconnect,
             escape_strict_mode: policy.escape_strict_mode == Some(true),
             terminal_scrollback_cap: policy.terminal_scrollback_max_lines,
             ssh_host_key_user: user.unwrap_or(default).ssh_host_key,
@@ -549,6 +560,7 @@ pub fn resolve_settings(
             escape_strict_mode: policy.escape_strict_mode.is_some(),
             terminal_scrollback_max_lines: policy.terminal_scrollback_max_lines.is_some(),
             connect_confirm_above: connect_confirm_above_locked,
+            close_tab_on_disconnect: close_tab_on_disconnect_locked,
             ssh_host_key_tofu: policy.ssh_host_key.tofu.is_some(),
             ssh_host_key_strict_kex: policy.ssh_host_key.strict_kex_required.is_some(),
             ssh_host_key_legacy: policy.ssh_host_key.allow_legacy_hostkey_algos.is_some(),
@@ -579,6 +591,7 @@ mod tests {
             update_checks: false,
             vault_idle_lock_minutes: Some(30),
             lock_vault_on_screen_lock: false,
+            close_tab_on_disconnect: false,
             session_logging_default: true,
             session_log_retention_days: None,
             session_log_name_format: None,
@@ -814,6 +827,36 @@ mod tests {
                 .0
                 .script_result_window,
             ResultWindowSetting::ScriptDefault
+        );
+    }
+
+    #[test]
+    fn the_close_tab_switch_follows_the_user_and_the_policy_wins_and_locks_it() {
+        let default = UserSettings::default();
+        for user_value in [false, true] {
+            let user = UserSettings {
+                close_tab_on_disconnect: user_value,
+                ..UserSettings::default()
+            };
+            let (effective, locked) =
+                resolve_settings(&AdminPolicy::default(), Some(&user), &default);
+            assert_eq!(effective.close_tab_on_disconnect, user_value);
+            assert!(!locked.close_tab_on_disconnect);
+
+            for policy_value in [false, true] {
+                let policy = AdminPolicy {
+                    close_tab_on_disconnect: Some(policy_value),
+                    ..AdminPolicy::default()
+                };
+                let (effective, locked) = resolve_settings(&policy, Some(&user), &default);
+                assert_eq!(effective.close_tab_on_disconnect, policy_value);
+                assert!(locked.close_tab_on_disconnect);
+            }
+        }
+        assert!(
+            !resolve_settings(&AdminPolicy::default(), None, &default)
+                .0
+                .close_tab_on_disconnect
         );
     }
 

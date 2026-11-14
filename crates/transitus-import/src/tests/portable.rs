@@ -425,6 +425,7 @@ pub(super) fn changed_settings(credential: Option<CredentialRef>) -> UserSetting
         update_checks: false,
         vault_idle_lock_minutes: Some(5),
         lock_vault_on_screen_lock: true,
+        close_tab_on_disconnect: true,
         session_log_retention_days: Some(30),
         session_log_name_format: Some("{date}_{host}.log".into()),
         osc52_policy: Osc52Policy::Deny,
@@ -753,6 +754,22 @@ fn an_export_without_the_screen_lock_switch_imports_it_as_off() {
 }
 
 #[test]
+fn an_export_without_the_close_tab_switch_imports_it_as_off_and_a_current_one_applies() {
+    let mut json =
+        serde_json::to_value(PortableSettings::of(&changed_settings(None))).expect("json");
+    assert_eq!(json["close_tab_on_disconnect"], true);
+    json.as_object_mut()
+        .expect("object")
+        .remove("close_tab_on_disconnect");
+    let old: PortableSettings = serde_json::from_value(json).expect("an older export loads");
+    assert!(!old.close_tab_on_disconnect);
+
+    let mut user = UserSettings::default();
+    PortableSettings::of(&changed_settings(None)).apply_to(&mut user, &LockedFields::default());
+    assert!(user.close_tab_on_disconnect);
+}
+
+#[test]
 fn an_export_without_the_log_name_format_imports_the_default_name() {
     let mut json =
         serde_json::to_value(PortableSettings::of(&changed_settings(None))).expect("json");
@@ -814,6 +831,7 @@ fn every_portable_field_has_a_key_and_nothing_else_is_written() {
         update_checks: _,
         vault_idle_lock_minutes: _,
         lock_vault_on_screen_lock: _,
+        close_tab_on_disconnect: _,
         session_log_retention_days: _,
         osc52_policy: _,
         proxy,

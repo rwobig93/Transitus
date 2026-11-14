@@ -94,6 +94,7 @@ pub enum SettingKey {
     UpdateChecks,
     VaultIdleLock,
     LockOnScreenLock,
+    CloseTabOnDisconnect,
     SessionLogRetention,
     Osc52Policy,
     Proxy,
@@ -139,6 +140,9 @@ pub struct PortableSettings {
     /// An export written before this setting existed imports it as on, the app's default.
     #[serde(default = "lock_on_screen_lock_default")]
     pub lock_vault_on_screen_lock: bool,
+    /// An export written before this setting existed imports it as off, the app's default.
+    #[serde(default = "close_tab_on_disconnect_default")]
+    pub close_tab_on_disconnect: bool,
     pub session_log_retention_days: Option<u16>,
     pub osc52_policy: Osc52Policy,
     /// The app-wide proxy; its login is a reference into the vault, travelling with the file's
@@ -207,6 +211,9 @@ setting_keys! {
     LockOnScreenLock, "lock_vault_on_screen_lock", lock_vault_on_screen_lock,
         |_: &LockedFields| false,
         |s: &PortableSettings| show_bool(s.lock_vault_on_screen_lock);
+    CloseTabOnDisconnect, "close_tab_on_disconnect", close_tab_on_disconnect,
+        |l: &LockedFields| l.close_tab_on_disconnect,
+        |s: &PortableSettings| show_bool(s.close_tab_on_disconnect);
     SessionLogRetention, "session_log_retention_days", session_log_retention_days,
         |_: &LockedFields| false,
         |s: &PortableSettings| s
@@ -238,6 +245,10 @@ fn connect_confirm_above_default() -> u32 {
 
 fn lock_on_screen_lock_default() -> bool {
     UserSettings::default().lock_vault_on_screen_lock
+}
+
+fn close_tab_on_disconnect_default() -> bool {
+    UserSettings::default().close_tab_on_disconnect
 }
 
 fn show_bool(on: bool) -> String {
@@ -284,7 +295,7 @@ fn show_proxy(proxy: &ProxyMode) -> String {
 impl PortableSettings {
     /// The `UserSettings` fields an export carries; the guard test keeps this and
     /// [`Self::EXCLUDED`] equal to the fields of [`UserSettings`].
-    pub const INCLUDED: [&'static str; 13] = [
+    pub const INCLUDED: [&'static str; 14] = [
         "theme",
         "connect_bar_chord",
         "tooltip_delay_ms",
@@ -293,6 +304,7 @@ impl PortableSettings {
         "update_checks",
         "vault_idle_lock_minutes",
         "lock_vault_on_screen_lock",
+        "close_tab_on_disconnect",
         "session_log_retention_days",
         "osc52_policy",
         "proxy",
@@ -342,6 +354,7 @@ impl PortableSettings {
             update_checks: user.update_checks,
             vault_idle_lock_minutes: user.vault_idle_lock_minutes,
             lock_vault_on_screen_lock: user.lock_vault_on_screen_lock,
+            close_tab_on_disconnect: user.close_tab_on_disconnect,
             session_log_retention_days: user.session_log_retention_days,
             osc52_policy: user.osc52_policy,
             proxy: user.proxy.clone(),
@@ -417,6 +430,7 @@ impl PortableSettings {
         user.update_checks = portable.update_checks;
         user.vault_idle_lock_minutes = portable.vault_idle_lock_minutes;
         user.lock_vault_on_screen_lock = portable.lock_vault_on_screen_lock;
+        user.close_tab_on_disconnect = portable.close_tab_on_disconnect;
         user.session_log_retention_days = portable.session_log_retention_days;
         user.osc52_policy = portable.osc52_policy;
         user.proxy = portable.proxy;

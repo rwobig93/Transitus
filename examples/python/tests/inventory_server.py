@@ -1,6 +1,7 @@
 """A loopback stand-in for the NetBox and Nautobot REST APIs the inventory sync examples read.
 
 It serves the canned JSON of crates/transitus-script/tests/fixtures/inventory/<product>/ at /api/dcim/<name>/ (devices, locations, racks and, for NetBox, sites)
+and at /api/virtualization/<name>/ (virtual-machines and, for Nautobot, clusters)
 with `limit` and `offset` paging, refuses a request whose Authorization header is not the one the product expects, and records every request.
 
 Like the real servers it answers a wrong or missing token with 403, caps `limit` at the page size the server allows, and puts a `next` link in a page that
@@ -33,6 +34,8 @@ NAUTOBOT_TOKEN = "0123456789abcdef0123456789abcdef01234567"
 # The host of every `next` link: it never resolves, as behind a proxy that rewrites the scheme and host
 WRONG_NEXT_HOST = "https://inventory.invalid"
 DEFAULT_LIMIT = 50
+# The API app of each table; every table that is not listed is a dcim table
+APPS = {"virtual-machines": "virtualization", "clusters": "virtualization"}
 
 # endregion
 
@@ -120,6 +123,14 @@ class InventoryServer:
 		device["tags"] = [{**template, "name": tag, **({"slug": tag.lower()} if "slug" in template else {}), "display": tag} for tag in tags]
 		return self
 
+	def without_location(self, name: str) -> Self:
+		"""Clears the site and the location of the device called `name`."""
+		device = next(row for row in self.__tables["devices"] if row["name"] == name)
+		for key in ("site", "location"):
+			if key in device:
+				device[key] = None
+		return self
+
 	def page(self, table: str, query: dict[str, list[str]]) -> dict[str, Any] | None:
 		"""The response body for a table and query, or None when the table is unknown. Raises ValueError for a bad limit or offset."""
 		rows = self.__tables.get(table)
@@ -132,7 +143,7 @@ class InventoryServer:
 		if limit < 0 or offset < 0:
 			raise ValueError("negative paging")
 		limit = min(limit, self.max_limit) if limit else self.max_limit
-		link = f"{WRONG_NEXT_HOST}/api/dcim/{table}/?limit={limit}&offset="
+		link = f"{WRONG_NEXT_HOST}/api/{APPS.get(table, 'dcim')}/{table}/?limit={limit}&offset="
 		return {
 			"count": len(rows),
 			"next": f"{link}{offset + limit}" if offset + limit < len(rows) else None,
@@ -161,7 +172,7 @@ class InventoryServer:
 				if authorization != server.product.authorization:
 					return 403, {"detail": "Invalid token" if authorization else "Authentication credentials were not provided."}
 				prefix, _, table = path.removesuffix("/").rpartition("/")
-				if prefix != "/api/dcim":
+				if prefix != f"/api/{APPS.get(table, 'dcim')}":
 					return 404, {"detail": "Not found."}
 				try:
 					body = server.page(table, query)

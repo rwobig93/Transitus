@@ -126,6 +126,25 @@ class StubServerTests(unittest.TestCase):
 
 		self.assertEqual(fetch(server, "/api/dcim/sites/", NAUTOBOT.authorization)[0], 404)
 
+	def test_virtual_machines_and_clusters_are_served_under_virtualization_only(self) -> None:
+		for product, tables in ((NETBOX, ["virtual-machines"]), (NAUTOBOT, ["virtual-machines", "clusters"])):
+			server = self.serve(product, max_limit=2)
+			for table in tables:
+				status, body = fetch(server, f"/api/virtualization/{table}/?limit=200", product.authorization)
+
+				self.assertEqual((status, len(body["results"]), body["count"]), (200, 2, 3), f"{product.name} {table}")
+				self.assertTrue(body["next"].startswith(f"{WRONG_NEXT_HOST}/api/virtualization/{table}/"), body["next"])
+				self.assertEqual(fetch(server, f"/api/dcim/{table}/", product.authorization)[0], 404)
+			self.assertEqual(fetch(server, "/api/virtualization/devices/", product.authorization)[0], 404)
+
+	def test_has_primary_ip_leaves_out_the_virtual_machine_without_one(self) -> None:
+		for product in (NETBOX, NAUTOBOT):
+			server = self.serve(product)
+
+			_, with_ip = fetch(server, "/api/virtualization/virtual-machines/?has_primary_ip=true", product.authorization)
+
+			self.assertEqual([vm["name"] for vm in with_ip["results"]], ["web-vm1", "orphan-vm1"], product.name)
+
 
 class FixtureShapeTests(unittest.TestCase):
 	"""The cases the inventory sync tests rely on, so editing a fixture cannot silently drop one."""
@@ -156,7 +175,7 @@ class FixtureShapeTests(unittest.TestCase):
 			self.assertIn("", labels, f"{product.name}: an empty field")
 
 	def test_each_product_serves_the_tables_the_scripts_read(self) -> None:
-		for product, tables in ((NETBOX, {"devices", "locations", "racks", "sites"}), (NAUTOBOT, {"devices", "locations", "racks"})):
+		for product, tables in ((NETBOX, {"devices", "locations", "racks", "sites", "virtual-machines"}), (NAUTOBOT, {"devices", "locations", "racks", "virtual-machines", "clusters"})):
 			self.assertEqual({path.stem for path in (FIXTURES / product.name).glob("*.json")}, tables, product.name)
 
 

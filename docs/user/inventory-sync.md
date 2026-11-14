@@ -7,7 +7,7 @@ Two example scripts read the devices of a NetBox or Nautobot server and keep a f
 ## Before you start
 
 - Transitus with the local automation API on (it is on by default; the scripts are Python, see [Scripting](scripting.md#languages)). A run is refused with exit code 6 when the API is off
-- An API token for the server that can read devices, locations and racks. Create a read-only one in NetBox or Nautobot
+- An API token for the server that can read devices, virtual machines, locations and racks. Create a read-only one in NetBox or Nautobot
 - Optional: a custom field on the devices that holds the label of a vault credential, so each new session signs in with it. Its key is `transitus_vault_entry` unless you set `vault_field`. Enter the key exactly as defined on the server, not its label and without a `custom_fields.` prefix. Turn the lookup off with `use_vault_field=false`, see [Credential lookup](inventory-sync-reference.md#credential-lookup)
 
 ## Get the scripts
@@ -204,6 +204,15 @@ $action = New-ScheduledTaskAction -Execute $cli -Argument "run-script `"$env:LOC
 ```
 
 The `S4U` task of that guide can read the token file. To use a script secret instead, store the account password with the task, turn on unattended unlock for the account and replace the `auth_file` argument with `--arg auth_name=netbox`
+
+## Virtual machines and folder names
+
+Both scripts also sync virtual machines, one session each, in the same location and role folders as the devices plus a `Servers` folder below the role. The API token needs read access to virtual machines too (and to clusters on Nautobot). Set these parameters to change the layout, see [Folder tree](inventory-sync-reference.md#folder-tree):
+
+- `vm_folder`: the name of the extra folder for virtual machines. Empty puts them directly in the role folder
+- `device_folder`: an extra folder for devices below the role folder. Empty, the default, keeps the layout of earlier runs
+- `unknown_location_folder`: the folder for a device or virtual machine with no site or location, `Unknown` by default. Empty puts it at the top of the tree
+- `sync_devices`, `sync_vms`: turn one kind off. The next run with `apply` on deletes the sessions the script made for that kind
 
 ## Read the result
 

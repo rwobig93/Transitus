@@ -1,0 +1,155 @@
+{
+  "count": 3,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 1,
+      "url": "https://netbox.example.net/api/virtualization/virtual-machines/1/",
+      "display": "web-vm1",
+      "name": "web-vm1",
+      "status": {
+        "value": "active",
+        "label": "Active"
+      },
+      "site": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/sites/1/",
+        "display": "Berlin",
+        "name": "Berlin",
+        "slug": "berlin"
+      },
+      "cluster": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/virtualization/clusters/1/",
+        "display": "berlin-cluster",
+        "name": "berlin-cluster"
+      },
+      "role": {
+        "id": 4,
+        "url": "https://netbox.example.net/api/dcim/device-roles/4/",
+        "display": "Web Server",
+        "name": "Web Server",
+        "slug": "web-server"
+      },
+      "tenant": null,
+      "platform": null,
+      "primary_ip": {
+        "id": 5,
+        "url": "https://netbox.example.net/api/ipam/ip-addresses/5/",
+        "display": "10.0.5.1/24",
+        "family": {
+          "value": 4,
+          "label": "IPv4"
+        },
+        "address": "10.0.5.1/24"
+      },
+      "primary_ip4": {
+        "id": 5,
+        "url": "https://netbox.example.net/api/ipam/ip-addresses/5/",
+        "display": "10.0.5.1/24",
+        "family": {
+          "value": 4,
+          "label": "IPv4"
+        },
+        "address": "10.0.5.1/24"
+      },
+      "primary_ip6": null,
+      "tags": [
+        {
+          "id": 1,
+          "display": "Production",
+          "name": "Production",
+          "slug": "production"
+        }
+      ],
+      "custom_fields": {
+        "transitus_vault_entry": "netops-ro",
+        "owner": null
+      }
+    },
+    {
+      "id": 2,
+      "url": "https://netbox.example.net/api/virtualization/virtual-machines/2/",
+      "display": "orphan-vm1",
+      "name": "orphan-vm1",
+      "status": {
+        "value": "active",
+        "label": "Active"
+      },
+      "site": null,
+      "cluster": null,
+      "role": {
+        "id": 4,
+        "url": "https://netbox.example.net/api/dcim/device-roles/4/",
+        "display": "Web Server",
+        "name": "Web Server",
+        "slug": "web-server"
+      },
+      "tenant": null,
+      "platform": null,
+      "primary_ip": {
+        "id": 6,
+        "url": "https://netbox.example.net/api/ipam/ip-addresses/6/",
+        "display": "10.0.5.2/24",
+        "family": {
+          "value": 4,
+          "label": "IPv4"
+        },
+        "address": "10.0.5.2/24"
+      },
+      "primary_ip4": {
+        "id": 6,
+        "url": "https://netbox.example.net/api/ipam/ip-addresses/6/",
+        "display": "10.0.5.2/24",
+        "family": {
+          "value": 4,
+          "label": "IPv4"
+        },
+        "address": "10.0.5.2/24"
+      },
+      "primary_ip6": null,
+      "tags": [
+        {
+          "id": 2,
+          "display": "Lab",
+          "name": "Lab",
+          "slug": "lab"
+        }
+      ],
+      "custom_fields": {
+        "transitus_vault_entry": "",
+        "owner": null
+      }
+    },
+    {
+      "id": 3,
+      "url": "https://netbox.example.net/api/virtualization/virtual-machines/3/",
+      "display": "no-ip-vm1",
+      "name": "no-ip-vm1",
+      "status": {
+        "value": "active",
+        "label": "Active"
+      },
+      "site": {
+        "id": 2,
+        "url": "https://netbox.example.net/api/dcim/sites/2/",
+        "display": "Munich",
+        "name": "Munich",
+        "slug": "munich"
+      },
+      "cluster": null,
+      "role": null,
+      "tenant": null,
+      "platform": null,
+      "primary_ip": null,
+      "primary_ip4": null,
+      "primary_ip6": null,
+      "tags": [],
+      "custom_fields": {
+        "transitus_vault_entry": "",
+        "owner": null
+      }
+    }
+  ]
+}

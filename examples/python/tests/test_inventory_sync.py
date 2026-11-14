@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
 NETOPS_RO = "00000000-0000-0000-0000-6e65746f7073"
 DEVICE_TABLE = "/api/dcim/devices/"
+VM_TABLE = "/api/virtualization/virtual-machines/"
 # The tag names of each fixture device, lowercased
 DEVICE_TAGS = {1: ("production",), 2: ("production",), 3: ("production",), 4: ("lab",), 5: ("production", "decommissioning"), 8: ("lab",)}
 
@@ -50,6 +51,7 @@ class SyncCases(test_client.ServerTestCase):
 	token_key = ""
 	secret_name = ""
 	core_description = "Rack R03 U3 front"
+	vm_place = "Berlin"
 
 	@classmethod
 	def setUpClass(cls) -> None:
@@ -103,8 +105,14 @@ class SyncCases(test_client.ServerTestCase):
 		endpoint_key: str = "endpoint",
 		environment: Mapping[str, str] | None = None,
 		timeout: float = 60,
+		vms: bool = False,
 	) -> "subprocess.CompletedProcess[str]":
-		"""Runs the script with the run token `token_key`, `url` of the stub and `arguments`; no output may ever hold an API token."""
+		"""Runs the script with the run token `token_key`, `url` of the stub and `arguments`; no output may ever hold an API token.
+
+		Unless `vms` is set or `arguments` name `sync_vms`, the run leaves the virtual machines out, so the cases about devices see the device tree alone.
+		"""
+		if not vms and not any(argument.startswith("sync_vms=") for argument in arguments):
+			arguments = ("sync_vms=false", *arguments)
 		with tempfile.TemporaryDirectory() as directory:
 			token_file = Path(directory) / "token"
 			token_file.write_text(self.server.info[token_key or self.token_key], encoding="utf-8")
@@ -121,9 +129,9 @@ class SyncCases(test_client.ServerTestCase):
 			self.assertNotIn(token, process.stderr)
 		return process
 
-	def sync(self, server: InventoryServer, *arguments: str) -> list[str]:
+	def sync(self, server: InventoryServer, *arguments: str, vms: bool = False) -> list[str]:
 		"""Runs the script with `apply=true`, expects success and returns its output lines."""
-		process = self.run_script(server, "apply=true", *arguments)
+		process = self.run_script(server, "apply=true", *arguments, vms=vms)
 		self.assertEqual((process.returncode, process.stderr), (0, ""), process.stdout)
 		return process.stdout.splitlines()
 
@@ -141,6 +149,24 @@ class SyncCases(test_client.ServerTestCase):
 			"Berlin/Floor 1/Access Switch/spare-sw1": ("10.0.2.1", "Rack R02 (Floor 1) U10 front", None),
 			"Munich/Cage B/Access Switch/lab-sw2": ("10.2.0.2", self.core_description, None),
 		}
+
+	def vm_tree(self, folder: str = "Servers", unknown: str = "Unknown") -> dict[str, tuple[str, str, str | None]]:
+		"""What a run saves for the virtual machines of the fixture inventory that have a primary IP, with the given extra and unknown location folders."""
+
+		def path(*parts: str) -> str:
+			return "/".join(part for part in parts if part)
+
+		return {
+			path(self.vm_place, "Web Server", folder, "web-vm1"): ("10.0.5.1", "", NETOPS_RO),
+			path(unknown, "Web Server", folder, "orphan-vm1"): ("10.0.5.2", "", None),
+		}
+
+	def vm_id(self, number: int) -> str:
+		"""The id of a fixture virtual machine; number 1 has the id of the first device."""
+		return str(number)
+
+	def vm_tags(self, number: int, *names: str) -> set[str]:
+		return {f"inventory:{self.product.name}:127.0.0.1", f"inventory:{self.product.name}:127.0.0.1:vm:{self.vm_id(number)}", *(f"{self.product.name}:{self.tag_name(name)}" for name in names)}
 
 	def tags_of(self, number: int) -> set[str]:
 		"""The ownership tags and the copied device tags of a fixture device."""
@@ -468,6 +494,145 @@ class SyncCases(test_client.ServerTestCase):
 
 	# endregion
 
+	# region Virtual machines and folder names
+
+	def device_in(self, folder: str) -> dict[str, tuple[str, str, str | None]]:
+		"""The device tree with `folder` as the last folder of every path."""
+		return {f"{path.rpartition('/')[0]}/{folder}/{path.rpartition('/')[2]}": row for path, row in self.tree().items()}
+
+	def test_the_defaults_create_the_devices_as_before_and_the_virtual_machines_in_the_servers_folder(self) -> None:
+		server = self.serve()
+
+		lines = self.sync(server, vms=True)
+
+		self.assertEqual(self.view(), {**self.tree(), **self.vm_tree()})
+		self.assertEqual(lines[-1], "done: 8 created, 0 updated, 0 deleted, 0 conflicts")
+		sessions = self.sessions()
+		self.assertEqual(set(sessions["Berlin/Floor 1/Room 101/Core Switch/core-sw2"]["tags"]), self.tags_of(2))
+		self.assertEqual(set(sessions[f"{self.vm_place}/Web Server/Servers/web-vm1"]["tags"]), self.vm_tags(1, "production"))
+		self.assertEqual(set(sessions["Unknown/Web Server/Servers/orphan-vm1"]["tags"]), self.vm_tags(2, "lab"))
+		self.assertEqual([request.query.get("has_primary_ip") for request in server.requests if request.path == VM_TABLE], [["true"]])
+		self.assertEqual(self.sync(server, vms=True)[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
+
+	def test_a_virtual_machine_without_an_ip_or_a_role_follows_require_ip(self) -> None:
+		server = self.serve()
+
+		lines = self.sync(server, "require_ip=false", vms=True)
+
+		self.assertEqual(self.view()["Munich/Servers/no-ip-vm1"], ("no-ip-vm1", "", None))
+		self.assertEqual(lines[-1], "done: 10 created, 0 updated, 0 deleted, 0 conflicts")
+		self.assertEqual([request.query.get("has_primary_ip") for request in server.requests if request.path == VM_TABLE], [None])
+
+	def test_an_empty_vm_folder_puts_the_virtual_machines_beside_the_devices_of_their_role(self) -> None:
+		server = self.serve()
+
+		self.sync(server, "vm_folder=", vms=True)
+
+		self.assertEqual(self.view(), {**self.tree(), **self.vm_tree(folder="")})
+
+	def test_a_device_folder_moves_the_devices_by_updating_their_sessions(self) -> None:
+		server = self.serve()
+		self.sync(server)
+		before = {session["name"]: session["id"] for session in self.sessions().values()}
+
+		lines = self.sync(server, "device_folder= Hardware ")
+
+		self.assertEqual(self.view(), self.device_in("Hardware"))
+		self.assertEqual({session["name"]: session["id"] for session in self.sessions().values()}, before)
+		self.assertEqual(lines[-1], "done: 0 created, 6 updated, 0 deleted, 0 conflicts")
+		self.assertEqual(len([line for line in lines if line.startswith("move ")]), 6)
+		self.assertEqual(self.sync(server, "device_folder=Hardware")[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
+
+	def test_the_device_folder_does_not_apply_to_virtual_machines(self) -> None:
+		server = self.serve()
+
+		self.sync(server, "device_folder=Hardware", vms=True)
+
+		self.assertEqual(self.view(), {**self.device_in("Hardware"), **self.vm_tree()})
+
+	def test_turning_the_virtual_machines_off_deletes_their_sessions_and_the_folders_they_emptied(self) -> None:
+		server = self.serve()
+		self.sync(server, vms=True)
+		server.requests.clear()
+
+		lines = self.sync(server, "sync_vms=false")
+
+		self.assertEqual(self.view(), self.tree())
+		self.assertEqual(lines[-1], "done: 0 created, 0 updated, 7 deleted, 0 conflicts")
+		self.assertIn(f"delete {self.vm_place}/Web Server/Servers/web-vm1", lines)
+		self.assertIn("delete Unknown/Web Server/Servers/orphan-vm1", lines)
+		self.assertIn("delete folder Unknown", lines)
+		self.assertNotIn("Unknown", self.folders())
+		self.assertNotIn(f"{self.vm_place}/Web Server", self.folders())
+		self.assertIn(self.vm_place, self.folders())
+		self.assertEqual([request.path for request in server.requests if request.path.startswith("/api/virtualization/")], [])
+
+	def test_turning_the_devices_off_deletes_their_sessions_and_leaves_the_virtual_machines(self) -> None:
+		server = self.serve()
+		self.sync(server, vms=True)
+		server.requests.clear()
+
+		lines = self.sync(server, "sync_devices=false", vms=True)
+
+		self.assertEqual(self.view(), self.vm_tree())
+		self.assertEqual(len([line for line in lines if line.startswith("delete ") and not line.startswith("delete folder")]), 6)
+		self.assertEqual([line for line in lines if line.startswith(("create", "update", "move", "conflict"))], [])
+		self.assertEqual([request.path for request in server.requests if request.path in (DEVICE_TABLE, "/api/dcim/racks/")], [])
+
+	def test_a_device_and_a_virtual_machine_with_the_same_id_do_not_delete_each_other(self) -> None:
+		server = self.serve().tag_device("core-sw1", "Retired")
+		self.assertEqual(self.device_id(1), self.vm_id(1))
+		self.sync(server, vms=True)
+		sessions = self.sessions()
+		self.assertIn(f"inventory:{self.product.name}:127.0.0.1:device:{self.device_id(1)}", sessions["Berlin/Floor 1/Room 101/Core Switch/core-sw1"]["tags"])
+		self.assertIn(f"inventory:{self.product.name}:127.0.0.1:vm:{self.vm_id(1)}", sessions[f"{self.vm_place}/Web Server/Servers/web-vm1"]["tags"])
+
+		self.sync(server, "exclude_tags=retired", vms=True)
+
+		self.assertNotIn("Berlin/Floor 1/Room 101/Core Switch/core-sw1", self.sessions())
+		self.assertIn(f"{self.vm_place}/Web Server/Servers/web-vm1", self.sessions())
+		self.wipe()
+		self.sync(server, vms=True)
+
+		self.sync(server, "sync_vms=false")
+
+		self.assertIn("Berlin/Floor 1/Room 101/Core Switch/core-sw1", self.sessions())
+		self.assertNotIn(f"{self.vm_place}/Web Server/Servers/web-vm1", self.sessions())
+
+	def test_an_object_without_a_site_or_location_goes_into_the_unknown_location_folder(self) -> None:
+		server = self.serve().without_location("lab-sw1")
+
+		for setting, unknown in ((None, "Unknown"), ("", ""), ("Nowhere", "Nowhere")):
+			with self.subTest(setting=setting):
+				self.wipe()
+				self.sync(server, *([] if setting is None else [f"unknown_location_folder={setting}"]), vms=True)
+
+				expected = {path: row for path, row in self.tree().items() if not path.endswith("lab-sw1")}
+				expected["/".join(part for part in (unknown, "Access Switch", "lab-sw1") if part)] = ("10.2.0.1", "", None)
+				self.assertEqual(self.view(), {**expected, **self.vm_tree(unknown=unknown)})
+
+	def test_a_session_with_only_the_device_tag_is_still_managed(self) -> None:
+		server = self.serve()
+		self.sync(server, vms=True)
+		session = self.sessions()["Munich/Access Switch/lab-sw1"]
+		self.assertIn(f"inventory:{self.product.name}:127.0.0.1:device:{self.device_id(4)}", session["tags"])
+		self.amend(session, protocol={**session["protocol"], "host": "192.0.2.9"})
+
+		updated = self.sync(server, vms=True)
+		deleted = self.sync(server, "exclude_tags=lab", vms=True)
+
+		self.assertIn("update Munich/Access Switch/lab-sw1: host", updated)
+		self.assertIn("delete Munich/Access Switch/lab-sw1", deleted)
+		self.assertNotIn("Munich/Access Switch/lab-sw1", self.sessions())
+
+	def test_a_folder_name_with_a_slash_is_a_usage_error(self) -> None:
+		for name in ("vm_folder", "device_folder", "unknown_location_folder"):
+			line = self.refused(f"{name}=a/b")
+
+			self.assertTrue(line.startswith(f"error: {name} must not contain /"), line)
+
+	# endregion
+
 	# region Credentials
 
 	def test_a_label_finds_one_entry_and_a_missing_ambiguous_or_empty_label_leaves_the_credential(self) -> None:
@@ -698,6 +863,9 @@ class ManifestTests(unittest.TestCase):
 			self.assertEqual(by_name["url"]["required"], True, script)
 			self.assertEqual(by_name["apply"]["default"], False, script)
 			self.assertEqual(by_name["copy_tags"]["default"], True, script)
+			self.assertEqual((by_name["sync_devices"]["default"], by_name["sync_vms"]["default"]), (True, True), script)
+			self.assertEqual((by_name["vm_folder"]["default"], by_name["unknown_location_folder"]["default"]), ("Servers", "Unknown"), script)
+			self.assertNotIn("default", by_name["device_folder"], script)
 
 	def test_no_script_reads_the_environment_or_names_a_credential_word_as_a_parameter(self) -> None:
 		for script in ("example_sync_netbox.py", "example_sync_nautobot.py"):
@@ -722,9 +890,13 @@ class NautobotSyncTests(SyncCases):
 	token_key = "nautobot_sync_token"
 	secret_name = "nautobot"
 	core_description = "Rack R03 (Cage B) U3 front"
+	vm_place = "Berlin/Floor 1/Room 101"
 
 	def device_id(self, number: int) -> str:
 		return f"d0000000-0000-4000-8000-{number:012d}"
+
+	def vm_id(self, number: int) -> str:
+		return self.device_id(1) if number == 1 else f"d0000000-0000-4000-8000-000000000f{number:02d}"
 
 	def tag_name(self, name: str) -> str:
 		return name

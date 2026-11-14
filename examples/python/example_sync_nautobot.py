@@ -25,6 +25,35 @@
 # label = "Root folder"
 # description = "Name of a folder to put the tree under; empty puts the tree at the top level"
 # [[parameter]]
+# name = "sync_devices"
+# type = "boolean"
+# label = "Sync devices"
+# description = "Keep a session for each device; off deletes the sessions this script made for devices on the next run"
+# default = true
+# [[parameter]]
+# name = "sync_vms"
+# type = "boolean"
+# label = "Sync virtual machines"
+# description = "Keep a session for each virtual machine; off deletes the sessions this script made for virtual machines on the next run"
+# default = true
+# [[parameter]]
+# name = "device_folder"
+# type = "string"
+# label = "Device folder"
+# description = "Name of an extra folder for devices, below the role folder; empty puts devices directly in the role folder"
+# [[parameter]]
+# name = "vm_folder"
+# type = "string"
+# label = "Virtual machine folder"
+# description = "Name of an extra folder for virtual machines, below the role folder; empty puts them directly in the role folder"
+# default = "Servers"
+# [[parameter]]
+# name = "unknown_location_folder"
+# type = "string"
+# label = "Unknown location folder"
+# description = "Name of the folder for a device or virtual machine with no site or location; empty puts it at the top of the tree"
+# default = "Unknown"
+# [[parameter]]
 # name = "include_tags"
 # type = "string"
 # label = "Include tags"
@@ -93,7 +122,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Self, cast
+from typing import TYPE_CHECKING, Any, Literal, Self, cast
 from urllib.parse import urlencode, urlsplit
 
 # Local packages
@@ -140,6 +169,11 @@ class Settings:
 	auth_file: str = ""
 	auth_name: str = "nautobot"
 	root: str = ""
+	sync_devices: bool = True
+	sync_vms: bool = True
+	device_folder: str = ""
+	vm_folder: str = "Servers"
+	unknown_location_folder: str = "Unknown"
 	include_tags: frozenset[str] = frozenset()
 	exclude_tags: frozenset[str] = frozenset()
 	require_ip: bool = True
@@ -164,11 +198,22 @@ class Settings:
 		def tags(name: str) -> frozenset[str]:
 			return frozenset(tag.strip().lower() for tag in values.get(name, "").split(",") if tag.strip())
 
+		def folder(name: str, default: str) -> str:
+			value = values.get(name, default).strip()
+			if "/" in value:
+				raise UsageError(f"{name} must not contain /, which separates the folders of a path")
+			return value
+
 		return cls(
 			url=url.rstrip("/"),
 			auth_file=values.get("auth_file", "").strip(),
 			auth_name=values.get("auth_name", cls.auth_name).strip(),
 			root=values.get("root", "").strip(),
+			sync_devices=flag("sync_devices", cls.sync_devices),
+			sync_vms=flag("sync_vms", cls.sync_vms),
+			device_folder=folder("device_folder", cls.device_folder),
+			vm_folder=folder("vm_folder", cls.vm_folder),
+			unknown_location_folder=folder("unknown_location_folder", cls.unknown_location_folder),
 			include_tags=tags("include_tags"),
 			exclude_tags=tags("exclude_tags"),
 			require_ip=flag("require_ip", cls.require_ip),
@@ -194,13 +239,19 @@ class Settings:
 	def device_tag(self, device_id: str) -> str:
 		return f"{self.server_tag}:device:{device_id}"
 
+	def vm_tag(self, vm_id: str) -> str:
+		return f"{self.server_tag}:vm:{vm_id}"
+
+	def owner_tag(self, device: "Device") -> str:
+		return self.vm_tag(device.id) if device.kind == "vm" else self.device_tag(device.id)
+
 	def session_tags(self, device: "Device", existing: Sequence[str] = ()) -> list[str]:
 		"""The tags a session of `device` ends up with: its own, the ownership tags, and the device tags as far as MAX_TAGS allows.
 
 		The run owns the tags that start with `SOURCE:`; a stale one is dropped and no other tag is touched.
 		"""
 		kept = [tag for tag in existing if not (self.copy_tags and tag.startswith(f"{SOURCE}:"))]
-		base = [*kept, *(tag for tag in (self.server_tag, self.device_tag(device.id)) if tag not in kept)]
+		base = [*kept, *(tag for tag in (self.server_tag, self.owner_tag(device)) if tag not in kept)]
 		if not self.copy_tags:
 			return base
 		return [*base, *(tag for tag in device.tags if tag not in base)][: max(MAX_TAGS, len(base))]
@@ -288,7 +339,7 @@ class InventoryClient:
 
 @dataclass(frozen=True)
 class Device:
-	"""A device that belongs in the tree. `description` is None when the run leaves the description alone."""
+	"""A device or virtual machine that belongs in the tree. `description` is None when the run leaves the description alone."""
 
 	id: str
 	name: str
@@ -298,6 +349,12 @@ class Device:
 	label: str
 	credential: str | None = None
 	tags: tuple[str, ...] = ()
+	kind: Literal["device", "vm"] = "device"
+
+	@property
+	def key(self) -> tuple[str, str]:
+		"""What identifies the object on the server: the same number can be a device and a virtual machine."""
+		return self.kind, self.id
 
 
 class DesiredTree:
@@ -307,20 +364,28 @@ class DesiredTree:
 		self.__settings = settings
 		self.devices: list[Device] = []
 		self.skipped: list[str] = []
+		self.__clusters: dict[str, Row] = {}
 
 	@classmethod
 	def read(cls, settings: Settings, client: InventoryClient) -> Self:
 		tree = cls(settings)
 		locations = {str(row["id"]): row for row in client.rows("/api/dcim/locations/")}
-		racks = {str(row["id"]): row for row in client.rows("/api/dcim/racks/")} if settings.rack_info else {}
-		for row in client.rows("/api/dcim/devices/", {"has_primary_ip": "true"} if settings.require_ip else None):
-			tree.__add(row, locations, racks)
+		query = {"has_primary_ip": "true"} if settings.require_ip else None
+		if settings.sync_devices:
+			racks = {str(row["id"]): row for row in client.rows("/api/dcim/racks/")} if settings.rack_info else {}
+			for row in client.rows("/api/dcim/devices/", query):
+				tree.__add(row, "device", locations, racks)
+		if settings.sync_vms:
+			# A virtual machine has no location of its own; it is the location of its cluster
+			tree.__clusters = {str(row["id"]): row for row in client.rows("/api/virtualization/clusters/")}
+			for row in client.rows("/api/virtualization/virtual-machines/", query):
+				tree.__add(row, "vm", locations, {})
 		return tree
 
-	def __add(self, row: Row, locations: Mapping[str, Row], racks: Mapping[str, Row]) -> None:
+	def __add(self, row: Row, kind: Literal["device", "vm"], locations: Mapping[str, Row], racks: Mapping[str, Row]) -> None:
 		name = (row.get("name") or "").strip()
 		if not name:
-			self.skipped.append(f"device {row['id']}: it has no name")
+			self.skipped.append(f"{kind} {row['id']}: it has no name")
 			return
 		tags = {value.lower() for tag in row.get("tags") or [] for value in (tag.get("name"), tag.get("slug")) if value}
 		if (self.__settings.include_tags and not tags & self.__settings.include_tags) or tags & self.__settings.exclude_tags:
@@ -330,16 +395,31 @@ class DesiredTree:
 			self.skipped.append(f"{name}: it has no primary IP")
 			return
 		role = (row.get("role") or row.get("device_role") or {}).get("name")
-		path = tuple(part for part in (*self.__location_chain(row.get("location"), locations), role) if part)
+		place = [part for part in self.__location_chain(self.__location(row, kind), locations) if part]
+		self.__append(row, kind, name, place, role, address, racks)
+
+	def __location(self, row: Row, kind: Literal["device", "vm"]) -> Row | None:
+		if kind == "device":
+			return cast("Row | None", row.get("location"))
+		cluster = row.get("cluster") or {}
+		return cast("Row | None", self.__clusters.get(str(cluster.get("id")), cluster).get("location"))
+
+	def __append(self, row: Row, kind: Literal["device", "vm"], name: str, place: list[str], role: str | None, address: str | None, racks: Mapping[str, Row]) -> None:
+		"""Adds the object below its location, or below the unknown location folder when it has none, then its role and the folder of its kind."""
+		settings = self.__settings
+		if not place and settings.unknown_location_folder:
+			place = [settings.unknown_location_folder]
+		path = tuple(part for part in (*place, role, settings.device_folder if kind == "device" else settings.vm_folder) if part)
 		self.devices.append(
 			Device(
 				id=str(row["id"]),
 				name=name,
 				path=path,
 				host=address or name,
-				description=self.__rack_line(row, racks) if self.__settings.rack_info else None,
+				description=self.__rack_line(row, racks) if settings.rack_info else None,
 				label=self.__label(row),
-				tags=self.__device_tags(row) if self.__settings.copy_tags else (),
+				tags=self.__device_tags(row) if settings.copy_tags else (),
+				kind=kind,
 			)
 		)
 
@@ -497,18 +577,23 @@ class ProgressReporter:
 class Planner:
 	"""Decides, from the desired tree and what the store holds, which sessions and folders a run creates, changes and deletes.
 
-	A session belongs to the run only when it carries the tag of its device. The planner never touches any other session or folder.
+	A session belongs to the run only when it carries the tag of its device or virtual machine. The planner never touches any other session or folder.
+	A kind the run does not read (its sync parameter is off) has no wanted objects, so its sessions are deleted.
 	"""
 
 	def __init__(self, settings: Settings, folders: FolderIndex, sessions: Sequence[Row]) -> None:
 		self.__settings = settings
 		self.__folders = folders
 		self.__sessions = sessions
-		self.__prefix = f"{settings.server_tag}:device:"
+		self.__prefixes = {"device": f"{settings.server_tag}:device:", "vm": f"{settings.server_tag}:vm:"}
+
+	def __owners(self, session: Row) -> list[tuple[str, str]]:
+		"""The (kind, id) of every object whose tag the session carries."""
+		return [(kind, tag.removeprefix(prefix)) for tag in session["tags"] for kind, prefix in self.__prefixes.items() if tag.startswith(prefix)]
 
 	def plan(self, devices: Sequence[Device], progress: Callable[[float, str], None]) -> list[Change]:
-		managed = {tag.removeprefix(self.__prefix): session for session in self.__sessions for tag in session["tags"] if tag.startswith(self.__prefix)}
-		wanted = {device.id for device in devices}
+		managed = {owner: session for session in self.__sessions for owner in self.__owners(session)}
+		wanted = {device.key for device in devices}
 		by_place: dict[tuple[str, str], list[Row]] = {}
 		for session in self.__sessions:
 			by_place.setdefault((session.get("folder") or TOP, session["name"]), []).append(session)
@@ -522,7 +607,7 @@ class Planner:
 			path = self.__settings.root_path + device.path
 			shown = "/".join((*path, device.name))
 			folder = self.__folders.find(path)
-			current = managed.get(device.id)
+			current = managed.get(device.key)
 			in_place = current is not None and (current.get("folder") or TOP) == folder and current["name"] == device.name
 			others = [session for session in by_place.get((folder, device.name), []) if session is not current] if folder is not None else []
 			if (path, device.name) in claimed or (not in_place and any(self.__blocks(session, wanted) for session in others)):
@@ -543,8 +628,8 @@ class Planner:
 					changes.append(Change("update", shown, ", ".join(differences), device, current, path=path))
 			progress(position / len(devices), device.name)
 
-		for device_id, session in managed.items():
-			if device_id not in wanted:
+		for owner, session in managed.items():
+			if owner not in wanted:
 				place = session.get("folder") or TOP
 				vacated.add(place)
 				occupancy[place] -= 1
@@ -552,9 +637,9 @@ class Planner:
 		changes.extend(self.__emptied(vacated, occupancy, needed))
 		return changes
 
-	def __blocks(self, session: Row, wanted: set[str]) -> bool:
+	def __blocks(self, session: Row, wanted: set[tuple[str, str]]) -> bool:
 		"""Whether a session in the place of a device stops the device from using the name."""
-		owners = [tag.removeprefix(self.__prefix) for tag in session["tags"] if tag.startswith(self.__prefix)]
+		owners = self.__owners(session)
 		return not owners or any(owner in wanted for owner in owners)
 
 	def __differences(self, device: Device, session: Row) -> list[str]:

@@ -1,0 +1,155 @@
+{
+  "count": 3,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": "d0000000-0000-4000-8000-000000000001",
+      "object_type": "virtualization.virtualmachine",
+      "display": "web-vm1",
+      "url": "https://nautobot.example.net/api/virtualization/virtual-machines/d0000000-0000-4000-8000-000000000001/",
+      "name": "web-vm1",
+      "status": {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "object_type": "extras.status",
+        "display": "Active",
+        "url": "https://nautobot.example.net/api/extras/statuses/10000000-0000-4000-8000-000000000001/",
+        "name": "Active",
+        "color": "4caf50"
+      },
+      "cluster": {
+        "id": "30000000-0000-4000-8000-000000000001",
+        "object_type": "virtualization.cluster",
+        "display": "berlin-cluster",
+        "url": "https://nautobot.example.net/api/virtualization/clusters/30000000-0000-4000-8000-000000000001/",
+        "name": "berlin-cluster"
+      },
+      "role": {
+        "id": "c0000000-0000-4000-8000-000000000004",
+        "object_type": "extras.role",
+        "display": "Web Server",
+        "url": "https://nautobot.example.net/api/extras/roles/c0000000-0000-4000-8000-000000000004/",
+        "name": "Web Server",
+        "color": "9e9e9e"
+      },
+      "tenant": null,
+      "platform": null,
+      "primary_ip4": {
+        "id": "f0000000-0000-4000-8000-000000000005",
+        "object_type": "ipam.ipaddress",
+        "display": "10.0.5.1/24",
+        "url": "https://nautobot.example.net/api/ipam/ip-addresses/f0000000-0000-4000-8000-000000000005/",
+        "name": "10.0.5.1/24",
+        "address": "10.0.5.1/24",
+        "host": "10.0.5.1",
+        "mask_length": 24,
+        "ip_version": 4
+      },
+      "primary_ip6": null,
+      "tags": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000001",
+          "object_type": "extras.tag",
+          "display": "production",
+          "url": "https://nautobot.example.net/api/extras/tags/e0000000-0000-4000-8000-000000000001/",
+          "name": "production",
+          "color": "9e9e9e"
+        }
+      ],
+      "custom_fields": {
+        "transitus_vault_entry": "netops-ro",
+        "owner": null
+      }
+    },
+    {
+      "id": "d0000000-0000-4000-8000-000000000f02",
+      "object_type": "virtualization.virtualmachine",
+      "display": "orphan-vm1",
+      "url": "https://nautobot.example.net/api/virtualization/virtual-machines/d0000000-0000-4000-8000-000000000f02/",
+      "name": "orphan-vm1",
+      "status": {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "object_type": "extras.status",
+        "display": "Active",
+        "url": "https://nautobot.example.net/api/extras/statuses/10000000-0000-4000-8000-000000000001/",
+        "name": "Active",
+        "color": "4caf50"
+      },
+      "cluster": {
+        "id": "30000000-0000-4000-8000-000000000002",
+        "object_type": "virtualization.cluster",
+        "display": "floating-cluster",
+        "url": "https://nautobot.example.net/api/virtualization/clusters/30000000-0000-4000-8000-000000000002/",
+        "name": "floating-cluster"
+      },
+      "role": {
+        "id": "c0000000-0000-4000-8000-000000000004",
+        "object_type": "extras.role",
+        "display": "Web Server",
+        "url": "https://nautobot.example.net/api/extras/roles/c0000000-0000-4000-8000-000000000004/",
+        "name": "Web Server",
+        "color": "9e9e9e"
+      },
+      "tenant": null,
+      "platform": null,
+      "primary_ip4": {
+        "id": "f0000000-0000-4000-8000-000000000006",
+        "object_type": "ipam.ipaddress",
+        "display": "10.0.5.2/24",
+        "url": "https://nautobot.example.net/api/ipam/ip-addresses/f0000000-0000-4000-8000-000000000006/",
+        "name": "10.0.5.2/24",
+        "address": "10.0.5.2/24",
+        "host": "10.0.5.2",
+        "mask_length": 24,
+        "ip_version": 4
+      },
+      "primary_ip6": null,
+      "tags": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000002",
+          "object_type": "extras.tag",
+          "display": "lab",
+          "url": "https://nautobot.example.net/api/extras/tags/e0000000-0000-4000-8000-000000000002/",
+          "name": "lab",
+          "color": "9e9e9e"
+        }
+      ],
+      "custom_fields": {
+        "transitus_vault_entry": "",
+        "owner": null
+      }
+    },
+    {
+      "id": "d0000000-0000-4000-8000-000000000f03",
+      "object_type": "virtualization.virtualmachine",
+      "display": "no-ip-vm1",
+      "url": "https://nautobot.example.net/api/virtualization/virtual-machines/d0000000-0000-4000-8000-000000000f03/",
+      "name": "no-ip-vm1",
+      "status": {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "object_type": "extras.status",
+        "display": "Active",
+        "url": "https://nautobot.example.net/api/extras/statuses/10000000-0000-4000-8000-000000000001/",
+        "name": "Active",
+        "color": "4caf50"
+      },
+      "cluster": {
+        "id": "30000000-0000-4000-8000-000000000003",
+        "object_type": "virtualization.cluster",
+        "display": "munich-cluster",
+        "url": "https://nautobot.example.net/api/virtualization/clusters/30000000-0000-4000-8000-000000000003/",
+        "name": "munich-cluster"
+      },
+      "role": null,
+      "tenant": null,
+      "platform": null,
+      "primary_ip4": null,
+      "primary_ip6": null,
+      "tags": [],
+      "custom_fields": {
+        "transitus_vault_entry": "",
+        "owner": null
+      }
+    }
+  ]
+}

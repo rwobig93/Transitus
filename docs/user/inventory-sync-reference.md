@@ -16,14 +16,21 @@ The names are the same for both products. A script declares them in its `transit
 | `auth_file` | empty | Path of a file that holds the API token. Wins over `auth_name` when set |
 | `auth_name` | `netbox` or `nautobot` | Name of the vault script secret that holds the API token. The manifest `secrets` key must list it |
 | `root` | empty | Name of a folder to put the tree under. Empty puts the tree at the top level |
-| `include_tags` | empty | Comma-separated tags; a device needs at least one. Empty takes every device |
-| `exclude_tags` | empty | Comma-separated tags; a device with any of them is left out |
-| `require_ip` | on | Leave out devices without a primary IP. Also sent to the server as `has_primary_ip=true` |
+| `sync_devices` | on | Keep a session for each device. Off deletes the sessions the script made for devices on the next run |
+| `sync_vms` | on | Keep a session for each virtual machine. Off deletes the sessions the script made for virtual machines on the next run |
+| `device_folder` | empty | Name of an extra folder for devices, below the role folder. Empty puts devices directly in the role folder |
+| `vm_folder` | `Servers` | Name of an extra folder for virtual machines, below the role folder. Empty puts them directly in the role folder |
+| `unknown_location_folder` | `Unknown` | Name of the folder for a device or virtual machine with no site or location. Empty puts it at the top of the tree |
+| `include_tags` | empty | Comma-separated tags; a device or virtual machine needs at least one. Empty takes everything |
+| `exclude_tags` | empty | Comma-separated tags; a device or virtual machine with any of them is left out |
+| `require_ip` | on | Leave out devices and virtual machines without a primary IP. Also sent to the server as `has_primary_ip=true` |
 | `rack_info` | on | Keep the session description in step with the device's rack |
 | `copy_tags` | on | Put the tags of the device on the session as `<source>:<tag name>` and keep them in step |
 | `use_vault_field` | on | Assign a vault credential from a custom field of the device |
 | `vault_field` | `transitus_vault_entry` | Key of that custom field, entered exactly as defined on the server - not its label and without a `custom_fields.` prefix |
 | `apply` | off | Off is a dry run that only reports. On saves the changes |
+
+A folder name is trimmed, and a name with a `/` is refused with exit code 2 because `/` separates the folders of a path
 
 Neither `auth_file` nor `auth_name` contains a credential word, so `--arg auth_file=...` and `--arg auth_name=...` work. A parameter whose name contains `token`, `secret`, `credential`, `api_key` or `password` would be refused on the command line, which is why the token is never a parameter
 
@@ -54,15 +61,19 @@ Using another `auth_name` means editing the `secrets` line to list it
 Sessions are placed in this tree, with a `/` between the levels:
 
 ```text
-[<root>/]<top location>/<sub locations...>/<role>/<device name>
+[<root>/]<top location>/<sub locations...>/<role>/[<device or vm folder>/]<name>
 ```
 
 | Product | Locations of the tree |
 | --- | --- |
-| Nautobot | The device's `location` and its chain of `parent` locations, whatever their location types |
-| NetBox | The `site`, then the device's `location` (when set) and its chain of parent locations |
+| Nautobot | The device's `location` and its chain of `parent` locations, whatever their location types. A virtual machine has no location of its own, so it takes the `location` of its cluster |
+| NetBox | The `site`, then the device's `location` (when set) and its chain of parent locations. A virtual machine has a `site` but no `location` |
 
-`<role>` is the device role. A folder in the tree is reused when a folder with that name already exists at that place, and created otherwise
+- `<role>` is the device or virtual machine role. An object without a role skips that level
+- `<device or vm folder>` is `device_folder` for a device and `vm_folder` for a virtual machine, each skipped when empty. With the defaults devices sit directly in the role folder and virtual machines in `Servers` below it
+- A device or virtual machine with no site and no location goes under one folder named by `unknown_location_folder` instead of the location levels, for example `Unknown/<role>/Servers/<name>`. With `unknown_location_folder` empty it goes at the top of the tree, below `<root>`
+
+A folder in the tree is reused when a folder with that name already exists at that place, and created otherwise. Changing `device_folder` or `vm_folder` moves the sessions of the script, and the folders that this empties are deleted
 
 ## Ownership and safety
 
@@ -71,9 +82,11 @@ Every session a script creates carries two tags, where `<source>` is `netbox` or
 - `inventory:<source>:<host>`
 - `inventory:<source>:<host>:device:<id>`
 
+The session of a virtual machine carries `inventory:<source>:<host>:vm:<id>` instead of the device tag, with the id of the virtual machine. A device and a virtual machine can have the same id; the two tags keep them apart. Sessions made before virtual machines were supported keep their device tag and stay owned
+
 A script changes only what it owns:
 
-- Only a session that carries the device tag is updated, moved or deleted. Its other tags are kept, except the copied device tags described in [Tags](#tags)
+- Only a session that carries the device or virtual machine tag is updated, moved or deleted. Turning `sync_devices` or `sync_vms` off makes every session of that kind unwanted, so the next run deletes them and the folders they emptied. The other tags of a managed session are kept, except the copied device tags described in [Tags](#tags)
 - A session without the device tag but with the same name in a folder of the tree is left alone and reported as a `conflict`. It is not adopted
 - A folder is deleted only when this run emptied it and it has no subfolders
 - Manual folders and manual sessions are therefore never changed
@@ -93,7 +106,7 @@ Everything else (port, profiles, authentication method) is set when the session 
 
 ## Host
 
-The host of a session is the primary IP of the device without its prefix length: `primary_ip` or `primary_ip4`, then `primary_ip6`. A device without one gets its name as host, which only happens when `require_ip` is off
+The host of a session is the primary IP of the device without its prefix length: `primary_ip` or `primary_ip4`, then `primary_ip6`. A device or virtual machine without one gets its name as host, which only happens when `require_ip` is off
 
 ## Description
 
@@ -123,7 +136,7 @@ The run owns the tags that start with `<source>:`: it adds the current ones and 
 
 ## Server API
 
-Both scripts use the REST API with `GET /api/dcim/devices/`, `/api/dcim/locations/` and `/api/dcim/racks/`, and for NetBox also `/api/dcim/sites/`
+Both scripts use the REST API with `GET /api/dcim/devices/`, `/api/dcim/locations/` and `/api/dcim/racks/`, and for NetBox also `/api/dcim/sites/`. With `sync_vms` on they also read `/api/virtualization/virtual-machines/`, and the Nautobot script `/api/virtualization/clusters/` for the location of each cluster. With `sync_devices` off the devices and racks are not read, and with `sync_vms` off the virtual machines and clusters are not
 
 - Every list is read with `limit=200` and an `offset` the script computes. The script never follows the `next` link, because its scheme and host can be wrong behind a proxy
 - NetBox custom fields are read as `custom_fields[<name>]`, Nautobot custom fields as `custom_fields[<key>]`
@@ -147,7 +160,7 @@ The scripts are tested without a server:
 
 | Path | Holds |
 | --- | --- |
-| `crates/transitus-script/tests/fixtures/inventory/<product>/` | Canned JSON of the lists above, in the server's page format. It covers nested locations, three roles, a device without an IP (and one with only an IPv6 address), one without a name, devices without a rack, include and exclude tags, custom fields naming a label that is unique, one that is shared by two vault entries and one that does not exist, and an empty field |
+| `crates/transitus-script/tests/fixtures/inventory/<product>/` | Canned JSON of the lists above, in the server's page format. It covers nested locations, three roles, a device without an IP (and one with only an IPv6 address), one without a name, devices without a rack, include and exclude tags, custom fields naming a label that is unique, one that is shared by two vault entries and one that does not exist, and an empty field. The virtual machines cover one with a site or cluster location, one without, one without an IP or role, and one that has the id of a device |
 | `examples/python/tests/inventory_server.py` | A stub server on 127.0.0.1 that serves those files with `limit` and `offset`, refuses a request whose `Authorization` header does not match the product's token, caps `limit` at a page size you set, points `next` at a wrong host, and records every request |
 
 The stub accepts the tokens that `crates/transitus-script/examples/rpc_fixture.rs` serves as the `netbox` and `nautobot` script secrets: a `nbt_` token with `Bearer` for NetBox and a classic token with `Token` for Nautobot

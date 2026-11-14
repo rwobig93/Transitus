@@ -1,0 +1,43 @@
+{
+  "count": 3,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": "30000000-0000-4000-8000-000000000001",
+      "object_type": "virtualization.cluster",
+      "display": "berlin-cluster",
+      "url": "https://nautobot.example.net/api/virtualization/clusters/30000000-0000-4000-8000-000000000001/",
+      "name": "berlin-cluster",
+      "location": {
+        "id": "a0000000-0000-4000-8000-000000000004",
+        "object_type": "dcim.location",
+        "display": "Room 101",
+        "url": "https://nautobot.example.net/api/dcim/locations/a0000000-0000-4000-8000-000000000004/",
+        "name": "Room 101"
+      }
+    },
+    {
+      "id": "30000000-0000-4000-8000-000000000002",
+      "object_type": "virtualization.cluster",
+      "display": "floating-cluster",
+      "url": "https://nautobot.example.net/api/virtualization/clusters/30000000-0000-4000-8000-000000000002/",
+      "name": "floating-cluster",
+      "location": null
+    },
+    {
+      "id": "30000000-0000-4000-8000-000000000003",
+      "object_type": "virtualization.cluster",
+      "display": "munich-cluster",
+      "url": "https://nautobot.example.net/api/virtualization/clusters/30000000-0000-4000-8000-000000000003/",
+      "name": "munich-cluster",
+      "location": {
+        "id": "a0000000-0000-4000-8000-000000000002",
+        "object_type": "dcim.location",
+        "display": "Munich",
+        "url": "https://nautobot.example.net/api/dcim/locations/a0000000-0000-4000-8000-000000000002/",
+        "name": "Munich"
+      }
+    }
+  ]
+}

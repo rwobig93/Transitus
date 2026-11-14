@@ -27,6 +27,7 @@ use crate::session_lock::VaultState;
 use crate::strings;
 use crate::style;
 use crate::theme::secondary_text;
+use crate::widgets::hold_reveal::hold_reveal;
 use crate::widgets::key_check::key_check;
 use crate::widgets::section_card::SectionCard;
 use crate::widgets::ui::{ButtonKind, ButtonRow};
@@ -544,10 +545,9 @@ impl ExportState {
                     .on_submit_maybe(editable.then_some(Message::Export)),
             )
             .push(
-                key_check(self.reveal.is_shown())
-                    .label(strings::VAULT_SHOW_SECRETS)
+                hold_reveal(self.reveal.is_shown())
                     .id(SHOW_ID)
-                    .on_toggle_maybe(editable.then_some(Message::RevealToggled)),
+                    .on_hold_maybe(editable.then_some(Message::RevealToggled)),
             )
             .into_element()
     }

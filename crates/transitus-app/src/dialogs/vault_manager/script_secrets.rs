@@ -24,8 +24,8 @@ use crate::dialogs::popup::{Popup, PopupButton};
 use crate::dialogs::secret_field::{Reveal, SecretField};
 use crate::strings;
 use crate::style;
+use crate::widgets::hold_reveal::hold_reveal;
 use crate::widgets::key_button::key_button;
-use crate::widgets::key_check::key_check;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
 use crate::widgets::tab_strip::TAB_PADDING;
 use crate::widgets::ui::ButtonKind;
@@ -572,10 +572,9 @@ impl ScriptSecrets {
             content = content.push(VaultManager::note(strings::SCRIPT_SECRETS_KEEP_VALUE));
         }
         content = content.push(
-            key_check(form.reveal.is_shown())
-                .label(strings::VAULT_SHOW_SECRETS)
+            hold_reveal(form.reveal.is_shown())
                 .id(SHOW_ID)
-                .on_toggle(|show| Top::Secrets(Message::Show(show))),
+                .on_hold(|show| Top::Secrets(Message::Show(show))),
         );
         let heading = if editing && !form.value.is_empty() {
             strings::ALLOWED_SCRIPTS_NEW_VALUE_HEADING

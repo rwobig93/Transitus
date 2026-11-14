@@ -15,6 +15,7 @@ pub mod filter_select;
 pub mod focus_ops;
 pub mod focus_report;
 pub mod gpu_probe;
+pub mod hold_reveal;
 pub mod hover_row;
 pub mod icon;
 pub mod key_button;

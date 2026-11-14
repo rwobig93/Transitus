@@ -16,7 +16,7 @@ Transitus uses the vault in the `vault` folder of its [data folder](settings.md#
 
 The new vault is unlocked and in use at once: the credential manager, the session dialog's **Credential** list, new connections, button bars and scripts all read it without a restart. Connections that are already open keep the sign-in they started with
 
-**Show** displays the typed passwords for 20 seconds, until you turn it off, or until you choose **Create**. If the `vault` folder already holds a vault, or the entries of one whose `vault.toml` is gone, the dialog says so and creates nothing: Transitus never replaces a vault
+Hold **Show** to display the typed passwords (up to 20 seconds). If the `vault` folder already holds a vault, or the entries of one whose `vault.toml` is gone, the dialog says so and creates nothing: Transitus never replaces a vault
 
 SSH keys in `~/.ssh` and the SSH agent keep working as before, and are not part of the vault. Scheduled and headless runs of `transitus-cli` open the vault only when [unattended unlock](#unattended-unlock) is turned on for the account they run as
 
@@ -58,7 +58,7 @@ The **New** and **Edit** form has two tabs, **Details** and **Tags**. A saved se
 
 A [button bar](button-bars.md) button can type a Password entry's password and, with `{vault-user:...}`, its username into a session. Pick the entry in the button editor instead of typing its id; a locked vault is then unlocked when the button is clicked
 
-**Show** displays typed passwords and passphrases for 20 seconds. Escape leaves a form, asking first if you typed something. A save that fails changes nothing and keeps what you typed, and the vault locking closes the manager window and discards what was typed
+Hold **Show** to display typed passwords and passphrases (up to 20 seconds). Escape leaves a form, asking first if you typed something. A save that fails changes nothing and keeps what you typed, and the vault locking closes the manager window and discards what was typed
 
 ![The credentials manager listing three credentials by name and user, under the Credentials and Script secrets tabs, with New, Edit, Rename, Delete, Lock vault and Close buttons and, under them, the Unattended unlock status row reading Off with the command that turns it on and the Change master password and Rotate data key buttons](../assets/screenshots/credentials.png)
 
@@ -75,7 +75,7 @@ A [script secret](scripting.md#script-secrets) is a named value, such as the API
 | **Rename** | Changes only the name. Scripts and button arguments that use the old name stop finding the secret; the allowed scripts stay with it |
 | **Delete** | Asks first, with **Keep** as the safe answer. Scripts that read the secret fail until a secret with that name is stored again |
 
-**Show** displays the typed value for 20 seconds, like for a password. Escape leaves a form, asking first if you typed something, and a save that fails (for example because another process changed the same secret) changes nothing and keeps what you typed
+Hold **Show** to display the typed value (up to 20 seconds), like for a password. Escape leaves a form, asking first if you typed something, and a save that fails (for example because another process changed the same secret) changes nothing and keeps what you typed
 
 ### Allowed scripts
 

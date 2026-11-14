@@ -28,7 +28,7 @@ use crate::dialogs::popup::{Popup, PopupButton};
 use crate::dialogs::secret_field::{Reveal, SecretField};
 use crate::dialogs::vault_setup::Keks;
 use crate::strings;
-use crate::widgets::key_check::key_check;
+use crate::widgets::hold_reveal::hold_reveal;
 
 pub const PASSWORD_ID: &str = "vault-manager-rotate-password";
 pub const SHOW_ID: &str = "vault-manager-rotate-show";
@@ -233,10 +233,9 @@ impl Question {
                         .on_submit_maybe(start),
                 ))
                 .push(
-                    key_check(self.reveal.is_shown())
-                        .label(strings::VAULT_SHOW_SECRETS)
+                    hold_reveal(self.reveal.is_shown())
                         .id(SHOW_ID)
-                        .on_toggle_maybe((!self.busy).then_some(Message::Show)),
+                        .on_hold_maybe((!self.busy).then_some(Message::Show)),
                 );
         }
         if self.busy {

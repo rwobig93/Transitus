@@ -140,8 +140,8 @@ use super::session_editor::{TAG_LABELS, TagRules};
 use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
+use crate::widgets::hold_reveal::hold_reveal;
 use crate::widgets::key_button::key_button;
-use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 use crate::widgets::list_editor::{ListEdit, ListEditor};
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
@@ -2063,10 +2063,9 @@ impl VaultManager {
         }
         if form.kind.has_typed_secret() {
             content = content.push(
-                key_check(form.reveal.is_shown())
-                    .label(strings::VAULT_SHOW_SECRETS)
+                hold_reveal(form.reveal.is_shown())
                     .id(SHOW_ID)
-                    .on_toggle(Message::Show),
+                    .on_hold(Message::Show),
             );
         }
         content

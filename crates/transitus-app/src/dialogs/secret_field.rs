@@ -4,8 +4,8 @@
 //! The typed text lives in a `Zeroizing` string, wiped as each keystroke replaces it, when it is
 //! cleared and when the field is dropped; [`SecretField::take`] moves it into a `Secret` without
 //! a copy. It is never prefilled from a stored secret, and `Debug` never prints it. The field is
-//! drawn masked unless the dialog's [`Reveal`] shows it: only a deliberate toggle shows it, and
-//! it hides again by itself after [`REVEAL_FOR`], when it is toggled off, and whenever the
+//! drawn masked unless the dialog's [`Reveal`] shows it: only holding the Show control shows it, and
+//! it hides again when the control is released, by itself after [`REVEAL_FOR`], and whenever the
 //! dialog hides it (a save, a change of view, closing). Copies iced makes while drawing an
 //! unmasked field are outside our control, which is why showing is short-lived.
 

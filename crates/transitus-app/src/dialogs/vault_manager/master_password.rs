@@ -27,7 +27,7 @@ use super::{Message, VaultManager, guard};
 use crate::dialogs::secret_field::{Reveal, SecretField};
 use crate::dialogs::vault_setup::{Keks, PasswordProblem};
 use crate::strings;
-use crate::widgets::key_check::key_check;
+use crate::widgets::hold_reveal::hold_reveal;
 use crate::widgets::ui::{ButtonKind, ButtonRow};
 
 pub const CURRENT_ID: &str = "vault-manager-current-password";
@@ -235,10 +235,9 @@ impl Form {
                     .on_submit_maybe(save.clone()),
             ),
             VaultManager::note(self.hint()),
-            key_check(self.reveal.is_shown())
-                .label(strings::VAULT_SHOW_SECRETS)
+            hold_reveal(self.reveal.is_shown())
                 .id(SHOW_ID)
-                .on_toggle_maybe(ready.then_some(Message::Show)),
+                .on_hold_maybe(ready.then_some(Message::Show)),
             text(strings::VAULT_SETUP_NO_RECOVERY).size(12),
         ]
         .spacing(10);

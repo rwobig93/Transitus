@@ -47,7 +47,7 @@ use super::secret_field::{Reveal, SecretField};
 use super::{FocusRestore, ModalKeys};
 use crate::strings;
 use crate::style;
-use crate::widgets::key_check::key_check;
+use crate::widgets::hold_reveal::hold_reveal;
 use crate::widgets::key_select::key_select;
 use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
@@ -563,10 +563,9 @@ impl VaultSetup {
                     .style(crate::theme::secondary_text),
                 )
                 .push(
-                    key_check(open.reveal.is_shown())
-                        .label(strings::VAULT_SHOW_SECRETS)
+                    hold_reveal(open.reveal.is_shown())
                         .id(SHOW_ID)
-                        .on_toggle_maybe(ready.then_some(Message::Show)),
+                        .on_hold_maybe(ready.then_some(Message::Show)),
                 )
                 .push(text(strings::VAULT_SETUP_NO_RECOVERY).size(12));
         } else {

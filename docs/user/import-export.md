@@ -19,7 +19,7 @@ Export and import work from **Settings > Import and export**, in one window with
 1. Open **Settings**, select **Import and export** and press **Export...**. The Import and export window opens; pressing the button again brings it to the front
 2. Under **What to export**, untick what you want to leave out. Everything is ticked at first: **Folders and sessions**, **Color profiles**, **Highlight profiles**, **Keepalive profiles**, **SSH config profiles**, **Protocol profiles**, **Button bars**, **Broadcast groups**, **Button bar assignments**, **Settings**, **Script settings** and **Credentials**
 3. Check **In the file**. It lists, per kind, how many items the file will hold; press a line to show or hide their names. The list is worked out again after every change
-4. Type a passphrase twice under **Passphrase**. **Show** displays it for 20 seconds
+4. Type a passphrase twice under **Passphrase**. Hold **Show** to display it (up to 20 seconds)
 5. Press **Export...** (or Enter in a passphrase field), choose where to save in your system's save dialog and confirm. A name without an extension gets `.txexport`
 6. When the file is written, the window shows its path and the counts. **Export again** goes back to the choices with the passphrase cleared
 

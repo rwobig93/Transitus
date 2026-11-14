@@ -169,6 +169,17 @@ fn show_is_off_until_toggled_and_creating_or_choosing_the_keyring_hides_and_wipe
 }
 
 #[test]
+fn releasing_show_hides_and_holding_again_shows_again() {
+    let mut setup = typed(GOOD, GOOD);
+    let _ = setup.update(Message::Show(true));
+    assert!(open(&setup).reveal.is_shown());
+    let _ = setup.update(Message::Show(false));
+    assert!(!open(&setup).reveal.is_shown());
+    let _ = setup.update(Message::Show(true));
+    assert!(open(&setup).reveal.is_shown());
+}
+
+#[test]
 fn typing_is_ignored_while_a_creation_runs_and_cancel_waits_for_it() {
     let mut setup = typed(GOOD, GOOD);
     create(&mut setup);

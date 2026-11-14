@@ -5,7 +5,9 @@
 //! meta engine, which uses `aho-corasick`/`memchr` prefilters internally)
 //! finds which rules occur in a line, and only those rules run their own
 //! search to locate the match ranges. Overlapping matches resolve by rule
-//! priority (ties go to the earlier rule).
+//! priority (ties go to the earlier rule). Lines with non-ASCII text are
+//! scanned with a relaxed copy of that regex when a rule has a Unicode word
+//! boundary (see `UnicodeWords`).
 //!
 //! A [`HighlightEngine`] applies the active profile to rows and keeps the
 //! result as per-line [`HighlightSpan`] lists in a layer of its own, keyed by
@@ -26,14 +28,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::iter;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use regex_automata::meta::Regex;
+use regex_automata::nfa::thompson::WhichCaptures;
 use regex_automata::util::iter::Searcher;
 use regex_automata::util::syntax;
-use regex_automata::{Input, MatchKind, PatternSet};
+use regex_automata::{Input, Match, MatchKind, PatternSet};
+use regex_syntax::hir::{self, Hir, HirKind};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
@@ -215,9 +220,13 @@ impl HighlightProfile {
         }
         let mut errors = Vec::new();
         let mut rules = Vec::with_capacity(self.rules.len());
+        let mut hirs = Vec::with_capacity(self.rules.len());
         for (index, rule) in self.rules.iter().enumerate() {
             match CompiledRule::build(rule) {
-                Ok(compiled) => rules.push(compiled),
+                Ok((compiled, hir)) => {
+                    rules.push(compiled);
+                    hirs.push(hir);
+                }
                 Err(message) => errors.push(RuleError {
                     index,
                     name: rule.name.clone(),
@@ -229,25 +238,15 @@ impl HighlightProfile {
         if !errors.is_empty() {
             return Err(ProfileError::InvalidRules(errors));
         }
-        let set = if rules.is_empty() {
+        let sets = if hirs.is_empty() {
             None
         } else {
-            let patterns: Vec<&str> = self.rules.iter().map(|r| r.pattern.as_str()).collect();
-            let regex = Regex::builder()
-                .syntax(syntax::Config::new().nest_limit(NEST_LIMIT))
-                .configure(
-                    Regex::config()
-                        .match_kind(MatchKind::All)
-                        .nfa_size_limit(Some(SET_NFA_LIMIT)),
-                )
-                .build_many(&patterns)
-                .map_err(|e| ProfileError::CombinedBuild(e.to_string()))?;
-            Some(regex)
+            Some(RuleSets::build(&hirs)?)
         };
         Ok(CompiledProfile {
             name: self.name.clone(),
             rules,
-            set,
+            sets,
         })
     }
 }
@@ -288,11 +287,14 @@ struct CompiledRule {
     priority: i32,
     overlay: Overlay,
     regex: Regex,
+    /// `regex` without its Unicode word boundaries, when it has any.
+    relaxed: Option<Regex>,
     group: Option<usize>,
 }
 
 impl CompiledRule {
-    fn build(rule: &HighlightRule) -> Result<Self, String> {
+    /// The compiled rule and its parsed pattern, which the profile's pattern sets reuse.
+    fn build(rule: &HighlightRule) -> Result<(Self, Hir), String> {
         if rule.pattern.is_empty() {
             return Err("pattern is empty".to_owned());
         }
@@ -302,8 +304,10 @@ impl CompiledRule {
                 rule.pattern.len()
             ));
         }
-        let regex = Regex::builder()
-            .syntax(syntax::Config::new().nest_limit(NEST_LIMIT))
+        let syntax = syntax::Config::new().nest_limit(NEST_LIMIT);
+        let mut builder = Regex::builder();
+        builder
+            .syntax(syntax)
             // A rule only runs once the set scan has seen it match, so a
             // literal prefilter finds nothing the DFA would not; on lines of
             // a few dozen bytes its setup cost outweighs the skipping.
@@ -311,9 +315,18 @@ impl CompiledRule {
                 Regex::config()
                     .nfa_size_limit(Some(RULE_NFA_LIMIT))
                     .auto_prefilter(false),
-            )
-            .build(&rule.pattern)
-            .map_err(|e| e.to_string())?;
+            );
+        let hir = match syntax::parse_with(&rule.pattern, &syntax) {
+            Ok(hir) => hir,
+            // The builder fails the same way and words the error like its other build errors.
+            Err(e) => {
+                return Err(builder
+                    .build(&rule.pattern)
+                    .err()
+                    .map_or_else(|| e.to_string(), |e| e.to_string()));
+            }
+        };
+        let regex = builder.build_from_hir(&hir).map_err(|e| e.to_string())?;
         if let Some(group) = rule.group {
             // The implicit group 0 is the whole match.
             let groups = regex.captures_len().saturating_sub(1);
@@ -332,20 +345,74 @@ impl CompiledRule {
                 ));
             }
         }
-        Ok(Self {
+        let relaxed = if UnicodeWords::present(&hir) {
+            // Only the match start is read, so explicit groups and the one-pass engine (built
+            // eagerly for groups) are left out to keep compile time down.
+            builder.configure(
+                Regex::config()
+                    .which_captures(WhichCaptures::Implicit)
+                    .onepass(false),
+            );
+            Some(
+                builder
+                    .build_from_hir(&UnicodeWords::without(&hir))
+                    .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
+        let compiled = Self {
             name: rule.name.clone(),
             priority: rule.priority,
             overlay: rule.overlay,
             regex,
+            relaxed,
             group: rule.group,
-        })
+        };
+        Ok((compiled, hir))
+    }
+
+    /// `input` moved up to the earliest start an exact match can have, or `None` when no match
+    /// is left. On a non-ASCII line a Unicode word boundary makes the exact regex's lazy DFA
+    /// quit on the first non-ASCII byte it reads and rerun on a slower engine, while `relaxed`
+    /// stays on the DFA and its matches are a superset, so its leftmost start bounds the exact
+    /// one. Leftmost-first search from that bound returns the same match, often before any
+    /// non-ASCII byte is read.
+    fn narrow<'h>(input: &Input<'h>, relaxed: &Regex) -> Option<Input<'h>> {
+        let start = relaxed.search(input)?.start();
+        Some(input.clone().span(start..input.end()))
     }
 
     /// Adds the spans of this rule (number `rule`) in `text` to `out` until `out` holds
     /// [`MAX_MATCHES_PER_LINE`]; returns whether it is full. An empty match or group is skipped.
-    fn push_spans(&self, rule: usize, text: &[u8], out: &mut Vec<TextSpan>) -> bool {
+    /// A `non_ascii` line narrows each search with the relaxed regex (see [`Self::narrow`]).
+    fn push_spans(
+        &self,
+        rule: usize,
+        text: &[u8],
+        non_ascii: bool,
+        out: &mut Vec<TextSpan>,
+    ) -> bool {
+        let relaxed = self.relaxed.as_ref().filter(|_| non_ascii);
+        let mut searcher = Searcher::new(Input::new(text));
         let Some(group) = self.group else {
-            for m in self.regex.find_iter(text) {
+            let (mut narrowed, mut all);
+            let matches: &mut dyn Iterator<Item = Match> = match relaxed {
+                Some(relaxed) => {
+                    narrowed = iter::from_fn(|| {
+                        searcher.advance(|input| {
+                            Ok(Self::narrow(input, relaxed)
+                                .and_then(|input| self.regex.search(&input)))
+                        })
+                    });
+                    &mut narrowed
+                }
+                None => {
+                    all = self.regex.find_iter(text);
+                    &mut all
+                }
+            };
+            for m in matches {
                 if m.is_empty() {
                     continue;
                 }
@@ -361,10 +428,16 @@ impl CompiledRule {
             return false;
         };
         let mut caps = self.regex.create_captures();
-        let mut searcher = Searcher::new(Input::new(text));
         while searcher
             .advance(|input| {
-                self.regex.search_captures(input, &mut caps);
+                let narrowed = match relaxed {
+                    Some(relaxed) => Self::narrow(input, relaxed),
+                    None => Some(input.clone()),
+                };
+                let Some(input) = narrowed else {
+                    return Ok(None);
+                };
+                self.regex.search_captures(&input, &mut caps);
                 Ok(caps.get_match())
             })
             .is_some()
@@ -382,6 +455,89 @@ impl CompiledRule {
             });
         }
         false
+    }
+}
+
+/// Unicode word boundaries (`\b`, `\B`, `\<`, `\b{start}`, ...) in a parsed pattern. The lazy
+/// DFA cannot evaluate them: it quits on the first non-ASCII byte and the meta engine reruns
+/// the search on a slower one (the PikeVM for a pattern set). Dropping such an assertion only
+/// widens what a pattern matches, so the relaxed pattern can bound or rule out exact matches
+/// on the DFA.
+struct UnicodeWords;
+
+impl UnicodeWords {
+    fn present(hir: &Hir) -> bool {
+        hir.properties().look_set().contains_word_unicode()
+    }
+
+    /// `hir` with every Unicode word boundary replaced by the empty match.
+    fn without(hir: &Hir) -> Hir {
+        if !Self::present(hir) {
+            return hir.clone();
+        }
+        match hir.kind() {
+            HirKind::Look(_) => Hir::empty(),
+            HirKind::Repetition(rep) => Hir::repetition(hir::Repetition {
+                min: rep.min,
+                max: rep.max,
+                greedy: rep.greedy,
+                sub: Box::new(Self::without(&rep.sub)),
+            }),
+            HirKind::Capture(cap) => Hir::capture(hir::Capture {
+                index: cap.index,
+                name: cap.name.clone(),
+                sub: Box::new(Self::without(&cap.sub)),
+            }),
+            HirKind::Concat(subs) => Hir::concat(subs.iter().map(Self::without).collect()),
+            HirKind::Alternation(subs) => {
+                Hir::alternation(subs.iter().map(Self::without).collect())
+            }
+            HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) => hir.clone(),
+        }
+    }
+}
+
+/// The multi-pattern regexes that find which rules occur in a line (pattern `i` is rule `i`).
+#[derive(Clone, Debug)]
+struct RuleSets {
+    /// Every rule as written.
+    exact: Regex,
+    /// Every rule without its Unicode word boundaries, built only when a rule has one; scans
+    /// non-ASCII lines. It finds every rule `exact` finds, and the per-rule search (which keeps
+    /// the boundaries) yields no span for the extra ones.
+    relaxed: Option<Regex>,
+}
+
+impl RuleSets {
+    /// Builds the sets from the rules' parsed patterns, in rule order.
+    fn build(hirs: &[Hir]) -> Result<Self, ProfileError> {
+        let combined = |e: &dyn fmt::Display| ProfileError::CombinedBuild(e.to_string());
+        let mut builder = Regex::builder();
+        builder.configure(
+            Regex::config()
+                .match_kind(MatchKind::All)
+                .nfa_size_limit(Some(SET_NFA_LIMIT)),
+        );
+        let exact = builder
+            .build_many_from_hir(hirs)
+            .map_err(|e| combined(&e))?;
+        let relaxed = if hirs.iter().any(UnicodeWords::present) {
+            let relaxed: Vec<Hir> = hirs.iter().map(UnicodeWords::without).collect();
+            Some(
+                builder
+                    .build_many_from_hir(&relaxed)
+                    .map_err(|e| combined(&e))?,
+            )
+        } else {
+            None
+        };
+        Ok(Self { exact, relaxed })
+    }
+
+    /// Whether `text` takes the relaxed path. ASCII lines keep the exact set, which the lazy
+    /// DFA runs without quitting and which flags no extra rules.
+    fn relaxes(&self, text: &[u8]) -> bool {
+        self.relaxed.is_some() && !text.is_ascii()
     }
 }
 
@@ -407,7 +563,7 @@ pub struct MatchScratch {
 pub struct CompiledProfile {
     name: String,
     rules: Vec<CompiledRule>,
-    set: Option<Regex>,
+    sets: Option<RuleSets>,
 }
 
 impl CompiledProfile {
@@ -445,7 +601,7 @@ impl CompiledProfile {
     fn match_text(&self, text: &[u8], scratch: &mut MatchScratch, out: &mut Vec<TextSpan>) {
         out.clear();
         scratch.candidates.clear();
-        let Some(set) = &self.set else { return };
+        let Some(sets) = &self.sets else { return };
         let patset = match &mut scratch.patset {
             Some(p) if p.capacity() == self.rules.len() => {
                 p.clear();
@@ -453,12 +609,17 @@ impl CompiledProfile {
             }
             slot => slot.insert(PatternSet::new(self.rules.len())),
         };
+        let relaxed = sets.relaxes(text);
+        let set = match &sets.relaxed {
+            Some(set) if relaxed => set,
+            _ => &sets.exact,
+        };
         set.which_overlapping_matches(&Input::new(text), patset);
         // `take` stops the walk over the profile's rule slots at the last hit
         // instead of probing every remaining slot.
         for pid in patset.iter().take(patset.len()) {
             let rule = pid.as_usize();
-            if self.rules[rule].push_spans(rule, text, &mut scratch.candidates) {
+            if self.rules[rule].push_spans(rule, text, relaxed, &mut scratch.candidates) {
                 break;
             }
         }
@@ -1006,5 +1167,221 @@ mod tests {
         // A Unicode word character next to `up` is not a boundary.
         assert!(profile.spans_in("\u{e9}up").iter().all(|s| s.rule != 1));
         assert!(profile.spans_in("up").iter().any(|s| s.rule == 1));
+    }
+
+    /// A profile of `(pattern, group)` rules with priorities 0, 1, 2, 0, ... so overlaps resolve
+    /// both by priority and by rule order.
+    fn profile_of(rules: &[(&str, Option<usize>)]) -> HighlightProfile {
+        HighlightProfile {
+            name: "t".to_owned(),
+            rules: rules
+                .iter()
+                .enumerate()
+                .map(|(i, (pattern, group))| HighlightRule {
+                    name: format!("r{i}"),
+                    pattern: (*pattern).to_owned(),
+                    priority: i32::try_from(i % 3).unwrap(),
+                    group: *group,
+                    overlay: Overlay::default(),
+                })
+                .collect(),
+        }
+    }
+
+    /// `profile` with one exact set of all patterns for every line, built as the engine did
+    /// before non-ASCII lines got the relaxed set.
+    fn reference(profile: &HighlightProfile) -> CompiledProfile {
+        let mut compiled = profile.compile().expect("profile compiles");
+        let patterns: Vec<&str> = profile.rules.iter().map(|r| r.pattern.as_str()).collect();
+        let exact = Regex::builder()
+            .syntax(syntax::Config::new().nest_limit(NEST_LIMIT))
+            .configure(
+                Regex::config()
+                    .match_kind(MatchKind::All)
+                    .nfa_size_limit(Some(SET_NFA_LIMIT)),
+            )
+            .build_many(&patterns)
+            .expect("reference set builds");
+        compiled.sets = Some(RuleSets {
+            exact,
+            relaxed: None,
+        });
+        compiled
+    }
+
+    fn flagged(scratch: &MatchScratch) -> BTreeSet<usize> {
+        scratch
+            .patset
+            .as_ref()
+            .map(|p| p.iter().map(|pid| pid.as_usize()).collect())
+            .unwrap_or_default()
+    }
+
+    fn mixed_rules() -> HighlightProfile {
+        profile_of(&[
+            (r"\bup\b", None),
+            (r"\Bup", None),
+            (r"\<err\>", None),
+            (r"\b{start}fail", None),
+            (r"ed\b{end}", None),
+            (r"\b{start-half}x", None),
+            (r"y\b{end-half}", None),
+            (r"(?-u:\b)down(?-u:\b)", None),
+            (r"\w+", None),
+            (r"(?i)\bwarn(?:ing)?\b", None),
+            (r"\b(\d+)\b", Some(1)),
+            ("caf\u{e9}\\b", None),
+            (r"\b\p{Han}+\b", None),
+            ("[\u{2502}\u{251c}\u{2500}]+", None),
+            (r"(?:\bab|cd\b)+", None),
+            (r"(?<port>\bGi\d+/\d+\b)", Some(1)),
+            (r"\b", None),
+            (r"\B", None),
+            (r"\b[A-Z]{2,}\b", None),
+            (r"[^\s]+\bup", None),
+        ])
+    }
+
+    fn mixed_corpus() -> Vec<String> {
+        let tail = " \u{65e5}\u{672c}\u{8a9e} \u{2502} \u{251c}\u{2500}";
+        let mut rows: Vec<String> = [
+            "GigabitEthernet0/1 is up, line protocol is up",
+            "setup failed: warning up err error ERR",
+            "123 abc456 789 abab cdcd x y xy yx",
+            "caf\u{e9} up",
+            "\u{e9}up",
+            "up\u{e9}",
+            "\u{e9}up\u{e9}",
+            "\u{65e5}\u{672c}up\u{8a9e}",
+            "\u{65e5}\u{672c} up \u{8a9e}",
+            "up\u{65e5}\u{672c}",
+            "\u{2502}up\u{2502} \u{251c}\u{2500}down\u{2500}\u{2524}",
+            "e\u{301}up up\u{301} e\u{301} up",
+            "\u{1f600}up\u{1f600} \u{1f600} up \u{1f600}",
+            "WARNING \u{65e5}\u{672c}\u{8a9e} warn Warnings",
+            "Gi0/1 \u{65e5}\u{672c} Gi0/2\u{e9} \u{e9}Gi0/3",
+            "caf\u{e9}\u{301} up caf\u{e9}s caf\u{e9}",
+            "\u{5931}\u{8d25} failed ed \u{65e5}\u{672c}ed fail\u{e9}",
+            "x\u{65e5}\u{672c}x y\u{65e5}\u{672c}y \u{e9}x y\u{e9}",
+            "abab\u{65e5}\u{672c}cdcd cd \u{e9}ab",
+            "123\u{65e5}\u{672c}456 789 \u{e9}42 42\u{e9}",
+            "\u{feff}up \u{a0}up\u{a0} \u{3000}up\u{3000}",
+            "\u{d6}err err\u{d6} \u{2502}err\u{2502} down\u{e9}down",
+            "MTU\u{65e5} \u{65e5}CRC \u{65e5}\u{672c}\u{8a9e}",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let gear = [
+            "GigabitEthernet0/7 is administratively down, line protocol is down",
+            "Internet  10.1.2.3  5  aabb.cc01.0002  ARPA  Vlan12",
+            "%LINK-3-UPDOWN: Interface Gi0/4, changed state to down",
+            "fe80::1:2 via 2001:db8::3 metric 20",
+            "Warning: input error rate on Gi0/9 exceeds threshold, CRC 77",
+        ];
+        for line in gear {
+            rows.push(line.to_owned());
+            rows.push(format!("{line}{tail}"));
+            rows.push(format!("\u{65e5}{line}\u{8a9e}"));
+        }
+        rows
+    }
+
+    #[test]
+    fn relaxed_set_matches_the_single_exact_set() {
+        let mut extra_flagged = 0;
+        for profile in [HighlightProfile::network_gear(), mixed_rules()] {
+            let engine = profile.compile().expect("profile compiles");
+            assert!(
+                engine.sets.as_ref().is_some_and(|s| s.relaxed.is_some()),
+                "{} has Unicode word boundaries",
+                profile.name
+            );
+            let old = reference(&profile);
+            for row in mixed_corpus() {
+                let (mut new_scratch, mut old_scratch) = Default::default();
+                let (mut new_out, mut old_out) = (Vec::new(), Vec::new());
+                engine.match_line(&row, &mut new_scratch, &mut new_out);
+                old.match_line(&row, &mut old_scratch, &mut old_out);
+                assert_eq!(
+                    new_scratch.candidates, old_scratch.candidates,
+                    "candidates for {row:?}"
+                );
+                assert_eq!(new_out, old_out, "spans for {row:?}");
+                let (new_rules, old_rules) = (flagged(&new_scratch), flagged(&old_scratch));
+                assert!(new_rules.is_superset(&old_rules), "rules for {row:?}");
+                if row.is_ascii() {
+                    assert_eq!(new_rules, old_rules, "ASCII row {row:?} uses the exact set");
+                } else {
+                    extra_flagged += new_rules.len() - old_rules.len();
+                }
+            }
+        }
+        assert!(
+            extra_flagged > 0,
+            "non-ASCII rows are scanned with the relaxed set"
+        );
+    }
+
+    #[test]
+    fn narrowed_rule_search_finds_the_same_spans() {
+        let mut narrowed = 0;
+        for profile in [HighlightProfile::network_gear(), mixed_rules()] {
+            let engine = profile.compile().expect("profile compiles");
+            for (index, rule) in engine.rules.iter().enumerate() {
+                narrowed += usize::from(rule.relaxed.is_some());
+                for row in mixed_corpus() {
+                    let (mut exact, mut relaxed) = (Vec::new(), Vec::new());
+                    rule.push_spans(index, row.as_bytes(), false, &mut exact);
+                    rule.push_spans(index, row.as_bytes(), true, &mut relaxed);
+                    assert_eq!(relaxed, exact, "rule {:?} on {row:?}", profile.rules[index]);
+                }
+            }
+        }
+        assert!(narrowed > 0, "boundary rules have a relaxed regex");
+    }
+
+    #[test]
+    fn syntax_errors_keep_the_builder_message() {
+        let nested = format!("{}a{}", "(".repeat(70), ")".repeat(70));
+        for pattern in ["(", "a{2,1}", r"\p{NoSuchClass}", nested.as_str()] {
+            let expected = Regex::builder()
+                .syntax(syntax::Config::new().nest_limit(NEST_LIMIT))
+                .build(pattern)
+                .expect_err("pattern is invalid")
+                .to_string();
+            let Err(ProfileError::InvalidRules(errors)) = profile_of(&[(pattern, None)]).compile()
+            else {
+                panic!("{pattern:?} is a rule error");
+            };
+            assert_eq!(errors[0].message, expected, "{pattern:?}");
+        }
+    }
+
+    #[test]
+    fn plain_only_and_boundary_only_profiles_match() {
+        let plain = profile_of(&[(r"\w+", None), ("[\u{2502}\u{2500}]+", None)])
+            .compile()
+            .expect("plain profile compiles");
+        assert!(plain.sets.as_ref().is_some_and(|s| s.relaxed.is_none()));
+        let spans = |p: &CompiledProfile, text| {
+            p.spans_in(text)
+                .iter()
+                .map(|s| (s.start, s.end, s.rule))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(spans(&plain, "caf\u{e9} \u{2502}"), [(0, 5, 0), (6, 9, 1)]);
+        assert_eq!(spans(&plain, "up"), [(0, 2, 0)]);
+
+        let boundary = profile_of(&[(r"\bup\b", None), (r"\Bup", None)])
+            .compile()
+            .expect("boundary profile compiles");
+        assert!(boundary.sets.as_ref().is_some_and(|s| s.relaxed.is_some()));
+        assert_eq!(spans(&boundary, "up"), [(0, 2, 0)]);
+        assert_eq!(
+            spans(&boundary, "\u{65e5} up \u{e9}up"),
+            [(4, 6, 0), (9, 11, 1)]
+        );
+        assert_eq!(spans(&boundary, "\u{e9}u"), []);
     }
 }

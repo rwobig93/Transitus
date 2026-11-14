@@ -9,20 +9,22 @@
 //! `cargo bench -p transitus-term --bench highlight_throughput -- highlight_budget --save-baseline main`
 //! and compare later runs with `--baseline main`; a regression past the table is a bug.
 //!
-//! | case                   | lines   | budget  | measured (Windows dev host, release, criterion median) |
+//! | case                   | lines   | budget  | measured (Windows dev host, release, criterion median, 2026-11-13) |
 //! |------------------------|---------|---------|---------|
-//! | `7_rules`              | 200 000 | 0.25 s  | 0.249 s |
-//! | `100_rules`            | 200 000 | 0.30 s  | 0.249 s |
+//! | `7_rules`              | 200 000 | 0.25 s  | 0.239 s |
+//! | `100_rules`            | 200 000 | 0.30 s  | 0.241 s |
 //! | `no_match_7_rules`     | 200 000 | 0.10 s  | 0.082 s |
-//! | `7_rules_non_ascii`    |  20 000 | none    | 1.48 s (74 us per row) |
-//! | `100_rules_non_ascii`  |  20 000 | none    | 10.8 s (540 us per row) |
+//! | `7_rules_non_ascii`    |  20 000 | none    | 0.060 s (3.0 us per row; 1.42 s before) |
+//! | `100_rules_non_ascii`  |  20 000 | none    | 0.059 s (2.9 us per row; 10.9 s before) |
 //!
-//! The non-ASCII cases (rows with a CJK and box-drawing tail, patterns with `\b`) are tracked,
-//! not budgeted. A pattern set holding a Unicode `\b` makes `regex-automata`'s lazy DFA quit on
-//! the first non-ASCII byte of a row and the meta engine reruns the whole row on the PikeVM, so
-//! these rows cost 6 to 40 times an ASCII row at the same rule count (about 74 us per row with 7
-//! rules, 540 us with 100). That fallback is in `regex-automata` 0.4.18 (`meta/strategy.rs`) and
-//! is tracked here, not budgeted. Pure-ASCII rows stay on the lazy DFA.
+//! The non-ASCII cases (rows with a CJK and box-drawing tail, patterns with `\b`) have no
+//! budget; they cost about 2.5 times an ASCII row at the same rule count (about 1.2 us), part
+//! of it building the row text and byte-to-column table. A Unicode `\b` makes
+//! `regex-automata`'s lazy DFA quit on the first non-ASCII byte and rerun on the PikeVM (0.4.18,
+//! `meta/strategy.rs`), which cost 74 us per row with 7 rules and 540 us with 100. Non-ASCII
+//! rows now find candidate rules with a copy of the pattern set whose Unicode word boundaries
+//! are dropped, and each candidate rule's exact search starts where its relaxed regex first
+//! matches, so most rows never leave the lazy DFA. Pure-ASCII rows use the exact set as before.
 //!
 //! Earlier ratio-based notes. The comparison `grid_plus_highlight` vs `grid_only` at 100 active
 //! rules (the 7 bundled network gear rules plus 93 generated ones) highlights each row once,
@@ -61,8 +63,8 @@ const LINES: usize = 8_000;
 const RULES: usize = 100;
 /// Lines per absolute-budget run.
 const BUDGET_LINES: usize = 200_000;
-/// Lines per non-ASCII run; the Unicode path costs 10 to 500 us per row, so a full 200 000
-/// lines would take minutes per sample. Scale by 10 to compare with the budgets.
+/// Lines per non-ASCII run, kept at 20 000 so runs compare with earlier baselines. Scale by 10
+/// to compare with the budgets.
 const NON_ASCII_LINES: usize = 20_000;
 /// Lines per built-in profile run.
 const BUILTIN_LINES: usize = 200_000;

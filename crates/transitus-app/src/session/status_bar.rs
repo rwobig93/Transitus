@@ -288,28 +288,18 @@ impl SessionStatus {
     }
 }
 
-/// What the user can do from the session: the actions its shortcuts and tab menu offer, of
-/// which [`BarAction::has_button`] says the bar draws a button.
+/// What the user can do from the session: the actions its shortcuts and tab menu offer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BarAction {
     Reconnect,
-    /// Shortcut and tab menu only; the bar has no button for it.
+    /// Shortcut and tab menu only.
     Disconnect,
     /// Open or close the SFTP panel of an SSH session (the app owns the panel, see
-    /// `session::sftp`). Shortcut, tab menu and the SFTP launcher tab only; the bar has no
-    /// button for it.
+    /// `session::sftp`). Shortcut, tab menu and the SFTP launcher tab only.
     Sftp,
     /// Open the popup with every warning, forward and the banner; the app owns it. It has no
     /// shortcut and [`offered_actions`] does not list it.
     Details,
-}
-
-impl BarAction {
-    /// Whether the bar draws a button for this action in its action list; Details has its own
-    /// button.
-    pub fn has_button(self) -> bool {
-        !matches!(self, Self::Disconnect | Self::Sftp | Self::Details)
-    }
 }
 
 /// Whether the SFTP launcher offers the SFTP panel, and which way.
@@ -336,8 +326,7 @@ impl SftpButton {
 
 /// The actions a session in `state` offers: the SFTP toggle when [`SftpButton`] shows one,
 /// then Reconnect for a disconnected session or Disconnect otherwise. The keyboard shortcuts
-/// and the tab menu apply only to what this lists; the bar draws just the ones with
-/// [`BarAction::has_button`].
+/// and the tab menu apply only to what this lists.
 pub fn offered_actions(state: &ConnectionState, sftp: SftpButton) -> Vec<BarAction> {
     let mut actions = Vec::new();
     if sftp != SftpButton::Hidden {
@@ -349,25 +338,6 @@ pub fn offered_actions(state: &ConnectionState, sftp: SftpButton) -> Vec<BarActi
         BarAction::Disconnect
     });
     actions
-}
-
-/// One of the bar's buttons: focusable, so Tab reaches it and Enter or Space press it.
-pub fn action_button<'a, M: Clone + 'a>(action: BarAction, message: M) -> Element<'a, M> {
-    let label = match action {
-        BarAction::Reconnect => strings::SESSION_RECONNECT,
-        BarAction::Disconnect | BarAction::Sftp | BarAction::Details => {
-            unreachable!("{action:?} has no bar button")
-        }
-    };
-    key_button(
-        text(label)
-            .size(style::TEXT_SM)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding([1, 8])
-    .on_press(message)
-    .style(ButtonKind::Primary.style())
-    .into()
 }
 
 /// One line of bar text that is cut off at the end of the space it is given instead of
@@ -543,13 +513,11 @@ impl SessionDetails {
 }
 
 /// The session's one line of the status bar: an optional leading control, the summary, a Details
-/// button when there is more to read, and the action buttons (the warnings are the pill). Every
-/// part is one line, so the height never depends on the session.
+/// button when there is more to read (the warnings are the pill). Every part is one line, so the height never depends on the session.
 pub struct SessionSegment<'a, M> {
     details: SessionDetails,
     lead: Option<Element<'a, M>>,
     on_details: Option<M>,
-    actions: Vec<Element<'a, M>>,
 }
 
 impl<'a, M: Clone + 'a> SessionSegment<'a, M> {
@@ -558,7 +526,6 @@ impl<'a, M: Clone + 'a> SessionSegment<'a, M> {
             details,
             lead: None,
             on_details: None,
-            actions: Vec::new(),
         }
     }
 
@@ -572,12 +539,6 @@ impl<'a, M: Clone + 'a> SessionSegment<'a, M> {
     /// and cannot be pressed without a message.
     pub fn on_details(mut self, message: M) -> Self {
         self.on_details = Some(message);
-        self
-    }
-
-    /// A button drawn after the Details button, never clipped.
-    pub fn action(mut self, action: Element<'a, M>) -> Self {
-        self.actions.push(action);
         self
     }
 
@@ -606,9 +567,6 @@ impl<'a, M: Clone + 'a> SessionSegment<'a, M> {
         if details.has_more() {
             line = line.push(details_button(self.on_details));
         }
-        for action in self.actions {
-            line = line.push(action);
-        }
         line.into()
     }
 }
@@ -631,35 +589,15 @@ fn details_button<'a, M: Clone + 'a>(message: Option<M>) -> Element<'a, M> {
     .into()
 }
 
-/// The segment for one session with the actions its state offers, for tests.
-#[cfg(test)]
+/// The segment for one session, for the application status bar.
 pub fn view<'a, M: Clone + 'a>(
     status: &'a SessionStatus,
     state: &'a ConnectionState,
     on_action: impl Fn(BarAction) -> M,
 ) -> Element<'a, M> {
-    view_offering(
-        status,
-        state,
-        offered_actions(state, SftpButton::Hidden),
-        on_action,
-    )
-}
-
-/// The segment for one session, for the application status bar, with a button for each of the
-/// `offered` actions that has one.
-pub fn view_offering<'a, M: Clone + 'a>(
-    status: &'a SessionStatus,
-    state: &'a ConnectionState,
-    offered: Vec<BarAction>,
-    on_action: impl Fn(BarAction) -> M,
-) -> Element<'a, M> {
-    let mut segment = SessionSegment::new(SessionDetails::of(status, state))
-        .on_details(on_action(BarAction::Details));
-    for action in offered.into_iter().filter(|a| a.has_button()) {
-        segment = segment.action(action_button(action, on_action(action)));
-    }
-    segment.view()
+    SessionSegment::new(SessionDetails::of(status, state))
+        .on_details(on_action(BarAction::Details))
+        .view()
 }
 
 /// Remote-supplied text made safe to show as plain text: control characters become spaces,
@@ -875,23 +813,11 @@ mod tests {
         assert_eq!(long.chars().count(), 11);
     }
 
+    /// Every state's actions are what `offered_actions` lists for the shortcuts and the tab menu,
+    /// and the bar draws no button for any of them; a disconnected bar only hints at Enter.
     #[test]
-    fn only_the_actions_with_a_button_are_drawn() {
-        assert!(BarAction::Reconnect.has_button());
-        assert!(!BarAction::Sftp.has_button());
-        assert!(!BarAction::Disconnect.has_button());
-        assert!(!BarAction::Details.has_button());
-    }
-
-    /// Every state's bar: Tab reaches each button and Enter or Space presses it, and the
-    /// buttons are the actions `offered_actions` lists that have a button (a connected session
-    /// still offers Disconnect and, with a launcher button, Sftp to the shortcut and the tab menu
-    /// but the bar draws none).
-    #[test]
-    fn the_bar_buttons_are_reached_and_pressed_from_the_keyboard() {
-        use iced::keyboard::key::Named;
-
-        use crate::panels::focus_probe::Probe;
+    fn the_bar_offers_actions_to_the_shortcuts_but_draws_no_button() {
+        use crate::credential_origin::probe::texts;
 
         let status = SessionStatus::new(Protocol::Ssh, "alice@h:22");
         let cases = [
@@ -929,23 +855,18 @@ mod tests {
                 expected,
                 "{state:?} {sftp:?}"
             );
-            let drawn: Vec<BarAction> = expected
-                .iter()
-                .copied()
-                .filter(|action| action.has_button())
-                .collect();
-            for key in [Named::Enter, Named::Space] {
-                let mut probe = Probe::new(view(&status, &state, |action| action));
-                let pressed: Vec<Vec<BarAction>> = probe.activate_each(key);
-                let pressed: Vec<BarAction> = pressed
-                    .into_iter()
-                    .map(|messages| {
-                        assert_eq!(messages.len(), 1, "one press, one action");
-                        messages[0]
-                    })
-                    .collect();
-                assert_eq!(pressed, drawn, "{state:?} {sftp:?} {key:?}");
-            }
+            let shown = texts(view(&status, &state, |action| action));
+            assert!(
+                !shown.iter().any(|text| text == "Reconnect"),
+                "{state:?} {shown:?}"
+            );
+            assert_eq!(
+                shown
+                    .iter()
+                    .any(|text| text.contains(strings::SESSION_ENTER_RECONNECT)),
+                state.is_disconnected(),
+                "{state:?} {shown:?}"
+            );
         }
     }
 

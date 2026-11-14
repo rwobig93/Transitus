@@ -2119,10 +2119,9 @@ impl Sessions {
     ) -> Option<Element<'_, Message>> {
         let tab = windows.workspace(window)?.active_tab()?.id();
         let entry = self.entries.get(&tab)?;
-        Some(status_bar::view_offering(
+        Some(status_bar::view(
             &entry.status,
             entry.connection.state(),
-            self.offered_actions(tab, false),
             move |action| Message::Bar(tab, action),
         ))
     }

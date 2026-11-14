@@ -3905,7 +3905,6 @@ pub fn ssh_legacy_banner(listed: usize) -> String {
 
 // Sessions: status bar
 pub const STATUS_SEPARATOR: &str = "  |  ";
-pub const SESSION_RECONNECT: &str = "Reconnect";
 pub const SESSION_ENTER_RECONNECT: &str = "Press Enter to reconnect";
 pub const SESSION_NOT_AVAILABLE: &str = "Connecting is not available in this window";
 pub const SESSION_NO_RUNTIME: &str = "Connecting is not available: no async runtime";

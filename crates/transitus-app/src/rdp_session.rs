@@ -124,8 +124,7 @@ use crate::session::spec::{
     session_chain,
 };
 use crate::session::status_bar::{
-    BarAction, SessionDetails, SessionSegment, SftpButton, action_button, clean_remote_text,
-    offered_actions,
+    BarAction, SessionDetails, SessionSegment, SftpButton, clean_remote_text, offered_actions,
 };
 use crate::session_lock::VaultSlot;
 use crate::strings;
@@ -2764,21 +2763,14 @@ fn entry_details(entry: &Entry) -> SessionDetails {
 }
 
 /// The one-line segment led by the keyboard cue (`keyboard`: whether the display holds the
-/// keyboard, when it is shown), with the action button; the warnings are the status bar pill and
+/// keyboard, when it is shown); the warnings are the status bar pill and
 /// the reason is in the tab body.
 fn segment_view(tab: TabId, entry: &Entry, keyboard: Option<bool>) -> Element<'_, Message> {
-    let state = entry.connection.state();
     let details = entry_details(entry);
     let mut segment =
         SessionSegment::new(details).on_details(Message::Bar(tab, BarAction::Details));
     if let Some(captured) = keyboard {
         segment = segment.lead(remote_display::cue::view(captured));
-    }
-    for action in offered_actions(state, SftpButton::Hidden)
-        .into_iter()
-        .filter(|a| a.has_button())
-    {
-        segment = segment.action(action_button(action, Message::Bar(tab, action)));
     }
     segment.view()
 }

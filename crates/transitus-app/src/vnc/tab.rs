@@ -1227,13 +1227,6 @@ impl VncTab {
     }
 
     fn bar(&self, keyboard: Option<bool>) -> Element<'_, TabMessage> {
-        let closed = matches!(self.state, TabState::Closed { .. } | TabState::Idle);
-        let action = closed.then(|| -> Element<'_, TabMessage> {
-            ButtonKind::Primary
-                .compact(strings::SESSION_RECONNECT)
-                .on_press(self.message(Action::Reconnect))
-                .into()
-        });
         let mode = if self.view_only {
             strings::VNC_INTERACTIVE
         } else {
@@ -1257,7 +1250,7 @@ impl VncTab {
                     .on_press(self.message(Action::Monitors(request))),
             );
         }
-        let summary = summary.push(forget).push(toggle).extend(action);
+        let summary = summary.push(forget).push(toggle);
         let mut lines = column![summary].spacing(2);
         if let Some(note) = &self.identity_note {
             lines = lines.push(ClippedLine::new(note.as_str(), 13).view());
@@ -2334,16 +2327,22 @@ mod tests {
         pressed
     }
 
-    /// The bar's buttons take focus and answer Enter, so a keyboard-only user can
-    /// reconnect without the chord, switch view only and split the screens; a connected tab has
-    /// no Disconnect button (the tab menu and Ctrl+Shift+D close it).
+    /// The bar's buttons take focus and answer Enter, so a keyboard-only user can switch view
+    /// only and split the screens; neither a closed nor a connected tab has a Reconnect or
+    /// Disconnect button (the tab menu and the chords reconnect and close it).
     #[test]
     fn every_bar_button_is_reached_by_tab_and_pressed_by_enter() {
         let (mut tab, _hub) = tab();
         assert_eq!(
             press_every_bar_button(&tab, None),
-            ["ForgetIdentity", "ViewOnly(true)", "Reconnect"],
-            "a closed tab offers Reconnect"
+            ["ForgetIdentity", "ViewOnly(true)"],
+            "a closed tab has no Reconnect button"
+        );
+        assert!(
+            !crate::credential_origin::probe::texts(tab.bar(None))
+                .iter()
+                .any(|text| text.contains("Reconnect")),
+            "a closed tab's bar has no Reconnect"
         );
 
         connected(&mut tab, NegotiatedSecurity::VncAuth);

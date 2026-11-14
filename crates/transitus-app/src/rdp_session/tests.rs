@@ -1416,10 +1416,10 @@ fn the_status_bar_shows_whether_the_display_holds_the_keyboard_while_connected()
     assert!(rdp.segment(&windows, main).is_some());
 }
 
-/// The segment draws no Disconnect button while connected (the tab menu and the chord end the
-/// connection) and Reconnect once the session has ended.
+/// The segment draws no Disconnect and no Reconnect button, before or after the session ended;
+/// the chord and the tab menu keep offering both.
 #[test]
-fn the_rdp_segment_has_no_disconnect_button_and_reconnect_once_it_ended() {
+fn the_rdp_segment_has_no_disconnect_or_reconnect_button() {
     use crate::credential_origin::probe::texts;
 
     let mut rdp = RdpSessions::default();
@@ -1448,16 +1448,15 @@ fn the_rdp_segment_has_no_disconnect_button_and_reconnect_once_it_ended() {
         !shown.contains(&strings::TAB_MENU_DISCONNECT.to_owned()),
         "{shown:?}"
     );
-    assert!(
-        !shown.contains(&strings::SESSION_RECONNECT.to_owned()),
-        "{shown:?}"
-    );
+    assert!(!shown.contains(&"Reconnect".to_owned()), "{shown:?}");
 
     state(&mut rdp, &mut windows, TransportState::Closed);
     let shown = texts(rdp.segment(&windows, main).expect("segment"));
+    assert!(!shown.contains(&"Reconnect".to_owned()), "{shown:?}");
     assert!(
-        shown.contains(&strings::SESSION_RECONNECT.to_owned()),
-        "{shown:?}"
+        rdp.offered_actions(tab)
+            .contains(&crate::session::status_bar::BarAction::Reconnect),
+        "the chord and the tab menu still reconnect"
     );
 }
 

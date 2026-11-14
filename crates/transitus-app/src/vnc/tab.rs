@@ -1758,7 +1758,11 @@ mod tests {
         let _ = tab.on_session_event(&mut display, 0, closed_with("connection refused"));
 
         let reports = failures::reports(tab.view(&display));
-        assert_eq!(reports[0].short, "connection refused");
+        assert_eq!(
+            reports[0].short,
+            strings::failure_generic(FailureReason::ConnectFailed)
+        );
+        assert_eq!(reports[0].detail, "connection refused");
     }
 
     #[test]
@@ -1792,8 +1796,8 @@ mod tests {
             reports[0].short
         );
         assert_eq!(
-            reports[0].note.as_deref(),
-            Some("rfb transport I/O error: timed out after 20 s")
+            reports[0].detail,
+            "rfb transport I/O error: timed out after 20 s"
         );
     }
 
@@ -1851,7 +1855,11 @@ mod tests {
 
         let reports = failures::reports(tab.view(&display));
         assert_eq!(reports[0].reason, FailureReason::ConnectionLost);
-        assert_eq!(reports[0].short, "connection reset");
+        assert_eq!(
+            reports[0].short,
+            strings::failure_generic(FailureReason::ConnectionLost)
+        );
+        assert_eq!(reports[0].detail, "connection reset");
     }
 
     #[test]

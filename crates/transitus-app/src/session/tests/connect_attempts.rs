@@ -19,6 +19,7 @@ use crate::panels::session_tree::QuickProtocol;
 use crate::session::failure_cause::FailureCause;
 use crate::session::prompt::PromptHub;
 use crate::session::test_support::{ClosedPort, bounded};
+use crate::strings;
 use crate::widgets::failure_panel::FailureReason;
 use crate::workspace::SessionOverlay;
 
@@ -93,11 +94,6 @@ async fn a_closed_telnet_port_takes_every_attempt_against_its_limit_and_says_so(
         "the refused sentence names the endpoint: {}",
         report.short
     );
-    assert_eq!(
-        report.note.as_deref(),
-        Some(detail.as_str()),
-        "the raw error"
-    );
     assert_eq!(report.detail, detail);
     assert!(
         !summary.hit_limit() && !report.short.contains(" each"),
@@ -145,7 +141,10 @@ async fn a_refused_ssh_password_is_not_tried_again() {
     };
     assert_eq!(report.reason, FailureReason::SignInFailed);
     assert_eq!(report.short, FailureCause::SignInFailed.sentence());
-    assert!(report.note.is_some(), "the error as it came: {report:?}");
+    assert!(
+        !report.detail.is_empty(),
+        "the error as it came: {report:?}"
+    );
     close_tab(&mut h, tab);
 }
 
@@ -169,8 +168,10 @@ async fn cancelling_while_connecting_ends_the_attempt_for_good() {
         panic!("the failure panel");
     };
     assert_eq!(report.reason, FailureReason::Cancelled);
-    assert_eq!(report.short, DisconnectReason::Cancelled.text());
-    assert_eq!(report.note, None, "no raw detail");
+    assert_eq!(
+        report.short,
+        strings::failure_generic(FailureReason::Cancelled)
+    );
 
     // No later attempt revives it.
     bounded(async {

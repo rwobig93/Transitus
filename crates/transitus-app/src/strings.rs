@@ -7975,7 +7975,7 @@ pub const CONNECT_CANCEL: &str = "Cancel";
 pub const CONNECT_CANCELLED: &str = "Connection cancelled";
 pub const CONNECT_WAITING_FOR_YOU: &str = "Waiting for your answer";
 pub const FAILURE_RETRY: &str = "Retry";
-pub const FAILURE_SHOW_DETAIL: &str = "Show detail";
+pub const FAILURE_DETAILS: &str = "Details";
 
 /// `0.8s / 30s`: the connect time in tenths (cut, never rounded up to the timeout) against the
 /// timeout, or the connect time alone.
@@ -8060,15 +8060,16 @@ pub fn keepalive_limit_reached(missed: u32) -> String {
 }
 
 /// The panel line of a connect that gave up after several attempts: `Could not connect after 3
-/// attempts (10s each, 34s in total): <the last attempt's error>`.
+/// attempts (10s each, 34s in total)`, then `: <cause sentence>` when the cause is known.
 pub fn connect_failed_after(
     summary: &transitus_proto::attempts::AttemptSummary,
-    error: &str,
+    cause: Option<&str>,
 ) -> String {
-    format!(
-        "Could not connect {}: {error}",
-        connect_attempts_made(summary)
-    )
+    let made = connect_attempts_made(summary);
+    match cause {
+        Some(cause) => format!("Could not connect {made}: {cause}"),
+        None => format!("Could not connect {made}"),
+    }
 }
 
 /// [`connect_failed_after`] inside a sentence: `could not connect after 3 attempts (...): ...`.
@@ -8096,6 +8097,29 @@ pub fn failure_heading(reason: crate::widgets::failure_panel::FailureReason) -> 
         FailureReason::Closed => RDP_TAB_DISCONNECTED,
         FailureReason::Cancelled => CONNECT_CANCELLED,
     }
+}
+
+/// The sentence a failure panel shows when nothing more specific is known of why a session is
+/// down; the error itself is only in the detail.
+pub fn failure_generic(reason: crate::widgets::failure_panel::FailureReason) -> String {
+    use crate::widgets::failure_panel::FailureReason;
+    match reason {
+        FailureReason::TimedOut => "The server did not answer in time",
+        FailureReason::ConnectFailed => "The connection could not be made",
+        FailureReason::SignInFailed => {
+            "The server refused the sign-in. Check the user name and the credentials"
+        }
+        FailureReason::Untrusted => {
+            "The server's identity could not be confirmed. Check that this is the right server"
+        }
+        FailureReason::ConnectionLost => "The connection to the server was lost",
+        FailureReason::Protocol => "The server and this app could not agree on how to talk",
+        FailureReason::KeepaliveFailed => "The server stopped answering, so the connection ended",
+        FailureReason::NotStarted => "The session could not be started",
+        FailureReason::Closed => "The session has ended",
+        FailureReason::Cancelled => "You cancelled the connection before it finished",
+    }
+    .to_owned()
 }
 
 /// Longest reason a server gave for ending a session, in characters.
@@ -8196,14 +8220,9 @@ pub fn failure_cause(cause: &crate::session::failure_cause::FailureCause) -> Str
     }
 }
 
-/// The quiet line under a plain-words failure sentence: the error as it came.
-pub fn failure_details(raw: &str) -> String {
-    format!("Details: {raw}")
-}
-
 /// A plain-words failure sentence with the error as it came after it, on one line.
 pub fn failure_explained(sentence: &str, raw: &str) -> String {
-    format!("{sentence} ({})", failure_details(raw))
+    format!("{sentence} (Details: {raw})")
 }
 
 // Failures a setting is behind: the sentence names the layer that refused, and a user setting

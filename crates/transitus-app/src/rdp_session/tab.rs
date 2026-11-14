@@ -1,6 +1,6 @@
 //! The body of an RDP tab ([`RdpTab`], the [`Chrome`] of its remote display): the desktop once
 //! the session drew it, the connecting view (with the connect clock) before that, and, when the
-//! session is not connected, the failure panel with Retry, Edit credentials and `Show detail`
+//! session is not connected, the failure panel with Retry, Edit credentials and `Details`
 //! (the connecting view with Cancel while it reconnects), instead of a black display.
 //!
 //! The display stays in the widget tree until the session started, because its first size
@@ -167,13 +167,13 @@ impl Snapshot {
             (reason, &self.io_sentence)
         {
             let line = match attempts {
-                Some(attempts) => strings::connect_failed_after(attempts, sentence),
+                Some(attempts) => strings::connect_failed_after(attempts, Some(sentence)),
                 None => sentence.clone(),
             };
-            return Some(report.explained(&line));
+            return Some(report.with_line(&line));
         }
-        // A connect that gave up after several attempts leads with what it tried, which
-        // already carries the last error.
+        // A connect that gave up after several attempts leads with what it tried; the last
+        // error is in the detail.
         let retried = matches!(
             reason,
             DisconnectReason::ConnectFailed {
@@ -620,7 +620,7 @@ mod tests {
         };
         assert_eq!(
             by_user.failure().expect("a failure").short,
-            DisconnectReason::ClosedByUser.text(),
+            strings::failure_generic(crate::widgets::failure_panel::FailureReason::Closed),
             "not the reason of an earlier drop"
         );
     }

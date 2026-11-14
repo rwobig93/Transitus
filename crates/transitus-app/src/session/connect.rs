@@ -191,7 +191,7 @@ impl From<&DisconnectReason> for FailureReport {
                 };
                 if let Some(attempts) = attempts {
                     let detail = detail.clone().unwrap_or_else(|| reason.text());
-                    let line = strings::connect_failed_after(attempts, &detail);
+                    let line = strings::connect_failed_after(attempts, None);
                     return FailureReport::new(kind, detail).with_line(&line);
                 }
                 (kind, detail.as_deref())
@@ -515,8 +515,7 @@ impl SessionConnection {
     }
 
     /// What the failure panel of a disconnected session reports: the reason's own report, with
-    /// the cause in plain words (the error itself becomes the panel's `Details` line and stays
-    /// whole in the detail). `None` while the session is not disconnected.
+    /// the cause in plain words (the error itself stays whole in the detail). `None` while the session is not disconnected.
     pub fn failure(&self) -> Option<FailureReport> {
         let ConnectionState::Disconnected(reason) = &self.state else {
             return None;
@@ -531,19 +530,14 @@ impl SessionConnection {
             DisconnectReason::ConnectFailed {
                 attempts: Some(attempts),
                 ..
-            } => strings::connect_failed_after(attempts, &sentence),
+            } => strings::connect_failed_after(attempts, Some(&sentence)),
             _ => sentence,
         };
         let report = match cause {
             FailureCause::BlockedBy(restriction) => report.with_restriction(restriction),
             _ => report,
         };
-        // A report without an error of its own holds the reason's words, not worth a `Details`.
-        Some(if report.detail == reason.text() {
-            report.with_line(&line)
-        } else {
-            report.explained(&line)
-        })
+        Some(report.with_line(&line))
     }
 
     /// The plain-words sentence for the kind of I/O error the latest connect error carries,
@@ -736,7 +730,6 @@ mod tests {
         assert_eq!(report.reason, FailureReason::ConnectionLost);
         assert_eq!(report.short, FailureCause::PeerClosed.sentence());
         assert!(report.short.starts_with("The server closed the connection"));
-        assert_eq!(report.note.as_deref(), Some("connection lost: early eof"));
         assert_eq!(report.detail, "connection lost: early eof");
     }
 
@@ -767,7 +760,6 @@ mod tests {
         for (end, cause) in cases {
             let report = lost_with(&end);
             assert_eq!(report.short, cause.sentence(), "{end:?}");
-            assert_eq!(report.note.as_deref(), Some(end.describe().as_str()));
             assert_eq!(report.detail, end.describe());
         }
         assert!(
@@ -781,14 +773,13 @@ mod tests {
     }
 
     #[test]
-    fn a_session_lost_without_a_known_cause_says_so_and_has_no_details() {
+    fn a_session_lost_without_a_known_cause_says_so() {
         let mut c = SessionConnection::new();
         c.on_state(TransportState::Connected);
         c.on_state(TransportState::Failed(ErrorKind::Io));
 
         let report = c.failure().expect("disconnected");
         assert_eq!(report.short, FailureCause::Lost.sentence());
-        assert_eq!(report.note, None, "nothing but the reason's own words");
     }
 
     #[test]
@@ -821,7 +812,6 @@ mod tests {
         for (text, cause) in cases {
             let report = refused_with(ErrorKind::Connect, &text);
             assert_eq!(report.short, cause.sentence(), "{text}");
-            assert_eq!(report.note.as_deref(), Some(text.as_str()), "{text}");
             assert_eq!(report.detail, text);
         }
     }
@@ -846,7 +836,6 @@ mod tests {
             let report = refused_with(kind, text);
             assert_eq!(report.reason, reason);
             assert_eq!(report.short, cause.sentence());
-            assert_eq!(report.note.as_deref(), Some(text));
         }
     }
 
@@ -899,7 +888,6 @@ mod tests {
         assert_eq!(report.reason, FailureReason::ConnectFailed);
         assert_eq!(report.short, strings::restriction_sentence(&user));
         assert!(report.short.contains("the global setting Legacy host keys"));
-        assert_eq!(report.note, Some(format!("connect failed: {raw}")));
         assert_eq!(report.blocked_by, Some(user));
         assert_eq!(
             report.settings_row(),
@@ -931,16 +919,24 @@ mod tests {
     }
 
     #[test]
-    fn an_error_that_names_no_cause_is_shown_as_it_is() {
+    fn an_error_that_names_no_cause_gets_the_generic_sentence_and_keeps_the_error_in_the_detail() {
         let report = refused_with(ErrorKind::Connect, "something odd happened");
-        assert_eq!(report.short, "something odd happened");
-        assert_eq!(report.note, None);
+        assert_eq!(
+            report.short,
+            strings::failure_generic(FailureReason::ConnectFailed)
+        );
+        assert!(!report.short.contains("odd"));
+        assert!(report.detail.contains("something odd happened"));
 
         let mut c = SessionConnection::new();
         c.set_connect_error(Some("bad packet".into()));
         c.on_state(TransportState::Failed(ErrorKind::Protocol));
         let report = c.failure().expect("disconnected");
-        assert_eq!((report.short.as_str(), report.note), ("bad packet", None));
+        assert_eq!(
+            report.short,
+            strings::failure_generic(FailureReason::Protocol)
+        );
+        assert!(report.detail.contains("bad packet"));
     }
 
     #[test]
@@ -955,14 +951,16 @@ mod tests {
         assert_eq!(report.reason, FailureReason::TimedOut);
         assert_eq!(
             report.short,
-            strings::connect_failed_after(&summary(3, 34_200), &FailureCause::TimedOut.sentence())
+            strings::connect_failed_after(
+                &summary(3, 34_200),
+                Some(&FailureCause::TimedOut.sentence())
+            )
         );
         assert!(
             report
                 .short
                 .starts_with("Could not connect after 3 attempts")
         );
-        assert_eq!(report.note.as_deref(), Some(error));
         assert_eq!(report.detail, error);
     }
 
@@ -979,8 +977,6 @@ mod tests {
             "{:?}",
             report.short
         );
-        let note = report.note.expect("details");
-        assert!(!note.chars().any(char::is_control), "{note:?}");
         assert!(
             report.detail.contains(description),
             "the detail is as it came"
@@ -988,14 +984,29 @@ mod tests {
     }
 
     #[test]
-    fn the_details_line_is_cut_but_the_detail_is_whole() {
+    fn a_long_error_stays_whole_in_the_detail_and_off_the_panel() {
         let long = format!("connection lost: {}", "x".repeat(900));
         let report = lost_with(&failed_end(EndCause::Reset, &"x".repeat(900)));
 
         assert_eq!(report.detail, long);
-        let note = report.note.expect("details");
-        assert!(note.chars().count() < long.chars().count());
-        assert!(note.ends_with('\u{2026}'));
+        assert_eq!(report.short, FailureCause::Reset.sentence());
+    }
+
+    #[test]
+    fn a_connect_that_gave_up_without_a_known_cause_shows_only_the_attempts() {
+        let error = "obscure failure (os error 99999) [context @ file:12]";
+        let mut c = SessionConnection::new();
+        c.on_event(&TransportEvent::ConnectGaveUp(summary(3, 34_200)));
+        c.set_connect_error(Some(error.into()));
+        c.on_state(TransportState::Failed(ErrorKind::Connect));
+
+        let report = c.failure().expect("disconnected");
+        assert_eq!(
+            report.short,
+            strings::connect_failed_after(&summary(3, 34_200), None)
+        );
+        assert!(!report.short.contains("os error"), "{}", report.short);
+        assert!(report.detail.contains(error));
     }
 
     #[test]
@@ -1291,7 +1302,8 @@ mod tests {
         let timed_out =
             FailureReport::from(&DisconnectReason::connect_failed(Some(long.clone()), None));
         assert_eq!(timed_out.detail, long, "never truncated");
-        assert!(timed_out.short.chars().count() < long.chars().count());
+        assert_eq!(timed_out.short, strings::failure_generic(timed_out.reason));
+        assert!(!timed_out.short.contains(&long));
         assert_eq!(
             FailureReport::from(&DisconnectReason::connect_failed(None, None)).detail,
             DisconnectReason::connect_failed(None, None).text()
@@ -1434,7 +1446,7 @@ mod tests {
         assert_eq!(report.reason, FailureReason::TimedOut);
         assert_eq!(
             report.short,
-            format!("Could not connect after 3 attempts (10s each, 34s in total): {error}")
+            "Could not connect after 3 attempts (10s each, 34s in total)"
         );
         assert_eq!(report.detail, error, "the raw error, whole");
         assert!(reason.text().contains("after 3 attempts"));

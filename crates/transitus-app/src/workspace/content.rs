@@ -230,7 +230,7 @@ pub enum SessionOverlay {
         clock: Option<ConnectClock>,
         reconnecting: bool,
     },
-    /// The session failed: why, with Retry and `Show detail`.
+    /// The session failed: why, with Retry and `Details`.
     Failed(FailureReport),
 }
 

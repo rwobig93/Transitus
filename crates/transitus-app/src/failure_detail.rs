@@ -128,13 +128,11 @@ impl FailureDetail {
             strings::FAILURE_DETAIL_REASON,
             report.reason.heading()
         ));
-        if report.note.is_some() {
-            lines.push(format!(
-                "{}: {}",
-                strings::FAILURE_DETAIL_SUMMARY,
-                report.short
-            ));
-        }
+        lines.push(format!(
+            "{}: {}",
+            strings::FAILURE_DETAIL_SUMMARY,
+            report.short
+        ));
         lines.push(String::new());
         lines.push(format!("{}:", strings::FAILURE_DETAIL_ERROR));
         lines.push(report.detail.clone());
@@ -381,11 +379,38 @@ mod tests {
     }
 
     #[test]
-    fn an_explained_failure_shows_the_plain_words_and_the_whole_raw_error() {
+    fn the_detail_of_every_reason_holds_the_raw_chain_the_panel_leaves_out() {
+        let raw = "network error: connection refused (os error 10061) [context @ connect.rs:12]";
+        for reason in [
+            FailureReason::TimedOut,
+            FailureReason::ConnectFailed,
+            FailureReason::SignInFailed,
+            FailureReason::Untrusted,
+            FailureReason::ConnectionLost,
+            FailureReason::Protocol,
+            FailureReason::KeepaliveFailed,
+            FailureReason::NotStarted,
+            FailureReason::Closed,
+            FailureReason::Cancelled,
+        ] {
+            let report = FailureReport::new(reason, raw);
+            assert!(!report.short.contains("os error"), "{reason:?}");
+            let detail = detail_of(report);
+            let text = detail.text.text();
+            assert!(text.ends_with(raw), "{reason:?}: {text}");
+            assert!(
+                text.contains(&format!("Summary: {}", strings::failure_generic(reason))),
+                "{reason:?}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failure_shows_the_plain_words_and_the_whole_raw_error() {
         let raw = format!("connection lost: early eof {}", "x".repeat(400));
         let detail = detail_of(
             FailureReport::new(FailureReason::ConnectionLost, raw.clone())
-                .explained("The server closed the connection"),
+                .with_line("The server closed the connection"),
         );
 
         let text = detail.text.text();
@@ -399,7 +424,12 @@ mod tests {
         );
 
         let plain = detail_of(FailureReport::new(FailureReason::ConnectionLost, "gone"));
-        assert!(!plain.text.text().contains("Summary"));
+        let generic = strings::failure_generic(FailureReason::ConnectionLost);
+        assert!(
+            plain.text.text().contains(&format!("Summary: {generic}\n")),
+            "{}",
+            plain.text.text()
+        );
     }
 
     #[test]

@@ -684,8 +684,7 @@ impl Recipe {
 /// the `RfbError` as text, so the reason is read from the words each kind of error starts with;
 /// the whole text stays the detail. `was_connected`: the link had been up, so a transport error
 /// is a lost connection rather than a failed connect. `sentence` is the cause in plain words
-/// when the link reported the kind of I/O error behind the text; the panel then says it and keeps
-/// the text as its `Details` line.
+/// when the link reported the kind of I/O error behind the text; the panel then says it.
 pub fn failure_report(
     error: &str,
     was_connected: bool,
@@ -732,12 +731,10 @@ pub fn failure_report(
     });
     match (tried, sentence) {
         (Some(attempts), Some(sentence)) => {
-            report.explained(&strings::connect_failed_after(&attempts, sentence))
+            report.with_line(&strings::connect_failed_after(&attempts, Some(sentence)))
         }
-        (Some(attempts), None) => {
-            report.with_line(&strings::connect_failed_after(&attempts, error))
-        }
-        (None, Some(sentence)) => report.explained(sentence),
+        (Some(attempts), None) => report.with_line(&strings::connect_failed_after(&attempts, None)),
+        (None, Some(sentence)) => report.with_line(sentence),
         (None, None) => report,
     }
 }

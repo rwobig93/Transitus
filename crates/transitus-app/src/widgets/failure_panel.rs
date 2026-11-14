@@ -1,7 +1,7 @@
 //! The failure panel of a session tab ([`FailurePanel`]) and what it reports
-//! ([`FailureReport`]): why the session is down in a few words, the error cleaned to fit the
-//! panel, Retry and the tab's own actions, and `Show detail`, which hands the whole report (the
-//! untruncated error) to whoever shows it.
+//! ([`FailureReport`]): why the session is down in a few words, one plain
+//! sentence, Retry and the tab's own actions, and `Details`, which hands the whole report (the
+//! raw error) to whoever shows it.
 
 use iced::Element;
 use iced::widget::{column, row, text};
@@ -15,7 +15,7 @@ use crate::settings_screen::RowId;
 use crate::strings;
 use crate::style;
 
-/// The `Show detail` button.
+/// The `Details` button.
 pub const SHOW_DETAIL_ID: &str = "failure-show-detail";
 /// The Retry button of a terminal tab's panel.
 pub const RETRY_ID: &str = "failure-retry";
@@ -51,31 +51,27 @@ impl FailureReason {
     }
 }
 
-/// What went wrong with a session: the reason, the error as the panel shows it, and the whole
+/// What went wrong with a session: the reason, the sentence the panel shows, and the whole
 /// error for a detail view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FailureReport {
     pub reason: FailureReason,
-    /// One cleaned line, cut to fit the panel.
+    /// One plain sentence for the user, never the error's own text.
     pub short: String,
-    /// The whole error as it came, untruncated.
+    /// The whole error as it came, untruncated; only the detail view shows it.
     pub detail: String,
-    /// The error cleaned to one line for the quiet `Details` line under `short`; set when
-    /// `short` explains the error in plain words and does not show it.
-    pub note: Option<String>,
     /// The setting that refused the connection, when one did.
     pub blocked_by: Option<Restriction>,
 }
 
 impl FailureReport {
-    /// A report whose panel line is `detail` cleaned to one line.
+    /// A report whose panel sentence is the generic one of `reason`; `detail` is kept for the
+    /// detail view only.
     pub fn new(reason: FailureReason, detail: impl Into<String>) -> Self {
-        let detail = detail.into();
         Self {
             reason,
-            short: clean_remote_text(&detail, MAX_SHORT),
-            detail,
-            note: None,
+            short: strings::failure_generic(reason),
+            detail: detail.into(),
             blocked_by: None,
         }
     }
@@ -91,20 +87,13 @@ impl FailureReport {
         self.blocked_by.as_ref().and_then(RowId::lifting)
     }
 
-    /// The panel says `sentence` in plain words and keeps the error as its `Details` line.
-    pub fn explained(mut self, sentence: &str) -> Self {
-        self.short = clean_remote_text(sentence, MAX_SHORT);
-        self.note = Some(clean_remote_text(&self.detail, MAX_SHORT));
-        self
-    }
-
-    /// The panel shows `short` instead of the cleaned detail.
+    /// The panel shows `short` instead of the generic sentence.
     pub fn with_short(mut self, short: impl Into<String>) -> Self {
         self.short = short.into();
         self
     }
 
-    /// The panel shows `line`, cleaned and cut like the detail, instead of the detail.
+    /// The panel shows `line`, cleaned to one line and cut, instead of the generic sentence.
     pub fn with_line(mut self, line: &str) -> Self {
         self.short = clean_remote_text(line, MAX_SHORT);
         self
@@ -118,7 +107,7 @@ pub fn says_timed_out(error: &str) -> bool {
 }
 
 /// The centred panel of a session that is down: reason, error line, hint, then the actions
-/// (the first is the primary one) and `Show detail`.
+/// (the first is the primary one) and `Details`.
 pub struct FailurePanel<'a, M> {
     report: FailureReport,
     hint: Option<&'a str>,
@@ -127,7 +116,7 @@ pub struct FailurePanel<'a, M> {
 }
 
 impl<'a, M: Clone + 'a> FailurePanel<'a, M> {
-    /// `show_detail` is what the `Show detail` button sends.
+    /// `show_detail` is what the `Details` button sends.
     pub fn new(report: FailureReport, show_detail: M) -> Self {
         Self {
             report,
@@ -143,7 +132,7 @@ impl<'a, M: Clone + 'a> FailurePanel<'a, M> {
         self
     }
 
-    /// A button before `Show detail`, with widget id `id`.
+    /// A button before `Details`, with widget id `id`.
     pub fn action(mut self, label: &'static str, id: &'static str, message: M) -> Self {
         self.actions.push((label, id, message));
         self
@@ -164,13 +153,6 @@ impl<'a, M: Clone + 'a> FailurePanel<'a, M> {
         if !self.report.short.is_empty() {
             lines = lines.push(text(self.report.short.clone()).style(crate::theme::secondary_text));
         }
-        if let Some(note) = &self.report.note {
-            lines = lines.push(
-                text(strings::failure_details(note))
-                    .size(style::TEXT_SM)
-                    .style(crate::theme::secondary_text),
-            );
-        }
         if let Some(hint) = self.hint {
             lines = lines.push(text(hint).style(crate::theme::secondary_text));
         }
@@ -185,7 +167,7 @@ impl<'a, M: Clone + 'a> FailurePanel<'a, M> {
         }
         buttons = buttons.push(
             ButtonKind::Secondary
-                .button(strings::FAILURE_SHOW_DETAIL)
+                .button(strings::FAILURE_DETAILS)
                 .id(SHOW_DETAIL_ID)
                 .on_press(self.show_detail),
         );
@@ -215,62 +197,89 @@ mod tests {
     use crate::widgets::annotated::probe::collect;
     use crate::widgets::ui::Part;
 
-    #[test]
-    fn the_panel_line_is_cleaned_and_cut_but_the_detail_keeps_everything() {
-        let long = format!("could not connect:\n  {}", "x".repeat(MAX_SHORT * 2));
-        let report = FailureReport::new(FailureReason::ConnectFailed, long.clone());
-        assert_eq!(report.detail, long);
-        assert!(!report.short.contains('\n'));
-        assert!(report.short.chars().count() <= MAX_SHORT + 1);
-        assert!(report.short.ends_with('\u{2026}'));
+    const ALL_REASONS: [FailureReason; 10] = [
+        FailureReason::TimedOut,
+        FailureReason::ConnectFailed,
+        FailureReason::SignInFailed,
+        FailureReason::Untrusted,
+        FailureReason::ConnectionLost,
+        FailureReason::Protocol,
+        FailureReason::KeepaliveFailed,
+        FailureReason::NotStarted,
+        FailureReason::Closed,
+        FailureReason::Cancelled,
+    ];
 
-        let shorter = report.with_short("Last reason: refused");
+    const RAW_CHAIN: &str = "network error: connection refused (os error 10061) [context @ \
+                             crates/transitus-ssh/src/connect.rs:12]";
+
+    #[test]
+    fn every_reason_has_a_generic_sentence() {
+        for reason in ALL_REASONS {
+            let sentence = strings::failure_generic(reason);
+            assert!(!sentence.is_empty(), "{reason:?}");
+            assert!(sentence.chars().count() < 160, "{reason:?}: {sentence}");
+        }
+    }
+
+    #[test]
+    fn a_new_report_keeps_the_raw_error_in_the_detail_and_off_the_panel() {
+        let long = format!("could not connect:\n  {}", "x".repeat(MAX_SHORT * 2));
+        for reason in ALL_REASONS {
+            let report = FailureReport::new(reason, long.clone());
+            assert_eq!(report.detail, long);
+            assert_eq!(report.short, strings::failure_generic(reason), "{reason:?}");
+        }
+
+        let shorter = FailureReport::new(FailureReason::ConnectFailed, long.clone())
+            .with_short("Last reason: refused");
         assert_eq!(shorter.short, "Last reason: refused");
         assert_eq!(shorter.detail, long);
+
+        let cleaned = FailureReport::new(FailureReason::ConnectFailed, long)
+            .with_line(&format!("line one\n  {}", "y".repeat(MAX_SHORT * 2)));
+        assert!(!cleaned.short.contains('\n'));
+        assert!(cleaned.short.chars().count() <= MAX_SHORT + 1);
     }
 
     #[test]
-    fn an_explained_report_keeps_the_error_cleaned_for_the_panel_and_whole_in_the_detail() {
-        let raw = format!("connection lost:\n early eof {}", "x".repeat(MAX_SHORT * 2));
-        let report = FailureReport::new(FailureReason::ConnectionLost, raw.clone())
-            .explained("The server closed the connection");
-
-        assert_eq!(report.short, "The server closed the connection");
-        assert_eq!(report.detail, raw);
-        let note = report.note.expect("a details line");
-        assert!(note.starts_with("connection lost: early eof"));
-        assert!(!note.contains('\n'));
-        assert!(note.chars().count() <= MAX_SHORT + 1);
-        assert_eq!(FailureReport::new(FailureReason::Closed, "gone").note, None);
+    fn the_panel_of_every_reason_shows_one_short_sentence_and_no_raw_error() {
+        for reason in ALL_REASONS {
+            let shown = crate::credential_origin::probe::texts(
+                FailurePanel::new(FailureReport::new(reason, RAW_CHAIN), Pressed::Retry).view(),
+            );
+            assert!(
+                shown.contains(&strings::failure_generic(reason)),
+                "{reason:?}: {shown:?}"
+            );
+            for line in &shown {
+                assert!(!line.contains("os error"), "{reason:?}: {line}");
+                assert!(!line.contains('['), "{reason:?}: {line}");
+                assert!(!line.starts_with("Details:"), "{reason:?}: {line}");
+                assert!(line.chars().count() < 160, "{reason:?}: {line}");
+            }
+            assert!(shown.contains(&"Details".to_owned()), "{shown:?}");
+        }
     }
 
     #[test]
-    fn the_panel_shows_the_sentence_then_a_details_line_only_for_an_explained_report() {
-        let texts = |report: FailureReport| {
-            crate::credential_origin::probe::texts(FailurePanel::new(report, Pressed::Retry).view())
-        };
-        let plain = texts(FailureReport::new(
-            FailureReason::ConnectionLost,
-            "connection lost: early eof",
-        ));
-        assert!(
-            plain.contains(&"connection lost: early eof".to_owned()),
-            "{plain:?}"
+    fn a_sentence_given_to_the_report_replaces_the_generic_one_on_the_panel() {
+        let shown = crate::credential_origin::probe::texts(
+            FailurePanel::new(
+                FailureReport::new(FailureReason::ConnectionLost, "connection lost: early eof")
+                    .with_line("The server closed the connection"),
+                Pressed::Retry,
+            )
+            .view(),
         );
         assert!(
-            !plain.iter().any(|line| line.starts_with("Details:")),
-            "{plain:?}"
+            shown.contains(&"The server closed the connection".to_owned()),
+            "{shown:?}"
         );
-
-        let explained = texts(
-            FailureReport::new(FailureReason::ConnectionLost, "connection lost: early eof")
-                .explained("The server closed the connection"),
+        assert!(
+            !shown.contains(&"connection lost: early eof".to_owned()),
+            "{shown:?}"
         );
-        let at = |line: &str| explained.iter().position(|shown| shown == line);
-        let sentence = at("The server closed the connection").expect("the sentence");
-        let details = at("Details: connection lost: early eof").expect("the details line");
-        assert!(sentence < details, "{explained:?}");
-        assert_eq!(at("connection lost: early eof"), None, "not repeated bare");
     }
 
     #[test]
@@ -327,8 +336,8 @@ mod tests {
 
         let buttons: Vec<String> = crate::credential_origin::probe::texts(panel)
             .into_iter()
-            .filter(|shown| ["Open settings", "Retry", "Show detail"].contains(&shown.as_str()))
+            .filter(|shown| ["Open settings", "Retry", "Details"].contains(&shown.as_str()))
             .collect();
-        assert_eq!(buttons, ["Open settings", "Retry", "Show detail"]);
+        assert_eq!(buttons, ["Open settings", "Retry", "Details"]);
     }
 }

@@ -402,7 +402,7 @@ pub enum Message {
     TabAction(TabId, TabAction),
     /// A message of a file-manager tab, routed to the tab with that id.
     Files(TabMessage),
-    /// `Show detail` on a tab's failure panel (see [`Event::FailureDetail`]).
+    /// `Details` on a tab's failure panel (see [`Event::FailureDetail`]).
     FailureDetail(TabId, FailureReport),
     /// `Open settings` on a tab's failure panel (see [`Event::OpenSettings`]).
     OpenSettings(RowId),
@@ -2350,7 +2350,7 @@ mod tests {
         );
 
         let report = FailureReport::new(FailureReason::ConnectFailed, "refused")
-            .explained("The server refused the connection");
+            .with_short("The server refused the connection");
         workspace.set_tab_overlays(|_| Some(SessionOverlay::Failed(report.clone())));
         assert!(connecting::connecting(view(&workspace)).is_empty());
         assert_eq!(
@@ -2358,9 +2358,11 @@ mod tests {
             std::slice::from_ref(&report)
         );
         let shown = crate::credential_origin::probe::texts(view(&workspace));
-        for line in ["The server refused the connection", "Details: refused"] {
-            assert!(shown.contains(&line.to_owned()), "{line}: {shown:?}");
-        }
+        assert!(
+            shown.contains(&"The server refused the connection".to_owned()),
+            "{shown:?}"
+        );
+        assert!(!shown.contains(&"refused".to_owned()), "{shown:?}");
 
         let mut pressed = Vec::new();
         {

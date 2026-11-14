@@ -6246,9 +6246,17 @@ mod tests {
         assert!(model.sections().contains(&SettingsSection::Panels));
         assert!(!titles.contains(&"Panels and sending"));
         assert!(!titles.contains(&"Panel opening"));
-        assert_eq!(titles.iter().filter(|t| **t == "Panels").count(), 1);
+        assert_eq!(
+            titles
+                .iter()
+                .filter(|t| **t == strings::SECTION_PANELS)
+                .count(),
+            1
+        );
         let first = model.card(SettingsSection::Panels, &themes).expect("card");
         assert_eq!(first.title(), strings::SECTION_PANELS);
+        assert_eq!(strings::SECTION_PANELS, "Panels & tabs");
+        assert_eq!(strings::KEYMAP_GROUP_PANELS, "Panels");
         let more = model.more_cards(SettingsSection::Panels);
         assert_eq!(
             more.iter().map(SectionCard::title).collect::<Vec<_>>(),

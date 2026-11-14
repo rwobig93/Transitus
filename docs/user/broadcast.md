@@ -55,7 +55,7 @@ A tab that a running script holds is left out and counted in the notice, for exa
 | Line (default) | Each line of the text followed by a line ending, as if typed and Enter pressed, so three lines in the box run three commands (an empty line in the middle is sent as an empty command, a newline at the very end adds nothing). The ending is **CR** by default, which is what the Enter key sends; pick **LF** or **CR+LF** for devices that need them |
 | Send raw (raw mode) | The text as typed, with no ending, so it reaches the program as key input without completing a line. `{key:NAME}` tokens send control and function keys |
 
-The line ending choice is remembered between runs. **Send line ending** under **Send to sessions** on the **Panels** page in [Settings](settings.md#settings-window) sets the same choice
+The line ending choice is remembered between runs. **Send line ending** under **Send to sessions** on the **Panels & tabs** page in [Settings](settings.md#settings-window) sets the same choice
 
 ### Keys in raw mode
 
@@ -91,7 +91,7 @@ A group whose sessions are all closed still appears in the list and can be chang
 
 ## Confirmation for large sends
 
-By default a send to two or more sessions asks first: `Send to N sessions?` with **Send** and **Cancel**; a send to one session never asks. Change the threshold N with **Confirm send above** under **Send to sessions** on the **Panels** page in [Settings](settings.md#settings-window), a whole number from 0 to 1000: a send to more than N sessions asks first and 0 never asks. It is stored as `confirm_threshold` in `command-panel.toml` in the config folder
+By default a send to two or more sessions asks first: `Send to N sessions?` with **Send** and **Cancel**; a send to one session never asks. Change the threshold N with **Confirm send above** under **Send to sessions** on the **Panels & tabs** page in [Settings](settings.md#settings-window), a whole number from 0 to 1000: a send to more than N sessions asks first and 0 never asks. It is stored as `confirm_threshold` in `command-panel.toml` in the config folder
 
 ## History
 

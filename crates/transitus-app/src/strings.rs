@@ -6640,7 +6640,7 @@ pub const CONNECT_CONFIRM_NEVER: &str = "Never asks";
 pub const NOTE_CONNECT_CONFIRM_INVALID: &str = "Enter a whole number of sessions from 0 to 1000";
 
 // Settings screen: panels
-pub const SECTION_PANELS: &str = "Panels";
+pub const SECTION_PANELS: &str = "Panels & tabs";
 pub const LABEL_SESSION_LIST_OPEN_ON: &str = "Session list opens on";
 pub const DESC_SESSION_LIST_OPEN_ON: &str = "Hover opens the session list when the pointer reaches its tab on the left edge; Click waits for a click on the tab. It applies while the list is not pinned. F6 opens it either way";
 pub const LABEL_DRAWER_OPEN_ON: &str = "Extensibility opens on";

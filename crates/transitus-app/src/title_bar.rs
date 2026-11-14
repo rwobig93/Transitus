@@ -60,6 +60,8 @@ const BUTTON_WIDTH: f32 = 40.0;
 const CONTROLS_WIDTH: f32 = 3.0 * BUTTON_WIDTH;
 const ICON_SIZE: f32 = 16.0;
 const GLYPH_SIZE: f32 = 14.0;
+/// The height of a toolbar icon button, which the caption buttons share.
+const CAPTION_HEIGHT: f32 = 28.0;
 
 /// The height of the bar [`TitleBar::frame`] gets on a window with `role`: the toolbar strip of
 /// the main window, a slim bar on the others.
@@ -71,19 +73,26 @@ pub fn bar_height(role: WindowRole) -> f32 {
     }
 }
 
+/// The height of a caption button in a bar `bar_height` high: the toolbar button height, less
+/// where the top resize zone would cover the button of a restored window.
+fn caption_height(bar_height: f32) -> f32 {
+    CAPTION_HEIGHT.min(bar_height - 2.0 * (EDGE - style::BORDER))
+}
+
 /// Where [`TitleBar::frame`] draws the maximize button on a window with `role`, for the Snap
 /// Layouts hit test (`snap_layouts`). While restored, the top resize zone stays above it.
 pub fn maximize_button(role: WindowRole) -> MaximizeButton {
     let height = bar_height(role);
-    let at = |border: f32, top: f32| Inset {
+    let gap = (height - caption_height(height)) / 2.0;
+    let at = |border: f32| Inset {
         right: border + BUTTON_WIDTH,
         width: BUTTON_WIDTH,
-        top,
-        bottom: border + height,
+        top: border + gap,
+        bottom: border + height - gap,
     };
     MaximizeButton {
-        restored: at(style::BORDER, EDGE),
-        maximized: at(0.0, 0.0),
+        restored: at(style::BORDER),
+        maximized: at(0.0),
     }
 }
 
@@ -255,7 +264,7 @@ impl TitleBar {
             space::horizontal().into()
         };
         let chrome = column![
-            row![drag, self.controls(&wrap)]
+            row![drag, self.controls(bar_height, &wrap)]
                 .height(bar_height)
                 .align_y(Alignment::Center),
             space::vertical(),
@@ -277,9 +286,13 @@ impl TitleBar {
         .into()
     }
 
-    /// Minimize, maximize or restore, and close, each the bar's full height; the maximize button
+    /// Minimize, maximize or restore, and close, each a toolbar button high and centred in the bar; the maximize button
     /// shows two boxes while maximized, so the state does not rest on its name or color.
-    fn controls<'a, M: Clone + 'a>(&self, wrap: &impl Fn(Message) -> M) -> Element<'a, M> {
+    fn controls<'a, M: Clone + 'a>(
+        &self,
+        bar_height: f32,
+        wrap: &impl Fn(Message) -> M,
+    ) -> Element<'a, M> {
         let (icon, name) = if self.maximized {
             (Icon::Copy, strings::TITLE_BAR_RESTORE_HINT)
         } else {
@@ -289,7 +302,7 @@ impl TitleBar {
             named_icon(icon, name, Some(wrap(message)))
                 .size(GLYPH_SIZE)
                 .width(BUTTON_WIDTH)
-                .height(Length::Fill)
+                .height(caption_height(bar_height))
                 .padding(0.0)
                 .style(style::button_caption)
         };
@@ -303,6 +316,7 @@ impl TitleBar {
             button(Icon::Close, strings::TITLE_BAR_CLOSE_HINT, Message::Close).style(close_style),
         ]
         .height(Length::Fill)
+        .align_y(Alignment::Center)
         .into()
     }
 
@@ -511,7 +525,7 @@ fn resize_zones<'a, M: Clone + 'a>(wrap: impl Fn(Message) -> M + 'a) -> Element<
 pub(crate) mod probe {
     use iced::{Color, Point, Rectangle, Size, Theme};
 
-    use super::{BUTTON_WIDTH, CONTROLS_WIDTH, bar_height, style};
+    use super::{BUTTON_WIDTH, CONTROLS_WIDTH, bar_height, caption_height, style};
     use crate::panels::row_cues::paint::{Image, rgb8};
     use crate::theme::Derived;
     use crate::windows::WindowRole;
@@ -534,12 +548,14 @@ pub(crate) mod probe {
         /// The button at `index` (minimize, maximize or restore, close), inside the window border.
         pub fn button(self, index: usize) -> Rectangle {
             let border = if self.maximized { 0.0 } else { style::BORDER };
+            let bar = bar_height(self.role);
+            let height = caption_height(bar);
             Rectangle::new(
                 Point::new(
                     SIZE.width as f32 - border - CONTROLS_WIDTH + index as f32 * BUTTON_WIDTH,
-                    border,
+                    border + (bar - height) / 2.0,
                 ),
-                Size::new(BUTTON_WIDTH, bar_height(self.role)),
+                Size::new(BUTTON_WIDTH, height),
             )
         }
 
@@ -845,9 +861,12 @@ mod tests {
                 assert_eq!(click(&mut probe, (right + 0.5, mid_y)), "[Close]", "{case}");
                 let below = click(&mut probe, (mid_x, inset.bottom + 0.5));
                 assert_eq!(below, "[]", "{case}");
-                if !maximized {
+                if maximized {
                     let above = click(&mut probe, (mid_x, inset.top - 0.5));
-                    assert_eq!(above, "[Resize(North)]", "{case}");
+                    assert_eq!(above, "[]", "{case}");
+                } else {
+                    let zone = click(&mut probe, (mid_x, EDGE / 2.0));
+                    assert_eq!(zone, "[Resize(North)]", "{case}");
                 }
             }
         }
@@ -856,6 +875,48 @@ mod tests {
             maximize_button(WindowRole::SessionProperties),
             "the main window's bar is the toolbar strip"
         );
+    }
+
+    #[test]
+    fn the_caption_buttons_sit_inside_the_bar_with_equal_room_above_and_below() {
+        let click = |probe: &mut Probe<'_, Message>, point: Point| {
+            let click = [Mouse::ButtonPressed, Mouse::ButtonReleased]
+                .map(|event| Event::Mouse(event(Button::Left)));
+            described(&probe.send_at(&click, point))
+        };
+        for role in [WindowRole::Main, WindowRole::Workspace] {
+            for maximized in [false, true] {
+                let border = if maximized { 0.0 } else { style::BORDER };
+                let bar = bar_height(role);
+                let content = space().width(Length::Fill).height(Length::Fill);
+                let mut probe = Probe::new(TitleBar::new(maximized, false).frame(
+                    content.into(),
+                    bar,
+                    std::convert::identity,
+                ));
+                let caption = probe::Caption { role, maximized };
+                for index in [probe::MINIMIZE, probe::MAXIMIZE, probe::CLOSE] {
+                    let button = caption.button(index);
+                    let case = format!("{role:?}, maximized {maximized}, button {index}");
+                    let x = button.center_x();
+                    let above = button.y - border;
+                    let below = border + bar - button.y - button.height;
+                    assert!(above > 0.0, "{case}: room above {above}");
+                    assert!(
+                        (above - below).abs() < 0.01,
+                        "{case}: {above} above, {below} below"
+                    );
+                    for y in [button.y + 0.5, button.y + button.height - 0.5] {
+                        assert_ne!(click(&mut probe, Point::new(x, y)), "[]", "{case} at {y}");
+                    }
+                    // Clear of the top resize zone of a restored window.
+                    let outside = [border + above / 2.0, button.y + button.height + below / 2.0];
+                    for y in outside.into_iter().filter(|y| *y > EDGE) {
+                        assert_eq!(click(&mut probe, Point::new(x, y)), "[]", "{case} at {y}");
+                    }
+                }
+            }
+        }
     }
 
     /// The caption buttons rest on the bar's own fill, so content drawn under them in any layer

@@ -1141,7 +1141,7 @@ impl Sessions {
     /// of its profiles.
     fn terminal_for(&self, input: &InputQueue, spec: &ConnectSpec) -> Terminal {
         let mut terminal = self.terminal(input);
-        terminal.set_input_config(spec.input);
+        terminal.set_input_config(spec.input.clone());
         self.apply_profiles(&mut terminal, &spec.terminal, spec.profile_protocol());
         terminal
     }
@@ -1249,11 +1249,11 @@ impl Sessions {
                 .look(self.data_dir.as_deref(), &profiles)
                 .unwrap_or_else(|| TabLook {
                     terminal: spec.terminal.clone(),
-                    input: spec.input,
+                    input: spec.input.clone(),
                 });
             let input_changed = spec.input != look.input;
             let title_changed = spec.terminal.tab_title != look.terminal.tab_title;
-            spec.input = look.input;
+            spec.input.clone_from(&look.input);
             spec.terminal = look.terminal;
             let settings = spec.terminal.clone();
             let protocol = spec.profile_protocol();
@@ -1293,7 +1293,7 @@ impl Sessions {
             return;
         };
         entry.spec.input.confirm_multiline_paste = ask;
-        let (input, key) = (entry.spec.input, entry.spec.key.clone());
+        let (input, key) = (entry.spec.input.clone(), entry.spec.key.clone());
         if let Some(terminal) = windows.terminal_mut(tab) {
             terminal.set_input_config(input);
         }

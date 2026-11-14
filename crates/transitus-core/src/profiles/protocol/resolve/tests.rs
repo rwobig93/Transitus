@@ -4,12 +4,13 @@ use uuid::Uuid;
 
 use super::*;
 use crate::model::{
-    ColorProfileId, CredentialChoice, CredentialRef, FtpSecurity, FtpSessionConfig,
-    GatewayCredential, HighlightProfileId, InlineAlgorithms, KeepaliveProfileId, LocalShellConfig,
-    PortForwardSpec, ProfileChoice, ProxyRef, RdpBarPosition, RdpGateway, RdpGatewayChoice,
-    RdpScale, RdpSessionConfig, SerialSessionConfig, SessionId, SocksVersion, SshAuthMethod,
-    SshConfigProfileId, SshSessionConfig, TabTitle, TabTitleMode, TelnetSessionConfig,
-    TerminalSettings, VncScaleMode, VncSecurityPreference, VncSessionConfig,
+    ColorProfileId, CredentialChoice, CredentialRef, DEFAULT_WORD_DELIMITERS, FtpSecurity,
+    FtpSessionConfig, GatewayCredential, HighlightProfileId, InlineAlgorithms, KeepaliveProfileId,
+    LocalShellConfig, PortForwardSpec, ProfileChoice, ProxyRef, RdpBarPosition, RdpGateway,
+    RdpGatewayChoice, RdpScale, RdpSessionConfig, SerialSessionConfig, SessionId, SocksVersion,
+    SshAuthMethod, SshConfigProfileId, SshSessionConfig, TabTitle, TabTitleMode,
+    TelnetSessionConfig, TerminalSettings, VncScaleMode, VncSecurityPreference, VncSessionConfig,
+    WordDelimiters,
 };
 use crate::settings::{AdminPolicy, TerminalInputSettings, UserSettings, resolve_settings};
 
@@ -1443,6 +1444,9 @@ fn over_the_folded_default_profiles_every_v1_session_resolves_as_before() {
             cursor_blink: terminal.cursor_blink.unwrap_or(true),
             text_blink: terminal.text_blink.unwrap_or(true),
             scrollback_lines: terminal.scrollback_lines.unwrap_or(10_000),
+            word_delimiters: Some(terminal.word_delimiters.clone())
+                .filter(|own| !own.is_unset())
+                .unwrap_or_else(WordDelimiters::builtin),
         };
         assert_eq!(
             e.terminal.as_ref().map(|g| g.settings.clone()),
@@ -1550,6 +1554,51 @@ fn the_knock_sequence_resolves_as_one_unit_on_the_ssh_family() {
         );
     }
     assert!(set_without_profiles().resolve(&blank(Telnet)).ssh.is_none());
+}
+
+#[test]
+fn word_delimiters_resolve_session_over_profile_over_built_in_and_a_blank_one_inherits() {
+    let delimiters_of = |effective: &Effective<'_>| {
+        let terminal = effective.terminal.as_ref().expect("terminal group");
+        (
+            terminal.settings.word_delimiters.as_str().to_owned(),
+            terminal.sources.word_delimiters,
+        )
+    };
+    for protocol in [Ssh, Telnet] {
+        let mut layer = Layer::default();
+        layer.terminal.word_delimiters = WordDelimiters::new(",;");
+        let mut set = set_without_profiles();
+        let profile = profile_of(protocol, "Words", &layer);
+        let profile_id = profile.id();
+        set.insert(profile);
+
+        let mut session = blank(protocol);
+        session.terminal.word_delimiters = WordDelimiters::new(" \t");
+        assert_eq!(
+            delimiters_of(&set_without_profiles().resolve(&session)),
+            (DEFAULT_WORD_DELIMITERS.to_owned(), Source::BuiltIn),
+            "{protocol:?}: blank with no profile value takes the built-in set"
+        );
+
+        session.protocol_profile = Some(profile_id);
+        assert_eq!(
+            delimiters_of(&set.resolve(&session)),
+            (",;".to_owned(), Source::Profile),
+            "{protocol:?}: blank takes the profile set"
+        );
+        assert_eq!(
+            set.materialise(&session).terminal.word_delimiters.as_str(),
+            ",;"
+        );
+
+        session.terminal.word_delimiters = WordDelimiters::new("|");
+        assert_eq!(
+            delimiters_of(&set.resolve(&session)),
+            ("|".to_owned(), Source::Session),
+            "{protocol:?}: the session's own set wins"
+        );
+    }
 }
 
 #[test]

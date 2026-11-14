@@ -228,6 +228,7 @@ impl BulkForm {
             | FieldId::TerminalCopyOnSelect
             | FieldId::TerminalConfirmPaste
             | FieldId::TerminalAlternateScroll
+            | FieldId::TerminalWordDelimiters
             | FieldId::ForwardBinds
             | FieldId::CleartextCredential => false,
             FieldId::Description
@@ -674,7 +675,8 @@ impl BulkForm {
                 | FieldId::RdpGatewayVault
                 | FieldId::TerminalCopyOnSelect
                 | FieldId::TerminalConfirmPaste
-                | FieldId::TerminalAlternateScroll => {}
+                | FieldId::TerminalAlternateScroll
+                | FieldId::TerminalWordDelimiters => {}
             }
         }
     }

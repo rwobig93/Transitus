@@ -1044,7 +1044,7 @@ mod written {
         RdpSmartCardShare, SerialSessionConfig, Session, SessionId, SessionLogging, SmartCardKey,
         SshAuthMethod, SshSessionConfig, SshSessionOptions, StopBits, TelnetSessionConfig,
         TerminalSettings, TransferMode, VncClipboard, VncDisplayOverrides, VncScaleMode,
-        VncSecurityPreference, VncSessionConfig, X11Mode, X11Settings,
+        VncSecurityPreference, VncSessionConfig, WordDelimiters, X11Mode, X11Settings,
     };
     use transitus_core::storage::TypedStore;
 
@@ -1367,6 +1367,7 @@ mod written {
             cursor_blink: Some(false),
             text_blink: Some(false),
             scrollback_lines: Some(3000),
+            word_delimiters: WordDelimiters::new(" ,;"),
             ..TerminalSettings::default()
         };
         through_store(&session(ProtocolConfig::Ssh(ssh), terminal));
@@ -1840,5 +1841,58 @@ logging = "inherit"
 
         let bad = rdp_text("[protocol.gateway]\nhost = \"gw.example\"\ntransport = \"auto\"");
         assert!(toml::from_str::<Session>(&bad).is_err());
+    }
+}
+
+/// The word delimiters of SSH and Telnet sessions: absent in every older file, and a blank value
+/// is no value.
+mod word_delimiters {
+    use transitus_core::model::{
+        DEFAULT_WORD_DELIMITERS, InheritUnit, Session, TerminalSettings, WordDelimiters,
+    };
+
+    use super::written::{blank, session, through_store};
+    use super::{effective, fixture, store_read, store_text};
+
+    #[test]
+    fn a_file_from_before_the_setting_loads_unset_and_resolves_to_the_default() {
+        for stem in ["ssh-full", "ssh-minimal", "telnet", "telnet-xterm"] {
+            let loaded: Session = store_read(&fixture(stem));
+            assert!(loaded.terminal.word_delimiters.is_unset(), "{stem}");
+            assert_eq!(
+                effective(&loaded).terminal.word_delimiters.as_str(),
+                DEFAULT_WORD_DELIMITERS,
+                "{stem}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_blank_value_in_a_file_reads_as_unset_and_is_not_written_back() {
+        let text = fixture("ssh-minimal").replace(
+            "logging = \"inherit\"",
+            "logging = \"inherit\"\nword_delimiters = \"  \"",
+        );
+        assert!(text.contains("word_delimiters"), "{text}");
+        let loaded: Session = store_read(&text);
+        assert!(loaded.terminal.word_delimiters.is_unset());
+        assert!(!store_text(&loaded).contains("word_delimiters"));
+        assert_eq!(
+            effective(&loaded).terminal.word_delimiters.as_str(),
+            DEFAULT_WORD_DELIMITERS
+        );
+    }
+
+    #[test]
+    fn a_set_value_round_trips_through_the_store() {
+        for kind in ["ssh", "telnet"] {
+            let terminal = TerminalSettings {
+                word_delimiters: WordDelimiters::new(" :,\"<"),
+                ..TerminalSettings::default()
+            };
+            let (back, text) = through_store(&session(blank(kind), terminal));
+            assert!(text.contains("word_delimiters = "), "{text}");
+            assert_eq!(back.terminal.word_delimiters.as_str(), " :,\"<");
+        }
     }
 }

@@ -2355,7 +2355,7 @@
           ]
         },
         "connect_timeout_secs": {
-          "description": "Seconds one connect attempt may take; absent inherits (15).",
+          "description": "Seconds one connect attempt may take; absent inherits (5).",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,
@@ -7153,7 +7153,7 @@
           ]
         },
         "connect_timeout_secs": {
-          "description": "Seconds one connect attempt may take; absent inherits (10).",
+          "description": "Seconds one connect attempt may take; absent inherits (5).",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,
@@ -7593,7 +7593,7 @@
           ]
         },
         "connect_timeout_secs": {
-          "description": "Seconds one connect attempt may take; absent inherits (15).",
+          "description": "Seconds one connect attempt may take; absent inherits (5).",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,
@@ -7696,6 +7696,10 @@
         "text_blink": {
           "description": "Text a program marks as blinking (SGR 5) is drawn blinking; unrelated to `cursor_blink`.",
           "type": "boolean"
+        },
+        "word_delimiters": {
+          "$ref": "#/$defs/WordDelimiters",
+          "description": "The characters that end a word on a double-click (SSH and Telnet only)."
         }
       },
       "required": [
@@ -7707,7 +7711,8 @@
         "alternate_scroll",
         "cursor_blink",
         "text_blink",
-        "scrollback_lines"
+        "scrollback_lines",
+        "word_delimiters"
       ],
       "type": "object"
     },
@@ -7778,6 +7783,10 @@
             "boolean",
             "null"
           ]
+        },
+        "word_delimiters": {
+          "$ref": "#/$defs/WordDelimiters",
+          "description": "The characters that end a word on a double-click (SSH and Telnet only)."
         }
       },
       "type": "object"
@@ -8521,6 +8530,10 @@
         "text"
       ],
       "type": "object"
+    },
+    "WordDelimiters": {
+      "description": "The characters besides whitespace that end a word on a double-click. Whitespace always ends a\nword. Empty means \"not set here\": a blank value read from a file or typed in an editor becomes\nempty, so it inherits and is never written.",
+      "type": "string"
     },
     "X11Mode": {
       "description": "How X11 is forwarded.",

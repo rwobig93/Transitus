@@ -71,6 +71,8 @@ pub enum FieldId {
     TerminalCopyOnSelect,
     TerminalConfirmPaste,
     TerminalAlternateScroll,
+    /// The characters that end a word on a double-click (SSH and Telnet).
+    TerminalWordDelimiters,
     TerminalCursorBlink,
     TerminalScrollback,
     TerminalTextBlink,
@@ -183,6 +185,7 @@ impl FieldId {
                 | Self::TerminalCopyOnSelect
                 | Self::TerminalConfirmPaste
                 | Self::TerminalAlternateScroll
+                | Self::TerminalWordDelimiters
                 | Self::TerminalCursorBlink
                 | Self::TerminalScrollback
                 | Self::TerminalTextBlink
@@ -670,10 +673,13 @@ impl SessionForm {
     }
 
     /// Whether the editor draws a row for `field` at all, whatever the selection: a profile has
-    /// none for a host, and a local shell has no keepalive.
+    /// none for a host, a local shell has no keepalive, and only SSH and Telnet have word
+    /// delimiters.
     pub fn shows(&self, field: FieldId) -> bool {
         !self.mode.hides(field)
             && (field != FieldId::TerminalKeepalive || TerminalForm::has_keepalive(self.kind()))
+            && (field != FieldId::TerminalWordDelimiters
+                || TerminalForm::has_word_delimiters(self.kind()))
     }
 
     /// The draft's inherited values and where they come from.

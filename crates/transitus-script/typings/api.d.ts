@@ -629,7 +629,7 @@ export interface FtpSessionConfig {
 	allow_cleartext_credential?: boolean | null;
 	/** Total connect attempts, the first included; absent inherits (3). */
 	connect_attempts?: number | null;
-	/** Seconds one connect attempt may take; absent inherits (15). */
+	/** Seconds one connect attempt may take; absent inherits (5). */
 	connect_timeout_secs?: number | null;
 	/** The vault entry the session signs in with; absent inherits (none). */
 	credential?: CredentialChoice | null;
@@ -1786,7 +1786,7 @@ export interface SshSessionConfig {
 	auth_method?: SshAuthMethod | null;
 	/** Total connect attempts, the first included; absent inherits (3). */
 	connect_attempts?: number | null;
-	/** Seconds one connect attempt may take; absent inherits (10). */
+	/** Seconds one connect attempt may take; absent inherits (5). */
 	connect_timeout_secs?: number | null;
 	/** The vault entry the session signs in with; absent inherits (none). */
 	credential?: CredentialChoice | null;
@@ -1914,7 +1914,7 @@ export interface TelnetSessionConfig {
 	allow_cleartext_credential?: boolean | null;
 	/** Total connect attempts, the first included; absent inherits (3). */
 	connect_attempts?: number | null;
-	/** Seconds one connect attempt may take; absent inherits (15). */
+	/** Seconds one connect attempt may take; absent inherits (5). */
 	connect_timeout_secs?: number | null;
 	/** The vault entry of the device login; absent inherits (none). */
 	credential?: CredentialChoice | null;
@@ -1946,6 +1946,8 @@ export interface TerminalGroupSettings {
 	scrollback_lines: number;
 	/** Text a program marks as blinking (SGR 5) is drawn blinking; unrelated to `cursor_blink`. */
 	text_blink: boolean;
+	/** The characters that end a word on a double-click (SSH and Telnet only). */
+	word_delimiters: WordDelimiters;
 }
 
 /** How an SSH, Telnet or serial terminal looks, logs and takes input. */
@@ -1962,6 +1964,8 @@ export interface TerminalOverrides {
 	scrollback_lines?: number | null;
 	/** Text a program marks as blinking (SGR 5) is drawn blinking; unrelated to `cursor_blink`. */
 	text_blink?: boolean | null;
+	/** The characters that end a word on a double-click (SSH and Telnet only). */
+	word_delimiters?: WordDelimiters;
 }
 
 /** One page of a tab's text. Indices are absolute row numbers, counted in physical rows even when joined lines make `lines` shorter. */
@@ -2177,6 +2181,9 @@ export interface WaitForRequest {
 export interface WaitMatch {
 	text: string;
 }
+
+/** The characters besides whitespace that end a word on a double-click. Whitespace always ends a word. Empty means "not set here": a blank value read from a file or typed in an editor becomes empty, so it inherits and is never written. */
+export type WordDelimiters = string;
 
 /** How X11 is forwarded. */
 export type X11Mode =

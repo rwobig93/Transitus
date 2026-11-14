@@ -1830,14 +1830,14 @@ mod tests {
 
         assert_eq!(
             ssh,
-            rdp + 11,
-            "profiles x3, logging, the input options x3, the cursor blink, the text blink, the scrollback and the script read box come after the connect-through choice"
+            rdp + 12,
+            "profiles x3, logging, the input options x3, the cursor blink, the text blink, the scrollback, the word delimiters and the script read box come after the connect-through choice"
         );
         assert_eq!(telnet, ssh);
         assert_eq!(
             serial,
-            ssh - 3,
-            "no host, port or connect-through choice, but the terminal group"
+            ssh - 4,
+            "no host, port, connect-through choice or word delimiters, but the terminal group"
         );
 
         let mut ui = view(&editor);

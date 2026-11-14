@@ -923,6 +923,59 @@ fn a_tab_takes_the_input_options_its_session_and_profile_resolve_to() {
 }
 
 #[test]
+fn ssh_and_telnet_tabs_take_their_word_delimiters_and_serial_and_local_shell_keep_the_legacy_set() {
+    use transitus_core::model::{DEFAULT_WORD_DELIMITERS, LocalShellConfig, WordDelimiters};
+
+    use crate::widgets::terminal::LEGACY_WORD_DELIMITERS;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let delimiters = |session: &Session| spec_of(dir.path(), session).input.word_delimiters;
+    let router = saved("router", ProtocolConfig::Ssh(bare_ssh("router")));
+    assert_eq!(&*delimiters(&router), DEFAULT_WORD_DELIMITERS);
+
+    let mut profile = SshProtocolProfile::empty("Lab".into());
+    profile.terminal.word_delimiters = WordDelimiters::new(",;");
+    store_profile(dir.path(), &profile, true);
+    assert_eq!(
+        &*delimiters(&router),
+        ",;",
+        "the profile set beats the built-in one"
+    );
+
+    let mut own = router.clone();
+    own.terminal.word_delimiters = WordDelimiters::new("|");
+    assert_eq!(&*delimiters(&own), "|", "the session's own set wins");
+    own.terminal.word_delimiters = WordDelimiters::new("  ");
+    assert_eq!(
+        &*delimiters(&own),
+        ",;",
+        "a blank set inherits the profile's"
+    );
+
+    let mut telnet = saved(
+        "console",
+        ProtocolConfig::Telnet(bare_telnet("console.lan")),
+    );
+    assert_eq!(&*delimiters(&telnet), DEFAULT_WORD_DELIMITERS);
+    telnet.terminal.word_delimiters = WordDelimiters::new(":");
+    assert_eq!(&*delimiters(&telnet), ":");
+
+    for protocol in [
+        ProtocolConfig::Serial(bare_serial("COM7")),
+        ProtocolConfig::LocalShell(LocalShellConfig::default()),
+    ] {
+        let mut session = saved("local", protocol);
+        session.terminal.word_delimiters = WordDelimiters::new(",;");
+        assert_eq!(
+            &*delimiters(&session),
+            LEGACY_WORD_DELIMITERS,
+            "{:?}",
+            session.protocol
+        );
+    }
+}
+
+#[test]
 fn a_saved_connect_reads_which_input_options_the_stored_session_decides() {
     use transitus_core::settings::{AdminPolicy, UserSettings, resolve_settings};
 

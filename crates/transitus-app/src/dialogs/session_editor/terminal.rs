@@ -14,8 +14,9 @@
 use iced::Element;
 use iced::widget::column;
 use transitus_core::model::{
-    ColorProfileId, HighlightProfileId, KeepaliveProfileId, ProfileChoice, SCROLLBACK_MAX_LINES,
-    Session, SessionLogging, TerminalGroupSettings, TerminalSettings,
+    ColorProfileId, HighlightProfileId, InheritUnit, KeepaliveProfileId, ProfileChoice,
+    SCROLLBACK_MAX_LINES, Session, SessionLogging, TerminalGroupSettings, TerminalSettings,
+    WordDelimiters,
 };
 use transitus_core::profiles::protocol::FieldSource;
 
@@ -39,6 +40,8 @@ pub enum TerminalEdit {
     CopyOnSelect(Option<bool>),
     ConfirmMultilinePaste(Option<bool>),
     AlternateScroll(Option<bool>),
+    /// The word delimiters as typed; a blank text is stored as unset, so it inherits.
+    WordDelimiters(String),
     CursorBlink(Option<bool>),
     TextBlink(Option<bool>),
     /// The scrollback lines as typed; kept even while it is not a number.
@@ -57,6 +60,7 @@ impl TerminalEdit {
             Self::CopyOnSelect(_) => FieldId::TerminalCopyOnSelect,
             Self::ConfirmMultilinePaste(_) => FieldId::TerminalConfirmPaste,
             Self::AlternateScroll(_) => FieldId::TerminalAlternateScroll,
+            Self::WordDelimiters(_) => FieldId::TerminalWordDelimiters,
             Self::CursorBlink(_) => FieldId::TerminalCursorBlink,
             Self::TextBlink(_) => FieldId::TerminalTextBlink,
             Self::Scrollback(_) => FieldId::TerminalScrollback,
@@ -68,13 +72,16 @@ impl TerminalEdit {
 /// The draft of a session's terminal settings.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TerminalForm {
-    /// Every unit but the scrollback lines, which `scrollback` holds.
+    /// Every unit but the scrollback lines and the word delimiters, which `scrollback` and
+    /// `word_delimiters` hold.
     settings: TerminalSettings,
     /// The scrollback lines as typed, parsed when validated and saved; `None` inherits.
     scrollback: Option<String>,
     /// The scrollback lines as stored when the form opened: a value held as stored is not a
     /// change, so one above the administrator's cap does not block saving other edits.
     stored_scrollback: Option<String>,
+    /// The word delimiters as typed; `None` inherits, and so does a blank text once saved.
+    word_delimiters: Option<String>,
 }
 
 impl TerminalForm {
@@ -83,13 +90,16 @@ impl TerminalForm {
             .terminal
             .scrollback_lines
             .map(|lines| lines.to_string());
+        let delimiters = &session.terminal.word_delimiters;
         Self {
             settings: TerminalSettings {
                 scrollback_lines: None,
+                word_delimiters: WordDelimiters::default(),
                 ..session.terminal.clone()
             },
             stored_scrollback: scrollback.clone(),
             scrollback,
+            word_delimiters: (!delimiters.is_unset()).then(|| delimiters.as_str().to_owned()),
         }
     }
 
@@ -110,7 +120,14 @@ impl TerminalForm {
         Self::applies_to(kind) && !matches!(kind, ProtocolKind::LocalShell)
     }
 
-    /// The draft's units; its `scrollback_lines` is always unset, see [`Self::scrollback`].
+    /// Whether sessions of `kind` have the word delimiters choice: serial and local shell
+    /// terminals keep a fixed set.
+    pub const fn has_word_delimiters(kind: ProtocolKind) -> bool {
+        matches!(kind, ProtocolKind::Ssh | ProtocolKind::Telnet)
+    }
+
+    /// The draft's units; its `scrollback_lines` and `word_delimiters` are always unset, see
+    /// [`Self::scrollback`] and [`Self::word_delimiters`].
     pub fn settings(&self) -> &TerminalSettings {
         &self.settings
     }
@@ -118,6 +135,11 @@ impl TerminalForm {
     /// The scrollback lines as typed; `None` while the unit inherits.
     pub fn scrollback(&self) -> Option<&str> {
         self.scrollback.as_deref()
+    }
+
+    /// The word delimiters as typed; `None` while the unit inherits.
+    pub fn word_delimiters(&self) -> Option<&str> {
+        self.word_delimiters.as_deref()
     }
 
     /// The lines the typed text asks for: `Ok(None)` while the unit inherits, `Err` for text
@@ -154,6 +176,7 @@ impl TerminalForm {
             TerminalEdit::CopyOnSelect(on) => self.settings.copy_on_select = on,
             TerminalEdit::ConfirmMultilinePaste(on) => self.settings.confirm_multiline_paste = on,
             TerminalEdit::AlternateScroll(on) => self.settings.alternate_scroll = on,
+            TerminalEdit::WordDelimiters(text) => self.word_delimiters = Some(text),
             TerminalEdit::CursorBlink(on) => self.settings.cursor_blink = on,
             TerminalEdit::TextBlink(on) => self.settings.text_blink = on,
             TerminalEdit::Scrollback(text) => self.scrollback = Some(text),
@@ -176,6 +199,10 @@ impl TerminalForm {
             FieldId::TerminalTextBlink => TerminalEdit::TextBlink(None),
             FieldId::TerminalScrollback => {
                 self.scrollback = None;
+                return;
+            }
+            FieldId::TerminalWordDelimiters => {
+                self.word_delimiters = None;
                 return;
             }
             _ => return,
@@ -238,6 +265,10 @@ impl TerminalForm {
         }
         if policy.allows(FieldId::TerminalScriptsRead) {
             stored.scripts_read_blocked = self.settings.scripts_read_blocked;
+        }
+        if Self::has_word_delimiters(kind) && policy.allows(FieldId::TerminalWordDelimiters) {
+            stored.word_delimiters =
+                WordDelimiters::new(self.word_delimiters.clone().unwrap_or_default());
         }
         // A text that is no number is skipped, as validation reports it.
         if policy.allows(FieldId::TerminalScrollback)
@@ -370,6 +401,16 @@ pub fn view<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, 
             inherited_or(resolution.alternate_scroll(), builtin.alternate_scroll),
             TerminalEdit::AlternateScroll,
         ),
+        word_delimiters_row(
+            fields,
+            terminal.word_delimiters(),
+            units.inherited(
+                group,
+                TerminalGroupSettings::builtin,
+                |s| &s.word_delimiters,
+                |r| r.word_delimiters,
+            ),
+        ),
         scripts_read_row(fields, !settings.scripts_read_blocked),
     ]
     .spacing(ROW_GAP);
@@ -458,6 +499,34 @@ fn scrollback_row<'a>(
         }
         _ => row,
     }
+}
+
+/// The word delimiters row: a text field showing what the unit resolves to until it is set.
+/// Clearing the text keeps the field empty while editing; saving it unsets the unit.
+fn word_delimiters_row<'a>(
+    fields: &FieldView<'_>,
+    unit: Option<&str>,
+    inherited: Inherited<WordDelimiters>,
+) -> Element<'a, Message> {
+    let field = FieldId::TerminalWordDelimiters;
+    let inherited_text = inherited.value.as_str();
+    let shown = unit.unwrap_or(inherited_text).to_owned();
+    let state = UnitState::new(unit.is_some(), || {
+        strings::editor_inherited_caption(inherited_text, &inherited.source)
+    });
+    fields.noted_unit_row(
+        field,
+        strings::EDITOR_LABEL_WORD_DELIMITERS,
+        &[strings::EDITOR_NOTE_WORD_DELIMITERS],
+        &state,
+        shown.clone(),
+        move || {
+            fields
+                .input(field, strings::EDITOR_WORD_DELIMITERS_PLACEHOLDER, &shown)
+                .on_input(|text| Message::Edit(Edit::Terminal(TerminalEdit::WordDelimiters(text))))
+                .into()
+        },
+    )
 }
 
 /// Whether scripts may read the tab: a plain box, the session's own choice with nothing to
@@ -556,8 +625,8 @@ mod tests {
     use iced::advanced::widget::operation::text_input::TextInput;
     use iced::advanced::widget::{Id, Operation};
     use transitus_core::model::{
-        FolderId, ProtocolConfig, ProtocolProfileId, SessionId, SshProtocolProfile,
-        SshSessionConfig, TelnetSessionConfig, TerminalOverrides,
+        DEFAULT_WORD_DELIMITERS, FolderId, ProtocolConfig, ProtocolProfileId, SessionId,
+        SshProtocolProfile, SshSessionConfig, TelnetSessionConfig, TerminalOverrides,
     };
     use transitus_core::profiles::{ProfileStore, Profiles};
     use transitus_term::session_log::SessionLogPolicy;
@@ -1277,7 +1346,7 @@ mod tests {
         );
         let mut inputs = Inputs::default();
         Probe::new(view(&FieldView::new(&form, &[]), &context)).operate(&mut inputs);
-        assert_eq!(inputs.0, ["42"]);
+        assert_eq!(inputs.0, ["42", DEFAULT_WORD_DELIMITERS]);
     }
 
     #[test]
@@ -1290,8 +1359,8 @@ mod tests {
         Probe::new(view()).operate(&mut inputs);
         assert_eq!(
             inputs.0,
-            ["10000"],
-            "the scrollback field shows the inherited lines"
+            ["10000", DEFAULT_WORD_DELIMITERS],
+            "the scrollback and word delimiters fields show the inherited values"
         );
 
         let taps = Probe::new(view()).activate_each(iced::keyboard::key::Named::Space);
@@ -1395,6 +1464,114 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    fn edit_word_delimiters(form: &mut SessionForm, text: &str) {
+        form.edit(Edit::Terminal(TerminalEdit::WordDelimiters(
+            text.to_owned(),
+        )))
+        .expect("editable");
+    }
+
+    #[test]
+    fn the_word_delimiters_row_is_shown_for_ssh_and_telnet_only() {
+        for kind in [
+            ProtocolKind::Ssh,
+            ProtocolKind::Telnet,
+            ProtocolKind::Serial,
+            ProtocolKind::LocalShell,
+            ProtocolKind::Rdp,
+            ProtocolKind::Sftp,
+        ] {
+            let mut stored = blank_session(kind);
+            let mut form = SessionForm::from_session(&stored, FieldPolicy::default());
+            let has_row = matches!(kind, ProtocolKind::Ssh | ProtocolKind::Telnet);
+            assert_eq!(
+                form.shows(FieldId::TerminalWordDelimiters),
+                has_row,
+                "{kind:?}"
+            );
+            let shown = general_texts(&form, &context());
+            for line in [
+                strings::EDITOR_LABEL_WORD_DELIMITERS,
+                strings::EDITOR_NOTE_WORD_DELIMITERS,
+            ] {
+                assert_eq!(shown.contains(&line.to_owned()), has_row, "{kind:?} {line}");
+            }
+
+            edit_word_delimiters(&mut form, ",;");
+            apply(&form, &mut stored);
+            let expected = if has_row { ",;" } else { "" };
+            assert_eq!(
+                stored.terminal.word_delimiters.as_str(),
+                expected,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_typed_word_delimiter_set_saves_and_a_blank_or_reset_one_inherits() {
+        for kind in [ProtocolKind::Ssh, ProtocolKind::Telnet] {
+            let untouched = blank_session(kind);
+            let mut form = SessionForm::from_session(&untouched, FieldPolicy::default());
+            assert_eq!(form.general().terminal.word_delimiters(), None);
+
+            edit_word_delimiters(&mut form, " :@");
+            let mut saved = untouched.clone();
+            apply(&form, &mut saved);
+            assert_eq!(saved.terminal.word_delimiters.as_str(), " :@", "{kind:?}");
+            let reopened = SessionForm::from_session(&saved, FieldPolicy::default());
+            assert_eq!(reopened.general().terminal.word_delimiters(), Some(" :@"));
+
+            edit_word_delimiters(&mut form, "");
+            assert_eq!(
+                form.general().terminal.word_delimiters(),
+                Some(""),
+                "a cleared field stays empty while editing"
+            );
+            apply(&form, &mut saved);
+            assert_eq!(saved, untouched, "{kind:?}: an empty text stores nothing");
+
+            edit_word_delimiters(&mut form, "   ");
+            apply(&form, &mut saved);
+            assert_eq!(saved, untouched, "{kind:?}: blanks store nothing");
+
+            edit_word_delimiters(&mut form, "|");
+            form.edit(Edit::Inherit(FieldId::TerminalWordDelimiters))
+                .expect("reset");
+            apply(&form, &mut saved);
+            assert_eq!(saved, untouched, "{kind:?}: a reset stores nothing");
+            assert_eq!(form.general().terminal.word_delimiters(), None);
+        }
+    }
+
+    #[test]
+    fn the_word_delimiters_row_shows_the_inherited_set_until_one_is_typed() {
+        let stored = blank_session(ProtocolKind::Ssh);
+        let mut form = SessionForm::from_session(&stored, FieldPolicy::default());
+        let caption =
+            strings::editor_inherited_caption(DEFAULT_WORD_DELIMITERS, &FieldSource::BuiltIn);
+        let context = context();
+        let inputs = |form: &SessionForm| {
+            let mut inputs = Inputs::default();
+            Probe::new(view(&FieldView::new(form, &[]), &context)).operate(&mut inputs);
+            inputs.0
+        };
+        assert!(general_texts(&form, &context).contains(&caption));
+        assert_eq!(inputs(&form), ["10000", DEFAULT_WORD_DELIMITERS]);
+
+        edit_word_delimiters(&mut form, ",;");
+        let shown = general_texts(&form, &context);
+        assert!(!shown.contains(&caption), "a set unit shows no caption");
+        assert_eq!(inputs(&form), ["10000", ",;"]);
+
+        edit_word_delimiters(&mut form, "");
+        assert_eq!(
+            inputs(&form),
+            ["10000", strings::EDITOR_WORD_DELIMITERS_PLACEHOLDER],
+            "a cleared field stays empty and shows its placeholder"
+        );
     }
 
     #[test]

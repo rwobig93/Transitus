@@ -81,7 +81,7 @@ use crate::credential_origin::{
 use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
 use crate::rdp_session::RdpKey;
 use crate::vnc::VncKey;
-use crate::widgets::terminal::InputConfig;
+use crate::widgets::terminal::{InputConfig, LEGACY_WORD_DELIMITERS};
 
 /// SSH settings of a connection.
 #[derive(Clone, Debug, PartialEq)]
@@ -812,8 +812,9 @@ pub fn quick_chain(
         .transpose()
 }
 
-/// The terminal input options of a tab: the three units at their effective value, the built-in
-/// ones for a protocol without a terminal.
+/// The terminal input options of a tab: the units at their effective value, the built-in ones
+/// for a protocol without a terminal. Only SSH and Telnet take the word delimiters unit; serial
+/// and local shell terminals keep [`LEGACY_WORD_DELIMITERS`].
 fn input_of(effective: &Effective<'_>) -> InputConfig {
     let units = effective
         .terminal
@@ -821,10 +822,15 @@ fn input_of(effective: &Effective<'_>) -> InputConfig {
         .map_or_else(TerminalGroupSettings::builtin, |terminal| {
             terminal.settings.clone()
         });
+    let word_delimiters = match effective.protocol {
+        ProfileProtocol::Ssh | ProfileProtocol::Telnet => units.word_delimiters.as_str(),
+        _ => LEGACY_WORD_DELIMITERS,
+    };
     InputConfig {
         copy_on_select: units.copy_on_select,
         confirm_multiline_paste: units.confirm_multiline_paste,
         alternate_scroll: units.alternate_scroll,
+        word_delimiters: word_delimiters.into(),
     }
 }
 
@@ -1822,6 +1828,7 @@ mod tests {
                 cursor_blink: Some(true),
                 text_blink: Some(true),
                 scrollback_lines: Some(10_000),
+                word_delimiters: transitus_core::model::WordDelimiters::builtin(),
                 tab_title: TabTitle::app_default(),
                 scripts_read_blocked: false,
             },

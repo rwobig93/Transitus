@@ -389,6 +389,7 @@ impl SessionForm {
             terminal.cursor_blink = units.cursor_blink;
             terminal.text_blink = units.text_blink;
             terminal.scrollback_lines = units.scrollback_lines;
+            terminal.word_delimiters.clone_from(&units.word_delimiters);
         }
         if let Some(units) = profile.keepalive() {
             carrier.terminal.keepalive_profile = units.keepalive;
@@ -429,6 +430,7 @@ impl SessionForm {
             units.cursor_blink = terminal.cursor_blink;
             units.text_blink = terminal.text_blink;
             units.scrollback_lines = terminal.scrollback_lines;
+            units.word_delimiters.clone_from(&terminal.word_delimiters);
         }
         if let Some(units) = profile.keepalive_mut() {
             units.keepalive = terminal.keepalive_profile;

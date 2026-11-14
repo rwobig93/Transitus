@@ -117,6 +117,7 @@ impl Layer {
                 cursor_blink: terminal.cursor_blink,
                 text_blink: terminal.text_blink,
                 scrollback_lines: terminal.scrollback_lines,
+                word_delimiters: terminal.word_delimiters.clone(),
             },
             keepalive: KeepaliveOverrides {
                 keepalive: terminal.keepalive_profile,
@@ -198,6 +199,9 @@ impl Layer {
         set(&mut terminal.cursor_blink, &units.cursor_blink);
         set(&mut terminal.text_blink, &units.text_blink);
         set(&mut terminal.scrollback_lines, &units.scrollback_lines);
+        if !units.word_delimiters.is_unset() {
+            terminal.word_delimiters.clone_from(&units.word_delimiters);
+        }
         set(&mut terminal.keepalive_profile, &self.keepalive.keepalive);
         if !self.tab_title.tab_title.is_unset() {
             terminal.tab_title.clone_from(&self.tab_title.tab_title);

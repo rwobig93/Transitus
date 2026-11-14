@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::model::{ColorProfileId, HighlightProfileId, KeepaliveProfileId, ProfileChoice};
+use crate::model::{
+    ColorProfileId, HighlightProfileId, InheritUnit, KeepaliveProfileId, ProfileChoice,
+    WordDelimiters,
+};
 use crate::tab_title::TabTitle;
 
 /// Whether a session writes its transcript to a log file. File format: the variants serialize as
@@ -20,9 +23,9 @@ pub enum SessionLogging {
 }
 
 /// Per-session choices. The profiles, logging, input, blink and scrollback choices apply to SSH,
-/// Telnet and serial sessions; the tab title applies to every protocol. Every choice inherits
-/// while unset: a `None` choice, [`SessionLogging::Inherit`] and an inheriting [`TabTitle`] take
-/// the value of the session's protocol profile (the protocol default profile when it names none),
+/// Telnet and serial sessions, the word delimiters to SSH and Telnet; the tab title applies to
+/// every protocol. Every choice inherits while unset: a `None` choice, [`SessionLogging::Inherit`],
+/// empty [`WordDelimiters`] and an inheriting [`TabTitle`] take the value of the session's protocol profile (the protocol default profile when it names none),
 /// then the administrator policy default or the built-in baseline.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
@@ -55,6 +58,10 @@ pub struct TerminalSettings {
     /// above the maximum is kept as written and clamped when used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scrollback_lines: Option<u32>,
+    /// The characters that end a word on a double-click (SSH and Telnet); empty follows the
+    /// protocol profile, then [`DEFAULT_WORD_DELIMITERS`](crate::model::DEFAULT_WORD_DELIMITERS).
+    #[serde(skip_serializing_if = "InheritUnit::is_unset")]
+    pub word_delimiters: WordDelimiters,
     /// What the tab shows; nothing is stored while it inherits.
     #[serde(skip_serializing_if = "TabTitle::is_default")]
     pub tab_title: TabTitle,

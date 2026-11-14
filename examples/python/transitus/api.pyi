@@ -631,7 +631,7 @@ class FtpSessionConfig(TypedDict):
 	connect_attempts: NotRequired[int | None]
 	"""Total connect attempts, the first included; absent inherits (3)."""
 	connect_timeout_secs: NotRequired[int | None]
-	"""Seconds one connect attempt may take; absent inherits (15)."""
+	"""Seconds one connect attempt may take; absent inherits (5)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry the session signs in with; absent inherits (none)."""
 	host: str
@@ -1354,7 +1354,7 @@ class ProtocolConfigSsh(TypedDict):
 	connect_attempts: NotRequired[int | None]
 	"""Total connect attempts, the first included; absent inherits (3)."""
 	connect_timeout_secs: NotRequired[int | None]
-	"""Seconds one connect attempt may take; absent inherits (10)."""
+	"""Seconds one connect attempt may take; absent inherits (5)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry the session signs in with; absent inherits (none)."""
 	host: str
@@ -1376,7 +1376,7 @@ class ProtocolConfigTelnet(TypedDict):
 	connect_attempts: NotRequired[int | None]
 	"""Total connect attempts, the first included; absent inherits (3)."""
 	connect_timeout_secs: NotRequired[int | None]
-	"""Seconds one connect attempt may take; absent inherits (15)."""
+	"""Seconds one connect attempt may take; absent inherits (5)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry of the device login; absent inherits (none)."""
 	host: str
@@ -1456,7 +1456,7 @@ class ProtocolConfigSftp(TypedDict):
 	connect_attempts: NotRequired[int | None]
 	"""Total connect attempts, the first included; absent inherits (3)."""
 	connect_timeout_secs: NotRequired[int | None]
-	"""Seconds one connect attempt may take; absent inherits (10)."""
+	"""Seconds one connect attempt may take; absent inherits (5)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry the session signs in with; absent inherits (none)."""
 	host: str
@@ -1482,7 +1482,7 @@ class ProtocolConfigScp(TypedDict):
 	connect_attempts: NotRequired[int | None]
 	"""Total connect attempts, the first included; absent inherits (3)."""
 	connect_timeout_secs: NotRequired[int | None]
-	"""Seconds one connect attempt may take; absent inherits (10)."""
+	"""Seconds one connect attempt may take; absent inherits (5)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry the session signs in with; absent inherits (none)."""
 	host: str
@@ -1506,7 +1506,7 @@ class ProtocolConfigFtp(TypedDict):
 	connect_attempts: NotRequired[int | None]
 	"""Total connect attempts, the first included; absent inherits (3)."""
 	connect_timeout_secs: NotRequired[int | None]
-	"""Seconds one connect attempt may take; absent inherits (15)."""
+	"""Seconds one connect attempt may take; absent inherits (5)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry the session signs in with; absent inherits (none)."""
 	host: str
@@ -2195,7 +2195,7 @@ class SshSessionConfig(TypedDict):
 	connect_attempts: NotRequired[int | None]
 	"""Total connect attempts, the first included; absent inherits (3)."""
 	connect_timeout_secs: NotRequired[int | None]
-	"""Seconds one connect attempt may take; absent inherits (10)."""
+	"""Seconds one connect attempt may take; absent inherits (5)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry the session signs in with; absent inherits (none)."""
 	host: str
@@ -2314,7 +2314,7 @@ class TelnetSessionConfig(TypedDict):
 	connect_attempts: NotRequired[int | None]
 	"""Total connect attempts, the first included; absent inherits (3)."""
 	connect_timeout_secs: NotRequired[int | None]
-	"""Seconds one connect attempt may take; absent inherits (15)."""
+	"""Seconds one connect attempt may take; absent inherits (5)."""
 	credential: NotRequired[CredentialChoice | None]
 	"""The vault entry of the device login; absent inherits (none)."""
 	host: str
@@ -2345,6 +2345,8 @@ class TerminalGroupSettings(TypedDict):
 	"""Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`])."""
 	text_blink: bool
 	"""Text a program marks as blinking (SGR 5) is drawn blinking; unrelated to `cursor_blink`."""
+	word_delimiters: WordDelimiters
+	"""The characters that end a word on a double-click (SSH and Telnet only)."""
 
 class TerminalOverrides(TypedDict):
 	"""How an SSH, Telnet or serial terminal looks, logs and takes input."""
@@ -2361,6 +2363,8 @@ class TerminalOverrides(TypedDict):
 	"""Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`])."""
 	text_blink: NotRequired[bool | None]
 	"""Text a program marks as blinking (SGR 5) is drawn blinking; unrelated to `cursor_blink`."""
+	word_delimiters: NotRequired[WordDelimiters]
+	"""The characters that end a word on a double-click (SSH and Telnet only)."""
 
 class TextPage(TypedDict):
 	"""One page of a tab's text. Indices are absolute row numbers, counted in physical rows even when joined lines make `lines` shorter."""
@@ -2574,6 +2578,9 @@ class WaitMatch(TypedDict):
 	"""The text a wait-for matched."""
 
 	text: str
+
+# The characters besides whitespace that end a word on a double-click. Whitespace always ends a word. Empty means "not set here": a blank value read from a file or typed in an editor becomes empty, so it inherits and is never written.
+WordDelimiters: TypeAlias = str
 
 # How X11 is forwarded.
 X11Mode: TypeAlias = Literal["off", "untrusted", "trusted"]

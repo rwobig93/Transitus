@@ -335,7 +335,7 @@ mod tests {
     use transitus_core::model::{
         ConnectAttemptsOverrides, ConnectAttemptsSettings, FolderId, ProtocolProfileId,
         RdpProtocolProfile, SerialProtocolProfile, SessionId, SshProtocolProfile, TabTitleMode,
-        TelnetProtocolProfile, TerminalOverrides, TerminalSettings,
+        TelnetProtocolProfile, TerminalOverrides, TerminalSettings, WordDelimiters,
     };
     use transitus_core::profiles::{ProfileStore, Profiles};
 
@@ -501,6 +501,7 @@ mod tests {
             cursor_blink: Some(false),
             text_blink: Some(false),
             scrollback_lines: Some(3000),
+            word_delimiters: WordDelimiters::new(" ,;"),
             tab_title: TabTitle {
                 mode: TabTitleMode::Template,
                 template: "{host}".to_owned(),
@@ -731,6 +732,7 @@ mod tests {
             TerminalEdit::CursorBlink(Some(true)),
             TerminalEdit::TextBlink(Some(true)),
             TerminalEdit::Scrollback("1000".to_owned()),
+            TerminalEdit::WordDelimiters(",;".to_owned()),
         ] {
             form.edit(Edit::Terminal(edit)).expect("edit");
         }
@@ -748,7 +750,7 @@ mod tests {
             .iter()
             .filter(|t| *t == strings::EDITOR_RESET_INHERITED)
             .count();
-        assert_eq!(resets, 14, "one per unit");
+        assert_eq!(resets, 15, "one per unit");
     }
 
     #[test]

@@ -36,6 +36,7 @@
 
 use std::io;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::advanced::clipboard::{self as iced_clipboard, Clipboard};
@@ -61,7 +62,7 @@ use crate::reserved_keys::Reserved;
 const ESC: u8 = 0x1b;
 
 /// Behaviour switches for one terminal's input.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InputConfig {
     /// Also copy a finished selection to the regular clipboard (the primary selection is
     /// always set on Linux).
@@ -72,6 +73,8 @@ pub struct InputConfig {
     /// (xterm's `alternateScroll`, mode 1007). This is the default for a host that has not set
     /// or reset the mode; once it has, its choice wins.
     pub alternate_scroll: bool,
+    /// The characters besides whitespace that end a word on a double-click.
+    pub word_delimiters: Arc<str>,
 }
 
 impl InputConfig {
@@ -90,6 +93,7 @@ impl Default for InputConfig {
             copy_on_select: builtin.copy_on_select,
             confirm_multiline_paste: builtin.confirm_multiline_paste,
             alternate_scroll: builtin.alternate_scroll,
+            word_delimiters: builtin.word_delimiters.as_str().into(),
         }
     }
 }
@@ -893,9 +897,9 @@ pub struct Gesture {
     pub origin: HistoryPoint,
 }
 
-/// Characters that end a word besides whitespace. `:` is deliberately a word character so
-/// `host:port` and URLs select whole.
-pub const WORD_DELIMITERS: &str = ",\u{2502}`|\"'()[]{}<>";
+/// The word delimiters of serial and local shell terminals, whose sessions have no setting for
+/// them. `:` is a word character so `host:port` and URLs select whole.
+pub const LEGACY_WORD_DELIMITERS: &str = ",\u{2502}`|\"'()[]{}<>";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CharClass {
@@ -904,13 +908,20 @@ enum CharClass {
     Word,
 }
 
-fn class_at(grid: &Grid, sb: &Scrollback, (abs, col): (u64, usize)) -> Option<CharClass> {
+/// The class of the cell at (`abs`, `col`); whitespace is always a space, whatever `delimiters`
+/// holds.
+fn class_at(
+    grid: &Grid,
+    sb: &Scrollback,
+    (abs, col): (u64, usize),
+    delimiters: &str,
+) -> Option<CharClass> {
     let row = grid.history_row(sb, abs)?;
     Some(match row.grapheme(col) {
         // The spacer half of a wide character belongs to it.
         None | Some(Grapheme::Cluster(_)) => CharClass::Word,
         Some(Grapheme::Char(c)) if c.is_whitespace() => CharClass::Space,
-        Some(Grapheme::Char(c)) if WORD_DELIMITERS.contains(c) => CharClass::Delimiter,
+        Some(Grapheme::Char(c)) if delimiters.contains(c) => CharClass::Delimiter,
         Some(Grapheme::Char(_)) => CharClass::Word,
     })
 }
@@ -934,28 +945,29 @@ fn next_cell(grid: &Grid, sb: &Scrollback, (abs, col): (u64, usize)) -> Option<(
 }
 
 /// The run of same-class cells around (`abs`, `col`): a word, a run of blanks, or a single
-/// delimiter. Words continue across soft-wrapped rows.
+/// delimiter (one of `delimiters`). Words continue across soft-wrapped rows.
 pub fn word_span(
     grid: &Grid,
     sb: &Scrollback,
     abs: u64,
     col: usize,
+    delimiters: &str,
 ) -> Option<((u64, usize), (u64, usize))> {
     let at = (abs, col);
-    let class = class_at(grid, sb, at)?;
+    let class = class_at(grid, sb, at, delimiters)?;
     if class == CharClass::Delimiter {
         return Some((at, (abs, col + 1)));
     }
     let mut start = at;
     while let Some(prev) = prev_cell(grid, sb, start) {
-        if class_at(grid, sb, prev) != Some(class) {
+        if class_at(grid, sb, prev, delimiters) != Some(class) {
             break;
         }
         start = prev;
     }
     let mut end = at;
     while let Some(next) = next_cell(grid, sb, end) {
-        if class_at(grid, sb, next) != Some(class) {
+        if class_at(grid, sb, next, delimiters) != Some(class) {
             break;
         }
         end = next;
@@ -987,13 +999,14 @@ pub fn line_span(grid: &Grid, sb: &Scrollback, abs: u64) -> Option<((u64, usize)
 }
 
 /// The region a drag from `origin` to `current` selects in `mode`; `None` for an empty one (a
-/// plain click).
+/// plain click). Words end at whitespace and at `delimiters`.
 pub fn span(
     grid: &Grid,
     sb: &Scrollback,
     mode: SelectMode,
     origin: HistoryPoint,
     current: HistoryPoint,
+    delimiters: &str,
 ) -> Option<Span> {
     let ordered = |a: (u64, usize), b: (u64, usize)| if a <= b { (a, b) } else { (b, a) };
     match mode {
@@ -1022,7 +1035,7 @@ pub fn span(
         }
         SelectMode::Word | SelectMode::Line => {
             let unit = |p: HistoryPoint| match mode {
-                SelectMode::Word => word_span(grid, sb, p.abs, p.col),
+                SelectMode::Word => word_span(grid, sb, p.abs, p.col, delimiters),
                 _ => line_span(grid, sb, p.abs),
             };
             let (a0, a1) = unit(origin)?;
@@ -1861,6 +1874,7 @@ impl<'a> From<InputLayer<'a>> for Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use iced::keyboard::Modifiers;
+    use transitus_core::model::DEFAULT_WORD_DELIMITERS;
     use transitus_core::settings::ConnectBarChord;
     use transitus_term::parser::TermParser;
     use transitus_term::reply::NullReply;
@@ -2941,32 +2955,94 @@ mod tests {
         // 10 columns: "see host.example:22 now" wraps after "see host." .
         let parser = parser(10, "see host.example:22 now, ok");
         let (grid, sb) = (parser.grid(), parser.scrollback());
+        let delimiters = LEGACY_WORD_DELIMITERS;
         let word = |abs, col| {
-            let span =
-                span(grid, sb, SelectMode::Word, point(abs, col), point(abs, col)).expect("span");
+            let at = point(abs, col);
+            let span = span(grid, sb, SelectMode::Word, at, at, delimiters).expect("span");
             selected(&parser, span)
         };
         assert_eq!(word(0, 1), "see");
         assert_eq!(
             word(0, 6),
             "host.example:22",
-            "wrapped word, colon included"
+            "wrapped word, colon included in the legacy set"
         );
         assert_eq!(word(1, 3), "host.example:22");
         assert_eq!(word(2, 3), ",", "delimiters select alone");
         assert_eq!(word(0, 3), " ");
         // Dragging from one word to another selects both whole.
-        let drag = span(grid, sb, SelectMode::Word, point(0, 1), point(2, 1)).expect("span");
+        let drag = span(
+            grid,
+            sb,
+            SelectMode::Word,
+            point(0, 1),
+            point(2, 1),
+            delimiters,
+        )
+        .expect("span");
         assert_eq!(selected(&parser, drag), "see host.example:22 now");
+    }
+
+    /// The word a double-click at `col` of a one-line `text` selects with `delimiters`.
+    fn word_at(text: &str, col: usize, delimiters: &str) -> String {
+        let parser = parser(80, text);
+        let (grid, sb) = (parser.grid(), parser.scrollback());
+        let (start, end) = word_span(grid, sb, 0, col, delimiters).expect("word");
+        let span = Span {
+            start,
+            end,
+            block: false,
+        };
+        selected(&parser, span)
+    }
+
+    #[test]
+    fn word_span_with_the_default_set_stops_at_colons_commas_quotes_and_angle_brackets() {
+        let delimiters = DEFAULT_WORD_DELIMITERS;
+        let text = "ssh root@db.lab:2222 a,b \"q\" <x> ~/my-dir/file_v1.2";
+        let at = |needle: &str| text.find(needle).expect(needle);
+        assert_eq!(word_at(text, at("db"), delimiters), "db.lab");
+        assert_eq!(word_at(text, at("2222"), delimiters), "2222");
+        assert_eq!(word_at(text, at(":"), delimiters), ":");
+        assert_eq!(word_at(text, at("a,"), delimiters), "a");
+        assert_eq!(word_at(text, at(",b") + 1, delimiters), "b");
+        assert_eq!(word_at(text, at("\"q"), delimiters), "\"");
+        assert_eq!(word_at(text, at("q\""), delimiters), "q");
+        assert_eq!(word_at(text, at("<x"), delimiters), "<");
+        assert_eq!(word_at(text, at("x>"), delimiters), "x");
+        assert_eq!(
+            word_at(text, at("my-dir"), delimiters),
+            "/my-dir/file_v1.2",
+            "- . / _ stay in words"
+        );
+        assert_eq!(
+            word_at("host:port", 0, LEGACY_WORD_DELIMITERS),
+            "host:port",
+            "the legacy set keeps host:port whole"
+        );
+    }
+
+    #[test]
+    fn word_span_follows_a_custom_set_and_whitespace_always_ends_a_word() {
+        assert_eq!(word_at("a-b c.d", 0, "-"), "a");
+        assert_eq!(word_at("a-b c.d", 2, "-"), "b");
+        assert_eq!(word_at("a-b c.d", 4, "-"), "c.d");
+        assert_eq!(
+            word_at("a,b:c d", 0, ""),
+            "a,b:c",
+            "no delimiters, only whitespace"
+        );
+        assert_eq!(word_at("a\tb", 0, "x"), "a");
     }
 
     #[test]
     fn triple_click_selects_the_logical_line() {
         let parser = parser(10, "first line that wraps\r\nsecond");
         let (grid, sb) = (parser.grid(), parser.scrollback());
-        let line = span(grid, sb, SelectMode::Line, point(1, 2), point(1, 2)).expect("line");
-        assert_eq!(selected(&parser, line), "first line that wraps");
-        let both = span(grid, sb, SelectMode::Line, point(0, 0), point(3, 0)).expect("lines");
+        let line = |from, to| span(grid, sb, SelectMode::Line, from, to, LEGACY_WORD_DELIMITERS);
+        let one = line(point(1, 2), point(1, 2)).expect("line");
+        assert_eq!(selected(&parser, one), "first line that wraps");
+        let both = line(point(0, 0), point(3, 0)).expect("lines");
         assert_eq!(selected(&parser, both), "first line that wraps\nsecond");
     }
 
@@ -2980,14 +3056,14 @@ mod tests {
             boundary,
         };
         let cells =
-            span(grid, sb, SelectMode::Cell, edge(1, 6), edge(0, 2)).expect("backwards drag");
+            span(grid, sb, SelectMode::Cell, edge(1, 6), edge(0, 2), "").expect("backwards drag");
         assert_eq!(selected(&parser, cells), "cdefgh\n123456");
         assert_eq!(
-            span(grid, sb, SelectMode::Cell, edge(0, 2), edge(0, 2)),
+            span(grid, sb, SelectMode::Cell, edge(0, 2), edge(0, 2), ""),
             None,
             "a click selects nothing"
         );
-        let block = span(grid, sb, SelectMode::Block, edge(2, 5), edge(0, 2)).expect("block");
+        let block = span(grid, sb, SelectMode::Block, edge(2, 5), edge(0, 2), "").expect("block");
         assert_eq!(
             block,
             Span {

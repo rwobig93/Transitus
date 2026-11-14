@@ -8,14 +8,16 @@
 
 use std::{ops::RangeInclusive, time::Duration};
 
+use serde::{Deserialize, Deserializer, Serialize};
+
 use crate::model::inheritable;
 use crate::model::{
     AlgorithmChoice, ClipboardSharing, ColorProfileId, CredentialChoice, DataBits, FlowControl,
-    FtpSecurity, HighlightProfileId, KeepaliveProfileId, KnockSequence, Parity, PortForwardSpec,
-    ProfileChoice, ProfileProtocol, ProxyChoice, RdpBarPosition, RdpChannelSettings, RdpDriveShare,
-    RdpGatewayChoice, RdpMonitorChoice, RdpScale, RdpSecurity, RdpShare, RdpSmartCardShare,
-    SessionLogging, SmartCardKey, Source, SshAuthMethod, StopBits, TabTitle, TransferMode,
-    VncClipboard, VncScaleMode, VncSecurityPreference, X11Settings,
+    FtpSecurity, HighlightProfileId, InheritUnit, KeepaliveProfileId, KnockSequence, Parity,
+    PortForwardSpec, ProfileChoice, ProfileProtocol, ProxyChoice, RdpBarPosition,
+    RdpChannelSettings, RdpDriveShare, RdpGatewayChoice, RdpMonitorChoice, RdpScale, RdpSecurity,
+    RdpShare, RdpSmartCardShare, SessionLogging, SmartCardKey, Source, SshAuthMethod, StopBits,
+    TabTitle, TransferMode, VncClipboard, VncScaleMode, VncSecurityPreference, X11Settings,
 };
 
 inheritable! {
@@ -180,6 +182,8 @@ inheritable! {
         /// Lines of history kept above the screen; 0 keeps none. Used clamped to
         /// [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`]).
         scrollback_lines: plain u32,
+        /// The characters that end a word on a double-click (SSH and Telnet only).
+        word_delimiters: sentinel WordDelimiters,
     }
 }
 
@@ -187,6 +191,50 @@ inheritable! {
 pub const SCROLLBACK_DEFAULT_LINES: u32 = 10_000;
 /// The most history lines a terminal keeps; a larger stored value is clamped when used.
 pub const SCROLLBACK_MAX_LINES: u32 = 100_000;
+
+/// The characters that end a word on a double-click unless a layer says otherwise.
+pub const DEFAULT_WORD_DELIMITERS: &str = " ~!@#$%^&*()+=:;>,[]{}|'\"`<";
+
+/// The characters besides whitespace that end a word on a double-click. Whitespace always ends a
+/// word. Empty means "not set here": a blank value read from a file or typed in an editor becomes
+/// empty, so it inherits and is never written.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+#[serde(transparent)]
+pub struct WordDelimiters(String);
+
+impl WordDelimiters {
+    /// `text` as the set; a blank `text` is no set, so the unit inherits.
+    pub fn new(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self(if text.trim().is_empty() {
+            String::new()
+        } else {
+            text
+        })
+    }
+
+    pub fn builtin() -> Self {
+        Self(DEFAULT_WORD_DELIMITERS.to_owned())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl InheritUnit for WordDelimiters {
+    fn is_unset(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+// A JSON null reads as unset like a blank string.
+impl<'de> Deserialize<'de> for WordDelimiters {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Option::<String>::deserialize(deserializer)?.map_or_else(Self::default, Self::new))
+    }
+}
 
 impl TerminalGroupSettings {
     pub fn builtin() -> Self {
@@ -200,6 +248,7 @@ impl TerminalGroupSettings {
             cursor_blink: true,
             text_blink: true,
             scrollback_lines: SCROLLBACK_DEFAULT_LINES,
+            word_delimiters: WordDelimiters::builtin(),
         }
     }
 
@@ -781,6 +830,7 @@ mod tests {
             cursor_blink: false,
             text_blink: false,
             scrollback_lines: 3000,
+            word_delimiters: WordDelimiters::new("|,"),
         }
     }
 
@@ -1099,6 +1149,7 @@ mod tests {
                 cursor_blink: true,
                 text_blink: true,
                 scrollback_lines: SCROLLBACK_DEFAULT_LINES,
+                word_delimiters: WordDelimiters::builtin(),
             }
         );
         assert_eq!(
@@ -1113,6 +1164,7 @@ mod tests {
                 cursor_blink: Source::BuiltIn,
                 text_blink: Source::BuiltIn,
                 scrollback_lines: Source::BuiltIn,
+                word_delimiters: Source::BuiltIn,
             }
         );
     }
@@ -1224,6 +1276,72 @@ mod tests {
         assert_eq!(
             toml::from_str::<TerminalOverrides>(&extra).expect("extra"),
             set
+        );
+    }
+
+    #[test]
+    fn blank_word_delimiters_read_as_unset_and_inherit_the_next_layer() {
+        for text in [
+            "word_delimiters = \"\"\n",
+            "word_delimiters = \"  \\t\"\n",
+            "",
+        ] {
+            let read: TerminalOverrides = toml::from_str(text).expect("toml");
+            assert!(read.word_delimiters.is_unset(), "{text:?}");
+            assert!(
+                !toml::to_string(&read)
+                    .expect("toml")
+                    .contains("word_delimiters")
+            );
+        }
+        for json in [r#"{"word_delimiters":null}"#, r#"{"word_delimiters":" "}"#] {
+            let read: TerminalOverrides = serde_json::from_str(json).expect("json");
+            assert!(read.word_delimiters.is_unset(), "{json}");
+        }
+        assert!(WordDelimiters::new(" \n").is_unset());
+
+        let blank = TerminalOverrides {
+            word_delimiters: WordDelimiters::new(" "),
+            ..TerminalOverrides::default()
+        };
+        let profile = TerminalOverrides {
+            word_delimiters: WordDelimiters::new(",;"),
+            ..TerminalOverrides::default()
+        };
+        let builtin = TerminalGroupSettings::builtin();
+        let (settings, sources) = TerminalOverrides::fold(
+            &[(Source::Session, &blank), (Source::Profile, &profile)],
+            &builtin,
+        );
+        assert_eq!(settings.word_delimiters.as_str(), ",;");
+        assert_eq!(sources.word_delimiters, Source::Profile);
+
+        let (settings, sources) = TerminalOverrides::fold(&[(Source::Session, &blank)], &builtin);
+        assert_eq!(settings.word_delimiters.as_str(), DEFAULT_WORD_DELIMITERS);
+        assert_eq!(sources.word_delimiters, Source::BuiltIn);
+    }
+
+    #[test]
+    fn set_word_delimiters_round_trip_as_written() {
+        let set = TerminalOverrides {
+            word_delimiters: WordDelimiters::new(" :\"'"),
+            ..TerminalOverrides::default()
+        };
+        let text = toml::to_string(&set).expect("toml");
+        assert!(text.contains("word_delimiters = "), "{text}");
+        assert_eq!(
+            toml::from_str::<TerminalOverrides>(&text).expect("back"),
+            set
+        );
+        let json = serde_json::to_string(&set).expect("json");
+        assert_eq!(
+            serde_json::from_str::<TerminalOverrides>(&json).expect("back"),
+            set
+        );
+        assert_eq!(
+            WordDelimiters::new(" :").as_str(),
+            " :",
+            "a set with a blank in it is kept whole"
         );
     }
 
@@ -1576,6 +1694,7 @@ attempts = 2
                 cursor_blink: true,
                 text_blink: true,
                 scrollback_lines: 10_000,
+                word_delimiters: WordDelimiters::new(" ~!@#$%^&*()+=:;>,[]{}|'\"`<"),
             }
         );
         assert_eq!(KeepaliveSettings::builtin().keepalive, ProfileChoice::Off);

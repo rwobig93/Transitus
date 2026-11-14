@@ -75,7 +75,9 @@ pub use protocol_settings::{
     TelnetOverrides, TelnetSettings, TelnetSources, TerminalGroupSettings, TerminalOverrides,
     TerminalSources, VncOverrides, VncSettings, VncSources,
 };
-pub use protocol_settings::{SCROLLBACK_DEFAULT_LINES, SCROLLBACK_MAX_LINES};
+pub use protocol_settings::{
+    DEFAULT_WORD_DELIMITERS, SCROLLBACK_DEFAULT_LINES, SCROLLBACK_MAX_LINES, WordDelimiters,
+};
 pub use proxy_ref::{MAX_PROXY_USERNAME_LEN, ProxyChoice, ProxyRef, ProxyRefError, SocksVersion};
 pub use rdp_gateway::{
     GatewayCredential, GatewayRoute, LocalAddress, MAX_RDP_GATEWAY_HOST_LEN, RDP_GATEWAY_PORT,

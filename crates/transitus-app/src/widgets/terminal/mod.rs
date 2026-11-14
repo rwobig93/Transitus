@@ -119,7 +119,7 @@ use input::{
     MouseButton, MouseReport, NamedKey, NullInput, PointerCell, PointerInput, SelectMode, Span,
     SystemOpener, block_text, encode_key, encode_mouse, is_openable, select_mode, span,
 };
-pub use input::{InputConfig, InputSink, LinkOpener};
+pub use input::{InputConfig, InputSink, LEGACY_WORD_DELIMITERS, LinkOpener};
 use menu::{MenuFacts, TerminalMenu};
 use overlay::{CursorOverlay, OverlayInputs, SelectionRange};
 use scrollbar::Scrollbar;
@@ -1414,7 +1414,7 @@ impl Terminal {
     }
 
     pub fn input_config(&self) -> InputConfig {
-        self.input_config
+        self.input_config.clone()
     }
 
     /// Gives this terminal its input behaviour: the resolved units of its session, set again
@@ -1444,7 +1444,7 @@ impl Terminal {
             Err(PasteRefusal::TooLarge { bytes }) => {
                 self.push_prompt(Prompt::PasteTooLarge { bytes });
             }
-            Ok(paste) if paste.is_multiline() && self.input_config().confirm_multiline_paste => {
+            Ok(paste) if paste.is_multiline() && self.input_config.confirm_multiline_paste => {
                 if self.paste_review.is_some() {
                     tracing::info!("paste ignored: another is waiting for review");
                 } else {
@@ -1605,7 +1605,8 @@ impl Terminal {
             col: 0,
             boundary: 0,
         };
-        let selected = span(grid, sb, SelectMode::Line, at(first), at(last));
+        let delimiters = &self.input_config.word_delimiters;
+        let selected = span(grid, sb, SelectMode::Line, at(first), at(last), delimiters);
         self.gesture = None;
         self.set_span(selected);
     }
@@ -1991,7 +1992,8 @@ impl Terminal {
                     origin: point,
                 });
                 let (grid, sb) = (self.parser.grid(), self.parser.scrollback());
-                let selected = span(grid, sb, mode, point, point);
+                let delimiters = &self.input_config.word_delimiters;
+                let selected = span(grid, sb, mode, point, point, delimiters);
                 self.set_span(selected);
             }
             MouseAction::Motion(Some(MouseButton::Left)) => self.extend_selection(point),
@@ -2011,7 +2013,8 @@ impl Terminal {
     fn extend_selection(&mut self, point: HistoryPoint) {
         if let Some(gesture) = self.gesture {
             let (grid, sb) = (self.parser.grid(), self.parser.scrollback());
-            let selected = span(grid, sb, gesture.mode, gesture.origin, point);
+            let delimiters = &self.input_config.word_delimiters;
+            let selected = span(grid, sb, gesture.mode, gesture.origin, point, delimiters);
             self.set_span(selected);
         }
     }
@@ -2056,7 +2059,7 @@ impl Terminal {
         let Some(text) = self.selection_text() else {
             return;
         };
-        if self.input_config().copy_on_select {
+        if self.input_config.copy_on_select {
             self.queue_clipboard(ClipboardKind::Standard, text.clone());
         }
         self.queue_clipboard(ClipboardKind::Primary, text);
@@ -2104,7 +2107,7 @@ impl Terminal {
         if self.parser.grid().is_alt() {
             if !self.input_locked
                 && self
-                    .input_config()
+                    .input_config
                     .wheel_sends_keys(self.parser.modes().alternate_scroll)
             {
                 let key = KeyInput {

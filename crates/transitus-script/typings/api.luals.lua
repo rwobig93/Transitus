@@ -511,7 +511,7 @@
 ---@class FtpSessionConfig
 ---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over plain FTP, which encrypts nothing; absent inherits (off).
 ---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
----@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (15).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (5).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field host string
 ---@field passive? boolean # Passive mode (the client opens the data connections), which works through NAT and firewalls; absent inherits (on).
@@ -1158,7 +1158,7 @@
 ---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (the algorithm profile fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
 ---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
 ---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
----@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (10).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (5).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field host string
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
@@ -1171,7 +1171,7 @@
 ---@field protocol "Telnet"
 ---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over Telnet, which encrypts nothing; absent inherits (off).
 ---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
----@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (15).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (5).
 ---@field credential? CredentialChoice # The vault entry of the device login; absent inherits (none).
 ---@field host string
 ---@field port? integer # The port; absent inherits (23).
@@ -1221,7 +1221,7 @@
 ---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (the algorithm profile fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
 ---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
 ---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
----@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (10).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (5).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field host string
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
@@ -1236,7 +1236,7 @@
 ---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (the algorithm profile fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
 ---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
 ---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
----@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (10).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (5).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field host string
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
@@ -1250,7 +1250,7 @@
 ---@field protocol "Ftp"
 ---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over plain FTP, which encrypts nothing; absent inherits (off).
 ---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
----@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (15).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (5).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field host string
 ---@field passive? boolean # Passive mode (the client opens the data connections), which works through NAT and firewalls; absent inherits (on).
@@ -1783,7 +1783,7 @@
 ---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (the algorithm profile fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
 ---@field auth_method? SshAuthMethod # How the session signs in; absent inherits (public key).
 ---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
----@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (10).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (5).
 ---@field credential? CredentialChoice # The vault entry the session signs in with; absent inherits (none).
 ---@field host string
 ---@field options? SshSessionOptions # Forwards, agent and X11 forwarding, inline algorithms, Kerberos delegation and smart card key; absent in sessions saved before they existed.
@@ -1885,7 +1885,7 @@
 ---@class TelnetSessionConfig
 ---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over Telnet, which encrypts nothing; absent inherits (off).
 ---@field connect_attempts? integer # Total connect attempts, the first included; absent inherits (3).
----@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (15).
+---@field connect_timeout_secs? integer # Seconds one connect attempt may take; absent inherits (5).
 ---@field credential? CredentialChoice # The vault entry of the device login; absent inherits (none).
 ---@field host string
 ---@field port? integer # The port; absent inherits (23).
@@ -1907,6 +1907,7 @@
 ---@field logging SessionLogging
 ---@field scrollback_lines integer # Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`]).
 ---@field text_blink boolean # Text a program marks as blinking (SGR 5) is drawn blinking; unrelated to `cursor_blink`.
+---@field word_delimiters WordDelimiters # The characters that end a word on a double-click (SSH and Telnet only).
 
 --- How an SSH, Telnet or serial terminal looks, logs and takes input.
 ---@class TerminalOverrides
@@ -1919,6 +1920,7 @@
 ---@field logging? SessionLogging
 ---@field scrollback_lines? integer # Lines of history kept above the screen; 0 keeps none. Used clamped to [`SCROLLBACK_MAX_LINES`] ([`TerminalGroupSettings::scrollback_limit`]).
 ---@field text_blink? boolean # Text a program marks as blinking (SGR 5) is drawn blinking; unrelated to `cursor_blink`.
+---@field word_delimiters? WordDelimiters # The characters that end a word on a double-click (SSH and Telnet only).
 
 --- One page of a tab's text. Indices are absolute row numbers, counted in physical rows even when joined lines make `lines` shorter.
 ---@class TextPage
@@ -2097,6 +2099,9 @@
 --- The text a wait-for matched.
 ---@class WaitMatch
 ---@field text string
+
+--- The characters besides whitespace that end a word on a double-click. Whitespace always ends a word. Empty means "not set here": a blank value read from a file or typed in an editor becomes empty, so it inherits and is never written.
+---@alias WordDelimiters string
 
 --- How X11 is forwarded.
 ---@alias X11Mode

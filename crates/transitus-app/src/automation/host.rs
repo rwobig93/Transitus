@@ -328,7 +328,10 @@ impl Live<'_> {
             Some(files::Status::Connecting) => TabState::Connecting,
             Some(files::Status::Connected) => TabState::Connected,
             Some(files::Status::Down(reason)) => TabState::Disconnected {
-                reason: reason.clone().unwrap_or_default(),
+                reason: reason
+                    .as_ref()
+                    .map(|failure| failure.detail().to_owned())
+                    .unwrap_or_default(),
             },
             None => TabState::Disconnected {
                 reason: String::new(),

@@ -456,9 +456,9 @@ fn reason(err: &FtpError) -> String {
 }
 
 /// `err` as a connect error: its words, the kind of I/O error behind it and where it failed.
-fn failure(err: &FtpError) -> ConnectError {
+pub(super) fn failure(err: &FtpError) -> ConnectError {
     ConnectError {
-        text: reason(err),
+        text: err.to_string(),
         io: err.io_kind(),
         at: err.failed_at().map(str::to_owned),
         restriction: None,

@@ -1508,9 +1508,7 @@ pub const SCP_BROWSE_NOT_POSIX: &str = "its shell is not a POSIX shell";
 pub const SCP_BROWSE_NO_LS: &str = "it has no ls command";
 pub const SCP_BROWSE_TIMED_OUT: &str = "it did not answer the checks in time";
 
-pub fn scp_browse_failed(detail: &str) -> String {
-    format!("its commands could not be run: {detail}")
-}
+pub const SCP_BROWSE_COMMANDS_FAILED: &str = "its commands could not be run";
 
 pub fn sftp_typed_notice_because(reason: &str) -> String {
     format!(
@@ -1567,16 +1565,15 @@ pub fn files_connecting_attempt(endpoint: &str, attempt: u32, of: u32) -> String
     format!("Connecting to {endpoint} - attempt {attempt} of {of}")
 }
 
-/// `Connecting to alice@files:22 - attempt 1 of 3 failed: <reason> - retrying in 1.4s`.
+/// `Connecting to alice@files:22 - attempt 1 of 3 failed - retrying in 1.4s`.
 pub fn files_retrying(
     endpoint: &str,
     failed: u32,
     of: u32,
-    reason: &str,
     remaining: std::time::Duration,
 ) -> String {
     format!(
-        "Connecting to {endpoint} - attempt {failed} of {of} failed: {reason} - retrying in {}",
+        "Connecting to {endpoint} - attempt {failed} of {of} failed - retrying in {}",
         retry_countdown(remaining)
     )
 }
@@ -1591,9 +1588,9 @@ pub fn files_disconnected(endpoint: &str) -> String {
     )
 }
 
-pub fn files_down(endpoint: &str, reason: &str) -> String {
+pub fn files_down(endpoint: &str, sentence: &str) -> String {
     format!(
-        "Not connected to {endpoint}: {reason}. Transfers that stopped can be resumed after \
+        "Not connected to {endpoint}: {sentence}. Transfers that stopped can be resumed after \
          reconnecting"
     )
 }
@@ -4003,14 +4000,10 @@ pub fn live_forwards_window_title(tab: &str) -> String {
 }
 
 /// The server refused or failed the `sftp` subsystem; the session itself stays up.
-pub fn session_sftp_unavailable(reason: &str) -> String {
-    format!("SFTP is not available on this server: {reason}")
-}
+pub const SESSION_SFTP_UNAVAILABLE: &str = "SFTP is not available on this server";
 
 /// The SCP client could not be set up for a session whose transfer mode uses it.
-pub fn session_scp_unavailable(reason: &str) -> String {
-    format!("SCP is not available for this session: {reason}")
-}
+pub const SESSION_SCP_UNAVAILABLE: &str = "SCP is not available for this session";
 
 pub fn session_sftp_panel_failed(reason: &str) -> String {
     format!("The SFTP panel could not be opened: {reason}")
@@ -8266,16 +8259,13 @@ pub fn failure_cause(cause: &crate::session::failure_cause::FailureCause) -> Str
              in"
             .to_owned()
         }
+        FailureCause::SftpUnavailable => SESSION_SFTP_UNAVAILABLE.to_owned(),
+        FailureCause::ScpUnavailable => SESSION_SCP_UNAVAILABLE.to_owned(),
         FailureCause::ShellFailedToStart => {
             "The shell could not be started. Check the shell program in the session's settings"
                 .to_owned()
         }
     }
-}
-
-/// A plain-words failure sentence with the error as it came after it, on one line.
-pub fn failure_explained(sentence: &str, raw: &str) -> String {
-    format!("{sentence} (Details: {raw})")
 }
 
 // Failures a setting is behind: the sentence names the layer that refused, and a user setting

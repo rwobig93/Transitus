@@ -118,6 +118,10 @@ pub enum FailureCause {
     SerialMissing,
     /// The local shell program did not start.
     ShellFailedToStart,
+    /// The server refused or failed the `sftp` subsystem.
+    SftpUnavailable,
+    /// The SCP client could not be set up.
+    ScpUnavailable,
 }
 
 impl FailureCause {
@@ -213,12 +217,6 @@ impl FailureCause {
             Some(endpoint) => strings::failure_cause_at(self, endpoint),
             None => self.sentence(),
         }
-    }
-
-    /// `raw` with the plain-words sentence in front, naming `endpoint` where the cause is about
-    /// reaching it, for a place that has one line (a status line).
-    pub fn explain_at(&self, endpoint: Option<&Endpoint>, raw: &str) -> String {
-        strings::failure_explained(&self.sentence_at(endpoint), raw)
     }
 }
 

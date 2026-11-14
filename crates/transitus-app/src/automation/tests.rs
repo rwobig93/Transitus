@@ -181,10 +181,10 @@ async fn the_host_lists_file_manager_tabs_with_their_state_and_refuses_text_on_t
     };
 
     let connecting = listed(&mut live).expect("the file tab is listed");
-    live.windows
-        .files_tab_mut(files)
-        .expect("file tab")
-        .down("host unreachable".into());
+    live.windows.files_tab_mut(files).expect("file tab").down(
+        crate::files::LinkEnd::of_text("host unreachable".into())
+            .failure(crate::widgets::failure_panel::FailureReason::ConnectFailed),
+    );
     let down = listed(&mut live).expect("listed");
     ask(|reply| HostCall::Disconnect(id, reply), &mut live).expect("disconnect");
     let closed = listed(&mut live).expect("listed");

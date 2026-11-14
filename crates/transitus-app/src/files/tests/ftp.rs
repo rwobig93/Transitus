@@ -127,11 +127,11 @@ impl Rig {
     }
 
     /// The reason `tab` is down, once it is.
-    async fn down_reason(&mut self, tab: TabId) -> String {
+    async fn down_reason(&mut self, tab: TabId) -> LinkFailure {
         self.until(tab, |status| matches!(status, Status::Down(Some(_))))
             .await;
         match self.tab(tab).map(FilesTab::status) {
-            Some(Status::Down(Some(reason))) => reason.clone(),
+            Some(Status::Down(Some(failure))) => failure.clone(),
             other => panic!("not down: {other:?}"),
         }
     }
@@ -250,7 +250,10 @@ async fn a_refused_sign_in_asks_again_and_a_reconnect_asks_for_the_login_again()
     // The login typed for that connect is not kept: the reconnect asks again, and nobody answers.
     rig.files.disconnect(tab, &mut rig.h.windows);
     rig.reconnect(tab);
-    assert_eq!(rig.down_reason(tab).await, strings::FTP_SIGN_IN_CANCELLED);
+    assert_eq!(
+        rig.down_reason(tab).await.detail(),
+        strings::FTP_SIGN_IN_CANCELLED
+    );
     assert_eq!(rig.h.auth_asked.len(), 3, "the reconnect asks to sign in");
     assert_eq!(rig.h.auth_asked[2].name, strings::FTP_SIGN_IN);
     assert_eq!(
@@ -261,7 +264,10 @@ async fn a_refused_sign_in_asks_again_and_a_reconnect_asks_for_the_login_again()
 
     // Without an answer the sign-in is cancelled and the tab says so.
     let other = rig.open(saved(&server, FtpSecurity::Plain, Some(USER), None), None);
-    assert_eq!(rig.down_reason(other).await, strings::FTP_SIGN_IN_CANCELLED);
+    assert_eq!(
+        rig.down_reason(other).await.detail(),
+        strings::FTP_SIGN_IN_CANCELLED
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -313,11 +319,12 @@ async fn an_unknown_certificate_is_asked_about_rejected_or_trusted_for_the_sessi
     .await;
 
     rig.h.certificate_answer = Some(TrustDecision::Reject);
-    let reason = rig.down_reason(tab).await;
-    assert!(reason.contains("rejected"), "{reason}");
-    assert!(
-        reason.starts_with(&FailureCause::CertificateUntrusted.sentence()),
-        "a certificate wording, not the SSH host key one: {reason}"
+    let failure = rig.down_reason(tab).await;
+    assert!(failure.detail().contains("rejected"), "{failure:?}");
+    assert_eq!(
+        failure.sentence(),
+        FailureCause::CertificateUntrusted.sentence(),
+        "a certificate wording, not the SSH host key one"
     );
     assert_eq!(rig.h.certificates_answered, 1);
     assert_eq!(
@@ -355,7 +362,7 @@ async fn a_changed_certificate_is_never_trusted_once_and_an_update_pins_it() {
         saved(&server, FtpSecurity::ImplicitTls, Some(USER), None),
         None,
     );
-    assert!(rig.down_reason(tab).await.contains("rejected"));
+    assert!(rig.down_reason(tab).await.detail().contains("rejected"));
     assert_eq!(rig.h.certificates_answered, 1);
 
     rig.h.certificate_answer = Some(TrustDecision::AcceptAndRemember);
@@ -385,7 +392,7 @@ async fn a_quick_ftp_connect_requires_tls_and_never_sends_the_password_in_clear(
     .expect("quick ftp");
 
     let tab = rig.open(spec, None);
-    assert!(rig.down_reason(tab).await.contains("refused TLS"));
+    assert!(rig.down_reason(tab).await.detail().contains("refused TLS"));
     assert_eq!(server.count("AUTH"), 1);
     assert_eq!(server.count("USER"), 0);
     assert_eq!(server.count("PASS"), 0);
@@ -407,14 +414,13 @@ async fn a_server_that_vanishes_takes_the_tab_down_with_a_reconnect() {
     rig.deliver();
     assert_eq!(rig.tab(tab).map(FilesTab::status), Some(&Status::Connected));
     rig.send(tab, Browser::Refresh(Side::Remote)).await;
-    let reason = rig.down_reason(tab).await;
-    assert!(reason.contains("cannot connect"), "{reason}");
-    assert!(
-        reason.starts_with(&FailureCause::Refused.sentence()),
-        "the cause in plain words first, the error after it: {reason}"
-    );
+    let failure = rig.down_reason(tab).await;
+    assert!(failure.detail().contains("cannot connect"), "{failure:?}");
+    assert_eq!(failure.sentence(), FailureCause::Refused.sentence());
     let files = rig.tab(tab).expect("tab");
-    assert!(files.status_words().contains(&reason));
+    let words = files.status_words();
+    assert!(words.contains(failure.sentence()), "{words}");
+    assert!(!words.contains(failure.detail()), "{words}");
 
     // Reconnect is offered (the status line shows it for every down tab) and tries again.
     rig.reconnect(tab);
@@ -423,7 +429,10 @@ async fn a_server_that_vanishes_takes_the_tab_down_with_a_reconnect() {
         Some(&Status::Connecting)
     );
     assert!(
-        rig.down_reason(tab).await.contains("cannot connect"),
+        rig.down_reason(tab)
+            .await
+            .detail()
+            .contains("cannot connect"),
         "the server is still gone"
     );
 }
@@ -443,13 +452,13 @@ async fn a_refused_ftp_connect_names_the_port_nothing_answered_on() {
     let mut rig = ftp_rig(Some(PASSWORD), &Arc::default());
 
     let tab = rig.open(spec, None);
-    let reason = rig.down_reason(tab).await;
+    let failure = rig.down_reason(tab).await;
 
-    assert!(
-        reason.starts_with(&FailureCause::Refused.sentence_at(Some(&at))),
-        "{reason}"
+    assert_eq!(
+        failure.sentence(),
+        FailureCause::Refused.sentence_at(Some(&at))
     );
-    assert!(reason.contains("cannot connect"), "{reason}");
+    assert!(failure.detail().contains("cannot connect"), "{failure:?}");
 }
 
 fn stored_login() -> (tempfile::TempDir, Arc<Mutex<Vault>>, CredentialRef) {
@@ -597,7 +606,7 @@ async fn an_inherited_credential_waits_for_the_certificate_and_the_question_name
             inheriting(data.path(), &server, tls, &uploads(credential, None)),
             None,
         );
-        assert!(rig.down_reason(tab).await.contains("rejected"));
+        assert!(rig.down_reason(tab).await.detail().contains("rejected"));
         assert_eq!(
             server.count("USER") + server.count("PASS"),
             0,
@@ -629,7 +638,7 @@ async fn the_certificate_question_of_a_session_set_credential_names_nothing() {
         saved(&server, FtpSecurity::ExplicitTls, Some(USER), None),
         None,
     );
-    assert!(rig.down_reason(tab).await.contains("rejected"));
+    assert!(rig.down_reason(tab).await.detail().contains("rejected"));
     assert_eq!(rig.h.certificates_asked.len(), 1);
     assert_eq!(rig.h.certificates_asked[0].sign_in, None);
 }

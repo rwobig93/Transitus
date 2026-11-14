@@ -765,9 +765,9 @@ fn the_tab_status_maps_to_its_mark_and_words() {
     assert_eq!(tab.conn_state(), ConnState::Connecting);
     assert_eq!(tab.status_words(), "Connecting to alice@files:22");
     let (first, _) = tab.begin();
-    tab.down("refused".into());
+    tab.down(LinkEnd::of_text("refused".into()).failure(FailureReason::ConnectFailed));
     assert_eq!(tab.conn_state(), ConnState::Down);
-    assert!(tab.status_words().contains("refused"));
+    assert!(!tab.status_words().contains("refused"));
     assert!(
         tab.generation() > first,
         "a report of that connect is stale now"
@@ -824,8 +824,7 @@ async fn an_sftp_tab_shows_each_attempt_and_then_the_attempts_it_made() {
     for failed in 1..=2 {
         assert!(
             words.iter().any(|shown| {
-                shown.contains(&format!("attempt {failed} of 3 failed: "))
-                    && shown.contains(" - retrying in ")
+                shown.contains(&format!("attempt {failed} of 3 failed - retrying in "))
             }),
             "the pause after attempt {failed} counts down: {words:?}"
         );
@@ -836,21 +835,28 @@ async fn an_sftp_tab_shows_each_attempt_and_then_the_attempts_it_made() {
             .any(|shown| shown.contains("attempt 3 of 3 failed")),
         "no pause follows the last attempt: {words:?}"
     );
-    let Some(Status::Down(Some(reason))) = rig.tab(tab).map(FilesTab::status) else {
+    let Some(Status::Down(Some(failure))) = rig.tab(tab).map(FilesTab::status) else {
         panic!("down");
     };
-    assert!(
-        reason.starts_with(&FailureCause::Refused.sentence_at(Some(&Endpoint {
+    assert_eq!(
+        failure.sentence(),
+        FailureCause::Refused.sentence_at(Some(&Endpoint {
             host: "127.0.0.1".into(),
             port: closed.port(),
-        }))),
-        "the cause in plain words, naming the port nothing answered on: {reason}"
+        })),
+        "the cause in plain words, naming the port nothing answered on"
+    );
+    let detail = failure.detail();
+    assert!(
+        detail.contains("could not connect after 3 attempts (")
+            && detail.contains("s in total)")
+            && !detail.contains(" each"),
+        "the error as it came, without a limit no attempt ran into: {detail}"
     );
     assert!(
-        reason.contains("(Details: could not connect after 3 attempts (")
-            && reason.contains("s in total)")
-            && !reason.contains(" each"),
-        "the error as it came, without a limit no attempt ran into: {reason}"
+        !words
+            .iter()
+            .any(|shown| shown.contains("could not connect after"))
     );
 }
 
@@ -862,50 +868,116 @@ fn a_file_connection_that_ends_says_the_cause_in_plain_words_and_keeps_the_error
         cause: EndCause::PeerClosed,
         error: "early eof".into(),
     };
-    let reason = LinkEnd::caused(FailureCause::of_end(&end), end.describe()).reason();
-    assert_eq!(
-        reason,
-        format!(
-            "{} (Details: connection lost: early eof)",
-            FailureCause::PeerClosed.sentence()
-        )
-    );
+    let failure = LinkEnd::caused(FailureCause::of_end(&end), end.describe())
+        .failure(FailureReason::ConnectionLost);
+    assert_eq!(failure.sentence(), FailureCause::PeerClosed.sentence());
+    assert_eq!(failure.detail(), "connection lost: early eof");
 
-    // An error that names no cause is shown as it is.
+    // An error that names no cause gets the generic sentence of the failure's kind.
+    let unnamed = LinkEnd::of_text("no subsystem".into()).failure(FailureReason::ConnectFailed);
     assert_eq!(
-        LinkEnd::of_text("SFTP is not available on this server: no subsystem".into()).reason(),
-        "SFTP is not available on this server: no subsystem"
+        unnamed.sentence(),
+        strings::failure_generic(FailureReason::ConnectFailed)
     );
+    assert_eq!(unnamed.detail(), "no subsystem");
 
-    // The text from the server is cleaned and cut on the status line.
+    // The detail keeps all of a long error from the server.
+    let long = format!("disconnected: bye\n{}", "x".repeat(600));
     let said = LinkEnd::caused(
-        Some(FailureCause::ServerDisconnected("bye\u{1b}[2J".into())),
-        format!("disconnected: bye\u{1b}[2J\n{}", "x".repeat(600)),
+        Some(FailureCause::ServerDisconnected("bye".into())),
+        long.clone(),
     )
-    .reason();
-    assert!(!said.chars().any(char::is_control), "{said:?}");
-    assert!(said.chars().count() < 600, "{said:?}");
-    assert!(said.contains("(Details: disconnected: bye"), "{said}");
+    .failure(FailureReason::ConnectionLost);
+    assert_eq!(said.detail(), long);
+}
+
+/// A tab taken down by `failure`, as the status line and the `Details` button show it.
+fn down_tab(failure: LinkFailure) -> FilesTab {
+    let mut tab = FilesTab::new("alice@files:22", "SFTP", Arc::new(OsFs), None);
+    tab.down(failure);
+    tab
 }
 
 #[test]
-fn the_tab_status_line_shows_the_sentence_and_the_error() {
+fn a_down_tab_shows_one_short_sentence_and_details_holds_the_whole_error() {
+    use transitus_ftp::FtpError;
+    use transitus_ssh::error::SshError;
+    use transitus_ssh::scp::TransferSetupError;
+    use transitus_ssh::sftp::SftpError;
+
+    let raw_marker = "\u{1b}[31m raw (os error 9999)";
+    let long_tail = "t".repeat(2000);
+    let cases = [
+        (
+            "SFTP",
+            crate::files::ssh::setup_failed(&TransferSetupError::Sftp(SftpError::Protocol(
+                format!("subsystem {raw_marker} {long_tail}"),
+            ))),
+            FailureCause::SftpUnavailable.sentence(),
+        ),
+        (
+            "SCP",
+            crate::files::ssh::setup_failed(&TransferSetupError::Scp(
+                SshError::ChannelRequestRefused("scp"),
+            )),
+            FailureCause::ScpUnavailable.sentence(),
+        ),
+        (
+            "FTP",
+            crate::files::ftp::failure(&FtpError::Reply {
+                code: 530,
+                text: format!("Login incorrect {raw_marker} {long_tail}"),
+            }),
+            FailureCause::SignInFailed.sentence(),
+        ),
+    ];
+    for (protocol, error, sentence) in cases {
+        let raw = error.text.clone();
+        let tab = down_tab(LinkEnd::of_connect(error).failure(FailureReason::ConnectFailed));
+
+        let words = tab.status_words();
+        assert!(words.contains(&sentence), "{protocol}: {words}");
+        assert!(!words.contains("os error"), "{protocol}: {words}");
+        assert!(!words.contains("(Details"), "{protocol}: {words}");
+        assert!(!words.contains('['), "{protocol}: {words}");
+        assert!(words.chars().count() < 300, "{protocol}: {words}");
+
+        let message = tab.details_message().expect(protocol);
+        let report = message.failure_report().expect(protocol);
+        assert_eq!(report.detail, raw, "{protocol}");
+        assert_eq!(report.short, sentence, "{protocol}");
+    }
+}
+
+#[test]
+fn a_tab_that_is_not_down_with_a_failure_has_no_details() {
     let mut tab = FilesTab::new("alice@files:22", "SFTP", Arc::new(OsFs), None);
-    tab.down(LinkEnd::of_text("connecting to files:22 timed out after 20s".into()).reason());
+    assert!(tab.details_message().is_none());
+    tab.disconnect();
+    assert!(tab.details_message().is_none());
+}
+
+#[test]
+fn the_tab_status_line_shows_the_sentence_only() {
+    let tab = down_tab(
+        LinkEnd::of_text("connecting to files:22 timed out after 20s".into())
+            .failure(FailureReason::ConnectFailed),
+    );
 
     let words = tab.status_words();
     assert!(
         words.contains(&FailureCause::TimedOut.sentence()),
         "{words}"
     );
-    assert!(
-        words.contains("(Details: connecting to files:22 timed out after 20s)"),
-        "{words}"
-    );
+    assert!(!words.contains("timed out after 20s"), "{words}");
     assert!(
         words.starts_with("Not connected to alice@files:22: "),
         "{words}"
     );
+    let message = tab.details_message().expect("details");
+    let report = message.failure_report().expect("report");
+    assert_eq!(report.reason, FailureReason::TimedOut);
+    assert_eq!(report.detail, "connecting to files:22 timed out after 20s");
 }
 
 #[test]
@@ -961,7 +1033,7 @@ fn the_pause_after_a_failed_attempt_counts_down_until_the_next_attempt_starts() 
     );
     assert_eq!(
         tab.status_words_at(t0 + Duration::from_millis(600)),
-        "Connecting to alice@files:22 - attempt 1 of 3 failed: refused - retrying in 1.4s"
+        "Connecting to alice@files:22 - attempt 1 of 3 failed - retrying in 1.4s"
     );
     assert!(
         tab.status_words_at(t0 + Duration::from_secs(5))

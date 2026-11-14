@@ -20,22 +20,19 @@ use transitus_proto::attempts::{Attempt, AttemptEvent, Retrying};
 use transitus_ssh::transfer::TransferQueue;
 use transitus_ssh::transfer::paths::display_safe;
 
-use super::{Link, Spawned};
+use super::{Link, LinkFailure, Spawned};
 use crate::dialogs::popup;
 use crate::file_browser::{
     self, Arrangement, BrowserSpec, FileBrowser, FileCache, FileSplits, LocalFs,
 };
-use crate::session::status_bar::clean_remote_text;
 use crate::strings;
 use crate::style;
 use crate::viewer::ViewerRequest;
+use crate::widgets::failure_panel::FailureReport;
 use crate::widgets::ui::ButtonKind;
 use crate::workspace::ConnState;
 
 static NEXT_TAB: AtomicU64 = AtomicU64::new(1);
-
-/// Longest reason shown for the connect attempt before the one in progress, in characters.
-const MAX_RETRY_REASON_CHARS: usize = 120;
 
 /// How long a closed tab waits for its cancelled transfers to stop, and then for their
 /// temporary files to be removed, before its connection closes anyway.
@@ -47,7 +44,7 @@ pub enum Status {
     Connecting,
     Connected,
     /// Not connected: closed by the user (`None`), failed to connect or lost, with the reason.
-    Down(Option<String>),
+    Down(Option<LinkFailure>),
 }
 
 /// A message of one tab: the browser's, or a button of the status line.
@@ -61,6 +58,8 @@ pub struct TabMessage {
 enum Input {
     Browser(file_browser::Message),
     Reconnect,
+    /// `Details` on the status line, with the failure to show.
+    Details(FailureReport),
 }
 
 impl TabMessage {
@@ -73,6 +72,14 @@ impl TabMessage {
     /// menu's.
     pub fn is_reconnect(&self) -> bool {
         matches!(self.input, Input::Reconnect)
+    }
+
+    /// The failure the status line's Details asks the host to show, if this message is that ask.
+    pub fn failure_report(&self) -> Option<&FailureReport> {
+        match &self.input {
+            Input::Details(report) => Some(report),
+            _ => None,
+        }
     }
 
     /// Whether a resize of the browser's areas is over: the host saves the sizes.
@@ -111,7 +118,7 @@ impl TabMessage {
                             | M::Resized(..)
                     )
             }
-            Input::Reconnect => true,
+            Input::Reconnect | Input::Details(_) => true,
         }
     }
 
@@ -329,9 +336,20 @@ impl FilesTab {
     }
 
     /// The connect of the current generation failed, or its connection ended by itself.
-    pub fn down(&mut self, reason: String) {
+    pub fn down(&mut self, failure: LinkFailure) {
         self.drop_connection();
-        self.status = Status::Down(Some(reason));
+        self.status = Status::Down(Some(failure));
+    }
+
+    /// The status line's `Details` while the tab is down with a failure.
+    pub fn details_message(&self) -> Option<TabMessage> {
+        match &self.status {
+            Status::Down(Some(failure)) => Some(TabMessage {
+                tab: self.id,
+                input: Input::Details(failure.report()),
+            }),
+            _ => None,
+        }
     }
 
     /// The user ended the connection; the tab and its transfers stay.
@@ -395,10 +413,6 @@ impl FilesTab {
                     &self.endpoint,
                     retrying.failed,
                     retrying.of,
-                    &display_safe(&clean_remote_text(
-                        &retrying.last_error,
-                        MAX_RETRY_REASON_CHARS,
-                    )),
                     retrying
                         .after
                         .saturating_sub(now.saturating_duration_since(*since)),
@@ -410,8 +424,8 @@ impl FilesTab {
             },
             Status::Connected => strings::files_connected(self.protocol, &self.endpoint),
             Status::Down(None) => strings::files_disconnected(&self.endpoint),
-            Status::Down(Some(reason)) => {
-                strings::files_down(&self.endpoint, &display_safe(reason))
+            Status::Down(Some(failure)) => {
+                strings::files_down(&self.endpoint, &display_safe(failure.sentence()))
             }
         }
     }
@@ -424,6 +438,13 @@ impl FilesTab {
         .spacing(8)
         .align_y(Alignment::Center);
         if matches!(self.status, Status::Down(_)) {
+            if let Some(details) = self.details_message() {
+                summary = summary.push(
+                    ButtonKind::Secondary
+                        .compact(strings::FAILURE_DETAILS)
+                        .on_press(details),
+                );
+            }
             summary = summary.push(
                 ButtonKind::Primary
                     .compact(strings::FILES_RECONNECT)

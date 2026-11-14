@@ -69,9 +69,9 @@ use crate::file_browser::{
 use crate::session::connect::ConnectError;
 use crate::session::failure_cause::{Endpoint, FailureCause};
 use crate::session::spec::{ConnectSpec, FileProtocol};
-use crate::session::status_bar::clean_remote_text;
 use crate::session::{FileOpen, Sessions};
 use crate::strings;
+use crate::widgets::failure_panel::{FailureReason, FailureReport};
 use crate::window_modes::{self, WindowModes};
 use crate::windows::FromWindow;
 use crate::workspace::{self, ConnState, Content, TabId, TitleRule};
@@ -100,9 +100,6 @@ pub struct LinkEnd {
 }
 
 impl LinkEnd {
-    /// Longest error shown on the status line, in characters.
-    const MAX_DETAIL_CHARS: usize = 300;
-
     /// An end that carries `cause` for the error `detail`.
     pub fn caused(cause: Option<FailureCause>, detail: String) -> Self {
         Self {
@@ -131,14 +128,57 @@ impl LinkEnd {
         }
     }
 
-    /// What the status line says: the cause in plain words with the error after it, or the
-    /// error alone when nothing names the cause.
-    pub fn reason(&self) -> String {
-        let detail = clean_remote_text(&self.detail, Self::MAX_DETAIL_CHARS);
-        match &self.cause {
-            Some(cause) => cause.explain_at(self.at.as_ref(), &detail),
-            None => detail,
+    /// The end as the tab shows it: the cause in plain words (the generic sentence of
+    /// `fallback` when nothing names the cause) and the whole error for the detail window.
+    pub fn failure(self, fallback: FailureReason) -> LinkFailure {
+        let (reason, sentence) = match &self.cause {
+            Some(cause) => (
+                LinkFailure::reason_of(cause).unwrap_or(fallback),
+                cause.sentence_at(self.at.as_ref()),
+            ),
+            None => (fallback, strings::failure_generic(fallback)),
+        };
+        LinkFailure {
+            reason,
+            sentence,
+            detail: self.detail,
         }
+    }
+}
+
+/// Why a file tab is down: one plain sentence for the status line and the whole error for the
+/// detail window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkFailure {
+    reason: FailureReason,
+    sentence: String,
+    detail: String,
+}
+
+impl LinkFailure {
+    /// The heading a cause stands under, when it is more specific than the kind of failure.
+    fn reason_of(cause: &FailureCause) -> Option<FailureReason> {
+        match cause {
+            FailureCause::TimedOut => Some(FailureReason::TimedOut),
+            FailureCause::SignInFailed => Some(FailureReason::SignInFailed),
+            FailureCause::HostKeyRejected | FailureCause::CertificateUntrusted => {
+                Some(FailureReason::Untrusted)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn sentence(&self) -> &str {
+        &self.sentence
+    }
+
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+
+    /// What `Details` hands the failure window.
+    pub fn report(&self) -> FailureReport {
+        FailureReport::new(self.reason, self.detail.clone()).with_short(self.sentence.clone())
     }
 }
 
@@ -219,7 +259,7 @@ pub enum Message {
     Ended {
         tab: TabId,
         generation: u64,
-        reason: String,
+        failure: LinkFailure,
     },
 }
 
@@ -458,7 +498,10 @@ impl FileSessions {
         };
         let (generation, queue) = files.begin();
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            files.down(strings::SESSION_NO_RUNTIME.to_owned());
+            files.down(
+                LinkEnd::of_text(strings::SESSION_NO_RUNTIME.to_owned())
+                    .failure(FailureReason::NotStarted),
+            );
             return Task::none();
         };
         let hub = self.hub.clone();
@@ -539,11 +582,11 @@ impl FileSessions {
                         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                             let hub = self.hub.clone();
                             let watch = runtime.spawn(async move {
-                                let reason = ended.await.reason();
+                                let failure = ended.await.failure(FailureReason::ConnectionLost);
                                 let _ = hub.send(Message::Ended {
                                     tab,
                                     generation,
-                                    reason,
+                                    failure,
                                 });
                             });
                             files.keep(Spawned::new(&watch));
@@ -552,7 +595,8 @@ impl FileSessions {
                         window.map_or_else(Task::none, |window| route(window, task))
                     }
                     Err(error) => {
-                        files.down(LinkEnd::of_connect(error).reason());
+                        files
+                            .down(LinkEnd::of_connect(error).failure(FailureReason::ConnectFailed));
                         Task::none()
                     }
                 }
@@ -560,13 +604,13 @@ impl FileSessions {
             Message::Ended {
                 tab,
                 generation,
-                reason,
+                failure,
             } => {
                 if let Some(files) = windows
                     .files_tab_mut(tab)
                     .filter(|files| files.generation() == generation)
                 {
-                    files.down(reason);
+                    files.down(failure);
                 }
                 Task::none()
             }

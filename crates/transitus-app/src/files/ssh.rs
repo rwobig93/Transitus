@@ -33,12 +33,8 @@ use crate::session::Sessions;
 use crate::session::connect::ConnectError;
 use crate::session::failure_cause::FailureCause;
 use crate::session::spec::{ConnectSpec, FileProtocol};
-use crate::session::status_bar::clean_remote_text;
 use crate::session::transports::SshDialer;
 use crate::strings;
-
-/// Longest remote error text shown, in characters.
-const MAX_REASON_CHARS: usize = 200;
 
 /// Connects an SFTP or SCP session's tab (see the module docs).
 pub struct SshFiles {
@@ -96,7 +92,7 @@ impl FileConnect for SshFiles {
                 Ok(setup) => setup,
                 Err(err) => {
                     let _ = client.disconnect().await;
-                    return Err(setup_failed(&err).into());
+                    return Err(setup_failed(&err));
                 }
             };
             let remote = match setup.sftp {
@@ -135,12 +131,15 @@ impl FileConnect for SshFiles {
     }
 }
 
-fn setup_failed(err: &TransferSetupError) -> String {
-    let reason =
-        |err: &dyn std::fmt::Display| clean_remote_text(&err.to_string(), MAX_REASON_CHARS);
-    match err {
-        TransferSetupError::Sftp(err) => strings::session_sftp_unavailable(&reason(err)),
-        TransferSetupError::Scp(err) => strings::session_scp_unavailable(&reason(err)),
+pub(super) fn setup_failed(err: &TransferSetupError) -> ConnectError {
+    let (cause, text) = match err {
+        TransferSetupError::Sftp(err) => (FailureCause::SftpUnavailable, err.to_string()),
+        TransferSetupError::Scp(err) => (FailureCause::ScpUnavailable, err.to_string()),
+    };
+    ConnectError {
+        text,
+        cause: Some(cause),
+        ..ConnectError::default()
     }
 }
 

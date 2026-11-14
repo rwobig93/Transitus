@@ -1361,6 +1361,13 @@ impl Workspace {
             });
             return Task::none();
         }
+        if let Some(report) = message.failure_report() {
+            self.events.push(Event::FailureDetail {
+                tab,
+                report: report.clone(),
+            });
+            return Task::none();
+        }
         if let Some(request) = message.view_request() {
             self.events.push(Event::ViewFile(request));
             return Task::none();

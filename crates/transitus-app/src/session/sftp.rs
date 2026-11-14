@@ -47,16 +47,12 @@ use transitus_ssh::sftp::{RemoteFs, SftpError, SftpSession};
 use transitus_ssh::transfer::{DestinationProbe, TransferProtocol, TransferQueue};
 
 use super::Sessions;
-use super::status_bar::clean_remote_text;
 use crate::app;
 use crate::file_browser::RemoteSide;
 use crate::panels::sftp_panel::{OpenSpec, SftpHost, SftpKey, TypedSpec};
 use crate::panels::{PanelId, Panels};
 use crate::strings;
 use crate::workspace::TabId;
-
-/// Longest remote error text shown in a notice, in characters.
-const MAX_REASON_CHARS: usize = 200;
 
 /// A panel that is open, and the connection it belongs to.
 struct Panel {
@@ -138,11 +134,8 @@ async fn open(client: &SshClient, mode: TransferMode) -> Result<Ready, String> {
     let setup = prepare_transfers(client, mode, &queue, ScpOptions::default())
         .await
         .map_err(|err| match err {
-            TransferSetupError::Sftp(err) => sftp_unavailable(&err),
-            TransferSetupError::Scp(err) => strings::session_scp_unavailable(&clean_remote_text(
-                &err.to_string(),
-                MAX_REASON_CHARS,
-            )),
+            TransferSetupError::Sftp(_) => strings::SESSION_SFTP_UNAVAILABLE.to_owned(),
+            TransferSetupError::Scp(_) => strings::SESSION_SCP_UNAVAILABLE.to_owned(),
         })?;
     let sftp: Option<Arc<dyn RemoteFs>> = match setup.sftp {
         Some(sftp) => Some(sftp),
@@ -150,7 +143,7 @@ async fn open(client: &SshClient, mode: TransferMode) -> Result<Ready, String> {
         None => match SftpSession::open(client).await {
             Ok(sftp) => Some(Arc::new(sftp)),
             Err(SftpError::Ssh(SshError::ChannelRequestRefused("sftp"))) => None,
-            Err(err) => return Err(sftp_unavailable(&err)),
+            Err(_) => return Err(strings::SESSION_SFTP_UNAVAILABLE.to_owned()),
         },
     };
     let probe = setup
@@ -169,10 +162,6 @@ async fn open(client: &SshClient, mode: TransferMode) -> Result<Ready, String> {
         protocol: setup.protocol,
         probe,
     })
-}
-
-fn sftp_unavailable(err: &impl fmt::Display) -> String {
-    strings::session_sftp_unavailable(&clean_remote_text(&err.to_string(), MAX_REASON_CHARS))
 }
 
 impl SessionSftp {

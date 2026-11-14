@@ -526,6 +526,7 @@ impl App {
         }
         let panels_ready = app.panels.sync();
         app.restore_tree_folders(paths.config_dir());
+        app.restore_tree_history(paths.config_dir());
         let session_tree_ready = app.open_session_tree(paths.data_dir());
         if let Some(bars) = app
             .panels
@@ -709,6 +710,7 @@ impl App {
         let mut panels = Panels::default();
         let mut tree = SessionTree::new();
         tree.set_confirm_connect_above(settings.effective().connect_confirm_above);
+        tree.set_history_max(settings.effective().history_max);
         if let Err(err) = panels.register(tree, Slot::Left) {
             tracing::error!(error = %err, "the session tree panel could not be registered");
         }
@@ -1208,11 +1210,13 @@ impl App {
                 self.windows
                     .set_window_memory(&self.settings.effective().windows_not_remembered);
                 let confirm_above = self.settings.effective().connect_confirm_above;
+                let history_max = self.settings.effective().history_max;
                 if let Some(tree) = self
                     .panels
                     .host_mut::<SessionTree>(&SessionTree::panel_id())
                 {
                     tree.set_confirm_connect_above(confirm_above);
+                    tree.set_history_max(history_max);
                 }
                 chrome_keys::ConnectBarChordSetting::set_global(
                     self.settings.effective().connect_bar_chord,
@@ -1401,8 +1405,9 @@ impl App {
             }
             Message::Panels(message) => {
                 let task = self.panels.update(message);
+                let history = self.sync_tree_history_shown();
                 let sessions = self.after_windows_changed();
-                return Task::batch([task, sessions]);
+                return Task::batch([task, history, sessions]);
             }
             Message::SessionTree(message) => return self.route_session_tree(message),
             Message::FolderPicker(message) => return self.route_folder_picker(message),
@@ -3421,6 +3426,10 @@ impl App {
             entries.push(entry(strings::VIEW_MENU_DRAWER, ViewItem::Drawer));
         }
         entries.push(entry(strings::VIEW_MENU_STATUS_BAR, ViewItem::StatusBar));
+        entries.push(entry(
+            strings::VIEW_MENU_SESSION_HISTORY,
+            ViewItem::SessionHistory,
+        ));
         entries.push(MenuEntry::Separator);
         entries.push(
             MenuItem::new(strings::VIEW_MENU_KEYMAPS, Message::ToggleKeymaps)
@@ -3537,6 +3546,14 @@ impl App {
             tracing::info!("running the exit scripts before closing");
             return Task::none();
         }
+        self.close_for_exit()
+    }
+
+    /// Closes the main window, which ends the app, after the session history was cleared when
+    /// the setting asks for it. Every way out of the app comes here or to
+    /// [`Self::relaunch_after_gpu_loss`].
+    fn close_for_exit(&mut self) -> Task<Message> {
+        self.exit_tree_history();
         self.windows.release_exit().map(Message::Windows)
     }
 
@@ -3549,7 +3566,7 @@ impl App {
             return Task::none();
         };
         tracing::info!(?progress, "the exit scripts are over; closing");
-        self.windows.release_exit().map(Message::Windows)
+        self.close_for_exit()
     }
 
     /// What the main window shows while the app waits for the exit scripts.
@@ -3697,6 +3714,7 @@ impl App {
     fn relaunch_after_gpu_loss(&mut self, reason: RelaunchReason) -> Task<Message> {
         tracing::error!(%reason, "the display cannot be recovered; restarting Transitus");
         self.windows.save_layout_now();
+        self.exit_tree_history();
         updates::ExitSlot::process().request_gpu_relaunch();
         let main = self.windows.main_window();
         Task::batch([
@@ -4008,6 +4026,43 @@ impl App {
         }
     }
 
+    /// Hands the session tree its history from `config_dir` (deleted there when it is cleared at
+    /// exit), with the saved divider position and whether the View menu shows it.
+    fn restore_tree_history(&mut self, config_dir: &Path) {
+        let discard = self.settings.effective().history_clear_on_exit;
+        let split = self.panels.history_split();
+        let shown = self.panels.view_prefs().shows(ViewItem::SessionHistory);
+        if let Some(tree) = self
+            .panels
+            .host_mut::<SessionTree>(&SessionTree::panel_id())
+        {
+            tree.open_history(config_dir, discard);
+            tree.set_history_split(split);
+            let _ = tree.set_history_shown(shown);
+        }
+    }
+
+    /// Tells the session tree whether the View menu shows its history.
+    fn sync_tree_history_shown(&mut self) -> Task<Message> {
+        let shown = self.panels.view_prefs().shows(ViewItem::SessionHistory);
+        self.panels
+            .host_mut::<SessionTree>(&SessionTree::panel_id())
+            .map_or_else(Task::none, |tree| {
+                tree.set_history_shown(shown).map(Message::SessionTree)
+            })
+    }
+
+    /// The app is exiting: the session tree empties its history when the setting says so.
+    fn exit_tree_history(&mut self) {
+        let clear = self.settings.effective().history_clear_on_exit;
+        if let Some(tree) = self
+            .panels
+            .host_mut::<SessionTree>(&SessionTree::panel_id())
+        {
+            tree.exit_history(clear);
+        }
+    }
+
     /// Gives the session tree its store; returns the task that loads it.
     fn open_session_tree(&mut self, data_dir: &Path) -> Task<Message> {
         let Some(tree) = self
@@ -4078,7 +4133,14 @@ impl App {
         else {
             return Task::none();
         };
+        let resized =
+            matches!(&message, session_tree::Message::HistoryResized(change) if change.finished);
         let outcome = tree.update(message);
+        // A finished drag or key move of the history's divider: the saved layout keeps it.
+        if resized {
+            let split = tree.history_split();
+            self.panels.set_history_split(split);
+        }
         let mut tasks = vec![outcome.task.map(Message::SessionTree)];
         tasks.extend(
             outcome
@@ -4126,11 +4188,20 @@ impl App {
 
     /// [`App::session_tree_action`], except that an RDP or VNC connect needing the locked
     /// vault first asks to unlock it and runs once the dialog closes (see `session_lock`).
+    /// Every connect of a saved session the user asks for (the session list and its history,
+    /// the connect bar, a tile's connect prompt) passes here and goes first in the session
+    /// history; scripts, the local API, reconnects and quick connects do not.
     fn unlock_or_session_tree_action(&mut self, action: session_tree::Action) -> Task<Message> {
-        if let session_tree::Action::Connect(id) = &action
-            && let Some(task) = self.defer_ids(vec![*id], Deferred::Connect(*id))
-        {
-            return task;
+        if let session_tree::Action::Connect(id) = &action {
+            if let Some(tree) = self
+                .panels
+                .host_mut::<SessionTree>(&SessionTree::panel_id())
+            {
+                tree.record_connect(*id);
+            }
+            if let Some(task) = self.defer_ids(vec![*id], Deferred::Connect(*id)) {
+                return task;
+            }
         }
         self.session_tree_action(action)
     }
@@ -7120,7 +7191,7 @@ mod tests {
         let _ = app.update(Message::OpenViewMenu);
         assert_eq!(checked(&app), Some(false));
 
-        pick_view_item(&mut app, 3);
+        pick_view_item(&mut app, 4);
         let windows = open(&app);
         assert_eq!(windows.len(), 1, "the menu entry opens it");
         let window = windows[0];
@@ -12152,6 +12223,103 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_the_users_connects_of_saved_sessions_go_into_the_session_history() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_links(&dir);
+        let first = telnet_session(&dir);
+        let second = telnet_session(&dir);
+        app.panels
+            .host_mut::<SessionTree>(&SessionTree::panel_id())
+            .expect("the tree")
+            .open_loaded(dir.path());
+        let history = |app: &App| {
+            app.panels
+                .host::<SessionTree>(&SessionTree::panel_id())
+                .expect("the tree")
+                .history_entries()
+        };
+
+        let _ = app
+            .session_tree_action_from(session_tree::Action::Connect(first), Initiator::Automation);
+        // What a connect resumed after the unlock dialog runs; its request was recorded before.
+        let _ = app.session_tree_action(session_tree::Action::Connect(first));
+        let _ = app.unlock_or_session_tree_action(session_tree::Action::QuickConnect(
+            session_tree::QuickConnect {
+                protocol: session_tree::QuickProtocol::Telnet,
+                username: None,
+                host: "switch".into(),
+                port: 23,
+                port_typed: true,
+            },
+        ));
+        assert!(
+            history(&app).is_empty(),
+            "a script's, a resumed and a quick connect are not recorded"
+        );
+
+        let _ = app.update(Message::SessionTree(
+            session_tree::Message::HistoryActivated(first),
+        ));
+        let _ = app.unlock_or_session_tree_action(session_tree::Action::Connect(second));
+        assert_eq!(history(&app), [second, first]);
+        let _ = app.unlock_or_session_tree_action(session_tree::Action::Connect(first));
+        assert_eq!(history(&app), [first, second], "a reconnect moves it up");
+        let _ =
+            app.unlock_or_session_tree_action(session_tree::Action::Connect(SessionId::random()));
+        assert_eq!(
+            history(&app),
+            [first, second],
+            "a session the tree does not hold"
+        );
+    }
+
+    #[test]
+    fn the_history_follows_the_size_setting_and_clears_at_exit_only_when_asked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let sessions: Vec<_> = (0..3)
+            .map(|n| {
+                crate::panels::session_tree::test_support::root_session(&format!("s{n}"), "h", &[])
+            })
+            .collect();
+        let ids: Vec<_> = sessions.iter().map(|session| session.id).collect();
+        fn tree(app: &mut App) -> &mut SessionTree {
+            app.panels
+                .host_mut::<SessionTree>(&SessionTree::panel_id())
+                .expect("the tree")
+        }
+        tree(&mut app).show_sessions(Vec::new(), sessions);
+        app.restore_tree_history(dir.path());
+        for id in &ids {
+            tree(&mut app).record_connect(*id);
+        }
+        let file = dir.path().join("session-history.toml");
+        assert!(file.exists(), "written as it changes");
+
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::HistoryMaxEdited("2".to_owned()),
+        ));
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::HistoryMaxSubmitted,
+        ));
+        assert_eq!(tree(&mut app).history_entries(), [ids[2], ids[1]]);
+
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::HistoryClearOnExitToggled(false),
+        ));
+        app.exit_tree_history();
+        assert_eq!(tree(&mut app).history_entries().len(), 2, "kept");
+        assert!(file.exists());
+
+        let _ = app.update(Message::Settings(
+            settings_screen::Message::HistoryClearOnExitToggled(true),
+        ));
+        app.exit_tree_history();
+        assert!(tree(&mut app).history_entries().is_empty());
+        assert!(!file.exists(), "nothing is left on disk");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_menu_of_a_tab_offers_what_its_connection_and_session_allow() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_with_links(&dir);
@@ -14590,6 +14758,7 @@ mod tests {
             strings::VIEW_MENU_SESSION_LIST,
             strings::VIEW_MENU_DRAWER,
             strings::VIEW_MENU_STATUS_BAR,
+            strings::VIEW_MENU_SESSION_HISTORY,
         ];
         let _ = app.update(Message::OpenViewMenu);
         assert!(app.view_menu.is_open());
@@ -14606,6 +14775,7 @@ mod tests {
             (ViewItem::SessionList, "session_list = false"),
             (ViewItem::Drawer, "drawer = false"),
             (ViewItem::StatusBar, "status_bar = false"),
+            (ViewItem::SessionHistory, "session_history = false"),
         ];
         for (index, (item, saved)) in parts.into_iter().enumerate() {
             let _ = app.update(Message::OpenViewMenu);
@@ -14644,7 +14814,7 @@ mod tests {
     }
 
     #[test]
-    fn in_session_list_mode_the_view_menu_offers_only_the_status_bar() {
+    fn in_session_list_mode_the_view_menu_offers_only_the_status_bar_and_the_history() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(&dir, LockedFields::default());
         app.panels.load_persisted(dir.path());
@@ -14658,6 +14828,7 @@ mod tests {
             view_menu_items(&app),
             [
                 view_item_row(strings::VIEW_MENU_STATUS_BAR, true),
+                view_item_row(strings::VIEW_MENU_SESSION_HISTORY, true),
                 view_item_row(strings::VIEW_MENU_KEYMAPS, false),
             ],
             "the session list and the drawer are absent, not disabled"
@@ -14665,6 +14836,64 @@ mod tests {
         pick_view_item(&mut app, 0);
         assert!(!app.panels.view_prefs().shows(ViewItem::StatusBar));
         assert!(saved_layout(&dir).contains("status_bar = false"));
+    }
+
+    #[test]
+    fn the_session_history_and_its_divider_show_in_both_modes_until_the_view_menu_hides_them() {
+        use crate::widgets::annotated::probe::collect;
+        use crate::widgets::named_button::ControlName;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.panels.load_persisted(dir.path());
+        app.restore_tree_history(dir.path());
+        let has_divider = |app: &App| {
+            collect::<ControlName, Message>(app.main_view(app.active_theme().terminal_theme()))
+                .iter()
+                .any(|control| control.name == strings::SESSION_HISTORY_SPLIT_NAME)
+        };
+        assert!(has_divider(&app));
+
+        let _ = app.update(Message::Panels(panels::Message::ToggleView(
+            ViewItem::SessionHistory,
+        )));
+        assert!(!has_divider(&app), "the tree takes the whole list");
+        assert!(saved_layout(&dir).contains("session_history = false"));
+
+        pick_mode(&mut app, WindowMode::SessionList);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        assert!(!has_divider(&app));
+        let _ = app.update(Message::Panels(panels::Message::ToggleView(
+            ViewItem::SessionHistory,
+        )));
+        assert!(has_divider(&app), "shown in the session list mode too");
+    }
+
+    #[test]
+    fn a_finished_divider_move_saves_the_history_share_and_the_next_start_uses_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.panels.load_persisted(dir.path());
+        let moved = |fraction, finished| {
+            Message::SessionTree(session_tree::Message::HistoryResized(
+                crate::widgets::split::SplitChange { fraction, finished },
+            ))
+        };
+
+        let _ = app.update(moved(0.5, false));
+        assert_eq!(app.panels.history_split(), 0.25, "not while dragging");
+        let _ = app.update(moved(0.6, true));
+        assert!((app.panels.history_split() - 0.4).abs() < 1e-6);
+        assert!(saved_layout(&dir).contains("history_split = "));
+
+        let mut next = app_in(&dir, LockedFields::default());
+        next.panels.load_persisted(dir.path());
+        next.restore_tree_history(dir.path());
+        let tree = next
+            .panels
+            .host::<SessionTree>(&SessionTree::panel_id())
+            .expect("the tree");
+        assert!((tree.history_split() - 0.4).abs() < 1e-6);
     }
 
     #[test]

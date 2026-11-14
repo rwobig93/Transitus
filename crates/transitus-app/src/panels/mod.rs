@@ -843,6 +843,19 @@ impl<M: Send + 'static> Panels<M> {
         self.persist();
     }
 
+    /// The session history's share of the session list's height.
+    pub fn history_split(&self) -> f32 {
+        self.dock.layout().history_split
+    }
+
+    /// Keeps `share` (clamped) as the session history's share and saves it.
+    pub fn set_history_split(&mut self, share: f32) {
+        let mut layout = self.dock.layout().clone();
+        layout.history_split = PanelLayout::clamp_history_split(share);
+        self.dock.apply_layout(layout);
+        self.persist();
+    }
+
     /// The file browsers' area sizes: the saved ones, or the defaults.
     pub fn files_split(&self) -> FileSplitPrefs {
         self.dock.layout().files_split()

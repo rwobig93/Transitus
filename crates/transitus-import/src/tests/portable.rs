@@ -426,6 +426,8 @@ pub(super) fn changed_settings(credential: Option<CredentialRef>) -> UserSetting
         vault_idle_lock_minutes: Some(5),
         lock_vault_on_screen_lock: true,
         close_tab_on_disconnect: true,
+        history_max: 50,
+        history_clear_on_exit: false,
         session_log_retention_days: Some(30),
         session_log_name_format: Some("{date}_{host}.log".into()),
         osc52_policy: Osc52Policy::Deny,
@@ -770,6 +772,34 @@ fn an_export_without_the_close_tab_switch_imports_it_as_off_and_a_current_one_ap
 }
 
 #[test]
+fn an_export_without_the_history_settings_imports_the_defaults_and_a_current_one_applies() {
+    let mut json =
+        serde_json::to_value(PortableSettings::of(&changed_settings(None))).expect("json");
+    assert_eq!(json["history_max"], 50);
+    assert_eq!(json["history_clear_on_exit"], false);
+    let object = json.as_object_mut().expect("object");
+    object.remove("history_max");
+    object.remove("history_clear_on_exit");
+    let old: PortableSettings = serde_json::from_value(json).expect("an older export loads");
+    assert_eq!(old.history_max, UserSettings::DEFAULT_HISTORY_MAX);
+    assert!(old.history_clear_on_exit);
+
+    let mut user = UserSettings::default();
+    let applied =
+        PortableSettings::of(&changed_settings(None)).apply_to(&mut user, &LockedFields::default());
+    assert_eq!(user.history_max, 50);
+    assert!(!user.history_clear_on_exit);
+    assert!(applied.applied.contains(&SettingKey::HistoryMax));
+    assert!(applied.applied.contains(&SettingKey::HistoryClearOnExit));
+    assert!(applied.locked.is_empty(), "no policy manages them");
+    assert_eq!(SettingKey::HistoryMax.name(), "history_max");
+    assert_eq!(
+        SettingKey::HistoryClearOnExit.name(),
+        "history_clear_on_exit"
+    );
+}
+
+#[test]
 fn an_export_without_the_log_name_format_imports_the_default_name() {
     let mut json =
         serde_json::to_value(PortableSettings::of(&changed_settings(None))).expect("json");
@@ -832,6 +862,8 @@ fn every_portable_field_has_a_key_and_nothing_else_is_written() {
         vault_idle_lock_minutes: _,
         lock_vault_on_screen_lock: _,
         close_tab_on_disconnect: _,
+        history_max: _,
+        history_clear_on_exit: _,
         session_log_retention_days: _,
         osc52_policy: _,
         proxy,

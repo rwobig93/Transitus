@@ -49,6 +49,19 @@ The right-click menu is a floating list of actions that opens at the pointer. Wi
 
 Connecting more sessions at once than **Confirm connect above** (default 5, set it to 0 to never ask; an administrator can fix it by policy) asks first: "Connect to 12 sessions?" with **Cancel** as the default button and **Connect**. It applies to **Connect to selected**, to Enter or **Connect** inside a selection of several sessions and to **Connect to all sessions** on a folder without sessions in subfolders. When the folder question (direct or all) is shown it is the confirmation, so picking a button connects without a second question. Scripts and the local API are not asked
 
+### Session history
+
+The **Session history** section at the bottom of the session list shows the saved sessions you connected to last, newest first, each with its protocol, its name and the path of its folder. It starts a quarter of the list's height; drag the divider above it, or focus the divider with Tab and press the arrow keys, to change that. Enter on the divider or a double click on it puts the quarter back, and the height is kept for the next start. With no sessions in it, it says **No recent sessions**
+
+| Task | How |
+| --- | --- |
+| Connect again | Double-click a row. The session moves to the top |
+| Remove one | Right-click a row and choose **Remove** |
+| Empty it | Right-click a row and choose **Clear history** |
+| Hide or show it | **Session History** in the toolbar's [View menu](window-modes.md#view-menu); hidden, the tree takes the whole list. It is shown in both window modes |
+
+Every connect of a saved session you start yourself is recorded: from the tree, from the history, from the connect bar or a tile's connect prompt. A session connected again moves to the top instead of being listed twice. Connects made by scripts or the local API, reconnects and quick connects to a typed host are not recorded, and a session you delete leaves the history. Under **Session History** on the **Panels & tabs** page of [Settings](settings.md), **Keep last** sets how many sessions it keeps (default 20, 1 to 100) and **Clear on exit** (on by default) empties it when Transitus exits; turn it off to keep the history from one start to the next. The history is saved in `session-history.toml` in the config folder and holds session ids only
+
 ### Pin or auto-hide the session list
 
 The first icon button in the row at the top of the Sessions panel is the pin. Its tooltip names what a click does: **Unpin panel (auto-hide)** while the panel is pinned (it stays open next to the sessions and takes its own space), **Pin panel** while it is auto-hidden (it takes no space and slides in over the sessions when you need it). **Collapse** in the panel header shrinks a pinned panel to its tab at the left edge

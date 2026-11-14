@@ -32,6 +32,11 @@ pub const CONNECT_WIDTH_DEFAULT: f32 = 900.0;
 /// The narrowest and widest the user can make the connect bar.
 pub const CONNECT_WIDTH_MIN: f32 = 320.0;
 pub const CONNECT_WIDTH_MAX: f32 = 2000.0;
+/// The session history's share of the session list's height until the user drags its divider.
+pub const HISTORY_SPLIT_DEFAULT: f32 = 0.25;
+/// The smallest share either the tree or the history keeps in the saved layout; the row
+/// minimums apply on top when the list is drawn.
+const HISTORY_SPLIT_MIN: f32 = 0.05;
 /// Ids of the bottom panels in schema version 1 files, whose pin and collapse flags the
 /// drawer replaced.
 const V1_BOTTOM_PANELS: [&str; 3] = ["command-panel", "button-bars", "scripts"];
@@ -87,6 +92,8 @@ pub enum ViewItem {
     SessionList,
     Drawer,
     StatusBar,
+    /// The recently connected sessions at the bottom of the session list.
+    SessionHistory,
 }
 
 /// Which parts of the window are shown, one app-wide setting. A value that is not a boolean
@@ -100,6 +107,8 @@ pub struct ViewPrefs {
     drawer: bool,
     #[serde(deserialize_with = "shown_unless_false")]
     status_bar: bool,
+    #[serde(deserialize_with = "shown_unless_false")]
+    session_history: bool,
 }
 
 impl Default for ViewPrefs {
@@ -108,6 +117,7 @@ impl Default for ViewPrefs {
             session_list: true,
             drawer: true,
             status_bar: true,
+            session_history: true,
         }
     }
 }
@@ -118,6 +128,7 @@ impl ViewPrefs {
             ViewItem::SessionList => self.session_list,
             ViewItem::Drawer => self.drawer,
             ViewItem::StatusBar => self.status_bar,
+            ViewItem::SessionHistory => self.session_history,
         }
     }
 
@@ -128,6 +139,7 @@ impl ViewPrefs {
             ViewItem::SessionList => &mut self.session_list,
             ViewItem::Drawer => &mut self.drawer,
             ViewItem::StatusBar => &mut self.status_bar,
+            ViewItem::SessionHistory => &mut self.session_history,
         };
         *shown = !*shown;
         self
@@ -315,6 +327,9 @@ pub struct PanelLayout {
     /// so also declared before the tables.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connect_width: Option<f32>,
+    /// The session history's share of the session list's height, below the tree. A plain value,
+    /// so also declared before the tables.
+    pub history_split: f32,
     /// The file browsers' area sizes; absent until the user resizes one
     /// ([`PanelLayout::files_split`] then gives the defaults). A table, so declared after the
     /// plain values.
@@ -427,6 +442,7 @@ impl PanelLayout {
             self.drawer_sizes.pop_last();
         }
         self.connect_width = self.connect_width.map(Self::clamp_connect_width);
+        self.history_split = Self::clamp_history_split(self.history_split);
         self.files_split = self.files_split.map(FileSplitPrefs::sanitized);
         self
     }
@@ -450,6 +466,16 @@ impl PanelLayout {
             CONNECT_WIDTH_DEFAULT
         }
     }
+
+    /// `share` kept [`HISTORY_SPLIT_MIN`] away from either end; a value that is not a number
+    /// becomes [`HISTORY_SPLIT_DEFAULT`].
+    pub fn clamp_history_split(share: f32) -> f32 {
+        if share.is_finite() {
+            share.clamp(HISTORY_SPLIT_MIN, 1.0 - HISTORY_SPLIT_MIN)
+        } else {
+            HISTORY_SPLIT_DEFAULT
+        }
+    }
 }
 
 impl Default for PanelLayout {
@@ -471,6 +497,7 @@ impl Default for PanelLayout {
             legacy_remember_folders: None,
             drawer: None,
             connect_width: None,
+            history_split: HISTORY_SPLIT_DEFAULT,
             files_split: None,
             panels: BTreeMap::new(),
             drawer_sizes: BTreeMap::new(),
@@ -768,7 +795,12 @@ pinned = false
 
     #[test]
     fn every_part_of_the_window_is_shown_by_default_and_a_file_without_view_keeps_it_so() {
-        let all = [ViewItem::SessionList, ViewItem::Drawer, ViewItem::StatusBar];
+        let all = [
+            ViewItem::SessionList,
+            ViewItem::Drawer,
+            ViewItem::StatusBar,
+            ViewItem::SessionHistory,
+        ];
         let view = PanelLayout::default().view;
         assert!(all.iter().all(|item| view.shows(*item)));
         assert!(Slot::ALL.iter().all(|slot| view.shows_slot(*slot)));
@@ -782,6 +814,44 @@ pinned = false
         assert!(!partial.layout.view.shows(ViewItem::Drawer));
         assert!(partial.layout.view.shows(ViewItem::SessionList));
         assert!(partial.layout.view.shows(ViewItem::StatusBar));
+        assert!(partial.layout.view.shows(ViewItem::SessionHistory));
+    }
+
+    #[test]
+    fn the_session_history_view_key_and_split_round_trip_and_an_old_file_gets_the_defaults() {
+        let old =
+            loaded_from("schema_version = 2\nleft_open_on = \"click\"\n\n[view]\ndrawer = false\n");
+        assert!(old.notice.is_none(), "{:?}", old.notice);
+        assert!(old.layout.view.shows(ViewItem::SessionHistory));
+        assert_eq!(old.layout.history_split, HISTORY_SPLIT_DEFAULT);
+        assert_eq!(HISTORY_SPLIT_DEFAULT, 0.25);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut layout = sample();
+        layout.view = layout.view.toggled(ViewItem::SessionHistory);
+        layout.history_split = 0.4;
+        store(&dir).save(&layout).expect("save");
+        let text = std::fs::read_to_string(dir.path().join(LAYOUT_FILE_NAME)).expect("read");
+        assert!(text.contains("session_history = false"), "{text}");
+        assert!(text.contains("history_split = 0.4"), "{text}");
+        let loaded = store(&dir).load().layout;
+        assert_eq!(loaded, layout);
+        assert!(!loaded.view.shows(ViewItem::SessionHistory));
+        assert!(loaded.view.shows(ViewItem::SessionList), "only that item");
+    }
+
+    #[test]
+    fn a_hand_edited_history_split_is_clamped_or_reset_on_load() {
+        let load = |value: &str| {
+            loaded_from(&format!("schema_version = 2\nhistory_split = {value}\n"))
+                .layout
+                .history_split
+        };
+
+        assert_eq!(load("0.0"), 0.05);
+        assert_eq!(load("1.5"), 0.95);
+        assert_eq!(load("nan"), HISTORY_SPLIT_DEFAULT);
+        assert_eq!(load("0.6"), 0.6);
     }
 
     #[test]

@@ -82,6 +82,7 @@ pub const NAV_VIEW: &str = "View";
 pub const VIEW_MENU_SESSION_LIST: &str = "Session List";
 pub const VIEW_MENU_DRAWER: &str = "Extensibility Drawer";
 pub const VIEW_MENU_STATUS_BAR: &str = "Status Bar";
+pub const VIEW_MENU_SESSION_HISTORY: &str = "Session History";
 pub const VIEW_MENU_KEYMAPS: &str = "Keyboard shortcuts";
 
 // Keyboard shortcuts window
@@ -425,6 +426,8 @@ pub const fn setting_label(key: transitus_import::SettingKey) -> &'static str {
         SettingKey::VaultIdleLock => "Vault idle lock",
         SettingKey::LockOnScreenLock => "Lock the vault on screen lock and sleep",
         SettingKey::CloseTabOnDisconnect => "Close tab on disconnect",
+        SettingKey::HistoryMax => "Session history size",
+        SettingKey::HistoryClearOnExit => "Clear session history on exit",
         SettingKey::SessionLogRetention => "Session log retention",
         SettingKey::Osc52Policy => "OSC 52 clipboard writes",
         SettingKey::Proxy => "Proxy",
@@ -1636,6 +1639,13 @@ pub const TREE_CONNECT_CONFIRM: &str = "Connect";
 pub const POPUP_CANCEL: &str = "Cancel";
 pub const TREE_DISMISS: &str = "Dismiss";
 pub const SESSION_STORE_UNAVAILABLE: &str = "The session store is not available";
+pub const SESSION_HISTORY_TITLE: &str = "Session history";
+pub const SESSION_HISTORY_EMPTY: &str = "No recent sessions";
+pub const SESSION_HISTORY_REMOVE: &str = "Remove";
+pub const SESSION_HISTORY_CLEAR: &str = "Clear history";
+/// The name of the handle between the session tree and the session history.
+pub const SESSION_HISTORY_SPLIT_NAME: &str =
+    "Resize the session history (drag, or the arrow keys while it has focus)";
 
 // Session panel header
 /// The name of the header's pin button while the panel is auto-hidden.
@@ -6653,6 +6663,23 @@ pub const SECTION_TABS: &str = "Tabs";
 pub const LABEL_CLOSE_TAB_ON_DISCONNECT: &str = "Close tab on disconnect";
 pub const CLOSE_TAB_ON_DISCONNECT_ENABLE: &str = "Close a session tab when its session disconnects";
 pub const DESC_CLOSE_TAB_ON_DISCONNECT: &str = "Closes a session tab of any protocol once its session was connected and then ended, lost its connection or was disconnected by you. A tab whose connection failed stays open with the reason and Retry, and a tab a running script holds stays open. An administrator can set this for you";
+pub const SECTION_SESSION_HISTORY: &str = "Session History";
+pub const LABEL_HISTORY_MAX: &str = "Keep last";
+pub const DESC_HISTORY_MAX: &str = "How many of the sessions you connected to last the session history at the bottom of the session list keeps, newest first, from 1 to 100. A lower number drops the oldest at once";
+pub const HISTORY_MAX_PLACEHOLDER: &str = "1-100";
+pub const HISTORY_MAX_UNIT: &str = "sessions";
+pub const NOTE_HISTORY_MAX_INVALID: &str = "Enter a whole number of sessions from 1 to 100";
+pub const LABEL_HISTORY_CLEAR_ON_EXIT: &str = "Clear on exit";
+pub const HISTORY_CLEAR_ON_EXIT_ENABLE: &str = "Clear the session history when Transitus exits";
+pub const DESC_HISTORY_CLEAR_ON_EXIT: &str = "Empties the session history when Transitus exits, so the next start begins without one. Off keeps it from one start to the next";
+
+/// The value of the Keep last row of the Session History card.
+pub fn history_max_label(sessions: u16) -> String {
+    match sessions {
+        1 => "1 session".to_owned(),
+        sessions => format!("{sessions} sessions"),
+    }
+}
 pub const LABEL_FOLDER_STATE: &str = "Folder state";
 pub const DESC_FOLDER_STATE: &str = "Remember reopens the folders of the session list as you left them; Expanded opens every folder and Collapsed closes every folder each time Transitus starts";
 

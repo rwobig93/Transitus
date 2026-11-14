@@ -32,10 +32,10 @@ use transitus_core::model::{CredentialRef, SocksVersion};
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
     self, AdminPolicy, ConnectBarChord, EffectiveSettings, GraphicsBackend, LockedFields, LogLevel,
-    MAX_CONNECT_CONFIRM_ABOVE, MAX_KEEPALIVE_MISS_LIMIT, MAX_SESSION_LOG_RETENTION_DAYS,
-    MAX_TOOLTIP_DELAY_MS, Osc52Policy, PolicyIssue, PolicyTightening, ProxyKind, ProxyMode,
-    ResultWindowSetting, SettingsError, ThemeChoice, Tightened, TimeWindow, TitleBarStyle,
-    UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
+    MAX_CONNECT_CONFIRM_ABOVE, MAX_HISTORY_MAX, MAX_KEEPALIVE_MISS_LIMIT,
+    MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS, Osc52Policy, PolicyIssue,
+    PolicyTightening, ProxyKind, ProxyMode, ResultWindowSetting, SettingsError, ThemeChoice,
+    Tightened, TimeWindow, TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
 };
 use transitus_core::storage::Loaded;
 use transitus_proto::restriction::{RestrictedSetting, Restriction};
@@ -139,6 +139,10 @@ pub enum RowId {
     FolderState,
     /// Close a session tab once its session was connected and then disconnected.
     CloseTabOnDisconnect,
+    /// How many sessions the session history keeps.
+    HistoryMax,
+    /// Empty the session history when the app exits.
+    HistoryClearOnExit,
     HostKeyTofu,
     HostKeyStrictKex,
     HostKeyLegacy,
@@ -244,6 +248,9 @@ impl RowId {
     /// The rows of the Tabs card of the Panels section, in display order.
     const TABS: [Self; 1] = [Self::CloseTabOnDisconnect];
 
+    /// The rows of the Session History card of the Panels section, in display order.
+    const HISTORY: [Self; 2] = [Self::HistoryMax, Self::HistoryClearOnExit];
+
     /// The rows of the Send to sessions card of the Panels section, in display order.
     const SEND: [Self; 3] = [
         Self::SendLineEnding,
@@ -308,6 +315,8 @@ impl RowId {
             Self::DrawerOpenOn => strings::DESC_DRAWER_OPEN_ON,
             Self::FolderState => strings::DESC_FOLDER_STATE,
             Self::CloseTabOnDisconnect => strings::DESC_CLOSE_TAB_ON_DISCONNECT,
+            Self::HistoryMax => strings::DESC_HISTORY_MAX,
+            Self::HistoryClearOnExit => strings::DESC_HISTORY_CLEAR_ON_EXIT,
             Self::UpdateReleases => strings::DESC_UPDATE_RELEASES,
             Self::HostKeyTofu => strings::DESC_HOST_KEY_TOFU,
             Self::HostKeyStrictKex => strings::DESC_HOST_KEY_STRICT_KEX,
@@ -578,6 +587,19 @@ impl ConnectConfirmAbove {
     }
 }
 
+/// A session history size typed into the settings: whole sessions from 1 to [`MAX_HISTORY_MAX`].
+struct HistoryMax;
+
+impl HistoryMax {
+    /// The sessions typed in `text`; `None` when it is not a number in range.
+    fn parse(text: &str) -> Option<u16> {
+        text.trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|sessions| (1..=MAX_HISTORY_MAX).contains(sessions))
+    }
+}
+
 /// A script library folder typed into the settings: empty or the word "Default" restores
 /// `<data dir>/scripts`, anything else is saved as typed (a relative one is reported by the
 /// settings issues line and not used).
@@ -792,6 +814,8 @@ enum Edit {
     VaultIdleLock(Option<u32>),
     VaultScreenLock(bool),
     CloseTabOnDisconnect(bool),
+    HistoryMax(u16),
+    HistoryClearOnExit(bool),
     SessionLogRetention(Option<u16>),
     HostKeyTofu(Option<bool>),
     HostKeyStrictKex(Option<bool>),
@@ -828,6 +852,8 @@ impl Edit {
             Edit::VaultIdleLock(_) => RowId::VaultIdleLock,
             Edit::VaultScreenLock(_) => RowId::VaultScreenLock,
             Edit::CloseTabOnDisconnect(_) => RowId::CloseTabOnDisconnect,
+            Edit::HistoryMax(_) => RowId::HistoryMax,
+            Edit::HistoryClearOnExit(_) => RowId::HistoryClearOnExit,
             Edit::SessionLogRetention(_) => RowId::SessionLogRetention,
             Edit::HostKeyTofu(_) => RowId::HostKeyTofu,
             Edit::HostKeyStrictKex(_) => RowId::HostKeyStrictKex,
@@ -878,6 +904,8 @@ impl Edit {
             Edit::VaultIdleLock(minutes) => user.vault_idle_lock_minutes = *minutes,
             Edit::VaultScreenLock(on) => user.lock_vault_on_screen_lock = *on,
             Edit::CloseTabOnDisconnect(on) => user.close_tab_on_disconnect = *on,
+            Edit::HistoryMax(sessions) => user.history_max = *sessions,
+            Edit::HistoryClearOnExit(on) => user.history_clear_on_exit = *on,
             Edit::SessionLogRetention(days) => user.session_log_retention_days = *days,
             Edit::HostKeyTofu(choice) => user.ssh_host_key.tofu = *choice,
             Edit::HostKeyStrictKex(choice) => user.ssh_host_key.strict_kex_required = *choice,
@@ -1025,6 +1053,10 @@ impl SettingsSection {
                     rows: &RowId::TABS,
                     keywords: "",
                 },
+                CardScope {
+                    rows: &RowId::HISTORY,
+                    keywords: "",
+                },
             ],
             Self::SshHostKeys => &[CardScope {
                 rows: &RowId::HOST_KEYS,
@@ -1137,6 +1169,11 @@ pub enum Message {
     KeepaliveMissLimitEdited(String),
     /// Saved when the draft is a valid number of probes; the next connection uses it.
     KeepaliveMissLimitSubmitted,
+    HistoryMaxEdited(String),
+    /// Saved when the draft is a valid number of sessions; the session history drops the oldest
+    /// beyond it at once.
+    HistoryMaxSubmitted,
+    HistoryClearOnExitToggled(bool),
     /// Saved at once; the app applies it to every window (`ConnectBarChordSetting::set_global`).
     ConnectBarChordSelected(ConnectBarChord),
     /// A window kind's switch; saved at once and applied by `WindowModes::set_window_memory`.
@@ -1375,6 +1412,9 @@ pub struct SettingsModel {
     /// The keepalive miss limit being typed, and whether the last submitted one was refused.
     keepalive_draft: String,
     keepalive_invalid: bool,
+    /// The session history size being typed, and whether the last submitted one was refused.
+    history_max_draft: String,
+    history_max_invalid: bool,
     /// The proxy rows' draft, and the vault credentials its picker offers.
     proxy: ProxyForm,
     credentials: Vec<CredentialName>,
@@ -1435,6 +1475,7 @@ impl SettingsModel {
         let tooltip_draft = effective.tooltip_delay_ms.to_string();
         let connect_confirm_draft = effective.connect_confirm_above.to_string();
         let keepalive_draft = effective.keepalive_miss_limit.to_string();
+        let history_max_draft = effective.history_max.to_string();
         let selected = SettingsSection::first(
             policy_issues.iter().any(|issue| !issue.is_user_setting()),
             policy_issues.iter().any(PolicyIssue::is_user_setting),
@@ -1472,6 +1513,8 @@ impl SettingsModel {
             connect_confirm_invalid: false,
             keepalive_draft,
             keepalive_invalid: false,
+            history_max_draft,
+            history_max_invalid: false,
             proxy,
             credentials: Vec::new(),
             requests: Vec::new(),
@@ -1784,6 +1827,8 @@ impl SettingsModel {
             | RowId::TitleBar
             | RowId::TooltipDelay
             | RowId::KeepaliveMissLimit
+            | RowId::HistoryMax
+            | RowId::HistoryClearOnExit
             | RowId::ConnectBarChord
             | RowId::WindowMemory
             | RowId::VaultIdleLock
@@ -2064,6 +2109,7 @@ impl SettingsModel {
         .chain(self.send_rows())
         .chain(self.panel_rows())
         .chain(self.tab_rows())
+        .chain(self.history_rows())
         .chain(self.host_key_rows())
         .chain(std::iter::once(Row::new(
             RowId::SessionLogRetention,
@@ -2246,6 +2292,27 @@ impl SettingsModel {
             state,
             (state == RowState::AdminLocked).then_some(strings::LOCKED_BY_POLICY),
         )]
+    }
+
+    /// The Session History card of the Panels section.
+    fn history_rows(&self) -> Vec<Row> {
+        vec![
+            Row::new(
+                RowId::HistoryMax,
+                strings::LABEL_HISTORY_MAX,
+                strings::history_max_label(self.effective.history_max),
+                self.row_state(RowId::HistoryMax),
+                self.history_max_invalid
+                    .then_some(strings::NOTE_HISTORY_MAX_INVALID),
+            ),
+            Row::new(
+                RowId::HistoryClearOnExit,
+                strings::LABEL_HISTORY_CLEAR_ON_EXIT,
+                strings::on_off_label(self.effective.history_clear_on_exit).to_owned(),
+                self.row_state(RowId::HistoryClearOnExit),
+                None,
+            ),
+        ]
     }
 
     /// The SSH host keys section: the policy's value while the administrator sets one, else the
@@ -2562,6 +2629,21 @@ impl SettingsModel {
                     }
                 }
             }
+            Message::HistoryMaxEdited(draft) => {
+                if self.is_editable(RowId::HistoryMax) {
+                    self.history_max_draft = draft;
+                    self.history_max_invalid = false;
+                }
+                return;
+            }
+            Message::HistoryMaxSubmitted => match HistoryMax::parse(&self.history_max_draft) {
+                Some(sessions) => Edit::HistoryMax(sessions),
+                None => {
+                    self.history_max_invalid = true;
+                    return;
+                }
+            },
+            Message::HistoryClearOnExitToggled(on) => Edit::HistoryClearOnExit(on),
             Message::ConnectBarChordSelected(chord) => Edit::ConnectBarChord(chord),
             Message::WindowMemoryToggled(kind, remembered) => Edit::WindowMemory(kind, remembered),
             Message::ResultWindowSelected(setting) => Edit::ResultWindow(setting),
@@ -2887,6 +2969,8 @@ impl SettingsModel {
         self.connect_confirm_invalid = false;
         self.keepalive_draft = effective.keepalive_miss_limit.to_string();
         self.keepalive_invalid = false;
+        self.history_max_draft = effective.history_max.to_string();
+        self.history_max_invalid = false;
         // A proxy being typed stays as typed unless the saved proxy changed.
         if effective.proxy != self.effective.proxy {
             self.proxy.follow(&effective.proxy);
@@ -3273,6 +3357,9 @@ impl SettingsModel {
                 .map(|scope| self.rows_card(strings::SECTION_SEND_TO_SESSIONS, scope))
                 .into_iter()
                 .chain(later(2).map(|scope| self.rows_card(strings::SECTION_TABS, scope)))
+                .chain(
+                    later(3).map(|scope| self.rows_card(strings::SECTION_SESSION_HISTORY, scope)),
+                )
                 .collect(),
             SettingsSection::Appearance => later(1)
                 .map(|scope| self.windows_card(scope))
@@ -3671,6 +3758,23 @@ impl SettingsModel {
                     .on_toggle(Message::CloseTabOnDisconnectToggled)
                     .into()
             }
+            (RowId::HistoryMax, true) => row![
+                style::text_field(strings::HISTORY_MAX_PLACEHOLDER, &self.history_max_draft)
+                    .on_input(Message::HistoryMaxEdited)
+                    .on_submit(Message::HistoryMaxSubmitted)
+                    .width(Length::Fixed(100.0)),
+                text(strings::HISTORY_MAX_UNIT),
+                ButtonKind::Secondary
+                    .button(strings::BUTTON_APPLY)
+                    .on_press(Message::HistoryMaxSubmitted),
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center)
+            .into(),
+            (RowId::HistoryClearOnExit, true) => key_check(self.effective.history_clear_on_exit)
+                .label(strings::HISTORY_CLEAR_ON_EXIT_ENABLE)
+                .on_toggle(Message::HistoryClearOnExitToggled)
+                .into(),
             (RowId::SessionListOpenOn, true) => open_on_select(
                 self.session_list_open_on,
                 Message::SessionListOpenOnSelected,
@@ -5686,6 +5790,69 @@ mod tests {
     }
 
     #[test]
+    fn the_history_size_takes_1_to_100_sessions_and_refuses_the_rest() {
+        for (text, expected) in [
+            ("1", Some(1)),
+            (" 20 ", Some(20)),
+            ("100", Some(100)),
+            ("0", None),
+            ("101", None),
+            ("-1", None),
+            ("", None),
+            ("ten", None),
+        ] {
+            assert_eq!(HistoryMax::parse(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_history_rows_save_the_size_and_the_switch_and_no_policy_locks_them() {
+        let (mut model, dir) = saving_model();
+        assert_eq!(find(&model, RowId::HistoryMax).value, "20 sessions");
+        assert_eq!(find(&model, RowId::HistoryClearOnExit).value, "On");
+        for row in RowId::HISTORY {
+            assert_eq!(find(&model, row).state, RowState::Editable, "{row:?}");
+            assert!(find(&model, row).description.is_some(), "{row:?}");
+        }
+
+        model.update(Message::HistoryMaxEdited(" 1 ".to_owned()));
+        model.update(Message::HistoryMaxSubmitted);
+        model.update(Message::HistoryClearOnExitToggled(false));
+        assert_eq!(model.effective().history_max, 1);
+        assert_eq!(find(&model, RowId::HistoryMax).value, "1 session");
+        let reloaded = SettingsModel::load(dir.path());
+        assert_eq!(reloaded.effective().history_max, 1, "reached the disk");
+        assert!(!reloaded.effective().history_clear_on_exit);
+
+        for bad in ["0", "101", "x"] {
+            model.update(Message::HistoryMaxEdited(bad.to_owned()));
+            model.update(Message::HistoryMaxSubmitted);
+            assert_eq!(
+                find(&model, RowId::HistoryMax).status,
+                Some(strings::NOTE_HISTORY_MAX_INVALID),
+                "{bad:?}"
+            );
+            assert_eq!(model.effective().history_max, 1, "{bad:?}");
+        }
+        model.update(Message::HistoryMaxEdited("100".to_owned()));
+        assert_eq!(
+            find(&model, RowId::HistoryMax).status,
+            None,
+            "typing clears it"
+        );
+
+        let (all_locked, _dir) = model_with(LockedFields {
+            theme: true,
+            close_tab_on_disconnect: true,
+            connect_confirm_above: true,
+            ..LockedFields::default()
+        });
+        for row in RowId::HISTORY {
+            assert_eq!(find(&all_locked, row).state, RowState::Editable, "{row:?}");
+        }
+    }
+
+    #[test]
     fn a_tooltip_delay_out_of_range_is_refused_with_a_message_until_it_is_fixed() {
         let (mut model, dir) = saving_model();
 
@@ -6296,7 +6463,11 @@ mod tests {
         let more = model.more_cards(SettingsSection::Panels);
         assert_eq!(
             more.iter().map(SectionCard::title).collect::<Vec<_>>(),
-            [strings::SECTION_SEND_TO_SESSIONS, strings::SECTION_TABS]
+            [
+                strings::SECTION_SEND_TO_SESSIONS,
+                strings::SECTION_TABS,
+                strings::SECTION_SESSION_HISTORY
+            ]
         );
         assert_eq!(strings::SECTION_SEND_TO_SESSIONS, "Send to sessions");
         assert_eq!(
@@ -6322,6 +6493,13 @@ mod tests {
         assert!(!RowId::SEND.iter().any(|row| RowId::PANELS.contains(row)));
         assert_eq!(RowId::TABS, [RowId::CloseTabOnDisconnect]);
         assert!(listed.contains(&RowId::CloseTabOnDisconnect));
+        assert_eq!(
+            RowId::HISTORY,
+            [RowId::HistoryMax, RowId::HistoryClearOnExit]
+        );
+        for row in RowId::HISTORY {
+            assert!(listed.contains(&row), "{row:?}");
+        }
     }
 
     #[test]
@@ -8437,8 +8615,9 @@ mod tests {
             (SettingsSection::Network, 3),
             // The session list and drawer trigger lists and the folder state list, then the send
             // line ending list and the send and connect confirmation threshold fields, each with
-            // its Apply button, then the close tab on disconnect switch.
-            (SettingsSection::Panels, 9),
+            // its Apply button, then the close tab on disconnect switch, then the session history
+            // size field with its Apply button and the clear on exit switch.
+            (SettingsSection::Panels, 12),
             // The Open protocol profiles button.
             (SettingsSection::ProtocolDefaults, 1),
             // The PKCS#11 field and its Apply button.

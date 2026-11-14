@@ -9,6 +9,10 @@
 //! - [`quick_connect`] parses the ad hoc entry of the connect bar (`widgets::connect_bar`, in
 //!   the toolbar and in new tabs), which also searches the sessions through
 //!   [`SessionTree::connect_matches`];
+//! - [`history`] keeps the sessions the user connected to last, shown below the tree behind a
+//!   divider. The app records a connect through [`SessionTree::record_connect`] only when the
+//!   user asked for it; a double click on a history row is an [`Action::Connect`] like the
+//!   tree's;
 //! - this file holds the panel state, its `update`, and the thin iced view.
 //!
 //! # What the panel does not do
@@ -84,6 +88,7 @@
 //! are `CredentialRef`s into the vault) and are never read here.
 
 mod folder_state;
+mod history;
 mod keys;
 mod model;
 mod quick_connect;
@@ -107,6 +112,7 @@ use transitus_core::settings::UserSettings;
 use transitus_script::api::Event;
 
 use self::folder_state::FolderMemory;
+use self::history::SessionHistory;
 use self::keys::{Reach, Span, TreeKey};
 use self::model::{
     BulkTargets, Change, Direction, DropTarget, DuplicatePlan, MoveBatch, NodeId, Row, Selection,
@@ -114,7 +120,7 @@ use self::model::{
 };
 use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
 use super::row_cues::{self, DropEdge};
-use super::state::FolderMode;
+use super::state::{FolderMode, HISTORY_SPLIT_DEFAULT, PanelLayout};
 use super::{PanelHost, PanelId, Slot};
 use crate::dialogs::popup::{self, Popup, PopupButton};
 use crate::dialogs::session_editor::SessionInfo;
@@ -126,6 +132,7 @@ use crate::widgets::hover_row::hover_row;
 use crate::widgets::icon::Icon;
 use crate::widgets::named_button::tip;
 use crate::widgets::protocol_tag::{ProtocolTag, secondary_in_row};
+use crate::widgets::split::{Axis, SplitChange, SplitState, split};
 use crate::widgets::ui::ButtonKind;
 use crate::windows::FromWindow;
 use crate::{strings, theme};
@@ -147,6 +154,8 @@ const TREE_ID: widget::Id = widget::Id::new("session-tree-rows");
 const DELETE_POPUP: &str = "session-tree-delete";
 /// The kind of the connect popup; its Cancel button is focused when it opens.
 const CONNECT_POPUP: &str = "session-tree-connect";
+/// The divider between the tree and the session history.
+const HISTORY_SPLIT_ID: widget::Id = widget::Id::new("session-tree-history-split");
 
 /// How often the store's directories are checked for outside changes.
 const WATCH_POLL: Duration = Duration::from_millis(500);
@@ -168,6 +177,9 @@ const MIN_BUILT_HEIGHT: f32 = 2000.0;
 const TEXT_SIZE: f32 = 13.0;
 const SMALL_TEXT_SIZE: f32 = 11.0;
 const GAP: f32 = 4.0;
+/// The lowest the tree and the history are drawn beside the divider: room for two rows, or the
+/// history's heading and one row.
+const SPLIT_MIN_HEIGHT: f32 = 2.0 * ROW_HEIGHT;
 
 /// What the app must do because of something the user did in the panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -351,6 +363,8 @@ enum MenuTarget {
     Row(NodeId),
     /// The empty space of the panel.
     Panel,
+    /// A row of the session history.
+    History(SessionId),
 }
 
 /// Rows waiting for a paste.
@@ -422,6 +436,14 @@ pub enum Message {
     ConnectPick(ConnectScope),
     ConnectCancel,
     DismissNotice,
+    /// A double click on a history row: connect that session.
+    HistoryActivated(SessionId),
+    /// Right click on a history row, at this point relative to the row.
+    OpenHistoryMenu(SessionId, Point),
+    HistoryRemove(SessionId),
+    HistoryClear,
+    /// The divider between the tree and the history moved.
+    HistoryResized(SplitChange),
 }
 
 enum LoadState {
@@ -488,6 +510,12 @@ pub struct SessionTree {
     model: TreeModel,
     /// Which folders are closed across runs.
     folders: FolderMemory,
+    /// The sessions the user connected to last, below the tree.
+    history: SessionHistory,
+    /// Whether the history is shown (the View menu); hidden, the tree takes its room.
+    history_shown: bool,
+    /// The history's share of the room below the search box.
+    history_split: f32,
     /// The visible lines, recomputed only when the model, filter or collapse state changes.
     rows: Vec<Row>,
     selection: Selection,
@@ -538,6 +566,9 @@ impl SessionTree {
             load: LoadState::NotOpened,
             model: TreeModel::default(),
             folders: FolderMemory::default(),
+            history: SessionHistory::new(UserSettings::DEFAULT_HISTORY_MAX),
+            history_shown: true,
+            history_split: HISTORY_SPLIT_DEFAULT,
             rows: Vec::new(),
             selection: Selection::default(),
             focus: None,
@@ -627,6 +658,76 @@ impl SessionTree {
     /// first, 0 never asks.
     pub fn set_confirm_connect_above(&mut self, n: u32) {
         self.confirm_connect_above = n;
+    }
+
+    /// Reads the session history from `config_dir`, or deletes it there when `discard` is set
+    /// (the history is cleared at exit, which a crash may have skipped). Call before
+    /// [`open`](Self::open).
+    pub fn open_history(&mut self, config_dir: &Path, discard: bool) {
+        self.history.open(config_dir, discard);
+    }
+
+    /// Keeps at most `max` sessions in the history; a lower size drops the oldest at once.
+    pub fn set_history_max(&mut self, max: u16) {
+        self.history.set_max(max);
+    }
+
+    /// Puts the saved session `id` first in the history. For the connects the user asked for
+    /// only: a script's, the local API's, a reconnect and a quick connect are not recorded. A
+    /// session the tree does not hold is not recorded either.
+    pub fn record_connect(&mut self, id: SessionId) {
+        if self.model.contains(NodeId::Session(id)) {
+            self.history.record(id);
+        }
+    }
+
+    /// The app is exiting: empties the history when `clear` is set.
+    pub fn exit_history(&mut self, clear: bool) {
+        if clear {
+            self.history.clear();
+        }
+    }
+
+    /// Shows or hides the history; hidden, the tree takes its room. The task puts the list back
+    /// at its scroll position, as the list is built anew when the divider comes or goes.
+    pub fn set_history_shown(&mut self, shown: bool) -> Task<Message> {
+        if self.history_shown == shown {
+            return Task::none();
+        }
+        self.history_shown = shown;
+        widget::operation::scroll_to(
+            TREE_SCROLL_ID,
+            scrollable::AbsoluteOffset {
+                x: 0.0,
+                y: self.scroll.offset_y,
+            },
+        )
+    }
+
+    /// The history's share of the room below the search box.
+    pub fn history_split(&self) -> f32 {
+        self.history_split
+    }
+
+    pub fn set_history_split(&mut self, share: f32) {
+        self.history_split = PanelLayout::clamp_history_split(share);
+    }
+
+    /// How the divider splits the room between the tree and the history, or `None` while the
+    /// history is hidden. Each keeps [`SPLIT_MIN_HEIGHT`] when there is room for both.
+    fn history_split_state(&self) -> Option<SplitState> {
+        self.history_shown.then(|| {
+            SplitState::new(1.0 - self.history_split, 1.0 - HISTORY_SPLIT_DEFAULT)
+                .with_minimums(SPLIT_MIN_HEIGHT, SPLIT_MIN_HEIGHT)
+        })
+    }
+
+    /// The history's sessions the tree holds, newest first.
+    fn history_sessions(&self) -> impl Iterator<Item = &Session> {
+        self.history
+            .entries()
+            .iter()
+            .filter_map(|id| self.model.session(*id))
     }
 
     /// Saves the closed folders once the tree is loaded and they differ from the saved ones.
@@ -868,6 +969,27 @@ impl SessionTree {
                 self.notice = None;
                 Outcome::none()
             }
+            Message::HistoryActivated(id) => Outcome::actions(vec![Action::Connect(id)]),
+            Message::OpenHistoryMenu(id, at) => {
+                self.menu = Some(MenuTarget::History(id));
+                self.menu_at = Some(at);
+                self.rename = None;
+                Outcome::none()
+            }
+            Message::HistoryRemove(id) => {
+                self.menu = None;
+                self.history.remove(id);
+                Self::refocus_tree(Outcome::none())
+            }
+            Message::HistoryClear => {
+                self.menu = None;
+                self.history.clear();
+                Self::refocus_tree(Outcome::none())
+            }
+            Message::HistoryResized(change) => {
+                self.set_history_split(1.0 - change.fraction);
+                Outcome::none()
+            }
         }
     }
 
@@ -932,7 +1054,9 @@ impl SessionTree {
         self.rows = self.model.rows();
         self.selection.retain_visible(&self.rows);
         let shown = |node: NodeId| self.rows.iter().any(|row| row.node == node);
-        if matches!(self.menu, Some(MenuTarget::Row(node)) if !shown(node)) {
+        if matches!(self.menu, Some(MenuTarget::Row(node)) if !shown(node))
+            || matches!(self.menu, Some(MenuTarget::History(id)) if !self.model.contains(NodeId::Session(id)))
+        {
             self.menu = None;
         }
         if self.focus.is_some_and(|node| !shown(node)) {
@@ -966,6 +1090,10 @@ impl SessionTree {
             }
         }
         self.save_folders();
+        if matches!(self.load, LoadState::Ready { .. }) {
+            let model = &self.model;
+            self.history.prune(|id| model.contains(NodeId::Session(id)));
+        }
         self.clamp_scroll()
     }
 
@@ -1551,7 +1679,8 @@ impl SessionTree {
         match self.menu.take() {
             Some(MenuTarget::Row(node)) => self.row_command(command, node),
             Some(MenuTarget::Panel) => self.panel_command(command),
-            None => Outcome::none(),
+            // The history's items send their own messages.
+            Some(MenuTarget::History(_)) | None => Outcome::none(),
         }
     }
 
@@ -1744,11 +1873,26 @@ impl SessionTree {
     // ---- view ----
 
     fn content(&self) -> Element<'_, Message> {
-        let mut body = column![self.header(), self.search_bar()].spacing(GAP);
-        body = body.push(self.with_panel_menu(self.tree_view()));
+        let mut tree = column![self.with_panel_menu(self.tree_view())]
+            .spacing(GAP)
+            .height(Length::Fill);
         if self.shows_top_level_drop() {
-            body = body.push(self.top_level_drop());
+            tree = tree.push(self.top_level_drop());
         }
+        let lists: Element<'_, Message> = match self.history_split_state() {
+            Some(state) => split(
+                Axis::Vertical,
+                state,
+                tree,
+                self.history_view(),
+                Message::HistoryResized,
+            )
+            .id(HISTORY_SPLIT_ID)
+            .name(strings::SESSION_HISTORY_SPLIT_NAME)
+            .into(),
+            None => tree.into(),
+        };
+        let mut body = column![self.header(), self.search_bar(), lists].spacing(GAP);
         if let Some(notice) = &self.notice {
             body = body.push(self.notice_bar(notice));
         }
@@ -2223,6 +2367,88 @@ impl SessionTree {
         })
     }
 
+    /// The history below the divider: its heading over the sessions connected to last, or the
+    /// empty text.
+    fn history_view(&self) -> Element<'_, Message> {
+        let heading = text(strings::SESSION_HISTORY_TITLE)
+            .size(TEXT_SIZE)
+            .font(Font {
+                weight: iced::font::Weight::Bold,
+                ..theme::MONO_FONT
+            })
+            .wrapping(text::Wrapping::None);
+        let rows: Vec<Element<'_, Message>> = self
+            .history_sessions()
+            .map(|session| self.history_row(session))
+            .collect();
+        let body: Element<'_, Message> = if rows.is_empty() {
+            text(strings::SESSION_HISTORY_EMPTY).size(TEXT_SIZE).into()
+        } else {
+            style::scroll(widget::Column::with_children(rows).width(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        };
+        column![heading, body]
+            .spacing(GAP)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    /// A history row: the session's protocol and name, then the path of its folder.
+    fn history_row<'a>(&'a self, session: &'a Session) -> Element<'a, Message> {
+        let id = session.id;
+        let path = self
+            .model
+            .parent_of(NodeId::Session(id))
+            .map(|folder| self.model.path_of(folder));
+        let label = widget::Row::new()
+            .extend(session.accent.map(|accent| accent_dot(accent, false)))
+            .push(ProtocolTag::new(strings::protocol_tag(&session.protocol)).view())
+            .push(
+                text(session.name.as_str())
+                    .size(TEXT_SIZE)
+                    .wrapping(text::Wrapping::None),
+            )
+            .extend(path.map(|path| {
+                text(path)
+                    .size(SMALL_TEXT_SIZE)
+                    .style(|theme: &Theme| secondary_in_row(theme, false))
+                    .wrapping(text::Wrapping::None)
+                    .into()
+            }))
+            .spacing(GAP)
+            .align_y(Alignment::Center);
+        let line = hover_row(
+            container(label)
+                .height(ROW_HEIGHT)
+                .width(Length::Fill)
+                .align_y(Alignment::Center)
+                .padding([0.0, GAP])
+                .clip(true),
+        );
+        let area = mouse_area(RowTip::of(session).wrap(line.into()))
+            .on_double_click(Message::HistoryActivated(id))
+            .interaction(mouse::Interaction::Pointer);
+        let mut state = ContextMenuState::new(TREE_ID);
+        let mut entries = Vec::new();
+        if self.menu == Some(MenuTarget::History(id)) {
+            match self.menu_at {
+                Some(at) => state.open_at(at),
+                None => state.open_on_content(),
+            }
+            entries = vec![
+                MenuItem::new(strings::SESSION_HISTORY_REMOVE, Message::HistoryRemove(id)).into(),
+                MenuItem::new(strings::SESSION_HISTORY_CLEAR, Message::HistoryClear).into(),
+            ];
+        }
+        context_menu(area, entries, &state)
+            .on_open(move |at| Message::OpenHistoryMenu(id, at))
+            .on_close(Message::CloseMenu)
+            .into()
+    }
+
     fn notice_bar<'a>(&'a self, notice: &'a str) -> Element<'a, Message> {
         container(
             row![
@@ -2431,6 +2657,11 @@ impl SessionTree {
     /// The search box's text, for tests outside this module.
     pub(crate) fn search_text(&self) -> &str {
         &self.search
+    }
+
+    /// The history's sessions newest first, for tests outside this module.
+    pub(crate) fn history_entries(&self) -> Vec<SessionId> {
+        self.history.entries().to_vec()
     }
 
     /// The folder question for the row at `index`, for the app's tests.
@@ -4523,6 +4754,101 @@ mod tests {
             h.tree.load = state;
             drop(h.tree.content());
         }
+    }
+
+    #[test]
+    fn a_history_row_connects_on_a_double_click_and_its_menu_removes_or_clears() {
+        let (lab, core, a, b) = lab_fixture();
+        let mut h = Harness::new(&[lab, core], &[a.clone(), b.clone()]);
+        h.tree.record_connect(a.id);
+        h.tree.record_connect(b.id);
+        assert_eq!(h.tree.history_entries(), [b.id, a.id]);
+        drop(h.tree.content());
+
+        assert_eq!(
+            h.send(Message::HistoryActivated(a.id)),
+            [Action::Connect(a.id)]
+        );
+
+        let _ = h.send(Message::OpenHistoryMenu(a.id, Point::ORIGIN));
+        assert_eq!(h.tree.menu, Some(MenuTarget::History(a.id)));
+        assert!(
+            h.tree.keeps_open(),
+            "an auto-hidden list stays open under it"
+        );
+        drop(h.tree.content());
+        let _ = h.send(Message::HistoryRemove(a.id));
+        assert_eq!(h.tree.menu, None);
+        assert_eq!(h.tree.history_entries(), [b.id]);
+
+        let _ = h.send(Message::OpenHistoryMenu(b.id, Point::ORIGIN));
+        let _ = h.send(Message::Cancel);
+        assert_eq!(h.tree.menu, None, "Escape closes it");
+        let _ = h.send(Message::HistoryClear);
+        assert!(h.tree.history_entries().is_empty());
+        drop(h.tree.content());
+    }
+
+    #[test]
+    fn a_deleted_session_leaves_the_history_and_an_unknown_one_never_enters_it() {
+        let (lab, core, a, b) = lab_fixture();
+        let config = tempfile::tempdir().expect("tempdir");
+        let mut h = Harness::with_setup(&[lab, core], &[a.clone(), b.clone()], |tree| {
+            tree.open_history(config.path(), false);
+        });
+        h.tree.record_connect(a.id);
+        h.tree.record_connect(b.id);
+        h.tree.record_connect(SessionId::random());
+        assert_eq!(h.tree.history_entries(), [b.id, a.id]);
+
+        let _ = h.send(Message::OpenHistoryMenu(a.id, Point::ORIGIN));
+        h.tree.apply_changes([Change::SessionRemoved(a.id)]);
+        let _ = h.tree.refresh_rows();
+
+        assert_eq!(h.tree.history_entries(), [b.id]);
+        assert_eq!(h.tree.menu, None, "the menu of a removed row closes");
+        let mut reopened = SessionHistory::new(20);
+        reopened.open(config.path(), false);
+        assert_eq!(reopened.entries(), [b.id], "pruned on disk too");
+    }
+
+    #[test]
+    fn the_divider_keeps_both_parts_two_rows_high_and_a_hidden_history_gives_the_tree_all() {
+        let mut tree = SessionTree::new();
+        let state = tree.history_split_state().expect("shown by default");
+        assert!(
+            (state.clamp(1000.0) - 0.75).abs() < 1e-6,
+            "a quarter for the history"
+        );
+        let (tree_part, history_part) = state.lengths(100.0);
+        assert!(tree_part >= SPLIT_MIN_HEIGHT && history_part >= SPLIT_MIN_HEIGHT);
+
+        let _ = tree.update(Message::HistoryResized(SplitChange {
+            fraction: 0.999,
+            finished: false,
+        }));
+        assert_eq!(tree.history_split(), 0.05, "kept in the saved bounds");
+        let state = tree.history_split_state().expect("shown");
+        let (_, history_part) = state.lengths(400.0);
+        assert_eq!(history_part, SPLIT_MIN_HEIGHT, "the history keeps two rows");
+        let _ = tree.update(Message::HistoryResized(SplitChange {
+            fraction: 0.6,
+            finished: true,
+        }));
+        assert!((tree.history_split() - 0.4).abs() < 1e-6);
+
+        let _ = tree.set_history_shown(false);
+        assert!(
+            tree.history_split_state().is_none(),
+            "no divider, no history"
+        );
+        drop(tree.content());
+        let _ = tree.set_history_shown(true);
+        assert!(tree.history_split_state().is_some());
+        assert!(
+            (tree.history_split() - 0.4).abs() < 1e-6,
+            "the share is kept"
+        );
     }
 
     #[test]
@@ -7043,30 +7369,35 @@ mod tests {
 
     #[test]
     fn the_header_and_every_prompt_button_are_tab_stops() {
-        // Nothing selected: the five header buttons, the search box and the row list.
+        // Nothing selected: the five header buttons, the search box, the row list and the
+        // history's divider.
         let (mut h, _, _, _, a, _) = move_fixture();
-        assert_eq!(tab_stops(h.tree.content()), 7);
+        assert_eq!(tab_stops(h.tree.content()), 8);
 
         // A selection adds nothing: Connect and Move live on the keyboard and in the menus.
         let _ = h.send(Message::Pressed(node_of(&a)));
-        assert_eq!(tab_stops(h.tree.content()), 7);
+        assert_eq!(tab_stops(h.tree.content()), 8);
 
         // The floating menu adds none: it owns the keys while it is open.
         let _ = key(&mut h, TreeKey::Menu);
-        assert_eq!(tab_stops(h.tree.content()), 7);
+        assert_eq!(tab_stops(h.tree.content()), 8);
         let _ = h.tree.update(Message::Cancel);
 
         // The delete question is a popup over the window: Cancel and Delete are its stops, the
         // panel gains none.
         let _ = key(&mut h, TreeKey::Delete);
-        assert_eq!(tab_stops(h.tree.content()), 7);
+        assert_eq!(tab_stops(h.tree.content()), 8);
         assert_eq!(tab_stops(h.tree.delete_popup().expect("asking").view()), 2);
         let _ = h.tree.update(Message::Cancel);
 
         // A notice adds Dismiss; typing in the search box adds Clear.
         h.tree.notice = Some("notice".into());
-        assert_eq!(tab_stops(h.tree.content()), 8);
+        assert_eq!(tab_stops(h.tree.content()), 9);
         let _ = h.send(Message::SearchChanged("alpha".into()));
+        assert_eq!(tab_stops(h.tree.content()), 10);
+
+        // A hidden history takes its divider along.
+        let _ = h.tree.set_history_shown(false);
         assert_eq!(tab_stops(h.tree.content()), 9);
     }
 
@@ -7127,7 +7458,9 @@ mod tests {
 
     #[test]
     fn the_header_is_the_five_named_icon_buttons_in_order_above_the_search_box() {
-        let (h, ..) = move_fixture();
+        let (mut h, ..) = move_fixture();
+        // The history's divider is the panel's only other named control.
+        let _ = h.tree.set_history_shown(false);
 
         assert_eq!(
             header_names(&h.tree),

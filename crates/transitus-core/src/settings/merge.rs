@@ -32,6 +32,9 @@ pub const MAX_CONNECT_CONFIRM_ABOVE: u32 = 1_000;
 /// The most unanswered keepalive probes in a row the setting may allow, the top of its range.
 pub const MAX_KEEPALIVE_MISS_LIMIT: u32 = 100;
 
+/// The most sessions the session list's history may keep, the top of the setting's range.
+pub const MAX_HISTORY_MAX: u16 = 100;
+
 /// The longest session log retention, in days.
 pub const MAX_SESSION_LOG_RETENTION_DAYS: u16 = 3650;
 
@@ -179,6 +182,11 @@ pub struct EffectiveSettings {
     /// Session tabs close once their session was connected and then disconnected: the policy
     /// value when set (it wins either way), else the user's switch.
     pub close_tab_on_disconnect: bool,
+    /// How many sessions the session list's history keeps, the user's value clamped to
+    /// 1-[`MAX_HISTORY_MAX`]; no admin policy sets it.
+    pub history_max: u16,
+    /// The session list's history is emptied at exit: the user's switch, no admin policy sets it.
+    pub history_clear_on_exit: bool,
     /// Terminal escape-sequence strict mode is on; `false` when unmanaged, so terminals keep the
     /// validated defaults.
     pub escape_strict_mode: bool,
@@ -512,6 +520,11 @@ pub fn resolve_settings(
             vault_idle_lock_minutes,
             lock_vault_on_screen_lock: user.unwrap_or(default).lock_vault_on_screen_lock,
             close_tab_on_disconnect,
+            history_max: user
+                .unwrap_or(default)
+                .history_max
+                .clamp(1, MAX_HISTORY_MAX),
+            history_clear_on_exit: user.unwrap_or(default).history_clear_on_exit,
             escape_strict_mode: policy.escape_strict_mode == Some(true),
             terminal_scrollback_cap: policy.terminal_scrollback_max_lines,
             ssh_host_key_user: user.unwrap_or(default).ssh_host_key,
@@ -592,6 +605,8 @@ mod tests {
             vault_idle_lock_minutes: Some(30),
             lock_vault_on_screen_lock: false,
             close_tab_on_disconnect: false,
+            history_max: 7,
+            history_clear_on_exit: false,
             session_logging_default: true,
             session_log_retention_days: None,
             session_log_name_format: None,
@@ -1047,6 +1062,30 @@ mod tests {
                 .keepalive_miss_limit,
             UserSettings::DEFAULT_KEEPALIVE_MISS_LIMIT
         );
+    }
+
+    #[test]
+    fn the_history_settings_are_the_users_with_the_size_clamped_to_1_through_100() {
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        let with = |history_max, history_clear_on_exit| UserSettings {
+            history_max,
+            history_clear_on_exit,
+            ..UserSettings::default()
+        };
+        let resolve = |user: &UserSettings| resolve_settings(&policy, Some(user), &default).0;
+
+        assert_eq!(resolve(&with(0, true)).history_max, 1);
+        assert_eq!(resolve(&with(1, true)).history_max, 1);
+        assert_eq!(resolve(&with(37, true)).history_max, 37);
+        assert_eq!(resolve(&with(100, true)).history_max, 100);
+        assert_eq!(resolve(&with(101, true)).history_max, MAX_HISTORY_MAX);
+        assert_eq!(resolve(&with(u16::MAX, true)).history_max, 100);
+        assert!(!resolve(&with(20, false)).history_clear_on_exit);
+        assert!(resolve(&with(20, true)).history_clear_on_exit);
+        let unset = resolve_settings(&policy, None, &default).0;
+        assert_eq!(unset.history_max, UserSettings::DEFAULT_HISTORY_MAX);
+        assert!(unset.history_clear_on_exit);
     }
 
     #[test]

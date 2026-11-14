@@ -95,6 +95,8 @@ pub enum SettingKey {
     VaultIdleLock,
     LockOnScreenLock,
     CloseTabOnDisconnect,
+    HistoryMax,
+    HistoryClearOnExit,
     SessionLogRetention,
     Osc52Policy,
     Proxy,
@@ -143,6 +145,12 @@ pub struct PortableSettings {
     /// An export written before this setting existed imports it as off, the app's default.
     #[serde(default = "close_tab_on_disconnect_default")]
     pub close_tab_on_disconnect: bool,
+    /// An export written before this setting existed imports the app's default.
+    #[serde(default = "history_max_default")]
+    pub history_max: u16,
+    /// An export written before this setting existed imports it as on, the app's default.
+    #[serde(default = "history_clear_on_exit_default")]
+    pub history_clear_on_exit: bool,
     pub session_log_retention_days: Option<u16>,
     pub osc52_policy: Osc52Policy,
     /// The app-wide proxy; its login is a reference into the vault, travelling with the file's
@@ -214,6 +222,11 @@ setting_keys! {
     CloseTabOnDisconnect, "close_tab_on_disconnect", close_tab_on_disconnect,
         |l: &LockedFields| l.close_tab_on_disconnect,
         |s: &PortableSettings| show_bool(s.close_tab_on_disconnect);
+    HistoryMax, "history_max", history_max, |_: &LockedFields| false,
+        |s: &PortableSettings| format!("{} sessions", s.history_max);
+    HistoryClearOnExit, "history_clear_on_exit", history_clear_on_exit,
+        |_: &LockedFields| false,
+        |s: &PortableSettings| show_bool(s.history_clear_on_exit);
     SessionLogRetention, "session_log_retention_days", session_log_retention_days,
         |_: &LockedFields| false,
         |s: &PortableSettings| s
@@ -249,6 +262,14 @@ fn lock_on_screen_lock_default() -> bool {
 
 fn close_tab_on_disconnect_default() -> bool {
     UserSettings::default().close_tab_on_disconnect
+}
+
+fn history_max_default() -> u16 {
+    UserSettings::DEFAULT_HISTORY_MAX
+}
+
+fn history_clear_on_exit_default() -> bool {
+    UserSettings::default().history_clear_on_exit
 }
 
 fn show_bool(on: bool) -> String {
@@ -295,7 +316,7 @@ fn show_proxy(proxy: &ProxyMode) -> String {
 impl PortableSettings {
     /// The `UserSettings` fields an export carries; the guard test keeps this and
     /// [`Self::EXCLUDED`] equal to the fields of [`UserSettings`].
-    pub const INCLUDED: [&'static str; 14] = [
+    pub const INCLUDED: [&'static str; 16] = [
         "theme",
         "connect_bar_chord",
         "tooltip_delay_ms",
@@ -305,6 +326,8 @@ impl PortableSettings {
         "vault_idle_lock_minutes",
         "lock_vault_on_screen_lock",
         "close_tab_on_disconnect",
+        "history_max",
+        "history_clear_on_exit",
         "session_log_retention_days",
         "osc52_policy",
         "proxy",
@@ -355,6 +378,8 @@ impl PortableSettings {
             vault_idle_lock_minutes: user.vault_idle_lock_minutes,
             lock_vault_on_screen_lock: user.lock_vault_on_screen_lock,
             close_tab_on_disconnect: user.close_tab_on_disconnect,
+            history_max: user.history_max,
+            history_clear_on_exit: user.history_clear_on_exit,
             session_log_retention_days: user.session_log_retention_days,
             osc52_policy: user.osc52_policy,
             proxy: user.proxy.clone(),
@@ -431,6 +456,8 @@ impl PortableSettings {
         user.vault_idle_lock_minutes = portable.vault_idle_lock_minutes;
         user.lock_vault_on_screen_lock = portable.lock_vault_on_screen_lock;
         user.close_tab_on_disconnect = portable.close_tab_on_disconnect;
+        user.history_max = portable.history_max;
+        user.history_clear_on_exit = portable.history_clear_on_exit;
         user.session_log_retention_days = portable.session_log_retention_days;
         user.osc52_policy = portable.osc52_policy;
         user.proxy = portable.proxy;

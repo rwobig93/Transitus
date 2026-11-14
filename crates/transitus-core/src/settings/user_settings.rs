@@ -531,6 +531,15 @@ pub struct UserSettings {
     /// and locks it. A file written before this setting existed loads as off.
     #[serde(default = "default_close_tab_on_disconnect")]
     pub close_tab_on_disconnect: bool,
+    /// How many sessions the session list's history keeps, newest first. No admin policy governs
+    /// it. A file written without it loads [`UserSettings::DEFAULT_HISTORY_MAX`]; resolution
+    /// clamps it to 1-[`crate::settings::MAX_HISTORY_MAX`].
+    #[serde(default = "default_history_max")]
+    pub history_max: u16,
+    /// Whether the session list's history is emptied when the app exits; on by default and no
+    /// admin policy governs it. A file written without it loads as on.
+    #[serde(default = "default_history_clear_on_exit")]
+    pub history_clear_on_exit: bool,
     /// Whether sessions logged their transcript unless they chose otherwise; `false` per the
     /// security research default of session logging being opt-in. Legacy: the protocol default
     /// profiles took it over, so no UI writes it. It is still read and written back unchanged so
@@ -663,6 +672,16 @@ fn default_close_tab_on_disconnect() -> bool {
     false
 }
 
+/// The serde default of [`UserSettings::history_max`].
+fn default_history_max() -> u16 {
+    UserSettings::DEFAULT_HISTORY_MAX
+}
+
+/// The serde default of [`UserSettings::history_clear_on_exit`].
+fn default_history_clear_on_exit() -> bool {
+    true
+}
+
 /// [`UserSettings::vault_idle_lock_minutes`] as a plain number with `0` for never: TOML has no
 /// null, and a missing key has to mean the default.
 mod idle_minutes {
@@ -695,6 +714,9 @@ impl UserSettings {
 
     /// The default of [`UserSettings::keepalive_miss_limit`].
     pub const DEFAULT_KEEPALIVE_MISS_LIMIT: u32 = 3;
+
+    /// The default of [`UserSettings::history_max`].
+    pub const DEFAULT_HISTORY_MAX: u16 = 20;
 }
 
 impl Default for UserSettings {
@@ -713,6 +735,8 @@ impl Default for UserSettings {
             vault_idle_lock_minutes: default_vault_idle_lock_minutes(),
             lock_vault_on_screen_lock: default_lock_vault_on_screen_lock(),
             close_tab_on_disconnect: default_close_tab_on_disconnect(),
+            history_max: default_history_max(),
+            history_clear_on_exit: default_history_clear_on_exit(),
             session_logging_default: false,
             session_log_retention_days: None,
             session_log_name_format: None,
@@ -1873,6 +1897,42 @@ mod tests {
     }
 
     #[test]
+    fn the_history_settings_default_to_20_and_clear_on_exit_persist_and_load_from_an_old_file() {
+        let defaults = UserSettings::default();
+        assert_eq!(defaults.history_max, 20);
+        assert!(defaults.history_clear_on_exit);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        store
+            .save(&UserSettings {
+                history_max: 42,
+                history_clear_on_exit: false,
+                theme: ThemeChoice::Light,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let path = dir.path().join("settings.toml");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("history_max = 42"), "{text}");
+        assert!(text.contains("history_clear_on_exit = false"), "{text}");
+        let loaded = store.load().expect("load").into_value();
+        assert_eq!(loaded.history_max, 42);
+        assert!(!loaded.history_clear_on_exit);
+
+        let old: String = text
+            .lines()
+            .filter(|line| !line.starts_with("history_"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, old).expect("write");
+        let loaded = store.load().expect("an old file loads").into_value();
+        assert_eq!(loaded.history_max, UserSettings::DEFAULT_HISTORY_MAX);
+        assert!(loaded.history_clear_on_exit);
+        assert_eq!(loaded.theme, ThemeChoice::Light, "other fields kept");
+    }
+
+    #[test]
     fn the_legacy_keys_load_and_survive_an_edit_of_another_setting() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store: SingletonStore<UserSettings> =
@@ -1958,6 +2018,8 @@ mod tests {
             vault_idle_lock_minutes: None,
             lock_vault_on_screen_lock: true,
             close_tab_on_disconnect: true,
+            history_max: 64,
+            history_clear_on_exit: false,
             session_logging_default: true,
             session_log_retention_days: None,
             session_log_name_format: Some("{date}_{host}.log".to_owned()),
@@ -2036,6 +2098,8 @@ mod tests {
             vault_idle_lock_minutes: Some(60),
             lock_vault_on_screen_lock: true,
             close_tab_on_disconnect: true,
+            history_max: 1,
+            history_clear_on_exit: false,
             session_logging_default: true,
             session_log_retention_days: None,
             session_log_name_format: None,

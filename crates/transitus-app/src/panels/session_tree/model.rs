@@ -1246,7 +1246,7 @@ impl TreeModel {
     }
 
     /// The path of `folder` from the root, for example `/Lab/Core`.
-    fn path_of(&self, folder: FolderId) -> String {
+    pub fn path_of(&self, folder: FolderId) -> String {
         let mut names = Vec::new();
         let mut current = Some(folder);
         // The repaired parents never form a cycle; the bound is a guard only.

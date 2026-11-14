@@ -78,7 +78,7 @@ pub use channels::{
 };
 pub use config::{Credentials, DEFAULT_KEYBOARD_LAYOUT, RdpConfig, RoutingCookie};
 pub use display::{DesktopLayout, ResizeNegotiator};
-pub use error::RdpError;
+pub use error::{RdpError, RdpFailure};
 pub use gateway::{
     GatewayCredentials, GatewayDialer, GatewayEndpoint, GatewayEndpointError, GatewayLimits,
     ensure_process_provider,

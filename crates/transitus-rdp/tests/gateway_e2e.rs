@@ -546,7 +546,7 @@ async fn a_refused_gateway_account_ends_the_session_as_an_authentication_failure
     assert!(
         events.iter().any(|event| matches!(
             event,
-            RdpEvent::Error(text) if text.contains("answered HTTP 401")
+            RdpEvent::Error(text) if text.detail.contains("answered HTTP 401")
         )),
         "{events:?}"
     );
@@ -570,7 +570,7 @@ async fn a_gateway_policy_refusal_ends_the_session_as_an_authentication_failure(
     assert!(
         events.iter().any(|event| matches!(
             event,
-            RdpEvent::Error(text) if text.contains("E_PROXY_NAP_ACCESSDENIED")
+            RdpEvent::Error(text) if text.detail.contains("E_PROXY_NAP_ACCESSDENIED")
         )),
         "{events:?}"
     );

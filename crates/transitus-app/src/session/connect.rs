@@ -50,6 +50,8 @@ pub struct ConnectError {
     pub restriction: Option<Restriction>,
     /// What brought the connect down, when the transport knows it better than the words say.
     pub cause: Option<FailureCause>,
+    /// A short sentence the transport gives for the failure; it leads the panel ahead of `cause`.
+    pub summary: Option<String>,
 }
 
 impl ConnectError {
@@ -60,6 +62,7 @@ impl ConnectError {
             at: error.failed_at().map(str::to_owned),
             restriction: error.restriction(),
             cause: None,
+            summary: None,
         }
     }
 
@@ -72,6 +75,7 @@ impl ConnectError {
             at: error.failed_at().or(at).map(str::to_owned),
             restriction: error.restriction(),
             cause: None,
+            summary: None,
         }
     }
 
@@ -523,11 +527,17 @@ impl SessionConnection {
             return None;
         };
         let report = FailureReport::from(reason);
-        let Some(cause) = self.cause(reason) else {
-            return Some(report);
-        };
+        let cause = self.cause(reason);
+        let summary = self
+            .connect_error
+            .as_ref()
+            .and_then(|error| error.summary.clone());
         let endpoint = self.connect_error.as_ref().and_then(ConnectError::endpoint);
-        let sentence = cause.sentence_at(endpoint.as_ref());
+        let sentence = match (summary, &cause) {
+            (Some(summary), _) => summary,
+            (None, Some(cause)) => cause.sentence_at(endpoint.as_ref()),
+            (None, None) => return Some(report),
+        };
         let line = match reason {
             DisconnectReason::ConnectFailed {
                 attempts: Some(attempts),
@@ -536,7 +546,7 @@ impl SessionConnection {
             _ => sentence,
         };
         let report = match cause {
-            FailureCause::BlockedBy(restriction) => report.with_restriction(restriction),
+            Some(FailureCause::BlockedBy(restriction)) => report.with_restriction(restriction),
             _ => report,
         };
         Some(report.with_line(&line))
@@ -842,6 +852,22 @@ mod tests {
     }
 
     #[test]
+    fn a_summary_from_the_transport_leads_the_panel_and_the_error_stays_in_the_detail() {
+        let mut c = SessionConnection::new();
+        c.set_connect_error(Some(ConnectError {
+            text: "could not connect to h:3389: [io @ x.rs:1] os error 111".into(),
+            io: Some(std::io::ErrorKind::ConnectionRefused),
+            at: Some("h:3389".into()),
+            summary: Some("Could not connect to h:3389".into()),
+            ..ConnectError::default()
+        }));
+        c.on_state(TransportState::Failed(ErrorKind::Connect));
+        let report = c.failure().expect("disconnected");
+        assert_eq!(report.short, "Could not connect to h:3389");
+        assert!(report.detail.contains("os error 111"));
+    }
+
+    #[test]
     fn a_connect_error_is_classified_by_its_io_kind_and_names_where_it_failed() {
         let failed = |error: ConnectError| {
             let mut c = SessionConnection::new();
@@ -856,6 +882,7 @@ mod tests {
             at: Some("h:22".into()),
             restriction: None,
             cause: None,
+            summary: None,
         });
         assert_eq!(
             refused.short,

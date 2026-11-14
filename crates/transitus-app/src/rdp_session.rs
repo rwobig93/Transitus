@@ -2116,9 +2116,10 @@ impl RdpSessions {
                     };
                 }
             }
-            RdpEvent::Error(reason) => {
-                entry.reason = Some(clean_remote_text(&reason, 300));
-                let mut error = ConnectError::from(reason);
+            RdpEvent::Error(failure) => {
+                entry.reason = Some(clean_remote_text(&failure.summary, 300));
+                let mut error = ConnectError::from(failure.detail);
+                error.summary = Some(failure.summary);
                 if let Some((io, at)) = entry.error_source.take() {
                     error.io = Some(io);
                     error.at = at;
@@ -2169,7 +2170,7 @@ impl RdpSessions {
                         failed,
                         of,
                         after: delay,
-                        last_error: clean_remote_text(&reason, RETRY_REASON_CHARS),
+                        last_error: clean_remote_text(&reason.summary, RETRY_REASON_CHARS),
                     }));
                 entry.sync_chrome(tab);
             }

@@ -465,6 +465,7 @@ fn failure(err: &FtpError) -> ConnectError {
         cause: err
             .is_untrusted()
             .then_some(FailureCause::CertificateUntrusted),
+        summary: None,
     }
 }
 

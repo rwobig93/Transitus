@@ -2016,8 +2016,15 @@ fn a_refused_sign_in_shows_why_with_retry_and_edit_credentials_instead_of_the_di
     let tab = connect(&mut rdp, &mut windows, local(target(RdpSecurity::Nla)));
     report_size(&mut rdp, &mut windows, tab);
 
-    let raw = "authentication failed:\n\x1b[31m logon\tdenied";
-    send(&mut rdp, &mut windows, tab, RdpEvent::Error(raw.into()));
+    let error = transitus_rdp::RdpError::Authentication(
+        "[connect_finalize @ connector.rs:12] logon denied: os error 5".into(),
+    );
+    send(
+        &mut rdp,
+        &mut windows,
+        tab,
+        RdpEvent::Error((&error).into()),
+    );
     send(
         &mut rdp,
         &mut windows,
@@ -2033,11 +2040,14 @@ fn a_refused_sign_in_shows_why_with_retry_and_edit_credentials_instead_of_the_di
     let shown = body_of(&mut windows, tab).expect("an RDP tab body");
     assert_eq!(shown.body(), Body::Failure, "not the black display");
     let report = shown.failure().expect("the failure panel");
+    assert_eq!(report.short, strings::rdp_server_reason("Sign-in failed"));
+    assert!(!report.short.contains("os error"), "{}", report.short);
     assert_eq!(
-        report.short,
-        strings::rdp_server_reason(&clean_remote_text(raw, 300))
+        report.detail,
+        error.to_string(),
+        "the detail keeps the whole reason"
     );
-    assert_eq!(report.detail, raw, "the detail keeps the whole reason");
+    assert!(report.detail.contains("os error 5"));
     assert_eq!(shown.hint(), Some(strings::RDP_TAB_HINT_CREDENTIALS));
     assert_eq!(
         shown.actions(),

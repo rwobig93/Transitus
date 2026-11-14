@@ -78,7 +78,7 @@ use crate::channels::{Channels, ClipboardCommand, ClipboardFailure};
 use crate::config::{RdpConfig, Target};
 use crate::credssp::run_credssp;
 use crate::display::{DesktopLayout, ResizeNegotiator};
-use crate::error::RdpError;
+use crate::error::{RdpError, RdpFailure};
 use crate::gateway::GatewayLimits;
 use crate::graphics::{GraphicsOffer, H264Unavailable};
 use crate::input::InputEncoder;
@@ -109,7 +109,7 @@ pub enum RdpEvent {
     State(TransportState),
     /// The reason for the state change that follows or preceded it (a failed attempt, a lost
     /// connection, the server's disconnect reason).
-    Error(String),
+    Error(RdpFailure),
     /// The I/O error of kind `io` behind the [`RdpEvent::Error`] that follows, and the `host:port`
     /// it failed at when that is known.
     ErrorSource {
@@ -140,7 +140,7 @@ pub enum RdpEvent {
         failed: u32,
         of: u32,
         delay: Duration,
-        reason: String,
+        reason: RdpFailure,
     },
     Reconnecting {
         attempt: u32,
@@ -439,7 +439,7 @@ impl Context {
             })
             .await;
         }
-        self.emit(RdpEvent::Error(failure.to_string())).await;
+        self.emit(RdpEvent::Error(failure.into())).await;
     }
 
     /// Drops input queued while there was no connection; keeps the newest display request.
@@ -535,7 +535,9 @@ impl Supervisor {
                         }
                         Ended::Terminated(reason) => {
                             let denial = RdpError::denial_from_reason(&reason);
-                            cx.emit(RdpEvent::Error(reason)).await;
+                            let kind = denial.as_ref().map_or(ErrorKind::Io, RdpError::kind);
+                            cx.emit(RdpEvent::Error(RdpFailure::message(kind, reason)))
+                                .await;
                             let state = match denial {
                                 Some(denial) => TransportState::Failed(denial.kind()),
                                 None => TransportState::Closed,
@@ -608,7 +610,11 @@ impl Supervisor {
                     }
                     if let Some(reason) = self.refresh(&mut driver) {
                         tracing::info!(%reason, "RDP reconnect stopped");
-                        cx.emit(RdpEvent::Error(reason)).await;
+                        cx.emit(RdpEvent::Error(RdpFailure::message(
+                            ErrorKind::Connect,
+                            reason,
+                        )))
+                        .await;
                         return cx
                             .emit(RdpEvent::State(TransportState::Failed(ErrorKind::Connect)))
                             .await;
@@ -622,7 +628,7 @@ impl Supervisor {
                         failed: attempt - 1,
                         of,
                         delay,
-                        reason: failure.to_string(),
+                        reason: (&failure).into(),
                     })
                     .await;
                     tokio::select! {
@@ -1963,7 +1969,7 @@ mod tests {
             ]
         );
         let last_error = events.iter().rev().find_map(|event| match event {
-            RdpEvent::Error(reason) => Some(reason.as_str()),
+            RdpEvent::Error(reason) => Some(reason.detail.as_str()),
             _ => None,
         });
         assert_eq!(last_error, Some("the session was deleted"));
@@ -2055,7 +2061,7 @@ mod tests {
         assert!(
             events
                 .iter()
-                .any(|e| matches!(e, RdpEvent::Error(reason) if reason == "logged off"))
+                .any(|e| matches!(e, RdpEvent::Error(reason) if reason.detail == "logged off"))
         );
     }
 
@@ -2108,7 +2114,7 @@ mod tests {
                     of,
                     delay,
                     reason,
-                } => Some((*failed, *of, *delay, reason.clone())),
+                } => Some((*failed, *of, *delay, reason.detail.clone())),
                 _ => None,
             })
             .collect();
@@ -2126,6 +2132,12 @@ mod tests {
             .filter(|event| matches!(event, RdpEvent::Error(_)))
             .count();
         assert_eq!(failures, 3, "each failed attempt reports its reason");
+        assert!(events.iter().all(|event| match event {
+            RdpEvent::Error(reason) | RdpEvent::ConnectRetrying { reason, .. } => {
+                reason.summary == "Could not connect to h:3389"
+            }
+            _ => true,
+        }));
         for (at, event) in events.iter().enumerate() {
             if let RdpEvent::ErrorSource { io, at: endpoint } = event {
                 assert_eq!(*io, std::io::ErrorKind::ConnectionRefused);
@@ -2180,11 +2192,11 @@ mod tests {
             timeout * 3 + ConnectAttemptsSettings::PAUSE * 2
         );
         let timed_out = RdpError::ConnectTimedOut(timeout).to_string();
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, RdpEvent::Error(reason) if *reason == timed_out))
-        );
+        assert!(events.iter().any(
+            |e| matches!(e, RdpEvent::Error(reason) if reason.detail == timed_out
+                    && reason.summary == "Connecting timed out"
+                    && reason.kind == ErrorKind::Connect)
+        ));
         assert_eq!(
             states(&events).last(),
             Some(&TransportState::Failed(ErrorKind::Connect))
@@ -2343,7 +2355,7 @@ mod tests {
         assert!(
             events
                 .iter()
-                .any(|e| matches!(e, RdpEvent::Error(reason) if *reason == denied))
+                .any(|e| matches!(e, RdpEvent::Error(reason) if reason.detail == denied))
         );
         assert!(
             !events
@@ -2466,7 +2478,7 @@ mod tests {
             .position(|e| matches!(e, RdpEvent::GatewaySignInRefused))
             .expect("the gateway refusal is reported");
         assert!(
-            matches!(&events[refused + 1], RdpEvent::Error(reason) if reason.contains("RD Gateway")),
+            matches!(&events[refused + 1], RdpEvent::Error(reason) if reason.detail.contains("RD Gateway")),
             "before its reason: {events:?}"
         );
     }
@@ -2508,7 +2520,7 @@ mod tests {
         assert!(dropped.load(Ordering::SeqCst), "the question is withdrawn");
         assert_eq!(attempts.len(), 1, "a timeout never connects or reconnects");
         assert!(events.iter().any(
-            |e| matches!(e, RdpEvent::Error(reason) if reason == "the certificate question timed out")
+            |e| matches!(e, RdpEvent::Error(reason) if reason.detail == "the certificate question timed out")
         ));
         assert_eq!(
             states(&events).last(),
@@ -2542,11 +2554,11 @@ mod tests {
         assert_eq!(attempts.len(), 1, "a single attempt is made");
         let timed_out = RdpError::ConnectTimedOut(RDP_CONNECT_TIMEOUT).to_string();
         assert!(timed_out.contains("timed out"));
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, RdpEvent::Error(reason) if *reason == timed_out))
-        );
+        assert!(events.iter().any(
+            |e| matches!(e, RdpEvent::Error(reason) if reason.detail == timed_out
+                    && reason.summary == "Connecting timed out"
+                    && reason.kind == ErrorKind::Connect)
+        ));
         assert_eq!(
             states(&events).last(),
             Some(&TransportState::Failed(ErrorKind::Connect))

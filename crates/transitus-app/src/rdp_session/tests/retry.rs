@@ -254,7 +254,7 @@ fn a_stopped_retry_leaves_the_reason_and_the_retry_offer() {
     f.send(RdpEvent::State(TransportState::Connected));
     f.send(RdpEvent::State(TransportState::Reconnecting));
     let reason = strings::RDP_RETRY_STOP_CREDENTIAL;
-    f.send(RdpEvent::Error(reason.to_owned()));
+    f.send(RdpEvent::Error(reason.into()));
     f.send(RdpEvent::State(TransportState::Failed(ErrorKind::Connect)));
 
     let snapshot = f.entry().snapshot();

@@ -253,7 +253,7 @@ async fn rdp_e2e_a_self_signed_certificate_without_a_pin_fails_closed() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, RdpEvent::Error(text) if text.contains("rejected"))),
+            .any(|e| matches!(e, RdpEvent::Error(text) if text.detail.contains("rejected"))),
         "{events:?}"
     );
     drop(s.session);
@@ -326,7 +326,7 @@ fn assert_rejected(events: &[RdpEvent]) {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, RdpEvent::Error(text) if text.contains("rejected"))),
+            .any(|e| matches!(e, RdpEvent::Error(text) if text.detail.contains("rejected"))),
         "{events:?}"
     );
 }
@@ -420,7 +420,7 @@ async fn rdp_e2e_nla_is_enforced_against_a_server_without_it() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, RdpEvent::Error(text) if text.contains("negotiation"))),
+            .any(|e| matches!(e, RdpEvent::Error(text) if text.detail.contains("negotiation"))),
         "{events:?}"
     );
     assert!(prompter.asked().is_empty(), "refused before TLS");
@@ -468,7 +468,7 @@ async fn rdp_e2e_tls_only_connects_draws_and_resizes_without_reconnecting() {
         } => Some(Ok(())),
         RdpEvent::Connected(_) => Some(Err("reconnected instead of resizing".to_owned())),
         RdpEvent::Error(text) => {
-            seen.push(text.clone());
+            seen.push(text.detail.clone());
             None
         }
         RdpEvent::Desktop {
@@ -802,7 +802,7 @@ async fn rdp_e2e_a_multi_monitor_layout_fills_each_monitors_framebuffer() {
             (*width, *height).eq(&(1824, 868)).then_some(())
         }
         RdpEvent::Error(error) => {
-            errors.push(error.clone());
+            errors.push(error.detail.clone());
             None
         }
         RdpEvent::Connected(_) if !desktops.is_empty() => {

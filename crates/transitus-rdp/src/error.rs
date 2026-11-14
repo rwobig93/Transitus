@@ -17,6 +17,51 @@ const LICENSING_PREFIX: &str = "[Protocol independent licensing error] ";
 /// How IronRDP words the context of a PDU that failed to decode during the licence exchange.
 const LICENSE_DECODE_CONTEXT: &str = "decode during LicenseExchangeState::";
 
+/// A failure as the session reports it: what the user is told and the whole text for the
+/// detail view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RdpFailure {
+    pub kind: ErrorKind,
+    /// One short sentence, free of the error chain.
+    pub summary: String,
+    /// The error as it came (its `Display`).
+    pub detail: String,
+}
+
+impl RdpFailure {
+    /// A message that is its own summary, such as the server's reason for ending a session.
+    pub fn message(kind: ErrorKind, text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            kind,
+            summary: text.clone(),
+            detail: text,
+        }
+    }
+}
+
+impl From<&RdpError> for RdpFailure {
+    fn from(error: &RdpError) -> Self {
+        Self {
+            kind: error.kind(),
+            summary: error.summary(),
+            detail: error.to_string(),
+        }
+    }
+}
+
+impl From<&str> for RdpFailure {
+    fn from(text: &str) -> Self {
+        Self::message(ErrorKind::Protocol, text)
+    }
+}
+
+impl std::fmt::Display for RdpFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RdpError {
     /// The TCP connection (or tunnel, or RD Gateway) could not be opened.
@@ -100,6 +145,32 @@ impl RdpError {
                 None => Some(endpoint.as_str()).filter(|at| !at.contains(char::is_whitespace)),
             },
             _ => None,
+        }
+    }
+
+    /// One short sentence for the user; the full text is the [`Display`](std::fmt::Display) of
+    /// the error, kept as its detail.
+    pub fn summary(&self) -> String {
+        match self {
+            // A route through an RD Gateway has whitespace in it and no single endpoint to name.
+            Self::Connect { endpoint, .. } if endpoint.contains(char::is_whitespace) => {
+                "Gateway unreachable".to_owned()
+            }
+            Self::Connect { endpoint, .. } => format!("Could not connect to {endpoint}"),
+            Self::ConnectTimedOut(_) => "Connecting timed out".to_owned(),
+            Self::Untrusted(_) => "Certificate not trusted".to_owned(),
+            Self::CertificateRejected(_) => "Certificate rejected".to_owned(),
+            Self::CertificatePromptTimedOut => "Certificate question timed out".to_owned(),
+            Self::Tls(_) => "Secure connection failed".to_owned(),
+            Self::Negotiation(_) => "Security settings not accepted by the server".to_owned(),
+            Self::Authentication(_) => "Sign-in failed".to_owned(),
+            Self::GatewayAuthentication(_) => "The RD Gateway refused the sign-in".to_owned(),
+            Self::Io(_) => "Connection lost".to_owned(),
+            Self::Protocol(_) => "Server sent something unexpected".to_owned(),
+            Self::Licensing(_) => {
+                "The server sent an unexpected response during licensing".to_owned()
+            }
+            Self::Pins(_) => "Certificate decision could not be saved".to_owned(),
         }
     }
 
@@ -304,6 +375,62 @@ mod tests {
             source: TransportError::Connect("hop setup".into()).into_io(),
         };
         assert_eq!(unknown.failed_at(), None, "the destination did not fail");
+    }
+
+    #[test]
+    fn every_kind_has_a_short_plain_summary_apart_from_its_detail() {
+        use crate::pins::Fingerprint;
+        use crate::tls::{CertificateInfo, TrustProblem};
+
+        let raw = "[connect @ src/x.rs:9] kind: os error 10061";
+        let errors = [
+            RdpError::Connect {
+                endpoint: "h:3389".into(),
+                source: io::Error::other(raw),
+            },
+            RdpError::Connect {
+                endpoint: "h:3389 through the RD Gateway g".into(),
+                source: io::Error::other(raw),
+            },
+            RdpError::ConnectTimedOut(std::time::Duration::from_secs(5)),
+            RdpError::Untrusted(Box::new(UntrustedCertificate {
+                info: CertificateInfo {
+                    endpoint: "h:3389".into(),
+                    fingerprint: Fingerprint::of(b"cert"),
+                    subject: "CN=h".into(),
+                    issuer: "CN=h".into(),
+                    not_after: "2030".into(),
+                },
+                problem: TrustProblem::Unknown { reason: raw.into() },
+                role: CertificateRole::Server,
+            })),
+            RdpError::CertificateRejected(CertificateRole::Gateway),
+            RdpError::CertificatePromptTimedOut,
+            RdpError::Tls(raw.into()),
+            RdpError::Negotiation(raw.into()),
+            RdpError::Authentication(raw.into()),
+            RdpError::GatewayAuthentication(raw.into()),
+            RdpError::Io(raw.into()),
+            RdpError::Protocol(raw.into()),
+            RdpError::Licensing(raw.into()),
+            RdpError::Pins(raw.into()),
+        ];
+        for error in errors {
+            let summary = error.summary();
+            assert!(!summary.is_empty() && summary.len() <= 60, "{summary}");
+            assert!(!summary.contains('['), "{summary}");
+            assert!(!summary.contains("os error"), "{summary}");
+        }
+        let connect = RdpError::Connect {
+            endpoint: "h:3389".into(),
+            source: io::Error::other(raw),
+        };
+        assert_eq!(connect.summary(), "Could not connect to h:3389");
+        assert!(connect.to_string().contains("os error 10061"));
+        assert_eq!(
+            RdpError::Authentication("x".into()).summary(),
+            "Sign-in failed"
+        );
     }
 
     #[test]

@@ -6466,6 +6466,112 @@ pub fn script_properties_title(name: &str) -> String {
     format!("{name} - {APP_NAME}")
 }
 
+// Script windows: the settings of several scripts at once
+
+pub const SCRIPTS_EDIT_SEVERAL: &str = "Edit several";
+pub const SCRIPTS_EDIT_SEVERAL_TIP: &str =
+    "Change ask mode, result window, triggers and shared parameters of many scripts at once";
+pub const BULK_HEADER: &str = "Edit several scripts";
+pub const BULK_FILTER_HINT: &str = "Filter scripts";
+pub const BULK_SELECT_ALL: &str = "Select all";
+pub const BULK_COL_SCRIPT: &str = "Script";
+pub const BULK_COL_ASK: &str = "Ask";
+pub const BULK_COL_RESULT: &str = "Result window";
+pub const BULK_COL_TRIGGERS: &str = "Triggers";
+pub const BULK_NO_SCRIPTS: &str = "No scripts match";
+pub const BULK_UNAVAILABLE: &str = "Cannot be edited";
+pub const BULK_CHANGES: &str = "Changes for the selected scripts";
+pub const BULK_LEAVE: &str = "Leave as is";
+pub const BULK_TRIGGERS_ROW: &str = "Triggers";
+pub const BULK_TRIGGERS_PAUSE: &str = "Pause";
+pub const BULK_TRIGGERS_RESUME: &str = "Resume";
+pub const BULK_TRIGGERS_NONE: &str = "None";
+pub const BULK_PARAMS_NOTE: &str = "A default or secret binding is set by parameter name for every selected script that declares it. Defaults for a session or protocol profile are not changed here";
+pub const BULK_PARAMS_NONE: &str = "The selected scripts declare no parameters";
+pub const BULK_MIXED: &str = "(mixed)";
+pub const BULK_MISMATCH_TYPES: &str = "Declared with different types, so it cannot be edited here";
+pub const BULK_MISMATCH_SECRET: &str =
+    "A secret in some scripts and not in others, so it cannot be edited here";
+pub const BULK_WILL_SET: &str = "Will be set";
+pub const BULK_WILL_CLEAR: &str = "Will be cleared";
+pub const BULK_WILL_UNBIND: &str = "Will be unbound";
+pub const BULK_CLEAR: &str = "Clear";
+pub const BULK_UNBIND: &str = "Unbind";
+pub const BULK_SECRET_NAME: &str = "Script secret name";
+pub const BULK_VALUE_NEEDED: &str = "needs a value; use Clear to remove the default";
+pub const BULK_NOTHING_TO_APPLY: &str = "Select scripts and choose something to change";
+pub const BULK_APPLY: &str = "Apply";
+
+/// The title of the window that edits several scripts.
+pub fn script_bulk_title() -> String {
+    format!("{BULK_HEADER} - {APP_NAME}")
+}
+
+/// How many of the listed scripts are selected.
+pub fn bulk_selected(selected: usize, total: usize) -> String {
+    format!("{selected} of {total} selected")
+}
+
+/// The Triggers column: how many triggers a script has and how many of them are paused.
+pub fn bulk_triggers(total: usize, paused: usize) -> String {
+    if paused == 0 {
+        total.to_string()
+    } else {
+        format!("{total} ({paused} paused)")
+    }
+}
+
+/// A script's name in the table, marked when it is a built-in one.
+pub fn bulk_script_name(name: &str, builtin: bool) -> String {
+    if builtin {
+        format!("{name} (built-in)")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// How many scripts declare a parameter.
+pub fn bulk_declared_by(count: usize) -> String {
+    if count == 1 {
+        "declared by 1 script".to_owned()
+    } else {
+        format!("declared by {count} scripts")
+    }
+}
+
+/// Why `script` refuses the value typed for parameter `name`.
+pub fn bulk_default_refused(script: &str, name: &str, problem: &str) -> String {
+    format!("{script}: {name} {problem}")
+}
+
+/// Why the script secret name typed for parameter `name` is refused.
+pub fn bulk_secret_refused(name: &str, problem: &str) -> String {
+    format!("{name}: {problem}")
+}
+
+/// The summary after the changes were written.
+pub fn bulk_applied(count: usize) -> String {
+    if count == 1 {
+        "Applied to 1 script".to_owned()
+    } else {
+        format!("Applied to {count} scripts")
+    }
+}
+
+/// A script that does not declare a parameter that was changed for the others.
+pub fn bulk_skipped(script: &str, name: &str) -> String {
+    format!("{script} does not declare {name}: skipped")
+}
+
+/// A script that keeps a saved choice for a parameter it no longer declares.
+pub fn bulk_stale(script: &str, name: &str) -> String {
+    format!("{script} keeps a saved choice for {name}, which it no longer declares: left as it is")
+}
+
+pub fn bulk_failed(error: &str) -> String {
+    format!("Nothing was changed: {error}")
+}
+
 /// The heading of a run's window: its number and script.
 pub fn script_run_heading(number: u64, name: &str) -> String {
     format!("#{number} {name}")
@@ -6789,6 +6895,7 @@ pub const WINDOW_UPDATE: &str = "Update";
 pub const WINDOW_FAILURE_DETAIL: &str = "Failure details";
 pub const WINDOW_SCRIPT_PROPERTIES: &str = "Script properties";
 pub const WINDOW_SCRIPT_RUN: &str = "Script results";
+pub const WINDOW_SCRIPT_BULK: &str = "Edit several scripts";
 pub const WINDOW_SESSION_WARNINGS: &str = "Session warnings";
 pub const WINDOW_LIVE_FORWARDS: &str = "Forwards";
 pub const WINDOW_LOG_FORMAT_HELP: &str = "Log file name help";

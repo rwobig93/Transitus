@@ -1598,6 +1598,7 @@ impl WindowModes {
             | WindowRole::FailureDetail
             | WindowRole::ScriptProperties
             | WindowRole::ScriptRun
+            | WindowRole::ScriptBulk
             | WindowRole::SessionWarnings
             | WindowRole::LiveForwards
             | WindowRole::LogFormatHelp
@@ -1714,7 +1715,7 @@ impl WindowModes {
             // The app titles it from the failure it shows (`FailureDetails::title`).
             Some(WindowRole::FailureDetail) => strings::secondary_window_title(None),
             // The app titles them from the script or run they show (`ScriptWindows::title`).
-            Some(WindowRole::ScriptProperties | WindowRole::ScriptRun) => {
+            Some(WindowRole::ScriptProperties | WindowRole::ScriptRun | WindowRole::ScriptBulk) => {
                 strings::secondary_window_title(None)
             }
             // The app titles it from the tab it shows (`App::title`).

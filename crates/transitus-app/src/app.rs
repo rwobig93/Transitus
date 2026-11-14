@@ -88,6 +88,7 @@ use transitus_vault::Vault;
 
 use crate::automation::drops::ScriptDrops;
 use crate::automation::panel::{RunId, ScriptsPanel};
+use crate::automation::script_windows::bulk::BulkWindow;
 use crate::automation::script_windows::properties::PropertiesWindow;
 use crate::automation::script_windows::run::RunWindow;
 use crate::automation::script_windows::{self, ScriptWindow, ScriptWindows, Subject};
@@ -1551,7 +1552,11 @@ impl App {
                 if updated.closed
                     && matches!(
                         self.windows.role(window),
-                        Some(WindowRole::ScriptProperties | WindowRole::ScriptRun)
+                        Some(
+                            WindowRole::ScriptProperties
+                                | WindowRole::ScriptRun
+                                | WindowRole::ScriptBulk
+                        )
                     )
                 {
                     let close = self.windows.close_window(window).map(Message::Windows);
@@ -1774,6 +1779,9 @@ impl App {
             Message::Automation(automation::Message::Panel(
                 automation::panel::Message::Properties(name),
             )) => return self.open_script_properties(name),
+            Message::Automation(automation::Message::Panel(
+                automation::panel::Message::EditSeveral,
+            )) => return self.open_script_bulk(),
             Message::Automation(automation::Message::Panel(
                 automation::panel::Message::OpenRun(run),
             )) => return self.open_script_run(run),
@@ -2655,7 +2663,7 @@ impl App {
         self.script_windows.retain_open(|window| {
             matches!(
                 windows.role(window),
-                Some(WindowRole::ScriptProperties | WindowRole::ScriptRun)
+                Some(WindowRole::ScriptProperties | WindowRole::ScriptRun | WindowRole::ScriptBulk)
             )
         });
         self.session_warning_windows
@@ -3109,7 +3117,7 @@ impl App {
                 ChildWindows::frame(slim, detail)
             }
             // Empty while closing; the window's own keys keep Tab inside it.
-            Some(WindowRole::ScriptProperties | WindowRole::ScriptRun) => {
+            Some(WindowRole::ScriptProperties | WindowRole::ScriptRun | WindowRole::ScriptBulk) => {
                 let shown = self
                     .script_windows
                     .view(window)
@@ -3602,7 +3610,7 @@ impl App {
             Some(WindowRole::ThemeEditor) => self.theme_editors.title(),
             Some(WindowRole::FileViewer) => self.viewers.title(window),
             Some(WindowRole::FailureDetail) => self.failure_details.title(window),
-            Some(WindowRole::ScriptProperties | WindowRole::ScriptRun) => {
+            Some(WindowRole::ScriptProperties | WindowRole::ScriptRun | WindowRole::ScriptBulk) => {
                 self.script_windows.title(window)
             }
             Some(WindowRole::SessionWarnings) => self
@@ -4616,6 +4624,23 @@ impl App {
             Subject::Script(name),
             ChildKind::ScriptProperties,
             shown,
+            Focus::Take,
+        )
+    }
+
+    /// Opens the window that edits several scripts at once, or brings it forward when open. The
+    /// scripts are those the Scripts panel lists now.
+    fn open_script_bulk(&mut self) -> Task<Message> {
+        let Some(scripts) = self.scripts_panel().map(ScriptsPanel::all_details) else {
+            return Task::none();
+        };
+        let window = BulkWindow::new(scripts)
+            .with_store(self.automation.bulk_store())
+            .with_secrets(self.automation.secret_vault());
+        self.open_script_window(
+            Subject::Bulk,
+            ChildKind::ScriptBulk,
+            ScriptWindow::Bulk(Box::new(window)),
             Focus::Take,
         )
     }
@@ -9662,6 +9687,47 @@ mod tests {
         assert!(script_windows_of(&app, role).is_empty());
         assert_eq!(app.title(window), strings::secondary_window_title(None));
         press(&mut app, properties("a.lua"));
+        assert_eq!(
+            script_windows_of(&app, role).len(),
+            1,
+            "a closed one opens again"
+        );
+    }
+
+    #[test]
+    fn the_bulk_editor_opens_one_window_and_asking_again_only_focuses_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let _ = with_script_and_run(&mut app);
+        let role = WindowRole::ScriptBulk;
+
+        press(&mut app, automation::panel::Message::EditSeveral);
+        let windows = script_windows_of(&app, role);
+        assert_eq!(windows.len(), 1);
+        let window = windows[0];
+        assert_eq!(app.title(window), strings::script_bulk_title());
+        drop(app.view(window));
+        assert!(!app.modal_open(), "a window, not a modal");
+
+        press(&mut app, automation::panel::Message::EditSeveral);
+        assert_eq!(
+            script_windows_of(&app, role),
+            [window],
+            "the open one is reused"
+        );
+        assert!(
+            script_windows_of(&app, WindowRole::ScriptProperties).is_empty(),
+            "it is not a script's properties"
+        );
+
+        let _ = app.update(Message::ScriptWindow(
+            window,
+            script_windows::Message::Bulk(script_windows::bulk::Message::Close),
+        ));
+        assert!(closing(&app, window));
+        close_window(&mut app, window);
+        assert!(script_windows_of(&app, role).is_empty());
+        press(&mut app, automation::panel::Message::EditSeveral);
         assert_eq!(
             script_windows_of(&app, role).len(),
             1,

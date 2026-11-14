@@ -491,6 +491,26 @@ impl ScriptSettings {
         identity: &ScriptIdentity,
         change: impl FnOnce(&mut ScriptEntry),
     ) -> Result<(), ScriptSettingsError> {
+        let mut change = Some(change);
+        self.update_many(std::slice::from_ref(identity), |_, entry| {
+            if let Some(change) = change.take() {
+                change(entry);
+            }
+            Ok(())
+        })
+    }
+
+    /// Changes the entries of several scripts in one locked, atomic write: `change` runs on the
+    /// entry of each of `identities` (listed once each), which starts empty for a script the file
+    /// does not hold yet. An entry that chose nothing is dropped, as in [`Self::update`]. An error
+    /// from `change`, an invalid file or an entry breaking a limit refuses the whole change with
+    /// nothing written. Blocks while another writer holds the lock, so call it from a blocking
+    /// thread.
+    pub fn update_many(
+        &self,
+        identities: &[ScriptIdentity],
+        mut change: impl FnMut(&ScriptIdentity, &mut ScriptEntry) -> Result<(), String>,
+    ) -> Result<(), ScriptSettingsError> {
         let invalid = |problem: String| ScriptSettingsError::Invalid {
             path: self.file.clone(),
             message: problem,
@@ -503,16 +523,20 @@ impl ScriptSettings {
         let _lock = FileLock::acquire_timeout(dir, Self::LOCK_TIMEOUT)?;
 
         let mut entries = self.read().map_err(invalid)?;
-        let mut entry = entries.remove(identity).unwrap_or_default();
-        change(&mut entry);
-        entry.compact();
-        entry.check().map_err(invalid)?;
-        entry
-            .triggers
-            .validate()
-            .map_err(|err| invalid(err.to_string()))?;
-        if !entry.is_empty() {
-            entries.insert(identity.clone(), entry);
+        for identity in identities {
+            let mut entry = entries.remove(identity).unwrap_or_default();
+            change(identity, &mut entry).map_err(invalid)?;
+            entry.compact();
+            entry
+                .check()
+                .map_err(|problem| invalid(format!("{identity}: {problem}")))?;
+            entry
+                .triggers
+                .validate()
+                .map_err(|err| invalid(format!("{identity}: {err}")))?;
+            if !entry.is_empty() {
+                entries.insert(identity.clone(), entry);
+            }
         }
         if entries.len() > Self::MAX_SCRIPTS {
             return Err(invalid(format!(
@@ -886,6 +910,113 @@ mod tests {
             loaded.for_script(&b).result_window,
             Some(ScriptResultWindow::Never)
         );
+    }
+
+    #[test]
+    fn update_many_changes_every_script_in_one_write_and_prunes_what_chose_nothing() {
+        let lab = Lab::new();
+        let (a, b, c) = (id("a.lua"), id("b.lua"), id("c.lua"));
+        lab.settings().update(&a, set(full_entry())).expect("a");
+        lab.settings()
+            .update(&b, |entry| entry.ask = Some(AskSetting::Never))
+            .expect("b");
+        let mut seen = Vec::new();
+        lab.settings()
+            .update_many(&[a.clone(), b.clone(), c.clone()], |identity, entry| {
+                seen.push(identity.clone());
+                entry.ask = None;
+                Ok(())
+            })
+            .expect("many");
+        assert_eq!(seen, [a.clone(), b.clone(), c.clone()]);
+
+        let loaded = lab.settings().load();
+        assert_eq!(loaded.for_script(&a).ask, None);
+        assert_eq!(
+            loaded.for_script(&a).parameters,
+            full_entry().parameters,
+            "what the change leaves alone stays"
+        );
+        assert!(!lab.text().contains("b.lua"), "b chose nothing any more");
+        assert!(!lab.text().contains("c.lua"), "c never chose anything");
+    }
+
+    #[test]
+    fn update_many_creates_an_entry_only_for_a_script_the_change_gives_a_choice() {
+        let lab = Lab::new();
+        let (a, b) = (id("a.lua"), id("b.lua"));
+        lab.settings()
+            .update_many(&[a.clone(), b.clone()], |identity, entry| {
+                if *identity == a {
+                    entry.result_window = Some(ScriptResultWindow::Never);
+                }
+                Ok(())
+            })
+            .expect("many");
+
+        let loaded = lab.settings().load();
+        assert_eq!(
+            loaded.for_script(&a).result_window,
+            Some(ScriptResultWindow::Never)
+        );
+        assert!(!lab.text().contains("b.lua"));
+    }
+
+    #[test]
+    fn an_error_for_one_script_writes_nothing_for_any() {
+        let lab = Lab::new();
+        let (a, b) = (id("a.lua"), id("b.lua"));
+        lab.settings()
+            .update(&a, |entry| entry.ask = Some(AskSetting::Always))
+            .expect("a");
+        let before = lab.text();
+
+        let refused = lab
+            .settings()
+            .update_many(&[a.clone(), b.clone()], |identity, entry| {
+                if *identity == b {
+                    return Err("b refuses".to_owned());
+                }
+                entry.ask = Some(AskSetting::Never);
+                Ok(())
+            });
+        assert!(matches!(refused, Err(ScriptSettingsError::Invalid { .. })));
+        assert!(
+            refused
+                .expect_err("refused")
+                .to_string()
+                .contains("b refuses")
+        );
+        assert_eq!(lab.text(), before);
+
+        let too_many = lab
+            .settings()
+            .update_many(&[a.clone(), b], |identity, entry| {
+                if *identity == a {
+                    entry.parameters = (0..=ScriptSettings::MAX_PARAMS_PER_SCRIPT)
+                        .map(|n| with_default(&format!("p{n}"), DefaultValue::Bool(true)))
+                        .collect();
+                }
+                Ok(())
+            });
+        assert!(matches!(too_many, Err(ScriptSettingsError::Invalid { .. })));
+        assert_eq!(
+            lab.text(),
+            before,
+            "a limit breach in one entry writes nothing"
+        );
+    }
+
+    #[test]
+    fn update_many_refuses_an_invalid_file_like_update() {
+        let lab = Lab::new();
+        lab.write("version = 1\nnot toml");
+        let result = lab.settings().update_many(&[id("a.lua")], |_, entry| {
+            entry.ask = Some(AskSetting::Always);
+            Ok(())
+        });
+        assert!(matches!(result, Err(ScriptSettingsError::Invalid { .. })));
+        assert_eq!(lab.text(), "version = 1\nnot toml");
     }
 
     #[test]

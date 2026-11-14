@@ -87,6 +87,8 @@ pub enum Message {
     Cancel(RunId),
     /// Open the properties window of library script `name`.
     Properties(String),
+    /// Open the window that edits several scripts at once.
+    EditSeveral,
     /// Open the result window of a run.
     OpenRun(RunId),
     /// The filter text changed.
@@ -427,6 +429,7 @@ impl ScriptsPanel {
             | Message::CopyBuiltin(_)
             | Message::Dropped(_)
             | Message::Properties(_)
+            | Message::EditSeveral
             | Message::OpenRun(_)
             | Message::BuiltinScriptsToggled(_)
             | Message::TriggersPausedToggled(_) => {}
@@ -543,7 +546,14 @@ impl PanelHost<crate::app::Message> for ScriptsPanel {
             }),
             Position::Bottom,
         );
-        let header = row![refresh, builtin, paused]
+        let several: Element<'_, Message> = tip(
+            ButtonKind::Header
+                .compact(strings::SCRIPTS_EDIT_SEVERAL)
+                .on_press(Message::EditSeveral),
+            tip_element(strings::SCRIPTS_EDIT_SEVERAL_TIP),
+            Position::Bottom,
+        );
+        let header = row![refresh, several, builtin, paused]
             .spacing(style::SPACE_SM)
             .align_y(Alignment::Center);
         Some(
@@ -874,6 +884,7 @@ mod tests {
             pressed(&panel),
             [
                 "[Automation(Panel(Refresh))]",
+                "[Automation(Panel(EditSeveral))]",
                 "[Automation(Panel(BuiltinScriptsToggled(false)))]",
                 "[Automation(Panel(TriggersPausedToggled(true)))]"
             ]
@@ -890,7 +901,7 @@ mod tests {
 
         panel.set_builtin_enabled(false);
         assert_eq!(
-            pressed(&panel)[1],
+            pressed(&panel)[2],
             "[Automation(Panel(BuiltinScriptsToggled(true)))]",
             "the switch follows the state the app sets"
         );
@@ -911,7 +922,7 @@ mod tests {
         let mut panel = ScriptsPanel::default();
         panel.set_triggers_paused(true, false);
         assert_eq!(
-            pressed(&panel)[2],
+            pressed(&panel)[3],
             "[Automation(Panel(TriggersPausedToggled(false)))]",
             "a paused box unpauses"
         );
@@ -919,8 +930,8 @@ mod tests {
         panel.set_triggers_paused(false, true);
         assert_eq!(
             pressed(&panel).len(),
-            2,
-            "a locked box takes no key: only Refresh and the built-in switch remain"
+            3,
+            "a locked box takes no key: only Refresh, Edit several and the built-in switch remain"
         );
         let texts = texts(PanelHost::header_actions(&panel).expect("header actions"));
         assert!(

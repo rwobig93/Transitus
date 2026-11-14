@@ -156,6 +156,18 @@ Where you set them:
 - In a session's properties and in a protocol profile's editor, the **Script parameters** section at the bottom of the **General** tab. **Add script** lists the scripts that have parameters other than secrets; each added script shows a control per parameter, and **Clear** gives the value up. A control with no value of its own shows what the run would start with instead. They are saved when you save the session or the profile
 - In the script's **Properties**, under **Parameters**: **Defaults for** picks **Everywhere**, a session or a protocol profile, and the controls below then edit that scope. **Scoped defaults** lists every session and protocol profile that has defaults for the script, with **Remove**; one for a deleted session or profile is shown as `missing session` or `missing protocol profile`
 
+### Change many scripts at once
+
+**Edit several** in the Scripts drawer's header opens one window for the choices of many scripts. It lists every script with its ask mode, result window and number of triggers (`2 (1 paused)` when some are switched off); tick the scripts to change, or **Select all** for the ones the filter shows. A script whose manifest is still being read or cannot be read cannot be ticked
+
+- **Ask for parameters**, **Open result window** and **Triggers** start at **Leave as is**. Pick a value to set it for every ticked script (**Use script setting** goes back to the script's own choice); **Pause** switches every trigger of the ticked scripts off, **Resume** switches them on. Nothing else about a trigger changes, and the running schedule follows at once
+- **Parameters** lists each parameter name that at least one ticked script declares, with how many do (hover for their names). A default is set per name for every ticked script that declares it: change the control to set a value, **Clear** to give the default up, **Leave as is** to undo the choice. When the scripts hold different defaults the row says `(mixed)` and keeps each script's own until you change it
+- A secret parameter has no default; its row offers the script secret to bind (pick one while the vault is unlocked, or type the name), **Unbind**, or **Leave as is**, with the same `(mixed)` rule
+- A name declared with different types, or as a `secret` in some scripts and not in others, is shown with the reason and cannot be changed here
+- The value is checked against each script's own declaration (its range, choices and pattern). When one script refuses it, **Apply** says which script and changes nothing
+- **Apply** writes every ticked script in one step or none of them, and the table shows the new choices. A script that does not declare a changed parameter is left alone and listed as skipped; one that still keeps a saved choice for a name it no longer declares is listed as left as it is (remove it in that script's **Properties**)
+- Only a script's own defaults are changed. Defaults kept for a [session or protocol profile](#defaults-for-one-session-or-protocol-profile) stay as they are, edit them in the session, the profile or the script's **Properties**
+
 ### Bind a secret parameter to a script secret
 
 A `secret` parameter takes no default. Under **Vault secret** you can bind it to a [script secret](scripting-secrets.md#script-secrets) instead: pick the name from the list, which needs the vault unlocked (**Unlock vault to choose** opens the unlock dialog), or type the name. Only the name is saved, never the value, and the window never shows a value. A run then reads the secret from the vault before the script starts and gives the script a [secret handle](scripting-secrets.md#scrollback-and-secrets), as for a typed secret

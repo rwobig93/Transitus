@@ -148,6 +148,10 @@ pub enum WindowRole {
     /// The result of one script run, in a window of its own (`automation::script_windows`); one
     /// per run. The OS or the title bar closes it directly.
     ScriptRun,
+    /// The settings of several scripts at once, in a window of its own
+    /// (`automation::script_windows`); at most one is open. The OS or the title bar closes it
+    /// directly.
+    ScriptBulk,
     /// The standing warnings of one session, in a window of its own (`session_warnings`); one per
     /// tab. The OS or the title bar closes it directly.
     SessionWarnings,
@@ -191,6 +195,7 @@ impl WindowRole {
             Self::FailureDetail => Some(ChildKind::FailureDetail),
             Self::ScriptProperties => Some(ChildKind::ScriptProperties),
             Self::ScriptRun => Some(ChildKind::ScriptRun),
+            Self::ScriptBulk => Some(ChildKind::ScriptBulk),
             Self::SessionWarnings => Some(ChildKind::SessionWarnings),
             Self::LiveForwards => Some(ChildKind::LiveForwards),
             Self::LogFormatHelp => Some(ChildKind::LogFormatHelp),
@@ -1754,6 +1759,7 @@ mod tests {
             WindowRole::FailureDetail,
             WindowRole::ScriptProperties,
             WindowRole::ScriptRun,
+            WindowRole::ScriptBulk,
             WindowRole::SessionWarnings,
             WindowRole::LiveForwards,
             WindowRole::LogFormatHelp,

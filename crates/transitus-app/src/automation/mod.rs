@@ -95,6 +95,7 @@ use self::parameters::{
 };
 use self::prompt::ScriptPrompts;
 use self::python::{GuiPython, ServedApi, current_exe_dir};
+use self::script_windows::bulk::BulkStore;
 use self::script_windows::draft::{ScopeStore, SettingsStore};
 use self::script_windows::schedule::{LastRun, ScheduleContext};
 use self::script_windows::secrets::{HostVault, SecretVault};
@@ -1411,7 +1412,11 @@ impl Automation {
                 }
             }
             // The app opens these windows (`App::open_script_properties`, `App::open_script_run`).
-            Message::Panel(panel::Message::Properties(_) | panel::Message::OpenRun(_)) => {}
+            Message::Panel(
+                panel::Message::Properties(_)
+                | panel::Message::OpenRun(_)
+                | panel::Message::EditSeveral,
+            ) => {}
             Message::Panel(message) => {
                 if let Some(panel) = panel {
                     panel.update(message);
@@ -1597,6 +1602,12 @@ impl Automation {
     /// Where a Properties window saves the user's choices for a script; `None` before
     /// [`Self::open`].
     pub fn settings_store(&self) -> Option<Arc<dyn SettingsStore>> {
+        let settings = self.settings.clone()?;
+        Some(Arc::new(settings))
+    }
+
+    /// Where the window that edits several scripts writes; `None` before [`Self::open`].
+    pub fn bulk_store(&self) -> Option<Arc<dyn BulkStore>> {
         let settings = self.settings.clone()?;
         Some(Arc::new(settings))
     }

@@ -1,9 +1,11 @@
-//! The windows of the Scripts drawer: the properties of one script and the result of one run.
+//! The windows of the Scripts drawer: the properties of one script, the result of one run and the
+//! settings of several scripts at once.
 //!
 //! [`ScriptWindows`] is the owner the app keeps, one state per
 //! [`WindowRole::ScriptProperties`](crate::windows::WindowRole) or
-//! [`WindowRole::ScriptRun`](crate::windows::WindowRole) window. A script or a run has at most
-//! one window: asking again brings it forward (`windows_for`, `show`).
+//! [`WindowRole::ScriptRun`](crate::windows::WindowRole) or
+//! [`WindowRole::ScriptBulk`](crate::windows::WindowRole) window. A script, a run or the bulk
+//! editor has at most one window: asking again brings it forward (`windows_for`, `show`).
 //!
 //! A properties window shows a snapshot taken when it opened; a run window keeps only the run's
 //! id and reads the live record from the [`ScriptsPanel`], so its output and state keep
@@ -14,11 +16,13 @@ use std::collections::HashMap;
 use iced::widget::space;
 use iced::{Element, Task, window};
 
+use self::bulk::BulkWindow;
 use self::properties::PropertiesWindow;
 use self::run::RunWindow;
 use super::panel::{RunId, ScriptsPanel};
 use crate::strings;
 
+pub mod bulk;
 pub mod draft;
 pub mod failures;
 pub mod properties;
@@ -32,6 +36,8 @@ pub enum Subject {
     /// The library script of this name (a built-in one with its `builtin:` prefix).
     Script(String),
     Run(RunId),
+    /// The window that edits several scripts at once.
+    Bulk,
 }
 
 /// A message of one script window.
@@ -39,6 +45,7 @@ pub enum Subject {
 pub enum Message {
     Properties(properties::Message),
     Run(run::Message),
+    Bulk(bulk::Message),
 }
 
 /// What one window's update did.
@@ -90,6 +97,7 @@ impl<M: 'static> Update<M> {
 pub enum ScriptWindow {
     Properties(Box<PropertiesWindow>),
     Run(Box<RunWindow>),
+    Bulk(Box<BulkWindow>),
 }
 
 impl ScriptWindow {
@@ -97,6 +105,7 @@ impl ScriptWindow {
         match self {
             Self::Properties(window) => Subject::Script(window.script().to_owned()),
             Self::Run(window) => Subject::Run(window.id()),
+            Self::Bulk(_) => Subject::Bulk,
         }
     }
 }
@@ -132,6 +141,7 @@ impl ScriptWindows {
                 old.refresh(*new);
             }
             (Some(ScriptWindow::Run(_)), ScriptWindow::Run(_)) => {}
+            (Some(ScriptWindow::Bulk(old)), ScriptWindow::Bulk(new)) => old.refresh(*new),
             (_, shown) => self.open(window, shown),
         }
     }
@@ -144,6 +154,9 @@ impl ScriptWindows {
             (Some(ScriptWindow::Run(shown)), Message::Run(message)) => {
                 shown.update(message).map(Message::Run)
             }
+            (Some(ScriptWindow::Bulk(shown)), Message::Bulk(message)) => {
+                shown.update(message).map(Message::Bulk)
+            }
             _ => Update::none(),
         }
     }
@@ -153,6 +166,7 @@ impl ScriptWindows {
         match self.open.get(&window) {
             Some(ScriptWindow::Properties(shown)) => shown.view().map(Message::Properties),
             Some(ScriptWindow::Run(shown)) => shown.view().map(Message::Run),
+            Some(ScriptWindow::Bulk(shown)) => shown.view().map(Message::Bulk),
             None => space().into(),
         }
     }
@@ -162,6 +176,7 @@ impl ScriptWindows {
         match self.open.get(&window) {
             Some(ScriptWindow::Properties(shown)) => shown.title(),
             Some(ScriptWindow::Run(shown)) => shown.title(),
+            Some(ScriptWindow::Bulk(shown)) => shown.title(),
             None => strings::secondary_window_title(None),
         }
     }

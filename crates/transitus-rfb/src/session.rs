@@ -52,7 +52,7 @@ use crate::decoders::{
     ZRLE_ENCODING,
 };
 use crate::encodings::{EncodingId, EncodingList};
-use crate::error::RfbError;
+use crate::error::{FailureKind, RfbError, RfbFailure};
 use crate::handshake::HandshakeState;
 use crate::multimonitor::{ExtendedDesktopSize, SetDesktopSize};
 use crate::pixel_format::PixelFormat;
@@ -304,17 +304,17 @@ pub enum LinkState {
     Connecting {
         attempt: u32,
         of: u32,
-        last_error: Option<String>,
+        last_error: Option<RfbFailure>,
     },
     /// The link was lost; attempt `attempt` of `max_attempts` starts after `delay`.
     Reconnecting {
         attempt: u32,
         max_attempts: u32,
         delay: Duration,
-        reason: String,
+        reason: RfbFailure,
     },
     /// Ended for good: `None` when the user closed it, otherwise why.
-    Closed { error: Option<String> },
+    Closed { error: Option<RfbFailure> },
 }
 
 /// What a connection reports to its owner.
@@ -1203,7 +1203,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
                 Err(error) => error,
             };
             if !is_transient(&error) || (!was_up && connects >= of) {
-                return self.failed(&error, error.to_string());
+                return self.failed(&error, RfbFailure::of(&error, was_up));
             }
             if !was_up {
                 connects += 1;
@@ -1213,7 +1213,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
                 let state = LinkState::Connecting {
                     attempt: connects,
                     of,
-                    last_error: Some(error.to_string()),
+                    last_error: Some(RfbFailure::of(&error, was_up)),
                 };
                 if !self.events.send(SessionEvent::Link(state)) {
                     return;
@@ -1222,20 +1222,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
             }
             attempt += 1;
             if attempt > self.policy.max_attempts {
-                return self.failed(
-                    &error,
-                    format!(
-                        "{error} (gave up after {} reconnect attempts)",
-                        self.policy.max_attempts
-                    ),
+                let detail = format!(
+                    "{error} (gave up after {} reconnect attempts)",
+                    self.policy.max_attempts
                 );
+                return self.failed(&error, RfbFailure::of(&error, true).with_detail(detail));
             }
             let delay = self.policy.backoff_jittered(attempt, rand::random::<f64>);
             let state = LinkState::Reconnecting {
                 attempt,
                 max_attempts: self.policy.max_attempts,
                 delay,
-                reason: error.to_string(),
+                reason: RfbFailure::of(&error, true),
             };
             if !self.events.send(SessionEvent::Link(state)) || !self.wait(delay).await {
                 return;
@@ -1255,7 +1253,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
                         }
                     }
                     Respec::Attempts(attempts) => self.take_attempts(&attempts),
-                    Respec::Stop(reason) => return self.closed(Some(reason)),
+                    Respec::Stop(reason) => {
+                        return self
+                            .closed(Some(RfbFailure::message(FailureKind::Stopped, reason)));
+                    }
                 }
             }
         }
@@ -1307,17 +1308,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
         }
     }
 
-    /// Ends the connection with `text` as the reason `error` brought it down, ahead of it the
+    /// Ends the connection with `failure` as the reason `error` brought it down, ahead of it the
     /// I/O error behind it when there is one.
-    fn failed(&self, error: &RfbError, text: String) {
+    fn failed(&self, error: &RfbError, failure: RfbFailure) {
         if let Some(io) = error.io_kind() {
             let at = error.failed_at().map(str::to_owned);
             let _ = self.events.send(SessionEvent::ErrorSource { io, at });
         }
-        self.closed(Some(text));
+        self.closed(Some(failure));
     }
 
-    fn closed(&self, error: Option<String>) {
+    fn closed(&self, error: Option<RfbFailure>) {
         let _ = self
             .events
             .send(SessionEvent::Link(LinkState::Closed { error }));
@@ -1723,7 +1724,7 @@ mod tests {
         })
         .await;
         assert!(
-            matches!(event, SessionEvent::Link(LinkState::Closed { error: Some(ref e) }) if e.contains("denied"))
+            matches!(event, SessionEvent::Link(LinkState::Closed { error: Some(ref e) }) if e.detail.contains("denied"))
         );
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
@@ -1919,7 +1920,7 @@ mod tests {
                     drop(far);
                 }
                 SessionEvent::Link(LinkState::Closed { error }) => {
-                    assert!(error.unwrap().contains("gave up after 3"));
+                    assert!(error.unwrap().detail.contains("gave up after 3"));
                     break;
                 }
                 _ => {}
@@ -2042,7 +2043,10 @@ mod tests {
         assert_eq!(started.elapsed(), DEFAULT_CONNECT_TIMEOUT);
         assert_eq!(
             closed,
-            Some(RfbError::TimedOut(DEFAULT_CONNECT_TIMEOUT).to_string())
+            Some(RfbFailure::of(
+                &RfbError::TimedOut(DEFAULT_CONNECT_TIMEOUT),
+                false
+            ))
         );
         assert_eq!(
             count.load(Ordering::SeqCst),
@@ -2095,11 +2099,16 @@ mod tests {
         let (mut connection, starts) = refusing(options);
         let states = link_states(&mut connection.events).await;
 
-        let refused = RfbError::Io(io::ErrorKind::ConnectionRefused.into()).to_string();
-        let connecting = |attempt, last_error: Option<&str>| LinkState::Connecting {
+        let refused = RfbFailure::of(
+            &RfbError::Io(io::ErrorKind::ConnectionRefused.into()),
+            false,
+        );
+        assert_eq!(refused.kind, FailureKind::Transport);
+        assert_eq!(refused.summary, "Could not connect");
+        let connecting = |attempt, last_error: Option<&RfbFailure>| LinkState::Connecting {
             attempt,
             of: 3,
-            last_error: last_error.map(str::to_owned),
+            last_error: last_error.cloned(),
         };
         assert_eq!(
             states,
@@ -2140,7 +2149,10 @@ mod tests {
             }
         };
 
-        assert_eq!(closed, Some(RfbError::TimedOut(timeout).to_string()));
+        assert_eq!(
+            closed,
+            Some(RfbFailure::of(&RfbError::TimedOut(timeout), false))
+        );
         assert_eq!(count.load(Ordering::SeqCst), 3);
         assert_eq!(started.elapsed(), timeout * 3 + CONNECT_PAUSE * 2);
     }
@@ -2212,9 +2224,13 @@ mod tests {
 
         assert_eq!(delays.len(), 3);
         let closed = closed.unwrap();
-        assert!(closed.contains("gave up after 3"), "{closed}");
+        assert_eq!(closed.kind, FailureKind::TimedOut);
+        assert_eq!(closed.summary, "Connecting timed out");
+        assert!(closed.detail.contains("gave up after 3"), "{closed}");
         assert!(
-            closed.contains(&RfbError::TimedOut(timeout).to_string()),
+            closed
+                .detail
+                .contains(&RfbError::TimedOut(timeout).to_string()),
             "{closed}"
         );
         assert_eq!(count.load(Ordering::SeqCst), 4, "one connect, three tries");
@@ -2518,7 +2534,7 @@ mod tests {
             panic!("closed with a reason");
         };
         assert!(
-            error.contains("gave up after 1 reconnect attempts"),
+            error.detail.contains("gave up after 1 reconnect attempts"),
             "{error}"
         );
         assert_eq!(*asked.lock().unwrap(), [1]);
@@ -2544,7 +2560,10 @@ mod tests {
         assert_eq!(
             closed,
             SessionEvent::Link(LinkState::Closed {
-                error: Some("the session was deleted".to_owned())
+                error: Some(RfbFailure::message(
+                    FailureKind::Stopped,
+                    "the session was deleted"
+                ))
             })
         );
         assert_eq!(*asked.lock().unwrap(), [1]);

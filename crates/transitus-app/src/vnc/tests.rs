@@ -405,7 +405,11 @@ async fn a_missing_password_fails_closed_and_is_reported_in_the_tab() {
     let TabState::Closed { error: Some(error) } = state(&mut windows, tab) else {
         panic!("closed with an error");
     };
-    assert_eq!(error, transitus_rfb::RfbError::CREDENTIALS_REQUIRED_TEXT);
+    assert_eq!(error.kind, transitus_rfb::FailureKind::CredentialsRequired);
+    assert_eq!(
+        error.detail,
+        transitus_rfb::RfbError::CREDENTIALS_REQUIRED_TEXT
+    );
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(
         hub.try_recv().is_err(),
@@ -460,7 +464,10 @@ async fn a_tight_server_asks_for_the_password_and_the_typed_one_connects_with_th
     assert_eq!(
         state(&mut windows, tab),
         TabState::Closed {
-            error: Some(transitus_rfb::RfbError::CREDENTIALS_REQUIRED_TEXT.to_owned())
+            error: Some(transitus_rfb::RfbFailure::of(
+                &transitus_rfb::RfbError::CredentialsRequired,
+                false
+            ))
         }
     );
     let (display, vnc_tab) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
@@ -2425,7 +2432,10 @@ async fn settled_after_edit(
 
 fn closed_with(reason: impl Into<String>) -> TabState {
     TabState::Closed {
-        error: Some(reason.into()),
+        error: Some(transitus_rfb::RfbFailure::message(
+            transitus_rfb::FailureKind::Stopped,
+            reason,
+        )),
     }
 }
 

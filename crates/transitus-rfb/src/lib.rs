@@ -50,6 +50,6 @@ pub mod session;
 pub mod version;
 
 pub use client::{RfbClient, ServerMessage};
-pub use error::RfbError;
+pub use error::{FailureKind, RfbError, RfbFailure};
 pub mod decoders;
 pub mod pseudo;

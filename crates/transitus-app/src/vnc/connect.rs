@@ -21,7 +21,6 @@ use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_display::{Framebuffer, Rect, SharedFramebuffer};
 use transitus_proto::attempts::{AttemptSummary, ConnectAttempts};
 use transitus_proto::transport::TransportError;
-use transitus_rfb::RfbError;
 use transitus_rfb::security::BoxFuture;
 use transitus_rfb::security::{
     ArdSecurity, Credentials, IdentityPrompter, MsLogonIiSecurity, NoneSecurity, PinStore,
@@ -32,6 +31,7 @@ use transitus_rfb::session::{
     Connect, ConnectionTask, DrawOp, FramebufferSink, ReconnectPolicy, RfbConnection, SessionEvent,
     SessionHandle, SessionOptions,
 };
+use transitus_rfb::{FailureKind, RfbFailure};
 use transitus_ssh::jump::{ChainConnector, ProxyChain, SessionLookup};
 use transitus_vault::{EntryKind, Opened, SourceError, Vault, VaultEntry, VaultError};
 use zeroize::Zeroizing;
@@ -50,7 +50,7 @@ use crate::session::spec::{
 };
 use crate::session_lock::{ExternalSources, Reader, is_source_blocked};
 use crate::strings;
-use crate::widgets::failure_panel::{FailureReason, FailureReport, says_timed_out};
+use crate::widgets::failure_panel::{FailureReason, FailureReport};
 use crate::workspace::{TabId, TitleRule};
 
 /// TCP keepalive idle time, so a silently dead link is noticed and reconnected.
@@ -680,48 +680,28 @@ impl Recipe {
     }
 }
 
-/// What the error a VNC connection closed with says, as a failure report. A closed link carries
-/// the `RfbError` as text, so the reason is read from the words each kind of error starts with;
-/// the whole text stays the detail. `was_connected`: the link had been up, so a transport error
-/// is a lost connection rather than a failed connect. `sentence` is the cause in plain words
-/// when the link reported the kind of I/O error behind the text; the panel then says it.
+/// What the failure a VNC connection closed with says, as a failure report: the panel leads
+/// with the summary and the whole error stays the detail. `was_connected`: the link had been
+/// up, so a transport error is a lost connection rather than a failed connect. `sentence` is
+/// the cause in plain words when the link reported the kind of I/O error behind the failure;
+/// the panel then says it instead of the summary.
 pub fn failure_report(
-    error: &str,
+    failure: &RfbFailure,
     was_connected: bool,
     attempts: Option<AttemptSummary>,
     sentence: Option<&str>,
 ) -> FailureReport {
-    const STARTS: [(&str, FailureReason); 9] = [
-        ("untrusted server identity", FailureReason::Untrusted),
-        ("VNC authentication error", FailureReason::SignInFailed),
-        ("RFB security handshake failed", FailureReason::SignInFailed),
-        (
-            RfbError::CREDENTIALS_REQUIRED_TEXT,
-            FailureReason::SignInFailed,
-        ),
-        ("server offered no security type", FailureReason::Protocol),
-        ("malformed RFB", FailureReason::Protocol),
-        ("unsupported RFB", FailureReason::Protocol),
-        ("invalid RFB handshake", FailureReason::Protocol),
-        ("no decoder registered", FailureReason::Protocol),
-    ];
-    let transport = if was_connected {
-        FailureReason::ConnectionLost
-    } else {
-        FailureReason::ConnectFailed
+    let reason = match failure.kind {
+        FailureKind::Transport if was_connected => FailureReason::ConnectionLost,
+        FailureKind::Transport => FailureReason::ConnectFailed,
+        // The saved session stopped the automatic reconnects of a link that was lost.
+        FailureKind::Stopped => FailureReason::ConnectionLost,
+        FailureKind::TimedOut => FailureReason::TimedOut,
+        FailureKind::Untrusted => FailureReason::Untrusted,
+        FailureKind::SignIn | FailureKind::CredentialsRequired => FailureReason::SignInFailed,
+        FailureKind::Protocol => FailureReason::Protocol,
     };
-    // The saved session stopped the automatic reconnects of a link that was lost.
-    let reason = if error.starts_with(strings::SAVED_STOP_START) {
-        FailureReason::ConnectionLost
-    } else if says_timed_out(error) {
-        FailureReason::TimedOut
-    } else {
-        STARTS
-            .iter()
-            .find(|(start, _)| error.starts_with(start))
-            .map_or(transport, |(_, reason)| *reason)
-    };
-    let report = FailureReport::new(reason, error);
+    let report = FailureReport::new(reason, failure.detail.as_str());
     // Only a connect that never came up is tried again, so only it leads with the attempts.
     let tried = attempts.filter(AttemptSummary::retried).filter(|_| {
         matches!(
@@ -735,7 +715,7 @@ pub fn failure_report(
         }
         (Some(attempts), None) => report.with_line(&strings::connect_failed_after(&attempts, None)),
         (None, Some(sentence)) => report.with_line(sentence),
-        (None, None) => report,
+        (None, None) => report.with_line(&failure.summary),
     }
 }
 
@@ -801,6 +781,7 @@ fn rect(x: u16, y: u16, width: u16, height: u16) -> Rect {
 mod tests {
     use std::collections::HashMap;
 
+    use transitus_rfb::RfbError;
     use transitus_rfb::security::{
         Fingerprint, IdentityKind, PresentedIdentity, UntrustedReason, UntrustedServer,
     };
@@ -895,19 +876,37 @@ mod tests {
         ];
         for error in &errors {
             let text = error.to_string();
-            let report = failure_report(&text, false, None, None);
+            let failure = RfbFailure::of(error, false);
+            let report = failure_report(&failure, false, None, None);
             assert_eq!(report.reason, expected(error), "{text}");
             assert_eq!(report.detail, text);
+            assert_eq!(report.short, failure.summary, "the panel says the summary");
+            assert!(!report.short.contains("os error"), "{}", report.short);
+            assert!(!report.short.contains('['), "{}", report.short);
         }
 
-        let gave_up = format!(
-            "{} (gave up after 5 reconnect attempts)",
-            RfbError::Io(io::ErrorKind::ConnectionReset.into())
+        let gave_up = RfbFailure::of(&RfbError::Io(io::ErrorKind::ConnectionReset.into()), true)
+            .with_detail("gave up after 5 reconnect attempts".into());
+        let report = failure_report(&gave_up, true, None, None);
+        assert_eq!(report.reason, FailureReason::ConnectionLost);
+        assert_eq!(report.short, "Connection lost");
+        assert_eq!(report.detail, "gave up after 5 reconnect attempts");
+    }
+
+    #[test]
+    fn a_cause_sentence_leads_the_panel_ahead_of_the_summary() {
+        let failure = RfbFailure::of(
+            &RfbError::Io(io::ErrorKind::ConnectionRefused.into()),
+            false,
         );
-        assert_eq!(
-            failure_report(&gave_up, true, None, None).reason,
-            FailureReason::ConnectionLost
+        let report = failure_report(
+            &failure,
+            false,
+            None,
+            Some("kvm:5901 refused the connection"),
         );
+        assert_eq!(report.short, "kvm:5901 refused the connection");
+        assert!(report.detail.contains("transport I/O error"));
     }
 
     #[test]
@@ -927,8 +926,8 @@ mod tests {
             strings::vnc_retry_stop_route("the jump host timed out"),
         ];
         for reason in reasons {
-            assert!(reason.starts_with(strings::SAVED_STOP_START), "{reason}");
-            let report = failure_report(&reason, true, None, None);
+            let failure = RfbFailure::message(FailureKind::Stopped, reason.clone());
+            let report = failure_report(&failure, true, None, None);
             assert_eq!(report.reason, FailureReason::ConnectionLost, "{reason}");
             assert_eq!(report.detail, reason);
         }

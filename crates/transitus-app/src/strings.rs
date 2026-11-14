@@ -4419,9 +4419,6 @@ pub fn rdp_retry_stop_route(reason: &str) -> String {
     )
 }
 
-/// How [`saved_stop`] and the VNC reasons below start, so a VNC tab reports them as a lost
-/// connection.
-pub const SAVED_STOP_START: &str = "The saved session";
 /// Why a VNC tab stopped reconnecting on its own: its saved session now signs in with another
 /// credential, which only a manual reconnect uses.
 pub const VNC_RETRY_STOP_CREDENTIAL: &str = RDP_RETRY_STOP_CREDENTIAL;
@@ -5296,12 +5293,12 @@ pub const VNC_STATE_CONNECTING: &str = "Connecting";
 pub const VNC_STATE_CONNECTED: &str = "Connected";
 pub const VNC_STATE_DISCONNECTED: &str = "Disconnected";
 
-pub fn vnc_state_reconnecting(attempt: u32, max: u32, reason: &str) -> String {
-    format!("Connection lost ({reason}); reconnect {attempt} of {max}")
+pub fn vnc_state_reconnecting(attempt: u32, max: u32, summary: &str) -> String {
+    format!("{summary}; reconnect {attempt} of {max}")
 }
 
-pub fn vnc_state_failed(error: &str) -> String {
-    format!("Failed: {error}")
+pub fn vnc_state_failed(summary: &str) -> String {
+    format!("Failed: {summary}")
 }
 
 pub fn vnc_identity_title(kind: transitus_rfb::security::IdentityKind, endpoint: &str) -> String {
@@ -8076,9 +8073,9 @@ pub fn connect_signing_in(
     format!("Signing in - {}", connect_elapsed(elapsed, limit))
 }
 
-/// `Attempt 1 of 3 failed: <reason>`.
-pub fn connect_attempt_failed(failed: u32, of: u32, reason: &str) -> String {
-    format!("Attempt {failed} of {of} failed: {reason}")
+/// `Attempt 1 of 3 failed: <summary>`.
+pub fn connect_attempt_failed(failed: u32, of: u32, summary: &str) -> String {
+    format!("Attempt {failed} of {of} failed: {summary}")
 }
 
 /// `Attempt 1 of 3 failed: <reason> - retrying in 1.4s`: the time left in tenths, rounded up.

@@ -208,7 +208,10 @@ mod tests {
                 TabState::Reconnecting {
                     attempt: 1,
                     max_attempts: 3,
-                    reason: String::new(),
+                    reason: transitus_rfb::RfbFailure::message(
+                        transitus_rfb::FailureKind::Transport,
+                        "",
+                    ),
                 },
                 LinkState::Connecting,
             ),

@@ -27,7 +27,6 @@ use transitus_display::{
     ClipboardBridge, ClipboardContent, ClipboardError, CursorImage, Framebuffer, ScaleMode,
     SharedFramebuffer,
 };
-use transitus_rfb::RfbError;
 use transitus_rfb::multimonitor::{
     LayoutError, LayoutReason, LayoutStatus, ScreenLayout, SetDesktopSize,
 };
@@ -36,6 +35,7 @@ use transitus_rfb::security::{
     BoxFuture, Fingerprint, IdentityKind, IdentityPrompter, PresentedIdentity, TrustDecision,
 };
 use transitus_rfb::session::{ConnectionTask, LinkState, SessionEvent, SessionHandle, SessionInfo};
+use transitus_rfb::{FailureKind, RfbFailure};
 use transitus_ssh::jump::ChainConnector;
 use transitus_vault::Vault;
 use zeroize::Zeroizing;
@@ -97,10 +97,10 @@ pub enum TabState {
     Reconnecting {
         attempt: u32,
         max_attempts: u32,
-        reason: String,
+        reason: RfbFailure,
     },
     Closed {
-        error: Option<String>,
+        error: Option<RfbFailure>,
     },
 }
 
@@ -433,7 +433,10 @@ impl VncTab {
         self.source_blocked = false;
         self.generation += 1;
         if tokio::runtime::Handle::try_current().is_err() {
-            self.close(Some(strings::VNC_NO_RUNTIME.to_owned()));
+            self.close(Some(RfbFailure::message(
+                FailureKind::Transport,
+                strings::VNC_NO_RUNTIME,
+            )));
             return;
         }
         if let Some(typed) = typed {
@@ -535,12 +538,12 @@ impl VncTab {
                 let timeout = self.recipe.target.connect.per_attempt();
                 self.clock = Some(ConnectClock::start(Instant::now(), Some(timeout)));
             }
-            Err(error) => self.close(Some(error)),
+            Err(error) => self.close(Some(RfbFailure::message(FailureKind::Transport, error))),
         }
     }
 
     /// The connection ended, for good (`error` is why, `None` when the user closed it).
-    fn close(&mut self, error: Option<String>) {
+    fn close(&mut self, error: Option<RfbFailure>) {
         let was_connected = matches!(
             self.state,
             TabState::Connected | TabState::Reconnecting { .. }
@@ -548,7 +551,7 @@ impl VncTab {
         let attempts = self.first_connect.gave_up();
         let sentence = self.cause_sentence();
         self.failure = error
-            .as_deref()
+            .as_ref()
             .map(|error| failure_report(error, was_connected, attempts, sentence.as_deref()));
         self.error_source = None;
         self.clock = None;
@@ -822,7 +825,7 @@ impl VncTab {
             }) => {
                 self.state = TabState::Connecting;
                 self.last_attempt_error = last_error.map(|error| {
-                    strings::connect_attempt_failed(attempt.saturating_sub(1), of, &error)
+                    strings::connect_attempt_failed(attempt.saturating_sub(1), of, &error.summary)
                 });
                 self.attempt_started(attempt, of);
             }
@@ -842,7 +845,9 @@ impl VncTab {
             }
             SessionEvent::ErrorSource { io, at } => self.error_source = Some((io, at)),
             SessionEvent::Link(LinkState::Closed { error }) => {
-                self.needs_password = error.as_deref() == Some(RfbError::CREDENTIALS_REQUIRED_TEXT);
+                self.needs_password = error
+                    .as_ref()
+                    .is_some_and(|error| error.kind == FailureKind::CredentialsRequired);
                 self.close(error);
                 self.live = None;
                 self.claim_on_connect = false;
@@ -1206,12 +1211,12 @@ impl VncTab {
                 attempt,
                 max_attempts,
                 reason,
-            } => strings::vnc_state_reconnecting(*attempt, *max_attempts, reason),
+            } => strings::vnc_state_reconnecting(*attempt, *max_attempts, &reason.summary),
             TabState::Closed { .. } if self.needs_password => {
                 strings::VNC_NEEDS_PASSWORD.to_owned()
             }
             TabState::Closed { error: None } => strings::VNC_STATE_DISCONNECTED.to_owned(),
-            TabState::Closed { error: Some(error) } => strings::vnc_state_failed(error),
+            TabState::Closed { error: Some(error) } => strings::vnc_state_failed(&error.summary),
         };
         let route = match &self.info {
             Some(info) => format!(
@@ -1395,6 +1400,7 @@ impl IdentityPrompter for TabPrompter {
 #[cfg(test)]
 mod tests {
     use transitus_core::model::VncDisplaySettings;
+    use transitus_rfb::RfbError;
     use transitus_rfb::security::{
         MemoryPinStore, NegotiatedSecurity, PinStore, TightAuth, VencryptSubtype,
     };
@@ -1579,7 +1585,7 @@ mod tests {
         // Other traffic and even the end of the connection do not clear them.
         let _ = tab.on_session_event(&mut RemoteDisplay::blank(), 0, SessionEvent::Bell);
         let closed = LinkState::Closed {
-            error: Some("reset".into()),
+            error: Some(RfbFailure::message(FailureKind::Transport, "reset")),
         };
         let _ = tab.on_session_event(&mut RemoteDisplay::blank(), 0, SessionEvent::Link(closed));
         assert_eq!(tab.warnings().len(), 3);
@@ -1643,8 +1649,17 @@ mod tests {
     }
 
     fn closed_with(error: &str) -> SessionEvent {
+        closed_by(RfbFailure::message(FailureKind::Transport, error))
+    }
+
+    /// The connection closes on `error`, before it ever came up.
+    fn closed_on(error: &RfbError) -> SessionEvent {
+        closed_by(RfbFailure::of(error, false))
+    }
+
+    fn closed_by(failure: RfbFailure) -> SessionEvent {
         SessionEvent::Link(LinkState::Closed {
-            error: Some(error.to_owned()),
+            error: Some(failure),
         })
     }
 
@@ -1652,7 +1667,12 @@ mod tests {
         SessionEvent::Link(LinkState::Connecting {
             attempt,
             of,
-            last_error: (attempt > 1).then(|| "refused".to_owned()),
+            last_error: (attempt > 1).then(|| {
+                RfbFailure::of(
+                    &RfbError::Io(std::io::ErrorKind::ConnectionRefused.into()),
+                    false,
+                )
+            }),
         })
     }
 
@@ -1704,6 +1724,25 @@ mod tests {
     }
 
     #[test]
+    fn the_status_bar_says_the_summary_of_a_lost_link_and_not_the_raw_error() {
+        let (mut tab, mut display) = attempting();
+        let raw = RfbError::Io(std::io::Error::other("[io @ x.rs:1] os error 10054"));
+        let reconnecting = SessionEvent::Link(LinkState::Reconnecting {
+            attempt: 1,
+            max_attempts: 3,
+            delay: std::time::Duration::from_secs(1),
+            reason: RfbFailure::of(&raw, true),
+        });
+        let _ = tab.on_session_event(&mut display, 0, reconnecting);
+        let summary = tab.summary();
+        assert!(
+            summary.contains("Connection lost; reconnect 1 of 3"),
+            "{summary}"
+        );
+        assert!(!summary.contains("os error"), "{summary}");
+    }
+
+    #[test]
     fn a_later_attempt_says_why_the_one_before_failed_until_the_connection_comes_up() {
         let (mut tab, mut display) = attempting();
 
@@ -1712,7 +1751,8 @@ mod tests {
         let _ = tab.on_session_event(&mut display, 0, connecting(2, 3));
         assert_eq!(
             tab.last_attempt_error.as_deref(),
-            Some("Attempt 1 of 3 failed: refused")
+            Some("Attempt 1 of 3 failed: Could not connect"),
+            "the summary, not the raw error"
         );
         let _ = tab.on_session_event(&mut display, 0, closed_with("refused"));
         assert_eq!(tab.last_attempt_error, None);
@@ -1733,8 +1773,9 @@ mod tests {
             "the attempts in between are not failures"
         );
 
-        let timed_out = RfbError::TimedOut(std::time::Duration::from_secs(20)).to_string();
-        let _ = tab.on_session_event(&mut display, 0, closed_with(&timed_out));
+        let timed_out = RfbError::TimedOut(std::time::Duration::from_secs(20));
+        let _ = tab.on_session_event(&mut display, 0, closed_on(&timed_out));
+        let timed_out = timed_out.to_string();
 
         let reports = failures::reports(tab.view(&display));
         assert_eq!(reports.len(), 1);
@@ -1755,14 +1796,12 @@ mod tests {
 
         let (mut tab, mut display) = attempting();
         let _ = tab.on_session_event(&mut display, 0, connecting(1, 1));
-        let _ = tab.on_session_event(&mut display, 0, closed_with("connection refused"));
+        let refused = RfbError::Io(std::io::Error::other("[io @ x.rs:1] os error 111"));
+        let _ = tab.on_session_event(&mut display, 0, closed_on(&refused));
 
         let reports = failures::reports(tab.view(&display));
-        assert_eq!(
-            reports[0].short,
-            strings::failure_generic(FailureReason::ConnectFailed)
-        );
-        assert_eq!(reports[0].detail, "connection refused");
+        assert_eq!(reports[0].short, "Could not connect");
+        assert_eq!(reports[0].detail, refused.to_string());
     }
 
     #[test]
@@ -1851,15 +1890,16 @@ mod tests {
         let _ = tab.on_session_event(&mut display, 0, connecting(1, 3));
         let _ = tab.on_session_event(&mut display, 0, connecting(2, 3));
         connected(&mut tab, NegotiatedSecurity::VncAuth);
-        let _ = tab.on_session_event(&mut display, 0, closed_with("connection reset"));
+        let reset = RfbError::Io(std::io::Error::other("[io @ x.rs:1] os error 104"));
+        let lost = SessionEvent::Link(LinkState::Closed {
+            error: Some(RfbFailure::of(&reset, true)),
+        });
+        let _ = tab.on_session_event(&mut display, 0, lost);
 
         let reports = failures::reports(tab.view(&display));
         assert_eq!(reports[0].reason, FailureReason::ConnectionLost);
-        assert_eq!(
-            reports[0].short,
-            strings::failure_generic(FailureReason::ConnectionLost)
-        );
-        assert_eq!(reports[0].detail, "connection reset");
+        assert_eq!(reports[0].short, "Connection lost");
+        assert_eq!(reports[0].detail, reset.to_string());
     }
 
     #[test]
@@ -1872,7 +1912,7 @@ mod tests {
         let _ = tab.on_session_event(
             &mut display,
             0,
-            closed_with("VNC authentication error: wrong password"),
+            closed_on(&RfbError::Authentication("wrong password".into())),
         );
 
         let reports = failures::reports(tab.view(&display));
@@ -1893,11 +1933,7 @@ mod tests {
         tab.start(TabId::test(1));
         assert_eq!(tab.generation, 1);
 
-        let none = tab.on_session_event(
-            &mut display,
-            1,
-            closed_with(RfbError::CREDENTIALS_REQUIRED_TEXT),
-        );
+        let none = tab.on_session_event(&mut display, 1, closed_on(&RfbError::CredentialsRequired));
         assert_eq!(none.units(), 0, "the tab itself asks nothing");
         assert!(tab.wants_password(), "the dialog asks for it");
         assert!(tab.summary().contains(strings::VNC_NEEDS_PASSWORD));
@@ -1907,9 +1943,21 @@ mod tests {
         let _ = tab.on_session_event(&mut display, 1, closed_with("reset"));
         assert!(!tab.wants_password());
         assert!(tab.summary().contains("Failed: reset"), "{}", tab.summary());
+        let _ = tab.on_session_event(
+            &mut display,
+            1,
+            closed_on(&RfbError::Protocol("[io @ x.rs:1] os error 5".into())),
+        );
+        assert!(
+            tab.summary()
+                .contains("Failed: Server sent something unexpected"),
+            "{}",
+            tab.summary()
+        );
+        assert!(!tab.summary().contains("os error"), "{}", tab.summary());
         // A refused password is asked for again (no stored one to fall back on).
-        let refused = RfbError::Authentication("bad password".into()).to_string();
-        let _ = tab.on_session_event(&mut display, 1, closed_with(&refused));
+        let refused = RfbError::Authentication("bad password".into());
+        let _ = tab.on_session_event(&mut display, 1, closed_on(&refused));
         assert!(tab.wants_password());
 
         tab.use_password(Zeroizing::new(b"hunter2".to_vec()));
@@ -1932,11 +1980,7 @@ mod tests {
             tab.take_keyboard_claim(),
             "the password dialog connected it"
         );
-        let _ = tab.on_session_event(
-            &mut display,
-            3,
-            closed_with(RfbError::CREDENTIALS_REQUIRED_TEXT),
-        );
+        let _ = tab.on_session_event(&mut display, 3, closed_on(&RfbError::CredentialsRequired));
         assert!(tab.wants_password(), "the dialog asks for it again");
 
         tab.use_password(Zeroizing::new(b"pw".to_vec()));
@@ -2209,7 +2253,7 @@ mod tests {
             TabState::Reconnecting {
                 attempt: 1,
                 max_attempts: 3,
-                reason: String::new(),
+                reason: RfbFailure::message(FailureKind::Transport, ""),
             },
             TabState::Closed { error: None },
         ] {
@@ -2283,8 +2327,9 @@ mod tests {
         tab.set_asking(false);
         assert!(!paused(&tab), "answered");
 
-        let timed_out = RfbError::TimedOut(DEFAULT_CONNECT_TIMEOUT).to_string();
-        let _ = tab.on_session_event(&mut display, 0, closed_with(&timed_out));
+        let timed_out = RfbError::TimedOut(DEFAULT_CONNECT_TIMEOUT);
+        let _ = tab.on_session_event(&mut display, 0, closed_on(&timed_out));
+        let timed_out = timed_out.to_string();
         assert!(tab.clock.is_none());
         let reports = failures::reports(tab.view(&display));
         assert_eq!(reports.len(), 1);
@@ -2297,11 +2342,7 @@ mod tests {
 
         // A password the server needs is a question: while its dialog waits the tab shows no
         // failure; cancelled, the failure stays with Retry.
-        let _ = tab.on_session_event(
-            &mut display,
-            0,
-            closed_with(RfbError::CREDENTIALS_REQUIRED_TEXT),
-        );
+        let _ = tab.on_session_event(&mut display, 0, closed_on(&RfbError::CredentialsRequired));
         assert!(tab.wants_password());
         tab.set_asking(true);
         assert!(failures::reports(tab.view(&display)).is_empty());

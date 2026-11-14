@@ -77,6 +77,41 @@ impl RfbError {
     /// an owner that wants to ask for the password compares against this.
     pub const CREDENTIALS_REQUIRED_TEXT: &'static str = "the server needs a password";
 
+    /// One short sentence for the user; the full text is the [`Display`](std::fmt::Display) of
+    /// the error, kept as its detail.
+    pub fn summary(&self) -> &'static str {
+        match self {
+            Self::Io(_) => "Connection lost",
+            Self::TimedOut(_) => "Connecting timed out",
+            Self::UntrustedServer(_) => "Server identity not trusted",
+            Self::Authentication(_) | Self::SecurityHandshakeFailed(_) => "Sign-in failed",
+            Self::CredentialsRequired => "A password is needed",
+            Self::NoCommonSecurityType { .. } => "No supported security type",
+            Self::MalformedVersion(_)
+            | Self::UnsupportedVersion { .. }
+            | Self::InvalidTransition(_)
+            | Self::UnregisteredEncoding(_)
+            | Self::Protocol(_) => "Server sent something unexpected",
+        }
+    }
+
+    /// What kind of trouble the error is.
+    pub fn kind(&self) -> FailureKind {
+        match self {
+            Self::Io(_) => FailureKind::Transport,
+            Self::TimedOut(_) => FailureKind::TimedOut,
+            Self::UntrustedServer(_) => FailureKind::Untrusted,
+            Self::Authentication(_) | Self::SecurityHandshakeFailed(_) => FailureKind::SignIn,
+            Self::CredentialsRequired => FailureKind::CredentialsRequired,
+            Self::NoCommonSecurityType { .. }
+            | Self::MalformedVersion(_)
+            | Self::UnsupportedVersion { .. }
+            | Self::InvalidTransition(_)
+            | Self::UnregisteredEncoding(_)
+            | Self::Protocol(_) => FailureKind::Protocol,
+        }
+    }
+
     /// The kind of I/O error behind a transport failure.
     pub fn io_kind(&self) -> Option<std::io::ErrorKind> {
         match self {
@@ -95,6 +130,74 @@ impl RfbError {
             }
             _ => None,
         }
+    }
+}
+
+/// What kind of trouble ended a connection, for an owner that words it for the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureKind {
+    /// The transport failed: the connect, or a link that was up.
+    Transport,
+    /// A connect did not finish in time.
+    TimedOut,
+    /// The server's identity was not trusted.
+    Untrusted,
+    /// The server refused the sign-in.
+    SignIn,
+    /// The server needs a password and none was given.
+    CredentialsRequired,
+    /// The server said something this client cannot work with.
+    Protocol,
+    /// The owner ended the reconnects with its own reason.
+    Stopped,
+}
+
+/// How a connection reports why it went down: the kind, one short sentence for the user and
+/// the whole error text for a detail view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RfbFailure {
+    pub kind: FailureKind,
+    /// One short sentence, free of the error chain.
+    pub summary: String,
+    /// The error as it came (its `Display`).
+    pub detail: String,
+}
+
+impl RfbFailure {
+    /// The failure of `error`; `connected` tells a transport error of a link that was up from
+    /// one of a connect that never came up.
+    pub fn of(error: &RfbError, connected: bool) -> Self {
+        let summary = match error {
+            RfbError::Io(_) if !connected => "Could not connect",
+            _ => error.summary(),
+        };
+        Self {
+            kind: error.kind(),
+            summary: summary.to_owned(),
+            detail: error.to_string(),
+        }
+    }
+
+    /// A message that is its own summary, such as the reason an owner ends the reconnects.
+    pub fn message(kind: FailureKind, text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            kind,
+            summary: text.clone(),
+            detail: text,
+        }
+    }
+
+    /// The same failure with `detail` as its text.
+    pub fn with_detail(mut self, detail: String) -> Self {
+        self.detail = detail;
+        self
+    }
+}
+
+impl std::fmt::Display for RfbFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
     }
 }
 
@@ -144,4 +247,87 @@ fn no_common_security_text(offered: &[u8], left_out: &[LeftOut]) -> String {
         "server offered no security type this client can use: {}",
         reasons.join("; ")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn every_error() -> Vec<RfbError> {
+        use crate::security::{
+            Fingerprint, IdentityKind, PresentedIdentity, UntrustedReason, UntrustedServer,
+        };
+        let raw = "[io @ src/x.rs:9] os error 10061";
+        vec![
+            RfbError::Io(std::io::Error::other(raw)),
+            RfbError::TimedOut(std::time::Duration::from_secs(30)),
+            RfbError::UntrustedServer(Box::new(UntrustedServer {
+                identity: PresentedIdentity {
+                    host: "kvm".into(),
+                    port: 5901,
+                    kind: IdentityKind::TlsCertificate,
+                    fingerprint: Fingerprint::of(b"cert"),
+                    display_fingerprint: "ab:cd".into(),
+                    chain_error: None,
+                },
+                reason: UntrustedReason::PromptTimedOut,
+            })),
+            RfbError::SecurityHandshakeFailed(raw.into()),
+            RfbError::CredentialsRequired,
+            RfbError::Authentication(raw.into()),
+            RfbError::MalformedVersion([0; 12]),
+            RfbError::UnsupportedVersion { major: 4, minor: 0 },
+            RfbError::InvalidTransition("init"),
+            RfbError::NoCommonSecurityType {
+                offered: vec![99],
+                left_out: Vec::new(),
+            },
+            RfbError::UnregisteredEncoding(42),
+            RfbError::Protocol(raw.into()),
+        ]
+    }
+
+    #[test]
+    fn every_kind_has_a_short_plain_summary_apart_from_its_detail() {
+        for error in every_error() {
+            for connected in [false, true] {
+                let failure = RfbFailure::of(&error, connected);
+                let summary = &failure.summary;
+                assert!(!summary.is_empty() && summary.len() <= 40, "{summary}");
+                assert!(!summary.contains('['), "{summary}");
+                assert!(!summary.contains("os error"), "{summary}");
+                assert_eq!(failure.detail, error.to_string());
+                assert_eq!(failure.kind, error.kind());
+            }
+        }
+    }
+
+    #[test]
+    fn a_transport_error_is_a_failed_connect_until_the_link_has_been_up() {
+        let error = RfbError::Io(std::io::ErrorKind::ConnectionRefused.into());
+        assert_eq!(RfbFailure::of(&error, false).summary, "Could not connect");
+        assert_eq!(RfbFailure::of(&error, true).summary, "Connection lost");
+    }
+
+    #[test]
+    fn kinds_follow_what_the_user_can_do_about_them() {
+        let kinds: Vec<_> = every_error().iter().map(RfbError::kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                FailureKind::Transport,
+                FailureKind::TimedOut,
+                FailureKind::Untrusted,
+                FailureKind::SignIn,
+                FailureKind::CredentialsRequired,
+                FailureKind::SignIn,
+                FailureKind::Protocol,
+                FailureKind::Protocol,
+                FailureKind::Protocol,
+                FailureKind::Protocol,
+                FailureKind::Protocol,
+                FailureKind::Protocol,
+            ]
+        );
+    }
 }

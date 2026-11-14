@@ -314,7 +314,7 @@ impl Live<'_> {
             Some(vnc_tab::TabState::Connecting) => TabState::Connecting,
             Some(vnc_tab::TabState::Reconnecting { .. }) => TabState::Reconnecting,
             Some(vnc_tab::TabState::Closed { error: Some(error) }) => TabState::Disconnected {
-                reason: error.clone(),
+                reason: error.detail.clone(),
             },
             _ => TabState::Disconnected {
                 reason: String::new(),

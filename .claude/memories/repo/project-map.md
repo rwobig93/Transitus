@@ -481,6 +481,7 @@ No prose, no exhaustive file listings.
 - cliff.toml - git-cliff changelog config (bump logic authoritative in `xtask/src/commands/version.rs`)
 - .claude/memories/repo/ - repo specific memories; keep to a minimum, context must provide long term benefit
 - .claude/memories/repo/build-and-ci.md - verified xtask, packaging and local CI gotchas
+- Convention (every phase start): check commit signing with `git commit-tree -S HEAD^{tree} -m probe` (git uses gpg.program `C:\Program Files\GnuPG\bin\gpg.exe`); never bare `gpg` in Git Bash (MSYS /usr/bin/gpg, empty keyring, always "locked")
 - .claude/memories/repo/agent-brief-template.md - brief for parallel worktree implementation agents (checkout, CI, signed one-commit, Linux clippy, semgrep baseline, disk hygiene rules)
 - temp/ - gitignored: todo/ plans, finished/ done plans and research-2026-10/, backlog.md, human-review/ (see CLAUDE.md)
 - crates/transitus-app/src/widgets/gpu_probe.rs - invisible 1x1 shader in every window (App::view stack): device generation + prepared frames counters; dev-only `gpu-fault-injection` feature (TRANSITUS_DEV_GPU_FAULT=present|idle:<secs>) destroys the wgpu device; docs/dev/build.md

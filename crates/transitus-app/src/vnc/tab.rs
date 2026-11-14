@@ -53,7 +53,7 @@ use crate::session::status_bar::{ClippedLine, clean_remote_text};
 use crate::strings;
 use crate::style;
 use crate::widgets::action_bar::{KeyCombo, TabBar};
-use crate::widgets::connecting::{ConnectClock, ConnectStage, ConnectingView};
+use crate::widgets::connecting::{ConnectClock, ConnectStage, ConnectingView, cancel_button};
 use crate::widgets::failure_panel::{self, FailurePanel, FailureReason, FailureReport};
 use crate::widgets::remote_display::{self, RemoteDisplay, cue};
 use crate::widgets::ui::ButtonKind;
@@ -76,6 +76,8 @@ pub struct TabMessage {
 #[derive(Clone, Debug)]
 enum Action {
     Reconnect,
+    /// End the connection or the attempt in progress.
+    Disconnect,
     ViewOnly(bool),
     /// Drop the saved certificate and RA2 key pins of the tab's server.
     ForgetIdentity,
@@ -956,6 +958,11 @@ impl VncTab {
                     self.hub.send(Message::Reconnect { tab });
                 }
             }
+            Action::Disconnect => {
+                if !self.held {
+                    self.disconnect();
+                }
+            }
             Action::ViewOnly(view_only) => {
                 self.view_only = view_only;
                 if let Some(handle) = self.handle() {
@@ -1099,7 +1106,8 @@ impl VncTab {
                     _ => strings::CONNECT_CONNECTING,
                 };
                 let mut card = ConnectingView::new(heading, Some(clock), Instant::now())
-                    .line(self.recipe.target.route());
+                    .line(self.recipe.target.route())
+                    .controls(cancel_button(wrap(self.message(Action::Disconnect))));
                 if let Some(error) = &self.last_attempt_error {
                     card = card.line(error.clone());
                 }
@@ -1509,6 +1517,30 @@ mod tests {
         tab.stored_read(generation, &stored);
 
         assert!(tab.live.is_none(), "no connection after the disconnect");
+        assert!(matches!(tab.state, TabState::Closed { error: None }));
+    }
+
+    #[tokio::test]
+    async fn cancel_on_the_connecting_card_ends_the_connect_unless_a_run_holds_the_tab() {
+        let linked = LinkedVault::new(None, "from the source");
+        let (mut tab, mut hub) = tab_reading(&linked, linked.link);
+        tab.start(TabId::test(1));
+        assert_eq!(tab.state, TabState::Connecting);
+
+        tab.held = true;
+        let _ = tab.update(tab.message(Action::Disconnect));
+        assert!(!tab.fetching.as_ref().unwrap().load(Ordering::SeqCst));
+
+        tab.held = false;
+        let _ = tab.update(tab.message(Action::Disconnect));
+        let Some(Message::StoredRead {
+            generation, stored, ..
+        }) = hub.recv().await
+        else {
+            panic!("the fetched password comes back");
+        };
+        tab.stored_read(generation, &stored);
+        assert!(tab.live.is_none(), "no connection after the cancel");
         assert!(matches!(tab.state, TabState::Closed { error: None }));
     }
 

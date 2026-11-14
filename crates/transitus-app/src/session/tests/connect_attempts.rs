@@ -139,3 +139,36 @@ async fn a_refused_ssh_password_is_not_tried_again() {
     assert!(report.note.is_some(), "the error as it came: {report:?}");
     close_tab(&mut h, tab);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_while_connecting_ends_the_attempt_for_good() {
+    let closed = ClosedPort::reserve();
+    let mut h = system_harness(None, FakeBackend::new());
+
+    let tab = connect(&mut h, quick(QuickProtocol::Telnet, closed.port()));
+    assert!(matches!(
+        h.sessions.tab_overlay(tab),
+        Some(SessionOverlay::Connecting { .. })
+    ));
+
+    h.sessions.disconnect(tab);
+    assert_eq!(
+        state(&h, tab),
+        ConnectionState::Disconnected(DisconnectReason::ClosedByUser)
+    );
+    assert!(h.sessions.tab_overlay(tab).is_none());
+
+    // No later attempt revives it.
+    bounded(async {
+        for _ in 0..50 {
+            h.pump();
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    assert_eq!(
+        state(&h, tab),
+        ConnectionState::Disconnected(DisconnectReason::ClosedByUser)
+    );
+    close_tab(&mut h, tab);
+}

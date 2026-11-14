@@ -49,7 +49,7 @@ pub enum TabAction {
     Retry,
     /// Connect again, always asking for the password.
     EditCredentials,
-    /// Stop reconnecting.
+    /// Stop connecting or reconnecting.
     Cancel,
     /// A chord of the action bar, for the connected session.
     Send(KeyCombo),
@@ -148,8 +148,8 @@ impl Snapshot {
     pub fn actions(&self) -> &'static [TabAction] {
         match self.body() {
             Body::Failure => &[TabAction::Retry, TabAction::EditCredentials],
-            Body::Reconnecting => &[TabAction::Cancel],
-            Body::Display | Body::Connecting => &[],
+            Body::Connecting | Body::Reconnecting => &[TabAction::Cancel],
+            Body::Display => &[],
         }
     }
 

@@ -7935,6 +7935,7 @@ pub const RDP_TAB_CANCEL: &str = "Cancel";
 // Connecting view and failure panel of session tabs
 pub const CONNECT_CONNECTING: &str = "Connecting";
 pub const CONNECT_RECONNECTING: &str = "Reconnecting";
+pub const CONNECT_CANCEL: &str = "Cancel";
 pub const CONNECT_WAITING_FOR_YOU: &str = "Waiting for your answer";
 pub const FAILURE_RETRY: &str = "Retry";
 pub const FAILURE_SHOW_DETAIL: &str = "Show detail";

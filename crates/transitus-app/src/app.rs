@@ -2128,6 +2128,9 @@ impl App {
                 })
             }
             TabAction::Disconnect | TabAction::Reconnect => {
+                if action == TabAction::Disconnect && self.tab_held(tab) {
+                    return Task::none();
+                }
                 let button = if action == TabAction::Reconnect {
                     BarAction::Reconnect
                 } else {

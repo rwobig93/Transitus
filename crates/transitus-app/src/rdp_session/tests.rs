@@ -1902,6 +1902,31 @@ fn report_size(rdp: &mut RdpSessions, windows: &mut WindowModes, tab: TabId) {
     );
 }
 
+#[test]
+fn cancel_during_the_first_connect_leaves_the_retry_panel_and_no_live_connection() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, local(target(RdpSecurity::Nla)));
+    report_size(&mut rdp, &mut windows, tab);
+    let body = body_of(&mut windows, tab).expect("an RDP tab body");
+    assert_eq!(body.body(), Body::Connecting);
+    assert_eq!(body.actions(), [TabAction::Cancel]);
+
+    let _ = rdp.update(Message::Tab(tab, TabAction::Cancel), &mut windows);
+    assert_eq!(
+        rdp.state(tab),
+        Some(&ConnectionState::Disconnected(
+            DisconnectReason::ClosedByUser
+        ))
+    );
+    assert_eq!(
+        body_of(&mut windows, tab).expect("body").body(),
+        Body::Failure
+    );
+}
+
 fn send(rdp: &mut RdpSessions, windows: &mut WindowModes, tab: TabId, event: RdpEvent) {
     let _ = rdp.update(
         Message::Event {

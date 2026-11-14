@@ -16,7 +16,7 @@ use iced::{Alignment, Element, Length, mouse};
 
 use super::annotated::annotate;
 use super::progress_ring::{self, ProgressRing, frame_at};
-use super::ui::WindowHeader;
+use super::ui::{ButtonKind, WindowHeader};
 use crate::strings;
 use crate::style;
 
@@ -26,6 +26,8 @@ pub const TICK: Duration = progress_ring::FRAME;
 pub const CARD_WIDTH: f32 = 520.0;
 const SPINNER_SIZE: f32 = 28.0;
 const DOTS: usize = 8;
+/// The Cancel button of a connecting card (focused with Tab).
+pub const CANCEL_ID: &str = "connecting-cancel";
 
 /// What a connect is doing, which names the limit its clock counts against.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -211,6 +213,15 @@ impl<'a, M: Clone + 'a> ConnectingView<'a, M> {
     }
 }
 
+/// The Cancel button under a connecting card, sending `message`.
+pub fn cancel_button<'a, M: Clone + 'a>(message: M) -> Element<'a, M> {
+    ButtonKind::Secondary
+        .button(strings::CONNECT_CANCEL)
+        .id(CANCEL_ID)
+        .on_press(message)
+        .into()
+}
+
 /// `content` in a raised card in the middle of the available space. The card keeps the pointer
 /// from what lies under it (a terminal), the space around it does not.
 pub fn centred_card<'a, M: Clone + 'a>(content: Column<'a, M>) -> Element<'a, M> {
@@ -390,6 +401,21 @@ mod tests {
         clock.set_paused(true, t0 + secs(2.0));
         let view: Element<'_, ()> = ConnectingView::new("Connecting", Some(&clock), t0).view();
         assert!(probe::connecting(view)[0].paused);
+    }
+
+    #[test]
+    fn the_cancel_button_shows_only_when_the_card_has_controls() {
+        use crate::panels::focus_probe::Probe;
+
+        let bare: Element<'_, ()> = ConnectingView::new("Connecting", None, Instant::now()).view();
+        assert_eq!(Probe::new(bare).focusable_count(), 0);
+
+        let card: Element<'_, ()> = ConnectingView::new("Connecting", None, Instant::now())
+            .controls(cancel_button(()))
+            .view();
+        let mut probe = Probe::new(card);
+        assert_eq!(probe.focusable_count(), 1);
+        assert!(probe.texts().contains(&strings::CONNECT_CANCEL.to_owned()));
     }
 
     #[test]

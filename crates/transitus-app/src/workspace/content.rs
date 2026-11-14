@@ -25,7 +25,7 @@ use super::tab_menu::TabAction;
 use crate::files::FilesTab;
 use crate::strings;
 use crate::theme::TabStatus;
-use crate::widgets::connecting::{ConnectClock, ConnectingView};
+use crate::widgets::connecting::{ConnectClock, ConnectingView, cancel_button};
 use crate::widgets::failure_panel::{self, FailurePanel, FailureReport};
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::widgets::script_hold::ScriptHold;
@@ -247,7 +247,12 @@ impl SessionOverlay {
                 } else {
                     strings::CONNECT_CONNECTING
                 };
-                ConnectingView::new(heading, clock.as_ref(), now).view()
+                ConnectingView::new(heading, clock.as_ref(), now)
+                    .controls(cancel_button(Message::TabAction(
+                        tab,
+                        TabAction::Disconnect,
+                    )))
+                    .view()
             }
             Self::Failed(report) => {
                 FailurePanel::new(report.clone(), Message::FailureDetail(tab, report.clone()))
@@ -763,6 +768,21 @@ mod tests {
     fn placeholder(kind: &str) -> Content {
         Content::Placeholder {
             kind: kind.to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_connecting_overlay_offers_cancel_both_first_and_again() {
+        use crate::panels::focus_probe::Probe;
+
+        for reconnecting in [false, true] {
+            let overlay = SessionOverlay::Connecting {
+                clock: None,
+                reconnecting,
+            };
+            let mut probe = Probe::new(overlay.view(TabId::test(1), Instant::now()));
+            assert_eq!(probe.focusable_count(), 1);
+            assert!(probe.texts().contains(&strings::CONNECT_CANCEL.to_owned()));
         }
     }
 

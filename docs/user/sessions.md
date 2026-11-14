@@ -164,6 +164,7 @@ SSH, SFTP, SCP, Telnet and FTP sessions make the **Connect attempts** of the ses
 
 - While a terminal tab connects, the middle of the tab shows the attempt and how long it has taken against the limit that can end it, for example `Attempt 2 of 3 - 4.1s / 5s`. With one attempt only the time is shown. The limit is left out once the time has passed it
 - The connect timeout covers opening the connection and the server's greeting. Signing in to an SSH server has its own limit of 20 seconds: once it starts the tab shows `Signing in - 3.2s / 20s`
+- `Cancel` under the attempt ends it, as Disconnect does
 - Time spent waiting for you (a host key question, a password, the vault unlock) does not count
 - Through a jump host or proxy every hop gets the connect timeout, and the next attempt opens the whole chain again. The tab then shows the attempt and the time without a limit
 - A failed attempt is tried again after a 2 second pause only when another attempt may help: the server refused or did not answer, or the connection broke off before signing in. A refused password or key, a rejected host key or certificate, a cancelled question and a sign-in that ran out of time are not tried again, so a wrong password cannot lock the account

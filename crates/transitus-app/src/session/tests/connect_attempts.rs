@@ -10,8 +10,9 @@ use transitus_serial::fake::FakeBackend;
 use transitus_ssh::verifier::{HostKeyVerifier, PinnedHostKeys};
 
 use super::{
-    ConnectionState, DisconnectReason, Harness, SshServer, TabId, close_tab, connect, quick,
-    ssh_spec, state, system, system_harness,
+    BarAction, ConnectionState, DisconnectReason, Harness, RecordingTransport, SshServer, TabId,
+    bar, close_tab, connect, is_connected, quick, ssh_spec, state, states_until, system,
+    system_harness,
 };
 use crate::panels::session_tree::QuickProtocol;
 use crate::session::failure_cause::FailureCause;
@@ -154,9 +155,14 @@ async fn cancelling_while_connecting_ends_the_attempt_for_good() {
     h.sessions.disconnect(tab);
     assert_eq!(
         state(&h, tab),
-        ConnectionState::Disconnected(DisconnectReason::ClosedByUser)
+        ConnectionState::Disconnected(DisconnectReason::Cancelled)
     );
-    assert!(h.sessions.tab_overlay(tab).is_none());
+    let Some(SessionOverlay::Failed(report)) = h.sessions.tab_overlay(tab) else {
+        panic!("the failure panel");
+    };
+    assert_eq!(report.reason, FailureReason::Cancelled);
+    assert_eq!(report.short, DisconnectReason::Cancelled.text());
+    assert_eq!(report.note, None, "no raw detail");
 
     // No later attempt revives it.
     bounded(async {
@@ -168,7 +174,43 @@ async fn cancelling_while_connecting_ends_the_attempt_for_good() {
     .await;
     assert_eq!(
         state(&h, tab),
+        ConnectionState::Disconnected(DisconnectReason::Cancelled)
+    );
+    close_tab(&mut h, tab);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retrying_after_a_cancelled_connect_starts_a_new_one() {
+    let closed = ClosedPort::reserve();
+    let mut h = system_harness(None, FakeBackend::new());
+    let tab = connect(&mut h, quick(QuickProtocol::Telnet, closed.port()));
+    h.sessions.disconnect(tab);
+    assert!(matches!(
+        h.sessions.tab_overlay(tab),
+        Some(SessionOverlay::Failed(_))
+    ));
+
+    bar(&mut h, tab, BarAction::Reconnect);
+
+    assert!(matches!(
+        h.sessions.tab_overlay(tab),
+        Some(SessionOverlay::Connecting { .. })
+    ));
+    close_tab(&mut h, tab);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disconnecting_a_connected_session_shows_no_overlay() {
+    let mut h = Harness::new(super::Recording(RecordingTransport::new()));
+    let tab = connect(&mut h, quick(QuickProtocol::Telnet, 23));
+    states_until(&mut h, tab, is_connected).await;
+
+    h.sessions.disconnect(tab);
+
+    assert_eq!(
+        state(&h, tab),
         ConnectionState::Disconnected(DisconnectReason::ClosedByUser)
     );
+    assert!(h.sessions.tab_overlay(tab).is_none());
     close_tab(&mut h, tab);
 }

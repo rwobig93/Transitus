@@ -4013,6 +4013,7 @@ pub fn disconnect_reason(reason: &DisconnectReason) -> String {
     };
     match reason {
         DisconnectReason::ClosedByUser => "closed by you".to_owned(),
+        DisconnectReason::Cancelled => "connection cancelled".to_owned(),
         DisconnectReason::Closed => "the connection was closed".to_owned(),
         DisconnectReason::ConnectFailed {
             detail,
@@ -7936,6 +7937,7 @@ pub const RDP_TAB_CANCEL: &str = "Cancel";
 pub const CONNECT_CONNECTING: &str = "Connecting";
 pub const CONNECT_RECONNECTING: &str = "Reconnecting";
 pub const CONNECT_CANCEL: &str = "Cancel";
+pub const CONNECT_CANCELLED: &str = "Connection cancelled";
 pub const CONNECT_WAITING_FOR_YOU: &str = "Waiting for your answer";
 pub const FAILURE_RETRY: &str = "Retry";
 pub const FAILURE_SHOW_DETAIL: &str = "Show detail";
@@ -8057,6 +8059,7 @@ pub fn failure_heading(reason: crate::widgets::failure_panel::FailureReason) -> 
         FailureReason::KeepaliveFailed => "The server stopped answering",
         FailureReason::NotStarted => "The session could not start",
         FailureReason::Closed => RDP_TAB_DISCONNECTED,
+        FailureReason::Cancelled => CONNECT_CANCELLED,
     }
 }
 

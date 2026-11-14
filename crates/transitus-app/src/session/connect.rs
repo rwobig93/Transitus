@@ -106,6 +106,8 @@ impl From<&str> for ConnectError {
 pub enum DisconnectReason {
     /// The user disconnected or closed the tab.
     ClosedByUser,
+    /// The user cancelled a first connect before it reached `Connected`.
+    Cancelled,
     /// The transport closed on its own without an error (`Closed` from the lifecycle).
     Closed,
     /// The connect failed; `detail` is the transport's error text of the last attempt when it
@@ -136,8 +138,8 @@ impl DisconnectReason {
         strings::disconnect_reason(self)
     }
 
-    /// Whether the session went down on its own rather than closed by the user or ended
-    /// cleanly: its tab shows the failure panel.
+    /// Whether the session went down on its own, or the user cancelled its connect, rather
+    /// than closing a live session or ending cleanly: its tab shows the failure panel.
     pub fn is_failure(&self) -> bool {
         !matches!(
             self,
@@ -179,6 +181,7 @@ impl From<&DisconnectReason> for FailureReport {
             DisconnectReason::ClosedByUser
             | DisconnectReason::Closed
             | DisconnectReason::ShellExited { .. } => (FailureReason::Closed, None),
+            DisconnectReason::Cancelled => (FailureReason::Cancelled, None),
             DisconnectReason::ConnectFailed { detail, attempts } => {
                 let timed_out = detail.as_deref().is_some_and(says_timed_out);
                 let kind = if timed_out {
@@ -502,6 +505,7 @@ impl SessionConnection {
                 .or_else(|| of_text(detail))
                 .or(Some(FailureCause::Lost)),
             DisconnectReason::ClosedByUser
+            | DisconnectReason::Cancelled
             | DisconnectReason::Closed
             | DisconnectReason::Protocol { .. }
             | DisconnectReason::KeepaliveFailed { .. }
@@ -568,6 +572,16 @@ impl SessionConnection {
         self.set(ConnectionState::Disconnected(
             DisconnectReason::ClosedByUser,
         ))
+    }
+
+    /// The user disconnected from the tab: a first connect that never reached `Connected` is
+    /// cancelled, anything else is a plain disconnect.
+    pub fn cancel_by_user(&mut self) -> bool {
+        if self.state == ConnectionState::Connecting && !self.was_connected {
+            self.set(ConnectionState::Disconnected(DisconnectReason::Cancelled))
+        } else {
+            self.disconnect_by_user()
+        }
     }
 
     /// The session could not be started at all.

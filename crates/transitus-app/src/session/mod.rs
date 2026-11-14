@@ -677,8 +677,8 @@ impl Sessions {
     }
 
     /// What a terminal tab shows over its terminal: the connecting view while connecting, the
-    /// failure panel once its session failed, nothing while connected or after a disconnect
-    /// the user asked for or a clean end.
+    /// failure panel once its session failed or its first connect was cancelled, nothing while
+    /// connected or after the user disconnects a live session or a clean end.
     pub fn tab_overlay(&self, tab: TabId) -> Option<SessionOverlay> {
         let connection = &self.entries.get(&tab)?.connection;
         match connection.state() {
@@ -1686,7 +1686,7 @@ impl Sessions {
     /// Ends the tab's connection and keeps the tab.
     pub fn disconnect(&mut self, tab: TabId) {
         if let Some(entry) = self.entries.get_mut(&tab) {
-            entry.connection.disconnect_by_user();
+            entry.connection.cancel_by_user();
             entry.stop();
         }
     }

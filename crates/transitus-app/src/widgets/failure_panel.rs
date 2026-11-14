@@ -41,6 +41,8 @@ pub enum FailureReason {
     NotStarted,
     /// Closed without an error.
     Closed,
+    /// The user cancelled the connect.
+    Cancelled,
 }
 
 impl FailureReason {

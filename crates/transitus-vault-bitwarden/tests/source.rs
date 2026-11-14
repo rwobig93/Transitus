@@ -287,6 +287,25 @@ fn the_login_command_names_the_data_dir() {
 }
 
 #[test]
+fn a_timeout_ends_the_processes_the_call_started() {
+    let mut slow = script();
+    slow["sleep_ms"] = serde_json::json!({ "get": 3000 });
+    slow["grandchild_ms"] = serde_json::json!({ "get": 1500 });
+    let fake = Fake::new(slow);
+    let source = unlocked(&fake, DataDir::Isolated).with_limits(Limits {
+        call_timeout: Duration::from_millis(500),
+        ..Limits::default()
+    });
+    let result = source.fetch(uuid(GITHUB), ExternalKind::Password);
+    assert_eq!(result.err(), Some(SourceError::Timeout));
+    std::thread::sleep(Duration::from_millis(3500));
+    assert!(
+        !fake.grandchild_finished("get"),
+        "the grandchild outlived the timed-out call"
+    );
+}
+
+#[test]
 fn a_call_past_its_timeout_is_killed() {
     let mut slow = script();
     slow["sleep_ms"] = serde_json::json!({ "get": 3000 });

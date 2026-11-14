@@ -24,6 +24,7 @@ members = [
     "xtask",
     "crates/transitus-vault-keepass",
     "crates/transitus-vault-bitwarden",
+    "crates/transitus-process-tree",
 ]
 
 [workspace.package]

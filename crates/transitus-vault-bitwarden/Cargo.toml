@@ -23,6 +23,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 tracing = "0.1.44"
 transitus-core = { version = "0.1.0", path = "../transitus-core" }
+transitus-process-tree = { version = "0.1.0", path = "../transitus-process-tree" }
 transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
 uuid = { version = "1.26.1", features = ["v4"] }
 zeroize = "1.9.0"

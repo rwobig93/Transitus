@@ -17,8 +17,8 @@ use serde_json::Value;
 
 use super::capabilities::Capabilities;
 use super::limits::{Budget, Stop};
-use super::process_tree::ProcessTree;
 use crate::api::{ApiError, ErrorKind};
+use transitus_process_tree::ProcessTree;
 
 /// The most bytes one read, command output stream or network reply returns.
 pub const MAX_TRANSFER_BYTES: usize = 4 * 1024 * 1024;

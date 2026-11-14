@@ -27,14 +27,14 @@ use windows_sys::Win32::System::Threading::{
 const KILLED: u32 = 1;
 
 /// The Job Object of one program: closing it ends every process in it.
-pub(crate) struct ProcessTree {
+pub struct ProcessTree {
     job: OwnedHandle,
 }
 
 impl ProcessTree {
     /// Spawns `command` inside a new job. It starts suspended and joins the job before it
     /// runs, so nothing it starts can be outside it.
-    pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
+    pub fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
         let job = create_job()?;
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -50,13 +50,13 @@ impl ProcessTree {
     }
 
     /// Ends every process in the job.
-    pub(crate) fn kill(&self) {
+    pub fn kill(&self) {
         terminate(&self.job);
     }
 }
 
 /// A new unnamed job.
-pub(crate) fn create_job() -> io::Result<OwnedHandle> {
+pub fn create_job() -> io::Result<OwnedHandle> {
     // SAFETY: no attributes and no name; a null result is handled.
     let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
     if job.is_null() {
@@ -67,16 +67,12 @@ pub(crate) fn create_job() -> io::Result<OwnedHandle> {
 }
 
 /// Ends every process in `job`.
-pub(crate) fn terminate(job: &OwnedHandle) {
+pub fn terminate(job: &OwnedHandle) {
     // SAFETY: the job handle is live; failure (nothing left to end) is harmless.
     unsafe { TerminateJobObject(job.as_raw_handle(), KILLED) };
 }
 
-pub(crate) fn set_info<T>(
-    job: &OwnedHandle,
-    class: JOBOBJECTINFOCLASS,
-    info: &T,
-) -> io::Result<()> {
+pub fn set_info<T>(job: &OwnedHandle, class: JOBOBJECTINFOCLASS, info: &T) -> io::Result<()> {
     let size = u32::try_from(size_of::<T>()).map_err(io::Error::other)?;
     // SAFETY: `info` is a live value of the structure `class` names, `size` bytes long.
     let ok = unsafe {
@@ -95,7 +91,7 @@ pub(crate) fn set_info<T>(
 }
 
 /// Puts the process `child` started suspended into `job`, then lets it run.
-pub(crate) fn adopt(job: &OwnedHandle, child: &Child) -> io::Result<()> {
+pub fn adopt(job: &OwnedHandle, child: &Child) -> io::Result<()> {
     // SAFETY: both handles are live for the call.
     if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
         return Err(io::Error::last_os_error());

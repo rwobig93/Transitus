@@ -13,6 +13,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use transitus_process_tree::ProcessTree;
 use zeroize::Zeroizing;
 
 /// The variable that points the CLI at its data directory (login, settings, encrypted vault).
@@ -41,8 +42,6 @@ pub const INHERITED_ENV: &[&str] = &[
 /// up `node`.
 #[cfg(windows)]
 const NO_CWD_LOOKUP_VAR: &str = "NoDefaultCurrentDirectoryInExePath";
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// How often a running child is checked for exit while its output is still open.
 const POLL: Duration = Duration::from_millis(20);
@@ -148,15 +147,14 @@ impl Cli {
         secrets: &[(&str, &str)],
         timeout: Duration,
     ) -> Result<Output, (RunError, Option<Lingering>)> {
-        let mut child = self
-            .command(args, secrets)
-            .spawn()
+        let (mut child, tree) = ProcessTree::spawn(&mut self.command(args, secrets))
             .map_err(|error| (RunError::Spawn(error.kind()), None))?;
         let events = self.read_streams(&mut child);
         self.wait(&mut child, &events, Instant::now() + timeout)
             .map_err(|error| {
-                // Killing the direct child also ends the call when it is the CLI itself; a
-                // wrapper's `node` grandchild may outlive it ([`Lingering`]).
+                // The whole tree goes, so a wrapper's `node` grandchild cannot finish the call
+                // later; one that escaped the tree is what [`Lingering`] is for.
+                tree.kill();
                 let _ = child.kill();
                 let _ = child.wait();
                 (error, Some(Lingering { events }))
@@ -188,11 +186,7 @@ impl Cli {
             command.current_dir(dir);
         }
         #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.env(NO_CWD_LOOKUP_VAR, "1");
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
+        command.env(NO_CWD_LOOKUP_VAR, "1");
         command
     }
 

@@ -13,8 +13,8 @@ mod unix;
 mod windows;
 
 #[cfg(unix)]
-pub(crate) use unix::ProcessTree;
+pub use unix::ProcessTree;
 #[cfg(windows)]
-pub(crate) use windows::ProcessTree;
+pub use windows::ProcessTree;
 #[cfg(windows)]
-pub(crate) use windows::{adopt, create_job, set_info, terminate};
+pub use windows::{adopt, create_job, set_info, terminate};

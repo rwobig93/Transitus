@@ -7809,6 +7809,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "transitus-process-tree"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.6",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "transitus-proto"
 version = "0.1.0"
 dependencies = [
@@ -7923,6 +7931,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "transitus-core",
+ "transitus-process-tree",
  "uuid",
  "windows-sys 0.61.2",
  "zeroize",
@@ -8076,6 +8085,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "transitus-core",
+ "transitus-process-tree",
  "transitus-vault",
  "uuid",
  "zeroize",

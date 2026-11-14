@@ -185,6 +185,10 @@ impl Fake {
         self.bin_dir().join(format!("{call}.finished")).exists()
     }
 
+    pub fn grandchild_finished(&self, call: &str) -> bool {
+        self.bin_dir().join(format!("{call}.grandchild")).exists()
+    }
+
     pub fn root(&self) -> &Path {
         self.dir.path()
     }

@@ -18,6 +18,7 @@ tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt", "syn
 tokio-util = "0.7.19"
 tracing = "0.1.44"
 transitus-core = { version = "0.1.0", path = "../transitus-core", features = ["jsonschema"] }
+transitus-process-tree = { version = "0.1.0", path = "../transitus-process-tree" }
 uuid = { version = "1.26.1", features = ["serde"] }
 # Local JSON-RPC API: token generation, constant-time comparison and the OS keyring
 # (the versions transitus-vault uses).
@@ -51,10 +52,8 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Security_Authorization",
     "Win32_System_Pipes",
     "Win32_System_Threading",
-    # The Python runner's Job Object, its notification port, resuming the suspended child
-    # and the owner-only run directory.
+    # The Python runner's Job Object, its notification port and the owner-only run directory.
     "Win32_Storage_FileSystem",
-    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_JobObjects",
 ] }

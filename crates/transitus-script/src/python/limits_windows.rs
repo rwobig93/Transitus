@@ -36,8 +36,8 @@ use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
 use super::Breach;
 use crate::host::Limits;
-use crate::host::process_tree::{adopt, create_job, set_info, terminate};
 use crate::rpc::current_user_sid;
+use transitus_process_tree::{adopt, create_job, set_info, terminate};
 
 /// `JOB_OBJECT_MSG_*` completion messages (winnt.h; not worth the SystemServices feature).
 const MSG_END_OF_JOB_TIME: u32 = 1;

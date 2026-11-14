@@ -10,17 +10,21 @@
 //! - `sleep_ms`, `stdout_bytes` and `stderr_bytes`, keyed by call (`--version`, `status`,
 //!   `unlock`, `get`, `list`, `lock`), delay a call (and leave `<call>.finished` once the
 //!   delay is over), flood stdout instead of answering, or add stderr noise.
+//! - `grandchild_ms`, keyed by call, starts a detached copy of the fake that leaves
+//!   `<call>.grandchild` after that many milliseconds.
 
 use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+
+const GRANDCHILD_ARG: &str = "--grandchild";
 
 fn main() -> ExitCode {
     let mut argv = env::args();
@@ -34,9 +38,15 @@ fn main() -> ExitCode {
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_else(|| json!({}));
+    if args.first().map(String::as_str) == Some(GRANDCHILD_ARG) {
+        return grandchild(&dir, &args);
+    }
     log(&dir, &args);
 
     let call = call_name(&args);
+    if let Some(ms) = script["grandchild_ms"][call].as_u64() {
+        start_grandchild(&program, call, ms);
+    }
     if let Some(ms) = script["sleep_ms"][call].as_u64() {
         thread::sleep(Duration::from_millis(ms));
         let _ = fs::write(dir.join(format!("{call}.finished")), b"");
@@ -58,6 +68,25 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Starts a copy of the fake that, like the `node` under an npm shim, has no pipe of the
+/// caller and finishes the call (leaves `<call>.grandchild`) after `ms` unless it is killed.
+fn start_grandchild(program: &std::path::Path, call: &str, ms: u64) {
+    let _ = Command::new(program)
+        .args([GRANDCHILD_ARG, call, &ms.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+fn grandchild(dir: &std::path::Path, args: &[String]) -> ExitCode {
+    let call = args.get(1).map(String::as_str).unwrap_or_default();
+    let ms = args.get(2).and_then(|ms| ms.parse().ok()).unwrap_or(0);
+    thread::sleep(Duration::from_millis(ms));
+    let _ = fs::write(dir.join(format!("{call}.grandchild")), b"");
+    ExitCode::SUCCESS
 }
 
 fn call_name(args: &[String]) -> &str {

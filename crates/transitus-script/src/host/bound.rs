@@ -192,7 +192,7 @@ mod tests {
     use transitus_core::broadcast::SendTarget;
     use transitus_core::logging::Secret;
     use transitus_core::model::{
-        ButtonBarId, CredentialRef, ParamOverride, ScriptEntry, ScriptIdentity, SessionId,
+        ButtonBarId, CredentialRef, ParamOverride, RunScope, ScriptEntry, ScriptIdentity, SessionId,
     };
 
     use super::*;
@@ -234,7 +234,11 @@ mod tests {
                 .collect(),
             ..ScriptEntry::default()
         };
-        BoundSecrets::of(&declared.with_settings(&entry).parameters)
+        BoundSecrets::of(
+            &declared
+                .with_settings(&entry, &RunScope::default())
+                .parameters,
+        )
     }
 
     const TOKEN: &str = "[[parameter]]\nname = \"token\"\ntype = \"secret\"\nrequired = true\n";

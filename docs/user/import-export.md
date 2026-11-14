@@ -115,7 +115,7 @@ A script with the `import:write` scope reads the file with `import.apply`, see [
 
 ### Script settings in the file
 
-Per script, the file holds the ask setting, the result window, the parameter defaults and the triggers, nothing else. A parameter that only has a secret binding is not carried, and the file has no field for a binding. The section is left out of the file when no script has such choices. A file without it, written by an earlier version, imports as before
+Per script, the file holds the ask setting, the result window, the parameter defaults and the triggers, nothing else. A parameter that only has a secret binding is not carried, and the file has no field for a binding. [Defaults for one session or protocol profile](scripting.md#defaults-for-one-session-or-protocol-profile) travel with the session's or profile's id, which an import of that session or profile keeps: an import replaces the defaults of each session or profile the file names and keeps the others here. The section is left out of the file when no script has such choices. A file without it, written by an earlier version, imports as before
 
 ### Settings in the file
 

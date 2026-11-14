@@ -468,3 +468,198 @@ fn an_app_exit_trigger_is_exported_and_applies_on_import() {
     let json = serde_json::to_string(&bundle.entities).expect("json");
     assert!(json.contains("app_exit"), "{json}");
 }
+
+mod scoped {
+    use transitus_core::model::{
+        ParamOverride, ProtocolProfileId, ScopeTarget, ScriptScope, SessionId,
+    };
+
+    use super::*;
+
+    fn scope(target: ScopeTarget, defaults: &[(&str, DefaultValue)]) -> ScriptScope {
+        let mut scope = ScriptScope::new(target);
+        for (name, value) in defaults {
+            scope.parameters.push(ParamOverride {
+                name: (*name).to_owned(),
+                default: Some(value.clone()),
+                secret: None,
+            });
+        }
+        scope
+    }
+
+    fn folder(path: &str) -> [(&'static str, DefaultValue); 1] {
+        [("folder", DefaultValue::Text(path.into()))]
+    }
+
+    fn bundle_json(source: &Install) -> String {
+        let bundle = Exporter::new(&source.stores)
+            .with_script_settings(&ScriptConfigFolder::new(&source.config(), &ALL))
+            .bundle(&Selection::default())
+            .expect("bundle");
+        serde_json::to_string(&bundle.entities).expect("json")
+    }
+
+    struct Targets {
+        shared: SessionId,
+        profile: ScopeTarget,
+        local: ScopeTarget,
+    }
+
+    impl Targets {
+        fn new() -> Self {
+            Self {
+                shared: SessionId::random(),
+                profile: ScopeTarget::Profile(ProtocolProfileId::random()),
+                local: ScopeTarget::Session(SessionId::random()),
+            }
+        }
+
+        fn shared(&self) -> ScopeTarget {
+            ScopeTarget::Session(self.shared)
+        }
+
+        /// The source's choices: a session scope and a profile scope next to a script default.
+        fn source(&self) -> Install {
+            let source = Install::new();
+            source.choose(LIBRARY, |entry| {
+                entry.parameter_mut("folder").default = Some(DefaultValue::Text("/srv".into()));
+                entry.scopes = vec![
+                    scope(self.shared(), &folder("/srv/web")),
+                    scope(self.profile, &[("limit", DefaultValue::Integer(9))]),
+                ];
+            });
+            source
+        }
+
+        /// The target's own choices: another value for the shared session and a session the
+        /// source does not know.
+        fn target(&self) -> Install {
+            let target = Install::new();
+            target.choose(LIBRARY, |entry| {
+                entry.scopes = vec![
+                    scope(self.shared(), &folder("/old")),
+                    scope(self.local, &folder("/local")),
+                ];
+            });
+            target
+        }
+    }
+
+    #[test]
+    fn scoped_defaults_export_with_their_ids_and_apply_on_import() {
+        let targets = Targets::new();
+        let source = targets.source();
+        let json = bundle_json(&source);
+        assert!(
+            json.contains("\"scopes\"") && json.contains(&targets.shared.0.to_string()),
+            "{json}"
+        );
+
+        let file = source.export_scripts(&ALL);
+        let mut target = targets.target();
+        let Outcome {
+            changes, report, ..
+        } = target
+            .import_scripts(&file, &WITHOUT_GONE, true)
+            .expect("import");
+        assert_eq!(report.scripts_applied, [id(LIBRARY)]);
+        let change = changes
+            .iter()
+            .find(|change| change.id == id(LIBRARY))
+            .expect("change");
+        assert_eq!(change.state, ScriptState::Changed);
+        assert_eq!(change.scopes_added, 2, "one replaced, one new");
+
+        let entry = target.entry(LIBRARY);
+        assert_eq!(
+            entry.scope(targets.shared()),
+            Some(&scope(targets.shared(), &folder("/srv/web"))),
+            "the file's scope replaces the one here"
+        );
+        assert_eq!(
+            entry.scope(targets.profile),
+            Some(&scope(
+                targets.profile,
+                &[("limit", DefaultValue::Integer(9))]
+            ))
+        );
+        assert_eq!(
+            entry.scope(targets.local),
+            Some(&scope(targets.local, &folder("/local"))),
+            "a scope the file does not hold stays"
+        );
+
+        let Outcome { changes, items, .. } = target
+            .import_scripts(&file, &WITHOUT_GONE, true)
+            .expect("again");
+        let item = items
+            .iter()
+            .find(|item| item.item.kind == ItemKind::ScriptSettings)
+            .expect("item");
+        assert_eq!(item.status, ItemStatus::Identical);
+        assert_eq!(changes[0].scopes_added, 0);
+    }
+
+    #[test]
+    fn scoped_defaults_change_nothing_without_apply_settings() {
+        let targets = Targets::new();
+        let file = targets.source().export_scripts(&ALL);
+        let mut target = targets.target();
+        let before = target.entry(LIBRARY);
+
+        let Outcome {
+            changes, report, ..
+        } = target
+            .import_scripts(&file, &WITHOUT_GONE, false)
+            .expect("import");
+        assert_eq!(changes[0].scopes_added, 2, "the preview lists them");
+        assert!(report.scripts_applied.is_empty());
+        assert_eq!(target.entry(LIBRARY), before);
+    }
+
+    #[test]
+    fn an_export_without_scopes_leaves_the_scopes_here() {
+        let targets = Targets::new();
+        let source = Install::new();
+        source.choose(LIBRARY, |entry| entry.ask = Some(AskSetting::Always));
+        let json = bundle_json(&source);
+        assert!(!json.contains("scopes"), "{json}");
+
+        let old: PortableScripts = serde_json::from_str(&format!(
+            r#"{{"scripts":[{{"id":"{LIBRARY}","ask":"always"}}]}}"#
+        ))
+        .expect("an export from before scopes");
+        assert!(old.scripts[0].scopes.is_empty());
+
+        let mut target = targets.target();
+        let before = target.entry(LIBRARY).scopes;
+        let file = source.export_scripts(&ALL);
+        let Outcome { changes, .. } = target
+            .import_scripts(&file, &WITHOUT_GONE, true)
+            .expect("import");
+        assert_eq!(changes[0].scopes_added, 0);
+        let entry = target.entry(LIBRARY);
+        assert_eq!(entry.ask, Some(AskSetting::Always));
+        assert_eq!(entry.scopes, before);
+    }
+
+    #[test]
+    fn a_scope_listed_twice_or_with_a_secret_is_refused() {
+        let session = SessionId::random().0;
+        let scope = format!(
+            r#"{{"target":{{"session":"{session}"}},"parameters":[{{"name":"folder","default":"/a"}}]}}"#
+        );
+        let twice: PortableScripts = serde_json::from_str(&format!(
+            r#"{{"scripts":[{{"id":"{LIBRARY}","scopes":[{scope},{scope}]}}]}}"#
+        ))
+        .expect("reads");
+        let problem = twice.validate().expect_err("refused").to_string();
+        assert!(problem.contains("more than one scope"), "{problem}");
+
+        let secret = serde_json::from_str::<PortableScripts>(&format!(
+            r#"{{"scripts":[{{"id":"{LIBRARY}","scopes":[{{"target":{{"session":"{session}"}},"parameters":[{{"name":"token","default":"x","secret":"{SECRET_NAME}"}}]}}]}}]}}"#
+        ));
+        assert!(secret.is_err(), "a scoped parameter has no secret field");
+    }
+}

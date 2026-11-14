@@ -11,13 +11,18 @@
 //! An import matches scripts by identity, skips the ones that are not installed here and lists
 //! them, and replaces the remaining choices of each script that is installed. Secret bindings
 //! already set here stay.
+//!
+//! Defaults scoped to a session or protocol profile travel with the id of the session or
+//! profile, as a trigger's sessions do: an import keeps the ids of the sessions and profiles it
+//! adds. A scope of the file replaces the defaults of the same scope here; scopes here that the
+//! file does not hold stay.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use transitus_core::model::{
-    AskSetting, DefaultValue, ScriptEntry, ScriptIdentity, ScriptResultWindow, ScriptSettings,
-    ScriptSettingsError, ScriptTriggers,
+    AskSetting, DefaultValue, ParamOverride, ScopeTarget, ScriptEntry, ScriptIdentity,
+    ScriptResultWindow, ScriptScope, ScriptSettings, ScriptSettingsError, ScriptTriggers,
 };
 
 use crate::error::{ImportError, Result};
@@ -86,6 +91,59 @@ pub struct PortableParameter {
     pub default: DefaultValue,
 }
 
+impl PortableParameter {
+    /// The parameters of `params` that have a default, without their secret bindings.
+    fn all_of(params: &[ParamOverride]) -> Vec<Self> {
+        params
+            .iter()
+            .filter_map(|param| {
+                Some(Self {
+                    name: param.name.clone(),
+                    default: param.default.clone()?,
+                })
+            })
+            .collect()
+    }
+
+    fn as_override(&self) -> ParamOverride {
+        ParamOverride {
+            name: self.name.clone(),
+            default: Some(self.default.clone()),
+            secret: None,
+        }
+    }
+}
+
+/// The defaults for the runs on one session or protocol profile, by its id. Like the script's
+/// own, a scoped parameter carries only its default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableScope {
+    pub target: ScopeTarget,
+    pub parameters: Vec<PortableParameter>,
+}
+
+impl PortableScope {
+    fn of(scope: &ScriptScope) -> Option<Self> {
+        let parameters = PortableParameter::all_of(&scope.parameters);
+        (!parameters.is_empty()).then_some(Self {
+            target: scope.target,
+            parameters,
+        })
+    }
+
+    fn as_scope(&self) -> ScriptScope {
+        ScriptScope {
+            target: self.target,
+            parameters: self
+                .parameters
+                .iter()
+                .map(PortableParameter::as_override)
+                .collect(),
+        }
+    }
+}
+
 /// The choices for one script. There is deliberately no field for a secret binding.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -101,6 +159,8 @@ pub struct PortableScript {
     /// file is loaded.
     #[serde(default, skip_serializing_if = "ScriptTriggers::is_empty")]
     pub triggers: ScriptTriggers,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<PortableScope>,
 }
 
 impl PortableScript {
@@ -109,17 +169,9 @@ impl PortableScript {
             id: id.clone(),
             ask: entry.ask,
             result_window: entry.result_window,
-            parameters: entry
-                .parameters
-                .iter()
-                .filter_map(|param| {
-                    Some(PortableParameter {
-                        name: param.name.clone(),
-                        default: param.default.clone()?,
-                    })
-                })
-                .collect(),
+            parameters: PortableParameter::all_of(&entry.parameters),
             triggers: entry.triggers.clone(),
+            scopes: entry.scopes.iter().filter_map(PortableScope::of).collect(),
         };
         (!script.is_empty()).then_some(script)
     }
@@ -129,14 +181,17 @@ impl PortableScript {
             && self.result_window.is_none()
             && self.parameters.is_empty()
             && self.triggers.is_empty()
+            && self.scopes.is_empty()
     }
 
-    /// The choices as the settings file would hold them with no secret binding.
+    /// The choices as the settings file would hold them with no secret binding. A scope listed
+    /// twice stays twice, so the limits check refuses it.
     fn as_entry(&self) -> ScriptEntry {
         let mut entry = ScriptEntry {
             ask: self.ask,
             result_window: self.result_window,
             triggers: self.triggers.clone(),
+            scopes: self.scopes.iter().map(PortableScope::as_scope).collect(),
             ..ScriptEntry::default()
         };
         for param in &self.parameters {
@@ -145,9 +200,18 @@ impl PortableScript {
         entry
     }
 
+    /// The scopes of the file that add defaults here or replace other ones.
+    fn scopes_added(&self, current: &ScriptEntry) -> usize {
+        self.scopes
+            .iter()
+            .filter(|scope| current.scope(scope.target) != Some(&scope.as_scope()))
+            .count()
+    }
+
     /// `current` with this script's choices in place of its own: the ask, result window,
-    /// defaults and triggers. Secret bindings stay. Triggers that break the limits are not
-    /// taken (the second value is then `true`) and the current ones stay.
+    /// defaults and triggers, and the defaults of each scope the file holds. Secret bindings and
+    /// the scopes the file does not hold stay. Triggers that break the limits are not taken
+    /// (the second value is then `true`) and the current ones stay.
     fn over(&self, current: &ScriptEntry) -> (ScriptEntry, bool) {
         let mut entry = current.clone();
         entry.ask = self.ask;
@@ -159,6 +223,9 @@ impl PortableScript {
             entry.parameter_mut(&param.name).default = Some(param.default.clone());
         }
         entry.parameters.retain(|param| !param.is_empty());
+        for scope in &self.scopes {
+            *entry.scope_mut(scope.target) = scope.as_scope();
+        }
         let dropped = self.triggers.validate().is_err();
         if !dropped {
             entry.triggers = self.triggers.clone();
@@ -185,6 +252,8 @@ pub struct ScriptChange {
     pub state: ScriptState,
     /// The triggers of the file break the trigger limits, so the ones here stay.
     pub triggers_dropped: bool,
+    /// How many sessions and protocol profiles get scoped defaults they do not have here.
+    pub scopes_added: usize,
 }
 
 /// The script choices an export carries.
@@ -248,6 +317,7 @@ impl PortableScripts {
                         id: script.id.clone(),
                         state: ScriptState::Missing,
                         triggers_dropped: false,
+                        scopes_added: 0,
                     };
                 }
                 let current = stored.get(&script.id).cloned().unwrap_or_default();
@@ -260,6 +330,7 @@ impl PortableScripts {
                         ScriptState::Changed
                     },
                     triggers_dropped,
+                    scopes_added: script.scopes_added(&current),
                 }
             })
             .collect())

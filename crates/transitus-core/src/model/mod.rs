@@ -88,8 +88,9 @@ pub use script_secret::{
     ScriptIdentity, ScriptSecretError, ScriptSecretName, ScriptSecretValueRule,
 };
 pub use script_settings::{
-    AskSetting, DefaultValue, LoadedSettings, ParamOverride, ScriptEntry, ScriptResultWindow,
-    ScriptSettings, ScriptSettingsError, SettingsStamp,
+    AskSetting, DefaultValue, EffectiveDefault, LoadedSettings, ParamOverride, RunScope,
+    ScopeTarget, ScriptEntry, ScriptResultWindow, ScriptScope, ScriptSettings, ScriptSettingsError,
+    SettingsStamp,
 };
 pub use script_triggers::{
     CronError, CronSchedule, ScriptTriggers, SessionScope, TriggerKind, TriggerKindId, TriggerSpec,

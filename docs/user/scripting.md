@@ -108,7 +108,7 @@ print(args["folder"], args["dry_run"])
 - The other keys are `label` and `description` (shown in the form), `default`, `required`, `choices` (texts, or tables with `value` and `label`), `min`, `max`, `pattern` (a regular expression a text value must match), `max_length` and `multiline`. They mean what they mean in a [`ui.form` field](scripting-dialogs.md#ask-the-user). A secret takes only `label`, `description`, `required` and `max_length`
 - An `ask = "..."` line before the first `[[parameter]]` says when the form opens for **Run (Defaults)** in the Scripts panel and for `--ask`: `"missing"` (the default) when a required value has neither a value nor a default, `"always"` on every run, with the defaults filled in, or `"never"`, never. With `"missing"` and every value defaulted, **Run** starts the script at once. With `"never"` a required value that is missing fails the run; in the Scripts panel nothing starts and the notice names the parameter. A script's **Properties** window can replace the `ask` line for you
 - A `result_window = "..."` line next to `ask` says whether the Scripts panel opens the run's result window by itself when the run ends: `"auto"`, or `"never"` (the default, so a script that says nothing never opens it). **Settings > Automation > Open result window** overrides it: `Use the script's setting` (the default), `Always open` or `Never open`. A script's **Properties** window can replace the script's own choice for you, which `Use the script's setting` then follows. Clicking a run in the history always opens or focuses the window. The new window may take keyboard focus for a moment before Transitus hands it back to the window that had it, so a few keystrokes can land in the result window
-- The values reach the script in `transitus.args` (`sys.argv` for Python) as text: `true` or `false` for a boolean, the digits of a number, the choices joined with `,` for a `multichoice`. A script converts them itself, for example with `tonumber(transitus.args.retries)`. A value from `--arg` or from a button's arguments wins over the form's answer, which wins over your default from **Properties**, which wins over the script's `default`. An argument the script does not declare passes through unchanged
+- The values reach the script in `transitus.args` (`sys.argv` for Python) as text: `true` or `false` for a boolean, the digits of a number, the choices joined with `,` for a `multichoice`. A script converts them itself, for example with `tonumber(transitus.args.retries)`. A value from `--arg` or from a button's arguments wins over the form's answer, which wins over your default from **Properties** (or the one you keep for a [session or protocol profile](#defaults-for-one-session-or-protocol-profile)), which wins over the script's `default`. An argument the script does not declare passes through unchanged
 - A value that does not fit its declaration (not a number, not one of the `choices`, too long, not matching `pattern`) ends a `transitus-cli` run with exit code 2 and names the parameter, before the script starts. A mistake in the block itself, such as an unknown `type` or key, does the same
 - A name that looks like a credential (`password`, `token`, `pin` and so on) is refused for every type but `secret`. A `secret` parameter is typed into the form and reaches the script as a [secret handle](scripting-secrets.md#scrollback-and-secrets), never as text, and is never given with `--arg`
 
@@ -138,7 +138,16 @@ A script's **Properties** window keeps your own choices for the script, apart fr
 
 Under **Parameters**, each parameter that is not a `secret` has a **Default value** control of its type: a text field, a number field checked against the declared `min` and `max`, a check box, or the declared choices. A value that does not fit the declaration is shown in red with the reason and **Save** stays off until you fix it. **Clear** goes back to the script's own `default`, shown as **Declared default**. A required parameter without any default says what a run does without a value
 
-Values come from, first to last: `--arg` or a button's arguments, the form's answer, your default, the script's `default`
+Values come from, first to last: `--arg` or a button's arguments, the form's answer, your default for the session the run works on, your default for that session's protocol profile, your default for the script, the script's `default`
+
+### Defaults for one session or protocol profile
+
+A parameter default can also be kept for one saved session or one protocol profile, so the same script starts with other values there. These scoped defaults are kept with your other choices in `script-settings.toml` (see [Where the choices are kept](#where-the-choices-are-kept)) and travel with the [script settings of an export](import-export.md#script-settings-in-the-file)
+
+- For a run on a session, the session's default wins over the default of the session's protocol profile, which wins over your default for the script. A value that is not set for the session falls through to the profile, then to the script. Profiles a session gets from its tags never count
+- Only a parameter that is not a `secret` takes a scoped default. A secret binding is set for the whole script
+- A scoped default that no longer fits the script is ignored and reported like any other choice, and the next default down applies
+- A default kept for a session or profile that was deleted applies to nothing
 
 ### Bind a secret parameter to a script secret
 
@@ -180,10 +189,19 @@ default = "/srv"
 [[script.parameter]]
 name = "token"
 secret = "netbox-token"
+
+[[script.scope]]
+session = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
+
+[[script.scope.parameter]]
+name = "folder"
+default = "/srv/web"
 ```
 
 - `ask` is `missing`, `always` or `never`, and `result_window` is `auto` or `never`. Leave a key out to use the script's own
 - `default` is a text, a whole number, a number, `true` or `false`, or a list of texts for a `multichoice`. `secret` is the name of a script secret
+- A `[[script.scope]]` table holds the [defaults for one session or protocol profile](#defaults-for-one-session-or-protocol-profile): `session` or `profile` is its id, and each `[[script.scope.parameter]]` has a `name` and a `default`. A `secret` there, a scope with both or neither id, and two scopes for the same session or profile are mistakes
+- A version of Transitus from before scoped defaults does not know `[[script.scope]]`, so it ignores the whole file while one is in it: every script runs with its own settings, without your defaults, secret bindings and triggers, until you remove the scopes. It does not write over the file, so going back to a newer version brings everything back
 - A file with any mistake (a TOML error, an unknown key, a bad `id` or secret name, a script listed twice, too many scripts or too large) is ignored as a whole and every script runs with its own settings. The **Properties** window and `transitus-cli` say why, and **Save** fails rather than write over the file, so fix it by hand
 - A choice that no longer fits after the script changed (the parameter is gone, the default no longer fits its type or range, a binding sits on a parameter that is not a `secret`) is ignored and reported: **Properties** lists it with **Remove stale settings**, and the log and `transitus-cli` warn about it. The rest of the script's choices still apply
 - Moving or renaming a script changes its identity, so its saved choices no longer apply to it

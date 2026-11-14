@@ -6,7 +6,8 @@ use serde::de::value::{Error as DeError, MapAccessDeserializer, StrDeserializer}
 use serde::de::{self, Deserializer, IntoDeserializer, MapAccess, Visitor};
 use transitus_core::button_bar::HookArg;
 use transitus_core::model::{
-    AskSetting, DefaultValue, ScriptEntry, ScriptResultWindow, ScriptSecretName,
+    AskSetting, DefaultValue, RunScope, ScopeTarget, ScriptEntry, ScriptResultWindow,
+    ScriptSecretName,
 };
 
 use super::capabilities::{PARAMETERS_MARKER, marked_block};
@@ -86,6 +87,8 @@ pub struct StaleOverride {
     pub reason: String,
     /// Which part of the parameter's choices no longer fits.
     pub part: StalePart,
+    /// The session or protocol profile the choice is scoped to; none for the script's own.
+    pub target: Option<ScopeTarget>,
 }
 
 /// The part of a parameter's saved choices a [`StaleOverride`] is about.
@@ -348,7 +351,12 @@ impl Parameters {
     /// default ranks below `--arg`, button arguments and form answers, as the declared default
     /// does. Only a secret parameter takes a binding: the value of any other parameter would sit
     /// in the `args` map, logs and history as text.
-    pub fn with_settings(&self, entry: &ScriptEntry) -> AppliedSettings {
+    ///
+    /// The defaults scoped to the session and protocol profile in `scope` apply over the
+    /// script's own ([`ScriptEntry::layers`]): the session's win over the profile's, which win
+    /// over the script's. A scoped default the declaration refuses is stale as well, and the
+    /// next one down applies.
+    pub fn with_settings(&self, entry: &ScriptEntry, scope: &RunScope) -> AppliedSettings {
         let mut applied = self.clone();
         let mut stale = Vec::new();
         if let Some(ask) = entry.ask {
@@ -357,11 +365,18 @@ impl Parameters {
         if let Some(result_window) = entry.result_window {
             applied.result_window = result_window.into();
         }
-        for chosen in entry.parameters.iter().filter(|chosen| !chosen.is_empty()) {
+        let chosen = entry.layers(scope).flat_map(|(target, layer)| {
+            layer
+                .iter()
+                .filter(|chosen| !chosen.is_empty())
+                .map(move |chosen| (target, chosen))
+        });
+        for (target, chosen) in chosen {
             let stale_because = |part: StalePart, reason: String| StaleOverride {
                 name: chosen.name.clone(),
                 reason,
                 part,
+                target,
             };
             let Some(field) = applied
                 .fields
@@ -389,7 +404,13 @@ impl Parameters {
                 }
             }
             if let Some(name) = &chosen.secret {
-                if secret {
+                // The settings file refuses a scoped binding; one built in memory is not used.
+                if target.is_some() {
+                    stale.push(stale_because(
+                        StalePart::Binding,
+                        "a secret binding is set for the whole script".to_owned(),
+                    ));
+                } else if secret {
                     applied.bound.insert(chosen.name.clone(), name.clone());
                 } else {
                     stale.push(stale_because(
@@ -1281,7 +1302,10 @@ type = "secret"
         #[test]
         fn a_user_default_replaces_the_declared_one_below_arguments_and_answers() {
             let declared = params(DECLARED);
-            let applied = declared.with_settings(&entry("count", DefaultValue::Integer(7)));
+            let applied = declared.with_settings(
+                &entry("count", DefaultValue::Integer(7)),
+                &RunScope::default(),
+            );
             assert!(applied.stale.is_empty());
             let effective = applied.parameters;
 
@@ -1327,7 +1351,8 @@ type = "secret"
                 ("token", text("hunter2")),
             ];
             for (name, value) in refused {
-                let applied = declared.with_settings(&entry(name, value.clone()));
+                let applied =
+                    declared.with_settings(&entry(name, value.clone()), &RunScope::default());
                 assert_eq!(stale_names(&applied), [name], "{name} {value:?}");
                 assert_eq!(applied.parameters, declared, "{name} {value:?}");
             }
@@ -1339,13 +1364,17 @@ type = "secret"
                 "[[parameter]]\nname = \"ratio\"\ntype = \"number\"\n\
                  [[parameter]]\nname = \"n\"\ntype = \"integer\"\n",
             );
-            let applied = declared.with_settings(&entry("ratio", DefaultValue::Integer(2)));
+            let applied = declared.with_settings(
+                &entry("ratio", DefaultValue::Integer(2)),
+                &RunScope::default(),
+            );
             assert!(applied.stale.is_empty());
             assert_eq!(
                 applied.parameters.field("ratio").unwrap().default,
                 Some(FormValue::Number(2.0))
             );
-            let applied = declared.with_settings(&entry("n", DefaultValue::Float(2.5)));
+            let applied =
+                declared.with_settings(&entry("n", DefaultValue::Float(2.5)), &RunScope::default());
             assert_eq!(stale_names(&applied), ["n"]);
         }
 
@@ -1357,13 +1386,14 @@ type = "secret"
             let none = BTreeMap::new();
             assert!(declared.needs_form(&none));
 
-            let applied = declared.with_settings(&entry("folder", text("/srv")));
+            let applied =
+                declared.with_settings(&entry("folder", text("/srv")), &RunScope::default());
             assert!(!applied.parameters.needs_form(&none));
             let resolved = applied.parameters.resolve(&none, None).unwrap();
             assert!(resolved.missing.is_empty());
             assert_eq!(resolved.args["folder"], "/srv");
 
-            let stale = declared.with_settings(&entry("folder", text("")));
+            let stale = declared.with_settings(&entry("folder", text("")), &RunScope::default());
             assert_eq!(stale_names(&stale), ["folder"]);
             assert!(stale.parameters.needs_form(&none));
         }
@@ -1374,11 +1404,14 @@ type = "secret"
             assert_eq!(declared.ask(), AskMode::Missing);
             assert_eq!(declared.result_window(), ResultWindow::Never);
 
-            let applied = declared.with_settings(&ScriptEntry {
-                ask: Some(AskSetting::Always),
-                result_window: Some(ScriptResultWindow::Auto),
-                ..ScriptEntry::default()
-            });
+            let applied = declared.with_settings(
+                &ScriptEntry {
+                    ask: Some(AskSetting::Always),
+                    result_window: Some(ScriptResultWindow::Auto),
+                    ..ScriptEntry::default()
+                },
+                &RunScope::default(),
+            );
             assert_eq!(applied.parameters.ask(), AskMode::Always);
             assert_eq!(applied.parameters.result_window(), ResultWindow::Auto);
             assert!(applied.parameters.needs_form(&BTreeMap::new()));
@@ -1388,10 +1421,13 @@ type = "secret"
         fn a_required_parameter_without_a_value_still_fails_under_ask_never() {
             let declared =
                 params("[[parameter]]\nname = \"folder\"\ntype = \"string\"\nrequired = true\n");
-            let applied = declared.with_settings(&ScriptEntry {
-                ask: Some(AskSetting::Never),
-                ..ScriptEntry::default()
-            });
+            let applied = declared.with_settings(
+                &ScriptEntry {
+                    ask: Some(AskSetting::Never),
+                    ..ScriptEntry::default()
+                },
+                &RunScope::default(),
+            );
             assert!(matches!(
                 applied.parameters.resolve(&BTreeMap::new(), None),
                 Err(ParamError::Missing { .. })
@@ -1401,7 +1437,7 @@ type = "secret"
         #[test]
         fn an_empty_entry_changes_nothing() {
             let declared = params(DECLARED);
-            let applied = declared.with_settings(&ScriptEntry::default());
+            let applied = declared.with_settings(&ScriptEntry::default(), &RunScope::default());
             assert_eq!(applied.parameters, declared);
             assert!(applied.stale.is_empty());
         }
@@ -1432,21 +1468,24 @@ type = "secret"
         fn a_binding_on_a_parameter_that_is_not_a_secret_is_stale_and_ignored() {
             let declared = params(DECLARED);
             for name in ["folder", "count", "ghost"] {
-                let applied = declared.with_settings(&bound(name, "netbox"));
+                let applied = declared.with_settings(&bound(name, "netbox"), &RunScope::default());
                 assert_eq!(stale_names(&applied), [name]);
                 assert_eq!(applied.parameters, declared, "{name}");
                 assert!(applied.parameters.binding(name).is_none());
             }
-            let applied = declared.with_settings(&bound("folder", "netbox"));
+            let applied = declared.with_settings(&bound("folder", "netbox"), &RunScope::default());
             assert!(
                 applied.stale[0].reason.contains("only a secret parameter"),
                 "{:?}",
                 applied.stale
             );
             assert_eq!(applied.stale[0].part, StalePart::Binding);
-            let gone = declared.with_settings(&bound("ghost", "netbox"));
+            let gone = declared.with_settings(&bound("ghost", "netbox"), &RunScope::default());
             assert_eq!(gone.stale[0].part, StalePart::Parameter);
-            let refused = declared.with_settings(&entry("count", DefaultValue::Integer(10)));
+            let refused = declared.with_settings(
+                &entry("count", DefaultValue::Integer(10)),
+                &RunScope::default(),
+            );
             assert_eq!(refused.stale[0].part, StalePart::Default);
         }
 
@@ -1455,7 +1494,8 @@ type = "secret"
             let none = BTreeMap::new();
             for ask in ["missing", "never"] {
                 let declared = params(&format!("ask = \"{ask}\"\n{REQUIRED_TOKEN}"));
-                let applied = declared.with_settings(&bound("token", "netbox"));
+                let applied =
+                    declared.with_settings(&bound("token", "netbox"), &RunScope::default());
                 assert!(applied.stale.is_empty());
                 let effective = applied.parameters;
 
@@ -1477,7 +1517,8 @@ type = "secret"
 
         #[test]
         fn an_answer_for_a_bound_secret_wins_for_that_run() {
-            let applied = params(REQUIRED_TOKEN).with_settings(&bound("token", "netbox"));
+            let applied = params(REQUIRED_TOKEN)
+                .with_settings(&bound("token", "netbox"), &RunScope::default());
             let answered = BTreeMap::from([("token".to_owned(), FormValue::Text(HANDLE.into()))]);
 
             let resolved = applied
@@ -1486,6 +1527,187 @@ type = "secret"
                 .expect("answered");
 
             assert_eq!(resolved.args, map(&[("token", HANDLE)]));
+        }
+
+        mod scoped {
+            use transitus_core::model::{ProtocolProfileId, SessionId};
+
+            use super::*;
+
+            struct Scoped {
+                session: SessionId,
+                profile: ProtocolProfileId,
+            }
+
+            impl Scoped {
+                fn new() -> Self {
+                    Self {
+                        session: SessionId::random(),
+                        profile: ProtocolProfileId::random(),
+                    }
+                }
+
+                fn both(&self) -> RunScope {
+                    RunScope {
+                        session: Some(self.session),
+                        profile: Some(self.profile),
+                    }
+                }
+
+                fn on_session(&self) -> ScopeTarget {
+                    ScopeTarget::Session(self.session)
+                }
+
+                fn on_profile(&self) -> ScopeTarget {
+                    ScopeTarget::Profile(self.profile)
+                }
+
+                /// `count`: the user's 4, the profile's 5 and the session's 6; `mode`: the
+                /// user's `fast` and nothing scoped; `folder`: the profile's `/p` only.
+                fn entry(&self) -> ScriptEntry {
+                    let mut entry = entry("count", DefaultValue::Integer(4));
+                    entry.parameter_mut("mode").default = Some(text("fast"));
+                    let profile = entry.scope_mut(self.on_profile());
+                    profile.parameters = vec![
+                        with_default("count", DefaultValue::Integer(5)),
+                        with_default("folder", text("/p")),
+                    ];
+                    entry.scope_mut(self.on_session()).parameters =
+                        vec![with_default("count", DefaultValue::Integer(6))];
+                    entry
+                }
+
+                fn args(&self, entry: &ScriptEntry, scope: RunScope) -> BTreeMap<String, String> {
+                    let applied = params(DECLARED).with_settings(entry, &scope);
+                    assert!(applied.stale.is_empty(), "{:?}", applied.stale);
+                    applied
+                        .parameters
+                        .resolve(&BTreeMap::new(), None)
+                        .expect("resolve")
+                        .args
+                }
+            }
+
+            fn with_default(name: &str, value: DefaultValue) -> ParamOverride {
+                ParamOverride {
+                    name: name.into(),
+                    default: Some(value),
+                    secret: None,
+                }
+            }
+
+            #[test]
+            fn the_session_beats_the_profile_beats_the_user_beats_the_declared_default() {
+                let scoped = Scoped::new();
+                let entry = scoped.entry();
+
+                let args = scoped.args(&entry, scoped.both());
+                assert_eq!(args["count"], "6", "the session's default");
+                assert_eq!(args["mode"], "fast", "nothing scoped: the user's default");
+                assert_eq!(args["folder"], "/p", "only the profile sets it");
+
+                let profile_only = RunScope {
+                    session: None,
+                    profile: Some(scoped.profile),
+                };
+                assert_eq!(scoped.args(&entry, profile_only)["count"], "5");
+                let elsewhere = RunScope {
+                    session: Some(SessionId::random()),
+                    profile: None,
+                };
+                assert_eq!(scoped.args(&entry, elsewhere)["count"], "4");
+                assert_eq!(scoped.args(&entry, RunScope::default())["count"], "4");
+                assert_eq!(
+                    scoped.args(&ScriptEntry::default(), scoped.both())["count"],
+                    "3",
+                    "the declared default"
+                );
+            }
+
+            #[test]
+            fn arguments_and_answers_beat_a_session_default() {
+                let scoped = Scoped::new();
+                let applied = params(DECLARED).with_settings(&scoped.entry(), &scoped.both());
+                let effective = applied.parameters;
+
+                let provided = map(&[("folder", "/x"), ("count", "8")]);
+                let resolved = effective.resolve(&provided, None).expect("provided");
+                assert_eq!(resolved.args["count"], "8");
+
+                let answers = BTreeMap::from([
+                    ("folder".to_owned(), FormValue::Text("/x".into())),
+                    ("count".to_owned(), FormValue::Integer(2)),
+                ]);
+                let resolved = effective
+                    .resolve(&BTreeMap::new(), Some(&answers))
+                    .expect("answers");
+                assert_eq!(resolved.args["count"], "2");
+            }
+
+            #[test]
+            fn a_scoped_default_the_declaration_refuses_is_stale_and_the_next_one_applies() {
+                let scoped = Scoped::new();
+                let mut entry = scoped.entry();
+                entry.scope_mut(scoped.on_session()).parameters =
+                    vec![with_default("count", DefaultValue::Integer(10))];
+
+                let applied = params(DECLARED).with_settings(&entry, &scoped.both());
+                let unscoped = params(DECLARED).with_settings(
+                    &super::entry("count", DefaultValue::Integer(10)),
+                    &RunScope::default(),
+                );
+                assert_eq!(
+                    applied.stale,
+                    [StaleOverride {
+                        target: Some(scoped.on_session()),
+                        ..unscoped.stale[0].clone()
+                    }],
+                    "the same report, naming the session"
+                );
+                assert_eq!(unscoped.stale[0].target, None);
+                assert_eq!(
+                    applied.parameters.field("count").unwrap().default,
+                    Some(FormValue::Integer(5)),
+                    "the profile's default applies"
+                );
+            }
+
+            #[test]
+            fn a_secret_parameter_takes_no_scoped_default_or_binding() {
+                let scoped = Scoped::new();
+                let mut entry = bound("token", "netbox");
+                entry.scope_mut(scoped.on_profile()).parameters = vec![
+                    with_default("token", text("hunter2")),
+                    ParamOverride {
+                        name: "token".into(),
+                        default: None,
+                        secret: Some(ScriptSecretName::parse("other").unwrap()),
+                    },
+                ];
+
+                let applied = params(DECLARED).with_settings(&entry, &scoped.both());
+                let parts: Vec<_> = applied
+                    .stale
+                    .iter()
+                    .map(|stale| (stale.part, stale.target))
+                    .collect();
+                assert_eq!(
+                    parts,
+                    [
+                        (StalePart::Default, Some(scoped.on_profile())),
+                        (StalePart::Binding, Some(scoped.on_profile())),
+                    ]
+                );
+                assert_eq!(
+                    applied
+                        .parameters
+                        .binding("token")
+                        .map(ScriptSecretName::as_str),
+                    Some("netbox"),
+                    "the script's own binding stays"
+                );
+                assert_eq!(applied.parameters.field("token").unwrap().default, None);
+            }
         }
     }
 }

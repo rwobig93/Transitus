@@ -565,6 +565,7 @@ mod tests {
             name: name.to_owned(),
             reason: "no longer fits".to_owned(),
             part,
+            target: None,
         };
 
         draft.remove_stale(&[
@@ -707,6 +708,7 @@ mod tests {
             name: "count".into(),
             reason: "too big".into(),
             part: StalePart::Default,
+            target: None,
         }]);
         assert_eq!(saved_default(&draft, "count"), None);
     }

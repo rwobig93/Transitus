@@ -32,7 +32,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use tokio::sync::oneshot;
-use transitus_core::model::{ScriptEntry, ScriptIdentity};
+use transitus_core::model::{RunScope, ScriptEntry, ScriptIdentity};
 use transitus_script::api::{
     ApiError, CallOrigin, FormAnswer, FormField, FormFieldType, FormRequest, Host, RunKey, TabId,
     UiAnswer, UiPrompt,
@@ -217,7 +217,7 @@ impl Declared {
     /// every run path decides and resolves through the result.
     #[must_use]
     pub fn with_settings(self, entry: &ScriptEntry) -> Self {
-        let applied = self.parameters.with_settings(entry);
+        let applied = self.parameters.with_settings(entry, &RunScope::default());
         Self {
             parameters: applied.parameters,
             stale: applied.stale,

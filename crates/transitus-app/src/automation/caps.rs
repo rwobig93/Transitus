@@ -1,7 +1,7 @@
 //! What a library script's manifest asks for, shown beside its Run button before it runs; for a
 //! script without a manifest, what the grants file grants it.
 
-use transitus_core::model::{ScriptEntry, ScriptIdentity, ScriptTriggers};
+use transitus_core::model::{RunScope, ScriptEntry, ScriptIdentity, ScriptTriggers};
 use transitus_script::api::{ApiError, EngineId, FormField, FormFieldType, FormValue};
 use transitus_script::host::{
     AskMode, Capabilities, GrantLookup, LibraryScript, LoadedGrants, Manifest, Parameters,
@@ -198,7 +198,7 @@ impl ScriptCaps {
         let declared = Parameters::parse(script.source(), comment).map_err(|err| err.message);
         match (parsed, declared) {
             (Ok(caps), Ok(declared)) => {
-                let applied = declared.with_settings(entry);
+                let applied = declared.with_settings(entry, &RunScope::default());
                 let effective = applied.parameters;
                 Self {
                     parameters: declared

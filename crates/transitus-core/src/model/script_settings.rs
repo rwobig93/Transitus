@@ -15,6 +15,13 @@
 //! name = "folder"
 //! default = "/srv"
 //! secret = "netbox-token"
+//!
+//! [[script.scope]]
+//! session = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
+//!
+//! [[script.scope.parameter]]
+//! name = "folder"
+//! default = "/srv/web"
 //! ```
 //!
 //! The types are neutral (no script host types), so the script host converts them. A secret's
@@ -22,9 +29,11 @@
 //!
 //! Anything wrong with the file (TOML errors, an unknown key, a bad identity or secret name, a
 //! script listed twice, a limit exceeded) makes the whole file ignored; [`ScriptSettings::update`]
-//! refuses to rewrite such a file, so nothing the user typed is lost.
+//! refuses to rewrite such a file, so nothing the user typed is lost. A build from before a key
+//! existed sees it as unknown, so it ignores a file that uses the key.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -34,6 +43,7 @@ use serde::{Deserialize, Serialize};
 
 use super::script_secret::{ScriptIdentity, ScriptSecretName};
 use super::script_triggers::ScriptTriggers;
+use super::{ProtocolProfileId, SessionId};
 use crate::storage::{AtomicWriteError, AtomicWriter, FileLock, LockError, ensure_private_dir};
 
 /// When a run asks for parameter values; the script's own `ask` key, overridden.
@@ -98,6 +108,119 @@ impl ParamOverride {
     }
 }
 
+/// What scoped parameter defaults apply to: one saved session or one protocol profile.
+///
+/// Ids are those of the store and travel in a native export as they are, like the session ids
+/// of a trigger. An id that matches no session or profile here applies to nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeTarget {
+    Session(SessionId),
+    Profile(ProtocolProfileId),
+}
+
+impl fmt::Display for ScopeTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Session(id) => write!(f, "session {}", id.0),
+            Self::Profile(id) => write!(f, "protocol profile {}", id.0),
+        }
+    }
+}
+
+/// Parameter defaults for the runs on one session or protocol profile, written as a
+/// `[[script.scope]]` table with `session` or `profile` and its own `[[script.scope.parameter]]`
+/// tables. A scoped parameter takes only a default: secret bindings are set per script.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "SavedScope", into = "SavedScope")]
+pub struct ScriptScope {
+    pub target: ScopeTarget,
+    pub parameters: Vec<ParamOverride>,
+}
+
+impl ScriptScope {
+    pub fn new(target: ScopeTarget) -> Self {
+        Self {
+            target,
+            parameters: Vec::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.parameters.iter().all(ParamOverride::is_empty)
+    }
+}
+
+/// A [`ScriptScope`] as the file holds it.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedScope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<ProtocolProfileId>,
+    #[serde(default, rename = "parameter", skip_serializing_if = "Vec::is_empty")]
+    parameters: Vec<ParamOverride>,
+}
+
+impl TryFrom<SavedScope> for ScriptScope {
+    type Error = String;
+
+    fn try_from(saved: SavedScope) -> Result<Self, String> {
+        let target = match (saved.session, saved.profile) {
+            (Some(id), None) => ScopeTarget::Session(id),
+            (None, Some(id)) => ScopeTarget::Profile(id),
+            _ => return Err("a scope names either a `session` or a `profile`".to_owned()),
+        };
+        Ok(Self {
+            target,
+            parameters: saved.parameters,
+        })
+    }
+}
+
+impl From<ScriptScope> for SavedScope {
+    fn from(scope: ScriptScope) -> Self {
+        let (session, profile) = match scope.target {
+            ScopeTarget::Session(id) => (Some(id), None),
+            ScopeTarget::Profile(id) => (None, Some(id)),
+        };
+        Self {
+            session,
+            profile,
+            parameters: scope.parameters,
+        }
+    }
+}
+
+/// The saved session a run targets and that session's protocol profile: they pick the scoped
+/// defaults that apply. Empty for a run without a target session. Profiles applied by tags never
+/// count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunScope {
+    pub session: Option<SessionId>,
+    pub profile: Option<ProtocolProfileId>,
+}
+
+impl RunScope {
+    /// The targets whose defaults apply, lowest rank first.
+    fn targets(&self) -> impl Iterator<Item = ScopeTarget> {
+        self.profile
+            .map(ScopeTarget::Profile)
+            .into_iter()
+            .chain(self.session.map(ScopeTarget::Session))
+    }
+}
+
+/// The default a parameter takes under a [`RunScope`], before the script's declaration checks
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EffectiveDefault<'a> {
+    pub value: &'a DefaultValue,
+    /// The scope the value is set for; none for the script's own default.
+    pub from: Option<ScopeTarget>,
+}
+
 /// Everything the user chose for one script. A field added later is optional, so older files
 /// keep loading.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -116,6 +239,9 @@ pub struct ScriptEntry {
         skip_serializing_if = "ScriptTriggers::is_empty"
     )]
     pub triggers: ScriptTriggers,
+    /// Defaults for the runs on one session or protocol profile, at most one per target.
+    #[serde(default, rename = "scope", skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<ScriptScope>,
 }
 
 impl ScriptEntry {
@@ -125,6 +251,58 @@ impl ScriptEntry {
             && self.result_window.is_none()
             && self.parameters.iter().all(ParamOverride::is_empty)
             && self.triggers.is_empty()
+            && self.scopes.iter().all(ScriptScope::is_empty)
+    }
+
+    pub fn scope(&self, target: ScopeTarget) -> Option<&ScriptScope> {
+        self.scopes.iter().find(|scope| scope.target == target)
+    }
+
+    /// The scoped defaults for `target`, added empty when there are none yet.
+    pub fn scope_mut(&mut self, target: ScopeTarget) -> &mut ScriptScope {
+        let index = match self.scopes.iter().position(|scope| scope.target == target) {
+            Some(index) => index,
+            None => {
+                self.scopes.push(ScriptScope::new(target));
+                self.scopes.len() - 1
+            }
+        };
+        &mut self.scopes[index]
+    }
+
+    /// Keeps the scopes whose target `keep` accepts. Scopes of deleted sessions and profiles
+    /// apply to nothing; a caller that knows which still exist drops them with this before it
+    /// saves the script's choices.
+    pub fn retain_scopes(&mut self, mut keep: impl FnMut(ScopeTarget) -> bool) {
+        self.scopes.retain(|scope| keep(scope.target));
+    }
+
+    /// The parameter choices that apply under `scope`, lowest rank first: the script's own, then
+    /// the protocol profile's, then the session's, each with the scope it is set for.
+    pub fn layers(
+        &self,
+        scope: &RunScope,
+    ) -> impl Iterator<Item = (Option<ScopeTarget>, &[ParamOverride])> {
+        let scoped = scope.targets().filter_map(|target| {
+            let scope = self.scope(target)?;
+            Some((Some(target), scope.parameters.as_slice()))
+        });
+        std::iter::once((None, self.parameters.as_slice())).chain(scoped)
+    }
+
+    /// The default each parameter takes under `scope`, by name: the session's wins over the
+    /// protocol profile's, which wins over the script's own. Secret bindings are not defaults
+    /// and are left out. The script's declaration still has to accept the value.
+    pub fn overrides_for(&self, scope: &RunScope) -> BTreeMap<&str, EffectiveDefault<'_>> {
+        let mut effective = BTreeMap::new();
+        for (from, layer) in self.layers(scope) {
+            for param in layer {
+                if let Some(value) = &param.default {
+                    effective.insert(param.name.as_str(), EffectiveDefault { value, from });
+                }
+            }
+        }
+        effective
     }
 
     pub fn parameter(&self, name: &str) -> Option<&ParamOverride> {
@@ -146,24 +324,58 @@ impl ScriptEntry {
         &mut self.parameters[index]
     }
 
-    /// Drops parameter choices that choose nothing.
+    /// Drops parameter choices and scopes that choose nothing.
     fn compact(&mut self) {
         self.parameters.retain(|param| !param.is_empty());
+        for scope in &mut self.scopes {
+            scope.parameters.retain(|param| !param.is_empty());
+        }
+        self.scopes.retain(|scope| !scope.parameters.is_empty());
     }
 
-    /// Checks the limits a saved entry keeps: parameter count, names and default values.
+    /// Checks the limits a saved entry keeps: parameter count, names and default values, the
+    /// same per scope, one scope per target, and no secret binding in a scope.
     pub fn check(&self) -> Result<(), String> {
-        if self.parameters.len() > ScriptSettings::MAX_PARAMS_PER_SCRIPT {
+        Self::check_parameters(&self.parameters)?;
+        if self.scopes.len() > ScriptSettings::MAX_SCOPES_PER_SCRIPT {
+            return Err(format!(
+                "it has more than {} scopes",
+                ScriptSettings::MAX_SCOPES_PER_SCRIPT
+            ));
+        }
+        for (index, scope) in self.scopes.iter().enumerate() {
+            let target = scope.target;
+            if self.scopes[..index]
+                .iter()
+                .any(|seen| seen.target == target)
+            {
+                return Err(format!("the {target} has more than one scope"));
+            }
+            Self::check_parameters(&scope.parameters)
+                .map_err(|problem| format!("the scope of the {target}: {problem}"))?;
+            if let Some(param) = scope.parameters.iter().find(|param| param.secret.is_some()) {
+                return Err(format!(
+                    "the scope of the {target} binds `{}` to a secret; a secret binding is set \
+                     for the whole script, not per session or profile",
+                    param.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_parameters(parameters: &[ParamOverride]) -> Result<(), String> {
+        if parameters.len() > ScriptSettings::MAX_PARAMS_PER_SCRIPT {
             return Err(format!(
                 "it has more than {} parameters",
                 ScriptSettings::MAX_PARAMS_PER_SCRIPT
             ));
         }
-        for (index, param) in self.parameters.iter().enumerate() {
+        for (index, param) in parameters.iter().enumerate() {
             if !Self::name_ok(&param.name) {
                 return Err("a parameter name is not [A-Za-z_][A-Za-z0-9_-]{0,63}".to_owned());
             }
-            if self.parameters[..index]
+            if parameters[..index]
                 .iter()
                 .any(|seen| seen.name == param.name)
             {
@@ -231,6 +443,8 @@ impl ScriptSettings {
     pub const MAX_SCRIPTS: usize = 1024;
     /// The most parameters one script may hold (a form's field limit).
     pub const MAX_PARAMS_PER_SCRIPT: usize = 32;
+    /// The most scopes one script may hold.
+    pub const MAX_SCOPES_PER_SCRIPT: usize = 1024;
     /// The largest file read or written.
     pub const MAX_FILE_BYTES: u64 = 256 * 1024;
     /// The longest default, as one argument.
@@ -558,7 +772,51 @@ mod tests {
                 TriggerSpec::new(TriggerKind::FirstUnlockOfDay),
                 TriggerSpec::new(TriggerKind::OnVaultLock),
             ]),
+            scopes: Vec::new(),
         }
+    }
+
+    const SESSION: &str = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+    const PROFILE: &str = "6f9619ff-8b86-d011-b42d-00c04fc964ff";
+
+    fn session(text: &str) -> SessionId {
+        SessionId(uuid::Uuid::parse_str(text).expect("uuid"))
+    }
+
+    fn profile(text: &str) -> ProtocolProfileId {
+        ProtocolProfileId(uuid::Uuid::parse_str(text).expect("uuid"))
+    }
+
+    fn text(value: &str) -> DefaultValue {
+        DefaultValue::Text(value.into())
+    }
+
+    /// The script's own default for `folder` and `mode`, a profile default for `folder` and
+    /// `mode` and a session default for `folder` only.
+    fn scoped_entry() -> ScriptEntry {
+        let mut entry = ScriptEntry {
+            parameters: vec![
+                with_default("folder", text("/srv")),
+                with_default("mode", text("safe")),
+                with_default("depth", DefaultValue::Integer(2)),
+                ParamOverride {
+                    name: "token".into(),
+                    default: None,
+                    secret: Some(secret("netbox-token")),
+                },
+            ],
+            ..ScriptEntry::default()
+        };
+        entry
+            .scope_mut(ScopeTarget::Profile(profile(PROFILE)))
+            .parameters = vec![
+            with_default("folder", text("/srv/profile")),
+            with_default("mode", text("fast")),
+        ];
+        entry
+            .scope_mut(ScopeTarget::Session(session(SESSION)))
+            .parameters = vec![with_default("folder", text("/srv/session"))];
+        entry
     }
 
     fn set(entry: ScriptEntry) -> impl FnOnce(&mut ScriptEntry) {
@@ -916,5 +1174,264 @@ mod tests {
         let loaded = lab.settings().load();
         let listed: Vec<_> = loaded.all_triggered().map(|(i, _)| i.to_string()).collect();
         assert_eq!(listed, ["builtin:on.lua"]);
+    }
+
+    #[test]
+    fn a_file_written_before_scopes_loads_unchanged_and_saves_no_scope() {
+        let lab = Lab::new();
+        let old = "version = 1\n\n[[script]]\nid = \"a.lua\"\nask = \"always\"\n\n\
+                   [[script.parameter]]\nname = \"folder\"\ndefault = \"/srv\"\n\n\
+                   [[script.trigger]]\nkind = \"app_start\"\n";
+        lab.write(old);
+        let loaded = lab.settings().load();
+        assert_eq!(loaded.problem(), None);
+        let entry = loaded.for_script(&id("a.lua"));
+        assert!(entry.scopes.is_empty());
+        assert_eq!(
+            entry.parameter("folder").and_then(|p| p.default.clone()),
+            Some(text("/srv"))
+        );
+
+        lab.settings()
+            .update(&id("a.lua"), |entry| entry.ask = Some(AskSetting::Never))
+            .expect("save");
+        assert!(!lab.text().contains("scope"), "{}", lab.text());
+        assert_eq!(
+            lab.text(),
+            old.replace("\"always\"", "\"never\""),
+            "a file without scopes is written as before"
+        );
+    }
+
+    #[test]
+    fn scoped_defaults_round_trip() {
+        let lab = Lab::new();
+        let script = id("network/backup.lua");
+        lab.settings()
+            .update(&script, set(scoped_entry()))
+            .expect("save");
+        let saved = lab.text();
+        assert!(saved.contains("[[script.scope]]"), "{saved}");
+        assert!(
+            saved.contains(&format!("session = \"{SESSION}\"")),
+            "{saved}"
+        );
+        assert!(
+            saved.contains(&format!("profile = \"{PROFILE}\"")),
+            "{saved}"
+        );
+        assert!(saved.contains("[[script.scope.parameter]]"), "{saved}");
+
+        let loaded = lab.settings().load();
+        assert_eq!(loaded.problem(), None);
+        assert_eq!(loaded.for_script(&script), scoped_entry());
+
+        lab.write(&format!(
+            "version = 1\n[[script]]\nid = \"a.lua\"\n\
+             [[script.scope]]\nprofile = \"{PROFILE}\"\n\
+             [[script.scope.parameter]]\nname = \"depth\"\ndefault = 3\n"
+        ));
+        let entry = lab.settings().load().for_script(&id("a.lua"));
+        assert_eq!(
+            entry.scope(ScopeTarget::Profile(profile(PROFILE))),
+            Some(&ScriptScope {
+                target: ScopeTarget::Profile(profile(PROFILE)),
+                parameters: vec![with_default("depth", DefaultValue::Integer(3))],
+            })
+        );
+        assert!(!entry.is_empty());
+    }
+
+    #[test]
+    fn a_bad_scope_makes_the_file_ignored() {
+        let scope = |body: &str| {
+            format!(
+                "version = 1\n[[script]]\nid = \"a.lua\"\nask = \"never\"\n[[script.scope]]\n{body}"
+            )
+        };
+        let parameter = "[[script.scope.parameter]]\nname = \"x\"\n";
+        let broken = [
+            (
+                "scoped secret",
+                scope(&format!(
+                    "session = \"{SESSION}\"\n{parameter}secret = \"netbox-token\"\n"
+                )),
+                "secret binding",
+            ),
+            (
+                "both targets",
+                scope(&format!(
+                    "session = \"{SESSION}\"\nprofile = \"{PROFILE}\"\n"
+                )),
+                "either",
+            ),
+            ("no target", scope(parameter), "either"),
+            (
+                "same target twice",
+                scope(&format!(
+                    "session = \"{SESSION}\"\n[[script.scope]]\nsession = \"{SESSION}\"\n"
+                )),
+                "more than one scope",
+            ),
+            (
+                "unknown scope key",
+                scope(&format!("session = \"{SESSION}\"\nfolder = 1\n")),
+                "unknown field",
+            ),
+            ("bad id", scope("session = \"not-a-uuid\"\n"), ""),
+            (
+                "duplicate scoped parameter",
+                scope(&format!(
+                    "session = \"{SESSION}\"\n{parameter}default = 1\n{parameter}default = 2\n"
+                )),
+                "more than once",
+            ),
+            (
+                "scoped default too long",
+                scope(&format!(
+                    "profile = \"{PROFILE}\"\n{parameter}default = \"{}\"\n",
+                    "y".repeat(ScriptSettings::MAX_ANSWER_BYTES + 1)
+                )),
+                "4096",
+            ),
+        ];
+        for (what, file, says) in broken {
+            let lab = Lab::new();
+            lab.write(&file);
+            let loaded = lab.settings().load();
+            let problem = loaded.problem().unwrap_or_else(|| panic!("{what}"));
+            assert!(problem.contains(says), "{what}: {problem}");
+            assert!(loaded.for_script(&id("a.lua")).is_empty(), "{what}");
+            let refused = lab
+                .settings()
+                .update(&id("b.lua"), |entry| entry.ask = Some(AskSetting::Never));
+            assert!(
+                matches!(refused, Err(ScriptSettingsError::Invalid { .. })),
+                "{what}"
+            );
+            assert_eq!(lab.text(), file, "{what}: the file stays as it was");
+        }
+    }
+
+    #[test]
+    fn a_scoped_secret_is_not_saved() {
+        let lab = Lab::new();
+        let script = id("a.lua");
+        let refused = lab.settings().update(&script, |entry| {
+            entry
+                .scope_mut(ScopeTarget::Session(session(SESSION)))
+                .parameters
+                .push(ParamOverride {
+                    name: "token".into(),
+                    default: None,
+                    secret: Some(secret("netbox-token")),
+                });
+        });
+        assert!(matches!(refused, Err(ScriptSettingsError::Invalid { .. })));
+        assert!(!lab.settings().file().exists());
+    }
+
+    #[test]
+    fn scopes_that_choose_nothing_are_not_written() {
+        let lab = Lab::new();
+        let script = id("a.lua");
+        lab.settings()
+            .update(&script, |entry| {
+                entry.ask = Some(AskSetting::Always);
+                entry.scope_mut(ScopeTarget::Session(session(SESSION)));
+                entry
+                    .scope_mut(ScopeTarget::Profile(profile(PROFILE)))
+                    .parameters
+                    .push(ParamOverride {
+                        name: "x".into(),
+                        ..ParamOverride::default()
+                    });
+            })
+            .expect("save");
+        assert!(!lab.text().contains("scope"), "{}", lab.text());
+        assert!(lab.settings().load().for_script(&script).scopes.is_empty());
+
+        lab.settings()
+            .update(&script, |entry| {
+                entry.ask = None;
+                entry.scope_mut(ScopeTarget::Session(session(SESSION)));
+            })
+            .expect("clear");
+        assert!(
+            !lab.settings().file().exists(),
+            "an entry with only empty scopes is removed"
+        );
+    }
+
+    #[test]
+    fn the_session_default_beats_the_profile_default_which_beats_the_script_default() {
+        let entry = scoped_entry();
+        let (on_session, on_profile) = (
+            ScopeTarget::Session(session(SESSION)),
+            ScopeTarget::Profile(profile(PROFILE)),
+        );
+        let resolved = |scope: RunScope| -> Vec<(String, DefaultValue, Option<ScopeTarget>)> {
+            entry
+                .overrides_for(&scope)
+                .into_iter()
+                .map(|(name, found)| (name.to_owned(), found.value.clone(), found.from))
+                .collect()
+        };
+
+        let both = RunScope {
+            session: Some(session(SESSION)),
+            profile: Some(profile(PROFILE)),
+        };
+        assert_eq!(
+            resolved(both),
+            [
+                ("depth".to_owned(), DefaultValue::Integer(2), None),
+                ("folder".to_owned(), text("/srv/session"), Some(on_session)),
+                ("mode".to_owned(), text("fast"), Some(on_profile)),
+            ],
+            "the session wins, an unset session value falls to the profile, then the script"
+        );
+
+        let profile_only = RunScope {
+            session: None,
+            profile: Some(profile(PROFILE)),
+        };
+        assert_eq!(
+            resolved(profile_only)[1],
+            ("folder".to_owned(), text("/srv/profile"), Some(on_profile))
+        );
+
+        let other = RunScope {
+            session: Some(SessionId::random()),
+            profile: Some(ProtocolProfileId::random()),
+        };
+        let plain = resolved(RunScope::default());
+        assert_eq!(
+            resolved(other),
+            plain,
+            "another session's scopes do not apply"
+        );
+        assert_eq!(
+            plain,
+            [
+                ("depth".to_owned(), DefaultValue::Integer(2), None),
+                ("folder".to_owned(), text("/srv"), None),
+                ("mode".to_owned(), text("safe"), None),
+            ],
+            "a secret binding is no default"
+        );
+
+        let layers: Vec<_> = entry.layers(&both).map(|(from, _)| from).collect();
+        assert_eq!(layers, [None, Some(on_profile), Some(on_session)]);
+    }
+
+    #[test]
+    fn retain_scopes_drops_the_scopes_it_is_told_to() {
+        let mut entry = scoped_entry();
+        let kept = ScopeTarget::Profile(profile(PROFILE));
+        entry.retain_scopes(|target| target == kept);
+        assert_eq!(entry.scopes.len(), 1);
+        assert!(entry.scope(kept).is_some());
+        assert_eq!(entry.parameters, scoped_entry().parameters);
     }
 }

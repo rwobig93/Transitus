@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use transitus_core::model::ScriptEntry;
+use transitus_core::model::{RunScope, ScriptEntry};
 use transitus_script::api::{FormAnswer, FormField, FormValue};
 use transitus_script::host::{BoundSecrets, Parameters, Resolved, Script, StaleOverride};
 
@@ -33,7 +33,7 @@ impl RunParameters {
     ) -> Result<Self, Failure> {
         let declared = Parameters::parse(script.source(), comment)
             .map_err(|err| Failure::usage(err.message))?;
-        let applied = declared.with_settings(settings);
+        let applied = declared.with_settings(settings, &RunScope::default());
         let (declared, stale) = (applied.parameters, applied.stale);
         let resolved = declared
             .resolve(&provided, None)

@@ -1742,6 +1742,7 @@ mod tests {
                 name: "ghost".to_owned(),
                 reason: "the script no longer declares this parameter".to_owned(),
                 part: StalePart::Parameter,
+                target: None,
             }],
             settings_problem: Some("it is not UTF-8 text".to_owned()),
             ..caps()

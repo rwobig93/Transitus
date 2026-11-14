@@ -57,7 +57,7 @@ pub use putty::{
 };
 pub use remmina::{RemminaImporter, RemminaSecret};
 pub use scripts::{
-    PortableParameter, PortableScript, PortableScripts, ScriptCatalog, ScriptChange,
+    PortableParameter, PortableScope, PortableScript, PortableScripts, ScriptCatalog, ScriptChange,
     ScriptConfigAccess, ScriptConfigFolder, ScriptState,
 };
 pub use securecrt::SecureCrtImporter;

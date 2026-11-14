@@ -20,7 +20,7 @@ The rules that CI enforces on every commit, and the one command that runs the sa
    cargo xtask pre-push
    ```
 
-   It runs, in order and stopping at the first failure: formatting, the toolchain pin and dev-only feature checks, commit-lint of `origin/main..HEAD` (`--base <ref>` changes the base), `cargo deny` (needs network for the advisory database) and `cargo check --workspace --all-targets --locked`. It prints each step with its time, and takes about two minutes with a warm `target/`. With `lefthook install` it runs on every `git push`. Full clippy, the tests, the Linux build and packaging run in the merge request pipeline, which is the full gate; `cargo xtask ci` runs the host part of them locally if you want it before pushing
+   It runs, in order and stopping at the first failure: formatting, the toolchain pin and dev-only feature checks, commit-lint of `origin/main..HEAD` (`--base <ref>` changes the base), `cargo deny` (needs network for the advisory database), `cargo check --workspace --all-targets --locked` and the same check of the `fuzz/` workspace. It prints each step with its time, and takes about two minutes with a warm `target/`. With `lefthook install` it runs on every `git push`. Full clippy, the tests, the Linux build and packaging run in the merge request pipeline, which is the full gate; `cargo xtask ci` runs the host part of them locally if you want it before pushing
 5. Commit with a Conventional Commits header, for example `fix(ssh): refuse a changed host key without the fingerprint`. See [Commit message format](../../CONTRIBUTING.md#commit-message-format)
 6. Open a merge request into `main`. Squash on merge is off, so every commit of the branch must follow the same format
 

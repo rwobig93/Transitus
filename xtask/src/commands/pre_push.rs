@@ -2,7 +2,7 @@
 //!
 //! Everything long-running (full clippy, the test suite, Linux, packaging) runs in the merge
 //! request pipeline; this command catches what a push would fail on fastest: formatting, the
-//! repository-file checks of `xtask lint`, commit messages, dependency policy and a type check.
+//! repository-file checks of `xtask lint`, commit messages, dependency policy and type checks of the workspace and the fuzz workspace.
 
 use super::{
     CommitLintCommand, DenyCommand, FmtCheckCommand, StaticChecks, XtaskCommand, run_streaming,
@@ -21,11 +21,12 @@ enum PrePushStep {
     CommitLint,
     Deny,
     Check,
+    FuzzCheck,
 }
 
 impl PrePushStep {
     /// Every step, in the order they run.
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::FmtCheck,
         Self::ToolchainPins,
         Self::DevOnlyFeatures,
@@ -33,10 +34,20 @@ impl PrePushStep {
         Self::CommitLint,
         Self::Deny,
         Self::Check,
+        Self::FuzzCheck,
     ];
 
     /// Arguments of the `cargo` call behind [`PrePushStep::Check`].
     const CHECK_ARGS: [&'static str; 4] = ["check", "--workspace", "--all-targets", "--locked"];
+
+    /// Arguments of the `cargo` call behind [`PrePushStep::FuzzCheck`].
+    const FUZZ_CHECK_ARGS: [&'static str; 5] = [
+        "check",
+        "--manifest-path",
+        "fuzz/Cargo.toml",
+        "--locked",
+        "--all-targets",
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -47,6 +58,7 @@ impl PrePushStep {
             Self::CommitLint => "commit-lint",
             Self::Deny => "deny",
             Self::Check => "cargo check",
+            Self::FuzzCheck => "fuzz check",
         }
     }
 
@@ -66,6 +78,7 @@ impl PrePushStep {
             }
             Self::Deny => DenyCommand { only: None }.run(),
             Self::Check => run_streaming("cargo", &Self::CHECK_ARGS),
+            Self::FuzzCheck => run_streaming("cargo", &Self::FUZZ_CHECK_ARGS),
         }
     }
 }
@@ -212,7 +225,7 @@ impl XtaskCommand for PrePushCommand {
 mod tests {
     use super::*;
     use crate::cli::Command;
-    use crate::commands::dispatch;
+    use crate::commands::{dispatch, workspace_root};
 
     #[test]
     fn dispatch_maps_pre_push_variant_to_pre_push_command() {
@@ -223,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn steps_run_cheapest_first_and_cargo_check_last() {
+    fn steps_run_cheapest_first_and_the_cargo_checks_last() {
         let labels: Vec<_> = PrePushStep::ALL.iter().map(|step| step.label()).collect();
         assert_eq!(
             labels,
@@ -234,7 +247,8 @@ mod tests {
                 "docs-links",
                 "commit-lint",
                 "deny",
-                "cargo check"
+                "cargo check",
+                "fuzz check"
             ]
         );
     }
@@ -244,6 +258,27 @@ mod tests {
         assert_eq!(
             PrePushStep::CHECK_ARGS,
             ["check", "--workspace", "--all-targets", "--locked"]
+        );
+    }
+
+    #[test]
+    fn fuzz_check_matches_the_pipeline_job() {
+        let pipeline = std::fs::read_to_string(workspace_root().join("ci/quality.yml"))
+            .expect("ci/quality.yml is readable");
+        let job = pipeline
+            .split("\nlint:fuzz:")
+            .nth(1)
+            .expect("the pipeline defines lint:fuzz");
+        let script = job
+            .lines()
+            .skip_while(|line| line.trim() != "script:")
+            .nth(1)
+            .expect("lint:fuzz has a script line")
+            .trim()
+            .trim_start_matches("- ");
+        assert_eq!(
+            script,
+            format!("cargo {}", PrePushStep::FUZZ_CHECK_ARGS.join(" "))
         );
     }
 
@@ -303,6 +338,7 @@ mod tests {
                 StepStatus::Passed,
                 StepStatus::Failed,
                 StepStatus::NotRun,
+                StepStatus::NotRun,
                 StepStatus::NotRun
             ]
         );
@@ -323,7 +359,7 @@ mod tests {
             assert!(text.contains(step.label()), "missing {}", step.label());
         }
         assert_eq!(text.matches("FAILED").count(), 1);
-        assert_eq!(text.matches("not run").count(), 1);
+        assert_eq!(text.matches("not run").count(), 2);
         assert!(text.contains("total"));
     }
 }

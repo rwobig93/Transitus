@@ -1739,7 +1739,7 @@ mod tests {
         assert_eq!(spec.route(), None);
         assert_eq!(
             spec.connect_timeout(),
-            Some(Duration::from_secs(10)),
+            Some(Duration::from_secs(5)),
             "one attempt's limit, the sign-in has its own"
         );
         assert_eq!(spec.connect_attempts(), Some(ConnectAttemptsSettings::SSH));
@@ -2759,7 +2759,7 @@ mod tests {
 
         assert_eq!(locked.route(), None);
         assert!(open.route().is_some());
-        assert_eq!(locked.connect_timeout(), Some(Duration::from_secs(15)));
+        assert_eq!(locked.connect_timeout(), Some(Duration::from_secs(5)));
         assert_eq!(open.connect_timeout(), None);
         assert_eq!(
             open.connect_attempts(),

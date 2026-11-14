@@ -20,7 +20,7 @@ Choose **Close SFTP** in the **Open SFTP** tab, or in the header of the SFTP pan
 A session whose type is **SFTP**, **SCP** or **FTP** opens a file-manager tab instead of a terminal: the same two panes and transfer queue fill the whole tab. Create one with **New session** and pick the type, or connect to `host` with **SFTP** or **FTP** in the connect bar. An SFTP or SCP session connects like an SSH session, with the same host key check, password or key prompts, vault credential and jump hosts, and uses one SSH connection per tab. FTP sessions are described in [FTP and FTPS sessions](#ftp-and-ftps-sessions)
 
 1. Double-click the session in the session tree. A tab opens and its top line says `Connecting to user@host:port - attempt 1 of 3` (the attempt part only when the session makes more than one attempt, see [Connecting](sessions.md#connecting))
-2. Once it says `SFTP - user@host:port`, browse and transfer as described in [Browse and transfer](#browse-and-transfer). When every attempt failed it says why, for example `could not connect after 3 attempts (10s each, 34s in total): ...` followed by the error of the last attempt
+2. Once it says `SFTP - user@host:port`, browse and transfer as described in [Browse and transfer](#browse-and-transfer). When every attempt failed it says why, for example `could not connect after 3 attempts (5s each, 19s in total): ...` followed by the error of the last attempt
 3. Close the tab when you are done
 
 | Task | How |

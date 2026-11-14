@@ -388,15 +388,15 @@ impl ConnectAttemptsSettings {
 
     /// The SSH, SFTP and SCP baseline.
     pub const SSH: Self = Self {
-        timeout_secs: 10,
+        timeout_secs: 5,
         attempts: 3,
     };
     pub const TELNET: Self = Self {
-        timeout_secs: 15,
+        timeout_secs: 5,
         attempts: 3,
     };
     pub const FTP: Self = Self {
-        timeout_secs: 15,
+        timeout_secs: 5,
         attempts: 3,
     };
     pub const RDP: Self = Self {
@@ -1420,11 +1420,11 @@ mod tests {
     #[test]
     fn connect_attempts_baselines_differ_by_protocol_and_serial_and_local_shell_have_none() {
         let expected = [
-            (ProfileProtocol::Ssh, 10, 3),
-            (ProfileProtocol::Sftp, 10, 3),
-            (ProfileProtocol::Scp, 10, 3),
-            (ProfileProtocol::Telnet, 15, 3),
-            (ProfileProtocol::Ftp, 15, 3),
+            (ProfileProtocol::Ssh, 5, 3),
+            (ProfileProtocol::Sftp, 5, 3),
+            (ProfileProtocol::Scp, 5, 3),
+            (ProfileProtocol::Telnet, 5, 3),
+            (ProfileProtocol::Ftp, 5, 3),
             (ProfileProtocol::Rdp, 30, 5),
             (ProfileProtocol::Vnc, 30, 5),
         ];
@@ -1455,10 +1455,10 @@ mod tests {
             attempts,
         };
         let ssh = ConnectAttemptsSettings::SSH;
-        assert_eq!(ssh.per_attempt(), Duration::from_secs(10));
+        assert_eq!(ssh.per_attempt(), Duration::from_secs(5));
         assert_eq!(ssh.max_attempts(), 3);
-        // 3 attempts of 10 s and two 2 s pauses.
-        assert_eq!(ssh.total_budget(), Duration::from_secs(34));
+        // 3 attempts of 5 s and two 2 s pauses.
+        assert_eq!(ssh.total_budget(), Duration::from_secs(19));
         assert_eq!(settings(10, 1).total_budget(), Duration::from_secs(10));
 
         assert_eq!(settings(0, 0).per_attempt(), Duration::from_secs(1));

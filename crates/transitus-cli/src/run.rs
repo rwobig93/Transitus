@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use transitus_core::model::{ScriptEntry, ScriptIdentity, ScriptSettings};
+use transitus_core::model::{RunScope, ScriptEntry, ScriptIdentity, ScriptSettings};
 use transitus_core::paths::SCRIPTS_DIR_NAME;
 use transitus_core::settings::{self, EffectiveSettings, ScriptLibrarySetting};
 use transitus_script::api::{
@@ -32,7 +32,7 @@ use crate::output::Output;
 use crate::parameters::RunParameters;
 use crate::remote::{GuiConnection, RemoteApi, RemoteIssuer};
 use crate::sources::HeadlessSources;
-use crate::tab_choice::TabChoice;
+use crate::tab_choice::scope_of;
 use crate::transfer::STORE_BACKUPS;
 use crate::vault_cmd::UnattendedVault;
 
@@ -145,8 +145,14 @@ impl<'a> ScriptRun<'a> {
                 Dispatch::External(_) => PYTHON_COMMENT,
             }
         };
+        let gui = self.find_gui()?;
+        let (tab, scope) = match self.bound_tab(gui.as_ref())? {
+            Some((tab, scope)) => (Some(tab), scope),
+            None => (None, RunScope::default()),
+        };
         let (identity, settings) = self.script_settings(script.path());
-        let parameters = RunParameters::read(&script, comment, self.args.provided(), &settings)?;
+        let parameters =
+            RunParameters::read(&script, comment, self.args.provided(), &settings, &scope)?;
         let bound = parameters.bound();
         for name in parameters.stale() {
             self.output.note(&format!(
@@ -156,11 +162,9 @@ impl<'a> ScriptRun<'a> {
         if !self.args.ask {
             parameters.require_values()?;
         }
-        let gui = self.find_gui()?;
         if self.args.ask {
             self.check_can_ask(gui.is_some())?;
         }
-        let tab = self.bound_tab(gui.as_ref())?;
         let prepared = match gui {
             Some(gui) => self.live(gui),
             None => self.headless(python)?,
@@ -389,8 +393,12 @@ impl<'a> ScriptRun<'a> {
     }
 
     /// The tab `--tab` names among the open tabs of the running Transitus `gui`, looked up once
-    /// now; `None` without `--tab`. Without a running Transitus there is no tab to bind to.
-    fn bound_tab(&self, gui: Option<&Arc<GuiConnection>>) -> Result<Option<TabId>, Failure> {
+    /// now, with the scope of its session; `None` without `--tab`. Without a running Transitus
+    /// there is no tab to bind to.
+    fn bound_tab(
+        &self,
+        gui: Option<&Arc<GuiConnection>>,
+    ) -> Result<Option<(TabId, RunScope)>, Failure> {
         let Some(choice) = &self.args.tab else {
             return Ok(None);
         };
@@ -398,12 +406,10 @@ impl<'a> ScriptRun<'a> {
             .ok_or_else(|| Failure::usage("--tab needs a running Transitus to find the tab in"))?;
         let tabs: Vec<TabInfo> =
             serde_json::from_value(listed(gui, "tabs.list")?).map_err(|err| malformed(&err))?;
-        let sessions: Vec<Session> = match choice {
-            TabChoice::Id(_) => Vec::new(),
-            TabChoice::Session(_) => serde_json::from_value(listed(gui, "sessions.list")?)
-                .map_err(|err| malformed(&err))?,
-        };
-        choice.resolve(&tabs, &sessions).map(Some)
+        let sessions: Vec<Session> =
+            serde_json::from_value(listed(gui, "sessions.list")?).map_err(|err| malformed(&err))?;
+        let tab = choice.resolve(&tabs, &sessions)?;
+        Ok(Some((tab, scope_of(tab, &tabs, &sessions))))
     }
 
     /// The running Transitus to forward to, unless the run is headless.

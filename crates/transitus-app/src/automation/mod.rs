@@ -72,7 +72,9 @@ use iced::Task;
 use tokio::sync::mpsc;
 use transitus_cli::ScriptExport;
 use transitus_core::button_bar::{HookArgs, HookError, HookTab, ScriptHookId, ScriptHooks};
-use transitus_core::model::{FolderId, ScriptIdentity, ScriptSettings, SessionId, TriggerKind};
+use transitus_core::model::{
+    FolderId, ProtocolProfileId, RunScope, ScriptIdentity, ScriptSettings, SessionId, TriggerKind,
+};
 use transitus_core::profiles::PolicyBaseline;
 use transitus_core::settings::{EffectiveSettings, LockedFields, ResultWindowSetting};
 use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host, RunKey};
@@ -109,8 +111,10 @@ use crate::dialogs::home::DialogOwner;
 use crate::panels::Panels;
 use crate::panels::button_bar_panel::{self, ButtonBarPanel};
 use crate::panels::send_sink::SendTabs;
+use crate::panels::session_tree::SessionTree;
 use crate::rdp_session::RdpSessions;
 use crate::session::Sessions;
+use crate::session::spec::SessionKey;
 use crate::session_lock::{STORE_BACKUPS, UnlockHub, VaultSlot};
 use crate::strings::{self, ScriptRunState};
 use crate::widgets::progress_ring;
@@ -624,28 +628,32 @@ impl Automation {
     }
 
     /// Feeds the session triggers the connections and disconnections of the open tabs since the
-    /// last call. `folder_of` gives the folder a saved session is in; it is asked only for a
-    /// session that changed.
+    /// last call. `place_of` gives the folder a saved session is in and its protocol profile; it
+    /// is asked only for a session that changed.
     pub fn watch_sessions(
         &mut self,
         sessions: &mut Sessions,
         rdp: &mut RdpSessions,
         windows: &mut WindowModes,
-        folder_of: impl Fn(SessionId) -> Option<FolderId>,
+        place_of: impl Fn(SessionId) -> (Option<FolderId>, Option<ProtocolProfileId>),
     ) {
         let links = self.live(sessions, rdp, windows).session_links();
-        self.feed_session_links(&links, folder_of);
+        self.feed_session_links(&links, place_of);
     }
 
     fn feed_session_links(
         &mut self,
         links: &[triggers::TabLink],
-        folder_of: impl Fn(SessionId) -> Option<FolderId>,
+        place_of: impl Fn(SessionId) -> (Option<FolderId>, Option<ProtocolProfileId>),
     ) {
         for change in self.session_watch.observe(links) {
-            let reference = |session| triggers::SessionRef {
-                session,
-                folder: folder_of(session),
+            let reference = |session| {
+                let (folder, profile) = place_of(session);
+                triggers::SessionRef {
+                    session,
+                    folder,
+                    profile,
+                }
             };
             self.trigger_event(match change {
                 triggers::SessionChange::Connected(session) => {
@@ -888,7 +896,7 @@ impl Automation {
             return (verdict, Task::none());
         }
         let settled = self
-            .declared(scripts.registry(), &path)
+            .declared(scripts.registry(), &path, &due.scope)
             .and_then(|declared| {
                 let args = declared.decide_unattended(&BTreeMap::new())?;
                 Ok((declared, args))
@@ -1166,6 +1174,18 @@ impl Automation {
         windows: &mut WindowModes,
         panels: &mut Panels<crate::app::Message>,
     ) -> Outcome {
+        // A button pressed with no session tab beside it runs as a press of the panel does:
+        // bound to the tab active now.
+        let launch_tab = match &message {
+            Message::Event(Event::Hook(_, _, _, tab)) => tab
+                .map(|tab| api::TabId(tab.0))
+                .or_else(|| invoking_tab(windows)),
+            Message::Panel(panel::Message::Run(_) | panel::Message::RunAsk(_)) => {
+                invoking_tab(windows)
+            }
+            _ => None,
+        };
+        let launch_scope = tab_scope(windows, panels, launch_tab);
         let panel = panels.host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id());
         match message {
             Message::Event(Event::Host(HostCall::Connect(session, reply))) => {
@@ -1252,19 +1272,16 @@ impl Automation {
                     );
                 }
             }
-            Message::Event(Event::Hook(name, args, ask, tab)) => {
+            Message::Event(Event::Hook(name, args, ask, _)) => {
                 if let Some(panel) = panel {
                     let asking = if ask {
                         Asking::Prefilled
                     } else {
                         Asking::Never
                     };
-                    // A button pressed with no session tab beside it runs as a press of the
-                    // panel does: bound to the tab active now.
-                    let tab = tab
-                        .map(|tab| api::TabId(tab.0))
-                        .or_else(|| invoking_tab(windows));
-                    let launch = Launch::new(name, asking, tab).with_values(args.to_map());
+                    let launch = Launch::new(name, asking, launch_tab)
+                        .with_values(args.to_map())
+                        .with_scope(launch_scope);
                     // A hook queued before the setting turned off is stopped here.
                     let launched = match self.builtin_run_gate().check(&launch.name) {
                         Ok(()) => self.launch(launch, windows, sessions, panel),
@@ -1323,10 +1340,17 @@ impl Automation {
             // The app owns the settings and the tabs: it reloads and reapplies them.
             Message::Event(Event::ImportApplied { .. }) => {}
             Message::Panel(panel::Message::Run(name)) => {
-                return self.pressed(name, Asking::ByScript, windows, sessions, panel);
+                return self.pressed(
+                    name,
+                    Asking::ByScript,
+                    launch_scope,
+                    windows,
+                    sessions,
+                    panel,
+                );
             }
             Message::Panel(panel::Message::RunAsk(name)) => {
-                return self.pressed(name, Asking::Always, windows, sessions, panel);
+                return self.pressed(name, Asking::Always, launch_scope, windows, sessions, panel);
             }
             Message::Parameters(answered) => {
                 let attempted = self.parameters_answered(answered, windows, sessions, panel);
@@ -1410,6 +1434,7 @@ impl Automation {
         &mut self,
         name: String,
         asking: Asking,
+        scope: RunScope,
         windows: &WindowModes,
         sessions: &Sessions,
         panel: Option<&mut ScriptsPanel>,
@@ -1417,7 +1442,9 @@ impl Automation {
         let Some(panel) = panel else {
             return Outcome::of(Task::none());
         };
-        let launch = Launch::new(name, asking, invoking_tab(windows)).in_panel();
+        let launch = Launch::new(name, asking, invoking_tab(windows))
+            .with_scope(scope)
+            .in_panel();
         match self.launch(launch, windows, sessions, panel) {
             Ok(launched) => Outcome::of(launched.task).attempted(launched.attempted),
             // A refusal is an attempt too: the notice stays on the panel.
@@ -1528,7 +1555,12 @@ impl Automation {
     /// The parameters the script file at `path` declares with the user's choices for it
     /// applied, read now: the one place every run decides its values from. A settings file that
     /// cannot be used is logged and the script runs as declared.
-    fn declared(&self, registry: &EngineRegistry, path: &Path) -> Result<Declared, String> {
+    fn declared(
+        &self,
+        registry: &EngineRegistry,
+        path: &Path,
+        scope: &RunScope,
+    ) -> Result<Declared, String> {
         let declared = Declared::read(registry, path)?;
         let Some(choices) = self.user_choices() else {
             return Ok(declared);
@@ -1542,7 +1574,9 @@ impl Automation {
             .as_ref()
             .map(|identity| loaded.entry_for(identity))
             .unwrap_or_default();
-        let declared = declared.with_settings(&entry).with_identity(identity);
+        let declared = declared
+            .with_settings(&entry, scope)
+            .with_identity(identity);
         for stale in declared.stale() {
             tracing::warn!(
                 parameter = %stale.name,
@@ -1757,7 +1791,7 @@ impl Automation {
             .builtin
             .resolve_in(library, &launch.name)
             .map_err(|err| err.message)
-            .and_then(|path| self.declared(scripts.registry(), &path))
+            .and_then(|path| self.declared(scripts.registry(), &path, &launch.scope))
             .map_err(|reason| strings::scripts_not_started(&launch.name, &reason))?;
         match declared.decide(&launch.provided, launch.asking) {
             Decision::Run(args) => match declared.bind(&launch, args.clone(), &binder) {
@@ -1893,7 +1927,7 @@ impl Automation {
             .resolve_in(library, name)
             .map_err(|err| err.message)?;
         let result_window = self
-            .declared(scripts.registry(), &path)
+            .declared(scripts.registry(), &path, &RunScope::default())
             .map(|declared| declared.result_window())
             .unwrap_or_default();
         let identity = Self::identities_of(library, &self.builtin).identify(&path);
@@ -2081,6 +2115,34 @@ fn invoking_tab(windows: &WindowModes) -> Option<api::TabId> {
         .filter_map(|window| windows.workspace(window))
         .find_map(|workspace| workspace.active_tab())
         .map(|tab| api::TabId(tab.id().get()))
+}
+
+/// The scope of a run bound to `tab`: the saved session the tab shows and that session's
+/// protocol profile. Empty without a tab or when the tab shows no saved session.
+fn tab_scope(
+    windows: &WindowModes,
+    panels: &Panels<crate::app::Message>,
+    tab: Option<api::TabId>,
+) -> RunScope {
+    let session = tab.and_then(|tab| {
+        let open = windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .find(|open| open.id().get() == tab.0)?;
+        match open.session()?.parse().ok()? {
+            SessionKey::Saved(id) => Some(id),
+            _ => None,
+        }
+    });
+    let Some(session) = session else {
+        return RunScope::default();
+    };
+    RunScope {
+        session: Some(session),
+        profile: panels
+            .host::<SessionTree>(&SessionTree::panel_id())
+            .and_then(|tree| tree.protocol_profile_of(session)),
+    }
 }
 
 /// How a run ended, as far as the trigger state and the failure notice need it.

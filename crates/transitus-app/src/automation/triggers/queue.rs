@@ -130,6 +130,7 @@ mod trigger_gate_queue {
             needs_vault: false,
             not_before: after,
             ac_power_only: false,
+            scope: Default::default(),
         }
     }
 

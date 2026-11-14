@@ -107,7 +107,7 @@ use iced::widget::{
 use iced::{
     Alignment, Element, Font, Length, Point, Subscription, Task, Theme, event, mouse, time, window,
 };
-use transitus_core::model::{FolderId, Session, SessionAccent, SessionId};
+use transitus_core::model::{FolderId, ProtocolProfileId, Session, SessionAccent, SessionId};
 use transitus_core::settings::UserSettings;
 use transitus_script::api::Event;
 
@@ -622,6 +622,12 @@ impl SessionTree {
     /// The color the session `id` is marked with.
     pub fn accent_of(&self, id: SessionId) -> Option<SessionAccent> {
         self.model.session(id)?.accent
+    }
+
+    /// The protocol profile the saved session `id` is set to; none for a session that is not
+    /// loaded or inherits the default profile.
+    pub fn protocol_profile_of(&self, id: SessionId) -> Option<ProtocolProfileId> {
+        self.model.session(id)?.protocol_profile
     }
 
     /// Whether the sessions have loaded.

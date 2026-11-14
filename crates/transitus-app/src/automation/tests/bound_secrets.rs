@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use transitus_core::logging::Secret;
-use transitus_core::model::{ScriptEntry, ScriptSecretName, ScriptSettings};
+use transitus_core::model::{RunScope, ScriptEntry, ScriptSecretName, ScriptSettings};
 use transitus_script::api::{FormFieldType, SecretValue, UiAnswer};
 use transitus_script::host::{Parameters, RunSecrets};
 
@@ -34,7 +34,7 @@ fn bound_entry() -> ScriptEntry {
 fn declared(ask: &str) -> Declared {
     let source = lua("", &format!("ask = \"{ask}\"\n{PASSWORD}"), PRINTS);
     Declared::of(Parameters::parse(&source, "--").expect("parameters"))
-        .with_settings(&bound_entry())
+        .with_settings(&bound_entry(), &RunScope::default())
         .with_identity(Some(identity("login.lua")))
 }
 
@@ -189,7 +189,7 @@ async fn a_form_for_a_missing_value_leaves_the_bound_field_out() {
     const FOLDER: &str = "[[parameter]]\nname = \"folder\"\ntype = \"string\"\nrequired = true\n";
     let source = lua("", &format!("{FOLDER}{PASSWORD}"), PRINTS);
     let declared = Declared::of(Parameters::parse(&source, "--").expect("parameters"))
-        .with_settings(&bound_entry());
+        .with_settings(&bound_entry(), &RunScope::default());
 
     let names = |asking| -> Vec<String> {
         match declared.decide(&BTreeMap::new(), asking) {

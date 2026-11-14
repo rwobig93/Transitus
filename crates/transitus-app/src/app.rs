@@ -842,10 +842,11 @@ impl App {
                 &mut self.rdp,
                 &mut self.windows,
                 |id| {
-                    tree.and_then(SessionTree::session_index)?
-                        .into_iter()
-                        .find(|info| info.id == id)?
-                        .folder
+                    let folder = tree
+                        .and_then(SessionTree::session_index)
+                        .and_then(|index| index.into_iter().find(|info| info.id == id))
+                        .and_then(|info| info.folder);
+                    (folder, tree.and_then(|tree| tree.protocol_profile_of(id)))
                 },
             );
         }

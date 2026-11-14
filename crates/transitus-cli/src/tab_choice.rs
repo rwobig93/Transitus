@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use transitus_core::model::RunScope;
 use transitus_script::api::{Session, TabId, TabInfo};
 
 use crate::exit::Failure;
@@ -67,6 +68,20 @@ impl TabChoice {
     }
 }
 
+/// The scope of a run bound to `tab`: the saved session the tab shows and that session's
+/// protocol profile. Empty for a quick connect or a session that is no longer saved.
+pub fn scope_of(tab: TabId, tabs: &[TabInfo], sessions: &[Session]) -> RunScope {
+    tabs.iter()
+        .find(|open| open.id == tab)
+        .and_then(|open| open.session)
+        .and_then(|id| sessions.iter().find(|session| session.id == id))
+        .map(|session| RunScope {
+            session: Some(session.id),
+            profile: session.protocol_profile,
+        })
+        .unwrap_or_default()
+}
+
 impl fmt::Display for TabChoice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -79,7 +94,7 @@ impl fmt::Display for TabChoice {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use transitus_core::model::SessionId;
+    use transitus_core::model::{ProtocolProfileId, SessionId};
 
     use super::*;
     use crate::exit::Exit;
@@ -154,5 +169,26 @@ mod tests {
             ambiguous.message
         );
         assert_eq!(unknown.exit, Exit::Usage);
+    }
+
+    #[test]
+    fn a_tab_scope_is_its_session_and_profile_and_empty_without_a_saved_session() {
+        let (known, gone) = (SessionId::random(), SessionId::random());
+        let profile = ProtocolProfileId::random();
+        let mut saved = session(known, "core");
+        saved.protocol_profile = Some(profile);
+        let tabs = [tab(1, Some(known)), tab(2, None), tab(3, Some(gone))];
+        let sessions = [saved];
+
+        assert_eq!(
+            scope_of(TabId(1), &tabs, &sessions),
+            RunScope {
+                session: Some(known),
+                profile: Some(profile),
+            }
+        );
+        assert_eq!(scope_of(TabId(2), &tabs, &sessions), RunScope::default());
+        assert_eq!(scope_of(TabId(3), &tabs, &sessions), RunScope::default());
+        assert_eq!(scope_of(TabId(9), &tabs, &sessions), RunScope::default());
     }
 }

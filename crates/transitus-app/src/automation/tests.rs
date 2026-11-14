@@ -34,6 +34,7 @@ mod read_text;
 mod result_window;
 mod run_command;
 mod run_updates;
+mod scoped_defaults;
 mod script_secrets;
 mod script_settings;
 mod tab_holds;

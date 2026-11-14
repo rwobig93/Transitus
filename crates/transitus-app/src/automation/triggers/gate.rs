@@ -175,6 +175,7 @@ mod trigger_gate {
             needs_vault: false,
             not_before: Duration::ZERO,
             ac_power_only: false,
+            scope: Default::default(),
         }
     }
 

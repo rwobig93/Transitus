@@ -216,7 +216,8 @@ impl Rig {
     /// Shows the triggers the open tabs `links` at `at`, lets the launcher act and delivers
     /// what it asks the app to read.
     fn tabs_seen(&mut self, links: &[TabLink], folder: Option<FolderId>, at: Clock) {
-        self.automation.feed_session_links(links, |_| folder);
+        self.automation
+            .feed_session_links(links, |_| (folder, None));
         for later in [Duration::ZERO, Duration::from_secs(60)] {
             let task = self
                 .automation

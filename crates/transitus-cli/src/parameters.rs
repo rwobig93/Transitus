@@ -22,18 +22,19 @@ impl RunParameters {
     /// Reads the declarations of `script` (`comment` starts its line comments) and checks every
     /// provided value against them; a parameter that is declared wrongly or given a value that
     /// does not fit is a usage error naming it. Arguments that are not parameters pass through.
-    /// The user's choices in `settings` apply first: their defaults replace the declared ones and
-    /// are used when a value is not given. A default the script no longer accepts is reported by
-    /// [`RunParameters::stale`] and ignored.
+    /// The user's choices in `settings` apply first, those for `scope` over the script's own:
+    /// their defaults replace the declared ones and are used when a value is not given. A default
+    /// the script no longer accepts is reported by [`RunParameters::stale`] and ignored.
     pub fn read(
         script: &Script,
         comment: &str,
         provided: BTreeMap<String, String>,
         settings: &ScriptEntry,
+        scope: &RunScope,
     ) -> Result<Self, Failure> {
         let declared = Parameters::parse(script.source(), comment)
             .map_err(|err| Failure::usage(err.message))?;
-        let applied = declared.with_settings(settings, &RunScope::default());
+        let applied = declared.with_settings(settings, scope);
         let (declared, stale) = (applied.parameters, applied.stale);
         let resolved = declared
             .resolve(&provided, None)
@@ -123,6 +124,8 @@ impl RunParameters {
 mod tests {
     use std::path::Path;
 
+    use transitus_core::model::{DefaultValue, ParamOverride, ScopeTarget, SessionId};
+
     use super::*;
 
     fn script(declarations: &str) -> Script {
@@ -148,7 +151,13 @@ mod tests {
     }
 
     fn read(pairs: &[(&str, &str)]) -> Result<RunParameters, Failure> {
-        RunParameters::read(&script(BLOCK), "--", given(pairs), &ScriptEntry::default())
+        RunParameters::read(
+            &script(BLOCK),
+            "--",
+            given(pairs),
+            &ScriptEntry::default(),
+            &RunScope::default(),
+        )
     }
 
     #[test]
@@ -166,9 +175,15 @@ mod tests {
     fn a_wrongly_declared_block_is_a_usage_error() {
         let broken = script("[[parameter]]\nname = \"a\"\ntype = \"date\"\n");
 
-        let failure = RunParameters::read(&broken, "--", BTreeMap::new(), &ScriptEntry::default())
-            .err()
-            .expect("unknown type");
+        let failure = RunParameters::read(
+            &broken,
+            "--",
+            BTreeMap::new(),
+            &ScriptEntry::default(),
+            &RunScope::default(),
+        )
+        .err()
+        .expect("unknown type");
 
         assert_eq!(failure.exit, Exit::Usage);
         assert!(
@@ -264,15 +279,22 @@ mod tests {
         let secret =
             script("[[parameter]]\nname = \"password\"\ntype = \"secret\"\nrequired = true\n");
 
-        let missing = RunParameters::read(&secret, "--", BTreeMap::new(), &ScriptEntry::default())
-            .expect("read")
-            .require_values()
-            .expect_err("missing");
+        let missing = RunParameters::read(
+            &secret,
+            "--",
+            BTreeMap::new(),
+            &ScriptEntry::default(),
+            &RunScope::default(),
+        )
+        .expect("read")
+        .require_values()
+        .expect_err("missing");
         let given = RunParameters::read(
             &secret,
             "--",
             given(&[("password", "hunter2")]),
             &ScriptEntry::default(),
+            &RunScope::default(),
         )
         .err()
         .expect("an argument");
@@ -284,6 +306,39 @@ mod tests {
         );
         assert_eq!(given.exit, Exit::Usage);
         assert!(!given.message.contains("hunter2"), "{}", given.message);
+    }
+
+    #[test]
+    fn a_scoped_default_applies_only_to_a_run_with_that_session() {
+        let session = SessionId::random();
+        let mut entry = ScriptEntry::default();
+        entry.parameter_mut("retries").default = Some(DefaultValue::Integer(4));
+        entry.scope_mut(ScopeTarget::Session(session)).parameters = vec![ParamOverride {
+            name: "retries".to_owned(),
+            default: Some(DefaultValue::Integer(9)),
+            secret: None,
+        }];
+        let retries = |scope: RunScope| {
+            RunParameters::read(
+                &script(BLOCK),
+                "--",
+                given(&[("folder", "x")]),
+                &entry,
+                &scope,
+            )
+            .expect("read")
+            .args()
+            .expect("args")["retries"]
+                .clone()
+        };
+        let on = |session| RunScope {
+            session,
+            profile: None,
+        };
+
+        assert_eq!(retries(on(Some(session))), "9");
+        assert_eq!(retries(on(Some(SessionId::random()))), "4");
+        assert_eq!(retries(RunScope::default()), "4");
     }
 
     #[test]

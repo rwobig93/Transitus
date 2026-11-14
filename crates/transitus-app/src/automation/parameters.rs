@@ -71,6 +71,8 @@ pub struct Launch {
     pub asking: Asking,
     /// Pressed in the Scripts panel, whose drawer may close once the run is attempted.
     pub from_panel: bool,
+    /// The saved session the run targets and its protocol profile, which pick the scoped defaults.
+    pub scope: RunScope,
 }
 
 impl Launch {
@@ -81,6 +83,7 @@ impl Launch {
             tab,
             asking,
             from_panel: false,
+            scope: RunScope::default(),
         }
     }
 
@@ -88,6 +91,13 @@ impl Launch {
     #[must_use]
     pub fn in_panel(mut self) -> Self {
         self.from_panel = true;
+        self
+    }
+
+    /// The same run targeting `scope`.
+    #[must_use]
+    pub fn with_scope(mut self, scope: RunScope) -> Self {
+        self.scope = scope;
         self
     }
 
@@ -213,11 +223,11 @@ pub struct Declared {
 }
 
 impl Declared {
-    /// The same parameters with the user's choices in `entry` applied ([`Parameters::with_settings`]):
-    /// every run path decides and resolves through the result.
+    /// The same parameters with the user's choices in `entry` applied under `scope`
+    /// ([`Parameters::with_settings`]): every run path decides and resolves through the result.
     #[must_use]
-    pub fn with_settings(self, entry: &ScriptEntry) -> Self {
-        let applied = self.parameters.with_settings(entry, &RunScope::default());
+    pub fn with_settings(self, entry: &ScriptEntry, scope: &RunScope) -> Self {
+        let applied = self.parameters.with_settings(entry, scope);
         Self {
             parameters: applied.parameters,
             stale: applied.stale,
@@ -794,7 +804,8 @@ mod tests {
     #[test]
     fn a_saved_default_for_a_required_value_runs_instead_of_asking_or_refusing() {
         let script = declared("missing", REQUIRED);
-        let saved = declared("missing", REQUIRED).with_settings(&chosen_default("folder", "/srv"));
+        let saved = declared("missing", REQUIRED)
+            .with_settings(&chosen_default("folder", "/srv"), &RunScope::default());
 
         assert!(matches!(
             script.decide(&BTreeMap::new(), Asking::ByScript),
@@ -824,7 +835,7 @@ mod tests {
             ask: Some(transitus_core::model::AskSetting::Always),
             ..ScriptEntry::default()
         };
-        let script = declared("missing", DEFAULTED).with_settings(&always);
+        let script = declared("missing", DEFAULTED).with_settings(&always, &RunScope::default());
 
         assert_eq!(
             names(&script.decide(&BTreeMap::new(), Asking::ByScript)),
@@ -834,7 +845,8 @@ mod tests {
 
     #[test]
     fn a_saved_default_that_no_longer_fits_is_reported_and_dropped() {
-        let script = declared("missing", DEFAULTED).with_settings(&chosen_default("mode", "slow"));
+        let script = declared("missing", DEFAULTED)
+            .with_settings(&chosen_default("mode", "slow"), &RunScope::default());
 
         assert_eq!(script.stale().len(), 1);
         assert_eq!(

@@ -145,6 +145,8 @@ Values come from, first to last: `--arg` or a button's arguments, the form's ans
 A parameter default can also be kept for one saved session or one protocol profile, so the same script starts with other values there. These scoped defaults are kept with your other choices in `script-settings.toml` (see [Where the choices are kept](#where-the-choices-are-kept)) and travel with the [script settings of an export](import-export.md#script-settings-in-the-file)
 
 - For a run on a session, the session's default wins over the default of the session's protocol profile, which wins over your default for the script. A value that is not set for the session falls through to the profile, then to the script. Profiles a session gets from its tags never count
+- A run has a session when it is bound to the tab of a saved session: a **Run** or **Run...** press in the Scripts panel or a button pressed on that tab (the tab active now, for a press with no tab beside it), a trigger that reacts to a session connecting or disconnecting (the session it is about), and `transitus-cli run --tab` (the session of the tab it names). Any other run - a quick connect tab, a trigger that is not about a session, `run` without `--tab` - takes your default for the script
+- The form of a run that asks starts from the same defaults
 - Only a parameter that is not a `secret` takes a scoped default. A secret binding is set for the whole script
 - A scoped default that no longer fits the script is ignored and reported like any other choice, and the next default down applies
 - A default kept for a session or profile that was deleted applies to nothing

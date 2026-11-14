@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Timelike};
 use transitus_core::model::{
-    FolderId, ScriptIdentity, ScriptTriggers, SessionId, TriggerKind, TriggerKindId, TriggerSpec,
+    FolderId, ProtocolProfileId, RunScope, ScriptIdentity, ScriptTriggers, SessionId, TriggerKind,
+    TriggerKindId, TriggerSpec,
 };
 
 use super::jitter::{Jitter, SeededJitter};
@@ -35,6 +36,21 @@ pub const DAILY_GRACE_MINUTES: u32 = 15;
 pub struct SessionRef {
     pub session: SessionId,
     pub folder: Option<FolderId>,
+    /// The protocol profile the session is saved with.
+    pub profile: Option<ProtocolProfileId>,
+}
+
+impl TriggerEvent {
+    /// The scope of the runs this event starts: the session it is about, if any.
+    fn scope(&self) -> RunScope {
+        match self {
+            Self::SessionConnected(at) | Self::SessionDisconnected(at) => RunScope {
+                session: Some(at.session),
+                profile: at.profile,
+            },
+            _ => RunScope::default(),
+        }
+    }
 }
 
 /// What happened in the app.
@@ -87,6 +103,9 @@ pub struct DueRun {
     pub not_before: Duration,
     /// The run is skipped while the computer is on battery.
     pub ac_power_only: bool,
+    /// The session the cause is about, which picks the scoped parameter defaults; empty for a
+    /// cause that is not about a session.
+    pub scope: RunScope,
 }
 
 impl DueRun {
@@ -266,6 +285,7 @@ impl TriggerPlanner {
                     )
                 },
                 ac_power_only: spec.ac_power_only,
+                scope: event.scope(),
                 identity: key.identity,
                 trigger: key.kind,
             };
@@ -586,6 +606,7 @@ mod trigger_planner {
         SessionRef {
             session: SessionId::random(),
             folder,
+            profile: None,
         }
     }
 
@@ -594,6 +615,29 @@ mod trigger_planner {
             scope,
             ..spec(kind)
         }
+    }
+
+    #[test]
+    fn a_session_event_scopes_its_runs_to_the_session_and_its_profile_and_others_do_not() {
+        let mut lab = Lab::new(vec![
+            spec(TriggerKind::SessionConnected),
+            spec(TriggerKind::NetworkChange),
+        ]);
+        let at = SessionRef {
+            profile: Some(ProtocolProfileId::random()),
+            ..session_in(None)
+        };
+
+        let due = lab.plan(TriggerEvent::SessionConnected(at));
+        assert_eq!(
+            due[0].scope,
+            RunScope {
+                session: Some(at.session),
+                profile: at.profile,
+            }
+        );
+        let due = lab.plan(TriggerEvent::NetworkChanged);
+        assert_eq!(due[0].scope, RunScope::default());
     }
 
     #[test]

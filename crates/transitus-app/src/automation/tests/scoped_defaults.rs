@@ -15,7 +15,7 @@ use crate::session::spec::SessionKey;
 
 const SCRIPT: &str = "find.lua";
 
-fn text(value: &str) -> Option<DefaultValue> {
+fn literal(value: &str) -> Option<DefaultValue> {
     Some(DefaultValue::Text(value.into()))
 }
 
@@ -52,11 +52,11 @@ impl Rig {
         let rig = Rig::new(no_tab());
         rig.write(SCRIPT, &lua("", FOLDER, "print(transitus.args.folder)"));
         rig.settings_for(SCRIPT, |entry: &mut ScriptEntry| {
-            entry.parameter_mut("folder").default = text("user");
+            entry.parameter_mut("folder").default = literal("user");
             for (target, value) in scoped {
                 entry.scope_mut(*target).parameters.push(ParamOverride {
                     name: "folder".into(),
-                    default: text(value),
+                    default: literal(value),
                     secret: None,
                 });
             }

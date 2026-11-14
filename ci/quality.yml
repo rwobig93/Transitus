@@ -179,8 +179,8 @@ lint:windows:
     - .windows_job
     - .mr_job
   stage: lint
-  # Healthy 271-322 s (pipelines 946-953).
-  timeout: 15m
+  # Healthy 271-322 s (pipelines 946-953), 640-690 s on a slower runner (pipelines 1043-1044).
+  timeout: 20m
   script:
     - .\scripts\ci\check-windows-toolchain.ps1
     - .\scripts\xtask.ps1 lint

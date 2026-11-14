@@ -14,6 +14,7 @@ use transitus_core::profiles::protocol::TagCredentials;
 use super::error::{ApiError, ErrorKind};
 use super::export::{ExportJob, ExportWritten};
 use super::forwards::ForwardInfo;
+use super::import::{ImportJob, ImportReport};
 use super::model::{
     CommandOutput, RunInfo, ScreenText, SendResult, TabId, TabInfo, VaultMatch, WaitMatch,
 };
@@ -557,6 +558,21 @@ pub trait Host: Send + Sync {
             Err(ApiError::new(
                 ErrorKind::Unavailable,
                 "this host cannot write exports",
+            ))
+        })
+    }
+
+    /// Reads the export file `job` names, without its credentials, and resolves with what
+    /// importing it does. [`super::Api`] has checked the scope, that the path is absolute and the
+    /// passphrase is not empty. A preview writes nothing; an `apply` writes only after the host's
+    /// own consent (the user's confirmation in the GUI, the run's explicit allowance headless),
+    /// all or nothing, and never changes a setting an administrator manages. The host never logs,
+    /// keeps or echoes the passphrase. A host without stores keeps this default.
+    fn import_apply(&self, _origin: CallOrigin, _job: ImportJob) -> HostFuture<'_, ImportReport> {
+        Box::pin(async {
+            Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "this host cannot import files",
             ))
         })
     }

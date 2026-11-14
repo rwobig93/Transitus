@@ -16,7 +16,8 @@ use transitus_import::{
     SettingsFolder, SourcesFolder, Stores,
 };
 use transitus_script::api::{
-    ApiError, ErrorKind, ExportCategory as ApiExportCategory, ExportCount, ExportJob, ExportWritten,
+    ApiError, ErrorKind, ExportCategory as ApiExportCategory, ExportCount, ExportJob,
+    ExportWritten, SecretValue,
 };
 
 use crate::args::{ExportArgs, ExportCategory};
@@ -115,7 +116,7 @@ impl<'a> ExportCommand<'a> {
         );
         let (effective, _, _) = settings::load_effective(&work.paths.config)
             .map_err(|err| Failure::internal(format!("the settings cannot be read: {err}")))?;
-        let installed = InstalledScripts::new(&effective, &work.paths, &self.env.builtin);
+        let installed = InstalledScripts::new(&effective, &work.paths.data, &self.env.builtin);
         let scripts = ScriptConfigFolder::new(&work.paths.config, &installed);
         let sources = SourcesFolder::new(&work.paths.config);
         let exporter = Exporter::new(&work.stores)
@@ -282,7 +283,7 @@ impl ScriptExport {
     /// work what would fail or replace a file by accident.
     pub fn write(&self, job: &ExportJob) -> Result<ExportWritten, ApiError> {
         Self::check_target(&job.path, job.force)?;
-        let passphrase = Self::passphrase(job)?;
+        let passphrase = Self::passphrase(&job.passphrase)?;
         let bundle = self.bundle(job)?;
         let counts = Counts::of(&bundle);
         let sealed = bundle.seal(&passphrase).map_err(|err| failed(&err))?;
@@ -307,8 +308,10 @@ impl ScriptExport {
         })
     }
 
-    fn passphrase(job: &ExportJob) -> Result<Passphrase, ApiError> {
-        let text = job.passphrase.expose_secret();
+    /// The passphrase of an export file as a script handed it over, within the length a
+    /// passphrase on standard input may have.
+    pub(crate) fn passphrase(secret: &SecretValue) -> Result<Passphrase, ApiError> {
+        let text = secret.expose_secret();
         if text.len() > PassphraseInput::MAX_BYTES as usize {
             return Err(ApiError::invalid(format!(
                 "the passphrase is longer than {} bytes",
@@ -392,7 +395,7 @@ impl From<ApiExportCategory> for ExportCategory {
 }
 
 /// An import-library failure as the API reports it.
-fn failed(err: &ImportError) -> ApiError {
+pub(crate) fn failed(err: &ImportError) -> ApiError {
     let kind = match failure(err).exit {
         Exit::Usage => ErrorKind::InvalidRequest,
         _ => ErrorKind::Unavailable,

@@ -26,6 +26,7 @@ mod builtin_scripts;
 mod exit_triggers;
 mod export;
 mod forwards;
+mod import;
 mod link_passwords;
 mod parameters;
 mod properties_secrets;

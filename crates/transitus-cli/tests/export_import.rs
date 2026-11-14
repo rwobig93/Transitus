@@ -17,8 +17,8 @@ use clap::Parser;
 use tempfile::TempDir;
 use transitus_cli::{
     Command, CommandLine, Environment, Exit, ExportCommand, Failure, FixedPolicy, HeadlessHost,
-    ImportCommand, InstalledBackends, KeySources, Paths, ScriptExport, SourcePolicy, StoreLock,
-    SystemConsole,
+    ImportCommand, InstalledBackends, KeySources, Paths, ScriptExport, ScriptImport, SourcePolicy,
+    StoreLock, SystemConsole,
 };
 use transitus_core::button_bar::{BarAssignments, ButtonAction, EscapedString, SessionBar};
 use transitus_core::logging::Secret;
@@ -34,7 +34,9 @@ use transitus_core::settings::{LockedFields, ThemeChoice, UserSettings, open_sto
 use transitus_core::storage::{SingletonStore, TypedStore};
 use transitus_import::{ImportBundle, Importer, NativeImporter, Passphrase};
 use transitus_script::api::{
-    Api, ErrorKind, ExportCategory as ApiExportCategory, ExportJob, SecretValue,
+    Api, ApiError, CallOrigin, ErrorKind, ExportCategory as ApiExportCategory, ExportJob, Host,
+    ImportConflicts, ImportJob, ImportMode, ImportReport as ScriptReport, ImportScriptChange,
+    ImportScriptState, SecretValue,
 };
 use transitus_script::host::BuiltinLibrary;
 use transitus_script::python::PythonConfig;
@@ -789,6 +791,345 @@ fn a_script_export_of_a_missing_data_folder_or_an_empty_passphrase_writes_nothin
     assert_eq!(missing.kind, ErrorKind::NotFound);
     assert_eq!(blank.kind, ErrorKind::InvalidRequest);
     assert!(!target.exists());
+}
+
+// ---- import from a script ----------------------------------------------------------------
+
+fn import_job(file: &Path, mode: ImportMode) -> ImportJob {
+    ImportJob {
+        path: file.to_owned(),
+        passphrase: SecretValue::new(Secret::new(PASSPHRASE.to_owned())),
+        mode,
+        categories: Vec::new(),
+        apply_settings: false,
+        conflicts: ImportConflicts::Skip,
+    }
+}
+
+impl Lab {
+    /// A lab with default settings saved, ready to import into.
+    fn importing() -> Self {
+        let lab = Self::new();
+        plant_settings_default(&lab.config());
+        lab
+    }
+
+    fn script_import(&self) -> ScriptImport {
+        ScriptImport::new(
+            &self.data(),
+            &self.config(),
+            BACKUPS,
+            BuiltinLibrary::default(),
+        )
+        .with_locked(LockedFields::default())
+    }
+
+    /// `import.apply` through a headless run's host, with `--allow-import` when `allowed`.
+    fn import_call(
+        &self,
+        import: ScriptImport,
+        allowed: bool,
+        job: ImportJob,
+    ) -> Result<ScriptReport, ApiError> {
+        let host = HeadlessHost::default().with_import(import, allowed, None);
+        transitus_cli::runtime()
+            .expect("runtime")
+            .block_on(host.import_apply(CallOrigin::anonymous(), job))
+    }
+}
+
+#[test]
+fn a_script_import_preview_writes_nothing_and_says_what_an_import_would_do() {
+    let sample = sample();
+    let target = Lab::importing();
+    let before = snapshot(&target.data());
+
+    let report = target
+        .import_call(
+            target.script_import(),
+            false,
+            import_job(&sample.file, ImportMode::Preview),
+        )
+        .expect("preview");
+
+    assert_eq!(
+        snapshot(&target.data()),
+        before,
+        "a preview changes no file"
+    );
+    assert!(!report.applied && !report.settings_applied);
+    let session = report
+        .counts
+        .iter()
+        .find(|count| count.kind == "session")
+        .expect("sessions counted");
+    assert_eq!(
+        (session.created, session.updated, session.skipped),
+        (2, 0, 0)
+    );
+    assert!(report.conflicts.is_empty());
+    assert!(
+        report.settings_changes.contains(&"theme".to_owned()),
+        "{report:?}"
+    );
+    assert!(report.counts.iter().all(|count| count.kind != "settings"));
+    assert_eq!(report.credentials_not_imported, 0);
+}
+
+#[test]
+fn a_headless_apply_needs_allow_import_and_then_leaves_the_settings_alone_unless_asked() {
+    let sample = sample();
+    let target = Lab::importing();
+    let before = snapshot(&target.data());
+
+    let refused = target
+        .import_call(
+            target.script_import(),
+            false,
+            import_job(&sample.file, ImportMode::Apply),
+        )
+        .expect_err("no --allow-import");
+
+    assert_eq!(refused.kind, ErrorKind::PermissionDenied);
+    assert!(refused.message.contains("--allow-import"), "{refused}");
+    assert_eq!(snapshot(&target.data()), before);
+
+    let report = target
+        .import_call(
+            target.script_import(),
+            true,
+            import_job(&sample.file, ImportMode::Apply),
+        )
+        .expect("applied");
+
+    assert!(report.applied && !report.settings_applied);
+    let imported = Inventory::of(&target.data());
+    assert_eq!(imported.sessions, sample.inventory.sessions);
+    assert_eq!(imported.bars, sample.inventory.bars);
+    assert_eq!(imported.default_ssh_profile, None);
+    assert_eq!(settings_of(&target.config()), UserSettings::default());
+
+    let again = target
+        .import_call(
+            target.script_import(),
+            true,
+            import_job(&sample.file, ImportMode::Apply),
+        )
+        .expect("applied again");
+    let session = again
+        .counts
+        .iter()
+        .find(|count| count.kind == "session")
+        .expect("sessions counted");
+    assert_eq!((session.created, session.skipped), (0, 2));
+}
+
+#[test]
+fn a_script_import_applies_settings_only_when_asked_and_never_a_locked_one() {
+    let sample = sample();
+    let target = Lab::importing();
+    let locked = LockedFields {
+        theme: true,
+        ..LockedFields::default()
+    };
+    let job = ImportJob {
+        apply_settings: true,
+        ..import_job(&sample.file, ImportMode::Apply)
+    };
+
+    let report = target
+        .import_call(target.script_import().with_locked(locked), true, job)
+        .expect("applied");
+
+    let settings = settings_of(&target.config());
+    assert_eq!(settings.theme, ThemeChoice::Dark, "the locked theme stays");
+    assert_eq!(settings.tooltip_delay_ms, 2500, "the rest is applied");
+    assert!(report.settings_applied);
+    assert_eq!(report.locked, ["theme"]);
+}
+
+#[test]
+fn a_script_import_leaves_script_settings_alone_without_apply_settings() {
+    let source = Lab::new();
+    plant(&source.data());
+    install_script(&source);
+    choose_ask(&source, AskSetting::Always);
+    let file = source.file("scripts.txexport");
+    export_scripts(&source, &file, &[]);
+    let target = Lab::importing();
+    install_script(&target);
+
+    let preview = target
+        .import_call(
+            target.script_import(),
+            true,
+            import_job(&file, ImportMode::Preview),
+        )
+        .expect("preview");
+    target
+        .import_call(
+            target.script_import(),
+            true,
+            import_job(&file, ImportMode::Apply),
+        )
+        .expect("applied");
+
+    assert_eq!(
+        preview.script_changes,
+        [ImportScriptChange {
+            script: SCRIPT.to_owned(),
+            state: ImportScriptState::Changed,
+        }]
+    );
+    assert_eq!(ask_of(&target), None);
+
+    let job = ImportJob {
+        apply_settings: true,
+        ..import_job(&file, ImportMode::Apply)
+    };
+    target
+        .import_call(target.script_import(), true, job)
+        .expect("applied with settings");
+    assert_eq!(ask_of(&target), Some(AskSetting::Always));
+}
+
+#[test]
+fn a_script_import_narrows_to_the_categories_and_overwrites_only_when_asked() {
+    let sample = sample();
+    let target = Lab::importing();
+    let mut local = sample.planted.web.clone();
+    local.name = "web here".into();
+    TypedStore::<Session>::open(&target.data(), BACKUPS)
+        .expect("store")
+        .save(&local)
+        .expect("save");
+    let bars = |conflicts| ImportJob {
+        categories: vec![ApiExportCategory::ButtonBars],
+        conflicts,
+        ..import_job(&sample.file, ImportMode::Apply)
+    };
+
+    let report = target
+        .import_call(target.script_import(), true, bars(ImportConflicts::Skip))
+        .expect("bars");
+
+    let kinds: Vec<&str> = report.counts.iter().map(|c| c.kind.as_str()).collect();
+    assert_eq!(kinds, ["button bar"]);
+    let imported = Inventory::of(&target.data());
+    assert_eq!(imported.bars.len(), 1);
+    assert_eq!(imported.sessions, [local.clone()]);
+
+    let sessions = |conflicts| ImportJob {
+        categories: vec![ApiExportCategory::FoldersAndSessions],
+        conflicts,
+        ..import_job(&sample.file, ImportMode::Apply)
+    };
+    let kept = target
+        .import_call(
+            target.script_import(),
+            true,
+            sessions(ImportConflicts::Skip),
+        )
+        .expect("kept");
+    assert_eq!(kept.conflicts.len(), 1, "{kept:?}");
+    assert_eq!(kept.conflicts[0].name, "web");
+    assert!(
+        Inventory::of(&target.data())
+            .sessions
+            .iter()
+            .any(|session| session.name == "web here")
+    );
+
+    target
+        .import_call(
+            target.script_import(),
+            true,
+            sessions(ImportConflicts::Overwrite),
+        )
+        .expect("overwritten");
+    let names: Vec<String> = Inventory::of(&target.data())
+        .sessions
+        .into_iter()
+        .map(|session| session.name)
+        .collect();
+    assert!(names.contains(&"web".to_owned()) && !names.contains(&"web here".to_owned()));
+}
+
+#[test]
+fn a_script_import_never_brings_credentials_and_clears_their_references() {
+    let source = Lab::new();
+    let planted = plant(&source.data());
+    let login = VaultEntry::new(EntryKind::Password(Secret::new("hunter2".to_owned())));
+    let mut web = planted.web.clone();
+    if let Some(ssh) = web.protocol.ssh_mut() {
+        ssh.credential = Some(CredentialChoice::Use(login.id));
+    }
+    let bundle = ImportBundle {
+        entities: transitus_import::Entities {
+            sessions: vec![web],
+            ..Default::default()
+        },
+        credentials: vec![login],
+        unmapped: Vec::new(),
+    };
+    let file = source.file("with-credentials.txexport");
+    std::fs::write(&file, bundle.seal(&passphrase(PASSPHRASE)).expect("seal")).expect("write");
+    let target = Lab::importing();
+
+    let report = target
+        .import_call(
+            target.script_import(),
+            true,
+            import_job(&file, ImportMode::Apply),
+        )
+        .expect("imports without them");
+
+    assert_eq!(report.credentials_not_imported, 1);
+    assert!(!format!("{report:?}").contains("hunter2"));
+    let imported = Inventory::of(&target.data());
+    let credential = match &imported.sessions[0].protocol {
+        ProtocolConfig::Ssh(ssh) => ssh.credential,
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        !matches!(credential, Some(CredentialChoice::Use(_))),
+        "the reference was cleared"
+    );
+}
+
+#[test]
+fn a_script_import_of_a_wrong_passphrase_or_a_missing_file_writes_nothing() {
+    let sample = sample();
+    let target = Lab::importing();
+    let before = snapshot(&target.data());
+    let wrong = ImportJob {
+        passphrase: SecretValue::new(Secret::new("not the passphrase".to_owned())),
+        ..import_job(&sample.file, ImportMode::Apply)
+    };
+
+    let refused = target
+        .import_call(target.script_import(), true, wrong)
+        .expect_err("wrong passphrase");
+    let missing = target
+        .import_call(
+            target.script_import(),
+            true,
+            import_job(&target.file("missing.txexport"), ImportMode::Apply),
+        )
+        .expect_err("missing");
+    let nowhere = Lab::new()
+        .import_call(
+            Lab::new().script_import(),
+            true,
+            import_job(&sample.file, ImportMode::Preview),
+        )
+        .expect_err("no data folder");
+
+    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+    assert!(!refused.message.contains("not the passphrase"), "{refused}");
+    assert_eq!(missing.kind, ErrorKind::NotFound);
+    assert_eq!(nowhere.kind, ErrorKind::NotFound);
+    assert_eq!(snapshot(&target.data()), before);
 }
 
 // ---- import ------------------------------------------------------------------------------

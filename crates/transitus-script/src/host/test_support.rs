@@ -645,6 +645,14 @@ pub fn api_cases(folder: FolderId, session: SessionId) -> Vec<(&'static str, Val
             }),
             Scope::ExportWrite,
         ),
+        (
+            "import.apply",
+            json!({
+                "path": export_target(),
+                "passphrase": "sec_00000000000000000000000000000000",
+            }),
+            Scope::ImportWrite,
+        ),
         ("ui.confirm", json!({ "title": "Go?" }), Scope::UiPrompt),
         (
             "ui.select",

@@ -1726,7 +1726,7 @@
       ]
     },
     "ExportCategory": {
-      "description": "A group of items an export can be limited to. Items an exported item uses come along, so\na file with only `folders_and_sessions` still holds the profiles those sessions name.",
+      "description": "A group of items an export file holds, which `export.write` and `import.apply` can be limited\nto. Items an exported item uses come along, so a file with only `folders_and_sessions` still\nholds the profiles those sessions name.",
       "oneOf": [
         {
           "enum": [
@@ -2632,6 +2632,230 @@
         "style"
       ],
       "type": "object"
+    },
+    "ImportApplyRequest": {
+      "additionalProperties": false,
+      "description": "Previews or imports an encrypted export file. Credentials are never imported.",
+      "properties": {
+        "apply_settings": {
+          "default": false,
+          "description": "Also change the settings and the script settings the file holds, except the ones an\nadministrator manages; without it they stay as they are.",
+          "type": "boolean"
+        },
+        "categories": {
+          "default": [],
+          "description": "What to import; everything in the file but credentials when empty or left out.",
+          "items": {
+            "$ref": "#/$defs/ExportCategory"
+          },
+          "type": "array"
+        },
+        "conflicts": {
+          "$ref": "#/$defs/ImportConflicts",
+          "default": "skip",
+          "description": "What to do with an item that exists here with other content."
+        },
+        "mode": {
+          "$ref": "#/$defs/ImportMode",
+          "default": "preview",
+          "description": "`preview` (the default) writes nothing; `apply` imports after the user confirms."
+        },
+        "passphrase": {
+          "$ref": "#/$defs/SecretHandle",
+          "description": "The passphrase of the file: a handle from `ui.secret`, a `secret` form field or a secret\nparameter of this run, never the text."
+        },
+        "path": {
+          "description": "The file to read: an absolute path. A Lua or JavaScript script needs it inside its\n`filesystem` capability.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "passphrase"
+      ],
+      "type": "object"
+    },
+    "ImportConflicts": {
+      "description": "What an import does with an item that exists here with other content.",
+      "oneOf": [
+        {
+          "const": "skip",
+          "description": "Keeps the item here.",
+          "type": "string"
+        },
+        {
+          "const": "overwrite",
+          "description": "Replaces the item here with the one in the file.",
+          "type": "string"
+        }
+      ]
+    },
+    "ImportCount": {
+      "description": "What an import does, or did, with the items of one kind.",
+      "properties": {
+        "created": {
+          "description": "Items that are not here yet.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "description": "The kind of item, such as `session` or `button bar`.",
+          "type": "string"
+        },
+        "skipped": {
+          "description": "Items here already, the same or kept as they are.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "updated": {
+          "description": "Items here that the file's items replace (`conflicts` set to `overwrite`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "created",
+        "updated",
+        "skipped"
+      ],
+      "type": "object"
+    },
+    "ImportItem": {
+      "description": "One item of the file.",
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ImportMode": {
+      "description": "What `import.apply` does with the file.",
+      "oneOf": [
+        {
+          "const": "preview",
+          "description": "Says what an import would do and writes nothing.",
+          "type": "string"
+        },
+        {
+          "const": "apply",
+          "description": "Imports the file once the user confirms it in Transitus; a headless run needs\n`--allow-import` instead.",
+          "type": "string"
+        }
+      ]
+    },
+    "ImportReport": {
+      "description": "The answer to `import.apply`: what an import would do (`applied` false) or did.",
+      "properties": {
+        "applied": {
+          "description": "Whether anything was written; false for a preview.",
+          "type": "boolean"
+        },
+        "conflicts": {
+          "description": "The items that exist here with other content, which `conflicts` settles.",
+          "items": {
+            "$ref": "#/$defs/ImportItem"
+          },
+          "type": "array"
+        },
+        "counts": {
+          "description": "A line per kind of item the import covers.",
+          "items": {
+            "$ref": "#/$defs/ImportCount"
+          },
+          "type": "array"
+        },
+        "credentials_not_imported": {
+          "description": "Credentials, credential links and credential sources in the file, which a script never\nimports; references to them are cleared.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "locked": {
+          "description": "Settings in the file that differ but an administrator manages, by name: never changed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "script_changes": {
+          "description": "The scripts the file holds settings and triggers for; `apply_settings` changes them.",
+          "items": {
+            "$ref": "#/$defs/ImportScriptChange"
+          },
+          "type": "array"
+        },
+        "settings_applied": {
+          "description": "Whether the settings and script settings of the file were applied.",
+          "type": "boolean"
+        },
+        "settings_changes": {
+          "description": "The settings in the file that differ from the ones here, by name; `apply_settings`\nchanges them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "applied",
+        "counts",
+        "conflicts",
+        "settings_changes",
+        "settings_applied",
+        "locked",
+        "script_changes",
+        "credentials_not_imported"
+      ],
+      "type": "object"
+    },
+    "ImportScriptChange": {
+      "description": "The settings the file holds for one script.",
+      "properties": {
+        "script": {
+          "description": "The script, as its settings name it.",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/ImportScriptState"
+        }
+      },
+      "required": [
+        "script",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ImportScriptState": {
+      "description": "What an import does with the settings of one script.",
+      "oneOf": [
+        {
+          "const": "changed",
+          "description": "The script is installed here and its choices or triggers differ.",
+          "type": "string"
+        },
+        {
+          "const": "same",
+          "description": "The script is installed here and already has these choices.",
+          "type": "string"
+        },
+        {
+          "const": "missing",
+          "description": "The script is not installed here, so its settings are skipped.",
+          "type": "string"
+        }
+      ]
     },
     "InlineAlgorithms": {
       "description": "Algorithm preferences stored on a session, shaped like\n[`SshConfigProfile`](crate::model::SshConfigProfile) without the identity. Order is the\nnegotiation preference.",
@@ -8350,7 +8574,7 @@
   "title": "Transitus automation API",
   "x-api-version": {
     "major": 1,
-    "minor": 6
+    "minor": 7
   },
   "x-errors": {
     "api": {
@@ -8813,13 +9037,23 @@
       }
     },
     {
-      "description": "Writes an encrypted export file of the saved configuration, the file the Export window and `transitus-cli export` write, with the passphrase given as a secret handle. Needs the `export:write` scope. Credentials are never included, and no call imports a file. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability, and an existing file is replaced only with `force`. Categories left out or empty mean all of them; items an exported item uses come along.",
+      "description": "Writes an encrypted export file of the saved configuration, the file the Export window and `transitus-cli export` write, with the passphrase given as a secret handle. Needs the `export:write` scope. Credentials are never included; `import.apply` reads the file back. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability, and an existing file is replaced only with `force`. Categories left out or empty mean all of them; items an exported item uses come along.",
       "name": "export.write",
       "params": {
         "$ref": "#/$defs/ExportWriteRequest"
       },
       "result": {
         "$ref": "#/$defs/ExportWritten"
+      }
+    },
+    {
+      "description": "Reads an encrypted export file, with the passphrase given as a secret handle, and says what importing it would do; with `mode` `apply` it imports it. Needs the `import:write` scope, for a preview too. A preview (the default) writes nothing. An apply always asks the user to confirm in a Transitus dialog listing the counts, the conflicts and, with `apply_settings`, the settings and script settings it changes; holding the scope does not skip it, an unattended run is refused, and Cancel fails with `cancelled` and writes nothing. A headless `transitus-cli run-script` applies only when started with `--allow-import` and is refused (`permission_denied`) without it. Credentials, credential links and credential sources in the file are never imported; settings an administrator manages never change and are listed in `locked`. The write is all or nothing. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability. Categories left out or empty mean all of them.",
+      "name": "import.apply",
+      "params": {
+        "$ref": "#/$defs/ImportApplyRequest"
+      },
+      "result": {
+        "$ref": "#/$defs/ImportReport"
       }
     },
     {

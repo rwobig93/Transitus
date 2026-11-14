@@ -49,7 +49,7 @@ with TransitusClient.connect() as transitus:
     print(transitus.sessions.list(folder=folder["id"]))
 ```
 
-Every API function is `transitus.<namespace>.<function>(**params)` with keyword parameters, for example `transitus.tabs.wait_for(tab=1, pattern="$ ", timeout_ms=30000)`. A server error raises `RpcError` with `code` and `kind`. The names, parameters and result types come from the generated stubs in `examples/python/transitus/api.pyi`, so editors and type checkers know them
+Every API function is `transitus.<namespace>.<function>(**params)` with keyword parameters, for example `transitus.tabs.wait_for(tab=1, pattern="$ ", timeout_ms=30000)`. A namespace named after a Python keyword takes a trailing underscore: `import` is `transitus.import_`. A server error raises `RpcError` with `code` and `kind`. The names, parameters and result types come from the generated stubs in `examples/python/transitus/api.pyi`, so editors and type checkers know them
 
 | Setting | Source |
 | --- | --- |
@@ -86,6 +86,7 @@ Every script, in any of the three languages, reaches the automation API only wit
 | `vault:list` | List vault entry ids (never secrets) |
 | `credentials:write` | Set and clear the tags of vault entries (`vault.set_tags`, `vault.clear_tags`), which pick the credential of a session that has none; never a password, key, name or user name |
 | `export:write` | Write an encrypted export file of the saved configuration, without credentials (`export.write`) |
+| `import:write` | Preview an export file and import it once you confirm (`import.apply`); never its credentials |
 | `tabs:forward` | List, start and stop the port forwards of a connected SSH tab (`tabs.forwards`, `tabs.add_forward`, `tabs.remove_forward`); opens listeners, so it is not part of `tabs:write` |
 | `ui:prompt` | Asks you questions, reaches nothing else |
 | `tabs:any` | Lets the tab scopes reach every open tab instead of only the run's own tab; no call needs it on its own |
@@ -204,6 +205,29 @@ The commands that use tabs and dialogs need a running Transitus with a connected
 ### Update the jump host in bulk
 
 Run it without `apply=true` first to see which sessions would change, then with it to save. The jump host is stored in the SSH session's `proxy` field as `{ kind = "Session", value = <session id> }`
+
+### Preview an import, then apply it
+
+`import.apply` previews by default, so a script can show what an export file would change before it asks for the import. The apply then shows the confirmation dialog in Transitus, and nothing is written until you choose **Import** ([Import an export file](scripting-api.md#import-an-export-file)):
+
+```python
+# transitus:capabilities
+# api = ["import:write", "ui:prompt"]
+from transitus import TransitusClient
+
+BACKUP = "/home/me/backups/nightly.txexport"
+
+with TransitusClient.connect() as client:
+    answer = client.ui.secret(label="Passphrase of the backup")
+    if answer["submitted"]:
+        preview = client.import_.apply(path=BACKUP, passphrase=answer["handle"])
+        for count in preview["counts"]:
+            print(f"{count['kind']}: {count['created']} new, {count['skipped']} kept")
+        if not preview["conflicts"]:
+            client.import_.apply(path=BACKUP, passphrase=answer["handle"], mode="apply")
+```
+
+A headless run (`transitus-cli run-script --headless`) has nobody to confirm the import, so the apply needs `--allow-import` on its command line
 
 ## Troubleshooting
 

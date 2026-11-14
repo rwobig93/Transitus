@@ -194,6 +194,12 @@ pub struct RunScriptArgs {
         conflicts_with_all = ["headless", "data_dir"]
     )]
     pub tab: Option<TabChoice>,
+
+    /// Let a headless run apply an import.apply call of the script (with the import:write
+    /// scope); without it a headless run only previews imports. A run in the running Transitus
+    /// asks the user to confirm each import instead
+    #[arg(long)]
+    pub allow_import: bool,
 }
 
 impl RunScriptArgs {
@@ -257,6 +263,9 @@ impl RunScriptArgs {
         out.push("--non-interactive".into());
         if self.headless {
             out.push("--headless".into());
+        }
+        if self.allow_import {
+            out.push("--allow-import".into());
         }
         if let Some(dir) = &self.data_dir {
             out.push("--data-dir".into());
@@ -723,7 +732,7 @@ mod tests {
         )
         .expect("child args parse");
 
-        assert!(!reparsed.detach);
+        assert!(!reparsed.detach && !reparsed.allow_import);
         assert!(reparsed.script.is_absolute());
         assert!(reparsed.data_dir.as_deref().is_some_and(Path::is_absolute));
         assert!(reparsed.log.as_deref().is_some_and(Path::is_absolute));
@@ -888,5 +897,22 @@ mod tests {
                 "{tab}"
             );
         }
+    }
+
+    #[test]
+    fn importing_is_off_unless_asked_and_a_detached_child_keeps_the_allowance() {
+        assert!(!parse(&["job.lua", "--headless"]).expect("ok").allow_import);
+        let args = parse(&["job.lua", "--headless", "--allow-import", "--detach"]).expect("ok");
+
+        let child = args.detached_child(Path::new("run.log"));
+        let reparsed = parse(
+            &child
+                .iter()
+                .map(|arg| arg.to_str().expect("utf-8"))
+                .collect::<Vec<_>>(),
+        )
+        .expect("child args parse");
+
+        assert!(args.allow_import && reparsed.allow_import && reparsed.headless);
     }
 }

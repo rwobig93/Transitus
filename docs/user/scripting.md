@@ -221,6 +221,10 @@ A script lists, starts and stops the port forwards of an SSH tab: see [Change th
 
 A script writes the encrypted export file with `export.write`: see [Write an export](scripting-api.md#write-an-export)
 
+### Import an export file
+
+A script previews an export file with `import.apply` and imports it once you confirm in a dialog; a headless `transitus-cli run-script` applies an import only with `--allow-import`. See [Import an export file](scripting-api.md#import-an-export-file)
+
 ## Capabilities: what a script may touch
 
 A script gets nothing but `transitus.api.version` unless its manifest asks for more. The manifest keys, the API scopes and the sandbox are described in [Capabilities](scripting-capabilities.md#capabilities-what-a-script-may-touch)

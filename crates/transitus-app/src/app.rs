@@ -1752,6 +1752,19 @@ impl App {
             Message::Automation(automation::Message::ProfilesChanged) => {
                 self.reapply_profiles();
             }
+            // A script's import changed the settings file (the settings path reads it and
+            // applies it) or wrote profiles (open tabs resolve them again).
+            Message::Automation(automation::Message::Event(automation::Event::ImportApplied {
+                settings,
+                profiles,
+            })) => {
+                if profiles {
+                    self.reapply_profiles();
+                }
+                if settings {
+                    return self.route(Message::Settings(settings_screen::Message::Reload));
+                }
+            }
             Message::Automation(automation::Message::Panel(
                 automation::panel::Message::Properties(name),
             )) => return self.open_script_properties(name),

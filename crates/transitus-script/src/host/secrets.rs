@@ -176,24 +176,25 @@ fn unknown() -> ApiError {
 
 /// Where in a call's params an engine meets a secret handle object, followed key by key from the
 /// method: only `secret_input.handle` of `tabs.run_command` and `passphrase` of `export.write`
-/// take one.
+/// and `import.apply` take one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HandleParam {
     Elsewhere,
     RunCommand,
     SecretInput,
-    ExportWrite,
+    /// The params of a call on an export file.
+    ExportFile,
     Handle,
 }
 
 impl HandleParam {
     /// What an engine says when a handle object is anywhere else.
-    pub const MISPLACED: &'static str = "a secret handle can only be the `secret_input.handle` of tabs.run_command or the `passphrase` of export.write";
+    pub const MISPLACED: &'static str = "a secret handle can only be the `secret_input.handle` of tabs.run_command or the `passphrase` of export.write and import.apply";
 
     pub fn root(method: &str) -> Self {
         match method {
             "tabs.run_command" => Self::RunCommand,
-            "export.write" => Self::ExportWrite,
+            "export.write" | "import.apply" => Self::ExportFile,
             _ => Self::Elsewhere,
         }
     }
@@ -203,7 +204,7 @@ impl HandleParam {
         match (self, key) {
             (Self::RunCommand, "secret_input") => Self::SecretInput,
             (Self::SecretInput, "handle") => Self::Handle,
-            (Self::ExportWrite, "passphrase") => Self::Handle,
+            (Self::ExportFile, "passphrase") => Self::Handle,
             _ => Self::Elsewhere,
         }
     }
@@ -453,6 +454,13 @@ mod tests {
         assert!(!path("tabs.run_command", &["handle"]).takes_handle());
         assert!(!path("tabs.run_command", &["secret_input", "prompt"]).takes_handle());
         assert!(!path("tabs.send_text", &["secret_input", "handle"]).takes_handle());
+        for file_call in ["export.write", "import.apply"] {
+            assert!(
+                path(file_call, &["passphrase"]).takes_handle(),
+                "{file_call}"
+            );
+            assert!(!path(file_call, &["path"]).takes_handle(), "{file_call}");
+        }
         assert!(
             !path("tabs.run_command", &["secret_input"])
                 .item()

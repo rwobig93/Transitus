@@ -37,8 +37,8 @@ const BLOCK_MARKERS: [&str; 2] = [MANIFEST_MARKER, PARAMETERS_MARKER];
 /// `api` lists the automation API scopes of the run, in the vocabulary of the local API's
 /// scoped tokens and of Python manifests ([`Scope`]: `sessions:read`, `sessions:write`,
 /// `profiles:write`, `tabs:read`, `tabs:write`, `tabs:exec`, `vault:list`, `credentials:write`,
-/// `secrets:read`, `secrets:write`, `export:write`, `tabs:forward`, `ui:prompt`, `tabs:any`,
-/// `tabs:local`); every method but `api.version`,
+/// `secrets:read`, `secrets:write`, `export:write`, `import:write`, `tabs:forward`, `ui:prompt`,
+/// `tabs:any`, `tabs:local`); every method but `api.version`,
 /// `run.info`, `run.set_progress` and `run.set_result` needs the scope
 /// [`Scope::required_for`] names.
 /// No `api` key grants no scope. The decision, and what the scopes do not contain:
@@ -304,9 +304,9 @@ impl Capabilities {
 
     /// Fails unless the run may make `request`: it needs the API scope
     /// [`Scope::required_for`] names, an RDP drive share it saves must pass
-    /// [`Capabilities::check_drive_share`] and the file `export.write` writes must lie inside the
-    /// filesystem grant ([`Capabilities::path`]). Every in-process API call goes through it
-    /// ([`super::RunContext::call`]), whether the API is local or forwarded.
+    /// [`Capabilities::check_drive_share`] and the file `export.write` writes or `import.apply`
+    /// reads must lie inside the filesystem grant ([`Capabilities::path`]). Every in-process API
+    /// call goes through it ([`super::RunContext::call`]), whether the API is local or forwarded.
     pub fn check_request(&self, request: &Request) -> Result<(), ApiError> {
         if let Some(scope) = Scope::required_for(request)
             && !self.api.contains(&scope)
@@ -322,8 +322,14 @@ impl Capabilities {
         {
             self.check_drive_share(&drive.path)?;
         }
-        if let Request::WriteExport(export) = request {
-            self.path(&export.path)?;
+        match request {
+            Request::WriteExport(export) => {
+                self.path(&export.path)?;
+            }
+            Request::ImportApply(import) => {
+                self.path(&import.path)?;
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -439,6 +445,7 @@ fn saved_protocol(request: &Request) -> Option<&ProtocolConfig> {
         | R::GetScriptSecret(_)
         | R::SetScriptSecret(_)
         | R::WriteExport(_)
+        | R::ImportApply(_)
         | R::Forwards(_)
         | R::AddForward(_)
         | R::RemoveForward(_)
@@ -728,6 +735,58 @@ mod tests {
                 .contains("`export:write`")
         );
         let no_grant = grant(&[Scope::ExportWrite], &[]).check_request(&export(&allowed.join("a")));
+        let err = no_grant.expect_err("no filesystem capability");
+        assert_eq!(err.kind, ErrorKind::PermissionDenied, "{err}");
+    }
+
+    /// An import reads a file of the user's, so its path needs the `filesystem` grant on top of
+    /// the scope, in preview mode as well.
+    #[test]
+    fn an_import_must_read_from_inside_the_filesystem_grant() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let allowed = dir.path().join("allowed");
+        fs::create_dir_all(&allowed).expect("allowed");
+        fs::create_dir_all(dir.path().join("other")).expect("other");
+        let import = |path: &Path| {
+            Request::from_json(
+                "import.apply",
+                serde_json::json!({
+                    "path": path,
+                    "passphrase": "sec_00000000000000000000000000000000",
+                }),
+            )
+            .expect("request")
+        };
+        let grant = |api: &[Scope], filesystem: &[&str]| {
+            let manifest = Manifest {
+                api: api.to_vec(),
+                filesystem: filesystem.iter().map(|path| (*path).to_owned()).collect(),
+                ..Manifest::default()
+            };
+            Capabilities::grant(&manifest, dir.path()).expect("granted")
+        };
+        let full = grant(&[Scope::ImportWrite], &["allowed"]);
+
+        assert!(
+            full.check_request(&import(&allowed.join("backup.txexport")))
+                .is_ok()
+        );
+        for outside in [
+            dir.path().join("other").join("backup.txexport"),
+            allowed.join("..").join("other").join("backup.txexport"),
+        ] {
+            let err = full.check_request(&import(&outside)).expect_err("outside");
+            assert_eq!(err.kind, ErrorKind::PermissionDenied, "{err}");
+        }
+        let export_only = grant(&[Scope::ExportWrite], &["allowed"])
+            .check_request(&import(&allowed.join("backup.txexport")));
+        assert!(
+            export_only
+                .expect_err("no scope")
+                .message
+                .contains("`import:write`")
+        );
+        let no_grant = grant(&[Scope::ImportWrite], &[]).check_request(&import(&allowed.join("a")));
         let err = no_grant.expect_err("no filesystem capability");
         assert_eq!(err.kind, ErrorKind::PermissionDenied, "{err}");
     }

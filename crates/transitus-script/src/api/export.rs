@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 use super::error::ApiError;
 use super::ui::{SecretHandle, SecretValue};
 
-/// A group of items an export can be limited to. Items an exported item uses come along, so
-/// a file with only `folders_and_sessions` still holds the profiles those sessions name.
+/// A group of items an export file holds, which `export.write` and `import.apply` can be limited
+/// to. Items an exported item uses come along, so a file with only `folders_and_sessions` still
+/// holds the profiles those sessions name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportCategory {
@@ -65,12 +66,25 @@ impl std::fmt::Debug for ExportWriteRequest {
 
 impl ExportWriteRequest {
     /// The longest path, in bytes.
-    pub const MAX_PATH_BYTES: usize = 4096;
+    pub const MAX_PATH_BYTES: usize = ScriptFile::MAX_PATH_BYTES;
 
     /// The path to write, or why the request is refused before the host sees it. The folder
     /// and an existing file are the host's to check.
     pub fn checked_path(&self) -> Result<PathBuf, ApiError> {
-        let path = self.path.as_str();
+        ScriptFile::checked(&self.path, "the export is written")
+    }
+}
+
+/// The file of `export.write` or `import.apply`, which Transitus itself opens.
+pub(super) struct ScriptFile;
+
+impl ScriptFile {
+    /// The longest path, in bytes.
+    pub const MAX_PATH_BYTES: usize = 4096;
+
+    /// `path` when it is absolute and of sane size; `opened` says what Transitus does with the
+    /// file, for the refusal of a relative path.
+    pub fn checked(path: &str, opened: &str) -> Result<PathBuf, ApiError> {
         if path.is_empty() || path.len() > Self::MAX_PATH_BYTES || path.contains('\0') {
             return Err(ApiError::invalid(format!(
                 "path must be 1 to {} bytes without NUL",
@@ -79,10 +93,9 @@ impl ExportWriteRequest {
         }
         let path = Path::new(path);
         if !path.is_absolute() {
-            return Err(ApiError::invalid(
-                "path must be absolute: the export is written by Transitus, not from the \
-                 script's folder",
-            ));
+            return Err(ApiError::invalid(format!(
+                "path must be absolute: {opened} by Transitus, not from the script's folder"
+            )));
         }
         Ok(path.to_owned())
     }

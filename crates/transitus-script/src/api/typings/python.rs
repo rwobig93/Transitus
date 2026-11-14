@@ -9,7 +9,7 @@ const KEYWORDS: [&str; 35] = [
 ];
 
 /// The client wraps every handle a result holds in this `str` subclass.
-const HANDLE_DOC: &str = "A secret the user typed, held by Transitus for this run only: a string that prints as `<secret>`; pass it as the `secret_input` handle of `tabs.run_command` or the `passphrase` of `export.write`.";
+const HANDLE_DOC: &str = "A secret the user typed, held by Transitus for this run only: a string that prints as `<secret>`; pass it as the `secret_input` handle of `tabs.run_command` or the `passphrase` of `export.write` and `import.apply`.";
 
 pub(super) fn render(typings: &Typings) -> Result<String, TypingsError> {
     let mut out = Lines::default();
@@ -92,9 +92,23 @@ pub(super) fn render(typings: &Typings) -> Result<String, TypingsError> {
     out.line("\t\"\"\"The client object scripts call; one attribute per namespace.\"\"\"");
     out.blank();
     for (namespace, _) in &namespaces {
-        out.line(format!("\t{namespace}: {}", namespace_type(namespace)));
+        out.line(format!(
+            "\t{}: {}",
+            attribute(namespace),
+            namespace_type(namespace)
+        ));
     }
     Ok(out.finish())
+}
+
+/// A namespace as an attribute of the client: one named after a keyword (`import`) takes a
+/// trailing underscore, which the client strips again.
+fn attribute(namespace: &str) -> String {
+    if KEYWORDS.contains(&namespace) {
+        format!("{namespace}_")
+    } else {
+        namespace.to_owned()
+    }
 }
 
 fn class(

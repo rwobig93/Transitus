@@ -128,6 +128,7 @@ transitus-cli run-script backup.lua --ask --arg retries=5
 | `--non-interactive` | off | Never asks the user: a script question gets its default answer, or the call fails when it has none; see [When a run asks questions](#when-a-run-asks-questions). Implied by `--detach` |
 | `--ask` | off | Shows the declared parameters that `--arg` did not give as a form in the running Transitus window; see [Ask for the values](#ask-for-the-values). Cannot be combined with `--detach`, `--headless`, `--data-dir` or `--non-interactive` |
 | `--tab TAB` | none | Binds the run to one open tab of the running Transitus, by tab id or by the exact name of a saved session; see [Bind a run to a tab](#bind-a-run-to-a-tab). Cannot be combined with `--headless` or `--data-dir` |
+| `--allow-import` | off | Lets a headless run apply the script's `import.apply` calls; without it an apply fails with `permission_denied` and only previews work. A run in the running Transitus asks you to confirm each import instead, see [Import an export file](scripting-api.md#import-an-export-file) |
 
 Run `transitus-cli run-script --help` for the same list
 

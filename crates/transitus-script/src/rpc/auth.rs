@@ -88,9 +88,15 @@ pub enum Scope {
     #[serde(rename = "secrets:write")]
     SecretsWrite,
     /// Write an encrypted export file of the saved configuration (`export.write`), without
-    /// credentials. There is no scope that imports one.
+    /// credentials. `import:write` reads one back.
     #[serde(rename = "export:write")]
     ExportWrite,
+    /// Read an encrypted export file and import it (`import.apply`), for a preview too, since it
+    /// reads a file of the user's. An import is applied only after the user confirms it in
+    /// Transitus, or in a headless run started with `--allow-import`; credentials in the file are
+    /// never imported and settings an administrator manages never change.
+    #[serde(rename = "import:write")]
+    ImportWrite,
     /// List, start and stop the port forwards of a connected SSH tab (`tabs.forwards`,
     /// `tabs.add_forward`, `tabs.remove_forward`). A forward opens a listener, so it has a scope
     /// of its own; the administrator's forwarding policy still applies.
@@ -111,7 +117,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 15] = [
+    pub const ALL: [Scope; 16] = [
         Scope::SessionsRead,
         Scope::SessionsWrite,
         Scope::ProfilesWrite,
@@ -123,6 +129,7 @@ impl Scope {
         Scope::SecretsRead,
         Scope::SecretsWrite,
         Scope::ExportWrite,
+        Scope::ImportWrite,
         Scope::TabsForward,
         Scope::UiPrompt,
         Scope::TabsAny,
@@ -173,6 +180,7 @@ impl Scope {
             R::GetScriptSecret(_) => Some(Scope::SecretsRead),
             R::SetScriptSecret(_) => Some(Scope::SecretsWrite),
             R::WriteExport(_) => Some(Scope::ExportWrite),
+            R::ImportApply(_) => Some(Scope::ImportWrite),
             R::Forwards(_) | R::AddForward(_) | R::RemoveForward(_) => Some(Scope::TabsForward),
             R::Confirm(_)
             | R::Select(_)
@@ -197,6 +205,7 @@ impl Scope {
             Scope::SecretsRead => "secrets:read",
             Scope::SecretsWrite => "secrets:write",
             Scope::ExportWrite => "export:write",
+            Scope::ImportWrite => "import:write",
             Scope::TabsForward => "tabs:forward",
             Scope::UiPrompt => "ui:prompt",
             Scope::TabsAny => "tabs:any",
@@ -904,6 +913,7 @@ mod tests {
                 "secrets:read",
                 "secrets:write",
                 "export:write",
+                "import:write",
                 "tabs:forward",
                 "ui:prompt",
                 "tabs:any",
@@ -948,6 +958,25 @@ mod tests {
         .expect("request");
 
         assert_eq!(Scope::required_for(&request), Some(Scope::ExportWrite));
+    }
+
+    #[test]
+    fn importing_a_file_needs_the_import_scope_even_for_a_preview() {
+        for mode in ["preview", "apply"] {
+            let request = Request::from_json(
+                "import.apply",
+                serde_json::json!({ "path": "/x", "mode": mode,
+                                    "passphrase": "sec_00000000000000000000000000000000" }),
+            )
+            .expect("request");
+
+            assert_eq!(
+                Scope::required_for(&request),
+                Some(Scope::ImportWrite),
+                "{mode}"
+            );
+        }
+        assert_eq!(Scope::ImportWrite.as_str(), "import:write");
     }
 
     #[test]
@@ -1103,7 +1132,7 @@ mod tests {
 
     #[test]
     fn every_scope_round_trips_through_its_wire_name() {
-        assert_eq!(Scope::ALL.len(), 15);
+        assert_eq!(Scope::ALL.len(), 16);
         assert_eq!(
             serde_json::from_value::<Scope>(serde_json::json!("tabs:local")).expect("parse"),
             Scope::TabsLocal

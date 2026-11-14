@@ -15,8 +15,8 @@ use transitus_core::profiles::protocol::TagCredentials;
 use transitus_core::storage::{FileLock, LockError, ensure_private_dir};
 use transitus_script::api::{
     Api, ApiError, BroadcastCaller, CallOrigin, ErrorKind, ExportJob, ExportWritten, Host,
-    HostFuture, ProfileValidators, ScreenText, ScriptSecretAccess, SendResult, TabId, TabInfo,
-    VaultMatch, VaultMatchReason, WaitMatch, WaitPattern,
+    HostFuture, ImportJob, ImportReport, ProfileValidators, ScreenText, ScriptSecretAccess,
+    SendResult, TabId, TabInfo, VaultMatch, VaultMatchReason, WaitMatch, WaitPattern,
 };
 use transitus_script::python::{PythonConfig, PythonRunner};
 use transitus_script::rpc::{
@@ -28,6 +28,7 @@ use transitus_vault::{EntryKind, LabelMatch, LabelOutcome, Vault, VaultError};
 
 use crate::exit::{Exit, Failure};
 use crate::export::ScriptExport;
+use crate::import::{RunningApp, ScriptImport};
 use crate::script_secrets::{ScriptSecretCall, ScriptSecretDenial, ScriptSecretOutcome};
 use crate::vault_cmd::{EntryReadError, UnattendedVault, Unavailable};
 use crate::vault_tags::VaultTagWrite;
@@ -43,6 +44,44 @@ use crate::vault_tags::VaultTagWrite;
 pub struct HeadlessHost {
     vault: Option<Arc<UnattendedVault>>,
     export: Option<ScriptExport>,
+    import: Option<HeadlessImport>,
+}
+
+/// What `import.apply` may do in a headless run.
+#[derive(Clone)]
+struct HeadlessImport {
+    import: ScriptImport,
+    /// The run was started with `--allow-import`.
+    apply: bool,
+    /// Where a running Transitus would answer; it would undo imported settings from memory.
+    app: Option<Endpoint>,
+}
+
+impl HeadlessImport {
+    /// Fails unless `job` may go ahead: a preview always may, an apply only with the run's
+    /// `--allow-import`, and its settings only while no Transitus runs on the same store.
+    async fn admit(&self, job: &ImportJob) -> Result<(), ApiError> {
+        if !job.applies() {
+            return Ok(());
+        }
+        if !self.apply {
+            return Err(ApiError::denied(
+                "a headless run applies an import only when `transitus-cli run-script` was \
+                 started with --allow-import; without it import.apply only previews",
+            ));
+        }
+        if job.apply_settings
+            && let Some(app) = &self.app
+            && RunningApp(app).is_running().await
+        {
+            return Err(ApiError::new(
+                ErrorKind::Unavailable,
+                "Transitus is running and would overwrite imported settings from memory; run the \
+                 script in Transitus, or import without apply_settings",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl HeadlessHost {
@@ -50,7 +89,7 @@ impl HeadlessHost {
     pub fn with_vault(vault: Arc<UnattendedVault>) -> Self {
         Self {
             vault: Some(vault),
-            export: None,
+            ..Self::default()
         }
     }
 
@@ -59,6 +98,16 @@ impl HeadlessHost {
     #[must_use]
     pub fn with_export(mut self, export: ScriptExport) -> Self {
         self.export = Some(export);
+        self
+    }
+
+    /// This host reading the files of `import.apply` with `import`; without it the call is
+    /// unavailable. `apply` is the run's `--allow-import`: without it the call only previews.
+    /// `app` is the endpoint of a Transitus on the same store, looked for before settings are
+    /// applied.
+    #[must_use]
+    pub fn with_import(mut self, import: ScriptImport, apply: bool, app: Option<Endpoint>) -> Self {
+        self.import = Some(HeadlessImport { import, apply, app });
         self
     }
 
@@ -306,6 +355,26 @@ impl Host for HeadlessHost {
             tokio::task::spawn_blocking(move || export.write(&job))
                 .await
                 .map_err(|_| ApiError::new(ErrorKind::Unavailable, "the export was interrupted"))?
+        })
+    }
+
+    fn import_apply(&self, _origin: CallOrigin, job: ImportJob) -> HostFuture<'_, ImportReport> {
+        let Some(headless) = self.import.clone() else {
+            return Self::failed(Self::no_gui("an import"));
+        };
+        Box::pin(async move {
+            headless.admit(&job).await?;
+            let import = headless.import;
+            tokio::task::spawn_blocking(move || {
+                let staged = import.stage(&job)?;
+                if job.applies() {
+                    import.apply(staged).map(|imported| imported.report)
+                } else {
+                    Ok(staged.into_report())
+                }
+            })
+            .await
+            .map_err(|_| ApiError::new(ErrorKind::Unavailable, "the import was interrupted"))?
         })
     }
 

@@ -135,6 +135,12 @@ pub enum Event {
     Run(RunId, RunEvent),
     /// Runs reported progress or a result; take them from the [`run_board::RunBoard`].
     RunUpdates,
+    /// A script's `import.apply` changed the settings file or wrote profiles open tabs resolve;
+    /// the app reads the settings again and reapplies the profiles, as after the Import window.
+    ImportApplied {
+        settings: bool,
+        profiles: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -531,14 +537,20 @@ impl Automation {
         vault: VaultSlot,
         panels: &mut Panels<crate::app::Message>,
     ) -> Task<Message> {
+        let builtin = BuiltinLibrary::installed(&current_exe_dir());
         let host = Arc::new(
             GuiHost::new(self.events.clone(), vault)
                 .with_holds(self.holds.clone())
                 .with_unlock(self.unlock.clone())
-                .with_export(ScriptExport::new(data_dir, config_dir, STORE_BACKUPS)),
+                .with_export(ScriptExport::new(data_dir, config_dir, STORE_BACKUPS))
+                .with_import(transitus_cli::ScriptImport::new(
+                    data_dir,
+                    config_dir,
+                    STORE_BACKUPS,
+                    builtin.clone(),
+                )),
         );
         let library = ScriptLibrary::new(library_root.to_owned());
-        let builtin = BuiltinLibrary::installed(&current_exe_dir());
         let identities = Self::identities_of(&library, &builtin);
         let grants = ScriptGrants::in_config_dir(config_dir, library_root);
         if let Err(err) = library.ensure() {
@@ -1308,6 +1320,8 @@ impl Automation {
                     self.run_updates(panel);
                 }
             }
+            // The app owns the settings and the tabs: it reloads and reapplies them.
+            Message::Event(Event::ImportApplied { .. }) => {}
             Message::Panel(panel::Message::Run(name)) => {
                 return self.pressed(name, Asking::ByScript, windows, sessions, panel);
             }

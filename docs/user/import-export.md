@@ -109,7 +109,9 @@ See [Export and import from the command line](cli-reference.md#export-and-import
 
 ### From a script
 
-A script with the `export:write` scope writes the same file with `export.write`, see [Write an export](scripting.md#write-an-export). It never includes credentials and a script has no call that imports a file
+A script with the `export:write` scope writes the same file with `export.write`, see [Write an export](scripting-api.md#write-an-export). It never includes credentials
+
+A script with the `import:write` scope reads the file with `import.apply`, see [Import an export file](scripting-api.md#import-an-export-file). By default it only previews, like `transitus-cli import` without `--apply`. An import it applies asks you to confirm it in a dialog first (a headless `transitus-cli run-script` needs `--allow-import` instead), never brings credentials, credential links or credential sources, changes the settings and script settings only when the script asks, and never changes a setting your administrator manages
 
 ### Script settings in the file
 

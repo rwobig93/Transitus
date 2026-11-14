@@ -30,6 +30,7 @@ mod events;
 mod export;
 mod forwards;
 mod host;
+mod import;
 mod model;
 mod policy;
 mod prompt;
@@ -54,6 +55,10 @@ pub use forwards::{AddForwardRequest, ForwardInfo, ForwardType, RemoveForwardReq
 pub use host::{
     BroadcastCaller, CallOrigin, Host, HostFuture, LocalShellAccess, RunKey, ScriptSecretAccess,
     SecretGrant, TabAccess, TabHolder,
+};
+pub use import::{
+    ImportApplyRequest, ImportConflicts, ImportCount, ImportItem, ImportJob, ImportMode,
+    ImportReport, ImportScriptChange, ImportScriptState,
 };
 pub use model::{
     BroadcastResult, BroadcastTarget, ButtonBarSummary, CommandMode, CommandOutput, CompletedBy,

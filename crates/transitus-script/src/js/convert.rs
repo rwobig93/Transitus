@@ -60,7 +60,7 @@ impl JsSecret {
 
 /// A secret handle inside a script (from `ui.secret` or a `secret` form field): it prints and
 /// serializes as `<secret>`, has no property that gives its id, cannot be turned into other
-/// text or a number, and is accepted only as the `secret_input.handle` of `tabs.run_command` or the `passphrase` of `export.write`.
+/// text or a number, and is accepted only as the `secret_input.handle` of `tabs.run_command` or the `passphrase` of `export.write` and `import.apply`.
 #[derive(Trace, JsLifetime)]
 #[rquickjs::class(rename = "SecretHandle")]
 pub struct JsSecretHandle {
@@ -88,7 +88,7 @@ impl JsSecretHandle {
             Err(Exception::throw_type(
                 &ctx,
                 "a secret handle cannot be used as text or a number, only passed as the \
-                 secret_input.handle of tabs.run_command or the passphrase of export.write",
+                 secret_input.handle of tabs.run_command or the passphrase of export.write and import.apply",
             ))
         }
     }

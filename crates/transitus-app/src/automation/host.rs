@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 use transitus_cli::{
-    AllowedScriptGrant, ScriptExport, ScriptSecretCall, ScriptSecretDenial, ScriptSecretOutcome,
-    VaultTagWrite,
+    AllowedScriptGrant, ScriptExport, ScriptImport, ScriptSecretCall, ScriptSecretDenial,
+    ScriptSecretOutcome, StagedImport, VaultTagWrite,
 };
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
@@ -28,9 +28,10 @@ use transitus_core::profiles::protocol::TagCredentials;
 use transitus_core::storage::TypedStore;
 use transitus_script::api::{
     self, ApiError, BroadcastCaller, ButtonAnswers, CallOrigin, CommandOutput, ErrorKind,
-    ExportJob, ExportWritten, Host, HostFuture, ProfileValidators, ReadTextSpec, RunCommandSpec,
-    RunKey, RunUpdate, ScreenText, ScriptSecretAccess, SendResult, TabHolder, TabInfo, TabKind,
-    TabState, TextPage, TextRows, UiAnswer, UiPrompt, VaultMatch, WaitMatch, WaitPattern,
+    ExportJob, ExportWritten, Host, HostFuture, ImportJob, ImportReport, ProfileValidators,
+    ReadTextSpec, RunCommandSpec, RunKey, RunUpdate, ScreenText, ScriptSecretAccess, SendResult,
+    TabHolder, TabInfo, TabKind, TabState, TextPage, TextRows, UiAnswer, UiPrompt, VaultMatch,
+    WaitMatch, WaitPattern,
 };
 use transitus_ssh::profile::AlgorithmValidator;
 use transitus_term::grid::{Grid, Row};
@@ -598,6 +599,8 @@ pub struct GuiHost {
     board: RunBoard,
     /// Writes the files of `export.write`; without it the call is unavailable.
     export: Option<ScriptExport>,
+    /// Reads and imports the files of `import.apply`; without it the call is unavailable.
+    import: Option<ScriptImport>,
 }
 
 /// Tells the UI thread a question stopped waiting when the future that asked it is dropped.
@@ -623,6 +626,7 @@ impl GuiHost {
             holds: TabHolds::default(),
             board: RunBoard::default(),
             export: None,
+            import: None,
         }
     }
 
@@ -638,6 +642,23 @@ impl GuiHost {
     pub fn with_export(mut self, export: ScriptExport) -> Self {
         self.export = Some(export);
         self
+    }
+
+    /// Lets scripts preview export files, and import them once the user confirms, through
+    /// `import`.
+    #[must_use]
+    pub fn with_import(mut self, import: ScriptImport) -> Self {
+        self.import = Some(import);
+        self
+    }
+
+    /// Runs `work` on a blocking thread: an import derives a key and reads and writes files.
+    async fn off_thread<T: Send + 'static>(
+        work: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
+    ) -> Result<T, ApiError> {
+        tokio::task::spawn_blocking(work)
+            .await
+            .map_err(|_| ApiError::new(ErrorKind::Unavailable, "the import was interrupted"))?
     }
 
     /// Shares `holds` with the app, which fills them.
@@ -1201,6 +1222,51 @@ impl Host for GuiHost {
             tokio::task::spawn_blocking(move || export.write(&job))
                 .await
                 .map_err(|_| ApiError::new(ErrorKind::Unavailable, "the export was interrupted"))?
+        })
+    }
+
+    /// A preview runs at once. An apply always asks the user first, whatever scopes the run
+    /// holds, and writes only on Import; nobody can answer for an unattended run, so it is
+    /// refused.
+    fn import_apply(&self, origin: CallOrigin, job: ImportJob) -> HostFuture<'_, ImportReport> {
+        let Some(import) = self.import.clone() else {
+            return Box::pin(async {
+                Err(ApiError::new(
+                    ErrorKind::Unavailable,
+                    "the saved configuration is not open",
+                ))
+            });
+        };
+        Box::pin(async move {
+            if !job.applies() {
+                return Self::off_thread(move || import.stage(&job).map(StagedImport::into_report))
+                    .await;
+            }
+            if !origin.attended() {
+                return Err(ApiError::denied(
+                    "applying an import needs the user to confirm it in Transitus, and nobody \
+                     attends this run; preview it instead",
+                ));
+            }
+            let staged = {
+                let (import, job) = (import.clone(), job.clone());
+                Self::off_thread(move || import.stage(&job)).await?
+            };
+            let question = UiPrompt::Confirm(staged.report().confirmation(&job));
+            if self.ui(origin, question).await? != UiAnswer::Confirm(true) {
+                return Err(ApiError::new(
+                    ErrorKind::Cancelled,
+                    "the import was not confirmed; nothing was changed",
+                ));
+            }
+            let imported = Self::off_thread(move || import.apply(staged)).await?;
+            if imported.settings_changed || imported.profiles_written {
+                let _ = self.calls.send(Event::ImportApplied {
+                    settings: imported.settings_changed,
+                    profiles: imported.profiles_written,
+                });
+            }
+            Ok(imported.report)
         })
     }
 

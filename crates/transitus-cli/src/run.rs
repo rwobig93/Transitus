@@ -27,6 +27,7 @@ use crate::environment::{Environment, Paths};
 use crate::exit::{Exit, Failure};
 use crate::export::ScriptExport;
 use crate::headless::{HeadlessHost, StoreLock, TransientApi, refused};
+use crate::import::ScriptImport;
 use crate::output::Output;
 use crate::parameters::RunParameters;
 use crate::remote::{GuiConnection, RemoteApi, RemoteIssuer};
@@ -491,12 +492,25 @@ impl<'a> ScriptRun<'a> {
                     self.env.sources.as_ref(),
                 )),
         );
+        // A run on --data-dir has a store of its own, which no running Transitus holds.
+        let app = self
+            .env
+            .endpoint
+            .clone()
+            .filter(|_| self.args.data_dir.is_none());
         let host: Arc<dyn Host> = Arc::new(
-            HeadlessHost::with_vault(vault.clone()).with_export(ScriptExport::new(
-                &paths.data,
-                &paths.config,
-                STORE_BACKUPS,
-            )),
+            HeadlessHost::with_vault(vault.clone())
+                .with_export(ScriptExport::new(&paths.data, &paths.config, STORE_BACKUPS))
+                .with_import(
+                    ScriptImport::new(
+                        &paths.data,
+                        &paths.config,
+                        STORE_BACKUPS,
+                        self.env.builtin.clone(),
+                    ),
+                    self.args.allow_import,
+                    app,
+                ),
         );
         let api = Api::open(&paths.data, locked, host.clone())
             .map_err(|err| Failure::internal(format!("the store cannot be opened: {err}")))?;

@@ -10,6 +10,7 @@ use transitus_core::storage::TypedStore;
 
 use super::*;
 use crate::api::export::{ExportCount, ExportJob, ExportWritten};
+use crate::api::import::{ImportCount, ImportJob, ImportReport};
 use crate::api::model::{
     CommandOutput, Event, ScreenText, SendResult, Session, TabId, TabInfo, VaultMatch,
     VaultMatchReason,
@@ -22,6 +23,7 @@ use crate::api::{BroadcastCaller, LocalShellAccess, TabHolder};
 
 mod export;
 mod forwards;
+mod import;
 mod local_shell;
 mod locks;
 mod profiles;
@@ -84,6 +86,8 @@ struct FakeHost {
     script_vault: script_secrets::FakeVault,
     /// The exports that reached the host.
     exports: Mutex<Vec<(CallOrigin, ExportJob)>>,
+    /// The imports that reached the host.
+    imports: Mutex<Vec<(CallOrigin, ImportJob)>>,
     /// The live forward calls that reached the host, by name and tab.
     forward_calls: Mutex<Vec<(&'static str, TabId)>>,
     /// Why `add_forward` fails; it succeeds when absent.
@@ -376,6 +380,20 @@ impl Host for FakeHost {
         };
         self.exports.lock().expect("lock").push((origin, job));
         Box::pin(async move { Ok(written) })
+    }
+
+    fn import_apply(&self, origin: CallOrigin, job: ImportJob) -> HostFuture<'_, ImportReport> {
+        let report = ImportReport {
+            applied: job.applies(),
+            counts: vec![ImportCount {
+                kind: "session".into(),
+                created: 2,
+                ..ImportCount::default()
+            }],
+            ..ImportReport::default()
+        };
+        self.imports.lock().expect("lock").push((origin, job));
+        Box::pin(async move { Ok(report) })
     }
 
     fn run_update(&self, run: RunKey, update: RunUpdate) -> HostFuture<'_, ()> {

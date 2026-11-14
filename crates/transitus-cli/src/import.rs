@@ -11,24 +11,33 @@
 //! Transitus would overwrite from memory, so `--apply-settings` is refused while one runs; every
 //! other write goes through the stores' own locked atomic writes, which the running app's
 //! store watcher picks up.
+//!
+//! [`ScriptImport`] is the same import for the `import.apply` script call, without the
+//! credentials, links and credential sources of the file.
 
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufRead, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use transitus_core::settings::{self, EffectiveSettings, LockedFields};
 use transitus_import::{
-    ImportBundle, ImportError, ImportPreview, ImportReport, ImportTarget, Importer, ItemKind,
-    ItemStatus, NativeImporter, Passphrase, Resolutions, ScriptConfigFolder, ScriptState,
-    SourcesFolder, format,
+    ConflictResolution, Entities, ImportBundle, ImportError, ImportPreview, ImportReport,
+    ImportTarget, Importer, ItemKind, ItemRef, ItemStatus, NativeImporter, Passphrase, Resolutions,
+    ScriptConfigFolder, ScriptState, SettingsFolder, SourcesFolder, Stores, format,
 };
-use transitus_script::host::ImportHooks;
-use transitus_script::rpc::{RpcClient, RpcError};
+use transitus_script::api::ui::PlainText;
+use transitus_script::api::{
+    ApiError, ErrorKind, ExportCategory, ImportConflicts, ImportCount, ImportItem, ImportJob,
+    ImportReport as ScriptReport, ImportScriptChange, ImportScriptState,
+};
+use transitus_script::host::{BuiltinLibrary, ImportHooks};
+use transitus_script::rpc::{Endpoint, RpcClient, RpcError};
 
 use crate::args::ImportArgs;
 use crate::environment::Environment;
 use crate::exit::{Exit, Failure};
+use crate::export::{ScriptExport, failed};
 use crate::transfer::{InstalledScripts, PassphraseInput, Workspace, failure};
 
 /// How many credentials a run lists by name before it only counts the rest.
@@ -75,7 +84,7 @@ impl<'a> ImportCommand<'a> {
         )?;
         let (effective, _, _) = settings::load_effective(&work.paths.config)
             .map_err(|err| Failure::internal(format!("the settings cannot be read: {err}")))?;
-        let installed = InstalledScripts::new(&effective, &work.paths, &self.env.builtin);
+        let installed = InstalledScripts::new(&effective, &work.paths.data, &self.env.builtin);
         let hooks = ImportHooks::new(installed.library().clone());
         let scripts = ScriptConfigFolder::new(&work.paths.config, &installed);
         let sources = SourcesFolder::new(&work.paths.config);
@@ -116,14 +125,14 @@ impl<'a> ImportCommand<'a> {
         };
         let runtime = crate::runtime()
             .map_err(|err| Failure::internal(format!("the runtime did not start: {err}")))?;
-        match runtime.block_on(RpcClient::open(endpoint)) {
-            Err(RpcError::NotRunning(_)) => Ok(()),
-            _ => Err(Failure::new(
+        if runtime.block_on(RunningApp(endpoint).is_running()) {
+            return Err(Failure::new(
                 Exit::Refused,
                 "Transitus is running and would overwrite imported settings from memory; close \
                  it, or use Settings > Import and export in its window",
-            )),
+            ));
         }
+        Ok(())
     }
 
     /// The file's content, decrypted. Anything wrong with the file or the passphrase is a usage
@@ -452,6 +461,10 @@ impl Withheld {
         Self(names)
     }
 
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+
     fn lines(&self) -> Vec<String> {
         if self.0.is_empty() {
             return Vec::new();
@@ -477,4 +490,395 @@ impl Withheld {
 /// Text of an untrusted file without the control characters a terminal would act on.
 fn plain(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).collect()
+}
+
+/// A Transitus running at an endpoint. It saves its settings from memory, so it would undo
+/// settings an import writes to the file behind its back.
+pub(crate) struct RunningApp<'a>(pub &'a Endpoint);
+
+impl RunningApp<'_> {
+    pub async fn is_running(&self) -> bool {
+        !matches!(RpcClient::open(self.0).await, Err(RpcError::NotRunning(_)))
+    }
+}
+
+/// `import.apply` of the script API: the file `transitus-cli import` reads, previewed and
+/// imported for a script run by the window or by `run-script`. Its credentials, credential links
+/// and credential sources are never imported, and settings an administrator manages never
+/// change. The stores and settings are opened for each call, so it sees what is saved at that
+/// moment. It asks nobody: the host gets the user's or the run's consent before
+/// [`ScriptImport::apply`].
+#[derive(Clone)]
+pub struct ScriptImport {
+    data: PathBuf,
+    config: PathBuf,
+    backups: usize,
+    builtin: BuiltinLibrary,
+    locked: Option<LockedFields>,
+}
+
+/// A file read and checked against the stores, with nothing written yet.
+pub struct StagedImport {
+    preview: ImportPreview,
+    report: ScriptReport,
+    apply_settings: bool,
+    conflicts: ImportConflicts,
+}
+
+impl StagedImport {
+    /// What importing the file would do.
+    pub fn report(&self) -> &ScriptReport {
+        &self.report
+    }
+
+    pub fn into_report(self) -> ScriptReport {
+        self.report
+    }
+}
+
+/// What [`ScriptImport::apply`] wrote.
+#[derive(Debug)]
+pub struct ScriptImported {
+    pub report: ScriptReport,
+    /// The settings file changed, so a running app reads it again.
+    pub settings_changed: bool,
+    /// Profiles open tabs resolve were written, so a running app resolves them again.
+    pub profiles_written: bool,
+}
+
+impl ScriptImport {
+    /// An import into the stores in `data`, with the settings and script settings in `config`;
+    /// `backups` is the number of backups each entity file keeps, and `builtin` the built-in
+    /// scripts imported script settings may name.
+    pub fn new(data: &Path, config: &Path, backups: usize, builtin: BuiltinLibrary) -> Self {
+        Self {
+            data: data.to_owned(),
+            config: config.to_owned(),
+            backups,
+            builtin,
+            locked: None,
+        }
+    }
+
+    /// Treats exactly these settings as managed by an administrator instead of the ones the
+    /// platform's policy locks.
+    #[must_use]
+    pub fn with_locked(mut self, locked: LockedFields) -> Self {
+        self.locked = Some(locked);
+        self
+    }
+
+    /// Reads and decrypts the file `job` names, leaves out its credentials and the categories the
+    /// job does not include, and checks the rest against the stores. Writes nothing.
+    pub fn stage(&self, job: &ImportJob) -> Result<StagedImport, ApiError> {
+        let passphrase = ScriptExport::passphrase(&job.passphrase)?;
+        let bytes = ImportCommand::read_bounded(&job.path, format::MAX_FILE_LEN).map_err(
+            |err| match err {
+                ImportError::Io(err) => ApiError::new(
+                    if err.kind() == std::io::ErrorKind::NotFound {
+                        ErrorKind::NotFound
+                    } else {
+                        ErrorKind::Unavailable
+                    },
+                    format!("{} cannot be read: {err}", job.path.display()),
+                ),
+                other => failed(&other),
+            },
+        )?;
+        let mut bundle = NativeImporter::new(passphrase)
+            .parse(&bytes)
+            .map_err(|err| failed(&err))?;
+        let withheld = Withheld::of(&mut bundle).count() + bundle.entities.credential_sources.len();
+        Self::narrow(&mut bundle, job);
+        let preview =
+            self.with_target(|target| ImportPreview::new(bundle, target).map_err(|e| failed(&e)))?;
+        let report = Self::previewed(&preview, job.conflicts, withheld);
+        Ok(StagedImport {
+            preview,
+            report,
+            apply_settings: job.apply_settings,
+            conflicts: job.conflicts,
+        })
+    }
+
+    /// Writes `staged` all or nothing, with the settings only when its job asked for them.
+    pub fn apply(&self, staged: StagedImport) -> Result<ScriptImported, ApiError> {
+        let StagedImport {
+            mut preview,
+            report: previewed,
+            apply_settings,
+            conflicts,
+        } = staged;
+        preview.apply_imported_settings(apply_settings);
+        let has_settings = preview.has_settings() || preview.has_script_settings();
+        let resolutions = Resolutions::all(match conflicts {
+            ImportConflicts::Skip => ConflictResolution::Skip,
+            ImportConflicts::Overwrite => ConflictResolution::Overwrite,
+        });
+        let written = self.with_target(|target| {
+            preview
+                .apply(&resolutions, target)
+                .map_err(|err| failed(&err))
+        })?;
+        let mut counts = KindCounts::default();
+        for (items, column) in [
+            (&written.added, Column::Created),
+            (&written.overwritten, Column::Updated),
+            (&written.skipped, Column::Skipped),
+        ] {
+            for item in items {
+                counts.add(item.kind, column);
+            }
+        }
+        let locked = if apply_settings {
+            Self::names(&written.settings_locked)
+        } else {
+            previewed.locked.clone()
+        };
+        Ok(ScriptImported {
+            settings_changed: !written.settings_applied.is_empty(),
+            profiles_written: Self::writes_profiles(&written),
+            report: ScriptReport {
+                applied: true,
+                counts: counts.0,
+                settings_applied: apply_settings && has_settings,
+                locked,
+                ..previewed
+            },
+        })
+    }
+
+    /// Runs `work` against the stores and settings as they are saved now.
+    fn with_target<T>(
+        &self,
+        work: impl FnOnce(&mut ImportTarget<'_>) -> Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
+        if !self.data.is_dir() {
+            return Err(ApiError::not_found(format!(
+                "there is no Transitus data in {}",
+                self.data.display()
+            )));
+        }
+        let unavailable = |what: &str, err: &dyn std::fmt::Display| {
+            ApiError::new(ErrorKind::Unavailable, format!("{what}: {err}"))
+        };
+        let stores = Stores::open(&self.data, self.backups)
+            .map_err(|err| unavailable("the store cannot be opened", &err))?;
+        let (effective, _, _) = settings::load_effective(&self.config)
+            .map_err(|err| unavailable("the settings cannot be read", &err))?;
+        let installed = InstalledScripts::new(&effective, &self.data, &self.builtin);
+        let hooks = ImportHooks::new(installed.library().clone());
+        let scripts = ScriptConfigFolder::new(&self.config, &installed);
+        let settings = match self.locked {
+            Some(locked) => SettingsFolder::new(&self.config).with_locked(locked),
+            None => SettingsFolder::new(&self.config),
+        };
+        let local_shells = self
+            .locked
+            .map_or(effective.local_shells_allowed, |locked| {
+                !locked.local_shell_sessions
+            });
+        let mut target = ImportTarget::new(&stores, &hooks)
+            .with_settings(&settings)
+            .with_script_settings(&scripts)
+            .with_local_shells_allowed(local_shells);
+        work(&mut target)
+    }
+
+    /// Leaves out what a script never imports and the categories `job` does not include. The
+    /// destructuring is exhaustive so a new kind of item must be placed here before it compiles.
+    fn narrow(bundle: &mut ImportBundle, job: &ImportJob) {
+        let Entities {
+            folders,
+            sessions,
+            color_profiles,
+            highlight_profiles,
+            keepalive_profiles,
+            ssh_config_profiles,
+            button_bars,
+            ssh_protocol_profiles,
+            sftp_protocol_profiles,
+            scp_protocol_profiles,
+            telnet_protocol_profiles,
+            serial_protocol_profiles,
+            rdp_protocol_profiles,
+            vnc_protocol_profiles,
+            ftp_protocol_profiles,
+            local_shell_protocol_profiles,
+            protocol_defaults,
+            broadcast_groups,
+            bar_assignments,
+            settings,
+            script_settings,
+            credential_sources,
+            links,
+        } = &mut bundle.entities;
+        credential_sources.clear();
+        links.clear();
+        let left_out = |category| !job.includes(category);
+        if left_out(ExportCategory::FoldersAndSessions) {
+            folders.clear();
+            sessions.clear();
+        }
+        if left_out(ExportCategory::ColorProfiles) {
+            color_profiles.clear();
+        }
+        if left_out(ExportCategory::HighlightProfiles) {
+            highlight_profiles.clear();
+        }
+        if left_out(ExportCategory::KeepaliveProfiles) {
+            keepalive_profiles.clear();
+        }
+        if left_out(ExportCategory::SshConfigProfiles) {
+            ssh_config_profiles.clear();
+        }
+        if left_out(ExportCategory::ProtocolProfiles) {
+            ssh_protocol_profiles.clear();
+            sftp_protocol_profiles.clear();
+            scp_protocol_profiles.clear();
+            telnet_protocol_profiles.clear();
+            serial_protocol_profiles.clear();
+            rdp_protocol_profiles.clear();
+            vnc_protocol_profiles.clear();
+            ftp_protocol_profiles.clear();
+            local_shell_protocol_profiles.clear();
+            *protocol_defaults = None;
+        }
+        if left_out(ExportCategory::ButtonBars) {
+            button_bars.clear();
+        }
+        if left_out(ExportCategory::BroadcastGroups) {
+            broadcast_groups.clear();
+        }
+        if left_out(ExportCategory::BarAssignments) {
+            *bar_assignments = None;
+        }
+        if left_out(ExportCategory::Settings) {
+            *settings = None;
+            *script_settings = None;
+        }
+    }
+
+    /// What `preview` would do with the conflicts settled by `conflicts`.
+    fn previewed(
+        preview: &ImportPreview,
+        conflicts: ImportConflicts,
+        withheld: usize,
+    ) -> ScriptReport {
+        let mut counts = KindCounts::default();
+        for item in preview.items() {
+            let column = match (item.status, conflicts) {
+                (ItemStatus::New, _) => Column::Created,
+                (ItemStatus::Conflict, ImportConflicts::Overwrite) => Column::Updated,
+                _ => Column::Skipped,
+            };
+            counts.add(item.item.kind, column);
+        }
+        let (locked, changed): (Vec<_>, Vec<_>) = preview
+            .settings_changes()
+            .iter()
+            .partition(|change| change.locked);
+        ScriptReport {
+            applied: false,
+            counts: counts.0,
+            conflicts: preview
+                .conflicts()
+                .filter(|item| KindCounts::counts(item.item.kind))
+                .map(|item| ImportItem {
+                    kind: item.item.kind.to_string(),
+                    name: PlainText::clean(&item.name, false),
+                })
+                .collect(),
+            settings_changes: changed
+                .iter()
+                .map(|change| change.key.name().to_owned())
+                .collect(),
+            settings_applied: false,
+            locked: locked
+                .iter()
+                .map(|change| change.key.name().to_owned())
+                .collect(),
+            script_changes: preview
+                .script_changes()
+                .iter()
+                .map(|change| ImportScriptChange {
+                    script: PlainText::clean(change.id.as_str(), false),
+                    state: match change.state {
+                        ScriptState::Changed => ImportScriptState::Changed,
+                        ScriptState::Same => ImportScriptState::Same,
+                        ScriptState::Missing => ImportScriptState::Missing,
+                    },
+                })
+                .collect(),
+            credentials_not_imported: u32::try_from(withheld).unwrap_or(u32::MAX),
+        }
+    }
+
+    fn names(keys: &[transitus_import::SettingKey]) -> Vec<String> {
+        keys.iter().map(|key| key.name().to_owned()).collect()
+    }
+
+    /// Whether `report` wrote profiles that open tabs resolve, as the Import window judges it.
+    fn writes_profiles(report: &ImportReport) -> bool {
+        let tab_profile = |item: &ItemRef| {
+            matches!(
+                item.kind,
+                ItemKind::ColorProfile
+                    | ItemKind::HighlightProfile
+                    | ItemKind::KeepaliveProfile
+                    | ItemKind::ProtocolProfile
+            )
+        };
+        report
+            .added
+            .iter()
+            .chain(&report.overwritten)
+            .any(tab_profile)
+    }
+}
+
+/// A column of an [`ImportCount`].
+#[derive(Clone, Copy)]
+enum Column {
+    Created,
+    Updated,
+    Skipped,
+}
+
+/// The counts of a script import, a line per kind in the order the kinds first come.
+#[derive(Default)]
+struct KindCounts(Vec<ImportCount>);
+
+impl KindCounts {
+    /// Whether items of `kind` are counted: the settings have lines of their own in the report.
+    fn counts(kind: ItemKind) -> bool {
+        !matches!(
+            kind,
+            ItemKind::Settings | ItemKind::ScriptSettings | ItemKind::Credential
+        )
+    }
+
+    fn add(&mut self, kind: ItemKind, column: Column) {
+        if !Self::counts(kind) {
+            return;
+        }
+        let name = kind.to_string();
+        let slot = match self.0.iter().position(|count| count.kind == name) {
+            Some(slot) => slot,
+            None => {
+                self.0.push(ImportCount {
+                    kind: name,
+                    ..ImportCount::default()
+                });
+                self.0.len() - 1
+            }
+        };
+        let count = &mut self.0[slot];
+        let cell = match column {
+            Column::Created => &mut count.created,
+            Column::Updated => &mut count.updated,
+            Column::Skipped => &mut count.skipped,
+        };
+        *cell = cell.saturating_add(1);
+    }
 }

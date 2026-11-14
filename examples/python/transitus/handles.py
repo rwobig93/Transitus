@@ -36,10 +36,10 @@ class SecretHandle(str):
 		return format(PLACEHOLDER, spec)
 
 	def __add__(self, other: object) -> NoReturn:
-		raise TypeError("a secret handle cannot be joined to text; pass it as the secret_input handle of tabs.run_command or the passphrase of export.write")
+		raise TypeError("a secret handle cannot be joined to text; pass it as the secret_input handle of tabs.run_command or the passphrase of export.write and import.apply")
 
 	def __radd__(self, other: object) -> NoReturn:
-		raise TypeError("a secret handle cannot be joined to text; pass it as the secret_input handle of tabs.run_command or the passphrase of export.write")
+		raise TypeError("a secret handle cannot be joined to text; pass it as the secret_input handle of tabs.run_command or the passphrase of export.write and import.apply")
 
 	def __reduce__(self) -> NoReturn:
 		raise TypeError("a secret handle cannot be pickled")

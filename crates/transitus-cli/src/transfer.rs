@@ -119,9 +119,9 @@ pub struct InstalledScripts {
 impl InstalledScripts {
     /// The library folder the settings name, else `scripts` in the data directory, as the app
     /// resolves it.
-    pub fn new(effective: &EffectiveSettings, paths: &Paths, builtin: &BuiltinLibrary) -> Self {
+    pub fn new(effective: &EffectiveSettings, data: &Path, builtin: &BuiltinLibrary) -> Self {
         let root = ScriptLibrarySetting::new(effective.script_library_dir.as_deref())
-            .root_or(paths.data.join(SCRIPTS_DIR_NAME));
+            .root_or(data.join(SCRIPTS_DIR_NAME));
         Self {
             library: ScriptLibrary::new(root),
             builtin: builtin.clone(),

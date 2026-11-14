@@ -143,7 +143,7 @@ impl EngineSurface {
     pub(crate) const PRINT_DOC: &'static str =
         "Writes the values, separated by tabs, as one line of the run's log.";
     pub(crate) const SECRET_DOC: &'static str = "A vault secret from `transitus.vault.resolve`: it prints as `<secret>`, cannot be turned into other text and is accepted only as the `text` of `tabs.send_text`.";
-    pub(crate) const HANDLE_DOC: &'static str = "A secret the user typed, held by Transitus for this run only, from `ui.secret` or a `secret` form field: it prints as `<secret>`, has no property that reveals it, cannot be turned into other text and is accepted only as the `secret_input.handle` of `tabs.run_command` and the `passphrase` of `export.write`.";
+    pub(crate) const HANDLE_DOC: &'static str = "A secret the user typed, held by Transitus for this run only, from `ui.secret` or a `secret` form field: it prints as `<secret>`, has no property that reveals it, cannot be turned into other text and is accepted only as the `secret_input.handle` of `tabs.run_command` and the `passphrase` of `export.write` and `import.apply`.";
 
     /// The same shape as the API schema: `x-methods` and `$defs`, with each method's capability
     /// under `x-requires`.

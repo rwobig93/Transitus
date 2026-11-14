@@ -10,7 +10,7 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 
 | Group | Calls |
 | --- | --- |
-| `transitus.api` | `version`: `{ major, minor }`, 1.6 in this release. A new minor number only adds calls, parameters or events, or fields to a result that used to be null; a removal or change bumps the major number |
+| `transitus.api` | `version`: `{ major, minor }`, 1.7 in this release. A new minor number only adds calls, parameters or events, or fields to a result that used to be null; a removal or change bumps the major number |
 | `transitus.run` | `info`: the run's own binding, see [Tab binding](scripting-capabilities.md#tab-binding); `set_progress` and `set_result`: how far the run is and what it found, see [Show progress and a result](#show-progress-and-a-result) |
 | `transitus.sessions` | `list`, `get` (what the session stores), `get_effective` (what a connect resolves, with where each value comes from, see [Profiles](#profiles)), `create`, `update`, `move`, `delete`, `connect` |
 | `transitus.folders` | `list`, `create`, `rename`, `move`, `delete` (empty folders only) |
@@ -21,6 +21,7 @@ The global `transitus` object has these groups. Every call takes a table (Lua) o
 | `transitus.vault` | `list` entry ids, plus the user name of the entries the manifest `vault` key lists while the vault is unlocked (a locked vault gives ids only); `find` maps entry labels to ids, see [Find a vault entry by label](#find-a-vault-entry-by-label); `set_tags` and `clear_tags` change an entry's tags, see [Tag a vault entry](#tag-a-vault-entry). Credential secrets are never returned by the API |
 | `transitus.secrets` | `get` the value of a script secret, `set` (create or replace) one, see [Script secrets](scripting-secrets.md#script-secrets) |
 | `transitus.export` | `write` an encrypted export file of the saved configuration, see [Write an export](#write-an-export) |
+| `transitus.import` | `apply`: preview an export file, or import it once you confirm, see [Import an export file](#import-an-export-file). In Python it is `client.import_`, because `import` is a Python keyword |
 | `transitus.ui` | `confirm`, `select`, `choose`, `checklist`, `input`, `form`, `secret`: ask the user a question in a dialog, see [Ask the user](scripting-dialogs.md#ask-the-user) |
 
 `tabs.list` reports each open tab with a `kind` of `terminal` (SSH, Telnet and serial), `remote_display` (RDP and VNC) or `files` (SFTP, SCP and FTP file managers), and its connection state. Only terminal tabs take `send_text`, `send_keys`, `read_screen`, `read_scrollback`, `read_text`, `wait_for` and `run_command`, except that a VNC tab also takes `send_text` and `send_keys` as key presses; on the other kinds they fail with `invalid_request`. `send_text` and `send_keys` return `{ skipped }`, the number of characters a VNC desktop has no key for and that were left out (0 for a terminal tab). `tabs.disconnect` works on every kind. A script that switches on `kind` should handle values it does not know
@@ -272,7 +273,7 @@ print("listening on " .. forward.listen .. ":" .. forward.port)
 | `categories` | Optional list of `folders_and_sessions`, `color_profiles`, `highlight_profiles`, `keepalive_profiles`, `ssh_config_profiles`, `protocol_profiles`, `button_bars`, `broadcast_groups`, `bar_assignments` and `settings`. Left out or empty, everything is exported. Items an exported item uses come along, as in the window |
 | `force` | Replace the file when it exists. Without it an existing file is an error |
 
-The result is `{ path, counts }`, with one `{ kind, count }` per kind of item in the file. Credentials are never in a file a script writes, whatever the state of the vault, and the file is written to a temporary file first and renamed, so an existing file is replaced only by a complete export. A script cannot import a file: there is no import call, so importing stays with the window and `transitus-cli import`
+The result is `{ path, counts }`, with one `{ kind, count }` per kind of item in the file. Credentials are never in a file a script writes, whatever the state of the vault, and the file is written to a temporary file first and renamed, so an existing file is replaced only by a complete export. [`import.apply`](#import-an-export-file) reads the file back
 
 ```lua
 -- transitus:capabilities
@@ -291,6 +292,60 @@ end
 ```
 
 The passphrase protects a copy of your whole configuration, so give `export:write` only to scripts you trust with it and keep the folder in `filesystem` narrow
+
+## Import an export file
+
+`import.apply` reads the encrypted file that `export.write`, **Export...** in the window and `transitus-cli export` write, and tells the script what importing it would do. Asked to, it imports the file after you confirm. It needs the `import:write` scope, for a preview too, because it reads a file of yours, and takes
+
+| Parameter | Meaning |
+| --- | --- |
+| `path` | The file to read, an absolute path. A Lua or JavaScript script needs the path inside its `filesystem` grant |
+| `passphrase` | A [secret handle](scripting-secrets.md#scrollback-and-secrets) from `ui.secret`, a `secret` form field or a secret script parameter, never text |
+| `mode` | `preview` (the default) reads the file and changes nothing. `apply` imports it once you confirm |
+| `categories` | Optional list with the names `export.write` takes. Left out or empty, everything in the file is imported. Unlike an export, nothing comes along: a session imported without its profiles keeps naming them, and uses them only when they exist here |
+| `apply_settings` | Also change the settings and the script settings (choices and triggers) the file holds. Off by default, so they stay as they are |
+| `conflicts` | What happens to an item that exists here with other content: `skip` (the default) keeps yours, `overwrite` replaces it with the one in the file |
+
+The result tells what the import would do, or did:
+
+| Field | Meaning |
+| --- | --- |
+| `applied` | `false` for a preview, `true` once the file was imported |
+| `counts` | One `{ kind, created, updated, skipped }` per kind of item: new here, replaced (with `conflicts = "overwrite"`), and kept or already the same |
+| `conflicts` | The `{ kind, name }` of each item that exists here with other content |
+| `settings_changes` | The settings in the file that differ from yours, by name |
+| `settings_applied` | Whether the settings and script settings of the file were applied |
+| `locked` | Settings in the file that your administrator manages: they never change |
+| `script_changes` | One `{ script, state }` per script the file holds settings for: `changed`, `same`, or `missing` when the script is not installed here |
+| `credentials_not_imported` | Credentials, credential links and credential sources in the file. A script never imports them, and the references sessions hold to them are cleared |
+
+How an apply gets your consent:
+
+- In Transitus every apply shows a dialog, **Import into Transitus?**, that names the file and lists the counts, the items that differ here and, with `apply_settings`, the settings and the scripts whose settings and triggers change. Nothing is written until you choose **Import**. **Cancel** makes the call fail with `cancelled`. Holding `import:write` does not skip the dialog
+- A run nobody can answer (a scheduled run, `--non-interactive` or `--detach`) cannot apply: the call fails with `permission_denied`, and a preview still works
+- A headless `transitus-cli run-script` (`--headless`, `--data-dir`, or no Transitus running) has nobody to ask, so it applies only when you start it with `--allow-import`; without it the call fails with `permission_denied`. With `apply_settings` it is refused while Transitus runs on the same folders, because Transitus would overwrite the imported settings from memory
+
+The write is all or nothing: a wrong passphrase or a damaged file fails with `invalid_request` before anything is written, and a write that fails part way is undone
+
+```lua
+-- transitus:capabilities
+-- api = ["import:write", "ui:prompt"]
+-- filesystem = ['C:\backups']
+
+local answer = transitus.ui.secret{ label = "Passphrase of the backup" }
+if answer.submitted then
+  local file = "C:\\backups\\nightly.txexport"
+  local preview = transitus.import.apply{ path = file, passphrase = answer.handle }
+  for _, count in ipairs(preview.counts) do
+    print(count.kind .. ": " .. count.created .. " new, " .. count.skipped .. " kept")
+  end
+  if #preview.conflicts == 0 then
+    transitus.import.apply{ path = file, passphrase = answer.handle, mode = "apply" }
+  end
+end
+```
+
+An import can change your sessions and, with `apply_settings`, the triggers that start scripts on their own, so give `import:write` only to scripts you trust and read the dialog before you choose **Import**
 
 ## Next steps
 

@@ -2,6 +2,7 @@
 
 # Python native packages
 import json
+import keyword
 import os
 import stat
 import sys
@@ -128,6 +129,9 @@ class TransitusClient(_Namespaces):
 	def __getattr__(self, name: str) -> _Namespace:
 		if name.startswith("_"):
 			raise AttributeError(name)
+		# A namespace named after a Python keyword is reached with a trailing underscore: `client.import_` is `import`.
+		if name.endswith("_") and keyword.iskeyword(name[:-1]):
+			name = name[:-1]
 		return _Namespace(self, name)
 
 	@staticmethod

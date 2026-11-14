@@ -953,6 +953,19 @@ mod tests {
     }
 
     #[test]
+    fn a_namespace_named_after_a_python_keyword_gets_a_trailing_underscore_in_the_stubs() {
+        let typings = typings();
+
+        let py = typings.render(TypingsTarget::Python).expect("py");
+        let ts = typings.render(TypingsTarget::TypeScript).expect("ts");
+
+        assert!(py.contains("\timport_: TransitusImport\n"), "{py}");
+        assert!(!py.contains("\timport: "));
+        assert!(py.contains("\texport: TransitusExport\n"));
+        assert!(ts.contains("\timport: {"), "{ts}");
+    }
+
+    #[test]
     fn an_unsupported_schema_keyword_is_an_error_not_a_guess() {
         let schema = serde_json::json!({ "type": "string", "minLength": 2 });
 

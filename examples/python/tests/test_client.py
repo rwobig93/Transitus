@@ -100,8 +100,8 @@ class ApiRoundTripTests(ServerTestCase):
 	def test_the_owner_token_reports_every_scope_and_the_version_matches(self) -> None:
 		client = self.connect()
 
-		self.assertEqual(client.scopes, ["sessions:read", "sessions:write", "profiles:write", "tabs:read", "tabs:write", "tabs:exec", "vault:list", "credentials:write", "secrets:read", "secrets:write", "export:write", "tabs:forward", "ui:prompt", "tabs:any", "tabs:local"])
-		self.assertEqual(client.api.version(), {"major": 1, "minor": 6})
+		self.assertEqual(client.scopes, ["sessions:read", "sessions:write", "profiles:write", "tabs:read", "tabs:write", "tabs:exec", "vault:list", "credentials:write", "secrets:read", "secrets:write", "export:write", "import:write", "tabs:forward", "ui:prompt", "tabs:any", "tabs:local"])
+		self.assertEqual(client.api.version(), {"major": 1, "minor": 7})
 
 	def test_vault_find_maps_labels_to_ids_or_a_reason(self) -> None:
 		client = self.connect()
@@ -190,7 +190,7 @@ class ApiRoundTripTests(ServerTestCase):
 		self.assertEqual((missing.exception.code, missing.exception.kind), (-32003, "not_found"))
 		self.assertEqual(unknown.exception.code, -32601)
 		self.assertEqual(invalid.exception.code, -32602)
-		self.assertEqual(client.api.version(), {"major": 1, "minor": 6}, "the connection survives a method error")
+		self.assertEqual(client.api.version(), {"major": 1, "minor": 7}, "the connection survives a method error")
 
 	def test_wait_for_requires_a_timeout(self) -> None:
 		client = self.connect()
@@ -247,6 +247,15 @@ class ScopeAndAuthTests(ServerTestCase):
 
 		self.assertEqual((raised.exception.code, raised.exception.kind), (-32002, "permission_denied"))
 		self.assertEqual(len(client.sessions.list()), 2, "nothing was created")
+
+	def test_the_import_namespace_is_reached_with_a_trailing_underscore(self) -> None:
+		client = self.connect("read_only_token")
+
+		with self.assertRaises(RpcError) as raised:
+			client.import_.apply(path=str(Path(tempfile.gettempdir()) / "backup.txexport"), passphrase=SecretHandle("sec_00000000000000000000000000000000"))
+
+		self.assertEqual((raised.exception.code, raised.exception.kind), (-32002, "permission_denied"))
+		self.assertIn("import:write", raised.exception.message)
 
 	def test_a_read_only_token_is_refused_run_command_by_the_server(self) -> None:
 		client = self.connect("read_only_token")

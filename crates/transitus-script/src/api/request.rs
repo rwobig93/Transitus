@@ -21,6 +21,7 @@ use super::effective::EffectiveSession;
 use super::error::{ApiError, ErrorKind};
 use super::export::{ExportWriteRequest, ExportWritten};
 use super::forwards::{AddForwardRequest, ForwardInfo, RemoveForwardRequest};
+use super::import::{ImportApplyRequest, ImportReport};
 use super::model::{
     BroadcastResult, BroadcastTarget, ButtonBarIdSchema, ButtonBarSummary, CommandMode,
     CommandOutput, FindVaultRequest, Folder, FolderIdSchema, GetScriptSecretRequest, LineEnding,
@@ -1434,8 +1435,10 @@ methods! {
     GetScriptSecret = "secrets.get", GetScriptSecretRequest => ScriptSecretAnswer;
     /// Creates or replaces the value of a script secret, under the checks of `secrets.get` with the `secrets:write` scope. A new secret allows only the writing script; an existing one is replaced only when its allowed scripts name the writing script, and its allowed scripts never change. Scripts cannot list, rename or delete script secrets.
     SetScriptSecret = "secrets.set", SetScriptSecretRequest => ScriptSecretSaved, serial;
-    /// Writes an encrypted export file of the saved configuration, the file the Export window and `transitus-cli export` write, with the passphrase given as a secret handle. Needs the `export:write` scope. Credentials are never included, and no call imports a file. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability, and an existing file is replaced only with `force`. Categories left out or empty mean all of them; items an exported item uses come along.
+    /// Writes an encrypted export file of the saved configuration, the file the Export window and `transitus-cli export` write, with the passphrase given as a secret handle. Needs the `export:write` scope. Credentials are never included; `import.apply` reads the file back. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability, and an existing file is replaced only with `force`. Categories left out or empty mean all of them; items an exported item uses come along.
     WriteExport = "export.write", ExportWriteRequest => ExportWritten;
+    /// Reads an encrypted export file, with the passphrase given as a secret handle, and says what importing it would do; with `mode` `apply` it imports it. Needs the `import:write` scope, for a preview too. A preview (the default) writes nothing. An apply always asks the user to confirm in a Transitus dialog listing the counts, the conflicts and, with `apply_settings`, the settings and script settings it changes; holding the scope does not skip it, an unattended run is refused, and Cancel fails with `cancelled` and writes nothing. A headless `transitus-cli run-script` applies only when started with `--allow-import` and is refused (`permission_denied`) without it. Credentials, credential links and credential sources in the file are never imported; settings an administrator manages never change and are listed in `locked`. The write is all or nothing. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability. Categories left out or empty mean all of them.
+    ImportApply = "import.apply", ImportApplyRequest => ImportReport, serial;
     /// The port forwards running on a connected SSH tab, oldest first. Needs the `tabs:forward` scope. SSH tabs only; any other tab fails with `invalid_request`.
     Forwards = "tabs.forwards", TabRequest => Vec<ForwardInfo>;
     /// Starts a port forward on a connected SSH tab and returns it with the port it got. Needs the `tabs:forward` scope. The forward lasts for the tab's current connection only: it is not saved to the session and a reconnect starts the saved forwards again. The administrator policy applies as for a saved forward (forwarding switched off, binds beyond loopback forbidden), at most 32 forwards run per session, and a SOCKS forward with a login reads it from the vault password entry its `credential` names, which must be unlocked. A held tab refuses it with `tab_busy`.
@@ -1509,7 +1512,8 @@ impl Request {
             | R::ClearVaultTags(_)
             | R::GetScriptSecret(_)
             | R::SetScriptSecret(_)
-            | R::WriteExport(_) => TabTargets::None,
+            | R::WriteExport(_)
+            | R::ImportApply(_) => TabTargets::None,
             R::Forwards(p) => TabTargets::One(p.tab),
             R::AddForward(p) => TabTargets::One(p.tab),
             R::RemoveForward(p) => TabTargets::One(p.tab),
@@ -2100,13 +2104,14 @@ mod tests {
     }
 
     #[test]
-    fn exactly_the_ui_methods_run_command_and_vault_writes_run_alone() {
+    fn exactly_the_ui_methods_run_command_vault_writes_and_import_run_alone() {
         let serial: Vec<&str> = Request::METHODS
             .iter()
             .filter(|info| info.serial)
             .map(|info| info.name)
             .collect();
 
+        // `import.apply` asks the user to confirm, so its dialog queues like a `ui.*` one.
         let mut expected = vec![
             "run.set_progress",
             "run.set_result",
@@ -2114,6 +2119,7 @@ mod tests {
             "vault.set_tags",
             "vault.clear_tags",
             "secrets.set",
+            "import.apply",
         ];
         expected.extend(ui_requests().map(|(method, _)| method));
         assert_eq!(serial, expected, "serial methods");
@@ -2190,6 +2196,7 @@ mod tests {
         ("secrets.get", Reach::NoTab),
         ("secrets.set", Reach::NoTab),
         ("export.write", Reach::NoTab),
+        ("import.apply", Reach::NoTab),
         ("tabs.forwards", Reach::Tab1),
         ("tabs.add_forward", Reach::Tab1),
         ("tabs.remove_forward", Reach::Tab1),

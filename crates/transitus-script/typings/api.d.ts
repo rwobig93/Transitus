@@ -1,4 +1,4 @@
-// Transitus automation API 1.6 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+// Transitus automation API 1.7 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 /** Starts a port forward on a connected SSH tab. */
 export interface AddForwardRequest {
@@ -432,7 +432,7 @@ export type Event =
 	| { event: "tab_state_changed"; state: TabState; tab: TabId }
 	| { event: "tab_closed"; tab: TabId };
 
-/** A group of items an export can be limited to. Items an exported item uses come along, so a file with only `folders_and_sessions` still holds the profiles those sessions name. */
+/** A group of items an export file holds, which `export.write` and `import.apply` can be limited to. Items an exported item uses come along, so a file with only `folders_and_sessions` still holds the profiles those sessions name. */
 export type ExportCategory =
 	| "color_profiles"
 	| "highlight_profiles"
@@ -702,6 +702,90 @@ export interface HighlightRule {
 	/** Flags joined with ` | `: BOLD, UNDERLINE, ITALIC, STRIKETHROUGH, BLINK; empty for none. */
 	style: string;
 }
+
+/** Previews or imports an encrypted export file. Credentials are never imported. */
+export interface ImportApplyRequest {
+	/** Also change the settings and the script settings the file holds, except the ones an administrator manages; without it they stay as they are. */
+	apply_settings?: boolean;
+	/** What to import; everything in the file but credentials when empty or left out. */
+	categories?: ExportCategory[];
+	/** What to do with an item that exists here with other content. */
+	conflicts?: ImportConflicts;
+	/** `preview` (the default) writes nothing; `apply` imports after the user confirms. */
+	mode?: ImportMode;
+	/** The passphrase of the file: a handle from `ui.secret`, a `secret` form field or a secret parameter of this run, never the text. */
+	passphrase: SecretHandle;
+	/** The file to read: an absolute path. A Lua or JavaScript script needs it inside its `filesystem` capability. */
+	path: string;
+}
+
+/** What an import does with an item that exists here with other content. */
+export type ImportConflicts =
+	/** Keeps the item here. */
+	| "skip"
+	/** Replaces the item here with the one in the file. */
+	| "overwrite";
+
+/** What an import does, or did, with the items of one kind. */
+export interface ImportCount {
+	/** Items that are not here yet. */
+	created: number;
+	/** The kind of item, such as `session` or `button bar`. */
+	kind: string;
+	/** Items here already, the same or kept as they are. */
+	skipped: number;
+	/** Items here that the file's items replace (`conflicts` set to `overwrite`). */
+	updated: number;
+}
+
+/** One item of the file. */
+export interface ImportItem {
+	kind: string;
+	name: string;
+}
+
+/** What `import.apply` does with the file. */
+export type ImportMode =
+	/** Says what an import would do and writes nothing. */
+	| "preview"
+	/** Imports the file once the user confirms it in Transitus; a headless run needs `--allow-import` instead. */
+	| "apply";
+
+/** The answer to `import.apply`: what an import would do (`applied` false) or did. */
+export interface ImportReport {
+	/** Whether anything was written; false for a preview. */
+	applied: boolean;
+	/** The items that exist here with other content, which `conflicts` settles. */
+	conflicts: ImportItem[];
+	/** A line per kind of item the import covers. */
+	counts: ImportCount[];
+	/** Credentials, credential links and credential sources in the file, which a script never imports; references to them are cleared. */
+	credentials_not_imported: number;
+	/** Settings in the file that differ but an administrator manages, by name: never changed. */
+	locked: string[];
+	/** The scripts the file holds settings and triggers for; `apply_settings` changes them. */
+	script_changes: ImportScriptChange[];
+	/** Whether the settings and script settings of the file were applied. */
+	settings_applied: boolean;
+	/** The settings in the file that differ from the ones here, by name; `apply_settings` changes them. */
+	settings_changes: string[];
+}
+
+/** The settings the file holds for one script. */
+export interface ImportScriptChange {
+	/** The script, as its settings name it. */
+	script: string;
+	state: ImportScriptState;
+}
+
+/** What an import does with the settings of one script. */
+export type ImportScriptState =
+	/** The script is installed here and its choices or triggers differ. */
+	| "changed"
+	/** The script is installed here and already has these choices. */
+	| "same"
+	/** The script is not installed here, so its settings are skipped. */
+	| "missing";
 
 /** Algorithm preferences stored on a session, shaped like [`SshConfigProfile`](crate::model::SshConfigProfile) without the identity. Order is the negotiation preference. */
 export interface InlineAlgorithms {
@@ -1367,7 +1451,7 @@ export interface SecretAnswer {
 	submitted: boolean;
 }
 
-/** A secret the user typed, held by Transitus for this run only, from `ui.secret` or a `secret` form field: it prints as `<secret>`, has no property that reveals it, cannot be turned into other text and is accepted only as the `secret_input.handle` of `tabs.run_command` and the `passphrase` of `export.write`. */
+/** A secret the user typed, held by Transitus for this run only, from `ui.secret` or a `secret` form field: it prints as `<secret>`, has no property that reveals it, cannot be turned into other text and is accepted only as the `secret_input.handle` of `tabs.run_command` and the `passphrase` of `export.write` and `import.apply`. */
 export interface SecretHandle {
 	toString(): "<secret>";
 	toJSON(): "<secret>";
@@ -2278,8 +2362,12 @@ export interface Transitus {
 		set(params: SetScriptSecretRequest): Promise<ScriptSecretSaved>;
 	};
 	export: {
-		/** Writes an encrypted export file of the saved configuration, the file the Export window and `transitus-cli export` write, with the passphrase given as a secret handle. Needs the `export:write` scope. Credentials are never included, and no call imports a file. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability, and an existing file is replaced only with `force`. Categories left out or empty mean all of them; items an exported item uses come along. */
+		/** Writes an encrypted export file of the saved configuration, the file the Export window and `transitus-cli export` write, with the passphrase given as a secret handle. Needs the `export:write` scope. Credentials are never included; `import.apply` reads the file back. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability, and an existing file is replaced only with `force`. Categories left out or empty mean all of them; items an exported item uses come along. */
 		write(params: ExportWriteRequest): Promise<ExportWritten>;
+	};
+	import: {
+		/** Reads an encrypted export file, with the passphrase given as a secret handle, and says what importing it would do; with `mode` `apply` it imports it. Needs the `import:write` scope, for a preview too. A preview (the default) writes nothing. An apply always asks the user to confirm in a Transitus dialog listing the counts, the conflicts and, with `apply_settings`, the settings and script settings it changes; holding the scope does not skip it, an unattended run is refused, and Cancel fails with `cancelled` and writes nothing. A headless `transitus-cli run-script` applies only when started with `--allow-import` and is refused (`permission_denied`) without it. Credentials, credential links and credential sources in the file are never imported; settings an administrator manages never change and are listed in `locked`. The write is all or nothing. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability. Categories left out or empty mean all of them. */
+		apply(params: ImportApplyRequest): Promise<ImportReport>;
 	};
 	ui: {
 		/** Asks the user a yes/no question in a dialog; an unattended run gets `default` or fails. */

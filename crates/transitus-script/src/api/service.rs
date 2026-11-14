@@ -21,6 +21,7 @@ use super::export::{ExportJob, ExportWriteRequest, ExportWritten};
 use super::host::{
     BroadcastCaller, CallOrigin, Host, HostFuture, RunKey, ScriptSecretAccess, SecretGrant,
 };
+use super::import::{ImportApplyRequest, ImportJob, ImportReport};
 use super::model::{
     BroadcastResult, CommandOutput, ScriptSecretAnswer, ScriptSecretSaved, ScriptSecretValue,
     TabId, VaultMatches, VaultRef, VaultTags, WaitMatch,
@@ -483,6 +484,7 @@ impl Api {
                 to_json(ScriptSecretSaved { created })
             }
             Request::WriteExport(p) => to_json(self.write_export(p, origin, cancel).await?),
+            Request::ImportApply(p) => to_json(self.apply_import(p, origin, cancel).await?),
             Request::Confirm(p) => self.ask(UiPrompt::Confirm(p), origin, cancel).await,
             Request::Select(p) => self.ask(UiPrompt::Select(p), origin, cancel).await,
             Request::Choose(p) => self.ask(UiPrompt::Choose(p), origin, cancel).await,
@@ -620,6 +622,30 @@ impl Api {
         live(cancel, self.host.export_write(origin.clone(), job)).await
     }
 
+    /// `import.apply`: the passphrase handle is resolved for the caller's run first, then the
+    /// host previews the file and, for `apply`, asks for its confirmation before it writes.
+    async fn apply_import(
+        &self,
+        request: ImportApplyRequest,
+        origin: &CallOrigin,
+        cancel: &CancelToken,
+    ) -> Result<ImportReport, ApiError> {
+        let path = request.checked_path()?;
+        let passphrase = self.secrets.resolve(origin.run(), &request.passphrase)?;
+        if passphrase.expose_secret().is_empty() {
+            return Err(ApiError::invalid("the import passphrase is empty"));
+        }
+        let job = ImportJob {
+            path,
+            passphrase,
+            mode: request.mode,
+            categories: request.categories,
+            apply_settings: request.apply_settings,
+            conflicts: request.conflicts,
+        };
+        live(cancel, self.host.import_apply(origin.clone(), job)).await
+    }
+
     /// `vault.set_tags` and `vault.clear_tags` (empty `tags`): the result echoes the tags the
     /// host stored, which are the checked ones, and nothing else of the entry.
     async fn set_vault_tags(
@@ -728,6 +754,7 @@ impl<'a> LocalShellReach<'a> {
             | R::GetScriptSecret(_)
             | R::SetScriptSecret(_)
             | R::WriteExport(_)
+            | R::ImportApply(_)
             | R::Forwards(_)
             | R::AddForward(_)
             | R::RemoveForward(_)
@@ -804,6 +831,7 @@ impl HoldReach {
             | R::GetScriptSecret(_)
             | R::SetScriptSecret(_)
             | R::WriteExport(_)
+            | R::ImportApply(_)
             | R::Forwards(_)
             | R::Confirm(_)
             | R::Select(_)
@@ -897,6 +925,7 @@ impl TextRead {
             | R::GetScriptSecret(_)
             | R::SetScriptSecret(_)
             | R::WriteExport(_)
+            | R::ImportApply(_)
             | R::Forwards(_)
             | R::AddForward(_)
             | R::RemoveForward(_)

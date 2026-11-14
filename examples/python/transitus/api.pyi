@@ -1,9 +1,9 @@
-# Transitus automation API 1.6 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
+# Transitus automation API 1.7 - generated from schema/api.v1.json by transitus-script; do not edit, run scripts/regenerate-api.sh.
 
 import builtins
 from typing import Any, Literal, NotRequired, TypeAlias, TypedDict
 
-# A secret the user typed, held by Transitus for this run only: a string that prints as `<secret>`; pass it as the `secret_input` handle of `tabs.run_command` or the `passphrase` of `export.write`.
+# A secret the user typed, held by Transitus for this run only: a string that prints as `<secret>`; pass it as the `secret_input` handle of `tabs.run_command` or the `passphrase` of `export.write` and `import.apply`.
 from .handles import SecretHandle
 
 class AddForwardRequest(TypedDict):
@@ -465,7 +465,7 @@ class EventTabClosed(TypedDict):
 # A runtime change, delivered to every subscriber (scripts, RPC clients, the GUI). Events carry ids, not contents: a subscriber reads what it needs.
 Event: TypeAlias = EventSessionCreated | EventSessionUpdated | EventSessionDeleted | EventFolderCreated | EventFolderUpdated | EventFolderDeleted | EventProfileChanged | EventProfileDefaultChanged | EventTabOpened | EventTabStateChanged | EventTabClosed
 
-# A group of items an export can be limited to. Items an exported item uses come along, so a file with only `folders_and_sessions` still holds the profiles those sessions name.
+# A group of items an export file holds, which `export.write` and `import.apply` can be limited to. Items an exported item uses come along, so a file with only `folders_and_sessions` still holds the profiles those sessions name.
 ExportCategory: TypeAlias = Literal["color_profiles", "highlight_profiles", "keepalive_profiles", "ssh_config_profiles", "protocol_profiles", "button_bars", "broadcast_groups"] | Literal["folders_and_sessions"] | Literal["bar_assignments"] | Literal["settings"]
 
 class ExportCount(TypedDict):
@@ -701,6 +701,76 @@ class HighlightRule(TypedDict):
 	regex: str
 	style: str
 	"""Flags joined with ` | `: BOLD, UNDERLINE, ITALIC, STRIKETHROUGH, BLINK; empty for none."""
+
+class ImportApplyRequest(TypedDict):
+	"""Previews or imports an encrypted export file. Credentials are never imported."""
+
+	apply_settings: NotRequired[bool]
+	"""Also change the settings and the script settings the file holds, except the ones an administrator manages; without it they stay as they are."""
+	categories: NotRequired[list[ExportCategory]]
+	"""What to import; everything in the file but credentials when empty or left out."""
+	conflicts: NotRequired[ImportConflicts]
+	"""What to do with an item that exists here with other content."""
+	mode: NotRequired[ImportMode]
+	"""`preview` (the default) writes nothing; `apply` imports after the user confirms."""
+	passphrase: SecretHandle
+	"""The passphrase of the file: a handle from `ui.secret`, a `secret` form field or a secret parameter of this run, never the text."""
+	path: str
+	"""The file to read: an absolute path. A Lua or JavaScript script needs it inside its `filesystem` capability."""
+
+# What an import does with an item that exists here with other content.
+ImportConflicts: TypeAlias = Literal["skip", "overwrite"]
+
+class ImportCount(TypedDict):
+	"""What an import does, or did, with the items of one kind."""
+
+	created: int
+	"""Items that are not here yet."""
+	kind: str
+	"""The kind of item, such as `session` or `button bar`."""
+	skipped: int
+	"""Items here already, the same or kept as they are."""
+	updated: int
+	"""Items here that the file's items replace (`conflicts` set to `overwrite`)."""
+
+class ImportItem(TypedDict):
+	"""One item of the file."""
+
+	kind: str
+	name: str
+
+# What `import.apply` does with the file.
+ImportMode: TypeAlias = Literal["preview", "apply"]
+
+class ImportReport(TypedDict):
+	"""The answer to `import.apply`: what an import would do (`applied` false) or did."""
+
+	applied: bool
+	"""Whether anything was written; false for a preview."""
+	conflicts: list[ImportItem]
+	"""The items that exist here with other content, which `conflicts` settles."""
+	counts: list[ImportCount]
+	"""A line per kind of item the import covers."""
+	credentials_not_imported: int
+	"""Credentials, credential links and credential sources in the file, which a script never imports; references to them are cleared."""
+	locked: list[str]
+	"""Settings in the file that differ but an administrator manages, by name: never changed."""
+	script_changes: list[ImportScriptChange]
+	"""The scripts the file holds settings and triggers for; `apply_settings` changes them."""
+	settings_applied: bool
+	"""Whether the settings and script settings of the file were applied."""
+	settings_changes: list[str]
+	"""The settings in the file that differ from the ones here, by name; `apply_settings` changes them."""
+
+class ImportScriptChange(TypedDict):
+	"""The settings the file holds for one script."""
+
+	script: str
+	"""The script, as its settings name it."""
+	state: ImportScriptState
+
+# What an import does with the settings of one script.
+ImportScriptState: TypeAlias = Literal["changed", "same", "missing"]
 
 class InlineAlgorithms(TypedDict):
 	"""Algorithm preferences stored on a session, shaped like [`SshConfigProfile`](crate::model::SshConfigProfile) without the identity. Order is the negotiation preference."""
@@ -2629,7 +2699,11 @@ class TransitusSecrets:
 
 class TransitusExport:
 	def write(self, *, categories: builtins.list[ExportCategory] = ..., force: bool = ..., passphrase: SecretHandle, path: str) -> ExportWritten:
-		"""Writes an encrypted export file of the saved configuration, the file the Export window and `transitus-cli export` write, with the passphrase given as a secret handle. Needs the `export:write` scope. Credentials are never included, and no call imports a file. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability, and an existing file is replaced only with `force`. Categories left out or empty mean all of them; items an exported item uses come along."""
+		"""Writes an encrypted export file of the saved configuration, the file the Export window and `transitus-cli export` write, with the passphrase given as a secret handle. Needs the `export:write` scope. Credentials are never included; `import.apply` reads the file back. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability, and an existing file is replaced only with `force`. Categories left out or empty mean all of them; items an exported item uses come along."""
+
+class TransitusImport:
+	def apply(self, *, apply_settings: bool = ..., categories: builtins.list[ExportCategory] = ..., conflicts: ImportConflicts = ..., mode: ImportMode = ..., passphrase: SecretHandle, path: str) -> ImportReport:
+		"""Reads an encrypted export file, with the passphrase given as a secret handle, and says what importing it would do; with `mode` `apply` it imports it. Needs the `import:write` scope, for a preview too. A preview (the default) writes nothing. An apply always asks the user to confirm in a Transitus dialog listing the counts, the conflicts and, with `apply_settings`, the settings and script settings it changes; holding the scope does not skip it, an unattended run is refused, and Cancel fails with `cancelled` and writes nothing. A headless `transitus-cli run-script` applies only when started with `--allow-import` and is refused (`permission_denied`) without it. Credentials, credential links and credential sources in the file are never imported; settings an administrator manages never change and are listed in `locked`. The write is all or nothing. The path is absolute; a Lua or JavaScript script needs it inside its `filesystem` capability. Categories left out or empty mean all of them."""
 
 class TransitusUi:
 	def confirm(self, *, danger: bool = ..., default: bool | None = ..., message: str | None = ..., no_label: str | None = ..., tab: TabId | None = ..., timeout_ms: int | None = ..., title: str | None = ..., yes_label: str | None = ...) -> Confirmed:
@@ -2661,4 +2735,5 @@ class Transitus:
 	vault: TransitusVault
 	secrets: TransitusSecrets
 	export: TransitusExport
+	import_: TransitusImport
 	ui: TransitusUi

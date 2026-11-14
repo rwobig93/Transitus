@@ -69,11 +69,12 @@ echo "--- semgrep $(semgrep --version)"
 # Rule directories cover the sets of the security review (rust, dockerfile security and correctness,
 # python, javascript, secrets); the dockerfile best-practice style rules are left out. Findings do
 # not fail the scan here; the gate below compares them to the baseline.
+# The per-rule file timeout leaves room for the largest source file on a loaded runner.
 semgrep scan \
     --metrics=off \
     --disable-version-check \
     --quiet \
-    --timeout 60 \
+    --timeout 120 \
     --timeout-threshold 0 \
     --config "$rules/rust" \
     --config "$rules/dockerfile/security" \

@@ -8232,6 +8232,44 @@ pub fn failure_cause(cause: &crate::session::failure_cause::FailureCause) -> Str
                 .to_owned()
         }
         FailureCause::BlockedBy(restriction) => restriction_sentence(restriction),
+        FailureCause::ProtocolError => {
+            "The server sent something this app could not use. It may run a faulty or \
+             incompatible version of the service"
+                .to_owned()
+        }
+        FailureCause::NoCommonAlgorithm => {
+            "The server only supports older algorithms than this app allows. Update the \
+             server, or pick another algorithm profile in the session's settings"
+                .to_owned()
+        }
+        FailureCause::KeepaliveLimit => {
+            "The server missed too many keepalive checks, so the connection was closed. Check \
+             the network between you and the server"
+                .to_owned()
+        }
+        FailureCause::NotStarted => {
+            "The session could not be started. Check the session's settings and try again"
+                .to_owned()
+        }
+        FailureCause::TlsFailed => {
+            "The secure (TLS) connection to the FTP server failed. Check that the server \
+             supports TLS and that the encryption setting of the session matches"
+                .to_owned()
+        }
+        FailureCause::SerialBusy => {
+            "The serial port could not be opened. Another program may be using it, or your \
+             account may lack permission"
+                .to_owned()
+        }
+        FailureCause::SerialMissing => {
+            "The serial port was not found. Check the port name and that the device is plugged \
+             in"
+            .to_owned()
+        }
+        FailureCause::ShellFailedToStart => {
+            "The shell could not be started. Check the shell program in the session's settings"
+                .to_owned()
+        }
     }
 }
 

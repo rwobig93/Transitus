@@ -86,7 +86,7 @@ A first connect makes the **Connect attempts** of the session, each limited to i
 
 - While the tab connects, its middle shows the attempt and how long it has taken against the limit of that attempt, for example `Attempt 2 of 5 - 4.1s / 30s`. The time starts over with each attempt. With one attempt only the time is shown
 - A failed attempt is tried again only when another attempt may help: the server refused or did not answer, or the connection broke off while connecting. A refused sign-in, an untrusted certificate or identity, a cancelled question and a server that answered in a way Transitus does not support are not tried again, so a wrong password cannot lock the account. A connection that broke off after the sign-in, before the desktop showed, is not tried again either
-- When every attempt failed the tab says so, for example `Could not connect after 5 attempts (30s each, 158s in total): connecting timed out after 30 s`. The total includes the pauses. **Show detail** shows the complete error of the last attempt
+- When every attempt failed the tab says so, for example `Could not connect after 5 attempts (30s each, 158s in total): the server did not answer in time`. The total includes the pauses. **Details** shows the complete error of the last attempt
 
 A connection that was up and is lost is reconnected with the same number of attempts, each limited to the connect timeout. Between those tries the delay grows from 1 second up to 30 seconds instead of the fixed 2 second pause, and the tab shows `reconnect attempt n of N` with **Cancel**
 
@@ -245,7 +245,7 @@ A first connect makes the **Connect attempts** of the session, each limited to i
 
 - While the tab connects, its middle shows the attempt and how long it has taken against the limit of that attempt, for example `Attempt 2 of 5 - 4.1s / 30s`. The time starts over with each attempt. With one attempt only the time is shown
 - A failed attempt is tried again only when the server refused or did not answer, or the connection broke off while connecting. A refused password, a rejected server identity, a cancelled question and a server that answered in a way Transitus does not support are not tried again
-- When every attempt failed the tab says so, for example `Could not connect after 5 attempts (30s each, 158s in total)`, followed by the error of the last attempt. The total includes the pauses. **Show detail** shows the complete error
+- When every attempt failed the tab says so, for example `Could not connect after 5 attempts (30s each, 158s in total)`, followed by a short sentence on why. The total includes the pauses. **Details** shows the complete error of the last attempt
 
 A connection that was up and is lost is reconnected with the same number of attempts, each limited to the connect timeout. Between those tries the delay grows from 1 second up to 30 seconds instead of the fixed 2 second pause
 
@@ -271,7 +271,7 @@ For a server with several screens, **Split screens** shows one screen per window
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | RDP connection fails at once | The server does not offer NLA | Enable NLA on the server. Turning it off in the session is a last resort and exposes the logon screen |
-| An RDP or VNC failure message is cut short | The tab shows one line of the error | Choose **Show detail** on the failure for the complete error, and **Copy** to keep it |
+| An RDP or VNC failure shows only a short sentence | The tab keeps to one plain sentence | Choose **Details** on the failure for the complete error, and **Copy** to keep it |
 | RDP tab shows **Sign-in failed** | The server refused the user name, the password or the account's access | Choose **Edit credentials** and type the correct password. Update the vault entry in the credential manager if it is wrong there |
 | Pasting into the remote desktop does nothing | Clipboard is Off, or an administrator turned it off | Enable a direction in the session, if policy allows |
 | Shared folder is not shared, with a notice | The folder is gone, is not a folder, or is a whole disk | Pick another folder |

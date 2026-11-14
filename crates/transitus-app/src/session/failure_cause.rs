@@ -38,7 +38,24 @@ const PEER_CLOSED_WORDS: [&str; 6] = [
 ];
 
 /// Wording of a refused sign-in.
-const SIGN_IN_WORDS: [&str; 2] = ["no authentication method succeeded", "sign-in failed"];
+const SIGN_IN_WORDS: [&str; 3] = [
+    "no authentication method succeeded",
+    "sign-in failed",
+    "the server replied 530",
+];
+
+/// Wording of a serial port that another program uses or that refused to open.
+const SERIAL_BUSY_WORDS: [&str; 3] = [
+    "already be in use",
+    "resource busy",
+    "access denied opening",
+];
+
+/// Start of the text of a local shell that did not start.
+const SHELL_START_TEXTS: [&str; 2] = [
+    "could not start ",
+    "local shells are not supported on this platform",
+];
 
 /// The machine and port a connect failed at: the destination, or a jump host on the way.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,6 +102,22 @@ pub enum FailureCause {
     Lost,
     /// A setting refused the connection; the user or the administrator has to change it.
     BlockedBy(Restriction),
+    /// The server sent something the SSH layer could not use.
+    ProtocolError,
+    /// The server and this app share no key exchange, cipher, host key or MAC algorithm.
+    NoCommonAlgorithm,
+    /// The server missed as many keepalive checks as the session allows.
+    KeepaliveLimit,
+    /// The session could not be started at all (bad configuration, no runtime).
+    NotStarted,
+    /// The TLS part of an FTP connection failed or the server refused TLS.
+    TlsFailed,
+    /// The serial port is in use by another program or refused access.
+    SerialBusy,
+    /// The serial port does not exist, for instance because the device is unplugged.
+    SerialMissing,
+    /// The local shell program did not start.
+    ShellFailedToStart,
 }
 
 impl FailureCause {
@@ -92,6 +125,7 @@ impl FailureCause {
     pub fn of_text(text: &str) -> Option<Self> {
         let lower = text.to_lowercase();
         let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+        let bare = lower.strip_prefix("connect failed: ").unwrap_or(&lower);
         if let Some(cause) = Self::os_error_in(&lower) {
             return Some(cause);
         }
@@ -105,6 +139,21 @@ impl FailureCause {
             Some(Self::TimedOut)
         } else if has(&PEER_CLOSED_WORDS) {
             Some(Self::PeerClosed)
+        } else if lower.contains("no common ") && lower.contains(" algorithm") {
+            Some(Self::NoCommonAlgorithm)
+        } else if lower.contains("ssh protocol error") {
+            Some(Self::ProtocolError)
+        } else if lower.contains("tls: ") || lower.contains("the server refused tls") {
+            Some(Self::TlsFailed)
+        } else if lower.contains("serial port") && lower.contains("not found") {
+            Some(Self::SerialMissing)
+        } else if has(&SERIAL_BUSY_WORDS) {
+            Some(Self::SerialBusy)
+        } else if SHELL_START_TEXTS
+            .iter()
+            .any(|start| bare.starts_with(start))
+        {
+            Some(Self::ShellFailedToStart)
         } else {
             None
         }
@@ -259,6 +308,54 @@ mod tests {
                 "the server closed the connection".into(),
                 FailureCause::PeerClosed,
             ),
+            (
+                "no common key exchange algorithm: the server offers diffie-hellman-group1-sha1; \
+                 this client offers curve25519-sha256"
+                    .into(),
+                FailureCause::NoCommonAlgorithm,
+            ),
+            (
+                "no common MAC algorithm: the server offers hmac-md5".into(),
+                FailureCause::NoCommonAlgorithm,
+            ),
+            (
+                "ssh protocol error: Inconsistent state".into(),
+                FailureCause::ProtocolError,
+            ),
+            (
+                "the server replied 530 Login incorrect".into(),
+                FailureCause::SignInFailed,
+            ),
+            (
+                "TLS: handshake failed: received fatal alert".into(),
+                FailureCause::TlsFailed,
+            ),
+            (
+                "the server refused TLS: 534 Policy requires SSL".into(),
+                FailureCause::TlsFailed,
+            ),
+            (
+                "serial port COM9 not found - the device may be unplugged".into(),
+                FailureCause::SerialMissing,
+            ),
+            (
+                "access denied opening COM3 - the port may already be in use by another \
+                 application, or your account may lack permission to use it"
+                    .into(),
+                FailureCause::SerialBusy,
+            ),
+            (
+                "failed to open serial port /dev/ttyUSB0: Device or resource busy".into(),
+                FailureCause::SerialBusy,
+            ),
+            (
+                "connect failed: could not start /bin/zsh: No such file or directory".into(),
+                FailureCause::ShellFailedToStart,
+            ),
+            (
+                "local shells are not supported on this platform".into(),
+                FailureCause::ShellFailedToStart,
+            ),
         ];
         for (text, expected) in cases {
             assert_eq!(FailureCause::of_text(&text), Some(expected), "{text}");
@@ -267,7 +364,12 @@ mod tests {
 
     #[test]
     fn text_that_names_nothing_has_no_cause() {
-        for text in ["", "something odd happened", "protocol error: bad packet"] {
+        for text in [
+            "",
+            "something odd happened",
+            "protocol error: bad packet",
+            "the RDP session could not start (no display)",
+        ] {
             assert_eq!(FailureCause::of_text(text), None, "{text}");
         }
     }
@@ -387,6 +489,14 @@ mod tests {
             FailureCause::ServerDisconnected(String::new()),
             FailureCause::Unresponsive,
             FailureCause::Lost,
+            FailureCause::ProtocolError,
+            FailureCause::NoCommonAlgorithm,
+            FailureCause::KeepaliveLimit,
+            FailureCause::NotStarted,
+            FailureCause::TlsFailed,
+            FailureCause::SerialBusy,
+            FailureCause::SerialMissing,
+            FailureCause::ShellFailedToStart,
         ];
         let sentences: std::collections::BTreeSet<_> =
             causes.iter().map(FailureCause::sentence).collect();

@@ -158,7 +158,7 @@ Select several sessions, right-click inside the selection and choose **Bulk prop
 - RDP, VNC and serial tabs also reconnect by themselves, and each automatic attempt reads the saved session again like **Reconnect** does. The retry stops, shows the reason and leaves **Reconnect** when the session was deleted or changed its protocol, no longer validates, or an edit needs you (a changed credential, a locked vault, a password to type, another host or port for an RDP or VNC session). Unlike a manual **Reconnect** on a deleted session, which reconnects with the settings the tab had, an automatic retry does not continue
 - SSH, Telnet and FTP do not reconnect by themselves once connected, so a changed host key cannot be hidden by a silent retry. Serial sessions reconnect when the device comes back after being unplugged
 - Closing a tab ends its connection and frees its scrollback
-- When a connection fails or is lost, the tab says in plain words what happened and what to do, with **Retry**. The error as the system reported it stays on the panel as a quieter `Details:` line, for example `Details: connection lost: early eof`. **Show detail** opens a window with the session, protocol, server, time, the plain words and the complete error, which can be selected and copied with **Copy**. Each tab has one such window; asking again brings it forward. See [Why did my session close?](#why-did-my-session-close)
+- When a connection fails or is lost, the tab shows one short sentence in plain words about what happened and what to do, with **Retry** and **Details**. **Details** opens a window with the session, protocol, server, time, the plain words and the complete error as the system reported it, which can be selected and copied with **Copy**. Each tab has one such window; asking again brings it forward. See [Why did my session close?](#why-did-my-session-close)
 
 ### Connecting
 
@@ -171,7 +171,7 @@ SSH, SFTP, SCP, Telnet and FTP sessions make the **Connect attempts** of the ses
 - Through a jump host or proxy every hop gets the connect timeout, and the next attempt opens the whole chain again. The tab then shows the attempt and the time without a limit
 - A failed attempt is tried again after a 2 second pause only when another attempt may help: the server refused or did not answer, or the connection broke off before signing in. A refused password or key, a rejected host key or certificate, a cancelled question and a sign-in that ran out of time are not tried again, so a wrong password cannot lock the account
 - Disconnect during the pause stops at once
-- When every attempt failed the tab says so, for example `Could not connect after 3 attempts (5s each, 19s in total): connecting to 10.100.0.144:22 timed out after 5s`. The total includes the pauses. **Show detail** shows the complete error of the last attempt
+- When every attempt failed the tab says so, for example `Could not connect after 3 attempts (5s each, 19s in total): the server did not answer in time`. The total includes the pauses. **Details** shows the complete error of the last attempt
 - File-manager tabs show the attempt in their top line instead ([File-manager sessions](sftp.md#file-manager-sessions))
 
 When you close and reopen Transitus, a saved tab layout is offered for restore: **Restore** reconnects the terminal, RDP and VNC tabs, **Start fresh** discards it
@@ -280,15 +280,15 @@ SSH, Telnet and FTP tabs, and the status line of SFTP, SCP and FTP file-manager 
 | The server ended the session: *reason* | The server sent a disconnect with its own words | Follow the reason, for example a maintenance notice |
 | The server stopped answering | The keepalive got no reply for as many probes in a row as the limit allows; the details name the limit | Check the network. **Reconnect** in the status line. Raise the limit in the keepalive profile or in Settings if the link is only slow |
 
-When none of these fits, the tab shows the error as it came. The log and the status bar keep the error as it came too, and **Show detail** has the plain words under `Summary:` and the whole error under `Error:`
+When none of these fits, the tab shows a general sentence for the kind of failure. The log and the status bar keep the error as it came, and **Details** has the plain words under `Summary:` and the whole error under `Error:`
 
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | Tab shows "Disconnected: could not connect" | The host or port is wrong, or unreachable | Check the address, then **Reconnect** |
-| The `Details:` line on the failed tab is cut short | The tab shows one line of at most 300 characters | Choose **Show detail** for the complete error, then **Copy** to paste it into a ticket. The text holds no passwords |
-| The tab says why in plain words but I need the exact error | The plain words are chosen from the error | Read the `Details:` line, or choose **Show detail**. See [Why did my session close?](#why-did-my-session-close) |
+| The tab shows only a short sentence, not the exact error | The tab keeps to one plain sentence | Choose **Details** for the complete error, then **Copy** to paste it into a ticket. The text holds no passwords |
+| The tab says why in plain words but I need the exact error | The plain words are chosen from the error | Choose **Details**. See [Why did my session close?](#why-did-my-session-close) |
 | "HOST KEY CHANGED" | The server was reinstalled, or the connection is intercepted | Verify the new fingerprint out of band before using the override |
 | Password asked although a credential is chosen | No vault exists, or its unlock was skipped | Type the password, or unlock the vault first with **Vault: locked** in the toolbar. See [Vault](vault.md#unlocking) |
 | "SFTP needs a connected SSH session" | The tab is not connected, or is not SSH | Connect first. See [SFTP](sftp.md) |

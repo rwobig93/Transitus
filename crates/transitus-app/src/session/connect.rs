@@ -504,12 +504,14 @@ impl SessionConnection {
                 .clone()
                 .or_else(|| of_text(detail))
                 .or(Some(FailureCause::Lost)),
+            DisconnectReason::Protocol { detail } => of_text(detail),
+            DisconnectReason::KeepaliveFailed { .. } => Some(FailureCause::KeepaliveLimit),
+            DisconnectReason::NotStarted { detail } => {
+                FailureCause::of_text(detail).or(Some(FailureCause::NotStarted))
+            }
             DisconnectReason::ClosedByUser
             | DisconnectReason::Cancelled
             | DisconnectReason::Closed
-            | DisconnectReason::Protocol { .. }
-            | DisconnectReason::KeepaliveFailed { .. }
-            | DisconnectReason::NotStarted { .. }
             | DisconnectReason::ShellExited { .. } => None,
         }
     }
@@ -937,6 +939,60 @@ mod tests {
             strings::failure_generic(FailureReason::Protocol)
         );
         assert!(report.detail.contains("bad packet"));
+    }
+
+    #[test]
+    fn terminal_and_file_failures_get_their_own_sentence_and_keep_the_raw_error_in_the_detail() {
+        let cases = [
+            (
+                ErrorKind::Connect,
+                "no common cipher algorithm: the server offers 3des-cbc; this client offers \
+                 aes256-gcm (os error 1)",
+                FailureCause::NoCommonAlgorithm,
+            ),
+            (
+                ErrorKind::Protocol,
+                "protocol error: ssh protocol error: Inconsistent state [x @ a.rs:1]",
+                FailureCause::ProtocolError,
+            ),
+            (
+                ErrorKind::Keepalive,
+                "keepalive hook failed: 3 unanswered",
+                FailureCause::KeepaliveLimit,
+            ),
+            (
+                ErrorKind::Connect,
+                "TLS: handshake failed [x @ a.rs:1]",
+                FailureCause::TlsFailed,
+            ),
+            (
+                ErrorKind::Connect,
+                "serial port COM9 not found - the device may be unplugged",
+                FailureCause::SerialMissing,
+            ),
+            (
+                ErrorKind::Connect,
+                "connect failed: could not start zsh: not found",
+                FailureCause::ShellFailedToStart,
+            ),
+        ];
+        for (kind, raw, cause) in cases {
+            let mut c = SessionConnection::new();
+            c.set_connect_error(Some(raw.into()));
+            c.on_state(TransportState::Failed(kind));
+            let report = c.failure().expect("disconnected");
+            assert_eq!(report.short, cause.sentence(), "{raw}");
+            assert!(!report.short.contains("os error"), "{raw}");
+            assert!(!report.short.contains('['), "{raw}");
+            assert!(report.short.len() < 200, "{raw}");
+            assert!(report.detail.contains(raw), "{raw}");
+        }
+
+        let mut c = SessionConnection::new();
+        assert!(c.not_started("no runtime".into()));
+        let report = c.failure().expect("disconnected");
+        assert_eq!(report.short, FailureCause::NotStarted.sentence());
+        assert_eq!(report.detail, "no runtime");
     }
 
     #[test]

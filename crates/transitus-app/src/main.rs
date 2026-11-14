@@ -165,6 +165,14 @@ fn run() -> ExitCode {
         }
     };
 
+    #[cfg(target_os = "linux")]
+    tracing::debug!(
+        session_type = ?std::env::var_os("XDG_SESSION_TYPE"),
+        wayland_display = ?std::env::var_os("WAYLAND_DISPLAY"),
+        display = ?std::env::var_os("DISPLAY"),
+        "display session"
+    );
+
     // An e2e hooks build (never a release package) warns at every start and offers the
     // headless update driver, which runs before this start is counted for a pending update.
     #[cfg(feature = "e2e-update-hooks")]

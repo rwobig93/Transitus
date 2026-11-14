@@ -197,9 +197,15 @@ impl Geometry {
             maximized: saved.maximized,
         };
         let Some(primary) = primary_monitor(monitors).filter(|_| saved.position.is_some()) else {
+            tracing::debug!(
+                position = ?saved.position,
+                monitors = monitors.len(),
+                "window placement: no position or no monitors, the OS places it"
+            );
             return kept;
         };
         if let Some(at) = saved.on_screen(monitors) {
+            tracing::debug!(position = ?at, "window placement: kept on screen");
             return Placement {
                 position: Some(at),
                 ..kept
@@ -215,6 +221,11 @@ impl Geometry {
         );
         let size = saved.size.min(available).max(min_size);
         let center = monitors::window_point(primary, placement_scale);
+        tracing::debug!(
+            position = ?saved.position,
+            scale = ?saved.scale,
+            "window placement: on no single monitor, centered on the primary"
+        );
         Placement {
             size,
             position: Some(center - Vector::from(size / 2.0)),
@@ -337,11 +348,29 @@ impl WindowStates {
     }
 
     /// Remembers `geometry` for `key`; false (and nothing kept) when it is unchanged or not
-    /// usable (see [`Geometry::sanitized`]).
+    /// usable (see [`Geometry::sanitized`]). A geometry without a position (the platform reports
+    /// none) keeps the position, and the scale it was measured with, that was remembered before.
     pub fn remember(&mut self, key: WindowKey, geometry: Geometry) -> bool {
-        let Some(geometry) = geometry.sanitized() else {
+        let Some(mut geometry) = geometry.sanitized() else {
             return false;
         };
+        if geometry.position.is_none()
+            && let Some(before) = self
+                .windows
+                .get(key.name())
+                .filter(|b| b.position.is_some())
+        {
+            geometry.position = before.position;
+            geometry.scale = before.scale;
+        }
+        tracing::debug!(
+            window = key.name(),
+            position = ?geometry.position,
+            size = ?geometry.size,
+            scale = ?geometry.scale,
+            maximized = geometry.maximized,
+            "window geometry remembered"
+        );
         self.windows.insert(key.name().to_owned(), geometry) != Some(geometry)
     }
 
@@ -605,6 +634,54 @@ mod tests {
             assert_eq!(placement.size, Size::new(1000.0, 700.0));
             assert_eq!(placement.position, Some(Point::new(x, y)), "{x},{y}");
         }
+    }
+
+    #[test]
+    fn an_x11_style_window_keeps_its_position_on_one_or_two_monitors_at_each_scale() {
+        let one = |scale| [monitor(0, 0, 2560, 1440, scale, true)];
+        let two = |scale| {
+            [
+                monitor(0, 0, 2560, 1440, scale, true),
+                monitor(2560, 0, 1920, 1080, scale, false),
+            ]
+        };
+        for scale in [1.0, 1.25] {
+            for (x, y) in [(0.0, 0.0), (40.0, 30.0), (900.0, 300.0)] {
+                let geometry = saved(x, y, 1000.0, 700.0, scale);
+                for monitors in [&one(scale)[..], &two(scale)[..]] {
+                    let placement = resolve(geometry, monitors);
+                    assert_eq!(
+                        placement.position,
+                        Some(Point::new(x, y)),
+                        "{scale} {x},{y}"
+                    );
+                }
+            }
+        }
+        // Saved at 1.25 while the Xft scale reads 1.0: the rectangle is measured with the saved
+        // scale and the position is converted, not dropped.
+        let placement = resolve(saved(800.0, 400.0, 1000.0, 700.0, 1.25), &one(1.0));
+        assert_eq!(placement.position, Some(Point::new(1000.0, 500.0)));
+    }
+
+    #[test]
+    fn without_monitors_the_position_is_left_to_the_os_and_the_size_is_kept() {
+        let placement = resolve(saved(100.0, 50.0, 1000.0, 700.0, 1.0), &[]);
+        assert_eq!(placement.position, None);
+        assert_eq!(placement.size, Size::new(1000.0, 700.0));
+    }
+
+    #[test]
+    fn a_save_without_a_position_keeps_the_remembered_position_and_scale() {
+        let mut states = WindowStates::default();
+        assert!(states.remember(WindowKey::Main, saved(100.0, 50.0, 1000.0, 700.0, 1.25)));
+        let mut wayland = saved(0.0, 0.0, 1100.0, 750.0, 2.0);
+        wayland.position = None;
+        assert!(states.remember(WindowKey::Main, wayland));
+        let kept = states.get(WindowKey::Main).expect("remembered");
+        assert_eq!(kept.size, Size::new(1100.0, 750.0));
+        assert_eq!(kept.position, Some(Point::new(100.0, 50.0)));
+        assert_eq!(kept.scale, Some(1.25));
     }
 
     #[test]

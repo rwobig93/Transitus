@@ -353,7 +353,23 @@ impl WindowModes {
         monitors: impl FnOnce() -> Vec<Monitor>,
     ) -> WindowRequest {
         let placement = match children.saved_main() {
-            Some(saved) => saved.resolve(&monitors(), MAIN_WINDOW_SIZE, MAIN_WINDOW_MIN_SIZE),
+            Some(saved) => {
+                let monitors = monitors();
+                tracing::debug!(
+                    saved_position = ?saved.position,
+                    saved_size = ?saved.size,
+                    saved_scale = ?saved.scale,
+                    saved_maximized = saved.maximized,
+                    monitors = ?monitors
+                        .iter()
+                        .map(|m| (m.x, m.y, m.width, m.height, m.scale, m.primary))
+                        .collect::<Vec<_>>(),
+                    "main window saved geometry"
+                );
+                let placement = saved.resolve(&monitors, MAIN_WINDOW_SIZE, MAIN_WINDOW_MIN_SIZE);
+                tracing::debug!(?placement, "main window placement");
+                placement
+            }
             None => Placement::opening(MAIN_WINDOW_SIZE),
         };
         WindowRequest::restored(placement, MAIN_WINDOW_MIN_SIZE).asking_before_close()
@@ -4125,6 +4141,24 @@ mod tests {
         assert!(
             matches!(request.settings().position, Position::Specific(at) if at == Point::new(460.0, 190.0)),
             "the monitor it was on is gone: {:?}",
+            request.settings().position
+        );
+    }
+
+    #[test]
+    fn a_save_without_a_position_does_not_move_the_remembered_main_window() {
+        let mut children = ChildWindows::default();
+        children.remember_main(remembered(100.0, false));
+        let mut positionless = remembered(100.0, false);
+        positionless.position = None;
+        positionless.size = Size::new(1100.0, 750.0);
+        children.remember_main(positionless);
+
+        let request = WindowModes::main_request(&children, || vec![display(0, 1920, true)]);
+        assert_eq!(request.settings().size, Size::new(1100.0, 750.0));
+        assert!(
+            matches!(request.settings().position, Position::Specific(at) if at == Point::new(100.0, 100.0)),
+            "{:?}",
             request.settings().position
         );
     }

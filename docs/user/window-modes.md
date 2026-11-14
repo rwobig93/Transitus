@@ -89,7 +89,9 @@ The main window reopens at the size and position it had when you closed it, and 
 
 If the saved window would not fit entirely inside one display, for example because a display was unplugged, its resolution changed, or the window straddled two displays, it opens centered on the primary display, made smaller if needed to fit it
 
-Wayland does not let an application place or read the position of its windows, so there only the size and the maximized state are remembered
+Windows and Linux under X11 (including XWayland) restore the position. Wayland does not let an application place or read the position of its windows, so there only the size and the maximized state are remembered and the compositor places the window; a position saved earlier on X11 is kept rather than overwritten
+
+To see where Transitus decided to open the main window, set the log level to Debug ([Settings](settings.md#logging)) and look in the log for the lines `main window saved geometry`, `main window placement`, `main window moved` and `display session`, which show the saved position, the displays found and the session type
 
 Every other window (settings, profiles, credentials, import and export, session properties, the theme editor, the file viewer, the update window, failure details, script properties and script results, session warnings) remembers its own size and position, separately from the main window and from the other kinds, in the same `window-state.toml` (an `x` and `y` per window kind). These windows never reopen maximized. A window opens centered over the main window the first time, when its saved position is no longer entirely on one display, and where Transitus cannot list the displays. A second window of a kind that can be open several times, such as the file viewer, opens a little down and to the right of the first so it does not hide it
 

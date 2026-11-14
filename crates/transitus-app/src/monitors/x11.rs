@@ -20,7 +20,9 @@ pub fn monitors() -> Vec<Monitor> {
 
 fn query() -> Result<Vec<Monitor>, Box<dyn std::error::Error>> {
     let (conn, screen) = x11rb::connect(None)?;
-    let root = conn.setup().roots.get(screen).ok_or("no X screen")?.root;
+    let screen = conn.setup().roots.get(screen).ok_or("no X screen")?;
+    let root = screen.root;
+    let (screen_width, screen_height) = (screen.width_in_pixels, screen.height_in_pixels);
     let scale = x11rb::resource_manager::new_from_default(&conn)
         .ok()
         .and_then(|db| db.get_value::<u32>("Xft.dpi", "").ok().flatten())
@@ -44,5 +46,36 @@ fn query() -> Result<Vec<Monitor>, Box<dyn std::error::Error>> {
             primary: info.primary,
         });
     }
+    if monitors.is_empty() {
+        monitors.push(whole_screen(screen_width, screen_height, scale));
+    }
     Ok(monitors)
+}
+
+/// The monitor to assume when RandR lists none: the whole X screen, so a saved window position
+/// is still checked and kept rather than dropped for want of monitors.
+fn whole_screen(width: u16, height: u16, scale: f32) -> Monitor {
+    Monitor {
+        name: String::new(),
+        x: 0,
+        y: 0,
+        width: u32::from(width),
+        height: u32::from(height),
+        scale,
+        primary: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_whole_screen_stands_in_for_a_server_without_randr_monitors() {
+        let monitor = whole_screen(2560, 1440, 1.25);
+        assert_eq!((monitor.x, monitor.y), (0, 0));
+        assert_eq!((monitor.width, monitor.height), (2560, 1440));
+        assert!(monitor.primary);
+        assert!((monitor.scale - 1.25).abs() < f32::EPSILON);
+    }
 }

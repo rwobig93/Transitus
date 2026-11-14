@@ -688,6 +688,9 @@ impl WindowRegistry {
     pub fn moved(&mut self, id: window::Id, position: Option<Point>) -> bool {
         match self.windows.get_mut(&id) {
             Some(info) => {
+                if info.role == WindowRole::Main {
+                    tracing::debug!(?position, scale = ?info.scale_factor, "main window moved");
+                }
                 info.position = position;
                 info.role.has_title_bar()
             }

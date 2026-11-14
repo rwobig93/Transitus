@@ -70,6 +70,7 @@ mod profiles;
 mod protocol_tabs;
 mod protocol_units;
 mod proxy_hop;
+mod script_params;
 mod search;
 mod ssh_algorithms;
 mod ssh_forwarding;
@@ -121,10 +122,11 @@ pub use self::port_knock::{KnockMode, KnockProblem};
 pub use self::profile_mode::{FormTask, ProfileForm, ProfileUnits};
 pub use self::protocol_tabs::ProtocolKind;
 pub use self::proxy_hop::{JumpKind, ProxyDraft, ProxyEdit};
+pub use self::script_params::{OfferedScript, ScriptOffer};
 pub use self::ssh_forwarding::{
     ForwardKind, ForwardProblem, ForwardRow, RowEdit, forward_row_view,
 };
-pub use self::store::{EditorContext, EditorError, EditorStore, SessionInfo};
+pub use self::store::{EditorContext, EditorError, EditorStore, ProtocolProfileInfo, SessionInfo};
 #[cfg(test)]
 pub use self::{
     general::JumpDraft,
@@ -214,6 +216,8 @@ pub enum Message {
     },
     Tab(Tab),
     Edit(Edit),
+    /// An edit of the Script parameters section.
+    ScriptParams(script_params::ParamsEdit),
     /// Enter in the host field: the host is final, so a new session's `localhost` becomes a
     /// local shell.
     CommitHost,
@@ -327,6 +331,8 @@ struct Dialog {
     requested: Instant,
     /// The loaded form was drawn once (logged with the time it took).
     drawn: AtomicBool,
+    /// The scripts the Script parameters section offers.
+    scripts: Option<ScriptOffer>,
 }
 
 /// What opening the dialog reads: the stores, the local monitors and, when asked, the vault's
@@ -378,6 +384,8 @@ pub struct SessionEditor {
     card_keys: KeyLister,
     /// The effective `pkcs11_module_path` setting, which the key picker reads cards through.
     pkcs11_module: Option<PathBuf>,
+    /// The scripts the Script parameters section offers.
+    scripts: Option<ScriptOffer>,
     /// What had focus before the dialog opened; given back on close.
     restore: FocusRestore,
     ids: EditorIds,
@@ -449,6 +457,7 @@ impl SessionEditor {
             readers_asked: false,
             requested,
             drawn: AtomicBool::new(false),
+            scripts: self.scripts.clone(),
         };
         let Some(dir) = self.data_dir.clone() else {
             dialog.state = DialogState::Failed(strings::SESSION_STORE_UNAVAILABLE.to_owned());
@@ -566,6 +575,10 @@ impl SessionEditor {
                 }
                 false
             }
+            (DialogState::Ready(state), Message::ScriptParams(edit)) => {
+                state.edit_scripts(edit);
+                false
+            }
             (DialogState::Ready(state), Message::CommitHost) => {
                 state.commit_host();
                 false
@@ -681,7 +694,7 @@ impl SessionEditor {
     fn is_dirty(&self) -> bool {
         matches!(
             self.dialog.as_ref().map(|dialog| &dialog.state),
-            Some(DialogState::Ready(state)) if state.form().is_dirty()
+            Some(DialogState::Ready(state)) if state.form().is_dirty() || state.scripts_dirty()
         )
     }
 
@@ -752,6 +765,7 @@ pub struct Deleted {
 pub struct SessionEditors {
     data_dir: Option<PathBuf>,
     pkcs11_module: Option<PathBuf>,
+    scripts: Option<ScriptOffer>,
     editors: BTreeMap<window::Id, SessionEditor>,
     /// How many editors were opened; numbers each one's focus ids.
     opened: u64,
@@ -766,6 +780,12 @@ impl SessionEditors {
     /// The PKCS#11 module the smart card key picker of editors opened from now on reads.
     pub fn set_pkcs11_module(&mut self, module: Option<PathBuf>) {
         self.pkcs11_module = module;
+    }
+
+    /// The scripts whose parameters the Script parameters section of editors opened from now on
+    /// offers.
+    pub fn set_scripts(&mut self, scripts: Option<ScriptOffer>) {
+        self.scripts = scripts;
     }
 
     /// The OS close button of every properties window (only they ask before closing).
@@ -803,6 +823,7 @@ impl SessionEditors {
         *editor = SessionEditor {
             data_dir: self.data_dir.clone(),
             pkcs11_module: self.pkcs11_module.clone(),
+            scripts: self.scripts.clone(),
             ids: EditorIds::numbered(self.opened),
             ..SessionEditor::default()
         };
@@ -1022,6 +1043,7 @@ impl Dialog {
                         let mut context = data.context.clone();
                         // This dialog reads the monitors with its data and lists the readers itself.
                         context.listing_hosts = false;
+                        context.scripts.clone_from(&self.scripts);
                         if let Some(credentials) = &self.credentials {
                             context.credentials.clone_from(credentials);
                         }
@@ -1154,7 +1176,15 @@ fn editor_tab<'a>(
     notes: Option<&'a iced::widget::text_editor::Content>,
 ) -> Element<'a, Message> {
     match tab {
-        Tab::General => general::view(fields, state.context(), state.jump_filter(), ids, notes),
+        Tab::General => {
+            let general = general::view(fields, state.context(), state.jump_filter(), ids, notes);
+            match state.scripts() {
+                Some(scripts) => column![general, scripts.view()]
+                    .spacing(style::SPACE_MD)
+                    .into(),
+                None => general,
+            }
+        }
         Tab::Protocol(_) => protocol_tabs::view(fields, state.form(), state.context()),
         Tab::Tags => tags_tab::view(fields, state.form(), &state.context().known_tags),
     }

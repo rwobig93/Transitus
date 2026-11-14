@@ -203,6 +203,15 @@ impl ScriptsPanel {
         })
     }
 
+    /// What is known of every listed library and built-in script.
+    pub fn all_details(&self) -> Vec<ScriptDetails> {
+        self.library
+            .iter()
+            .chain(&self.builtin)
+            .filter_map(|(script, _)| self.details(&script.name))
+            .collect()
+    }
+
     /// The record of run `id`, while the list still holds it.
     pub fn run(&self, id: RunId) -> Option<&RunRecord> {
         self.history.get(id)

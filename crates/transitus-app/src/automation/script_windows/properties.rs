@@ -20,7 +20,8 @@ use std::sync::Arc;
 use iced::widget::{column, container, row, text, text_editor};
 use iced::{Element, Font, Length, Task};
 use transitus_core::model::{
-    AskSetting, ScriptEntry, ScriptResultWindow, ScriptSecretName, TriggerKind,
+    AskSetting, ProtocolProfileId, ScopeTarget, ScriptEntry, ScriptResultWindow, ScriptSecretName,
+    SessionId, TriggerKind,
 };
 use transitus_script::api::FormFieldType;
 use transitus_script::host::{AskMode, ResultWindow, StalePart};
@@ -80,6 +81,10 @@ pub enum Message {
     Default(String, Edit),
     /// Clear the user's default of a parameter.
     ClearDefault(String),
+    /// Edit the defaults of this session or protocol profile, or the script's own for `None`.
+    SelectScope(Option<ScopeTarget>),
+    /// Drop every default of a session or protocol profile.
+    RemoveScope(ScopeTarget),
     /// The script secret name typed for a secret parameter.
     SecretName(String, String),
     /// A script secret picked for a secret parameter.
@@ -208,6 +213,87 @@ pub struct PropertiesWindow {
     grant_error: Option<(ScriptSecretName, String)>,
     /// What the Schedule section knows of the app: the policy, the pause and the last runs.
     schedule: ScheduleContext,
+    /// The sessions and protocol profiles the Parameters block can set defaults for.
+    scope_names: ScopeNames,
+}
+
+/// The saved sessions and protocol profiles, named, which a script's defaults can be scoped to.
+#[derive(Clone, Debug, Default)]
+pub struct ScopeNames {
+    sessions: Vec<(SessionId, String)>,
+    profiles: Vec<(ProtocolProfileId, String)>,
+    /// The lists were read: an id they do not hold is gone. Without them nothing is known.
+    known: bool,
+}
+
+impl ScopeNames {
+    /// The sessions and profiles, listed by name ignoring case.
+    pub fn new(
+        mut sessions: Vec<(SessionId, String)>,
+        mut profiles: Vec<(ProtocolProfileId, String)>,
+    ) -> Self {
+        sessions.sort_by_cached_key(|(_, name)| name.to_lowercase());
+        profiles.sort_by_cached_key(|(_, name)| name.to_lowercase());
+        Self {
+            sessions,
+            profiles,
+            known: true,
+        }
+    }
+
+    /// The words for `target`; `None` when no saved session or profile has the id.
+    fn label(&self, target: ScopeTarget) -> Option<String> {
+        match target {
+            ScopeTarget::Session(id) => self
+                .sessions
+                .iter()
+                .find(|(known, _)| *known == id)
+                .map(|(_, name)| strings::script_props_scope_session(name)),
+            ScopeTarget::Profile(id) => self
+                .profiles
+                .iter()
+                .find(|(known, _)| *known == id)
+                .map(|(_, name)| strings::script_props_scope_profile(name)),
+        }
+    }
+
+    /// The choices of the scope list: the script's own defaults, then the sessions, then the
+    /// protocol profiles.
+    fn choices(&self) -> Vec<ScopeChoice> {
+        let own = ScopeChoice {
+            target: None,
+            label: strings::SCRIPT_PROPS_SCOPE_EVERYWHERE.to_owned(),
+        };
+        let scoped = self
+            .sessions
+            .iter()
+            .map(|(id, _)| ScopeTarget::Session(*id))
+            .chain(
+                self.profiles
+                    .iter()
+                    .map(|(id, _)| ScopeTarget::Profile(*id)),
+            )
+            .filter_map(|target| {
+                Some(ScopeChoice {
+                    target: Some(target),
+                    label: self.label(target)?,
+                })
+            });
+        std::iter::once(own).chain(scoped).collect()
+    }
+}
+
+/// An entry of the list that picks whose defaults the Parameters block edits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopeChoice {
+    target: Option<ScopeTarget>,
+    label: String,
+}
+
+impl fmt::Display for ScopeChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.label)
+    }
 }
 
 impl PropertiesWindow {
@@ -241,7 +327,16 @@ impl PropertiesWindow {
             granting: false,
             grant_error: None,
             schedule: ScheduleContext::default(),
+            scope_names: ScopeNames::default(),
         }
+    }
+
+    /// The same window offering `names` as the sessions and protocol profiles a default can be
+    /// scoped to.
+    #[must_use]
+    pub fn with_scope_names(mut self, names: ScopeNames) -> Self {
+        self.scope_names = names;
+        self
     }
 
     /// The same window showing the app's trigger state in its Schedule section.
@@ -497,6 +592,14 @@ impl PropertiesWindow {
             }
             Message::ClearDefault(name) => {
                 self.edit_draft(|draft| draft.clear_default(&name));
+                Update::none()
+            }
+            Message::SelectScope(target) => {
+                self.edit_draft(|draft| draft.select_scope(target));
+                Update::none()
+            }
+            Message::RemoveScope(target) => {
+                self.edit_draft(|draft| draft.remove_scope(target));
                 Update::none()
             }
             Message::SecretName(name, typed) => {
@@ -935,11 +1038,85 @@ impl PropertiesWindow {
         let mut body = column![].spacing(style::SPACE_SM);
         if caps.parameters.is_empty() {
             body = body.push(Self::line(strings::SCRIPT_PROPS_NO_PARAMETERS.to_owned()));
+        } else if let Some(scopes) = self.scope_block() {
+            body = body.push(scopes);
         }
         for parameter in &caps.parameters {
             body = body.push(self.parameter(parameter));
         }
         Self::section(strings::SCRIPT_PROPS_PARAMETERS, body)
+    }
+
+    /// The list that picks whose defaults the parameters below edit, and the summary of the
+    /// sessions and protocol profiles that have some. A saved scope whose session or profile
+    /// is gone is listed as missing, so it can be removed.
+    fn scope_block(&self) -> Option<Element<'_, Message>> {
+        let draft = self.draft.as_ref()?;
+        let summary: Vec<(ScopeTarget, usize)> = draft.scoped_defaults().collect();
+        let choices = self.scope_names.choices();
+        if choices.len() == 1 && summary.is_empty() {
+            return None;
+        }
+        let selected = choices
+            .iter()
+            .find(|choice| choice.target == draft.selected())
+            .cloned();
+        // A list with nothing to pick shows the choice and offers no change.
+        let options = if self.editable() { choices } else { Vec::new() };
+        let picker = key_select(options, selected, |choice: ScopeChoice| {
+            Message::SelectScope(choice.target)
+        })
+        .width(Length::Fixed(320.0));
+        let mut block = column![
+            row![
+                text(strings::SCRIPT_PROPS_SCOPE_ROW).size(style::TEXT_BASE),
+                picker
+            ]
+            .spacing(style::SPACE_SM),
+            Self::note(strings::SCRIPT_PROPS_SCOPE_NOTE.to_owned()),
+        ]
+        .spacing(style::SPACE_XS);
+        if !summary.is_empty() {
+            block = block.push(Self::note(strings::SCRIPT_PROPS_SCOPED_DEFAULTS.to_owned()));
+        }
+        for (target, count) in summary {
+            block = block.push(self.scope_summary(target, count));
+        }
+        Some(
+            container(block)
+                .padding(style::SPACE_SM)
+                .width(Length::Fill)
+                .style(style::card)
+                .into(),
+        )
+    }
+
+    /// One row of the scoped defaults: whose, how many, and Remove.
+    fn scope_summary(&self, target: ScopeTarget, count: usize) -> Element<'_, Message> {
+        let whose = self.scope_names.label(target).unwrap_or_else(|| {
+            match (target, self.scope_names.known) {
+                (ScopeTarget::Session(_), true) => {
+                    strings::SCRIPT_PROPS_SCOPE_MISSING_SESSION.to_owned()
+                }
+                (ScopeTarget::Profile(_), true) => {
+                    strings::SCRIPT_PROPS_SCOPE_MISSING_PROFILE.to_owned()
+                }
+                (_, false) => target.to_string(),
+            }
+        });
+        row![
+            text(format!(
+                "{whose}, {}",
+                strings::script_props_scope_count(count)
+            ))
+            .size(style::TEXT_BASE)
+            .width(Length::Fill),
+            ButtonKind::Secondary
+                .compact(strings::SCRIPT_PROPS_SCOPE_REMOVE)
+                .on_press_maybe(self.editable().then_some(Message::RemoveScope(target))),
+        ]
+        .spacing(style::SPACE_SM)
+        .into()
     }
 
     /// The ask mode runs would use with the draft's choice.
@@ -958,6 +1135,7 @@ impl PropertiesWindow {
         parameter: &'a ParamSummary,
         param: &'a ParamDraft,
         input: &'a DefaultInput,
+        scoped: bool,
     ) -> Element<'a, Message> {
         let editable = self.editable();
         let name = parameter.name.clone();
@@ -988,7 +1166,7 @@ impl PropertiesWindow {
         let has_value = param
             .to_override()
             .is_ok_and(|chosen| chosen.default.is_some());
-        if parameter.required && parameter.declared_default.is_none() && !has_value {
+        if !scoped && parameter.required && parameter.declared_default.is_none() && !has_value {
             body = body.push(Self::note(
                 if self.drafted_ask() == AskMode::Never {
                     strings::SCRIPT_PROPS_NO_DEFAULT_REFUSED
@@ -1125,18 +1303,26 @@ impl PropertiesWindow {
         if let Some(default) = &parameter.declared_default {
             body = body.push(Self::note(strings::script_props_declared_default(default)));
         }
-        let param = self
-            .draft
-            .as_ref()
-            .and_then(|draft| draft.param(&parameter.name));
+        let scope = self.draft.as_ref().and_then(SettingsDraft::selected_scope);
+        let param = match scope {
+            Some(scope) => scope.param(&parameter.name),
+            None => self
+                .draft
+                .as_ref()
+                .and_then(|draft| draft.param(&parameter.name)),
+        };
         match param {
             Some(param) if parameter.field.field_type == FormFieldType::Secret => {
                 body = body.push(self.secret_control(parameter, param));
             }
             Some(param) => {
                 if let Some(input) = param.default_input() {
-                    body = body.push(self.default_control(parameter, param, input));
+                    body =
+                        body.push(self.default_control(parameter, param, input, scope.is_some()));
                 }
+            }
+            None if scope.is_some() => {
+                body = body.push(Self::note(strings::SCRIPT_PROPS_SCOPE_SECRET.to_owned()));
             }
             None => {}
         }
@@ -1191,7 +1377,7 @@ mod tests {
 
     use iced::futures::StreamExt;
     use iced::keyboard::key::Named;
-    use transitus_core::model::ScriptIdentity;
+    use transitus_core::model::{DefaultValue, ParamOverride, ScriptIdentity};
     use transitus_script::api::{EngineId, FormField, FormFieldType};
 
     use super::*;
@@ -1902,7 +2088,6 @@ mod tests {
 
     use iced::futures::FutureExt;
     use iced::futures::future::BoxFuture;
-    use transitus_core::model::DefaultValue;
     use transitus_script::api::{FormChoice, FormValue};
 
     use crate::session_lock::VaultState;
@@ -2682,5 +2867,125 @@ mod tests {
             2,
             "the triggers the file held are written back"
         );
+    }
+
+    fn scoped_names() -> (ScopeNames, ScopeTarget, ScopeTarget) {
+        let (session, profile) = (SessionId::random(), ProtocolProfileId::random());
+        let names = ScopeNames::new(
+            vec![
+                (session, "web-01".to_owned()),
+                (SessionId::random(), "Db-01".to_owned()),
+            ],
+            vec![(profile, "SSH - Lab".to_owned())],
+        );
+        (
+            names,
+            ScopeTarget::Session(session),
+            ScopeTarget::Profile(profile),
+        )
+    }
+
+    #[test]
+    fn the_scope_picker_lists_everywhere_then_the_sessions_and_the_protocol_profiles() {
+        let (names, _, _) = scoped_names();
+
+        let labels: Vec<_> = names
+            .choices()
+            .into_iter()
+            .map(|choice| choice.label)
+            .collect();
+
+        assert_eq!(
+            labels,
+            [
+                strings::SCRIPT_PROPS_SCOPE_EVERYWHERE.to_owned(),
+                strings::script_props_scope_session("Db-01"),
+                strings::script_props_scope_session("web-01"),
+                strings::script_props_scope_profile("SSH - Lab"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_scope_chosen_in_the_picker_edits_its_own_defaults_and_saves_them() {
+        let store = Arc::new(RecordingStore::default());
+        let (names, session, _) = scoped_names();
+        let mut window = editable(&store).with_scope_names(names);
+        let texts = shown(&window);
+        assert!(has(&texts, strings::SCRIPT_PROPS_SCOPE_ROW), "{texts:?}");
+
+        let _ = window.update(Message::SelectScope(Some(session)));
+        let _ = window.update(Message::Default("folder".into(), Edit::Text("/srv".into())));
+
+        let saved = entry(&window);
+        assert_eq!(saved.parameter("folder"), None, "not the script's own");
+        assert_eq!(
+            saved
+                .scope(session)
+                .and_then(|scope| scope.parameters.first())
+                .and_then(|param| param.default.clone()),
+            Some(DefaultValue::Text("/srv".into()))
+        );
+        assert!(window.can_save());
+        let texts = shown(&window);
+        assert!(
+            has(
+                &texts,
+                &format!(
+                    "{}, {}",
+                    strings::script_props_scope_session("web-01"),
+                    strings::script_props_scope_count(1)
+                )
+            ),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_scope_of_a_deleted_session_is_listed_as_missing_and_removed_on_request() {
+        let store = Arc::new(RecordingStore::default());
+        let (names, _, _) = scoped_names();
+        let (gone, kept) = (
+            ScopeTarget::Session(SessionId::random()),
+            ScopeTarget::Profile(ProtocolProfileId::random()),
+        );
+        let mut saved = ScriptEntry::default();
+        for target in [gone, kept] {
+            saved.scope_mut(target).parameters.push(ParamOverride {
+                name: "folder".into(),
+                default: Some(DefaultValue::Text("/x".into())),
+                secret: None,
+            });
+        }
+        let store_dyn: Arc<dyn SettingsStore> = store.clone();
+        let mut window = window_of(CapsDetails {
+            identity: Some(identity()),
+            parameters: vec![parameter("folder", "text")],
+            entry: saved,
+            ..caps()
+        })
+        .with_store(Some(store_dyn))
+        .with_scope_names(names);
+
+        let texts = shown(&window);
+        assert!(
+            has(
+                &texts,
+                &format!(
+                    "{}, {}",
+                    strings::SCRIPT_PROPS_SCOPE_MISSING_SESSION,
+                    strings::script_props_scope_count(1)
+                )
+            ),
+            "{texts:?}"
+        );
+        assert!(!window.can_save(), "listing it changes nothing");
+
+        let _ = window.update(Message::RemoveScope(gone));
+
+        assert!(window.can_save());
+        let after = entry(&window);
+        assert!(after.scope(gone).is_none());
+        assert!(after.scope(kept).is_some(), "the other scope stays");
     }
 }

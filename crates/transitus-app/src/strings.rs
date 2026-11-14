@@ -473,13 +473,18 @@ pub fn import_settings_line(label: &str, names: &[&str]) -> String {
 pub fn import_script_change(change: &transitus_import::ScriptChange) -> String {
     use transitus_import::ScriptState;
     let id = change.id.as_str();
+    let scoped = match change.scopes_added {
+        0 => String::new(),
+        1 => "; defaults for 1 more session or protocol profile".to_owned(),
+        added => format!("; defaults for {added} more sessions or protocol profiles"),
+    };
     match change.state {
         ScriptState::Changed if change.triggers_dropped => {
             format!(
-                "{id}: choices change; the file's triggers break the limits, so the triggers stay"
+                "{id}: choices change{scoped}; the file's triggers break the limits, so the triggers stay"
             )
         }
-        ScriptState::Changed => format!("{id}: choices change"),
+        ScriptState::Changed => format!("{id}: choices change{scoped}"),
         ScriptState::Same => format!("{id}: same as here"),
         ScriptState::Missing => format!("{id}: not installed here, skipped"),
     }
@@ -6104,6 +6109,36 @@ pub const SCRIPT_PROPS_SECRETS_FORBIDDEN: &str =
 pub const SCRIPT_PROPS_SECRET_HELP: &str = "Only the secret's name is saved here. A run reads the secret from the vault, so it must list this script under Credentials. When a run asks for every value, its form shows the binding, and a value typed there is used for that run only";
 pub const SCRIPT_PROPS_ALLOW: &str = "Allow";
 
+// Script properties window: defaults for one session or protocol profile
+
+pub const SCRIPT_PROPS_SCOPE_ROW: &str = "Defaults for";
+pub const SCRIPT_PROPS_SCOPE_EVERYWHERE: &str = "Everywhere";
+pub const SCRIPT_PROPS_SCOPE_NOTE: &str = "A default set for a session or protocol profile applies to the runs on that session. The session's wins over its protocol profile's, which wins over the script's own. A control without a value of its own shows the default it would take instead";
+pub const SCRIPT_PROPS_SCOPE_SECRET: &str =
+    "A script secret is bound for every run of the script, not for one session or protocol profile";
+pub const SCRIPT_PROPS_SCOPED_DEFAULTS: &str = "Scoped defaults";
+pub const SCRIPT_PROPS_SCOPE_REMOVE: &str = "Remove";
+pub const SCRIPT_PROPS_SCOPE_MISSING_SESSION: &str = "missing session";
+pub const SCRIPT_PROPS_SCOPE_MISSING_PROFILE: &str = "missing protocol profile";
+
+/// The picker entry and summary row of the defaults of one session.
+pub fn script_props_scope_session(name: &str) -> String {
+    format!("Session {name}")
+}
+
+/// The picker entry and summary row of the defaults of one protocol profile.
+pub fn script_props_scope_profile(name: &str) -> String {
+    format!("Protocol profile {name}")
+}
+
+/// How many parameters a scope sets a default for.
+pub fn script_props_scope_count(count: usize) -> String {
+    match count {
+        1 => "1 default".to_owned(),
+        count => format!("{count} defaults"),
+    }
+}
+
 /// The script secrets cannot be listed although the vault is unlocked.
 pub fn script_props_secrets_failed(error: &str) -> String {
     format!("The script secrets cannot be listed: {error}")
@@ -7602,6 +7637,25 @@ pub const CONNECT_BAR_RESIZE_NAME: &str =
 /// Shown in a session's properties window while the session has open tabs.
 pub const SESSION_PROPERTIES_LIVE_TABS: &str = "Open tabs keep their settings until Reconnect";
 
+/// The heading of the section that sets script parameter defaults for a session or profile.
+pub const EDITOR_SCRIPT_PARAMS: &str = "Script parameters";
+/// Explains the section in a session's editor.
+pub const EDITOR_SCRIPT_PARAMS_SESSION_NOTE: &str = "Default values for the parameters of scripts that run on this session. A value here replaces the script's own default; Clear goes back to it";
+/// Explains the section in a protocol profile's editor.
+pub const EDITOR_SCRIPT_PARAMS_PROFILE_NOTE: &str = "Default values for the parameters of scripts that run on sessions using this profile. A session's own value wins; Clear goes back to the script's own default";
+/// The placeholder of the list that adds a script to the section.
+pub const EDITOR_SCRIPT_PARAMS_ADD: &str = "Add script";
+
+/// A default in the section is refused for `script`.
+pub fn editor_script_param_invalid(script: &str, error: &str) -> String {
+    format!("{script}: {error}")
+}
+
+/// The defaults of `script` could not be written.
+pub fn editor_script_params_not_saved(script: &str, error: &str) -> String {
+    format!("The script parameters of {script} could not be saved: {error}")
+}
+
 /// The title of a session properties window: `heading` (`EDITOR_TITLE_NEW` or
 /// `EDITOR_TITLE_EDIT`) and, once read, the saved session's name.
 pub fn session_properties_title(heading: &str, name: Option<&str>) -> String {
@@ -8522,6 +8576,31 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn an_imported_script_says_how_many_sessions_and_profiles_get_defaults() {
+        use transitus_import::{ScriptChange, ScriptState};
+
+        let change = |scopes_added| ScriptChange {
+            id: transitus_core::model::ScriptIdentity::parse("backup.lua").expect("identity"),
+            state: ScriptState::Changed,
+            triggers_dropped: false,
+            scopes_added,
+        };
+
+        assert_eq!(
+            import_script_change(&change(0)),
+            "backup.lua: choices change"
+        );
+        assert_eq!(
+            import_script_change(&change(1)),
+            "backup.lua: choices change; defaults for 1 more session or protocol profile"
+        );
+        assert_eq!(
+            import_script_change(&change(3)),
+            "backup.lua: choices change; defaults for 3 more sessions or protocol profiles"
+        );
+    }
 
     #[test]
     fn a_restriction_names_its_setting_as_the_screen_labels_it_and_its_layer() {

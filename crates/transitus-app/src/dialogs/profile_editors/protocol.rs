@@ -735,8 +735,14 @@ impl<K: EditedKind> ProfileEditor for ProtocolEditor<K> {
 
     fn mark_saved(&mut self, saved: &K) {
         self.opened = saved.clone();
+        let scripts = self.form.save_scripts();
         let mut form = self.form_of(saved);
         form.keep_view_of(&self.form);
+        if let Err(reason) = scripts {
+            // What was typed stays, to be saved again.
+            form.take_scripts_of(&mut self.form);
+            self.fix_error = Some(reason);
+        }
         self.form = form;
         self.loop_fixes.clear();
     }
@@ -1110,6 +1116,10 @@ impl ProtocolPane {
         match read.0.as_ref() {
             Ok(read) => {
                 let mut setup = read.clone();
+                setup
+                    .context
+                    .scripts
+                    .clone_from(&self.offers.scoped_scripts);
                 if let Some(choices) = &self.hosts {
                     setup.context.set_host(choices);
                 }
@@ -1216,7 +1226,9 @@ impl TabPane for ProtocolPane {
     type Message = ProtocolMessage;
 
     fn open(data_root: &Path, offers: &PaneOffers) -> io::Result<Self> {
-        let setup = Arc::new(Setup::unread(data_root, offers.policy.clone()));
+        let mut unread = Setup::unread(data_root, offers.policy.clone());
+        unread.context.scripts.clone_from(&offers.scoped_scripts);
+        let setup = Arc::new(unread);
         let pane = Panes::open(ProfileProtocol::Ssh, data_root, offers)?;
         Ok(Self {
             pane,

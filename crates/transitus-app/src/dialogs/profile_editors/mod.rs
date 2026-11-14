@@ -83,7 +83,7 @@ pub use self::protocol::ProtocolChange;
 use self::shell::{Outcome, Pane, PaneOffers, TabPane};
 use super::ModalKeys;
 use super::popup::{self, Popup};
-use super::session_editor::FieldPolicy;
+use super::session_editor::{FieldPolicy, ScriptOffer};
 use crate::automation::parameters::ScriptParams;
 use crate::import_export::picker::{FilePicker, NativePicker};
 use crate::layout;
@@ -327,6 +327,8 @@ pub struct ProfileEditors {
     hidden_scripts: Arc<[String]>,
     /// The parameters those scripts declare, as of the last [`Self::refresh_script_params`].
     script_params: Arc<ScriptParams>,
+    /// The scripts whose parameters get defaults per session or protocol profile.
+    scoped_scripts: Option<ScriptOffer>,
     /// The vault's credentials a button can name, as of the last [`Self::refresh_credentials`].
     credentials: Arc<[CredentialName]>,
     dialog: Option<Dialog>,
@@ -383,6 +385,7 @@ impl ProfileEditors {
             scripts: None,
             hidden_scripts: Arc::default(),
             script_params: Arc::default(),
+            scoped_scripts: None,
             credentials: Arc::default(),
             dialog: None,
             picker,
@@ -544,6 +547,12 @@ impl ProfileEditors {
         self.hidden_scripts = hidden;
     }
 
+    /// Sets the scripts whose parameter defaults the protocol profile editors offer, for the
+    /// editors opened from now on.
+    pub fn set_scoped_scripts(&mut self, scripts: Option<ScriptOffer>) {
+        self.scoped_scripts = scripts;
+    }
+
     /// Sets what the library scripts declare as parameters, which a button bar offers as
     /// argument names and values; called with [`Self::refresh_scripts`].
     pub fn refresh_script_params(&mut self, params: Arc<ScriptParams>) {
@@ -610,6 +619,7 @@ impl ProfileEditors {
             scripts: self.scripts.clone(),
             hidden_scripts: Arc::clone(&self.hidden_scripts),
             script_params: Arc::clone(&self.script_params),
+            scoped_scripts: self.scoped_scripts.clone(),
             credentials: Arc::clone(&self.credentials),
             policy: self.policy.clone(),
             provided: transitus_core::settings::ProvidedProfiles::installed(),

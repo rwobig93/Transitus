@@ -15,8 +15,9 @@
 //! of the entry and neither overwrites the other.
 
 use transitus_core::model::{
-    AskSetting, DefaultValue, ParamOverride, ScriptEntry, ScriptIdentity, ScriptResultWindow,
-    ScriptSecretName, ScriptSettings, ScriptTriggers,
+    AskSetting, DefaultValue, LoadedSettings, ParamOverride, ScopeTarget, ScriptEntry,
+    ScriptIdentity, ScriptResultWindow, ScriptScope, ScriptSecretName, ScriptSettings,
+    ScriptTriggers,
 };
 use transitus_script::api::{FormField, FormFieldType, FormValue};
 use transitus_script::host::{StaleOverride, StalePart};
@@ -221,6 +222,132 @@ impl ParamDraft {
     }
 }
 
+/// The parameter defaults of one script for one session or protocol profile, being edited.
+///
+/// Only parameters that are not secrets take a scoped default. A control that holds no value of
+/// the scope shows what a run would start with without it: the script's own default where the
+/// declaration accepts it, else the declared one.
+pub struct ScopeDraft {
+    target: ScopeTarget,
+    /// The declared parameters that are not secrets, each with the default the scope inherits.
+    shown: Vec<FormField>,
+    /// The scope as loaded or last saved, without the parameters that choose nothing.
+    loaded: Option<ScriptScope>,
+    params: Vec<ParamDraft>,
+}
+
+impl ScopeDraft {
+    /// A draft of `saved`, the scope of `target` in the entry `base` of a script that declares
+    /// `fields`.
+    pub fn new(
+        target: ScopeTarget,
+        fields: &[FormField],
+        saved: Option<&ScriptScope>,
+        base: &ScriptEntry,
+    ) -> Self {
+        let shown = fields
+            .iter()
+            .filter(|field| field.field_type != FormFieldType::Secret)
+            .map(|field| FormField {
+                default: base
+                    .parameter(&field.name)
+                    .and_then(|chosen| chosen.default.as_ref())
+                    .and_then(|chosen| field.check_answer(&FormValue::from(chosen)).ok())
+                    .or_else(|| field.default.clone()),
+                ..field.clone()
+            })
+            .collect();
+        let mut draft = Self {
+            target,
+            shown,
+            loaded: None,
+            params: Vec::new(),
+        };
+        draft.saved(saved.cloned());
+        draft
+    }
+
+    /// The draft of parameter `name`.
+    pub fn param(&self, name: &str) -> Option<&ParamDraft> {
+        self.params.iter().find(|param| param.name == name)
+    }
+
+    /// Applies `edit` to the Default value control of `name`.
+    pub fn edit_default(&mut self, name: &str, edit: Edit) {
+        if let Some(param) = self.params.iter_mut().find(|param| param.name == name) {
+            param.edit_default(edit);
+        }
+    }
+
+    /// Drops the scope's default for `name`.
+    pub fn clear_default(&mut self, name: &str) {
+        if let Some(param) = self.params.iter_mut().find(|param| param.name == name) {
+            param.clear_default();
+        }
+    }
+
+    /// Why a default cannot be saved.
+    pub fn error(&self) -> Option<String> {
+        self.params.iter().find_map(ParamDraft::error)
+    }
+
+    /// The scope to save: `None` when it chooses nothing; a default the declaration refuses is
+    /// the error.
+    pub fn to_scope(&self) -> Result<Option<ScriptScope>, String> {
+        let parameters = self
+            .params
+            .iter()
+            .map(ParamDraft::to_override)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self::compacted(Some(ScriptScope {
+            target: self.target,
+            parameters,
+        })))
+    }
+
+    /// How many parameters have a default for the scope.
+    pub fn count(&self) -> usize {
+        self.to_scope()
+            .ok()
+            .flatten()
+            .map_or(0, |scope| scope.parameters.len())
+    }
+
+    /// Whether saving would change the scope; a draft with a refused value counts as changed.
+    pub fn is_dirty(&self) -> bool {
+        self.to_scope().map_or(true, |scope| scope != self.loaded)
+    }
+
+    /// `scope` was saved (or loaded): the draft starts from it again.
+    pub fn saved(&mut self, scope: Option<ScriptScope>) {
+        let scope = Self::compacted(scope);
+        let chosen = scope.as_ref().map_or(&[][..], |scope| &scope.parameters);
+        let mut params: Vec<ParamDraft> = chosen
+            .iter()
+            .map(
+                |saved| match self.shown.iter().find(|field| field.name == saved.name) {
+                    Some(field) => ParamDraft::declared(field, Some(saved)),
+                    None => ParamDraft::undeclared(saved),
+                },
+            )
+            .collect();
+        for field in &self.shown {
+            if !params.iter().any(|param| param.name == field.name) {
+                params.push(ParamDraft::declared(field, None));
+            }
+        }
+        self.params = params;
+        self.loaded = scope;
+    }
+
+    /// `scope` without the parameters that choose nothing; `None` when none is left.
+    fn compacted(scope: Option<ScriptScope>) -> Option<ScriptScope> {
+        let mut scope = scope?;
+        scope.parameters.retain(|param| !param.is_empty());
+        (!scope.parameters.is_empty()).then_some(scope)
+    }
+}
+
 /// What the user is choosing for the script `identity`, against the entry it was loaded from.
 pub struct SettingsDraft {
     identity: ScriptIdentity,
@@ -234,6 +361,10 @@ pub struct SettingsDraft {
     params: Vec<ParamDraft>,
     /// The triggers.
     schedule: ScheduleDraft,
+    /// The scoped defaults: every saved scope, then the ones opened since.
+    scopes: Vec<ScopeDraft>,
+    /// The scope the Default value controls edit; `None` is the script's own defaults.
+    selected: Option<ScopeTarget>,
 }
 
 impl SettingsDraft {
@@ -248,6 +379,8 @@ impl SettingsDraft {
             result_window: None,
             params: Vec::new(),
             schedule: ScheduleDraft::of(&ScriptTriggers::default()),
+            scopes: Vec::new(),
+            selected: None,
         };
         draft.saved(loaded);
         draft
@@ -294,18 +427,72 @@ impl SettingsDraft {
         self.params.iter_mut().find(|param| param.name == name)
     }
 
-    /// Applies `edit` to the Default value control of `name`.
+    /// Applies `edit` to the Default value control of `name`, of the selected scope when there
+    /// is one.
     pub fn edit_default(&mut self, name: &str, edit: Edit) {
-        if let Some(param) = self.param_mut(name) {
+        if let Some(scope) = self.selected_mut() {
+            scope.edit_default(name, edit);
+        } else if let Some(param) = self.param_mut(name) {
             param.edit_default(edit);
         }
     }
 
-    /// Drops the user's default for `name`: runs use the declared one.
+    /// Drops the user's default for `name`: runs use the declared one, or the one the scope
+    /// inherits.
     pub fn clear_default(&mut self, name: &str) {
-        if let Some(param) = self.param_mut(name) {
+        if let Some(scope) = self.selected_mut() {
+            scope.clear_default(name);
+        } else if let Some(param) = self.param_mut(name) {
             param.clear_default();
         }
+    }
+
+    /// The scope the Default value controls edit; `None` is the script's own defaults.
+    pub fn selected(&self) -> Option<ScopeTarget> {
+        self.selected
+    }
+
+    /// The draft of the selected scope.
+    pub fn selected_scope(&self) -> Option<&ScopeDraft> {
+        let target = self.selected?;
+        self.scopes.iter().find(|scope| scope.target == target)
+    }
+
+    fn selected_mut(&mut self) -> Option<&mut ScopeDraft> {
+        let target = self.selected?;
+        self.scopes.iter_mut().find(|scope| scope.target == target)
+    }
+
+    /// Makes the Default value controls edit `target`'s defaults, or the script's own for
+    /// `None`. What was typed for another scope stays in its draft.
+    pub fn select_scope(&mut self, target: Option<ScopeTarget>) {
+        if let Some(target) = target
+            && !self.scopes.iter().any(|scope| scope.target == target)
+        {
+            self.scopes.push(self.scope_draft(target, None));
+        }
+        self.selected = target;
+    }
+
+    /// The scopes that have defaults, as drafted, in saved order and then in the order they
+    /// were opened.
+    pub fn scoped_defaults(&self) -> impl Iterator<Item = (ScopeTarget, usize)> + '_ {
+        self.scopes
+            .iter()
+            .map(|scope| (scope.target, scope.count()))
+            .filter(|(_, count)| *count > 0)
+    }
+
+    /// Drops every default of `target`.
+    pub fn remove_scope(&mut self, target: ScopeTarget) {
+        self.scopes.retain(|scope| scope.target != target);
+        if self.selected == Some(target) {
+            self.selected = None;
+        }
+    }
+
+    fn scope_draft(&self, target: ScopeTarget, saved: Option<&ScriptScope>) -> ScopeDraft {
+        ScopeDraft::new(target, &self.fields, saved, &self.loaded)
     }
 
     /// Sets the script secret name typed or picked for the secret parameter `name`; empty
@@ -352,6 +539,7 @@ impl SettingsDraft {
     /// Whether every value fits its declaration and the triggers can be saved.
     pub fn is_valid(&self) -> bool {
         self.params.iter().all(|param| param.to_override().is_ok())
+            && self.scopes.iter().all(|scope| scope.to_scope().is_ok())
             && self.schedule.error().is_none()
     }
 
@@ -369,6 +557,15 @@ impl SettingsDraft {
             .map(ParamDraft::to_override)
             .collect::<Result<_, _>>()
             .ok()?;
+        entry.scopes = self
+            .scopes
+            .iter()
+            .map(ScopeDraft::to_scope)
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?
+            .into_iter()
+            .flatten()
+            .collect();
         if self.schedule.is_dirty() {
             entry.triggers = self.schedule.triggers().ok()?;
         }
@@ -398,10 +595,23 @@ impl SettingsDraft {
         self.params = params;
         self.schedule = ScheduleDraft::of(&entry.triggers);
         self.loaded = entry;
+        self.scopes = self
+            .loaded
+            .scopes
+            .iter()
+            .map(|saved| self.scope_draft(saved.target, Some(saved)))
+            .collect();
+        if let Some(target) = self.selected {
+            self.select_scope(Some(target));
+        }
     }
 
     fn compacted(mut entry: ScriptEntry) -> ScriptEntry {
         entry.parameters.retain(|param| !param.is_empty());
+        for scope in &mut entry.scopes {
+            scope.parameters.retain(|param| !param.is_empty());
+        }
+        entry.scopes.retain(|scope| !scope.is_empty());
         entry
     }
 }
@@ -417,6 +627,41 @@ impl SettingsStore for ScriptSettings {
     fn save(&self, identity: &ScriptIdentity, entry: &ScriptEntry) -> Result<(), String> {
         self.update(identity, |current| *current = entry.clone())
             .map_err(|err| err.to_string())
+    }
+}
+
+/// Where the editor of a session or protocol profile saves the scoped defaults of a script.
+pub trait ScopeStore: Send + Sync {
+    /// The choices the settings file holds now.
+    fn read(&self) -> LoadedSettings;
+
+    /// Replaces the defaults `target` has for `identity` with `scope`, or removes them for
+    /// `None`; every other choice for the script stays as the file holds it now (blocking: call
+    /// it off the UI thread). The text of an error says why nothing was written.
+    fn save_scope(
+        &self,
+        identity: &ScriptIdentity,
+        target: ScopeTarget,
+        scope: Option<ScriptScope>,
+    ) -> Result<(), String>;
+}
+
+impl ScopeStore for ScriptSettings {
+    fn read(&self) -> LoadedSettings {
+        self.load()
+    }
+
+    fn save_scope(
+        &self,
+        identity: &ScriptIdentity,
+        target: ScopeTarget,
+        scope: Option<ScriptScope>,
+    ) -> Result<(), String> {
+        self.update(identity, |current| {
+            current.scopes.retain(|saved| saved.target != target);
+            current.scopes.extend(scope);
+        })
+        .map_err(|err| err.to_string())
     }
 }
 
@@ -742,5 +987,187 @@ mod tests {
             draft.to_entry().expect("valid").parameters.is_empty(),
             "only a secret parameter takes a binding"
         );
+    }
+
+    fn session() -> ScopeTarget {
+        ScopeTarget::Session(transitus_core::model::SessionId::random())
+    }
+
+    fn profile() -> ScopeTarget {
+        ScopeTarget::Profile(transitus_core::model::ProtocolProfileId::random())
+    }
+
+    fn scoped_default(
+        entry: &ScriptEntry,
+        target: ScopeTarget,
+        name: &str,
+    ) -> Option<DefaultValue> {
+        entry
+            .scope(target)?
+            .parameters
+            .iter()
+            .find(|param| param.name == name)
+            .and_then(|param| param.default.clone())
+    }
+
+    fn scoped_entry(target: ScopeTarget, name: &str, value: DefaultValue) -> ScriptEntry {
+        let mut entry = ScriptEntry::default();
+        entry.scope_mut(target).parameters.push(ParamOverride {
+            name: name.into(),
+            default: Some(value),
+            secret: None,
+        });
+        entry
+    }
+
+    #[test]
+    fn switching_scope_keeps_what_was_typed_for_each_scope() {
+        let (lab, edge) = (session(), profile());
+        let mut draft = draft(ScriptEntry::default());
+
+        draft.select_scope(Some(lab));
+        draft.edit_default("count", Edit::Text("5".into()));
+        draft.select_scope(Some(edge));
+        draft.edit_default("count", Edit::Text("6".into()));
+        draft.select_scope(None);
+        draft.edit_default("count", Edit::Text("2".into()));
+        draft.select_scope(Some(lab));
+
+        assert_eq!(draft.selected(), Some(lab));
+        let entry = draft.to_entry().expect("valid");
+        assert_eq!(
+            scoped_default(&entry, lab, "count"),
+            Some(DefaultValue::Integer(5))
+        );
+        assert_eq!(
+            scoped_default(&entry, edge, "count"),
+            Some(DefaultValue::Integer(6))
+        );
+        assert_eq!(
+            entry.parameter("count").and_then(|p| p.default.clone()),
+            Some(DefaultValue::Integer(2)),
+            "the script's own default is a separate scope"
+        );
+    }
+
+    #[test]
+    fn opening_a_scope_without_a_value_is_not_a_change() {
+        let mut draft = draft(ScriptEntry::default());
+
+        draft.select_scope(Some(session()));
+
+        assert!(!draft.is_dirty());
+        assert_eq!(draft.to_entry(), Some(ScriptEntry::default()));
+    }
+
+    #[test]
+    fn a_scope_shows_the_default_it_inherits_and_saves_nothing_for_it() {
+        let mut entry = ScriptEntry::default();
+        entry.parameter_mut("count").default = Some(DefaultValue::Integer(5));
+        let mut draft = draft(entry);
+
+        draft.select_scope(Some(session()));
+
+        let input = draft
+            .selected_scope()
+            .and_then(|scope| scope.param("count"))
+            .and_then(ParamDraft::default_input)
+            .expect("a control");
+        assert!(!input.is_chosen());
+        assert_eq!(
+            input.standing(),
+            Standing::Ready(Some(FormValue::Integer(5))),
+            "the script's own default, not the declared 3"
+        );
+        assert!(!draft.is_dirty());
+    }
+
+    #[test]
+    fn a_scoped_secret_parameter_has_no_control() {
+        let mut draft = draft(ScriptEntry::default());
+        draft.select_scope(Some(session()));
+
+        let scope = draft.selected_scope().expect("scope");
+
+        assert!(scope.param("token").is_none());
+        assert!(scope.param("folder").is_some());
+    }
+
+    #[test]
+    fn a_scoped_default_the_declaration_refuses_blocks_saving_with_the_field_error() {
+        let mut draft = draft(ScriptEntry::default());
+        draft.select_scope(Some(session()));
+
+        draft.edit_default("count", Edit::Text("12".into()));
+
+        let error = draft
+            .selected_scope()
+            .and_then(ScopeDraft::error)
+            .expect("an error");
+        assert!(error.contains("out of range"), "{error}");
+        assert!(!draft.is_valid());
+        assert_eq!(draft.to_entry(), None);
+        assert!(draft.is_dirty());
+
+        draft.edit_default("count", Edit::Text("8".into()));
+        assert!(draft.is_valid());
+    }
+
+    #[test]
+    fn clearing_a_scoped_default_removes_the_override() {
+        let lab = session();
+        let mut draft = draft(scoped_entry(lab, "count", DefaultValue::Integer(5)));
+        draft.select_scope(Some(lab));
+        assert_eq!(
+            scoped_default(&draft.to_entry().expect("valid"), lab, "count"),
+            Some(DefaultValue::Integer(5))
+        );
+
+        draft.clear_default("count");
+
+        let saved = draft.to_entry().expect("valid");
+        assert!(saved.scope(lab).is_none(), "an empty scope is not saved");
+        assert!(draft.is_dirty());
+    }
+
+    #[test]
+    fn removing_a_scope_drops_its_defaults_and_reset_brings_them_back() {
+        let (lab, edge) = (session(), profile());
+        let mut entry = scoped_entry(lab, "folder", DefaultValue::Text("/x".into()));
+        entry.scope_mut(edge).parameters.push(ParamOverride {
+            name: "folder".into(),
+            default: Some(DefaultValue::Text("/y".into())),
+            secret: None,
+        });
+        let mut draft = draft(entry.clone());
+        assert_eq!(
+            draft.scoped_defaults().collect::<Vec<_>>(),
+            [(lab, 1), (edge, 1)]
+        );
+
+        draft.remove_scope(lab);
+
+        assert_eq!(draft.scoped_defaults().collect::<Vec<_>>(), [(edge, 1)]);
+        let saved = draft.to_entry().expect("valid");
+        assert!(saved.scope(lab).is_none());
+        assert!(saved.scope(edge).is_some());
+        assert!(draft.is_dirty());
+
+        draft.reset();
+        assert_eq!(draft.to_entry(), Some(entry));
+    }
+
+    #[test]
+    fn a_scoped_default_for_a_parameter_the_script_dropped_is_kept_until_removed() {
+        let lab = session();
+        let entry = scoped_entry(lab, "ghost", DefaultValue::Integer(1));
+        let mut draft = draft(entry.clone());
+
+        assert!(!draft.is_dirty());
+        assert_eq!(draft.to_entry(), Some(entry));
+        assert_eq!(draft.scoped_defaults().collect::<Vec<_>>(), [(lab, 1)]);
+
+        draft.remove_scope(lab);
+        assert!(draft.to_entry().expect("valid").scopes.is_empty());
     }
 }

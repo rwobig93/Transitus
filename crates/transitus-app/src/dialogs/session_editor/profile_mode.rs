@@ -29,6 +29,7 @@ use super::general::{GeneralForm, endpoint};
 use super::inherit::session_kind;
 use super::protocol_tabs::ProtocolForms;
 use super::protocol_units::ProtocolUnits;
+use super::script_params::ScriptParams;
 use super::search::{self, Hits};
 use super::ssh_smartcard::{KeyLister, KeyListing};
 use super::state::EditorState;
@@ -70,10 +71,22 @@ impl ProfileForm {
     /// A form over the units `profile` sets; `policy` locks rows as for a session and `context`
     /// is what the pickers offer.
     pub fn new(profile: &impl ProfileUnits, policy: FieldPolicy, context: EditorContext) -> Self {
+        let mut state = EditorState::new(SessionForm::for_profile(profile, policy), context);
+        state.set_profile(profile.profile_id());
         Self {
-            state: EditorState::new(SessionForm::for_profile(profile, policy), context),
+            state,
             ids: EditorIds::numbered(PROFILE_FORM_IDS),
         }
+    }
+
+    /// Writes the Script parameters section, once the profile itself is saved.
+    pub fn save_scripts(&mut self) -> Result<(), String> {
+        self.state.save_scripts()
+    }
+
+    /// Takes the Script parameters section of `other`, with what was typed in it.
+    pub fn take_scripts_of(&mut self, other: &mut Self) {
+        self.state.take_scripts_of(&mut other.state);
     }
 
     /// Shows what `other` showed: its tab and jump host filter.
@@ -91,6 +104,7 @@ impl ProfileForm {
         match message {
             Message::Tab(tab) => self.state.select_tab(tab),
             Message::Edit(edit) => self.state.edit(edit),
+            Message::ScriptParams(edit) => self.state.edit_scripts(edit),
             Message::JumpFilter(filter) => self.state.set_jump_filter(filter),
             Message::FieldSearch(query) => {
                 self.state.set_search(query);
@@ -137,7 +151,7 @@ impl ProfileForm {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.state.form().is_dirty()
+        self.state.form().is_dirty() || self.state.scripts_dirty()
     }
 
     #[cfg(test)]
@@ -147,12 +161,15 @@ impl ProfileForm {
 
     /// Everything wrong with the rows, worded for the user.
     pub fn problems(&self) -> Vec<String> {
-        self.state
+        let mut problems: Vec<String> = self
+            .state
             .form()
             .validate(self.state.context())
             .into_iter()
             .map(|error| strings::editor_error(&EditorError::Invalid(error)))
-            .collect()
+            .collect();
+        problems.extend(self.state.scripts().and_then(ScriptParams::problem));
+        problems
     }
 
     /// Writes the edited units into `profile`.

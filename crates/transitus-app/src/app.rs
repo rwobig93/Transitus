@@ -4353,6 +4353,8 @@ impl App {
         let (policy, index) = (self.session_field_policy(), self.session_index());
         self.session_editors
             .set_pkcs11_module(self.settings.effective().pkcs11_module_path.clone());
+        let offer = self.scoped_script_offer();
+        self.session_editors.set_scripts(offer);
         let (window, open) = self.open_child(ChildKind::SessionProperties);
         let load = self
             .session_editors
@@ -4606,6 +4608,7 @@ impl App {
         }
         let window = PropertiesWindow::new(name.clone(), details)
             .with_schedule(schedule)
+            .with_scope_names(self.script_scope_names())
             .with_store(self.automation.settings_store())
             .with_secrets(self.automation.secret_vault());
         let shown = ScriptWindow::Properties(Box::new(window));
@@ -4614,6 +4617,39 @@ impl App {
             ChildKind::ScriptProperties,
             shown,
             Focus::Take,
+        )
+    }
+
+    /// The saved sessions and protocol profiles a script's defaults can be scoped to; unknown
+    /// while the session tree or the data directory is not available.
+    fn script_scope_names(&self) -> script_windows::properties::ScopeNames {
+        let sessions = self
+            .panels
+            .host::<SessionTree>(&SessionTree::panel_id())
+            .and_then(SessionTree::session_index);
+        let profiles = self
+            .sessions
+            .data_dir()
+            .map(session_editor::ProtocolProfileInfo::read);
+        let (Some(sessions), Some(profiles)) = (sessions, profiles) else {
+            return script_windows::properties::ScopeNames::default();
+        };
+        script_windows::properties::ScopeNames::new(
+            sessions
+                .into_iter()
+                .map(|info| (info.id, info.name))
+                .collect(),
+            profiles
+                .into_iter()
+                .map(|info| {
+                    let name = format!(
+                        "{} - {}",
+                        strings::profile_protocol_label(info.protocol),
+                        info.profile.name
+                    );
+                    (info.profile.id, name)
+                })
+                .collect(),
         )
     }
 
@@ -5162,9 +5198,24 @@ impl App {
             .refresh_hidden_scripts(self.automation.hidden_script_names());
         self.profile_editors.refresh_script_params(params);
         self.profile_editors
+            .set_scoped_scripts(self.scoped_script_offer());
+        self.profile_editors
             .refresh_credentials(self.session_lock.credential_names());
         self.profile_editors
             .set_field_policy(self.session_field_policy());
+    }
+
+    /// The scripts whose parameters the Script parameters section of a session or protocol
+    /// profile editor offers; `None` before the automation opened.
+    fn scoped_script_offer(&self) -> Option<session_editor::ScriptOffer> {
+        let store = self.automation.scope_store()?;
+        let scripts = self
+            .scripts_panel()?
+            .all_details()
+            .iter()
+            .filter_map(session_editor::OfferedScript::of)
+            .collect();
+        Some(session_editor::ScriptOffer { scripts, store })
     }
 
     /// The session fields the administrator policy locks and the defaults it manages, as the

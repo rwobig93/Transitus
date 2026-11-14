@@ -101,6 +101,8 @@ Choose **New session** in the Sessions panel (or **New session here...** in a fo
 
 ![The main window with a color on the db-01 and web-01 tabs, as a bar along the top edge of each tab, and a matching dot before the protocol tag of the two sessions in the Sessions panel](../assets/screenshots/session-color.png)
 
+The **Script parameters** section at the bottom of the **General** tab sets the default values that scripts' parameters take for runs on this session. **Add script** lists the scripts that have parameters, and **Clear** gives a value up. The values are saved with your other script choices when you save the session; see [Defaults for one session or protocol profile](scripting.md#defaults-for-one-session-or-protocol-profile)
+
 An administrator policy can lock the connect-through choice (when it manages the app-wide proxy) and the RDP sharing fields. Locked fields are shown read-only. While the proxy is locked, a session's own jump host, and one its protocol profile provides, is ignored when it connects and only the administrator's proxy applies. A lock judges the value a session ends up with, so a setting a protocol profile turns on that the administrator forbids does not reach the session, see [Locks and protocol profiles](../admin/policy-reference.md#locks-and-protocol-profiles)
 
 ## Inherited settings

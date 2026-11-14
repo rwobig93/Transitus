@@ -35,6 +35,7 @@ use super::form::{FormError, SessionForm};
 use super::inherit::ParentProfiles;
 use super::profiles::ProfileInfo;
 use super::protocol_tabs::ProtocolKind;
+use super::script_params::ScriptOffer;
 use super::ssh_algorithms::AlgorithmsForm;
 use super::ssh_smartcard::KeyListing;
 use crate::dialogs::profile_editors::kind::{ProfileKind, ProfileStore};
@@ -142,6 +143,14 @@ const PICKER_PROTOCOLS: [ProfileProtocol; 8] = [
 ];
 
 impl ProtocolProfileInfo {
+    /// Every protocol profile under `data_root`, as the picker lists them.
+    pub fn read(data_root: &Path) -> Vec<Self> {
+        let provided = ProvidedProfiles::installed();
+        let set =
+            ProtocolProfileSet::load_providing(data_root, &PolicyBaseline::default(), &provided);
+        Self::all_in(&set, &provided)
+    }
+
     /// The picker's entries for the profiles in `set`, `provided` being the admin policy's: by
     /// protocol, then by name ignoring case, as each protocol's profile store lists them.
     fn all_in(set: &ProtocolProfileSet, provided: &ProvidedProfiles) -> Vec<Self> {
@@ -217,6 +226,9 @@ pub struct EditorContext {
     /// The name of the shell a local shell session starts on this computer, detected when the
     /// dialog opens.
     pub shell: String,
+    /// The scripts whose parameters the Script parameters section offers, set by the caller
+    /// (the script library is not read from here).
+    pub scripts: Option<ScriptOffer>,
 }
 
 /// Counts only: a debug print must not list every session's name and host.
@@ -501,6 +513,7 @@ impl EditorStore {
             monitors: Vec::new(),
             listing_hosts: true,
             shell,
+            scripts: None,
         };
         context.set_stored_tags(stored_tags);
         Ok(EditorData { context, session })

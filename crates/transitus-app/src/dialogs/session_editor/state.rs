@@ -15,11 +15,13 @@
 //!   through itself by what it inherits offers to set it to connect directly.
 
 use iced::widget::text_editor;
+use transitus_core::model::{ProtocolProfileId, ScopeTarget};
 use transitus_core::profiles::ConnectLoop;
 
-use super::form::{Edit, FieldId, FormError, SessionForm};
+use super::form::{Edit, EditorMode, FieldId, FormError, SessionForm};
 use super::general::JumpDraft;
 use super::protocol_tabs::ProtocolKind;
+use super::script_params::{ParamsEdit, ScriptParams};
 use super::ssh_smartcard::KeyListing;
 use super::store::{EditorContext, EditorError, EditorStore};
 use crate::settings_screen::RowState;
@@ -101,12 +103,18 @@ pub struct EditorState {
     search: FieldFilter,
     /// The notes box, in step with the form's notes.
     notes: text_editor::Content,
+    /// The defaults scripts' parameters take for the session or profile; `None` until the
+    /// context offers scripts and the target is known.
+    scripts: Option<ScriptParams>,
+    /// What the scripts' defaults are for; a profile's is set by [`Self::set_profile`].
+    target: Option<ScopeTarget>,
 }
 
 impl EditorState {
     pub fn new(mut form: SessionForm, context: EditorContext) -> Self {
         form.set_parents(Self::parents_of(&context));
-        Self {
+        let target = (form.mode() == EditorMode::Session).then(|| ScopeTarget::Session(form.id()));
+        let mut state = Self {
             notes: text_editor::Content::with_text(&form.general().notes),
             form,
             context,
@@ -119,7 +127,59 @@ impl EditorState {
             save_error: None,
             jump_filter: String::new(),
             search: FieldFilter::default(),
+            scripts: None,
+            target,
+        };
+        state.offer_scripts();
+        state
+    }
+
+    /// Makes the form the editor of protocol profile `id`, which the Script parameters section
+    /// sets defaults for.
+    pub fn set_profile(&mut self, id: ProtocolProfileId) {
+        self.target = Some(ScopeTarget::Profile(id));
+        self.offer_scripts();
+    }
+
+    /// Builds the Script parameters section once there is something to offer it and a target.
+    fn offer_scripts(&mut self) {
+        if self.scripts.is_some() {
+            return;
         }
+        if let (Some(target), Some(offer)) = (self.target, &self.context.scripts)
+            && !offer.scripts.is_empty()
+        {
+            self.scripts = Some(ScriptParams::new(offer, target));
+        }
+    }
+
+    /// The Script parameters section, when scripts with parameters are offered.
+    pub fn scripts(&self) -> Option<&ScriptParams> {
+        self.scripts.as_ref()
+    }
+
+    /// Applies an edit of the Script parameters section.
+    pub fn edit_scripts(&mut self, edit: ParamsEdit) {
+        self.confirm_discard = false;
+        self.save_error = None;
+        if let Some(scripts) = &mut self.scripts {
+            scripts.apply(edit);
+        }
+    }
+
+    /// Whether the Script parameters section holds changes that are not saved.
+    pub fn scripts_dirty(&self) -> bool {
+        self.scripts.as_ref().is_some_and(ScriptParams::is_dirty)
+    }
+
+    /// Writes the Script parameters section.
+    pub fn save_scripts(&mut self) -> Result<(), String> {
+        self.scripts.as_mut().map_or(Ok(()), ScriptParams::save)
+    }
+
+    /// Takes the Script parameters section of `other`, with what was typed in it.
+    pub fn take_scripts_of(&mut self, other: &mut Self) {
+        self.scripts = other.scripts.take();
     }
 
     pub fn form(&self) -> &SessionForm {
@@ -162,6 +222,7 @@ impl EditorState {
     pub fn set_context(&mut self, context: EditorContext) {
         self.form.set_parents(Self::parents_of(&context));
         self.context = context;
+        self.offer_scripts();
     }
 
     /// Replaces the vault credentials the pickers offer, whose tags also decide what the
@@ -349,7 +410,7 @@ impl EditorState {
     pub fn request_cancel(&mut self) -> CancelOutcome {
         self.confirm_cleartext = false;
         self.pending_protocol = None;
-        if self.form.is_dirty() && !self.confirm_discard {
+        if (self.form.is_dirty() || self.scripts_dirty()) && !self.confirm_discard {
             self.confirm_discard = true;
             CancelOutcome::Confirm
         } else {
@@ -373,10 +434,20 @@ impl EditorState {
             self.show_field_tab(first);
             return SaveOutcome::Blocked;
         }
-        match store.save(&self.form) {
-            Ok(_) => SaveOutcome::Saved,
-            Err(error) => {
-                self.fail(&error);
+        if let Some(problem) = self.scripts.as_ref().and_then(ScriptParams::problem) {
+            self.tab = Tab::General;
+            self.save_error = Some(problem);
+            return SaveOutcome::Blocked;
+        }
+        if let Err(error) = store.save(&self.form) {
+            self.fail(&error);
+            return SaveOutcome::Failed;
+        }
+        match self.save_scripts() {
+            Ok(()) => SaveOutcome::Saved,
+            Err(reason) => {
+                self.tab = Tab::General;
+                self.save_error = Some(reason);
                 SaveOutcome::Failed
             }
         }

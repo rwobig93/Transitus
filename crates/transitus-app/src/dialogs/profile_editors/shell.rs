@@ -27,7 +27,7 @@ use super::defaults::DefaultFor;
 use super::kind::{DeleteError, ProfileEntry, ProfileKind, Referrer};
 use crate::automation::parameters::ScriptParams;
 use crate::dialogs::popup::{Popup, PopupButton};
-use crate::dialogs::session_editor::FieldPolicy;
+use crate::dialogs::session_editor::{FieldPolicy, ScriptOffer};
 use crate::import_export::picker::{FilePicker, FileRequest};
 use crate::session_lock::CredentialName;
 use crate::strings;
@@ -205,6 +205,8 @@ pub struct PaneOffers {
     pub hidden_scripts: Arc<[String]>,
     /// What those scripts declare as parameters.
     pub script_params: Arc<ScriptParams>,
+    /// The scripts whose parameters get defaults per protocol profile.
+    pub scoped_scripts: Option<ScriptOffer>,
     pub credentials: Arc<[CredentialName]>,
     /// The session fields the administrator policy locks, for the forms of protocol profiles.
     pub policy: FieldPolicy,

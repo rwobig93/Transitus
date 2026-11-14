@@ -95,7 +95,7 @@ use self::parameters::{
 };
 use self::prompt::ScriptPrompts;
 use self::python::{GuiPython, ServedApi, current_exe_dir};
-use self::script_windows::draft::SettingsStore;
+use self::script_windows::draft::{ScopeStore, SettingsStore};
 use self::script_windows::schedule::{LastRun, ScheduleContext};
 use self::script_windows::secrets::{HostVault, SecretVault};
 use self::tab_needs::{TabNeeds, TabNeedsCache};
@@ -1597,6 +1597,13 @@ impl Automation {
     /// Where a Properties window saves the user's choices for a script; `None` before
     /// [`Self::open`].
     pub fn settings_store(&self) -> Option<Arc<dyn SettingsStore>> {
+        let settings = self.settings.clone()?;
+        Some(Arc::new(settings))
+    }
+
+    /// Where the editor of a session or protocol profile saves scoped parameter defaults; `None`
+    /// before [`Self::open`].
+    pub fn scope_store(&self) -> Option<Arc<dyn ScopeStore>> {
         let settings = self.settings.clone()?;
         Some(Arc::new(settings))
     }

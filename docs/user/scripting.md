@@ -151,6 +151,11 @@ A parameter default can also be kept for one saved session or one protocol profi
 - A scoped default that no longer fits the script is ignored and reported like any other choice, and the next default down applies
 - A default kept for a session or profile that was deleted applies to nothing
 
+Where you set them:
+
+- In a session's properties and in a protocol profile's editor, the **Script parameters** section at the bottom of the **General** tab. **Add script** lists the scripts that have parameters other than secrets; each added script shows a control per parameter, and **Clear** gives the value up. A control with no value of its own shows what the run would start with instead. They are saved when you save the session or the profile
+- In the script's **Properties**, under **Parameters**: **Defaults for** picks **Everywhere**, a session or a protocol profile, and the controls below then edit that scope. **Scoped defaults** lists every session and protocol profile that has defaults for the script, with **Remove**; one for a deleted session or profile is shown as `missing session` or `missing protocol profile`
+
 ### Bind a secret parameter to a script secret
 
 A `secret` parameter takes no default. Under **Vault secret** you can bind it to a [script secret](scripting-secrets.md#script-secrets) instead: pick the name from the list, which needs the vault unlocked (**Unlock vault to choose** opens the unlock dialog), or type the name. Only the name is saved, never the value, and the window never shows a value. A run then reads the secret from the vault before the script starts and gives the script a [secret handle](scripting-secrets.md#scrollback-and-secrets), as for a typed secret

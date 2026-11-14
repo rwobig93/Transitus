@@ -5,7 +5,7 @@
 use iced::widget::{
     column, container, mouse_area, responsive, row, scrollable, space, stack, tooltip,
 };
-use iced::{Alignment, Element, Length, Theme, alignment, mouse};
+use iced::{Alignment, Element, Length, Padding, Theme, alignment, mouse};
 
 use super::dock::{SlotPlan, Tab, TabKind};
 use super::press_observer::press_observer;
@@ -148,11 +148,17 @@ impl<M: Clone + Send + 'static> Panels<M> {
         let Some(host) = self.dock.active_drawer().and_then(|id| self.host_ref(id)) else {
             return leave_area(wrap, Length::Fill);
         };
+        let gap = Padding::ZERO.left(style::SPACE_SM);
         let scrolling = move |actions: Element<'a, M>, width: Length| {
             let rail = scrollable::Scrollbar::new().width(3.0).scroller_width(3.0);
-            style::scroll(container(actions).width(width).center_y(Length::Fill))
-                .direction(scrollable::Direction::Horizontal(rail))
-                .height(Length::Fill)
+            style::scroll(
+                container(actions)
+                    .width(width)
+                    .padding(gap)
+                    .center_y(Length::Fill),
+            )
+            .direction(scrollable::Direction::Horizontal(rail))
+            .height(Length::Fill)
         };
         match host.quick_layout() {
             QuickLayout::Scroll => {
@@ -173,10 +179,11 @@ impl<M: Clone + Send + 'static> Panels<M> {
                 let area = responsive(move |size| {
                     let actions = host.quick_actions().unwrap_or_else(|| space().into());
                     if size.width < min_width {
-                        scrolling(actions, Length::Fixed(min_width)).into()
+                        scrolling(actions, Length::Fixed(min_width + style::SPACE_SM)).into()
                     } else {
                         container(actions)
                             .width(Length::Fill)
+                            .padding(gap)
                             .center_y(Length::Fill)
                             .clip(true)
                             .into()
@@ -1328,6 +1335,44 @@ mod tests {
 
         let [_, kept] = boxed_strip(QuickLayout::Scroll, Length::Fixed(120.0), 900.0);
         assert_eq!(kept.width, 120.0);
+    }
+
+    #[test]
+    fn the_quick_actions_keep_a_gap_after_the_rule_in_both_layouts() {
+        let gap_after_rule = |layout: QuickLayout, width: f32| {
+            let mut panels = Panels::<Message>::default();
+            panels
+                .register(
+                    Boxed {
+                        layout,
+                        width: Length::Fixed(120.0),
+                    },
+                    Slot::Bottom,
+                )
+                .expect("bottom");
+            let strip = slots_of(&panels).bottom.take().expect("a strip");
+            let mut probe = Probe::sized(strip, iced::Size::new(width, 26.0));
+            let mut laid = Laid::default();
+            probe.operate(&mut laid);
+            let [rule] = laid.rules[..] else {
+                panic!("one rule: {:?}", laid.rules);
+            };
+            let [_, field] = laid.focusables[..] else {
+                panic!("the tab and the box: {:?}", laid.focusables);
+            };
+            field.x - (rule.x + rule.width)
+        };
+        for (layout, width) in [
+            (QuickLayout::Scroll, 900.0),
+            (QuickLayout::Fill { min_width: 200.0 }, 900.0),
+            (QuickLayout::Fill { min_width: 200.0 }, 240.0),
+        ] {
+            let gap = gap_after_rule(layout, width);
+            assert!(
+                gap >= style::SPACE_SM,
+                "{layout:?} at {width}: gap {gap} after the rule"
+            );
+        }
     }
 
     #[test]

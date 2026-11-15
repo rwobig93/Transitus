@@ -1484,11 +1484,13 @@ mod keyboard {
             Some(TAB_ID),
             None,
             None,
-            // The form's Details and Tags pages.
+            // The form's Details, Custom fields and Tags pages.
+            None,
             None,
             None,
             Some(NAME_ID),
             Some(USERNAME_ID),
+            Some(HOST_ID),
             Some(KIND_ID),
             Some(PASSWORD_ID),
             Some(SHOW_ID),
@@ -1578,6 +1580,7 @@ mod keyboard {
 
 mod allowed_scripts;
 mod external_sources;
+mod fields;
 mod links;
 mod master_password;
 mod rotate_key;

@@ -7634,6 +7634,36 @@ pub const VAULT_ENTRY_USERNAME_PLACEHOLDER: &str = "Optional";
 pub const VAULT_ENTRY_USERNAME_PROBLEM: &str =
     "Give a username of up to 256 characters without control characters, or leave it empty";
 
+// Credential host and custom fields
+pub const VAULT_ENTRY_HOST: &str = "Host";
+pub const VAULT_ENTRY_HOST_PLACEHOLDER: &str = "Optional";
+pub const VAULT_ENTRY_HOST_PROBLEM: &str =
+    "Give a host of up to 255 characters without control characters, or leave it empty";
+pub const VAULT_ENTRY_PAGE_FIELDS: &str = "Custom fields";
+pub const VAULT_ENTRY_FIELDS_NOTE: &str = "Custom fields are not secret: they are listed, exported and handed to scripts as plain text. Keep passwords and keys out of them";
+pub const VAULT_ENTRY_FIELD_NAME_PLACEHOLDER: &str = "Name";
+pub const VAULT_ENTRY_FIELD_VALUE_PLACEHOLDER: &str = "Value";
+pub const VAULT_ENTRY_FIELD_ADD: &str = "Add field";
+pub const VAULT_ENTRY_FIELD_REMOVE: &str = "Remove";
+pub const VAULT_ENTRY_FIELD_NAME_PROBLEM: &str =
+    "Give every custom field a name of up to 128 characters without control characters";
+pub const VAULT_ENTRY_FIELD_TWICE: &str =
+    "Two custom fields have the same name; capital letters do not make names differ";
+pub const VAULT_ENTRY_FIELD_VALUE_PROBLEM: &str =
+    "Give custom field values of up to 4096 characters without control characters";
+pub const VAULT_ENTRY_FIELDS_TOO_MANY: &str = "An entry holds at most 64 custom fields";
+
+/// A host or field the source of a linked entry supplies where the entry has none of its own.
+pub fn vault_entry_from_source(name: &str, value: &str) -> String {
+    const SHOWN: usize = 120;
+    if value.chars().count() > SHOWN {
+        let cut: String = value.chars().take(SHOWN).collect();
+        format!("From the source: {name} = {cut}...")
+    } else {
+        format!("From the source: {name} = {value}")
+    }
+}
+
 /// A credential in a list: its name followed by its username.
 pub fn credential_with_username(name: &str, username: &str) -> String {
     format!("{name} ({username})")

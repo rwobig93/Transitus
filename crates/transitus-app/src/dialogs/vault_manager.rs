@@ -118,8 +118,9 @@ use transitus_core::profiles::protocol::TagCredentials;
 use transitus_script::host::ScriptIdentities;
 use transitus_ssh::keys::{KeyFormat, detect_format, key_text};
 use transitus_vault::{
-    CustomField, EntryKind, EntryLabel, EntryOrigin, EntryUsername, KekProvider, Slot, SourceId,
-    UnattendedKeyringKek, Vault, VaultEntry,
+    CustomField, EntryFields, EntryHost, EntryKind, EntryLabel, EntryOrigin, EntryUsername,
+    ExternalDetails, ExternalLink, KekProvider, Slot, SourceHandle, SourceId, UnattendedKeyringKek,
+    Vault, VaultEntry, VaultError,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -157,6 +158,8 @@ pub const LOCK_ID: &str = "vault-manager-lock";
 pub const CLOSE_ID: &str = "vault-manager-close";
 pub const NAME_ID: &str = "vault-manager-name";
 pub const USERNAME_ID: &str = "vault-manager-username";
+pub const HOST_ID: &str = "vault-manager-host";
+pub const ADD_FIELD_ID: &str = "vault-manager-add-field";
 pub const KIND_ID: &str = "vault-manager-kind";
 pub const PASSWORD_ID: &str = "vault-manager-password";
 pub const PASTE_ID: &str = "vault-manager-paste-key";
@@ -262,6 +265,14 @@ pub enum Message {
     Close,
     Name(String),
     Username(String),
+    Host(String),
+    /// The name or the value of custom field number `.0`.
+    FieldName(usize, String),
+    FieldValue(usize, String),
+    AddField,
+    RemoveField(usize),
+    /// What the source of the linked entry `.0` reports for its item.
+    Inherited(CredentialRef, ExternalDetails),
     /// Shows a page of the entry form.
     FormPage(FormPage),
     /// A change to the entry's tags.
@@ -343,6 +354,12 @@ impl fmt::Debug for Message {
             Self::Close => "Close",
             Self::Name(_) => "Name(<redacted>)",
             Self::Username(_) => "Username(<redacted>)",
+            Self::Host(_) => "Host(<redacted>)",
+            Self::FieldName(index, _) => return write!(f, "FieldName({index}, <redacted>)"),
+            Self::FieldValue(index, _) => return write!(f, "FieldValue({index}, <redacted>)"),
+            Self::AddField => "AddField",
+            Self::RemoveField(index) => return write!(f, "RemoveField({index})"),
+            Self::Inherited(..) => "Inherited(<redacted>)",
             Self::Password(_) => "Password(<redacted>)",
             Self::Passphrase(_) => "Passphrase(<redacted>)",
             Self::KeyPath(_) => "KeyPath(<redacted>)",
@@ -436,25 +453,35 @@ struct EntryForm {
     reveal: Reveal,
     /// The badge of the source a linked entry reads its secret from.
     linked: Option<&'static str>,
-    /// The stored host and custom fields of a local entry, written back as they are when the
-    /// secret is replaced.
-    host: Option<String>,
+    /// The typed host; empty: none.
+    host: String,
+    /// The stored host when the form opened, empty when there was none.
+    original_host: String,
+    /// The custom fields as typed, in order.
     fields: Vec<CustomField>,
+    /// The stored custom fields when the form opened.
+    original_fields: Vec<CustomField>,
+    /// What the source of a linked entry reports; shown where the entry has no value of its own.
+    inherited: ExternalDetails,
+    /// The link of a linked entry and the handle of its source, to read [`Self::inherited`].
+    source: Option<(SourceHandle, ExternalLink)>,
 }
 
 /// The two pages of the entry form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FormPage {
     Details,
+    Fields,
     Tags,
 }
 
 impl FormPage {
-    const ALL: [Self; 2] = [Self::Details, Self::Tags];
+    const ALL: [Self; 3] = [Self::Details, Self::Fields, Self::Tags];
 
     fn label(self) -> &'static str {
         match self {
             Self::Details => strings::VAULT_ENTRY_PAGE_DETAILS,
+            Self::Fields => strings::VAULT_ENTRY_PAGE_FIELDS,
             Self::Tags => strings::EDITOR_TAB_TAGS,
         }
     }
@@ -498,9 +525,22 @@ impl EntryForm {
             page: FormPage::Details,
             reveal: Reveal::default(),
             linked: None,
-            host: None,
+            host: String::new(),
+            original_host: String::new(),
             fields: Vec::new(),
+            original_fields: Vec::new(),
+            inherited: ExternalDetails::default(),
+            source: None,
         }
+    }
+
+    /// The form with the stored `host` and custom `fields` of the entry.
+    fn with_details(mut self, host: Option<String>, fields: Vec<CustomField>) -> Self {
+        self.host = host.unwrap_or_default();
+        self.original_host = self.host.clone();
+        self.original_fields = fields.clone();
+        self.fields = fields;
+        self
     }
 
     /// The form for entry `name`: its kind, username (and key file path) read from the entry,
@@ -511,7 +551,14 @@ impl EntryForm {
             .entry_origin(name.id)
             .map_err(|err| strings::vault_entry_unreadable(&err.to_string()))?;
         if let EntryOrigin::External(link) = origin {
-            let kind = vault.sources().get(link.source).map(|handle| handle.kind());
+            let handle = vault.sources().get(link.source);
+            let kind = handle.as_ref().map(|handle| handle.kind());
+            let stored = vault
+                .list_summaries()
+                .map_err(|err| strings::vault_entry_unreadable(&err.to_string()))?
+                .into_iter()
+                .find(|summary| summary.id == name.id);
+            let (host, fields) = stored.map_or((None, Vec::new()), |s| (s.host, s.fields));
             let mut form = Self::with(
                 Some(name.id),
                 EntryChoice::Linked,
@@ -519,8 +566,10 @@ impl EntryForm {
                 name.username().unwrap_or_default().to_owned(),
                 String::new(),
                 name.tags().to_vec(),
-            );
+            )
+            .with_details(host, fields);
             form.linked = Some(strings::source_badge(kind));
+            form.source = handle.map(|handle| (handle, link));
             return Ok(form);
         }
         let mut entry = vault
@@ -542,10 +591,35 @@ impl EntryForm {
         let fields = std::mem::take(&mut entry.fields);
         drop(entry);
         let label = name.label().unwrap_or_default().to_owned();
-        let mut form = Self::with(Some(name.id), kind, label, username, file_path, tags);
-        form.host = host;
-        form.fields = fields;
-        Ok(form)
+        Ok(
+            Self::with(Some(name.id), kind, label, username, file_path, tags)
+                .with_details(host, fields),
+        )
+    }
+
+    /// Reads the host and fields the source of a linked entry reports, off the UI thread. The
+    /// secret that comes with them is dropped at once; a source that cannot answer leaves them
+    /// empty.
+    fn read_inherited(&self) -> Task<Message> {
+        let (Some(id), Some((handle, link))) = (self.target, self.source.clone()) else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    handle
+                        .fetch(link.item, link.expects)
+                        .map(|secret| ExternalDetails {
+                            host: secret.host,
+                            fields: secret.fields,
+                        })
+                        .unwrap_or_default()
+                })
+                .await
+                .unwrap_or_default()
+            },
+            move |details| Message::Inherited(id, details),
+        )
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -554,6 +628,21 @@ impl EntryForm {
             Message::Tags(edit) => self.tags.apply(edit, &TagRules),
             Message::Name(typed) => self.name = typed,
             Message::Username(typed) => self.username = typed,
+            Message::Host(typed) => self.host = typed,
+            Message::FieldName(index, typed) => {
+                if let Some(field) = self.fields.get_mut(index) {
+                    field.name = typed;
+                }
+            }
+            Message::FieldValue(index, typed) => {
+                if let Some(field) = self.fields.get_mut(index) {
+                    field.value = typed;
+                }
+            }
+            Message::AddField => self.fields.push(CustomField::new("", "")),
+            Message::RemoveField(index) if index < self.fields.len() => {
+                self.fields.remove(index);
+            }
             Message::Kind(kind) if self.target.is_none() && kind != self.kind => {
                 // The other kind's secrets are not needed any more.
                 self.kind = kind;
@@ -588,6 +677,8 @@ impl EntryForm {
     fn is_dirty(&self) -> bool {
         self.name != self.original_name
             || self.username != self.original_username
+            || self.host.trim() != self.original_host
+            || self.fields != self.original_fields
             || !self.password.is_empty()
             || self.pasted.is_some()
             || !self.key_path.is_empty()
@@ -603,9 +694,12 @@ impl EntryForm {
             .map_err(|_| strings::VAULT_ENTRY_NAME_PROBLEM.to_owned())?;
         let username = self.typed_username()?;
         let tags = self.tags.entries();
+        let (host, fields) = self.typed_host_and_fields()?;
         let details_changed = label != self.original_name
             || username.as_deref().unwrap_or_default() != self.original_username
             || tags != self.original_tags;
+        let extras_changed = host.as_deref().unwrap_or_default() != self.original_host
+            || fields != self.original_fields;
         let result = match (self.target, self.replacement()?) {
             (target, Some(kind)) => vault.put_entry(&VaultEntry {
                 id: target.unwrap_or_else(CredentialRef::random),
@@ -613,15 +707,67 @@ impl EntryForm {
                 label: Some(label),
                 username: username.map(Secret::new),
                 tags: tags.to_vec(),
-                host: self.host.clone(),
-                fields: self.fields.clone(),
+                host,
+                fields,
             }),
-            (Some(id), None) if details_changed => {
-                vault.set_details_and_tags(id, Some(&label), username.as_deref(), tags)
+            (Some(id), None) => {
+                let details = if details_changed {
+                    vault.set_details_and_tags(id, Some(&label), username.as_deref(), tags)
+                } else {
+                    Ok(())
+                };
+                details.and_then(|()| {
+                    if extras_changed {
+                        vault.set_host_and_fields(id, host.as_deref(), &fields)
+                    } else {
+                        Ok(())
+                    }
+                })
             }
-            (_, None) => Ok(()),
+            (None, None) => Ok(()),
         };
         result.map_err(|err| strings::vault_change_failed(&err))
+    }
+
+    /// The source's fields that no field of the entry replaces (names match ignoring case).
+    fn inherited_fields(&self) -> impl Iterator<Item = &CustomField> {
+        self.inherited.fields.iter().filter(|inherited| {
+            !self
+                .fields
+                .iter()
+                .any(|own| own.name.trim().eq_ignore_ascii_case(&inherited.name))
+        })
+    }
+
+    /// The host to store (`None` for an empty field) and the custom fields to store, without
+    /// the rows left blank; or the message that says what is wrong.
+    fn typed_host_and_fields(&self) -> Result<(Option<String>, Vec<CustomField>), String> {
+        let host = self.typed_host()?;
+        let typed: Vec<CustomField> = self
+            .fields
+            .iter()
+            .filter(|field| !field.name.trim().is_empty() || !field.value.is_empty())
+            .cloned()
+            .collect();
+        let fields = EntryFields::parse(&typed).map_err(|err| {
+            match err {
+                VaultError::InvalidFieldName("used twice") => strings::VAULT_ENTRY_FIELD_TWICE,
+                VaultError::InvalidFieldValue(_) => strings::VAULT_ENTRY_FIELD_VALUE_PROBLEM,
+                VaultError::TooManyFields => strings::VAULT_ENTRY_FIELDS_TOO_MANY,
+                _ => strings::VAULT_ENTRY_FIELD_NAME_PROBLEM,
+            }
+            .to_owned()
+        })?;
+        Ok((host, fields))
+    }
+
+    fn typed_host(&self) -> Result<Option<String>, String> {
+        if self.host.trim().is_empty() {
+            return Ok(None);
+        }
+        EntryHost::parse(&self.host)
+            .map(Some)
+            .map_err(|_| strings::VAULT_ENTRY_HOST_PROBLEM.to_owned())
     }
 
     /// The username to store: `None` for an empty field.
@@ -1004,6 +1150,14 @@ impl Open {
         if let Message::Rotated(result) = message {
             return self.rotated(result, vault);
         }
+        if let Message::Inherited(id, details) = message {
+            if let View::Form(form) = &mut self.view
+                && form.target == Some(id)
+            {
+                form.inherited = details;
+            }
+            return Task::none();
+        }
         if let Message::KnownTags(tags) = message {
             self.stored_tags = tags;
             return Task::none();
@@ -1072,7 +1226,11 @@ impl Open {
                 };
                 let form = EntryForm::edit(&guard(vault), &name);
                 match form {
-                    Ok(form) => return self.show(View::Form(Box::new(form))),
+                    Ok(form) => {
+                        let inherited = form.read_inherited();
+                        let shown = self.show(View::Form(Box::new(form)));
+                        return Task::batch([shown, inherited]);
+                    }
                     Err(error) => self.error = Some(error),
                 }
             }
@@ -1948,6 +2106,7 @@ impl VaultManager {
         );
         let page: Element<'_, Message> = match form.page {
             FormPage::Details => Self::details_view(form).into(),
+            FormPage::Fields => style::scroll(Self::fields_view(form)).into(),
             FormPage::Tags => column![
                 Self::note(strings::VAULT_ENTRY_TAGS_NOTE),
                 form.tags
@@ -1957,6 +2116,44 @@ impl VaultManager {
             .into(),
         };
         column![tab_pane(strip, page), Self::editing_buttons()].spacing(10)
+    }
+
+    /// The custom fields as name and value rows, then what the source adds for a linked entry.
+    fn fields_view(form: &EntryForm) -> iced::widget::Column<'_, Message> {
+        let mut content = column![Self::note(strings::VAULT_ENTRY_FIELDS_NOTE)].spacing(10);
+        for (index, field) in form.fields.iter().enumerate() {
+            content = content.push(
+                row![
+                    style::text_field(strings::VAULT_ENTRY_FIELD_NAME_PLACEHOLDER, &field.name)
+                        .on_input(move |typed| Message::FieldName(index, typed))
+                        .width(Length::FillPortion(1)),
+                    style::text_field(strings::VAULT_ENTRY_FIELD_VALUE_PLACEHOLDER, &field.value)
+                        .on_input(move |typed| Message::FieldValue(index, typed))
+                        .width(Length::FillPortion(2)),
+                    ButtonKind::Secondary
+                        .button(strings::VAULT_ENTRY_FIELD_REMOVE)
+                        .on_press(Message::RemoveField(index)),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+            );
+        }
+        if let Err(problem) = form.typed_host_and_fields() {
+            content = content.push(text(problem).style(text::danger));
+        }
+        content = content.push(
+            ButtonKind::Secondary
+                .button(strings::VAULT_ENTRY_FIELD_ADD)
+                .id(ADD_FIELD_ID)
+                .on_press(Message::AddField),
+        );
+        for field in form.inherited_fields() {
+            content = content.push(Self::note(strings::vault_entry_from_source(
+                &field.name,
+                &field.value,
+            )));
+        }
+        content
     }
 
     fn details_view(form: &EntryForm) -> iced::widget::Column<'_, Message> {
@@ -1976,8 +2173,24 @@ impl VaultManager {
                     .on_input(Message::Username)
                     .on_submit(Message::Save),
             ),
+            Self::labelled(
+                strings::VAULT_ENTRY_HOST,
+                style::text_field(
+                    form.inherited
+                        .host
+                        .as_deref()
+                        .unwrap_or(strings::VAULT_ENTRY_HOST_PLACEHOLDER),
+                    &form.host,
+                )
+                .id(HOST_ID)
+                .on_input(Message::Host)
+                .on_submit(Message::Save),
+            ),
         ]
         .spacing(10);
+        if let Err(problem) = form.typed_host() {
+            content = content.push(text(problem).style(text::danger));
+        }
         let kind: Element<'_, Message> = if editing {
             text(form.kind.to_string()).into()
         } else {

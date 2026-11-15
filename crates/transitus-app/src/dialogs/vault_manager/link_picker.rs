@@ -1,5 +1,5 @@
 //! "Add from source": searches an unlocked credential source for an item and adds a credential
-//! that links to it. Only the item's title (as the credential's label) and user name are
+//! that links to it. Only the item's title (as the credential's label), user name and host are
 //! copied into the vault; the secret stays in the source and is read from it each time the
 //! credential is used.
 //!
@@ -15,8 +15,8 @@ use iced::{Alignment, Length, Task};
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 use transitus_vault::{
-    EntryLabel, EntryUsername, ExternalItem, ExternalKind, ExternalLink, LinkEntry, SourceError,
-    SourceId, Vault, VaultError,
+    EntryHost, EntryLabel, EntryUsername, ExternalItem, ExternalKind, ExternalLink, LinkEntry,
+    SourceError, SourceId, Vault, VaultError,
 };
 
 use super::sources::SourcesEnv;
@@ -253,6 +253,10 @@ impl LinkPicker {
             .as_deref()
             .and_then(|username| EntryUsername::parse(username).ok())
             .map(Secret::new);
+        link.host = item
+            .host
+            .as_deref()
+            .and_then(|host| EntryHost::parse(host).ok());
         let id = link.id;
         match guard(vault).put_link(&link) {
             Ok(()) => Some(Done::Added(id)),

@@ -45,7 +45,7 @@ The manager opens in a window of its own, centered over the main window and open
 
 ### Credentials applied by tag
 
-The **New** and **Edit** form has two tabs, **Details** and **Tags**. A saved session that carries one of the credential's tags and has no credential of its own (the **Credential** row is not set) signs in with that credential. This comes before a credential its protocol profile gives, and it works for every protocol that signs in, also for a session used as a jump host
+The **New** and **Edit** form has three tabs, **Details**, **Custom fields** and **Tags**. A saved session that carries one of the credential's tags and has no credential of its own (the **Credential** row is not set) signs in with that credential. This comes before a credential its protocol profile gives, and it works for every protocol that signs in, also for a session used as a jump host
 
 - A session's own credential, and **None** on the session, always win: **None** never picks up a tag credential
 - Tags match exactly, with case: the tag `Core` on a credential does not apply to a session tagged `core`
@@ -54,11 +54,14 @@ The **New** and **Edit** form has two tabs, **Details** and **Tags**. A saved se
 - **Delete** also counts the saved sessions that sign in with the entry through a tag
 - A script with the `credentials:write` scope can set and clear an entry's tags, never its password, key, name or user name, see [Tag a vault entry](scripting-api.md#tag-a-vault-entry)
 - Tags are encrypted with the entry like its name. Transitus reads them when the vault unlocks and keeps them in memory, never on disk, until it closes, so they still apply while the vault is locked again. Before the first unlock after Transitus starts it cannot know them: connecting a tagged session that has no credential of its own asks to unlock the vault once, and a session restored at start waits for the unlock. If you skip the unlock the session connects as it would without the tag. A script run or the local API never asks, so it uses the profile's credential until the vault was unlocked once
-- An entry with tags is saved in a newer file format that older versions of Transitus refuse to read instead of dropping its tags; an entry without tags is saved as before. Exports and imports of credentials do not carry their tags
+- An entry with tags is saved in a newer file format that older versions of Transitus refuse to read instead of dropping its tags; an entry without tags is saved as before. A [native export](import-export.md) with credentials carries the tags, and importing it brings them back
 
 ### Host and custom fields
 
-An entry can also hold a host and a list of custom fields, each a name and a text value. They describe the entry and are not secret: never put a password or key in them
+An entry can also hold a host and a list of custom fields, each a name and a text value. They describe the entry and are not secret: never put a password or key in them. They can feed script parameters
+
+- Edit the host in the **Host** row under **Username** on the **Details** tab, and the fields on the **Custom fields** tab: **Add field** adds a name and value row and **Remove** deletes one. A row left empty is ignored when you save; a name that is empty, used twice or too long, or a host that is too long, shows a message and **Save** writes nothing
+- A credential [added from a source](#add-a-credential-from-a-source) takes the item's host. When you edit such a link, the host the source reports shows in the empty **Host** row as grey text, and its fields are listed on the **Custom fields** tab as `From the source: name = value` unless the link has a field of the same name. Only what you type is stored with the link, and it wins over the source's value of the same host or field name
 
 - Both are encrypted with the entry like its name and user name, and are read without opening the secret
 - A host has at most 255 characters and no control characters

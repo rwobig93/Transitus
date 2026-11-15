@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use transitus_core::logging::Secret;
 use uuid::Uuid;
 
-use crate::entry::EntryKind;
+use crate::entry::{CustomField, EntryFields, EntryHost, EntryKind};
 use crate::error::{Result, VaultError};
 
 /// Stable id of a source, taken from its configuration.
@@ -64,13 +64,77 @@ pub struct ExternalItem {
     pub id: Uuid,
     pub title: String,
     pub username: Option<String>,
+    pub host: Option<String>,
+    pub fields: Vec<CustomField>,
 }
 
-/// One item's secret, read from the source on demand and never cached by the vault.
+/// One item's secret, read from the source on demand and never cached by the vault. The host
+/// and fields are the item's non-secret details (see [`ExternalDetails`]).
 #[derive(Debug)]
 pub struct ExternalSecret {
     pub username: Option<Secret<String>>,
     pub kind: EntryKind,
+    pub host: Option<String>,
+    pub fields: Vec<CustomField>,
+}
+
+/// The host and custom fields a source reports for an item, checked against the entry
+/// rules. A value that breaks a rule is dropped alone, so one odd value never hides the rest.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExternalDetails {
+    pub host: Option<String>,
+    pub fields: Vec<CustomField>,
+}
+
+impl ExternalDetails {
+    /// `host` trimmed (none when empty or invalid) and the valid `fields` in order. A field
+    /// whose name repeats an earlier one, or that comes after the field limit, is dropped.
+    pub fn collect(host: Option<&str>, fields: impl IntoIterator<Item = CustomField>) -> Self {
+        let host = host.and_then(|raw| EntryHost::parse(raw).ok());
+        let mut kept: Vec<CustomField> = Vec::new();
+        for field in fields {
+            if kept.len() == EntryFields::MAX_FIELDS {
+                tracing::debug!(
+                    "credential source item has more custom fields than an entry holds"
+                );
+                break;
+            }
+            let Ok(mut valid) = EntryFields::parse(std::slice::from_ref(&field)) else {
+                tracing::debug!("credential source custom field skipped as invalid");
+                continue;
+            };
+            let valid = valid.remove(0);
+            if !kept
+                .iter()
+                .any(|old| old.name.eq_ignore_ascii_case(&valid.name))
+            {
+                kept.push(valid);
+            }
+        }
+        Self { host, fields: kept }
+    }
+
+    /// These details under a link's own: the local host wins whole, and a local field
+    /// replaces the source field of the same name (ignoring case). Source fields it does not
+    /// replace follow the local ones, up to the field limit.
+    pub fn under_local(self, host: Option<&str>, fields: &[CustomField]) -> Self {
+        let mut merged = fields.to_vec();
+        for field in self.fields {
+            if merged.len() == EntryFields::MAX_FIELDS {
+                break;
+            }
+            if !merged
+                .iter()
+                .any(|local| local.name.to_lowercase() == field.name.to_lowercase())
+            {
+                merged.push(field);
+            }
+        }
+        Self {
+            host: host.map(str::to_owned).or(self.host),
+            fields: merged,
+        }
+    }
 }
 
 /// Every failure a source can report. No variant carries a secret, item title or username:

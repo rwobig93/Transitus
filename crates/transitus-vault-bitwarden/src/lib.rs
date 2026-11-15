@@ -646,7 +646,13 @@ impl CredentialSource for BitwardenSource {
             .take()
             .filter(|name| !name.is_empty())
             .map(Secret::new);
-        Ok(ExternalSecret { username, kind })
+        let details = item::details(login.uris.take(), std::mem::take(&mut fetched.fields));
+        Ok(ExternalSecret {
+            username,
+            kind,
+            host: details.host,
+            fields: details.fields,
+        })
     }
 
     /// `bw list items --search <query>`, logins only, ordered by name then id. An empty
@@ -684,16 +690,19 @@ impl CredentialSource for BitwardenSource {
             .filter_map(|listed| {
                 let id = listed.uuid()?;
                 let title = listed.name.unwrap_or_default();
-                let username = listed
-                    .login
-                    .and_then(|login| login.username)
-                    .filter(|name| !name.is_empty());
+                let (username, uris) = match listed.login {
+                    Some(login) => (login.username.filter(|name| !name.is_empty()), login.uris),
+                    None => (None, None),
+                };
+                let details = item::details(uris, listed.fields);
                 Some((
                     title.to_lowercase(),
                     ExternalItem {
                         id,
                         title,
                         username,
+                        host: details.host,
+                        fields: details.fields,
                     },
                 ))
             })

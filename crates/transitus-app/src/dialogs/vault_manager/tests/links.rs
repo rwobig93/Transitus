@@ -13,6 +13,8 @@ fn with_source() -> (TempDir, Mutex<Vault>, Arc<FakeSource>, ExternalItem) {
         id,
         title: "database".to_owned(),
         username: Some("dba".to_owned()),
+        host: None,
+        fields: Vec::new(),
     };
     (dir, vault, fake, item)
 }

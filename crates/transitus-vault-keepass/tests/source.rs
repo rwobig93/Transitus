@@ -399,6 +399,8 @@ fn browse_matches_title_and_username_case_insensitively() {
             id: web,
             title: "web-01".to_owned(),
             username: Some("Deploy".to_owned()),
+            host: None,
+            fields: Vec::new(),
         }]
     );
     let bare_item = &source.browse("printer", 1).unwrap()[0];
@@ -492,4 +494,40 @@ fn entry_ids_round_trip_through_the_file() {
     let source = fixture.source(false);
     source.unlock(unlock()).unwrap();
     assert_eq!(password_of(&source, pinned).unwrap(), "pinned");
+}
+
+#[test]
+fn the_url_and_plain_custom_strings_are_read_and_protected_ones_are_not() {
+    let fixture = Fixture::new();
+    let mut db = database();
+    let item = add(&mut db, "Prod", Some("root"), Some("s3cret"));
+    {
+        let mut entry = db.entry_mut(EntryId::from_uuid(item)).expect("entry");
+        entry.set_unprotected(fields::URL, "  https://prod.example  ");
+        entry.set_unprotected(fields::NOTES, "NOTES-SENTINEL");
+        entry.set_unprotected("Environment", "production");
+        entry.set_protected("API key", "PROTECTED-SENTINEL");
+        entry.set_unprotected("otp", "otpauth://OTP-SENTINEL");
+    }
+    let bare = add(&mut db, "Bare", None, Some("x"));
+    fixture.write(&db, password_key());
+
+    let source = fixture.source(false);
+    source.unlock(unlock()).expect("unlock");
+    let secret = source.fetch(item, ExternalKind::Password).expect("fetch");
+    assert_eq!(secret.host.as_deref(), Some("https://prod.example"));
+    let pairs: Vec<_> = secret
+        .fields
+        .iter()
+        .map(|f| (f.name.as_str(), f.value.as_str()))
+        .collect();
+    assert_eq!(pairs, [("Environment", "production")]);
+
+    let listed = source.browse("prod", 10).expect("browse");
+    assert_eq!(listed[0].host.as_deref(), Some("https://prod.example"));
+    assert_eq!(listed[0].fields, secret.fields);
+
+    let none = source.fetch(bare, ExternalKind::Password).expect("fetch");
+    assert_eq!(none.host, None);
+    assert!(none.fields.is_empty());
 }

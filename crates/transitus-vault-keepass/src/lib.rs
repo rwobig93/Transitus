@@ -14,17 +14,18 @@
 mod database;
 mod file;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use keepass::DatabaseKey;
-use keepass::db::EntryId;
+use keepass::db::{EntryId, Value, fields};
 use transitus_core::logging::Secret;
 use transitus_core::model::{SourceConfig, SourceKind as ConfigKind};
 use transitus_vault::{
-    CredentialSource, EntryKind, ExternalItem, ExternalKind, ExternalSecret, SourceError, SourceId,
-    SourceKind, SourceState, SourceUnlock,
+    CredentialSource, CustomField, EntryKind, ExternalDetails, ExternalItem, ExternalKind,
+    ExternalSecret, SourceError, SourceId, SourceKind, SourceState, SourceUnlock,
 };
 use uuid::Uuid;
 
@@ -272,7 +273,13 @@ impl CredentialSource for KeePassSource {
             .get_username()
             .filter(|name| !name.is_empty())
             .map(|name| Secret::new(name.to_owned()));
-        Ok(ExternalSecret { username, kind })
+        let details = details_of(&entry.fields);
+        Ok(ExternalSecret {
+            username,
+            kind,
+            host: details.host,
+            fields: details.fields,
+        })
     }
 
     /// Case-insensitive substring match on title and username (an empty query matches every
@@ -293,10 +300,13 @@ impl CredentialSource for KeePassSource {
                         || folded.contains(&needle)
                         || username.is_some_and(|name| name.to_lowercase().contains(&needle));
                     hit.then(|| {
+                        let details = details_of(&entry.fields);
                         let item = ExternalItem {
                             id: entry.id().uuid(),
                             title: title.to_owned(),
                             username: username.map(str::to_owned),
+                            host: details.host,
+                            fields: details.fields,
                         };
                         (folded, item)
                     })
@@ -310,4 +320,34 @@ impl CredentialSource for KeePassSource {
             .map(|(_, item)| item)
             .collect())
     }
+}
+
+/// Fields that hold the entry's own data or a one-time-password seed rather than a custom
+/// field.
+const RESERVED_FIELDS: [&str; 6] = [
+    fields::TITLE,
+    fields::USERNAME,
+    fields::PASSWORD,
+    fields::URL,
+    fields::NOTES,
+    "otp",
+];
+
+/// The host and custom fields of an entry. A protected value is never read: it is skipped
+/// before its text is touched.
+fn details_of(entry_fields: &HashMap<String, Value<String>>) -> ExternalDetails {
+    let host = match entry_fields.get(fields::URL) {
+        Some(Value::Unprotected(url)) => Some(url.as_str()),
+        _ => None,
+    };
+    let mut custom: Vec<CustomField> = entry_fields
+        .iter()
+        .filter(|(name, _)| !RESERVED_FIELDS.iter().any(|r| r.eq_ignore_ascii_case(name)))
+        .filter_map(|(name, value)| match value {
+            Value::Unprotected(text) => Some(CustomField::new(name.as_str(), text.as_str())),
+            Value::Protected(_) => None,
+        })
+        .collect();
+    custom.sort_by(|a, b| a.name.cmp(&b.name));
+    ExternalDetails::collect(host, custom)
 }

@@ -3,7 +3,8 @@
 //! `bw get item` and `bw list items` print whole items, secrets included. Only the fields
 //! named here are deserialized; serde skips the rest without keeping them.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+use transitus_vault::{CustomField, ExternalDetails};
 use uuid::Uuid;
 use zeroize::Zeroize;
 
@@ -20,6 +21,8 @@ pub(crate) struct FetchedItem {
     pub kind: u8,
     #[serde(default)]
     pub login: Option<FetchedLogin>,
+    #[serde(default, deserialize_with = "text_fields")]
+    pub fields: Vec<CustomField>,
 }
 
 impl FetchedItem {
@@ -34,6 +37,8 @@ pub(crate) struct FetchedLogin {
     pub username: Option<String>,
     #[serde(default)]
     pub password: Option<String>,
+    #[serde(default)]
+    pub uris: Option<Vec<LoginUri>>,
 }
 
 /// Whatever is not moved out before the drop is zeroized.
@@ -54,6 +59,8 @@ pub(crate) struct ListedItem {
     pub kind: u8,
     #[serde(default)]
     pub login: Option<ListedLogin>,
+    #[serde(default, deserialize_with = "text_fields")]
+    pub fields: Vec<CustomField>,
 }
 
 impl ListedItem {
@@ -70,6 +77,70 @@ impl ListedItem {
 pub(crate) struct ListedLogin {
     #[serde(default)]
     pub username: Option<String>,
+    #[serde(default)]
+    pub uris: Option<Vec<LoginUri>>,
+}
+
+/// One entry of a login's `uris`.
+#[derive(Deserialize)]
+pub(crate) struct LoginUri {
+    #[serde(default)]
+    pub uri: Option<String>,
+}
+
+/// Item field `type` of a plain text field. Hidden (1), boolean (2) and linked (3) fields
+/// are never kept.
+const TEXT_FIELD: u8 = 0;
+
+/// A field value as the CLI prints it; zeroized on drop so a hidden field's value, which
+/// serde has to read before the field's type is known when `value` comes first, does not
+/// stay in memory.
+struct FieldValue(String);
+
+impl Drop for FieldValue {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl<'de> Deserialize<'de> for FieldValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Self)
+    }
+}
+
+#[derive(Deserialize)]
+struct RawField {
+    #[serde(rename = "type", default)]
+    kind: Option<u8>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    value: Option<FieldValue>,
+}
+
+/// The text fields of an item; every other type is dropped, value included.
+fn text_fields<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<CustomField>, D::Error> {
+    let raw = Option::<Vec<RawField>>::deserialize(deserializer)?.unwrap_or_default();
+    Ok(raw
+        .into_iter()
+        .filter(|field| field.kind == Some(TEXT_FIELD))
+        .filter_map(|field| {
+            let name = field.name?;
+            let value = field.value.as_ref()?.0.clone();
+            Some(CustomField::new(name, value))
+        })
+        .collect())
+}
+
+/// The host (first non-empty URI) and text fields of an item.
+pub(crate) fn details(uris: Option<Vec<LoginUri>>, fields: Vec<CustomField>) -> ExternalDetails {
+    let uri = uris
+        .into_iter()
+        .flatten()
+        .filter_map(|login_uri| login_uri.uri)
+        .find(|uri| !uri.trim().is_empty());
+    ExternalDetails::collect(uri.as_deref(), fields)
 }
 
 /// `bw status`.
@@ -158,5 +229,42 @@ mod tests {
                 .and_then(|login| login.username.as_deref()),
             Some("me")
         );
+    }
+    #[test]
+    fn only_text_fields_and_the_first_uri_are_kept() {
+        let json = br#"{"id":"0b6a2a8e-3d0f-4b0e-9a55-1c2d3e4f5a6b","type":1,
+            "login":{"username":"me","password":"pw","uris":[{"uri":" "},{"uri":"https://a.example"},{"uri":"https://b.example"}]},
+            "fields":[
+              {"name":"env","value":"prod","type":0},
+              {"value":"HIDDEN-SENTINEL","name":"token","type":1},
+              {"name":"flag","value":"true","type":2},
+              {"name":"linked","value":null,"type":3},
+              {"name":"untyped","value":"x"}]}"#;
+        let mut fetched: FetchedItem = serde_json::from_slice(json).expect("parse");
+        assert_eq!(fetched.fields.len(), 1);
+        assert_eq!(fetched.fields[0].name, "env");
+        assert_eq!(fetched.fields[0].value, "prod");
+        assert!(!format!("{:?}", fetched.fields).contains("HIDDEN-SENTINEL"));
+        assert!(
+            fetched
+                .fields
+                .iter()
+                .all(|field| field.value != "HIDDEN-SENTINEL" && field.name != "token")
+        );
+        let uris = fetched.login.as_mut().expect("login").uris.take();
+        let details = details(uris, fetched.fields.clone());
+        assert_eq!(details.host.as_deref(), Some("https://a.example"));
+    }
+
+    #[test]
+    fn missing_fields_and_uris_are_fine() {
+        let json = br#"{"id":"0b6a2a8e-3d0f-4b0e-9a55-1c2d3e4f5a6b","type":1,
+            "login":{"username":"me","password":"pw"},"fields":null}"#;
+        let fetched: FetchedItem = serde_json::from_slice(json).expect("parse");
+        assert!(fetched.fields.is_empty());
+        let bare = br#"[{"id":"0b6a2a8e-3d0f-4b0e-9a55-1c2d3e4f5a6b","type":1}]"#;
+        let listed: Vec<ListedItem> = serde_json::from_slice(bare).expect("parse");
+        assert!(listed[0].fields.is_empty());
+        assert_eq!(details(None, Vec::new()), ExternalDetails::default());
     }
 }

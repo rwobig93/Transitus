@@ -70,8 +70,8 @@ pub use link::{Opened, PendingFetch};
 pub use script_secret::{MAX_ALLOWED_SCRIPTS, MAX_SCRIPT_SECRETS};
 pub use sealing::{NONCE_LEN, SALT_LEN, SealingKey, random_nonce, random_salt};
 pub use source::{
-    CredentialSource, ExternalItem, ExternalKind, ExternalSecret, SourceError, SourceHandle,
-    SourceId, SourceKind, SourceRegistry, SourceState, SourceUnlock,
+    CredentialSource, ExternalDetails, ExternalItem, ExternalKind, ExternalSecret, SourceError,
+    SourceHandle, SourceId, SourceKind, SourceRegistry, SourceState, SourceUnlock,
 };
 pub use transitus_core::storage::Loaded;
 pub use vault::{VAULT_FILE, Vault};

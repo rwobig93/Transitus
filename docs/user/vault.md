@@ -150,7 +150,17 @@ The new credential is listed with a badge, for example `prod db [KeePass]`, and 
 
 ### What a link stores
 
-A link keeps these in the vault, encrypted like any entry: the name (the item's title), the user name copied when you added it, tags, the id of the source and the id of the item in it. It never keeps the password or any other field of the item, and Transitus keeps no copy of a secret it read from a source. The user name is a copy: a later change of it in the source is not picked up. The source's own settings (paths, `bw` program, unlock mode) are in `credential-sources.toml` in the config folder, and hold no secret. A vault that holds a link is refused by older versions of Transitus
+A link keeps these in the vault, encrypted like any entry: the name (the item's title), the user name copied when you added it, tags, the id of the source and the id of the item in it, and optionally a host and custom fields of its own. It never keeps the password or any other field of the item, and Transitus keeps no copy of a secret it read from a source. The user name is a copy: a later change of it in the source is not picked up. The source's own settings (paths, `bw` program, unlock mode) are in `credential-sources.toml` in the config folder, and hold no secret. A vault that holds a link is refused by older versions of Transitus
+
+A link also reports a host and custom fields that Transitus reads from the source each time the entry is used, without storing them. A host or field set on the link itself wins: the host as a whole, a field by its name. What the source supplies:
+
+| Source | Host | Custom fields |
+| --- | --- | --- |
+| KeePass | The URL | Every custom string field except the title, user name, password, URL, notes and `otp` |
+| Bitwarden | The first web address (URI) of the login | The custom fields of type Text |
+
+Protected KeePass fields and Bitwarden hidden, boolean and linked fields are never read. A host or field that breaks the entry limits, such as an over-long value, is skipped
+
 
 ### Locking and sources
 

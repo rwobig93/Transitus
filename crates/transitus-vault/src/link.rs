@@ -25,7 +25,7 @@ use transitus_core::storage::{FileLock, LoadError, Loaded};
 
 use crate::entry::{EntryOrigin, ExternalLink, LinkEntry, VaultEntry};
 use crate::error::{Result, VaultError};
-use crate::source::{SourceError, SourceHandle};
+use crate::source::{ExternalDetails, SourceError, SourceHandle};
 use crate::vault::Vault;
 
 /// How often a link write sets the flag again after a concurrent delete of the last link
@@ -92,14 +92,19 @@ impl PendingFetch {
                 .username
                 .filter(|username| !username.expose_secret().trim().is_empty()),
         };
+        let details = ExternalDetails {
+            host: secret.host,
+            fields: secret.fields,
+        }
+        .under_local(self.entry.host.as_deref(), &self.entry.fields);
         let entry = VaultEntry {
             id: self.entry.id,
             kind: secret.kind,
             label: self.entry.label.clone(),
             username,
             tags: self.entry.tags.clone(),
-            host: self.entry.host.clone(),
-            fields: self.entry.fields.clone(),
+            host: details.host,
+            fields: details.fields,
         };
         Ok(match &self.backup {
             None => Loaded::Fresh(entry),

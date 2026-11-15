@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use transitus_core::logging::Secret;
 use uuid::Uuid;
 
-use crate::entry::EntryKind;
+use crate::entry::{CustomField, EntryKind};
 use crate::source::{
     CredentialSource, ExternalItem, ExternalKind, ExternalSecret, SourceError, SourceId,
     SourceKind, SourceState, SourceUnlock,
@@ -20,6 +20,8 @@ struct FakeItem {
     title: String,
     username: Option<String>,
     password: String,
+    host: Option<String>,
+    fields: Vec<CustomField>,
 }
 
 #[derive(Default)]
@@ -61,8 +63,18 @@ impl FakeSource {
             title: title.to_owned(),
             username: username.map(str::to_owned),
             password: password.to_owned(),
+            host: None,
+            fields: Vec::new(),
         });
         id
+    }
+
+    /// Sets the host and custom fields the item reports.
+    pub fn set_details(&self, item: Uuid, host: Option<&str>, fields: Vec<CustomField>) {
+        if let Some(found) = self.inner().items.iter_mut().find(|found| found.id == item) {
+            found.host = host.map(str::to_owned);
+            found.fields = fields;
+        }
     }
 
     pub fn is_unlocked(&self) -> bool {
@@ -158,6 +170,8 @@ impl CredentialSource for FakeSource {
             ExternalKind::Password => Ok(ExternalSecret {
                 username: found.username.clone().map(Secret::new),
                 kind: EntryKind::Password(Secret::new(found.password.clone())),
+                host: found.host.clone(),
+                fields: found.fields.clone(),
             }),
         }
     }
@@ -177,6 +191,8 @@ impl CredentialSource for FakeSource {
                 id: item.id,
                 title: item.title.clone(),
                 username: item.username.clone(),
+                host: item.host.clone(),
+                fields: item.fields.clone(),
             })
             .collect())
     }

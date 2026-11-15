@@ -175,6 +175,68 @@ fn a_fetched_link_carries_its_host_and_custom_fields() {
 }
 
 #[test]
+fn a_fetched_link_takes_what_it_lacks_from_the_source_and_local_values_win() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = Fixture::new(dir.path());
+    fx.source.set_details(
+        fx.item,
+        Some("source.lab"),
+        vec![
+            crate::CustomField::new("Env", "from source"),
+            crate::CustomField::new("Region", "eu"),
+        ],
+    );
+
+    let bare = LinkEntry::new(fx.link());
+    fx.vault.put_link(&bare).expect("put bare");
+    let fetched = pending(&fx.vault, bare.id)
+        .fetch()
+        .expect("fetch")
+        .into_value();
+    assert_eq!(fetched.host.as_deref(), Some("source.lab"));
+    assert_eq!(fetched.fields.len(), 2);
+
+    let local = LinkEntry::new(fx.link())
+        .with_host("local.lab")
+        .expect("host")
+        .with_fields(&[crate::CustomField::new("env", "from link")])
+        .expect("fields");
+    fx.vault.put_link(&local).expect("put local");
+    let fetched = pending(&fx.vault, local.id)
+        .fetch()
+        .expect("fetch")
+        .into_value();
+    assert_eq!(fetched.host.as_deref(), Some("local.lab"));
+    let pairs: Vec<_> = fetched
+        .fields
+        .iter()
+        .map(|field| (field.name.as_str(), field.value.as_str()))
+        .collect();
+    assert_eq!(pairs, [("env", "from link"), ("Region", "eu")]);
+}
+
+#[test]
+fn source_details_drop_what_breaks_a_rule_without_losing_the_rest() {
+    use crate::{CustomField, ExternalDetails};
+    let details = ExternalDetails::collect(
+        Some("  \t"),
+        [
+            CustomField::new("ok", "1"),
+            CustomField::new("", "no name"),
+            CustomField::new("OK", "duplicate"),
+            CustomField::new("long", "x".repeat(4097)),
+            CustomField::new("last", "2"),
+        ],
+    );
+    assert_eq!(details.host, None);
+    let names: Vec<_> = details.fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["ok", "last"]);
+
+    let many = (0..70).map(|n| CustomField::new(format!("f{n}"), "v"));
+    assert_eq!(ExternalDetails::collect(None, many).fields.len(), 64);
+}
+
+#[test]
 fn a_local_entry_opens_as_get_entry_reads_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut fx = Fixture::new(dir.path());

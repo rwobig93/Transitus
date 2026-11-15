@@ -10,11 +10,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use iced::futures::FutureExt;
 use iced::futures::future::BoxFuture;
-use transitus_core::model::{ScriptIdentity, ScriptSecretName};
+use transitus_core::model::{CredentialRef, ScriptIdentity, ScriptSecretName};
 use transitus_vault::Vault;
 
 use crate::automation::{GrantError, GuiHost};
-use crate::session_lock::VaultState;
+use crate::session_lock::{CredentialName, VaultState};
 
 /// A script secret's name with the scripts allowed to read it.
 pub type SecretEntry = (ScriptSecretName, Result<Vec<ScriptIdentity>, String>);
@@ -37,6 +37,11 @@ pub trait SecretVault: Send + Sync {
         name: ScriptSecretName,
         script: ScriptIdentity,
     ) -> BoxFuture<'static, Result<bool, GrantError>>;
+    /// The entries a parameter default can read a field from, sorted for display, each with the
+    /// names of its custom fields and no value; only asked while the vault is unlocked.
+    fn entries(&self) -> Result<Vec<EntryChoice>, String> {
+        Ok(Vec::new())
+    }
 }
 
 /// The script secrets as a window read them last.
@@ -99,6 +104,57 @@ impl SecretListing {
         } else {
             SecretStanding::Missing
         })
+    }
+}
+
+/// A vault entry a parameter default can read a field from: its name for the pick list and
+/// the names of its custom fields, never a value.
+#[derive(Clone, Debug)]
+pub struct EntryChoice {
+    pub name: CredentialName,
+    pub fields: Vec<String>,
+}
+
+/// The vault entries as a window read them last.
+#[derive(Clone, Debug)]
+pub enum EntryListing {
+    NoVault,
+    Locked,
+    Open(Vec<EntryChoice>),
+    /// The vault is unlocked but the entries could not be read.
+    Failed(String),
+}
+
+impl EntryListing {
+    /// Reads the entries of `vault`, only while it is unlocked.
+    pub fn read(vault: &dyn SecretVault) -> Self {
+        match vault.state() {
+            VaultState::Missing => Self::NoVault,
+            VaultState::Locked => Self::Locked,
+            VaultState::Unlocked => match vault.entries() {
+                Ok(entries) => Self::Open(entries),
+                Err(err) => Self::Failed(err),
+            },
+        }
+    }
+
+    /// The names to pick from; none unless the vault is open.
+    pub fn names(&self) -> Vec<CredentialName> {
+        match self {
+            Self::Open(entries) => entries.iter().map(|entry| entry.name.clone()).collect(),
+            Self::NoVault | Self::Locked | Self::Failed(_) => Vec::new(),
+        }
+    }
+
+    /// The custom field names of `entry`; none for an entry the listing does not hold.
+    pub fn fields_of(&self, entry: CredentialRef) -> &[String] {
+        match self {
+            Self::Open(entries) => entries
+                .iter()
+                .find(|choice| choice.name.id == entry)
+                .map_or(&[], |choice| choice.fields.as_slice()),
+            Self::NoVault | Self::Locked | Self::Failed(_) => &[],
+        }
     }
 }
 
@@ -174,6 +230,24 @@ impl SecretVault for HostVault {
     ) -> BoxFuture<'static, Result<bool, GrantError>> {
         let (host, forbidden) = (self.host.clone(), self.forbidden());
         async move { host.grant_script_secret(&name, &script, forbidden).await }.boxed()
+    }
+
+    fn entries(&self) -> Result<Vec<EntryChoice>, String> {
+        self.with_vault(|vault| {
+            let mut entries: Vec<EntryChoice> = vault
+                .list_summaries()
+                .map_err(|err| err.to_string())?
+                .into_iter()
+                .map(|summary| EntryChoice {
+                    name: CredentialName::new(summary.id, summary.label)
+                        .with_username(summary.username)
+                        .with_tags(summary.tags),
+                    fields: summary.fields.into_iter().map(|field| field.name).collect(),
+                })
+                .collect();
+            entries.sort_by_cached_key(|entry| entry.name.display().to_lowercase());
+            Ok(entries)
+        })
     }
 }
 

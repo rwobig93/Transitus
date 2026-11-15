@@ -536,7 +536,15 @@ impl ImportExport {
             None => exporter,
         };
         if !selection.include_credentials {
-            return work(&exporter, &selection);
+            // An unlocked vault only names the entries vault-bound parameter defaults read.
+            let vault = self
+                .vault
+                .as_deref()
+                .map(|vault| vault.lock().unwrap_or_else(PoisonError::into_inner));
+            return match vault.as_deref().filter(|vault| vault.is_unlocked()) {
+                Some(vault) => work(&exporter.with_vault(vault), &selection),
+                None => work(&exporter, &selection),
+            };
         }
         let vault = self.vault.as_deref().ok_or(ImportError::VaultRequired)?;
         let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);

@@ -136,7 +136,7 @@ pub struct ScriptCaps {
     vault: usize,
     /// Script secrets the manifest lists.
     secrets: usize,
-    /// A secret parameter is bound to a script secret.
+    /// A secret parameter is bound to a script secret, or a parameter reads a vault field.
     bound: bool,
     /// The declared parameters, in declaration order.
     parameters: Vec<ParamSummary>,
@@ -211,7 +211,7 @@ impl ScriptCaps {
                     result_window: effective.result_window(),
                     declared_ask: declared.ask(),
                     declared_result_window: declared.result_window(),
-                    bound: effective.bindings().next().is_some(),
+                    bound: effective.bindings().next().is_some() || entry.binds_vault(),
                     stale: applied.stale,
                     entry: entry.clone(),
                     ..caps
@@ -285,8 +285,8 @@ impl ScriptCaps {
         (!self.pending && self.error.is_none()).then(|| ScriptTabNeeds::of_scopes(&self.scopes))
     }
 
-    /// Whether a run reads the vault: the manifest lists vault entries or script secrets, or a
-    /// secret parameter is bound to a script secret. Such a run cannot work while the vault is
+    /// Whether a run reads the vault: the manifest lists vault entries or script secrets, a
+    /// secret parameter is bound to a script secret or a parameter reads a vault field. Such a run cannot work while the vault is
     /// locked, because an unattended run is never asked to unlock it.
     pub fn needs_vault(&self) -> bool {
         self.vault > 0 || self.secrets > 0 || self.bound
@@ -1004,6 +1004,7 @@ exec = [\"ping\"]",
                     name: name.to_owned(),
                     default: Some(DefaultValue::Text(value.to_owned())),
                     secret: None,
+                    vault: None,
                 })
                 .collect(),
             ..ScriptEntry::default()

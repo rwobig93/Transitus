@@ -20,18 +20,18 @@ use std::sync::Arc;
 use iced::widget::{column, container, row, text, text_editor};
 use iced::{Element, Font, Length, Task};
 use transitus_core::model::{
-    AskSetting, ProtocolProfileId, ScopeTarget, ScriptEntry, ScriptResultWindow, ScriptSecretName,
-    SessionId, TriggerKind,
+    AskSetting, CredentialRef, ProtocolProfileId, ScopeTarget, ScriptEntry, ScriptResultWindow,
+    ScriptSecretName, SessionId, TriggerKind, VaultField,
 };
 use transitus_script::api::FormFieldType;
 use transitus_script::host::{AskMode, ResultWindow, StalePart};
 
 use super::Update;
-use super::draft::{DefaultInput, ParamDraft, SettingsDraft, SettingsStore};
+use super::draft::{DefaultInput, ParamDraft, ParamSource, SettingsDraft, SettingsStore};
 use super::schedule::{ScheduleContext, ScheduleEdit, ScheduleView};
 #[cfg(test)]
 use super::secrets::SecretEntry;
-use super::secrets::{SecretListing, SecretStanding, SecretVault};
+use super::secrets::{EntryListing, SecretListing, SecretStanding, SecretVault};
 use crate::automation::GrantError;
 use crate::automation::caps::{GrantStatus, ParamSummary};
 use crate::automation::panel::{Location, ScriptDetails};
@@ -39,6 +39,7 @@ use crate::automation::prompt::Edit;
 use crate::automation::prompt::field::{self, FocusSlot};
 use crate::dialogs::ModalKeys;
 use crate::dialogs::popup::{self, Popup};
+use crate::dialogs::session_editor::{Choice, credential_choices};
 use crate::strings;
 use crate::style;
 use crate::widgets::key_select::key_select;
@@ -81,6 +82,12 @@ pub enum Message {
     Default(String, Edit),
     /// Clear the user's default of a parameter.
     ClearDefault(String),
+    /// Where a parameter takes its default from.
+    Source(String, ParamSource),
+    /// The vault entry a parameter reads its default from; `None` for none.
+    VaultEntry(String, Option<CredentialRef>),
+    /// The field of the vault entry a parameter reads its default from.
+    VaultField(String, VaultField),
     /// Edit the defaults of this session or protocol profile, or the script's own for `None`.
     SelectScope(Option<ScopeTarget>),
     /// Drop every default of a session or protocol profile.
@@ -203,6 +210,9 @@ pub struct PropertiesWindow {
     vault: Option<Arc<dyn SecretVault>>,
     /// The script secrets as last read; `None` until read.
     listing: Option<SecretListing>,
+    /// The vault entries a parameter default can read a field from, as last read; `None`
+    /// until read.
+    entries: Option<EntryListing>,
     /// The unlock dialog was asked for and has not answered.
     unlocking: bool,
     /// The secret the Allow question is open for.
@@ -296,6 +306,81 @@ impl fmt::Display for ScopeChoice {
     }
 }
 
+/// An entry of the list that picks where a parameter's default comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceChoice {
+    source: ParamSource,
+    label: &'static str,
+}
+
+impl SourceChoice {
+    fn all() -> Vec<Self> {
+        vec![
+            Self {
+                source: ParamSource::Literal,
+                label: strings::SCRIPT_PROPS_SOURCE_LITERAL,
+            },
+            Self {
+                source: ParamSource::Vault,
+                label: strings::SCRIPT_PROPS_SOURCE_VAULT,
+            },
+        ]
+    }
+}
+
+impl fmt::Display for SourceChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label)
+    }
+}
+
+/// An entry of the list of vault entry fields a parameter default can read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldChoice {
+    field: VaultField,
+    label: String,
+}
+
+impl FieldChoice {
+    fn of(field: VaultField) -> Self {
+        let label = match &field {
+            VaultField::Username => strings::SCRIPT_PROPS_VAULT_FIELD_USERNAME.to_owned(),
+            VaultField::Host => strings::SCRIPT_PROPS_VAULT_FIELD_HOST.to_owned(),
+            VaultField::Label => strings::SCRIPT_PROPS_VAULT_FIELD_LABEL.to_owned(),
+            VaultField::Tags => strings::SCRIPT_PROPS_VAULT_FIELD_TAGS.to_owned(),
+            VaultField::Custom(name) => strings::script_props_vault_custom_field(name),
+        };
+        Self { field, label }
+    }
+
+    /// The fields every entry has, then the entry's `custom` ones, then `picked` when it is
+    /// none of them (a custom field the entry no longer has, or an entry not listed).
+    fn offered(custom: &[String], picked: Option<&VaultField>) -> Vec<Self> {
+        let mut fields: Vec<Self> = [
+            VaultField::Username,
+            VaultField::Host,
+            VaultField::Label,
+            VaultField::Tags,
+        ]
+        .into_iter()
+        .chain(custom.iter().cloned().map(VaultField::Custom))
+        .map(Self::of)
+        .collect();
+        if let Some(picked) = picked
+            && !fields.iter().any(|choice| &choice.field == picked)
+        {
+            fields.push(Self::of(picked.clone()));
+        }
+        fields
+    }
+}
+
+impl fmt::Display for FieldChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
 impl PropertiesWindow {
     /// The window of library script `script`, which has `details`.
     pub fn new(script: String, details: ScriptDetails) -> Self {
@@ -322,6 +407,7 @@ impl PropertiesWindow {
             save_error: None,
             vault: None,
             listing: None,
+            entries: None,
             unlocking: false,
             allowing: None,
             granting: false,
@@ -352,6 +438,7 @@ impl PropertiesWindow {
     pub fn with_secrets(mut self, vault: Option<Arc<dyn SecretVault>>) -> Self {
         self.vault = vault;
         self.read_secrets();
+        self.read_entries();
         self
     }
 
@@ -368,6 +455,22 @@ impl PropertiesWindow {
             (Some(vault), Some(identity)) if binds => {
                 Some(SecretListing::read(vault.as_ref(), identity))
             }
+            _ => None,
+        };
+    }
+
+    /// Reads the vault entries again, when a parameter that is not a secret can read one of
+    /// their fields.
+    fn read_entries(&mut self) {
+        let caps = &self.details.caps;
+        let reads = !caps.pending
+            && caps.error.is_none()
+            && caps
+                .parameters
+                .iter()
+                .any(|parameter| parameter.field.field_type != FormFieldType::Secret);
+        self.entries = match &self.vault {
+            Some(vault) if reads => Some(EntryListing::read(vault.as_ref())),
             _ => None,
         };
     }
@@ -470,6 +573,7 @@ impl PropertiesWindow {
                     StalePart::Parameter => !chosen.is_empty(),
                     StalePart::Default => chosen.default.is_some(),
                     StalePart::Binding => chosen.secret.is_some(),
+                    StalePart::Vault => chosen.vault.is_some(),
                 })
         });
         caps.entry = entry.clone();
@@ -594,6 +698,18 @@ impl PropertiesWindow {
                 self.edit_draft(|draft| draft.clear_default(&name));
                 Update::none()
             }
+            Message::Source(name, source) => {
+                self.edit_draft(|draft| draft.set_source(&name, source));
+                Update::none()
+            }
+            Message::VaultEntry(name, entry) => {
+                self.edit_draft(|draft| draft.set_vault_entry(&name, entry));
+                Update::none()
+            }
+            Message::VaultField(name, field) => {
+                self.edit_draft(|draft| draft.set_vault_field(&name, field));
+                Update::none()
+            }
             Message::SelectScope(target) => {
                 self.edit_draft(|draft| draft.select_scope(target));
                 Update::none()
@@ -618,6 +734,7 @@ impl PropertiesWindow {
             Message::Unlocked => {
                 self.unlocking = false;
                 self.read_secrets();
+                self.read_entries();
                 Update::none()
             }
             Message::Allow(name) => {
@@ -665,7 +782,9 @@ impl PropertiesWindow {
         let Some(vault) = &self.vault else {
             return Task::none();
         };
-        if self.unlocking || self.listing != Some(SecretListing::Locked) {
+        let locked = self.listing == Some(SecretListing::Locked)
+            || matches!(self.entries, Some(EntryListing::Locked));
+        if self.unlocking || !locked {
             return Task::none();
         }
         self.unlocking = true;
@@ -1179,6 +1298,107 @@ impl PropertiesWindow {
         body.into()
     }
 
+    /// The list that picks whether a parameter's default is typed here or read from a vault
+    /// entry field.
+    fn source_control<'a>(
+        &'a self,
+        parameter: &'a ParamSummary,
+        param: &'a ParamDraft,
+    ) -> Element<'a, Message> {
+        let choices = SourceChoice::all();
+        let selected = choices
+            .iter()
+            .find(|choice| choice.source == param.source())
+            .cloned();
+        let options = if self.editable() { choices } else { Vec::new() };
+        let name = parameter.name.clone();
+        row![
+            text(strings::SCRIPT_PROPS_SOURCE).size(style::TEXT_BASE),
+            key_select(options, selected, move |choice: SourceChoice| {
+                Message::Source(name.clone(), choice.source)
+            })
+            .width(Length::Fixed(240.0)),
+        ]
+        .spacing(style::SPACE_SM)
+        .into()
+    }
+
+    /// The vault entry and field a parameter reads its default from: pick lists of the entries
+    /// and of their non-secret fields while the vault is open, Unlock while it is locked. Only
+    /// names are shown, never a value, and no password field is offered.
+    fn vault_control<'a>(
+        &'a self,
+        parameter: &'a ParamSummary,
+        param: &'a ParamDraft,
+    ) -> Element<'a, Message> {
+        let editable = self.editable();
+        let pick = param.vault();
+        let mut body = column![].spacing(style::SPACE_XS);
+        match &self.entries {
+            Some(EntryListing::Locked) => {
+                body = body.push(
+                    ButtonKind::Secondary
+                        .compact(strings::SCRIPT_PROPS_UNLOCK_TO_CHOOSE)
+                        .on_press_maybe((!self.unlocking).then_some(Message::Unlock)),
+                );
+            }
+            Some(EntryListing::NoVault) => {
+                body = body.push(Self::note(strings::SCRIPT_PROPS_VAULT_NO_VAULT.to_owned()));
+            }
+            Some(EntryListing::Failed(error)) => {
+                body = body.push(Self::warning(strings::script_props_vault_entries_failed(
+                    error,
+                )));
+            }
+            Some(EntryListing::Open(_)) | None => {}
+        }
+        let listing = self.entries.as_ref();
+        let names = listing.map(EntryListing::names).unwrap_or_default();
+        let entries = credential_choices(&names, pick.entry);
+        let entry = entries
+            .iter()
+            .find(|choice| choice.value == pick.entry)
+            .cloned();
+        let entries = if editable { entries } else { Vec::new() };
+        let name = parameter.name.clone();
+        body = body
+            .push(Self::note(strings::SCRIPT_PROPS_VAULT_ENTRY.to_owned()))
+            .push(key_select(
+                entries,
+                entry,
+                move |choice: Choice<Option<CredentialRef>>| {
+                    Message::VaultEntry(name.clone(), choice.value)
+                },
+            ));
+        let custom = pick
+            .entry
+            .zip(listing)
+            .map_or(&[][..], |(entry, listing)| listing.fields_of(entry));
+        let fields = FieldChoice::offered(custom, pick.field.as_ref());
+        let field = pick
+            .field
+            .as_ref()
+            .and_then(|picked| fields.iter().find(|choice| &choice.field == picked))
+            .cloned();
+        let fields = if editable { fields } else { Vec::new() };
+        let name = parameter.name.clone();
+        body = body
+            .push(Self::note(strings::SCRIPT_PROPS_VAULT_FIELD.to_owned()))
+            .push(key_select(fields, field, move |choice: FieldChoice| {
+                Message::VaultField(name.clone(), choice.field)
+            }));
+        if let Some(error) = param.error() {
+            body = body.push(Self::warning(error));
+        }
+        body.push(
+            ButtonKind::Secondary
+                .compact(strings::SCRIPT_PROPS_CLEAR_DEFAULT)
+                .on_press_maybe(editable.then(|| Message::ClearDefault(parameter.name.clone()))),
+        )
+        .push(Self::note(strings::SCRIPT_PROPS_VAULT_HELP.to_owned()))
+        .into()
+    }
+
     /// The Vault secret control of a secret parameter: a pick list of the script secret names
     /// while the vault is open, Unlock while it is locked, and the name typed by hand. Only a
     /// name is ever shown.
@@ -1317,8 +1537,13 @@ impl PropertiesWindow {
             }
             Some(param) => {
                 if let Some(input) = param.default_input() {
-                    body =
-                        body.push(self.default_control(parameter, param, input, scope.is_some()));
+                    body = body.push(self.source_control(parameter, param));
+                    body = body.push(match param.source() {
+                        ParamSource::Vault => self.vault_control(parameter, param),
+                        ParamSource::Literal => {
+                            self.default_control(parameter, param, input, scope.is_some())
+                        }
+                    });
                 }
             }
             None if scope.is_some() => {
@@ -2955,6 +3180,7 @@ mod tests {
                 name: "folder".into(),
                 default: Some(DefaultValue::Text("/x".into())),
                 secret: None,
+                vault: None,
             });
         }
         let store_dyn: Arc<dyn SettingsStore> = store.clone();

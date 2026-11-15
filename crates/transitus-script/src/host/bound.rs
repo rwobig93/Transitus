@@ -230,6 +230,7 @@ mod tests {
                     name: (*name).to_owned(),
                     default: None,
                     secret: Some(ScriptSecretName::parse(secret).expect("name")),
+                    vault: None,
                 })
                 .collect(),
             ..ScriptEntry::default()

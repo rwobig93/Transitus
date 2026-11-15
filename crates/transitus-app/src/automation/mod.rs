@@ -77,7 +77,9 @@ use transitus_core::model::{
 };
 use transitus_core::profiles::PolicyBaseline;
 use transitus_core::settings::{EffectiveSettings, LockedFields, ResultWindowSetting};
-use transitus_script::api::{self as api, Api, ApiError, CancelToken, ErrorKind, Host, RunKey};
+use transitus_script::api::{
+    self as api, Api, ApiError, CallOrigin, CancelToken, ErrorKind, Host, RunKey,
+};
 use transitus_script::host::{
     BuiltinLibrary, BuiltinRunGate, EngineRegistry, LibraryScript, LogSink, LogStream,
     ResultWindow, RunOrigin, RunRequest, ScriptGrants, ScriptHost, ScriptIdentities, ScriptLibrary,
@@ -173,6 +175,16 @@ pub enum Message {
     ProfilesChanged,
     /// The script secrets bound to a triggered run's parameters were read.
     TriggerBound(Box<BoundTrigger>),
+    /// The vault fields a run reads its defaults from were read.
+    VaultRead(Box<VaultRead>),
+}
+
+/// A run whose parameters read vault fields, once they were read: the parameters with them
+/// applied, or why the vault could not be read.
+#[derive(Clone, Debug)]
+pub struct VaultRead {
+    launch: Launch,
+    read: Result<Declared, String>,
 }
 
 /// A `sessions.connect` waiting for the app to open the tab.
@@ -896,13 +908,43 @@ impl Automation {
         if let Some(verdict) = verdict {
             return (verdict, Task::none());
         }
-        let settled = self
-            .declared(scripts.registry(), &path, &due.scope)
-            .and_then(|declared| {
-                let args = declared.decide_unattended(&BTreeMap::new())?;
-                Ok((declared, args))
-            });
+        let declared = match self.declared(scripts.registry(), &path, &due.scope) {
+            Ok(declared) => declared,
+            Err(reason) => {
+                return (
+                    TriggerLaunch::Refused(strings::scripts_not_started(name, &reason)),
+                    Task::none(),
+                );
+            }
+        };
         let run = RunKey::generate();
+        let requests = declared.vault_requests(&BTreeMap::new());
+        if let (false, Some(host)) = (requests.is_empty(), self.host.clone()) {
+            // The vault fields, then the bound secrets, are read off the UI thread.
+            let (name, key) = (name.to_owned(), run.clone());
+            let read = async move {
+                let origin = CallOrigin::new(name.as_str(), false);
+                let declared = declared.read_vault(requests, &host, &origin).await?;
+                let args = declared.decide_unattended(&BTreeMap::new())?;
+                match declared.bind_unattended(&name, key, args.clone(), &binder) {
+                    Some(bound) => bound.await,
+                    None => Ok(args),
+                }
+            };
+            self.trigger_runs.reading(due.key());
+            let due = due.clone();
+            let task = Task::future(read).map(move |result| {
+                Message::TriggerBound(Box::new(BoundTrigger {
+                    due: due.clone(),
+                    run: run.clone(),
+                    result,
+                }))
+            });
+            return (TriggerLaunch::Binding, task);
+        }
+        let settled = declared
+            .decide_unattended(&BTreeMap::new())
+            .map(|args| (declared, args));
         let args = match settled {
             Ok((declared, args)) => {
                 match declared.bind_unattended(name, run.clone(), args.clone(), &binder) {
@@ -1430,6 +1472,12 @@ impl Automation {
                 }
                 None => self.forget(&bound.run),
             },
+            Message::VaultRead(read) => {
+                if let Some(panel) = panel {
+                    let (task, attempted) = self.vault_read(*read, windows, sessions, panel);
+                    return Outcome::of(task).attempted(attempted);
+                }
+            }
         }
         Outcome::of(Task::none())
     }
@@ -1800,8 +1848,7 @@ impl Automation {
         if let Some(holder) = launch.tab.and_then(|tab| self.holds.holder(tab)) {
             return Err(strings::scripts_tab_busy(&holder.script));
         }
-        let (Some(library), Some(scripts), Some(host), Some(binder)) =
-            (&self.library, &self.scripts, &self.host, self.binder())
+        let (Some(library), Some(scripts), Some(host)) = (&self.library, &self.scripts, &self.host)
         else {
             return Err(strings::SCRIPTS_UNAVAILABLE.to_owned());
         };
@@ -1811,6 +1858,60 @@ impl Automation {
             .map_err(|err| err.message)
             .and_then(|path| self.declared(scripts.registry(), &path, &launch.scope))
             .map_err(|reason| strings::scripts_not_started(&launch.name, &reason))?;
+        let requests = declared.vault_requests(&launch.provided);
+        if requests.is_empty() {
+            return self.settle(launch, declared, windows, sessions, panel);
+        }
+        // The vault fields are defaults the form shows, so they are read before deciding.
+        let host = host.clone();
+        let origin = CallOrigin::new(launch.name.as_str(), true);
+        Ok(Launched::waiting(Task::future(async move {
+            let read = declared.read_vault(requests, &host, &origin).await;
+            Message::VaultRead(Box::new(VaultRead { launch, read }))
+        })))
+    }
+
+    /// The vault fields of `read.launch` were read: it settles as [`Self::launch`] does, or the
+    /// notice says why it does not start. Returns whether a run pressed in the Scripts panel was
+    /// attempted.
+    fn vault_read(
+        &mut self,
+        read: VaultRead,
+        windows: &WindowModes,
+        sessions: &Sessions,
+        panel: &mut ScriptsPanel,
+    ) -> (Task<Message>, bool) {
+        let VaultRead { launch, read } = read;
+        let (name, from_panel) = (launch.name.clone(), launch.from_panel);
+        let settled = read
+            .map_err(|reason| strings::scripts_not_started(&name, &reason))
+            .and_then(|declared| self.settle(launch, declared, windows, sessions, panel));
+        match settled {
+            Ok(launched) => (launched.task, from_panel && launched.attempted),
+            Err(notice) => {
+                panel.set_notice(notice);
+                (Task::none(), from_panel)
+            }
+        }
+    }
+
+    /// The rest of [`Self::launch`] once `declared` holds every default the run starts from:
+    /// it starts now, or a form asks for its values first, or the error says why it does not.
+    fn settle(
+        &mut self,
+        launch: Launch,
+        declared: Declared,
+        windows: &WindowModes,
+        sessions: &Sessions,
+        panel: &mut ScriptsPanel,
+    ) -> Result<Launched, String> {
+        // Checked again: a vault read may have taken a while.
+        if let Some(holder) = launch.tab.and_then(|tab| self.holds.holder(tab)) {
+            return Err(strings::scripts_tab_busy(&holder.script));
+        }
+        let (Some(host), Some(binder)) = (&self.host, self.binder()) else {
+            return Err(strings::SCRIPTS_UNAVAILABLE.to_owned());
+        };
         match declared.decide(&launch.provided, launch.asking) {
             Decision::Run(args) => match declared.bind(&launch, args.clone(), &binder) {
                 // Started as the key the bound secrets were kept under, once they are read.

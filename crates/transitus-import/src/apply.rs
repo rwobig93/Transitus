@@ -27,7 +27,7 @@ use crate::importer::{
     ConflictResolution, ImportPreview, ImportReport, ItemNote, ItemStatus, PreviewItem, Renamed,
     Resolutions,
 };
-use crate::scripts::{ScriptChange, ScriptConfigAccess, ScriptState};
+use crate::scripts::{ScriptChange, ScriptConfigAccess, ScriptState, VaultLabels};
 use crate::settings::{
     PortableSettings, SettingChange, SettingKey, SettingsAccess, SettingsApplied,
 };
@@ -199,7 +199,8 @@ impl<'a> ImportTarget<'a> {
         if let Some(incoming) = &bundle.entities.script_settings {
             let status = match self.scripts {
                 Some(access) => {
-                    scripts = incoming.changes(access)?;
+                    let labels = VaultLabels::of(self.vault.as_deref());
+                    scripts = incoming.changes(access, &labels)?;
                     if scripts
                         .iter()
                         .any(|change| change.state == ScriptState::Changed)
@@ -735,7 +736,8 @@ impl Journal {
             return Ok(());
         }
         let mut written = Vec::new();
-        let result = incoming.apply(access, &mut written);
+        let labels = VaultLabels::of(target.vault.as_deref());
+        let result = incoming.apply(access, &labels, &mut written);
         for (id, previous) in written {
             self.done.push((item, Undo::Script { id, previous }));
         }

@@ -17,7 +17,7 @@ use crate::error::{ImportError, Result};
 use crate::external::{PortableLink, PortableSource, SourcesAccess};
 use crate::format::Passphrase;
 use crate::protocol::{ProfileLinks, ProfileRefs, protocol_kinds};
-use crate::scripts::{PortableScripts, ScriptConfigAccess};
+use crate::scripts::{PortableScripts, ScriptConfigAccess, VaultLabels};
 use crate::settings::{PortableSettings, SettingsAccess};
 use crate::stores::Stores;
 
@@ -208,7 +208,7 @@ impl<'a> Exporter<'a> {
             .scripts
             .map(|access| access.current())
             .transpose()?
-            .and_then(|entries| PortableScripts::of(&entries));
+            .and_then(|entries| PortableScripts::of(&entries, &VaultLabels::of(self.vault)));
 
         let refs: Vec<ProfileRefs> = sessions
             .iter()

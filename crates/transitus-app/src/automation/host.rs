@@ -16,7 +16,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use transitus_cli::{
     AllowedScriptGrant, ScriptExport, ScriptImport, ScriptSecretCall, ScriptSecretDenial,
-    ScriptSecretOutcome, StagedImport, VaultTagWrite,
+    ScriptSecretOutcome, StagedImport, VaultFieldRead, VaultTagWrite,
 };
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
@@ -25,7 +25,7 @@ use transitus_core::model::{
     SessionId,
 };
 use transitus_core::profiles::protocol::TagCredentials;
-use transitus_core::storage::TypedStore;
+use transitus_core::storage::{Loaded, TypedStore};
 use transitus_script::api::{
     self, ApiError, BroadcastCaller, ButtonAnswers, CallOrigin, CommandOutput, ErrorKind,
     ExportJob, ExportWritten, Host, HostFuture, ImportJob, ImportReport, ProfileValidators,
@@ -33,6 +33,7 @@ use transitus_script::api::{
     TabHolder, TabInfo, TabKind, TabState, TextPage, TextRows, UiAnswer, UiPrompt, VaultMatch,
     WaitMatch, WaitPattern,
 };
+use transitus_script::host::{VaultRequest, VaultValues};
 use transitus_ssh::profile::AlgorithmValidator;
 use transitus_term::grid::{Grid, Row};
 use transitus_term::scrollback::Scrollback;
@@ -809,6 +810,43 @@ impl GuiHost {
                 "the vault is locked or cannot be read",
             )),
         }
+    }
+
+    /// The vault fields `requests` name, for a run of `origin` about to start. A locked vault
+    /// asks an attended run's user to unlock it, once; an unattended run, a Skip or a vault
+    /// that cannot be listed is the error. Without a vault every entry is missing. A link is
+    /// read through its source only for a field it does not hold locally, and an attended
+    /// reader is asked to unlock a locked source, as a credential read is. No secret is kept.
+    pub async fn vault_fields(
+        &self,
+        origin: &CallOrigin,
+        requests: Vec<VaultRequest>,
+    ) -> Result<VaultValues, VaultError> {
+        let vault = match self.unlocked_vault(origin).await {
+            Ok(vault) => vault,
+            Err(VaultError::NotInitialized) => {
+                return Ok(VaultValues::missing(&requests, "there is no vault"));
+            }
+            Err(err) => return Err(err),
+        };
+        let summaries = guard(&vault).list_summaries()?;
+        let (mut values, links) = VaultFieldRead::new(requests).listed(&summaries);
+        let reader = if origin.attended() {
+            Reader::Attended
+        } else {
+            Reader::Unattended
+        };
+        for id in links {
+            let read = self
+                .vault
+                .sources()
+                .read_asking(vault.clone(), id, reader)
+                .await
+                .map(Loaded::into_value)
+                .map_err(|err| err.to_string());
+            VaultFieldRead::fetched(&mut values, id, read.as_ref().map_err(String::clone));
+        }
+        Ok(values)
     }
 
     /// Adds `script`, the identity the host derived from a script file, to the allowed list of

@@ -282,12 +282,20 @@ fn triggers_that_do_not_read_are_dropped_and_ones_over_the_limit_are_left_out() 
     let target = Install::new();
     target.choose(LIBRARY, |entry| entry.triggers = triggers());
     let folder = ScriptConfigFolder::new(&target.config(), &WITHOUT_GONE);
-    let changes = scripts.changes(&folder).expect("changes");
+    let changes = scripts
+        .changes(&folder, &crate::scripts::VaultLabels::default())
+        .expect("changes");
     assert_eq!(changes.len(), 1);
     assert!(changes[0].triggers_dropped);
 
     let mut written = Vec::new();
-    scripts.apply(&folder, &mut written).expect("apply");
+    scripts
+        .apply(
+            &folder,
+            &crate::scripts::VaultLabels::default(),
+            &mut written,
+        )
+        .expect("apply");
     let entry = target.entry(LIBRARY);
     assert_eq!(entry.ask, Some(AskSetting::Always));
     assert_eq!(entry.triggers, triggers(), "the triggers here stay");
@@ -483,6 +491,7 @@ mod scoped {
                 name: (*name).to_owned(),
                 default: Some(value.clone()),
                 secret: None,
+                vault: None,
             });
         }
         scope
@@ -661,5 +670,144 @@ mod scoped {
             r#"{{"scripts":[{{"id":"{LIBRARY}","scopes":[{{"target":{{"session":"{session}"}},"parameters":[{{"name":"token","default":"x","secret":"{SECRET_NAME}"}}]}}]}}]}}"#
         ));
         assert!(secret.is_err(), "a scoped parameter has no secret field");
+    }
+}
+
+mod vault_bound {
+    use std::collections::BTreeMap;
+
+    use transitus_core::model::{CredentialRef, VaultField, VaultRef};
+
+    use super::*;
+    use crate::scripts::VaultLabels;
+
+    fn bound(entry: CredentialRef) -> BTreeMap<ScriptIdentity, ScriptEntry> {
+        let mut chosen = ScriptEntry::default();
+        chosen.parameter_mut("folder").vault = Some(VaultRef {
+            entry,
+            field: VaultField::Host,
+        });
+        chosen.parameter_mut("limit").default = Some(DefaultValue::Integer(7));
+        BTreeMap::from([(id(LIBRARY), chosen)])
+    }
+
+    fn exported(entry: CredentialRef) -> PortableScripts {
+        PortableScripts::of(
+            &bound(entry),
+            &VaultLabels::from_labels(vec![(entry, "web".to_owned())]),
+        )
+        .expect("scripts")
+    }
+
+    #[test]
+    fn a_vault_field_travels_by_label_and_reads_the_entry_of_that_label_here() {
+        let there = CredentialRef::random();
+        let here = CredentialRef::random();
+        let scripts = exported(there);
+        let json = serde_json::to_string(&scripts).expect("json");
+        let target = Install::new();
+        target.choose(LIBRARY, |entry| entry.ask = Some(AskSetting::Never));
+        let folder = ScriptConfigFolder::new(&target.config(), &WITHOUT_GONE);
+        let labels = VaultLabels::from_labels(vec![(here, "web".to_owned())]);
+
+        let changes = scripts.changes(&folder, &labels).expect("changes");
+        scripts
+            .apply(&folder, &labels, &mut Vec::new())
+            .expect("apply");
+
+        assert!(
+            json.contains(r#""vault":{"entry":"web","field":"host"}"#),
+            "{json}"
+        );
+        assert!(!json.contains(&there.0.to_string()), "no entry id: {json}");
+        assert!(changes[0].vault_unmatched.is_empty());
+        assert_eq!(
+            target
+                .entry(LIBRARY)
+                .parameter("folder")
+                .and_then(|p| p.vault.clone()),
+            Some(VaultRef {
+                entry: here,
+                field: VaultField::Host
+            })
+        );
+        assert_eq!(
+            target
+                .entry(LIBRARY)
+                .parameter("limit")
+                .and_then(|p| p.default.clone()),
+            Some(DefaultValue::Integer(7))
+        );
+    }
+
+    #[test]
+    fn a_missing_or_ambiguous_entry_is_listed_and_imported_without_the_field() {
+        let scripts = exported(CredentialRef::random());
+        let ambiguous = VaultLabels::from_labels(vec![
+            (CredentialRef::random(), "web".to_owned()),
+            (CredentialRef::random(), "web".to_owned()),
+        ]);
+        for (case, labels) in [
+            ("missing", VaultLabels::default()),
+            ("ambiguous", ambiguous),
+        ] {
+            let target = Install::new();
+            target.choose(LIBRARY, |entry| {
+                entry.parameter_mut("folder").vault = Some(VaultRef {
+                    entry: CredentialRef::random(),
+                    field: VaultField::Username,
+                });
+            });
+            let folder = ScriptConfigFolder::new(&target.config(), &WITHOUT_GONE);
+
+            let changes = scripts.changes(&folder, &labels).expect("changes");
+            scripts
+                .apply(&folder, &labels, &mut Vec::new())
+                .expect("apply");
+
+            assert_eq!(changes[0].vault_unmatched, ["folder"], "{case}");
+            assert_eq!(
+                target.entry(LIBRARY).parameter("folder"),
+                None,
+                "{case}: the field here is replaced, so the next default applies"
+            );
+        }
+    }
+
+    #[test]
+    fn a_vault_field_whose_entry_has_no_label_is_not_exported() {
+        let scripts = PortableScripts::of(&bound(CredentialRef::random()), &VaultLabels::default())
+            .expect("scripts");
+
+        let names: Vec<_> = scripts.scripts[0]
+            .parameters
+            .iter()
+            .map(|param| param.name.as_str())
+            .collect();
+        assert_eq!(names, ["limit"]);
+    }
+
+    #[test]
+    fn a_parameter_with_both_or_neither_a_default_and_a_vault_field_is_refused() {
+        for parameter in [
+            r#"{"name":"folder","default":"/a","vault":{"entry":"web","field":"host"}}"#,
+            r#"{"name":"folder"}"#,
+        ] {
+            let scripts: PortableScripts = serde_json::from_str(&format!(
+                r#"{{"scripts":[{{"id":"{LIBRARY}","parameters":[{parameter}]}}]}}"#
+            ))
+            .expect("reads");
+
+            let problem = scripts.validate().expect_err("refused").to_string();
+
+            assert!(
+                problem.contains("either a default or a vault field"),
+                "{problem}"
+            );
+        }
+        let password = serde_json::from_str::<PortableScripts>(&format!(
+            r#"{{"scripts":[{{"id":"{LIBRARY}","parameters":[{{"name":"folder","vault":{{"entry":"web","field":"password"}}}}]}}]}}"#
+        ));
+        assert!(password.is_err(), "no password field can be expressed");
     }
 }

@@ -96,6 +96,7 @@ impl Lab {
                     name: "count".into(),
                     default: Some(DefaultValue::Integer(count)),
                     secret: None,
+                    vault: None,
                 });
             })
             .expect("write");

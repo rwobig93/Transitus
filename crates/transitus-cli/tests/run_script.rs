@@ -21,7 +21,7 @@ use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
     ButtonBarId, CredentialRef, DefaultValue, ScriptIdentity, ScriptSecretName, ScriptSettings,
-    Session as StoredSession, SessionId,
+    Session as StoredSession, SessionId, VaultField, VaultRef,
 };
 use transitus_core::settings::{LockedFields, UserSettings, open_store};
 use transitus_core::storage::TypedStore;
@@ -1766,4 +1766,62 @@ fn a_forwarded_run_with_a_bound_secret_stops_before_the_script_and_asks_nothing(
     assert!(!output_lines(&log).contains(&"ran"), "{log}");
     assert!(gui.forms().is_empty(), "a bound secret is never asked for");
     assert!(gui.tabs.secret_reads.lock().expect("lock").is_empty());
+}
+
+/// A script whose required `folder` reads the host of a vault entry, and its path.
+fn vault_bound_script(lab: &Lab) -> String {
+    let script = lab.script(
+        "vault_bound.lua",
+        "-- transitus:parameters\n-- [[parameter]]\n-- name = \"folder\"\n\
+         -- type = \"string\"\n-- required = true\nprint('ran')\n",
+    );
+    let identity = ScriptIdentity::file(&std::fs::canonicalize(&script).expect("script path"))
+        .expect("identity");
+    ScriptSettings::in_config_dir(&lab.environment().paths.config)
+        .update(&identity, |entry| {
+            entry.parameter_mut("folder").vault = Some(VaultRef {
+                entry: CredentialRef::random(),
+                field: VaultField::Host,
+            });
+        })
+        .expect("settings");
+    script.to_string_lossy().into_owned()
+}
+
+#[test]
+fn a_vault_bound_parameter_fails_a_forwarded_run_and_a_headless_run_without_the_vault() {
+    let gui = Gui::start();
+    let lab = Lab::next_to(&gui);
+    let script = vault_bound_script(&lab);
+
+    let (forwarded, forwarded_log) = lab.run(&[&script]);
+    let (headless, headless_log) = lab.run(&[&script, "--headless"]);
+
+    assert_eq!(forwarded, Exit::Usage, "{forwarded_log}");
+    assert!(
+        forwarded_log.contains("`folder` takes its default from a vault field")
+            && forwarded_log.contains("--headless"),
+        "{forwarded_log}"
+    );
+    assert_eq!(headless, Exit::VaultUnavailable, "{headless_log}");
+    assert!(
+        headless_log.contains("`folder` takes its default from a vault field"),
+        "{headless_log}"
+    );
+    for log in [&forwarded_log, &headless_log] {
+        assert!(!output_lines(log).contains(&"ran"), "{log}");
+    }
+    assert!(gui.forms().is_empty(), "nothing is asked");
+}
+
+#[test]
+fn a_value_given_for_a_vault_bound_parameter_leaves_the_vault_unread() {
+    let gui = Gui::start();
+    let lab = Lab::next_to(&gui);
+    let script = vault_bound_script(&lab);
+
+    let (exit, log) = lab.run(&[&script, "--arg", "folder=/srv", "--headless"]);
+
+    assert_eq!(exit, Exit::Success, "{log}");
+    assert!(output_lines(&log).contains(&"ran"), "{log}");
 }

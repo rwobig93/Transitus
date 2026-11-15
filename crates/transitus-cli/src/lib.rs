@@ -112,6 +112,7 @@ pub use forget::{ForgetHost, Report};
 pub use headless::{HeadlessHost, StoreLock, vault_matches};
 pub use import::{ImportCommand, ScriptImport, ScriptImported, StagedImport};
 pub use output::Output;
+pub use parameters::VaultFieldRead;
 pub use run::ScriptRun;
 pub use script_secrets::{
     AllowedScriptGrant, ScriptSecretCall, ScriptSecretDenial, ScriptSecretOutcome,

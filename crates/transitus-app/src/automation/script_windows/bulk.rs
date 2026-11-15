@@ -201,6 +201,10 @@ impl ChangeSet {
                 continue;
             }
             let param = entry.parameter_mut(&change.name);
+            // A default set or cleared here replaces a vault field, as the Properties window does.
+            if !change.default.is_leave() {
+                param.vault = None;
+            }
             change.default.apply(&mut param.default);
             change.secret.apply(&mut param.secret);
         }

@@ -138,7 +138,7 @@ A script's **Properties** window keeps your own choices for the script, apart fr
 
 Under **Parameters**, each parameter that is not a `secret` has a **Default value** control of its type: a text field, a number field checked against the declared `min` and `max`, a check box, or the declared choices. A value that does not fit the declaration is shown in red with the reason and **Save** stays off until you fix it. **Clear** goes back to the script's own `default`, shown as **Declared default**. A required parameter without any default says what a run does without a value
 
-Values come from, first to last: `--arg` or a button's arguments, the form's answer, your default for the session the run works on, your default for that session's protocol profile, your default for the script, the script's `default`
+Values come from, first to last: `--arg` or a button's arguments, the form's answer, your default for the session the run works on, your default for that session's protocol profile, your default for the script, the script's `default`. A default can also be [read from a vault entry field](#read-a-default-from-a-vault-entry); it takes the place of a typed default at the same level
 
 ### Defaults for one session or protocol profile
 
@@ -155,6 +155,18 @@ Where you set them:
 
 - In a session's properties and in a protocol profile's editor, the **Script parameters** section at the bottom of the **General** tab. **Add script** lists the scripts that have parameters other than secrets; each added script shows a control per parameter, and **Clear** gives the value up. A control with no value of its own shows what the run would start with instead. They are saved when you save the session or the profile
 - In the script's **Properties**, under **Parameters**: **Defaults for** picks **Everywhere**, a session or a protocol profile, and the controls below then edit that scope. **Scoped defaults** lists every session and protocol profile that has defaults for the script, with **Remove**; one for a deleted session or profile is shown as `missing session` or `missing protocol profile`
+
+### Read a default from a vault entry
+
+A parameter that is not a `secret` can take its default from a field of a [vault entry](vault.md) instead of a typed value, so a script for a server reads the server's host or account from the entry you keep for it. Under **Parameters**, set **Default from** to **A vault entry field**, then pick the **Vault entry** and the **Field**: **Username**, **Host**, **Label**, **Tags** or one of the entry's custom fields (`Custom: NAME`). Picking needs the vault unlocked (**Unlock vault to choose**). The same works for a [session or protocol profile](#defaults-for-one-session-or-protocol-profile) picked under **Defaults for**
+
+- Only the entry and the field's name are saved, never a value, and the window never shows a value. The password and any other secret are never offered and cannot be written in the settings file, because a parameter's value reaches the script's arguments, the log and the run history as text. For a secret, [bind a script secret](#bind-a-secret-parameter-to-a-script-secret) instead
+- **Tags** gives the entry's tags in their order, joined with `, `. An empty field counts as missing
+- For a [linked credential](vault.md) the entry's own username, host or custom field wins, and the KeePass or Bitwarden item's is used when the entry has none. Reading the item's field opens the source the same way a credential read does
+- A run reads the field when it starts, before the form opens, so the form shows it as the default. A value from `--arg`, a button's arguments or the form still wins
+- The field is checked against the parameter like any default. When the entry is gone, the field is missing or empty, or its text does not fit, the run uses the next default down (the profile's, your script default, the script's `default`) and the log and `transitus-cli` say why
+- With the vault locked, a run from the window opens the unlock dialog, once per run. **Skip** stops the run, naming the parameter. A [triggered run](script-triggers.md) never asks: it waits for the next unlock, as a script that reads the vault does. A headless `transitus-cli run-script` reads the field with [unattended unlock](vault.md#unattended-unlock) or fails before the script starts, and a run that `transitus-cli` forwards to the window cannot read it and fails, naming the parameter
+- **Clear** gives the vault field up, and **A value typed here** goes back to the typed default
 
 ### Change many scripts at once
 
@@ -219,6 +231,7 @@ default = "/srv/web"
 
 - `ask` is `missing`, `always` or `never`, and `result_window` is `auto` or `never`. Leave a key out to use the script's own
 - `default` is a text, a whole number, a number, `true` or `false`, or a list of texts for a `multichoice`. `secret` is the name of a script secret
+- `vault = { entry = "ID", field = "host" }` [reads the default from a vault entry](#read-a-default-from-a-vault-entry) in place of `default`: `entry` is the entry's id and `field` is `username`, `host`, `label`, `tags` or `{ custom = "NAME" }`. A `vault` together with a `default` or a `secret`, and any other field, are mistakes
 - A `[[script.scope]]` table holds the [defaults for one session or protocol profile](#defaults-for-one-session-or-protocol-profile): `session` or `profile` is its id, and each `[[script.scope.parameter]]` has a `name` and a `default`. A `secret` there, a scope with both or neither id, and two scopes for the same session or profile are mistakes
 - A version of Transitus from before scoped defaults does not know `[[script.scope]]`, so it ignores the whole file while one is in it: every script runs with its own settings, without your defaults, secret bindings and triggers, until you remove the scopes. It does not write over the file, so going back to a newer version brings everything back
 - A file with any mistake (a TOML error, an unknown key, a bad `id` or secret name, a script listed twice, too many scripts or too large) is ignored as a whole and every script runs with its own settings. The **Properties** window and `transitus-cli` say why, and **Save** fails rather than write over the file, so fix it by hand

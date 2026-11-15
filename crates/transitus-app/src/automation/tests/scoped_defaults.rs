@@ -58,6 +58,7 @@ impl Rig {
                     name: "folder".into(),
                     default: literal(value),
                     secret: None,
+                    vault: None,
                 });
             }
         });

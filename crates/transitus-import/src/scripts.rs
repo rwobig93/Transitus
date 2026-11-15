@@ -16,14 +16,22 @@
 //! profile, as a trigger's sessions do: an import keeps the ids of the sessions and profiles it
 //! adds. A scope of the file replaces the defaults of the same scope here; scopes here that the
 //! file does not hold stay.
+//!
+//! A default read from a vault entry field travels as the entry's label and the field's name
+//! ([`PortableVaultField`]), never the entry's id or any value; an export made while the vault
+//! is locked, or of an entry without a label, leaves it out. An import finds the entry here by
+//! its label ([`VaultLabels`]); when no entry or several have it, the parameter is imported
+//! without it and listed in [`ScriptChange::vault_unmatched`].
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use transitus_core::model::{
-    AskSetting, DefaultValue, ParamOverride, ScopeTarget, ScriptEntry, ScriptIdentity,
-    ScriptResultWindow, ScriptScope, ScriptSettings, ScriptSettingsError, ScriptTriggers,
+    AskSetting, CredentialRef, DefaultValue, ParamOverride, ScopeTarget, ScriptEntry,
+    ScriptIdentity, ScriptResultWindow, ScriptScope, ScriptSettings, ScriptSettingsError,
+    ScriptTriggers, VaultField, VaultRef,
 };
+use transitus_vault::Vault;
 
 use crate::error::{ImportError, Result};
 
@@ -83,39 +91,128 @@ impl ScriptConfigAccess for ScriptConfigFolder<'_> {
     }
 }
 
-/// One parameter default. A parameter that only has a secret binding is not carried.
+/// The vault entries by label, which name the entries vault-bound defaults read in an export
+/// (never an id or a value). Read from an unlocked vault; without one no binding is exported
+/// and none is matched on import.
+#[derive(Clone, Debug, Default)]
+pub struct VaultLabels {
+    labels: Vec<(CredentialRef, String)>,
+}
+
+impl VaultLabels {
+    /// The labels of `vault` while it is unlocked; none otherwise.
+    pub fn of(vault: Option<&Vault>) -> Self {
+        let labels = vault
+            .filter(|vault| vault.is_unlocked())
+            .and_then(|vault| vault.list_labels().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(id, label)| Some((id, label?)))
+            .collect();
+        Self { labels }
+    }
+
+    /// The labels given, for tests and callers that list them themselves.
+    pub fn from_labels(labels: Vec<(CredentialRef, String)>) -> Self {
+        Self { labels }
+    }
+
+    fn label(&self, entry: CredentialRef) -> Option<&str> {
+        self.labels
+            .iter()
+            .find(|(id, _)| *id == entry)
+            .map(|(_, label)| label.as_str())
+    }
+
+    /// The one entry labelled `label`; none when no entry or several have it.
+    fn find(&self, label: &str) -> Option<CredentialRef> {
+        let mut found = self.labels.iter().filter(|(_, held)| held == label);
+        match (found.next(), found.next()) {
+            (Some((id, _)), None) => Some(*id),
+            _ => None,
+        }
+    }
+}
+
+/// A default read from a vault entry field, as an export carries it: the entry by its label.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableVaultField {
+    pub entry: String,
+    pub field: VaultField,
+}
+
+/// One parameter default: a value, or a vault entry field to read it from. A parameter that
+/// only has a secret binding is not carried, nor a vault binding whose entry has no label.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortableParameter {
     pub name: String,
-    pub default: DefaultValue,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<DefaultValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<PortableVaultField>,
 }
 
 impl PortableParameter {
-    /// The parameters of `params` that have a default, without their secret bindings.
-    fn all_of(params: &[ParamOverride]) -> Vec<Self> {
+    /// The parameters of `params` that have a default or a vault field `labels` names, without
+    /// their secret bindings.
+    fn all_of(params: &[ParamOverride], labels: &VaultLabels) -> Vec<Self> {
         params
             .iter()
             .filter_map(|param| {
-                Some(Self {
+                let vault = param.vault.as_ref().and_then(|vault| {
+                    Some(PortableVaultField {
+                        entry: labels.label(vault.entry)?.to_owned(),
+                        field: vault.field.clone(),
+                    })
+                });
+                (param.default.is_some() || vault.is_some()).then(|| Self {
                     name: param.name.clone(),
-                    default: param.default.clone()?,
+                    default: param.default.clone(),
+                    vault,
                 })
             })
             .collect()
     }
 
-    fn as_override(&self) -> ParamOverride {
+    /// The choices as the settings file holds them; a vault field whose entry `labels` does not
+    /// find here is left out.
+    fn as_override(&self, labels: &VaultLabels) -> ParamOverride {
         ParamOverride {
             name: self.name.clone(),
-            default: Some(self.default.clone()),
+            default: self.default.clone(),
             secret: None,
+            vault: self.vault.as_ref().and_then(|vault| {
+                Some(VaultRef {
+                    entry: labels.find(&vault.entry)?,
+                    field: vault.field.clone(),
+                })
+            }),
         }
+    }
+
+    /// Whether the parameter reads a vault entry `labels` does not find here.
+    fn unmatched(&self, labels: &VaultLabels) -> bool {
+        self.vault
+            .as_ref()
+            .is_some_and(|vault| labels.find(&vault.entry).is_none())
+    }
+
+    /// Why the file's parameter cannot be taken: it needs exactly one of a default and a vault
+    /// field.
+    fn problem(&self) -> Option<String> {
+        (self.default.is_some() == self.vault.is_some()).then(|| {
+            format!(
+                "`{}` needs either a default or a vault field, not both or neither",
+                self.name
+            )
+        })
     }
 }
 
 /// The defaults for the runs on one session or protocol profile, by its id. Like the script's
-/// own, a scoped parameter carries only its default.
+/// own, a scoped parameter carries only its default or vault field.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortableScope {
@@ -124,23 +221,25 @@ pub struct PortableScope {
 }
 
 impl PortableScope {
-    fn of(scope: &ScriptScope) -> Option<Self> {
-        let parameters = PortableParameter::all_of(&scope.parameters);
+    fn of(scope: &ScriptScope, labels: &VaultLabels) -> Option<Self> {
+        let parameters = PortableParameter::all_of(&scope.parameters, labels);
         (!parameters.is_empty()).then_some(Self {
             target: scope.target,
             parameters,
         })
     }
 
-    fn as_scope(&self) -> ScriptScope {
-        ScriptScope {
+    fn as_scope(&self, labels: &VaultLabels) -> ScriptScope {
+        let mut scope = ScriptScope {
             target: self.target,
             parameters: self
                 .parameters
                 .iter()
-                .map(PortableParameter::as_override)
+                .map(|param| param.as_override(labels))
                 .collect(),
-        }
+        };
+        scope.parameters.retain(|param| !param.is_empty());
+        scope
     }
 }
 
@@ -164,14 +263,18 @@ pub struct PortableScript {
 }
 
 impl PortableScript {
-    fn of(id: &ScriptIdentity, entry: &ScriptEntry) -> Option<Self> {
+    fn of(id: &ScriptIdentity, entry: &ScriptEntry, labels: &VaultLabels) -> Option<Self> {
         let script = Self {
             id: id.clone(),
             ask: entry.ask,
             result_window: entry.result_window,
-            parameters: PortableParameter::all_of(&entry.parameters),
+            parameters: PortableParameter::all_of(&entry.parameters, labels),
             triggers: entry.triggers.clone(),
-            scopes: entry.scopes.iter().filter_map(PortableScope::of).collect(),
+            scopes: entry
+                .scopes
+                .iter()
+                .filter_map(|scope| PortableScope::of(scope, labels))
+                .collect(),
         };
         (!script.is_empty()).then_some(script)
     }
@@ -184,48 +287,79 @@ impl PortableScript {
             && self.scopes.is_empty()
     }
 
-    /// The choices as the settings file would hold them with no secret binding. A scope listed
-    /// twice stays twice, so the limits check refuses it.
+    /// The choices as the settings file would hold them with no secret binding and no vault
+    /// field (their entries are matched only on import). A scope listed twice stays twice, so
+    /// the limits check refuses it.
     fn as_entry(&self) -> ScriptEntry {
+        let none = VaultLabels::default();
         let mut entry = ScriptEntry {
             ask: self.ask,
             result_window: self.result_window,
             triggers: self.triggers.clone(),
-            scopes: self.scopes.iter().map(PortableScope::as_scope).collect(),
+            scopes: self
+                .scopes
+                .iter()
+                .map(|scope| scope.as_scope(&none))
+                .collect(),
             ..ScriptEntry::default()
         };
         for param in &self.parameters {
-            entry.parameter_mut(&param.name).default = Some(param.default.clone());
+            entry.parameter_mut(&param.name).default = param.default.clone();
         }
         entry
     }
 
     /// The scopes of the file that add defaults here or replace other ones.
-    fn scopes_added(&self, current: &ScriptEntry) -> usize {
+    fn scopes_added(&self, current: &ScriptEntry, labels: &VaultLabels) -> usize {
         self.scopes
             .iter()
-            .filter(|scope| current.scope(scope.target) != Some(&scope.as_scope()))
+            .filter(|scope| {
+                let incoming = scope.as_scope(labels);
+                current.scope(scope.target) != Some(&incoming) && !incoming.is_empty()
+            })
             .count()
     }
 
+    /// The parameters, of the script or of a scope, whose vault entry `labels` does not find
+    /// here, once each in file order.
+    fn vault_unmatched(&self, labels: &VaultLabels) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        let params = self
+            .parameters
+            .iter()
+            .chain(self.scopes.iter().flat_map(|scope| &scope.parameters));
+        for param in params.filter(|param| param.unmatched(labels)) {
+            if !names.contains(&param.name) {
+                names.push(param.name.clone());
+            }
+        }
+        names
+    }
+
     /// `current` with this script's choices in place of its own: the ask, result window,
-    /// defaults and triggers, and the defaults of each scope the file holds. Secret bindings and
-    /// the scopes the file does not hold stay. Triggers that break the limits are not taken
-    /// (the second value is then `true`) and the current ones stay.
-    fn over(&self, current: &ScriptEntry) -> (ScriptEntry, bool) {
+    /// defaults, vault fields and triggers, and the defaults of each scope the file holds. A
+    /// vault field reads the entry `labels` finds by its label; one it does not find is left
+    /// out. Secret bindings and the scopes the file does not hold stay. Triggers that break the
+    /// limits are not taken (the second value is then `true`) and the current ones stay.
+    fn over(&self, current: &ScriptEntry, labels: &VaultLabels) -> (ScriptEntry, bool) {
         let mut entry = current.clone();
         entry.ask = self.ask;
         entry.result_window = self.result_window;
         for param in &mut entry.parameters {
             param.default = None;
+            param.vault = None;
         }
         for param in &self.parameters {
-            entry.parameter_mut(&param.name).default = Some(param.default.clone());
+            let incoming = param.as_override(labels);
+            let chosen = entry.parameter_mut(&param.name);
+            chosen.default = incoming.default;
+            chosen.vault = incoming.vault;
         }
         entry.parameters.retain(|param| !param.is_empty());
         for scope in &self.scopes {
-            *entry.scope_mut(scope.target) = scope.as_scope();
+            *entry.scope_mut(scope.target) = scope.as_scope(labels);
         }
+        entry.scopes.retain(|scope| !scope.is_empty());
         let dropped = self.triggers.validate().is_err();
         if !dropped {
             entry.triggers = self.triggers.clone();
@@ -254,6 +388,9 @@ pub struct ScriptChange {
     pub triggers_dropped: bool,
     /// How many sessions and protocol profiles get scoped defaults they do not have here.
     pub scopes_added: usize,
+    /// The parameters whose vault entry no entry here has the label of (or several do): they
+    /// are imported without it and use their next default.
+    pub vault_unmatched: Vec<String>,
 }
 
 /// The script choices an export carries.
@@ -264,12 +401,16 @@ pub struct PortableScripts {
 }
 
 impl PortableScripts {
-    /// The choices worth exporting, in identity order; `None` when there are none.
-    pub fn of(entries: &BTreeMap<ScriptIdentity, ScriptEntry>) -> Option<Self> {
+    /// The choices worth exporting, in identity order; `None` when there are none. A vault
+    /// field is carried by the label `labels` gives its entry, and left out without one.
+    pub fn of(
+        entries: &BTreeMap<ScriptIdentity, ScriptEntry>,
+        labels: &VaultLabels,
+    ) -> Option<Self> {
         let scripts: Vec<PortableScript> = entries
             .iter()
             .filter(|(id, _)| !id.is_file())
-            .filter_map(|(id, entry)| PortableScript::of(id, entry))
+            .filter_map(|(id, entry)| PortableScript::of(id, entry, labels))
             .collect();
         (!scripts.is_empty()).then_some(Self { scripts })
     }
@@ -279,8 +420,9 @@ impl PortableScripts {
         self.scripts.iter().map(|script| script.id.as_str())
     }
 
-    /// Checks what a file can hold wrong: too many scripts, a script twice and choices over
-    /// the limits of the settings file.
+    /// Checks what a file can hold wrong: too many scripts, a script twice, a parameter with
+    /// both or neither of a default and a vault field, and choices over the limits of the
+    /// settings file.
     pub(crate) fn validate(&self) -> Result<()> {
         if self.scripts.len() > ScriptSettings::MAX_SCRIPTS {
             return Err(ImportError::Invalid(format!(
@@ -298,15 +440,28 @@ impl PortableScripts {
                     script.id
                 )));
             }
-            script.as_entry().check().map_err(|problem| {
+            let invalid = |problem: String| {
                 ImportError::Invalid(format!("script settings for `{}`: {problem}", script.id))
-            })?;
+            };
+            let params = script
+                .parameters
+                .iter()
+                .chain(script.scopes.iter().flat_map(|scope| &scope.parameters));
+            if let Some(problem) = params.filter_map(PortableParameter::problem).next() {
+                return Err(invalid(problem));
+            }
+            script.as_entry().check().map_err(invalid)?;
         }
         Ok(())
     }
 
-    /// Each script of the file against the choices stored here.
-    pub(crate) fn changes(&self, access: &dyn ScriptConfigAccess) -> Result<Vec<ScriptChange>> {
+    /// Each script of the file against the choices stored here, vault fields matched by
+    /// `labels`.
+    pub(crate) fn changes(
+        &self,
+        access: &dyn ScriptConfigAccess,
+        labels: &VaultLabels,
+    ) -> Result<Vec<ScriptChange>> {
         let stored = access.current()?;
         Ok(self
             .scripts
@@ -318,10 +473,11 @@ impl PortableScripts {
                         state: ScriptState::Missing,
                         triggers_dropped: false,
                         scopes_added: 0,
+                        vault_unmatched: Vec::new(),
                     };
                 }
                 let current = stored.get(&script.id).cloned().unwrap_or_default();
-                let (merged, triggers_dropped) = script.over(&current);
+                let (merged, triggers_dropped) = script.over(&current, labels);
                 ScriptChange {
                     id: script.id.clone(),
                     state: if merged == current {
@@ -330,7 +486,8 @@ impl PortableScripts {
                         ScriptState::Changed
                     },
                     triggers_dropped,
-                    scopes_added: script.scopes_added(&current),
+                    scopes_added: script.scopes_added(&current, labels),
+                    vault_unmatched: script.vault_unmatched(labels),
                 }
             })
             .collect())
@@ -341,9 +498,10 @@ impl PortableScripts {
     pub(crate) fn apply(
         &self,
         access: &dyn ScriptConfigAccess,
+        labels: &VaultLabels,
         written: &mut Vec<(ScriptIdentity, ScriptEntry)>,
     ) -> Result<Vec<ScriptChange>> {
-        let changes = self.changes(access)?;
+        let changes = self.changes(access, labels)?;
         for (script, change) in self.scripts.iter().zip(&changes) {
             if change.state != ScriptState::Changed {
                 continue;
@@ -351,7 +509,7 @@ impl PortableScripts {
             let mut previous = None;
             access.update(&script.id, &mut |entry| {
                 previous = Some(entry.clone());
-                *entry = script.over(entry).0;
+                *entry = script.over(entry, labels).0;
             })?;
             if let Some(previous) = previous {
                 written.push((script.id.clone(), previous));

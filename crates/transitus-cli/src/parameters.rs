@@ -4,9 +4,13 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use transitus_core::model::{RunScope, ScriptEntry};
+use transitus_core::model::{CredentialRef, RunScope, ScriptEntry};
 use transitus_script::api::{FormAnswer, FormField, FormValue};
-use transitus_script::host::{BoundSecrets, Parameters, Resolved, Script, StaleOverride};
+use transitus_script::host::{
+    BoundSecrets, Parameters, Resolved, Script, StaleOverride, StalePart, VaultFields, VaultReader,
+    VaultRequest, VaultValues,
+};
+use transitus_vault::{CustomField, EntrySummary, VaultEntry};
 
 use crate::exit::{Exit, Failure};
 
@@ -47,10 +51,43 @@ impl RunParameters {
         })
     }
 
-    /// The names of the user's defaults that were ignored because the script no longer
-    /// accepts them.
-    pub fn stale(&self) -> impl Iterator<Item = &str> {
-        self.stale.iter().map(|stale| stale.name.as_str())
+    /// The vault fields the parameters without a `--arg` value read their default from; read
+    /// them and hand them to [`RunParameters::with_vault`] before the values are used.
+    pub fn vault_requests(&self) -> Vec<VaultRequest> {
+        self.declared.vault_requests(&self.provided)
+    }
+
+    /// The same parameters with the vault fields in `values` as defaults; a field that cannot
+    /// be used is reported by [`RunParameters::stale`] and the next default applies.
+    pub fn with_vault(self, values: &dyn VaultReader) -> Result<Self, Failure> {
+        let applied = self.declared.with_vault(values);
+        let resolved = applied
+            .parameters
+            .resolve(&self.provided, None)
+            .map_err(|err| Failure::usage(err.to_string()))?;
+        let mut stale = self.stale;
+        stale.extend(applied.stale);
+        Ok(Self {
+            declared: applied.parameters,
+            provided: self.provided,
+            resolved,
+            stale,
+        })
+    }
+
+    /// A note for each saved choice the run does not use: a default the script no longer
+    /// accepts, or a vault field that cannot be read or does not fit.
+    pub fn stale_notes(&self) -> impl Iterator<Item = String> + '_ {
+        self.stale.iter().map(|stale| match stale.part {
+            StalePart::Vault => format!(
+                "the vault field saved for parameter `{}` is not used: {}",
+                stale.name, stale.reason
+            ),
+            _ => format!(
+                "the saved default of parameter `{}` no longer fits the script and is ignored",
+                stale.name
+            ),
+        })
     }
 
     /// The fields of the form `--ask` shows: every declared parameter the command line did not
@@ -117,6 +154,81 @@ impl RunParameters {
     /// be typed in a Transitus window.
     fn missing(&self, name: &str) -> Failure {
         Failure::usage(self.declared.missing(name).to_string())
+    }
+}
+
+/// Reads the vault fields of [`VaultRequest`]s from an unlocked vault, the same way for the
+/// window and the command line. The listing ([`Vault::list_summaries`]) gives a local entry's
+/// fields and a link's local ones without opening any secret; only a link field the listing
+/// leaves empty (username, host or a custom field kept in the source) needs the link read
+/// through its source, whose result the caller hands to [`VaultFieldRead::fetched`].
+pub struct VaultFieldRead {
+    requests: Vec<VaultRequest>,
+}
+
+impl VaultFieldRead {
+    pub fn new(requests: Vec<VaultRequest>) -> Self {
+        Self { requests }
+    }
+
+    /// The fields of every requested entry `summaries` answers, and the links whose source
+    /// has to be read. An entry the listing does not hold no longer exists.
+    pub fn listed(&self, summaries: &[EntrySummary]) -> (VaultValues, Vec<CredentialRef>) {
+        let mut values = VaultValues::default();
+        let mut links = Vec::new();
+        for entry in VaultRequest::entries(&self.requests) {
+            let Some(summary) = summaries.iter().find(|summary| summary.id == entry) else {
+                values.insert(entry, Err("the vault entry no longer exists".to_owned()));
+                continue;
+            };
+            let local = VaultFields {
+                username: summary.username.clone(),
+                host: summary.host.clone(),
+                label: summary.label.clone(),
+                tags: summary.tags.clone(),
+                custom: Self::custom(&summary.fields),
+            };
+            let complete = self
+                .requests
+                .iter()
+                .filter(|request| request.vault.entry == entry)
+                .all(|request| local.has(&request.vault.field));
+            if summary.source.is_some() && !complete {
+                links.push(entry);
+            } else {
+                values.insert(entry, Ok(local));
+            }
+        }
+        (values, links)
+    }
+
+    /// Adds what reading the link `entry` through its source came to: the entry with its local
+    /// fields over the source's, or why it could not be read.
+    pub fn fetched(
+        values: &mut VaultValues,
+        entry: CredentialRef,
+        read: Result<&VaultEntry, String>,
+    ) {
+        values.insert(
+            entry,
+            read.map(|read| VaultFields {
+                username: read
+                    .username
+                    .as_ref()
+                    .map(|username| username.expose_secret().clone()),
+                host: read.host.clone(),
+                label: read.label.clone(),
+                tags: read.tags.clone(),
+                custom: Self::custom(&read.fields),
+            }),
+        );
+    }
+
+    fn custom(fields: &[CustomField]) -> Vec<(String, String)> {
+        fields
+            .iter()
+            .map(|field| (field.name.clone(), field.value.clone()))
+            .collect()
     }
 }
 
@@ -317,6 +429,7 @@ mod tests {
             name: "retries".to_owned(),
             default: Some(DefaultValue::Integer(9)),
             secret: None,
+            vault: None,
         }];
         let retries = |scope: RunScope| {
             RunParameters::read(
@@ -353,5 +466,117 @@ mod tests {
 
         assert_eq!(failure.exit, Exit::Interrupted);
         assert!(failure.message.contains("form was cancelled"));
+    }
+
+    mod vault_bound {
+        use transitus_core::logging::Secret;
+        use transitus_core::model::{VaultField, VaultRef};
+        use transitus_vault::{EntryKind, SourceId};
+
+        use super::*;
+
+        fn summary(id: CredentialRef, link: bool) -> EntrySummary {
+            EntrySummary {
+                id,
+                label: Some("web".into()),
+                username: None,
+                tags: vec!["prod".into(), "eu".into()],
+                host: Some("web.example".into()),
+                fields: vec![CustomField::new("Folder", "/srv/web")],
+                source: link.then(|| SourceId(uuid::Uuid::new_v4())),
+            }
+        }
+
+        fn request(parameter: &str, entry: CredentialRef, field: VaultField) -> VaultRequest {
+            VaultRequest {
+                parameter: parameter.into(),
+                vault: VaultRef { entry, field },
+            }
+        }
+
+        #[test]
+        fn a_link_is_read_from_its_source_only_for_a_field_it_does_not_hold_locally() {
+            let (local, link, linked_host, gone) = (
+                CredentialRef::random(),
+                CredentialRef::random(),
+                CredentialRef::random(),
+                CredentialRef::random(),
+            );
+            let read = VaultFieldRead::new(vec![
+                request("folder", local, VaultField::Username),
+                request("folder", link, VaultField::Username),
+                request("folder", linked_host, VaultField::Host),
+                request("folder", gone, VaultField::Label),
+            ]);
+
+            let (mut values, links) = read.listed(&[
+                summary(local, false),
+                summary(link, true),
+                summary(linked_host, true),
+            ]);
+            let mut fetched = VaultEntry::new(EntryKind::Password(Secret::new("pw".into())));
+            fetched.username = Some(Secret::new("admin".into()));
+            VaultFieldRead::fetched(&mut values, link, Ok(&fetched));
+
+            assert_eq!(links, [link], "the host of the other link is local");
+            assert_eq!(
+                values.fields(link).expect("read").username.as_deref(),
+                Some("admin")
+            );
+            assert_eq!(values.fields(local).expect("listed").username, None);
+            assert_eq!(
+                values
+                    .fields(linked_host)
+                    .expect("listed")
+                    .value(&VaultField::Tags)
+                    .as_deref(),
+                Some("prod, eu")
+            );
+            assert!(
+                values
+                    .fields(gone)
+                    .expect_err("gone")
+                    .contains("no longer exists")
+            );
+        }
+
+        #[test]
+        fn a_vault_field_becomes_the_default_and_a_missing_one_falls_through() {
+            let entry_id = CredentialRef::random();
+            let mut entry = ScriptEntry::default();
+            entry.parameter_mut("folder").vault = Some(VaultRef {
+                entry: entry_id,
+                field: VaultField::Custom("Folder".into()),
+            });
+            let read = || {
+                RunParameters::read(
+                    &script(BLOCK),
+                    "--",
+                    BTreeMap::new(),
+                    &entry,
+                    &RunScope::default(),
+                )
+                .expect("read")
+            };
+            let parameters = read();
+            let requests = parameters.vault_requests();
+            let (values, _) = VaultFieldRead::new(requests).listed(&[summary(entry_id, false)]);
+
+            let args = parameters
+                .with_vault(&values)
+                .expect("vault")
+                .args()
+                .expect("args");
+            let missing = read().with_vault(&VaultValues::default()).expect("vault");
+
+            assert_eq!(args["folder"], "/srv/web");
+            let notes: Vec<String> = missing.stale_notes().collect();
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert!(notes[0].contains("`folder`"), "{}", notes[0]);
+            assert!(
+                missing.require_values().is_err(),
+                "the required parameter has no value without the vault"
+            );
+        }
     }
 }

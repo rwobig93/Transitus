@@ -46,6 +46,7 @@ mod limits;
 mod log;
 mod params;
 mod registry;
+mod resolved;
 mod run;
 mod secrets;
 mod system;
@@ -69,6 +70,7 @@ pub use params::{
     StalePart,
 };
 pub use registry::{Dispatch, EngineRegistry, ExternalRun, ExternalRunner};
+pub use resolved::{VaultFields, VaultReader, VaultRequest, VaultValues};
 pub use run::{RunOrigin, RunRequest, ScriptHost};
 pub use secrets::RunSecrets;
 pub(crate) use secrets::{HandleParam, HandleSlots};

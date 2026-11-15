@@ -24,8 +24,18 @@
 //! default = "/srv/web"
 //! ```
 //!
+//! A parameter that is not a secret may read its default from a vault entry field when a run
+//! starts, written in place of `default`:
+//!
+//! ```toml
+//! [[script.parameter]]
+//! name = "server"
+//! vault = { entry = "6f1c0e2a-1b2c-4d5e-8f90-123456789abc", field = "host" }
+//! ```
+//!
 //! The types are neutral (no script host types), so the script host converts them. A secret's
-//! value is never stored here: a parameter holds only the [`ScriptSecretName`] bound to it.
+//! value is never stored here: a parameter holds only the [`ScriptSecretName`] bound to it, and
+//! a vault field only the entry's id and the field's name ([`VaultField`] has no secret field).
 //!
 //! Anything wrong with the file (TOML errors, an unknown key, a bad identity or secret name, a
 //! script listed twice, a limit exceeded) makes the whole file ignored; [`ScriptSettings::update`]
@@ -43,7 +53,7 @@ use serde::{Deserialize, Serialize};
 
 use super::script_secret::{ScriptIdentity, ScriptSecretName};
 use super::script_triggers::ScriptTriggers;
-use super::{ProtocolProfileId, SessionId};
+use super::{CredentialRef, ProtocolProfileId, SessionId};
 use crate::storage::{AtomicWriteError, AtomicWriter, FileLock, LockError, ensure_private_dir};
 
 /// When a run asks for parameter values; the script's own `ask` key, overridden.
@@ -89,7 +99,65 @@ impl DefaultValue {
     }
 }
 
-/// The user's choices for one parameter.
+/// A non-secret field of a vault entry a parameter default can be read from. There is no
+/// variant for the password or any other secret: those values would reach the `args` map, logs
+/// and the run history as text. Written as `"username"`, `"host"`, `"label"`, `"tags"` or
+/// `{ custom = "<field name>" }`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VaultField {
+    Username,
+    Host,
+    Label,
+    /// The entry's tags in their stored order, joined with `, `.
+    Tags,
+    /// A custom field of the entry, by its name.
+    Custom(String),
+}
+
+impl VaultField {
+    /// The longest custom field name, as the vault allows it.
+    pub const MAX_CUSTOM_CHARS: usize = 128;
+
+    /// Why the field cannot be saved, if it cannot.
+    fn problem(&self) -> Option<&'static str> {
+        match self {
+            Self::Custom(name) if name.trim().is_empty() => Some("names no custom field"),
+            Self::Custom(name) if name.chars().count() > Self::MAX_CUSTOM_CHARS => {
+                Some("names a custom field longer than 128 characters")
+            }
+            Self::Custom(name) if name.chars().any(char::is_control) => {
+                Some("names a custom field with a control character")
+            }
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for VaultField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Username => f.write_str("username"),
+            Self::Host => f.write_str("host"),
+            Self::Label => f.write_str("label"),
+            Self::Tags => f.write_str("tags"),
+            Self::Custom(name) => write!(f, "custom field `{name}`"),
+        }
+    }
+}
+
+/// A parameter default read from a field of a vault entry when a run starts. Only the entry's
+/// id is stored, never a value.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultRef {
+    pub entry: CredentialRef,
+    pub field: VaultField,
+}
+
+/// The user's choices for one parameter: a default, a vault field read as the default when a
+/// run starts, or the script secret bound to a secret parameter. A vault field is never set
+/// together with a default or a secret binding.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ParamOverride {
@@ -100,11 +168,14 @@ pub struct ParamOverride {
     /// The script secret bound to a secret parameter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<ScriptSecretName>,
+    /// The vault entry field read as the default when a run starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<VaultRef>,
 }
 
 impl ParamOverride {
     pub fn is_empty(&self) -> bool {
-        self.default.is_none() && self.secret.is_none()
+        self.default.is_none() && self.secret.is_none() && self.vault.is_none()
     }
 }
 
@@ -309,6 +380,14 @@ impl ScriptEntry {
         self.parameters.iter().find(|param| param.name == name)
     }
 
+    /// Whether any parameter, of the script or of a scope, reads a vault field.
+    pub fn binds_vault(&self) -> bool {
+        self.parameters
+            .iter()
+            .chain(self.scopes.iter().flat_map(|scope| &scope.parameters))
+            .any(|param| param.vault.is_some())
+    }
+
     /// The choices for `name`, added empty when there are none yet.
     pub fn parameter_mut(&mut self, name: &str) -> &mut ParamOverride {
         let index = match self.parameters.iter().position(|param| param.name == name) {
@@ -392,6 +471,18 @@ impl ScriptEntry {
             };
             if let Some(problem) = problem {
                 return Err(format!("the default of `{}` {problem}", param.name));
+            }
+            if let Some(vault) = &param.vault {
+                if param.default.is_some() || param.secret.is_some() {
+                    return Err(format!(
+                        "`{}` takes a vault field together with a default or a secret binding; \
+                         it takes one of them",
+                        param.name
+                    ));
+                }
+                if let Some(problem) = vault.field.problem() {
+                    return Err(format!("the vault field of `{}` {problem}", param.name));
+                }
             }
         }
         Ok(())
@@ -773,6 +864,7 @@ mod tests {
             name: name.into(),
             default: Some(value),
             secret: None,
+            vault: None,
         }
     }
 
@@ -786,6 +878,7 @@ mod tests {
                     name: "token".into(),
                     default: None,
                     secret: Some(secret("netbox-token")),
+                    vault: None,
                 },
                 with_default("count", DefaultValue::Integer(3)),
                 with_default("ratio", DefaultValue::Float(0.5)),
@@ -827,6 +920,7 @@ mod tests {
                     name: "token".into(),
                     default: None,
                     secret: Some(secret("netbox-token")),
+                    vault: None,
                 },
             ],
             ..ScriptEntry::default()
@@ -1456,6 +1550,7 @@ mod tests {
                     name: "token".into(),
                     default: None,
                     secret: Some(secret("netbox-token")),
+                    vault: None,
                 });
         });
         assert!(matches!(refused, Err(ScriptSettingsError::Invalid { .. })));
@@ -1564,5 +1659,126 @@ mod tests {
         assert_eq!(entry.scopes.len(), 1);
         assert!(entry.scope(kept).is_some());
         assert_eq!(entry.parameters, scoped_entry().parameters);
+    }
+
+    const ENTRY: &str = "0d9c1d6e-4c2a-4b7e-9a61-3f2b8d7c5e10";
+
+    fn vault_file(parameter: &str) -> String {
+        format!(
+            "version = 1\n[[script]]\nid = \"a.lua\"\n[[script.parameter]]\nname = \"server\"\n{parameter}"
+        )
+    }
+
+    #[test]
+    fn vault_bound_defaults_round_trip_in_the_file() {
+        let lab = Lab::new();
+        let entry = CredentialRef(uuid::Uuid::parse_str(ENTRY).expect("uuid"));
+        let bind = |field: VaultField| {
+            move |chosen: &mut ScriptEntry| {
+                chosen.parameter_mut("server").vault = Some(VaultRef { entry, field });
+            }
+        };
+        let script = id("a.lua");
+
+        lab.settings()
+            .update(&script, bind(VaultField::Host))
+            .expect("save");
+        let text = lab.text();
+        lab.settings()
+            .update(&id("b.lua"), bind(VaultField::Custom("Site".into())))
+            .expect("save");
+
+        assert!(
+            text.contains(&format!(
+                "[script.parameter.vault]\nentry = \"{ENTRY}\"\nfield = \"host\"\n"
+            )),
+            "{text}"
+        );
+        assert!(lab.text().contains("custom = \"Site\""), "{}", lab.text());
+        let loaded = lab.settings().load();
+        assert_eq!(
+            loaded
+                .for_script(&script)
+                .parameter("server")
+                .and_then(|p| p.vault.clone()),
+            Some(VaultRef {
+                entry,
+                field: VaultField::Host
+            })
+        );
+        assert!(loaded.for_script(&script).binds_vault());
+        assert!(!loaded.for_script(&id("c.lua")).binds_vault());
+    }
+
+    #[test]
+    fn a_password_or_secret_field_cannot_be_loaded() {
+        let lab = Lab::new();
+        for field in ["\"password\"", "\"secret\"", "{ password = \"x\" }"] {
+            lab.write(&vault_file(&format!(
+                "vault = {{ entry = \"{ENTRY}\", field = {field} }}\n"
+            )));
+
+            let loaded = lab.settings().load();
+
+            let problem = loaded.problem().expect("ignored");
+            assert!(problem.contains("unknown variant"), "{field}: {problem}");
+        }
+    }
+
+    #[test]
+    fn a_vault_field_with_a_default_or_a_binding_is_refused_on_load_and_in_update() {
+        let lab = Lab::new();
+        let vault = format!("vault = {{ entry = \"{ENTRY}\", field = \"username\" }}\n");
+        for (other, text) in [
+            ("default", format!("default = \"x\"\n{vault}")),
+            ("secret", format!("secret = \"netbox-token\"\n{vault}")),
+            (
+                "empty custom",
+                format!("vault = {{ entry = \"{ENTRY}\", field = {{ custom = \" \" }} }}\n"),
+            ),
+        ] {
+            lab.write(&vault_file(&text));
+            let problem = lab.settings().load().problem().map(str::to_owned);
+            assert!(
+                problem.as_deref().is_some_and(
+                    |problem| problem.contains("`server`") || problem.contains("server")
+                ),
+                "{other}: {problem:?}"
+            );
+        }
+        fs::remove_file(lab.settings().file()).expect("remove");
+
+        let entry = CredentialRef(uuid::Uuid::parse_str(ENTRY).expect("uuid"));
+        let refused = lab.settings().update(&id("a.lua"), |chosen| {
+            let scope = chosen.scope_mut(ScopeTarget::Session(session(SESSION)));
+            scope.parameters.push(ParamOverride {
+                name: "server".into(),
+                default: Some(DefaultValue::Text("x".into())),
+                secret: None,
+                vault: Some(VaultRef {
+                    entry,
+                    field: VaultField::Tags,
+                }),
+            });
+        });
+
+        assert!(matches!(refused, Err(ScriptSettingsError::Invalid { .. })));
+        assert!(!lab.settings().file().exists(), "nothing written");
+    }
+
+    #[test]
+    fn a_file_without_vault_fields_is_written_back_unchanged() {
+        let lab = Lab::new();
+        let text = vault_file("default = \"/srv\"\n");
+        lab.write(&text);
+        let script = id("a.lua");
+        let entry = lab.settings().load().for_script(&script);
+
+        lab.settings()
+            .update(&script, |chosen| *chosen = entry.clone())
+            .expect("save");
+
+        assert!(!lab.text().contains("vault"), "{}", lab.text());
+        assert_eq!(lab.settings().load().for_script(&script), entry);
     }
 }

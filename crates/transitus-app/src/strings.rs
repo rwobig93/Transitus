@@ -478,6 +478,17 @@ pub fn import_script_change(change: &transitus_import::ScriptChange) -> String {
         1 => "; defaults for 1 more session or protocol profile".to_owned(),
         added => format!("; defaults for {added} more sessions or protocol profiles"),
     };
+    let scoped = match change.vault_unmatched.as_slice() {
+        [] => scoped,
+        names => format!(
+            "{scoped}; the vault entry is not found here for {}, which use their next default",
+            names
+                .iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
     match change.state {
         ScriptState::Changed if change.triggers_dropped => {
             format!(
@@ -5901,6 +5912,12 @@ pub fn scripts_parameter_missing(name: &str) -> String {
     format!("it needs a value for `{name}`; Run... asks for it")
 }
 
+/// Why a run whose parameter `name` reads its default from a vault field did not start: the
+/// vault could not be read, `reason` says why (locked and not unlocked, for one).
+pub fn scripts_parameter_vault_unread(name: &str, reason: &str) -> String {
+    format!("`{name}` takes its default from a vault field, but {reason}")
+}
+
 /// The note on a form field whose secret parameter is bound to a script secret; the value is
 /// never read for it.
 pub fn scripts_parameter_bound(secret: &str) -> String {
@@ -6105,6 +6122,32 @@ pub const SCRIPT_PROPS_SECRETS_FORBIDDEN: &str =
     "Your administrator does not allow scripts to use script secrets";
 pub const SCRIPT_PROPS_SECRET_HELP: &str = "Only the secret's name is saved here. A run reads the secret from the vault, so it must list this script under Credentials. When a run asks for every value, its form shows the binding, and a value typed there is used for that run only";
 pub const SCRIPT_PROPS_ALLOW: &str = "Allow";
+
+// Script properties window: a parameter default read from a vault entry field
+
+pub const SCRIPT_PROPS_SOURCE: &str = "Default from";
+pub const SCRIPT_PROPS_SOURCE_LITERAL: &str = "A value typed here";
+pub const SCRIPT_PROPS_SOURCE_VAULT: &str = "A vault entry field";
+pub const SCRIPT_PROPS_VAULT_ENTRY: &str = "Vault entry";
+pub const SCRIPT_PROPS_VAULT_FIELD: &str = "Field";
+pub const SCRIPT_PROPS_VAULT_FIELD_USERNAME: &str = "Username";
+pub const SCRIPT_PROPS_VAULT_FIELD_HOST: &str = "Host";
+pub const SCRIPT_PROPS_VAULT_FIELD_LABEL: &str = "Label";
+pub const SCRIPT_PROPS_VAULT_FIELD_TAGS: &str = "Tags";
+pub const SCRIPT_PROPS_VAULT_INCOMPLETE: &str = "Choose a vault entry and a field";
+pub const SCRIPT_PROPS_VAULT_NO_VAULT: &str =
+    "There is no vault yet, so there are no entries to choose from";
+pub const SCRIPT_PROPS_VAULT_HELP: &str = "Only the entry and the field's name are saved here. A run reads the field when it starts, asking to unlock the vault if it is locked; an entry or field that is gone or empty is skipped and the next default applies. Passwords are never offered";
+
+/// A custom field of a vault entry in the field list.
+pub fn script_props_vault_custom_field(name: &str) -> String {
+    format!("Custom: {name}")
+}
+
+/// The vault entries could not be listed.
+pub fn script_props_vault_entries_failed(error: &str) -> String {
+    format!("The vault entries could not be read: {error}")
+}
 
 // Script properties window: defaults for one session or protocol profile
 
@@ -8690,6 +8733,7 @@ mod tests {
             state: ScriptState::Changed,
             triggers_dropped: false,
             scopes_added,
+            vault_unmatched: Vec::new(),
         };
 
         assert_eq!(
@@ -8703,6 +8747,15 @@ mod tests {
         assert_eq!(
             import_script_change(&change(3)),
             "backup.lua: choices change; defaults for 3 more sessions or protocol profiles"
+        );
+        let unmatched = ScriptChange {
+            vault_unmatched: vec!["server".to_owned(), "user".to_owned()],
+            ..change(0)
+        };
+        assert_eq!(
+            import_script_change(&unmatched),
+            "backup.lua: choices change; the vault entry is not found here for `server`, \
+             `user`, which use their next default"
         );
     }
 

@@ -82,6 +82,7 @@ fn with_default(name: &str, value: DefaultValue) -> ParamOverride {
         name: name.to_owned(),
         default: Some(value),
         secret: None,
+        vault: None,
     }
 }
 
@@ -90,6 +91,7 @@ fn with_secret(name: &str, bound: &str) -> ParamOverride {
         name: name.to_owned(),
         default: None,
         secret: Some(secret(bound)),
+        vault: None,
     }
 }
 
@@ -672,4 +674,43 @@ fn escape_and_close_end_the_window() {
     let mut window = window_over(two_scripts(), &store);
     assert!(window.update(Message::Cancel).closed);
     assert!(window.update(Message::Close).closed);
+}
+
+#[test]
+fn a_default_set_or_cleared_replaces_a_vault_field_and_leave_keeps_it() {
+    use transitus_core::model::{CredentialRef, VaultField, VaultRef};
+
+    let script = identity("a.lua");
+    let bound = Some(VaultRef {
+        entry: CredentialRef::random(),
+        field: VaultField::Host,
+    });
+    let applied = |default: Change<DefaultValue>| {
+        let mut entry = ScriptEntry::default();
+        entry.parameter_mut("depth").vault = bound.clone();
+        let changes = ChangeSet {
+            scripts: BTreeMap::from([(
+                script.clone(),
+                vec![ParamChange {
+                    name: "depth".to_owned(),
+                    default,
+                    secret: Change::Set(None),
+                }],
+            )]),
+            ..ChangeSet::default()
+        };
+        changes.apply(&script, &mut entry);
+        entry.parameter("depth").cloned().unwrap_or_default()
+    };
+
+    let set = applied(Change::Set(Some(DefaultValue::Integer(3))));
+    let cleared = applied(Change::Set(None));
+    let left = applied(Change::Leave);
+
+    assert_eq!(
+        (set.default, set.vault),
+        (Some(DefaultValue::Integer(3)), None)
+    );
+    assert_eq!(cleared.vault, None);
+    assert_eq!(left.vault, bound);
 }

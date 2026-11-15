@@ -15,15 +15,16 @@
 //! of the entry and neither overwrites the other.
 
 use transitus_core::model::{
-    AskSetting, DefaultValue, LoadedSettings, ParamOverride, ScopeTarget, ScriptEntry,
-    ScriptIdentity, ScriptResultWindow, ScriptScope, ScriptSecretName, ScriptSettings,
-    ScriptTriggers,
+    AskSetting, CredentialRef, DefaultValue, LoadedSettings, ParamOverride, ScopeTarget,
+    ScriptEntry, ScriptIdentity, ScriptResultWindow, ScriptScope, ScriptSecretName, ScriptSettings,
+    ScriptTriggers, VaultField, VaultRef,
 };
 use transitus_script::api::{FormField, FormFieldType, FormValue};
 use transitus_script::host::{StaleOverride, StalePart};
 
 use super::schedule::{ScheduleDraft, ScheduleEdit};
 use crate::automation::prompt::{Edit, Entry, Standing};
+use crate::strings;
 
 /// The Default value control of a declared parameter that is not a secret.
 pub struct DefaultInput {
@@ -92,6 +93,22 @@ impl DefaultInput {
     }
 }
 
+/// Where a parameter that is not a secret takes its default from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamSource {
+    /// The value typed in the Default value control.
+    Literal,
+    /// A field of a vault entry, read when a run starts.
+    Vault,
+}
+
+/// The vault entry and field picked for a parameter, as far as picked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VaultPick {
+    pub entry: Option<CredentialRef>,
+    pub field: Option<VaultField>,
+}
+
 /// The choices for one parameter, being edited.
 pub struct ParamDraft {
     name: String,
@@ -103,6 +120,11 @@ pub struct ParamDraft {
     default: Option<DefaultInput>,
     /// The script secret name as typed or picked, for a declared secret parameter only.
     secret: Option<String>,
+    /// Where the default comes from; only a declared parameter that is not a secret reads a
+    /// vault field.
+    source: ParamSource,
+    /// The vault field picked, kept while the source is switched back and forth.
+    vault: VaultPick,
 }
 
 impl ParamDraft {
@@ -112,6 +134,8 @@ impl ParamDraft {
             name: field.name.clone(),
             ..ParamOverride::default()
         });
+        let mut source = ParamSource::Literal;
+        let mut vault = VaultPick::default();
         let (default, secret) = if field.field_type == FormFieldType::Secret {
             let typed = kept.secret.take().map(String::from).unwrap_or_default();
             (None, Some(typed))
@@ -120,6 +144,13 @@ impl ParamDraft {
             if taken {
                 kept.default = None;
             }
+            if let Some(saved) = kept.vault.take() {
+                source = ParamSource::Vault;
+                vault = VaultPick {
+                    entry: Some(saved.entry),
+                    field: Some(saved.field),
+                };
+            }
             (Some(input), None)
         };
         Self {
@@ -127,6 +158,8 @@ impl ParamDraft {
             kept,
             default,
             secret,
+            source,
+            vault,
         }
     }
 
@@ -137,12 +170,24 @@ impl ParamDraft {
             kept: saved.clone(),
             default: None,
             secret: None,
+            source: ParamSource::Literal,
+            vault: VaultPick::default(),
         }
     }
 
     /// The Default value control of a declared parameter that is not a secret.
     pub fn default_input(&self) -> Option<&DefaultInput> {
         self.default.as_ref()
+    }
+
+    /// Where the default comes from.
+    pub fn source(&self) -> ParamSource {
+        self.source
+    }
+
+    /// The vault entry and field picked, used while the source is [`ParamSource::Vault`].
+    pub fn vault(&self) -> &VaultPick {
+        &self.vault
     }
 
     /// The script secret name as typed, for a declared secret parameter.
@@ -157,7 +202,9 @@ impl ParamDraft {
 
     /// Whether Clear has a default to drop.
     pub fn has_default(&self) -> bool {
-        self.kept.default.is_some() || self.default.as_ref().is_some_and(DefaultInput::is_chosen)
+        self.kept.default.is_some()
+            || self.source == ParamSource::Vault
+            || self.default.as_ref().is_some_and(DefaultInput::is_chosen)
     }
 
     fn binding_result(&self) -> Result<Option<ScriptSecretName>, String> {
@@ -172,6 +219,9 @@ impl ParamDraft {
 
     /// Why the default or the secret name cannot be saved.
     pub fn error(&self) -> Option<String> {
+        if self.source == ParamSource::Vault {
+            return self.vault_ref().err();
+        }
         let default = self.default.as_ref().and_then(|input| input.value().err());
         default.or_else(|| self.binding_result().err())
     }
@@ -184,26 +234,66 @@ impl ParamDraft {
         }
     }
 
-    /// The choices to save, or why one of them cannot be.
+    /// The vault field picked, or why it is not complete.
+    fn vault_ref(&self) -> Result<VaultRef, String> {
+        match (self.vault.entry, &self.vault.field) {
+            (Some(entry), Some(field)) => Ok(VaultRef {
+                entry,
+                field: field.clone(),
+            }),
+            _ => Err(strings::SCRIPT_PROPS_VAULT_INCOMPLETE.to_owned()),
+        }
+    }
+
+    /// The choices to save, or why one of them cannot be. A vault field replaces the default.
     pub fn to_override(&self) -> Result<ParamOverride, String> {
+        if self.source == ParamSource::Vault {
+            return Ok(ParamOverride {
+                name: self.name.clone(),
+                default: None,
+                secret: None,
+                vault: Some(self.vault_ref()?),
+            });
+        }
         Ok(ParamOverride {
             name: self.name.clone(),
             default: self.default_value()?,
             secret: self.binding_result()?,
+            vault: self.kept.vault.clone(),
         })
     }
 
+    /// A typed value is the default from now on, in place of a vault field.
     fn edit_default(&mut self, edit: Edit) {
         if let Some(input) = &mut self.default {
             input.apply(edit);
+            self.source = ParamSource::Literal;
         }
     }
 
     fn clear_default(&mut self) {
         self.kept.default = None;
+        self.source = ParamSource::Literal;
+        self.vault = VaultPick::default();
         if let Some(input) = &mut self.default {
             input.clear();
         }
+    }
+
+    /// Takes the default from `source`; only a parameter with a Default value control can.
+    fn set_source(&mut self, source: ParamSource) {
+        if self.default.is_some() {
+            self.source = source;
+        }
+    }
+
+    /// Reads the default from `entry`; the field stays picked.
+    fn set_vault_entry(&mut self, entry: Option<CredentialRef>) {
+        self.vault.entry = entry;
+    }
+
+    fn set_vault_field(&mut self, field: VaultField) {
+        self.vault.field = Some(field);
     }
 
     fn set_secret(&mut self, typed: String) {
@@ -218,6 +308,7 @@ impl ParamDraft {
             StalePart::Parameter => {}
             StalePart::Default => self.kept.default = None,
             StalePart::Binding => self.kept.secret = None,
+            StalePart::Vault => self.kept.vault = None,
         }
     }
 }
@@ -270,6 +361,10 @@ impl ScopeDraft {
     /// The draft of parameter `name`.
     pub fn param(&self, name: &str) -> Option<&ParamDraft> {
         self.params.iter().find(|param| param.name == name)
+    }
+
+    fn param_mut(&mut self, name: &str) -> Option<&mut ParamDraft> {
+        self.params.iter_mut().find(|param| param.name == name)
     }
 
     /// Applies `edit` to the Default value control of `name`.
@@ -445,6 +540,34 @@ impl SettingsDraft {
         } else if let Some(param) = self.param_mut(name) {
             param.clear_default();
         }
+    }
+
+    /// Changes the draft of parameter `name` with `change`, of the selected scope when there is
+    /// one.
+    fn edit_param(&mut self, name: &str, change: impl FnOnce(&mut ParamDraft)) {
+        let param = if self.selected.is_some() {
+            self.selected_mut().and_then(|scope| scope.param_mut(name))
+        } else {
+            self.param_mut(name)
+        };
+        if let Some(param) = param {
+            change(param);
+        }
+    }
+
+    /// Takes the default of `name` from `source`.
+    pub fn set_source(&mut self, name: &str, source: ParamSource) {
+        self.edit_param(name, |param| param.set_source(source));
+    }
+
+    /// Reads the default of `name` from the vault entry `entry`.
+    pub fn set_vault_entry(&mut self, name: &str, entry: Option<CredentialRef>) {
+        self.edit_param(name, |param| param.set_vault_entry(entry));
+    }
+
+    /// Reads the default of `name` from `field` of the picked vault entry.
+    pub fn set_vault_field(&mut self, name: &str, field: VaultField) {
+        self.edit_param(name, |param| param.set_vault_field(field));
     }
 
     /// The scope the Default value controls edit; `None` is the script's own defaults.
@@ -1016,6 +1139,7 @@ mod tests {
             name: name.into(),
             default: Some(value),
             secret: None,
+            vault: None,
         });
         entry
     }
@@ -1138,6 +1262,7 @@ mod tests {
             name: "folder".into(),
             default: Some(DefaultValue::Text("/y".into())),
             secret: None,
+            vault: None,
         });
         let mut draft = draft(entry.clone());
         assert_eq!(
@@ -1169,5 +1294,121 @@ mod tests {
 
         draft.remove_scope(lab);
         assert!(draft.to_entry().expect("valid").scopes.is_empty());
+    }
+
+    mod vault_bound {
+        use super::*;
+
+        fn vault(entry: CredentialRef, field: VaultField) -> Option<VaultRef> {
+            Some(VaultRef { entry, field })
+        }
+
+        #[test]
+        fn a_vault_source_saves_the_entry_and_field_in_place_of_the_default() {
+            let id = CredentialRef::random();
+            let mut draft = draft(loaded());
+
+            draft.set_source("folder", ParamSource::Vault);
+            assert_eq!(
+                draft.param("folder").and_then(ParamDraft::error).as_deref(),
+                Some(strings::SCRIPT_PROPS_VAULT_INCOMPLETE)
+            );
+            assert!(draft.to_entry().is_none(), "nothing incomplete is saved");
+            draft.set_vault_entry("folder", Some(id));
+            draft.set_vault_field("folder", VaultField::Custom("Site".into()));
+
+            let saved = draft.to_entry().expect("valid");
+            let folder = saved.parameter("folder").expect("folder");
+            assert_eq!(folder.default, None, "the vault field replaces the default");
+            assert_eq!(folder.vault, vault(id, VaultField::Custom("Site".into())));
+            assert!(saved.check().is_ok());
+
+            draft.set_source("folder", ParamSource::Literal);
+            assert_eq!(
+                saved_default(&draft, "folder"),
+                Some(DefaultValue::Text("/srv".into())),
+                "the typed default comes back"
+            );
+            assert_eq!(
+                draft
+                    .to_entry()
+                    .expect("valid")
+                    .parameter("folder")
+                    .and_then(|p| p.vault.clone()),
+                None
+            );
+        }
+
+        #[test]
+        fn a_saved_vault_field_loads_as_the_vault_source_and_clear_drops_it() {
+            let id = CredentialRef::random();
+            let mut entry = ScriptEntry::default();
+            entry.parameter_mut("folder").vault = vault(id, VaultField::Host);
+            let mut draft = draft(entry.clone());
+
+            assert!(!draft.is_dirty());
+            assert_eq!(draft.to_entry(), Some(entry));
+            let param = draft.param("folder").expect("folder");
+            assert_eq!(param.source(), ParamSource::Vault);
+            assert_eq!(param.vault().entry, Some(id));
+            assert!(param.has_default());
+
+            draft.clear_default("folder");
+
+            assert_eq!(
+                draft.param("folder").map(ParamDraft::source),
+                Some(ParamSource::Literal)
+            );
+            assert!(
+                draft
+                    .to_entry()
+                    .expect("valid")
+                    .parameter("folder")
+                    .is_none()
+            );
+        }
+
+        #[test]
+        fn a_secret_parameter_takes_no_vault_source_and_a_scope_takes_its_own() {
+            let id = CredentialRef::random();
+            let lab = session();
+            let mut draft = draft(ScriptEntry::default());
+
+            draft.set_source("token", ParamSource::Vault);
+            draft.select_scope(Some(lab));
+            draft.set_source("folder", ParamSource::Vault);
+            draft.set_vault_entry("folder", Some(id));
+            draft.set_vault_field("folder", VaultField::Username);
+
+            let saved = draft.to_entry().expect("valid");
+            assert_eq!(
+                draft.param("token").map(ParamDraft::source),
+                Some(ParamSource::Literal)
+            );
+            assert!(
+                saved.parameter("folder").is_none(),
+                "the script's own stays"
+            );
+            assert_eq!(
+                saved.scope(lab).expect("scope").parameters[0].vault,
+                vault(id, VaultField::Username)
+            );
+        }
+
+        #[test]
+        fn typing_a_value_replaces_the_vault_field() {
+            let mut entry = ScriptEntry::default();
+            entry.parameter_mut("folder").vault = vault(CredentialRef::random(), VaultField::Host);
+            let mut draft = draft(entry);
+
+            draft.edit_default("folder", Edit::Text("/typed".into()));
+
+            let saved = draft.to_entry().expect("valid");
+            let folder = saved.parameter("folder").expect("folder");
+            assert_eq!(
+                (folder.default.clone(), folder.vault.clone()),
+                (Some(DefaultValue::Text("/typed".into())), None)
+            );
+        }
     }
 }

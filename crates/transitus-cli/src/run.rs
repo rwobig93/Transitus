@@ -15,10 +15,11 @@ use transitus_script::api::{
 };
 use transitus_script::host::{
     BoundFailure, BoundSecrets, BuiltinRunGate, Dispatch, EngineRegistry, Limits, RunOrigin,
-    RunRequest, Script, ScriptGrants, ScriptHost, ScriptIdentities,
+    RunRequest, Script, ScriptGrants, ScriptHost, ScriptIdentities, VaultRequest, VaultValues,
 };
 use transitus_script::python::PythonRunner;
 use transitus_script::rpc::LocalApiState;
+use transitus_vault::Vault;
 
 use crate::args::RunScriptArgs;
 use crate::audit::{AuditEvent, VaultAudit};
@@ -29,12 +30,12 @@ use crate::export::ScriptExport;
 use crate::headless::{HeadlessHost, StoreLock, TransientApi, refused};
 use crate::import::ScriptImport;
 use crate::output::Output;
-use crate::parameters::RunParameters;
+use crate::parameters::{RunParameters, VaultFieldRead};
 use crate::remote::{GuiConnection, RemoteApi, RemoteIssuer};
 use crate::sources::HeadlessSources;
 use crate::tab_choice::scope_of;
 use crate::transfer::STORE_BACKUPS;
-use crate::vault_cmd::UnattendedVault;
+use crate::vault_cmd::{EntryReadError, UnattendedVault};
 
 /// What starts a line comment in a Python script.
 const PYTHON_COMMENT: &str = "#";
@@ -154,12 +155,9 @@ impl<'a> ScriptRun<'a> {
         let parameters =
             RunParameters::read(&script, comment, self.args.provided(), &settings, &scope)?;
         let bound = parameters.bound();
-        for name in parameters.stale() {
-            self.output.note(&format!(
-                "the saved default of parameter `{name}` no longer fits the script and is ignored"
-            ));
-        }
-        if !self.args.ask {
+        let requests = parameters.vault_requests();
+        // Values read from the vault may complete them, so the check waits for the read.
+        if !self.args.ask && requests.is_empty() {
             parameters.require_values()?;
         }
         if self.args.ask {
@@ -169,6 +167,18 @@ impl<'a> ScriptRun<'a> {
             Some(gui) => self.live(gui),
             None => self.headless(python)?,
         };
+        // A failure from here on still locks the vault when `prepared` drops.
+        let parameters = if requests.is_empty() {
+            parameters
+        } else {
+            parameters.with_vault(&self.read_vault_fields(&prepared, requests)?)?
+        };
+        for note in parameters.stale_notes() {
+            self.output.note(&note);
+        }
+        if !self.args.ask {
+            parameters.require_values()?;
+        }
         self.output.mark(&prepared.mode);
         if let Some(tab) = tab {
             self.output.mark(&format!("bound to tab {}", tab.0));
@@ -345,6 +355,48 @@ impl<'a> ScriptRun<'a> {
             Failure::connection(format!("the parameter form's answer is malformed: {err}"))
         })?;
         parameters.answered(answer)
+    }
+
+    /// The vault fields `requests` name, read with this account's unattended key; nothing is
+    /// ever prompted for. A vault the run cannot open, and a run forwarded to the running
+    /// Transitus (which reads nothing here), fail naming the first parameter. An entry that is
+    /// gone or a link whose source cannot be read is reported per entry, so its parameter falls
+    /// back to its next default.
+    fn read_vault_fields(
+        &self,
+        prepared: &Prepared,
+        requests: Vec<VaultRequest>,
+    ) -> Result<VaultValues, Failure> {
+        let parameter = requests
+            .first()
+            .map(|request| request.parameter.clone())
+            .unwrap_or_default();
+        let Some(vault) = &prepared.vault else {
+            return Err(Failure::usage(format!(
+                "`{parameter}` takes its default from a vault field, which a run forwarded to the \
+                 running Transitus cannot read; run it with --headless or from the Scripts panel"
+            )));
+        };
+        let unreadable = |reason: &dyn std::fmt::Display| {
+            Failure::vault(format!(
+                "`{parameter}` takes its default from a vault field, but {reason}"
+            ))
+        };
+        let summaries = vault
+            .with_unlocked(Vault::list_summaries)
+            .map_err(|err| unreadable(&err))?
+            .map_err(|err| unreadable(&err))?;
+        let read = VaultFieldRead::new(requests);
+        let (mut values, links) = read.listed(&summaries);
+        for id in links {
+            let entry = vault.read_entry(id).map_err(|err| match err {
+                EntryReadError::Vault(reason) => reason.to_string(),
+                EntryReadError::Entry(err) => err.to_string(),
+                EntryReadError::External(reason) => reason,
+            });
+            VaultFieldRead::fetched(&mut values, id, entry.as_ref().map_err(String::clone));
+        }
+        Ok(values)
     }
 
     /// `args` with a handle for each script secret in `bound` whose parameter they leave out,

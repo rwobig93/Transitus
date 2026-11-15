@@ -7,10 +7,11 @@ use serde::de::{self, Deserializer, IntoDeserializer, MapAccess, Visitor};
 use transitus_core::button_bar::HookArg;
 use transitus_core::model::{
     AskSetting, DefaultValue, RunScope, ScopeTarget, ScriptEntry, ScriptResultWindow,
-    ScriptSecretName,
+    ScriptSecretName, VaultRef,
 };
 
 use super::capabilities::{PARAMETERS_MARKER, marked_block};
+use super::resolved::{VaultReader, VaultRequest};
 use crate::api::{ApiError, FormChoice, FormField, FormFieldType, FormValue};
 
 /// When a run asks the user for parameter values.
@@ -100,6 +101,9 @@ pub enum StalePart {
     Default,
     /// The script secret binding is on a parameter that is not a secret.
     Binding,
+    /// The vault field cannot be read as the default: the entry or the field is gone, or its
+    /// text does not fit the declaration.
+    Vault,
 }
 
 /// Parameters with the user's settings for the script applied.
@@ -282,6 +286,9 @@ pub struct Parameters {
     result_window: ResultWindow,
     /// The script secret the user bound to each secret parameter that has one, by parameter.
     bound: BTreeMap<String, ScriptSecretName>,
+    /// The vault fields a parameter reads its default from, by parameter, highest rank first;
+    /// only the ones ranked above the default it has now. Read at run start ([`Self::with_vault`]).
+    vault: BTreeMap<String, Vec<(Option<ScopeTarget>, VaultRef)>>,
 }
 
 impl Parameters {
@@ -308,6 +315,7 @@ impl Parameters {
             fields,
             result_window: raw.result_window,
             bound: BTreeMap::new(),
+            vault: BTreeMap::new(),
         })
     }
 
@@ -356,6 +364,9 @@ impl Parameters {
     /// script's own ([`ScriptEntry::layers`]): the session's win over the profile's, which win
     /// over the script's. A scoped default the declaration refuses is stale as well, and the
     /// next one down applies.
+    ///
+    /// A vault field chosen for a parameter is only noted here, ranked like a default of its
+    /// scope: no vault is read until [`Self::with_vault`]. One on a secret parameter is stale.
     pub fn with_settings(&self, entry: &ScriptEntry, scope: &RunScope) -> AppliedSettings {
         let mut applied = self.clone();
         let mut stale = Vec::new();
@@ -398,9 +409,27 @@ impl Parameters {
                     ));
                 } else {
                     match field.check_answer(&FormValue::from(default)) {
-                        Ok(value) => field.default = Some(value),
+                        Ok(value) => {
+                            field.default = Some(value);
+                            // A default ranks above the vault fields of lower scopes.
+                            applied.vault.remove(&chosen.name);
+                        }
                         Err(err) => stale.push(stale_because(StalePart::Default, err.message)),
                     }
+                }
+            }
+            if let Some(vault) = &chosen.vault {
+                if secret {
+                    stale.push(stale_because(
+                        StalePart::Vault,
+                        "a secret parameter never takes a vault field".to_owned(),
+                    ));
+                } else {
+                    applied
+                        .vault
+                        .entry(chosen.name.clone())
+                        .or_default()
+                        .insert(0, (target, vault.clone()));
                 }
             }
             if let Some(name) = &chosen.secret {
@@ -417,6 +446,72 @@ impl Parameters {
                         StalePart::Binding,
                         "only a secret parameter can be bound to a script secret".to_owned(),
                     ));
+                }
+            }
+        }
+        AppliedSettings {
+            parameters: applied,
+            stale,
+        }
+    }
+
+    /// The vault fields a run has to read before it decides its values: those of the parameters
+    /// without a value in `provided`, which wins over them, in declaration order. Empty when no
+    /// parameter reads one.
+    pub fn vault_requests(&self, provided: &BTreeMap<String, String>) -> Vec<VaultRequest> {
+        self.names()
+            .filter(|name| !provided.contains_key(*name))
+            .filter_map(|name| Some((name, self.vault.get(name)?)))
+            .flat_map(|(name, refs)| {
+                refs.iter().map(|(_, vault)| VaultRequest {
+                    parameter: name.to_owned(),
+                    vault: vault.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// These parameters with each vault field read from `reader` as the parameter's default.
+    /// Per parameter the highest ranked field that can be read and fits the declaration
+    /// ([`FormField::check_answer`]) wins; one whose entry or field is gone, is empty or does
+    /// not fit is listed in [`AppliedSettings::stale`] and the next one down applies, down to
+    /// the user's or the declared default. Nothing is left to read afterwards.
+    pub fn with_vault(&self, reader: &dyn VaultReader) -> AppliedSettings {
+        let mut applied = self.clone();
+        let mut stale = Vec::new();
+        for (name, refs) in std::mem::take(&mut applied.vault) {
+            let Some(field) = applied.fields.iter_mut().find(|field| field.name == name) else {
+                continue;
+            };
+            for (target, vault) in refs {
+                let read = reader.fields(vault.entry).and_then(|fields| {
+                    let text = fields
+                        .value(&vault.field)
+                        .ok_or_else(|| format!("the vault entry has no {}", vault.field))?;
+                    let unfit = |reason: &str| {
+                        format!(
+                            "the {} of the vault entry does not fit: {reason}",
+                            vault.field
+                        )
+                    };
+                    // The parse error would repeat the text; the reason names the type only.
+                    let value = Self::provided_value(field, &text)
+                        .map_err(|_| unfit("it is not a value of the parameter's type"))?;
+                    field
+                        .check_answer(&value)
+                        .map_err(|err| unfit(&err.message))
+                });
+                match read {
+                    Ok(value) => {
+                        field.default = Some(value);
+                        break;
+                    }
+                    Err(reason) => stale.push(StaleOverride {
+                        name: name.clone(),
+                        reason,
+                        part: StalePart::Vault,
+                        target,
+                    }),
                 }
             }
         }
@@ -1267,6 +1362,7 @@ type = "secret"
                     name: name.into(),
                     default: Some(default),
                     secret: None,
+                    vault: None,
                 }],
                 ..ScriptEntry::default()
             }
@@ -1456,6 +1552,7 @@ type = "secret"
                     name: name.into(),
                     default: None,
                     secret: Some(ScriptSecretName::parse(secret).unwrap()),
+                    vault: None,
                 }],
                 ..ScriptEntry::default()
             }
@@ -1593,6 +1690,7 @@ type = "secret"
                     name: name.into(),
                     default: Some(value),
                     secret: None,
+                    vault: None,
                 }
             }
 
@@ -1682,6 +1780,7 @@ type = "secret"
                         name: "token".into(),
                         default: None,
                         secret: Some(ScriptSecretName::parse("other").unwrap()),
+                        vault: None,
                     },
                 ];
 
@@ -1707,6 +1806,173 @@ type = "secret"
                     "the script's own binding stays"
                 );
                 assert_eq!(applied.parameters.field("token").unwrap().default, None);
+            }
+
+            mod vault_bound {
+                use transitus_core::model::{CredentialRef, VaultField, VaultRef};
+
+                use super::*;
+                use crate::host::{VaultFields, VaultRequest, VaultValues};
+
+                fn on(entry: CredentialRef, field: VaultField) -> ParamOverride {
+                    ParamOverride {
+                        name: "count".into(),
+                        default: None,
+                        secret: None,
+                        vault: Some(VaultRef { entry, field }),
+                    }
+                }
+
+                fn holding(entry: CredentialRef, fields: VaultFields) -> VaultValues {
+                    let mut values = VaultValues::default();
+                    values.insert(entry, Ok(fields));
+                    values
+                }
+
+                fn site(value: &str) -> VaultFields {
+                    VaultFields {
+                        custom: vec![("Count".into(), value.into())],
+                        ..VaultFields::default()
+                    }
+                }
+
+                fn count(applied: &AppliedSettings) -> String {
+                    applied
+                        .parameters
+                        .resolve(&BTreeMap::new(), None)
+                        .expect("resolve")
+                        .args["count"]
+                        .clone()
+                }
+
+                #[test]
+                fn a_vault_field_beats_the_user_default_and_loses_to_scopes_and_arguments() {
+                    let scoped = Scoped::new();
+                    let id = CredentialRef::random();
+                    let mut entry = ScriptEntry::default();
+                    entry
+                        .parameters
+                        .push(on(id, VaultField::Custom("Count".into())));
+                    entry.scope_mut(scoped.on_profile()).parameters =
+                        vec![with_default("count", DefaultValue::Integer(5))];
+                    let declared = params(DECLARED);
+                    let values = holding(id, site("7"));
+
+                    let unscoped = declared.with_settings(&entry, &RunScope::default());
+                    let requests = unscoped.parameters.vault_requests(&BTreeMap::new());
+                    let read = unscoped.parameters.with_vault(&values);
+                    let profiled = declared.with_settings(&entry, &scoped.both());
+                    let given = BTreeMap::from([("count".to_owned(), "2".to_owned())]);
+
+                    assert_eq!(
+                        requests,
+                        [VaultRequest {
+                            parameter: "count".into(),
+                            vault: VaultRef {
+                                entry: id,
+                                field: VaultField::Custom("Count".into()),
+                            },
+                        }]
+                    );
+                    assert_eq!(count(&read), "7", "the vault field beats the declared 3");
+                    assert!(read.stale.is_empty(), "{:?}", read.stale);
+                    assert!(read.parameters.vault_requests(&BTreeMap::new()).is_empty());
+                    assert!(
+                        profiled
+                            .parameters
+                            .vault_requests(&BTreeMap::new())
+                            .is_empty(),
+                        "the profile's default ranks above the script's vault field"
+                    );
+                    assert_eq!(count(&profiled.parameters.with_vault(&values)), "5");
+                    assert!(
+                        unscoped.parameters.vault_requests(&given).is_empty(),
+                        "a given value wins, so the vault is not read"
+                    );
+                    let resolved = read.parameters.resolve(&given, None).expect("resolve");
+                    assert_eq!(resolved.args["count"], "2");
+                }
+
+                #[test]
+                fn a_vault_field_on_the_session_beats_the_user_default_of_the_script() {
+                    let scoped = Scoped::new();
+                    let id = CredentialRef::random();
+                    let mut entry = entry("count", DefaultValue::Integer(4));
+                    entry.scope_mut(scoped.on_session()).parameters =
+                        vec![on(id, VaultField::Custom("Count".into()))];
+
+                    let applied = params(DECLARED)
+                        .with_settings(&entry, &scoped.both())
+                        .parameters;
+
+                    assert_eq!(count(&applied.with_vault(&holding(id, site("8")))), "8");
+                    let missing = applied.with_vault(&VaultValues::default());
+                    assert_eq!(count(&missing), "4", "falls through to the user default");
+                    assert_eq!(
+                        missing
+                            .stale
+                            .iter()
+                            .map(|stale| (stale.part, stale.target))
+                            .collect::<Vec<_>>(),
+                        [(StalePart::Vault, Some(scoped.on_session()))]
+                    );
+                }
+
+                #[test]
+                fn a_missing_entry_or_field_or_a_value_that_does_not_fit_is_stale() {
+                    let id = CredentialRef::random();
+                    let mut entry = ScriptEntry::default();
+                    entry
+                        .parameters
+                        .push(on(id, VaultField::Custom("Count".into())));
+                    let applied = params(DECLARED).with_settings(&entry, &RunScope::default());
+                    let mut gone = VaultValues::default();
+                    gone.insert(id, Err("the vault entry no longer exists".into()));
+
+                    for (case, values, reason) in [
+                        ("gone", gone, "no longer exists"),
+                        (
+                            "no field",
+                            holding(id, VaultFields::default()),
+                            "has no custom field",
+                        ),
+                        ("empty", holding(id, site(" ")), "has no custom field"),
+                        ("not a number", holding(id, site("many")), "does not fit"),
+                        ("out of range", holding(id, site("12")), "out of range"),
+                    ] {
+                        let read = applied.parameters.with_vault(&values);
+
+                        assert_eq!(count(&read), "3", "{case}: the declared default");
+                        assert_eq!(read.stale.len(), 1, "{case}");
+                        assert_eq!(read.stale[0].part, StalePart::Vault, "{case}");
+                        assert!(
+                            read.stale[0].reason.contains(reason),
+                            "{case}: {}",
+                            read.stale[0].reason
+                        );
+                        assert!(!read.stale[0].reason.contains("many"), "{case}");
+                    }
+                }
+
+                #[test]
+                fn a_secret_parameter_never_reads_a_vault_field() {
+                    let id = CredentialRef::random();
+                    let mut entry = ScriptEntry::default();
+                    entry.parameters.push(ParamOverride {
+                        name: "token".into(),
+                        ..on(id, VaultField::Username)
+                    });
+
+                    let applied = params(DECLARED).with_settings(&entry, &RunScope::default());
+
+                    assert!(
+                        applied
+                            .parameters
+                            .vault_requests(&BTreeMap::new())
+                            .is_empty()
+                    );
+                    assert_eq!(applied.stale[0].part, StalePart::Vault);
+                }
             }
         }
     }

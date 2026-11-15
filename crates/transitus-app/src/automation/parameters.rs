@@ -18,11 +18,18 @@
 //! every field shows a bound one empty with a note naming the secret; a value typed there is
 //! for that run only and wins over the binding.
 //!
+//! # Vault fields
+//!
+//! A parameter that is not a secret may read its default from a vault entry field. Before a run
+//! decides, [`Declared::read_vault`] reads the fields through [`GuiHost::vault_fields`] (an
+//! attended run asks once to unlock a locked vault, a triggered one never asks), so the form
+//! shows them as defaults. A field that cannot be used is stale and the next default applies.
+//!
 //! # Precedence
 //!
 //! Per parameter: a value given with the run (button arguments) wins over a form answer, which
-//! wins over the declared default ([`Parameters::resolve`]); the command line's `--arg` takes
-//! the same rules.
+//! wins over the user's or the declared default, a vault field included
+//! ([`Parameters::resolve`]); the command line's `--arg` takes the same rules.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -39,9 +46,10 @@ use transitus_script::api::{
 };
 use transitus_script::host::{
     AskMode, BoundSecrets, Dispatch, EngineRegistry, ParamError, Parameters, ResultWindow,
-    RunSecrets, Script, StaleOverride,
+    RunSecrets, Script, StaleOverride, VaultRequest,
 };
 
+use super::GuiHost;
 use crate::strings;
 
 /// The comment prefix of scripts an external runner (Python) runs.
@@ -62,6 +70,7 @@ pub enum Asking {
 }
 
 /// A run somebody asked for, before its values are known.
+#[derive(Clone, Debug)]
 pub struct Launch {
     pub name: String,
     /// Values given with the run, as text.
@@ -233,6 +242,47 @@ impl Declared {
             stale: applied.stale,
             identity: self.identity,
         }
+    }
+
+    /// The vault fields a run given `provided` reads before it decides its values; empty when
+    /// it reads none.
+    pub fn vault_requests(&self, provided: &BTreeMap<String, String>) -> Vec<VaultRequest> {
+        self.parameters.vault_requests(provided)
+    }
+
+    /// The same parameters with the vault fields `requests` name read through `host` for a run
+    /// of `origin` ([`GuiHost::vault_fields`]) as their defaults. A field that cannot be used
+    /// is logged and listed as stale, and the next default applies. The reason, naming the
+    /// first parameter, when the vault cannot be read at all (locked and not unlocked).
+    pub async fn read_vault(
+        self,
+        requests: Vec<VaultRequest>,
+        host: &GuiHost,
+        origin: &CallOrigin,
+    ) -> Result<Self, String> {
+        let parameter = requests
+            .first()
+            .map(|request| request.parameter.clone())
+            .unwrap_or_default();
+        let values = host
+            .vault_fields(origin, requests)
+            .await
+            .map_err(|err| strings::scripts_parameter_vault_unread(&parameter, &err.to_string()))?;
+        let applied = self.parameters.with_vault(&values);
+        for stale in &applied.stale {
+            tracing::warn!(
+                parameter = %stale.name,
+                reason = %stale.reason,
+                "a vault field saved as a parameter default is not used"
+            );
+        }
+        let mut stale = self.stale;
+        stale.extend(applied.stale);
+        Ok(Self {
+            parameters: applied.parameters,
+            stale,
+            identity: self.identity,
+        })
     }
 
     /// The same parameters of the script whose file the host identifies as `identity`.
@@ -796,6 +846,7 @@ mod tests {
                 name: name.to_owned(),
                 default: Some(DefaultValue::Text(value.to_owned())),
                 secret: None,
+                vault: None,
             }],
             ..ScriptEntry::default()
         }

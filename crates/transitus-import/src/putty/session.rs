@@ -243,6 +243,8 @@ impl SessionMapper {
                     label: EntryLabel::lossy(&format!("PuTTY key {name}")),
                     username: None,
                     tags: Vec::new(),
+                    host: None,
+                    fields: Vec::new(),
                 });
                 Ok(id)
             })

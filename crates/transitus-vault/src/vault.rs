@@ -13,7 +13,8 @@ use uuid::Uuid;
 
 use crate::dek::{self, Dek, DekRing, WrappedDek};
 use crate::entry::{
-    EntryCipher, EntryRecord, EntrySummary, EntryTags, LabelMatch, VaultEntry, XChaChaEntryCipher,
+    CustomField, EntryCipher, EntryFields, EntryHost, EntryRecord, EntrySummary, EntryTags,
+    LabelMatch, VaultEntry, XChaChaEntryCipher,
 };
 use crate::error::{Result, VaultError};
 use crate::kek::{KekProvider, Slot};
@@ -578,10 +579,10 @@ impl Vault {
             .collect())
     }
 
-    /// [`Vault::list_labels`] with each entry's username, tags and link source too,
-    /// decrypting those blobs only - no secret blob is opened, a link's included. A blob that
-    /// is missing or cannot be read yields `None` (or empty) for that field rather than an
-    /// error.
+    /// [`Vault::list_labels`] with each entry's username, tags, host, custom fields and link
+    /// source too, decrypting those blobs only - no secret blob is opened, a link's included.
+    /// A blob that is missing or cannot be read yields `None` (or empty) for that field rather
+    /// than an error.
     pub fn list_summaries(&self) -> Result<Vec<EntrySummary>> {
         let keys = self.unlocked()?;
         let deks = keys.read_keys();
@@ -594,6 +595,8 @@ impl Vault {
                     label: None,
                     username: None,
                     tags: Vec::new(),
+                    host: None,
+                    fields: Vec::new(),
                     source: None,
                 },
                 Some(record) => EntrySummary {
@@ -609,6 +612,14 @@ impl Vault {
                     tags: self
                         .cipher
                         .decrypt_tags_with_any(&deks, &record)
+                        .unwrap_or_default(),
+                    host: self
+                        .cipher
+                        .decrypt_host_with_any(&deks, &record)
+                        .unwrap_or(None),
+                    fields: self
+                        .cipher
+                        .decrypt_fields_with_any(&deks, &record)
                         .unwrap_or_default(),
                     source: self
                         .cipher
@@ -728,6 +739,23 @@ impl Vault {
             let relabelled = cipher.encrypt_label(dek, record, label)?;
             let renamed = cipher.encrypt_username(dek, &relabelled, username)?;
             cipher.encrypt_tags(dek, &renamed, &tags)
+        })
+    }
+
+    /// [`Vault::set_label`] for the host and custom fields blobs, both in one entry write:
+    /// `None` removes the host and an empty list the fields. The host follows
+    /// [`EntryHost::parse`] and the fields [`EntryFields::parse`]. A record with either is
+    /// written at schema 4; one without goes back to the version its other blobs need.
+    pub fn set_host_and_fields(
+        &mut self,
+        id: CredentialRef,
+        host: Option<&str>,
+        fields: &[CustomField],
+    ) -> Result<()> {
+        let host = host.map(EntryHost::parse).transpose()?;
+        let fields = EntryFields::parse(fields)?;
+        self.reseal(id, |cipher, dek, record| {
+            cipher.encrypt_host_and_fields(dek, record, host.as_deref(), &fields)
         })
     }
 

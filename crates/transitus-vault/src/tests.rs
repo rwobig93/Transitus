@@ -18,6 +18,7 @@ use crate::{
     VaultEntry, VaultError,
 };
 
+mod fields;
 mod find;
 mod labels;
 mod links;

@@ -195,6 +195,32 @@ fn an_edit_with_empty_secret_fields_keeps_the_secret_and_a_typed_one_replaces_it
 }
 
 #[test]
+fn replacing_the_secret_keeps_the_stored_host_and_custom_fields() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    add_password(&mut manager, &vault, "prod db", "first-pw");
+    let id = only_id(&manager);
+    let fields = [CustomField::new("port", "5432")];
+    vault
+        .lock()
+        .expect("vault")
+        .set_host_and_fields(id, Some("db.lab"), &fields)
+        .expect("details");
+
+    select_and(&mut manager, &vault, Message::Edit);
+    send_all(
+        &mut manager,
+        &vault,
+        vec![Message::Password("second-pw".to_owned()), Message::Save],
+    );
+
+    let stored = entry(&vault, id);
+    assert_eq!(password_of(&stored), "second-pw");
+    assert_eq!(stored.host.as_deref(), Some("db.lab"));
+    assert_eq!(stored.fields, fields);
+}
+
+#[test]
 fn a_new_entry_needs_a_name_and_its_secret() {
     let (_dir, vault) = vault();
     let mut manager = opened(&vault);

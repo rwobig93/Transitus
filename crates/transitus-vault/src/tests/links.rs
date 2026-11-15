@@ -145,6 +145,36 @@ fn a_link_round_trips_and_reads_its_secret_from_the_source() {
 }
 
 #[test]
+fn a_fetched_link_carries_its_host_and_custom_fields() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut fx = Fixture::new(dir.path());
+    let fields = [crate::CustomField::new(
+        "FIELD-NAME-SENTINEL",
+        "FIELD-VALUE-SENTINEL",
+    )];
+    let link = LinkEntry::new(fx.link())
+        .with_host("host-sentinel.lab")
+        .expect("host")
+        .with_fields(&fields)
+        .expect("fields");
+    fx.vault.put_link(&link).expect("put link");
+
+    let fetched = pending(&fx.vault, link.id)
+        .fetch()
+        .expect("fetch")
+        .into_value();
+
+    assert_eq!(fetched.host.as_deref(), Some("host-sentinel.lab"));
+    assert_eq!(fetched.fields, fields);
+    let file = fs::read_to_string(entry_file(dir.path(), link.id)).expect("read");
+    assert!(file.starts_with("schema_version = 4\n"), "{file}");
+    assert!(
+        !file.contains("SENTINEL") && !file.contains("sentinel"),
+        "{file}"
+    );
+}
+
+#[test]
 fn a_local_entry_opens_as_get_entry_reads_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut fx = Fixture::new(dir.path());

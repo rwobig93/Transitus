@@ -10,7 +10,10 @@ use transitus_core::model::{
     ProxyRef, Rgb, Session, SessionId, SshAuthMethod, SshConfigProfile, SshConfigProfileId,
     SshSessionConfig, TabTitle, TabTitleMode, TerminalSettings, TransferMode,
 };
-use transitus_vault::{EntryKind, KdfParams, KeyringKek, KeyringStore, Vault, VaultEntry};
+use transitus_vault::{
+    CustomField, EntryHost, EntryKind, ExternalKind, ExternalLink, KdfParams, KeyringKek,
+    KeyringStore, LinkEntry, SourceId, Vault, VaultEntry,
+};
 use uuid::Uuid;
 
 use crate::bundle::Entity;
@@ -614,6 +617,40 @@ fn a_tagged_credential_keeps_its_tags_through_an_export_file_into_a_fresh_vault(
 }
 
 #[test]
+fn a_credential_keeps_its_host_and_custom_fields_through_an_export_file_into_a_fresh_vault() {
+    let mut source = Install::new();
+    let fields = [
+        CustomField::new("port", "5432"),
+        CustomField::new("notes", "a\nb"),
+    ];
+    let detailed = VaultEntry::new(EntryKind::Password(Secret::new("pw".to_owned())))
+        .with_host("db.lab")
+        .expect("host")
+        .with_fields(&fields)
+        .expect("fields");
+    source.vault.put_entry(&detailed).expect("put entry");
+    let bar = bar("Ops", &format!("{{vault-user:{}}}\\r", detailed.id.0));
+    source.save(&bar);
+    let selection = Selection {
+        button_bars: vec![bar.id],
+        include_credentials: true,
+        ..Selection::default()
+    };
+    let file = source.export(&selection);
+
+    let mut target = Install::new();
+    target.import(&file, &Resolutions::new()).expect("import");
+
+    let imported = target
+        .vault
+        .get_entry(detailed.id)
+        .expect("entry")
+        .into_value();
+    assert_eq!(imported.host.as_deref(), Some("db.lab"));
+    assert_eq!(imported.fields, fields);
+}
+
+#[test]
 fn credentials_need_an_unlocked_vault_on_both_ends() {
     let mut source = Install::new();
     let sample = Sample::seed(&mut source);
@@ -969,6 +1006,8 @@ fn credentials_can_be_overwritten_but_not_renamed() {
             label: None,
             username: None,
             tags: Vec::new(),
+            host: None,
+            fields: Vec::new(),
         })
         .expect("put");
     let credential = ItemRef {
@@ -1077,6 +1116,8 @@ fn a_credential_with_other_content_is_a_conflict() {
                 label: None,
                 username: None,
                 tags: Vec::new(),
+                host: None,
+                fields: Vec::new(),
             })
             .expect("put");
     };
@@ -1150,6 +1191,8 @@ fn a_key_file_reference_is_identical_only_for_the_same_path() {
         label: None,
         username: None,
         tags: Vec::new(),
+        host: None,
+        fields: Vec::new(),
     };
     source.vault.put_entry(&entry("/keys/a")).expect("put");
     let file = source.export(&Selection {
@@ -1643,6 +1686,177 @@ fn malformed_tags_sections_fail_closed() {
     }
     let ok = ImportBundle::from_payload(&with_section(&tag(b"ok"))).expect("valid");
     assert_eq!(tags_of(&ok), [vec!["ok".to_owned()]]);
+}
+
+fn details_of(bundle: &ImportBundle) -> Vec<(Option<String>, Vec<CustomField>)> {
+    bundle
+        .credentials
+        .iter()
+        .map(|entry| (entry.host.clone(), entry.fields.clone()))
+        .collect()
+}
+
+/// One credential's slot in the details section, from the documented layout.
+fn details_slot(host: Option<&[u8]>, fields: &[(&str, &str)]) -> Vec<u8> {
+    let mut slot = text_slot(host);
+    slot.push(fields.len() as u8);
+    for (name, value) in fields {
+        for text in [name, value] {
+            slot.extend_from_slice(&(text.len() as u32).to_be_bytes());
+            slot.extend_from_slice(text.as_bytes());
+        }
+    }
+    slot
+}
+
+/// With tags and no host or fields the payload is exactly the tags-era layout: no details
+/// section follows the tags.
+#[test]
+fn a_payload_without_hosts_or_fields_keeps_the_tags_era_bytes() {
+    let entries = [
+        credential("a", Some("named"), None)
+            .with_tags(["lab"])
+            .expect("tags"),
+        credential("b", None, None),
+    ];
+    let mut expected = payload_without_labels(&[(entries[0].id.0, "a"), (entries[1].id.0, "b")]);
+    expected.extend(text_slot(Some(b"named")));
+    expected.extend(text_slot(None));
+    expected.extend(text_slot(None));
+    expected.extend(text_slot(None));
+    expected.push(1);
+    expected.extend_from_slice(&3u32.to_be_bytes());
+    expected.extend_from_slice(b"lab");
+    expected.push(0);
+    let bundle = ImportBundle {
+        credentials: entries.into(),
+        ..ImportBundle::default()
+    };
+
+    assert_eq!(bundle.to_payload().expect("encode").as_slice(), expected);
+    let decoded = ImportBundle::from_payload(&expected).expect("decode");
+    assert_eq!(
+        details_of(&decoded),
+        [(None, Vec::new()), (None, Vec::new())]
+    );
+}
+
+/// A host alone forces the label, username and tags sections, all empty, in front of the
+/// details section.
+#[test]
+fn a_host_alone_writes_empty_sections_before_the_details_section() {
+    let entries = [
+        credential("a", None, None)
+            .with_host(" db.lab ")
+            .expect("host"),
+        credential("b", None, None),
+    ];
+    let mut expected = payload_without_labels(&[(entries[0].id.0, "a"), (entries[1].id.0, "b")]);
+    expected.extend([0, 0, 0, 0, 0, 0]);
+    expected.extend(details_slot(Some(b"db.lab"), &[]));
+    expected.extend(details_slot(None, &[]));
+    let bundle = ImportBundle {
+        credentials: entries.into(),
+        ..ImportBundle::default()
+    };
+
+    assert_eq!(bundle.to_payload().expect("encode").as_slice(), expected);
+    let decoded = ImportBundle::from_payload(&expected).expect("decode");
+    assert_eq!(
+        details_of(&decoded),
+        [(Some("db.lab".to_owned()), Vec::new()), (None, Vec::new())]
+    );
+}
+
+#[test]
+fn hosts_and_custom_fields_round_trip_through_the_payload_and_the_file() {
+    let fields = vec![
+        CustomField::new("port", "5432"),
+        CustomField::new("Notes", ""),
+    ];
+    let mut bundle = ImportBundle {
+        credentials: vec![
+            credential("a", Some("both"), Some("alice"))
+                .with_tags(["lab"])
+                .expect("tags")
+                .with_fields(&fields)
+                .expect("fields"),
+            credential("b", None, None)
+                .with_host("db.lab")
+                .expect("host"),
+            credential("c", None, None),
+        ],
+        ..ImportBundle::default()
+    };
+    let link = LinkEntry::new(ExternalLink {
+        source: SourceId(Uuid::new_v4()),
+        item: Uuid::new_v4(),
+        expects: ExternalKind::Password,
+    })
+    .with_host("link.lab")
+    .expect("host")
+    .with_fields(&fields)
+    .expect("fields");
+    bundle.entities.links.push(PortableLink { entry: link });
+
+    let decoded =
+        ImportBundle::from_payload(&bundle.to_payload().expect("encode")).expect("decode");
+    assert_eq!(details_of(&decoded), details_of(&bundle));
+    assert_eq!(tags_of(&decoded), tags_of(&bundle));
+    assert_eq!(usernames(&decoded), usernames(&bundle));
+    assert_eq!(decoded.entities.links, bundle.entities.links);
+
+    let file = bundle.seal_with(&passphrase("pw"), FAST).expect("seal");
+    let payload = Envelope::parse(&file)
+        .expect("parse")
+        .open(&passphrase("pw"))
+        .expect("open");
+    let opened = ImportBundle::from_payload(&payload).expect("decode");
+    assert_eq!(details_of(&opened), details_of(&bundle));
+    assert_eq!(opened.entities.links, bundle.entities.links);
+}
+
+#[test]
+fn malformed_details_sections_fail_closed() {
+    let id = Uuid::new_v4();
+    let with_section = |section: &[u8]| {
+        let mut payload = payload_without_labels(&[(id, "pw")]);
+        payload.extend([0, 0, 0]);
+        payload.extend_from_slice(section);
+        payload
+    };
+    let long = "x".repeat(EntryHost::MAX_CHARS + 1);
+    let mut trailing = details_slot(Some(b"ok"), &[]);
+    trailing.push(0);
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("host past the end", vec![1, 0, 0, 0, 5, b'a']),
+        ("bad host flag", vec![2, 0]),
+        ("empty host", details_slot(Some(b" "), &[])),
+        ("host too long", details_slot(Some(long.as_bytes()), &[])),
+        ("host not UTF-8", details_slot(Some(&[0xff]), &[])),
+        ("missing field count", vec![0]),
+        ("field past the end", vec![0, 1, 0, 0, 0, 1]),
+        ("empty name", details_slot(None, &[("", "v")])),
+        (
+            "name used twice",
+            details_slot(None, &[("a", "1"), ("A", "2")]),
+        ),
+        ("value with escape", details_slot(None, &[("a", "\x1b[2J")])),
+        ("no details in the section", details_slot(None, &[])),
+        ("bytes after the section", trailing),
+    ];
+    for (name, section) in cases {
+        assert!(
+            matches!(
+                ImportBundle::from_payload(&with_section(&section)),
+                Err(ImportError::Malformed(_))
+            ),
+            "{name}"
+        );
+    }
+    let ok = ImportBundle::from_payload(&with_section(&details_slot(None, &[("a", "1")])))
+        .expect("valid");
+    assert_eq!(details_of(&ok), [(None, vec![CustomField::new("a", "1")])]);
 }
 
 #[test]

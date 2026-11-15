@@ -56,6 +56,17 @@ The **New** and **Edit** form has two tabs, **Details** and **Tags**. A saved se
 - Tags are encrypted with the entry like its name. Transitus reads them when the vault unlocks and keeps them in memory, never on disk, until it closes, so they still apply while the vault is locked again. Before the first unlock after Transitus starts it cannot know them: connecting a tagged session that has no credential of its own asks to unlock the vault once, and a session restored at start waits for the unlock. If you skip the unlock the session connects as it would without the tag. A script run or the local API never asks, so it uses the profile's credential until the vault was unlocked once
 - An entry with tags is saved in a newer file format that older versions of Transitus refuse to read instead of dropping its tags; an entry without tags is saved as before. Exports and imports of credentials do not carry their tags
 
+### Host and custom fields
+
+An entry can also hold a host and a list of custom fields, each a name and a text value. They describe the entry and are not secret: never put a password or key in them
+
+- Both are encrypted with the entry like its name and user name, and are read without opening the secret
+- A host has at most 255 characters and no control characters
+- An entry has at most 64 custom fields. A name has at most 128 characters and no control characters, and two fields of one entry cannot have the same name, with or without capitals. A value has at most 4,096 characters and may hold tabs and line breaks but no other control characters. The fields keep their order
+- Changing the name, user name, tags or secret of an entry keeps its host and fields, and a [data key rotation](#how-the-vault-protects-secrets) encrypts them again with the rest of the entry
+- A [native export](import-export.md) with credentials carries them, and importing it brings them back. Such a file is refused by older versions of Transitus instead of being imported without them
+- An entry with a host or custom fields is saved in a newer file format that older versions of Transitus refuse to read; an entry without them is saved as before, so older versions still read it
+
 A [button bar](button-bars.md) button can type a Password entry's password and, with `{vault-user:...}`, its username into a session. Pick the entry in the button editor instead of typing its id; a locked vault is then unlocked when the button is clicked
 
 Hold **Show** to display typed passwords and passphrases (up to 20 seconds). Escape leaves a form, asking first if you typed something. A save that fails changes nothing and keeps what you typed, and the vault locking closes the manager window and discards what was typed

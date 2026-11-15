@@ -55,8 +55,8 @@ mod tests;
 
 pub use dek::{Dek, WrappedDek, rewrap};
 pub use entry::{
-    EntryKind, EntryLabel, EntryOrigin, EntrySummary, EntryTags, EntryUsername, ExternalLink,
-    LabelMatch, LabelOutcome, LinkEntry, VaultEntry,
+    CustomField, EntryFields, EntryHost, EntryKind, EntryLabel, EntryOrigin, EntrySummary,
+    EntryTags, EntryUsername, ExternalLink, LabelMatch, LabelOutcome, LinkEntry, VaultEntry,
 };
 pub use error::{Result, VaultError};
 #[cfg(any(test, feature = "test-util"))]

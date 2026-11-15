@@ -244,6 +244,8 @@ impl SshConfigImporter {
             label: EntryLabel::lossy(&format!("SSH key {}", alias.name)),
             username: None,
             tags: Vec::new(),
+            host: None,
+            fields: Vec::new(),
         };
         (Some(id), Some(entry))
     }

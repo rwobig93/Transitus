@@ -385,6 +385,8 @@ impl<'a> ProfileMapper<'a> {
             label: None,
             username: Some(Secret::new(username)),
             tags: Vec::new(),
+            host: None,
+            fields: Vec::new(),
         });
         Ok(GatewayCredential::Use(id))
     }
@@ -522,6 +524,8 @@ impl<'a> ProfileMapper<'a> {
             label: None,
             username: None,
             tags: Vec::new(),
+            host: None,
+            fields: Vec::new(),
         })
     }
 
@@ -548,6 +552,8 @@ impl<'a> ProfileMapper<'a> {
             label: None,
             username: None,
             tags: Vec::new(),
+            host: None,
+            fields: Vec::new(),
         });
         Some(id)
     }

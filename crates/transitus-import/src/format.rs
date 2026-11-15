@@ -25,6 +25,14 @@
 //! section is left out, so such a file is byte for byte what builds without tags write; a build
 //! without tags refuses a file that has it instead of dropping the tags.
 //!
+//! Hosts and custom fields: when at least one credential has a host or custom fields, a
+//! details section follows the tags section (and forces the label, username and tags sections,
+//! which may then be all empty) with, per credential in order, a presence byte u8 and the
+//! u32-prefixed host, then a count u8 and that many pairs of u32-prefixed name and value.
+//! Without them the section is left out, so such a file is byte for byte what builds without
+//! them write; a build without them refuses a file that has it (an empty tags section, or
+//! trailing bytes) instead of dropping them.
+//!
 //! External credential sources: a link entry is a credential of kind [`TAG_EXTERNAL`] whose
 //! field is the source id 16 | item id 16 | expected kind u8, and it takes part in the label,
 //! username and tags sections like any credential (links follow the local credentials). The
@@ -38,9 +46,9 @@ use std::path::PathBuf;
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
 use transitus_vault::{
-    EntryKind, EntryLabel, EntryTags, EntryUsername, ExternalKind, ExternalLink, KdfParams,
-    LinkEntry, NONCE_LEN, SALT_LEN, SealingKey, SourceId, VaultEntry, VaultError, random_nonce,
-    random_salt,
+    CustomField, EntryFields, EntryHost, EntryKind, EntryLabel, EntryTags, EntryUsername,
+    ExternalKind, ExternalLink, KdfParams, LinkEntry, NONCE_LEN, SALT_LEN, SealingKey, SourceId,
+    VaultEntry, VaultError, random_nonce, random_salt,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -267,7 +275,8 @@ impl ImportBundle {
                 .iter()
                 .map(|section| section.encoded_len(&credentials))
                 .sum::<usize>()
-            + TagsSection::encoded_len(&credentials);
+            + TagsSection::encoded_len(&credentials)
+            + DetailsSection::encoded_len(&credentials);
         let mut out = Zeroizing::new(Vec::with_capacity(len));
         put_prefixed(&mut out, &entities)?;
         out.extend_from_slice(&len_u32(credentials.len())?.to_be_bytes());
@@ -278,6 +287,7 @@ impl ImportBundle {
             section.write(&credentials, &mut out)?;
         }
         TagsSection::write(&credentials, &mut out)?;
+        DetailsSection::write(&credentials, &mut out)?;
         Ok(out)
     }
 
@@ -309,6 +319,7 @@ impl ImportBundle {
             section.read(&mut r, &mut decoded)?;
         }
         TagsSection::read(&mut r, &mut decoded)?;
+        DetailsSection::read(&mut r, &mut decoded)?;
         if !r.is_empty() {
             return Err(ImportError::Malformed("trailing bytes after payload"));
         }
@@ -344,6 +355,10 @@ struct CredentialFields<'a> {
     username: Option<&'a str>,
     /// Not part of the credential's own layout; see [`TagsSection`].
     tags: &'a [String],
+    /// Not part of the credential's own layout; see [`DetailsSection`].
+    host: Option<&'a str>,
+    /// Not part of the credential's own layout; see [`DetailsSection`].
+    fields: &'a [CustomField],
 }
 
 impl<'a> CredentialFields<'a> {
@@ -380,6 +395,8 @@ impl<'a> CredentialFields<'a> {
                 .as_ref()
                 .map(|username| username.expose_secret().as_str()),
             tags: &entry.tags,
+            host: entry.host.as_deref(),
+            fields: &entry.fields,
         })
     }
 
@@ -403,6 +420,8 @@ impl<'a> CredentialFields<'a> {
                 .as_ref()
                 .map(|username| username.expose_secret().as_str()),
             tags: &entry.tags,
+            host: entry.host.as_deref(),
+            fields: &entry.fields,
         })
     }
 
@@ -462,6 +481,8 @@ impl<'a> CredentialFields<'a> {
             label: None,
             username: None,
             tags: Vec::new(),
+            host: None,
+            fields: Vec::new(),
         }))
     }
 
@@ -487,6 +508,8 @@ impl<'a> CredentialFields<'a> {
             label: None,
             username: None,
             tags: Vec::new(),
+            host: None,
+            fields: Vec::new(),
         }))
     }
 }
@@ -516,6 +539,13 @@ impl Decoded {
         match self {
             Self::Local(entry) => entry.tags = tags,
             Self::Link(entry) => entry.tags = tags,
+        }
+    }
+
+    fn set_details(&mut self, host: Option<String>, fields: Vec<CustomField>) {
+        match self {
+            Self::Local(entry) => (entry.host, entry.fields) = (host, fields),
+            Self::Link(entry) => (entry.host, entry.fields) = (host, fields),
         }
     }
 }
@@ -634,8 +664,10 @@ impl TextSection {
 struct TagsSection;
 
 impl TagsSection {
+    /// Also written, with every count zero, to make room for the details section behind it.
     fn written(credentials: &[CredentialFields<'_>]) -> bool {
         credentials.iter().any(|fields| !fields.tags.is_empty())
+            || DetailsSection::written(credentials)
     }
 
     /// Zero when the section is left out.
@@ -684,9 +716,100 @@ impl TagsSection {
             present |= !tags.is_empty();
             entry.set_tags(EntryTags::parse(tags).map_err(invalid)?);
         }
-        // Only written when some credential has tags, so one without any is not ours.
-        if !present {
+        // Written without tags only to make room for the details section behind it.
+        if !present && r.is_empty() {
             return Err(ImportError::Malformed("credential tags section is empty"));
+        }
+        Ok(())
+    }
+}
+
+/// The optional details section after the tags section: per credential, a presence byte u8
+/// and the u32-prefixed host, then a count u8 and that many u32-prefixed name and value pairs.
+struct DetailsSection;
+
+impl DetailsSection {
+    fn written(credentials: &[CredentialFields<'_>]) -> bool {
+        credentials
+            .iter()
+            .any(|fields| fields.host.is_some() || !fields.fields.is_empty())
+    }
+
+    /// Zero when the section is left out.
+    fn encoded_len(credentials: &[CredentialFields<'_>]) -> usize {
+        if !Self::written(credentials) {
+            return 0;
+        }
+        credentials
+            .iter()
+            .map(|fields| {
+                1 + fields.host.map_or(0, |host| 4 + host.len())
+                    + 1
+                    + fields
+                        .fields
+                        .iter()
+                        .map(|field| 8 + field.name.len() + field.value.len())
+                        .sum::<usize>()
+            })
+            .sum()
+    }
+
+    fn write(credentials: &[CredentialFields<'_>], out: &mut Vec<u8>) -> Result<()> {
+        if !Self::written(credentials) {
+            return Ok(());
+        }
+        for fields in credentials {
+            out.push(u8::from(fields.host.is_some()));
+            if let Some(host) = fields.host {
+                put_prefixed(out, host.as_bytes())?;
+            }
+            let count = u8::try_from(fields.fields.len())
+                .map_err(|_| ImportError::Malformed("too many credential custom fields"))?;
+            out.push(count);
+            for field in fields.fields {
+                put_prefixed(out, field.name.as_bytes())?;
+                put_prefixed(out, field.value.as_bytes())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads the section if bytes remain; hosts and fields are checked against the vault's
+    /// rules.
+    fn read(r: &mut Reader<'_>, credentials: &mut [Decoded]) -> Result<()> {
+        if r.is_empty() {
+            return Ok(());
+        }
+        let truncated = || ImportError::Malformed("truncated credential details");
+        fn invalid<E>(_: E) -> ImportError {
+            ImportError::Malformed("credential details are not valid")
+        }
+        let text = |r: &mut Reader<'_>| -> Result<String> {
+            let raw = r.prefixed().ok_or_else(truncated)?;
+            Ok(std::str::from_utf8(raw).map_err(invalid)?.to_owned())
+        };
+        let mut present = false;
+        for entry in credentials {
+            let host = match r.u8().ok_or_else(truncated)? {
+                0 => None,
+                1 => Some(EntryHost::parse(&text(r)?).map_err(invalid)?),
+                _ => return Err(ImportError::Malformed("bad credential host flag")),
+            };
+            let count = r.u8().ok_or_else(truncated)?;
+            let mut fields = Vec::with_capacity(usize::from(count));
+            for _ in 0..count {
+                let name = text(r)?;
+                fields.push(CustomField::new(name, text(r)?));
+            }
+            let fields = EntryFields::parse(&fields).map_err(invalid)?;
+            present |= host.is_some() || !fields.is_empty();
+            entry.set_details(host, fields);
+        }
+        // Only written when some credential has details, so one without any is not ours.
+        if !present {
+            return Err(ImportError::Malformed(
+                "credential details section is empty",
+            ));
         }
         Ok(())
     }

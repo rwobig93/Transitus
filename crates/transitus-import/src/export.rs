@@ -411,6 +411,10 @@ impl<'a> Exporter<'a> {
                             tags: summary
                                 .map(|summary| summary.tags.clone())
                                 .unwrap_or_default(),
+                            host: summary.and_then(|summary| summary.host.clone()),
+                            fields: summary
+                                .map(|summary| summary.fields.clone())
+                                .unwrap_or_default(),
                         },
                     });
                 }

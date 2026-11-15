@@ -13,9 +13,9 @@
 //!    gains a `rotation` block (new DEK id, one wrap per slot) next to the current wraps.
 //!    From here [`Vault::unlock`] unwraps both DEKs; reads try both, writes use the new one.
 //! 3. Re-encrypt: one entry at a time under the vault lock, decrypt with the old DEK and
-//!    save under the new one; the entry's label, username, tags and (for a link entry) link
-//!    are sealed again with it in the same file write, so a record never has its blobs under
-//!    different DEKs. An entry the new DEK already opens is skipped, so resuming repeats no
+//!    save under the new one; the entry's label, username, tags, host, custom fields and (for
+//!    a link entry) link are sealed again with it in the same file write, so a record never
+//!    has its blobs under different DEKs. An entry the new DEK already opens is skipped, so resuming repeats no
 //!    work. Script secrets follow the entries the same way, all three blobs (name, value,
 //!    allowed list) in one write.
 //! 4. Purge: under the vault lock, delete every file in `entries/.backups/` and

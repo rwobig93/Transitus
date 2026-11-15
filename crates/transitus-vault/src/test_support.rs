@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::dek::Dek;
 use crate::entry::{
-    EntryCipher, EntryRecord, ExternalLink, LinkEntry, VaultEntry, XChaChaEntryCipher,
+    CustomField, EntryCipher, EntryRecord, ExternalLink, LinkEntry, VaultEntry, XChaChaEntryCipher,
 };
 use crate::error::Result;
 pub(crate) use crate::fake_source::FakeSource;
@@ -122,6 +122,24 @@ impl EntryCipher for CountingCipher {
 
     fn decrypt_tags(&self, dek: &Dek, record: &EntryRecord) -> Result<Vec<String>> {
         XChaChaEntryCipher.decrypt_tags(dek, record)
+    }
+
+    fn encrypt_host_and_fields(
+        &self,
+        dek: &Dek,
+        record: &EntryRecord,
+        host: Option<&str>,
+        fields: &[CustomField],
+    ) -> Result<EntryRecord> {
+        XChaChaEntryCipher.encrypt_host_and_fields(dek, record, host, fields)
+    }
+
+    fn decrypt_host(&self, dek: &Dek, record: &EntryRecord) -> Result<Option<String>> {
+        XChaChaEntryCipher.decrypt_host(dek, record)
+    }
+
+    fn decrypt_fields(&self, dek: &Dek, record: &EntryRecord) -> Result<Vec<CustomField>> {
+        XChaChaEntryCipher.decrypt_fields(dek, record)
     }
 
     fn encrypt_link(&self, dek: &Dek, link: &LinkEntry) -> Result<EntryRecord> {

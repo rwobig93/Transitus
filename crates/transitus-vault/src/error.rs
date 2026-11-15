@@ -1,6 +1,7 @@
 use transitus_core::model::{CredentialRef, ScriptSecretError};
 use transitus_core::storage::{LoadError, StoreError};
 
+use crate::entry::EntryFields;
 use crate::kek::Slot;
 use crate::script_secret::{MAX_ALLOWED_SCRIPTS, MAX_SCRIPT_SECRETS};
 use crate::source::{SourceError, SourceId};
@@ -45,6 +46,14 @@ pub enum VaultError {
     InvalidUsername(&'static str),
     #[error("invalid entry tags: {0}")]
     InvalidTags(#[from] transitus_core::model::TagError),
+    #[error("invalid entry host: {0}")]
+    InvalidHost(&'static str),
+    #[error("invalid custom field name: {0}")]
+    InvalidFieldName(&'static str),
+    #[error("invalid custom field value: {0}")]
+    InvalidFieldValue(&'static str),
+    #[error("an entry holds at most {} custom fields", EntryFields::MAX_FIELDS)]
+    TooManyFields,
     #[error("the vault has no {0} key slot")]
     SlotMissing(Slot),
     #[error("the vault already has a {0} key slot")]

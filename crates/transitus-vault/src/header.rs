@@ -35,6 +35,10 @@ pub(crate) enum Purpose {
     EntryUsername,
     /// The session tags an entry is applied by, sealed apart from its secret, label and username.
     EntryTags,
+    /// The host an entry is for, sealed apart from its other blobs.
+    EntryHost,
+    /// An entry's custom fields, sealed apart from its other blobs.
+    EntryFields,
     /// Where a link entry's secret lives (source id, item id, expected kind), sealed apart
     /// from the entry's other blobs.
     EntryExternal,
@@ -101,6 +105,8 @@ impl Header {
             Purpose::ScriptSecretAllowed => 8,
             Purpose::EntryTags => 9,
             Purpose::EntryExternal => 10,
+            Purpose::EntryHost => 11,
+            Purpose::EntryFields => 12,
         });
         out.extend_from_slice(self.subject.as_bytes());
         match &self.kdf {
@@ -143,6 +149,8 @@ impl Header {
             8 => Purpose::ScriptSecretAllowed,
             9 => Purpose::EntryTags,
             10 => Purpose::EntryExternal,
+            11 => Purpose::EntryHost,
+            12 => Purpose::EntryFields,
             _ => return Err(VaultError::MalformedHeader("unknown purpose")),
         };
         let subject = Uuid::from_bytes(r.array().ok_or_else(truncated)?);
@@ -298,6 +306,8 @@ mod tests {
             Purpose::ScriptSecretAllowed,
             Purpose::EntryTags,
             Purpose::EntryExternal,
+            Purpose::EntryHost,
+            Purpose::EntryFields,
         ];
         let mut tags = Vec::new();
         for purpose in purposes {
@@ -307,10 +317,10 @@ mod tests {
             assert_eq!(Header::parse(&bytes).expect("parse").purpose, purpose);
             tags.push(bytes[7]);
         }
-        assert_eq!(tags, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(tags, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
 
         let mut unknown = sample(None).to_bytes();
-        unknown[7] = 11;
+        unknown[7] = 13;
         assert!(matches!(
             Header::parse(&unknown),
             Err(VaultError::MalformedHeader("unknown purpose"))

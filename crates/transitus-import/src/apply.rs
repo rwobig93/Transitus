@@ -254,20 +254,20 @@ fn link_snapshot(vault: &Vault, id: CredentialRef) -> Result<Option<LinkEntry>> 
         Err(VaultError::EntryNotFound(_)) => return Ok(None),
         Err(err) => return Err(err.into()),
     };
+    let mut entry = LinkEntry::new(link);
+    entry.id = id;
     let summary = vault
         .list_summaries()?
         .into_iter()
         .find(|summary| summary.id == id);
-    Ok(Some(LinkEntry {
-        id,
-        link,
-        label: summary.as_ref().and_then(|summary| summary.label.clone()),
-        username: summary
-            .as_ref()
-            .and_then(|summary| summary.username.clone())
-            .map(Secret::new),
-        tags: summary.map(|summary| summary.tags).unwrap_or_default(),
-    }))
+    if let Some(summary) = summary {
+        entry.label = summary.label;
+        entry.username = summary.username.map(Secret::new);
+        entry.tags = summary.tags;
+        entry.host = summary.host;
+        entry.fields = summary.fields;
+    }
+    Ok(Some(entry))
 }
 
 /// Classifies incoming credentials against the vault, decrypting one existing entry at a

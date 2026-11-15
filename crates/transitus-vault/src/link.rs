@@ -98,6 +98,8 @@ impl PendingFetch {
             label: self.entry.label.clone(),
             username,
             tags: self.entry.tags.clone(),
+            host: self.entry.host.clone(),
+            fields: self.entry.fields.clone(),
         };
         Ok(match &self.backup {
             None => Loaded::Fresh(entry),

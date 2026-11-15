@@ -532,6 +532,8 @@ fn fixture_bundle() -> ImportBundle {
         label: Some(LINK_LABEL.to_owned()),
         username: Some(Secret::new(LINK_USERNAME.to_owned())),
         tags: vec!["db".into(), "prod".into()],
+        host: None,
+        fields: Vec::new(),
     };
     let mut bundle = ImportBundle::default();
     bundle.entities.links.push(PortableLink { entry: link });
@@ -549,6 +551,8 @@ fn fixture_bundle() -> ImportBundle {
         label: None,
         username: None,
         tags: Vec::new(),
+        host: None,
+        fields: Vec::new(),
     });
     bundle
 }

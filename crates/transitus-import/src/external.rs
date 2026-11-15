@@ -44,6 +44,8 @@ impl Clone for PortableLink {
                     .as_ref()
                     .map(|username| Secret::new(username.expose_secret().clone())),
                 tags: self.entry.tags.clone(),
+                host: self.entry.host.clone(),
+                fields: self.entry.fields.clone(),
             },
         }
     }
@@ -56,6 +58,8 @@ impl PartialEq for PortableLink {
             && a.link == b.link
             && a.label == b.label
             && a.tags == b.tags
+            && a.host == b.host
+            && a.fields == b.fields
             && a.username.as_ref().map(|u| u.expose_secret())
                 == b.username.as_ref().map(|u| u.expose_secret())
     }

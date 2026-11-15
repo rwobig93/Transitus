@@ -118,7 +118,7 @@ use transitus_core::profiles::protocol::TagCredentials;
 use transitus_script::host::ScriptIdentities;
 use transitus_ssh::keys::{KeyFormat, detect_format, key_text};
 use transitus_vault::{
-    EntryKind, EntryLabel, EntryOrigin, EntryUsername, KekProvider, Slot, SourceId,
+    CustomField, EntryKind, EntryLabel, EntryOrigin, EntryUsername, KekProvider, Slot, SourceId,
     UnattendedKeyringKek, Vault, VaultEntry,
 };
 use uuid::Uuid;
@@ -436,6 +436,10 @@ struct EntryForm {
     reveal: Reveal,
     /// The badge of the source a linked entry reads its secret from.
     linked: Option<&'static str>,
+    /// The stored host and custom fields of a local entry, written back as they are when the
+    /// secret is replaced.
+    host: Option<String>,
+    fields: Vec<CustomField>,
 }
 
 /// The two pages of the entry form.
@@ -494,6 +498,8 @@ impl EntryForm {
             page: FormPage::Details,
             reveal: Reveal::default(),
             linked: None,
+            host: None,
+            fields: Vec::new(),
         }
     }
 
@@ -517,7 +523,7 @@ impl EntryForm {
             form.linked = Some(strings::source_badge(kind));
             return Ok(form);
         }
-        let entry = vault
+        let mut entry = vault
             .get_entry(name.id)
             .map_err(|err| strings::vault_entry_unreadable(&err.to_string()))?
             .into_value();
@@ -531,17 +537,15 @@ impl EntryForm {
             .as_ref()
             .map(|username| username.expose_secret().clone())
             .unwrap_or_default();
-        let tags = entry.tags.clone();
+        let tags = std::mem::take(&mut entry.tags);
+        let host = entry.host.take();
+        let fields = std::mem::take(&mut entry.fields);
         drop(entry);
         let label = name.label().unwrap_or_default().to_owned();
-        Ok(Self::with(
-            Some(name.id),
-            kind,
-            label,
-            username,
-            file_path,
-            tags,
-        ))
+        let mut form = Self::with(Some(name.id), kind, label, username, file_path, tags);
+        form.host = host;
+        form.fields = fields;
+        Ok(form)
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -609,6 +613,8 @@ impl EntryForm {
                 label: Some(label),
                 username: username.map(Secret::new),
                 tags: tags.to_vec(),
+                host: self.host.clone(),
+                fields: self.fields.clone(),
             }),
             (Some(id), None) if details_changed => {
                 vault.set_details_and_tags(id, Some(&label), username.as_deref(), tags)

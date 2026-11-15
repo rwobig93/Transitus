@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -45,10 +46,17 @@ pub struct VaultEntry {
     /// readable without decrypting the secret; always valid per [`EntryTags::parse`], and a
     /// stored list that is not valid reads as empty.
     pub tags: Vec<String>,
+    /// The host the entry is for, sealed in its own blob like the label. Always valid per
+    /// [`EntryHost::parse`]; a stored host that is not valid reads as `None`.
+    pub host: Option<String>,
+    /// Custom non-secret fields in the order given, sealed in one blob like the label. Always
+    /// valid per [`EntryFields::parse`]; a stored list that is not valid reads as empty.
+    pub fields: Vec<CustomField>,
 }
 
 impl VaultEntry {
-    /// A new unlabelled entry without a username or tags and with a fresh random id.
+    /// A new unlabelled entry without a username, tags, host or custom fields and with a
+    /// fresh random id.
     pub fn new(kind: EntryKind) -> Self {
         Self {
             id: CredentialRef::random(),
@@ -56,7 +64,21 @@ impl VaultEntry {
             label: None,
             username: None,
             tags: Vec::new(),
+            host: None,
+            fields: Vec::new(),
         }
+    }
+
+    /// Sets the host, trimmed; see [`EntryHost::parse`] for the rules.
+    pub fn with_host(mut self, host: &str) -> Result<Self> {
+        self.host = Some(EntryHost::parse(host)?);
+        Ok(self)
+    }
+
+    /// Sets the custom fields; see [`EntryFields::parse`] for the rules.
+    pub fn with_fields(mut self, fields: &[CustomField]) -> Result<Self> {
+        self.fields = EntryFields::parse(fields)?;
+        Ok(self)
     }
 
     /// Sets the tags; see [`EntryTags::parse`] for the rules.
@@ -154,10 +176,15 @@ pub struct LinkEntry {
     pub username: Option<Secret<String>>,
     /// As [`VaultEntry::tags`].
     pub tags: Vec<String>,
+    /// As [`VaultEntry::host`].
+    pub host: Option<String>,
+    /// As [`VaultEntry::fields`].
+    pub fields: Vec<CustomField>,
 }
 
 impl LinkEntry {
-    /// A new unlabelled link without a local username or tags and with a fresh random id.
+    /// A new unlabelled link without a local username, tags, host or custom fields and with a
+    /// fresh random id.
     pub fn new(link: ExternalLink) -> Self {
         Self {
             id: CredentialRef::random(),
@@ -165,7 +192,21 @@ impl LinkEntry {
             label: None,
             username: None,
             tags: Vec::new(),
+            host: None,
+            fields: Vec::new(),
         }
+    }
+
+    /// Sets the host, trimmed; see [`EntryHost::parse`] for the rules.
+    pub fn with_host(mut self, host: &str) -> Result<Self> {
+        self.host = Some(EntryHost::parse(host)?);
+        Ok(self)
+    }
+
+    /// Sets the custom fields; see [`EntryFields::parse`] for the rules.
+    pub fn with_fields(mut self, fields: &[CustomField]) -> Result<Self> {
+        self.fields = EntryFields::parse(fields)?;
+        Ok(self)
     }
 
     /// Sets the label, trimmed; see [`EntryLabel::parse`] for the rules.
@@ -199,15 +240,17 @@ pub enum EntryOrigin {
     External(ExternalLink),
 }
 
-/// What a vault listing shows for one entry: its label, username and tags, read without
-/// decrypting the secret ([`crate::Vault::list_summaries`]). `Debug` prints neither the
-/// label, the username nor the tags.
+/// What a vault listing shows for one entry: its label, username, tags, host and custom
+/// fields, read without decrypting the secret ([`crate::Vault::list_summaries`]). `Debug`
+/// prints none of them, only whether they are set or how many there are.
 #[derive(Clone, PartialEq, Eq)]
 pub struct EntrySummary {
     pub id: CredentialRef,
     pub label: Option<String>,
     pub username: Option<String>,
     pub tags: Vec<String>,
+    pub host: Option<String>,
+    pub fields: Vec<CustomField>,
     /// The source a link entry reads its secret from; `None` for an entry that holds its
     /// own secret, and for a link whose link blob cannot be read.
     pub source: Option<SourceId>,
@@ -220,8 +263,37 @@ impl std::fmt::Debug for EntrySummary {
             .field("has_label", &self.label.is_some())
             .field("has_username", &self.username.is_some())
             .field("tags", &self.tags.len())
+            .field("has_host", &self.host.is_some())
+            .field("fields", &self.fields.len())
             .field("source", &self.source)
             .finish()
+    }
+}
+
+/// One custom field of an entry: a name and a plain text value. There is no secret kind of
+/// field: values are listed, shown and exported like the label, so a secret does not belong
+/// here. `Debug` prints the name only.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CustomField {
+    pub name: String,
+    pub value: String,
+}
+
+impl CustomField {
+    /// A field as given; [`EntryFields::parse`] checks it.
+    pub fn new(name: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            value: value.into(),
+        }
+    }
+}
+
+impl std::fmt::Debug for CustomField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CustomField")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
     }
 }
 
@@ -322,6 +394,109 @@ impl EntryUsername {
     }
 }
 
+/// The rules for an entry host: not empty, at most [`EntryHost::MAX_CHARS`] characters and no
+/// control characters.
+pub struct EntryHost;
+
+impl EntryHost {
+    pub const MAX_CHARS: usize = 255;
+
+    /// The trimmed host, or why it is refused.
+    pub fn parse(raw: &str) -> Result<String> {
+        checked_text(raw, Self::MAX_CHARS).map_err(VaultError::InvalidHost)
+    }
+}
+
+/// The rules for an entry's custom fields: at most [`EntryFields::MAX_FIELDS`]; each name
+/// trimmed, valid like a label within [`EntryFields::MAX_NAME_CHARS`] and used once ignoring
+/// case; each value as given, at most [`EntryFields::MAX_VALUE_CHARS`] characters and without
+/// control characters other than tabs and line breaks. The order is kept.
+pub struct EntryFields;
+
+impl EntryFields {
+    pub const MAX_FIELDS: usize = 64;
+    pub const MAX_NAME_CHARS: usize = 128;
+    pub const MAX_VALUE_CHARS: usize = 4096;
+    /// Plaintext layout of the sealed `fields` blob: format byte, count u8, then per field
+    /// the u32-prefixed name and the u32-prefixed value.
+    const FORMAT: u8 = 1;
+
+    /// The fields with trimmed names, or why they are refused.
+    pub fn parse(fields: &[CustomField]) -> Result<Vec<CustomField>> {
+        if fields.len() > Self::MAX_FIELDS {
+            return Err(VaultError::TooManyFields);
+        }
+        let mut seen = HashSet::with_capacity(fields.len());
+        fields
+            .iter()
+            .map(|field| {
+                let name = checked_text(&field.name, Self::MAX_NAME_CHARS)
+                    .map_err(VaultError::InvalidFieldName)?;
+                if !seen.insert(name.to_lowercase()) {
+                    return Err(VaultError::InvalidFieldName("used twice"));
+                }
+                if field.value.chars().count() > Self::MAX_VALUE_CHARS {
+                    return Err(VaultError::InvalidFieldValue("too long"));
+                }
+                if field
+                    .value
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+                {
+                    return Err(VaultError::InvalidFieldValue("control character"));
+                }
+                Ok(CustomField {
+                    name,
+                    value: field.value.clone(),
+                })
+            })
+            .collect()
+    }
+
+    fn to_bytes(fields: &[CustomField]) -> Result<Zeroizing<Vec<u8>>> {
+        let too_many = || VaultError::TooManyFields;
+        let len = 2 + fields
+            .iter()
+            .map(|field| 8 + field.name.len() + field.value.len())
+            .sum::<usize>();
+        let mut out = Zeroizing::new(Vec::with_capacity(len));
+        out.push(Self::FORMAT);
+        out.push(u8::try_from(fields.len()).map_err(|_| too_many())?);
+        for field in fields {
+            for text in [&field.name, &field.value] {
+                put_prefixed(&mut out, text.as_bytes())
+                    .ok_or(VaultError::MalformedEntry("field too long"))?;
+            }
+        }
+        Ok(out)
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Result<Vec<CustomField>> {
+        let truncated = || VaultError::MalformedEntry("truncated custom fields");
+        let mut r = Reader::new(bytes);
+        if r.u8().ok_or_else(truncated)? != Self::FORMAT {
+            return Err(VaultError::MalformedEntry("unknown custom fields format"));
+        }
+        let count = r.u8().ok_or_else(truncated)?;
+        let mut fields = Vec::with_capacity(usize::from(count));
+        for _ in 0..count {
+            let mut text = || -> Result<String> {
+                let raw = r.prefixed().ok_or_else(truncated)?;
+                std::str::from_utf8(raw)
+                    .map(str::to_owned)
+                    .map_err(|_| VaultError::MalformedEntry("custom fields are not UTF-8"))
+            };
+            let name = text()?;
+            let value = text()?;
+            fields.push(CustomField { name, value });
+        }
+        if !r.is_empty() {
+            return Err(VaultError::MalformedEntry("trailing bytes"));
+        }
+        Self::parse(&fields)
+    }
+}
+
 /// Compile-time proof that plaintext types are not `Serialize`: if either ever gains an
 /// impl, the `_` below becomes ambiguous and the crate stops compiling.
 const _: () = {
@@ -336,6 +511,7 @@ const _: () = {
     let _ = <EntryKind as AmbiguousIfSerialize<_>>::some_item;
     let _ = <EntrySummary as AmbiguousIfSerialize<_>>::some_item;
     let _ = <LinkEntry as AmbiguousIfSerialize<_>>::some_item;
+    let _ = <CustomField as AmbiguousIfSerialize<_>>::some_item;
     let _ = <Dek as AmbiguousIfSerialize<_>>::some_item;
 };
 
@@ -361,6 +537,11 @@ const _: () = {
 /// no decoder can take a link for a local secret. Records with `external` are written at 3,
 /// which older builds refuse (version check, and `deny_unknown_fields` for the field); every
 /// other record keeps the version it had before.
+///
+/// `host` and `fields` came with schema 4: the entry's host and its custom fields
+/// ([`EntryFields`]), each in its own sealed blob. Records with either, local or link, are
+/// written at 4, which older builds refuse (version check, and `deny_unknown_fields` for the
+/// fields) instead of dropping them; every other record keeps the version it had before.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EntryRecord {
@@ -375,10 +556,14 @@ pub(crate) struct EntryRecord {
     tags: Option<Sealed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     external: Option<Sealed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host: Option<Sealed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fields: Option<Sealed>,
 }
 
 impl EntryRecord {
-    const SCHEMA_VERSION: u32 = 3;
+    const SCHEMA_VERSION: u32 = 4;
 
     pub(crate) fn id(&self) -> CredentialRef {
         self.id
@@ -391,7 +576,9 @@ impl EntryRecord {
 
     /// This record with the oldest schema version that reads it.
     fn versioned(mut self) -> Self {
-        self.schema_version = if self.external.is_some() {
+        self.schema_version = if self.host.is_some() || self.fields.is_some() {
+            4
+        } else if self.external.is_some() {
             3
         } else if self.tags.is_some() {
             2
@@ -430,6 +617,16 @@ impl EntryRecord {
     pub(crate) fn external_mut(&mut self) -> &mut Option<Sealed> {
         &mut self.external
     }
+
+    #[cfg(test)]
+    pub(crate) fn host_mut(&mut self) -> &mut Option<Sealed> {
+        &mut self.host
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fields_mut(&mut self) -> &mut Option<Sealed> {
+        &mut self.fields
+    }
 }
 
 impl Versioned for EntryRecord {
@@ -456,10 +653,13 @@ impl StoredEntity for EntryRecord {
         CredentialRef(uuid)
     }
 
-    // Versions 2 and 3 only added the optional `tags` and `external` blobs; older records
-    // read as they are.
+    // Versions 2 to 4 only added the optional `tags`, `external`, `host` and `fields` blobs;
+    // older records read as they are.
     fn migrator() -> Migrator<Self> {
-        Migrator::new().register(1, Ok).register(2, Ok)
+        Migrator::new()
+            .register(1, Ok)
+            .register(2, Ok)
+            .register(3, Ok)
     }
 }
 
@@ -502,6 +702,36 @@ pub(crate) trait EntryCipher: Send + Sync {
 
     /// Decrypts only the tags blob, never the secret. Empty when the record has none.
     fn decrypt_tags(&self, dek: &Dek, record: &EntryRecord) -> Result<Vec<String>>;
+
+    /// [`EntryCipher::encrypt_label`] for the host and custom fields blobs together; `None`
+    /// removes the host and an empty list the fields.
+    fn encrypt_host_and_fields(
+        &self,
+        dek: &Dek,
+        record: &EntryRecord,
+        host: Option<&str>,
+        fields: &[CustomField],
+    ) -> Result<EntryRecord>;
+
+    /// Decrypts only the host blob, never the secret. `None` when the record has none.
+    fn decrypt_host(&self, dek: &Dek, record: &EntryRecord) -> Result<Option<String>>;
+
+    /// Decrypts only the custom fields blob, never the secret. Empty when the record has none.
+    fn decrypt_fields(&self, dek: &Dek, record: &EntryRecord) -> Result<Vec<CustomField>>;
+
+    /// [`EntryCipher::decrypt_with_any`] for the host alone.
+    fn decrypt_host_with_any(&self, deks: &[&Dek], record: &EntryRecord) -> Result<Option<String>> {
+        first_authenticating(deks, |dek| self.decrypt_host(dek, record))
+    }
+
+    /// [`EntryCipher::decrypt_with_any`] for the custom fields alone.
+    fn decrypt_fields_with_any(
+        &self,
+        deks: &[&Dek],
+        record: &EntryRecord,
+    ) -> Result<Vec<CustomField>> {
+        first_authenticating(deks, |dek| self.decrypt_fields(dek, record))
+    }
 
     /// Seals a link entry: the link kind tag as its secret, the link in its own blob.
     fn encrypt_link(&self, dek: &Dek, link: &LinkEntry) -> Result<EntryRecord>;
@@ -583,6 +813,16 @@ enum Metadata {
     Username,
     /// The tags, one per line ([`EntryTags`]).
     Tags,
+    Host,
+}
+
+/// Every metadata blob of a record as [`Metadata::read_all`] opened it.
+struct OpenedMetadata {
+    label: Option<String>,
+    username: Option<String>,
+    tags: Vec<String>,
+    host: Option<String>,
+    fields: Vec<CustomField>,
 }
 
 impl Metadata {
@@ -591,6 +831,7 @@ impl Metadata {
             Self::Label => Purpose::EntryLabel,
             Self::Username => Purpose::EntryUsername,
             Self::Tags => Purpose::EntryTags,
+            Self::Host => Purpose::EntryHost,
         }
     }
 
@@ -599,7 +840,35 @@ impl Metadata {
             Self::Label => EntryLabel::parse(raw),
             Self::Username => EntryUsername::parse(raw),
             Self::Tags => EntryTags::split(raw).map(|tags| EntryTags::join(&tags)),
+            Self::Host => EntryHost::parse(raw),
         }
+    }
+
+    /// `fields` checked and sealed as one blob; `None` for no fields.
+    fn seal_fields(dek: &Dek, id: CredentialRef, fields: &[CustomField]) -> Result<Option<Sealed>> {
+        if fields.is_empty() {
+            return Ok(None);
+        }
+        let plaintext = EntryFields::to_bytes(&EntryFields::parse(fields)?)?;
+        seal_blob(Purpose::EntryFields, dek, id, &plaintext).map(Some)
+    }
+
+    fn open_fields(
+        dek: &Dek,
+        id: CredentialRef,
+        sealed: Option<&Sealed>,
+    ) -> Result<Vec<CustomField>> {
+        let Some(sealed) = sealed else {
+            return Ok(Vec::new());
+        };
+        let plaintext = open_blob(
+            Purpose::EntryFields,
+            "not entry custom fields",
+            dek,
+            id,
+            sealed,
+        )?;
+        EntryFields::from_bytes(&plaintext)
     }
 
     /// `tags` sealed as one blob; `None` for no tags.
@@ -632,6 +901,7 @@ impl Metadata {
             Self::Label => "not an entry label",
             Self::Username => "not an entry username",
             Self::Tags => "not entry tags",
+            Self::Host => "not an entry host",
         };
         let plaintext = open_blob(self.purpose(), not_it, dek, id, sealed)?;
         let text = std::str::from_utf8(&plaintext).map_err(|_| {
@@ -639,6 +909,7 @@ impl Metadata {
                 Self::Label => "label is not UTF-8",
                 Self::Username => "username is not UTF-8",
                 Self::Tags => "tags are not UTF-8",
+                Self::Host => "host is not UTF-8",
             })
         })?;
         self.parse(text).map(Some)
@@ -646,7 +917,7 @@ impl Metadata {
 
     /// Every metadata blob of `record`, each `None` (or empty) when it is missing or cannot be
     /// read; a blob that cannot be read is logged, never fatal.
-    fn read_all(dek: &Dek, record: &EntryRecord) -> (Option<String>, Option<String>, Vec<String>) {
+    fn read_all(dek: &Dek, record: &EntryRecord) -> OpenedMetadata {
         let label = Self::Label
             .open(dek, record.id, record.label.as_ref())
             .unwrap_or_else(|err| {
@@ -663,7 +934,24 @@ impl Metadata {
             tracing::warn!(error = %err, "vault entry tags could not be read");
             Vec::new()
         });
-        (label, username, tags)
+        let host = Self::Host
+            .open(dek, record.id, record.host.as_ref())
+            .unwrap_or_else(|err| {
+                tracing::warn!(error = %err, "vault entry host could not be read");
+                None
+            });
+        let fields =
+            Self::open_fields(dek, record.id, record.fields.as_ref()).unwrap_or_else(|err| {
+                tracing::warn!(error = %err, "vault entry custom fields could not be read");
+                Vec::new()
+            });
+        OpenedMetadata {
+            label,
+            username,
+            tags,
+            host,
+            fields,
+        }
     }
 }
 
@@ -713,6 +1001,8 @@ impl EntryCipher for XChaChaEntryCipher {
             username: Metadata::Username.seal(dek, entry.id, username)?,
             tags: Metadata::seal_tags(dek, entry.id, &entry.tags)?,
             external: None,
+            host: Metadata::Host.seal(dek, entry.id, entry.host.as_deref())?,
+            fields: Metadata::seal_fields(dek, entry.id, &entry.fields)?,
         }
         .versioned())
     }
@@ -732,13 +1022,15 @@ impl EntryCipher for XChaChaEntryCipher {
         let Payload::Local(kind) = decode(&plaintext)? else {
             return Err(VaultError::MalformedEntry("link entry without its link"));
         };
-        let (label, username, tags) = Metadata::read_all(dek, record);
+        let opened = Metadata::read_all(dek, record);
         Ok(VaultEntry {
             id: record.id,
             kind,
-            label,
-            username: username.map(Secret::new),
-            tags,
+            label: opened.label,
+            username: opened.username.map(Secret::new),
+            tags: opened.tags,
+            host: opened.host,
+            fields: opened.fields,
         })
     }
 
@@ -760,6 +1052,8 @@ impl EntryCipher for XChaChaEntryCipher {
                 link.id,
                 &link.link.to_bytes(),
             )?),
+            host: Metadata::Host.seal(dek, link.id, link.host.as_deref())?,
+            fields: Metadata::seal_fields(dek, link.id, &link.fields)?,
         }
         .versioned())
     }
@@ -780,13 +1074,15 @@ impl EntryCipher for XChaChaEntryCipher {
         let link = self
             .decrypt_external(dek, record)?
             .ok_or(VaultError::MalformedEntry("not a link entry"))?;
-        let (label, username, tags) = Metadata::read_all(dek, record);
+        let opened = Metadata::read_all(dek, record);
         Ok(LinkEntry {
             id: record.id,
             link,
-            label,
-            username: username.map(Secret::new),
-            tags,
+            label: opened.label,
+            username: opened.username.map(Secret::new),
+            tags: opened.tags,
+            host: opened.host,
+            fields: opened.fields,
         })
     }
 
@@ -854,6 +1150,29 @@ impl EntryCipher for XChaChaEntryCipher {
 
     fn decrypt_tags(&self, dek: &Dek, record: &EntryRecord) -> Result<Vec<String>> {
         Metadata::open_tags(dek, record.id, record.tags.as_ref())
+    }
+
+    fn encrypt_host_and_fields(
+        &self,
+        dek: &Dek,
+        record: &EntryRecord,
+        host: Option<&str>,
+        fields: &[CustomField],
+    ) -> Result<EntryRecord> {
+        Ok(EntryRecord {
+            host: Metadata::Host.seal(dek, record.id, host)?,
+            fields: Metadata::seal_fields(dek, record.id, fields)?,
+            ..record.clone()
+        }
+        .versioned())
+    }
+
+    fn decrypt_host(&self, dek: &Dek, record: &EntryRecord) -> Result<Option<String>> {
+        Metadata::Host.open(dek, record.id, record.host.as_ref())
+    }
+
+    fn decrypt_fields(&self, dek: &Dek, record: &EntryRecord) -> Result<Vec<CustomField>> {
+        Metadata::open_fields(dek, record.id, record.fields.as_ref())
     }
 }
 
@@ -1136,9 +1455,12 @@ mod tests {
             label: Some("LABEL-SENTINEL".into()),
             username: Some("USERNAME-SENTINEL".into()),
             tags: vec!["TAG-SENTINEL".into()],
+            host: Some("HOST-SENTINEL".into()),
+            fields: vec![CustomField::new("site", "VALUE-SENTINEL")],
             source: Some(SourceId(Uuid::new_v4())),
         };
         assert!(!format!("{summary:?}").contains("SENTINEL"));
+        assert!(!format!("{:?}", summary.fields).contains("SENTINEL"));
         let link = LinkEntry::new(sample_link())
             .with_username("USERNAME-SENTINEL")
             .expect("username");
@@ -1311,6 +1633,25 @@ mod tests {
             .decrypt(&dek, &recipient)
             .expect("the secret still opens");
         assert!(opened.username.is_none());
+    }
+
+    #[test]
+    fn malformed_custom_field_blobs_are_errors_not_panics() {
+        let fields = [CustomField::new("a", "1"), CustomField::new("b", "")];
+        let good = EntryFields::to_bytes(&fields).expect("encode");
+        assert_eq!(EntryFields::from_bytes(&good).expect("decode"), fields);
+        let mut long = good.to_vec();
+        long.push(0);
+        let mut format = good.to_vec();
+        format[0] = 2;
+        let mut count = good.to_vec();
+        count[1] = 3;
+        for bad in [&[][..], &good[..good.len() - 1], &long, &format, &count] {
+            assert!(matches!(
+                EntryFields::from_bytes(bad),
+                Err(VaultError::MalformedEntry(_))
+            ));
+        }
     }
 
     #[test]

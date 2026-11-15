@@ -379,6 +379,8 @@ fn apply_to_all_resolves_every_conflict_it_can_and_credentials_cannot_be_renamed
         label: Some("Router login".into()),
         username: None,
         tags: Vec::new(),
+        host: None,
+        fields: Vec::new(),
     };
     data.vault
         .lock()

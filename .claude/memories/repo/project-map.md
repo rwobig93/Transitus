@@ -506,3 +506,6 @@ No prose, no exhaustive file listings.
 - crates/transitus-app/src/dialogs/session_editor/script_params.rs - Script parameters section; automation/script_windows/draft.rs ScopeDraft/ScopeStore
 - crates/transitus-rfb/src/error.rs - RfbError plus FailureKind/RfbFailure carried by LinkState
 - crates/transitus-app/src/automation/script_windows/bulk.rs - Edit several window; core model/script_settings.rs update_many batch write
+- crates/transitus-vault/src/{entry,source}.rs + src/tests/fields.rs - entry host and custom fields (schema 4): CustomField, EntryHost, EntryFields, Vault::set_host_and_fields; source.rs ExternalDetails (KeePass/Bitwarden host and fields validation, local-over-source merge in PendingFetch::fetch)
+- crates/transitus-app/src/dialogs/vault_manager/tests/fields.rs - host and custom field form tests (form tabs Details/Custom fields/Tags)
+- crates/transitus-script/src/host/resolved.rs - vault-bound parameter defaults read at run start (VaultFields, VaultReader, VaultValues, VaultRequest); window tests in crates/transitus-app/src/automation/tests/vault_bound.rs

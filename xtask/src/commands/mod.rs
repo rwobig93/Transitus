@@ -69,7 +69,9 @@ pub fn dispatch(command: &Command) -> Box<dyn XtaskCommand> {
         Command::Test => Box::new(TestCommand),
         Command::Deny { only } => Box::new(DenyCommand { only: *only }),
         Command::PrePush { base } => Box::new(PrePushCommand { base: base.clone() }),
-        Command::ReleaseGuard => Box::new(ReleaseGuardCommand),
+        Command::ReleaseGuard { secrets_only } => Box::new(ReleaseGuardCommand {
+            secrets_only: *secrets_only,
+        }),
         Command::Fuzz {
             targets,
             seconds,

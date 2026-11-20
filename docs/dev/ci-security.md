@@ -15,12 +15,13 @@ GitLab-side settings cannot be read from a checkout. Each row names the command 
 | Container registry enabled | `container_registry_access_level` is `enabled` | `glab api projects/:id \| jq '{container_registry_access_level}'` | `done` |
 | Runners on protected refs | `general` and `windows` have `access_level` `not_protected` or `ref_protected` | `glab api projects/:id/runners`, then `glab api runners/<id>` per runner | `done` |
 | `CI_LINUX_IMAGE` digest | A real digest, not the all-zero placeholder | `grep CI_LINUX_IMAGE: .gitlab-ci.yml` | `done` |
-| Environment scopes | `RELEASE_TOKEN` scoped to `release-tagging`, `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD` to `release-signing` | `glab api projects/:id/variables \| jq '.[] \| {key, environment_scope}'` | `open` |
+| Environment scopes | `RELEASE_TOKEN` scoped to `release-tagging`, `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD` to `release-signing` | `glab api projects/:id/variables \| jq '.[] \| {key, environment_scope}'` | `decided`, not yet confirmed: once the canary below passes, record the date here (`confirmed YYYY-MM-DD`) |
+| Secret canary | `package:windows` and `package:linux` start with `xtask release-guard --secrets-only`, which fails when `MINISIGN_SECRET_KEY_B64`, `MINISIGN_KEY_PASSWORD` or `RELEASE_TOKEN` is in the job environment and prints their names only | Both jobs of a protected `v*` tag pipeline log `release-guard: no release secret in the environment` | `open` until the first protected tag after the scopes are set |
 | Daily advisory schedule | A pipeline schedule on `main` with a daily cron and the variable `SCHEDULE_KIND` = `advisories` | `glab api projects/:id/pipeline_schedules/<id>` shows it active with that variable | `open` |
 
 ### Hardening still to apply
 
-- **Environment scopes.** Without them every job on a protected ref receives all three release secrets in its environment, see [Secret reachability](#secret-reachability). Set them under **Settings > CI/CD > Variables > Environments**
+- **Environment scopes.** Without them every job on a protected ref receives all three release secrets in its environment, see [Secret reachability](#secret-reachability). Set `RELEASE_TOKEN` to the environment scope `release-tagging` and `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD` to `release-signing` under **Settings > CI/CD > Variables** (edit each variable, **Environments**). Until then the secret canary fails the package jobs of every protected tag pipeline, so no release builds with the key in reach
 - **Daily advisory schedule.** `deny:advisories` runs on merge requests and on every schedule pipeline, never on `main` or tags. A schedule object is what produces a schedule pipeline, so YAML alone cannot create one. The weekly `fuzz` schedule also runs `deny:advisories`, so without a daily one an advisory against `main` goes unnoticed for up to a week. Create it under **Settings > CI/CD > Schedules**
 
 ## What the YAML enforces
@@ -67,11 +68,15 @@ cargo-deny runs as two merge request jobs, and the pipeline sources are split so
 
 ### Secret reachability
 
-Protected CI/CD variables reach every job that runs on a protected ref unless a matching `environment:` and a variable `environment_scope` narrow that. GitLab injects the variable into the job's process environment whether or not the script reads it. `ci/release.yml` restricts which pipeline each secret-holding job runs in (`tag-release` only on a `main` push, `sign-manifest` only on a protected `v*` tag) and declares the environment each secret belongs to (`release-tagging`, `release-signing`). The GitLab-side `environment_scope` on the three variables is the open item above
+Protected CI/CD variables reach every job that runs on a protected ref unless a matching `environment:` and a variable `environment_scope` narrow that. GitLab injects the variable into the job's process environment whether or not the script reads it. `ci/release.yml` restricts which pipeline each secret-holding job runs in (`tag-release` only on a `main` push, `sign-manifest` only on a protected `v*` tag) and declares the environment each secret belongs to (`release-tagging`, `release-signing`). The required `environment_scope` of each variable is `release-tagging` for `RELEASE_TOKEN` and `release-signing` for `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD`, set on the GitLab side, see [GitLab-side settings](#gitlab-side-settings)
 
 Without the scopes, every job in a `main` push pipeline (`plan-release`, `tag-release`) and in a protected `v*` tag pipeline (`package:windows`, `package:linux`, `merge-sha256sums`, `release-notes`, `sign-manifest`, `publish-release`) has `RELEASE_TOKEN`, `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD` in its environment. Merge request pipelines run on unprotected refs, so protected variables never reach them. Only `tag-release` reads `RELEASE_TOKEN` and only `sign-manifest` reads the `MINISIGN_*` pair
 
 With the scopes, only `tag-release` receives `RELEASE_TOKEN` and only `sign-manifest` receives the `MINISIGN_*` pair, and every other job, the package jobs on both runners included, receives none of them. That is the intended end state: the minisign key is reachable only from the protected-tag signing job
+
+The repository proves the scope instead of trusting it. `xtask release-guard --secrets-only` ([`release_guard.rs`](../../xtask/src/commands/release_guard.rs)) is the first step of both package jobs and fails when any of the three variables is in its environment, printing the variable names and never a value. Merge request pipelines never receive protected variables, so there it always passes. On a protected tag it passes only when the scopes hold, and it fails before the package build runs any dependency's build script or proc-macro. The full `xtask release-guard` runs the same check first
+
+Signing in CI stays a single point of trust: a compromised `sign-manifest` job, or the runner it runs on, can still sign any manifest. The longer-term option is to sign the manifest outside CI, offline or with a hardware security module, so the pipeline only produces `release-manifest.json` and a maintainer adds the signature. That is not planned yet
 
 ### Windows shell-executor risk
 
@@ -102,7 +107,7 @@ The supply-chain and CI rules of the threat model are in [security-model.md](sec
 | cargo-deny (advisories, licenses, bans, sources) | `deny:policy` and `deny:advisories` on every merge request, `deny:advisories` also on schedules, never on `main` or tags. cargo-vet is not adopted | `done` |
 | Pin the toolchain, commit `Cargo.lock`, pin images by digest | `rust-toolchain.toml` is checked against the CI image and scripts by `xtask lint`, `Cargo.lock` is tracked, every image is pinned by digest except the Secret Detection analyzer, see [Image pinning](#image-pinning) | `accepted risk` for the analyzer, `done` otherwise |
 | `CI_JOB_TOKEN` allowlist, protected and masked variables | Set by the owner, see [GitLab-side settings](#gitlab-side-settings) | `done` |
-| Minisign key only in the protected release job | Holds for which pipeline runs `sign-manifest`. Holds for environment reachability only once the scopes are set | `open` |
+| Minisign key only in the protected release job | Holds for which pipeline runs `sign-manifest`. For environment reachability the required scopes are `release-signing` for the `MINISIGN_*` pair and `release-tagging` for `RELEASE_TOKEN`, and the secret canary fails any package job that still receives one, see [Secret reachability](#secret-reachability) | `open` until the scopes are confirmed |
 | SAST that covers Rust | `sast:semgrep-rust` with a triaged baseline covers Rust, Python and JavaScript, see [SAST](#sast) | `done` |
 | Secret detection on merge requests | `secret_detection` from the GitLab template, merge requests only, on the `general` runner. The template job is `allow_failure: true` and writes a report only (the Free tier has no merge request widget), so the blocking check is the `secrets` rules of `sast:semgrep-rust` | `done` |
 | cargo-fuzz for the VT parser, protocol framing and importers | `fuzz:scheduled` runs all 23 targets of `fuzz/` on the weekly schedule (`ci/fuzz.yml`) | `done` |

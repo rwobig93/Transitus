@@ -35,7 +35,12 @@
 # hooks_guard.rs). `xtask release-guard` adds a release-mode run of the
 # `update_hooks_release_guard` test (marker scan plus `--check-for-updates` exists in a release
 # build), so both package jobs run it, with the same version stamp as the package build so
-# cargo reuses the release build instead of compiling it again.
+# cargo reuses the release build instead of compiling it again. Each job first runs
+# `release-guard --secrets-only`, which fails when MINISIGN_SECRET_KEY_B64, MINISIGN_KEY_PASSWORD
+# or RELEASE_TOKEN is in its environment: on a protected tag that means a variable lacks its
+# environment scope (docs/dev/ci-security.md). Failing before the package build keeps the secret
+# away from the build scripts and proc-macros of the workspace dependencies; only xtask's own
+# dependencies have compiled by then.
 #
 # Expiry: one value for both pipeline kinds, because `artifacts:expire_in` takes no variables
 # and the definitions must stay identical. On a tag the packages are only needed until
@@ -76,6 +81,7 @@ package:windows:
   # runs one job at a time, so its jobs never slow each other down.
   timeout: 50m
   script:
+    - .\scripts\xtask.ps1 release-guard --secrets-only
     - .\scripts\xtask.ps1 package msi
     - .\scripts\xtask.ps1 package zip
     - |
@@ -109,6 +115,7 @@ package:linux:
   timeout: 45m
   script:
     - !reference [.runner_capacity, script]
+    - bash scripts/xtask.sh release-guard --secrets-only
     - bash scripts/xtask.sh package deb
     - bash scripts/xtask.sh package appimage
     - bash scripts/xtask.sh package tarball

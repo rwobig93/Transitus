@@ -53,9 +53,14 @@ pub enum Command {
         #[arg(long, default_value = "origin/main")]
         base: String,
     },
-    /// Build `transitus-app` and `transitus-cli` in release mode, then scan the release
-    /// binary for the e2e update hook marker (slow; not part of `ci`).
-    ReleaseGuard,
+    /// Fail when a release signing or tagging secret is in the environment, then build
+    /// `transitus-app` and `transitus-cli` in release mode and scan the release binary for the
+    /// e2e update hook marker (slow; not part of `ci`).
+    ReleaseGuard {
+        /// Only check the environment for release secrets (fast; no build).
+        #[arg(long)]
+        secrets_only: bool,
+    },
     /// Build and run the cargo-fuzz targets in `fuzz/` for a bounded time
     /// (needs a nightly toolchain and `cargo-fuzz`; not part of `ci`).
     Fuzz {

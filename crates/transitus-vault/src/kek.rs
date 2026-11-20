@@ -1,9 +1,18 @@
+#[cfg(windows)]
+mod credential_manager;
+
 use std::fmt;
 
+#[cfg(not(windows))]
+use keyring::Error as KeyringError;
+#[cfg(windows)]
+use keyring_core::Error as KeyringError;
 use serde::{Deserialize, Serialize};
 use transitus_core::logging::Secret;
 use uuid::Uuid;
 
+#[cfg(windows)]
+use self::credential_manager::LocalCredentials;
 use crate::dek::{Dek, WrappedDek};
 use crate::error::{Result, VaultError};
 use crate::header::{Header, KdfSpec, Purpose};
@@ -164,10 +173,12 @@ pub trait KeyringStore: Send + Sync {
     fn delete(&self, service: &str, account: &str) -> Result<()>;
 }
 
-/// Windows Credential Manager on Windows, the Secret Service (over D-Bus, via `zbus`) on
-/// Linux, through the `keyring` crate.
+/// Windows Credential Manager on Windows (entries with Local persistence, see
+/// `credential_manager`), the Secret Service (over D-Bus, via `zbus`) on Linux, through the
+/// `keyring` crate.
 pub struct OsKeyring;
 
+#[cfg(not(windows))]
 impl OsKeyring {
     fn entry(service: &str, account: &str) -> Result<keyring::Entry> {
         keyring::Entry::new(service, account).map_err(keyring_error)
@@ -176,10 +187,26 @@ impl OsKeyring {
 
 /// Keeps only the error's display text: some `keyring` error variants carry the raw bytes
 /// that failed to decode, which must never reach logs.
-fn keyring_error(err: keyring::Error) -> VaultError {
+fn keyring_error(err: KeyringError) -> VaultError {
     VaultError::Keyring(err.to_string())
 }
 
+#[cfg(windows)]
+impl KeyringStore for OsKeyring {
+    fn get(&self, service: &str, account: &str) -> Result<Option<Secret<Vec<u8>>>> {
+        LocalCredentials::os()?.get(service, account)
+    }
+
+    fn set(&self, service: &str, account: &str, secret: &[u8]) -> Result<()> {
+        LocalCredentials::os()?.set(service, account, secret)
+    }
+
+    fn delete(&self, service: &str, account: &str) -> Result<()> {
+        LocalCredentials::os()?.delete(service, account)
+    }
+}
+
+#[cfg(not(windows))]
 impl KeyringStore for OsKeyring {
     fn get(&self, service: &str, account: &str) -> Result<Option<Secret<Vec<u8>>>> {
         match Self::entry(service, account)?.get_secret() {

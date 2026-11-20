@@ -8065,6 +8065,7 @@ dependencies = [
  "chacha20poly1305",
  "getrandom 0.4.3",
  "keyring",
+ "keyring-core",
  "region",
  "serde",
  "serde_json",
@@ -8074,6 +8075,7 @@ dependencies = [
  "tracing",
  "transitus-core",
  "uuid",
+ "windows-native-keyring-store",
  "zeroize",
 ]
 

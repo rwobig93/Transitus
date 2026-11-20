@@ -21,7 +21,6 @@ argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "ze
 base64ct = { version = "1.8.3", features = ["alloc"] }
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 getrandom = "0.4.3"
-keyring = "4.2.0"
 region = "4.0.1"
 serde = { version = "1.0.229", features = ["derive"] }
 # Allowed-scripts list of a script secret, sealed as a JSON array.
@@ -32,6 +31,15 @@ tracing = "0.1.44"
 transitus-core = { version = "0.1.0", path = "../transitus-core" }
 uuid = { version = "1.26.1", features = ["v4", "serde"] }
 zeroize = "1.9.0"
+
+# Linux and macOS use the `keyring` crate's platform store. Windows builds Credential Manager
+# entries directly so they can be written with Local persistence (see `kek::windows`).
+[target.'cfg(not(windows))'.dependencies]
+keyring = "4.2.0"
+
+[target.'cfg(windows)'.dependencies]
+keyring-core = "1.0.1"
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
 
 [dev-dependencies]
 tempfile = "3.27.0"

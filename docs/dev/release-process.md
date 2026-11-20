@@ -11,7 +11,7 @@ This page describes how releases are cut, signed and published, how to set the p
 3. `tag-release` reads that answer:
    - `<version> (no release)` - logs `no releasable commits since v<version> ... - not tagging` and exits 0 without contacting the remote
    - `<version>` - pushes one annotated tag `v<version>` on the pipeline's commit using `RELEASE_TOKEN`
-4. The tag push starts a tag pipeline: `package:windows` and `package:linux` (the same jobs the MR ran), then `merge-sha256sums`, `release-notes`, `sign-manifest` and `publish-release`
+4. The tag push starts a tag pipeline: `package:windows:release` and `package:linux:release` (the same scripts the MR ran, on the release runners), then `merge-sha256sums`, `release-notes`, `sign-manifest` and `publish-release`
 
 Which commits are releasable, and the pre-1.0 bump rule, is defined in [`xtask/src/commands/version.rs`](../../xtask/src/commands/version.rs)
 
@@ -30,7 +30,9 @@ Workflow rules and job rules live in [`.gitlab-ci.yml`](../../.gitlab-ci.yml) an
 | `sast:semgrep-rust`, `secret_detection` | yes | - | - | - |
 | `deny:policy` | yes | - | - | - |
 | `deny:advisories` | yes | - | - | yes |
-| `package:windows` (MSI and zip), `package:linux` (deb, AppImage and tarball) | yes | - | yes | - |
+| `package:windows` (MSI and zip), `package:linux` (deb, AppImage and tarball) | yes | - | - | - |
+| `package:windows:release`, `package:linux:release` (the same packages, on the release runners) | - | - | protected `v*` | - |
+| `package:windows:crosscheck` | - | - | protected `vX.Y.Z` with `RELEASE_CROSSCHECK=true` | - |
 | `vnc-image:*`, `rdp-image:xrdp` | when its Dockerfile changes | - | - | - |
 | `plan-release`, `tag-release` | - | yes | - | - |
 | `release-notes`, `merge-sha256sums`, `sign-manifest`, `publish-release` | - | - | protected `vX.Y.Z` only | - |
@@ -40,7 +42,7 @@ Workflow rules and job rules live in [`.gitlab-ci.yml`](../../.gitlab-ci.yml) an
 - **Fast-forward merges** - GitLab CE has no merged-results pipelines or merge trains, so only a fast-forward merge guarantees that `main` is exactly the tree the MR pipeline tested; with merge commits, two MRs that pass separately can still break together. See setting 11 of the [one-time setup](#one-time-setup)
 - **Schedules** - the weekly `fuzz` schedule (no variable) runs `fuzz:scheduled` and `deny:advisories`; a daily schedule with the variable `SCHEDULE_KIND=advisories` runs `deny:advisories` alone. A failed scheduled pipeline means a new advisory or a fuzz finding against `main`: fix it in a merge request
 - **Test-server images** - a merge request that changes `ci/vnc-*.Dockerfile` or `ci/rdp-xrdp.Dockerfile` builds and pushes that image and prints its digest; pin the digest in the same MR so its interop jobs test the new image
-- **Package artifacts** expire after 7 days on both MR and tag pipelines (one job definition for both); the Generic Package Registry upload by `publish-release` is the durable copy of a release
+- **Package artifacts** expire after 7 days on both MR and tag pipelines (one shared job definition); the Generic Package Registry upload by `publish-release` is the durable copy of a release
 - **Heavy Linux compiles** - `lint:linux`, `test:linux` and `package:linux` each compile the whole workspace on the one shared Linux runner, and running them all at once exceeds the runner capacity and hits the 1 h timeout. `package:linux` waits for `lint:linux` (on MRs only), so one pipeline runs at most two of them at a time, and each has its own `resource_group`, so overlapping pipelines run at most one of each. Explicit timeouts at about 2-2.5x the healthy duration (lint 20 min, test 25 min, `package:linux` 45 min, Windows 15, 25 and 35 min) surface an overloaded runner early. Each of the three Linux jobs prints one `runner capacity:` line (CPUs, memory, load average) at its start; [`ci/quality.yml`](../../ci/quality.yml) explains the numbers
 
 ## Versions
@@ -63,7 +65,8 @@ Defined in [`ci/release.yml`](../../ci/release.yml); the shell steps live in [`s
 |---|---|---|---|
 | `plan-release` | `main` push | none | `xtask version next` -> `target/release/next-version.txt` |
 | `tag-release` | `main` push | `RELEASE_TOKEN` | [`tag-release.sh`](../../scripts/release/tag-release.sh): tag and push, or log a no-op |
-| `package:windows`, `package:linux` | MR and tag | none | builds MSI and zip, and deb, AppImage and tarball, each from one release build ([`ci/package.yml`](../../ci/package.yml)); both start with the secret canary `xtask release-guard --secrets-only` ([ci-security.md](ci-security.md#secret-reachability)) and end with `xtask release-guard` |
+| `package:windows:release`, `package:linux:release` | tag | none | on the `windows-release` and `linux-release` runners, builds MSI and zip, and deb, AppImage and tarball, each from one release build; the MR runs the same script as `package:windows` and `package:linux` ([`ci/package.yml`](../../ci/package.yml)); both start with the secret canary `xtask release-guard --secrets-only` ([ci-security.md](ci-security.md#secret-reachability)) and end with `xtask release-guard` |
+| `package:windows:crosscheck` | tag, opt-in | none | rebuilds the zip on a second Windows release runner and fails when its SHA-256 differs; `sign-manifest` waits for it when it runs ([ci-security.md](ci-security.md#release-cross-check)) |
 | `merge-sha256sums` | tag | none | `xtask release-manifest --notes-file target/release/release-notes.md` -> canonical `SHA256SUMS` + `release-manifest.json` with the notes embedded (needs `release-notes`) |
 | `release-notes` | tag | none | `xtask release-notes` -> `release-notes.md` for this tag only |
 | `sign-manifest` | tag | `MINISIGN_SECRET_KEY_B64`, `MINISIGN_KEY_PASSWORD` | [`sign-manifest.sh`](../../scripts/release/sign-manifest.sh) -> `release-manifest.json.minisig`. Refuses a manifest without `release_notes` before it touches a secret |
@@ -116,7 +119,7 @@ Both secret keys are held offline by the maintainer. `sign-manifest` refuses to 
 
 ## One-time setup
 
-Settings 1 to 8 were completed by the maintainer on 2026-09-28. Settings 9, 11 and 12 (environment scopes and merge settings) are open, and the pipeline design relies on them. Confirm each setting with [Verify the setup](#verify-the-setup) before a release
+Settings 1 to 8 were completed by the maintainer on 2026-09-28. Settings 9, 11, 12 and 14 (environment scopes, merge settings and release runners) are open, and the pipeline design relies on them. Confirm each setting with [Verify the setup](#verify-the-setup) before a release
 
 | # | Setting | Expected state | Status |
 |---|---|---|---|
@@ -126,13 +129,14 @@ Settings 1 to 8 were completed by the maintainer on 2026-09-28. Settings 9, 11 a
 | 4 | `RELEASE_TOKEN` | Project access token `release-tagger`, role Maintainer, scope `write_repository`, with an expiry date; stored protected + masked | Completed 2026-09-28 |
 | 5 | Protected tags | `v*`, allowed to create: Maintainers | Completed 2026-09-28 |
 | 6 | Protected branch | `main` | Completed 2026-09-28 |
-| 7 | Runners | The `general` and `windows` runners may run jobs on protected refs | Completed 2026-09-28 |
+| 7 | Runners | The `general` and `windows` runners may run jobs on protected refs. Since setting 14 they run merge request and schedule jobs only | Completed 2026-09-28 |
 | 8 | `CI_JOB_TOKEN` allowlist | Enabled, limited to this project | Completed 2026-09-28 |
 | 9 | Environment scopes | `RELEASE_TOKEN` scope `release-tagging`; `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD` scope `release-signing` | **Open** |
 | 10 | CI image | `ci/linux/Dockerfile` rebuilt with minisign and glab, pushed, and its digest set as `CI_LINUX_IMAGE` in `.gitlab-ci.yml` ([build-image.md](../../ci/linux/build-image.md)) | Completed - v0.1.0 to v0.3.0 were signed and published with it |
 | 11 | Merge method | **Settings > Merge requests > Merge method**: Fast-forward merge, so `main` only ever receives the tree its MR pipeline tested | **Open** (merge commit when last checked, 2026-10-14) |
 | 12 | Merge checks | **Pipelines must succeed** on, **Skipped pipelines are considered successful** off, so a `[ci skip]` push cannot merge untested | Pipelines must succeed: on. Skipped pipelines: **allowed** when last checked, 2026-10-14 |
 | 13 | Maximum artifacts size | At least 250 MB (an administrator setting, in MB, on the project, group or instance), because `package:linux` uploads deb, AppImage and tarball together (about 170 MB) | Raised by the owner on 2026-10-15; the project and group API values were `null` (inherited from the instance, which a project token cannot read), so the first `package:linux` upload is the confirmation |
+| 14 | Release runners | A `windows-release` runner ([windows-runner.md](windows-runner.md#release-runner)) and a `linux-release` runner ([linux-runner.md](linux-runner.md#release-runner)), each a project runner on its own host with only that tag, **Protected** (`ref_protected`), **Run untagged jobs** off and locked to this project. Every job of a protected tag or a `main` push waits for them | **Open** (decided, not yet applied) |
 
 The `release-tagger` token's expiry date is the maintainer's to track; rotate it before it lapses or `tag-release` fails with an authentication error
 
@@ -157,6 +161,7 @@ glab auth login --hostname gitlab.wobig.tech
 | 10 | `grep CI_LINUX_IMAGE: .gitlab-ci.yml` | The digest is not the all-zero placeholder |
 | 11, 12 | `glab api projects/:id \| jq '{merge_method, only_allow_merge_if_pipeline_succeeds, allow_merge_on_skipped_pipeline}'` | `"ff"`, `true`, `false` |
 | 13 | `glab api projects/:id \| jq .max_artifacts_size`; with `null`, ask an administrator for **Admin > Settings > CI/CD > Maximum artifacts size** | At least `250`, or the latest MR pipeline's `package:linux` uploaded its artifacts |
+| 14 | `glab api projects/:id/runners` then `glab api runners/<id>` per release runner | Online, `access_level: "ref_protected"`, `run_untagged: false`, `locked: true`, `tag_list` is `["windows-release"]` or `["linux-release"]`, and no other runner carries either tag |
 
 If API access is not available, ask the maintainer for screenshots of **Settings > CI/CD > Variables**, **Settings > Access tokens**, **Settings > Repository > Protected branches / Protected tags**, **Settings > CI/CD > Runners** and **Settings > CI/CD > Job token permissions** showing the same values
 

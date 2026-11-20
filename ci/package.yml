@@ -4,10 +4,16 @@
 # scripts/xtask.sh/.ps1, matching ci/quality.yml's convention of never duplicating
 # build/package logic in CI-only script lines.
 #
-# The same two job definitions run, automatically, on merge request pipelines and on v* tag
-# pipelines (never on `main` pushes or schedules): an MR proves that exactly the jobs the
-# release tag will run still package, so a merge cannot break the next release's packaging.
-# There is no MR-only variant to drift from what the tag runs.
+# The same two job definitions, `.package_windows` and `.package_linux`, run automatically on
+# merge request pipelines (package:windows, package:linux) and on protected v* tag pipelines
+# (package:windows:release, package:linux:release), never on `main` pushes or schedules: an MR
+# proves that exactly the script the release tag will run still packages, so a merge cannot
+# break the next release's packaging. The two variants differ only in rules and runner tags,
+# plus the MR-only load limits on package:linux. The release variants run on the
+# `windows-release` and `linux-release` runners, which take protected-ref jobs only, so no
+# merge request code ever runs on the host that builds a release (docs/dev/ci-security.md,
+# "Release runner isolation"; `xtask lint` fails when a protected-ref job shares a runner tag
+# with a merge request job).
 #
 # One job per operating system, each compiling the release binaries ONCE: every `xtask package
 # <kind>` runs the same `cargo build --release -p transitus-app -p transitus-cli` with the same
@@ -27,8 +33,8 @@
 # Concurrency and timeouts: see "Heavy Linux compiles" in ci/quality.yml. package:linux starts
 # after lint:linux (no artifacts, ordering only), so one MR pipeline runs at most two
 # full-workspace compiles on the Linux runner at a time, and `resource_group: linux-package`
-# keeps two pipelines' package:linux jobs from overlapping. On a tag pipeline lint:linux does not
-# exist (`optional: true`), so package:linux starts at once.
+# keeps two pipelines' package:linux jobs from overlapping. package:linux:release runs on its own
+# runner and needs neither, so it starts at once.
 #
 # Release guard: `xtask package` scans the staged `transitus` and `transitus-cli` binaries of
 # every release package for the e2e update hook marker (xtask/src/commands/package/
@@ -65,14 +71,24 @@
   # Nothing to wait for: the packages build from the commit alone.
   needs: []
   interruptible: true
+
+# Merge request pipelines only, on the runners every other merge request job uses.
+.package_mr:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_TAG =~ /^v/
+
+# Protected v* tag pipelines only, on the release runners (`windows-release`, `linux-release`),
+# which take protected-ref jobs only and never run merge request code. Nothing runs for an
+# unprotected v* tag: no release runner would take it, and v* tags are protected anyway
+# (docs/dev/release-process.md, one-time setup).
+.package_release:
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/ && $CI_COMMIT_REF_PROTECTED == "true"
 
 # --- Windows (both kinds need cargo-about from scripts/setup-windows-runner.ps1; MSI also
 # needs the WiX v5 dotnet tool and extensions from that script) ---------------------------------
 
-package:windows:
+.package_windows:
   extends:
     - .windows_job
     - .package_job
@@ -97,19 +113,57 @@ package:windows:
       - target/package/dist/SHA256SUMS.zip
     expire_in: 7 days
 
+package:windows:
+  extends:
+    - .package_windows
+    - .package_mr
+
+package:windows:release:
+  extends:
+    - .package_windows
+    - .package_release
+  tags:
+    - windows-release
+
+# Release cross-check: rebuilds the zip of package:windows:release on a second, independent
+# Windows release runner and fails when its SHA-256 differs, so an implant on one release runner
+# cannot reach sign-manifest unnoticed. Off until a maintainer sets the project variable
+# RELEASE_CROSSCHECK to `true`: it needs a second release runner with the
+# `windows-release-verify` tag and a zip that is byte-for-byte reproducible across the two hosts,
+# which is not proven yet (docs/dev/ci-security.md, "Release cross-check"). sign-manifest waits
+# for it whenever it is in the pipeline.
+package:windows:crosscheck:
+  extends: .windows_job
+  stage: build
+  needs:
+    - job: "package:windows:release"
+      artifacts: true
+  rules:
+    - if: $RELEASE_CROSSCHECK == "true" && $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && $CI_COMMIT_REF_PROTECTED == "true"
+  tags:
+    - windows-release-verify
+  interruptible: true
+  # One zip build, within the budget of the full Windows package job.
+  timeout: 50m
+  script:
+    - .\scripts\xtask.ps1 release-guard --secrets-only
+    - Move-Item target/package/dist/SHA256SUMS.zip release-SHA256SUMS.zip
+    - Remove-Item -Recurse -Force target/package/dist
+    - .\scripts\xtask.ps1 package zip
+    - |
+      $released = (Get-Content release-SHA256SUMS.zip -Raw).Trim()
+      $rebuilt = (Get-Content target/package/dist/SHA256SUMS.zip -Raw).Trim()
+      Write-Host "release runner: $released"
+      Write-Host "second runner:  $rebuilt"
+      if ($released -ne $rebuilt) { throw "the zip built on the second runner differs from the release zip" }
+
 # --- Linux (deb/AppImage/tarball all run in $CI_LINUX_IMAGE, which already carries cargo-deb,
 # linuxdeploy, appimagetool and cargo-about) -----------------------------------------------------
 
-package:linux:
+.package_linux:
   extends:
     - .linux_job
     - .package_job
-  needs:
-    # Ordering only: caps one MR pipeline at two heavy Linux compiles (ci/quality.yml).
-    - job: "lint:linux"
-      artifacts: false
-      optional: true
-  resource_group: linux-package
   # No healthy run of the single job yet: one release build was 607 s (build:linux, pipeline
   # 950), and each further kind plus release-guard's release test build add a few minutes.
   timeout: 45m
@@ -133,3 +187,21 @@ package:linux:
       - target/package/dist/SHA256SUMS.appimage
       - target/package/dist/SHA256SUMS.tarball
     expire_in: 7 days
+
+package:linux:
+  extends:
+    - .package_linux
+    - .package_mr
+  needs:
+    # Ordering only: caps one MR pipeline at two heavy Linux compiles (ci/quality.yml).
+    - job: "lint:linux"
+      artifacts: false
+  resource_group: linux-package
+
+# On its own runner, so it neither waits for nor slows down the merge request compiles.
+package:linux:release:
+  extends:
+    - .package_linux
+    - .package_release
+  tags:
+    - linux-release

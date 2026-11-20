@@ -9,8 +9,10 @@
 #   tag-release    pushes annotated tag v<version> with RELEASE_TOKEN, or logs a no-op
 #
 # Protected vX.Y.Z tag pipeline (the tag push above, or a Maintainer's manual tag):
-#   package:windows,  ci/package.yml, the same jobs every merge request ran (build stage);
-#   package:linux     each builds its OS's packages from one release build
+#   package:windows:release,  ci/package.yml, the same scripts every merge request ran (build
+#   package:linux:release     stage), on the release runners; each builds its OS's packages from
+#                             one release build
+#   package:windows:crosscheck  optional (RELEASE_CROSSCHECK), rebuilds the zip on a second runner
 #   release-notes     xtask release-notes -> release-notes.md (git-cliff, this tag only)
 #   merge-sha256sums  xtask release-manifest -> canonical SHA256SUMS + release-manifest.json,
 #                     with release-notes.md embedded as `release_notes` (so it is signed too)
@@ -20,7 +22,7 @@
 #                     manifest notes must equal release-notes.md (the release page description)
 #
 # Secret scoping. Protected variables reach *every* job on a protected ref, including the
-# package:* jobs that compile third-party crates. So each secret is additionally limited to
+# package jobs that compile third-party crates. So each secret is additionally limited to
 # a GitLab environment scope, and only the one job that needs it declares that environment
 # (`action: prepare` grants environment-scoped variables without recording a deployment):
 #   RELEASE_TOKEN                                  -> environment `release-tagging`
@@ -38,18 +40,26 @@
   rules:
     - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
 
-# Protected, strictly vMAJOR.MINOR.PATCH tag pipelines only. Unprotected or oddly named v*
-# tags still run package:windows and package:linux (ci/package.yml) but never sign or publish.
+# Protected, strictly vMAJOR.MINOR.PATCH tag pipelines only. Oddly named protected v* tags still
+# run package:windows:release and package:linux:release (ci/package.yml) but never sign or publish.
 .rules_release_tag:
   rules:
     - if: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && $CI_COMMIT_REF_PROTECTED == "true"
+
+# Every job of this file runs on protected refs only, so each runs on the `linux-release` runner,
+# which takes protected-ref jobs only and never runs merge request code (docs/dev/ci-security.md,
+# "Release runner isolation"). The secret-free jobs keep `.linux_job` for the image and cache.
+.linux_release_job:
+  extends: .linux_job
+  tags:
+    - linux-release
 
 # Jobs that hold a secret or publish: Linux image, no cache (nothing compiled, and no cache
 # archive from another pipeline is restored next to a secret), never auto-cancelled midway.
 .release_secret_job:
   image: $CI_LINUX_IMAGE
   tags:
-    - general
+    - linux-release
   stage: release
   cache: []
   interruptible: false
@@ -58,7 +68,7 @@
 
 plan-release:
   extends:
-    - .linux_job
+    - .linux_release_job
     - .rules_release_main
   stage: release
   # Starts at once; the main pipeline has no other jobs to wait for.
@@ -97,15 +107,15 @@ tag-release:
 
 merge-sha256sums:
   extends:
-    - .linux_job
+    - .linux_release_job
     - .rules_release_tag
   stage: release
   # No cache restore: the dist dir must hold only this pipeline's package:* artifacts.
   cache: []
   needs:
-    - job: "package:windows"
+    - job: "package:windows:release"
       artifacts: true
-    - job: "package:linux"
+    - job: "package:linux:release"
       artifacts: true
     # The notes are embedded in the manifest, so the update client shows signed text only.
     - job: release-notes
@@ -121,7 +131,7 @@ merge-sha256sums:
 
 release-notes:
   extends:
-    - .linux_job
+    - .linux_release_job
     - .rules_release_tag
   stage: release
   needs: []
@@ -144,6 +154,10 @@ sign-manifest:
   needs:
     - job: merge-sha256sums
       artifacts: true
+    # The release cross-check of ci/package.yml, when RELEASE_CROSSCHECK enables it.
+    - job: "package:windows:crosscheck"
+      artifacts: false
+      optional: true
   environment:
     name: release-signing
     action: prepare
@@ -164,9 +178,9 @@ publish-release:
     - .release_secret_job
     - .rules_release_tag
   needs:
-    - job: "package:windows"
+    - job: "package:windows:release"
       artifacts: true
-    - job: "package:linux"
+    - job: "package:linux:release"
       artifacts: true
     - job: merge-sha256sums
       artifacts: true

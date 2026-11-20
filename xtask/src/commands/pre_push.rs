@@ -18,6 +18,7 @@ enum PrePushStep {
     ToolchainPins,
     DevOnlyFeatures,
     DocsLinks,
+    RunnerIsolation,
     CommitLint,
     Deny,
     Check,
@@ -26,11 +27,12 @@ enum PrePushStep {
 
 impl PrePushStep {
     /// Every step, in the order they run.
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::FmtCheck,
         Self::ToolchainPins,
         Self::DevOnlyFeatures,
         Self::DocsLinks,
+        Self::RunnerIsolation,
         Self::CommitLint,
         Self::Deny,
         Self::Check,
@@ -55,6 +57,7 @@ impl PrePushStep {
             Self::ToolchainPins => "toolchain-pins",
             Self::DevOnlyFeatures => "dev-only-features",
             Self::DocsLinks => "docs-links",
+            Self::RunnerIsolation => "runner-isolation",
             Self::CommitLint => "commit-lint",
             Self::Deny => "deny",
             Self::Check => "cargo check",
@@ -68,6 +71,7 @@ impl PrePushStep {
             Self::ToolchainPins => StaticChecks::toolchain_pins(),
             Self::DevOnlyFeatures => StaticChecks::dev_only_features(),
             Self::DocsLinks => StaticChecks::docs_links(),
+            Self::RunnerIsolation => StaticChecks::runner_isolation(),
             Self::CommitLint => {
                 base.verify()?;
                 CommitLintCommand {
@@ -245,6 +249,7 @@ mod tests {
                 "toolchain-pins",
                 "dev-only-features",
                 "docs-links",
+                "runner-isolation",
                 "commit-lint",
                 "deny",
                 "cargo check",
@@ -325,6 +330,7 @@ mod tests {
                 PrePushStep::ToolchainPins,
                 PrePushStep::DevOnlyFeatures,
                 PrePushStep::DocsLinks,
+                PrePushStep::RunnerIsolation,
                 PrePushStep::CommitLint
             ]
         );
@@ -332,6 +338,7 @@ mod tests {
         assert_eq!(
             statuses,
             [
+                StepStatus::Passed,
                 StepStatus::Passed,
                 StepStatus::Passed,
                 StepStatus::Passed,

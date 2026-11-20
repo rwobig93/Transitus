@@ -1,10 +1,13 @@
 //! `xtask lint`: enforces `[workspace.metadata.transitus].dev-only-features`, checks that
 //! the Rust toolchain pins agree, checks the RDP credential logging audit record, checks the
-//! documentation links, then runs clippy with warnings denied.
+//! documentation links, checks that protected-ref CI jobs share no runner tag with merge request
+//! jobs, then runs clippy with warnings denied.
 
+mod ci_config;
 mod dev_only_features;
 mod docs_links;
 mod logging_audit;
+mod runner_isolation;
 mod toolchain_pins;
 
 use super::{FeaturePass, XtaskCommand, run_streaming, workspace_root};
@@ -12,6 +15,7 @@ use anyhow::Result;
 use dev_only_features::DevOnlyFeatureCheck;
 use docs_links::DocsLinkCheck;
 use logging_audit::LoggingAuditCheck;
+use runner_isolation::RunnerIsolationCheck;
 use toolchain_pins::ToolchainPinCheck;
 
 /// The checks of `xtask lint` that read repository files and need no compiler, so
@@ -39,6 +43,11 @@ impl StaticChecks {
     pub(crate) fn docs_links() -> Result<()> {
         DocsLinkCheck::from_workspace(&workspace_root()).check()
     }
+
+    /// Fails when a CI job of a protected ref shares a runner tag with a merge request job.
+    pub(crate) fn runner_isolation() -> Result<()> {
+        RunnerIsolationCheck::from_workspace(&workspace_root())?.check()
+    }
 }
 
 /// `xtask docs-links`: only the documentation link check.
@@ -54,8 +63,8 @@ impl XtaskCommand for DocsLinksCommand {
     }
 }
 
-/// Runs the dev-only-feature, toolchain pin, logging audit and docs link checks, then
-/// `cargo clippy --workspace --all-targets -- -D warnings`, then the same for each
+/// Runs the dev-only-feature, toolchain pin, logging audit, docs link and runner isolation
+/// checks, then `cargo clippy --workspace --all-targets -- -D warnings`, then the same for each
 /// [`FeaturePass`] with its feature on.
 pub struct LintCommand;
 
@@ -69,6 +78,7 @@ impl XtaskCommand for LintCommand {
         StaticChecks::toolchain_pins()?;
         StaticChecks::logging_audit()?;
         StaticChecks::docs_links()?;
+        StaticChecks::runner_isolation()?;
 
         const DENY_WARNINGS: [&str; 3] = ["--", "-D", "warnings"];
         run_streaming(

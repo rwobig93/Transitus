@@ -2,6 +2,9 @@
 # `general`, image $CI_LINUX_IMAGE from the root file) and the Windows shell runner (tag
 # `windows`, see docs/dev/windows-runner.md). Every job drives `cargo xtask` through
 # scripts/xtask.sh or scripts/xtask.ps1 so CI and developers run the exact same code path.
+# `.linux_job` and `.windows_job` below select those merge request runners; the jobs of protected
+# refs (ci/release.yml, the `:release` package jobs) replace their tags with the release runners
+# `linux-release` and `windows-release`, and `xtask lint` fails when the two sets share a tag.
 #
 # Every validation job runs on merge request pipelines only (`.mr_job` below), as a DAG
 # (`needs: []`, so nothing waits for an earlier stage). A merge therefore lands only what an MR

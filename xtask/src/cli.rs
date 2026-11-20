@@ -46,7 +46,7 @@ pub enum Command {
         only: Option<DenySection>,
     },
     /// Fast checks to run before every push: fmt-check, toolchain pins, dev-only features, docs links,
-    /// commit-lint of `<base>..HEAD`, deny and `cargo check`, stopping on first failure
+    /// runner isolation, commit-lint of `<base>..HEAD`, deny and `cargo check`, stopping on first failure
     /// (needs network for the advisory database; not part of `ci`).
     PrePush {
         /// Ref whose commits are not linted: commit-lint covers `<base>..HEAD`.

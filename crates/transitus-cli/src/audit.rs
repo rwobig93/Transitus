@@ -104,6 +104,20 @@ pub struct AuditRecord<'a> {
     pub external: Option<AuditedExternal>,
 }
 
+impl<'a> AuditRecord<'a> {
+    /// A line for `event` that names no script, script secret or external source.
+    pub fn new(event: AuditEvent, vault: Option<Uuid>, result: AuditResult<'a>) -> Self {
+        Self {
+            event,
+            vault,
+            result,
+            script: None,
+            secret: None,
+            external: None,
+        }
+    }
+}
+
 /// The audit log of one data folder, written as one account.
 #[derive(Clone, Debug)]
 pub struct VaultAudit {

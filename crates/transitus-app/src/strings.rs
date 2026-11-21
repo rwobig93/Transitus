@@ -5772,6 +5772,7 @@ pub const SCRIPTS_UNAVAILABLE: &str =
     "Scripting is not available: the automation API could not be opened";
 pub const SCRIPTS_LOG_TRUNCATED: &str = "Further output of this run is not shown";
 pub const SCRIPTS_PYTHON_NEEDS_LOCAL_API: &str = "Python scripts reach Transitus only through the local automation API, which is not running: turn it on under Settings - Automation (an administrator policy can keep it off)";
+pub const SCRIPTS_PYTHON_NO_INSTALL_DIR: &str = "Python scripts cannot run: the folder Transitus runs from is unknown, so its bundled Python cannot be found";
 
 pub fn scripts_folder(root: &Path) -> String {
     format!("Folder: {}", root.display())

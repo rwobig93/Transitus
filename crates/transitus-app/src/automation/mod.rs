@@ -96,7 +96,7 @@ use self::parameters::{
     Answered, Asking, Binder, Decision, Declared, Launch, ParamCache, ScriptParams,
 };
 use self::prompt::ScriptPrompts;
-use self::python::{GuiPython, ServedApi, current_exe_dir};
+use self::python::{ExeDir, GuiPython, ServedApi};
 use self::script_windows::bulk::BulkStore;
 use self::script_windows::draft::{ScopeStore, SettingsStore};
 use self::script_windows::schedule::{LastRun, ScheduleContext};
@@ -554,7 +554,7 @@ impl Automation {
         vault: VaultSlot,
         panels: &mut Panels<crate::app::Message>,
     ) -> Task<Message> {
-        let builtin = BuiltinLibrary::installed(&current_exe_dir());
+        let builtin = ExeDir::builtin_library();
         let host = Arc::new(
             GuiHost::new(self.events.clone(), vault)
                 .with_holds(self.holds.clone())

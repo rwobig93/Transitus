@@ -463,7 +463,7 @@ impl ImportExport {
     fn script_catalog(&self) -> Result<InstalledScripts, ImportError> {
         Ok(InstalledScripts {
             library: self.library()?,
-            builtin: BuiltinLibrary::installed(&crate::automation::python::current_exe_dir()),
+            builtin: crate::automation::python::ExeDir::builtin_library(),
         })
     }
 

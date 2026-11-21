@@ -569,7 +569,6 @@ impl<M: Send + 'static> Panels<M> {
     }
 
     /// The dock state, for reading which panels are docked, collapsed, focused or overlaid.
-    #[allow(dead_code, reason = "API for panels that read the dock state")]
     pub fn dock(&self) -> &Dock {
         &self.dock
     }

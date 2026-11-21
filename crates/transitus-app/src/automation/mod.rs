@@ -1110,12 +1110,6 @@ impl Automation {
         ))
     }
 
-    /// The GUI's automation host; `None` before [`Automation::open`].
-    #[allow(dead_code, reason = "kept for the out-of-process runners")]
-    pub fn host(&self) -> Option<Arc<dyn Host>> {
-        self.host.clone().map(|host| host as Arc<dyn Host>)
-    }
-
     /// Publishes the store changes the session tree applied (its own edits, editor saves and
     /// other processes' writes) on the API's event stream. A change the API itself made is
     /// recognised and not announced twice.

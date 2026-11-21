@@ -323,7 +323,7 @@ impl Dock {
         }
     }
 
-    #[allow(dead_code, reason = "API for panels registered later")]
+    #[cfg(test)]
     pub fn is_slot_visible(&self, slot: Slot) -> bool {
         self.layout.slot(slot).visible
     }
@@ -432,7 +432,6 @@ impl Dock {
     }
 
     /// The panel currently shown as the overlay.
-    #[allow(dead_code, reason = "API for panels registered later")]
     pub fn overlay(&self) -> Option<&PanelId> {
         self.overlay.as_ref()
     }

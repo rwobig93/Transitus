@@ -183,7 +183,7 @@ impl TriggerStateStore {
     }
 
     /// Drops every record of `identity`.
-    #[allow(dead_code, reason = "clears the state of a script that is gone")]
+    #[cfg(test)]
     pub fn forget_script(&mut self, identity: &ScriptIdentity) {
         let before = self.records.len();
         self.records.retain(|key, _| &key.identity != identity);
@@ -204,7 +204,7 @@ impl TriggerStateStore {
 
     /// Drops the records of scripts that are not in `existing`, so deleted or renamed scripts
     /// leave nothing behind.
-    #[allow(dead_code, reason = "clears the state of scripts that are gone")]
+    #[cfg(test)]
     pub fn prune<'a>(&mut self, existing: impl IntoIterator<Item = &'a ScriptIdentity>) {
         let existing: BTreeSet<&ScriptIdentity> = existing.into_iter().collect();
         let before = self.records.len();

@@ -11,6 +11,8 @@
 //! Agent forwarding is off by default (security.md section 3). Enabling it is an explicit
 //! [`SshConnectConfig::agent_forwarding`](crate::client::SshConnectConfig::agent_forwarding)
 //! choice that emits [`SshWarning::AgentForwardingEnabled`](crate::events::SshWarning).
+//! A forwarded agent only lists identities and signs; the remote host cannot add, remove or
+//! lock keys.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,6 +20,7 @@ use std::time::Duration;
 use russh::keys::HashAlg;
 use russh::keys::agent::AgentIdentity;
 use russh::keys::agent::client::{AgentClient, AgentStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
 
 use crate::BoxFuture;
@@ -336,7 +339,7 @@ pub(crate) async fn relay_agent_channel(
     channel: russh::Channel<russh::client::Msg>,
     agent: Arc<dyn SshAgentClient>,
 ) {
-    let mut agent_stream = match agent.connect().await {
+    let agent_stream = match agent.connect().await {
         Ok(client) => client.into_inner(),
         Err(err) => {
             tracing::warn!(error = %err, "agent forwarding: local agent unavailable");
@@ -344,10 +347,99 @@ pub(crate) async fn relay_agent_channel(
             return;
         }
     };
-    let mut channel_stream = channel.into_stream();
-    if let Err(err) = tokio::io::copy_bidirectional(&mut channel_stream, &mut agent_stream).await {
+    let relay = ForwardedAgentRelay::new(channel.into_stream(), agent_stream);
+    if let Err(err) = relay.run().await {
         tracing::debug!(error = %err, "agent forwarding relay ended with an error");
     }
+}
+
+/// `SSH_AGENT_FAILURE`.
+const AGENT_FAILURE: u8 = 5;
+/// `SSH_AGENTC_REQUEST_IDENTITIES`.
+const AGENTC_REQUEST_IDENTITIES: u8 = 11;
+/// `SSH_AGENTC_SIGN_REQUEST`.
+const AGENTC_SIGN_REQUEST: u8 = 13;
+/// Largest agent message relayed in either direction (OpenSSH's `AGENT_MAX_LEN`).
+const MAX_AGENT_MESSAGE: usize = 256 * 1024;
+
+/// Message-aware relay between a forwarded agent channel and the local agent. The remote host
+/// may list identities and request signatures; every other request (adding or removing keys,
+/// locking, extensions) is answered with `SSH_AGENT_FAILURE` and never reaches the agent.
+/// Requests are relayed one at a time, so each agent reply pairs with the request before it.
+struct ForwardedAgentRelay<C, A> {
+    channel: C,
+    agent: A,
+}
+
+impl<C, A> ForwardedAgentRelay<C, A>
+where
+    C: AsyncRead + AsyncWrite + Unpin,
+    A: AsyncRead + AsyncWrite + Unpin,
+{
+    fn new(channel: C, agent: A) -> Self {
+        Self { channel, agent }
+    }
+
+    fn permits(request: &[u8]) -> bool {
+        matches!(
+            request.first(),
+            Some(&(AGENTC_REQUEST_IDENTITIES | AGENTC_SIGN_REQUEST))
+        )
+    }
+
+    async fn run(mut self) -> std::io::Result<()> {
+        while let Some(request) = read_agent_message(&mut self.channel).await? {
+            let reply = if Self::permits(&request) {
+                write_agent_message(&mut self.agent, &request).await?;
+                match read_agent_message(&mut self.agent).await? {
+                    Some(reply) => reply,
+                    None => break,
+                }
+            } else {
+                tracing::debug!(
+                    message = request.first().copied(),
+                    "agent forwarding: refused a request other than list or sign"
+                );
+                vec![AGENT_FAILURE]
+            };
+            write_agent_message(&mut self.channel, &reply).await?;
+        }
+        let _ = self.channel.shutdown().await;
+        Ok(())
+    }
+}
+
+/// Reads one length-prefixed agent message; `None` once the peer has closed.
+async fn read_agent_message<S: AsyncRead + Unpin>(
+    stream: &mut S,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let mut len = [0u8; 4];
+    match stream.read_exact(&mut len).await {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(err) => return Err(err),
+    }
+    let len = u32::from_be_bytes(len) as usize;
+    if len > MAX_AGENT_MESSAGE {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("agent message of {len} bytes exceeds {MAX_AGENT_MESSAGE}"),
+        ));
+    }
+    let mut payload = vec![0u8; len];
+    stream.read_exact(&mut payload).await?;
+    Ok(Some(payload))
+}
+
+async fn write_agent_message<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    payload: &[u8],
+) -> std::io::Result<()> {
+    // Payloads are bounded by `MAX_AGENT_MESSAGE` or are a single status byte.
+    let len = payload.len() as u32;
+    stream.write_all(&len.to_be_bytes()).await?;
+    stream.write_all(payload).await?;
+    stream.flush().await
 }
 
 #[cfg(test)]
@@ -364,6 +456,68 @@ mod tests {
         assert!(strip_signed_prefix(&data, wrong_prefix).is_err());
         let wrong_len = vec![1, 2, 3, 0, 0, 0, 5, 7, 8];
         assert!(strip_signed_prefix(&data, wrong_len).is_err());
+    }
+
+    /// Fake local agent: records each request's message type and answers with that type + 1.
+    fn fake_agent(mut stream: tokio::io::DuplexStream) -> tokio::task::JoinHandle<Vec<u8>> {
+        tokio::spawn(async move {
+            let mut seen = Vec::new();
+            while let Some(request) = read_agent_message(&mut stream).await.unwrap() {
+                seen.push(request[0]);
+                write_agent_message(&mut stream, &[request[0] + 1])
+                    .await
+                    .unwrap();
+            }
+            seen
+        })
+    }
+
+    #[tokio::test]
+    async fn forwarded_agent_lists_and_signs_but_refuses_key_management() {
+        let (mut remote, channel) = tokio::io::duplex(4096);
+        let (agent, local) = tokio::io::duplex(4096);
+        let agent_seen = fake_agent(local);
+        let relay = tokio::spawn(ForwardedAgentRelay::new(channel, agent).run());
+
+        let add_identity = [17u8, 0, 0, 0, 1, b'k'];
+        let remove_all = [19u8];
+        let lock = [22u8, 0, 0, 0, 2, b'p', b'w'];
+        let extension = [27u8, 0, 0, 0, 1, b'x'];
+        let exchanges: [(&[u8], u8); 6] = [
+            (&[AGENTC_REQUEST_IDENTITIES], AGENTC_REQUEST_IDENTITIES + 1),
+            (&[AGENTC_SIGN_REQUEST, 1, 2, 3], AGENTC_SIGN_REQUEST + 1),
+            (&add_identity, AGENT_FAILURE),
+            (&remove_all, AGENT_FAILURE),
+            (&lock, AGENT_FAILURE),
+            (&extension, AGENT_FAILURE),
+        ];
+        for (request, reply) in exchanges {
+            write_agent_message(&mut remote, request).await.unwrap();
+            let answer = read_agent_message(&mut remote).await.unwrap();
+            assert_eq!(answer, Some(vec![reply]), "reply to message {}", request[0]);
+        }
+        drop(remote);
+
+        relay.await.unwrap().unwrap();
+        assert_eq!(
+            agent_seen.await.unwrap(),
+            [AGENTC_REQUEST_IDENTITIES, AGENTC_SIGN_REQUEST],
+            "only listing and signing reach the local agent"
+        );
+    }
+
+    #[tokio::test]
+    async fn forwarded_agent_relay_stops_at_an_oversized_message() {
+        let (mut remote, channel) = tokio::io::duplex(4096);
+        let (agent, local) = tokio::io::duplex(4096);
+        let agent_seen = fake_agent(local);
+        let relay = tokio::spawn(ForwardedAgentRelay::new(channel, agent).run());
+
+        let len = u32::try_from(MAX_AGENT_MESSAGE + 1).unwrap();
+        remote.write_all(&len.to_be_bytes()).await.unwrap();
+
+        assert!(relay.await.unwrap().is_err());
+        assert!(agent_seen.await.unwrap().is_empty());
     }
 
     #[tokio::test]

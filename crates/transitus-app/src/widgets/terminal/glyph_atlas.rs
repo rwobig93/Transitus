@@ -271,6 +271,16 @@ impl FontContext {
         }
     }
 
+    /// Whether a face of family `name` is installed or bundled; the case of the name does not
+    /// matter.
+    pub fn has_family(&self, name: &str) -> bool {
+        self.system.db().faces().any(|face| {
+            face.families
+                .iter()
+                .any(|(family, _)| family.eq_ignore_ascii_case(name))
+        })
+    }
+
     fn attrs(style: GlyphStyle) -> Attrs<'static> {
         let weight = if style.bold() {
             Weight::BOLD
@@ -1089,6 +1099,15 @@ pub(crate) mod tests {
             DEFAULT_FONT_SIZE,
             scale,
         )
+    }
+
+    #[test]
+    fn a_family_is_installed_when_the_font_database_has_a_face_of_it() {
+        Fonts::embedded().with(|context| {
+            assert!(context.has_family("JetBrains Mono"));
+            assert!(context.has_family("jetbrains mono"));
+            assert!(!context.has_family("No Such Family"));
+        });
     }
 
     #[test]

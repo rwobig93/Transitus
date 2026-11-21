@@ -72,6 +72,7 @@ use transitus_core::logging::{self, GraphicsSignals};
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
     self, EffectiveSettings, GraphicsBackend, LockedFields, LogLevel, PolicyIssue, SettingsError,
+    TypographySettings,
 };
 use transitus_gpu_recovery::backend::{BackendChoice, BackendPlan};
 
@@ -117,6 +118,17 @@ fn startup_graphics_backend(
     )
 }
 
+/// The typography to start with: the effective one, or the defaults when the settings cannot be
+/// loaded.
+fn startup_typography(
+    loaded: &Result<(EffectiveSettings, LockedFields, Vec<PolicyIssue>), SettingsError>,
+) -> TypographySettings {
+    loaded.as_ref().map_or_else(
+        |_| TypographySettings::default(),
+        |(effective, _locked, _issues)| effective.typography.clone(),
+    )
+}
+
 fn main() -> ExitCode {
     dll_search::DllSearch::harden();
     if ConsoleFlags::needed(std::env::args_os()) {
@@ -158,6 +170,7 @@ fn run() -> ExitCode {
     // Keep the guard alive: it flushes buffered log lines when dropped.
     let loaded = settings::load_effective(paths.config_dir());
     let startup_backend = startup_graphics_backend(&loaded);
+    let startup_typography = startup_typography(&loaded);
     let startup_level = startup_log_level(loaded);
     let (_log_guard, graphics, log) = match logging::init(paths.log_dir(), startup_level) {
         Ok((guard, handle)) => (Some(guard), handle.graphics(), Some(handle)),
@@ -212,14 +225,15 @@ fn run() -> ExitCode {
     tracing::info!(attempts = ?plan.attempts(), "graphics backend order");
     BackendPlan::set_global(plan);
     watchdog::UiWatchdog::spawn();
-    let code = match GpuLossGuard::run(|| app::run(paths, vault, graphics, log)) {
-        Some(Ok(())) => ExitCode::SUCCESS,
-        Some(Err(err)) => {
-            StartupFailure::report(&err.to_string());
-            ExitCode::FAILURE
-        }
-        None => ExitCode::from(console::EXIT_GPU_LOST),
-    };
+    let code =
+        match GpuLossGuard::run(|| app::run(paths, vault, graphics, log, &startup_typography)) {
+            Some(Ok(())) => ExitCode::SUCCESS,
+            Some(Err(err)) => {
+                StartupFailure::report(&err.to_string());
+                ExitCode::FAILURE
+            }
+            None => ExitCode::from(console::EXIT_GPU_LOST),
+        };
     // The window loop may end without dropping the app state, so lock what is still unlocked.
     transitus_vault_bitwarden::lock_all_and_wait(transitus_vault_bitwarden::LOCK_WAIT);
     code
@@ -297,6 +311,32 @@ mod tests {
         let loaded = Err(SettingsError::Io(std::io::Error::other("unreadable")));
 
         assert_eq!(startup_graphics_backend(&loaded), GraphicsBackend::Auto);
+    }
+
+    #[test]
+    fn startup_typography_is_the_effective_one_or_the_defaults_on_a_settings_error() {
+        let user = UserSettings {
+            typography: TypographySettings {
+                ui_font_size: 500.0,
+                ..TypographySettings::default()
+            },
+            ..UserSettings::default()
+        };
+        let (effective, locked) = resolve_settings(
+            &AdminPolicy::default(),
+            Some(&user),
+            &UserSettings::default(),
+        );
+
+        assert_eq!(
+            startup_typography(&Ok((effective, locked, Vec::new()))).ui_font_size,
+            transitus_core::settings::MAX_FONT_SIZE,
+            "clamped"
+        );
+        assert_eq!(
+            startup_typography(&Err(SettingsError::Io(std::io::Error::other("unreadable")))),
+            TypographySettings::default()
+        );
     }
 
     #[test]

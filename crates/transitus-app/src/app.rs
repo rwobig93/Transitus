@@ -79,7 +79,7 @@ use transitus_core::model::{Session, SessionId};
 use transitus_core::paths::AppPaths;
 use transitus_core::profiles::PolicyBaseline;
 use transitus_core::seed::ExampleSeed;
-use transitus_core::settings::WindowMode;
+use transitus_core::settings::{TypographySettings, WindowMode};
 use transitus_script::api::Event as StoreEvent;
 use transitus_ssh::jump::ChainConnector;
 use transitus_term::security_gate::SharedEscapePolicy;
@@ -5456,9 +5456,15 @@ pub fn run(
     vault: VaultAtStart,
     graphics: GraphicsSignals,
     log: Option<LogHandle>,
+    typography: &TypographySettings,
 ) -> iced::Result {
     // The system font scan takes about a second; overlap it with window and GPU start-up.
     Fonts::prewarm();
+    let ui = theme::UiTypography::resolve(
+        &typography.ui_font_family,
+        typography.ui_font_size,
+        |family| Fonts::shared().with(|fonts| fonts.has_family(family)),
+    );
     // iced may call the boot function more than once in principle, but `Vault` cannot be
     // cloned, so the first call takes it.
     let vault = Mutex::new(Some(vault));
@@ -5478,10 +5484,12 @@ pub fn run(
         .into_iter()
         .fold(daemon, |daemon, font| daemon.font(font))
         .font(crate::widgets::icon::ICON_FONT_FILE)
-        .default_font(theme::MONO_FONT)
+        .default_font(ui.font)
         .title(App::title)
         .theme(App::theme)
         .subscription(App::subscription);
+    #[cfg(not(feature = "screenshots"))]
+    let daemon = daemon.scale_factor(move |_: &App, _| ui.scale);
     // Screenshot runs scale the layout so the PNGs come out at the asked scale (dev_screenshots).
     #[cfg(feature = "screenshots")]
     let daemon = daemon.scale_factor(App::screenshot_scale);

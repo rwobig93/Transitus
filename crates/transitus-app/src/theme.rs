@@ -45,14 +45,16 @@
 //! The bundled monospace font is JetBrains Mono v2.304 (SIL Open Font License 1.1, text in
 //! `assets/fonts/OFL.txt`), used as the default UI and terminal font ([`MONO_FONT`]).
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use iced::theme::{Mode, Palette, palette};
 use iced::{Color, Font};
 use serde::{Deserialize, Serialize};
 use transitus_core::model::{ColorProfile, Rgb as ProfileRgb, SessionAccent};
-use transitus_core::settings::ThemeChoice;
+use transitus_core::settings::{DEFAULT_UI_FONT_SIZE, ThemeChoice};
 use transitus_term::osc::Rgb;
 
 use crate::os_contrast::SystemContrast;
@@ -77,6 +79,51 @@ const ANSI_COLORS: usize = 16;
 
 /// The bundled monospace font, used as the default UI and terminal font.
 pub const MONO_FONT: Font = Font::with_name("JetBrains Mono");
+
+/// The interface font and size chosen in the typography settings, resolved once at start: iced
+/// takes its default font at start and has no call to change it later.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UiTypography {
+    pub font: Font,
+    /// The factor the interface is drawn at, so text and what is sized with it follow the
+    /// chosen size; `1.0` at the size the layout is written for.
+    pub scale: f32,
+}
+
+impl UiTypography {
+    /// The font of family `family` when `installed` says it is, else [`MONO_FONT`]; an empty
+    /// family is [`MONO_FONT`] too. Scales by `size` against
+    /// [`DEFAULT_UI_FONT_SIZE`].
+    pub fn resolve(family: &str, size: f32, installed: impl FnOnce(&str) -> bool) -> Self {
+        let family = family.trim();
+        let font = if family.is_empty() || !installed(family) {
+            MONO_FONT
+        } else {
+            Font::with_name(FontNames::intern(family))
+        };
+        Self {
+            font,
+            scale: size / DEFAULT_UI_FONT_SIZE,
+        }
+    }
+}
+
+/// Family names kept for the life of the process: [`Font::with_name`] takes a `&'static str`.
+struct FontNames;
+
+impl FontNames {
+    /// The one copy of `name`; a name given again returns the same string.
+    fn intern(name: &str) -> &'static str {
+        static NAMES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+        let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = names.get(name) {
+            return known;
+        }
+        let kept: &'static str = Box::leak(name.to_owned().into_boxed_str());
+        names.insert(kept);
+        kept
+    }
+}
 
 /// Font files handed to iced at startup so [`MONO_FONT`] resolves without a system install.
 pub const FONT_FILES: [&[u8]; 2] = [
@@ -1136,6 +1183,45 @@ impl ThemeCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ui_font_is_the_bundled_one_unless_an_installed_family_is_chosen() {
+        let installed = |name: &str| name == "Inter";
+
+        assert_eq!(UiTypography::resolve("", 13.0, installed).font, MONO_FONT);
+        assert_eq!(UiTypography::resolve("  ", 13.0, installed).font, MONO_FONT);
+        assert_eq!(
+            UiTypography::resolve("Not Installed", 13.0, installed).font,
+            MONO_FONT
+        );
+        assert_eq!(
+            UiTypography::resolve(" Inter ", 13.0, installed).font,
+            Font::with_name("Inter")
+        );
+    }
+
+    #[test]
+    fn the_ui_scale_is_the_size_against_the_size_the_layout_is_written_for() {
+        let none = |_: &str| false;
+
+        assert_eq!(
+            UiTypography::resolve("", DEFAULT_UI_FONT_SIZE, none).scale,
+            1.0
+        );
+        assert_eq!(
+            UiTypography::resolve("", DEFAULT_UI_FONT_SIZE * 1.5, none).scale,
+            1.5
+        );
+    }
+
+    #[test]
+    fn a_family_name_is_kept_once() {
+        let first = FontNames::intern("Interner Test Family");
+        let again = FontNames::intern(&String::from("Interner Test Family"));
+
+        assert!(std::ptr::eq(first, again));
+        assert!(!std::ptr::eq(first, FontNames::intern("Another Family")));
+    }
 
     #[test]
     fn the_user_theme_folder_is_the_app_paths_themes_folder() {

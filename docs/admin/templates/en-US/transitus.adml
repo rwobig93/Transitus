@@ -124,6 +124,22 @@ If you enable this setting, "transitus-cli vault unattended enable" is refused, 
 
 If you disable or do not configure this setting, users may turn unattended vault unlock on for their own account.</string>
 
+      <string id="VaultIdleLockMaxMinutes">Maximum vault idle lock</string>
+      <string id="VaultIdleLockMaxMinutes_Help">Sets the longest time, from 1 to 10080 minutes (7 days), without keyboard, mouse or touch input in Transitus before the credential vault locks.
+
+If you enable this setting, a longer time a user chose, or Never, is held to this number, and a shorter one stays. The Vault idle lock row in Settings is locked and shows the time in effect. On Linux the idle time does not count while the machine is suspended, so also enable "Lock the vault on screen lock" to lock it on suspend.
+
+If you disable or do not configure this setting, users choose the time, including Never. It is 1 day by default.</string>
+
+      <string id="LockVaultOnScreenLock">Lock the vault on screen lock</string>
+      <string id="LockVaultOnScreenLock_Help">Controls whether Transitus locks the credential vault when the operating system reports a screen lock or a suspend, and when it notices that the machine resumed.
+
+If you enable this setting, the vault always locks then, whatever users chose.
+
+If you disable this setting, the vault does not lock on screen lock or suspend, and users cannot turn it on.
+
+In both cases the Screen lock and sleep row in Settings is locked. If you do not configure this setting, users choose; it is off by default.</string>
+
       <string id="ForbidScriptSecrets">Script secrets</string>
       <string id="ForbidScriptSecrets_Help">Controls whether scripts may read or write script secrets: named values, such as API tokens, that users keep in the credential vault for their scripts. A script reads one only when its manifest lists the secret and the secret allows that script.
 
@@ -471,6 +487,9 @@ If you disable or do not configure this setting, the default (Notify) applies.</
         <textBox refId="RdpWebAuthnAllowedSites_Value">
           <label>Allowed sites, separated by commas:</label>
         </textBox>
+      </presentation>
+      <presentation id="VaultIdleLockMaxMinutes">
+        <decimalTextBox refId="VaultIdleLockMaxMinutes_Value" defaultValue="1440">Maximum idle minutes (1 to 10080):</decimalTextBox>
       </presentation>
       <presentation id="TerminalScrollbackMaxLines">
         <decimalTextBox refId="TerminalScrollbackMaxLines_Value" defaultValue="100000">Maximum history lines (0 to 100000):</decimalTextBox>

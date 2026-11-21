@@ -170,6 +170,62 @@ fn a_resume_tick_locks_an_unlocked_vault() {
     assert!(!lock.vault_is_unlocked());
 }
 
+/// The settings a user who turned screen-lock locking off and the idle lock to never resolves
+/// to under `policy`.
+fn lax_user_under(
+    policy: &transitus_core::settings::AdminPolicy,
+) -> transitus_core::settings::EffectiveSettings {
+    let user = transitus_core::settings::UserSettings {
+        vault_idle_lock_minutes: None,
+        lock_vault_on_screen_lock: false,
+        ..transitus_core::settings::UserSettings::default()
+    };
+    transitus_core::settings::resolve_settings(
+        policy,
+        Some(&user),
+        &transitus_core::settings::UserSettings::default(),
+    )
+    .0
+}
+
+#[test]
+fn a_policy_forced_screen_lock_switch_locks_the_vault_on_resume_whatever_the_user_chose() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut lock = SessionLock::new(Some(keyring_vault(dir.path(), &MemoryKeyring::default())));
+    let (mono, wall) = (Instant::now(), SystemTime::now());
+
+    lock.apply_settings(&lax_user_under(&Default::default()));
+    assert!(!lock.tick_at(mono + TICK_INTERVAL, wall + Duration::from_secs(3600)));
+    assert_eq!(
+        lock.state(),
+        VaultState::Unlocked,
+        "the user's choice stands"
+    );
+
+    lock.apply_settings(&lax_user_under(&transitus_core::settings::AdminPolicy {
+        lock_vault_on_screen_lock: Some(true),
+        ..Default::default()
+    }));
+    assert!(lock.tick_at(mono + 2 * TICK_INTERVAL, wall + Duration::from_secs(7200)));
+    assert_eq!(lock.state(), VaultState::Locked);
+}
+
+#[test]
+fn a_policy_idle_maximum_locks_a_vault_the_user_set_never_to_lock() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut lock = SessionLock::new(Some(keyring_vault(dir.path(), &MemoryKeyring::default())));
+    lock.apply_settings(&lax_user_under(&transitus_core::settings::AdminPolicy {
+        vault_idle_lock_max_minutes: Some(30),
+        ..Default::default()
+    }));
+    let start = Instant::now();
+    lock.touch_at(start);
+
+    assert!(!lock.check_idle_at(start + 29 * MINUTE));
+    assert!(lock.check_idle_at(start + 30 * MINUTE));
+    assert_eq!(lock.state(), VaultState::Locked);
+}
+
 #[test]
 fn locking_drops_the_vault_key_wipes_reads_and_is_idempotent() {
     let dir = tempfile::tempdir().expect("tempdir");

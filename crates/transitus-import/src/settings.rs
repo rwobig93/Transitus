@@ -216,12 +216,12 @@ setting_keys! {
     UpdateChecks, "update_checks", update_checks, |l: &LockedFields| l.background_checks,
         |s: &PortableSettings| show_bool(s.update_checks);
     VaultIdleLock, "vault_idle_lock_minutes", vault_idle_lock_minutes,
-        |_: &LockedFields| false,
+        |l: &LockedFields| l.vault_idle_lock_minutes,
         |s: &PortableSettings| s
             .vault_idle_lock_minutes
             .map_or_else(|| "never".to_owned(), |minutes| format!("{minutes} min"));
     LockOnScreenLock, "lock_vault_on_screen_lock", lock_vault_on_screen_lock,
-        |_: &LockedFields| false,
+        |l: &LockedFields| l.lock_vault_on_screen_lock,
         |s: &PortableSettings| show_bool(s.lock_vault_on_screen_lock);
     CloseTabOnDisconnect, "close_tab_on_disconnect", close_tab_on_disconnect,
         |l: &LockedFields| l.close_tab_on_disconnect,

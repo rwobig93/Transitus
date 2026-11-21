@@ -82,6 +82,7 @@ use tokio::sync::{mpsc, oneshot};
 use transitus_core::logging::Secret;
 use transitus_core::model::{CredentialRef, ProtocolConfig, Session, SessionId};
 use transitus_core::profiles::protocol::{TagCredentials, TaggedCredential};
+use transitus_core::settings::EffectiveSettings;
 use transitus_core::storage::TypedStore;
 use transitus_script::host::ScriptIdentities;
 use transitus_vault::{KeyringKek, MasterPasswordKek, SourceId, SourceUnlock, VAULT_FILE, Vault};
@@ -1097,6 +1098,14 @@ impl SessionLock {
     /// vault.
     pub fn set_lock_on_screen_lock(&mut self, on: bool) {
         self.lock_on_screen_lock = on;
+    }
+
+    /// Takes every vault setting from the resolved settings, admin policy included.
+    pub fn apply_settings(&mut self, effective: &EffectiveSettings) {
+        self.set_idle_minutes(effective.vault_idle_lock_minutes);
+        self.set_lock_on_screen_lock(effective.lock_vault_on_screen_lock);
+        self.set_forbid_unattended(effective.forbid_unattended_vault_unlock);
+        self.set_forbid_script_secrets(effective.forbid_script_secrets);
     }
 
     /// Whether the administrator forbids unattended vault unlock, for the credential manager's

@@ -270,6 +270,23 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="VaultIdleLockMaxMinutes" class="Machine" displayName="$(string.VaultIdleLockMaxMinutes)" explainText="$(string.VaultIdleLockMaxMinutes_Help)" presentation="$(presentation.VaultIdleLockMaxMinutes)" key="Software\Policies\Transitus">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <elements>
+        <decimal id="VaultIdleLockMaxMinutes_Value" valueName="VaultIdleLockMaxMinutes" minValue="1" maxValue="10080" />
+      </elements>
+    </policy>
+    <policy name="LockVaultOnScreenLock" class="Machine" displayName="$(string.LockVaultOnScreenLock)" explainText="$(string.LockVaultOnScreenLock_Help)" key="Software\Policies\Transitus" valueName="LockVaultOnScreenLock">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
     <policy name="ForbidScriptSecrets" class="Machine" displayName="$(string.ForbidScriptSecrets)" explainText="$(string.ForbidScriptSecrets_Help)" key="Software\Policies\Transitus" valueName="ForbidScriptSecrets">
       <parentCategory ref="Transitus" />
       <supportedOn ref="SUPPORTED_Transitus" />

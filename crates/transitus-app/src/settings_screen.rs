@@ -1847,6 +1847,8 @@ impl SettingsModel {
             RowId::PauseScriptTriggers => self.effective.forbid_script_triggers,
             RowId::GraphicsBackend => self.locked.graphics_backend,
             RowId::LogLevel => self.locked.log_level,
+            RowId::VaultIdleLock => self.locked.vault_idle_lock_minutes,
+            RowId::VaultScreenLock => self.locked.lock_vault_on_screen_lock,
             // No administrator policy governs these.
             RowId::LocalApiScriptIdentities
             | RowId::ScriptLibraryDir
@@ -1861,8 +1863,6 @@ impl SettingsModel {
             | RowId::MarkDownloads
             | RowId::ConnectBarChord
             | RowId::WindowMemory
-            | RowId::VaultIdleLock
-            | RowId::VaultScreenLock
             | RowId::SessionLogRetention
             | RowId::SessionLogNameFormat => false,
             RowId::Osc52Read | RowId::TitleReport | RowId::TerminalReplies | RowId::Hyperlinks => {
@@ -2133,13 +2133,19 @@ impl SettingsModel {
                 RowId::VaultIdleLock,
                 strings::LABEL_VAULT_IDLE_LOCK,
                 strings::vault_idle_lock_label(self.effective.vault_idle_lock_minutes),
-                None,
+                status_for(
+                    self.row_state(RowId::VaultIdleLock),
+                    strings::LOCKED_BY_POLICY,
+                ),
             ),
             row(
                 RowId::VaultScreenLock,
                 strings::LABEL_VAULT_SCREEN_LOCK,
                 strings::on_off_label(self.effective.lock_vault_on_screen_lock).to_owned(),
-                None,
+                status_for(
+                    self.row_state(RowId::VaultScreenLock),
+                    strings::LOCKED_BY_POLICY,
+                ),
             ),
         ])
         .chain(self.send_rows())
@@ -6501,6 +6507,26 @@ mod tests {
         assert_eq!(find(&model, RowId::VaultIdleLock).state, RowState::Fixed);
         assert_eq!(model.effective().vault_idle_lock_minutes, Some(1_440));
         assert!(!dir.path().join(settings::SETTINGS_FILE_NAME).exists());
+    }
+
+    #[test]
+    fn a_policy_locks_the_vault_lock_rows_and_they_do_not_take_edits() {
+        let (mut model, _dir) = saving_model();
+        model.locked = LockedFields {
+            vault_idle_lock_minutes: true,
+            lock_vault_on_screen_lock: true,
+            ..LockedFields::default()
+        };
+        for id in [RowId::VaultIdleLock, RowId::VaultScreenLock] {
+            let row = find(&model, id);
+            assert_eq!(row.state, RowState::AdminLocked, "{id:?}");
+            assert_eq!(row.status, Some(strings::LOCKED_BY_POLICY), "{id:?}");
+        }
+
+        model.update(Message::VaultIdleLockSelected(IdleLockChoice(None)));
+        model.update(Message::VaultScreenLockToggled(true));
+        assert_eq!(model.effective().vault_idle_lock_minutes, Some(1_440));
+        assert!(!model.effective().lock_vault_on_screen_lock);
     }
 
     fn sent_by(ending: LineEnding, threshold: usize) -> SendDefaults {

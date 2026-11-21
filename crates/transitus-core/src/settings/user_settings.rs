@@ -516,14 +516,15 @@ pub struct UserSettings {
     #[serde(default = "default_update_checks")]
     pub update_checks: bool,
     /// Minutes without keyboard or mouse input after which the app locks the credential vault;
-    /// `None` never locks on idle. Stored as a number with `0` for never; a file written before
-    /// this setting existed loads with 15. Resolution clamps it to 1-10080 (7 days)
+    /// `None` never locks on idle. Stored as a number with `0` for never; a file without the key
+    /// loads with 1440 (1 day). Resolution clamps it to 1-10080 (7 days) and holds it to an admin
+    /// policy `vault_idle_lock_max_minutes`
     /// ([`crate::settings::EffectiveSettings::vault_idle_lock_minutes`]).
     #[serde(default = "default_vault_idle_lock_minutes", with = "idle_minutes")]
     pub vault_idle_lock_minutes: Option<u32>,
     /// Whether the app locks the credential vault when the OS reports a screen lock or a suspend.
-    /// Off by default and no admin policy governs it; a file written before this setting
-    /// existed loads as off.
+    /// Off by default; an admin policy value wins and locks it. A file written before this
+    /// setting existed loads as off.
     #[serde(default = "default_lock_vault_on_screen_lock")]
     pub lock_vault_on_screen_lock: bool,
     /// Whether a session tab closes by itself once its session was connected and then

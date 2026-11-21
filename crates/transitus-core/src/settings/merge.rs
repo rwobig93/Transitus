@@ -21,8 +21,8 @@ use super::user_settings::{
 /// Update check interval used when no admin policy sets one.
 pub const DEFAULT_UPDATE_CHECK_INTERVAL_HOURS: u32 = 24;
 
-/// The range the vault idle lock is clamped to, in minutes.
-const VAULT_IDLE_LOCK_MINUTES: (u32, u32) = (1, 10_080);
+/// The range the vault idle lock is clamped to, in minutes; an admin maximum must lie in it.
+pub(crate) const VAULT_IDLE_LOCK_MINUTES: (u32, u32) = (1, 10_080);
 
 /// The longest tooltip delay, in milliseconds.
 pub const MAX_TOOLTIP_DELAY_MS: u32 = 5_000;
@@ -177,11 +177,12 @@ pub struct EffectiveSettings {
     /// Hours between background update checks: the policy value, else
     /// [`DEFAULT_UPDATE_CHECK_INTERVAL_HOURS`].
     pub update_check_interval_hours: u32,
-    /// Minutes without user input before the vault locks, the user's value clamped to 1-10080 (7 days);
-    /// `None` never locks on idle. No admin policy sets it.
+    /// Minutes without user input before the vault locks, the user's value clamped to 1-10080 (7 days)
+    /// and held to the admin policy maximum when one is set; `None` never locks on idle, which
+    /// a maximum rules out.
     pub vault_idle_lock_minutes: Option<u32>,
-    /// The vault locks when the OS reports a screen lock: the user's switch, no admin policy
-    /// sets it.
+    /// The vault locks when the OS reports a screen lock or suspend: the policy value when set
+    /// (it wins either way), else the user's switch.
     pub lock_vault_on_screen_lock: bool,
     /// Session tabs close once their session was connected and then disconnected: the policy
     /// value when set (it wins either way), else the user's switch.
@@ -285,6 +286,10 @@ pub struct LockedFields {
 
     /// The admin policy manages `forbid_unattended_vault_unlock`.
     pub forbid_unattended_vault_unlock: bool,
+    /// The admin policy sets a maximum vault idle lock (`vault_idle_lock_max_minutes`).
+    pub vault_idle_lock_minutes: bool,
+    /// The admin policy manages `lock_vault_on_screen_lock`.
+    pub lock_vault_on_screen_lock: bool,
 
     /// The admin policy manages `forbid_script_secrets`.
     pub forbid_script_secrets: bool,
@@ -477,10 +482,20 @@ pub fn resolve_settings(
         .filter(|days| *days != 0)
         .map(|days| days.min(MAX_SESSION_LOG_RETENTION_DAYS));
     let (min_idle, max_idle) = VAULT_IDLE_LOCK_MINUTES;
-    let vault_idle_lock_minutes = user
+    let user_idle_lock_minutes = user
         .unwrap_or(default)
         .vault_idle_lock_minutes
         .map(|minutes| minutes.clamp(min_idle, max_idle));
+    // An admin maximum holds a longer user value to it, and "never" becomes the maximum.
+    let vault_idle_lock_minutes = match policy.vault_idle_lock_max_minutes {
+        Some(cap) => Some(user_idle_lock_minutes.map_or(cap, |minutes| minutes.min(cap))),
+        None => user_idle_lock_minutes,
+    };
+    let (lock_vault_on_screen_lock, lock_vault_on_screen_lock_locked) = resolve_field(
+        policy.lock_vault_on_screen_lock.as_ref(),
+        user.map(|u| &u.lock_vault_on_screen_lock),
+        &default.lock_vault_on_screen_lock,
+    );
 
     (
         EffectiveSettings {
@@ -539,7 +554,7 @@ pub fn resolve_settings(
             background_checks,
             update_check_interval_hours,
             vault_idle_lock_minutes,
-            lock_vault_on_screen_lock: user.unwrap_or(default).lock_vault_on_screen_lock,
+            lock_vault_on_screen_lock,
             close_tab_on_disconnect,
             history_max: user
                 .unwrap_or(default)
@@ -588,6 +603,8 @@ pub fn resolve_settings(
 
             forbid_changed_identity_update: policy.forbid_changed_identity_update.is_some(),
             forbid_unattended_vault_unlock: policy.forbid_unattended_vault_unlock.is_some(),
+            vault_idle_lock_minutes: policy.vault_idle_lock_max_minutes.is_some(),
+            lock_vault_on_screen_lock: lock_vault_on_screen_lock_locked,
             forbid_script_secrets: policy.forbid_script_secrets.is_some(),
             forbid_script_triggers: policy.forbid_script_triggers.is_some(),
             ssh_algorithms: ssh_algorithms_locked,
@@ -795,6 +812,42 @@ mod tests {
     }
 
     #[test]
+    fn a_policy_maximum_holds_a_longer_or_never_idle_lock_to_it_and_locks_the_setting() {
+        let policy = AdminPolicy {
+            vault_idle_lock_max_minutes: Some(60),
+            ..AdminPolicy::default()
+        };
+        let default = UserSettings::default();
+        let resolve = |minutes| {
+            let user = UserSettings {
+                vault_idle_lock_minutes: minutes,
+                ..UserSettings::default()
+            };
+            resolve_settings(&policy, Some(&user), &default)
+        };
+
+        assert_eq!(resolve(Some(1_440)).0.vault_idle_lock_minutes, Some(60));
+        assert_eq!(resolve(None).0.vault_idle_lock_minutes, Some(60), "never");
+        assert_eq!(resolve(Some(20_000)).0.vault_idle_lock_minutes, Some(60));
+        assert_eq!(
+            resolve(Some(15)).0.vault_idle_lock_minutes,
+            Some(15),
+            "shorter stays"
+        );
+        assert!(resolve(Some(15)).1.vault_idle_lock_minutes);
+        let (effective, locked) = resolve_settings(&policy, None, &default);
+        assert_eq!(
+            effective.vault_idle_lock_minutes,
+            Some(60),
+            "the 1-day default"
+        );
+        assert!(locked.vault_idle_lock_minutes);
+
+        let (_, unmanaged) = resolve_settings(&AdminPolicy::default(), None, &default);
+        assert!(!unmanaged.vault_idle_lock_minutes);
+    }
+
+    #[test]
     fn built_in_scripts_follow_the_user_and_are_listed_without_a_file() {
         let policy = AdminPolicy::default();
         let default = UserSettings::default();
@@ -922,6 +975,31 @@ mod tests {
                 .0
                 .lock_vault_on_screen_lock
         );
+        assert!(
+            !resolve_settings(&policy, None, &default)
+                .1
+                .lock_vault_on_screen_lock
+        );
+    }
+
+    #[test]
+    fn a_policy_screen_lock_switch_wins_over_the_user_either_way_and_locks_it() {
+        let default = UserSettings::default();
+        for forced in [false, true] {
+            let policy = AdminPolicy {
+                lock_vault_on_screen_lock: Some(forced),
+                ..AdminPolicy::default()
+            };
+            for on in [false, true] {
+                let user = UserSettings {
+                    lock_vault_on_screen_lock: on,
+                    ..UserSettings::default()
+                };
+                let (effective, locked) = resolve_settings(&policy, Some(&user), &default);
+                assert_eq!(effective.lock_vault_on_screen_lock, forced, "user {on}");
+                assert!(locked.lock_vault_on_screen_lock);
+            }
+        }
     }
 
     #[test]

@@ -25,7 +25,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 
 ## Settings
 
-38 settings, 46 registry values plus the `ProtocolProfiles` and `SshKnownHostsFiles` subkeys. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
+40 settings, 48 registry values plus the `ProtocolProfiles` and `SshKnownHostsFiles` subkeys. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
 
 | Setting | Registry value | TOML key | Allowed values | Unmanaged default |
 | --- | --- | --- | --- | --- |
@@ -73,6 +73,8 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | SSH legacy algorithm profiles | `SshForbidLegacyAlgorithms` (DWORD) | `ssh_forbid_legacy_algorithms` | `0` or `1`, `false` or `true` | legacy profiles allowed |
 | SSH allowed algorithm profiles | `SshAllowedProfiles` (string) | `ssh_allowed_profiles` | profile ids, comma-separated string on Windows, array of strings in TOML | every profile allowed |
 | Unattended vault unlock | `ForbidUnattendedVaultUnlock` (DWORD) | `forbid_unattended_vault_unlock` | `0` or `1`, `false` or `true` | users may turn it on |
+| Vault idle lock maximum | `VaultIdleLockMaxMinutes` (DWORD) | `vault_idle_lock_max_minutes` | `1` to `10080` minutes | users choose, including never; 1 day by default |
+| Vault lock on screen lock | `LockVaultOnScreenLock` (DWORD) | `lock_vault_on_screen_lock` | `0` or `1`, `false` or `true` | users choose, off |
 | Script secrets | `ForbidScriptSecrets` (DWORD) | `forbid_script_secrets` | `0` or `1`, `false` or `true` | scripts may use the script secrets that allow them |
 | Script triggers | `ForbidScriptTriggers` (DWORD) | `forbid_script_triggers` | `0` or `1`, `false` or `true` | users may set triggers |
 | KeePass credential sources | `ForbidKeePassSources` (DWORD) | `forbid_keepass_sources` | `0` or `1`, `false` or `true` | users may add KeePass sources |
@@ -119,6 +121,8 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | SSH legacy algorithm profiles | `1` refuses to connect with any [algorithm profile](../user/profiles.md#ssh-algorithm-profiles) that has **Allow legacy algorithms** on, the built-in **Legacy network gear** profile and a session's own custom algorithm set included. The session fails with a message that the administrator forbids it and never falls back to another profile. `0` allows them and locks that | Yes, applies to the next connection |
 | SSH allowed algorithm profiles | Only the listed profiles may be used, see [Allowed SSH profiles](#allowed-ssh-profiles) | Yes, applies to the next connection |
 | Unattended vault unlock | `1` refuses `transitus-cli vault unattended enable` (exit code 6) and stops headless runs and `transitus-cli export --with-credentials` from using a key that was turned on before (exit code 8, nothing read from the keyring); an administrator's `0` leaves it to the user. `vault unattended disable` keeps working, so a user can remove the key. There is no Settings window row; the credential manager's unattended unlock row says that the administrator does not allow it | Yes, at the next `transitus-cli` run; the credential manager row updates when Settings are saved |
+| Vault idle lock maximum | The longest time without keyboard, mouse or touch input before the vault locks, rejected (never clamped) outside 1 to 10080 minutes (7 days). A user's longer time, or **Never**, is held to it and a shorter one stays. The Settings window shows a locked **Vault idle lock** row with the time in effect, and an import does not change the setting. On Linux the idle time does not count while the machine is suspended; set **Vault lock on screen lock** as well to lock on suspend | Yes, at once when settings are saved |
+| Vault lock on screen lock | `1` locks the vault when the operating system reports a screen lock or a suspend, and when Transitus notices a resume, whatever the user chose. `0` locks the setting off. The Settings window then shows a locked **Screen lock and sleep** row, and an import does not change the setting | Yes, at once when settings are saved |
 | Script secrets | `1` makes every `secrets.get` and `secrets.set` of a script fail with `permission_denied` ("your administrator does not allow scripts to use script secrets"), in the window, for runs `transitus-cli` forwards to it and for headless `transitus-cli` runs. The script secrets stay in the vault. Credentials (passwords and keys) are not affected, and scripts never read those over the API anyway. See [script secrets](../user/scripting.md#script-secrets) | Yes, in the window when Settings are saved, at the next `transitus-cli` run |
 | Script triggers | `1` means no script runs on app start, unlock, schedule or interval; manual runs, button bars and the command line are unaffected. Runs waiting to start are dropped, runs already started finish, and a script's Properties window shows its triggers read-only | Yes, in the window when Settings are saved |
 | KeePass credential sources | `1` stops Transitus from opening KeePass sources; credentials that link to one fail and show that the administrator blocks them | Yes, applies to the next connection |

@@ -733,10 +733,7 @@ impl App {
         MarkOfTheWeb::set_user_downloads(settings.effective().mark_downloads);
         chrome_keys::ConnectBarChordSetting::set_global(settings.effective().connect_bar_chord);
         let mut session_lock = SessionLock::new(vault);
-        session_lock.set_idle_minutes(settings.effective().vault_idle_lock_minutes);
-        session_lock.set_lock_on_screen_lock(settings.effective().lock_vault_on_screen_lock);
-        session_lock.set_forbid_unattended(settings.effective().forbid_unattended_vault_unlock);
-        session_lock.set_forbid_script_secrets(settings.effective().forbid_script_secrets);
+        session_lock.apply_settings(settings.effective());
         let mut rdp = RdpSessions::default();
         rdp.set_tracker(windows.live_tracker().clone());
         // Debug builds with TRANSITUS_DEV_REMOTE_DISPLAY_DEMO=1 only.
@@ -1185,15 +1182,7 @@ impl App {
                     .set_triggers_forbidden(self.settings.effective().forbid_script_triggers);
                 self.apply_pause_script_triggers();
                 self.escape_policy.set(self.settings.escape_policy());
-                self.session_lock
-                    .set_idle_minutes(self.settings.effective().vault_idle_lock_minutes);
-                self.session_lock
-                    .set_lock_on_screen_lock(self.settings.effective().lock_vault_on_screen_lock);
-                self.session_lock.set_forbid_unattended(
-                    self.settings.effective().forbid_unattended_vault_unlock,
-                );
-                self.session_lock
-                    .set_forbid_script_secrets(self.settings.effective().forbid_script_secrets);
+                self.session_lock.apply_settings(self.settings.effective());
                 self.session_lock
                     .set_source_policy(session_lock::SourcePolicy::of(self.settings.effective()));
                 // New tabs and reconnects use the policy and host key choices saved now.

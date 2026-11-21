@@ -757,6 +757,22 @@ fn an_export_without_the_screen_lock_switch_imports_it_as_off() {
 }
 
 #[test]
+fn an_import_leaves_the_vault_lock_settings_alone_while_a_policy_manages_them() {
+    let locked = LockedFields {
+        vault_idle_lock_minutes: true,
+        lock_vault_on_screen_lock: true,
+        ..LockedFields::default()
+    };
+    let mut user = UserSettings::default();
+    let result = PortableSettings::of(&changed_settings(None)).apply_to(&mut user, &locked);
+
+    assert_eq!(user.vault_idle_lock_minutes, Some(1_440));
+    assert!(!user.lock_vault_on_screen_lock);
+    assert!(result.locked.contains(&SettingKey::VaultIdleLock));
+    assert!(result.locked.contains(&SettingKey::LockOnScreenLock));
+}
+
+#[test]
 fn an_export_without_the_close_tab_switch_imports_it_as_off_and_a_current_one_applies() {
     let mut json =
         serde_json::to_value(PortableSettings::of(&changed_settings(None))).expect("json");

@@ -18,7 +18,7 @@ use serde::Serialize;
 #[cfg(any(windows, test))]
 use uuid::Uuid;
 
-use super::merge::MAX_CONNECT_CONFIRM_ABOVE;
+use super::merge::{MAX_CONNECT_CONFIRM_ABOVE, VAULT_IDLE_LOCK_MINUTES};
 use super::provided_profiles::{ParsedProfile, ProvidedProfile, ProvidedProfiles};
 use super::site_allowlist::SiteAllowlist;
 use super::user_settings::{
@@ -252,6 +252,13 @@ pub struct AdminPolicy {
     /// --with-credentials`); turning it off stays possible. `Some(false)` or absent leaves it to
     /// the user.
     pub forbid_unattended_vault_unlock: Option<bool>,
+    /// The longest vault idle lock, in minutes within 1..=10080 (7 days): a longer user value,
+    /// or never, is held to it and the setting is locked. Absent leaves it to the user.
+    pub vault_idle_lock_max_minutes: Option<u32>,
+    /// Locking the vault on screen lock and suspend: `Some(true)` turns it on whatever the
+    /// user chose, `Some(false)` turns it off; either locks the setting. Absent leaves it to the
+    /// user.
+    pub lock_vault_on_screen_lock: Option<bool>,
 
     /// Script secrets: `Some(true)` refuses every `secrets.get` and `secrets.set` a script
     /// makes; the credentials window still lists, edits and deletes them. `Some(false)` or
@@ -355,6 +362,17 @@ fn validate_scrollback_cap(raw: u32) -> Result<u32, String> {
         Err(format!(
             "scrollback cap must be 0-{SCROLLBACK_MAX_LINES} lines, got {raw}"
         ))
+    }
+}
+
+/// Validates a vault idle lock maximum without clamping it: a value outside the range the user
+/// setting is held to is rejected so a typo cannot silently become another limit.
+fn validate_vault_idle_lock_max(raw: u32) -> Result<u32, String> {
+    let (min, max) = VAULT_IDLE_LOCK_MINUTES;
+    if (min..=max).contains(&raw) {
+        Ok(raw)
+    } else {
+        Err(format!("must be {min}-{max} minutes, got {raw}"))
     }
 }
 
@@ -481,6 +499,14 @@ fn merge_admin_policy(
         forbid_unattended_vault_unlock: merge_field(
             base.forbid_unattended_vault_unlock,
             overlay.forbid_unattended_vault_unlock,
+        ),
+        vault_idle_lock_max_minutes: merge_field(
+            base.vault_idle_lock_max_minutes,
+            overlay.vault_idle_lock_max_minutes,
+        ),
+        lock_vault_on_screen_lock: merge_field(
+            base.lock_vault_on_screen_lock,
+            overlay.lock_vault_on_screen_lock,
         ),
         forbid_script_secrets: merge_field(
             base.forbid_script_secrets,
@@ -671,6 +697,8 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "ssh_port_knocking",
     "forbid_changed_identity_update",
     "forbid_unattended_vault_unlock",
+    "vault_idle_lock_max_minutes",
+    "lock_vault_on_screen_lock",
     "forbid_script_secrets",
     "forbid_script_triggers",
     "forbid_keepass_sources",
@@ -916,6 +944,27 @@ fn build_admin_policy_from_toml(
         source,
         "forbid_unattended_vault_unlock",
     );
+    let vault_idle_lock_max_minutes = toml_field::<u32>(
+        &mut table,
+        &mut issues,
+        source,
+        "vault_idle_lock_max_minutes",
+    )
+    .and_then(|minutes| match validate_vault_idle_lock_max(minutes) {
+        Ok(minutes) => Some(minutes),
+        Err(reason) => {
+            PolicyIssue::record(
+                &mut issues,
+                source,
+                "vault_idle_lock_max_minutes",
+                minutes.to_string(),
+                reason,
+            );
+            None
+        }
+    });
+    let lock_vault_on_screen_lock =
+        toml_field::<bool>(&mut table, &mut issues, source, "lock_vault_on_screen_lock");
     let forbid_script_secrets =
         toml_field::<bool>(&mut table, &mut issues, source, "forbid_script_secrets");
     let forbid_script_triggers =
@@ -1074,6 +1123,8 @@ fn build_admin_policy_from_toml(
 
             forbid_changed_identity_update,
             forbid_unattended_vault_unlock,
+            vault_idle_lock_max_minutes,
+            lock_vault_on_screen_lock,
             forbid_script_secrets,
             forbid_script_triggers,
             forbid_keepass_sources,
@@ -1883,6 +1934,9 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// `ForbidChangedIdentityUpdate` (DWORD, 1 forbids accepting a changed server identity, 0
 /// allows it; other values are rejected), `ForbidUnattendedVaultUnlock` (DWORD, 1 forbids
 /// unattended vault unlock for the CLI, 0 leaves it to the user; other values are rejected),
+/// `VaultIdleLockMaxMinutes` (DWORD, 1-10080 minutes; other values are rejected),
+/// `LockVaultOnScreenLock` (DWORD, 1 locks the vault on screen lock and suspend, 0 locks that
+/// off; other values are rejected),
 /// `ForbidScriptSecrets` (DWORD, 1 keeps scripts from reading or writing script secrets, 0
 /// allows it; other values are rejected), `ForbidScriptTriggers` (DWORD, 1 stops scripts from
 /// running on their own in the app, 0 leaves triggers to the user; other values are rejected),
@@ -2008,6 +2062,24 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
     // Security switch: only DWORD 0 or 1 is understood.
     let forbid_unattended_vault_unlock =
         registry_flag(source, &mut issues, "ForbidUnattendedVaultUnlock");
+    let vault_idle_lock_max_minutes =
+        registry_dword(source, &mut issues, "VaultIdleLockMaxMinutes").and_then(|raw| {
+            match validate_vault_idle_lock_max(raw) {
+                Ok(minutes) => Some(minutes),
+                Err(reason) => {
+                    PolicyIssue::record(
+                        &mut issues,
+                        "registry",
+                        "VaultIdleLockMaxMinutes",
+                        raw.to_string(),
+                        reason,
+                    );
+                    None
+                }
+            }
+        });
+    // Security switch: only DWORD 0 or 1 is understood.
+    let lock_vault_on_screen_lock = registry_flag(source, &mut issues, "LockVaultOnScreenLock");
     // Security switch: only DWORD 0 or 1 is understood.
     let forbid_script_secrets = registry_flag(source, &mut issues, "ForbidScriptSecrets");
     // Security switch: only DWORD 0 or 1 is understood.
@@ -2138,6 +2210,8 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
 
             forbid_changed_identity_update,
             forbid_unattended_vault_unlock,
+            vault_idle_lock_max_minutes,
+            lock_vault_on_screen_lock,
             forbid_script_secrets,
             forbid_script_triggers,
             forbid_keepass_sources,
@@ -2953,6 +3027,8 @@ rdp_gateway_host_locked = true
             "SshPortKnocking",
             "ForbidChangedIdentityUpdate",
             "ForbidUnattendedVaultUnlock",
+            "VaultIdleLockMaxMinutes",
+            "LockVaultOnScreenLock",
             "ForbidScriptSecrets",
             "ForbidScriptTriggers",
             "ForbidKeePassSources",
@@ -3130,6 +3206,74 @@ rdp_gateway_host_locked = true
             assert_eq!(issues.len(), 1);
             assert_eq!(issues[0].key, "forbid_unattended_vault_unlock");
         }
+    }
+
+    /// The maximum is accepted within 1-10080 minutes, never clamped; 0 (never) is no maximum.
+    #[test]
+    fn vault_idle_lock_max_minutes_is_range_checked_in_registry_and_toml() {
+        let registry = |value: u32| {
+            map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: HashMap::from([("VaultIdleLockMaxMinutes", value)]),
+            })
+        };
+        for good in [1, 30, 10_080] {
+            let (policy, issues) = registry(good);
+            assert_eq!(policy.vault_idle_lock_max_minutes, Some(good));
+            assert!(issues.is_empty(), "{good}");
+        }
+        for bad in [0, 10_081, u32::MAX] {
+            let (policy, issues) = registry(bad);
+            assert_eq!(policy.vault_idle_lock_max_minutes, None, "{bad}");
+            assert_eq!(issues.len(), 1, "{bad}");
+            assert_eq!(issues[0].key, "VaultIdleLockMaxMinutes");
+            assert_eq!(
+                issues[0].reason,
+                format!("must be 1-10080 minutes, got {bad}")
+            );
+        }
+
+        let toml = |raw: &str| parse_policy_toml(raw, "test.toml").expect("toml");
+        let (policy, issues) = toml("vault_idle_lock_max_minutes = 60\n");
+        assert_eq!(policy.vault_idle_lock_max_minutes, Some(60));
+        assert!(issues.is_empty());
+        for bad in ["0", "10081", "-1", "true", "\"60\""] {
+            let (policy, issues) = toml(&format!("vault_idle_lock_max_minutes = {bad}\n"));
+            assert_eq!(policy.vault_idle_lock_max_minutes, None, "{bad}");
+            assert_eq!(issues.len(), 1, "{bad}");
+            assert_eq!(issues[0].key, "vault_idle_lock_max_minutes");
+        }
+        let merged = merge_admin_policy(
+            toml("vault_idle_lock_max_minutes = 120\n").0,
+            toml("vault_idle_lock_max_minutes = 15\n").0,
+            "test.toml",
+            &mut Vec::new(),
+        );
+        assert_eq!(
+            merged.vault_idle_lock_max_minutes,
+            Some(15),
+            "a later file wins"
+        );
+    }
+
+    #[test]
+    fn lock_vault_on_screen_lock_maps_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+        for (value, expected) in [(0, Some(false)), (1, Some(true)), (2, None)] {
+            let (policy, issues) = map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: HashMap::from([("LockVaultOnScreenLock", value)]),
+            });
+            assert_eq!(policy.lock_vault_on_screen_lock, expected, "DWORD {value}");
+            assert_eq!(issues.len(), usize::from(expected.is_none()));
+        }
+        let (policy, issues) =
+            parse_policy_toml("lock_vault_on_screen_lock = true\n", "test.toml").expect("toml");
+        assert_eq!(policy.lock_vault_on_screen_lock, Some(true));
+        assert!(issues.is_empty(), "a known key");
+        let (policy, issues) =
+            parse_policy_toml("lock_vault_on_screen_lock = 1\n", "test.toml").expect("toml");
+        assert_eq!(policy.lock_vault_on_screen_lock, None);
+        assert_eq!(issues.len(), 1);
     }
 
     #[test]

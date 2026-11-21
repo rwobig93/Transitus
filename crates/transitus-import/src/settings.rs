@@ -97,6 +97,7 @@ pub enum SettingKey {
     CloseTabOnDisconnect,
     HistoryMax,
     HistoryClearOnExit,
+    MarkDownloads,
     SessionLogRetention,
     Osc52Policy,
     Proxy,
@@ -151,6 +152,9 @@ pub struct PortableSettings {
     /// An export written before this setting existed imports it as on, the app's default.
     #[serde(default = "history_clear_on_exit_default")]
     pub history_clear_on_exit: bool,
+    /// An export written before this setting existed imports it as on, the app's default.
+    #[serde(default = "mark_downloads_default")]
+    pub mark_downloads: bool,
     pub session_log_retention_days: Option<u16>,
     pub osc52_policy: Osc52Policy,
     /// The app-wide proxy; its login is a reference into the vault, travelling with the file's
@@ -227,6 +231,8 @@ setting_keys! {
     HistoryClearOnExit, "history_clear_on_exit", history_clear_on_exit,
         |_: &LockedFields| false,
         |s: &PortableSettings| show_bool(s.history_clear_on_exit);
+    MarkDownloads, "mark_downloads", mark_downloads, |_: &LockedFields| false,
+        |s: &PortableSettings| show_bool(s.mark_downloads);
     SessionLogRetention, "session_log_retention_days", session_log_retention_days,
         |_: &LockedFields| false,
         |s: &PortableSettings| s
@@ -270,6 +276,10 @@ fn history_max_default() -> u16 {
 
 fn history_clear_on_exit_default() -> bool {
     UserSettings::default().history_clear_on_exit
+}
+
+fn mark_downloads_default() -> bool {
+    UserSettings::default().mark_downloads
 }
 
 fn show_bool(on: bool) -> String {
@@ -316,7 +326,7 @@ fn show_proxy(proxy: &ProxyMode) -> String {
 impl PortableSettings {
     /// The `UserSettings` fields an export carries; the guard test keeps this and
     /// [`Self::EXCLUDED`] equal to the fields of [`UserSettings`].
-    pub const INCLUDED: [&'static str; 16] = [
+    pub const INCLUDED: [&'static str; 17] = [
         "theme",
         "connect_bar_chord",
         "tooltip_delay_ms",
@@ -328,6 +338,7 @@ impl PortableSettings {
         "close_tab_on_disconnect",
         "history_max",
         "history_clear_on_exit",
+        "mark_downloads",
         "session_log_retention_days",
         "osc52_policy",
         "proxy",
@@ -380,6 +391,7 @@ impl PortableSettings {
             close_tab_on_disconnect: user.close_tab_on_disconnect,
             history_max: user.history_max,
             history_clear_on_exit: user.history_clear_on_exit,
+            mark_downloads: user.mark_downloads,
             session_log_retention_days: user.session_log_retention_days,
             osc52_policy: user.osc52_policy,
             proxy: user.proxy.clone(),
@@ -458,6 +470,7 @@ impl PortableSettings {
         user.close_tab_on_disconnect = portable.close_tab_on_disconnect;
         user.history_max = portable.history_max;
         user.history_clear_on_exit = portable.history_clear_on_exit;
+        user.mark_downloads = portable.mark_downloads;
         user.session_log_retention_days = portable.session_log_retention_days;
         user.osc52_policy = portable.osc52_policy;
         user.proxy = portable.proxy;

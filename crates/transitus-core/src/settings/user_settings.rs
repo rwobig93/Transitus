@@ -540,6 +540,11 @@ pub struct UserSettings {
     /// admin policy governs it. A file written without it loads as on.
     #[serde(default = "default_history_clear_on_exit")]
     pub history_clear_on_exit: bool,
+    /// Whether files downloaded from a server into a folder of the user's choice get the
+    /// Windows Mark of the Web; on by default and no admin policy governs it. A file written
+    /// without it loads as on.
+    #[serde(default = "default_mark_downloads")]
+    pub mark_downloads: bool,
     /// Whether sessions logged their transcript unless they chose otherwise; `false` per the
     /// security research default of session logging being opt-in. Legacy: the protocol default
     /// profiles took it over, so no UI writes it. It is still read and written back unchanged so
@@ -682,6 +687,11 @@ fn default_history_clear_on_exit() -> bool {
     true
 }
 
+/// The serde default of [`UserSettings::mark_downloads`].
+fn default_mark_downloads() -> bool {
+    true
+}
+
 /// [`UserSettings::vault_idle_lock_minutes`] as a plain number with `0` for never: TOML has no
 /// null, and a missing key has to mean the default.
 mod idle_minutes {
@@ -737,6 +747,7 @@ impl Default for UserSettings {
             close_tab_on_disconnect: default_close_tab_on_disconnect(),
             history_max: default_history_max(),
             history_clear_on_exit: default_history_clear_on_exit(),
+            mark_downloads: default_mark_downloads(),
             session_logging_default: false,
             session_log_retention_days: None,
             session_log_name_format: None,
@@ -1897,6 +1908,35 @@ mod tests {
     }
 
     #[test]
+    fn mark_downloads_is_on_by_default_persists_and_loads_on_from_an_old_file() {
+        assert!(UserSettings::default().mark_downloads);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        store
+            .save(&UserSettings {
+                mark_downloads: false,
+                theme: ThemeChoice::Light,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let path = dir.path().join("settings.toml");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("mark_downloads = false"), "{text}");
+        assert!(!store.load().expect("load").into_value().mark_downloads);
+
+        let old: String = text
+            .lines()
+            .filter(|line| !line.contains("mark_downloads"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, old).expect("write");
+        let loaded = store.load().expect("an old file loads").into_value();
+        assert!(loaded.mark_downloads);
+        assert_eq!(loaded.theme, ThemeChoice::Light, "other fields kept");
+    }
+
+    #[test]
     fn the_history_settings_default_to_20_and_clear_on_exit_persist_and_load_from_an_old_file() {
         let defaults = UserSettings::default();
         assert_eq!(defaults.history_max, 20);
@@ -2020,6 +2060,7 @@ mod tests {
             close_tab_on_disconnect: true,
             history_max: 64,
             history_clear_on_exit: false,
+            mark_downloads: false,
             session_logging_default: true,
             session_log_retention_days: None,
             session_log_name_format: Some("{date}_{host}.log".to_owned()),
@@ -2100,6 +2141,7 @@ mod tests {
             close_tab_on_disconnect: true,
             history_max: 1,
             history_clear_on_exit: false,
+            mark_downloads: false,
             session_logging_default: true,
             session_log_retention_days: None,
             session_log_name_format: None,

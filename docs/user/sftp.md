@@ -143,7 +143,7 @@ A file in either list offers three actions, in the right-click menu and on the k
 | **Open with...** | Shows the system's own application chooser (the **Open with** dialog on Windows, the desktop portal's chooser on Linux) and opens the file with the application you pick. Where the desktop has no chooser, a file dialog asks for the program to run instead |
 | **View** | Shows the file in the built-in viewer below |
 
-A file on the server is downloaded first, through the transfer queue (so its progress shows in the queue, and **Cancel** stops it), into a private cache folder in Transitus's data folder. The action runs on that copy when the download is done. The copy is read-only and edits to it are never sent back to the server. The copy is deleted when its tab or its SFTP panel in the Extensibility drawer closes, and a folder a crashed run left behind is cleared the next time Transitus starts. Each action starts a new download, so opening the same file twice downloads it twice
+A file on the server is downloaded first, through the transfer queue (so its progress shows in the queue, and **Cancel** stops it), into a private cache folder in Transitus's data folder. The action runs on that copy when the download is done. The copy is read-only and edits to it are never sent back to the server. On Windows the copy carries the Mark of the Web, so the file opens as an internet download would (SmartScreen, Protected View). The copy is deleted when its tab or its SFTP panel in the Extensibility drawer closes, and a folder a crashed run left behind is cleared the next time Transitus starts. Each action starts a new download, so opening the same file twice downloads it twice
 
 ### The file viewer
 

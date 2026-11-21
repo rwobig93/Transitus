@@ -188,6 +188,9 @@ pub struct EffectiveSettings {
     pub history_max: u16,
     /// The session list's history is emptied at exit: the user's switch, no admin policy sets it.
     pub history_clear_on_exit: bool,
+    /// Files downloaded into a folder of the user's choice get the Windows Mark of the Web: the
+    /// user's switch, no admin policy sets it.
+    pub mark_downloads: bool,
     /// Terminal escape-sequence strict mode is on; `false` when unmanaged, so terminals keep the
     /// validated defaults.
     pub escape_strict_mode: bool,
@@ -539,6 +542,7 @@ pub fn resolve_settings(
                 .history_max
                 .clamp(1, MAX_HISTORY_MAX),
             history_clear_on_exit: user.unwrap_or(default).history_clear_on_exit,
+            mark_downloads: user.unwrap_or(default).mark_downloads,
             escape_strict_mode: policy.escape_strict_mode == Some(true),
             terminal_scrollback_cap: policy.terminal_scrollback_max_lines,
             ssh_host_key_user: user.unwrap_or(default).ssh_host_key,
@@ -623,6 +627,7 @@ mod tests {
             close_tab_on_disconnect: false,
             history_max: 7,
             history_clear_on_exit: false,
+            mark_downloads: false,
             session_logging_default: true,
             session_log_retention_days: None,
             session_log_name_format: None,

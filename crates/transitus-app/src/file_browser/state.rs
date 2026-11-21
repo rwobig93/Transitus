@@ -18,6 +18,7 @@ use super::browser::{Side, Viewport};
 use super::complete::PathStyle;
 use super::conflict::{Answer, ConflictQueue, Progress};
 use super::lookup::{Found, Lookup};
+use super::mark::MarkOfTheWeb;
 use super::menu::MenuTarget;
 use super::message::{Effect, Message, Planned};
 use super::open::{FileAction, OpenResult};
@@ -1054,10 +1055,18 @@ impl FileBrowser {
         let jobs = self.queue.snapshot();
         let mut refresh = Vec::new();
         for job in &jobs {
-            if job.state.is_finished()
-                && self.seen.insert(job.id)
-                && job.state.is_completed()
-                && let Some(side) = self.touches(job)
+            if !(job.state.is_finished() && self.seen.insert(job.id) && job.state.is_completed()) {
+                continue;
+            }
+            // A cached copy is marked by `settle_files`; only a download into the user's own
+            // folder is marked here, and only when the setting asks for it.
+            if job.direction == TransferDirection::Download
+                && MarkOfTheWeb::user_downloads()
+                && !self.opens.holds(&job.local_path)
+            {
+                MarkOfTheWeb::mark_in_background(job.local_path.clone());
+            }
+            if let Some(side) = self.touches(job)
                 && !refresh.contains(&side)
             {
                 refresh.push(side);

@@ -428,6 +428,7 @@ pub(super) fn changed_settings(credential: Option<CredentialRef>) -> UserSetting
         close_tab_on_disconnect: true,
         history_max: 50,
         history_clear_on_exit: false,
+        mark_downloads: false,
         session_log_retention_days: Some(30),
         session_log_name_format: Some("{date}_{host}.log".into()),
         osc52_policy: Osc52Policy::Deny,
@@ -800,6 +801,25 @@ fn an_export_without_the_history_settings_imports_the_defaults_and_a_current_one
 }
 
 #[test]
+fn an_export_without_the_mark_downloads_setting_imports_it_as_on_and_a_current_one_applies() {
+    let mut json =
+        serde_json::to_value(PortableSettings::of(&changed_settings(None))).expect("json");
+    assert_eq!(json["mark_downloads"], false);
+    json.as_object_mut()
+        .expect("object")
+        .remove("mark_downloads");
+    let old: PortableSettings = serde_json::from_value(json).expect("an older export loads");
+    assert!(old.mark_downloads);
+
+    let mut user = UserSettings::default();
+    let applied =
+        PortableSettings::of(&changed_settings(None)).apply_to(&mut user, &LockedFields::default());
+    assert!(!user.mark_downloads);
+    assert!(applied.applied.contains(&SettingKey::MarkDownloads));
+    assert_eq!(SettingKey::MarkDownloads.name(), "mark_downloads");
+}
+
+#[test]
 fn an_export_without_the_log_name_format_imports_the_default_name() {
     let mut json =
         serde_json::to_value(PortableSettings::of(&changed_settings(None))).expect("json");
@@ -864,6 +884,7 @@ fn every_portable_field_has_a_key_and_nothing_else_is_written() {
         close_tab_on_disconnect: _,
         history_max: _,
         history_clear_on_exit: _,
+        mark_downloads: _,
         session_log_retention_days: _,
         osc52_policy: _,
         proxy,

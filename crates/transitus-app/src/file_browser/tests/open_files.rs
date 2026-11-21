@@ -253,6 +253,13 @@ async fn a_server_file_is_downloaded_to_the_cache_first_and_opened_from_the_copy
             .readonly(),
         "the copy cannot be edited"
     );
+    #[cfg(windows)]
+    {
+        let mut stream = job.local_path.clone().into_os_string();
+        stream.push(":Zone.Identifier");
+        let mark = std::fs::read_to_string(stream).expect("the copy carries the Mark of the Web");
+        assert!(mark.contains("ZoneId=3"), "{mark:?}");
+    }
     assert_eq!(rig.rig.browser.opens.waiting(), 0);
     rig.deliver(Message::Tick);
     assert_eq!(rig.opener.calls().len(), 1, "it opens once");

@@ -111,7 +111,7 @@ use crate::dialogs::theme_editor::{self, ThemeEditors};
 use crate::dialogs::{FocusKeys, FocusMove, KeyboardOwner, ModalKeys, focus, popup};
 use crate::dialogs::{source_unlock, vault_manager, vault_setup, vault_unlock};
 use crate::failure_detail::{self, FailureDetail, FailureDetails, Origin};
-use crate::file_browser::{FileCache, FileSplits, HostEvent};
+use crate::file_browser::{FileCache, FileSplits, HostEvent, MarkOfTheWeb};
 use crate::files::{self, FileSessions};
 use crate::gpu_relaunch::{GpuRelaunch, RelaunchGuard};
 use crate::import_export::picker::{FilePicker, FileRequest, NativePicker, PickKind};
@@ -730,6 +730,7 @@ impl App {
         let mut sessions = Sessions::new(escape_policy.clone());
         sessions.set_tracker(windows.live_tracker().clone());
         TipDelay::set_global(settings.effective().tooltip_delay_ms);
+        MarkOfTheWeb::set_user_downloads(settings.effective().mark_downloads);
         chrome_keys::ConnectBarChordSetting::set_global(settings.effective().connect_bar_chord);
         let mut session_lock = SessionLock::new(vault);
         session_lock.set_idle_minutes(settings.effective().vault_idle_lock_minutes);
@@ -1209,6 +1210,7 @@ impl App {
                     self.settings.effective().forbid_changed_identity_update,
                 );
                 TipDelay::set_global(self.settings.effective().tooltip_delay_ms);
+                MarkOfTheWeb::set_user_downloads(self.settings.effective().mark_downloads);
                 self.windows
                     .set_window_memory(&self.settings.effective().windows_not_remembered);
                 let confirm_above = self.settings.effective().connect_confirm_above;

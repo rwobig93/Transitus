@@ -23,6 +23,7 @@ use transitus_ssh::transfer::{TransferId, TransferRequest, TransferState};
 use super::FileBrowser;
 use super::browser::Side;
 use super::cache::{self, FileCache};
+use super::mark::MarkOfTheWeb;
 use super::message::Message;
 use crate::import_export::picker::{FilePicker, FileRequest, PickKind};
 use crate::opener::{FileOpener, OpenWith};
@@ -130,6 +131,11 @@ impl FileOpens {
         self.session = cache.session(scope);
     }
 
+    /// Whether `file` is a cached download of this browser.
+    pub fn holds(&self, file: &Path) -> bool {
+        self.session.holds(file)
+    }
+
     #[cfg(test)]
     pub fn use_tools(&mut self, tools: FileTools) {
         self.tools = tools;
@@ -226,16 +232,21 @@ impl FileBrowser {
         let waiting = std::mem::take(&mut self.opens.waiting);
         for wait in waiting {
             match self.queue.job(wait.job).map(|job| job.state) {
-                Some(state) if state.is_completed() => match cache::protect(&wait.file.path) {
-                    Ok(()) => self.opens.ready.push(wait.file),
-                    Err(reason) => {
-                        self.notice = Some(strings::file_cache_failed(
-                            &wait.file.title,
-                            &reason.to_string(),
-                        ));
-                        self.opens.session.discard(&wait.file.path);
+                Some(state) if state.is_completed() => {
+                    // Marked before it is made read-only, which would refuse the stream; a volume
+                    // without streams leaves the copy unmarked.
+                    let _ = MarkOfTheWeb::mark(&wait.file.path);
+                    match cache::protect(&wait.file.path) {
+                        Ok(()) => self.opens.ready.push(wait.file),
+                        Err(reason) => {
+                            self.notice = Some(strings::file_cache_failed(
+                                &wait.file.title,
+                                &reason.to_string(),
+                            ));
+                            self.opens.session.discard(&wait.file.path);
+                        }
                     }
-                },
+                }
                 Some(TransferState::Cancelled | TransferState::Skipped) | None => {
                     self.opens.session.discard(&wait.file.path);
                 }

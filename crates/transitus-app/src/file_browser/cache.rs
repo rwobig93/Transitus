@@ -125,6 +125,11 @@ impl CacheSession {
         Ok(folder.join(name))
     }
 
+    /// Whether `file` is one of this session's cached downloads.
+    pub fn holds(&self, file: &Path) -> bool {
+        file.starts_with(self.dir())
+    }
+
     /// Removes the folder of the download that `file` belongs to.
     pub fn discard(&self, file: &Path) {
         if let Some(folder) = file

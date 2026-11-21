@@ -416,6 +416,34 @@ async fn a_folder_upload_creates_the_tree_on_the_server() {
     assert_eq!(rig.fs.contents("/srv/tree/inner/f.txt").unwrap(), b"deep");
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn a_finished_download_into_the_local_folder_carries_the_mark_of_the_web() {
+    let mut rig = Rig::new().await;
+    rig.fs.add_file("/srv/macro.docm", b"document");
+    rig.send(Message::Activated(Side::Remote, "srv".to_owned()))
+        .await;
+    rig.download("macro.docm").await;
+    rig.finish_transfers().await;
+
+    let mut stream = rig.local_file("macro.docm").into_os_string();
+    stream.push(":Zone.Identifier");
+    let marked = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            // The stream exists a moment before its content is written.
+            if let Ok(text) = std::fs::read_to_string(&stream)
+                && !text.is_empty()
+            {
+                break text;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the stream is written");
+    assert!(marked.contains("ZoneId=3"), "{marked:?}");
+}
+
 #[tokio::test]
 async fn transfer_buttons_without_a_selection_say_so_and_start_nothing() {
     let mut rig = Rig::new().await;

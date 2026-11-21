@@ -144,6 +144,8 @@ pub enum RowId {
     HistoryMax,
     /// Empty the session history when the app exits.
     HistoryClearOnExit,
+    /// Mark files downloaded into a folder of the user's choice as coming from the internet.
+    MarkDownloads,
     HostKeyTofu,
     HostKeyStrictKex,
     HostKeyLegacy,
@@ -252,6 +254,9 @@ impl RowId {
     /// The rows of the Session History card of the Panels section, in display order.
     const HISTORY: [Self; 2] = [Self::HistoryMax, Self::HistoryClearOnExit];
 
+    /// The rows of the Downloads card of the Panels section, in display order.
+    const DOWNLOADS: [Self; 1] = [Self::MarkDownloads];
+
     /// The rows of the Send to sessions card of the Panels section, in display order.
     const SEND: [Self; 3] = [
         Self::SendLineEnding,
@@ -318,6 +323,7 @@ impl RowId {
             Self::CloseTabOnDisconnect => strings::DESC_CLOSE_TAB_ON_DISCONNECT,
             Self::HistoryMax => strings::DESC_HISTORY_MAX,
             Self::HistoryClearOnExit => strings::DESC_HISTORY_CLEAR_ON_EXIT,
+            Self::MarkDownloads => strings::DESC_MARK_DOWNLOADS,
             Self::UpdateReleases => strings::DESC_UPDATE_RELEASES,
             Self::HostKeyTofu => strings::DESC_HOST_KEY_TOFU,
             Self::HostKeyStrictKex => strings::DESC_HOST_KEY_STRICT_KEX,
@@ -817,6 +823,7 @@ enum Edit {
     CloseTabOnDisconnect(bool),
     HistoryMax(u16),
     HistoryClearOnExit(bool),
+    MarkDownloads(bool),
     SessionLogRetention(Option<u16>),
     HostKeyTofu(Option<bool>),
     HostKeyStrictKex(Option<bool>),
@@ -855,6 +862,7 @@ impl Edit {
             Edit::CloseTabOnDisconnect(_) => RowId::CloseTabOnDisconnect,
             Edit::HistoryMax(_) => RowId::HistoryMax,
             Edit::HistoryClearOnExit(_) => RowId::HistoryClearOnExit,
+            Edit::MarkDownloads(_) => RowId::MarkDownloads,
             Edit::SessionLogRetention(_) => RowId::SessionLogRetention,
             Edit::HostKeyTofu(_) => RowId::HostKeyTofu,
             Edit::HostKeyStrictKex(_) => RowId::HostKeyStrictKex,
@@ -907,6 +915,7 @@ impl Edit {
             Edit::CloseTabOnDisconnect(on) => user.close_tab_on_disconnect = *on,
             Edit::HistoryMax(sessions) => user.history_max = *sessions,
             Edit::HistoryClearOnExit(on) => user.history_clear_on_exit = *on,
+            Edit::MarkDownloads(on) => user.mark_downloads = *on,
             Edit::SessionLogRetention(days) => user.session_log_retention_days = *days,
             Edit::HostKeyTofu(choice) => user.ssh_host_key.tofu = *choice,
             Edit::HostKeyStrictKex(choice) => user.ssh_host_key.strict_kex_required = *choice,
@@ -1058,6 +1067,10 @@ impl SettingsSection {
                     rows: &RowId::HISTORY,
                     keywords: "",
                 },
+                CardScope {
+                    rows: &RowId::DOWNLOADS,
+                    keywords: "",
+                },
             ],
             Self::SshHostKeys => &[CardScope {
                 rows: &RowId::HOST_KEYS,
@@ -1175,6 +1188,7 @@ pub enum Message {
     /// beyond it at once.
     HistoryMaxSubmitted,
     HistoryClearOnExitToggled(bool),
+    MarkDownloadsToggled(bool),
     /// Saved at once; the app applies it to every window (`ConnectBarChordSetting::set_global`).
     ConnectBarChordSelected(ConnectBarChord),
     /// A window kind's switch; saved at once and applied by `WindowModes::set_window_memory`.
@@ -1833,6 +1847,7 @@ impl SettingsModel {
             | RowId::KeepaliveMissLimit
             | RowId::HistoryMax
             | RowId::HistoryClearOnExit
+            | RowId::MarkDownloads
             | RowId::ConnectBarChord
             | RowId::WindowMemory
             | RowId::VaultIdleLock
@@ -2114,6 +2129,7 @@ impl SettingsModel {
         .chain(self.panel_rows())
         .chain(self.tab_rows())
         .chain(self.history_rows())
+        .chain(self.download_rows())
         .chain(self.host_key_rows())
         .chain(std::iter::once(Row::new(
             RowId::SessionLogRetention,
@@ -2317,6 +2333,17 @@ impl SettingsModel {
                 None,
             ),
         ]
+    }
+
+    /// The Downloads card of the Panels section.
+    fn download_rows(&self) -> Vec<Row> {
+        vec![Row::new(
+            RowId::MarkDownloads,
+            strings::LABEL_MARK_DOWNLOADS,
+            strings::on_off_label(self.effective.mark_downloads).to_owned(),
+            self.row_state(RowId::MarkDownloads),
+            None,
+        )]
     }
 
     /// The SSH host keys section: the policy's value while the administrator sets one, else the
@@ -2648,6 +2675,7 @@ impl SettingsModel {
                 }
             },
             Message::HistoryClearOnExitToggled(on) => Edit::HistoryClearOnExit(on),
+            Message::MarkDownloadsToggled(on) => Edit::MarkDownloads(on),
             Message::ConnectBarChordSelected(chord) => Edit::ConnectBarChord(chord),
             Message::WindowMemoryToggled(kind, remembered) => Edit::WindowMemory(kind, remembered),
             Message::ResultWindowSelected(setting) => Edit::ResultWindow(setting),
@@ -3374,6 +3402,7 @@ impl SettingsModel {
                 .chain(
                     later(3).map(|scope| self.rows_card(strings::SECTION_SESSION_HISTORY, scope)),
                 )
+                .chain(later(4).map(|scope| self.rows_card(strings::SECTION_DOWNLOADS, scope)))
                 .collect(),
             SettingsSection::Appearance => later(1)
                 .map(|scope| self.windows_card(scope))
@@ -3788,6 +3817,10 @@ impl SettingsModel {
             (RowId::HistoryClearOnExit, true) => key_check(self.effective.history_clear_on_exit)
                 .label(strings::HISTORY_CLEAR_ON_EXIT_ENABLE)
                 .on_toggle(Message::HistoryClearOnExitToggled)
+                .into(),
+            (RowId::MarkDownloads, true) => key_check(self.effective.mark_downloads)
+                .label(strings::MARK_DOWNLOADS_ENABLE)
+                .on_toggle(Message::MarkDownloadsToggled)
                 .into(),
             (RowId::SessionListOpenOn, true) => open_on_select(
                 self.session_list_open_on,
@@ -5864,6 +5897,21 @@ mod tests {
     }
 
     #[test]
+    fn the_mark_downloads_row_is_on_by_default_saves_and_no_policy_locks_it() {
+        let (mut model, dir) = saving_model();
+        assert_eq!(find(&model, RowId::MarkDownloads).value, "On");
+        assert_eq!(find(&model, RowId::MarkDownloads).state, RowState::Editable);
+        assert!(find(&model, RowId::MarkDownloads).description.is_some());
+
+        model.update(Message::MarkDownloadsToggled(false));
+
+        assert!(!model.effective().mark_downloads);
+        assert_eq!(find(&model, RowId::MarkDownloads).value, "Off");
+        let reloaded = SettingsModel::load(dir.path());
+        assert!(!reloaded.effective().mark_downloads, "reached the disk");
+    }
+
+    #[test]
     fn the_history_rows_save_the_size_and_the_switch_and_no_policy_locks_them() {
         let (mut model, dir) = saving_model();
         assert_eq!(find(&model, RowId::HistoryMax).value, "20 sessions");
@@ -6524,7 +6572,8 @@ mod tests {
             [
                 strings::SECTION_SEND_TO_SESSIONS,
                 strings::SECTION_TABS,
-                strings::SECTION_SESSION_HISTORY
+                strings::SECTION_SESSION_HISTORY,
+                strings::SECTION_DOWNLOADS
             ]
         );
         assert_eq!(strings::SECTION_SEND_TO_SESSIONS, "Send to sessions");
@@ -8674,8 +8723,9 @@ mod tests {
             // The session list and drawer trigger lists and the folder state list, then the send
             // line ending list and the send and connect confirmation threshold fields, each with
             // its Apply button, then the close tab on disconnect switch, then the session history
-            // size field with its Apply button and the clear on exit switch.
-            (SettingsSection::Panels, 12),
+            // size field with its Apply button and the clear on exit switch, then the mark
+            // downloads switch.
+            (SettingsSection::Panels, 13),
             // The Open protocol profiles button.
             (SettingsSection::ProtocolDefaults, 1),
             // The PKCS#11 field and its Apply button.

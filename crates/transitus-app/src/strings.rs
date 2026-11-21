@@ -438,6 +438,7 @@ pub const fn setting_label(key: transitus_import::SettingKey) -> &'static str {
         SettingKey::CloseTabOnDisconnect => "Close tab on disconnect",
         SettingKey::HistoryMax => "Session history size",
         SettingKey::HistoryClearOnExit => "Clear session history on exit",
+        SettingKey::MarkDownloads => "Mark downloaded files",
         SettingKey::SessionLogRetention => "Session log retention",
         SettingKey::Osc52Policy => "OSC 52 clipboard writes",
         SettingKey::Proxy => "Proxy",
@@ -6905,6 +6906,11 @@ pub const NOTE_HISTORY_MAX_INVALID: &str = "Enter a whole number of sessions fro
 pub const LABEL_HISTORY_CLEAR_ON_EXIT: &str = "Clear on exit";
 pub const HISTORY_CLEAR_ON_EXIT_ENABLE: &str = "Clear the session history when Transitus exits";
 pub const DESC_HISTORY_CLEAR_ON_EXIT: &str = "Empties the session history when Transitus exits, so the next start begins without one. Off keeps it from one start to the next";
+pub const SECTION_DOWNLOADS: &str = "Downloads";
+pub const LABEL_MARK_DOWNLOADS: &str = "Mark downloads";
+pub const MARK_DOWNLOADS_ENABLE: &str =
+    "Mark files downloaded from servers as coming from the internet";
+pub const DESC_MARK_DOWNLOADS: &str = "Windows only. Gives a file you download from a server into a folder the Mark of the Web, so SmartScreen, Office Protected View and macro blocking treat it like a browser download. Files Transitus caches to open or view are always marked. A volume that is not NTFS cannot hold the mark and leaves the file unmarked";
 
 /// The value of the Keep last row of the Session History card.
 pub fn history_max_label(sessions: u16) -> String {

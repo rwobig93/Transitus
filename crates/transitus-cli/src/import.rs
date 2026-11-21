@@ -16,15 +16,15 @@
 //! credentials, links and credential sources of the file.
 
 use std::collections::HashSet;
-use std::fs::File;
-use std::io::{BufRead, Read};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use transitus_core::settings::{self, EffectiveSettings, LockedFields};
 use transitus_import::{
-    ConflictResolution, Entities, ImportBundle, ImportError, ImportPreview, ImportReport,
-    ImportTarget, Importer, ItemKind, ItemRef, ItemStatus, NativeImporter, Passphrase, Resolutions,
-    ScriptConfigFolder, ScriptState, SettingsFolder, SourcesFolder, Stores, format,
+    BoundedFile, ConflictResolution, Entities, ImportBundle, ImportError, ImportPreview,
+    ImportReport, ImportTarget, Importer, ItemKind, ItemRef, ItemStatus, NativeImporter,
+    Passphrase, Resolutions, ScriptConfigFolder, ScriptState, SettingsFolder, SourcesFolder,
+    Stores, format,
 };
 use transitus_script::api::ui::PlainText;
 use transitus_script::api::{
@@ -139,7 +139,7 @@ impl<'a> ImportCommand<'a> {
     /// error, whose text names neither.
     fn read_bundle(&self, passphrase: Passphrase) -> Result<ImportBundle, Failure> {
         let file = &self.args.file;
-        let bytes = Self::read_bounded(file, format::MAX_FILE_LEN).map_err(|err| match err {
+        let bytes = BoundedFile::read(file, format::MAX_FILE_LEN).map_err(|err| match err {
             ImportError::Io(err) => {
                 Failure::usage(format!("{} cannot be read: {err}", file.display()))
             }
@@ -148,17 +148,6 @@ impl<'a> ImportCommand<'a> {
         NativeImporter::new(passphrase)
             .parse(&bytes)
             .map_err(|err| failure(&err))
-    }
-
-    fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, ImportError> {
-        let mut bytes = Vec::new();
-        File::open(path)?
-            .take(limit as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > limit {
-            return Err(ImportError::TooLarge { limit });
-        }
-        Ok(bytes)
     }
 
     /// Whether local shell sessions open here: as the platform's policy says, or with
@@ -572,8 +561,8 @@ impl ScriptImport {
     /// job does not include, and checks the rest against the stores. Writes nothing.
     pub fn stage(&self, job: &ImportJob) -> Result<StagedImport, ApiError> {
         let passphrase = ScriptExport::passphrase(&job.passphrase)?;
-        let bytes = ImportCommand::read_bounded(&job.path, format::MAX_FILE_LEN).map_err(
-            |err| match err {
+        let bytes =
+            BoundedFile::read(&job.path, format::MAX_FILE_LEN).map_err(|err| match err {
                 ImportError::Io(err) => ApiError::new(
                     if err.kind() == std::io::ErrorKind::NotFound {
                         ErrorKind::NotFound
@@ -583,8 +572,7 @@ impl ScriptImport {
                     format!("{} cannot be read: {err}", job.path.display()),
                 ),
                 other => failed(&other),
-            },
-        )?;
+            })?;
         let mut bundle = NativeImporter::new(passphrase)
             .parse(&bytes)
             .map_err(|err| failed(&err))?;

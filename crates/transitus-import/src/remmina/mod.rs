@@ -46,13 +46,13 @@ mod profile;
 mod secret;
 
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use transitus_core::model::{Folder, FolderId, Session, SessionId, TerminalSettings, Units};
 
 use crate::bundle::ImportBundle;
 use crate::error::{ImportError, Result};
+use crate::file::BoundedFile;
 use crate::ids::IdNamespace;
 use crate::importer::{Importer, UnmappedField};
 use crate::login::LoginNames;
@@ -203,11 +203,7 @@ fn read_regular_file(path: &Path) -> Result<Vec<u8>> {
             file_name(path).unwrap_or_default()
         )));
     }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)?
-        .take(MAX_FILE_LEN as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes)
+    BoundedFile::read(path, MAX_FILE_LEN)
 }
 
 /// Accumulates sessions and the folder tree they hang from.

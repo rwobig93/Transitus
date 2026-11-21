@@ -2100,3 +2100,19 @@ mod local_shell;
 mod portable;
 mod protocol_profiles;
 mod scripts;
+
+#[test]
+fn bounded_file_reads_up_to_the_limit_and_refuses_more() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("data");
+    std::fs::write(&path, [7u8; 4]).unwrap();
+    assert_eq!(BoundedFile::read(&path, 4).unwrap(), [7u8; 4]);
+    assert!(matches!(
+        BoundedFile::read(&path, 3),
+        Err(ImportError::TooLarge { limit: 3 })
+    ));
+    assert!(matches!(
+        BoundedFile::read(&dir.path().join("missing"), 4),
+        Err(ImportError::Io(_))
+    ));
+}

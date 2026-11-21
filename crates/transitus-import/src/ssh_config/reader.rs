@@ -1,8 +1,8 @@
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::error::{ImportError, Result};
+use crate::file::BoundedFile;
 
 use super::lexer::{Directive, Lexer};
 use super::pattern::{Budget, HostPatterns, Pattern};
@@ -117,16 +117,7 @@ impl<'a> Reader<'a> {
         if !std::fs::metadata(path)?.is_file() {
             return Err(ImportError::Invalid("not a regular file".to_owned()));
         }
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)?
-            .take(MAX_FILE_LEN as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > MAX_FILE_LEN {
-            return Err(ImportError::TooLarge {
-                limit: MAX_FILE_LEN,
-            });
-        }
-        Ok(bytes)
+        BoundedFile::read(path, MAX_FILE_LEN)
     }
 
     fn note(&mut self, field: &str) {

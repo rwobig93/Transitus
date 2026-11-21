@@ -40,7 +40,6 @@
 mod xml;
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use transitus_core::model::{
@@ -53,6 +52,7 @@ use transitus_vault::{EntryKind, VaultEntry};
 
 use crate::bundle::ImportBundle;
 use crate::error::{ImportError, Result};
+use crate::file::BoundedFile;
 use crate::importer::{Importer, UnmappedField};
 use crate::login::LoginNames;
 
@@ -164,7 +164,7 @@ impl SecureCrtImporter {
     /// Reads one file, choosing XML or a session `.ini` file by its first bytes. A session file
     /// is named after the file, as [`Self::import_dir`] does.
     pub fn import_file(&self, file: &Path) -> Result<ImportBundle> {
-        let bytes = read_bounded(file, xml::MAX_XML_LEN)?;
+        let bytes = BoundedFile::read(file, xml::MAX_XML_LEN)?;
         if xml::looks_like_xml(&bytes) {
             return self.parse_xml(&bytes);
         }
@@ -187,15 +187,6 @@ impl Importer for SecureCrtImporter {
 
 fn invalid(message: impl Into<String>) -> ImportError {
     ImportError::Invalid(message.into())
-}
-
-/// The first `limit` bytes of a file, plus one byte when it is longer, so callers can refuse it.
-fn read_bounded(file: &Path, limit: usize) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(file)?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes)
 }
 
 /// Recursive reader of a `Sessions` tree.
@@ -251,7 +242,7 @@ impl Walk {
     }
 
     fn file(&mut self, file: &Path, folders: &[String], name: &str) -> Result<()> {
-        let bytes = read_bounded(file, MAX_FILE_LEN)?;
+        let bytes = BoundedFile::read(file, MAX_FILE_LEN)?;
         self.total_len += bytes.len();
         if self.total_len > MAX_TOTAL_LEN {
             return Err(ImportError::TooLarge {

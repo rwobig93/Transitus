@@ -1,8 +1,7 @@
-use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::error::{ImportError, Result};
+use crate::file::BoundedFile;
 
 use super::hostkey::PuttyHostKey;
 use super::records::{
@@ -32,17 +31,6 @@ impl PuttyDir {
         let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
         Some(Self::new(Path::new(&home).join(".putty")))
     }
-
-    fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        File::open(path)?
-            .take(limit as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > limit {
-            return Err(ImportError::TooLarge { limit });
-        }
-        Ok(bytes)
-    }
 }
 
 impl PuttySource for PuttyDir {
@@ -66,12 +54,12 @@ impl PuttySource for PuttyDir {
         files.sort();
         let mut records = PuttyRecords::default();
         for (name, path) in files {
-            let bytes = Self::read_limited(&path, MAX_SESSION_FILE_BYTES)?;
+            let bytes = BoundedFile::read(&path, MAX_SESSION_FILE_BYTES)?;
             records
                 .sessions
                 .push(RawSession::from_session_file(&name, &bytes)?);
         }
-        match Self::read_limited(&self.root.join("sshhostkeys"), MAX_REG_EXPORT_BYTES) {
+        match BoundedFile::read(&self.root.join("sshhostkeys"), MAX_REG_EXPORT_BYTES) {
             Ok(bytes) => records.host_keys = PuttyHostKey::parse_file(&bytes, MAX_HOST_KEYS)?,
             Err(ImportError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),

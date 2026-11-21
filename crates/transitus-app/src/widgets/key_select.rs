@@ -693,12 +693,6 @@ mod tests {
 
     // ---- the key state machine ----
 
-    fn focused() -> KeyState {
-        let mut state = KeyState::default();
-        state.set_focused(true);
-        state
-    }
-
     fn named_key(key: Named) -> keyboard::Key {
         keyboard::Key::Named(key)
     }
@@ -716,7 +710,7 @@ mod tests {
 
     #[test]
     fn arrows_step_when_closed_and_are_swallowed_when_open() {
-        let mut state = focused();
+        let mut state = KeyState::focused();
         assert_eq!(
             pressed(&mut state, Named::ArrowDown, false),
             SelectAction::Move(Next)
@@ -744,7 +738,7 @@ mod tests {
 
     #[test]
     fn a_repeated_arrow_keeps_stepping() {
-        let mut state = focused();
+        let mut state = KeyState::focused();
         let down = named_key(Named::ArrowDown);
         for _ in 0..5 {
             assert_eq!(
@@ -764,7 +758,7 @@ mod tests {
     #[test]
     fn enter_and_space_toggle_once_on_release() {
         for key in [Named::Enter, Named::Space] {
-            let mut state = focused();
+            let mut state = KeyState::focused();
             assert_eq!(
                 pressed(&mut state, key, false),
                 SelectAction::Captured,
@@ -798,7 +792,7 @@ mod tests {
 
     #[test]
     fn a_key_held_before_focus_arrived_never_toggles() {
-        let mut state = focused();
+        let mut state = KeyState::focused();
         let repeat = press(
             &mut state,
             &named_key(Named::Enter),
@@ -816,7 +810,7 @@ mod tests {
 
     #[test]
     fn escape_and_tab_matter_only_while_the_list_is_open() {
-        let mut state = focused();
+        let mut state = KeyState::focused();
         assert_eq!(
             pressed(&mut state, Named::Escape, false),
             SelectAction::Ignored
@@ -845,7 +839,7 @@ mod tests {
         );
         assert_eq!(unfocused.armed(), None);
 
-        let mut empty = focused();
+        let mut empty = KeyState::focused();
         let down = named_key(Named::ArrowDown);
         let none = keyboard::Modifiers::empty();
         assert_eq!(
@@ -853,7 +847,7 @@ mod tests {
             SelectAction::Ignored
         );
 
-        let mut state = focused();
+        let mut state = KeyState::focused();
         for chord in [
             keyboard::Modifiers::CTRL,
             keyboard::Modifiers::ALT,
@@ -884,7 +878,7 @@ mod tests {
 
     #[test]
     fn losing_focus_mid_press_cancels_the_toggle() {
-        let mut state = focused();
+        let mut state = KeyState::focused();
         pressed(&mut state, Named::Space, false);
         state.set_focused(false);
         state.set_focused(true);

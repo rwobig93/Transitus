@@ -110,7 +110,10 @@ mod tests {
                     .expect("below src")
                     .to_string_lossy()
                     .replace('\\', "/");
-                if name == "style.rs" || name.starts_with("widgets/ui/") {
+                if name == "style.rs"
+                    || name.starts_with("widgets/ui/")
+                    || name.ends_with("tests.rs")
+                {
                     continue;
                 }
                 let source = fs::read_to_string(&path).expect("read source");

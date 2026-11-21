@@ -439,12 +439,6 @@ mod tests {
         Key::Named(key)
     }
 
-    fn focused() -> KeyState {
-        let mut state = KeyState::default();
-        state.set_focused(true);
-        state
-    }
-
     #[test]
     fn keys_map_to_commands() {
         let none = Modifiers::empty();
@@ -522,7 +516,7 @@ mod tests {
 
     #[test]
     fn extending_repeats_while_held_but_select_all_and_collapse_act_once() {
-        let mut state = focused();
+        let mut state = KeyState::focused();
         let shift = Modifiers::SHIFT;
 
         assert_eq!(
@@ -558,7 +552,7 @@ mod tests {
                 Some(PaneCommand::Menu),
                 "{key:?}"
             );
-            let mut state = focused();
+            let mut state = KeyState::focused();
             assert_eq!(
                 press(&mut state, &named(key), modifiers, false),
                 KeyAction::Command(PaneCommand::Menu)
@@ -645,7 +639,7 @@ mod tests {
 
     #[test]
     fn only_the_selection_steps_repeat() {
-        let mut state = focused();
+        let mut state = KeyState::focused();
         let none = Modifiers::empty();
 
         assert_eq!(
@@ -680,7 +674,7 @@ mod tests {
 
     #[test]
     fn enter_opens_once_on_release_after_a_fresh_press() {
-        let mut state = focused();
+        let mut state = KeyState::focused();
         let none = Modifiers::empty();
 
         assert_eq!(
@@ -705,7 +699,7 @@ mod tests {
 
     #[test]
     fn an_enter_that_went_down_before_the_list_had_focus_never_opens() {
-        let mut state = focused();
+        let mut state = KeyState::focused();
 
         // The key went down elsewhere: only a repeat or a release reaches the list.
         assert_eq!(
@@ -720,7 +714,7 @@ mod tests {
 
     #[test]
     fn losing_focus_while_enter_is_down_cancels_the_open() {
-        let mut state = focused();
+        let mut state = KeyState::focused();
         press(&mut state, &named(Named::Enter), Modifiers::empty(), false);
 
         state.set_focused(false);
@@ -733,7 +727,7 @@ mod tests {
 
     #[test]
     fn ctrl_enter_transfers_and_does_not_arm_the_open() {
-        let mut state = focused();
+        let mut state = KeyState::focused();
 
         assert_eq!(
             press(&mut state, &named(Named::Enter), Modifiers::CTRL, false),

@@ -9615,7 +9615,10 @@ mod tests {
         assert!(files.len() >= 6, "the source scan found too few files");
 
         let mut offenders = Vec::new();
-        for file in files.iter().filter(|f| !f.ends_with("strings.rs")) {
+        for file in files
+            .iter()
+            .filter(|f| !f.ends_with("strings.rs") && !f.to_string_lossy().ends_with("tests.rs"))
+        {
             let source = fs::read_to_string(file).expect("read source");
             // The trailing test module may use literals freely.
             let production = source

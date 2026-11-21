@@ -436,7 +436,9 @@ mod tests {
                     .expect("under src")
                     .to_string_lossy()
                     .replace(std::path::MAIN_SEPARATOR, "/");
-                if Self::ALLOWED.iter().any(|(allowed, _)| *allowed == name) {
+                if Self::ALLOWED.iter().any(|(allowed, _)| *allowed == name)
+                    || name.ends_with("tests.rs")
+                {
                     continue;
                 }
                 let source = std::fs::read_to_string(&file).expect("readable source");

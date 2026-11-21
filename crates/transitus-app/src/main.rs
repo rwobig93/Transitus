@@ -167,6 +167,13 @@ fn run() -> ExitCode {
         }
     };
 
+    for dir in paths.writable_by_others() {
+        tracing::warn!(
+            dir = %dir.display(),
+            "other accounts can change this Transitus folder; restrict it to your account or move the data folder"
+        );
+    }
+
     #[cfg(target_os = "linux")]
     tracing::debug!(
         session_type = ?std::env::var_os("XDG_SESSION_TYPE"),

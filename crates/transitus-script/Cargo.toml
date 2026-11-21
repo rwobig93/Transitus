@@ -52,7 +52,8 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Security_Authorization",
     "Win32_System_Pipes",
     "Win32_System_Threading",
-    # The Python runner's Job Object, its notification port and the owner-only run directory.
+    # The pipe client's identification-level open, the Python runner's Job Object and its
+    # notification port.
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_JobObjects",

@@ -81,9 +81,11 @@ fn new_private_file(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// A protected DACL granting only the current user, so files created in it inherit owner-only
+/// access whatever the parent's ACL is.
 #[cfg(windows)]
 fn create_private_dir(path: &Path) -> io::Result<()> {
-    super::limits_windows::create_owner_only_dir(path)
+    transitus_core::storage::windows_acl::ProtectedDescriptor::current_user()?.create_dir(path)
 }
 
 /// Inherits the directory's owner-only DACL.

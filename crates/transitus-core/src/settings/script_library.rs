@@ -36,8 +36,9 @@ impl<'a> ScriptLibrarySetting<'a> {
             .map_or(default, Path::to_path_buf)
     }
 
-    /// What is wrong with the configured folder; empty when it is unset or fine. The group and
-    /// other write bits are checked on Unix only; Windows ACLs are not read.
+    /// What is wrong with the configured folder; empty when it is unset or fine. Write access
+    /// for others is [`crate::storage::writable_by_others`]: the group and other write bits on
+    /// Unix, the owner and DACL on Windows.
     pub fn problems(&self) -> Vec<ScriptLibraryProblem> {
         let Some(path) = self.0 else {
             return Vec::new();
@@ -45,7 +46,7 @@ impl<'a> ScriptLibrarySetting<'a> {
         if !path.is_absolute() {
             return vec![ScriptLibraryProblem::NotAbsolute(path.to_owned())];
         }
-        if Self::writable_by_others(path) {
+        if crate::storage::writable_by_others(path) {
             return vec![ScriptLibraryProblem::WritableByOthers(path.to_owned())];
         }
         Vec::new()
@@ -57,18 +58,6 @@ impl<'a> ScriptLibrarySetting<'a> {
             .into_iter()
             .map(|problem| PolicyIssue::user_setting(Self::KEY, problem.to_string()))
             .collect()
-    }
-
-    #[cfg(unix)]
-    fn writable_by_others(path: &Path) -> bool {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path)
-            .is_ok_and(|meta| meta.is_dir() && meta.permissions().mode() & 0o022 != 0)
-    }
-
-    #[cfg(not(unix))]
-    fn writable_by_others(_path: &Path) -> bool {
-        false
     }
 }
 
@@ -131,6 +120,34 @@ mod tests {
                 .expect("chmod");
             let setting = ScriptLibrarySetting::new(Some(dir.path()));
             assert_eq!(setting.problems().is_empty(), !warns, "mode {mode:o}");
+            assert_eq!(
+                setting.root_or(default_dir()),
+                dir.path(),
+                "a warning never blocks use"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_users_can_modify_warns_and_an_owner_only_folder_does_not() {
+        use crate::storage::windows_acl::{ProtectedDescriptor, current_user_sid};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let me = current_user_sid().expect("sid");
+        for (sddl, warns) in [
+            (format!("D:P(A;OICI;FA;;;{me})(A;OICI;FA;;;SY)"), false),
+            (
+                format!("D:P(A;OICI;FA;;;{me})(A;OICI;0x1200a9;;;BU)"),
+                false,
+            ),
+            (format!("D:P(A;OICI;FA;;;{me})(A;OICI;0x1301bf;;;BU)"), true),
+        ] {
+            ProtectedDescriptor::from_sddl(&sddl)
+                .expect("descriptor")
+                .apply(dir.path())
+                .expect("apply");
+            let setting = ScriptLibrarySetting::new(Some(dir.path()));
+            assert_eq!(setting.problems().is_empty(), !warns, "{sddl}");
             assert_eq!(
                 setting.root_or(default_dir()),
                 dir.path(),

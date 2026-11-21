@@ -190,6 +190,25 @@ impl AppPaths {
         }
         Ok(())
     }
+
+    /// The existing folders of this `AppPaths` (config, data, backups, logs, vault, scripts) that
+    /// other accounts can change, see [`crate::storage::writable_by_others`]. [`Self::ensure_all`]
+    /// leaves the permissions of an existing folder alone on Windows, so a portable `data` folder
+    /// in a shared location such as a folder made under `C:\` is reported here instead, for a
+    /// start-up warning.
+    pub fn writable_by_others(&self) -> Vec<PathBuf> {
+        [
+            self.config_dir.clone(),
+            self.data_dir.clone(),
+            self.backup_dir.clone(),
+            self.log_dir.clone(),
+            self.vault_dir(),
+            self.scripts_dir(),
+        ]
+        .into_iter()
+        .filter(|dir| crate::storage::writable_by_others(dir))
+        .collect()
+    }
 }
 
 #[cfg(test)]
@@ -251,5 +270,35 @@ mod tests {
         let portable = AppPaths::resolve_from(exe_dir.path()).expect("resolve");
         assert_eq!(portable.app_dir(), exe_dir.path());
         assert_eq!(portable.data_dir().parent(), Some(portable.app_dir()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_portable_root_is_owner_only_and_an_existing_shared_one_is_reported() {
+        use crate::storage::windows_acl::{ProtectedDescriptor, current_user_sid};
+
+        let me = current_user_sid().expect("sid");
+        let shared = |dir: &Path| {
+            ProtectedDescriptor::from_sddl(&format!("D:P(A;OICI;FA;;;{me})(A;OICI;0x1301bf;;;AU)"))
+                .expect("descriptor")
+                .apply(dir)
+                .expect("apply");
+        };
+        let exe_dir = tempfile::tempdir().expect("tempdir");
+        shared(exe_dir.path());
+        std::fs::write(exe_dir.path().join(PORTABLE_MARKER_FILE_NAME), b"").expect("marker");
+        let portable = AppPaths::resolve_from(exe_dir.path()).expect("resolve");
+
+        portable.ensure_all().expect("create");
+        assert_eq!(portable.writable_by_others(), Vec::<PathBuf>::new());
+
+        shared(portable.data_dir());
+        std::fs::create_dir(portable.scripts_dir()).expect("scripts");
+        portable.ensure_all().expect("existing folders");
+        assert_eq!(
+            portable.writable_by_others(),
+            [portable.data_dir().to_owned(), portable.scripts_dir()],
+            "existing folders are reported, not rewritten"
+        );
     }
 }

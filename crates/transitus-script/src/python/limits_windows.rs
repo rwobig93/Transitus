@@ -4,25 +4,16 @@
 //! number of live processes, reports breaches on a completion port, and kills every process in
 //! it when it is terminated or its last handle closes (also when Transitus itself dies).
 //!
-//! Also the owner-only run directory (a protected DACL granting only the current user).
-//!
 //! Unsafe code: Win32 calls on handles this module owns.
 #![allow(unsafe_code)]
 
 use std::io;
-use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
-use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{HLOCAL, INVALID_HANDLE_VALUE, LocalFree};
-use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus};
 use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
@@ -36,7 +27,6 @@ use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
 use super::Breach;
 use crate::host::Limits;
-use crate::rpc::current_user_sid;
 use transitus_process_tree::{adopt, create_job, set_info, terminate};
 
 /// `JOB_OBJECT_MSG_*` completion messages (winnt.h; not worth the SystemServices feature).
@@ -143,42 +133,4 @@ impl ProcessTree {
 /// reports breaches itself.
 pub(super) fn exit_breach(_status: &ExitStatus) -> Option<Breach> {
     None
-}
-
-/// Creates directory `path` with a protected DACL that grants only the current user, so files
-/// created in it inherit owner-only access whatever the parent's ACL is.
-pub(super) fn create_owner_only_dir(path: &Path) -> io::Result<()> {
-    let sddl: Vec<u16> = format!("D:P(A;OICI;FA;;;{})", current_user_sid()?)
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
-    let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
-    // SAFETY: `sddl` is NUL-terminated; the descriptor is LocalAlloc'ed and freed below.
-    let ok = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &mut descriptor,
-            ptr::null_mut(),
-        )
-    };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let attributes = SECURITY_ATTRIBUTES {
-        nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).map_err(io::Error::other)?,
-        lpSecurityDescriptor: descriptor,
-        bInheritHandle: 0,
-    };
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    // SAFETY: `wide` is NUL-terminated and `attributes` points at a live descriptor.
-    let created = unsafe { CreateDirectoryW(wide.as_ptr(), &attributes) } != 0;
-    let result = if created {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    };
-    // SAFETY: allocated by the conversion above and not used after this.
-    unsafe { LocalFree(descriptor as HLOCAL) };
-    result
 }

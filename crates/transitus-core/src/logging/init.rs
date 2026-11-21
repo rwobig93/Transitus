@@ -193,7 +193,7 @@ fn build_subscriber(
     ),
     InitError,
 > {
-    fs::create_dir_all(log_dir).map_err(InitError::CreateLogDir)?;
+    create_log_dir(log_dir).map_err(InitError::CreateLogDir)?;
     harden_dir_permissions(log_dir).map_err(InitError::HardenPermissions)?;
 
     // The appender opens (creating if necessary) the current day's log file synchronously
@@ -341,17 +341,25 @@ fn harden_dir_permissions(log_dir: &Path) -> io::Result<()> {
     fs::set_permissions(log_dir, fs::Permissions::from_mode(0o700))
 }
 
+#[cfg(unix)]
+fn create_log_dir(log_dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(log_dir)
+}
+
+#[cfg(not(unix))]
+fn create_log_dir(log_dir: &Path) -> io::Result<()> {
+    crate::storage::ensure_private_dir(log_dir)
+}
+
 #[cfg(not(unix))]
 fn harden_dir_permissions(_log_dir: &Path) -> io::Result<()> {
-    // Windows relies on the per-user profile ACL of the resolved directory; see the module
-    // docs for the full rationale.
+    // An existing folder keeps its ACL on Windows; see the module docs.
     Ok(())
 }
 
-#[cfg(unix)]
-fn harden_log_file_permissions(log_dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
+#[cfg(any(unix, windows))]
+fn log_files(log_dir: &Path) -> io::Result<Vec<std::path::PathBuf>> {
+    let mut files = Vec::new();
     for entry in fs::read_dir(log_dir)? {
         let entry = entry?;
         let is_log_file = entry.file_type()?.is_file()
@@ -360,13 +368,32 @@ fn harden_log_file_permissions(log_dir: &Path) -> io::Result<()> {
                 .to_string_lossy()
                 .starts_with(LOG_FILE_PREFIX);
         if is_log_file {
-            fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o600))?;
+            files.push(entry.path());
         }
+    }
+    Ok(files)
+}
+
+#[cfg(unix)]
+fn harden_log_file_permissions(log_dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    for file in log_files(log_dir)? {
+        fs::set_permissions(file, fs::Permissions::from_mode(0o600))?;
     }
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn harden_log_file_permissions(log_dir: &Path) -> io::Result<()> {
+    let owner_only = crate::storage::windows_acl::ProtectedDescriptor::current_user_and_system()?;
+    for file in log_files(log_dir)? {
+        owner_only.apply(&file)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn harden_log_file_permissions(_log_dir: &Path) -> io::Result<()> {
     Ok(())
 }
@@ -745,5 +772,47 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&log_dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn init_creates_an_owner_only_log_directory_and_restricts_every_log_file() {
+        use crate::storage::windows_acl::{ObjectAccess, ProtectedDescriptor, current_user_sid};
+
+        let me = current_user_sid().expect("sid");
+        let owner_only = |path: &Path| {
+            let access = ObjectAccess::read(path).expect("read");
+            access.is_protected() && !access.writable_by_others(&me)
+        };
+
+        let new_dir = unique_log_dir("new-acl");
+        let (_subscriber, guard, _handle) =
+            build_subscriber(&new_dir, Level::INFO).expect("build_subscriber should succeed");
+        drop(guard);
+        assert!(owner_only(&new_dir), "a new log directory is owner-only");
+
+        // An existing folder that Authenticated Users can modify keeps its ACL, but the log
+        // files in it, old and new, are restricted.
+        let shared = tempfile::tempdir().expect("tempdir");
+        ProtectedDescriptor::from_sddl(&format!("D:P(A;OICI;FA;;;{me})(A;OICI;0x1301bf;;;AU)"))
+            .expect("descriptor")
+            .apply(shared.path())
+            .expect("apply");
+        let old = shared.path().join(format!("{LOG_FILE_PREFIX}.2020-01-01"));
+        fs::write(&old, "old").expect("old log");
+        assert!(!owner_only(&old));
+
+        let (_subscriber, guard, _handle) =
+            build_subscriber(shared.path(), Level::INFO).expect("build_subscriber should succeed");
+        drop(guard);
+
+        let files = log_files(shared.path()).expect("log files");
+        assert!(files.len() >= 2, "{files:?}");
+        for file in files {
+            assert!(owner_only(&file), "{}", file.display());
+        }
+        assert!(!owner_only(shared.path()));
+
+        let _ = fs::remove_dir_all(&new_dir);
     }
 }

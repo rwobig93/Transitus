@@ -64,9 +64,17 @@ impl ScriptLibrary {
         &self.root
     }
 
-    /// Creates the folder if it is missing.
+    /// Creates the folder if it is missing. On Windows a new folder is owner-only
+    /// (`ensure_private_dir`); an existing one, and the folder on Unix, keep their permissions.
     pub fn ensure(&self) -> io::Result<()> {
-        fs::create_dir_all(&self.root)
+        #[cfg(windows)]
+        {
+            transitus_core::storage::ensure_private_dir(&self.root)
+        }
+        #[cfg(not(windows))]
+        {
+            fs::create_dir_all(&self.root)
+        }
     }
 
     /// Copies `source`, one script file, into the library folder under its own file name. A file

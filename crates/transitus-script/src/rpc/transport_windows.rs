@@ -2,14 +2,15 @@
 //! that allows only the current user's SID, remote clients rejected, and the first instance
 //! flag so a pipe someone else created first makes start fail instead of being joined.
 //!
-//! The unsafe code of this module: Win32 calls for the security descriptor and the SIDs.
+//! The unsafe code of this module: Win32 calls for the security descriptor, the pipe and the
+//! token.
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
 use std::fmt;
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::time::Duration;
@@ -21,17 +22,19 @@ use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, HLOCAL, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{
     GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY,
-    TOKEN_USER, TokenElevation, TokenUser,
+    TokenElevation,
 };
 use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+
+use transitus_core::storage::windows_acl::{current_user_sid, process_user_sid};
 
 use super::RpcError;
 
@@ -272,64 +275,7 @@ fn server_user_sid(pipe: RawHandle) -> io::Result<String> {
     }
     // SAFETY: `process` is a fresh handle this function owns.
     let process = unsafe { OwnedHandle::from_raw_handle(process) };
-    process_user_sid(process.as_raw_handle())
-}
-
-/// The current process's user SID in string form (`S-1-5-21-...`).
-pub(crate) fn current_user_sid() -> io::Result<String> {
-    // SAFETY: returns a pseudo handle that needs no closing.
-    process_user_sid(unsafe { GetCurrentProcess() })
-}
-
-fn process_user_sid(process: RawHandle) -> io::Result<String> {
-    let mut token = ptr::null_mut();
-    // SAFETY: `process` is a valid process handle; `token` receives a handle owned below.
-    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `token` is a fresh handle this function owns.
-    let token = unsafe { OwnedHandle::from_raw_handle(token) };
-    let mut size = 0u32;
-    // SAFETY: a size query with no buffer; failure with the needed size is expected.
-    unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenUser,
-            ptr::null_mut(),
-            0,
-            &mut size,
-        )
-    };
-    // u64 elements keep the buffer aligned for TOKEN_USER.
-    let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
-    // SAFETY: `buffer` holds at least `size` writable bytes.
-    let ok = unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenUser,
-            buffer.as_mut_ptr().cast(),
-            size,
-            &mut size,
-        )
-    };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: on success the buffer starts with a TOKEN_USER whose SID points into the buffer.
-    let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
-    let mut text = ptr::null_mut();
-    // SAFETY: the SID is valid while `buffer` lives; `text` receives a LocalAlloc'ed string.
-    if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `text` is NUL-terminated and freed once, after it is copied.
-    let sid = unsafe {
-        let len = (0..).take_while(|&i| *text.add(i) != 0).count();
-        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
-        LocalFree(text as HLOCAL);
-        sid
-    };
-    Ok(sid)
+    process_user_sid(process.as_handle())
 }
 
 #[cfg(test)]

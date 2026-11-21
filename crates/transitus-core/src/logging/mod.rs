@@ -49,8 +49,10 @@
 //! - creates each file opened by a later *midnight rotation* with mode `0600` too, so a
 //!   long-running process has no permission gap on unix.
 //!
-//! On Windows, permissions are left to the per-user profile ACL of the resolved directory; no
-//! extra ACL is applied here.
+//! On Windows a missing log directory is created with a protected DACL that grants only the
+//! current user and SYSTEM (`storage::ensure_private_dir`), and every existing log file gets
+//! that DACL too. An existing directory keeps its ACL; files a midnight rotation creates
+//! inherit the directory's.
 //!
 //! # Noisy targets
 //!

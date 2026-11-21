@@ -2067,7 +2067,7 @@ pub fn viewer_image_rejected(reason: &str) -> String {
 
 // --- Paste review popup ---
 pub const PASTE_REVIEW_ASK: &str = "Ask before pasting text with line breaks";
-pub const PASTE_REVIEW_ASK_HINT: &str = "You can change this any time in Settings > Terminal input";
+pub const PASTE_REVIEW_ASK_HINT: &str = "You can change this any time in Settings > Protocols > Protocol defaults (Confirm multiline paste)";
 pub const PASTE_REVIEW_REMOVE_INVISIBLE: &str = "Remove them";
 pub const PASTE_REVIEW_EDIT_HINT: &str = "You can edit the text before it is sent.";
 

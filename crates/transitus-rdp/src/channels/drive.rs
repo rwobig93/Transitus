@@ -811,6 +811,7 @@ impl DriveBackend {
                 Some((folder, pattern)) => (folder, pattern),
                 None => ("", req.path.as_str()),
             };
+            let wildcard = Wildcard::new(pattern).ok_or(NtStatus::NO_SUCH_FILE)?;
             let folder = self
                 .share
                 .root
@@ -819,7 +820,7 @@ impl DriveBackend {
                 return Err(NtStatus::NO_SUCH_FILE);
             }
             let mut entries = folder
-                .list(|name| matches_pattern(pattern, name))
+                .list(|name| wildcard.matches(name))
                 .map_err(|err| io_status(&err))?;
             entries.sort_by(|a, b| a.name.cmp(&b.name));
             let mut entries = entries.into_iter();
@@ -860,32 +861,54 @@ impl RdpdrBackend for DriveBackend {
     }
 }
 
-/// DOS-style wildcard match: `*` any run, `?` one character, case-insensitive; `*.*` is `*`.
-fn matches_pattern(pattern: &str, name: &str) -> bool {
-    fn go(pattern: &[char], name: &[char]) -> bool {
-        match (pattern.split_first(), name.split_first()) {
-            (None, None) => true,
-            (Some(('*', rest)), _) => {
-                go(rest, name)
-                    || name
-                        .split_first()
-                        .is_some_and(|(_, tail)| go(pattern, tail))
-            }
-            (Some(('?', rest)), Some((_, tail))) => go(rest, tail),
-            (Some((p, rest)), Some((n, tail))) => {
-                p.to_lowercase().eq(n.to_lowercase()) && go(rest, tail)
-            }
-            _ => false,
-        }
+/// A DOS-style wildcard: `*` any run, `?` one character, case-insensitive; `*.*` is `*`.
+struct Wildcard(Vec<char>);
+
+impl Wildcard {
+    /// The longest pattern accepted, in characters; no file name is longer.
+    const MAX_LEN: usize = 255;
+
+    /// `None` when `pattern` is longer than [`Self::MAX_LEN`].
+    fn new(pattern: &str) -> Option<Self> {
+        let pattern = if pattern == "*.*" || pattern.is_empty() {
+            "*"
+        } else {
+            pattern
+        };
+        let pattern: Vec<char> = pattern.chars().collect();
+        (pattern.len() <= Self::MAX_LEN).then_some(Self(pattern))
     }
-    let pattern = if pattern == "*.*" || pattern.is_empty() {
-        "*"
-    } else {
-        pattern
-    };
-    let pattern: Vec<char> = pattern.chars().collect();
-    let name: Vec<char> = name.chars().collect();
-    go(&pattern, &name)
+
+    /// Greedy match that backtracks only to the latest `*`, which then takes one more
+    /// character: earlier `*`s never need to grow, so the cost stays within pattern length
+    /// times name length whatever the server sends.
+    fn matches(&self, name: &str) -> bool {
+        let pattern = &self.0;
+        let name: Vec<char> = name.chars().collect();
+        let (mut p, mut n) = (0, 0);
+        let mut star = None;
+        while let Some(&c) = name.get(n) {
+            match pattern.get(p) {
+                Some('*') => {
+                    star = Some((p, n));
+                    p += 1;
+                }
+                Some(&want) if want == '?' || want.to_lowercase().eq(c.to_lowercase()) => {
+                    p += 1;
+                    n += 1;
+                }
+                _ => {
+                    let Some((star_p, star_n)) = star else {
+                        return false;
+                    };
+                    star = Some((star_p, star_n + 1));
+                    p = star_p + 1;
+                    n = star_n + 1;
+                }
+            }
+        }
+        pattern[p..].iter().all(|&c| c == '*')
+    }
 }
 
 fn read_at(file: &mut File, offset: u64, length: u32) -> io::Result<Vec<u8>> {
@@ -2442,14 +2465,49 @@ mod tests {
         assert_eq!(f.backend.open_at("\\"), Err(status(INSUFFICIENT_RESOURCES)));
     }
 
+    fn matches_pattern(pattern: &str, name: &str) -> bool {
+        Wildcard::new(pattern).expect("pattern").matches(name)
+    }
+
     #[test]
     fn wildcards_match_like_dos() {
         assert!(matches_pattern("*", "anything"));
+        assert!(matches_pattern("", "anything"));
         assert!(matches_pattern("*.*", "no-dot"));
         assert!(matches_pattern("*.TXT", "notes.txt"));
         assert!(matches_pattern("n?tes.*", "notes.md"));
         assert!(!matches_pattern("*.txt", "notes.md"));
         assert!(matches_pattern("inside.txt", "INSIDE.TXT"));
+        assert!(matches_pattern("*a*b", "xaxbxb"));
+        assert!(matches_pattern("a*b*c", "abcbc"));
+        assert!(matches_pattern("**?", "x"));
+        assert!(!matches_pattern("*?", ""));
+        assert!(!matches_pattern("a?", "a"));
+        assert!(!matches_pattern("*a*b", "xaxbxa"));
+        assert!(!matches_pattern("inside", "inside.txt"));
+    }
+
+    /// Many `*`s before a character the name lacks cost a backtracking matcher about
+    /// C(name + stars, stars) steps; this one stays linear in each.
+    #[test]
+    fn wildcard_with_many_stars_fails_fast() {
+        let pattern = format!("{}x", "*".repeat(40));
+        let name = "a".repeat(30);
+        let started = Instant::now();
+        assert!(!matches_pattern(&pattern, &name));
+        assert!(started.elapsed() < std::time::Duration::from_millis(100));
+    }
+
+    #[test]
+    fn overlong_patterns_match_nothing() {
+        let mut f = fixture();
+        let longest = format!("\\{}", "*".repeat(Wildcard::MAX_LEN));
+        assert_eq!(
+            f.backend.names(&longest).expect("list"),
+            ["inside.txt", "sub"]
+        );
+        let overlong = format!("\\{}", "*".repeat(Wildcard::MAX_LEN + 1));
+        assert_eq!(f.backend.names(&overlong), Err(NtStatus::NO_SUCH_FILE));
     }
 
     #[test]

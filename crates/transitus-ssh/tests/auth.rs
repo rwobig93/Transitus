@@ -290,6 +290,34 @@ async fn a_keyboard_interactive_round_asking_more_than_a_password_goes_to_the_pr
 }
 
 #[tokio::test]
+async fn a_keyboard_interactive_round_with_more_than_sixteen_questions_fails_unasked() {
+    let texts: Vec<String> = (1..=17).map(|n| format!("Question {n}: ")).collect();
+    let prompts: Vec<(&str, bool)> = texts.iter().map(|text| (text.as_str(), true)).collect();
+    let answers = vec!["x"; 17];
+    let server = TestServer::start(kbd_only_server(&prompts, &answers)).await;
+    let prompter = ScriptedPrompter::new(vec![ScriptedResponse::Answers(answers)]);
+    let mut client = bounded(SshClient::connect(
+        server.config("alice"),
+        server.verifier(),
+    ))
+    .await
+    .unwrap();
+    let registry = AuthRegistry::standard(AuthOrder::default());
+    let err = bounded(client.authenticate(&registry, prompter.clone()))
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(err, SshError::Auth(AuthError::TooManyPrompts(17))),
+        "{err}"
+    );
+    assert!(
+        prompter.seen.lock().unwrap().is_empty(),
+        "nothing was shown"
+    );
+}
+
+#[tokio::test]
 async fn cancelled_keyboard_interactive_aborts_without_trying_password() {
     let server = TestServer::start(kbd_and_password_server()).await;
     let prompter = ScriptedPrompter::new(vec![ScriptedResponse::Cancel]);

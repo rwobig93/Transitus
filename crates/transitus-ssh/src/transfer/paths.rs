@@ -46,10 +46,16 @@ pub enum PathError {
     TooDeep,
 }
 
-/// Control characters and the Unicode bidirectional overrides, which can reorder what a name
-/// looks like (a right-to-left override before `cod.exe` displays it as `exe.doc`).
+/// The Unicode bidirectional embeddings, overrides and isolates (U+202A to U+202E, U+2066 to
+/// U+2069), which can reorder how the text around them is shown: a right-to-left override
+/// before `cod.exe` displays it as `exe.doc`. Shared by every cleaner of server text.
+pub fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Control characters and the bidirectional controls ([`is_bidi_control`]).
 fn is_unsafe_char(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    c.is_control() || is_bidi_control(c)
 }
 
 /// Makes `text` safe to show: control characters (which could move the cursor or forge lines

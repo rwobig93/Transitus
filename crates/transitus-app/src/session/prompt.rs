@@ -77,8 +77,11 @@ use crate::widgets::key_check::key_check;
 use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 use crate::workspace::TabId;
 
-/// Longest server-supplied prompt text shown, in characters.
+/// Longest server-supplied prompt line shown, in characters.
 const MAX_PROMPT_TEXT: usize = 2000;
+/// Most lines of one server-supplied prompt text shown (the instructions of a
+/// keyboard-interactive round can be long).
+const MAX_PROMPT_LINES: usize = 50;
 /// The dialog's width.
 const DIALOG_WIDTH: f32 = 600.0;
 /// Id of the control a prompt starts with focus on: its first input, or for a prompt with none
@@ -886,11 +889,16 @@ impl PromptQueue {
 
 fn plain(input: &str) -> String {
     // Keep line breaks of multi-line instructions; everything else goes through the cleaner.
-    input
+    let mut lines: Vec<String> = input
         .lines()
+        .take(MAX_PROMPT_LINES + 1)
         .map(|line| clean_remote_text(line, MAX_PROMPT_TEXT))
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect();
+    if lines.len() > MAX_PROMPT_LINES {
+        lines.truncate(MAX_PROMPT_LINES);
+        lines.push("\u{2026}".to_owned());
+    }
+    lines.join("\n")
 }
 
 fn auth_view<'a>(
@@ -1181,6 +1189,19 @@ mod tests {
             }],
             attempt: 1,
         }
+    }
+
+    #[test]
+    fn long_server_instructions_show_their_first_fifty_lines() {
+        let instructions: Vec<String> = (1..=100).map(|n| format!("line {n}")).collect();
+        let shown = plain(&instructions.join("\n"));
+        let lines: Vec<&str> = shown.lines().collect();
+        assert_eq!(lines.len(), MAX_PROMPT_LINES + 1);
+        assert_eq!(lines[MAX_PROMPT_LINES - 1], "line 50");
+        assert_eq!(lines[MAX_PROMPT_LINES], "\u{2026}");
+
+        let fifty = plain(&instructions[..50].join("\n"));
+        assert_eq!(fifty.lines().count(), 50, "fifty lines are shown whole");
     }
 
     #[tokio::test]

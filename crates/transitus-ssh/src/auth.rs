@@ -53,6 +53,10 @@ use crate::signer::{
 /// cannot keep the client prompting forever.
 pub const MAX_KEYBOARD_INTERACTIVE_ROUNDS: u32 = 16;
 
+/// Upper bound on the questions of one keyboard-interactive round: each is a field of the
+/// dialog, so a hostile server could otherwise freeze the UI with thousands of them.
+pub const MAX_KEYBOARD_INTERACTIVE_PROMPTS: usize = 16;
+
 /// Whether a keyboard-interactive prompt asks for the account password, judged from its text
 /// so that a stored password never answers a one-time-code prompt (and lands in the server's
 /// failed-2FA log). Unrecognised wording, localised prompts included, goes to the prompter.
@@ -243,6 +247,11 @@ pub enum AuthError {
         "the server sent more than {MAX_KEYBOARD_INTERACTIVE_ROUNDS} keyboard-interactive rounds"
     )]
     TooManyRounds,
+    #[error(
+        "the server asked {0} keyboard-interactive questions in one round, more than \
+         {MAX_KEYBOARD_INTERACTIVE_PROMPTS}"
+    )]
+    TooManyPrompts(usize),
     #[error("the prompt returned {got} answers for {expected} fields")]
     AnswerCount { expected: usize, got: usize },
     #[error("the connection closed during authentication")]
@@ -271,6 +280,7 @@ impl AuthError {
             | AuthError::Exhausted { .. }
             | AuthError::UnknownMethod(_)
             | AuthError::TooManyRounds
+            | AuthError::TooManyPrompts(_)
             | AuthError::AnswerCount { .. }
             | AuthError::Disconnected
             | AuthError::Ssh(_) => false,
@@ -537,6 +547,9 @@ impl<'s> AuthSession<'s> {
             round += 1;
             if round > MAX_KEYBOARD_INTERACTIVE_ROUNDS {
                 return Err(AuthError::TooManyRounds);
+            }
+            if prompts.len() > MAX_KEYBOARD_INTERACTIVE_PROMPTS {
+                return Err(AuthError::TooManyPrompts(prompts.len()));
             }
             let fields: Vec<PromptField> = prompts
                 .into_iter()
@@ -1389,6 +1402,7 @@ mod tests {
             AuthError::Signer(SignerError::Disconnected),
             AuthError::Ssh(russh::Error::KexInit),
             AuthError::TooManyRounds,
+            AuthError::TooManyPrompts(17),
             AuthError::UnknownMethod("x".into()),
             AuthError::AnswerCount {
                 expected: 1,

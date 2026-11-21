@@ -25,6 +25,7 @@ use transitus_core::settings::Tightened;
 use transitus_ssh::events::{NegotiatedAlgorithms, SshEvent, SshWarning};
 use transitus_ssh::forward::ForwardKind;
 use transitus_ssh::profile::{LegacyReport, legacy_in_use};
+use transitus_ssh::transfer::paths::is_bidi_control;
 
 use super::connect::ConnectionState;
 use crate::widgets::icon::Icon;
@@ -601,11 +602,12 @@ pub fn view<'a, M: Clone + 'a>(
 }
 
 /// Remote-supplied text made safe to show as plain text: control characters become spaces,
-/// runs of whitespace collapse, and the result is cut to `max` characters.
+/// bidirectional controls are dropped (they could reorder the text to look like something
+/// else), runs of whitespace collapse, and the result is cut to `max` characters.
 pub fn clean_remote_text(input: &str, max: usize) -> String {
     let mut out = String::new();
     let mut last_space = true;
-    for c in input.chars() {
+    for c in input.chars().filter(|&c| !is_bidi_control(c)) {
         let c = if c.is_control() || c.is_whitespace() {
             ' '
         } else {
@@ -811,6 +813,17 @@ mod tests {
         );
         let long = clean_remote_text(&"x".repeat(500), 10);
         assert_eq!(long.chars().count(), 11);
+    }
+
+    #[test]
+    fn remote_text_loses_the_bidirectional_controls_file_names_lose() {
+        assert_eq!(
+            clean_remote_text("Login to \u{202e}cod.exe\u{202c} \u{2066}x\u{2069}", 100),
+            "Login to cod.exe x"
+        );
+        for c in ('\u{2000}'..='\u{206f}').filter(|&c| is_bidi_control(c)) {
+            assert_eq!(clean_remote_text(&format!("a{c}b"), 10), "ab", "{c:?}");
+        }
     }
 
     /// Every state's actions are what `offered_actions` lists for the shortcuts and the tab menu,

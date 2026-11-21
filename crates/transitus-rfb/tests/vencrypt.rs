@@ -12,8 +12,8 @@ use transitus_rfb::RfbError;
 use transitus_rfb::security::{
     BoxFuture, Confidentiality, Credentials, Fingerprint, IdentityKind, IdentityPrompter,
     MemoryPinStore, NegotiatedSecurity, PinStore, PresentedIdentity, SecureStream,
-    SecurityNegotiator, ServerTrust, TrustDecision, UntrustedReason, VencryptSubtype,
-    vnc_auth_response,
+    SecurityNegotiator, ServerIdentity, ServerTrust, TrustDecision, UntrustedReason,
+    VencryptSubtype, vnc_auth_response,
 };
 
 const CHALLENGE: [u8; 16] = [0x5A; 16];
@@ -210,6 +210,13 @@ async fn an_unknown_certificate_prompts_and_accept_and_store_pins_it() {
     assert_eq!(
         negotiated.security(),
         NegotiatedSecurity::VeNCrypt(VencryptSubtype::X509None)
+    );
+    assert_eq!(
+        negotiated.identity(),
+        Some(&ServerIdentity {
+            kind: IdentityKind::TlsCertificate,
+            fingerprint: Fingerprint::of(CERT_DER).to_string(),
+        })
     );
     negotiated.into_client().init(true).await.unwrap();
     server.await.unwrap();

@@ -68,6 +68,7 @@ async fn tight_negotiates_vnc_auth_and_the_client_skips_the_server_init_extensio
     );
     assert!(negotiated.classification().is_unencrypted());
     assert!(negotiated.session().weak_auth);
+    assert_eq!(negotiated.identity(), None);
 
     let mut rfb = negotiated.into_client();
     let init = rfb.init(false).await.unwrap();
@@ -211,6 +212,16 @@ async fn ra2_prompts_for_the_server_key_pins_it_and_encrypts_the_session() {
         Confidentiality::Encrypted
     );
     assert!(!negotiated.session().weak_auth);
+    assert_eq!(
+        negotiated.identity().map(|identity| identity.kind),
+        Some(IdentityKind::Ra2PublicKey)
+    );
+    assert_eq!(
+        negotiated
+            .identity()
+            .map(|identity| identity.fingerprint.clone()),
+        store.pinned_display(HOST, PORT, IdentityKind::Ra2PublicKey)
+    );
     let init = negotiated.into_client().init(true).await.unwrap();
     assert_eq!(init.name, "ra2-desk");
     assert_eq!(server.await.unwrap().unwrap(), b"alice:s3cret");

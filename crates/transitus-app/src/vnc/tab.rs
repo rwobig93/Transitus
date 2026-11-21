@@ -346,6 +346,7 @@ impl VncTab {
                 weak_auth: security.classification().is_weak(),
             },
             security,
+            identity: None,
         };
         let _ = self.on_session_event(display, generation, SessionEvent::Connected(info));
     }
@@ -2062,6 +2063,7 @@ mod tests {
                 weak_auth: true,
             },
             security: NegotiatedSecurity::Tight(TightAuth::VncAuth),
+            identity: None,
         };
         let generation = tab.generation;
         let _ = tab.on_session_event(&mut display, generation, SessionEvent::Connected(info));

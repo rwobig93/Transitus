@@ -65,7 +65,7 @@ use crate::pseudo::extended_clipboard::{
 use crate::pseudo::{PseudoRectangle, ServerFeatures};
 use crate::security::{
     BoxFuture, Classification, NegotiatedSecurity, SecureStream, SecurityNegotiator,
-    SecurityRegistry,
+    SecurityRegistry, ServerIdentity,
 };
 use crate::version::ProtocolVersion;
 
@@ -287,6 +287,9 @@ pub struct SessionInfo {
     pub height: u16,
     pub state: SessionState,
     pub security: NegotiatedSecurity,
+    /// The identity trust accepted (TLS certificate or RA2 key); `None` when the security type
+    /// presents none.
+    pub identity: Option<ServerIdentity>,
 }
 
 impl SessionInfo {
@@ -535,6 +538,7 @@ where
         let negotiated = negotiator.negotiate(stream).await?;
         let state = negotiated.session();
         let security = negotiated.security();
+        let identity = negotiated.identity().cloned();
         let mut client = negotiated
             .into_client()
             .with_decoder_registry(DecoderRegistry::with_extended())
@@ -558,6 +562,7 @@ where
             height: init.framebuffer_height,
             state,
             security,
+            identity,
         };
         Ok(Self {
             client,

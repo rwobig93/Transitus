@@ -23,7 +23,7 @@ use tokio_rustls::client::TlsStream;
 use super::SecurityType;
 use super::credentials::Credentials;
 use super::stream::SecureStream;
-use super::trust::{Fingerprint, IdentityKind, PresentedIdentity, ServerTrust};
+use super::trust::{Fingerprint, IdentityKind, PresentedIdentity, ServerIdentity, ServerTrust};
 use super::vnc_auth::perform_vnc_auth;
 use crate::error::RfbError;
 
@@ -191,7 +191,7 @@ pub(crate) async fn negotiate<S>(
     host: &str,
     port: u16,
     allow_plain: bool,
-) -> Result<(SecureStream<S>, VencryptSubtype), RfbError>
+) -> Result<(SecureStream<S>, VencryptSubtype, Option<ServerIdentity>), RfbError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -227,15 +227,15 @@ where
 
     if !subtype.uses_tls() {
         inner_auth(&mut stream, subtype, credentials).await?;
-        return Ok((SecureStream::Plain(stream), subtype));
+        return Ok((SecureStream::Plain(stream), subtype, None));
     }
 
     if stream.read_u8().await? != 1 {
         return Err(failed(format!("server refused subtype {}", subtype.name())));
     }
-    let mut tls = upgrade(stream, host, port, trust).await?;
+    let (mut tls, identity) = upgrade(stream, host, port, trust).await?;
     inner_auth(&mut tls, subtype, credentials).await?;
-    Ok((SecureStream::Tls(Box::new(tls)), subtype))
+    Ok((SecureStream::Tls(Box::new(tls)), subtype, Some(identity)))
 }
 
 async fn inner_auth<S>(
@@ -356,7 +356,7 @@ pub(crate) async fn upgrade<S>(
     host: &str,
     port: u16,
     trust: &ServerTrust,
-) -> Result<TlsStream<S>, RfbError>
+) -> Result<(TlsStream<S>, ServerIdentity), RfbError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -400,8 +400,9 @@ where
         display_fingerprint: fingerprint.to_string(),
         chain_error: seen.chain_error,
     };
+    let accepted = ServerIdentity::from(&identity);
     trust.verify(identity, chain_trusted).await?;
-    Ok(tls)
+    Ok((tls, accepted))
 }
 
 #[cfg(test)]

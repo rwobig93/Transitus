@@ -52,7 +52,7 @@ use zeroize::Zeroizing;
 use super::SecurityType;
 use super::credentials::Credentials;
 use super::stream::SecureStream;
-use super::trust::{Fingerprint, IdentityKind, PresentedIdentity, ServerTrust};
+use super::trust::{Fingerprint, IdentityKind, PresentedIdentity, ServerIdentity, ServerTrust};
 use crate::error::RfbError;
 
 /// Smallest server key accepted (TigerVNC `MinKeyLength`).
@@ -294,12 +294,14 @@ pub(crate) async fn negotiate<S>(
     host: &str,
     port: u16,
     client_key: Option<Arc<RsaPrivateKey>>,
-) -> Result<SecureStream<S>, RfbError>
+) -> Result<(SecureStream<S>, ServerIdentity), RfbError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let server_key = WireKey::read(&mut stream).await?;
-    trust.verify(server_key.identity(host, port), false).await?;
+    let identity = server_key.identity(host, port);
+    let accepted = ServerIdentity::from(&identity);
+    trust.verify(identity, false).await?;
 
     let client_key = match client_key {
         Some(key) => key,
@@ -313,7 +315,7 @@ where
     let mut client_random = Zeroizing::new(vec![0u8; variant.random_len()]);
     rand::rng().fill_bytes(&mut client_random);
 
-    exchange(
+    let stream = exchange(
         stream,
         variant,
         credentials,
@@ -321,7 +323,8 @@ where
         &client_key,
         &client_random,
     )
-    .await
+    .await?;
+    Ok((stream, accepted))
 }
 
 /// Everything after the server key was trusted (module doc). Split out so tests can

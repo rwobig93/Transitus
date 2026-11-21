@@ -7,7 +7,7 @@ use super::classification::{Classification, NegotiatedSecurity};
 use super::credentials::Credentials;
 use super::ra2::{self, Ra2Variant};
 use super::stream::SecureStream;
-use super::trust::{ServerTrust, UnverifiedLogin};
+use super::trust::{ServerIdentity, ServerTrust, UnverifiedLogin};
 use super::{
     ARD_ID, MS_LOGON_II_ID, NONE_ID, SecurityRegistry, TIGHT_ID, VENCRYPT_ID, VNC_AUTH_ID, ard,
     ms_logon_ii, security_type_name, tight, vencrypt,
@@ -222,6 +222,7 @@ impl SecurityNegotiator {
         }
 
         let credentials = &self.credentials;
+        let mut identity = None;
         let (mut secure, security) = match chosen {
             NONE_ID => (SecureStream::Plain(stream), NegotiatedSecurity::None),
             VNC_AUTH_ID => {
@@ -235,7 +236,7 @@ impl SecurityNegotiator {
                 (SecureStream::Plain(stream), NegotiatedSecurity::Tight(auth))
             }
             VENCRYPT_ID => {
-                let (secure, subtype) = vencrypt::negotiate(
+                let (secure, subtype, accepted) = vencrypt::negotiate(
                     stream,
                     credentials,
                     &self.trust,
@@ -245,6 +246,7 @@ impl SecurityNegotiator {
                     self.allow_plaintext_credentials && !allowed.pinned,
                 )
                 .await?;
+                identity = accepted;
                 (secure, NegotiatedSecurity::VeNCrypt(subtype))
             }
             ARD_ID => {
@@ -261,7 +263,7 @@ impl SecurityNegotiator {
                         "security type {other} is registered but has no handshake implementation"
                     ))
                 })?;
-                let secure = ra2::negotiate(
+                let (secure, accepted) = ra2::negotiate(
                     stream,
                     variant,
                     credentials,
@@ -271,6 +273,7 @@ impl SecurityNegotiator {
                     self.ra2_client_key.clone(),
                 )
                 .await?;
+                identity = Some(accepted);
                 (secure, NegotiatedSecurity::Ra2(variant))
             }
         };
@@ -290,6 +293,7 @@ impl SecurityNegotiator {
             registry: self.registry.clone(),
             session,
             security,
+            identity,
         })
     }
 }
@@ -345,6 +349,7 @@ pub struct Negotiated<S> {
     registry: SecurityRegistry,
     session: SessionState,
     security: NegotiatedSecurity,
+    identity: Option<ServerIdentity>,
 }
 
 impl<S> std::fmt::Debug for Negotiated<S> {
@@ -367,6 +372,11 @@ impl<S> Negotiated<S> {
     /// Exactly what was negotiated, down to the VeNCrypt subtype / Tight auth / RA2 variant.
     pub fn security(&self) -> NegotiatedSecurity {
         self.security
+    }
+
+    /// The server identity trust accepted; `None` for security types that present none.
+    pub fn identity(&self) -> Option<&ServerIdentity> {
+        self.identity.as_ref()
     }
 
     /// The classification the persistent warning reads.

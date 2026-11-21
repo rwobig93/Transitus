@@ -122,6 +122,23 @@ impl PresentedIdentity {
     }
 }
 
+/// The identity a connection accepted, kept for display after the trust check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerIdentity {
+    pub kind: IdentityKind,
+    /// The fingerprint in the form the trust prompt shows ([`PresentedIdentity::display_fingerprint`]).
+    pub fingerprint: String,
+}
+
+impl From<&PresentedIdentity> for ServerIdentity {
+    fn from(presented: &PresentedIdentity) -> Self {
+        Self {
+            kind: presented.kind,
+            fingerprint: presented.display_fingerprint.clone(),
+        }
+    }
+}
+
 /// The user's answer to an identity prompt (same shape as SSH's `HostKeyPromptResponse`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrustDecision {

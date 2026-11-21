@@ -1848,7 +1848,7 @@
 
 --- How a tab is titled.
 ---@alias TabTitleMode
----| "inherit" # Inherit: the protocol profile decides, then the built-in title (the session name and the host title).
+---| "inherit" # Inherit: the protocol profile decides, then the built-in title (the session name).
 ---| "name" # The session name.
 ---| "name_and_host" # The session name followed by the title the host set.
 ---| "host" # The title the host set; the session name until the host sets one.

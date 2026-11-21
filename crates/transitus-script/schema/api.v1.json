@@ -7458,7 +7458,7 @@
       "oneOf": [
         {
           "const": "inherit",
-          "description": "Inherit: the protocol profile decides, then the built-in title (the session name and the\nhost title).",
+          "description": "Inherit: the protocol profile decides, then the built-in title (the session name).",
           "type": "string"
         },
         {

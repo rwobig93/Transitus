@@ -1865,7 +1865,7 @@ export interface TabTitle {
 
 /** How a tab is titled. */
 export type TabTitleMode =
-	/** Inherit: the protocol profile decides, then the built-in title (the session name and the host title). */
+	/** Inherit: the protocol profile decides, then the built-in title (the session name). */
 	| "inherit"
 	/** The session name. */
 	| "name"

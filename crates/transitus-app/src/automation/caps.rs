@@ -104,6 +104,8 @@ pub struct CapsDetails {
     /// The grants beyond the API: what they allow and how many entries.
     pub extras: Vec<(&'static str, usize)>,
     pub parameters: Vec<ParamSummary>,
+    /// The description the script declares in its parameter block.
+    pub description: Option<String>,
     /// What a run uses: the user's choice where there is one, else the declared one.
     pub ask: AskMode,
     pub result_window: ResultWindow,
@@ -307,11 +309,6 @@ impl ScriptCaps {
         self
     }
 
-    /// The description the script declares in its parameter block.
-    pub fn description(&self) -> Option<&str> {
-        self.description.as_deref()
-    }
-
     /// Whether the script declares parameters, so its row offers the form.
     pub fn has_parameters(&self) -> bool {
         !self.parameters.is_empty()
@@ -345,6 +342,7 @@ impl ScriptCaps {
                 .collect(),
             extras: self.extras(),
             parameters: self.parameters.clone(),
+            description: self.description.clone(),
             ask: self.ask,
             result_window: self.result_window,
             declared_ask: self.declared_ask,
@@ -465,9 +463,12 @@ mod tests {
         let with = ScriptCaps::from_source(EngineId::Lua, described, Path::new("."));
         let without = ScriptCaps::from_source(EngineId::Lua, plain, Path::new("."));
 
-        assert_eq!(with.description(), Some("Rotates the logs"));
-        assert_eq!(without.description(), None);
-        assert_eq!(ScriptCaps::pending().description(), None);
+        assert_eq!(ScriptCaps::pending().details().description, None);
+        assert_eq!(
+            with.details().description.as_deref(),
+            Some("Rotates the logs")
+        );
+        assert_eq!(without.details().description, None);
     }
 
     #[test]

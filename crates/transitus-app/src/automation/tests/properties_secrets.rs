@@ -43,6 +43,7 @@ fn window(vault: Arc<dyn SecretVault>) -> PropertiesWindow {
     let caps = CapsDetails {
         permissions: Vec::new(),
         extras: Vec::new(),
+        description: None,
         parameters: vec![ParamSummary {
             name: "token".to_owned(),
             label: None,

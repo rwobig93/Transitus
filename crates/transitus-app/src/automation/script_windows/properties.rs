@@ -901,20 +901,26 @@ impl PropertiesWindow {
             Location::Builtin => strings::SCRIPTS_BUILTIN_HEADING,
         };
         let path = self.details.path.display().to_string();
-        Self::section(
-            strings::SCRIPT_PROPS_OVERVIEW,
-            KeyValueRows::new()
-                .push_text(
-                    strings::SCRIPT_PROPS_NAME,
-                    self.details.display_name.clone(),
-                )
-                .push_text(strings::SCRIPT_PROPS_LOCATION, location)
-                .push_text(strings::SCRIPT_PROPS_PATH, path)
-                .push_text(
-                    strings::SCRIPT_PROPS_LANGUAGE,
-                    self.details.engine.to_string(),
-                ),
-        )
+        let caps = &self.details.caps;
+        let rows = KeyValueRows::new()
+            .push_text(
+                strings::SCRIPT_PROPS_NAME,
+                self.details.display_name.clone(),
+            )
+            .push_text(strings::SCRIPT_PROPS_LOCATION, location)
+            .push_text(strings::SCRIPT_PROPS_PATH, path)
+            .push_text(
+                strings::SCRIPT_PROPS_LANGUAGE,
+                self.details.engine.to_string(),
+            );
+        let mut body = column![rows].spacing(style::SPACE_SM);
+        if !caps.pending && caps.error.is_none() {
+            body = body.push(match &caps.description {
+                Some(description) => Self::line(description.clone()),
+                None => Self::note(strings::SCRIPT_PROPS_NO_DESCRIPTION.to_owned()),
+            });
+        }
+        Self::section(strings::SCRIPT_PROPS_OVERVIEW, body)
     }
 
     fn permissions(&self) -> Element<'_, Message> {
@@ -1654,6 +1660,7 @@ mod tests {
             permissions: Vec::new(),
             extras: Vec::new(),
             parameters: Vec::new(),
+            description: None,
             ask: AskMode::Missing,
             result_window: ResultWindow::Never,
             declared_ask: AskMode::Missing,
@@ -1834,6 +1841,49 @@ mod tests {
             window.title(),
             strings::script_properties_title("tools/ping.lua")
         );
+    }
+
+    #[test]
+    fn the_overview_shows_the_declared_description_in_full() {
+        let long = "Rotates and compresses the logs of every session ".repeat(8);
+        let texts = shown(&window_of(CapsDetails {
+            description: Some(long.clone()),
+            ..caps()
+        }));
+
+        assert!(has(&texts, &long), "{texts:?}");
+        assert!(!has(&texts, strings::SCRIPT_PROPS_NO_DESCRIPTION));
+    }
+
+    #[test]
+    fn the_overview_says_when_a_read_script_declares_no_description() {
+        let texts = shown(&window_of(caps()));
+
+        assert!(
+            has(&texts, strings::SCRIPT_PROPS_NO_DESCRIPTION),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_pending_or_unreadable_manifest_shows_no_description_line() {
+        for caps in [
+            CapsDetails {
+                pending: true,
+                ..caps()
+            },
+            CapsDetails {
+                error: Some("bad".to_owned()),
+                ..caps()
+            },
+        ] {
+            let texts = shown(&window_of(caps));
+
+            assert!(
+                !has(&texts, strings::SCRIPT_PROPS_NO_DESCRIPTION),
+                "{texts:?}"
+            );
+        }
     }
 
     #[test]

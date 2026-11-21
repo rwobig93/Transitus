@@ -61,6 +61,7 @@ fn script(name: &str, params: Vec<FormField>, entry: ScriptEntry) -> ScriptDetai
             permissions: Vec::new(),
             extras: Vec::new(),
             parameters: params.into_iter().map(summary).collect(),
+            description: None,
             ask: AskMode::Missing,
             result_window: ResultWindow::Never,
             declared_ask: AskMode::Missing,

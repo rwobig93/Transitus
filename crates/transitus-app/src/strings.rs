@@ -6190,6 +6190,7 @@ pub const SCRIPT_PROPS_NAME: &str = "Name";
 pub const SCRIPT_PROPS_LOCATION: &str = "Location";
 pub const SCRIPT_PROPS_PATH: &str = "Path";
 pub const SCRIPT_PROPS_LANGUAGE: &str = "Language";
+pub const SCRIPT_PROPS_NO_DESCRIPTION: &str = "No description";
 pub const SCRIPT_PROPS_LIBRARY: &str = "Library";
 pub const SCRIPT_PROPS_OWN_MANIFEST: &str = "Declared by the script's own manifest";
 pub const SCRIPT_PROPS_NO_MANIFEST: &str =

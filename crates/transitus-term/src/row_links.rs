@@ -5,7 +5,8 @@
 //! re-pointed at the destination's table (see `Row::push_from`). A row holds
 //! at most [`MAX_ROW_LINKS`] distinct links: slots are one byte, which keeps
 //! [`Cell`] at 8 bytes, and the bound keeps a hostile stream from growing a
-//! row without limit. A link that does not fit is not stored. While the table holds 255 links
+//! row without limit. A link that does not fit is not stored. Links are compared by pointer:
+//! the parser shares one allocation between equal links. While the table holds 255 links
 //! that cells still use, each further distinct link re-compacts the table (O(columns)) and is
 //! still not stored; the work is bounded by the escape sequences sent.
 
@@ -45,7 +46,7 @@ impl RowLinks {
         let found = entries
             .links
             .iter()
-            .rposition(|known| Arc::ptr_eq(known, link) || **known == **link);
+            .rposition(|known| Arc::ptr_eq(known, link));
         let index = match found {
             Some(index) => index,
             None if entries.links.len() < MAX_ROW_LINKS => {
@@ -90,10 +91,21 @@ impl RowLinks {
         }
     }
 
-    /// Heap bytes owned by the table (the links themselves are shared).
+    /// Bytes attributed to the table. Links are shared between rows, but each
+    /// row is charged for the targets it refers to so that retained history
+    /// cannot hold more link text than the scrollback budget allows.
     pub(crate) fn heap_bytes(&self) -> usize {
         self.0.as_ref().map_or(0, |entries| {
-            size_of::<Entries>() + entries.links.capacity() * size_of::<Arc<Hyperlink>>()
+            let targets: usize = entries
+                .links
+                .iter()
+                .map(|link| {
+                    size_of::<Hyperlink>()
+                        + link.uri.len()
+                        + link.id.as_ref().map_or(0, String::len)
+                })
+                .sum();
+            size_of::<Entries>() + entries.links.capacity() * size_of::<Arc<Hyperlink>>() + targets
         })
     }
 }

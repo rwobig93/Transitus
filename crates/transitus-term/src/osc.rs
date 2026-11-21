@@ -7,6 +7,7 @@
 //! handler in this module runs; titles are further cut to
 //! [`crate::security_gate::MAX_TITLE_BYTES`].
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use base64::Engine;
@@ -192,7 +193,7 @@ fn parse_color(spec: &[u8]) -> Option<Rgb> {
 }
 
 /// An OSC 8 hyperlink target.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Hyperlink {
     /// The `id=` parameter, which groups ranges of one logical link.
     pub id: Option<String>,
@@ -200,22 +201,44 @@ pub struct Hyperlink {
     pub uri: String,
 }
 
+/// Longest URI and id accepted, as in VTE.
+const MAX_LINK_URI_BYTES: usize = 2083;
+const MAX_LINK_ID_BYTES: usize = 250;
+/// Distinct links remembered for sharing before the set is started afresh.
+const MAX_INTERNED_LINKS: usize = 256;
+
 /// The OSC 8 link that text printed now is stamped with, while one is open.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ActiveLink(Option<Arc<Hyperlink>>);
+pub(crate) struct ActiveLink {
+    open: Option<Arc<Hyperlink>>,
+    interned: HashSet<Arc<Hyperlink>>,
+}
 
 impl ActiveLink {
-    fn set(&mut self, link: Option<Hyperlink>) {
-        self.0 = link.map(Arc::new);
+    /// Opens `link`, sharing the allocation of an equal link seen before so
+    /// rows can tell links apart by pointer.
+    fn open(&mut self, link: Hyperlink) {
+        let shared = match self.interned.get(&link) {
+            Some(known) => Arc::clone(known),
+            None => {
+                if self.interned.len() >= MAX_INTERNED_LINKS {
+                    self.interned.clear();
+                }
+                let new = Arc::new(link);
+                self.interned.insert(Arc::clone(&new));
+                new
+            }
+        };
+        self.open = Some(shared);
     }
 
     pub(crate) fn close(&mut self) {
-        self.0 = None;
+        self.open = None;
     }
 
     /// What [`Self::on_print`] costs per printed cell in the current state.
     pub(crate) fn print_cost(&self) -> LinkCost {
-        if self.0.is_some() {
+        if self.open.is_some() {
             LinkCost::Open
         } else {
             LinkCost::None
@@ -225,7 +248,7 @@ impl ActiveLink {
     /// Makes the cell just printed part of the open link. A cell printed
     /// without one is a new cell and carries no link.
     pub(crate) fn on_print(&self, grid: &mut Grid) {
-        if let Some(link) = &self.0 {
+        if let Some(link) = &self.open {
             grid.link_last_printed(link);
         }
     }
@@ -416,6 +439,7 @@ impl Performer {
         };
         let uri = uri.join(&b';');
         let valid = !uri.is_empty()
+            && uri.len() <= MAX_LINK_URI_BYTES
             && std::str::from_utf8(&uri).is_ok_and(|s| !s.chars().any(char::is_control));
         if !valid {
             self.link.close();
@@ -425,10 +449,14 @@ impl Performer {
             .split(|&b| b == b':')
             .find_map(|kv| kv.strip_prefix(b"id="))
             .map(clean_text);
-        self.link.set(Some(Hyperlink {
+        if id.as_ref().is_some_and(|id| id.len() > MAX_LINK_ID_BYTES) {
+            self.link.close();
+            return;
+        }
+        self.link.open(Hyperlink {
             id,
             uri: String::from_utf8_lossy(&uri).into_owned(),
-        }));
+        });
     }
 
     /// OSC 52 `; Pc ; Pd`: parsed here, decided by the gate.

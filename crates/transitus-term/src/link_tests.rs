@@ -419,15 +419,22 @@ fn a_row_holds_a_bounded_number_of_distinct_links() {
     for col in 0..400 {
         row.put(col, "x", AttrId::DEFAULT, false);
     }
+    let shared_first = link("0");
     for col in 0..=MAX_ROW_LINKS {
-        row.set_link(col, &link(&col.to_string()));
+        let target = if col == 0 {
+            Arc::clone(&shared_first)
+        } else {
+            link(&col.to_string())
+        };
+        row.set_link(col, &target);
     }
     let linked = |row: &Row| (0..400).filter(|&c| row.link(c).is_some()).count();
     assert_eq!(linked(&row), MAX_ROW_LINKS);
     assert!(row.link(MAX_ROW_LINKS).is_none());
 
-    // The same target, even from another allocation, takes no further slot.
-    row.set_link(300, &link("0"));
+    // The same allocation takes no further slot.
+    let first = Arc::clone(&shared_first);
+    row.set_link(300, &first);
     assert_eq!(linked(&row), MAX_ROW_LINKS + 1);
     assert_eq!(row.cell(300).link_slot(), row.cell(0).link_slot());
 
@@ -450,4 +457,67 @@ fn a_link_does_not_outlive_its_cells() {
     row.compact();
     assert!(!row.has_links());
     assert_eq!(row.heap_bytes(), 0);
+}
+
+#[test]
+fn a_reopened_link_reuses_its_slot_without_a_value_scan() {
+    let mut p = parser(2, 600);
+    let uri = |i: usize| format!("http://l/{i:0>2000}");
+    let mut stream = String::new();
+    for i in 0..254 {
+        stream.push_str(&format!("\x1b]8;;{}\x1b\\x{CLOSE}", uri(i)));
+    }
+    stream.push_str(&format!("\x1b]8;;{}\x1b\\y{CLOSE}", uri(0)));
+    feed(&mut p, &stream);
+    let row = p.grid().row(0).expect("row");
+    assert_eq!(row.cell(254).link_slot(), row.cell(0).link_slot());
+}
+
+#[test]
+fn links_over_the_length_caps_are_dropped() {
+    let mut p = parser(2, 20);
+    let long_uri = "u".repeat(2100);
+    feed(
+        &mut p,
+        &format!("\x1b]8;;http://l/{long_uri}\x1b\\x{CLOSE}"),
+    );
+    assert!(p.grid().row(0).is_some_and(|row| row.link(0).is_none()));
+
+    let long_id = "i".repeat(251);
+    feed(
+        &mut p,
+        &format!("\x1b]8;id={long_id};http://l/a\x1b\\y{CLOSE}"),
+    );
+    assert!(p.grid().row(0).is_some_and(|row| row.link(1).is_none()));
+
+    let max_id = "i".repeat(250);
+    feed(
+        &mut p,
+        &format!("\x1b]8;id={max_id};http://l/a\x1b\\z{CLOSE}"),
+    );
+    assert!(p.grid().row(0).is_some_and(|row| row.link(2).is_some()));
+}
+
+#[test]
+fn link_text_counts_against_the_scrollback_budget() {
+    let config = ScrollbackConfig {
+        max_lines: 100_000,
+        max_bytes: 512 * 1024,
+    };
+    let mut p = TermParser::new(
+        Grid::new(4, 20),
+        Scrollback::new(config),
+        Box::new(DenyAll),
+        Box::new(NullReply),
+    );
+    let padding = "p".repeat(2000);
+    for i in 0..2000 {
+        feed(
+            &mut p,
+            &format!("\x1b]8;;http://l/{i}/{padding}\x1b\\x{CLOSE}\r\n"),
+        );
+    }
+    let sb = p.scrollback();
+    assert!(sb.byte_size() <= config.max_bytes, "{}", sb.byte_size());
+    assert!(sb.len() < 500, "{}", sb.len());
 }

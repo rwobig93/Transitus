@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::runtime::Handle;
 use tokio::sync::{broadcast, mpsc};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use transitus_core::model::KeepaliveProfile;
@@ -119,8 +121,12 @@ pub type Refresh<T> =
 /// Handle to a running connection: drives `T: Transport` through
 /// connect/reconnect transitions on a background task, emitting
 /// [`TransportEvent`]s at each step. Dropping it cancels that task and, if
-/// a keepalive scheduler is running, that task too.
+/// a keepalive scheduler is running, that task too; a task still running
+/// 3 s later (a transport whose close never returns) is aborted.
 pub struct ConnectionLifecycle {
+    /// The runtime the supervisor runs on, so a drop on a thread outside it can still reap it.
+    runtime: Handle,
+    supervisor: Option<JoinHandle<()>>,
     commands: mpsc::Sender<Command>,
     events: broadcast::Sender<TransportEvent>,
     state: Arc<Mutex<TransportState>>,
@@ -220,12 +226,15 @@ impl ConnectionLifecycle {
             refresh,
         };
         let guard = task_probe.guard();
-        tokio::spawn(async move {
+        let runtime = Handle::current();
+        let supervisor = runtime.spawn(async move {
             let _guard = guard;
             supervisor.run().await;
         });
 
         Self {
+            runtime,
+            supervisor: Some(supervisor),
             commands: commands_tx,
             events,
             state,
@@ -295,6 +304,18 @@ impl ConnectionLifecycle {
 impl Drop for ConnectionLifecycle {
     fn drop(&mut self) {
         self.cancel.cancel();
+        if let Some(mut supervisor) = self.supervisor.take() {
+            // Cancellation lets the transport close gracefully; a close that never returns
+            // would keep the task, its socket and its buffers alive for good.
+            self.runtime.spawn(async move {
+                if tokio::time::timeout(DROP_GRACE, &mut supervisor)
+                    .await
+                    .is_err()
+                {
+                    supervisor.abort();
+                }
+            });
+        }
     }
 }
 
@@ -318,11 +339,36 @@ struct Supervisor<T: Transport> {
 /// How long the transport gets to close after its keepalive gave up on the peer.
 const KEEPALIVE_CLOSE_GRACE: Duration = Duration::from_secs(2);
 
+/// How long a dropped lifecycle's task gets to close its transport before it is aborted.
+const DROP_GRACE: Duration = Duration::from_secs(3);
+
 /// Completes when the keepalive scheduler of the connection gave up on the peer; never without one.
 async fn keepalive_tripped_wait(tripped: &Option<CancellationToken>) {
     match tripped {
         Some(token) => token.cancelled().await,
         None => std::future::pending().await,
+    }
+}
+
+/// How the I/O loop of a live connection ended.
+enum Ended {
+    /// On purpose: the lifecycle was dropped or asked to close.
+    Closed,
+    Lost(ErrorKind),
+}
+
+/// Runs one step of the I/O loop (a write, a resize, a hand-off of read data) unless the
+/// lifecycle is cancelled or the keepalive gives up on the peer first, so a peer that stopped
+/// reading cannot hold the connection past either.
+async fn interruptible<F: Future>(
+    cancel: &CancellationToken,
+    keepalive_tripped: &Option<CancellationToken>,
+    step: F,
+) -> Result<F::Output, Ended> {
+    tokio::select! {
+        () = cancel.cancelled() => Err(Ended::Closed),
+        () = keepalive_tripped_wait(keepalive_tripped) => Err(Ended::Lost(ErrorKind::Keepalive)),
+        output = step => Ok(output),
     }
 }
 
@@ -449,41 +495,63 @@ impl<T: Transport> Supervisor<T> {
             } = self.transport.split();
             let mut buf = vec![0u8; READ_BUFFER_SIZE];
 
-            let disconnect_reason = 'io: loop {
+            let ended = 'io: loop {
                 tokio::select! {
-                    _ = self.cancel.cancelled() => {
-                        let _ = self.transport.close().await;
-                        self.set_state(TransportState::Closed);
-                        return;
+                    _ = self.cancel.cancelled() => break 'io Ended::Closed,
+                    () = keepalive_tripped_wait(&keepalive_tripped) => {
+                        break 'io Ended::Lost(ErrorKind::Keepalive);
                     }
-                    () = keepalive_tripped_wait(&keepalive_tripped) => break 'io ErrorKind::Keepalive,
                     cmd = self.commands.recv() => match cmd {
                         Some(Command::Write(bytes)) => {
                             activity.mark();
-                            if writer.write_all(&bytes).await.is_err() {
-                                break 'io ErrorKind::Io;
+                            let written = interruptible(
+                                &self.cancel,
+                                &keepalive_tripped,
+                                writer.write_all(&bytes),
+                            );
+                            match written.await {
+                                Ok(Ok(())) => {}
+                                Ok(Err(_)) => break 'io Ended::Lost(ErrorKind::Io),
+                                Err(ended) => break 'io ended,
                             }
                         }
                         Some(Command::Resize(cols, rows)) => {
-                            let _ = self.transport.resize(cols, rows).await;
-                        }
-                        Some(Command::Close) | None => {
-                            let _ = self.transport.close().await;
-                            self.set_state(TransportState::Closed);
-                            return;
-                        }
-                    },
-                    read = reader.read(&mut buf) => match read {
-                        Ok(0) => break 'io ErrorKind::Io,
-                        Ok(n) => {
-                            activity.mark();
-                            if self.data_tx.send(buf[..n].to_vec()).await.is_err() {
-                                break 'io ErrorKind::Io;
+                            let resized = interruptible(
+                                &self.cancel,
+                                &keepalive_tripped,
+                                self.transport.resize(cols, rows),
+                            );
+                            if let Err(ended) = resized.await {
+                                break 'io ended;
                             }
                         }
-                        Err(_) => break 'io ErrorKind::Io,
+                        Some(Command::Close) | None => break 'io Ended::Closed,
+                    },
+                    read = reader.read(&mut buf) => match read {
+                        Ok(0) | Err(_) => break 'io Ended::Lost(ErrorKind::Io),
+                        Ok(n) => {
+                            activity.mark();
+                            let delivered = interruptible(
+                                &self.cancel,
+                                &keepalive_tripped,
+                                self.data_tx.send(buf[..n].to_vec()),
+                            );
+                            match delivered.await {
+                                Ok(Ok(())) => {}
+                                Ok(Err(_)) => break 'io Ended::Lost(ErrorKind::Io),
+                                Err(ended) => break 'io ended,
+                            }
+                        }
                     },
                 }
+            };
+            let disconnect_reason = match ended {
+                Ended::Closed => {
+                    let _ = self.transport.close().await;
+                    self.set_state(TransportState::Closed);
+                    return;
+                }
+                Ended::Lost(reason) => reason,
             };
             drop(keepalive_scheduler);
             if disconnect_reason == ErrorKind::Keepalive {
@@ -900,6 +968,10 @@ mod tests {
 
     /// A lifecycle whose protocol keepalive probes every 10 s and never gets an answer.
     fn unanswered(limit: Option<u32>) -> ConnectionLifecycle {
+        unanswered_over(MockTransport::new(MockTransportConfig::default()), limit)
+    }
+
+    fn unanswered_over<T: Transport>(transport: T, limit: Option<u32>) -> ConnectionLifecycle {
         let hook = crate::keepalive::ProtocolKeepaliveHook::new(|| async {
             Err(TransportError::Keepalive("no reply".into()))
         });
@@ -917,7 +989,7 @@ mod tests {
             custom_write: None,
         };
         ConnectionLifecycle::spawn(
-            MockTransport::new(MockTransportConfig::default()),
+            transport,
             ConnectTarget::new("mock"),
             ReconnectPolicy::default(),
             Some((profile, hooks)),
@@ -1019,5 +1091,172 @@ mod tests {
             200,
             probe.active()
         );
+    }
+
+    /// Never ready in either direction: a peer that neither sends nor reads.
+    struct Silent;
+
+    impl tokio::io::AsyncRead for Silent {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    impl tokio::io::AsyncWrite for Silent {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::task::Poll::Pending
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Connects to a [`Silent`] peer: every write and resize waits forever, and so does
+    /// `close` when `close_hangs`.
+    struct Stalled {
+        close_hangs: bool,
+        closes: Arc<AtomicUsize>,
+        events: broadcast::Sender<TransportEvent>,
+    }
+
+    impl Stalled {
+        fn new(close_hangs: bool) -> Self {
+            Self {
+                close_hangs,
+                closes: Arc::default(),
+                events: broadcast::channel(4).0,
+            }
+        }
+    }
+
+    impl Transport for Stalled {
+        async fn connect(&mut self, _target: ConnectTarget) -> Result<(), TransportError> {
+            Ok(())
+        }
+
+        fn split(&mut self) -> TransportHalves {
+            TransportHalves {
+                reader: Box::new(Silent),
+                writer: Box::new(Silent),
+            }
+        }
+
+        async fn resize(&mut self, _cols: u16, _rows: u16) -> Result<(), TransportError> {
+            std::future::pending().await
+        }
+
+        async fn close(&mut self) -> Result<(), TransportError> {
+            self.closes.fetch_add(1, AtomicOrdering::SeqCst);
+            if self.close_hangs {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
+
+        fn state(&self) -> TransportState {
+            TransportState::Connected
+        }
+
+        fn subscribe_events(&self) -> broadcast::Receiver<TransportEvent> {
+            self.events.subscribe()
+        }
+    }
+
+    fn stalled(close_hangs: bool) -> (ConnectionLifecycle, TaskProbe, Arc<AtomicUsize>) {
+        let transport = Stalled::new(close_hangs);
+        let closes = transport.closes.clone();
+        let lifecycle = ConnectionLifecycle::spawn(
+            transport,
+            ConnectTarget::new("stalled"),
+            ReconnectPolicy::default(),
+            None,
+        );
+        let probe = lifecycle.task_probe();
+        (lifecycle, probe, closes)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_lifecycle_during_a_write_the_peer_never_takes_ends_the_task() {
+        let (lifecycle, probe, closes) = stalled(false);
+        settle().await;
+        lifecycle.write(b"typed".to_vec()).await.unwrap();
+        settle().await;
+        assert_eq!(lifecycle.state(), TransportState::Connected);
+        assert_eq!(probe.active(), 1);
+
+        drop(lifecycle);
+        settle().await;
+
+        assert_eq!(probe.active(), 0, "the write held the task");
+        assert_eq!(closes.load(AtomicOrdering::SeqCst), 1, "closed gracefully");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_lifecycle_during_a_resize_that_never_finishes_ends_the_task() {
+        let (lifecycle, probe, _closes) = stalled(false);
+        settle().await;
+        lifecycle.resize(120, 40).await.unwrap();
+        settle().await;
+        assert_eq!(probe.active(), 1);
+
+        drop(lifecycle);
+        settle().await;
+
+        assert_eq!(probe.active(), 0, "the resize held the task");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_keepalive_ends_a_connection_whose_write_the_peer_never_takes() {
+        let lifecycle = unanswered_over(Stalled::new(false), Some(3));
+        settle().await;
+        lifecycle.write(b"typed".to_vec()).await.unwrap();
+        settle().await;
+
+        for _ in 0..3 {
+            tokio::time::advance(Duration::from_secs(10)).await;
+            settle().await;
+        }
+
+        assert_eq!(
+            lifecycle.state(),
+            TransportState::Failed(ErrorKind::Keepalive)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_lifecycle_whose_close_never_returns_is_aborted_after_the_grace() {
+        let (lifecycle, probe, closes) = stalled(true);
+        settle().await;
+        lifecycle.write(b"typed".to_vec()).await.unwrap();
+        settle().await;
+
+        drop(lifecycle);
+        settle().await;
+        assert_eq!(closes.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(probe.active(), 1, "the close gets its grace");
+
+        tokio::time::advance(DROP_GRACE).await;
+        settle().await;
+
+        assert_eq!(probe.active(), 0, "the hung close held the task");
     }
 }

@@ -517,13 +517,16 @@ async fn read_task<R>(
         };
         shared.publish_options(options);
 
-        if !replies.is_empty()
-            && replies_out
-                .send(WriteCommand::Frame(std::mem::take(&mut replies)))
-                .await
-                .is_err()
-        {
-            break false;
+        if !replies.is_empty() {
+            let reply = WriteCommand::Frame(std::mem::take(&mut replies));
+            // The queue stays full while the peer is not reading.
+            let queued = tokio::select! {
+                () = cancel.cancelled() => break false,
+                queued = replies_out.send(reply) => queued,
+            };
+            if queued.is_err() {
+                break false;
+            }
         }
         if !data.is_empty() {
             let delivered = tokio::select! {
@@ -650,6 +653,42 @@ mod tests {
         assert_eq!(parsed("[fe80::1]"), ("fe80::1".into(), 23));
         assert_eq!(parsed("[fe80::1]:99"), ("fe80::1".into(), 99));
         assert_eq!(parsed("fe80::1"), ("fe80::1".into(), 23));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_read_task_stops_on_cancel_while_the_write_queue_is_full() {
+        use crate::iac::DO;
+
+        let transport = TelnetTransport::new(TelnetConfig::default());
+        let (socket, mut server) = tokio::io::duplex(1024);
+        let (sink, _source) = tokio::io::duplex(1024);
+        // A write task that stopped taking frames: one frame fills the queue.
+        let (replies_out, _queue) = mpsc::channel(1);
+        replies_out
+            .try_send(WriteCommand::Frame(vec![IAC, NOP]))
+            .unwrap();
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(read_task(
+            socket,
+            sink,
+            replies_out,
+            transport.shared.clone(),
+            cancel.clone(),
+            1,
+        ));
+
+        // An unknown option always gets a refusal to queue.
+        server.write_all(&[IAC, DO, 99]).await.unwrap();
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!task.is_finished(), "waiting for room in the queue");
+
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the full queue held the read task")
+            .unwrap();
     }
 
     #[test]

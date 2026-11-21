@@ -23,7 +23,7 @@ pub(super) struct Table {
     pub(super) extra: &'static [&'static str],
     /// Legacy names, which an import never enables: listed so the catalog comparison can tell
     /// them from names this table is missing.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(super) legacy: &'static [&'static str],
 }
 
@@ -50,6 +50,7 @@ impl AlgorithmKind {
                     "diffie-hellman-group15-sha512",
                     "diffie-hellman-group17-sha512",
                 ],
+                #[cfg(test)]
                 legacy: &[
                     "diffie-hellman-group-exchange-sha1",
                     "diffie-hellman-group14-sha1",
@@ -72,6 +73,7 @@ impl AlgorithmKind {
                     "rsa-sha2-256",
                 ],
                 extra: &[],
+                #[cfg(test)]
                 legacy: &["ssh-rsa", "ssh-rsa-cert-v01@openssh.com"],
             },
             Self::Cipher => &Table {
@@ -84,6 +86,7 @@ impl AlgorithmKind {
                     "aes128-ctr",
                 ],
                 extra: &[],
+                #[cfg(test)]
                 legacy: &["aes256-cbc", "aes192-cbc", "aes128-cbc", "3des-cbc"],
             },
             Self::Mac => &Table {
@@ -94,6 +97,7 @@ impl AlgorithmKind {
                     "hmac-sha2-256",
                 ],
                 extra: &[],
+                #[cfg(test)]
                 legacy: &["hmac-sha1-etm@openssh.com", "hmac-sha1"],
             },
         }

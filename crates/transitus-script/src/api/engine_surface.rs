@@ -41,6 +41,7 @@ impl Capability {
 pub(crate) struct ResolveParams {
     /// Must be listed in the manifest's `vault`.
     #[schemars(with = "CredentialRef")]
+    // Only read by the JsonSchema derive.
     #[allow(dead_code)]
     id: String,
 }

@@ -441,8 +441,6 @@ impl AppImageApplier<'_> {
     }
 }
 
-// ---- restore ----------------------------------------------------------------------------
-
 /// How a restore puts the previous executable back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExeState {

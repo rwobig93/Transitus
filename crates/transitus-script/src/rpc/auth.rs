@@ -879,13 +879,15 @@ mod tests {
             )
             .expect("issue")
         };
-        let token = issue(&revoked, Duration::from_secs(60));
-        issue(&expired, Duration::from_millis(1));
-        issue(&live, Duration::from_secs(60));
+        // The secrets are kept before any token is issued: the 1 ms token can expire and be
+        // dropped by the next issue, and a secret kept after that would never be forgotten.
         for run in [&revoked, &expired, &live] {
             let typed = crate::api::SecretValue::new(Secret::new("hunter2".to_owned()));
             secrets.keep(run, vec![typed]).expect("kept");
         }
+        let token = issue(&revoked, Duration::from_secs(60));
+        issue(&expired, Duration::from_millis(1));
+        issue(&live, Duration::from_secs(60));
 
         auth.revoke(token.id());
         std::thread::sleep(Duration::from_millis(5));

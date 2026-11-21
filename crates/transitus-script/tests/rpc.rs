@@ -1518,6 +1518,7 @@ fn denied(result: Result<Value, RpcError>) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_token_reads_a_script_secret_only_with_the_scope_its_script_and_the_listed_name() {
     let f = Fixture::start(RpcConfig::default());
+    f.auth.allow_owner_script_claims(true);
     let claims = json!({ "script": SCRIPT_CLAIMS, "secrets": ["netbox"], "run": RUN });
     let issue = |scopes: Value, claims: Value| {
         let mut params = claims;
@@ -1560,6 +1561,7 @@ async fn a_token_reads_a_script_secret_only_with_the_scope_its_script_and_the_li
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owner_connection_reads_a_script_secret_only_once_its_origin_names_the_script() {
     let f = Fixture::start(RpcConfig::default());
+    f.auth.allow_owner_script_claims(true);
     let mut owner = f.owner().await;
 
     let anonymous = denied(owner.call("secrets.get", read_netbox()).await);
@@ -1574,6 +1576,43 @@ async fn an_owner_connection_reads_a_script_secret_only_once_its_origin_names_th
     let read = owner.call("secrets.get", read_netbox()).await;
 
     assert!(anonymous.contains("only a script run"), "{anonymous}");
+    assert_eq!(read.expect("read"), json!({ "value": SCRIPT_SECRET }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_token_names_a_script_only_once_the_user_allows_it() {
+    let f = Fixture::start(RpcConfig::default());
+    let mut owner = f.owner().await;
+    let as_script = json!({ "label": "sync.lua", "attended": false, "run": RUN,
+                            "script": SCRIPT_CLAIMS, "secrets": ["netbox"] });
+    let token_as_script = json!({ "scopes": ["secrets:read"], "ttl_secs": 60,
+                                  "script": SCRIPT_CLAIMS, "secrets": ["netbox"] });
+
+    let origin = denied(owner.call("rpc.set_origin", as_script.clone()).await);
+    let token = denied(owner.call("rpc.issue_token", token_as_script.clone()).await);
+    let plain = owner
+        .call(
+            "rpc.set_origin",
+            json!({ "label": "job.lua", "attended": false, "run": RUN, "secrets": ["netbox"] }),
+        )
+        .await;
+    let read = denied(owner.call("secrets.get", read_netbox()).await);
+
+    assert!(origin.contains("act as a script"), "{origin}");
+    assert!(token.contains("act as a script"), "{token}");
+    plain.expect("an origin without a script identity is the standard flow");
+    assert!(read.contains("only a script run"), "{read}");
+
+    f.auth.allow_owner_script_claims(true);
+    owner
+        .call("rpc.set_origin", as_script)
+        .await
+        .expect("allowed origin");
+    owner
+        .call("rpc.issue_token", token_as_script)
+        .await
+        .expect("allowed token");
+    let read = owner.call("secrets.get", read_netbox()).await;
     assert_eq!(read.expect("read"), json!({ "value": SCRIPT_SECRET }));
 }
 
@@ -1611,6 +1650,7 @@ async fn script_identities_and_secret_names_in_claims_are_validated() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_script_secret_a_token_read_is_masked_in_its_runs_reports() {
     let f = Fixture::start(RpcConfig::default());
+    f.auth.allow_owner_script_claims(true);
     let (_, mut client) = f
         .issue_with_token(json!({
             "scopes": ["secrets:read"], "script": SCRIPT_CLAIMS, "secrets": ["netbox"],

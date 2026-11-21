@@ -15,7 +15,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::task::JoinHandle;
 use transitus_core::logging::Secret;
-use transitus_core::model::CredentialRef;
+use transitus_core::model::{CredentialRef, ScriptIdentity, ScriptSecretName};
 use transitus_script::api::{
     ApiError, CallOrigin, CancelToken, ErrorKind, Request, RunKey, SecretGrant, SecretValue,
     SendResult, TabAccess,
@@ -152,7 +152,7 @@ impl Link {
         if origin.local_shells().allowed() {
             params["local_shells"] = json!(true);
         }
-        if let Some(script) = origin.script() {
+        if let Some(script) = claimed_script(origin.script(), origin.script_secrets()) {
             params["script"] = json!(script);
         }
         if !origin.script_secrets().is_empty() {
@@ -438,6 +438,17 @@ impl Drop for Abandoning {
     }
 }
 
+/// The script identity a run names to the running Transitus: only for the script secrets its
+/// manifest lists, the one thing an identity gives a forwarded run there. A running Transitus
+/// refuses an identity from the owner token unless its user allowed that, so a run that lists
+/// no secret never asks.
+fn claimed_script<'a>(
+    script: Option<&'a ScriptIdentity>,
+    secrets: &[ScriptSecretName],
+) -> Option<&'a ScriptIdentity> {
+    script.filter(|_| !secrets.is_empty())
+}
+
 /// Issues the scoped tokens of Python runs from the running Transitus (`rpc.issue_token` with
 /// the owner token) and revokes them when the run ends.
 pub struct RemoteIssuer(pub Arc<GuiConnection>);
@@ -459,7 +470,7 @@ impl TokenIssuer for RemoteIssuer {
         if let Some(tab) = claims.tab {
             params["tab"] = json!(tab);
         }
-        if let Some(script) = &claims.script {
+        if let Some(script) = claimed_script(claims.script.as_ref(), &claims.secrets) {
             params["script"] = json!(script);
         }
         if !claims.secrets.is_empty() {
@@ -541,6 +552,7 @@ mod tests {
         server: Option<transitus_script::rpc::RpcHandle>,
         endpoint: Endpoint,
         gui: Arc<GuiConnection>,
+        auth: Arc<transitus_script::rpc::Authenticator>,
         _dir: tempfile::TempDir,
     }
 
@@ -567,9 +579,10 @@ mod tests {
             let endpoint =
                 Endpoint::in_runtime_dir(Some(dir.path().as_os_str())).expect("endpoint");
             let runtime = crate::runtime().expect("runtime");
+            let auth = Arc::new(Authenticator::new(owner));
             let server = {
                 let _entered = runtime.enter();
-                RpcServer::new(Arc::new(api), Arc::new(Authenticator::new(owner)))
+                RpcServer::new(Arc::new(api), auth.clone())
                     .start(LocalApiState::Enabled, &endpoint)
                     .expect("server")
             };
@@ -581,6 +594,7 @@ mod tests {
                 server: Some(server),
                 endpoint,
                 gui,
+                auth,
                 _dir: dir,
             }
         }
@@ -846,15 +860,20 @@ mod tests {
     }
 
     #[test]
-    fn the_wire_origin_carries_the_script_identity_and_the_listed_secrets() {
+    fn the_wire_origin_names_the_script_only_for_the_secrets_it_lists() {
         let (script, name) = netbox_sync();
         let origin = CallOrigin::new("netbox_sync.lua", false);
 
         let plain = Link::origin_params(&origin);
+        let identified = Link::origin_params(&origin.clone().with_script(Some(script.clone())));
         let scripted =
             Link::origin_params(&origin.with_script(Some(script)).with_script_secrets([name]));
 
         assert_eq!((plain.get("script"), plain.get("secrets")), (None, None));
+        assert_eq!(
+            (identified.get("script"), identified.get("secrets")),
+            (None, None)
+        );
         assert_eq!(scripted["script"], json!("network/netbox_sync.lua"));
         assert_eq!(scripted["secrets"], json!(["netbox"]));
     }
@@ -881,12 +900,24 @@ mod tests {
             .with_run(transitus_script::api::RunKey::generate());
 
         let anonymous = forwarded_secret_read(&served, &run);
-        let scripted = forwarded_secret_read(
-            &served,
-            &run.with_script(Some(script)).with_script_secrets([name]),
-        );
+        let identified = run.clone().with_script(Some(script.clone()));
+        let listed = identified.clone().with_script_secrets([name]);
+        let refused = forwarded_secret_read(&served, &listed);
+        let folders = Request::from_json("folders.list", Value::Null).expect("list");
+        let standard = served
+            .runtime
+            .block_on(RemoteApi::new(served.gui.clone()).call_as(
+                folders,
+                &identified,
+                &CancelToken::new(),
+            ));
+        served.auth.allow_owner_script_claims(true);
+        let scripted = forwarded_secret_read(&served, &listed);
 
         assert_eq!(anonymous.kind, ErrorKind::PermissionDenied);
+        assert_eq!(refused.kind, ErrorKind::PermissionDenied, "{refused:?}");
+        assert!(refused.message.contains("act as a script"), "{refused:?}");
+        standard.expect("a run that lists no secret names no script and is served");
         assert!(
             anonymous.message.contains("only a script run"),
             "{anonymous:?}"
@@ -916,14 +947,20 @@ mod tests {
         let claims = RunClaims::new("job.py", false, transitus_script::api::RunKey::generate());
 
         let anonymous = read(&claims);
-        let scripted = read(
-            &claims
-                .clone()
-                .with_script(Some(script))
-                .with_secrets(vec![name]),
-        );
+        let listed = claims
+            .clone()
+            .with_script(Some(script.clone()))
+            .with_secrets(vec![name]);
+        let refused = issuer
+            .issue(&[Scope::SecretsRead], Duration::from_secs(60), &listed)
+            .expect_err("the GUI does not let the owner token name a script");
+        let unlisted = read(&claims.with_script(Some(script)));
+        served.auth.allow_owner_script_claims(true);
+        let scripted = read(&listed);
 
         assert_eq!(anonymous.code(), Some(RpcErrorCode::PermissionDenied));
+        assert_eq!(refused.kind, ErrorKind::PermissionDenied, "{refused:?}");
+        assert_eq!(unlisted.code(), Some(RpcErrorCode::PermissionDenied));
         assert_eq!(
             scripted.code(),
             Some(RpcErrorCode::Unavailable),

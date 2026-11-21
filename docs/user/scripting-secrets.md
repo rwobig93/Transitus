@@ -85,12 +85,12 @@ The allowed scripts of a secret name scripts by where the script file is, worked
 - Symbolic links are followed first: a link in the script folder that points outside it has the `file:` identity of its target, and a script in the folder given by its full path keeps its folder identity
 - Renaming or moving a script changes its identity, so the secret refuses it until you allow the new name. A copy of a built-in script in your folder is a new script too. Moving the whole script folder together with the **Script folder** setting keeps every identity
 - Editing a script keeps its identity. Unlike the [grants file](scripting-capabilities.md#grant-capabilities-to-a-script-without-a-manifest), no hash of the file is pinned: the manifest listing and the allowed scripts are both your explicit choice, and a hash would revoke access on every edit
-- A run that `transitus-cli` forwards to the window works out the identity in `transitus-cli`, with its own view of the script folder. When `transitus-cli` and the window use different data folders, a script in the folder can get a different identity than in the window
+- A run that `transitus-cli` forwards to the window cannot use script secrets: it would have to send its identity with the local API token, which any program you run can read, and the window refuses that. Run such a script with `--headless` or from the Scripts panel
 
 ### Locked vault
 
-- A run you can answer (from the Scripts panel or a button, or `transitus-cli run-script` from a terminal against the running window) opens the unlock dialog and waits for it. **Skip** ends the call with `unavailable` ("the vault is locked"), and for a minute after a Skip nothing asks again
-- A run nobody can answer (`--non-interactive`, `--detach`, or a run without a terminal such as a scheduled one, forwarded to the window) gets `unavailable` at once, without a dialog
+- A run you can answer (from the Scripts panel or a button) opens the unlock dialog and waits for it. **Skip** ends the call with `unavailable` ("the vault is locked"), and for a minute after a Skip nothing asks again
+- A run nobody can answer (a trigger or another unattended run in the window) gets `unavailable` at once, without a dialog
 - Without a vault the call fails with `unavailable`
 - A headless `transitus-cli run-script` opens the vault only with [unattended unlock](vault.md#unattended-unlock) turned on for the account it runs as, and not when the administrator forbids that. Otherwise the call fails with `unavailable`, naming `transitus-cli vault unattended enable`. A headless run writes every script secret it reads or writes, and every refusal at step 4 or 7, to `vault-audit.log` (see [Audit log](vault.md#audit-log)); the window writes the same to its log. Neither ever records the value
 

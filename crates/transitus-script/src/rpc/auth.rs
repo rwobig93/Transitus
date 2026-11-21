@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -450,6 +451,7 @@ pub struct Authenticator {
     owner: BearerToken,
     scoped: Mutex<HashMap<TokenId, Grant>>,
     secrets: Mutex<Option<Arc<RunSecrets>>>,
+    owner_script_claims: AtomicBool,
 }
 
 impl Authenticator {
@@ -458,7 +460,22 @@ impl Authenticator {
             owner,
             scoped: Mutex::new(HashMap::new()),
             secrets: Mutex::new(None),
+            owner_script_claims: AtomicBool::new(false),
         }
+    }
+
+    /// Lets owner connections name a script identity (`rpc.set_origin`, `rpc.issue_token`), or
+    /// stops them; off until allowed. With an identity the owner token reads every script
+    /// secret that script lists and may read, and any program of the user can read the owner
+    /// token, so only the user's choice turns it on. Issuing in process is not affected.
+    pub fn allow_owner_script_claims(&self, allowed: bool) {
+        self.owner_script_claims.store(allowed, Ordering::SeqCst);
+    }
+
+    /// Whether owner connections may name a script identity, see
+    /// [`Self::allow_owner_script_claims`].
+    pub fn owner_script_claims_allowed(&self) -> bool {
+        self.owner_script_claims.load(Ordering::SeqCst)
     }
 
     /// The store whose runs end with their tokens; [`crate::rpc::RpcServer::new`] sets the

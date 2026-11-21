@@ -397,6 +397,7 @@ where
         owner_only(principal, "scoped tokens")?;
         let params: Params = from_params(params)?;
         let ttl = Duration::from_secs(params.ttl_secs);
+        self.admit_script_claim(params.script.as_ref())?;
         check_label(&params.label)?;
         check_secrets(&params.secrets)?;
         let run = match params.run {
@@ -459,6 +460,7 @@ where
 
         owner_only(principal, "the origin of a connection")?;
         let params: Params = from_params(params)?;
+        self.admit_script_claim(params.script.as_ref())?;
         check_label(&params.label)?;
         check_secrets(&params.secrets)?;
         if params.any_tab && params.tab.is_some() {
@@ -479,6 +481,19 @@ where
         }
         self.origin = origin;
         Ok(Value::Null)
+    }
+
+    /// Refuses the script identity an owner connection names unless the user allowed such
+    /// claims ([`Authenticator::allow_owner_script_claims`]): with one, whoever holds the owner
+    /// token reads the script secrets of any script.
+    fn admit_script_claim(&self, script: Option<&ScriptIdentity>) -> Result<(), RpcFault> {
+        if script.is_none() || self.shared.auth.owner_script_claims_allowed() {
+            return Ok(());
+        }
+        Err(RpcFault::new(
+            RpcErrorCode::PermissionDenied,
+            "this Transitus does not let the API token act as a script, which reading script \n             secrets needs; run the script from the Scripts panel or with transitus-cli \n             --headless",
+        ))
     }
 
     /// Runs an API method off the async workers (store operations do blocking file I/O),

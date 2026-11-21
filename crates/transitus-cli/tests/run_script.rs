@@ -220,6 +220,7 @@ struct Gui {
     api: Arc<Api>,
     tabs: Arc<GuiTabs>,
     owner: String,
+    auth: Arc<Authenticator>,
     endpoint: Endpoint,
     handle: Option<RpcHandle>,
     runtime: tokio::runtime::Runtime,
@@ -242,9 +243,10 @@ impl Gui {
         let owner_text = owner.expose().to_owned();
         let endpoint = test_endpoint(dir.path());
         let runtime = transitus_cli::runtime().expect("runtime");
+        let auth = Arc::new(Authenticator::new(owner));
         let handle = {
             let _entered = runtime.enter();
-            RpcServer::new(api.clone(), Arc::new(Authenticator::new(owner)))
+            RpcServer::new(api.clone(), auth.clone())
                 .start(LocalApiState::Enabled, &endpoint)
                 .expect("server")
         };
@@ -252,6 +254,7 @@ impl Gui {
             api,
             tabs,
             owner: owner_text,
+            auth,
             endpoint,
             handle: Some(handle),
             runtime,
@@ -740,8 +743,12 @@ fn a_forwarded_run_reads_a_script_secret_as_its_library_script_and_creates_no_co
     )
     .expect("script");
 
+    let (refused, refused_log) = lab.run(&[&script.to_string_lossy()]);
+    gui.auth.allow_owner_script_claims(true);
     let (exit, log) = lab.run(&[&script.to_string_lossy()]);
 
+    assert_ne!(refused, Exit::Success, "{refused_log}");
+    assert!(refused_log.contains("act as a script"), "{refused_log}");
     assert_eq!(exit, Exit::Success, "{log}");
     assert!(log.contains("against the running Transitus"), "{log}");
     assert_eq!(output_lines(&log), ["true\t<secret>"], "{log}");

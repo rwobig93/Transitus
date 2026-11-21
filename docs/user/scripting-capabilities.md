@@ -51,7 +51,7 @@ Python scripts are not asked: they run with your full rights anyway. `transitus-
 A `vault` grant names entries by id, and with your consent a script reads them. To keep an entry for a few scripts only, open it in the vault manager, go to its **Scripts** page and add those scripts. From then on `transitus.vault.resolve` refuses the entry to every other script with `permission_denied`, whatever its manifest says. An entry with no scripts listed can be read by every script whose manifest names it. The list is stored encrypted with the entry and stays when you change the entry's secret or details. It does not affect sessions or buttons you press
 ## Tab binding
 
-A run acts on one tab only: the tab it was started from. Transitus enforces this for every language: a Python run's binding is kept with its token inside Transitus, and no API call widens it. A Python script is still not sandboxed, so like any program you run it is trusted not to go around the API
+A run acts on one tab only: the tab it was started from. Transitus enforces this for every language: a Python run's binding is kept with its token inside Transitus, and no API call widens it. A Python script is still not sandboxed, so like any program you run it is trusted not to go around the API: it can read the token Transitus keeps in your OS keyring, which reaches every tab
 
 | How the run starts | The tab it is bound to |
 | --- | --- |

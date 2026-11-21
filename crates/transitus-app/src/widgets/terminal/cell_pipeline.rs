@@ -31,11 +31,12 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use iced::Rectangle;
 use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
+use transitus_core::sync::MutexExt;
 
 use super::frame::{CellFrame, CellInstance, SharedFrame};
 use super::glyph_atlas::{CellMetrics, GlyphUpload};
@@ -279,7 +280,7 @@ impl shader::Primitive for TerminalPrimitive {
         bounds: &Rectangle,
         viewport: &Viewport,
     ) {
-        let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut shared = self.shared.lock_recover();
         let scale = viewport.scale_factor();
         shared.observed_scale = Some(scale);
         let Some(metrics) = shared.metrics else {

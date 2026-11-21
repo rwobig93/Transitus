@@ -14,13 +14,13 @@
 //! the start (for the UI watchdog).
 
 use std::sync::Mutex;
-use std::sync::PoisonError;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use iced::widget::Shader;
 use iced::widget::shader::{self, Viewport};
 use iced::{Element, Length, Rectangle, mouse, wgpu};
+use transitus_core::sync::MutexExt;
 
 /// What the probe has seen in this process.
 #[cfg(test)]
@@ -54,10 +54,7 @@ impl ProbeCounters {
 
     pub fn frame_prepared(&self) {
         self.frames_prepared.fetch_add(1, Ordering::Relaxed);
-        *self
-            .last_prepare
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+        *self.last_prepare.lock_recover() = Some(Instant::now());
     }
 
     #[cfg(test)]
@@ -65,10 +62,7 @@ impl ProbeCounters {
         ProbeSnapshot {
             device_generation: self.device_generation.load(Ordering::Relaxed),
             frames_prepared: self.frames_prepared.load(Ordering::Relaxed),
-            last_prepare: *self
-                .last_prepare
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
+            last_prepare: *self.last_prepare.lock_recover(),
         }
     }
 }
@@ -139,10 +133,11 @@ pub use fault::FaultInjection;
 
 #[cfg(feature = "gpu-fault-injection")]
 mod fault {
-    use std::sync::{Mutex, OnceLock, PoisonError};
+    use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
     use iced::wgpu;
+    use transitus_core::sync::MutexExt;
 
     /// Embedded in every build with this feature, so a scan of a binary tells whether it has the
     /// hook (`tests/update_hooks_release_guard.rs`).
@@ -218,11 +213,7 @@ mod fault {
             if self.fired.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 return;
             }
-            let stored = self
-                .device
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
+            let stored = self.device.lock_recover().take();
             if let Some(device) = device.cloned().or(stored) {
                 tracing::warn!(target: "transitus::graphics", "{MARKER}: destroying the graphics device ({how})");
                 device.destroy();
@@ -236,7 +227,7 @@ mod fault {
         /// A pipeline was created for `device`: remember it, and start the idle timer.
         pub fn on_device(device: &wgpu::Device) {
             let state = state();
-            *state.device.lock().unwrap_or_else(PoisonError::into_inner) = Some(device.clone());
+            *state.device.lock_recover() = Some(device.clone());
             if let Some(FaultPlan::Idle(delay)) = state.plan {
                 state.idle_thread.call_once(|| {
                     std::thread::spawn(move || {

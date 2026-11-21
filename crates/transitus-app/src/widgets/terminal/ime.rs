@@ -66,7 +66,7 @@ use std::fs::OpenOptions;
 use std::io::{self, Write as _};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use iced::Rectangle;
@@ -74,6 +74,7 @@ use iced::advanced::input_method;
 use iced::keyboard;
 use transitus_core::paths::{AppPaths, PathsError};
 use transitus_core::storage::ensure_private_dir;
+use transitus_core::sync::MutexExt;
 use transitus_term::cell::{cluster_width, is_single_grapheme};
 use transitus_term::grid::Grapheme;
 
@@ -435,7 +436,7 @@ impl ImeTrace {
     /// Records `kind` for `terminal` in the global trace, if it is on.
     pub fn trace(terminal: u64, kind: TraceKind) {
         if let Some(trace) = Self::global() {
-            let mut trace = trace.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut trace = trace.lock_recover();
             trace.record(Instant::now(), terminal, kind);
         }
     }
@@ -555,10 +556,7 @@ impl ImeTrace {
             tracing::warn!(%err, path = %path.display(), "IME trace dump failed");
             return;
         }
-        let written = trace
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .dump_to(&path);
+        let written = trace.lock_recover().dump_to(&path);
         match written {
             Ok(entries) => tracing::info!(entries, path = %path.display(), "IME trace dumped"),
             Err(err) => tracing::warn!(%err, path = %path.display(), "IME trace dump failed"),

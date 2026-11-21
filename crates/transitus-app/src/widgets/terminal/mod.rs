@@ -78,13 +78,14 @@ pub use transitus_term::stored_rules as rules;
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use iced::widget::shader::{self, Shader};
 use iced::widget::{Stack, container, space, text};
 use iced::{Element, Length, Point, Rectangle, Size, mouse, window};
 use transitus_core::settings::MouseSettings;
+use transitus_core::sync::MutexExt;
 use transitus_term::csi::{CursorShape, CursorStyle, MouseTracking};
 use transitus_term::gate::{self, SecurityGate, Verdict};
 use transitus_term::grid::{Grid, clamp_dims};
@@ -1245,7 +1246,7 @@ impl Terminal {
     }
 
     fn lock_shared(&self) -> MutexGuard<'_, SharedFrame> {
-        self.shared.lock().unwrap_or_else(PoisonError::into_inner)
+        self.shared.lock_recover()
     }
 
     fn observed_scale(&self) -> Option<f32> {

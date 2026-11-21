@@ -41,7 +41,7 @@
 //! reduces the font size so a cell and a two-cell glyph stay below a page.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -50,6 +50,7 @@ use cosmic_text::{
     SwashContent, Weight,
 };
 use transitus_core::model::{TerminalSettings, TypographyGroupSettings};
+use transitus_core::sync::MutexExt;
 use transitus_term::grid::Grapheme;
 
 use crate::theme;
@@ -769,7 +770,7 @@ impl Fonts {
 
     /// Runs `f` with the context, creating it on first use.
     pub fn with<R>(&self, f: impl FnOnce(&mut FontContext) -> R) -> R {
-        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.inner.lock_recover();
         let context = guard.get_or_insert_with(self.init);
         f(context)
     }

@@ -107,7 +107,7 @@ mod sources;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use iced::advanced::widget::Id;
 use iced::widget::{column, container, row, space, text};
@@ -115,6 +115,7 @@ use iced::{Element, Length, Task, window};
 use transitus_core::logging::Secret;
 use transitus_core::model::{CredentialRef, Tags};
 use transitus_core::profiles::protocol::TagCredentials;
+use transitus_core::sync::MutexExt;
 use transitus_script::host::ScriptIdentities;
 use transitus_ssh::keys::{KeyFormat, detect_format, key_text};
 use transitus_vault::{
@@ -1069,7 +1070,7 @@ struct Open {
 }
 
 fn guard(vault: &Mutex<Vault>) -> MutexGuard<'_, Vault> {
-    vault.lock().unwrap_or_else(PoisonError::into_inner)
+    vault.lock_recover()
 }
 
 fn focus(id: impl Into<Id>) -> Task<Message> {

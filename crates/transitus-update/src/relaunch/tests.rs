@@ -532,9 +532,9 @@ fn the_helper_holds_the_package_and_log_until_msiexec_ends() {
         assert!(!package_replaceable, "the package stays as it was");
         assert!(!log_removable, "the log cannot be swapped");
         assert_eq!(fs::read(&package).expect("package"), b"msi package");
+        fs::remove_file(&package).expect("released once msiexec ended");
+        fs::remove_file(&fx.record.log).expect("the log too");
     }
-    fs::remove_file(&package).expect("released once msiexec ended");
-    fs::remove_file(&fx.record.log).expect("the log too");
 }
 
 #[test]

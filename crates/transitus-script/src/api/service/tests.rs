@@ -70,6 +70,8 @@ struct FakeHost {
     text_reads: Mutex<Vec<(TabId, ReadTextSpec)>>,
     /// The open tabs `tabs` lists; reading the screen of any other tab is `NotFound`.
     open: Vec<TabId>,
+    /// The line `read_screen` shows; a prompt when empty.
+    screen_line: String,
     /// The tabs of `open` that are local shells.
     local: Vec<TabId>,
     /// What `send` reports it had no key for.
@@ -175,10 +177,15 @@ impl Host for FakeHost {
 
     fn read_screen(&self, tab: TabId) -> HostFuture<'_, ScreenText> {
         let open = self.open.contains(&tab);
+        let line = if self.screen_line.is_empty() {
+            "$ ".to_owned()
+        } else {
+            self.screen_line.clone()
+        };
         Box::pin(async move {
             if open {
                 Ok(ScreenText {
-                    lines: vec!["$ ".into()],
+                    lines: vec![line],
                     cursor_row: 0,
                     cursor_column: 2,
                 })
@@ -1527,6 +1534,44 @@ async fn the_vault_lists_ids_and_a_secret_needs_a_grant() {
     assert_eq!(origins.len(), 1);
     assert!(!origins[0].attended());
     assert_eq!(origins[0].label(), "script");
+}
+
+#[tokio::test]
+async fn a_resolved_vault_secret_is_masked_in_the_tab_reads_of_its_run() {
+    struct Allow;
+    impl SecretGrant for Allow {
+        fn allows(&self, _: CredentialRef) -> bool {
+            true
+        }
+    }
+    let id = CredentialRef::random();
+    let f = fixture_with(
+        LockedFields::default(),
+        FakeHost {
+            vault: vec![id],
+            open: vec![TabId(1)],
+            screen_line: "Password: hunter2".into(),
+            ..FakeHost::default()
+        },
+    );
+    let origin = CallOrigin::new("script", false).with_run(RunKey::generate());
+    let other = CallOrigin::new("script", false).with_run(RunKey::generate());
+    async fn read(f: &Fixture, origin: &CallOrigin) -> Result<Value, ApiError> {
+        let request = Request::from_json("tabs.read_screen", json!({ "tab": 1 })).expect("request");
+        f.api.call_as(request, origin, &CancelToken::new()).await
+    }
+
+    let before = read(&f, &origin).await.expect("read");
+    f.api
+        .resolve_secret(id, &Allow, &origin, &CancelToken::new())
+        .await
+        .expect("granted");
+    let after = read(&f, &origin).await.expect("read");
+    let other_run = read(&f, &other).await.expect("read");
+
+    assert_eq!(before["lines"], json!(["Password: hunter2"]));
+    assert_eq!(after["lines"], json!(["Password: <secret>"]));
+    assert_eq!(other_run["lines"], json!(["Password: hunter2"]));
 }
 
 #[tokio::test]

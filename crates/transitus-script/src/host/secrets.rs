@@ -154,6 +154,26 @@ impl RunSecrets {
         })
     }
 
+    /// `value` with [`RunSecrets::mask`] applied to every string in it, object keys aside.
+    pub fn mask_json(&self, run: &RunKey, value: Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(self.mask(run, &text)),
+            Value::Array(items) => Value::Array(
+                items
+                    .into_iter()
+                    .map(|item| self.mask_json(run, item))
+                    .collect(),
+            ),
+            Value::Object(fields) => Value::Object(
+                fields
+                    .into_iter()
+                    .map(|(key, item)| (key, self.mask_json(run, item)))
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+
     fn new_handle() -> Result<SecretHandle, ApiError> {
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).map_err(|_| {

@@ -34,7 +34,7 @@ use super::request::{
     WaitForRequest,
 };
 use super::store::ApiStore;
-use super::ui::SecretHandle;
+use super::ui::{SecretHandle, SecretValue};
 use super::version::ApiVersion;
 use crate::host::RunSecrets;
 
@@ -150,6 +150,13 @@ impl Api {
             Some(bound) => request.with_default_tab(bound),
             None => request,
         };
+        let reads_tab = matches!(
+            request,
+            Request::ReadScreen(_)
+                | Request::ReadScrollback(_)
+                | Request::ReadText(_)
+                | Request::WaitFor(_)
+        );
         let targets = request.tab_targets();
         access.admit(request.method(), &targets)?;
         let admitted = match self.admit_local_shells(&request, origin, cancel).await {
@@ -160,6 +167,10 @@ impl Api {
         let result = match admitted {
             Ok(()) => self.dispatch(request, origin, cancel).await,
             Err(err) => Err(err),
+        };
+        let result = match (result, origin.run()) {
+            (Ok(value), Some(run)) if reads_tab => Ok(self.secrets.mask_json(run, value)),
+            (result, _) => result,
         };
         match (result, access.bound_tab()) {
             (Err(err), Some(bound))
@@ -534,7 +545,12 @@ impl Api {
         if !grant.allows(id) {
             return Err(ApiError::denied("no capability to read this vault entry"));
         }
-        live(cancel, self.host.resolve_password(origin.clone(), id)).await
+        let secret = live(cancel, self.host.resolve_password(origin.clone(), id)).await?;
+        if let Some(run) = origin.run() {
+            let watched = SecretValue::new(Secret::new(secret.expose_secret().clone()));
+            self.secrets.watch(run, &watched)?;
+        }
+        Ok(secret)
     }
 
     /// A `ui.*` request: validated first, answered from its defaults without a dialog when

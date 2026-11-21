@@ -1,7 +1,9 @@
-//! FTPS server certificate trust: the OS trust store first ([`rustls_platform_verifier`]), then
-//! the user's pins ([`PinStore`]) and the certificates accepted for this session. Anything else
-//! fails the handshake as an [`UntrustedCertificate`] for the [`TrustPrompter`] the app
-//! implements; nothing is ever accepted silently.
+//! FTPS server certificate trust: the user's pins ([`PinStore`]) and the certificates accepted
+//! for this session, then the OS trust store ([`rustls_platform_verifier`]) for an endpoint
+//! without a pin. A pinned endpoint is trusted only with its pinned certificate: another one is
+//! a change even when the OS store vouches for it. Anything else fails the handshake as an
+//! [`UntrustedCertificate`] for the [`TrustPrompter`] the app implements; nothing is ever
+//! accepted silently.
 //!
 //! One rustls client configuration ([`CertificateTrust::client_config`]) serves the control
 //! connection and every data connection of a server, so data connections resume the control
@@ -158,7 +160,7 @@ impl PinStore for FilePinStore {
 /// accepted for this session. Share one per app (or per session) behind an `Arc`.
 pub struct CertificateTrust {
     provider: Arc<CryptoProvider>,
-    os: Option<Arc<rustls_platform_verifier::Verifier>>,
+    os: Option<Arc<dyn ServerCertVerifier>>,
     pins: Arc<dyn PinStore>,
     accepted: Mutex<HashSet<(String, Fingerprint)>>,
 }
@@ -176,7 +178,8 @@ impl CertificateTrust {
     /// or a prompt (fails closed, never open).
     pub fn new(pins: Arc<dyn PinStore>) -> Self {
         let provider = Arc::new(crypto::ring::default_provider());
-        let os = match rustls_platform_verifier::Verifier::new(provider.clone()) {
+        let verifier = rustls_platform_verifier::Verifier::new(provider.clone());
+        let os: Option<Arc<dyn ServerCertVerifier>> = match verifier {
             Ok(verifier) => Some(Arc::new(verifier)),
             Err(err) => {
                 tracing::warn!(error = %err, "the OS certificate store is unavailable for FTPS");
@@ -198,6 +201,15 @@ impl CertificateTrust {
             os: None,
             pins,
             accepted: Mutex::default(),
+        }
+    }
+
+    /// `os` in place of the OS trust store.
+    #[cfg(test)]
+    fn with_os_store(pins: Arc<dyn PinStore>, os: Arc<dyn ServerCertVerifier>) -> Self {
+        Self {
+            os: Some(os),
+            ..Self::pins_only(pins)
         }
     }
 
@@ -297,24 +309,28 @@ impl CertificateTrust {
         if pinned == Some(fingerprint) || self.accepted_once(endpoint, fingerprint) {
             return Ok(ServerCertVerified::assertion());
         }
-        let reason = match &self.os {
-            Some(os) => {
-                match os.verify_server_cert(
-                    end_entity,
-                    intermediates,
-                    server_name,
-                    ocsp_response,
-                    now,
-                ) {
-                    Ok(verified) => return Ok(verified),
-                    Err(err) => err.to_string(),
-                }
-            }
-            None => "no trusted certificate store is in use".to_owned(),
-        };
         let problem = match pinned {
+            // A pin is the only certificate the endpoint may present: another one is a
+            // change, even one the OS store vouches for.
             Some(pinned) => TrustProblem::Changed { pinned },
-            None => TrustProblem::Unknown { reason },
+            None => {
+                let reason = match &self.os {
+                    Some(os) => {
+                        match os.verify_server_cert(
+                            end_entity,
+                            intermediates,
+                            server_name,
+                            ocsp_response,
+                            now,
+                        ) {
+                            Ok(verified) => return Ok(verified),
+                            Err(err) => err.to_string(),
+                        }
+                    }
+                    None => "no trusted certificate store is in use".to_owned(),
+                };
+                TrustProblem::Unknown { reason }
+            }
         };
         let untrusted = UntrustedCertificate {
             info: CertificateInfo::from_der(endpoint, end_entity.as_ref()),
@@ -490,6 +506,105 @@ mod tests {
             .await
             .expect("pinned");
         assert_eq!(pins.pinned("host:21").expect("read"), Some(fingerprint));
+    }
+
+    /// Stands in for the OS trust store: vouches for every certificate, or for none.
+    #[derive(Debug)]
+    struct OsStore {
+        vouches: bool,
+    }
+
+    impl ServerCertVerifier for OsStore {
+        fn verify_server_cert(
+            &self,
+            _: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            if self.vouches {
+                Ok(ServerCertVerified::assertion())
+            } else {
+                Err(rustls::Error::InvalidCertificate(
+                    CertificateError::UnknownIssuer,
+                ))
+            }
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Err(rustls::Error::General("not used".into()))
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Err(rustls::Error::General("not used".into()))
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            Vec::new()
+        }
+    }
+
+    /// What `trust` makes of `der` presented by `host:21`: `None` when trusted.
+    fn verdict(trust: &CertificateTrust, der: &[u8]) -> Option<TrustProblem> {
+        let name = ServerName::try_from("host").expect("name");
+        let presented = CertificateDer::from(der.to_vec());
+        match trust.verify("host:21", &presented, &[], &name, &[], UnixTime::now()) {
+            Ok(_) => None,
+            Err(rustls::Error::InvalidCertificate(CertificateError::Other(other))) => Some(
+                other
+                    .0
+                    .downcast_ref::<UntrustedCertificate>()
+                    .expect("an untrusted certificate")
+                    .problem
+                    .clone(),
+            ),
+            Err(other) => panic!("{other}"),
+        }
+    }
+
+    #[test]
+    fn a_pin_restricts_the_endpoint_to_its_certificate() {
+        let (pinned, other) = (b"pinned".as_slice(), b"ca issued".as_slice());
+        for vouches in [true, false] {
+            let pins = Arc::new(MemoryPinStore::default());
+            pins.pin("host:21", Fingerprint::of(pinned)).expect("pin");
+            let trust = CertificateTrust::with_os_store(pins, Arc::new(OsStore { vouches }));
+            assert_eq!(verdict(&trust, pinned), None, "os store vouches: {vouches}");
+            assert_eq!(
+                verdict(&trust, other),
+                Some(TrustProblem::Changed {
+                    pinned: Fingerprint::of(pinned)
+                }),
+                "os store vouches: {vouches}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_pin_the_os_store_decides() {
+        let pins: Arc<dyn PinStore> = Arc::new(MemoryPinStore::default());
+        let vouching =
+            CertificateTrust::with_os_store(pins.clone(), Arc::new(OsStore { vouches: true }));
+        assert_eq!(verdict(&vouching, b"ca issued"), None);
+        let refusing = CertificateTrust::with_os_store(pins, Arc::new(OsStore { vouches: false }));
+        let reason = CertificateError::UnknownIssuer;
+        assert_eq!(
+            verdict(&refusing, b"self-signed"),
+            Some(TrustProblem::Unknown {
+                reason: rustls::Error::InvalidCertificate(reason).to_string()
+            })
+        );
     }
 
     #[test]

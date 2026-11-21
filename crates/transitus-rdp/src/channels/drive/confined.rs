@@ -1,12 +1,14 @@
 //! Server paths resolved inside the shared folder ([`ConfinedRoot`]) and the file operations on
 //! what they name ([`Location`]).
 //!
-//! On Linux every name is opened relative to a descriptor of the folder, held from the moment
-//! it is shared, and no symbolic link is ever followed: the folders on the way are opened with
-//! `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS)` where the kernel has
-//! it (5.6+), otherwise one at a time with `O_NOFOLLOW`, and the last name is used through
-//! `openat`/`mkdirat`/`unlinkat`/`renameat` on the folder's descriptor with `O_NOFOLLOW`. A
-//! local process that swaps a folder for a link while a request is served cannot redirect it.
+//! On Linux and macOS every name is opened relative to a descriptor of the folder, held from
+//! the moment it is shared, and no symbolic link is ever followed: the folders on the way are
+//! opened with `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS)` where
+//! the kernel has it (Linux 5.6+), otherwise one at a time with `O_NOFOLLOW`, and the last name
+//! is used through `openat`/`mkdirat`/`unlinkat`/`renameat` on the folder's descriptor with
+//! `O_NOFOLLOW`. A local process that swaps a folder for a link while a request is served
+//! cannot redirect it. macOS has no `O_PATH`, so the metadata of a name is read by the
+//! folder's current path and kept only when it is the entry the descriptor sees.
 //!
 //! On Windows every name is opened with `NtCreateFile` relative to the handle of the folder
 //! before it (`RootDirectory`), starting from a handle of the shared folder held from the
@@ -25,11 +27,11 @@ use ironrdp_rdpdr::pdu::efs::NtStatus;
 use super::volume::VolumeSpace;
 use super::{OBJECT_NAME_INVALID, OBJECT_PATH_NOT_FOUND, plain_name, status};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use self::fd::ConfinedRoot;
 #[cfg(windows)]
 pub(crate) use self::handle::ConfinedRoot;
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub(crate) use self::path::ConfinedRoot;
 
 /// One folder entry and its own metadata (a link as a link, never its target).
@@ -125,16 +127,19 @@ fn before_rename() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod fd {
     use std::fs::{File, Metadata};
     use std::io;
     use std::os::fd::{AsFd, OwnedFd};
     use std::path::{Path, PathBuf};
+    #[cfg(target_os = "linux")]
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use ironrdp_rdpdr::pdu::efs::NtStatus;
-    use rustix::fs::{AtFlags, Dir, Mode, OFlags, RenameFlags, ResolveFlags};
+    #[cfg(target_os = "linux")]
+    use rustix::fs::ResolveFlags;
+    use rustix::fs::{AtFlags, Dir, Mode, OFlags, RenameFlags};
     use rustix::io::Errno;
 
     use super::{
@@ -149,8 +154,8 @@ mod fd {
         .union(OFlags::NOFOLLOW)
         .union(OFlags::CLOEXEC);
     /// The modes `std` creates files and folders with (before the umask).
-    const FILE_MODE: u32 = 0o666;
-    const FOLDER_MODE: u32 = 0o777;
+    const FILE_MODE: Mode = Mode::from_bits_truncate(0o666);
+    const FOLDER_MODE: Mode = Mode::from_bits_truncate(0o777);
 
     /// The shared folder, held open: every server path is resolved beneath it.
     #[derive(Debug)]
@@ -158,6 +163,7 @@ mod fd {
         path: PathBuf,
         dir: OwnedFd,
         /// Cleared when the kernel refuses `openat2`; the folders are then walked one by one.
+        #[cfg(target_os = "linux")]
         openat2: AtomicBool,
     }
 
@@ -177,6 +183,7 @@ mod fd {
             Ok(Self {
                 path,
                 dir,
+                #[cfg(target_os = "linux")]
                 openat2: AtomicBool::new(true),
             })
         }
@@ -220,6 +227,7 @@ mod fd {
             let Some((first, rest)) = parts.split_first() else {
                 return rustix::fs::openat(&self.dir, ".", FOLDER, Mode::empty());
             };
+            #[cfg(target_os = "linux")]
             if self.openat2.load(Ordering::Relaxed) {
                 let path = parts
                     .iter()
@@ -241,9 +249,11 @@ mod fd {
             Ok(folder)
         }
 
-        /// Resolves by walking the folders one by one from now on, as without `openat2`.
+        /// Resolves by walking the folders one by one from now on, as without `openat2` (and
+        /// always on macOS).
         #[cfg(test)]
         pub(crate) fn walk_only(&self) {
+            #[cfg(target_os = "linux")]
             self.openat2.store(false, Ordering::Relaxed);
         }
     }
@@ -293,9 +303,8 @@ mod fd {
         /// until a writer appears, and it and devices are then refused.
         fn open(&self, flags: OFlags) -> io::Result<File> {
             let flags = flags | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            let mode = Mode::from_bits_truncate(FILE_MODE);
             let name = self.name()?;
-            let fd = rustix::fs::openat(&self.parent, name, flags | OFlags::NONBLOCK, mode)
+            let fd = rustix::fs::openat(&self.parent, name, flags | OFlags::NONBLOCK, FILE_MODE)
                 .map_err(refused)?;
             let file = File::from(fd);
             if !file.metadata()?.is_file() {
@@ -307,8 +316,7 @@ mod fd {
         }
 
         pub(crate) fn create_dir(&self) -> io::Result<()> {
-            let mode = Mode::from_bits_truncate(FOLDER_MODE);
-            rustix::fs::mkdirat(&self.parent, self.name()?, mode).map_err(refused)
+            rustix::fs::mkdirat(&self.parent, self.name()?, FOLDER_MODE).map_err(refused)
         }
 
         /// Removes the file, or the empty folder when `dir`; never the shared folder.
@@ -336,6 +344,9 @@ mod fd {
                 // Before Linux 3.15, a file system without the flag, or hidden by a seccomp
                 // filter (a real refusal fails the plain rename the same way).
                 Err(Errno::INVAL | Errno::NOSYS | Errno::PERM) => self.rename_unless_found(to),
+                // A macOS file system without `RENAME_EXCL`.
+                #[cfg(target_os = "macos")]
+                Err(Errno::NOTSUP) => self.rename_unless_found(to),
                 result => result.map_err(refused),
             }
         }
@@ -391,10 +402,32 @@ mod fd {
 
     /// `name`'s own metadata: an `O_PATH` descriptor neither follows a link nor blocks on a
     /// FIFO.
+    #[cfg(target_os = "linux")]
     fn own_metadata(dir: impl AsFd, name: &str) -> io::Result<Metadata> {
         let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let fd = rustix::fs::openat(dir, name, flags, Mode::empty())?;
         File::from(fd).metadata()
+    }
+
+    /// `name`'s own metadata, read through the folder's current path (no `O_PATH` to open it
+    /// with) and kept only when it is the entry the descriptor sees, so a folder on the way
+    /// swapped for a link in between is refused instead of reporting something outside.
+    #[cfg(target_os = "macos")]
+    fn own_metadata(dir: impl AsFd, name: &str) -> io::Result<Metadata> {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt as _;
+        use std::os::unix::fs::MetadataExt as _;
+
+        let fd = dir.as_fd();
+        let folder = PathBuf::from(OsString::from_vec(rustix::fs::getpath(fd)?.into_bytes()));
+        let meta = std::fs::symlink_metadata(folder.join(name))?;
+        let own = rustix::fs::statat(fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        // `as u64` widens `dev_t` the way `MetadataExt::dev` does.
+        if meta.dev() == own.st_dev as u64 && meta.ino() == own.st_ino {
+            Ok(meta)
+        } else {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
     }
 
     /// A link met by `O_NOFOLLOW` (`ELOOP`) is a refusal, not a filesystem fault.
@@ -650,7 +683,7 @@ mod handle {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod path {
     use std::fs::{self, File, Metadata, OpenOptions};
     use std::io;
@@ -835,7 +868,7 @@ mod path {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use std::fs;
     use std::io::{self, Read as _, Write as _};
@@ -845,7 +878,7 @@ mod tests {
     use super::*;
 
     /// `share/dir/inside.txt` ("inside") next to `outside/inside.txt` ("outside"), resolved
-    /// with `openat2` and then again walking folder by folder.
+    /// with `openat2` and then again walking folder by folder (both walk on macOS).
     fn each_mode(test: impl Fn(&Path, &ConfinedRoot)) {
         for walk_only in [false, true] {
             let tmp = tempfile::tempdir().expect("tempdir");
@@ -892,6 +925,8 @@ mod tests {
             fs::rename(&dir, tmp.join("share").join("real")).expect("move aside");
             symlink(tmp.join("outside"), &dir).expect("symlink");
 
+            let meta = existing.metadata().expect("metadata").expect("still there");
+            assert_eq!(meta.len(), b"inside".len() as u64, "the decoy's metadata");
             let mut text = String::new();
             let mut file = existing.open_file(false, false).expect("open");
             file.read_to_string(&mut text).expect("read");
@@ -962,7 +997,8 @@ mod tests {
     }
 
     /// A FIFO planted in the share is refused at once instead of blocking the session until a
-    /// writer appears.
+    /// writer appears. (rustix has no `mknodat` on macOS to plant one.)
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_fifo_is_refused_without_blocking() {
         each_mode(|tmp, root| {

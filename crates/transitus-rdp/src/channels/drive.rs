@@ -11,9 +11,9 @@
 //!   device names (`CON`, `COM1`, ...) and names ending in a dot or space (which Win32 would
 //!   alias to another name) are refused before the filesystem is touched.
 //! - A filesystem root (`/`, `C:\`) cannot be shared: only a folder the user picked.
-//! - On Linux and Windows the folder is held open and every request resolves its path again
-//!   beneath it, one name at a time, without following any link (`confined`): on Linux
-//!   `openat2`/`O_NOFOLLOW` against symbolic links, on Windows `NtCreateFile` relative to the
+//! - On Linux, macOS and Windows the folder is held open and every request resolves its path
+//!   again beneath it, one name at a time, without following any link (`confined`): on Linux
+//!   and macOS `openat2`/`O_NOFOLLOW` against symbolic links, on Windows `NtCreateFile` relative to the
 //!   parent's handle with `FILE_OPEN_REPARSE_POINT` against symbolic links, junctions and mount
 //!   points (other reparse points, such as cloud files, are reopened through their filters and
 //!   must stay the same file). A link inside the share is refused (`STATUS_ACCESS_DENIED`)
@@ -22,7 +22,7 @@
 //!   on Windows, device names and trailing dots or spaces. Elsewhere the path is resolved
 //!   through the filesystem (`canonicalize`) and must still lie inside the folder, and a
 //!   dangling link is refused. Directory listings report links as themselves, never their
-//!   targets' metadata, and on Linux a FIFO or device is refused without blocking on it.
+//!   targets' metadata, and on Linux and macOS a FIFO or device is refused without blocking on it.
 //! - A read-only share ([`DriveShare::read_only`]) refuses every request that would change the
 //!   folder (opens for writing, creates, overwrites, writes, deletes, renames and attribute
 //!   changes) with `STATUS_MEDIA_WRITE_PROTECTED` and tells the server the volume is read-only.
@@ -1466,7 +1466,7 @@ mod tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test]
     fn the_share_probe_reads_the_volume_of_the_folder() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1481,7 +1481,7 @@ mod tests {
     }
 
     /// The names in `dir` with the contents of the files among them.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn snapshot(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
         let mut entries: Vec<_> = fs::read_dir(dir)
             .expect("read_dir")
@@ -1495,7 +1495,7 @@ mod tests {
         entries
     }
 
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn rename_over(name: &str) -> FileInformationClass {
         FileInformationClass::Rename(FileRenameInformation {
             replace_if_exists: Boolean::True,
@@ -1503,8 +1503,8 @@ mod tests {
         })
     }
 
-    #[cfg(target_os = "linux")]
-    mod linux {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    mod unix {
         use std::os::unix::fs::symlink;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::time::Duration;

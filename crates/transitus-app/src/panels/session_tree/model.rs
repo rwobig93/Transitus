@@ -667,7 +667,8 @@ impl TreeModel {
     // ---- filter and collapse state ----
 
     /// Sets the search text. Matching is a case-insensitive substring test against a session's
-    /// name, host (the device path for serial) and tags; a folder's own name never matches.
+    /// name, host (the device path for serial) and tags, and against a folder's name: a folder
+    /// that matches shows with everything below it.
     pub fn set_filter(&mut self, text: &str) {
         self.needle = text.trim().to_lowercase();
     }
@@ -822,8 +823,8 @@ impl TreeModel {
     /// The visible lines in display order.
     ///
     /// Without a filter this is the whole tree minus the contents of collapsed folders. With a
-    /// filter it is the matching sessions and the folders on the way to them, all expanded; a
-    /// folder shows only as the path to a match, never for its own name.
+    /// filter it is the matching sessions, the folders whose name matches with everything below
+    /// them, and the folders on the way to a match, all expanded.
     pub fn rows(&self) -> Vec<Row> {
         let filtering = self.is_filtering();
         let matching: HashSet<SessionId> = if filtering {
@@ -835,12 +836,25 @@ impl TreeModel {
         } else {
             HashSet::new()
         };
-        // Folders with a matching session somewhere below them. Walking up stops at the first
-        // folder already marked, so each folder is visited once however many matches it has.
+        let named: HashSet<FolderId> = if filtering {
+            self.folders
+                .iter()
+                .filter(|(_, entry)| entry.name_lc.contains(&self.needle))
+                .map(|(id, _)| *id)
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        // Folders with a match somewhere below them or by their own name. Walking up stops at the
+        // first folder already marked, so each folder is visited once however many matches it has.
         let mut on_path: HashSet<FolderId> = HashSet::new();
         if filtering {
-            for id in &matching {
-                let mut current = self.parent_of(NodeId::Session(*id));
+            let starts = matching
+                .iter()
+                .map(|id| self.parent_of(NodeId::Session(*id)))
+                .chain(named.iter().map(|id| Some(*id)));
+            for start in starts {
+                let mut current = start;
                 while let Some(folder) = current {
                     work::step();
                     if !on_path.insert(folder) {
@@ -851,14 +865,16 @@ impl TreeModel {
             }
         }
 
+        // Each entry says whether a folder above it matched by name, which shows it whatever it
+        // is called.
         let mut rows = Vec::new();
-        let mut stack: Vec<(NodeId, usize)> = Vec::new();
-        self.push_children(&mut stack, None, 0);
-        while let Some((node, depth)) = stack.pop() {
+        let mut stack: Vec<(NodeId, usize, bool)> = Vec::new();
+        stack.extend(self.children_reversed(None).map(|node| (node, 0, false)));
+        while let Some((node, depth, inherited)) = stack.pop() {
             work::step();
             match node {
                 NodeId::Session(id) => {
-                    if !filtering || matching.contains(&id) {
+                    if !filtering || inherited || matching.contains(&id) {
                         rows.push(Row {
                             node,
                             depth,
@@ -868,7 +884,9 @@ impl TreeModel {
                     }
                 }
                 NodeId::Folder(id) => {
-                    if !self.folders.contains_key(&id) || filtering && !on_path.contains(&id) {
+                    if !self.folders.contains_key(&id)
+                        || filtering && !inherited && !on_path.contains(&id)
+                    {
                         continue;
                     }
                     let has_children = self
@@ -883,7 +901,11 @@ impl TreeModel {
                         has_children,
                     });
                     if expanded {
-                        self.push_children(&mut stack, Some(id), depth + 1);
+                        let inherited = inherited || named.contains(&id);
+                        stack.extend(
+                            self.children_reversed(Some(id))
+                                .map(|child| (child, depth + 1, inherited)),
+                        );
                     }
                 }
             }
@@ -898,23 +920,20 @@ impl TreeModel {
         parent: Option<FolderId>,
         depth: usize,
     ) {
-        let Some(children) = self.children.get(&parent) else {
-            return;
-        };
-        stack.extend(
-            children
+        stack.extend(self.children_reversed(parent).map(|node| (node, depth)));
+    }
+
+    /// A folder's children in the order they are pushed on a stack so they pop in display order.
+    fn children_reversed(&self, parent: Option<FolderId>) -> impl Iterator<Item = NodeId> + '_ {
+        self.children.get(&parent).into_iter().flat_map(|children| {
+            let sessions = children
                 .sessions
                 .iter()
                 .rev()
-                .map(|id| (NodeId::Session(*id), depth)),
-        );
-        stack.extend(
-            children
-                .folders
-                .iter()
-                .rev()
-                .map(|id| (NodeId::Folder(*id), depth)),
-        );
+                .map(|id| NodeId::Session(*id));
+            let folders = children.folders.iter().rev().map(|id| NodeId::Folder(*id));
+            sessions.chain(folders)
+        })
     }
 
     // ---- drag and drop ----
@@ -2273,15 +2292,45 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_name_does_not_match_the_filter() {
+    fn a_folder_name_matches_the_filter_and_shows_everything_below_it() {
         let mut f = fixture();
+        let deep = folder("Deep", Some(f.edge.id));
+        let tail = session("tail", deep.id, "10.0.0.9", &[]);
+        f.model.apply([Change::Folder(deep), Change::Session(tail)]);
 
-        f.model.set_filter("CORE");
-        assert!(f.model.rows().is_empty(), "core only names a folder");
+        f.model.set_filter("LAB");
+        assert_eq!(
+            names(&f.model),
+            [
+                "Lab",
+                "  core",
+                "    sw-1",
+                "    SW-2",
+                "  Edge",
+                "    Deep",
+                "      tail"
+            ],
+            "a nested folder and session show with no match of their own, Cloud stays out"
+        );
+
+        f.model.set_filter("edge");
+        assert_eq!(
+            names(&f.model),
+            ["Lab", "  Edge", "    Deep", "      tail"],
+            "the ancestors show, the sibling folder core does not"
+        );
+
         f.model.set_filter("cloud");
-        assert!(f.model.rows().is_empty(), "web is not pulled in by Cloud");
+        assert_eq!(names(&f.model), ["Cloud", "  web"]);
 
         f.model.toggle_collapsed(f.core.id);
+        f.model.set_filter("core");
+        assert_eq!(
+            names(&f.model),
+            ["Lab", "  core", "    sw-1", "    SW-2"],
+            "a collapsed folder opens under the filter"
+        );
+
         f.model.set_filter("switch");
         assert_eq!(names(&f.model), ["Lab", "  core", "    sw-1", "    SW-2"]);
         f.model.set_filter("web");

@@ -34,6 +34,8 @@ mod monitors;
 mod opener;
 mod os_contrast;
 mod os_motion;
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+mod os_portal;
 mod os_session;
 mod panels;
 mod rdp_session;

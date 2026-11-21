@@ -23,7 +23,7 @@ use iced::time::Instant;
 use transitus_core::settings::ThemeChoice;
 
 #[cfg(all(unix, not(target_os = "macos")))]
-pub(crate) mod linux;
+mod linux;
 #[cfg(windows)]
 mod windows;
 
@@ -135,32 +135,6 @@ fn from_windows(high_contrast_on: bool, window_color: u32) -> SystemContrast {
     }
 }
 
-/// The value of a `gdbus call ... Settings.Read(One)` answer for a portal key of type `u`
-/// (`contrast`, and `reduced-motion` for `os_motion`): `(<uint32 1>,)` or the nested
-/// `(<<uint32 1>>,)`. `Some(true)` is "more contrast" or "reduced motion"; anything else the
-/// portal may send (0, or values newer than the spec) is "no preference".
-#[cfg(any(all(unix, not(target_os = "macos")), test))]
-pub(crate) fn parse_portal_flag(output: &str) -> Option<bool> {
-    let rest = output.split("uint32").nth(1)?;
-    let digits: String = rest
-        .trim_start()
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
-    Some(digits.parse::<u32>().ok()? == 1)
-}
-
-/// The answer of `gsettings get org.gnome.desktop.a11y.interface high-contrast`: `true` or
-/// `false` on a line of its own.
-#[cfg(any(all(unix, not(target_os = "macos")), test))]
-pub(crate) fn parse_gsettings_bool(output: &str) -> Option<bool> {
-    match output.trim() {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,25 +150,6 @@ mod tests {
         // one is light (the green channel carries most of the luminance).
         assert_eq!(from_windows(true, 0x00ff_0000), SystemContrast::HighDark);
         assert_eq!(from_windows(true, 0x0000_ffff), SystemContrast::HighLight);
-    }
-
-    #[test]
-    fn portal_answers_are_parsed_for_both_reply_shapes() {
-        assert_eq!(parse_portal_flag("(<uint32 1>,)\n"), Some(true));
-        assert_eq!(parse_portal_flag("(<<uint32 1>>,)\n"), Some(true));
-        assert_eq!(parse_portal_flag("(<uint32 0>,)\n"), Some(false));
-        assert_eq!(parse_portal_flag("(<uint32 7>,)\n"), Some(false));
-        assert_eq!(parse_portal_flag(""), None);
-        assert_eq!(parse_portal_flag("Error: no such key"), None);
-        assert_eq!(parse_portal_flag("(<uint32 >,)"), None);
-    }
-
-    #[test]
-    fn gsettings_answers_are_parsed() {
-        assert_eq!(parse_gsettings_bool("true\n"), Some(true));
-        assert_eq!(parse_gsettings_bool("false\n"), Some(false));
-        assert_eq!(parse_gsettings_bool("'true'"), None);
-        assert_eq!(parse_gsettings_bool(""), None);
     }
 
     #[test]

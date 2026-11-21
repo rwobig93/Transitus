@@ -75,7 +75,7 @@ fn from_linux(portal_reduced: Option<bool>, gnome_animations: Option<bool>) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::os_contrast::{parse_gsettings_bool, parse_portal_flag};
+    use crate::os_portal::{parse_gsettings_bool, parse_portal_flag};
 
     #[test]
     fn windows_animations_off_is_reduced_motion_and_a_failed_call_allows_motion() {

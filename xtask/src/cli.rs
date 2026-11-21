@@ -61,6 +61,19 @@ pub enum Command {
         #[arg(long)]
         secrets_only: bool,
     },
+    /// Check from API answers (files written by `scripts/ci/check-package-protection.sh`) that
+    /// the generic release package is protected against replacement and deletion.
+    PackageProtection {
+        /// Package name.
+        #[arg(long, default_value = "transitus")]
+        package: String,
+        /// `GET projects/:id/packages/protection/rules` answer.
+        #[arg(long)]
+        rules: PathBuf,
+        /// GraphQL answer with the group's `packageSettings`.
+        #[arg(long)]
+        settings: PathBuf,
+    },
     /// Build and run the cargo-fuzz targets in `fuzz/` for a bounded time
     /// (needs a nightly toolchain and `cargo-fuzz`; not part of `ci`).
     Fuzz {

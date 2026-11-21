@@ -21,6 +21,7 @@
 # in the manifest differ from release-notes.md. The update client shows only the signed
 # notes; the same text is still published as the GitLab release description for people
 # reading the release page (notes cut to 16 KiB in the manifest must be a prefix of it).
+# Before the first upload it fails when the package already holds a file of the same name.
 # Uploads use CI_JOB_TOKEN (JOB-TOKEN header, accepted by the Packages API); the release is
 # created by glab with CI
 # auto-login, which sends CI_JOB_TOKEN as JOB-TOKEN to the Releases API. `--no-update`
@@ -120,6 +121,18 @@ if [ "$dry_run" = 1 ]; then
     printf '%s\n' "$links"
     exit 0
 fi
+
+# A generic package accepts a second upload under an existing name unless the group refuses
+# duplicates, and the download link then serves a file nobody reviewed. Anything but a plain
+# "not found" (a file exists, or the registry cannot be asked) stops the release before the
+# first upload. --max-filesize 1 keeps curl from downloading an existing asset.
+for path in "${uploads[@]}"; do
+    name="$(basename "$path")"
+    status="$(curl --silent --output /dev/null --max-filesize 1 --write-out '%{http_code}' \
+        --header "JOB-TOKEN: ${CI_JOB_TOKEN}" "${registry}/${name}" || true)"
+    [ "$status" = 404 ] ||
+        release_fail "package ${package_name} ${version} already has a file named ${name} or cannot be checked (HTTP ${status:-none}); delete the package version before a re-run"
+done
 
 for path in "${uploads[@]}"; do
     name="$(basename "$path")"

@@ -15,6 +15,7 @@ mod fuzz;
 mod icons;
 mod lint;
 mod package;
+mod package_protection;
 mod pre_push;
 mod release_guard;
 mod release_manifest;
@@ -35,6 +36,7 @@ pub use icons::IconsCommand;
 pub(crate) use lint::StaticChecks;
 pub use lint::{DocsLinksCommand, LintCommand};
 pub use package::PackageCommand;
+pub use package_protection::PackageProtectionCommand;
 pub use pre_push::PrePushCommand;
 pub use release_guard::ReleaseGuardCommand;
 pub use release_manifest::ReleaseManifestCommand;
@@ -71,6 +73,15 @@ pub fn dispatch(command: &Command) -> Box<dyn XtaskCommand> {
         Command::PrePush { base } => Box::new(PrePushCommand { base: base.clone() }),
         Command::ReleaseGuard { secrets_only } => Box::new(ReleaseGuardCommand {
             secrets_only: *secrets_only,
+        }),
+        Command::PackageProtection {
+            package,
+            rules,
+            settings,
+        } => Box::new(PackageProtectionCommand {
+            package: package.clone(),
+            rules: rules.clone(),
+            settings: settings.clone(),
         }),
         Command::Fuzz {
             targets,

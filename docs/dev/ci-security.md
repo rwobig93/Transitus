@@ -16,6 +16,8 @@ GitLab-side settings cannot be read from a checkout. Each row names the command 
 | Merge request runners | `general` and `windows` run merge request and schedule jobs only; neither carries a release tag | `glab api projects/:id/runners`, then `glab api runners/<id>` per runner | `done` |
 | Release runners | A `windows-release` runner and a `linux-release` runner, each with that one tag only, `access_level` `ref_protected`, `run_untagged` `false` and `locked` `true`, on hosts that never run a `general` or `windows` job, see [Release runner isolation](#release-runner-isolation) | `glab api runners/<id>` per release runner shows those four fields | `decided`, to apply: until both are online, every protected tag and `main` pipeline waits for a runner |
 | Release cross-check (optional) | A third runner tagged `windows-release-verify` with the same settings on another host, and the project variable `RELEASE_CROSSCHECK` = `true` | A protected `vX.Y.Z` tag pipeline contains `package:windows:crosscheck` and it passes | `open`, needs a reproducible Windows build first |
+| Generic package protection | A protection rule for package `transitus` (generic) with push level Maintainer or above, see [Release package protection](#release-package-protection) | `bash scripts/ci/check-package-protection.sh` | `decided`, to apply |
+| Duplicate generic packages | Group setting **Allow duplicates** off for the top-level group, no exception regex matching `transitus` | `bash scripts/ci/check-package-protection.sh` | `decided`, to apply |
 | Separate caches for protected branches | **Settings > CI/CD > General pipelines > Use separate caches for protected branches** is on (the default). It keeps a cache written by an unprotected ref out of protected-ref jobs, as defence in depth next to the YAML rule in [Cache separation](#cache-separation) | `glab api projects/:id | jq .ci_separated_caches` | `open`, confirm and record the date |
 | `CI_LINUX_IMAGE` digest | A real digest, not the all-zero placeholder | `grep CI_LINUX_IMAGE: .gitlab-ci.yml` | `done` |
 | Environment scopes | `RELEASE_TOKEN` scoped to `release-tagging`, `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD` to `release-signing` | `glab api projects/:id/variables \| jq '.[] \| {key, environment_scope}'` | `decided`, not yet confirmed: once the canary below passes, record the date here (`confirmed YYYY-MM-DD`) |
@@ -112,6 +114,14 @@ The job runs only when the project variable `RELEASE_CROSSCHECK` is `true`, and 
 - A zip that is byte-for-byte identical across two hosts. The release build is version-stamped, but nothing makes it reproducible yet: without the linker's `/Brepro` option the MSVC linker writes a link time stamp into each executable, and panic locations of crates.io dependencies carry the absolute Cargo home path, so two hosts with different Cargo homes give different hashes until the build also remaps that path
 
 Before enabling it, build the zip twice on different hosts from the same tag and compare `SHA256SUMS.zip`; enable the variable only when they match
+
+### Release package protection
+
+The release links point at the Generic Package Registry (`packages/generic/transitus/<version>/<file>`, written by [`publish-release.sh`](../../scripts/release/publish-release.sh)). By default GitLab accepts a second upload under an existing file name and lets any Developer, a merge request pipeline `CI_JOB_TOKEN` included, push and delete package files. Whether the link then serves the newest file was not tested, so treat it as possible: a replaced MSI, AppImage and `SHA256SUMS` would reach manual and first-time installs, while the auto-updater is not affected because it pins the SHA-256 of the signed manifest. Deleting the package denies updates
+
+- **What the YAML enforces.** `publish-release.sh` fails before its first upload when the package already holds a file with the name of an asset
+- **What GitLab must enforce.** A protected package rule for `transitus` (type generic) with push **Maintainer** and delete **Maintainer** or higher, and **Allow duplicates** off on the top-level group. `scripts/ci/check-package-protection.sh` reads both with `glab` and fails when either is missing; its evaluation is [`package_protection.rs`](../../xtask/src/commands/package_protection.rs)
+- **Alternative.** Attach the assets from the artifacts of the protected-tag package jobs instead of copies in the registry, which needs no registry setting but keeps them only as long as the artifacts
 
 ### CI_DEBUG_TRACE
 

@@ -31,23 +31,19 @@
 //! ```
 
 use std::rc::Rc;
-use std::slice;
 
-use iced::advanced::layout::{self, Layout};
-use iced::advanced::renderer;
+use iced::advanced::layout::Layout;
 use iced::advanced::text;
-use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
-use iced::advanced::{Clipboard, Shell, overlay};
+use iced::advanced::widget::{Id, Tree};
+use iced::advanced::{Clipboard, Shell};
 use iced::widget::checkbox::{self, Checkbox, Status, Style};
 use iced::{
-    Element, Event, Length, Pixels, Rectangle, Renderer as IcedRenderer, Size, Theme, Vector,
-    keyboard, mouse, window,
+    Element, Event, Length, Pixels, Rectangle, Renderer as IcedRenderer, Theme, keyboard, mouse,
+    window,
 };
 
-use super::key_button::{
-    ActivationKey, KeyOutcome, KeyState, draw_disabled_outline, draw_focus_ring, is_pointer_press,
-    not_allowed,
-};
+use super::key_button::{ActivationKey, KeyOutcome, KeyState, is_pointer_press};
+use super::passthrough::{KeyBehavior, Passthrough};
 
 /// Whether `key` toggles a checkbox: Space only, and only as a plain press (Shift allowed).
 pub fn toggle_key(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option<ActivationKey> {
@@ -164,84 +160,39 @@ where
     Renderer: text::Renderer + 'a,
 {
     fn from(key_check: KeyCheck<'a, Message, Renderer>) -> Self {
-        Element::new(Focusable {
-            inner: key_check.checkbox.into(),
-            is_checked: key_check.is_checked,
-            on_toggle: key_check.on_toggle,
-            id: key_check.id,
-        })
+        Element::new(Passthrough::new(
+            key_check.checkbox.into(),
+            CheckBehavior {
+                is_checked: key_check.is_checked,
+                on_toggle: key_check.on_toggle,
+                id: key_check.id,
+            },
+        ))
     }
 }
 
-/// The widget behind [`KeyCheck`]: delegates layout, mouse handling and drawing to the inner
-/// iced checkbox and adds focus, Space toggling and the focus ring.
-struct Focusable<'a, Message, Renderer> {
-    inner: Element<'a, Message, Theme, Renderer>,
+/// What [`KeyCheck`] adds to the inner iced checkbox: focus, Space toggling and the focus ring.
+struct CheckBehavior<'a, Message> {
     is_checked: bool,
     on_toggle: Option<Rc<dyn Fn(bool) -> Message + 'a>>,
     id: Option<Id>,
 }
 
-impl<Message, Renderer> Widget<Message, Theme, Renderer> for Focusable<'_, Message, Renderer>
+impl<Message, Renderer> KeyBehavior<Message, Renderer> for CheckBehavior<'_, Message>
 where
     Renderer: iced::advanced::Renderer,
 {
-    fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<KeyState>()
+    fn enabled(&self) -> bool {
+        self.on_toggle.is_some()
     }
 
-    fn state(&self) -> tree::State {
-        tree::State::new(KeyState::default())
-    }
-
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.inner)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(slice::from_ref(&self.inner));
-    }
-
-    fn size(&self) -> Size<Length> {
-        self.inner.as_widget().size()
-    }
-
-    fn size_hint(&self) -> Size<Length> {
-        self.inner.as_widget().size_hint()
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        self.inner
-            .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits)
-    }
-
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        let state = tree.state.downcast_mut::<KeyState>();
-        if self.on_toggle.is_some() {
-            operation.focusable(self.id.as_ref(), layout.bounds(), state);
-        } else {
-            // A checkbox that became disabled while focused must not keep a stale focus.
-            state.set_focused(false);
-        }
-        self.inner
-            .as_widget_mut()
-            .operate(&mut tree.children[0], layout, renderer, operation);
+    fn id(&self) -> Option<&Id> {
+        self.id.as_ref()
     }
 
     fn update(
         &mut self,
+        inner: &mut Element<'_, Message, Theme, Renderer>,
         tree: &mut Tree,
         event: &Event,
         layout: Layout<'_>,
@@ -262,7 +213,7 @@ where
             }
         }
 
-        self.inner.as_widget_mut().update(
+        inner.as_widget_mut().update(
             &mut tree.children[0],
             event,
             layout,
@@ -309,69 +260,6 @@ where
             }
         }
     }
-
-    fn draw(
-        &self,
-        tree: &Tree,
-        renderer: &mut Renderer,
-        theme: &Theme,
-        style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        self.inner.as_widget().draw(
-            &tree.children[0],
-            renderer,
-            theme,
-            style,
-            layout,
-            cursor,
-            viewport,
-        );
-
-        if self.on_toggle.is_none() {
-            draw_disabled_outline(renderer, layout.bounds(), viewport, theme);
-        } else if tree.state.downcast_ref::<KeyState>().is_focused() {
-            draw_focus_ring(renderer, layout.bounds(), viewport, theme);
-        }
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-        renderer: &Renderer,
-    ) -> mouse::Interaction {
-        not_allowed(self.on_toggle.is_none(), layout.bounds(), cursor).unwrap_or_else(|| {
-            self.inner.as_widget().mouse_interaction(
-                &tree.children[0],
-                layout,
-                cursor,
-                viewport,
-                renderer,
-            )
-        })
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut Tree,
-        layout: Layout<'b>,
-        renderer: &Renderer,
-        viewport: &Rectangle,
-        translation: Vector,
-    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        self.inner.as_widget_mut().overlay(
-            &mut tree.children[0],
-            layout,
-            renderer,
-            viewport,
-            translation,
-        )
-    }
 }
 
 #[cfg(test)]
@@ -384,10 +272,10 @@ mod tests {
     use super::*;
     use crate::style::FocusRing;
     use crate::theme::ThemeCatalog;
-    use iced::Point;
     use iced::advanced::renderer::Quad;
     use iced::keyboard::key::Named;
     use iced::widget::{column, text_input};
+    use iced::{Point, Size};
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum Msg {

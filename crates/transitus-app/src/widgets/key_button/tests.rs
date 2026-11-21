@@ -3,8 +3,8 @@ use super::test_support::{
 };
 use super::*;
 use crate::theme::ThemeCatalog;
-use iced::Point;
 use iced::widget::{Space, column, text_input};
+use iced::{Point, Size};
 use iced_runtime::user_interface::UserInterface;
 
 use ActivationKey::{Enter, Space as SpaceKey};

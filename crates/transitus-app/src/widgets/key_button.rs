@@ -38,20 +38,19 @@
 //! default action via `iced::widget::operation::focus(id)`. Plain `focus_next`/`focus_previous`
 //! need no id.
 
-use std::slice;
-
-use iced::advanced::layout::{self, Layout};
+use iced::advanced::layout::Layout;
 use iced::advanced::mouse::click::{self, Click};
-use iced::advanced::renderer::{self, Quad};
-use iced::advanced::widget::{Id, Operation, Tree, Widget, operation, tree};
-use iced::advanced::{Clipboard, Shell, overlay};
+use iced::advanced::renderer::Quad;
+use iced::advanced::widget::{Id, Tree, operation};
+use iced::advanced::{Clipboard, Shell};
 use iced::keyboard::key::Named;
 use iced::widget::button::{Button, Status, Style};
 use iced::{
     Background, Border, Color, Element, Event, Length, Padding, Rectangle,
-    Renderer as IcedRenderer, Size, Theme, Vector, border, keyboard, mouse, touch, window,
+    Renderer as IcedRenderer, Theme, border, keyboard, mouse, touch, window,
 };
 
+use super::passthrough::{KeyBehavior, Passthrough};
 use crate::style::{FocusRing, RADIUS_SM};
 use crate::theme::Derived;
 
@@ -428,87 +427,43 @@ where
     Renderer: iced::advanced::Renderer + 'a,
 {
     fn from(key_button: KeyButton<'a, Message, Renderer>) -> Self {
-        Element::new(Focusable {
-            inner: key_button.button.into(),
-            on_press: key_button.on_press,
-            on_double_click: key_button.on_double_click,
-            id: key_button.id,
-            focus_on_click: key_button.focus_on_click,
-        })
+        Element::new(Passthrough::new(
+            key_button.button.into(),
+            ButtonBehavior {
+                on_press: key_button.on_press,
+                on_double_click: key_button.on_double_click,
+                id: key_button.id,
+                focus_on_click: key_button.focus_on_click,
+            },
+        ))
     }
 }
 
-/// The widget behind [`KeyButton`]: delegates layout, mouse handling and drawing to the inner
-/// iced button and adds focus, keyboard activation and the focus ring.
-struct Focusable<'a, Message, Renderer> {
-    inner: Element<'a, Message, Theme, Renderer>,
+/// What [`KeyButton`] adds to the inner iced button: focus, keyboard activation and the double
+/// click.
+struct ButtonBehavior<Message> {
     on_press: Option<Message>,
     on_double_click: Option<Message>,
     id: Option<Id>,
     focus_on_click: bool,
 }
 
-impl<Message, Renderer> Widget<Message, Theme, Renderer> for Focusable<'_, Message, Renderer>
+impl<Message, Renderer> KeyBehavior<Message, Renderer> for ButtonBehavior<Message>
 where
     Message: Clone,
     Renderer: iced::advanced::Renderer,
 {
-    fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<KeyState>()
+    fn enabled(&self) -> bool {
+        self.on_press.is_some()
     }
 
-    fn state(&self) -> tree::State {
-        tree::State::new(KeyState::default())
-    }
-
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.inner)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(slice::from_ref(&self.inner));
-    }
-
-    fn size(&self) -> Size<Length> {
-        self.inner.as_widget().size()
-    }
-
-    fn size_hint(&self) -> Size<Length> {
-        self.inner.as_widget().size_hint()
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        self.inner
-            .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits)
-    }
-
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        let state = tree.state.downcast_mut::<KeyState>();
-        if self.on_press.is_some() {
-            operation.focusable(self.id.as_ref(), layout.bounds(), state);
-        } else {
-            // A button that became disabled while focused must not keep a stale focus.
-            state.set_focused(false);
-        }
-        self.inner
-            .as_widget_mut()
-            .operate(&mut tree.children[0], layout, renderer, operation);
+    fn id(&self) -> Option<&Id> {
+        self.id.as_ref()
     }
 
     fn update(
         &mut self,
+        inner: &mut Element<'_, Message, Theme, Renderer>,
         tree: &mut Tree,
         event: &Event,
         layout: Layout<'_>,
@@ -548,7 +503,7 @@ where
                 pressed.kind() == click::Kind::Double
             };
 
-        self.inner.as_widget_mut().update(
+        inner.as_widget_mut().update(
             &mut tree.children[0],
             event,
             layout,
@@ -598,69 +553,6 @@ where
                 shell.capture_event();
             }
         }
-    }
-
-    fn draw(
-        &self,
-        tree: &Tree,
-        renderer: &mut Renderer,
-        theme: &Theme,
-        style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        self.inner.as_widget().draw(
-            &tree.children[0],
-            renderer,
-            theme,
-            style,
-            layout,
-            cursor,
-            viewport,
-        );
-
-        if self.on_press.is_none() {
-            draw_disabled_outline(renderer, layout.bounds(), viewport, theme);
-        } else if tree.state.downcast_ref::<KeyState>().is_focused() {
-            draw_focus_ring(renderer, layout.bounds(), viewport, theme);
-        }
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-        renderer: &Renderer,
-    ) -> mouse::Interaction {
-        not_allowed(self.on_press.is_none(), layout.bounds(), cursor).unwrap_or_else(|| {
-            self.inner.as_widget().mouse_interaction(
-                &tree.children[0],
-                layout,
-                cursor,
-                viewport,
-                renderer,
-            )
-        })
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut Tree,
-        layout: Layout<'b>,
-        renderer: &Renderer,
-        viewport: &Rectangle,
-        translation: Vector,
-    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        self.inner.as_widget_mut().overlay(
-            &mut tree.children[0],
-            layout,
-            renderer,
-            viewport,
-            translation,
-        )
     }
 }
 

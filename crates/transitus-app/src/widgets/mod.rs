@@ -27,6 +27,7 @@ pub mod list_editor;
 pub mod menu_key;
 pub mod named_button;
 pub mod pane_keys;
+pub mod passthrough;
 #[cfg(test)]
 mod plain_buttons;
 pub mod progress_ring;

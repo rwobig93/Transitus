@@ -55,26 +55,22 @@
 
 use std::borrow::Borrow;
 use std::rc::Rc;
-use std::slice;
 
-use iced::advanced::layout::{self, Layout};
-use iced::advanced::renderer;
+use iced::advanced::layout::Layout;
 use iced::advanced::text;
-use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
-use iced::advanced::{Clipboard, Shell, overlay};
+use iced::advanced::widget::{Id, Tree};
+use iced::advanced::{Clipboard, Shell};
 use iced::keyboard::key::Named;
 use iced::widget::pick_list::{PickList, Status, Style};
 use iced::{
-    Element, Event, Length, Padding, Pixels, Rectangle, Renderer as IcedRenderer, Size, Theme,
-    Vector, keyboard, mouse, window,
+    Element, Event, Length, Padding, Pixels, Rectangle, Renderer as IcedRenderer, Theme, Vector,
+    keyboard, mouse, window,
 };
 
 use crate::style;
 
-use super::key_button::{
-    ActivationKey, KeyOutcome, KeyState, draw_disabled_outline, draw_focus_ring, is_plain,
-    is_pointer_press, not_allowed,
-};
+use super::key_button::{ActivationKey, KeyOutcome, KeyState, is_plain, is_pointer_press};
+use super::passthrough::{KeyBehavior, Passthrough};
 
 /// A selection step requested from the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -325,39 +321,38 @@ where
     Renderer: text::Renderer + 'a,
 {
     fn from(select: KeySelect<'a, T, L, V, Message, Renderer>) -> Self {
-        Element::new(Focusable {
-            inner: select.pick_list.into(),
-            on_select: select.on_select,
-            targets: select.targets,
-            enabled: select.enabled,
-            id: select.id,
-        })
+        Element::new(Passthrough::new(
+            select.pick_list.into(),
+            SelectBehavior {
+                on_select: select.on_select,
+                targets: select.targets,
+                enabled: select.enabled,
+                id: select.id,
+            },
+        ))
     }
 }
 
-/// The widget behind [`KeySelect`]: delegates layout, mouse handling, drawing and the drop-down
-/// overlay to the inner iced pick list and adds focus, key handling and the focus ring.
-struct Focusable<'a, T, Message, Renderer> {
-    inner: Element<'a, Message, Theme, Renderer>,
+/// What [`KeySelect`] adds to the inner iced pick list: focus, key handling and the drop-down
+/// toggling.
+struct SelectBehavior<'a, T, Message> {
     on_select: Rc<dyn Fn(T) -> Message + 'a>,
     targets: Targets<T>,
     enabled: bool,
     id: Option<Id>,
 }
 
-impl<T, Message, Renderer> Focusable<'_, T, Message, Renderer>
-where
-    Renderer: iced::advanced::Renderer,
-{
+impl<T, Message> SelectBehavior<'_, T, Message> {
     /// Whether the drop-down is open: the inner pick list builds its overlay exactly then.
-    fn is_open(
-        &mut self,
+    fn is_open<Renderer: iced::advanced::Renderer>(
+        &self,
+        inner: &mut Element<'_, Message, Theme, Renderer>,
         tree: &mut Tree,
         layout: Layout<'_>,
         renderer: &Renderer,
         viewport: &Rectangle,
     ) -> bool {
-        self.inner
+        inner
             .as_widget_mut()
             .overlay(
                 &mut tree.children[0],
@@ -372,8 +367,10 @@ where
     /// Replays a left click on the list: opens it when closed and closes it when open (the
     /// click's position only matters for opening, and is on the list). Runs on a private shell so
     /// the inner list's capture of the click does not mark the real key event as captured.
-    fn click(
-        &mut self,
+    #[allow(clippy::too_many_arguments)]
+    fn click<Renderer: iced::advanced::Renderer>(
+        &self,
+        inner: &mut Element<'_, Message, Theme, Renderer>,
         tree: &mut Tree,
         layout: Layout<'_>,
         renderer: &Renderer,
@@ -384,7 +381,7 @@ where
         let click = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
         let at = mouse::Cursor::Available(layout.bounds().center());
         let mut messages = Vec::new();
-        self.inner.as_widget_mut().update(
+        inner.as_widget_mut().update(
             &mut tree.children[0],
             &click,
             layout,
@@ -401,67 +398,22 @@ where
     }
 }
 
-impl<T, Message, Renderer> Widget<Message, Theme, Renderer> for Focusable<'_, T, Message, Renderer>
+impl<T, Message, Renderer> KeyBehavior<Message, Renderer> for SelectBehavior<'_, T, Message>
 where
     T: Clone,
     Renderer: iced::advanced::Renderer,
 {
-    fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<KeyState>()
+    fn enabled(&self) -> bool {
+        self.enabled
     }
 
-    fn state(&self) -> tree::State {
-        tree::State::new(KeyState::default())
-    }
-
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.inner)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(slice::from_ref(&self.inner));
-    }
-
-    fn size(&self) -> Size<Length> {
-        self.inner.as_widget().size()
-    }
-
-    fn size_hint(&self) -> Size<Length> {
-        self.inner.as_widget().size_hint()
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        self.inner
-            .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits)
-    }
-
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        let state = tree.state.downcast_mut::<KeyState>();
-        if self.enabled {
-            operation.focusable(self.id.as_ref(), layout.bounds(), state);
-        } else {
-            // A list that lost all its options while focused must not keep a stale focus.
-            state.set_focused(false);
-        }
-        self.inner
-            .as_widget_mut()
-            .operate(&mut tree.children[0], layout, renderer, operation);
+    fn id(&self) -> Option<&Id> {
+        self.id.as_ref()
     }
 
     fn update(
         &mut self,
+        inner: &mut Element<'_, Message, Theme, Renderer>,
         tree: &mut Tree,
         event: &Event,
         layout: Layout<'_>,
@@ -482,7 +434,7 @@ where
             }
         }
 
-        self.inner.as_widget_mut().update(
+        inner.as_widget_mut().update(
             &mut tree.children[0],
             event,
             layout,
@@ -506,7 +458,8 @@ where
                 ..
             }) => {
                 let focused = tree.state.downcast_ref::<KeyState>().is_focused();
-                let open = enabled && focused && self.is_open(tree, layout, renderer, viewport);
+                let open =
+                    enabled && focused && self.is_open(inner, tree, layout, renderer, viewport);
                 let state = tree.state.downcast_mut::<KeyState>();
                 press(state, key, *modifiers, *repeat, open, enabled)
             }
@@ -516,7 +469,7 @@ where
             Event::Window(window::Event::Unfocused) => {
                 tree.state.downcast_mut::<KeyState>().disarm();
                 // A drop-down does not stay open behind the window the user went to.
-                if self.is_open(tree, layout, renderer, viewport) {
+                if self.is_open(inner, tree, layout, renderer, viewport) {
                     SelectAction::Dismiss
                 } else {
                     SelectAction::Ignored
@@ -535,76 +488,13 @@ where
                 shell.capture_event();
             }
             SelectAction::Toggle | SelectAction::Close => {
-                self.click(tree, layout, renderer, clipboard, shell, viewport);
+                self.click(inner, tree, layout, renderer, clipboard, shell, viewport);
                 shell.capture_event();
             }
             SelectAction::Dismiss => {
-                self.click(tree, layout, renderer, clipboard, shell, viewport);
+                self.click(inner, tree, layout, renderer, clipboard, shell, viewport);
             }
         }
-    }
-
-    fn draw(
-        &self,
-        tree: &Tree,
-        renderer: &mut Renderer,
-        theme: &Theme,
-        style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        self.inner.as_widget().draw(
-            &tree.children[0],
-            renderer,
-            theme,
-            style,
-            layout,
-            cursor,
-            viewport,
-        );
-
-        if !self.enabled {
-            draw_disabled_outline(renderer, layout.bounds(), viewport, theme);
-        } else if tree.state.downcast_ref::<KeyState>().is_focused() {
-            draw_focus_ring(renderer, layout.bounds(), viewport, theme);
-        }
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-        renderer: &Renderer,
-    ) -> mouse::Interaction {
-        not_allowed(!self.enabled, layout.bounds(), cursor).unwrap_or_else(|| {
-            self.inner.as_widget().mouse_interaction(
-                &tree.children[0],
-                layout,
-                cursor,
-                viewport,
-                renderer,
-            )
-        })
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut Tree,
-        layout: Layout<'b>,
-        renderer: &Renderer,
-        viewport: &Rectangle,
-        translation: Vector,
-    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        self.inner.as_widget_mut().overlay(
-            &mut tree.children[0],
-            layout,
-            renderer,
-            viewport,
-            translation,
-        )
     }
 }
 
@@ -618,12 +508,13 @@ mod tests {
     use super::*;
     use crate::theme::ThemeCatalog;
     use SelectMove::{First, Last, Next, Previous};
-    use iced::Point;
     use iced::advanced::clipboard;
     use iced::advanced::renderer::Quad;
     use iced::event::Status;
     use iced::widget::{column, text_input};
+    use iced::{Point, Size};
     use iced_runtime::user_interface::UserInterface;
+    use std::slice;
 
     const ITEMS: [&str; 4] = ["a", "b", "c", "d"];
 

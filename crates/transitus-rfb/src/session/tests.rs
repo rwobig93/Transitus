@@ -1,9 +1,17 @@
+use super::established::latin1;
 use super::*;
+use crate::error::FailureKind;
 use crate::multimonitor::{EXTENDED_DESKTOP_SIZE_ENCODING, LayoutReason, Screen};
-use crate::security::{Credentials, SecurityType, VNC_AUTH_ID, vnc_auth_response};
+use crate::pseudo::extended_clipboard::{
+    ClipboardFormats, ClipboardItem, ExtendedClipboardMessage,
+};
+use crate::security::{
+    BoxFuture, Credentials, SecurityNegotiator, SecurityType, VNC_AUTH_ID, vnc_auth_response,
+};
+use std::io;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
-use tokio::io::{AsyncReadExt, DuplexStream};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
 /// The pseudo-encodings, Extended Clipboard and the default compression-level hint every
 /// list ends with.

@@ -140,6 +140,8 @@ pub struct ScriptCaps {
     bound: bool,
     /// The declared parameters, in declaration order.
     parameters: Vec<ParamSummary>,
+    /// The script's own description from its parameter block.
+    description: Option<String>,
     ask: AskMode,
     result_window: ResultWindow,
     declared_ask: AskMode,
@@ -207,6 +209,7 @@ impl ScriptCaps {
                         .zip(effective.fields().iter())
                         .map(|(declared, effective)| ParamSummary::of(declared, effective))
                         .collect(),
+                    description: declared.description().map(str::to_owned),
                     ask: effective.ask(),
                     result_window: effective.result_window(),
                     declared_ask: declared.ask(),
@@ -302,6 +305,11 @@ impl ScriptCaps {
     pub fn with_triggers(mut self, triggers: ScriptTriggers) -> Self {
         self.entry.triggers = triggers;
         self
+    }
+
+    /// The description the script declares in its parameter block.
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
     }
 
     /// Whether the script declares parameters, so its row offers the form.
@@ -445,6 +453,21 @@ mod tests {
         assert_eq!(scopes(details), [], "{details:?}");
         assert_eq!(details.extras, [], "{details:?}");
         details.error.as_deref().expect("a manifest error")
+    }
+
+    #[test]
+    fn the_description_of_the_parameter_block_is_exposed_and_absent_without_one() {
+        let described = "-- transitus:parameters\n\
+            -- description = \"Rotates the logs\"\n\
+            print('x')\n";
+        let plain = "-- transitus:parameters\n-- ask = \"never\"\nprint('x')\n";
+
+        let with = ScriptCaps::from_source(EngineId::Lua, described, Path::new("."));
+        let without = ScriptCaps::from_source(EngineId::Lua, plain, Path::new("."));
+
+        assert_eq!(with.description(), Some("Rotates the logs"));
+        assert_eq!(without.description(), None);
+        assert_eq!(ScriptCaps::pending().description(), None);
     }
 
     #[test]

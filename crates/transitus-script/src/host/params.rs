@@ -12,7 +12,7 @@ use transitus_core::model::{
 
 use super::capabilities::{PARAMETERS_MARKER, marked_block};
 use super::resolved::{VaultReader, VaultRequest};
-use crate::api::{ApiError, FormChoice, FormField, FormFieldType, FormValue};
+use crate::api::{ApiError, FormChoice, FormField, FormFieldType, FormValue, MAX_LABEL, PlainText};
 
 /// When a run asks the user for parameter values.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -230,6 +230,8 @@ impl RawParameter {
 #[serde(deny_unknown_fields)]
 struct RawBlock {
     #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
     ask: AskMode,
     #[serde(default)]
     parameter: Vec<RawParameter>,
@@ -282,6 +284,7 @@ pub struct Resolved {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Parameters {
     ask: AskMode,
+    description: Option<String>,
     fields: Vec<FormField>,
     result_window: ResultWindow,
     /// The script secret the user bound to each secret parameter that has one, by parameter.
@@ -310,13 +313,38 @@ impl Parameters {
         if !fields.is_empty() {
             FormField::validate_form(&fields).map_err(|err| invalid(err.message))?;
         }
+        let description = raw
+            .description
+            .map(|text| Self::checked_description(&text))
+            .transpose()
+            .map_err(|err| invalid(err.message))?;
         Ok(Self {
             ask: raw.ask,
+            description,
             fields,
             result_window: raw.result_window,
             bound: BTreeMap::new(),
             vault: BTreeMap::new(),
         })
+    }
+
+    /// The script's own one-line description, when its block declares one.
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    fn checked_description(text: &str) -> Result<String, ApiError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(ApiError::invalid("the script description is empty"));
+        }
+        if text.contains(['\n', '\r']) {
+            return Err(ApiError::invalid(
+                "the script description must be a single line",
+            ));
+        }
+        PlainText::check_len("the script description", text, MAX_LABEL)?;
+        Ok(text.to_owned())
     }
 
     pub fn ask(&self) -> AskMode {
@@ -754,6 +782,33 @@ type = "multichoice"
 choices = ["a", "b", "c"]
 default = ["a", "c"]
 "#;
+
+    #[test]
+    fn a_block_description_is_trimmed_and_a_block_without_one_has_none() {
+        assert_eq!(
+            params("description = \"  Rotates the logs \"\n").description(),
+            Some("Rotates the logs")
+        );
+        assert_eq!(params("ask = \"never\"\n").description(), None);
+    }
+
+    #[test]
+    fn a_block_description_that_is_empty_multiline_or_too_long_is_rejected() {
+        assert!(rejected("description = \"  \"\n").contains("empty"));
+        assert!(rejected("description = \"one\\ntwo\"\n").contains("single line"));
+        let long = "d".repeat(MAX_LABEL + 1);
+        assert!(rejected(&format!("description = \"{long}\"\n")).contains("longer than"));
+        assert!(
+            params(&format!("description = \"{}\"\n", "d".repeat(MAX_LABEL)))
+                .description()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn an_unknown_block_key_is_still_rejected() {
+        assert!(parse("descripton = \"typo\"\n").is_err());
+    }
 
     #[test]
     fn every_type_parses_from_each_comment_style() {

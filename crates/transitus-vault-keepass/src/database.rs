@@ -3,6 +3,7 @@
 use std::ops::Deref;
 use std::thread;
 
+use crate::header::KdfLimits;
 use keepass::db::{DatabaseOpenError, Value};
 use keepass::{Database, DatabaseKey};
 use transitus_vault::SourceError;
@@ -15,6 +16,7 @@ const PARSE_STACK_BYTES: usize = 8 * 1024 * 1024;
 const UNSUPPORTED: &str = "the file is not a KeePass database this version can open";
 const DAMAGED: &str = "the KeePass database is damaged or could not be decrypted";
 const FAILED: &str = "the KeePass database could not be opened";
+const TOO_COSTLY: &str = "the KeePass database asks for more key derivation work than is allowed";
 
 /// A parsed database. Protected values (passwords by default) are `SecretBox`es that zeroize
 /// themselves; on drop this also wipes the unprotected field values of current entries and
@@ -27,6 +29,9 @@ impl OpenDatabase {
     /// [`SourceError::BadUnlock`]; anything else is [`SourceError::Unavailable`] with a fixed
     /// text.
     pub(crate) fn parse(data: Zeroizing<Vec<u8>>, key: DatabaseKey) -> Result<Self, SourceError> {
+        if !KdfLimits::allows(&data) {
+            return Err(SourceError::Unavailable(TOO_COSTLY.to_owned()));
+        }
         let worker = thread::Builder::new()
             .name("keepass-parse".to_owned())
             .stack_size(PARSE_STACK_BYTES)
@@ -86,5 +91,21 @@ fn category(error: &DatabaseOpenError) -> &'static str {
         DatabaseOpenError::Cryptography(_) => "cryptography",
         DatabaseOpenError::Format(_) => "format",
         _ => "other",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_header_demanding_too_much_key_derivation_is_refused_before_parsing() {
+        let mut data = vec![0x03, 0xD9, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5, 1, 0, 3, 0];
+        data.extend([6, 8, 0]);
+        data.extend((1u64 << 40).to_le_bytes());
+        data.extend([0, 0, 0]);
+        let key = DatabaseKey::new().with_password("x");
+        let result = OpenDatabase::parse(Zeroizing::new(data), key);
+        assert!(matches!(result, Err(SourceError::Unavailable(text)) if text == TOO_COSTLY));
     }
 }

@@ -13,6 +13,7 @@
 
 mod database;
 mod file;
+mod header;
 
 use std::collections::HashMap;
 use std::fmt;

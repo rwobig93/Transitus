@@ -16,10 +16,6 @@ use transitus_update::{
 };
 
 /// What the app does with the update service. See the module docs.
-#[allow(
-    dead_code,
-    reason = "the commands and queries are called by the UI items 15-7 and 15-8"
-)]
 pub trait UpdateControl: Send + Sync {
     fn status(&self) -> UpdateStatus;
     fn install_kind(&self) -> InstallKind;

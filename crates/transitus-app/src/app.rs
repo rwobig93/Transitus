@@ -2671,10 +2671,7 @@ impl App {
     /// Opens the SFTP panel of a connected session. `session::sftp` does the same through
     /// [`SftpHost`] when the user asks for it on a connected SSH tab; see the `sftp_panel`
     /// module docs for the steps. Fails if that session already has a panel.
-    #[allow(
-        dead_code,
-        reason = "session::sftp drives SftpHost directly; kept for the panel tests"
-    )]
+    #[cfg(test)]
     pub fn open_sftp_for_session(
         &mut self,
         spec: sftp_panel::OpenSpec,
@@ -2684,10 +2681,7 @@ impl App {
 
     /// Closes a session's SFTP panel: cancels its unfinished transfers and unregisters it.
     /// `None` when it has no panel.
-    #[allow(
-        dead_code,
-        reason = "session::sftp drives SftpHost directly; kept for the panel tests"
-    )]
+    #[cfg(test)]
     pub fn close_sftp_for_session(&mut self, key: &sftp_panel::SftpKey) -> Option<Task<Message>> {
         self.sftp.close_for_session(&mut self.panels, key)
     }

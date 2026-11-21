@@ -80,11 +80,6 @@
 //! Focus after a close, per-window scale factors and what iced does not offer are described in
 //! `windows`.
 
-#![allow(
-    dead_code,
-    reason = "host API for the session layer, RDP multi-monitor and VNC multi-monitor"
-)]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -298,6 +293,7 @@ pub struct WindowModes {
 
 impl WindowModes {
     /// Starts in `mode`, returning the task that opens the main window.
+    #[cfg(test)]
     pub fn new(mode: WindowMode, escape_policy: SharedEscapePolicy) -> (Self, Task<Message>) {
         Self::with_title_bar(
             mode,
@@ -1542,6 +1538,7 @@ impl WindowModes {
     }
 
     /// Whether main or workspace window `window` is full screen.
+    #[cfg(test)]
     pub fn is_fullscreen(&self, window: window::Id) -> bool {
         self.fullscreen.contains(&window)
     }

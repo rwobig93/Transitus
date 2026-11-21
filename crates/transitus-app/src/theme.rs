@@ -501,7 +501,6 @@ impl SectionTitle {
 
 /// The state a tab's status mark shows; [`Derived::tab_status`] gives the color of each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code, reason = "the tab strip draws these marks")]
 pub enum TabStatus {
     Closed,
     Active,
@@ -871,26 +870,22 @@ impl Derived {
     }
 
     /// The flat fill of a panel body.
-    #[allow(dead_code, reason = "the widget styles in `style` read it")]
     pub fn panel_fill(theme: &iced::Theme) -> Color {
         Self::lifted(theme, Self::PANEL_MIX)
     }
 
     /// The fill of a control or card that sits on a panel.
-    #[allow(dead_code, reason = "the widget styles in `style` read it")]
     pub fn raised_fill(theme: &iced::Theme) -> Color {
         Self::lifted(theme, Self::RAISED_MIX)
     }
 
     /// The fill of a control the pointer is over.
-    #[allow(dead_code, reason = "the widget styles in `style` read it")]
     pub fn hover_fill(theme: &iced::Theme) -> Color {
         Self::lifted(theme, Self::HOVER_MIX)
     }
 
     /// The 1 px divider and control outline: the page moved toward the body text until it is
     /// [`floor::BORDER`] from the page ([`floor::SELECTION`] in a high-contrast theme).
-    #[allow(dead_code, reason = "the widget styles in `style` read it")]
     pub fn border(theme: &iced::Theme) -> Color {
         let palette = theme.palette();
         let min = Level::of(theme).border + Self::MARGIN;
@@ -902,14 +897,12 @@ impl Derived {
     }
 
     /// The fill of a disabled control: the panel fill moved halfway to the page.
-    #[allow(dead_code, reason = "the widget styles in `style` read it")]
     pub fn disabled_surface(theme: &iced::Theme) -> Color {
         Self::blend(Self::panel_fill(theme), theme.palette().background, 0.5)
     }
 
     /// The text of a disabled control: the body text moved toward the page until it is just
     /// above [`floor::DISABLED`] on [`Self::disabled_surface`].
-    #[allow(dead_code, reason = "the widget styles in `style` read it")]
     pub fn disabled_text(theme: &iced::Theme) -> Color {
         let palette = theme.palette();
         let surface = Self::disabled_surface(theme);
@@ -922,7 +915,6 @@ impl Derived {
     /// The color of a tab's status mark: the palette color of `status` (secondary text for
     /// `Neutral`) moved toward the body text, or failing that toward the page, until it is
     /// [`floor::SELECTION`] from both the inactive and the active tab fill.
-    #[allow(dead_code, reason = "the tab strip draws the status marks")]
     pub fn tab_status(theme: &iced::Theme, status: TabStatus) -> Color {
         let palette = theme.palette();
         let base = match status {

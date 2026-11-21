@@ -10,14 +10,13 @@
 //! 2. creates the session's queue and points it at SFTP:
 //!    `let queue = TransferQueue::current(); sftp.register_transfers(&queue);` (the SCP client,
 //!    SCP support, registers itself on the same queue for [`TransferProtocol::Scp`]);
-//! 3. calls `App::open_sftp_for_session(OpenSpec { key, session_name, remote: sftp, queue,
+//! 3. calls [`SftpHost::open_for_session`] with `OpenSpec { key, session_name, remote: sftp, queue,
 //!    local_start: None })`, which registers a `PanelHost` with the id
 //!    [`SftpKey::panel_id`] in the bottom slot, opens it as the bottom drawer and starts loading
 //!    both panes;
-//! 4. when the session closes calls `App::close_sftp_for_session(&key)`, which cancels the
+//! 4. when the session closes calls [`SftpHost::close_for_session`] with the key, which cancels the
 //!    session's unfinished transfers and unregisters the panel.
 //!
-//! Both are thin wrappers over [`SftpHost::open_for_session`] and [`SftpHost::close_for_session`].
 //! The panel reuses the session's authenticated connection; it never asks for credentials. A
 //! server without SFTP opens through [`SftpHost::open_typed_for_session`] (typed remote paths
 //! over SCP).

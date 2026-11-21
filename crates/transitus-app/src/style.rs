@@ -34,10 +34,8 @@ pub const APP_NAME_DOT: f32 = 6.0;
 pub const TEXT_TITLE: f32 = 18.0;
 /// Size of a section heading, drawn bold.
 pub const TEXT_HEADING: f32 = 14.0;
-/// Sizes of an icon button's glyph.
+/// The default size of an icon button's glyph.
 pub const ICON_SM: f32 = 14.0;
-#[allow(dead_code, reason = "icon buttons ask for it with `.size`")]
-pub const ICON_MD: f32 = 16.0;
 /// Padding of a small button in a panel, drawer or header.
 pub const COMPACT_PADDING: [f32; 2] = [2.0, 6.0];
 /// Padding inside a pill.

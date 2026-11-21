@@ -69,7 +69,7 @@ impl ButtonKind {
             .style(self.style())
     }
 
-    /// An icon button named `name`; chain `.size(style::ICON_MD)` for the larger glyph.
+    /// An icon button named `name`; chain `.size(..)` for another glyph size.
     pub fn icon<'a, M: Clone + 'a>(
         self,
         icon: Icon,
@@ -271,7 +271,7 @@ mod tests {
         let small = ButtonKind::Ghost.icon(Icon::Close, "Close", Some(()));
         let large = ButtonKind::Ghost
             .icon(Icon::Close, "Close", Some(()))
-            .size(style::ICON_MD);
+            .size(style::ICON_SM + 2.0);
 
         assert!(bounds_of(small.into()).height < bounds_of(large.into()).height);
     }

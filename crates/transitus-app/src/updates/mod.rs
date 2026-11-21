@@ -295,16 +295,12 @@ impl Updates {
 
     /// The service, for commands (`install`, `check_now`, `cancel`, ...) and queries (install
     /// type, last check). `None` before [`Updates::start`].
-    #[allow(
-        dead_code,
-        reason = "the UI items 15-7 and 15-8 send commands through it"
-    )]
     pub fn control(&self) -> Option<&dyn UpdateControl> {
         self.control.as_deref()
     }
 
     /// The latest status the service reported.
-    #[allow(dead_code, reason = "the UI renders it")]
+    #[cfg(test)]
     pub fn status(&self) -> &UpdateStatus {
         &self.status
     }
@@ -315,7 +311,6 @@ impl Updates {
     }
 
     /// How the MSI install started by the previous run ended; handed out once.
-    #[allow(dead_code, reason = "the update window shows it as a one-time notice")]
     pub fn take_msi_result(&mut self) -> Option<MsiInstallResult> {
         self.msi_result.take()
     }

@@ -49,11 +49,6 @@
 //! already reported focus somewhere else, or the app was not focused at all, nothing is
 //! requested: the registry never steals focus from another application.
 
-#![allow(
-    dead_code,
-    reason = "window primitives for RDP multi-monitor and VNC monitor windows"
-)]
-
 use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::sync::OnceLock;
@@ -290,6 +285,7 @@ pub struct ClosedWindow {
 
 /// The Linux window class (X11 class and Wayland app id); the launcher entry's `StartupWMClass`
 /// must equal it so a window groups under that entry.
+#[cfg(any(target_os = "linux", test))]
 const APPLICATION_ID: &str = "transitus";
 
 /// How to open a window.
@@ -368,6 +364,7 @@ impl WindowRequest {
         self
     }
 
+    #[cfg(test)]
     pub fn settings(&self) -> &window::Settings {
         &self.settings
     }
@@ -488,6 +485,7 @@ impl WindowRegistry {
         }
     }
 
+    #[cfg(test)]
     pub fn title_bar(&self) -> TitleBarStyle {
         self.title_bar
     }
@@ -595,14 +593,17 @@ impl WindowRegistry {
         }
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.windows.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.windows.is_empty()
     }
 
+    #[cfg(test)]
     pub fn contains(&self, id: window::Id) -> bool {
         self.windows.contains_key(&id)
     }
@@ -628,6 +629,7 @@ impl WindowRegistry {
             .map(|(id, _)| *id)
     }
 
+    #[cfg(any(test, feature = "screenshots"))]
     pub fn scale_factor(&self, id: window::Id) -> Option<f32> {
         self.info(id)?.scale_factor
     }

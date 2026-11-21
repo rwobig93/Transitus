@@ -217,6 +217,8 @@ pub enum Event {
         rows: usize,
         cols: usize,
     },
+    /// The user zoomed a terminal to `size`; `None` is back at the configured size.
+    TerminalZoomed { tab: TabId, size: Option<f32> },
     /// A tab was closed and dropped; tear down whatever session it was bound to.
     TabClosed { tab: TabId, session: Option<String> },
     /// A tab was released outside the window, last seen at `at` (window coordinates; `None`
@@ -1565,12 +1567,19 @@ impl Workspace {
             .content_mut()
             .terminal_mut()
             .and_then(|terminal| terminal.update(message));
-        if let Some(terminal::Event::Resized { rows, cols }) = event {
-            self.events.push(Event::TerminalResized {
-                tab: tab_id,
-                rows,
-                cols,
-            });
+        match event {
+            Some(terminal::Event::Resized { rows, cols }) => {
+                self.events.push(Event::TerminalResized {
+                    tab: tab_id,
+                    rows,
+                    cols,
+                });
+            }
+            Some(terminal::Event::Zoomed(size)) => {
+                self.events
+                    .push(Event::TerminalZoomed { tab: tab_id, size });
+            }
+            None => {}
         }
     }
 

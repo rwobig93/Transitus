@@ -68,7 +68,7 @@ pub mod transports;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use iced::{Element, Task, window};
 use tokio::sync::{mpsc, watch};
@@ -131,6 +131,9 @@ use crate::workspace::{
     self, ConnState, Content, LiveGuard, LiveTracker, SessionOverlay, TabId, TitleRule,
 };
 
+/// How long a terminal zoom stays still before it is written into its saved session.
+const ZOOM_SAVE_DELAY: Duration = Duration::from_secs(1);
+
 /// Every event of the session integration. Routed by `App::update` to [`Sessions::update`].
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -142,6 +145,8 @@ pub enum Message {
     },
     /// Parse the next piece of `tab`'s output backlog (one bounded parser call per message).
     Drain { tab: TabId },
+    /// The zoom of `tab` stopped changing; `stamp` is the zoom count it was scheduled at.
+    ZoomSettled { tab: TabId, stamp: u64 },
     /// What the port forwards of `tab`'s connection number `generation` did.
     Forwards {
         tab: TabId,
@@ -238,6 +243,8 @@ struct Entry {
     backlog: OutputBacklog,
     /// A [`Message::Drain`] for this tab is on its way.
     drain_scheduled: bool,
+    /// Counts the zooms of the tab; a [`Message::ZoomSettled`] acts only when it carries the latest.
+    zoom_stamp: u64,
     /// The shell-mode command a script runs on the tab, fed with its raw output.
     capture: Option<command::CommandCapture>,
     _guard: Option<LiveGuard>,
@@ -1358,6 +1365,53 @@ impl Sessions {
         }
     }
 
+    /// A zoom of `tab`: a saved session gets the size once the zoom has been still for
+    /// [`ZOOM_SAVE_DELAY`]; a quick connect keeps it on its terminal only.
+    fn on_zoomed(&mut self, tab: TabId) -> Effects {
+        let Some(entry) = self.entries.get_mut(&tab) else {
+            return Effects::none();
+        };
+        if !matches!(entry.spec.key, SessionKey::Saved(_)) || self.data_dir.is_none() {
+            return Effects::none();
+        }
+        entry.zoom_stamp += 1;
+        let stamp = entry.zoom_stamp;
+        Effects::task(Task::perform(
+            async { tokio::time::sleep(ZOOM_SAVE_DELAY).await },
+            move |()| Message::ZoomSettled { tab, stamp },
+        ))
+    }
+
+    /// Writes the zoom `tab` has settled on into its saved session, or clears the stored size
+    /// when the tab is back at its configured size, then lets the open terminals take it. A
+    /// write that fails leaves the tab zoomed.
+    fn save_zoom(
+        &mut self,
+        tab: TabId,
+        stamp: u64,
+        effective: &EffectiveSettings,
+        locked: &LockedFields,
+        windows: &mut WindowModes,
+    ) {
+        let (Some(entry), Some(dir)) = (self.entries.get(&tab), self.data_dir.clone()) else {
+            return;
+        };
+        let SessionKey::Saved(id) = entry.spec.key else {
+            return;
+        };
+        if entry.zoom_stamp != stamp {
+            return;
+        }
+        let Some(size) = windows.terminal_mut(tab).map(|terminal| terminal.zoom()) else {
+            return;
+        };
+        match SavedSession::set_font_size(&dir, id, size) {
+            Ok(true) => self.reapply_profiles(effective, locked, windows),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "the terminal zoom could not be saved"),
+        }
+    }
+
     /// Opens a new tab for `spec` and connects it.
     fn open(&mut self, spec: ConnectSpec, windows: &mut WindowModes) -> Effects {
         let input = InputQueue::default();
@@ -1414,6 +1468,7 @@ impl Sessions {
             serial: None,
             backlog: OutputBacklog::default(),
             drain_scheduled: false,
+            zoom_stamp: 0,
             capture: None,
             _guard: self.tracker.as_ref().map(LiveTracker::guard),
         };
@@ -1768,6 +1823,10 @@ impl Sessions {
                 event,
             } => self.on_pump(tab, generation, event, windows),
             Message::Drain { tab } => self.drain_output(tab, windows),
+            Message::ZoomSettled { tab, stamp } => {
+                self.save_zoom(tab, stamp, effective, locked, windows);
+                Effects::none()
+            }
             Message::Forwards {
                 tab,
                 generation,
@@ -2100,6 +2159,7 @@ impl Sessions {
                 }
                 Effects::none()
             }
+            workspace::Event::TerminalZoomed { tab, .. } => self.on_zoomed(tab),
             workspace::Event::TabClosed { tab, .. } => {
                 self.close(tab);
                 Effects::none()

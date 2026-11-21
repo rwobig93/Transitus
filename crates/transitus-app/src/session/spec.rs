@@ -1618,6 +1618,19 @@ impl SavedSession {
         }
     }
 
+    /// Stores `size` as the terminal font size of session `id`, `None` clearing it; `Ok(false)`
+    /// when the session held that already.
+    pub fn set_font_size(dir: &Path, id: SessionId, size: Option<f32>) -> Result<bool, String> {
+        let SavedSession { store, mut session } =
+            Self::read(dir, id).map_err(|err| crate::strings::saved_stop(&err))?;
+        if session.terminal.font_size == size {
+            return Ok(false);
+        }
+        session.terminal.font_size = size;
+        store.save(&session).map_err(|err| err.to_string())?;
+        Ok(true)
+    }
+
     /// This read with every unit of the session at its effective value over `profiles`
     /// ([`ProtocolProfileSet::materialise`]).
     pub fn resolved(self, profiles: &ProtocolProfileSet) -> Self {

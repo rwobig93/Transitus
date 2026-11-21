@@ -597,3 +597,138 @@ fn a_zoomed_tab_keeps_its_zoom_through_a_settings_change() {
         "reset returns to the new setting"
     );
 }
+
+/// Zooms `tab` by `steps` and reports it to the sessions like the workspace does; the stamp of
+/// the settle message the report schedules.
+fn zoom(f: &mut Recolour, tab: TabId, steps: i32) -> u64 {
+    f.windows
+        .terminal_mut(tab)
+        .expect("terminal")
+        .zoom_by(steps);
+    report_zoom(f, tab)
+}
+
+/// Reports the zoom `tab` has now; returns the stamp of the settle message it schedules.
+fn report_zoom(f: &mut Recolour, tab: TabId) -> u64 {
+    let size = f.windows.terminal_mut(tab).expect("terminal").zoom();
+    let window = f.windows.find_tab(tab).expect("tab window");
+    let (effective, locked, _) =
+        transitus_core::settings::load_effective(f.dir.path()).expect("settings");
+    let _ = f.sessions.on_workspace_event(
+        window,
+        crate::workspace::Event::TerminalZoomed { tab, size },
+        &effective,
+        &locked,
+        &mut f.windows,
+    );
+    f.sessions.entries.get(&tab).expect("entry").zoom_stamp
+}
+
+fn settle(f: &mut Recolour, tab: TabId, stamp: u64) {
+    let (effective, locked, _) =
+        transitus_core::settings::load_effective(f.dir.path()).expect("settings");
+    let _ = f.sessions.update(
+        super::Message::ZoomSettled { tab, stamp },
+        &effective,
+        &locked,
+        &mut f.windows,
+    );
+}
+
+fn stored_size(f: &Recolour, session: &Session) -> Option<f32> {
+    crate::session::spec::SavedSession::read(f.dir.path(), session.id)
+        .expect("read")
+        .session
+        .terminal
+        .font_size
+}
+
+#[test]
+fn a_settled_zoom_is_written_into_the_saved_session_and_nothing_else_changes() {
+    let mut f = Recolour::new();
+    let mut session = ssh_session("router");
+    session.terminal.scrollback_lines = Some(777);
+    let tab = f.open_saved(&session);
+    assert_eq!(stored_size(&f, &session), None);
+
+    let stamp = zoom(&mut f, tab, 2);
+    assert_eq!(
+        stored_size(&f, &session),
+        None,
+        "nothing is written before the delay"
+    );
+    settle(&mut f, tab, stamp);
+
+    let zoomed = f.windows.terminal_mut(tab).expect("terminal").zoom();
+    assert!(zoomed.is_some());
+    assert_eq!(stored_size(&f, &session), zoomed);
+    let read = crate::session::spec::SavedSession::read(f.dir.path(), session.id).expect("read");
+    assert_eq!(read.session.terminal.scrollback_lines, Some(777));
+}
+
+#[test]
+fn many_zoom_steps_write_once_for_the_last_one() {
+    let mut f = Recolour::new();
+    let session = ssh_session("router");
+    let tab = f.open_saved(&session);
+
+    let first = zoom(&mut f, tab, 1);
+    let second = zoom(&mut f, tab, 1);
+    let last = zoom(&mut f, tab, 1);
+    settle(&mut f, tab, first);
+    settle(&mut f, tab, second);
+    assert_eq!(
+        stored_size(&f, &session),
+        None,
+        "an older timer writes nothing"
+    );
+    settle(&mut f, tab, last);
+    assert_eq!(
+        stored_size(&f, &session),
+        f.windows.terminal_mut(tab).expect("terminal").zoom()
+    );
+}
+
+#[test]
+fn a_zoom_reset_clears_the_stored_size_and_the_tab_returns_to_the_inherited_one() {
+    let mut f = Recolour::new();
+    let session = ssh_session("router");
+    let tab = f.open_saved(&session);
+    let inherited = font_size_of(&mut f, tab);
+    let stamp = zoom(&mut f, tab, 2);
+    settle(&mut f, tab, stamp);
+    assert!(stored_size(&f, &session).is_some());
+
+    f.windows
+        .terminal_mut(tab)
+        .expect("terminal")
+        .set_zoom(None);
+    let stamp = report_zoom(&mut f, tab);
+    settle(&mut f, tab, stamp);
+
+    assert_eq!(stored_size(&f, &session), None);
+    assert_eq!(font_size_of(&mut f, tab), inherited);
+}
+
+#[test]
+fn a_quick_connect_keeps_its_zoom_on_the_tab_and_schedules_no_write() {
+    let mut f = Recolour::new();
+    let (effective, locked, _) =
+        transitus_core::settings::load_effective(f.dir.path()).expect("settings");
+    let spec = quick_in(f.dir.path(), QuickProtocol::Telnet, "127.0.0.1:23");
+    let _ = f
+        .sessions
+        .connect_spec(spec, None, &effective, &locked, &mut f.windows);
+    let tab = f.sessions.tabs().last().expect("tab");
+
+    let stamp = zoom(&mut f, tab, 2);
+
+    assert_eq!(stamp, 0, "no write is scheduled");
+    assert!(
+        f.windows
+            .terminal_mut(tab)
+            .expect("terminal")
+            .zoom()
+            .is_some()
+    );
+}

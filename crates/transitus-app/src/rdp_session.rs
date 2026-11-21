@@ -2344,6 +2344,7 @@ impl RdpSessions {
                 self.restore(window, &effective.proxy, locked.proxy, windows)
             }
             workspace::Event::TerminalResized { .. }
+            | workspace::Event::TerminalZoomed { .. }
             | workspace::Event::TabDraggedOut { .. }
             | workspace::Event::ConnectRequested(_)
             | workspace::Event::OpenSession(_)

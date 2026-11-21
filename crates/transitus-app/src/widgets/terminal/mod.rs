@@ -231,10 +231,12 @@ impl Default for TerminalTheme {
 }
 
 /// Something the terminal's host must act on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
     /// The grid now has this size; resize the remote PTY.
     Resized { rows: usize, cols: usize },
+    /// The user zoomed the text; `None` is back at the configured size.
+    Zoomed(Option<f32>),
 }
 
 /// A message from a [`TerminalWidget`] to its [`Terminal`].
@@ -958,11 +960,11 @@ impl Terminal {
             }
             Kind::Zoom { steps } => {
                 self.zoom_by(steps);
-                None
+                Some(Event::Zoomed(self.zoom))
             }
             Kind::ZoomReset => {
                 self.set_zoom(None);
-                None
+                Some(Event::Zoomed(None))
             }
             Kind::SideWheel {
                 columns,

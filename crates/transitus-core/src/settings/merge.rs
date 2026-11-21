@@ -101,6 +101,9 @@ pub struct EffectiveSettings {
     pub session_log_name_format: Option<String>,
     pub osc52_policy: Osc52Policy,
     pub local_api_enabled: bool,
+    /// Owner connections of the local API may act as a script: the user's switch, no admin
+    /// policy sets it.
+    pub local_api_script_identities: bool,
     pub proxy: ProxyMode,
     pub log_level: LogLevel,
     pub pkcs11_module_path: Option<PathBuf>,
@@ -505,6 +508,7 @@ pub fn resolve_settings(
                 .map(str::to_owned),
             osc52_policy,
             local_api_enabled,
+            local_api_script_identities: user.unwrap_or(default).local_api_script_identities,
             proxy,
             log_level,
             pkcs11_module_path,
@@ -633,6 +637,7 @@ mod tests {
             session_log_name_format: None,
             osc52_policy: Osc52Policy::Allow,
             local_api_enabled: true,
+            local_api_script_identities: true,
             proxy: ProxyMode::Custom(ProxyConfig {
                 kind: ProxyKind::Http,
                 host: "user-proxy.example".into(),
@@ -1041,6 +1046,7 @@ mod tests {
         assert!(!locked.window_mode);
         assert_eq!(effective.local_api_enabled, user.local_api_enabled);
         assert!(!locked.local_api_enabled);
+        assert!(effective.local_api_script_identities);
         assert_eq!(effective.pkcs11_module_path, user.pkcs11_module_path);
         assert!(!locked.pkcs11_module_path);
         assert_eq!(effective.title_bar, TitleBarStyle::Native);

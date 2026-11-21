@@ -1599,6 +1599,10 @@ async fn the_owner_token_names_a_script_only_once_the_user_allows_it() {
     let read = denied(owner.call("secrets.get", read_netbox()).await);
 
     assert!(origin.contains("act as a script"), "{origin}");
+    assert!(
+        origin.contains("Forwarded script secrets"),
+        "names the setting: {origin}"
+    );
     assert!(token.contains("act as a script"), "{token}");
     plain.expect("an origin without a script identity is the standard flow");
     assert!(read.contains("only a script run"), "{read}");

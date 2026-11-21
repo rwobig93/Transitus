@@ -565,6 +565,12 @@ pub struct UserSettings {
     /// Whether the local automation JSON-RPC API runs at all: on by default (
     /// it is local-only and token-protected), and an admin policy can force it off.
     pub local_api_enabled: bool,
+    /// Whether a connection holding the owner token of the local API may act as a script
+    /// (`rpc.set_origin`, `rpc.issue_token` with a script identity) and so read the script
+    /// secrets that script lists. Off by default: any program of the user can obtain owner
+    /// rights. No admin policy governs it; a file written without it loads as off.
+    #[serde(default)]
+    pub local_api_script_identities: bool,
     pub proxy: ProxyMode,
     pub log_level: LogLevel,
     /// Override path to a PKCS#11 module for smart-card auth. `None`
@@ -753,6 +759,7 @@ impl Default for UserSettings {
             session_log_name_format: None,
             osc52_policy: Osc52Policy::default(),
             local_api_enabled: true,
+            local_api_script_identities: false,
             proxy: ProxyMode::default(),
             log_level: LogLevel::default(),
             pkcs11_module_path: None,
@@ -823,6 +830,44 @@ mod tests {
     #[test]
     fn local_api_is_enabled_by_default() {
         assert!(UserSettings::default().local_api_enabled);
+    }
+
+    #[test]
+    fn local_api_script_identities_are_off_by_default_persist_and_load_off_from_an_old_file() {
+        assert!(!UserSettings::default().local_api_script_identities);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        store
+            .save(&UserSettings {
+                local_api_script_identities: true,
+                theme: ThemeChoice::Light,
+                ..UserSettings::default()
+            })
+            .expect("save");
+        let path = dir.path().join("settings.toml");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            text.contains("local_api_script_identities = true"),
+            "{text}"
+        );
+        assert!(
+            store
+                .load()
+                .expect("load")
+                .into_value()
+                .local_api_script_identities
+        );
+
+        let old: String = text
+            .lines()
+            .filter(|line| !line.contains("local_api_script_identities"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, old).expect("write");
+        let loaded = store.load().expect("an old file loads").into_value();
+        assert!(!loaded.local_api_script_identities);
+        assert_eq!(loaded.theme, ThemeChoice::Light, "other fields kept");
     }
 
     #[test]
@@ -2066,6 +2111,7 @@ mod tests {
             session_log_name_format: Some("{date}_{host}.log".to_owned()),
             osc52_policy: Osc52Policy::Prompt,
             local_api_enabled: true,
+            local_api_script_identities: true,
             proxy: ProxyMode::Custom(ProxyConfig {
                 kind: ProxyKind::Socks,
                 host: "proxy.example".into(),
@@ -2147,6 +2193,7 @@ mod tests {
             session_log_name_format: None,
             osc52_policy: Osc52Policy::Allow,
             local_api_enabled: true,
+            local_api_script_identities: false,
             proxy: ProxyMode::Custom(ProxyConfig {
                 kind: ProxyKind::Http,
                 host: "proxy.internal".into(),

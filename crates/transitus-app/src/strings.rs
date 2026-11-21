@@ -231,6 +231,7 @@ pub const DESC_TERMINAL_REPLIES: &str =
 pub const DESC_HYPERLINKS: &str = "What happens when a link a program drew is activated (OSC 8)";
 pub const DESC_LOCAL_API: &str =
     "The local automation API that scripts and command-line tools use to drive this app";
+pub const DESC_LOCAL_API_SCRIPT_IDENTITIES: &str = "Off by default. On lets a transitus-cli run forwarded to this app act as its script and read the script secrets its manifest lists. Any program you run can obtain the rights of the automation API, so with this on any program you run can read every script secret a script lists. Runs from the Scripts panel, a button or transitus-cli --headless do not need it";
 pub const DESC_ESCAPE_STRICT: &str =
     "Denies every reply and every OSC 52 clipboard action a program in a terminal can ask for";
 pub const DESC_VAULT_IDLE_LOCK: &str =
@@ -6860,6 +6861,9 @@ pub fn graphics_in_use(backend: &str, adapter: &str) -> String {
 }
 pub const SCRIPT_LIBRARY_PICK_TITLE: &str = "Choose the script folder";
 pub const LOCAL_API_ENABLE: &str = "Let scripts and command-line tools drive this app";
+pub const LABEL_LOCAL_API_SCRIPT_IDENTITIES: &str = "Forwarded script secrets";
+pub const LOCAL_API_SCRIPT_IDENTITIES_ENABLE: &str =
+    "Let transitus-cli runs forwarded to this app read script secrets";
 pub const LOCAL_API_ALREADY_RUNNING: &str = "The local automation API is already served by another running Transitus instance, which scripts and command-line tools will reach instead";
 pub const LOCAL_API_NO_API: &str =
     "The local automation API is not available: the automation API could not be opened";

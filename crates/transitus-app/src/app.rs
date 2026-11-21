@@ -1143,7 +1143,11 @@ impl App {
                 };
             }
             Message::Settings(message) => {
-                let local_api = matches!(message, settings_screen::Message::LocalApiToggled(_));
+                let local_api = matches!(
+                    message,
+                    settings_screen::Message::LocalApiToggled(_)
+                        | settings_screen::Message::LocalApiScriptIdentitiesToggled(_)
+                );
                 let stepped = matches!(message, settings_screen::Message::SectionStepped(_));
                 let find = matches!(message, settings_screen::Message::FocusSearch);
                 let was_asking = self.settings.is_asking_theme_delete();

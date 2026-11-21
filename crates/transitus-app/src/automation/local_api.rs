@@ -68,9 +68,23 @@ impl LocalApi {
         Some((self.auth.clone()?, handle.endpoint().clone()))
     }
 
-    /// Starts or stops the server to match the settings and the policy. Must run inside the
-    /// Tokio runtime. Returns a notice for the user when the server could not start.
+    /// Starts or stops the server to match the settings and the policy, and applies the user's
+    /// choice on owner connections acting as a script to a running server too. Must run inside
+    /// the Tokio runtime. Returns a notice for the user when the server could not start.
     pub fn sync(
+        &mut self,
+        api: Option<&Arc<Api>>,
+        settings: &EffectiveSettings,
+        locked: &LockedFields,
+    ) -> Option<String> {
+        let notice = self.serve(api, settings, locked);
+        if let Some(auth) = &self.auth {
+            auth.allow_owner_script_claims(settings.local_api_script_identities);
+        }
+        notice
+    }
+
+    fn serve(
         &mut self,
         api: Option<&Arc<Api>>,
         settings: &EffectiveSettings,
@@ -350,5 +364,65 @@ mod tests {
             assert!(!local.is_running());
         }
         assert!(first.is_running(), "the first instance keeps serving");
+    }
+
+    /// The owner token the keyring would hold.
+    struct Keyring(String);
+
+    impl transitus_script::rpc::TokenStore for Keyring {
+        fn load(&self) -> Result<Option<transitus_core::logging::Secret<String>>, AuthError> {
+            Ok(Some(transitus_core::logging::Secret::new(self.0.clone())))
+        }
+
+        fn save(&self, _token: &str) -> Result<(), AuthError> {
+            unreachable!("the token is already stored")
+        }
+    }
+
+    #[test]
+    fn the_script_identity_switch_applies_to_the_running_server_without_a_restart() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let (dir, fixture) = (tempfile::tempdir().expect("dir"), TestEndpoint::new());
+        let api = api(dir.path());
+        let owner = BearerToken::generate().expect("owner").expose().to_owned();
+        let stored = owner.clone();
+        let endpoint = fixture.endpoint.clone();
+        let mut local = LocalApi::new(
+            Box::new(move || {
+                BearerToken::load(&Keyring(stored.clone())).map(|token| token.expect("valid"))
+            }),
+            Box::new(move || Ok(endpoint.clone())),
+        );
+        let (off, locked) = settings(true, false);
+        let mut on = off.clone();
+        on.local_api_script_identities = true;
+        let claim = || {
+            rt.block_on(async {
+                RpcClient::connect(&fixture.endpoint, &owner)
+                    .await?
+                    .call(
+                        "rpc.set_origin",
+                        json!({ "label": "sync.lua", "attended": false,
+                                "script": "network/netbox_sync.py" }),
+                    )
+                    .await
+            })
+        };
+
+        let _ = local.sync(Some(&api), &off, &locked);
+        let refused = claim();
+        let _ = local.sync(Some(&api), &on, &locked);
+        let allowed = claim();
+        let _ = local.sync(Some(&api), &off, &locked);
+        let refused_again = claim();
+
+        assert!(
+            matches!(&refused, Err(err) if err.to_string().contains("act as a script")),
+            "{refused:?}"
+        );
+        allowed.expect("the switch lets the owner token act as a script");
+        assert!(refused_again.is_err(), "turned off again without a restart");
+        assert!(local.is_running());
     }
 }

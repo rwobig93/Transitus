@@ -106,6 +106,8 @@ pub enum RowId {
     Hyperlinks,
     Pkcs11Module,
     LocalApi,
+    /// Whether owner connections of the local API may act as a script and read its secrets.
+    LocalApiScriptIdentities,
     /// The folder the script library lives in; applies on the next start.
     ScriptLibraryDir,
     /// The only update row while the administrator turned updates off.
@@ -305,6 +307,7 @@ impl RowId {
             Self::EscapeStrict => strings::DESC_ESCAPE_STRICT,
             Self::Hyperlinks => strings::DESC_HYPERLINKS,
             Self::LocalApi => strings::DESC_LOCAL_API,
+            Self::LocalApiScriptIdentities => strings::DESC_LOCAL_API_SCRIPT_IDENTITIES,
             Self::ScriptLibraryDir => strings::DESC_SCRIPT_LIBRARY_DIR,
             Self::ResultWindow => strings::DESC_RESULT_WINDOW,
             Self::BuiltinScripts => strings::DESC_BUILTIN_SCRIPTS,
@@ -815,6 +818,7 @@ enum Edit {
     Pkcs11(Option<PathBuf>),
     ScriptLibraryDir(Option<PathBuf>),
     LocalApi(bool),
+    LocalApiScriptIdentities(bool),
     UpdateChecks(bool),
     /// The mode, or its install window (the window rows share the mode row's state).
     UpdateMode(UpdateMode),
@@ -855,6 +859,7 @@ impl Edit {
             Edit::Pkcs11(_) => RowId::Pkcs11Module,
             Edit::ScriptLibraryDir(_) => RowId::ScriptLibraryDir,
             Edit::LocalApi(_) => RowId::LocalApi,
+            Edit::LocalApiScriptIdentities(_) => RowId::LocalApiScriptIdentities,
             Edit::UpdateChecks(_) => RowId::UpdateChecks,
             Edit::UpdateMode(_) => RowId::UpdateMode,
             Edit::VaultIdleLock(_) => RowId::VaultIdleLock,
@@ -908,6 +913,7 @@ impl Edit {
             Edit::Pkcs11(path) => user.pkcs11_module_path = path.clone(),
             Edit::ScriptLibraryDir(path) => user.script_library_dir = path.clone(),
             Edit::LocalApi(enabled) => user.local_api_enabled = *enabled,
+            Edit::LocalApiScriptIdentities(on) => user.local_api_script_identities = *on,
             Edit::UpdateChecks(on) => user.update_checks = *on,
             Edit::UpdateMode(mode) => user.update_mode = mode.clone(),
             Edit::VaultIdleLock(minutes) => user.vault_idle_lock_minutes = *minutes,
@@ -1026,6 +1032,7 @@ impl SettingsSection {
             Self::Automation => &[CardScope {
                 rows: &[
                     RowId::LocalApi,
+                    RowId::LocalApiScriptIdentities,
                     RowId::ScriptLibraryDir,
                     RowId::ResultWindow,
                     RowId::BuiltinScripts,
@@ -1205,6 +1212,9 @@ pub enum Message {
     ScriptLibraryPicked(Option<PathBuf>),
     /// The local automation API switch; the app starts or stops the server to match.
     LocalApiToggled(bool),
+    /// Whether owner connections of the local API may act as a script; the app applies it to
+    /// the running server.
+    LocalApiScriptIdentitiesToggled(bool),
     /// The Open protocol profiles button; the app opens the profile editors on the Protocols
     /// tab.
     OpenProtocolProfiles,
@@ -1838,7 +1848,8 @@ impl SettingsModel {
             RowId::GraphicsBackend => self.locked.graphics_backend,
             RowId::LogLevel => self.locked.log_level,
             // No administrator policy governs these.
-            RowId::ScriptLibraryDir
+            RowId::LocalApiScriptIdentities
+            | RowId::ScriptLibraryDir
             | RowId::ResultWindow
             | RowId::BuiltinScripts
             | RowId::BuiltinScriptRuns
@@ -2035,6 +2046,12 @@ impl SettingsModel {
                 strings::LABEL_LOCAL_API,
                 strings::on_off_label(self.effective.local_api_enabled).to_owned(),
                 status_for(self.row_state(RowId::LocalApi), strings::LOCKED_BY_POLICY),
+            ),
+            row(
+                RowId::LocalApiScriptIdentities,
+                strings::LABEL_LOCAL_API_SCRIPT_IDENTITIES,
+                strings::on_off_label(self.effective.local_api_script_identities).to_owned(),
+                None,
             ),
             row(
                 RowId::ScriptLibraryDir,
@@ -2729,6 +2746,7 @@ impl SettingsModel {
                 Edit::ScriptLibraryDir(Some(folder))
             }
             Message::LocalApiToggled(enabled) => Edit::LocalApi(enabled),
+            Message::LocalApiScriptIdentitiesToggled(on) => Edit::LocalApiScriptIdentities(on),
             Message::OpenProtocolProfiles => {
                 self.requests.push(SettingsRequest::OpenProtocolProfiles);
                 return;
@@ -3711,6 +3729,12 @@ impl SettingsModel {
                 .label(strings::LOCAL_API_ENABLE)
                 .on_toggle(Message::LocalApiToggled)
                 .into(),
+            (RowId::LocalApiScriptIdentities, true) => {
+                key_check(self.effective.local_api_script_identities)
+                    .label(strings::LOCAL_API_SCRIPT_IDENTITIES_ENABLE)
+                    .on_toggle(Message::LocalApiScriptIdentitiesToggled)
+                    .into()
+            }
             (RowId::UpdateChecks, true) => key_check(self.effective.background_checks)
                 .label(strings::UPDATE_CHECKS_ENABLE)
                 .on_toggle(Message::UpdateChecksToggled)
@@ -4486,6 +4510,28 @@ mod tests {
         locked.update(Message::LocalApiToggled(false));
 
         assert!(locked.effective().local_api_enabled);
+    }
+
+    #[test]
+    fn the_forwarded_script_secrets_row_is_off_by_default_saves_and_no_policy_locks_it() {
+        let (mut model, dir) = saving_model();
+        let row = find(&model, RowId::LocalApiScriptIdentities);
+        assert_eq!(row.value, "Off");
+        assert_eq!(row.state, RowState::Editable);
+        assert_eq!(
+            row.description,
+            Some(strings::DESC_LOCAL_API_SCRIPT_IDENTITIES)
+        );
+
+        model.update(Message::LocalApiScriptIdentitiesToggled(true));
+
+        assert!(model.effective().local_api_script_identities);
+        assert_eq!(find(&model, RowId::LocalApiScriptIdentities).value, "On");
+        let reloaded = SettingsModel::load(dir.path());
+        assert!(
+            reloaded.effective().local_api_script_identities,
+            "reached the disk"
+        );
     }
 
     #[test]
@@ -8707,9 +8753,10 @@ mod tests {
             // the connect bar shortcut list, the graphics backend list and the switch of every kind
             // of dialog window.
             (SettingsSection::Appearance, 7 + ChildKind::ALL.len()),
-            // The local API switch, the script folder field with its Browse and Apply buttons, the
-            // result window list and the built-in scripts, built-in script runs and pause switches.
-            (SettingsSection::Automation, 8),
+            // The local API and forwarded script secrets switches, the script folder field with its
+            // Browse and Apply buttons, the result window list and the built-in scripts, built-in
+            // script runs and pause switches.
+            (SettingsSection::Automation, 9),
             // The idle lock list and the screen lock switch.
             (SettingsSection::Vault, 2),
             // The New custom theme button.
@@ -9056,21 +9103,21 @@ mod tests {
                 }
             }
 
-            // Automation: the switch, the script folder field with Browse and Apply do nothing
-            // on Down; the result window list steps to its next choice.
+            // Automation: the two switches, the script folder field with Browse and Apply do
+            // nothing on Down; the result window list steps to its next choice.
             let automation = down(&mut model, SettingsSection::Automation);
-            for (at, sent) in automation[..4].iter().enumerate() {
+            for (at, sent) in automation[..5].iter().enumerate() {
                 assert!(sent.is_empty(), "Automation {at}: {sent:?}");
             }
             assert!(
                 matches!(
-                    automation[4][..],
+                    automation[5][..],
                     [Message::ResultWindowSelected(ResultWindowSetting::Always)]
                 ),
                 "{:?}",
-                automation[4]
+                automation[5]
             );
-            for (at, sent) in automation[5..].iter().enumerate() {
+            for (at, sent) in automation[6..].iter().enumerate() {
                 assert!(
                     sent.is_empty(),
                     "Down does nothing on the built-in scripts switches {at}: {sent:?}"
@@ -9183,19 +9230,27 @@ mod tests {
             );
             assert!(
                 matches!(
-                    automation[6][..],
-                    [Message::BuiltinScriptRunsToggled(false)]
+                    automation[1][..],
+                    [Message::LocalApiScriptIdentitiesToggled(true)]
                 ),
                 "{:?}",
-                automation[6]
+                automation[1]
             );
             assert!(
                 matches!(
                     automation[7][..],
-                    [Message::PauseScriptTriggersToggled(true)]
+                    [Message::BuiltinScriptRunsToggled(false)]
                 ),
                 "{:?}",
                 automation[7]
+            );
+            assert!(
+                matches!(
+                    automation[8][..],
+                    [Message::PauseScriptTriggersToggled(true)]
+                ),
+                "{:?}",
+                automation[8]
             );
             let defaults = space(&mut model, SettingsSection::ProtocolDefaults);
             assert!(

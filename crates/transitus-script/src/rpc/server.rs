@@ -492,7 +492,9 @@ where
         }
         Err(RpcFault::new(
             RpcErrorCode::PermissionDenied,
-            "this Transitus does not let the API token act as a script, which reading script \n             secrets needs; run the script from the Scripts panel or with transitus-cli \n             --headless",
+            "this Transitus does not let the API token act as a script, which reading script \
+             secrets needs; turn on Settings - Automation - Forwarded script secrets, or run \
+             the script from the Scripts panel or with transitus-cli --headless",
         ))
     }
 

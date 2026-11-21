@@ -689,6 +689,16 @@ pub fn nav_item(theme: &Theme, status: button::Status, selected: bool) -> button
     button_ghost(theme, status)
 }
 
+/// One row of a list of items: a `nav_item` with a thin outline so the start and end of each
+/// row stay clear. The border sits on the button so it lines up with the focus ring.
+pub fn list_item(theme: &Theme, status: button::Status, selected: bool) -> button::Style {
+    let mut style = nav_item(theme, status, selected);
+    if status != button::Status::Disabled {
+        style.border = outline(theme, RADIUS_SM);
+    }
+    style
+}
+
 /// The pane under a tab strip: an outline with square top corners, whose top edge is the rule
 /// under the tabs.
 pub fn tab_pane(theme: &Theme) -> container::Style {
@@ -1020,6 +1030,30 @@ mod tests {
                 let disabled = nav_item(&theme, button::Status::Disabled, chosen);
                 assert_eq!(disabled.text_color, Derived::disabled_text(&theme), "{id}");
             }
+        }
+    }
+
+    #[test]
+    fn every_list_item_has_a_thin_theme_border_and_a_selected_one_keeps_its_fill() {
+        use crate::theme::floor;
+
+        for (id, theme) in themes() {
+            for status in [button::Status::Active, button::Status::Hovered] {
+                for chosen in [true, false] {
+                    let style = list_item(&theme, status, chosen);
+                    assert_eq!(style.border.color, Derived::border(&theme), "{id}");
+                    assert_eq!(style.border.width, BORDER, "{id}");
+                }
+            }
+            let selected = list_item(&theme, button::Status::Active, true);
+            let pair = Derived::tab_fill(&theme, true);
+            assert_eq!(color_of(selected.background), pair.color, "{id}");
+            let ratio = selected.text_color.relative_contrast(pair.color);
+            assert!(ratio >= floor::TEXT, "{id}: {ratio:.2}");
+            let idle = list_item(&theme, button::Status::Active, false);
+            assert!(idle.background.is_none(), "{id}");
+            let disabled = list_item(&theme, button::Status::Disabled, false);
+            assert_eq!(disabled.border.width, 0.0, "{id}");
         }
     }
 

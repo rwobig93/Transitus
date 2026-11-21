@@ -1216,7 +1216,7 @@ impl<E: ProfileEditor> Shell<E> {
             key_button(marked(text(label), chosen, DEFAULT_TEXT_SIZE))
                 .width(Length::Fill)
                 .padding(TAB_PADDING)
-                .style(move |theme, status| style::nav_item(theme, status, chosen))
+                .style(move |theme, status| style::list_item(theme, status, chosen))
                 .on_press(ShellMessage::Select(entry.id))
                 .into()
         });

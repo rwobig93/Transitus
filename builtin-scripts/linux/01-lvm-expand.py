@@ -1,6 +1,7 @@
 # transitus:capabilities
 # api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt", "tabs:write"]
 # transitus:parameters
+# description = "Grows the disk, partition, LVM volume and filesystem behind a mount point you give or pick after the disk was enlarged; never shrinks anything"
 # ask = "missing"
 # result_window = "auto"
 # [[parameter]]

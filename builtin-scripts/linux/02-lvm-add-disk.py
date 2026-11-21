@@ -1,6 +1,7 @@
 # transitus:capabilities
 # api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt", "tabs:write"]
 # transitus:parameters
+# description = "Adds an unused disk to an LVM volume group and grows a mounted logical volume and its filesystem into it"
 # ask = "missing"
 # result_window = "auto"
 # [[parameter]]

@@ -1,6 +1,7 @@
 # transitus:capabilities
 # api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt"]
 # transitus:parameters
+# description = "Read-only one-page report of load, memory, disks, failed services, logins, reboot need and time sync of the host"
 # ask = "missing"
 # result_window = "auto"
 #

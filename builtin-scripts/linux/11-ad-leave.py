@@ -1,6 +1,7 @@
 # transitus:capabilities
 # api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt", "tabs:write"]
 # transitus:parameters
+# description = "Takes the host out of an Active Directory domain joined with the AD join script, optionally deleting its computer account"
 # ask = "missing"
 # result_window = "auto"
 # [[parameter]]

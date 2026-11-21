@@ -20,6 +20,7 @@ SCRIPT_ROOT = Path(__file__).resolve().parents[1] / "linux"
 ALLOWED_API = frozenset({"sessions:read", "tabs:read", "tabs:exec", "ui:prompt", "tabs:write"})
 PARAMETER_TYPES = frozenset({"string", "integer", "number", "boolean", "choice", "multichoice"})
 MAX_PARAMETERS = 32
+MAX_DESCRIPTION = 200
 FORBIDDEN_TEXT = ("rm -rf", "curl ", "| sh", "--force", "wipefs -a", "-ff")
 FORBIDDEN_CALLS = frozenset({"eval", "exec"})
 CAPABILITIES_MARKER = "transitus:capabilities"
@@ -111,15 +112,29 @@ class ScriptLint:
 				return isinstance(statement.value, ast.Constant) and statement.value.value is True
 		return False
 
+	@staticmethod
+	def __description(description: object, report: "Reporter") -> None:
+		if not isinstance(description, str) or not description.strip():
+			report(None, "the parameters block needs a non-empty `description` (shown in the Properties window)")
+		elif description != description.strip() or "\n" in description or "\r" in description:
+			report(None, "the script description is one trimmed line")
+		elif len(description) > MAX_DESCRIPTION:
+			report(None, f"the script description is {len(description)} characters; at most {MAX_DESCRIPTION}")
+		elif description.endswith("."):
+			report(None, "the script description has no trailing period")
+
 	def __parameters(self, source: str, report: "Reporter") -> None:
 		text = self.block(source, PARAMETERS_MARKER)
 		if text is None:
+			report(None, "no `transitus:parameters` block: it carries the script description")
 			return
 		try:
-			declared = tomllib.loads(text).get("parameter", [])
+			block = tomllib.loads(text)
 		except tomllib.TOMLDecodeError as error:
 			report(None, f"the parameters block is not TOML: {error}")
 			return
+		self.__description(block.get("description"), report)
+		declared = block.get("parameter", [])
 		if not isinstance(declared, list) or not all(isinstance(parameter, dict) for parameter in declared):
 			report(None, "the parameters block holds `[[parameter]]` tables")
 			return
@@ -223,6 +238,7 @@ CLEAN = """#!/usr/bin/env python3
 # transitus:capabilities
 # api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt", "tabs:write"]
 # transitus:parameters
+# description = "Sample script for the lint rules"
 # [[parameter]]
 # name = "dry_run_only"
 # type = "boolean"
@@ -303,6 +319,19 @@ class ScriptLintTests(unittest.TestCase):
 		many = "".join(f'# [[parameter]]\n# name = "p{number}"\n# type = "string"\n' for number in range(33))
 		self.assertProblem(self.broken('# [[parameter]]\n# name = "dry_run_only"', many + '# [[parameter]]\n# name = "dry_run_only"'), "parameters; at most 32")
 		self.assertProblem(self.broken('# type = "choice"', "# type = "), "not TOML")
+
+	def test_the_description_rules(self) -> None:
+		line = '# description = "Sample script for the lint rules"'
+		self.assertProblem(self.broken(line + "\n", ""), "non-empty `description`")
+		self.assertProblem(self.broken(line, '# description = "  "'), "non-empty `description`")
+		self.assertProblem(self.broken(line, '# description = " padded"'), "one trimmed line")
+		self.assertProblem(self.broken(line, '# description = "two\\nlines"'), "one trimmed line")
+		self.assertProblem(self.broken(line, f'# description = "{"d" * 201}"'), "at most 200")
+		self.assertProblem(self.broken(line, '# description = "Ends with a period."'), "trailing period")
+		self.assertEqual(self.broken(line, f'# description = "{"d" * 200}"'), [])
+
+	def test_a_script_without_a_parameters_block_fails(self) -> None:
+		self.assertProblem(self.broken("# transitus:parameters", "# nothing"), "no `transitus:parameters` block")
 
 	def test_main_must_be_guarded_and_the_runner_must_end_the_script(self) -> None:
 		self.assertProblem(self.broken('if __name__ == "__main__":\n\tmain()', "main()"), "__main__")

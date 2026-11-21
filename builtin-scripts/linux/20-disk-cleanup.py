@@ -1,6 +1,7 @@
 # transitus:capabilities
 # api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt", "tabs:write"]
 # transitus:parameters
+# description = "Measures what can be reclaimed from temp files, journal, logs, caches and old kernels, then deletes the areas you tick"
 # ask = "missing"
 # result_window = "auto"
 # [[parameter]]

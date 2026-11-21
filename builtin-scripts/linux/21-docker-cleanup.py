@@ -3,6 +3,7 @@
 # transitus:capabilities
 # api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt", "tabs:write"]
 # transitus:parameters
+# description = "Removes unused Docker or Podman containers, images, build cache and volumes, and can truncate oversized container logs"
 # ask = "missing"
 # result_window = "auto"
 # [[parameter]]

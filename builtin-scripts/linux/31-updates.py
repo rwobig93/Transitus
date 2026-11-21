@@ -1,6 +1,7 @@
 # transitus:capabilities
 # api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt", "tabs:write"]
 # transitus:parameters
+# description = "Lists pending package updates with security ones flagged, and optionally installs them after confirmation"
 # ask = "missing"
 # result_window = "auto"
 # [[parameter]]

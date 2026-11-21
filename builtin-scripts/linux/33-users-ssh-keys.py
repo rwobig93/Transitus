@@ -3,6 +3,7 @@
 # transitus:capabilities
 # api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt", "tabs:write"]
 # transitus:parameters
+# description = "Lists human accounts with lock state, groups and key fingerprints, and changes one existing user (SSH key, lock, group)"
 # ask = "missing"
 # result_window = "auto"
 # [[parameter]]

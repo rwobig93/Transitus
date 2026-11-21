@@ -3,6 +3,7 @@
 # transitus:capabilities
 # api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt"]
 # transitus:parameters
+# description = "Read-only audit of certificate files and TLS endpoints, listed by expiry with warning and critical thresholds"
 # ask = "missing"
 # result_window = "auto"
 #

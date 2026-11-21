@@ -1,6 +1,7 @@
 # transitus:capabilities
 # api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt", "tabs:write"]
 # transitus:parameters
+# description = "Lists systemd services, shows the status and journal of the one you pick, and can restart or reload it"
 # ask = "missing"
 # result_window = "auto"
 #

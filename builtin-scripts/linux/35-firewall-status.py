@@ -3,6 +3,7 @@
 # transitus:capabilities
 # api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt"]
 # transitus:parameters
+# description = "Read-only summary of the active firewall and the listening ports, flagging the ones exposed on all addresses"
 # ask = "missing"
 # result_window = "auto"
 #

@@ -1,6 +1,7 @@
 # transitus:capabilities
 # api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt", "tabs:write"]
 # transitus:parameters
+# description = "Joins the host to an Active Directory domain with realmd and SSSD, after read-only checks and one confirmed plan"
 # ask = "missing"
 # result_window = "auto"
 # [[parameter]]

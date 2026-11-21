@@ -199,6 +199,9 @@ pub const LABEL_PKCS11_MODULE: &str = "PKCS#11 module path";
 
 // Settings screen: controls and hints
 pub const PKCS11_PLACEHOLDER: &str = "Auto-discover";
+pub const NOTE_PKCS11_NOT_ABSOLUTE: &str = "Enter the full path of the module file; a name alone is looked up in folders others may write to";
+pub const NOTE_PKCS11_NETWORK: &str =
+    "A module on a network share can only be set by an administrator policy";
 pub const BUTTON_APPLY: &str = "Apply";
 pub const BUTTON_BROWSE: &str = "Browse...";
 pub const NOTE_FIXED: &str = "Fixed, not configurable";

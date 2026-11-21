@@ -104,7 +104,7 @@ If you enable this setting, the selected backend is locked. If you disable or do
       <string id="Pkcs11ModulePath">PKCS#11 module for smart cards</string>
       <string id="Pkcs11ModulePath_Help">Locks the PKCS#11 module that SSH smart card authentication uses.
 
-If you enable this setting, Transitus uses the module at the given path and users cannot change it. Leaving the path empty locks automatic discovery of the platform's default module.
+If you enable this setting, Transitus uses the module at the given absolute path and users cannot change it. A relative path is ignored and reported in the Settings window. Leaving the path empty locks automatic discovery of the platform's default module.
 
 If you disable or do not configure this setting, users may choose a module path or leave automatic discovery on.</string>
 

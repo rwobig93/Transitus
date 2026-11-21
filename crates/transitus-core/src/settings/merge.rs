@@ -3,11 +3,12 @@
 //! policy manages.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::model::{RdpChannelGate, SshConfigProfileId, SshForwardingGate};
 use crate::paths::AppPaths;
 
+use super::pkcs11_module::Pkcs11ModuleSetting;
 use super::policy::AdminPolicy;
 use super::provided_profiles::ProvidedProfiles;
 use super::script_library::ScriptLibrarySetting;
@@ -382,9 +383,16 @@ pub fn resolve_settings(
         user.map(|u| &u.close_tab_on_disconnect),
         &default.close_tab_on_disconnect,
     );
+    // A user path the loader would look up in its search order is not used; `load_effective`
+    // reports it.
+    let user_pkcs11_module_path = user.map(|u| {
+        Pkcs11ModuleSetting::new(u.pkcs11_module_path.as_deref())
+            .usable()
+            .map(Path::to_path_buf)
+    });
     let (pkcs11_module_path, pkcs11_module_path_locked) = resolve_field(
         policy.pkcs11_module_path.as_ref(),
-        user.map(|u| &u.pkcs11_module_path),
+        user_pkcs11_module_path.as_ref(),
         &default.pkcs11_module_path,
     );
     // An allow switch, not a user setting - only a policy that turns a channel off
@@ -629,7 +637,11 @@ mod tests {
                 socks_version: SocksVersion::V5,
             }),
             log_level: LogLevel::Trace,
-            pkcs11_module_path: Some(PathBuf::from("/user/module.so")),
+            pkcs11_module_path: Some(PathBuf::from(if cfg!(windows) {
+                r"C:\user\module.dll"
+            } else {
+                "/user/module.so"
+            })),
             script_library_dir: None,
             script_result_window: ResultWindowSetting::Always,
             enable_builtin_scripts: false,
@@ -1029,6 +1041,19 @@ mod tests {
         assert_eq!(effective.title_bar, TitleBarStyle::Native);
         let (effective, _) = resolve_settings(&policy, None, &default);
         assert_eq!(effective.title_bar, TitleBarStyle::Custom, "the default");
+    }
+
+    #[test]
+    fn a_relative_user_pkcs11_module_path_falls_back_to_auto_discovery() {
+        let default = UserSettings::default();
+        for path in ["opensc-pkcs11.dll", "lib/x.so"] {
+            let user = UserSettings {
+                pkcs11_module_path: Some(PathBuf::from(path)),
+                ..UserSettings::default()
+            };
+            let (effective, _) = resolve_settings(&AdminPolicy::default(), Some(&user), &default);
+            assert_eq!(effective.pkcs11_module_path, None, "{path}");
+        }
     }
 
     /// Acceptance criterion: no policy source present at all resolves to

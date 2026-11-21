@@ -37,7 +37,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | Default proxy | `ProxyMode` (string), plus `ProxyKind`, `ProxyHost`, `ProxyPort`, `ProxySocksVersion`, `ProxyUser` | `proxy` | `System`, or `Custom` with kind, host, port and optionally SOCKS version and user name | `System` |
 | Log level | `LogLevel` (string) | `log_level` | `Error`, `Warn`, `Info`, `Debug`, `Trace` | `Info` (applied at start-up, and again at once whenever a setting is saved in Settings) |
 | Graphics backend | `GraphicsBackend` (string) | `graphics_backend` | `Auto`, `Direct3D12`, `Vulkan`, `OpenGl`, `Software` | `Auto` (applied at start-up, restart to change) |
-| PKCS#11 module | `Pkcs11ModulePath` (string) | `pkcs11_module_path` | a file path | auto-discovery |
+| PKCS#11 module | `Pkcs11ModulePath` (string) | `pkcs11_module_path` | an absolute path to the module file | auto-discovery |
 | RDP clipboard | `RdpClipboard` (DWORD) | `rdp_clipboard` | `0` or `1`, `false` or `true` | allowed |
 | RDP drive redirection | `RdpDriveRedirection` (DWORD) | `rdp_drive_redirection` | `0` or `1`, `false` or `true` | allowed |
 | RDP smart card redirection | `RdpSmartCardRedirection` (DWORD) | `rdp_smartcard_redirection` | `0` or `1`, `false` or `true` | allowed |
@@ -94,7 +94,7 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | Default proxy | The app-wide proxy for new connections and update checks, see [Proxy](deployment.md#proxy-configuration). Locking it also locks the per-session jump host field, and a session's own jump host is ignored when it connects while the policy locks the proxy (only the policy proxy applies, even for a session file edited outside the app) | Yes |
 | Log level | Sets the diagnostic log verbosity. There is no off value | Yes. A running Transitus picks up a changed policy when a setting is saved in Settings and applies the level at once, without a restart; the **Log level** row under **Logging** in Settings is locked while the policy sets the level |
 | Graphics backend | Locks the backend the renderer draws with and the Graphics Backend row in Settings. A named backend is the only one tried and `Software` uses only the software adapter, which is slow. The `WGPU_BACKEND` environment variable still overrides it | Yes, applied at start-up (restart to change) |
-| PKCS#11 module | Locks the smart card module used for SSH smart card authentication to this path. On Windows a present but empty value locks auto-discovery | Yes, applies to the next connection |
+| PKCS#11 module | Locks the smart card module used for SSH smart card authentication to this path. A relative path is rejected and listed, a network path is allowed (users cannot set one themselves). On Windows a present but empty value locks auto-discovery | Yes, applies to the next connection |
 | RDP clipboard, drive redirection, smart card redirection | `0` turns that RDP channel off in every session and locks the per-session option off | Yes |
 | RDP smart card sign-in without NLA | `0` forbids it. See [rdp-smartcard-sign-in.md](rdp-smartcard-sign-in.md) | Yes |
 | RDP WebAuthn redirection | `0` turns it off in every session and locks the per-session option off. See [rdp-webauthn-redirection.md](rdp-webauthn-redirection.md) | Yes |
@@ -262,7 +262,7 @@ sudo install -d -m 0755 -o root -g root /etc/transitus/policy.d
 sudo install -m 0644 -o root -g root 10-transitus.toml /etc/transitus/policy.d/
 ```
 
-On Linux a TOML policy cannot lock `pkcs11_module_path` to auto-discovery: an empty string is read as an empty path, not as auto-discovery (the registry form for that is a present but empty `Pkcs11ModulePath`)
+On Linux a TOML policy cannot lock `pkcs11_module_path` to auto-discovery: an empty string is rejected as a path that is not absolute (the registry form for that is a present but empty `Pkcs11ModulePath`)
 
 ## Group Policy templates
 

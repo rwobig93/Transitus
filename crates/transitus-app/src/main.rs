@@ -17,6 +17,7 @@ mod console;
 mod contrast;
 mod credential_origin;
 mod dialogs;
+mod dll_search;
 mod failure_detail;
 mod file_browser;
 mod files;
@@ -117,6 +118,7 @@ fn startup_graphics_backend(
 }
 
 fn main() -> ExitCode {
+    dll_search::DllSearch::harden();
     if ConsoleFlags::needed(std::env::args_os()) {
         ParentConsole::attach();
     }

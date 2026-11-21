@@ -15,6 +15,7 @@
 
 mod locks;
 mod merge;
+mod pkcs11_module;
 mod policy;
 mod provided_profiles;
 mod script_library;
@@ -32,6 +33,7 @@ pub use merge::{
     MAX_CONNECT_CONFIRM_ABOVE, MAX_HISTORY_MAX, MAX_KEEPALIVE_MISS_LIMIT,
     MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS, SshAlgorithmPolicy, resolve_settings,
 };
+pub use pkcs11_module::{Pkcs11ModuleSetting, Pkcs11PathProblem};
 pub use policy::{
     AdminPolicy, DEFAULT_LINUX_POLICY_DIR, DEFAULT_WINDOWS_POLICY_KEY,
     MAX_UPDATE_CHECK_INTERVAL_HOURS, MIN_UPDATE_CHECK_INTERVAL_HOURS, PolicyIssue,
@@ -98,6 +100,7 @@ pub fn load_effective(
     }
     if let Some(user) = &user {
         issues.extend(ScriptLibrarySetting::new(user.script_library_dir.as_deref()).issues());
+        issues.extend(Pkcs11ModuleSetting::new(user.pkcs11_module_path.as_deref()).issue());
     }
     let default = UserSettings::default();
 

@@ -853,7 +853,9 @@ fn build_admin_policy_from_toml(
     let log_level = toml_field::<LogLevel>(&mut table, &mut issues, source, "log_level");
     let graphics_backend = toml_graphics_backend(&mut table, &mut issues, source);
     let pkcs11_module_path =
-        toml_field::<Option<PathBuf>>(&mut table, &mut issues, source, "pkcs11_module_path");
+        toml_field::<PathBuf>(&mut table, &mut issues, source, "pkcs11_module_path")
+            .and_then(|path| absolute_library(path, &mut issues, source, "pkcs11_module_path"))
+            .map(Some);
     let rdp_clipboard = toml_field::<bool>(&mut table, &mut issues, source, "rdp_clipboard");
     let rdp_drive_redirection =
         toml_field::<bool>(&mut table, &mut issues, source, "rdp_drive_redirection");
@@ -1950,12 +1952,19 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
         GraphicsBackend::from_policy_name,
     );
 
+    // A present but empty value locks auto-discovery.
     let pkcs11_module_path =
-        registry_string(source, &mut issues, "Pkcs11ModulePath").map(|value| {
+        registry_string(source, &mut issues, "Pkcs11ModulePath").and_then(|value| {
             if value.is_empty() {
-                None
+                Some(None)
             } else {
-                Some(PathBuf::from(value))
+                absolute_library(
+                    PathBuf::from(value),
+                    &mut issues,
+                    "registry",
+                    "Pkcs11ModulePath",
+                )
+                .map(Some)
             }
         });
 
@@ -2350,6 +2359,11 @@ mod tests {
 
     #[test]
     fn map_registry_policy_maps_every_field() {
+        let module = if cfg!(windows) {
+            r"C:\OpenSC\opensc-pkcs11.dll"
+        } else {
+            "/usr/lib/opensc-pkcs11.so"
+        };
         let source = MockSource {
             strings: HashMap::from([
                 ("Theme", "Light".to_string()),
@@ -2361,7 +2375,7 @@ mod tests {
                 ("ProxyHost", "proxy.example".to_string()),
                 ("LogLevel", "Trace".to_string()),
                 ("GraphicsBackend", "Vulkan".to_string()),
-                ("Pkcs11ModulePath", "/usr/lib/opensc-pkcs11.so".to_string()),
+                ("Pkcs11ModulePath", module.to_string()),
             ]),
             dwords: HashMap::from([
                 ("UpdateInstallWindowStartHour", 1),
@@ -2406,10 +2420,7 @@ mod tests {
         );
         assert_eq!(policy.log_level, Some(LogLevel::Trace));
         assert_eq!(policy.graphics_backend, Some(GraphicsBackend::Vulkan));
-        assert_eq!(
-            policy.pkcs11_module_path,
-            Some(Some(PathBuf::from("/usr/lib/opensc-pkcs11.so")))
-        );
+        assert_eq!(policy.pkcs11_module_path, Some(Some(PathBuf::from(module))));
         assert!(issues.is_empty());
     }
 
@@ -3876,6 +3887,37 @@ rdp_gateway_host_locked = true
         let (policy, _issues) = map_registry_policy(&source);
 
         assert_eq!(policy.pkcs11_module_path, Some(None));
+    }
+
+    #[test]
+    fn a_policy_pkcs11_module_path_must_be_absolute_and_may_be_a_network_path() {
+        let registry = |value: &str| {
+            map_registry_policy(&MockSource {
+                strings: HashMap::from([("Pkcs11ModulePath", value.to_string())]),
+                dwords: HashMap::new(),
+            })
+        };
+        for relative in ["opensc-pkcs11.dll", "lib/x.so"] {
+            let (policy, issues) = registry(relative);
+            assert_eq!(policy.pkcs11_module_path, None, "{relative}");
+            assert_eq!(issues.len(), 1, "{relative}");
+            let (policy, issues) =
+                parse_policy_toml(&format!("pkcs11_module_path = {relative:?}\n"), "test.toml")
+                    .expect("toml");
+            assert_eq!(policy.pkcs11_module_path, None, "{relative}");
+            assert_eq!(issues.len(), 1, "{relative}");
+        }
+        let network = if cfg!(windows) {
+            r"\\files\pkcs11\module.dll"
+        } else {
+            "/mnt/files/pkcs11/module.so"
+        };
+        let (policy, issues) = registry(network);
+        assert_eq!(
+            policy.pkcs11_module_path,
+            Some(Some(PathBuf::from(network)))
+        );
+        assert!(issues.is_empty(), "{issues:?}");
     }
 
     /// Acceptance criterion: an unrecognized (including merely lowercase)

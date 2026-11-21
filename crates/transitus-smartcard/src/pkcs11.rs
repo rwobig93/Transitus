@@ -67,6 +67,10 @@ pub enum Pkcs11Error {
     Cryptoki(#[from] cryptoki::error::Error),
     #[error("PIN entry was cancelled")]
     PinCancelled,
+    /// The module path is not absolute, so the OS loader would look the name up in its search
+    /// order (the working folder, `PATH`), where a planted library could stand in.
+    #[error("the PKCS#11 module path `{}` is not absolute", .0.display())]
+    NotAbsolute(PathBuf),
 }
 
 /// A loaded and initialized PKCS#11 module.
@@ -75,8 +79,11 @@ pub struct Pkcs11Module {
 }
 
 impl Pkcs11Module {
-    /// Loads the module at `path` and calls `C_Initialize`.
+    /// Loads the module at `path`, which must be absolute, and calls `C_Initialize`.
     pub fn load(path: &Path) -> Result<Self, Pkcs11Error> {
+        if !path.is_absolute() {
+            return Err(Pkcs11Error::NotAbsolute(path.to_path_buf()));
+        }
         let context = Pkcs11::new(path)?;
         context.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))?;
         Ok(Self { context })
@@ -265,5 +272,28 @@ mod tests {
             return;
         }
         assert_eq!(discover_module_path(None), None);
+    }
+
+    #[test]
+    fn only_an_absolute_module_path_is_loaded() {
+        for relative in ["opensc-pkcs11.dll", "lib/x.so", r".\x.dll"] {
+            let refused = Pkcs11Module::load(Path::new(relative)).err();
+            assert!(
+                matches!(refused, Some(Pkcs11Error::NotAbsolute(_))),
+                "{relative}: {refused:?}"
+            );
+            let refused = Pkcs11Module::load_shared(Path::new(relative)).err();
+            assert!(
+                matches!(refused, Some(Pkcs11Error::NotAbsolute(_))),
+                "{relative}: {refused:?}"
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("module.so");
+        let error = Pkcs11Module::load(&missing).err();
+        assert!(
+            matches!(error, Some(Pkcs11Error::Cryptoki(_))),
+            "an absolute path reaches the loader: {error:?}"
+        );
     }
 }

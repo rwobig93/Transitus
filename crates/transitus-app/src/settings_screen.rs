@@ -33,9 +33,10 @@ use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
     self, AdminPolicy, ConnectBarChord, EffectiveSettings, GraphicsBackend, LockedFields, LogLevel,
     MAX_CONNECT_CONFIRM_ABOVE, MAX_HISTORY_MAX, MAX_KEEPALIVE_MISS_LIMIT,
-    MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS, Osc52Policy, PolicyIssue,
-    PolicyTightening, ProxyKind, ProxyMode, ResultWindowSetting, SettingsError, ThemeChoice,
-    Tightened, TimeWindow, TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
+    MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS, Osc52Policy, Pkcs11ModuleSetting,
+    Pkcs11PathProblem, PolicyIssue, PolicyTightening, ProxyKind, ProxyMode, ResultWindowSetting,
+    SettingsError, ThemeChoice, Tightened, TimeWindow, TitleBarStyle, UpdateMode, UserSettings,
+    Weekday, Weekdays, WindowMode,
 };
 use transitus_core::storage::Loaded;
 use transitus_proto::restriction::{RestrictedSetting, Restriction};
@@ -1376,6 +1377,8 @@ pub struct SettingsModel {
     load_error: Option<String>,
     save_error: Option<String>,
     pkcs11_draft: String,
+    /// Why the submitted PKCS#11 module path was not saved, until the draft changes.
+    pkcs11_invalid: Option<&'static str>,
     script_library_draft: String,
     /// The backend and adapter the renderer uses now, shown under the Graphics Backend row.
     graphics_in_use: Option<String>,
@@ -1491,6 +1494,7 @@ impl SettingsModel {
             load_error: None,
             save_error: None,
             pkcs11_draft,
+            pkcs11_invalid: None,
             script_library_draft,
             window_mode_request: None,
             updates: UpdateInfo::default(),
@@ -2006,10 +2010,10 @@ impl SettingsModel {
                 } else {
                     strings::PKCS11_PLACEHOLDER.to_owned()
                 },
-                status_for(
+                self.pkcs11_invalid.or(status_for(
                     self.row_state(RowId::Pkcs11Module),
                     strings::LOCKED_BY_POLICY,
-                ),
+                )),
             ),
             row(
                 RowId::LocalApi,
@@ -2656,12 +2660,21 @@ impl SettingsModel {
             Message::Pkcs11Edited(draft) => {
                 if self.is_editable(RowId::Pkcs11Module) {
                     self.pkcs11_draft = draft;
+                    self.pkcs11_invalid = None;
                 }
                 return;
             }
             Message::Pkcs11Submitted => {
                 let path = self.pkcs11_draft.trim();
-                Edit::Pkcs11((!path.is_empty()).then(|| PathBuf::from(path)))
+                let path = (!path.is_empty()).then(|| PathBuf::from(path));
+                if let Some(problem) = Pkcs11ModuleSetting::new(path.as_deref()).problem() {
+                    self.pkcs11_invalid = Some(match problem {
+                        Pkcs11PathProblem::NotAbsolute(_) => strings::NOTE_PKCS11_NOT_ABSOLUTE,
+                        Pkcs11PathProblem::Network(_) => strings::NOTE_PKCS11_NETWORK,
+                    });
+                    return;
+                }
+                Edit::Pkcs11(path)
             }
             Message::ScriptLibraryEdited(draft) => {
                 if self.is_editable(RowId::ScriptLibraryDir) {
@@ -2955,6 +2968,7 @@ impl SettingsModel {
     fn reload(&mut self) -> Result<(), SettingsError> {
         let (effective, locked, issues) = settings::load_effective(&self.config_dir)?;
         self.pkcs11_draft = path_text(effective.pkcs11_module_path.as_deref());
+        self.pkcs11_invalid = None;
         self.script_library_draft = path_text(effective.script_library_dir.as_deref());
         self.retention_draft = RetentionDays::text(effective.session_log_retention_days);
         self.retention_invalid = false;
@@ -4283,6 +4297,13 @@ mod tests {
     use crate::widgets::icon::Icon;
     use transitus_core::settings::SshHostKeySettings;
 
+    /// An absolute PKCS#11 module path on this platform.
+    const MODULE: &str = if cfg!(windows) {
+        r"C:\OpenSC\opensc-pkcs11.dll"
+    } else {
+        "/opt/module.so"
+    };
+
     fn model_with(locked: LockedFields) -> (SettingsModel, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
         let model = SettingsModel::from_resolved(
@@ -4574,14 +4595,14 @@ mod tests {
         assert_eq!(model.effective().theme, ThemeChoice::Dark);
 
         model.update(Message::ThemeSelected(ThemeChoice::Light));
-        model.update(Message::Pkcs11Edited("/opt/module.so".to_owned()));
+        model.update(Message::Pkcs11Edited(MODULE.to_owned()));
         model.update(Message::Pkcs11Submitted);
 
         assert!(model.save_error.is_none());
         assert_eq!(model.effective().theme, ThemeChoice::Light);
         assert_eq!(
             model.effective().pkcs11_module_path,
-            Some(PathBuf::from("/opt/module.so"))
+            Some(PathBuf::from(MODULE))
         );
         // A fresh load sees the same values, so they reached the disk.
         let reloaded = SettingsModel::load(dir.path());
@@ -4999,7 +5020,7 @@ mod tests {
     fn submitting_an_empty_path_clears_the_override() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut model = SettingsModel::load(dir.path());
-        model.update(Message::Pkcs11Edited("/opt/module.so".to_owned()));
+        model.update(Message::Pkcs11Edited(MODULE.to_owned()));
         model.update(Message::Pkcs11Submitted);
 
         model.update(Message::Pkcs11Edited("  ".to_owned()));
@@ -5009,6 +5030,43 @@ mod tests {
         assert_eq!(
             find(&model, RowId::Pkcs11Module).value,
             strings::PKCS11_PLACEHOLDER
+        );
+    }
+
+    #[test]
+    fn a_relative_or_network_module_path_is_not_saved() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut model = SettingsModel::load(dir.path());
+        model.update(Message::Pkcs11Edited(MODULE.to_owned()));
+        model.update(Message::Pkcs11Submitted);
+
+        let mut refused = vec![
+            ("opensc-pkcs11.dll", strings::NOTE_PKCS11_NOT_ABSOLUTE),
+            ("lib/x.so", strings::NOTE_PKCS11_NOT_ABSOLUTE),
+        ];
+        if cfg!(windows) {
+            refused.push((r"\\server\share\x.dll", strings::NOTE_PKCS11_NETWORK));
+        }
+        for (path, note) in refused {
+            model.update(Message::Pkcs11Edited(path.to_owned()));
+            model.update(Message::Pkcs11Submitted);
+            assert_eq!(
+                find(&model, RowId::Pkcs11Module).status,
+                Some(note),
+                "{path}"
+            );
+            assert_eq!(
+                model.effective().pkcs11_module_path,
+                Some(PathBuf::from(MODULE)),
+                "{path}"
+            );
+            model.update(Message::Pkcs11Edited(String::new()));
+            assert_eq!(find(&model, RowId::Pkcs11Module).status, None, "{path}");
+        }
+        let reloaded = SettingsModel::load(dir.path());
+        assert_eq!(
+            reloaded.effective().pkcs11_module_path,
+            Some(PathBuf::from(MODULE))
         );
     }
 

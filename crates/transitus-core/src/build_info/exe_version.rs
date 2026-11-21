@@ -32,7 +32,8 @@ impl ExeVersion {
         })
     }
 
-    /// The version `TRANSITUS_RELEASE_VERSION` names, or the dev version when it is unset.
+    /// The version `TRANSITUS_RELEASE_VERSION` names, or the dev version when it is unset. Only
+    /// the build scripts call it, so the core test build leaves it unused.
     #[cfg_attr(test, allow(dead_code))]
     pub fn from_env() -> Result<Self, String> {
         let raw = std::env::var(ENV_VAR).ok();

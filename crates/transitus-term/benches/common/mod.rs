@@ -1,8 +1,6 @@
 //! Synthetic content shared by the scrollback memory and reflow benches. Everything is a
 //! pure function of the line index so runs are reproducible.
 
-#![allow(dead_code)]
-
 use transitus_term::grid::Grid;
 use transitus_term::scrollback::Scrollback;
 

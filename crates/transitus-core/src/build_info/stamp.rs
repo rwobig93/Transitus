@@ -23,7 +23,8 @@ impl ReleaseStamp {
             .map_err(|err| format!("{ENV_VAR} is `{text}`, which is not a valid SemVer: {err}"))
     }
 
-    /// A release is any version without a pre-release part; `0.0.0-dev` is not one.
+    /// A release is any version without a pre-release part; `0.0.0-dev` is not one. The build
+    /// scripts that include this file by path never call it.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_release(version: &Version) -> bool {
         version.pre.is_empty()

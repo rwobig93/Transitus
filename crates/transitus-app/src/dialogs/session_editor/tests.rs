@@ -1404,7 +1404,7 @@ fn saving_a_session_deleted_meanwhile_shows_it_gone_and_stays_open() {
 
     let gone = strings::editor_error(&EditorError::Gone);
     assert_eq!(
-        ready(&editors, window).and_then(EditorState::save_error),
+        ready(&editors, window).and_then(|state| state.save_error()),
         Some(gone.as_str())
     );
 }
@@ -1434,7 +1434,7 @@ fn the_close_button_closes_a_clean_editor_and_keeps_asking_on_a_dirty_one() {
     assert!(!asked.closed);
     assert_eq!(asked.task.units(), 1, "the safe answer takes focus");
     let confirming = |editors: &SessionEditors| {
-        ready(editors, dirty).is_some_and(EditorState::is_confirming_discard)
+        ready(editors, dirty).is_some_and(|state| state.is_confirming_discard())
     };
     assert!(confirming(&editors));
     assert!(

@@ -22,7 +22,8 @@
 //! is no name field), Tab walks the tabs, fields and buttons inside the window, Escape cancels
 //! (asking first when anything was changed) and Enter saves.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -32,16 +33,18 @@ use transitus_core::model::SessionId;
 
 use super::bulk::BulkForm;
 use super::bulk_state::BulkState;
+use super::chrome::{EditorKeys, discard_question};
 use super::fields::FieldView;
 use super::search::{self, Hits, TabCounts};
 use super::ssh_smartcard::{KeyLister, KeyListing};
 use super::state::{CancelOutcome, SaveOutcome, Tab};
 use super::store::{EditorError, EditorStore, SessionInfo};
+use super::windows::{EditorWindows, WindowEditor};
 use super::{
     Credentials, EditorIds, FieldPolicy, HostProbe, Message, PADDING, Updated, general,
     protocol_tabs, tags_tab,
 };
-use crate::dialogs::popup::{self, Popup, PopupButton};
+use crate::dialogs::popup;
 use crate::dialogs::{FocusRestore, ModalKeys};
 use crate::session_lock::{CredentialName, CredentialReader};
 use crate::strings;
@@ -68,7 +71,7 @@ enum State {
     Ready(Box<BulkState>),
 }
 
-struct BulkEditor {
+pub struct BulkEditor {
     /// The sessions still being edited.
     selection: HashSet<SessionId>,
     /// How many selected sessions the load found deleted; taken by [`BulkEditors::update`].
@@ -194,20 +197,13 @@ impl BulkEditor {
     /// except that it never discards: on the question it keeps editing, and a failed window
     /// closes.
     fn keys(&self) -> ModalKeys<Message> {
-        let keys = ModalKeys::new("bulk-properties")
-            .with_tab_traversal()
-            .find(Message::FocusFieldSearch);
+        let keys = EditorKeys::new("bulk-properties");
         match &self.state {
-            State::Loading => keys.cancel(Message::Cancel),
-            State::Failed(_) => keys.cancel(Message::Cancel).default_action(Message::Cancel),
-            State::Ready(state) if state.is_confirming_discard() => keys
-                .cancel(Message::KeepEditing)
-                .default_action(Message::KeepEditing),
-            // The first Escape drops the search; the next one cancels.
-            State::Ready(state) if state.search().is_active() => keys
-                .cancel(Message::FieldSearchCleared)
-                .default_action(Message::Save),
-            State::Ready(_) => keys.cancel(Message::Cancel).default_action(Message::Save),
+            State::Loading => keys.loading(),
+            State::Failed(_) => keys.failed(),
+            State::Ready(state) if state.is_confirming_discard() => keys.discarding(),
+            State::Ready(state) if state.search().is_active() => keys.searching(),
+            State::Ready(_) => keys.ready(),
         }
     }
 
@@ -501,7 +497,7 @@ fn ready_view<'a>(state: &'a BulkState, ids: &EditorIds) -> Element<'a, Message>
         .height(Length::Fill)
         .into();
     if state.is_confirming_discard() {
-        popup::over(form, discard_question())
+        popup::over(form, discard_question(DISCARD_POPUP))
     } else {
         form
     }
@@ -538,40 +534,40 @@ fn show_first_match(state: &mut BulkState, ids: &EditorIds) {
     }
 }
 
-/// The discard question, over the form. "Keep editing" is its safe answer: focused first and
-/// what Enter and Escape do.
-fn discard_question() -> Popup<'static, Message> {
-    Popup::new(
-        DISCARD_POPUP,
-        strings::EDITOR_DISCARD_TITLE,
-        Message::KeepEditing,
-    )
-    .text(strings::EDITOR_DISCARD_PROMPT)
-    .button(PopupButton::new(strings::EDITOR_KEEP_EDITING, Message::KeepEditing).safe())
-    .button(PopupButton::new(strings::EDITOR_DISCARD, Message::Discard).danger())
-}
-
 /// One [`BulkEditor`] per bulk properties window. See the module docs.
 #[derive(Default)]
 pub struct BulkEditors {
-    data_dir: Option<std::path::PathBuf>,
-    pkcs11_module: Option<PathBuf>,
-    editors: BTreeMap<window::Id, BulkEditor>,
-    /// How many editors were opened; numbers each one's focus ids and loads.
-    opened: u64,
+    windows: EditorWindows<BulkEditor>,
+}
+
+impl Deref for BulkEditors {
+    type Target = EditorWindows<BulkEditor>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.windows
+    }
+}
+
+impl DerefMut for BulkEditors {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.windows
+    }
+}
+
+impl WindowEditor for BulkEditor {
+    fn is_dirty(&self) -> bool {
+        Self::is_dirty(self)
+    }
+
+    fn set_credentials(&mut self, credentials: &[CredentialName]) {
+        self.credentials = Some(credentials.to_vec());
+        if let State::Ready(state) = &mut self.state {
+            state.set_credentials(credentials.to_vec());
+        }
+    }
 }
 
 impl BulkEditors {
-    /// Tells the editors where the stores are; until then an editor shows an error.
-    pub fn set_data_dir(&mut self, data_dir: &std::path::Path) {
-        self.data_dir = Some(data_dir.to_owned());
-    }
-
-    /// The PKCS#11 module the smart card key picker of editors opened from now on reads.
-    pub fn set_pkcs11_module(&mut self, module: Option<PathBuf>) {
-        self.pkcs11_module = module;
-    }
-
     /// The window already editing exactly the sessions `sessions`.
     pub fn window_for(&self, sessions: &[SessionId]) -> Option<window::Id> {
         let wanted: HashSet<SessionId> = sessions.iter().copied().collect();
@@ -664,16 +660,6 @@ impl BulkEditors {
             .map_or_else(|| strings::bulk_title(0), BulkEditor::title)
     }
 
-    /// Gives every editor the vault's credentials again (they changed).
-    pub fn set_credentials(&mut self, credentials: &[CredentialName]) {
-        for editor in self.editors.values_mut() {
-            editor.credentials = Some(credentials.to_vec());
-            if let State::Ready(state) = &mut editor.state {
-                state.set_credentials(credentials.to_vec());
-            }
-        }
-    }
-
     /// Takes the deleted session `session` out of every selection that has it. An editor with
     /// no session left is dropped; the app closes its window.
     pub fn session_deleted(&mut self, session: SessionId) -> Vec<BulkDeleted> {
@@ -699,30 +685,6 @@ impl BulkEditors {
                 })
             })
             .collect()
-    }
-
-    /// Keeps only the editors whose window `open` says still exists.
-    pub fn retain_open(&mut self, open: impl Fn(window::Id) -> bool) {
-        self.editors.retain(|window, _| open(*window));
-    }
-
-    /// Whether no bulk window is open.
-    pub fn is_empty(&self) -> bool {
-        self.editors.is_empty()
-    }
-
-    /// How many editors hold edits that are not saved.
-    pub fn dirty_count(&self) -> usize {
-        self.editors
-            .values()
-            .filter(|editor| editor.is_dirty())
-            .count()
-    }
-
-    /// Whether `window` has an editor.
-    #[cfg(test)]
-    pub fn is_open(&self, window: window::Id) -> bool {
-        self.editors.contains_key(&window)
     }
 }
 

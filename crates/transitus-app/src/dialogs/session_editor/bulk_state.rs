@@ -15,27 +15,36 @@
 
 use transitus_core::model::SessionId;
 
+use std::ops::{Deref, DerefMut};
+
 use super::bulk::BulkForm;
+use super::chrome::EditorChrome;
 use super::form::{Edit, FieldId, FormError, SessionForm};
 use super::ssh_smartcard::KeyListing;
 use super::state::{CancelOutcome, SaveOutcome, Tab};
 use super::store::{EditorContext, EditorError, EditorStore};
 use crate::strings;
-use crate::widgets::field_filter::FieldFilter;
 
 pub struct BulkState {
     form: BulkForm,
     context: EditorContext,
-    tab: Tab,
-    show_errors: bool,
-    confirm_discard: bool,
-    save_error: Option<String>,
+    chrome: EditorChrome,
     /// One line per session the last save could not write.
     failed: Vec<String>,
-    /// What the jump host picker is narrowed to; view state, not part of the form.
-    jump_filter: String,
-    /// The text the field search narrows the tabs to; view state, not part of the form.
-    search: FieldFilter,
+}
+
+impl Deref for BulkState {
+    type Target = EditorChrome;
+
+    fn deref(&self) -> &Self::Target {
+        &self.chrome
+    }
+}
+
+impl DerefMut for BulkState {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.chrome
+    }
 }
 
 impl BulkState {
@@ -43,13 +52,8 @@ impl BulkState {
         Self {
             form,
             context,
-            tab: Tab::General,
-            show_errors: false,
-            confirm_discard: false,
-            save_error: None,
+            chrome: EditorChrome::new(),
             failed: Vec::new(),
-            jump_filter: String::new(),
-            search: FieldFilter::default(),
         }
     }
 
@@ -86,39 +90,6 @@ impl BulkState {
         self.context.smartcard_keys = keys;
     }
 
-    pub fn tab(&self) -> Tab {
-        self.tab
-    }
-
-    pub fn jump_filter(&self) -> &str {
-        &self.jump_filter
-    }
-
-    pub fn set_jump_filter(&mut self, filter: String) {
-        self.jump_filter = filter;
-    }
-
-    pub fn search(&self) -> &FieldFilter {
-        &self.search
-    }
-
-    /// Narrows the tabs to the fields that match `query`.
-    pub fn set_search(&mut self, query: String) {
-        self.search.set(query);
-    }
-
-    pub fn clear_search(&mut self) {
-        self.search.clear();
-    }
-
-    pub fn is_confirming_discard(&self) -> bool {
-        self.confirm_discard
-    }
-
-    pub fn save_error(&self) -> Option<&str> {
-        self.save_error.as_deref()
-    }
-
     /// The sessions the last save could not write, one line each.
     pub fn failed(&self) -> &[String] {
         &self.failed
@@ -140,7 +111,7 @@ impl BulkState {
     /// Shows `tab` if it is one of [`BulkState::tabs`].
     pub fn select_tab(&mut self, tab: Tab) {
         if self.tabs().contains(&tab) {
-            self.tab = tab;
+            self.chrome.tab = tab;
         }
     }
 
@@ -169,14 +140,14 @@ impl BulkState {
 
     /// What the user did makes the old save result and discard question stale.
     fn changed(&mut self) {
-        self.confirm_discard = false;
-        self.save_error = None;
+        self.chrome.confirm_discard = false;
+        self.chrome.save_error = None;
         self.failed.clear();
     }
 
     /// The errors to show: none before the first save attempt.
     pub fn errors(&self) -> Vec<FormError> {
-        if self.show_errors {
+        if self.chrome.show_errors {
             self.form.validate(&self.context)
         } else {
             Vec::new()
@@ -184,31 +155,23 @@ impl BulkState {
     }
 
     pub fn request_cancel(&mut self) -> CancelOutcome {
-        if self.form.is_dirty() && !self.confirm_discard {
-            self.confirm_discard = true;
-            CancelOutcome::Confirm
-        } else {
-            CancelOutcome::Close
-        }
-    }
-
-    pub fn keep_editing(&mut self) {
-        self.confirm_discard = false;
+        let dirty = self.form.is_dirty();
+        self.chrome.ask_to_discard(dirty)
     }
 
     /// Drops the deleted session `id` from the selection; the name it had.
     pub fn remove_session(&mut self, id: SessionId) -> Option<String> {
         let name = self.form.remove(id)?;
         let tabs = self.tabs();
-        if !tabs.contains(&self.tab) {
-            self.tab = Tab::General;
+        if !tabs.contains(&self.chrome.tab) {
+            self.chrome.tab = Tab::General;
         }
         Some(name)
     }
 
     /// Validates and writes the changes through `store`.
     pub fn save(&mut self, store: &EditorStore) -> SaveOutcome {
-        self.show_errors = true;
+        self.chrome.show_errors = true;
         self.changed();
         if let Some(first) = self.form.validate(&self.context).first() {
             self.show_field_tab(first);
@@ -230,7 +193,7 @@ impl BulkState {
                         strings::bulk_failed_line(self.form.name_of(*id).unwrap_or_default(), error)
                     })
                     .collect();
-                self.save_error = Some(result.message());
+                self.chrome.save_error = Some(result.message());
                 SaveOutcome::Failed
             }
         }
@@ -238,11 +201,11 @@ impl BulkState {
 
     /// Records that a save could not be attempted.
     pub fn fail(&mut self, error: &EditorError) {
-        self.save_error = Some(strings::editor_error(error));
+        self.chrome.save_error = Some(strings::editor_error(error));
     }
 
     fn show_field_tab(&mut self, error: &FormError) {
-        self.tab = match self.form.kinds() {
+        self.chrome.tab = match self.form.kinds() {
             [kind] => Tab::of_field(error.field, *kind),
             _ if error.field == FieldId::Tags => Tab::Tags,
             _ => Tab::General,

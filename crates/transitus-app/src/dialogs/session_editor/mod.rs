@@ -56,6 +56,7 @@ mod accent_row;
 mod bulk;
 mod bulk_editor;
 mod bulk_state;
+mod chrome;
 mod connect_attempts;
 mod fields;
 mod form;
@@ -83,9 +84,12 @@ pub use tags_tab::{TAG_LABELS, TagRules};
 mod terminal;
 mod terminal_typography;
 mod unit;
+mod windows;
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::ops::{Deref, DerefMut};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -96,12 +100,14 @@ use iced::{Element, Length, Subscription, Task, window};
 use transitus_core::model::{FolderId, Session, SessionId};
 use transitus_ssh::smartcard::CardKeyInfo;
 
+use self::chrome::{EditorKeys, discard_question};
 use self::fields::FieldView;
 use self::search::{Hits, TabCounts};
 use self::ssh_smartcard::{KeyLister, KeyListing};
 pub use self::state::Tab;
 use self::state::{CancelOutcome, EditorState, SaveOutcome};
 use self::store::{EditorData, PhaseTimes};
+use self::windows::{EditorWindows, WindowEditor};
 use super::popup::{self, Popup, PopupButton};
 use super::{FocusRestore, ModalKeys};
 use crate::session_lock::{CredentialName, CredentialReader};
@@ -775,6 +781,16 @@ impl SessionEditor {
     }
 }
 
+impl WindowEditor for SessionEditor {
+    fn is_dirty(&self) -> bool {
+        Self::is_dirty(self)
+    }
+
+    fn set_credentials(&mut self, credentials: &[CredentialName]) {
+        Self::set_credentials(self, credentials.to_vec());
+    }
+}
+
 /// What [`SessionEditors::update`] did.
 pub struct Updated {
     pub task: Task<Message>,
@@ -799,25 +815,25 @@ pub struct Deleted {
 /// One [`SessionEditor`] per properties window. See the module docs.
 #[derive(Default)]
 pub struct SessionEditors {
-    data_dir: Option<PathBuf>,
-    pkcs11_module: Option<PathBuf>,
+    windows: EditorWindows<SessionEditor>,
     scripts: Option<ScriptOffer>,
-    editors: BTreeMap<window::Id, SessionEditor>,
-    /// How many editors were opened; numbers each one's focus ids.
-    opened: u64,
+}
+
+impl Deref for SessionEditors {
+    type Target = EditorWindows<SessionEditor>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.windows
+    }
+}
+
+impl DerefMut for SessionEditors {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.windows
+    }
 }
 
 impl SessionEditors {
-    /// Tells the editors where the stores are; until then an editor shows an error.
-    pub fn set_data_dir(&mut self, data_dir: &Path) {
-        self.data_dir = Some(data_dir.to_owned());
-    }
-
-    /// The PKCS#11 module the smart card key picker of editors opened from now on reads.
-    pub fn set_pkcs11_module(&mut self, module: Option<PathBuf>) {
-        self.pkcs11_module = module;
-    }
-
     /// The scripts whose parameters the Script parameters section of editors opened from now on
     /// offers.
     pub fn set_scripts(&mut self, scripts: Option<ScriptOffer>) {
@@ -856,16 +872,17 @@ impl SessionEditors {
         policy: FieldPolicy,
         index: Option<Vec<SessionInfo>>,
     ) -> Task<Message> {
-        self.opened += 1;
-        let editor = self.editors.entry(window).or_default();
-        *editor = SessionEditor {
-            data_dir: self.data_dir.clone(),
-            pkcs11_module: self.pkcs11_module.clone(),
+        self.windows.opened += 1;
+        let fresh = SessionEditor {
+            data_dir: self.windows.data_dir.clone(),
+            pkcs11_module: self.windows.pkcs11_module.clone(),
             scripts: self.scripts.clone(),
-            ids: EditorIds::numbered(self.opened),
+            ids: EditorIds::numbered(self.windows.opened),
             origin,
             ..SessionEditor::default()
         };
+        let editor = self.windows.editors.entry(window).or_default();
+        *editor = fresh;
         editor.open(target, credentials, policy, index)
     }
 
@@ -913,13 +930,6 @@ impl SessionEditors {
         )
     }
 
-    /// Gives every editor the vault's credentials again (they changed).
-    pub fn set_credentials(&mut self, credentials: &[CredentialName]) {
-        for editor in self.editors.values_mut() {
-            editor.set_credentials(credentials.to_vec());
-        }
-    }
-
     /// Drops the editors of the deleted session `session`; the app closes their windows.
     pub fn session_deleted(&mut self, session: SessionId) -> Vec<Deleted> {
         let windows: Vec<window::Id> = self
@@ -936,24 +946,6 @@ impl SessionEditors {
                 Some(Deleted { window, name })
             })
             .collect()
-    }
-
-    /// Keeps only the editors whose window `open` says still exists.
-    pub fn retain_open(&mut self, open: impl Fn(window::Id) -> bool) {
-        self.editors.retain(|window, _| open(*window));
-    }
-
-    /// Whether no properties window is open.
-    pub fn is_empty(&self) -> bool {
-        self.editors.is_empty()
-    }
-
-    /// How many editors hold edits that are not saved.
-    pub fn dirty_count(&self) -> usize {
-        self.editors
-            .values()
-            .filter(|editor| editor.is_dirty())
-            .count()
     }
 
     /// Reads the stored data the editor in `window` waits for, as the task `open` returned would.
@@ -981,12 +973,6 @@ impl SessionEditors {
     #[cfg(test)]
     pub fn type_name(&mut self, window: window::Id, name: &str) {
         self.update(window, Message::Edit(Edit::Name(name.to_owned())));
-    }
-
-    /// Whether `window` has an editor.
-    #[cfg(test)]
-    pub fn is_open(&self, window: window::Id) -> bool {
-        self.editors.contains_key(&window)
     }
 
     #[cfg(test)]
@@ -1022,26 +1008,19 @@ impl Dialog {
     /// are changes), or answers the discard question with "keep editing". Enter saves, except
     /// that it never discards: on the question it keeps editing, and a failed dialog closes.
     fn keys(&self) -> ModalKeys<Message> {
-        let keys = ModalKeys::new("session-editor")
-            .with_tab_traversal()
-            .find(Message::FocusFieldSearch);
+        let keys = EditorKeys::new("session-editor");
         match &self.state {
-            DialogState::Loading => keys.cancel(Message::Cancel),
-            DialogState::Failed(_) => keys.cancel(Message::Cancel).default_action(Message::Cancel),
-            DialogState::Ready(state) if state.is_confirming_discard() => keys
-                .cancel(Message::KeepEditing)
-                .default_action(Message::KeepEditing),
-            DialogState::Ready(state) if state.pending_protocol().is_some() => keys
-                .cancel(Message::ProtocolSwitchAnswered(false))
-                .default_action(Message::ProtocolSwitchAnswered(false)),
-            DialogState::Ready(state) if state.is_confirming_cleartext() => keys
-                .cancel(Message::CleartextAnswered(false))
-                .default_action(Message::CleartextAnswered(false)),
-            // The first Escape drops the search; the next one cancels.
-            DialogState::Ready(state) if state.search().is_active() => keys
-                .cancel(Message::FieldSearchCleared)
-                .default_action(Message::Save),
-            DialogState::Ready(_) => keys.cancel(Message::Cancel).default_action(Message::Save),
+            DialogState::Loading => keys.loading(),
+            DialogState::Failed(_) => keys.failed(),
+            DialogState::Ready(state) if state.is_confirming_discard() => keys.discarding(),
+            DialogState::Ready(state) if state.pending_protocol().is_some() => {
+                keys.answering(Message::ProtocolSwitchAnswered(false))
+            }
+            DialogState::Ready(state) if state.is_confirming_cleartext() => {
+                keys.answering(Message::CleartextAnswered(false))
+            }
+            DialogState::Ready(state) if state.search().is_active() => keys.searching(),
+            DialogState::Ready(_) => keys.ready(),
         }
     }
 
@@ -1210,7 +1189,7 @@ fn ready_view<'a>(
         .height(Length::Fill)
         .into();
     if state.is_confirming_discard() {
-        popup::over(form, discard_question())
+        popup::over(form, discard_question(DISCARD_POPUP))
     } else if state.is_confirming_cleartext() {
         popup::over(form, cleartext_question())
     } else if let Some(kind) = state.pending_protocol() {
@@ -1313,19 +1292,6 @@ fn cleartext_question_in(scope: &'static str) -> Popup<'static, Message> {
         )
         .danger(),
     )
-}
-
-/// The discard question, over the form. "Keep editing" is its safe answer: focused first and
-/// what Enter and Escape do.
-fn discard_question() -> Popup<'static, Message> {
-    Popup::new(
-        DISCARD_POPUP,
-        strings::EDITOR_DISCARD_TITLE,
-        Message::KeepEditing,
-    )
-    .text(strings::EDITOR_DISCARD_PROMPT)
-    .button(PopupButton::new(strings::EDITOR_KEEP_EDITING, Message::KeepEditing).safe())
-    .button(PopupButton::new(strings::EDITOR_DISCARD, Message::Discard).danger())
 }
 
 #[cfg(test)]

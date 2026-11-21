@@ -14,10 +14,13 @@
 //! - Turning on the cleartext opt-in asks first; a save refused because the session connects
 //!   through itself by what it inherits offers to set it to connect directly.
 
+use std::ops::{Deref, DerefMut};
+
 use iced::widget::text_editor;
 use transitus_core::model::{ProtocolProfileId, ScopeTarget};
 use transitus_core::profiles::ConnectLoop;
 
+use super::chrome::EditorChrome;
 use super::form::{Edit, EditorMode, FieldId, FormError, SessionForm};
 use super::general::JumpDraft;
 use super::protocol_tabs::ProtocolKind;
@@ -26,7 +29,6 @@ use super::ssh_smartcard::KeyListing;
 use super::store::{Destination, EditorContext, EditorError, EditorStore, SessionInfo};
 use crate::settings_screen::RowState;
 use crate::strings;
-use crate::widgets::field_filter::FieldFilter;
 
 /// One tab of the dialog: the General tab, the tab of the session's protocol, or the Tags tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,9 +87,7 @@ pub enum CancelOutcome {
 pub struct EditorState {
     form: SessionForm,
     context: EditorContext,
-    tab: Tab,
-    show_errors: bool,
-    confirm_discard: bool,
+    chrome: EditorChrome,
     /// The question before the cleartext opt-in is turned on is showing.
     confirm_cleartext: bool,
     /// The protocol picked for a saved session, waiting for the answer to the question that
@@ -96,11 +96,6 @@ pub struct EditorState {
     /// The name of the edited session when a save was refused because it connects through
     /// itself by what it inherits, which "connect directly" fixes.
     loop_fix: Option<String>,
-    save_error: Option<String>,
-    /// What the jump host picker is narrowed to; view state, not part of the form.
-    jump_filter: String,
-    /// The text the field search narrows the tabs to; view state, not part of the form.
-    search: FieldFilter,
     /// The notes box, in step with the form's notes.
     notes: text_editor::Content,
     /// The defaults scripts' parameters take for the session or profile; `None` until the
@@ -112,6 +107,20 @@ pub struct EditorState {
     warn_duplicate: bool,
 }
 
+impl Deref for EditorState {
+    type Target = EditorChrome;
+
+    fn deref(&self) -> &Self::Target {
+        &self.chrome
+    }
+}
+
+impl DerefMut for EditorState {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.chrome
+    }
+}
+
 impl EditorState {
     pub fn new(mut form: SessionForm, context: EditorContext) -> Self {
         form.set_parents(Self::parents_of(&context));
@@ -120,15 +129,10 @@ impl EditorState {
             notes: text_editor::Content::with_text(&form.general().notes),
             form,
             context,
-            tab: Tab::General,
-            show_errors: false,
-            confirm_discard: false,
+            chrome: EditorChrome::new(),
             confirm_cleartext: false,
             pending_protocol: None,
             loop_fix: None,
-            save_error: None,
-            jump_filter: String::new(),
-            search: FieldFilter::default(),
             scripts: None,
             target,
             warn_duplicate: false,
@@ -182,8 +186,8 @@ impl EditorState {
 
     /// Applies an edit of the Script parameters section.
     pub fn edit_scripts(&mut self, edit: ParamsEdit) {
-        self.confirm_discard = false;
-        self.save_error = None;
+        self.chrome.confirm_discard = false;
+        self.chrome.save_error = None;
         if let Some(scripts) = &mut self.scripts {
             scripts.apply(edit);
         }
@@ -268,35 +272,6 @@ impl EditorState {
         self.context.smartcard_keys = keys;
     }
 
-    pub fn tab(&self) -> Tab {
-        self.tab
-    }
-
-    pub fn jump_filter(&self) -> &str {
-        &self.jump_filter
-    }
-
-    pub fn set_jump_filter(&mut self, filter: String) {
-        self.jump_filter = filter;
-    }
-
-    pub fn search(&self) -> &FieldFilter {
-        &self.search
-    }
-
-    /// Narrows the tabs to the fields that match `query`.
-    pub fn set_search(&mut self, query: String) {
-        self.search.set(query);
-    }
-
-    pub fn clear_search(&mut self) {
-        self.search.clear();
-    }
-
-    pub fn is_confirming_discard(&self) -> bool {
-        self.confirm_discard
-    }
-
     /// The protocol waiting for the answer to the switch question.
     pub fn pending_protocol(&self) -> Option<ProtocolKind> {
         self.pending_protocol
@@ -317,10 +292,6 @@ impl EditorState {
         }
     }
 
-    pub fn save_error(&self) -> Option<&str> {
-        self.save_error.as_deref()
-    }
-
     /// The tabs to offer: General, the one of the session's protocol, and Tags unless the form
     /// has no tags (a protocol profile).
     pub fn tabs(&self) -> Vec<Tab> {
@@ -334,13 +305,13 @@ impl EditorState {
     /// Shows `tab` if it is one of [`EditorState::tabs`].
     pub fn select_tab(&mut self, tab: Tab) {
         if self.tabs().contains(&tab) {
-            self.tab = tab;
+            self.chrome.tab = tab;
         }
     }
 
     /// Applies an edit. A refused edit (a locked field) changes nothing and is logged.
     pub fn edit(&mut self, edit: Edit) {
-        self.confirm_discard = false;
+        self.chrome.confirm_discard = false;
         self.confirm_cleartext = false;
         self.pending_protocol = None;
         if let Edit::Kind(kind) = &edit
@@ -356,10 +327,10 @@ impl EditorState {
     fn apply_edit(&mut self, edit: Edit) {
         match self.form.edit(edit) {
             Ok(()) => {
-                self.save_error = None;
+                self.chrome.save_error = None;
                 self.loop_fix = None;
-                if matches!(self.tab, Tab::Protocol(_)) {
-                    self.tab = Tab::protocol(self.form.kind()).unwrap_or(Tab::General);
+                if matches!(self.chrome.tab, Tab::Protocol(_)) {
+                    self.chrome.tab = Tab::protocol(self.form.kind()).unwrap_or(Tab::General);
                 }
             }
             Err(rejected) => {
@@ -379,16 +350,16 @@ impl EditorState {
         if !self.form.commit_host() {
             return false;
         }
-        self.confirm_discard = false;
+        self.chrome.confirm_discard = false;
         self.confirm_cleartext = false;
-        self.save_error = None;
+        self.chrome.save_error = None;
         self.loop_fix = None;
         true
     }
 
     /// Asks before the cleartext opt-in is turned on; nothing is asked while it cannot be edited.
     pub fn ask_cleartext(&mut self) {
-        self.confirm_discard = false;
+        self.chrome.confirm_discard = false;
         self.pending_protocol = None;
         self.confirm_cleartext =
             self.form.field_state(FieldId::CleartextCredential) == RowState::Editable;
@@ -422,7 +393,7 @@ impl EditorState {
 
     /// The errors to show: none before the first save attempt.
     pub fn errors(&self) -> Vec<FormError> {
-        if self.show_errors {
+        if self.chrome.show_errors {
             self.form.validate(&self.context)
         } else {
             Vec::new()
@@ -432,33 +403,25 @@ impl EditorState {
     pub fn request_cancel(&mut self) -> CancelOutcome {
         self.confirm_cleartext = false;
         self.pending_protocol = None;
-        if (self.form.is_dirty() || self.scripts_dirty()) && !self.confirm_discard {
-            self.confirm_discard = true;
-            CancelOutcome::Confirm
-        } else {
-            CancelOutcome::Close
-        }
-    }
-
-    pub fn keep_editing(&mut self) {
-        self.confirm_discard = false;
+        let dirty = self.form.is_dirty() || self.scripts_dirty();
+        self.chrome.ask_to_discard(dirty)
     }
 
     /// Validates and writes the form through `store`.
     pub fn save(&mut self, store: &EditorStore) -> SaveOutcome {
-        self.show_errors = true;
-        self.confirm_discard = false;
+        self.chrome.show_errors = true;
+        self.chrome.confirm_discard = false;
         self.confirm_cleartext = false;
         self.pending_protocol = None;
-        self.save_error = None;
+        self.chrome.save_error = None;
         self.loop_fix = None;
         if let Some(first) = self.form.validate(&self.context).first() {
             self.show_field_tab(first);
             return SaveOutcome::Blocked;
         }
         if let Some(problem) = self.scripts.as_ref().and_then(ScriptParams::problem) {
-            self.tab = Tab::General;
-            self.save_error = Some(problem);
+            self.chrome.tab = Tab::General;
+            self.chrome.save_error = Some(problem);
             return SaveOutcome::Blocked;
         }
         if let Err(error) = store.save(&self.form) {
@@ -468,8 +431,8 @@ impl EditorState {
         match self.save_scripts() {
             Ok(()) => SaveOutcome::Saved,
             Err(reason) => {
-                self.tab = Tab::General;
-                self.save_error = Some(reason);
+                self.chrome.tab = Tab::General;
+                self.chrome.save_error = Some(reason);
                 SaveOutcome::Failed
             }
         }
@@ -480,12 +443,12 @@ impl EditorState {
         match error {
             EditorError::Invalid(found) => self.show_field_tab(found),
             EditorError::Loop(found) => {
-                self.tab = Tab::General;
+                self.chrome.tab = Tab::General;
                 self.loop_fix = self.fixable_loop(found);
             }
             _ => {}
         }
-        self.save_error = Some(strings::editor_error(error));
+        self.chrome.save_error = Some(strings::editor_error(error));
     }
 
     /// The name of the edited session when `found` is that session connecting through itself by
@@ -506,7 +469,7 @@ impl EditorState {
     }
 
     fn show_field_tab(&mut self, error: &FormError) {
-        self.tab = Tab::of_field(error.field, self.form.kind());
+        self.chrome.tab = Tab::of_field(error.field, self.form.kind());
     }
 }
 

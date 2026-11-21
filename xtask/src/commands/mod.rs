@@ -45,7 +45,7 @@ pub use release_notes::ReleaseNotesCommand;
 pub use screenshots::ScreenshotsCommand;
 pub use test::TestCommand;
 pub use third_party_notices::ThirdPartyNoticesCommand;
-pub(crate) use tool::Tool;
+pub(crate) use tool::{Git, Tool};
 pub use version::VersionCommand;
 
 use crate::cli::Command;

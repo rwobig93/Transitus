@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result, bail};
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Process, Output, Stdio};
 
 /// An external program with its arguments, run through [`Self::stream`], [`Self::capture`]
@@ -121,6 +121,18 @@ impl Tool {
         String::from_utf8(output.stderr).with_context(|| format!("`{label}` output was not UTF-8"))
     }
 
+    /// Stdout, or `None` when the program exits non-zero.
+    pub(crate) fn capture_optional(mut self) -> Result<Option<String>> {
+        let label = self.label();
+        let output = self.output()?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        String::from_utf8(output.stdout)
+            .map(Some)
+            .with_context(|| format!("`{label}` output was not UTF-8"))
+    }
+
     /// Whether the program starts and exits zero, with its output discarded.
     pub(crate) fn succeeds(mut self) -> bool {
         self.command
@@ -148,6 +160,60 @@ impl Tool {
             bail!("`{}` exited with {}: {stderr}", self.label(), output.status);
         }
         Ok(output)
+    }
+}
+
+/// `git`, run in this process's directory or in another repository (`git -C`), with trimmed
+/// stdout.
+pub(crate) struct Git {
+    repo: Option<PathBuf>,
+}
+
+impl Git {
+    /// Runs in the current directory.
+    pub(crate) fn here() -> Self {
+        Self { repo: None }
+    }
+
+    /// Runs against the repository at `repo`.
+    pub(crate) fn in_repo(repo: impl Into<PathBuf>) -> Self {
+        Self {
+            repo: Some(repo.into()),
+        }
+    }
+
+    fn tool<I, S>(&self, args: I) -> Tool
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let tool = Tool::new("git");
+        match &self.repo {
+            Some(repo) => tool.arg("-C").arg(repo).args(args),
+            None => tool.args(args),
+        }
+    }
+
+    /// Trimmed stdout; an error when git exits non-zero.
+    pub(crate) fn run<I, S>(&self, args: I) -> Result<String>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        Ok(self.tool(args).capture()?.trim().to_owned())
+    }
+
+    /// Trimmed stdout, or `None` when git exits non-zero (`describe` with no tag yet, a ref that
+    /// does not resolve).
+    pub(crate) fn try_run<I, S>(&self, args: I) -> Result<Option<String>>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        Ok(self
+            .tool(args)
+            .capture_optional()?
+            .map(|stdout| stdout.trim().to_owned()))
     }
 }
 
@@ -187,9 +253,34 @@ mod tests {
     }
 
     #[test]
-    fn capture_returns_stdout() {
+    fn capture_returns_stdout_and_optional_capture_maps_failure_to_none() {
         let version = Tool::new("cargo").arg("--version").capture().unwrap();
         assert!(version.starts_with("cargo "), "{version}");
+
+        let failed = Tool::new("cargo")
+            .arg("xtask-no-such-subcommand")
+            .capture_optional()
+            .unwrap();
+        assert_eq!(failed, None);
+    }
+
+    #[test]
+    fn git_trims_stdout_and_try_run_maps_a_non_zero_exit_to_none() {
+        let version = Git::here().run(["--version"]).unwrap();
+        assert!(version.starts_with("git version"), "{version}");
+
+        assert!(Git::here().run(["no-such-subcommand"]).is_err());
+        assert_eq!(Git::here().try_run(["no-such-subcommand"]).unwrap(), None);
+    }
+
+    #[test]
+    fn git_in_repo_runs_against_that_repository() {
+        let toplevel = Git::in_repo(env!("CARGO_MANIFEST_DIR"))
+            .run(["rev-parse", "--show-toplevel"])
+            .unwrap();
+
+        assert!(!toplevel.is_empty());
+        assert!(!toplevel.ends_with('\n'));
     }
 
     #[test]

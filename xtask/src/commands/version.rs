@@ -32,12 +32,12 @@
 //! Re-running `version next` against an unchanged repository is deterministic: it never
 //! creates a tag, commit, or file, so the same state always yields the same answer.
 
-use super::XtaskCommand;
+use super::{Git, XtaskCommand};
 use crate::cli::VersionAction;
 use anyhow::{Context, Result, bail};
 use regex::Regex;
 use std::path::{Path, PathBuf};
-use std::process::Command as Process;
+
 use std::sync::LazyLock;
 
 /// Matches a Conventional Commit header, capturing the `type` and an optional `!`.
@@ -171,39 +171,11 @@ impl std::fmt::Display for NextVersion {
     }
 }
 
-/// Runs `git -C <repo> <args>` and returns trimmed stdout, or `Ok(None)` if the
-/// command exits non-zero (used for `describe`, where that means "no tag yet").
-fn run_git_optional(repo: &Path, args: &[&str]) -> Result<Option<String>> {
-    let output = Process::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .output()
-        .with_context(|| format!("failed to spawn `git {}`", args.join(" ")))?;
-    if output.status.success() {
-        Ok(Some(
-            String::from_utf8(output.stdout)
-                .context("git output was not valid UTF-8")?
-                .trim()
-                .to_string(),
-        ))
-    } else {
-        Ok(None)
-    }
-}
-
-fn run_git(repo: &Path, args: &[&str]) -> Result<String> {
-    run_git_optional(repo, args)?
-        .with_context(|| format!("`git {}` exited with a non-zero status", args.join(" ")))
-}
-
 /// Finds the latest `v*` tag reachable from `HEAD` in `repo`, or `None` if there isn't
 /// one yet (a brand-new repository, or one that predates this versioning scheme).
 fn latest_tag(repo: &Path) -> Result<Option<String>> {
-    run_git_optional(
-        repo,
-        &["describe", "--tags", "--abbrev=0", "--match", "v*", "HEAD"],
-    )
+    // No tag yet is a non-zero exit, not an error.
+    Git::in_repo(repo).try_run(["describe", "--tags", "--abbrev=0", "--match", "v*", "HEAD"])
 }
 
 /// Returns the Conventional Commit header (subject line) of every non-merge commit in
@@ -213,7 +185,7 @@ fn commit_headers_since(repo: &Path, since_tag: Option<&str>) -> Result<Vec<Stri
         Some(tag) => format!("{tag}..HEAD"),
         None => "HEAD".to_string(),
     };
-    let log = run_git(repo, &["log", "--no-merges", "--pretty=%s", &range])?;
+    let log = Git::in_repo(repo).run(["log", "--no-merges", "--pretty=%s", &range])?;
     Ok(log.lines().map(str::to_string).collect())
 }
 

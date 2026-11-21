@@ -79,11 +79,17 @@ impl FuzzCommand {
         Ok(requested)
     }
 
-    /// Arguments after `cargo` for one `cargo fuzz run` invocation.
+    /// `cargo +<toolchain> fuzz` in `root`, for a subcommand's arguments to be added.
+    fn cargo_fuzz(&self, root: &Path) -> Tool {
+        Tool::new("cargo")
+            .arg(format!("+{}", self.toolchain))
+            .arg("fuzz")
+            .dir(root)
+    }
+
+    /// Arguments after `cargo +<toolchain> fuzz` for one `run` invocation.
     fn run_args(&self, target: &str, corpus_dirs: &[PathBuf]) -> Vec<String> {
         let mut args = vec![
-            format!("+{}", self.toolchain),
-            "fuzz".into(),
             "run".into(),
             "--fuzz-dir".into(),
             "fuzz".into(),
@@ -122,10 +128,7 @@ impl FuzzCommand {
     }
 
     fn ensure_cargo_fuzz(&self, root: &Path) -> Result<()> {
-        let available = Tool::new("cargo")
-            .args([&format!("+{}", self.toolchain), "fuzz", "--version"])
-            .dir(root)
-            .succeeds();
+        let available = self.cargo_fuzz(root).arg("--version").succeeds();
         if !available {
             bail!(
                 "`cargo +{tc} fuzz` is not available; install it with `rustup toolchain install {tc} \
@@ -148,10 +151,9 @@ impl XtaskCommand for FuzzCommand {
         self.ensure_cargo_fuzz(&root)?;
 
         if self.build_only {
-            return Tool::new("cargo")
-                .args([&format!("+{}", self.toolchain), "fuzz", "build"])
-                .args(["--fuzz-dir", "fuzz"])
-                .dir(&root)
+            return self
+                .cargo_fuzz(&root)
+                .args(["build", "--fuzz-dir", "fuzz"])
                 .stream();
         }
 
@@ -162,9 +164,9 @@ impl XtaskCommand for FuzzCommand {
                 self.seconds, self.timeout, self.rss_limit_mb, self.max_len
             );
             let dirs = Self::corpus_dirs(&root, target)?;
-            let ran = Tool::new("cargo")
+            let ran = self
+                .cargo_fuzz(&root)
                 .args(self.run_args(target, &dirs))
-                .dir(&root)
                 .stream();
             if let Err(err) = ran {
                 eprintln!("==> xtask fuzz: `{target}` failed ({err:#})");
@@ -246,8 +248,6 @@ mod tests {
         assert_eq!(
             args,
             [
-                "+nightly",
-                "fuzz",
                 "run",
                 "--fuzz-dir",
                 "fuzz",

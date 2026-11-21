@@ -5,10 +5,9 @@
 //! repository-file checks of `xtask lint`, commit messages, dependency policy and type checks of the workspace and the fuzz workspace.
 
 use super::{
-    CommitLintCommand, DenyCommand, FmtCheckCommand, StaticChecks, XtaskCommand, run_streaming,
+    CommitLintCommand, DenyCommand, FmtCheckCommand, Git, StaticChecks, XtaskCommand, run_streaming,
 };
-use anyhow::{Context, Result, bail};
-use std::process::Command as Process;
+use anyhow::{Result, bail};
 use std::time::{Duration, Instant};
 
 /// One check of `xtask pre-push`.
@@ -106,13 +105,14 @@ impl BaseRef {
     }
 
     fn verify(&self) -> Result<()> {
-        let exists = Process::new("git")
-            .args(["rev-parse", "--verify", "--quiet"])
-            .arg(format!("{}^{{commit}}", self.0))
-            .output()
-            .context("failed to spawn `git rev-parse`")?
-            .status
-            .success();
+        let exists = Git::here()
+            .try_run([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{}^{{commit}}", self.0),
+            ])?
+            .is_some();
         if !exists {
             bail!("{}", self.missing_hint());
         }

@@ -32,12 +32,11 @@
 //! cheaper and safer than widening an already-shipped, differently-scoped
 //! module to serve a second, stricter caller.
 
-use super::XtaskCommand;
+use super::{Git, XtaskCommand};
 use anyhow::{Context, Result, bail};
 use regex::Regex;
 use std::fs;
 use std::io::Read;
-use std::process::Command as Process;
 use std::sync::LazyLock;
 
 /// Conventional Commit types this workspace accepts on a header.
@@ -142,29 +141,12 @@ fn is_auto_generated(subject: &str) -> bool {
     subject.starts_with("Merge ") || subject.starts_with("Revert \"")
 }
 
-/// Runs `git <args>` in the current directory and returns its stdout.
-fn run_git(args: &[&str]) -> Result<String> {
-    let output = Process::new("git")
-        .args(args)
-        .output()
-        .with_context(|| format!("failed to spawn `git {}`", args.join(" ")))?;
-    if !output.status.success() {
-        bail!(
-            "`git {}` exited with {}: {}",
-            args.join(" "),
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    String::from_utf8(output.stdout).context("git output was not valid UTF-8")
-}
-
 /// Returns `(hash, full_message)` for every non-merge, non-auto-generated
 /// commit in `range`, oldest first.
 fn commits_in_range(range: &str) -> Result<Vec<(String, String)>> {
     const FIELD_SEP: char = '\u{1f}';
     const RECORD_SEP: char = '\u{1e}';
-    let log = run_git(&[
+    let log = Git::here().run([
         "log",
         "--no-merges",
         &format!("--format=%H{FIELD_SEP}%B{RECORD_SEP}"),

@@ -23,11 +23,10 @@
 //! The tag defaults to `CI_COMMIT_TAG`, so the tag pipeline can run
 //! `xtask release-notes --output target/release/release-notes.md` unchanged.
 
-use super::{Tool, XtaskCommand, workspace_root};
+use super::{Git, Tool, XtaskCommand, workspace_root};
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command as Process;
 
 /// Generates release notes for the tag being released.
 pub struct ReleaseNotesCommand {
@@ -87,27 +86,13 @@ struct ReleaseNotesRenderer {
 }
 
 impl ReleaseNotesRenderer {
-    fn git(&self, args: &[&str]) -> Result<Option<String>> {
-        let output = Process::new("git")
-            .arg("-C")
-            .arg(&self.repo)
-            .args(args)
-            .output()
-            .with_context(|| format!("failed to spawn `git {}`", args.join(" ")))?;
-        if !output.status.success() {
-            return Ok(None);
-        }
-        Ok(Some(
-            String::from_utf8(output.stdout)
-                .context("git output was not valid UTF-8")?
-                .trim()
-                .to_string(),
-        ))
+    fn git(&self) -> Git {
+        Git::in_repo(&self.repo)
     }
 
     /// Resolves `<rev>^{commit}` to a full commit SHA.
     fn commit_sha(&self, rev: &str) -> Result<Option<String>> {
-        self.git(&[
+        self.git().try_run([
             "rev-parse",
             "--verify",
             "--quiet",
@@ -117,7 +102,7 @@ impl ReleaseNotesRenderer {
 
     /// The nearest `v*` tag reachable from `tag`'s first parent, if any.
     fn previous_tag(&self, tag: &str) -> Result<Option<String>> {
-        self.git(&[
+        self.git().try_run([
             "describe",
             "--tags",
             "--abbrev=0",

@@ -27,6 +27,7 @@ use super::store::{EditorError, References};
 use super::tab_title::TabTitleEdit;
 use super::tags_tab::TagRules;
 use super::terminal::{TerminalEdit, TerminalForm};
+use super::terminal_typography::TypographyNumber;
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::widgets::list_editor::ListEditor;
@@ -206,6 +207,12 @@ impl BulkForm {
                 | FieldId::TerminalCursorBlink
                 | FieldId::TerminalScrollback
                 | FieldId::TerminalTextBlink
+                | FieldId::TerminalFontFamily
+                | FieldId::TerminalFontSize
+                | FieldId::TerminalLineHeight
+                | FieldId::TerminalLetterSpacing
+                | FieldId::TerminalBoldIsBright
+                | FieldId::TerminalBoldWeight
                 | FieldId::TabTitle
                 | FieldId::Forwarding
                 | FieldId::X11
@@ -256,6 +263,12 @@ impl BulkForm {
             | FieldId::TerminalCursorBlink
             | FieldId::TerminalScrollback
             | FieldId::TerminalTextBlink
+            | FieldId::TerminalFontFamily
+            | FieldId::TerminalFontSize
+            | FieldId::TerminalLineHeight
+            | FieldId::TerminalLetterSpacing
+            | FieldId::TerminalBoldIsBright
+            | FieldId::TerminalBoldWeight
             | FieldId::TerminalScriptsRead => every(TerminalForm::applies_to),
             FieldId::SshUsername
             | FieldId::SshAuthMethod
@@ -537,6 +550,22 @@ impl BulkForm {
                 FieldId::TerminalTextBlink => general
                     .terminal
                     .edit(TerminalEdit::TextBlink(terminal.text_blink)),
+                FieldId::TerminalFontFamily => general
+                    .terminal
+                    .edit(TerminalEdit::FontFamily(terminal.font_family.clone())),
+                FieldId::TerminalFontSize
+                | FieldId::TerminalLineHeight
+                | FieldId::TerminalLetterSpacing => {
+                    if let Some(number) = TypographyNumber::of(field) {
+                        general.terminal.copy_typography(number, &from.terminal);
+                    }
+                }
+                FieldId::TerminalBoldIsBright => general
+                    .terminal
+                    .edit(TerminalEdit::BoldIsBright(terminal.bold_is_bright)),
+                FieldId::TerminalBoldWeight => general
+                    .terminal
+                    .edit(TerminalEdit::BoldWeight(terminal.bold_uses_bold_weight)),
                 FieldId::TerminalScriptsRead => general
                     .terminal
                     .edit(TerminalEdit::ScriptsMayRead(!terminal.scripts_read_blocked)),
@@ -719,7 +748,7 @@ mod tests {
     use std::path::Path;
 
     use transitus_core::model::{
-        ColorProfileId, CredentialChoice, CredentialRef, FolderId, HighlightProfileId,
+        ColorProfileId, CredentialChoice, CredentialRef, FolderId, FontFamily, HighlightProfileId,
         KnockProtocol, KnockSequence, KnockStep, PortForwardSpec, ProfileChoice, ProtocolConfig,
         ProxyChoice, ProxyRef, RdpProtocolProfile, RdpShare, RdpSmartCardShare, SshAuthMethod,
         SshProtocolProfile, TabTitle, TabTitleMode, TelnetSessionConfig,
@@ -1679,6 +1708,75 @@ mod tests {
 
         for before in [&ssh, &tel] {
             assert_eq!(&stored(dir.path(), before.id), before, "only the unit goes");
+        }
+    }
+
+    #[test]
+    fn a_typography_edit_sets_only_the_touched_units_of_the_selected_sessions() {
+        let lab = folder("Lab", None);
+        let mut ssh = ssh_session("ssh", lab.id, "10.0.0.1");
+        ssh.terminal.line_height = Some(1.5);
+        let tel = telnet("tel", lab.id, "10.0.0.2");
+        let outside = ssh_session("outside", lab.id, "10.0.0.3");
+        let (dir, store) = store_with(
+            std::slice::from_ref(&lab),
+            &[ssh.clone(), tel.clone(), outside.clone()],
+        );
+        let mut bulk = form(&[ssh.clone(), tel.clone()]);
+        for field in [
+            FieldId::TerminalFontFamily,
+            FieldId::TerminalFontSize,
+            FieldId::TerminalLineHeight,
+            FieldId::TerminalLetterSpacing,
+            FieldId::TerminalBoldIsBright,
+            FieldId::TerminalBoldWeight,
+        ] {
+            assert!(
+                bulk.applies_to_all(field) && bulk.offers_inherit(field),
+                "{field:?}"
+            );
+        }
+
+        bulk.edit(Edit::Terminal(TerminalEdit::FontSize("18".to_owned())))
+            .expect("size");
+        bulk.edit(Edit::Terminal(TerminalEdit::FontFamily(FontFamily::new(
+            "Fira Code",
+        ))))
+        .expect("family");
+        bulk.edit(Edit::Terminal(TerminalEdit::BoldIsBright(Some(true))))
+            .expect("bold");
+        assert!(!bulk.is_touched(FieldId::TerminalLineHeight));
+        let result = store.save_bulk(&bulk).expect("valid");
+
+        assert_eq!(result.saved, [ssh.id, tel.id]);
+        for before in [&ssh, &tel] {
+            let mut expected = before.clone();
+            expected.terminal.font_size = Some(18.0);
+            expected.terminal.font_family = FontFamily::new("Fira Code");
+            expected.terminal.bold_is_bright = Some(true);
+            assert_eq!(&stored(dir.path(), before.id), &expected);
+        }
+        assert_eq!(stored(dir.path(), outside.id), outside, "not selected");
+
+        bulk.edit(Edit::Terminal(TerminalEdit::LetterSpacing(
+            "wide".to_owned(),
+        )))
+        .expect("spacing");
+        let refused = store
+            .save_bulk(&bulk)
+            .expect_err("a bad number writes nothing");
+        assert!(
+            format!("{refused:?}").contains("LetterSpacingInvalid"),
+            "{refused:?}"
+        );
+
+        let mut bulk = form(&[ssh.clone(), tel.clone()]);
+        bulk.edit(reset(FieldId::TerminalFontSize)).expect("size");
+        store.save_bulk(&bulk).expect("valid");
+        for before in [&ssh, &tel] {
+            let after = stored(dir.path(), before.id);
+            assert_eq!(after.terminal.font_size, None, "reset clears the unit");
+            assert_eq!(after.terminal.bold_is_bright, Some(true), "untouched");
         }
     }
 

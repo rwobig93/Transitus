@@ -2465,6 +2465,9 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
         ErrorKind::BaudRateInvalid => "The baud rate must be a positive number",
         ErrorKind::ScrollbackInvalid => "Enter a number from 0 to 100,000",
         ErrorKind::ScrollbackAboveCap => "That is more lines than your administrator allows",
+        ErrorKind::FontSizeInvalid => NOTE_FONT_SIZE_INVALID,
+        ErrorKind::LineHeightInvalid => NOTE_LINE_HEIGHT_INVALID,
+        ErrorKind::LetterSpacingInvalid => NOTE_LETTER_SPACING_INVALID,
         ErrorKind::RdpScaleInvalid => {
             "The desktop scale is a whole percentage from 100 to 500, or empty"
         }
@@ -3127,6 +3130,23 @@ pub fn editor_scrollback_cap(cap: u32) -> String {
 pub const EDITOR_LABEL_TEXT_BLINK: &str = "Blinking text";
 pub const EDITOR_NOTE_TEXT_BLINK: &str =
     "Text a program marks as blinking. Also off when the system asks for reduced motion";
+pub const EDITOR_GROUP_TYPOGRAPHY: &str = "Typography";
+pub const EDITOR_LABEL_FONT_FAMILY: &str = "Font";
+pub const EDITOR_NOTE_FONT_FAMILY: &str =
+    "The monospace font of the terminal. Open terminals follow at once";
+pub const EDITOR_LABEL_FONT_SIZE: &str = "Font size";
+pub const EDITOR_NOTE_FONT_SIZE: &str = "In pixels, from 6 to 72";
+pub const EDITOR_LABEL_LINE_HEIGHT: &str = "Line height";
+pub const EDITOR_NOTE_LINE_HEIGHT: &str =
+    "A multiple of the font's natural line height, from 0.8 to 2";
+pub const EDITOR_LABEL_LETTER_SPACING: &str = "Letter spacing";
+pub const EDITOR_NOTE_LETTER_SPACING: &str = "Extra pixels after each character, from -2 to 8";
+pub const EDITOR_LABEL_BOLD_IS_BRIGHT: &str = "Bold uses bright colors";
+pub const EDITOR_NOTE_BOLD_IS_BRIGHT: &str =
+    "Bold text in one of the eight normal ANSI colors is drawn in the matching bright color";
+pub const EDITOR_LABEL_BOLD_WEIGHT: &str = "Bold weight";
+pub const EDITOR_NOTE_BOLD_WEIGHT: &str =
+    "Bold text uses the bold face of the font. Off draws it in the regular weight";
 pub const EDITOR_LABEL_SCRIPTS_READ: &str = "Scripts may read this tab";
 pub const EDITOR_NOTE_SCRIPTS_READ: &str = "While off, scripts, the command line and the automation API cannot read this session's screen or command output. Sending input and your own panels still work";
 

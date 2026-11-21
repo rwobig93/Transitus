@@ -14,7 +14,7 @@
 use iced::Element;
 use iced::widget::column;
 use transitus_core::model::{
-    ColorProfileId, HighlightProfileId, InheritUnit, KeepaliveProfileId, ProfileChoice,
+    ColorProfileId, FontFamily, HighlightProfileId, InheritUnit, KeepaliveProfileId, ProfileChoice,
     SCROLLBACK_MAX_LINES, Session, SessionLogging, TerminalGroupSettings, TerminalSettings,
     WordDelimiters,
 };
@@ -27,6 +27,7 @@ use super::inherit::Inherited;
 use super::profiles::{ProfileInfo, unit_options};
 use super::protocol_tabs::ProtocolKind;
 use super::store::EditorContext;
+use super::terminal_typography::{TypographyDraft, TypographyNumber};
 use super::unit::UnitRows;
 use crate::strings;
 
@@ -46,6 +47,16 @@ pub enum TerminalEdit {
     TextBlink(Option<bool>),
     /// The scrollback lines as typed; kept even while it is not a number.
     Scrollback(String),
+    /// The font family; an empty one is no family, so the unit inherits.
+    FontFamily(FontFamily),
+    /// The font size as typed; kept even while it is not a number.
+    FontSize(String),
+    /// The line height as typed; kept even while it is not a number.
+    LineHeight(String),
+    /// The letter spacing as typed; kept even while it is not a number.
+    LetterSpacing(String),
+    BoldIsBright(Option<bool>),
+    BoldWeight(Option<bool>),
     /// Whether scripts may read the tab; not a unit, so it never inherits.
     ScriptsMayRead(bool),
 }
@@ -64,6 +75,12 @@ impl TerminalEdit {
             Self::CursorBlink(_) => FieldId::TerminalCursorBlink,
             Self::TextBlink(_) => FieldId::TerminalTextBlink,
             Self::Scrollback(_) => FieldId::TerminalScrollback,
+            Self::FontFamily(_) => FieldId::TerminalFontFamily,
+            Self::FontSize(_) => FieldId::TerminalFontSize,
+            Self::LineHeight(_) => FieldId::TerminalLineHeight,
+            Self::LetterSpacing(_) => FieldId::TerminalLetterSpacing,
+            Self::BoldIsBright(_) => FieldId::TerminalBoldIsBright,
+            Self::BoldWeight(_) => FieldId::TerminalBoldWeight,
             Self::ScriptsMayRead(_) => FieldId::TerminalScriptsRead,
         }
     }
@@ -72,9 +89,11 @@ impl TerminalEdit {
 /// The draft of a session's terminal settings.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TerminalForm {
-    /// Every unit but the scrollback lines and the word delimiters, which `scrollback` and
-    /// `word_delimiters` hold.
+    /// Every unit but the scrollback lines, the word delimiters and the typography numbers, which
+    /// `scrollback`, `word_delimiters` and `typography` hold.
     settings: TerminalSettings,
+    /// The font size, line height and letter spacing as typed.
+    typography: TypographyDraft,
     /// The scrollback lines as typed, parsed when validated and saved; `None` inherits.
     scrollback: Option<String>,
     /// The scrollback lines as stored when the form opened: a value held as stored is not a
@@ -95,8 +114,12 @@ impl TerminalForm {
             settings: TerminalSettings {
                 scrollback_lines: None,
                 word_delimiters: WordDelimiters::default(),
+                font_size: None,
+                line_height: None,
+                letter_spacing: None,
                 ..session.terminal.clone()
             },
+            typography: TypographyDraft::of(&session.terminal),
             stored_scrollback: scrollback.clone(),
             scrollback,
             word_delimiters: (!delimiters.is_unset()).then(|| delimiters.as_str().to_owned()),
@@ -134,10 +157,21 @@ impl TerminalForm {
         matches!(kind, ProtocolKind::Ssh | ProtocolKind::Telnet)
     }
 
-    /// The draft's units; its `scrollback_lines` and `word_delimiters` are always unset, see
-    /// [`Self::scrollback`] and [`Self::word_delimiters`].
+    /// The draft's units; its `scrollback_lines`, `word_delimiters`, `font_size`, `line_height`
+    /// and `letter_spacing` are always unset, see [`Self::scrollback`], [`Self::word_delimiters`]
+    /// and [`Self::typography`].
     pub fn settings(&self) -> &TerminalSettings {
         &self.settings
+    }
+
+    /// The typography numbers as typed.
+    pub fn typography(&self) -> &TypographyDraft {
+        &self.typography
+    }
+
+    /// Takes the typography number of `from`, for a bulk edit that copies a field's draft over.
+    pub fn copy_typography(&mut self, number: TypographyNumber, from: &Self) {
+        self.typography.copy(number, &from.typography);
     }
 
     /// The scrollback lines as typed; `None` while the unit inherits.
@@ -188,6 +222,19 @@ impl TerminalForm {
             TerminalEdit::CursorBlink(on) => self.settings.cursor_blink = on,
             TerminalEdit::TextBlink(on) => self.settings.text_blink = on,
             TerminalEdit::Scrollback(text) => self.scrollback = Some(text),
+            TerminalEdit::FontFamily(family) => self.settings.font_family = family,
+            TerminalEdit::FontSize(text) => {
+                self.typography.set_text(TypographyNumber::FontSize, text)
+            }
+            TerminalEdit::LineHeight(text) => {
+                self.typography.set_text(TypographyNumber::LineHeight, text);
+            }
+            TerminalEdit::LetterSpacing(text) => {
+                self.typography
+                    .set_text(TypographyNumber::LetterSpacing, text);
+            }
+            TerminalEdit::BoldIsBright(on) => self.settings.bold_is_bright = on,
+            TerminalEdit::BoldWeight(on) => self.settings.bold_uses_bold_weight = on,
             TerminalEdit::ScriptsMayRead(may) => self.settings.scripts_read_blocked = !may,
         }
     }
@@ -205,6 +252,17 @@ impl TerminalForm {
             FieldId::TerminalAlternateScroll => TerminalEdit::AlternateScroll(None),
             FieldId::TerminalCursorBlink => TerminalEdit::CursorBlink(None),
             FieldId::TerminalTextBlink => TerminalEdit::TextBlink(None),
+            FieldId::TerminalFontFamily => TerminalEdit::FontFamily(FontFamily::default()),
+            FieldId::TerminalBoldIsBright => TerminalEdit::BoldIsBright(None),
+            FieldId::TerminalBoldWeight => TerminalEdit::BoldWeight(None),
+            FieldId::TerminalFontSize
+            | FieldId::TerminalLineHeight
+            | FieldId::TerminalLetterSpacing => {
+                if let Some(number) = TypographyNumber::of(field) {
+                    self.typography.reset(number);
+                }
+                return;
+            }
             FieldId::TerminalScrollback => {
                 self.scrollback = None;
                 return;
@@ -233,6 +291,9 @@ impl TerminalForm {
                 )),
                 Ok(_) => {}
             }
+        }
+        if Self::applies_to(kind) {
+            errors.extend(self.typography.validate(policy));
         }
         errors
     }
@@ -274,6 +335,16 @@ impl TerminalForm {
         if policy.allows(FieldId::TerminalScriptsRead) {
             stored.scripts_read_blocked = self.settings.scripts_read_blocked;
         }
+        if policy.allows(FieldId::TerminalFontFamily) {
+            stored.font_family.clone_from(&self.settings.font_family);
+        }
+        if policy.allows(FieldId::TerminalBoldIsBright) {
+            stored.bold_is_bright = self.settings.bold_is_bright;
+        }
+        if policy.allows(FieldId::TerminalBoldWeight) {
+            stored.bold_uses_bold_weight = self.settings.bold_uses_bold_weight;
+        }
+        self.typography.apply(stored, policy);
         if Self::has_word_delimiters(kind) && policy.allows(FieldId::TerminalWordDelimiters) {
             stored.word_delimiters =
                 WordDelimiters::new(self.word_delimiters.clone().unwrap_or_default());
@@ -551,7 +622,7 @@ fn scripts_read_row<'a>(fields: &FieldView<'_>, may_read: bool) -> Element<'a, M
 }
 
 /// An input option: a box showing what the unit resolves to until it is set.
-fn input_row<'a>(
+pub(super) fn input_row<'a>(
     fields: &FieldView<'_>,
     field: FieldId,
     label: &'static str,
@@ -635,6 +706,7 @@ mod tests {
     use transitus_core::model::{
         DEFAULT_WORD_DELIMITERS, FolderId, ProtocolConfig, ProtocolProfileId, SessionId,
         SshProtocolProfile, SshSessionConfig, TelnetSessionConfig, TerminalOverrides,
+        TypographyGroupSettings,
     };
     use transitus_core::profiles::{ProfileStore, Profiles};
     use transitus_term::session_log::SessionLogPolicy;
@@ -1669,6 +1741,189 @@ mod tests {
         let mut texts = Texts::default();
         Probe::new(view).operate(&mut texts);
         texts.0
+    }
+
+    fn typography_edits() -> [TerminalEdit; 6] {
+        [
+            TerminalEdit::FontFamily(FontFamily::new("Fira Code")),
+            TerminalEdit::FontSize("18".to_owned()),
+            TerminalEdit::LineHeight("1.25".to_owned()),
+            TerminalEdit::LetterSpacing("-0.5".to_owned()),
+            TerminalEdit::BoldIsBright(Some(true)),
+            TerminalEdit::BoldWeight(Some(false)),
+        ]
+    }
+
+    #[test]
+    fn each_typography_unit_is_set_and_cleared_on_every_terminal_session() {
+        for kind in [
+            ProtocolKind::Ssh,
+            ProtocolKind::Telnet,
+            ProtocolKind::Serial,
+            ProtocolKind::LocalShell,
+        ] {
+            let untouched = blank_session(kind);
+            let mut form = SessionForm::from_session(&untouched, FieldPolicy::default());
+            for edit in typography_edits() {
+                form.edit(Edit::Terminal(edit)).expect("edit");
+            }
+            let mut saved = untouched.clone();
+            apply(&form, &mut saved);
+            let terminal = &saved.terminal;
+            assert_eq!(terminal.font_family.as_str(), "Fira Code", "{kind:?}");
+            assert_eq!(
+                (
+                    terminal.font_size,
+                    terminal.line_height,
+                    terminal.letter_spacing
+                ),
+                (Some(18.0), Some(1.25), Some(-0.5)),
+                "{kind:?}"
+            );
+            assert_eq!(
+                (terminal.bold_is_bright, terminal.bold_uses_bold_weight),
+                (Some(true), Some(false)),
+                "{kind:?}"
+            );
+
+            let mut reopened = SessionForm::from_session(&saved, FieldPolicy::default());
+            assert_eq!(
+                reopened
+                    .general()
+                    .terminal
+                    .typography()
+                    .text(TypographyNumber::LineHeight),
+                Some("1.25")
+            );
+            for field in [
+                FieldId::TerminalFontFamily,
+                FieldId::TerminalFontSize,
+                FieldId::TerminalLineHeight,
+                FieldId::TerminalLetterSpacing,
+                FieldId::TerminalBoldIsBright,
+                FieldId::TerminalBoldWeight,
+            ] {
+                reopened.edit(Edit::Inherit(field)).expect("reset");
+            }
+            apply(&reopened, &mut saved);
+            assert_eq!(saved, untouched, "{kind:?}: a cleared unit is not stored");
+            let written = toml::to_string(&saved.terminal).expect("write");
+            assert!(
+                !written.contains("font") && !written.contains("bold"),
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_typography_number_outside_its_range_is_flagged_and_not_written() {
+        for (edit, field, error, bad, good) in [
+            (
+                TerminalEdit::FontSize as fn(String) -> TerminalEdit,
+                FieldId::TerminalFontSize,
+                ErrorKind::FontSizeInvalid,
+                "5",
+                "72",
+            ),
+            (
+                TerminalEdit::LineHeight,
+                FieldId::TerminalLineHeight,
+                ErrorKind::LineHeightInvalid,
+                "2.5",
+                "0.8",
+            ),
+            (
+                TerminalEdit::LetterSpacing,
+                FieldId::TerminalLetterSpacing,
+                ErrorKind::LetterSpacingInvalid,
+                "wide",
+                "8",
+            ),
+        ] {
+            let stored = blank_session(ProtocolKind::Ssh);
+            let mut form = SessionForm::from_session(&stored, FieldPolicy::default());
+            let flagged = |form: &SessionForm| {
+                form.validate(&NoRefs)
+                    .contains(&FormError::new(field, error))
+            };
+            assert!(!flagged(&form), "an inheriting unit is fine");
+
+            for text in [bad, "", "NaN"] {
+                form.edit(Edit::Terminal(edit(text.to_owned())))
+                    .expect("edit");
+                assert!(flagged(&form), "{field:?} {text:?}");
+                let mut saved = stored.clone();
+                apply(&form, &mut saved);
+                assert_eq!(saved, stored, "{field:?} {text:?}: nothing is written");
+            }
+            form.edit(Edit::Terminal(edit(good.to_owned())))
+                .expect("edit");
+            assert!(!flagged(&form), "{field:?} {good}");
+        }
+    }
+
+    #[test]
+    fn the_typography_rows_name_where_the_inherited_value_comes_from() {
+        let settings = transitus_core::settings::TypographySettings {
+            terminal_font_size: 18.0,
+            terminal_font_family: "Fira Code".to_owned(),
+            ..Default::default()
+        };
+        let policy =
+            FieldPolicy::default().with_baseline(transitus_core::profiles::PolicyBaseline {
+                app_typography: Some(TypographyGroupSettings::of(&settings)),
+                ..Default::default()
+            });
+        let context = context();
+        let mut form = SessionForm::from_session(&blank_session(ProtocolKind::Ssh), policy);
+        form.set_parents(context.parents.clone());
+
+        let shown = general_texts(&form, &context);
+
+        assert!(
+            shown.contains(&strings::editor_inherited_caption(
+                "18",
+                &FieldSource::AppSettings
+            )),
+            "a built-in profile sets no typography, so Settings names the size: {shown:?}"
+        );
+        assert!(shown.contains(&strings::EDITOR_GROUP_TYPOGRAPHY.to_owned()));
+        assert!(
+            shown.contains(&strings::editor_inherited_caption(
+                "Fira Code",
+                &FieldSource::AppSettings
+            )),
+            "{shown:?}"
+        );
+
+        form.edit(Edit::Terminal(TerminalEdit::FontSize("20".to_owned())))
+            .expect("edit");
+        let set = general_texts(&form, &context);
+        assert!(
+            !set.contains(&strings::editor_inherited_caption(
+                "18",
+                &FieldSource::AppSettings
+            )),
+            "a set unit shows no caption"
+        );
+    }
+
+    #[test]
+    fn the_typography_group_is_only_on_terminal_sessions() {
+        for (kind, has) in [
+            (ProtocolKind::Ssh, true),
+            (ProtocolKind::LocalShell, true),
+            (ProtocolKind::Rdp, false),
+            (ProtocolKind::Sftp, false),
+        ] {
+            let form = SessionForm::from_session(&blank_session(kind), FieldPolicy::default());
+            let shown = general_texts(&form, &context());
+            assert_eq!(
+                shown.contains(&strings::EDITOR_LABEL_FONT_SIZE.to_owned()),
+                has,
+                "{kind:?}"
+            );
+        }
     }
 
     #[derive(Default)]

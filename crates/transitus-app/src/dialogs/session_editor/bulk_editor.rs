@@ -754,7 +754,7 @@ mod tests {
     use crate::widgets::list_editor::ListEdit;
 
     /// What every drawn row of the General tab of SSH sessions is, in tree order.
-    const SSH_GENERAL: [FieldId; 17] = [
+    const SSH_GENERAL: [FieldId; 23] = [
         FieldId::Description,
         FieldId::Accent,
         FieldId::Folder,
@@ -771,6 +771,12 @@ mod tests {
         FieldId::TerminalScrollback,
         FieldId::TerminalTextBlink,
         FieldId::TerminalScriptsRead,
+        FieldId::TerminalFontFamily,
+        FieldId::TerminalFontSize,
+        FieldId::TerminalLineHeight,
+        FieldId::TerminalLetterSpacing,
+        FieldId::TerminalBoldIsBright,
+        FieldId::TerminalBoldWeight,
         FieldId::TabTitle,
     ];
 
@@ -899,8 +905,8 @@ mod tests {
         );
         assert_eq!(
             shown.len(),
-            4,
-            "the description, host, port and scrollback fields"
+            7,
+            "the description, host, port, scrollback and the three typography numbers"
         );
         assert!(
             shown.iter().all(|text| text == strings::BULK_UNCHANGED),
@@ -1003,6 +1009,12 @@ mod tests {
                 FieldId::TerminalScrollback,
                 FieldId::TerminalTextBlink,
                 FieldId::TerminalScriptsRead,
+                FieldId::TerminalFontFamily,
+                FieldId::TerminalFontSize,
+                FieldId::TerminalLineHeight,
+                FieldId::TerminalLetterSpacing,
+                FieldId::TerminalBoldIsBright,
+                FieldId::TerminalBoldWeight,
                 FieldId::TabTitle,
             ],
             "no host, port or jump host (a serial line has none), and no name, notes or protocol"
@@ -1683,7 +1695,7 @@ mod tests {
         assert_eq!(count(&editors, strings::BULK_RESET), 1);
         assert_eq!(
             inputs(editors.view(window)).len(),
-            4,
+            7,
             "no port field while it is reset: the search box, the description, host and scrollback remain"
         );
         assert!(state(&editors, window).form().is_dirty());

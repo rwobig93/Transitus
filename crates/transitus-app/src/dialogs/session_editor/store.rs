@@ -42,6 +42,7 @@ use crate::dialogs::profile_editors::kind::{ProfileKind, ProfileStore};
 use crate::panels::session_tree::host_of;
 use crate::session_lock::CredentialName;
 use crate::strings;
+use crate::widgets::terminal::Fonts;
 
 /// Rotating backups kept per entity, the same as the other stores.
 const MAX_BACKUPS: usize = 5;
@@ -259,6 +260,9 @@ pub struct EditorContext {
     /// The name of the shell a local shell session starts on this computer, detected when the
     /// dialog opens.
     pub shell: String,
+    /// The installed monospace font families the typography rows offer; empty while the system
+    /// fonts are still being scanned.
+    pub font_families: Vec<String>,
     /// The scripts whose parameters the Script parameters section offers, set by the caller
     /// (the script library is not read from here).
     pub scripts: Option<ScriptOffer>,
@@ -546,6 +550,7 @@ impl EditorStore {
             monitors: Vec::new(),
             listing_hosts: true,
             shell,
+            font_families: Fonts::shared().installed_families(true).unwrap_or_default(),
             scripts: None,
         };
         context.set_stored_tags(stored_tags);

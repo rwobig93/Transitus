@@ -740,6 +740,12 @@ mod tests {
             TerminalEdit::TextBlink(Some(true)),
             TerminalEdit::Scrollback("1000".to_owned()),
             TerminalEdit::WordDelimiters(",;".to_owned()),
+            TerminalEdit::FontFamily(FontFamily::new("Fira Code")),
+            TerminalEdit::FontSize("18".to_owned()),
+            TerminalEdit::LineHeight("1.2".to_owned()),
+            TerminalEdit::LetterSpacing("0.5".to_owned()),
+            TerminalEdit::BoldIsBright(Some(true)),
+            TerminalEdit::BoldWeight(Some(false)),
         ] {
             form.edit(Edit::Terminal(edit)).expect("edit");
         }
@@ -757,7 +763,7 @@ mod tests {
             .iter()
             .filter(|t| *t == strings::EDITOR_RESET_INHERITED)
             .count();
-        assert_eq!(resets, 15, "one per unit");
+        assert_eq!(resets, 21, "one per unit");
     }
 
     #[test]

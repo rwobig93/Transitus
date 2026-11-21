@@ -20,7 +20,7 @@ use transitus_core::model::{
     FtpProtocolProfile, LocalShellProtocolProfile, LoginOverrides, ProtocolProfile,
     RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, Session, SftpProtocolProfile,
     SshExtrasOverrides, SshProtocolProfile, TabTitleOverrides, TelnetProtocolProfile,
-    VncProtocolProfile,
+    TypographyOverrides, VncProtocolProfile,
 };
 
 use super::fields::FieldView;
@@ -251,6 +251,14 @@ pub trait ProfileUnits: ProtocolProfile + ProtocolUnits {
         None
     }
 
+    fn typography_unit(&self) -> Option<&TypographyOverrides> {
+        None
+    }
+
+    fn typography_unit_mut(&mut self) -> Option<&mut TypographyOverrides> {
+        None
+    }
+
     fn endpoint_unit(&self) -> Option<&EndpointOverrides> {
         None
     }
@@ -332,6 +340,14 @@ macro_rules! profile_units {
             ConnectThroughOverrides
         );
     };
+    (@group typography) => {
+        group_units!(
+            typography,
+            typography_unit,
+            typography_unit_mut,
+            TypographyOverrides
+        );
+    };
     (@group cleartext) => {
         group_units!(cleartext, cleartext_unit, cleartext_unit_mut, CleartextOverrides);
     };
@@ -342,6 +358,7 @@ macro_rules! profile_units {
 
 profile_units!(
     SshProtocolProfile {
+        typography,
         endpoint,
         connect_through,
         ssh_extras
@@ -355,11 +372,12 @@ profile_units!(
         connect_through
     },
     TelnetProtocolProfile {
+        typography,
         endpoint,
         connect_through,
         cleartext
     },
-    SerialProtocolProfile {},
+    SerialProtocolProfile { typography },
     RdpProtocolProfile {
         endpoint,
         connect_through
@@ -384,6 +402,13 @@ impl ProfileUnits for LocalShellProtocolProfile {
     fn tab_title_unit_mut(&mut self) -> &mut TabTitleOverrides {
         &mut self.tab_title
     }
+
+    group_units!(
+        typography,
+        typography_unit,
+        typography_unit_mut,
+        TypographyOverrides
+    );
 }
 
 impl SessionForm {
@@ -407,6 +432,15 @@ impl SessionForm {
             terminal.text_blink = units.text_blink;
             terminal.scrollback_lines = units.scrollback_lines;
             terminal.word_delimiters.clone_from(&units.word_delimiters);
+        }
+        if let Some(units) = profile.typography_unit() {
+            let terminal = &mut carrier.terminal;
+            terminal.font_family.clone_from(&units.font_family);
+            terminal.font_size = units.font_size;
+            terminal.line_height = units.line_height;
+            terminal.letter_spacing = units.letter_spacing;
+            terminal.bold_is_bright = units.bold_is_bright;
+            terminal.bold_uses_bold_weight = units.bold_uses_bold_weight;
         }
         if let Some(units) = profile.keepalive() {
             carrier.terminal.keepalive_profile = units.keepalive;
@@ -448,6 +482,14 @@ impl SessionForm {
             units.text_blink = terminal.text_blink;
             units.scrollback_lines = terminal.scrollback_lines;
             units.word_delimiters.clone_from(&terminal.word_delimiters);
+        }
+        if let Some(units) = profile.typography_unit_mut() {
+            units.font_family.clone_from(&terminal.font_family);
+            units.font_size = terminal.font_size;
+            units.line_height = terminal.line_height;
+            units.letter_spacing = terminal.letter_spacing;
+            units.bold_is_bright = terminal.bold_is_bright;
+            units.bold_uses_bold_weight = terminal.bold_uses_bold_weight;
         }
         if let Some(units) = profile.keepalive_mut() {
             units.keepalive = terminal.keepalive_profile;

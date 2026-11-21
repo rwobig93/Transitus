@@ -1176,6 +1176,122 @@ fn the_terminal_profile_editors_show_the_blink_and_scrollback_rows() {
     blink_and_scrollback_round_trip::<LocalShellProtocolProfile>();
 }
 
+/// Opens a profile of `K` that sets the font size and the bold weight, edits the family and the
+/// line height, resets the size and saves: the typography units reach the stored profile and a
+/// reset one is not written.
+fn typography_round_trip<K: Kind>() {
+    let mut f = fixture();
+    let id = f.create::<K>("Large");
+    let mut profile = f.stored::<K>(id);
+    let units = profile.typography_unit_mut().expect("a terminal protocol");
+    units.font_size = Some(18.0);
+    units.bold_uses_bold_weight = Some(false);
+    save_profile(&f.dir, &profile);
+    let mut f = fixture_in(f.dir, FieldPolicy::default());
+    f.send(ProtocolMessage::Protocol(K::PROTOCOL));
+    f.to::<K>(ShellMessage::Select(id));
+
+    let shown = texts(f.pane.view());
+    for label in [
+        strings::EDITOR_GROUP_TYPOGRAPHY,
+        strings::EDITOR_LABEL_FONT_FAMILY,
+        strings::EDITOR_LABEL_LETTER_SPACING,
+    ] {
+        assert!(
+            shown.contains(&label.to_owned()),
+            "{:?} {label}",
+            K::PROTOCOL
+        );
+    }
+    assert!(
+        inputs(f.pane.view()).contains(&"18".to_owned()),
+        "{:?}: the stored size",
+        K::PROTOCOL
+    );
+
+    f.edit::<K>(Edit::Terminal(TerminalEdit::FontFamily(
+        transitus_core::model::FontFamily::new("Fira Code"),
+    )));
+    f.edit::<K>(Edit::Terminal(TerminalEdit::LineHeight("1.5".to_owned())));
+    f.edit::<K>(Edit::Inherit(FieldId::TerminalFontSize));
+    f.to::<K>(ShellMessage::Save);
+
+    assert!(
+        f.shell::<K>().problems().is_empty(),
+        "{:?}: {:?}",
+        K::PROTOCOL,
+        f.shell::<K>().problems()
+    );
+    let mut saved = f.stored::<K>(id);
+    let units = saved.typography_unit_mut().expect("a terminal protocol");
+    assert_eq!(units.font_family.as_str(), "Fira Code", "{:?}", K::PROTOCOL);
+    assert_eq!(units.line_height, Some(1.5), "{:?}", K::PROTOCOL);
+    assert_eq!(units.font_size, None, "{:?}: reset", K::PROTOCOL);
+    assert_eq!(
+        units.bold_uses_bold_weight,
+        Some(false),
+        "{:?}: untouched",
+        K::PROTOCOL
+    );
+}
+
+#[test]
+fn the_terminal_profile_editors_set_and_clear_the_typography_units() {
+    typography_round_trip::<SshProtocolProfile>();
+    typography_round_trip::<TelnetProtocolProfile>();
+    typography_round_trip::<SerialProtocolProfile>();
+    typography_round_trip::<LocalShellProtocolProfile>();
+}
+
+#[test]
+fn a_profile_with_no_typography_names_settings_as_the_inherited_source() {
+    let settings = transitus_core::settings::TypographySettings {
+        terminal_font_size: 20.0,
+        ..Default::default()
+    };
+    let policy = FieldPolicy::default().with_baseline(PolicyBaseline {
+        app_typography: Some(transitus_core::model::TypographyGroupSettings::of(
+            &settings,
+        )),
+        ..PolicyBaseline::default()
+    });
+    let mut f = fixture_in(tempfile::tempdir().expect("tempdir"), policy);
+    f.send(ProtocolMessage::Protocol(SshProtocolProfile::PROTOCOL));
+    f.to::<SshProtocolProfile>(ShellMessage::New);
+
+    let shown = texts(f.pane.view());
+
+    assert!(
+        shown.contains(&strings::editor_inherited_caption(
+            "20",
+            &transitus_core::profiles::protocol::FieldSource::AppSettings
+        )),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn the_other_protocol_profile_editors_have_no_typography_rows() {
+    fn rows_of<K: Kind>() -> Vec<String> {
+        let mut f = fixture();
+        f.send(ProtocolMessage::Protocol(K::PROTOCOL));
+        f.to::<K>(ShellMessage::New);
+        texts(f.pane.view())
+    }
+    for shown in [
+        rows_of::<RdpProtocolProfile>(),
+        rows_of::<VncProtocolProfile>(),
+        rows_of::<FtpProtocolProfile>(),
+        rows_of::<SftpProtocolProfile>(),
+        rows_of::<ScpProtocolProfile>(),
+    ] {
+        assert!(
+            !shown.contains(&strings::EDITOR_LABEL_FONT_SIZE.to_owned()),
+            "{shown:?}"
+        );
+    }
+}
+
 #[test]
 fn the_local_shell_pane_lists_the_built_in_saves_its_terminal_group_and_has_no_host_rows() {
     let mut f = fixture();

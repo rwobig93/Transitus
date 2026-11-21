@@ -76,6 +76,12 @@ pub enum FieldId {
     TerminalCursorBlink,
     TerminalScrollback,
     TerminalTextBlink,
+    TerminalFontFamily,
+    TerminalFontSize,
+    TerminalLineHeight,
+    TerminalLetterSpacing,
+    TerminalBoldIsBright,
+    TerminalBoldWeight,
     /// Whether scripts may read the session's tab text; set on the session only, never inherited.
     TerminalScriptsRead,
     TabTitle,
@@ -189,6 +195,12 @@ impl FieldId {
                 | Self::TerminalCursorBlink
                 | Self::TerminalScrollback
                 | Self::TerminalTextBlink
+                | Self::TerminalFontFamily
+                | Self::TerminalFontSize
+                | Self::TerminalLineHeight
+                | Self::TerminalLetterSpacing
+                | Self::TerminalBoldIsBright
+                | Self::TerminalBoldWeight
                 | Self::TerminalScriptsRead
                 | Self::TabTitle
                 | Self::TabTitleTemplate
@@ -411,6 +423,12 @@ pub enum ErrorKind {
     /// The scrollback lines are more than the administrator allows; the row's note names the
     /// limit.
     ScrollbackAboveCap,
+    /// The font size typed is no size in range.
+    FontSizeInvalid,
+    /// The line height typed is no number in range.
+    LineHeightInvalid,
+    /// The letter spacing typed is no number in range.
+    LetterSpacingInvalid,
     RdpScaleInvalid,
     ConnectTimeoutInvalid,
     ConnectAttemptsInvalid,

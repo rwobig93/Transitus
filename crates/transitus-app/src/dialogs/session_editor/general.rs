@@ -50,6 +50,7 @@ use super::store::{EditorContext, References, SessionInfo};
 use super::tab_title::{self, TabTitleForm};
 use super::tags_tab::TagRules;
 use super::terminal::{self, TerminalForm};
+use super::terminal_typography;
 use super::{EditorIds, Message};
 use crate::panels::session_tree::validate_name;
 use crate::session_lock::CredentialName;
@@ -1010,7 +1011,9 @@ pub fn view<'a>(
     }
 
     if TerminalForm::applies_to(general.protocol) && fields.applies(FieldId::TerminalColor) {
-        content = content.push(terminal::view(fields, context));
+        content = content
+            .push(terminal::view(fields, context))
+            .push(terminal_typography::view(fields, context));
     }
     content = content.push(tab_title::view(fields));
     content = content.extend(notes.map(|notes| {

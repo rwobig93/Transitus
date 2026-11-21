@@ -81,6 +81,7 @@ mod tab_title;
 mod tags_tab;
 pub use tags_tab::{TAG_LABELS, TagRules};
 mod terminal;
+mod terminal_typography;
 mod unit;
 
 use std::collections::BTreeMap;
@@ -1965,8 +1966,8 @@ mod tests {
 
         assert_eq!(
             ssh,
-            rdp + 12,
-            "profiles x3, logging, the input options x3, the cursor blink, the text blink, the scrollback, the word delimiters and the script read box come after the connect-through choice"
+            rdp + 18,
+            "profiles x3, logging, the input options x3, the cursor blink, the text blink, the scrollback, the word delimiters, the script read box and the six typography controls come after the connect-through choice"
         );
         assert_eq!(telnet, ssh);
         assert_eq!(

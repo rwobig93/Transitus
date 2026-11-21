@@ -287,6 +287,22 @@ async fn an_sftp_session_opens_a_tab_that_lists_both_sides_and_downloads_over_on
             .contains(&"hello.txt".to_owned())
     );
     assert!(rig.names(tab, Side::Local).contains(&"here.txt".to_owned()));
+    assert!(
+        rig.tab(tab)
+            .and_then(FilesTab::identity)
+            .is_some_and(|identity| identity.starts_with("SHA256:")),
+        "the SSH host key fingerprint is kept"
+    );
+    assert!(
+        rig.tab(tab)
+            .expect("tab")
+            .details()
+            .lines_of(strings::SESSION_DETAILS_SECURITY)
+            .expect("security rows")
+            .iter()
+            .any(|line| line.starts_with(strings::SESSION_DETAIL_HOST_KEY_FINGERPRINT)),
+        "the details list the host key fingerprint"
+    );
     let open = rig
         .h
         .windows

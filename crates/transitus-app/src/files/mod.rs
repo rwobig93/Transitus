@@ -85,6 +85,9 @@ pub struct Link {
     pub remote: RemoteSide,
     /// Shown in the tab for the connection's life (legacy algorithms, an unencrypted protocol).
     pub warnings: Vec<String>,
+    /// The fingerprint of the server identity the connection was accepted with: `SHA256:...` for
+    /// an SSH host key, `sha256:<hex>` for an FTPS certificate; `None` for plain FTP.
+    pub identity: Option<String>,
     /// Ends when the connection ends by itself, with how it ended.
     pub ended: BoxFuture<'static, LinkEnd>,
     /// Holds the connection open; dropping it closes the connection and all opened on it.

@@ -279,9 +279,20 @@ impl CertificateTrust {
     /// The rustls configuration for every connection to `endpoint` (`host:port`): control and
     /// data connections share it, and with it the TLS session cache.
     pub fn client_config(self: &Arc<Self>, endpoint: &str) -> Result<Arc<ClientConfig>, FtpError> {
+        self.observed_config(endpoint).map(|(config, _)| config)
+    }
+
+    /// [`client_config`](Self::client_config) plus the record of the certificate its
+    /// connections last presented and had accepted.
+    pub fn observed_config(
+        self: &Arc<Self>,
+        endpoint: &str,
+    ) -> Result<(Arc<ClientConfig>, ServerCertificate), FtpError> {
+        let seen = ServerCertificate::default();
         let verifier = TrustVerifier {
             trust: self.clone(),
             endpoint: endpoint.to_owned(),
+            seen: seen.clone(),
         };
         let config = ClientConfig::builder_with_provider(self.provider.clone())
             .with_safe_default_protocol_versions()
@@ -289,7 +300,7 @@ impl CertificateTrust {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(verifier))
             .with_no_client_auth();
-        Ok(Arc::new(config))
+        Ok((Arc::new(config), seen))
     }
 
     fn verify(
@@ -352,10 +363,27 @@ pub(crate) fn untrusted_in(err: &io::Error) -> Option<UntrustedCertificate> {
     other.0.downcast_ref::<UntrustedCertificate>().cloned()
 }
 
+/// The certificate fingerprint the connections of one configuration last had accepted; shared
+/// between the verifier and the session that reads it.
+#[derive(Clone, Debug, Default)]
+pub struct ServerCertificate(Arc<Mutex<Option<Fingerprint>>>);
+
+impl ServerCertificate {
+    /// The fingerprint of the latest accepted certificate, once a handshake has succeeded.
+    pub fn get(&self) -> Option<Fingerprint> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set(&self, fingerprint: Fingerprint) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(fingerprint);
+    }
+}
+
 #[derive(Debug)]
 struct TrustVerifier {
     trust: Arc<CertificateTrust>,
     endpoint: String,
+    seen: ServerCertificate,
 }
 
 impl ServerCertVerifier for TrustVerifier {
@@ -367,14 +395,16 @@ impl ServerCertVerifier for TrustVerifier {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        self.trust.verify(
+        let verified = self.trust.verify(
             &self.endpoint,
             end_entity,
             intermediates,
             server_name,
             ocsp_response,
             now,
-        )
+        )?;
+        self.seen.set(Fingerprint::of(end_entity.as_ref()));
+        Ok(verified)
     }
 
     fn verify_tls12_signature(
@@ -571,6 +601,35 @@ mod tests {
             ),
             Err(other) => panic!("{other}"),
         }
+    }
+
+    #[test]
+    fn the_verifier_records_the_certificate_it_accepted() {
+        let pins = Arc::new(MemoryPinStore::default());
+        pins.pin("host:21", Fingerprint::of(b"pinned"))
+            .expect("pin");
+        let trust = Arc::new(CertificateTrust::pins_only(pins));
+        let (_, seen) = trust.observed_config("host:21").expect("config");
+        let verifier = TrustVerifier {
+            trust,
+            endpoint: "host:21".to_owned(),
+            seen: seen.clone(),
+        };
+        let name = ServerName::try_from("host").expect("name");
+        let verify = |der: &[u8]| {
+            verifier.verify_server_cert(
+                &CertificateDer::from(der.to_vec()),
+                &[],
+                &name,
+                &[],
+                UnixTime::now(),
+            )
+        };
+        assert_eq!(seen.get(), None);
+        assert!(verify(b"other").is_err());
+        assert_eq!(seen.get(), None, "a refused certificate is not recorded");
+        assert!(verify(b"pinned").is_ok());
+        assert_eq!(seen.get(), Some(Fingerprint::of(b"pinned")));
     }
 
     #[test]

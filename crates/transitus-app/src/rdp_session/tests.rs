@@ -540,6 +540,44 @@ fn the_certificate_of_the_current_connection_is_kept_and_a_redirect_target_repla
 }
 
 #[test]
+fn the_details_show_the_certificate_fingerprint_once_connected() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let endpoint = rdp.entries.get(&tab).expect("entry").target.endpoint();
+    let fingerprint_row = |rdp: &RdpSessions| {
+        rdp.details(tab)
+            .expect("details")
+            .lines_of(strings::SESSION_DETAILS_SECURITY)
+            .map(<[String]>::to_vec)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|line| line.starts_with(strings::SESSION_DETAIL_CERTIFICATE_FINGERPRINT))
+    };
+    assert_eq!(fingerprint_row(&rdp), None, "no row before a connection");
+
+    let _ = rdp.update(
+        Message::Event {
+            tab,
+            generation: 1,
+            event: RdpEvent::Connected(transitus_rdp::ConnectionInfo {
+                security: RdpSecurity::Nla,
+                certificate: transitus_rdp::Fingerprint::of(b"saved"),
+                endpoint,
+                gateway_limits: None,
+                h264_unavailable: None,
+            }),
+        },
+        &mut windows,
+    );
+    let expected = strings::session_detail_row(
+        strings::SESSION_DETAIL_CERTIFICATE_FINGERPRINT,
+        &format!("{:?}", transitus_rdp::Fingerprint::of(b"saved")),
+    );
+    assert_eq!(fingerprint_row(&rdp), Some(expected));
+}
+
+#[test]
 fn a_user_disconnect_is_final_and_closing_the_tab_forgets_the_session() {
     let mut rdp = RdpSessions::default();
     let mut windows = windows();

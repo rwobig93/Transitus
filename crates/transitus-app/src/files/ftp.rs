@@ -248,6 +248,9 @@ impl Inner {
                 protocol: TransferProtocol::Ftp,
             },
             warnings,
+            identity: fs
+                .server_certificate()
+                .map(|fingerprint| format!("{fingerprint:?}")),
             ended: Box::pin(async move { LinkEnd::of_text(lost.await) }),
             connection: Box::new(FtpConnection {
                 _keepalive: fs.start_keepalive(KEEPALIVE_INTERVAL),

@@ -107,6 +107,9 @@ impl FileConnect for SshFiles {
                     RemoteSide::over_scp(setup.shell_fs, probe).await
                 }
             };
+            let identity = client
+                .negotiated()
+                .and_then(|negotiated| negotiated.host_key_fingerprint);
             let watched = client.clone();
             let silent = Arc::new(AtomicBool::new(false));
             let ended = silent.clone();
@@ -114,6 +117,7 @@ impl FileConnect for SshFiles {
                 queue,
                 remote,
                 warnings,
+                identity,
                 ended: Box::pin(async move {
                     let end = watched.closed().await;
                     // The keepalive closes the connection itself, which the SSH layer reports

@@ -37,7 +37,9 @@ use crate::data::{DataReader, DataWriter};
 use crate::dial::Dialer;
 use crate::error::FtpError;
 use crate::listing::{ListedEntry, ListedKind};
-use crate::tls::{CertificateTrust, FTP_PROMPT_TIMEOUT, TrustPrompter};
+use crate::tls::{
+    CertificateTrust, FTP_PROMPT_TIMEOUT, Fingerprint, ServerCertificate, TrustPrompter,
+};
 use crate::{SecurityWarning, UNENCRYPTED_WARNING};
 
 /// How often [`FtpFs::start_keepalive`] sends `NOOP` on idle connections; well under the five
@@ -58,6 +60,8 @@ struct Inner {
     trust: Arc<CertificateTrust>,
     prompter: Arc<dyn TrustPrompter>,
     tls: Option<Arc<tokio_rustls::rustls::ClientConfig>>,
+    /// The certificate the TLS connections were accepted with; empty for plain FTP.
+    certificate: ServerCertificate,
     idle: Mutex<Vec<Idle>>,
     permits: Arc<Semaphore>,
     start_dir: String,
@@ -226,10 +230,11 @@ impl FtpFs {
         prompter: Arc<dyn TrustPrompter>,
     ) -> Result<Self, FtpError> {
         config.check()?;
-        let tls = if config.security.is_tls() {
-            Some(trust.client_config(&config.endpoint())?)
+        let (tls, certificate) = if config.security.is_tls() {
+            let (tls, certificate) = trust.observed_config(&config.endpoint())?;
+            (Some(tls), certificate)
         } else {
-            None
+            (None, ServerCertificate::default())
         };
         let max = config.max_connections.max(1);
         let mut inner = Inner {
@@ -238,6 +243,7 @@ impl FtpFs {
             trust,
             prompter,
             tls,
+            certificate,
             idle: Mutex::default(),
             permits: Arc::new(Semaphore::new(max)),
             start_dir: "/".to_owned(),
@@ -272,6 +278,12 @@ impl FtpFs {
     /// Whether the connections are encrypted (FTPS).
     pub fn is_encrypted(&self) -> bool {
         self.inner.tls.is_some()
+    }
+
+    /// The fingerprint of the certificate the latest TLS connection was accepted with; `None`
+    /// for plain FTP.
+    pub fn server_certificate(&self) -> Option<Fingerprint> {
+        self.inner.certificate.get()
     }
 
     /// The warning a plain FTP session must show for its whole life; `None` for FTPS.

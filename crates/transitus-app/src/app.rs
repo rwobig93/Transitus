@@ -3991,9 +3991,19 @@ impl App {
             .filter(|tab| self.windows.find_tab(*tab) == Some(window))
     }
 
-    /// What the session behind `tab` says about itself, SSH, Telnet, Serial or RDP.
+    /// What the session behind `tab` says about itself: SSH, Telnet, Serial, local shell, RDP,
+    /// VNC or a file tab.
     fn session_details_of(&self, tab: TabId) -> Option<status_bar::SessionDetails> {
-        self.sessions.details(tab).or_else(|| self.rdp.details(tab))
+        self.sessions
+            .details(tab)
+            .or_else(|| self.rdp.details(tab))
+            .or_else(|| {
+                let found = self.find_tab(tab)?;
+                match found.chrome_as::<VncTab>() {
+                    Some(vnc) => Some(vnc.details()),
+                    None => found.content().files().map(crate::files::FilesTab::details),
+                }
+            })
     }
 
     /// Closes the details popup once its tab or session is gone.
@@ -15633,6 +15643,7 @@ mod tests {
                 protocol: TransferProtocol::Sftp,
             },
             warnings: Vec::new(),
+            identity: None,
             ended: Box::pin(std::future::pending()),
             connection: Box::new(()),
         }));
@@ -15662,6 +15673,26 @@ mod tests {
                 crate::file_browser::Message::Resized(handle, change),
             )),
         )));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_tab_has_session_details() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let local = tempfile::tempdir().expect("local folder");
+        let (mut app, splits) = app_sharing_file_splits(&dir);
+        let (tab, _) = open_connected_file_tab(&mut app, &splits, local.path());
+
+        let details = app.session_details_of(tab).expect("details of a file tab");
+
+        assert!(
+            details
+                .lines_of(strings::SESSION_DETAILS_CONNECTION)
+                .expect("connection rows")
+                .contains(&strings::session_detail_row(
+                    strings::SESSION_DETAIL_PROTOCOL,
+                    "SFTP"
+                ))
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

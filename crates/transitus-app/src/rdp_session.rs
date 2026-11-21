@@ -2704,7 +2704,6 @@ impl Entry {
     }
 
     /// The certificate of the current connection as `sha256:<hex>`, once connected.
-    #[cfg_attr(not(test), allow(dead_code, reason = "read by the session details"))]
     fn certificate_fingerprint(&self) -> Option<String> {
         self.certificate
             .as_ref()
@@ -2847,7 +2846,48 @@ impl RdpSessions {
 
 /// What an RDP tab says about itself: its summary and standing warnings.
 fn entry_details(entry: &Entry) -> SessionDetails {
-    SessionDetails::new(entry.summary()).warnings(entry.warnings().into_iter().map(Cow::into_owned))
+    SessionDetails::new(entry.summary())
+        .section(
+            strings::SESSION_DETAILS_CONNECTION,
+            [
+                (
+                    strings::SESSION_DETAIL_PROTOCOL,
+                    Some(strings::RDP_PROTOCOL_LABEL.to_owned()),
+                ),
+                (
+                    strings::SESSION_DETAIL_ENDPOINT,
+                    Some(entry.target.endpoint()),
+                ),
+                (strings::SESSION_DETAIL_ROUTE, entry.target.route()),
+                (
+                    strings::SESSION_DETAIL_STATE,
+                    Some(strings::connection_state_label(entry.connection.state())),
+                ),
+            ],
+        )
+        .section(
+            strings::SESSION_DETAILS_SECURITY,
+            [
+                (
+                    strings::SESSION_DETAIL_SECURITY_TYPE,
+                    Some(strings::rdp_security_label(entry.security()).to_owned()),
+                ),
+                (
+                    strings::SESSION_DETAIL_CERTIFICATE_FINGERPRINT,
+                    entry.certificate_fingerprint(),
+                ),
+            ],
+        )
+        .section(
+            strings::SESSION_DETAILS_SESSION,
+            [(
+                strings::SESSION_DETAIL_DESKTOP_SIZE,
+                entry
+                    .desktop
+                    .map(|(width, height, _)| strings::session_detail_size(width, height)),
+            )],
+        )
+        .warnings(entry.warnings().into_iter().map(Cow::into_owned))
 }
 
 /// The one-line segment led by the keyboard cue (`keyboard`: whether the display holds the

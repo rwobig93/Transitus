@@ -4011,6 +4011,80 @@ pub const SESSION_DETAILS_SUMMARY: &str = "Summary";
 pub const SESSION_DETAILS_WARNINGS: &str = "Warnings";
 pub const SESSION_DETAILS_FORWARDS: &str = "Forwards";
 pub const SESSION_DETAILS_BANNER: &str = "Banner";
+pub const SESSION_DETAILS_CONNECTION: &str = "Connection";
+pub const SESSION_DETAILS_SECURITY: &str = "Security";
+pub const SESSION_DETAILS_SESSION: &str = "Session";
+pub const SESSION_DETAIL_PROTOCOL: &str = "Protocol";
+pub const SESSION_DETAIL_ENDPOINT: &str = "Endpoint";
+pub const SESSION_DETAIL_ROUTE: &str = "Route";
+pub const SESSION_DETAIL_STATE: &str = "State";
+pub const SESSION_DETAIL_ENCRYPTION: &str = "Encryption";
+pub const SESSION_DETAIL_UNENCRYPTED: &str = "None (unencrypted)";
+pub const SESSION_DETAIL_KEX: &str = "Key exchange";
+pub const SESSION_DETAIL_HOST_KEY_ALGORITHM: &str = "Host key algorithm";
+pub const SESSION_DETAIL_HOST_KEY_FINGERPRINT: &str = "Host key fingerprint";
+pub const SESSION_DETAIL_CERTIFICATE_FINGERPRINT: &str = "Certificate fingerprint";
+pub const SESSION_DETAIL_CIPHER: &str = "Cipher";
+pub const SESSION_DETAIL_MACS: &str = "MACs";
+pub const SESSION_DETAIL_STRICT_KEX: &str = "Strict key exchange";
+pub const SESSION_DETAIL_AUTH: &str = "Authentication";
+pub const SESSION_DETAIL_REMOTE_ECHO: &str = "Server echo";
+pub const SESSION_DETAIL_SECURITY_TYPE: &str = "Security type";
+pub const SESSION_DETAIL_PROTECTION: &str = "Protection";
+pub const SESSION_DETAIL_IDENTITY_KIND: &str = "Server identity";
+pub const SESSION_DETAIL_IDENTITY_FINGERPRINT: &str = "Server identity fingerprint";
+pub const SESSION_DETAIL_DESKTOP_SIZE: &str = "Desktop size";
+pub const SESSION_DETAIL_DESKTOP_NAME: &str = "Desktop name";
+pub const SESSION_DETAIL_EXIT_STATUS: &str = "Exit status";
+pub const SESSION_DETAIL_TRANSPORT: &str = "Transport";
+pub const SESSION_DETAIL_TRANSPORT_SSH: &str = "SSH";
+pub const SESSION_DETAIL_TRANSPORT_TLS: &str = "TLS";
+pub const SESSION_DETAIL_STATE_DISCONNECTED: &str = "Disconnected";
+
+pub fn session_detail_row(label: &str, value: &str) -> String {
+    format!("{label}: {value}")
+}
+
+pub const fn session_detail_flag(value: bool) -> &'static str {
+    if value { "Yes" } else { "No" }
+}
+
+pub fn session_detail_size(width: u32, height: u32) -> String {
+    format!("{width}x{height}")
+}
+
+/// The MACs of both directions: one name when they agree.
+pub fn session_macs(client: &str, server: &str) -> String {
+    if client == server {
+        client.to_owned()
+    } else {
+        format!("{client} (client), {server} (server)")
+    }
+}
+
+/// What a VNC security negotiation protects.
+pub fn vnc_protection(classification: transitus_rfb::security::Classification) -> String {
+    use transitus_rfb::security::Confidentiality;
+    let base = match classification.confidentiality {
+        Confidentiality::Encrypted => "Encrypted",
+        Confidentiality::CredentialsOnly => "Credentials only",
+        Confidentiality::Unencrypted => "Unencrypted",
+    };
+    if classification.legacy_crypto {
+        format!("{base}, legacy cryptography")
+    } else {
+        base.to_owned()
+    }
+}
+
+pub const fn vnc_identity_kind_label(kind: transitus_rfb::security::IdentityKind) -> &'static str {
+    match kind {
+        transitus_rfb::security::IdentityKind::TlsCertificate => "TLS certificate",
+        transitus_rfb::security::IdentityKind::Ra2PublicKey => "RA2 public key",
+    }
+}
+
+pub const VNC_PROTOCOL_LABEL: &str = "VNC";
 
 /// The warnings pill of the status bar: how many standing warnings the active session has.
 pub fn session_warnings_pill(count: usize) -> String {

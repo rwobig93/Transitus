@@ -57,8 +57,8 @@ pub use error::FtpError;
 pub use fs::{FtpFs, KEEPALIVE_INTERVAL, KeepaliveTask};
 pub use tls::{
     CertificateInfo, CertificateTrust, FTP_PROMPT_TIMEOUT, FilePinStore, Fingerprint,
-    MemoryPinStore, PinError, PinStore, RejectUntrusted, TrustDecision, TrustProblem,
-    TrustPrompter, UntrustedCertificate,
+    MemoryPinStore, PinError, PinStore, RejectUntrusted, ServerCertificate, TrustDecision,
+    TrustProblem, TrustPrompter, UntrustedCertificate,
 };
 pub use transitus_core::model::{FtpSecurity, FtpSessionConfig};
 

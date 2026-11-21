@@ -25,6 +25,8 @@ use crate::dialogs::popup;
 use crate::file_browser::{
     self, Arrangement, BrowserSpec, FileBrowser, FileCache, FileSplits, LocalFs,
 };
+use crate::session::connect::ConnectionState;
+use crate::session::status_bar::SessionDetails;
 use crate::strings;
 use crate::style;
 use crate::viewer::ViewerRequest;
@@ -155,6 +157,9 @@ pub struct FilesTab {
     generation: u64,
     /// Standing warnings of the current connection.
     warnings: Vec<String>,
+    /// The server identity fingerprint of the latest connection, kept while the tab is down and
+    /// replaced by the next connect.
+    identity: Option<String>,
     local: Arc<dyn LocalFs>,
     /// Where the local pane starts; the home folder when `None`.
     local_start: Option<PathBuf>,
@@ -188,6 +193,7 @@ impl FilesTab {
             retrying: None,
             generation: 0,
             warnings: Vec::new(),
+            identity: None,
             local,
             local_start,
             cache: FileCache::unset(),
@@ -264,6 +270,62 @@ impl FilesTab {
         &self.warnings
     }
 
+    /// The fingerprint of the server identity (SSH host key or FTPS certificate) of the latest
+    /// connection, if it has one.
+    pub fn identity(&self) -> Option<&str> {
+        self.identity.as_deref()
+    }
+
+    /// What the tab says about itself in the details window: the status line, the connection
+    /// and security facts, and the standing warnings.
+    pub fn details(&self) -> SessionDetails {
+        let (transport, identity_label) = match self.protocol {
+            strings::FILES_SFTP | strings::FILES_SCP => (
+                strings::SESSION_DETAIL_TRANSPORT_SSH,
+                strings::SESSION_DETAIL_HOST_KEY_FINGERPRINT,
+            ),
+            strings::FILES_FTPS => (
+                strings::SESSION_DETAIL_TRANSPORT_TLS,
+                strings::SESSION_DETAIL_CERTIFICATE_FINGERPRINT,
+            ),
+            _ => (
+                strings::SESSION_DETAIL_UNENCRYPTED,
+                strings::SESSION_DETAIL_CERTIFICATE_FINGERPRINT,
+            ),
+        };
+        let state = match &self.status {
+            Status::Connecting => strings::connection_state_label(&ConnectionState::Connecting),
+            Status::Connected => strings::connection_state_label(&ConnectionState::Connected),
+            Status::Down(_) => strings::SESSION_DETAIL_STATE_DISCONNECTED.to_owned(),
+        };
+        SessionDetails::new(self.status_words())
+            .section(
+                strings::SESSION_DETAILS_CONNECTION,
+                [
+                    (
+                        strings::SESSION_DETAIL_PROTOCOL,
+                        Some(self.protocol.to_owned()),
+                    ),
+                    (
+                        strings::SESSION_DETAIL_ENDPOINT,
+                        Some(self.endpoint.clone()),
+                    ),
+                    (strings::SESSION_DETAIL_STATE, Some(state)),
+                ],
+            )
+            .section(
+                strings::SESSION_DETAILS_SECURITY,
+                [
+                    (
+                        strings::SESSION_DETAIL_TRANSPORT,
+                        Some(transport.to_owned()),
+                    ),
+                    (identity_label, self.identity().map(str::to_owned)),
+                ],
+            )
+            .warnings(self.warnings.iter().cloned())
+    }
+
     #[cfg(test)]
     pub fn set_warnings(&mut self, warnings: Vec<String>) {
         self.warnings = warnings;
@@ -306,11 +368,13 @@ impl FilesTab {
             queue,
             remote,
             warnings,
+            identity,
             connection,
             ..
         } = link;
         self.status = Status::Connected;
         self.warnings = warnings;
+        self.identity = identity;
         self.connection = Some(connection);
         let task = match &mut self.browser {
             Some(browser) => browser.rebind(remote),

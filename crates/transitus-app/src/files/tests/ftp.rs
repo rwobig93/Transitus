@@ -149,6 +149,18 @@ async fn a_plain_ftp_tab_asks_for_its_password_warns_lists_and_downloads() {
     rig.until(tab, |status| *status == Status::Connected).await;
     let files = rig.tab(tab).expect("tab");
     assert_eq!(files.warnings(), [UNENCRYPTED_WARNING.message.to_owned()]);
+    assert_eq!(files.identity(), None, "plain FTP has no certificate");
+    let details = files.details();
+    let security = details
+        .lines_of(strings::SESSION_DETAILS_SECURITY)
+        .expect("security rows");
+    assert_eq!(
+        security,
+        [strings::session_detail_row(
+            strings::SESSION_DETAIL_TRANSPORT,
+            strings::SESSION_DETAIL_UNENCRYPTED
+        )]
+    );
     assert!(
         !crate::credential_origin::probe::texts(files.view())
             .iter()
@@ -340,12 +352,30 @@ async fn an_unknown_certificate_is_asked_about_rejected_or_trusted_for_the_sessi
     let files = rig.tab(tab).expect("tab");
     assert!(files.warnings().is_empty(), "FTPS has no warning");
     assert!(files.status_words().starts_with("FTPS - "));
+    let certificate = format!("{:?}", Fingerprint::of(&cert.der));
+    assert_eq!(files.identity(), Some(certificate.as_str()));
+    assert!(
+        files
+            .details()
+            .lines_of(strings::SESSION_DETAILS_SECURITY)
+            .expect("security rows")
+            .contains(&strings::session_detail_row(
+                strings::SESSION_DETAIL_CERTIFICATE_FINGERPRINT,
+                &certificate
+            ))
+    );
     assert_eq!(pins.pinned(&endpoint(&server)).expect("pins"), None);
 
     rig.files.disconnect(tab, &mut rig.h.windows);
     rig.reconnect(tab);
     rig.until(tab, |status| *status == Status::Connected).await;
     assert_eq!(rig.h.certificates_answered, 2, "trusted for the session");
+    let certificate = format!("{:?}", Fingerprint::of(&cert.der));
+    assert_eq!(
+        rig.tab(tab).expect("tab").identity(),
+        Some(certificate.as_str()),
+        "the identity is replaced by the reconnect, not lost"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -411,10 +411,19 @@ fn lines_tip<'a, M: 'a>(lines: &[String]) -> Element<'a, M> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionDetails {
     summary: String,
+    /// Connection, security and session facts as `label: value` lines under a heading.
+    sections: Vec<DetailSection>,
     warnings: Vec<String>,
     /// One forward per entry, in full.
     forwards: Vec<String>,
     banner: Option<String>,
+}
+
+/// One headed group of `label: value` lines in the details.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DetailSection {
+    heading: &'static str,
+    lines: Vec<String>,
 }
 
 impl SessionDetails {
@@ -425,18 +434,118 @@ impl SessionDetails {
         }
     }
 
-    /// The details of an SSH, Telnet or Serial session in `state`.
-    pub fn of(status: &SessionStatus, state: &ConnectionState) -> Self {
-        Self {
-            summary: status.summary(state),
-            warnings: status.warnings().iter().map(Warning::text).collect(),
-            forwards: status
-                .forwards()
-                .iter()
-                .map(strings::session_forward_detail)
-                .collect(),
-            banner: status.banner().map(str::to_owned),
+    /// Adds a section of labelled rows. A row without a value is left out, and a section left
+    /// with no row is not added.
+    pub fn section(
+        mut self,
+        heading: &'static str,
+        rows: impl IntoIterator<Item = (&'static str, Option<String>)>,
+    ) -> Self {
+        let lines: Vec<String> = rows
+            .into_iter()
+            .filter_map(|(label, value)| Some(strings::session_detail_row(label, &value?)))
+            .collect();
+        if !lines.is_empty() {
+            self.sections.push(DetailSection { heading, lines });
         }
+        self
+    }
+
+    /// The `label: value` lines of the section under `heading`, for tests.
+    #[cfg(test)]
+    pub(crate) fn lines_of(&self, heading: &str) -> Option<&[String]> {
+        self.sections
+            .iter()
+            .find(|section| section.heading == heading)
+            .map(|section| section.lines.as_slice())
+    }
+
+    /// The details of an SSH, Telnet, Serial or local shell session in `state`.
+    pub fn of(status: &SessionStatus, state: &ConnectionState) -> Self {
+        let negotiated = status.negotiated();
+        let encryption = (status.protocol() == Protocol::Telnet)
+            .then(|| strings::SESSION_DETAIL_UNENCRYPTED.to_owned());
+        Self::new(status.summary(state))
+            .section(
+                strings::SESSION_DETAILS_CONNECTION,
+                [
+                    (
+                        strings::SESSION_DETAIL_PROTOCOL,
+                        Some(strings::session_protocol_label(status.protocol()).to_owned()),
+                    ),
+                    (
+                        strings::SESSION_DETAIL_ENDPOINT,
+                        Some(status.endpoint().to_owned()),
+                    ),
+                    (
+                        strings::SESSION_DETAIL_ROUTE,
+                        status.route().map(str::to_owned),
+                    ),
+                    (
+                        strings::SESSION_DETAIL_STATE,
+                        Some(strings::connection_state_label(state)),
+                    ),
+                ],
+            )
+            .section(
+                strings::SESSION_DETAILS_SECURITY,
+                [
+                    (strings::SESSION_DETAIL_ENCRYPTION, encryption),
+                    (
+                        strings::SESSION_DETAIL_KEX,
+                        negotiated.map(|n| n.kex.clone()),
+                    ),
+                    (
+                        strings::SESSION_DETAIL_HOST_KEY_ALGORITHM,
+                        negotiated.map(|n| n.host_key.clone()),
+                    ),
+                    (
+                        strings::SESSION_DETAIL_HOST_KEY_FINGERPRINT,
+                        negotiated.and_then(|n| n.host_key_fingerprint.clone()),
+                    ),
+                    (
+                        strings::SESSION_DETAIL_CIPHER,
+                        negotiated.map(|n| n.cipher.clone()),
+                    ),
+                    (
+                        strings::SESSION_DETAIL_MACS,
+                        negotiated.map(|n| strings::session_macs(&n.client_mac, &n.server_mac)),
+                    ),
+                    (
+                        strings::SESSION_DETAIL_STRICT_KEX,
+                        negotiated.map(|n| strings::session_detail_flag(n.strict_kex).to_owned()),
+                    ),
+                    (
+                        strings::SESSION_DETAIL_AUTH,
+                        status.auth().map(str::to_owned),
+                    ),
+                    (
+                        strings::SESSION_DETAIL_REMOTE_ECHO,
+                        status
+                            .remote_echo()
+                            .map(|echo| strings::session_remote_echo(echo).to_owned()),
+                    ),
+                ],
+            )
+            .section(
+                strings::SESSION_DETAILS_SESSION,
+                [(
+                    strings::SESSION_DETAIL_EXIT_STATUS,
+                    status.exit_status.map(|code| code.to_string()),
+                )],
+            )
+            .with_lists(status)
+    }
+
+    fn with_lists(mut self, status: &SessionStatus) -> Self {
+        self.warnings = status.warnings().iter().map(Warning::text).collect();
+        self.forwards = status
+            .forwards()
+            .iter()
+            .map(strings::session_forward_detail)
+            .collect();
+        self.banner = status.banner().map(str::to_owned);
+        self
     }
 
     pub fn warnings(mut self, warnings: impl IntoIterator<Item = String>) -> Self {
@@ -488,6 +597,9 @@ impl SessionDetails {
             false
         )]
         .spacing(style::SPACE_SM);
+        for group in &self.sections {
+            sections = sections.push(section(group.heading, &group.lines, false));
+        }
         if !self.warnings.is_empty() {
             sections = sections.push(section(
                 strings::SESSION_DETAILS_WARNINGS,
@@ -932,8 +1044,15 @@ mod tests {
         let mut expected = vec![
             strings::SESSION_DETAILS_SUMMARY.to_owned(),
             status.summary(&state),
-            strings::SESSION_DETAILS_WARNINGS.to_owned(),
         ];
+        for heading in [
+            strings::SESSION_DETAILS_CONNECTION,
+            strings::SESSION_DETAILS_SECURITY,
+        ] {
+            expected.push(heading.to_owned());
+            expected.extend(details.lines_of(heading).expect("section").to_vec());
+        }
+        expected.push(strings::SESSION_DETAILS_WARNINGS.to_owned());
         expected.extend(status.warnings().iter().map(Warning::text));
         expected.push(strings::SESSION_DETAILS_FORWARDS.to_owned());
         expected.extend(
@@ -947,13 +1066,156 @@ mod tests {
         assert_eq!(shown, expected);
 
         let plain = SessionDetails::of(&SessionStatus::new(Protocol::Ssh, "h:22"), &state);
-        assert_eq!(
-            texts(plain.view::<()>()),
-            [
-                strings::SESSION_DETAILS_SUMMARY.to_owned(),
-                plain.summary.clone()
-            ]
+        let mut expected = vec![
+            strings::SESSION_DETAILS_SUMMARY.to_owned(),
+            plain.summary.clone(),
+            strings::SESSION_DETAILS_CONNECTION.to_owned(),
+        ];
+        expected.extend(
+            plain
+                .lines_of(strings::SESSION_DETAILS_CONNECTION)
+                .expect("connection")
+                .to_vec(),
         );
+        assert_eq!(texts(plain.view::<()>()), expected);
+    }
+
+    fn row(label: &str, value: &str) -> String {
+        strings::session_detail_row(label, value)
+    }
+
+    fn algorithms(fingerprint: Option<&str>) -> NegotiatedAlgorithms {
+        NegotiatedAlgorithms {
+            kex: "curve25519-sha256".into(),
+            host_key: "ssh-ed25519".into(),
+            cipher: "chacha20-poly1305@openssh.com".into(),
+            client_mac: "hmac-sha2-256".into(),
+            server_mac: "hmac-sha2-512".into(),
+            strict_kex: true,
+            host_key_fingerprint: fingerprint.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn an_ssh_session_lists_its_negotiation_host_key_fingerprint_and_auth() {
+        let mut status = SessionStatus::new(Protocol::Ssh, "alice@h:22");
+        status.set_route(Some("jump -> h".into()));
+        status.on_ssh_event(&SshEvent::Negotiated(algorithms(Some("SHA256:abc"))));
+        status.on_ssh_event(&SshEvent::AuthSucceeded {
+            label: "public key".into(),
+            method: AuthMethodKind::PublicKey,
+        });
+        status.on_ssh_event(&SshEvent::ExitStatus(3));
+
+        let details = SessionDetails::of(&status, &ConnectionState::Connected);
+
+        assert_eq!(
+            details.lines_of(strings::SESSION_DETAILS_CONNECTION),
+            Some(
+                [
+                    row(strings::SESSION_DETAIL_PROTOCOL, "SSH"),
+                    row(strings::SESSION_DETAIL_ENDPOINT, "alice@h:22"),
+                    row(strings::SESSION_DETAIL_ROUTE, "jump -> h"),
+                    row(strings::SESSION_DETAIL_STATE, "Connected"),
+                ]
+                .as_slice()
+            )
+        );
+        assert_eq!(
+            details.lines_of(strings::SESSION_DETAILS_SECURITY),
+            Some(
+                [
+                    row(strings::SESSION_DETAIL_KEX, "curve25519-sha256"),
+                    row(strings::SESSION_DETAIL_HOST_KEY_ALGORITHM, "ssh-ed25519"),
+                    row(strings::SESSION_DETAIL_HOST_KEY_FINGERPRINT, "SHA256:abc"),
+                    row(
+                        strings::SESSION_DETAIL_CIPHER,
+                        "chacha20-poly1305@openssh.com"
+                    ),
+                    row(
+                        strings::SESSION_DETAIL_MACS,
+                        "hmac-sha2-256 (client), hmac-sha2-512 (server)"
+                    ),
+                    row(strings::SESSION_DETAIL_STRICT_KEX, "Yes"),
+                    row(strings::SESSION_DETAIL_AUTH, "public key"),
+                ]
+                .as_slice()
+            )
+        );
+        assert_eq!(
+            details.lines_of(strings::SESSION_DETAILS_SESSION),
+            Some([row(strings::SESSION_DETAIL_EXIT_STATUS, "3")].as_slice())
+        );
+    }
+
+    #[test]
+    fn an_ssh_session_without_a_host_key_fingerprint_or_negotiation_has_no_such_rows() {
+        let mut status = SessionStatus::new(Protocol::Ssh, "h:22");
+        let before = SessionDetails::of(&status, &ConnectionState::Connecting);
+        assert_eq!(before.lines_of(strings::SESSION_DETAILS_SECURITY), None);
+        assert_eq!(before.lines_of(strings::SESSION_DETAILS_SESSION), None);
+
+        status.on_ssh_event(&SshEvent::Negotiated(algorithms(None)));
+        let details = SessionDetails::of(&status, &ConnectionState::Connected);
+        let security = details
+            .lines_of(strings::SESSION_DETAILS_SECURITY)
+            .expect("security");
+        assert!(
+            !security
+                .iter()
+                .any(|line| line.starts_with(strings::SESSION_DETAIL_HOST_KEY_FINGERPRINT))
+        );
+        assert!(
+            security
+                .iter()
+                .any(|line| line.starts_with(strings::SESSION_DETAIL_KEX))
+        );
+    }
+
+    #[test]
+    fn a_telnet_session_says_it_is_unencrypted_and_who_echoes() {
+        let mut status = SessionStatus::new(Protocol::Telnet, "switch:23");
+        status.set_remote_echo(true);
+
+        let details = SessionDetails::of(&status, &ConnectionState::Connected);
+
+        assert_eq!(
+            details.lines_of(strings::SESSION_DETAILS_SECURITY),
+            Some(
+                [
+                    row(
+                        strings::SESSION_DETAIL_ENCRYPTION,
+                        strings::SESSION_DETAIL_UNENCRYPTED
+                    ),
+                    row(strings::SESSION_DETAIL_REMOTE_ECHO, "Server echo on"),
+                ]
+                .as_slice()
+            )
+        );
+    }
+
+    #[test]
+    fn serial_and_local_shell_sessions_have_only_their_connection_rows() {
+        for (protocol, endpoint, label) in [
+            (Protocol::Serial, "COM3", "Serial"),
+            (Protocol::LocalShell, "pwsh", "Local shell"),
+        ] {
+            let status = SessionStatus::new(protocol, endpoint);
+            let details = SessionDetails::of(&status, &ConnectionState::Connected);
+            assert_eq!(
+                details.lines_of(strings::SESSION_DETAILS_CONNECTION),
+                Some(
+                    [
+                        row(strings::SESSION_DETAIL_PROTOCOL, label),
+                        row(strings::SESSION_DETAIL_ENDPOINT, endpoint),
+                        row(strings::SESSION_DETAIL_STATE, "Connected"),
+                    ]
+                    .as_slice()
+                )
+            );
+            assert_eq!(details.lines_of(strings::SESSION_DETAILS_SECURITY), None);
+            assert_eq!(details.lines_of(strings::SESSION_DETAILS_SESSION), None);
+        }
     }
 
     /// Warnings, forwards and the banner are all kept in full, none cut to fit the line.

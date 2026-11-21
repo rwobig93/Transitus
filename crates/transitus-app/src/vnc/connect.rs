@@ -340,10 +340,17 @@ impl VncTarget {
 
     /// `host:port`, or the route through the jump hosts.
     pub fn route(&self) -> String {
-        match &self.chain {
-            Some(chain) => chain.describe(),
-            None => endpoint(&self.host, self.port),
-        }
+        self.jump_route().unwrap_or_else(|| self.address())
+    }
+
+    /// `host:port`.
+    pub fn address(&self) -> String {
+        endpoint(&self.host, self.port)
+    }
+
+    /// The jump hosts to the server, if the session goes through any.
+    pub fn jump_route(&self) -> Option<String> {
+        self.chain.as_ref().map(|chain| chain.describe())
     }
 
     /// The security types the session allows: all, or the one it pins.

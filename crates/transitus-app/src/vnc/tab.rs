@@ -52,7 +52,7 @@ use super::{Hub, Message, Reply, VncKey};
 use crate::remote_attempts::FirstConnect;
 use crate::remote_profiles::RemoteLook;
 use crate::session::failure_cause::{Endpoint, FailureCause};
-use crate::session::status_bar::{ClippedLine, clean_remote_text};
+use crate::session::status_bar::{ClippedLine, SessionDetails, clean_remote_text};
 use crate::strings;
 use crate::style;
 use crate::widgets::action_bar::{KeyCombo, TabBar};
@@ -1224,9 +1224,8 @@ impl VncTab {
         self.failure.as_ref().filter(|_| !self.asking)
     }
 
-    /// The bar's line: the connection state, the server and what was negotiated.
-    pub fn summary(&self) -> String {
-        let state = match &self.state {
+    fn state_label(&self) -> String {
+        match &self.state {
             TabState::Idle | TabState::Connecting => strings::VNC_STATE_CONNECTING.to_owned(),
             TabState::Connected => strings::VNC_STATE_CONNECTED.to_owned(),
             TabState::Reconnecting {
@@ -1239,7 +1238,74 @@ impl VncTab {
             }
             TabState::Closed { error: None } => strings::VNC_STATE_DISCONNECTED.to_owned(),
             TabState::Closed { error: Some(error) } => strings::vnc_state_failed(&error.summary),
-        };
+        }
+    }
+
+    /// What the tab says about itself in the details window: the summary, the connection,
+    /// security and desktop facts, and the standing warnings.
+    pub fn details(&self) -> SessionDetails {
+        let info = self.info.as_ref();
+        let target = &self.recipe.target;
+        SessionDetails::new(self.summary())
+            .section(
+                strings::SESSION_DETAILS_CONNECTION,
+                [
+                    (
+                        strings::SESSION_DETAIL_PROTOCOL,
+                        Some(strings::VNC_PROTOCOL_LABEL.to_owned()),
+                    ),
+                    (strings::SESSION_DETAIL_ENDPOINT, Some(target.address())),
+                    (strings::SESSION_DETAIL_ROUTE, target.jump_route()),
+                    (strings::SESSION_DETAIL_STATE, Some(self.state_label())),
+                ],
+            )
+            .section(
+                strings::SESSION_DETAILS_SECURITY,
+                [
+                    (
+                        strings::SESSION_DETAIL_SECURITY_TYPE,
+                        info.map(|info| strings::vnc_negotiated(info.security)),
+                    ),
+                    (
+                        strings::SESSION_DETAIL_PROTECTION,
+                        info.map(|info| strings::vnc_protection(info.classification())),
+                    ),
+                    (
+                        strings::SESSION_DETAIL_IDENTITY_KIND,
+                        info.and_then(|info| info.identity.as_ref())
+                            .map(|identity| {
+                                strings::vnc_identity_kind_label(identity.kind).to_owned()
+                            }),
+                    ),
+                    (
+                        strings::SESSION_DETAIL_IDENTITY_FINGERPRINT,
+                        info.and_then(|info| info.identity.as_ref())
+                            .map(|identity| clean_remote_text(&identity.fingerprint, MAX_NAME)),
+                    ),
+                ],
+            )
+            .section(
+                strings::SESSION_DETAILS_SESSION,
+                [
+                    (
+                        strings::SESSION_DETAIL_DESKTOP_SIZE,
+                        info.map(|info| {
+                            strings::session_detail_size(info.width.into(), info.height.into())
+                        }),
+                    ),
+                    (
+                        strings::SESSION_DETAIL_DESKTOP_NAME,
+                        info.map(|info| clean_remote_text(&info.name, MAX_NAME))
+                            .filter(|name| !name.is_empty()),
+                    ),
+                ],
+            )
+            .warnings(self.warnings().into_iter().map(str::to_owned))
+    }
+
+    /// The bar's line: the connection state, the server and what was negotiated.
+    pub fn summary(&self) -> String {
+        let state = self.state_label();
         let route = match &self.info {
             Some(info) => format!(
                 "{} ({})",
@@ -1809,6 +1875,57 @@ mod tests {
             "{summary}"
         );
         assert!(!summary.contains("os error"), "{summary}");
+    }
+
+    #[test]
+    fn the_details_hold_the_security_the_identity_and_the_desktop_once_negotiated() {
+        use transitus_rfb::security::{
+            IdentityKind, NegotiatedSecurity, ServerIdentity, VencryptSubtype,
+        };
+
+        let (mut tab, mut display) = attempting();
+        let before = tab.details();
+        assert_eq!(before.lines_of(strings::SESSION_DETAILS_SECURITY), None);
+        assert_eq!(before.lines_of(strings::SESSION_DETAILS_SESSION), None);
+
+        tab.negotiated(
+            &mut display,
+            0,
+            NegotiatedSecurity::VeNCrypt(VencryptSubtype::X509None),
+        );
+        tab.info.as_mut().expect("info").identity = Some(ServerIdentity {
+            kind: IdentityKind::TlsCertificate,
+            fingerprint: "AB:CD".into(),
+        });
+        let details = tab.details();
+        let row = strings::session_detail_row;
+        assert_eq!(
+            details.lines_of(strings::SESSION_DETAILS_SECURITY),
+            Some(
+                [
+                    row(
+                        strings::SESSION_DETAIL_SECURITY_TYPE,
+                        &strings::vnc_negotiated(NegotiatedSecurity::VeNCrypt(
+                            VencryptSubtype::X509None
+                        ))
+                    ),
+                    row(strings::SESSION_DETAIL_PROTECTION, "Encrypted"),
+                    row(strings::SESSION_DETAIL_IDENTITY_KIND, "TLS certificate"),
+                    row(strings::SESSION_DETAIL_IDENTITY_FINGERPRINT, "AB:CD"),
+                ]
+                .as_slice()
+            )
+        );
+        assert_eq!(
+            details.lines_of(strings::SESSION_DETAILS_SESSION),
+            Some(
+                [
+                    row(strings::SESSION_DETAIL_DESKTOP_SIZE, "8x8"),
+                    row(strings::SESSION_DETAIL_DESKTOP_NAME, "desk"),
+                ]
+                .as_slice()
+            )
+        );
     }
 
     #[test]

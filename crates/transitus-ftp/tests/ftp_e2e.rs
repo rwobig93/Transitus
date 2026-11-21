@@ -804,6 +804,7 @@ async fn ftp_e2e_tls_asks_about_an_unknown_certificate_and_remembers_it() {
     bounded(fs.list("."))
         .await
         .expect("the data connections are trusted too");
+    assert_eq!(fs.server_certificate(), Some(expected));
     let asked = prompter.asked();
     assert_eq!(asked.len(), 1, "one question for the session: {asked:?}");
     assert_eq!(asked[0].info.fingerprint, expected);
@@ -824,6 +825,7 @@ async fn ftp_e2e_tls_asks_about_an_unknown_certificate_and_remembers_it() {
     ))
     .await
     .expect("the pin is enough");
+    assert_eq!(fs.server_certificate(), Some(expected));
     bounded(fs.list(".")).await.expect("list");
 }
 

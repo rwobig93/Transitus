@@ -82,7 +82,8 @@ use transitus_script::api::{
 };
 use transitus_script::host::{
     BuiltinLibrary, BuiltinRunGate, EngineRegistry, LibraryScript, LogSink, LogStream,
-    ResultWindow, RunOrigin, RunRequest, ScriptGrants, ScriptHost, ScriptIdentities, ScriptLibrary,
+    ResultWindow, RunOrigin, RunRequest, ScriptConsents, ScriptGrants, ScriptHost,
+    ScriptIdentities, ScriptLibrary,
 };
 use transitus_script::python::PythonRunner;
 
@@ -589,7 +590,8 @@ impl Automation {
                     ScriptHost::new(api.clone(), registry)
                         .with_module_root(library.root())
                         .with_grants(grants.clone())
-                        .with_identities(identities),
+                        .with_identities(identities)
+                        .with_consents(ScriptConsents::in_config_dir(config_dir)),
                 );
                 profile_writes =
                     Task::run(profile_changes::stream(api.events().subscribe()), |()| {

@@ -2,7 +2,7 @@
 
 Audience: users
 
-A script can touch only what its manifest asks for, and acts on one tab only. This page covers the manifest, the tab a run is bound to, the lock a running script puts on its tab and the grants file for scripts without a manifest
+A script can touch only what its manifest asks for, and acts on one tab only. This page covers the manifest, the grants you are asked to allow, the tab a run is bound to, the lock a running script puts on its tab and the grants file for scripts without a manifest
 
 ## Capabilities: what a script may touch
 
@@ -31,6 +31,24 @@ Everything is denied unless listed, and asking for anything else is an error rat
 The API scopes are reach, so grant them as carefully as `network` or `filesystem`. `tabs:write` types into the run's tab, which can be an SSH session you are logged in to, and connects saved sessions; with `sessions:write` as well, a script can save a session to any host and connect it. `tabs:exec` is the strongest tab scope: it runs commands on the run's terminal tab and reads what they print, and in exec mode nothing shows in the tab. `tabs:any` widens every tab scope from the run's own tab to every open tab (see [Tab binding](#tab-binding)), so `tabs:write` with `tabs:any` types into every open tab. A local shell runs commands on this computer as you, outside the sandbox, so saving, opening, typing into or running commands in a local shell session also needs `tabs:local`; reading one needs only `tabs:read`. An SSH session to `localhost` is an ordinary SSH session and needs no `tabs:local`. A script that shares a folder in an RDP session it saves needs that folder in its `filesystem` grant, as an absolute path, and so does the file `export.write` writes or `import.apply` reads. `import:write` lets a script read your export files and, once you confirm each import in a dialog, change your sessions, profiles and, when it asks, settings and script triggers ([Import an export file](scripting-api.md#import-an-export-file)). What each scope allows and what the sandbox does not contain is in [API scopes and the sandbox](script-examples.md#api-scopes-and-the-sandbox)
 
 Python scripts cannot be held to `filesystem`, `exec`, `network` or `vault` grants, so their manifest lists only API scopes and script secret names, for example `# api = ["sessions:read"]`. See [Script examples and the Python client](script-examples.md#the-python-client). A Python script runs with the full rights of your user, so its operating system limits guard against accidents, not against a script out to do harm; on Linux a program it starts that calls `setsid` also escapes the kill at the end of the run (its CPU limit still ends it eventually)
+
+## Grants that need your consent
+
+A Lua or JavaScript script can rewrite its own file when its `filesystem` grant covers its folder, and so its own manifest. The manifest keeps an honest script to least privilege, so a mistake does little harm, but it cannot hold back a script that grants itself more. For the grants that reach beyond the script's folder and tab, Transitus asks you instead:
+
+- `exec`, `network` and `vault`, whatever they list
+- `filesystem` entries outside the script's own folder
+- the API scopes `tabs:exec`, `tabs:any`, `tabs:local`, `secrets:read`, `secrets:write` and `import:write`
+
+The first time you run such a script from the Scripts panel or a button bar, a dialog lists what it asks for. **Allow** runs it and remembers your answer for exactly that manifest; **Don't allow** stops the run before the script starts. Any change to the manifest, even one more entry, asks again. A grant from `script-grants.toml` is asked for the same way
+
+A run nobody attends, such as one started by a [trigger](script-triggers.md), never asks: without your consent to the manifest it has now it fails before the script starts, and the failure is listed with the other failed automatic runs. Run the script once by hand to allow it. Answers are kept per script in `script-consent.toml` in the config folder (see [Where files live](settings.md#where-files-live)); deleting the file makes every such script ask again. A script outside the script library and the built-in scripts cannot be given consent, so it cannot use these grants
+
+Python scripts are not asked: they run with your full rights anyway. `transitus-cli run-script` does not ask either; it runs what the manifest lists, so use it only for scripts you have checked
+
+### Limit which scripts read a vault entry
+
+A `vault` grant names entries by id, and with your consent a script reads them. To keep an entry for a few scripts only, open it in the vault manager, go to its **Scripts** page and add those scripts. From then on `transitus.vault.resolve` refuses the entry to every other script with `permission_denied`, whatever its manifest says. An entry with no scripts listed can be read by every script whose manifest names it. The list is stored encrypted with the entry and stays when you change the entry's secret or details. It does not affect sessions or buttons you press
 ## Tab binding
 
 A run acts on one tab only: the tab it was started from. Transitus enforces this for every language: a Python run's binding is kept with its token inside Transitus, and no API call widens it. A Python script is still not sandboxed, so like any program you run it is trusted not to go around the API

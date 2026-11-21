@@ -98,7 +98,13 @@ fn view<'a>(
     offers: &'a ScriptOffers,
     heading: &'static str,
 ) -> Element<'a, Msg> {
-    editor.view(offers, heading, Msg::Edit, &Msg::Save)
+    editor.view(
+        offers,
+        heading,
+        strings::ALLOWED_SCRIPTS_NONE,
+        Msg::Edit,
+        &Msg::Save,
+    )
 }
 
 fn shown(editor: &AllowedScripts, offers: &ScriptOffers) -> Vec<String> {

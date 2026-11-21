@@ -85,6 +85,7 @@ async fn a_script_with_tabs_any_still_holds_the_tab_it_started_in() {
         "-- transitus:capabilities\n-- api = [\"tabs:read\", \"tabs:any\"]\n\
          transitus.tabs.list()\n",
     );
+    rig.allow("any.lua");
 
     let _ = rig.run("any.lua");
 

@@ -191,6 +191,11 @@ impl ScriptSecrets {
         self.offers = offers;
     }
 
+    /// What the allowed lists offer, which the entry form's list of scripts offers too.
+    pub(super) fn offers(&self) -> &ScriptOffers {
+        &self.offers
+    }
+
     /// The scripts the allowed lists offer for `query`.
     #[cfg(test)]
     pub(super) fn offered(&self, query: &str) -> Vec<String> {
@@ -585,6 +590,7 @@ impl ScriptSecrets {
             .push(form.allowed.view(
                 &self.offers,
                 heading,
+                strings::ALLOWED_SCRIPTS_NONE,
                 |message| Top::Secrets(Message::Allowed(message)),
                 &Top::Save,
             ))

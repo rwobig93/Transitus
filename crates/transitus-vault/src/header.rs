@@ -39,6 +39,8 @@ pub(crate) enum Purpose {
     EntryHost,
     /// An entry's custom fields, sealed apart from its other blobs.
     EntryFields,
+    /// The scripts allowed to read an entry's secret, sealed apart from its other blobs.
+    EntryScripts,
     /// Where a link entry's secret lives (source id, item id, expected kind), sealed apart
     /// from the entry's other blobs.
     EntryExternal,
@@ -107,6 +109,7 @@ impl Header {
             Purpose::EntryExternal => 10,
             Purpose::EntryHost => 11,
             Purpose::EntryFields => 12,
+            Purpose::EntryScripts => 13,
         });
         out.extend_from_slice(self.subject.as_bytes());
         match &self.kdf {
@@ -151,6 +154,7 @@ impl Header {
             10 => Purpose::EntryExternal,
             11 => Purpose::EntryHost,
             12 => Purpose::EntryFields,
+            13 => Purpose::EntryScripts,
             _ => return Err(VaultError::MalformedHeader("unknown purpose")),
         };
         let subject = Uuid::from_bytes(r.array().ok_or_else(truncated)?);
@@ -308,6 +312,7 @@ mod tests {
             Purpose::EntryExternal,
             Purpose::EntryHost,
             Purpose::EntryFields,
+            Purpose::EntryScripts,
         ];
         let mut tags = Vec::new();
         for purpose in purposes {
@@ -317,10 +322,10 @@ mod tests {
             assert_eq!(Header::parse(&bytes).expect("parse").purpose, purpose);
             tags.push(bytes[7]);
         }
-        assert_eq!(tags, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        assert_eq!(tags, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
 
         let mut unknown = sample(None).to_bytes();
-        unknown[7] = 13;
+        unknown[7] = 14;
         assert!(matches!(
             Header::parse(&unknown),
             Err(VaultError::MalformedHeader("unknown purpose"))

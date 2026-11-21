@@ -125,7 +125,7 @@ use transitus_vault::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use self::allowed_scripts::{Browse, ScriptOffers};
+use self::allowed_scripts::{AllowedScripts, Browse, ScriptOffers};
 use self::key_file::{KeyFile, KeyFileError};
 use self::link_picker::LinkPicker;
 pub use self::master_password::{Change, Changed, KeyFailure};
@@ -277,6 +277,8 @@ pub enum Message {
     FormPage(FormPage),
     /// A change to the entry's tags.
     Tags(ListEdit),
+    /// A change to the scripts allowed to read the entry's secret.
+    EntryScripts(allowed_scripts::Message),
     Kind(EntryChoice),
     Password(String),
     Passphrase(String),
@@ -329,6 +331,7 @@ impl fmt::Debug for Message {
             Self::Kind(kind) => return write!(f, "Kind({kind:?})"),
             Self::FormPage(page) => return write!(f, "FormPage({page:?})"),
             Self::Tags(_) => "Tags(<redacted>)",
+            Self::EntryScripts(message) => return write!(f, "EntryScripts({message:?})"),
             Self::Show(show) => return write!(f, "Show({show})"),
             Self::Hide(generation) => return write!(f, "Hide({generation})"),
             Self::Tab(tab) => return write!(f, "Tab({tab:?})"),
@@ -454,6 +457,8 @@ struct EntryForm {
     tags: ListEditor,
     /// The stored tags when the form opened.
     original_tags: Vec<String>,
+    /// The scripts allowed to read the secret; none lets every script with a grant read it.
+    scripts: AllowedScripts,
     page: FormPage,
     reveal: Reveal,
     /// The badge of the source a linked entry reads its secret from.
@@ -500,16 +505,18 @@ pub enum FormPage {
     Details,
     Fields,
     Tags,
+    Scripts,
 }
 
 impl FormPage {
-    const ALL: [Self; 3] = [Self::Details, Self::Fields, Self::Tags];
+    const ALL: [Self; 4] = [Self::Details, Self::Fields, Self::Tags, Self::Scripts];
 
     fn label(self) -> &'static str {
         match self {
             Self::Details => strings::VAULT_ENTRY_PAGE_DETAILS,
             Self::Fields => strings::VAULT_ENTRY_PAGE_FIELDS,
             Self::Tags => strings::EDITOR_TAB_TAGS,
+            Self::Scripts => strings::VAULT_ENTRY_PAGE_SCRIPTS,
         }
     }
 }
@@ -549,6 +556,7 @@ impl EntryForm {
             file_path,
             tags: ListEditor::new(tags.clone(), &TagRules),
             original_tags: tags,
+            scripts: AllowedScripts::new(Vec::new()),
             page: FormPage::Details,
             reveal: Reveal::default(),
             linked: None,
@@ -574,6 +582,17 @@ impl EntryForm {
     /// whose secret is dropped at once. A link has no secret to read: its form changes the
     /// label, username and tags only.
     fn edit(vault: &Vault, name: &CredentialName) -> Result<Self, String> {
+        let unreadable = |err: VaultError| strings::vault_entry_unreadable(&err.to_string());
+        // A list that cannot be read keeps the form closed, so a save cannot drop it.
+        let scripts = AllowedScripts::new(vault.allowed_scripts(name.id).map_err(unreadable)?);
+        Ok(Self {
+            scripts,
+            ..Self::edit_details(vault, name)?
+        })
+    }
+
+    /// [`Self::edit`] without the allowed scripts.
+    fn edit_details(vault: &Vault, name: &CredentialName) -> Result<Self, String> {
         let origin = vault
             .entry_origin(name.id)
             .map_err(|err| strings::vault_entry_unreadable(&err.to_string()))?;
@@ -721,6 +740,7 @@ impl EntryForm {
             || self.file_path != self.original_file_path
             || self.tags.entries() != self.original_tags
             || !self.tags.input().trim().is_empty()
+            || self.scripts.is_changed()
     }
 
     /// Writes the form into the vault. On failure nothing is written and the form is kept.
@@ -735,9 +755,10 @@ impl EntryForm {
             || tags != self.original_tags;
         let extras_changed = host.as_deref().unwrap_or_default() != self.original_host
             || fields != self.original_fields;
+        let id = self.target.unwrap_or_else(CredentialRef::random);
         let result = match (self.target, self.replacement()?) {
-            (target, Some(kind)) => vault.put_entry(&VaultEntry {
-                id: target.unwrap_or_else(CredentialRef::random),
+            (_, Some(kind)) => vault.put_entry(&VaultEntry {
+                id,
                 kind,
                 label: Some(label),
                 username: username.map(Secret::new),
@@ -759,9 +780,17 @@ impl EntryForm {
                     }
                 })
             }
-            (None, None) => Ok(()),
+            (None, None) => return Ok(()),
         };
-        result.map_err(|err| strings::vault_change_failed(&err))
+        result
+            .and_then(|()| {
+                if self.scripts.is_changed() {
+                    vault.set_allowed_scripts(id, self.scripts.list())
+                } else {
+                    Ok(())
+                }
+            })
+            .map_err(|err| strings::vault_change_failed(&err))
     }
 
     /// The source's fields that no field of the entry replaces (names match ignoring case).
@@ -1438,7 +1467,13 @@ impl Open {
             };
         }
         match &mut self.view {
-            View::Form(form) => form.update(message),
+            View::Form(form) => match message {
+                Message::EntryScripts(message) => form
+                    .scripts
+                    .update(message, self.secrets.offers(), &self.browse)
+                    .map(Message::EntryScripts),
+                other => form.update(other),
+            },
             View::Rename { name, .. } => {
                 if let Message::Name(typed) = message {
                     *name = typed;
@@ -1915,7 +1950,7 @@ impl VaultManager {
                 } else {
                     strings::VAULT_MANAGER_NEW_TITLE
                 },
-                Self::form_view(form, &open.tag_suggestions()),
+                Self::form_view(form, &open.tag_suggestions(), open.secrets.offers()),
                 Self::editing_keys(open.asking_discard),
             ),
             View::Rename { name, .. } => (
@@ -2132,8 +2167,12 @@ impl VaultManager {
             .into()
     }
 
-    /// The entry form: its details or its tags, under a strip that switches between the two.
-    fn form_view<'a>(form: &'a EntryForm, known: &[String]) -> iced::widget::Column<'a, Message> {
+    /// The entry form: one of its pages, under a strip that switches between them.
+    fn form_view<'a>(
+        form: &'a EntryForm,
+        known: &[String],
+        offers: &'a ScriptOffers,
+    ) -> iced::widget::Column<'a, Message> {
         let strip = tab_strip(
             FormPage::ALL.map(|page| (page, page.label().to_owned())),
             form.page,
@@ -2148,6 +2187,20 @@ impl VaultManager {
                     .view_matching(TAG_LABELS, Message::Tags, |_| true, known),
             ]
             .spacing(10)
+            .into(),
+            FormPage::Scripts => style::scroll(
+                column![
+                    Self::note(strings::VAULT_ENTRY_SCRIPTS_NOTE),
+                    form.scripts.view(
+                        offers,
+                        strings::ALLOWED_SCRIPTS_HEADING,
+                        strings::VAULT_ENTRY_SCRIPTS_NONE,
+                        Message::EntryScripts,
+                        &Message::Save,
+                    ),
+                ]
+                .spacing(10),
+            )
             .into(),
         };
         column![tab_pane(strip, page), Self::editing_buttons()].spacing(10)

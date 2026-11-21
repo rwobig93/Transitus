@@ -568,6 +568,59 @@ fn tags_added_on_the_tags_tab_are_saved_with_the_entry_and_an_edit_keeps_or_chan
 }
 
 #[test]
+fn scripts_listed_on_the_scripts_page_are_saved_and_kept_when_the_secret_changes() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    let pick =
+        |name: &str| Message::EntryScripts(super::allowed_scripts::Message::Pick(name.to_owned()));
+    send_all(
+        &mut manager,
+        &vault,
+        vec![
+            Message::New,
+            Message::Name("api key".to_owned()),
+            Message::Password("pw".to_owned()),
+            Message::FormPage(FormPage::Scripts),
+            pick("net/a.lua"),
+            pick("builtin:linux/b.py"),
+            Message::Save,
+        ],
+    );
+    let id = only_id(&manager);
+    let listed = |vault: &Mutex<Vault>| -> Vec<String> {
+        guard(vault)
+            .allowed_scripts(id)
+            .expect("list")
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    };
+    assert_eq!(listed(&vault), ["net/a.lua", "builtin:linux/b.py"]);
+
+    select_and(&mut manager, &vault, Message::Edit);
+    assert_eq!(form(&manager).scripts.list().len(), 2);
+    send_all(
+        &mut manager,
+        &vault,
+        vec![Message::Password("new-pw".to_owned()), Message::Save],
+    );
+    assert_eq!(listed(&vault), ["net/a.lua", "builtin:linux/b.py"]);
+    assert_eq!(password_of(&entry(&vault, id)), "new-pw");
+
+    select_and(&mut manager, &vault, Message::Edit);
+    send_all(
+        &mut manager,
+        &vault,
+        vec![
+            Message::EntryScripts(super::allowed_scripts::Message::Remove(0)),
+            Message::EntryScripts(super::allowed_scripts::Message::Remove(0)),
+            Message::Save,
+        ],
+    );
+    assert!(listed(&vault).is_empty(), "an empty list lifts the limit");
+}
+
+#[test]
 fn the_tags_input_suggests_session_and_profile_tags_once_each_while_typing_stays_free() {
     use transitus_core::model::SshProtocolProfile;
 
@@ -1485,7 +1538,8 @@ mod keyboard {
             Some(TAB_ID),
             None,
             None,
-            // The form's Details, Custom fields and Tags pages.
+            // The form's Details, Custom fields, Tags and Scripts pages.
+            None,
             None,
             None,
             None,

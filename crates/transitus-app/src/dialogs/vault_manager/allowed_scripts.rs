@@ -284,18 +284,20 @@ impl AllowedScripts {
         self.list.len() >= MAX_ALLOWED_SCRIPTS
     }
 
-    /// The editor under `heading`. `wrap` lifts its messages into the form's, and `save` is what
-    /// Enter sends in a field with nothing typed to add.
+    /// The editor under `heading`, saying `empty` while the list is empty. `wrap` lifts its
+    /// messages into the form's, and `save` is what Enter sends in a field with nothing typed
+    /// to add.
     pub fn view<'a, M: Clone + 'a>(
         &'a self,
         offers: &'a ScriptOffers,
         heading: &'static str,
+        empty: &'static str,
         wrap: fn(Message) -> M,
         save: &M,
     ) -> Element<'a, M> {
         let mut content = column![SectionHeader::new(heading)].spacing(8);
         if self.list.is_empty() {
-            content = content.push(quiet(strings::ALLOWED_SCRIPTS_NONE.to_owned()));
+            content = content.push(quiet(empty.to_owned()));
         }
         for (index, identity) in self.list.iter().enumerate() {
             content = content.push(Self::entry_row(

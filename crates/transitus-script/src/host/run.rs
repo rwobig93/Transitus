@@ -6,6 +6,7 @@ use transitus_core::model::ScriptIdentity;
 
 use super::backend::ApiBackend;
 use super::capabilities::{Capabilities, Manifest};
+use super::consent::{ConsentCheck, ScriptConsents};
 use super::engine_trait::{Calls, RunContext, Script, ScriptEngine, classify};
 use super::grants::{GrantLookup, ScriptGrants};
 use super::identity::ScriptIdentities;
@@ -116,6 +117,7 @@ pub struct ScriptHost {
     module_root: Option<PathBuf>,
     grants: Option<ScriptGrants>,
     identities: Option<ScriptIdentities>,
+    consents: Option<ScriptConsents>,
 }
 
 impl ScriptHost {
@@ -132,6 +134,7 @@ impl ScriptHost {
             module_root: None,
             grants: None,
             identities: None,
+            consents: None,
         }
     }
 
@@ -163,6 +166,16 @@ impl ScriptHost {
     #[must_use]
     pub fn with_identities(mut self, identities: ScriptIdentities) -> Self {
         self.identities = Some(identities);
+        self
+    }
+
+    /// Holds Lua and JavaScript runs whose manifest (or grant) holds risky grants
+    /// ([`super::RiskyGrants`]) to the user's consent in `consents`: an attended run without it
+    /// asks through the API's `ui.confirm`, an unattended one fails before the script starts.
+    /// A host without it starts every run with what its manifest lists.
+    #[must_use]
+    pub fn with_consents(mut self, consents: ScriptConsents) -> Self {
+        self.consents = Some(consents);
         self
     }
 
@@ -252,9 +265,27 @@ impl ScriptHost {
             .enable_time()
             .build()
             .map_err(|err| ScriptError::new(id, ErrorKind::Unavailable, err.to_string()))?;
+        let origin = request
+            .origin
+            .call_origin(script, &capabilities, identity.clone());
+        if let Some(consents) = &self.consents {
+            let check = ConsentCheck {
+                consents,
+                script,
+                identity: identity.as_ref(),
+                manifest: &manifest,
+                capabilities: &capabilities,
+            };
+            runtime
+                .block_on(
+                    check.admit(self.api.as_ref(), &origin, &request.cancel, |note| {
+                        log.error(note)
+                    }),
+                )
+                .map_err(|err| ScriptError::from_api(id, err))?;
+        }
         let budget = Budget::start(self.limits, request.cancel.clone());
         let module_root = script.module_root(self.module_root.as_deref());
-        let origin = request.origin.call_origin(script, &capabilities, identity);
         let context = RunContext::new(
             script,
             &request.args,
@@ -840,6 +871,198 @@ transitus.api.version()",
             assert!(!line.contains(SCRIPT_SECRET), "{line}");
         }
         assert!(!err.to_string().contains(SCRIPT_SECRET), "{err}");
+    }
+
+    /// Answers every `ui.confirm` with its answer and records the questions; prints nothing.
+    struct Consenting {
+        answer: bool,
+        asked: Mutex<Vec<crate::api::ConfirmRequest>>,
+    }
+
+    impl Consenting {
+        fn new(answer: bool) -> Arc<Self> {
+            Arc::new(Self {
+                answer,
+                asked: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn asked(&self) -> usize {
+            self.asked.lock().expect("lock").len()
+        }
+    }
+
+    impl ApiBackend for Consenting {
+        fn call_as<'a>(
+            &'a self,
+            request: crate::api::Request,
+            _origin: &'a CallOrigin,
+            _cancel: &'a CancelToken,
+        ) -> crate::host::BackendFuture<'a, serde_json::Value> {
+            if let crate::api::Request::Confirm(question) = request {
+                self.asked.lock().expect("lock").push(question);
+            }
+            let answer = self.answer;
+            Box::pin(async move { Ok(serde_json::json!({ "confirmed": answer })) })
+        }
+
+        fn resolve_secret<'a>(
+            &'a self,
+            _id: transitus_core::model::CredentialRef,
+            _grant: &'a dyn crate::api::SecretGrant,
+            _origin: &'a CallOrigin,
+            _cancel: &'a CancelToken,
+        ) -> crate::host::BackendFuture<'a, transitus_core::logging::Secret<String>> {
+            Box::pin(async { Err(crate::api::ApiError::new(ErrorKind::Unavailable, "none")) })
+        }
+    }
+
+    const EXEC_PING: &str = "-- transitus:capabilities\n-- exec = [\"ping\"]\nprint('ran')";
+
+    /// Runs `script` with a host holding consents in the fixture's config folder.
+    fn consented_run(
+        fixture: &Fixture,
+        backend: Arc<Consenting>,
+        script: &Path,
+        origin: RunOrigin,
+    ) -> (Result<(), ScriptError>, Arc<MemoryLog>) {
+        let host = ScriptHost::with_backend(backend, EngineRegistry::builtin())
+            .with_identities(ScriptIdentities::new(fixture.dir.path()))
+            .with_consents(ScriptConsents::in_config_dir(
+                &fixture.dir.path().join("config"),
+            ));
+        let log = Arc::new(MemoryLog::default());
+        let mut request = fixture.request(script, log.clone());
+        request.origin = origin;
+        (host.run(request), log)
+    }
+
+    fn ran(log: &MemoryLog) -> bool {
+        log.lines()
+            .iter()
+            .any(|line| *line == (LogStream::Output, "ran".to_owned()))
+    }
+
+    #[test]
+    fn an_unattended_run_without_consent_for_exec_is_denied_before_it_starts() {
+        let fixture = Fixture::new();
+        let backend = Consenting::new(true);
+        let script = write_script(fixture.dir.path(), "ping.lua", EXEC_PING);
+
+        let (result, log) =
+            consented_run(&fixture, backend.clone(), &script, RunOrigin::unattended());
+
+        let err = result.expect_err("no consent");
+        assert_eq!(err.kind, ErrorKind::PermissionDenied);
+        assert!(err.message.contains("exec"), "{err}");
+        assert!(err.message.contains("nobody attends"), "{err}");
+        assert!(!ran(&log));
+        assert_eq!(backend.asked(), 0);
+    }
+
+    #[test]
+    fn an_attended_run_asks_once_per_manifest_and_a_changed_manifest_asks_again() {
+        let fixture = Fixture::new();
+        let backend = Consenting::new(true);
+        let script = write_script(fixture.dir.path(), "ping.lua", EXEC_PING);
+        let run = |origin| consented_run(&fixture, backend.clone(), &script, origin);
+
+        let (first, first_log) = run(RunOrigin::default());
+        let (again, _) = run(RunOrigin::default());
+        let (unattended, unattended_log) = run(RunOrigin::unattended());
+
+        first.expect("allowed");
+        again.expect("still allowed");
+        unattended.expect("allowed for triggers too");
+        assert!(ran(&first_log) && ran(&unattended_log));
+        assert_eq!(backend.asked(), 1);
+        let question = backend.asked.lock().expect("lock")[0].clone();
+        assert!(
+            question
+                .message
+                .as_deref()
+                .is_some_and(|m| m.contains("ping")),
+            "{question:?}"
+        );
+        assert!(question.danger);
+
+        std::fs::write(
+            &script,
+            EXEC_PING.replace("\"ping\"", "\"ping\", \"powershell\""),
+        )
+        .expect("edit");
+        let (changed, _) = run(RunOrigin::unattended());
+        assert_eq!(
+            changed.expect_err("the manifest changed").kind,
+            ErrorKind::PermissionDenied
+        );
+        run(RunOrigin::default()).0.expect("allowed again");
+        assert_eq!(backend.asked(), 2);
+    }
+
+    #[test]
+    fn a_refused_consent_denies_the_run_and_is_not_remembered() {
+        let fixture = Fixture::new();
+        let refusing = Consenting::new(false);
+        let script = write_script(fixture.dir.path(), "ping.lua", EXEC_PING);
+
+        let (first, log) = consented_run(&fixture, refusing.clone(), &script, RunOrigin::default());
+        let (second, _) = consented_run(&fixture, refusing.clone(), &script, RunOrigin::default());
+
+        for result in [first, second] {
+            assert_eq!(
+                result.expect_err("refused").kind,
+                ErrorKind::PermissionDenied
+            );
+        }
+        assert!(!ran(&log));
+        assert_eq!(refusing.asked(), 2);
+    }
+
+    #[test]
+    fn only_a_manifest_with_risky_grants_needs_consent() {
+        let fixture = Fixture::new();
+        let backend = Consenting::new(false);
+        let safe = write_script(
+            fixture.dir.path(),
+            "safe.lua",
+            "-- transitus:capabilities\n-- api = [\"sessions:read\"]\n-- filesystem = [\".\"]\n\
+             print('ran')",
+        );
+        let outside = write_script(
+            &library_folder(fixture.dir.path(), "outside"),
+            "fs.lua",
+            "-- transitus:capabilities\n-- filesystem = [\"..\"]\nprint('ran')",
+        );
+
+        let (result, log) =
+            consented_run(&fixture, backend.clone(), &safe, RunOrigin::unattended());
+        let (refused, _) =
+            consented_run(&fixture, backend.clone(), &outside, RunOrigin::unattended());
+
+        result.expect("nothing to consent to");
+        assert!(ran(&log));
+        assert_eq!(
+            refused.expect_err("outside its folder").kind,
+            ErrorKind::PermissionDenied
+        );
+        assert_eq!(backend.asked(), 0);
+    }
+
+    #[test]
+    fn a_risky_grant_without_a_script_identity_is_denied_without_asking() {
+        let fixture = Fixture::new();
+        let backend = Consenting::new(true);
+        let script = write_script(fixture.dir.path(), "ping.lua", EXEC_PING);
+        let host = ScriptHost::with_backend(backend.clone(), EngineRegistry::builtin())
+            .with_consents(ScriptConsents::in_config_dir(fixture.dir.path()));
+
+        let err = host
+            .run(fixture.request(&script, Arc::new(MemoryLog::default())))
+            .expect_err("no identity");
+
+        assert_eq!(err.kind, ErrorKind::PermissionDenied);
+        assert_eq!(backend.asked(), 0);
     }
 
     #[test]

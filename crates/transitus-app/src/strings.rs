@@ -7499,7 +7499,7 @@ pub const ALLOWED_SCRIPTS_DUPLICATE: &str = "That script is already allowed";
 
 pub fn allowed_scripts_limit() -> String {
     format!(
-        "A script secret allows at most {} scripts",
+        "At most {} scripts can be allowed",
         transitus_vault::MAX_ALLOWED_SCRIPTS
     )
 }
@@ -7677,6 +7677,10 @@ pub const VAULT_ENTRY_HOST_PROBLEM: &str =
     "Give a host of up to 255 characters without control characters, or leave it empty";
 pub const VAULT_ENTRY_PAGE_FIELDS: &str = "Custom fields";
 pub const VAULT_ENTRY_FIELDS_NOTE: &str = "Custom fields are not secret: they are listed, exported and handed to scripts as plain text. Keep passwords and keys out of them";
+pub const VAULT_ENTRY_PAGE_SCRIPTS: &str = "Scripts";
+pub const VAULT_ENTRY_SCRIPTS_NOTE: &str = "When scripts are listed here, only they can read this credential's secret, even if another script's manifest names it. Buttons and sessions are not affected";
+pub const VAULT_ENTRY_SCRIPTS_NONE: &str =
+    "No script is listed, so every script whose manifest names this credential can read it";
 pub const VAULT_ENTRY_FIELD_NAME_PLACEHOLDER: &str = "Name";
 pub const VAULT_ENTRY_FIELD_VALUE_PLACEHOLDER: &str = "Value";
 pub const VAULT_ENTRY_FIELD_ADD: &str = "Add field";

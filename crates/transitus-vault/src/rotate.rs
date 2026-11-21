@@ -250,6 +250,11 @@ impl Vault {
             self.cipher
                 .encrypt(new, &self.cipher.decrypt(keys.current(), &record)?)?
         };
+        let rotated = if record.has_scripts() {
+            rotated.with_scripts(new, &record.open_scripts(&[keys.current()])?)?
+        } else {
+            rotated
+        };
         self.entries.save(&rotated)?;
         Ok(())
     }

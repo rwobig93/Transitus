@@ -412,3 +412,60 @@ fn skips_report_nothing_and_a_refused_launch_reports_a_failure_without_a_run() {
     assert!(refused.reason.contains("`folder`"));
     assert_eq!(automation.take_refused_triggers(), [], "handed over once");
 }
+
+/// A script whose manifest lets it run a program, which it may not grant itself.
+const EXEC: &str = "-- transitus:capabilities\n-- exec = [\"ping\"]\nprint('ran')\n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_triggered_run_without_consent_to_its_manifest_fails_without_asking() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("exec.lua", EXEC);
+
+    let _ = rig.trigger("exec.lua", TriggerKind::EveryUnlock);
+    let (succeeded, lines) = rig.finished().await;
+
+    assert!(!succeeded);
+    assert!(!lines.iter().any(|line| line == "ran"), "{lines:?}");
+    assert!(!rig.automation.has_prompt());
+    let [failure] = &rig.triggered_failures[..] else {
+        panic!("{:?}", rig.triggered_failures);
+    };
+    assert!(failure.reason.contains("consent"), "{}", failure.reason);
+
+    rig.allow("exec.lua");
+    let _ = rig.trigger("exec.lua", TriggerKind::EveryUnlock);
+    let (allowed, lines) = rig.finished().await;
+    assert!(allowed, "{lines:?}");
+    assert_eq!(lines, ["ran"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_by_hand_asks_for_consent_once_and_a_changed_manifest_asks_again() {
+    let mut rig = Rig::new(no_tab());
+    rig.write("exec.lua", EXEC);
+
+    for (answer, allowed) in [
+        (prompt::Message::Cancel, false),
+        (prompt::Message::Yes, true),
+    ] {
+        let _ = rig.run("exec.lua");
+        let Event::Host(question) = rig.rx.recv().await.expect("the question") else {
+            panic!("the consent question first");
+        };
+        let _ = rig.update(Message::Event(Event::Host(question)));
+        assert!(rig.automation.has_prompt());
+        rig.answer([answer]);
+        let (succeeded, lines) = rig.finished().await;
+        assert_eq!(succeeded, allowed, "{lines:?}");
+        assert_eq!(lines.iter().any(|line| line == "ran"), allowed, "{lines:?}");
+    }
+
+    let _ = rig.run("exec.lua");
+    let (again, lines) = rig.finished().await;
+    assert!(again, "allowed without asking: {lines:?}");
+
+    rig.write("exec.lua", &EXEC.replace("\"ping\"", "\"ping\", \"curl\""));
+    let _ = rig.trigger("exec.lua", TriggerKind::EveryUnlock);
+    let (changed, _) = rig.finished().await;
+    assert!(!changed, "a changed manifest needs consent again");
+}

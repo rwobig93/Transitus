@@ -22,7 +22,10 @@
 //! folders (canonicalized, so `..` and symlinks cannot leave them), programs, `host:port`
 //! endpoints and vault entries - and anything else fails with `PermissionDenied`. A grant in
 //! the grants file lists the same keys and is only used for a script without a manifest whose
-//! canonical path lies inside the library and whose source matches the pinned SHA-256. An RDP drive
+//! canonical path lies inside the library and whose source matches the pinned SHA-256. A script that
+//! can write its own folder can rewrite its own manifest, so the grants that reach past its folder
+//! and tab ([`RiskyGrants`]) also need the user's consent to that exact manifest
+//! ([`ScriptConsents`], checked by a host built [`ScriptHost::with_consents`]). An RDP drive
 //! share a script saves must also lie inside its folders. The API scopes are reach: see
 //! [`Manifest`] for what `sessions:write` and `tabs:write` hand over. A vault secret reaches a
 //! script only through [`RunContext::resolve_secret`] for an entry its manifest lists, and
@@ -38,6 +41,7 @@ mod backend;
 mod bound;
 mod builtin;
 mod capabilities;
+mod consent;
 mod engine_trait;
 mod grants;
 mod identity;
@@ -58,6 +62,7 @@ pub use bound::{BoundError, BoundFailure, BoundSecrets};
 pub use builtin::{BuiltinLibrary, BuiltinRunGate, BuiltinRunsOff};
 pub use capabilities::{Capabilities, Endpoint, MANIFEST_MARKER, Manifest, PARAMETERS_MARKER};
 pub(crate) use capabilities::{check_secret_count, manifest_block};
+pub use consent::{ManifestDigest, RiskyGrants, ScriptConsents};
 pub(crate) use engine_trait::CallSet;
 pub use engine_trait::{MAX_SCRIPT_BYTES, RunContext, Script, ScriptEngine};
 pub use grants::{GrantLookup, LoadedGrants, ScriptGrants};

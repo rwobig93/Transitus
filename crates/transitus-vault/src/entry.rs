@@ -12,6 +12,7 @@ use crate::codec::{Reader, put_prefixed};
 use crate::dek::Dek;
 use crate::error::{Result, VaultError};
 use crate::header::{Header, Purpose, Sealed};
+use crate::script_secret::AllowedScripts;
 use crate::source::{ExternalKind, SourceId};
 
 /// A decrypted credential. Plaintext types deliberately do not implement `Serialize` (a
@@ -542,6 +543,11 @@ const _: () = {
 /// ([`EntryFields`]), each in its own sealed blob. Records with either, local or link, are
 /// written at 4, which older builds refuse (version check, and `deny_unknown_fields` for the
 /// fields) instead of dropping them; every other record keeps the version it had before.
+///
+/// `scripts` came with schema 5: the scripts allowed to read the entry's secret
+/// ([`EntryRecord::with_scripts`]), sealed in its own blob. No blob means every script with a
+/// grant for the entry may read it, as before. Records with it are written at 5, which older
+/// builds refuse instead of dropping the restriction; every other record keeps its version.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EntryRecord {
@@ -560,10 +566,12 @@ pub(crate) struct EntryRecord {
     host: Option<Sealed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fields: Option<Sealed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scripts: Option<Sealed>,
 }
 
 impl EntryRecord {
-    const SCHEMA_VERSION: u32 = 4;
+    const SCHEMA_VERSION: u32 = 5;
 
     pub(crate) fn id(&self) -> CredentialRef {
         self.id
@@ -574,9 +582,55 @@ impl EntryRecord {
         self.external.is_some()
     }
 
+    /// The scripts allowed to read the secret, opened with the first of `deks` that
+    /// authenticates the blob; empty when the record has no list (every script may read it).
+    /// A blob that cannot be read is an error, never an empty list.
+    pub(crate) fn open_scripts(&self, deks: &[&Dek]) -> Result<AllowedScripts> {
+        let Some(sealed) = &self.scripts else {
+            return Ok(AllowedScripts::default());
+        };
+        first_authenticating(deks, |dek| {
+            let plaintext = open_blob(
+                Purpose::EntryScripts,
+                "not an entry's allowed scripts",
+                dek,
+                self.id,
+                sealed,
+            )?;
+            AllowedScripts::decode(&plaintext)
+        })
+    }
+
+    /// A copy with the allowed scripts sealed under `dek` (an empty list removes the blob);
+    /// every other blob stays as it is.
+    pub(crate) fn with_scripts(&self, dek: &Dek, scripts: &AllowedScripts) -> Result<Self> {
+        let scripts = if scripts.is_empty() {
+            None
+        } else {
+            Some(seal_blob(
+                Purpose::EntryScripts,
+                dek,
+                self.id,
+                &scripts.encode()?,
+            )?)
+        };
+        Ok(Self {
+            scripts,
+            ..self.clone()
+        }
+        .versioned())
+    }
+
+    /// Whether the record restricts which scripts may read it.
+    pub(crate) fn has_scripts(&self) -> bool {
+        self.scripts.is_some()
+    }
+
     /// This record with the oldest schema version that reads it.
     fn versioned(mut self) -> Self {
-        self.schema_version = if self.host.is_some() || self.fields.is_some() {
+        self.schema_version = if self.scripts.is_some() {
+            5
+        } else if self.host.is_some() || self.fields.is_some() {
             4
         } else if self.external.is_some() {
             3
@@ -627,6 +681,11 @@ impl EntryRecord {
     pub(crate) fn fields_mut(&mut self) -> &mut Option<Sealed> {
         &mut self.fields
     }
+
+    #[cfg(test)]
+    pub(crate) fn scripts_mut(&mut self) -> &mut Option<Sealed> {
+        &mut self.scripts
+    }
 }
 
 impl Versioned for EntryRecord {
@@ -653,13 +712,15 @@ impl StoredEntity for EntryRecord {
         CredentialRef(uuid)
     }
 
-    // Versions 2 to 4 only added the optional `tags`, `external`, `host` and `fields` blobs;
+    // Versions 2 to 5 only added the optional `tags`, `external`, `host`, `fields` and `scripts`
+    // blobs;
     // older records read as they are.
     fn migrator() -> Migrator<Self> {
         Migrator::new()
             .register(1, Ok)
             .register(2, Ok)
             .register(3, Ok)
+            .register(4, Ok)
     }
 }
 
@@ -1003,6 +1064,7 @@ impl EntryCipher for XChaChaEntryCipher {
             external: None,
             host: Metadata::Host.seal(dek, entry.id, entry.host.as_deref())?,
             fields: Metadata::seal_fields(dek, entry.id, &entry.fields)?,
+            scripts: None,
         }
         .versioned())
     }
@@ -1054,6 +1116,7 @@ impl EntryCipher for XChaChaEntryCipher {
             )?),
             host: Metadata::Host.seal(dek, link.id, link.host.as_deref())?,
             fields: Metadata::seal_fields(dek, link.id, &link.fields)?,
+            scripts: None,
         }
         .versioned())
     }

@@ -297,6 +297,11 @@ impl Capabilities {
         &self.api
     }
 
+    /// The granted folders and files, canonical.
+    pub fn filesystem(&self) -> &[PathBuf] {
+        &self.filesystem
+    }
+
     /// The vault entries the manifest lists, whose secrets the run may read.
     pub fn vault(&self) -> &[CredentialRef] {
         &self.vault

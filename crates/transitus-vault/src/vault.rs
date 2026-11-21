@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use transitus_core::model::CredentialRef;
+use transitus_core::model::{CredentialRef, ScriptIdentity};
 use transitus_core::profiles::protocol::TagCredentials;
 use transitus_core::storage::{
     AtomicWriter, FileLock, LoadError, Loaded, SingletonStore, StoreError, TypedStore, Versioned,
@@ -20,7 +20,7 @@ use crate::error::{Result, VaultError};
 use crate::kek::{KekProvider, Slot};
 use crate::label_cache::{LabelCache, Listed};
 use crate::rotate::PendingRotation;
-use crate::script_secret::ScriptSecretRecord;
+use crate::script_secret::{AllowedScripts, ScriptSecretRecord};
 use crate::source::{CredentialSource, SourceId, SourceRegistry};
 
 type Stores = (
@@ -458,14 +458,12 @@ impl Vault {
         let _lock = self.vault_lock()?;
         self.check_keys(&self.reload()?)?;
         // An unreadable file is overwritten as before: saving again is how it is repaired.
-        if self
-            .entries
-            .load(entry.id)
-            .is_ok_and(|loaded| loaded.value().is_link())
-        {
+        let previous = self.entries.load(entry.id).ok().map(Loaded::into_value);
+        if previous.as_ref().is_some_and(EntryRecord::is_link) {
             return Err(VaultError::ReadOnlyEntry(entry.id));
         }
         let record = self.cipher.encrypt(keys.write_key(), entry)?;
+        let record = Self::keep_scripts(keys, previous.as_ref(), record)?;
         self.entries.save(&record)?;
         self.labels
             .set(entry.id, entry.label.clone(), entry.tags.clone());
@@ -757,6 +755,52 @@ impl Vault {
         self.reseal(id, |cipher, dek, record| {
             cipher.encrypt_host_and_fields(dek, record, host.as_deref(), &fields)
         })
+    }
+
+    /// The scripts allowed to read the entry's secret, decrypting that list only - never the
+    /// secret. Empty when the entry names none, which lets every script whose grant lists the
+    /// entry read it. A list that cannot be read is an error, so a caller enforcing it fails
+    /// closed. Errors as [`Vault::get_entry`] otherwise; works for link entries too.
+    pub fn allowed_scripts(&self, id: CredentialRef) -> Result<Vec<ScriptIdentity>> {
+        let keys = self.unlocked()?;
+        let record = self.load_record(id)?.into_value();
+        if record.id() != id {
+            return Err(VaultError::EntryIdMismatch);
+        }
+        match record.open_scripts(&keys.read_keys()) {
+            Err(VaultError::Decrypt) if self.keys_changed() => Err(VaultError::KeyChanged),
+            result => result.map(AllowedScripts::into_vec),
+        }
+    }
+
+    /// [`Vault::set_label`] for the scripts allowed to read the entry's secret: at most
+    /// [`crate::MAX_ALLOWED_SCRIPTS`], duplicates collapsed, an empty list removes the
+    /// restriction. A record with a list is written at schema 5. The list stays with the entry
+    /// when its secret, link or other details are saved again.
+    pub fn set_allowed_scripts(
+        &mut self,
+        id: CredentialRef,
+        scripts: &[ScriptIdentity],
+    ) -> Result<()> {
+        let scripts = AllowedScripts::new(scripts.to_vec())?;
+        self.reseal(id, |_, dek, record| record.with_scripts(dek, &scripts))
+    }
+
+    /// `record` with the allowed scripts of `previous`, the stored version it replaces,
+    /// re-sealed under the write key; a list that cannot be read fails the write rather than
+    /// dropping the restriction.
+    pub(crate) fn keep_scripts(
+        keys: &DekRing,
+        previous: Option<&EntryRecord>,
+        record: EntryRecord,
+    ) -> Result<EntryRecord> {
+        match previous.filter(|previous| previous.has_scripts()) {
+            Some(previous) => {
+                let scripts = previous.open_scripts(&keys.read_keys())?;
+                record.with_scripts(keys.write_key(), &scripts)
+            }
+            None => Ok(record),
+        }
     }
 
     /// Re-seals metadata blobs of a stored entry under the guards [`Vault::set_label`]

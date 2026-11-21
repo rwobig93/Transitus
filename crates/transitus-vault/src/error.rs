@@ -84,7 +84,7 @@ pub enum VaultError {
     ScriptSecretNameTaken,
     #[error("the vault already holds the most script secrets it can ({MAX_SCRIPT_SECRETS})")]
     TooManyScriptSecrets,
-    #[error("a script secret allows at most {MAX_ALLOWED_SCRIPTS} scripts")]
+    #[error("an allowed scripts list names at most {MAX_ALLOWED_SCRIPTS} scripts")]
     TooManyAllowedScripts,
     #[error("the script is not on this script secret's allowed list")]
     ScriptNotAllowed,

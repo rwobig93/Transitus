@@ -4,6 +4,8 @@
 use super::*;
 use crate::automation::prompt::{Edit, ManualClock};
 use crate::file_browser::tests::outputs;
+use transitus_core::model::ScriptIdentity;
+use transitus_script::host::{Manifest, ManifestDigest, ScriptConsents};
 
 const RUN_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -94,6 +96,20 @@ impl Rig {
     pub(super) fn write(&self, name: &str, source: &str) {
         let library = self.automation.library.as_ref().expect("library");
         std::fs::write(library.root().join(name), source).expect("script");
+    }
+
+    /// Records the user's consent to the manifest the library script `name` holds now, as a
+    /// Yes in the consent dialog does.
+    pub(super) fn allow(&self, name: &str) {
+        let library = self.automation.library.as_ref().expect("library");
+        let source = std::fs::read_to_string(library.root().join(name)).expect("script");
+        let manifest = Manifest::parse(&source, "--").expect("manifest");
+        ScriptConsents::in_config_dir(self.h.dir.path())
+            .allow(
+                &ScriptIdentity::parse(name).expect("identity"),
+                &ManifestDigest::of(&manifest),
+            )
+            .expect("consent");
     }
 
     pub(super) fn update(&mut self, message: Message) -> Task<Message> {

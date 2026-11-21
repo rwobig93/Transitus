@@ -137,14 +137,12 @@ impl Vault {
         let keys = self.unlocked()?;
         let result = (|| {
             let _lock = self.links_flagged_lock()?;
-            if self
-                .entries
-                .load(link.id)
-                .is_ok_and(|loaded| !loaded.value().is_link())
-            {
+            let previous = self.entries.load(link.id).ok().map(Loaded::into_value);
+            if previous.as_ref().is_some_and(|record| !record.is_link()) {
                 return Err(VaultError::LocalEntry(link.id));
             }
             let record = self.cipher.encrypt_link(keys.write_key(), link)?;
+            let record = Self::keep_scripts(keys, previous.as_ref(), record)?;
             self.entries.save(&record)?;
             Ok(())
         })();

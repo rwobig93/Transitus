@@ -59,15 +59,19 @@ impl AllowedScripts {
         self.0.contains(script)
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub(crate) fn into_vec(self) -> Vec<ScriptIdentity> {
         self.0
     }
 
-    fn encode(&self) -> Result<Vec<u8>> {
+    pub(crate) fn encode(&self) -> Result<Vec<u8>> {
         serde_json::to_vec(&self.0).map_err(|_| VaultError::MalformedEntry("allowed scripts"))
     }
 
-    fn decode(bytes: &[u8]) -> Result<Self> {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
         let scripts: Vec<ScriptIdentity> = serde_json::from_slice(bytes)
             .map_err(|_| VaultError::MalformedEntry("allowed scripts are not a list of scripts"))?;
         Self::new(scripts)

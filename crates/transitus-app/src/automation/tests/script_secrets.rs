@@ -276,6 +276,7 @@ fn rig_with_secrets(dir: &Path, forbidden: bool) -> Rig {
         automation.set_script_secrets_forbidden(forbidden);
     });
     rig.write("sync.lua", SYNC);
+    rig.allow("sync.lua");
     rig
 }
 

@@ -48,11 +48,13 @@
 
 # Every job of this file runs on protected refs only, so each runs on the `linux-release` runner,
 # which takes protected-ref jobs only and never runs merge request code (docs/dev/ci-security.md,
-# "Release runner isolation"). The secret-free jobs keep `.linux_job` for the image and cache.
+# "Release runner isolation"). The secret-free jobs keep `.linux_job` for the image.
 .linux_release_job:
   extends: .linux_job
   tags:
     - linux-release
+  # No cache restore: `.linux_job`'s key is shared with every merge request job.
+  cache: []
 
 # Jobs that hold a secret or publish: Linux image, no cache (nothing compiled, and no cache
 # archive from another pipeline is restored next to a secret), never auto-cancelled midway.

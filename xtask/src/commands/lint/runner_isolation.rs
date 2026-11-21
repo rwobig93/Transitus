@@ -1,7 +1,9 @@
 //! Keeps the jobs of protected refs (release tags, the default branch) off every runner that
 //! runs merge request code. A merge request job runs untrusted code on its runner; on a shell
 //! runner, or any runner whose state outlives a job, it can plant a toolchain or registry
-//! implant that the next release build on the same runner compiles into a signed package.
+//! implant that the next release build on the same runner compiles into a signed package. The
+//! same holds for a cache archive a merge request job wrote: a protected-ref job must not restore
+//! one, so it shares no cache key with a merge request job.
 
 use super::ci_config::{CiConfig, CiJob, CiRule};
 use anyhow::{Result, bail};
@@ -124,7 +126,8 @@ impl Atom<'_> {
 }
 
 /// Fails when a job that runs on protected refs shares a runner tag with a job that runs on
-/// merge requests, when such a job has no runner tag, or when a runner tag cannot be checked.
+/// merge requests, when such a job has no runner tag, when a runner tag cannot be checked, or
+/// when it uses a cache key a merge request job also uses.
 pub struct RunnerIsolationCheck {
     jobs: Vec<(CiJob, Reach)>,
 }
@@ -166,6 +169,27 @@ impl RunnerIsolationCheck {
             }
         }
         for (job, _) in protected {
+            for key in &job.cache {
+                let users: Vec<String> = merge_request
+                    .iter()
+                    .filter(|other| other.name != job.name && other.cache.contains(key))
+                    .map(|other| format!("`{}` ({})", other.name, other.file))
+                    .collect();
+                let shared_with_itself = merge_request.iter().any(|other| other.name == job.name);
+                if shared_with_itself || !users.is_empty() {
+                    let mut sharers = users;
+                    if shared_with_itself {
+                        sharers.push("itself on merge requests".to_string());
+                    }
+                    problems.push(format!(
+                        "`{}` ({}) runs on protected refs with cache key `{key}`, which merge \
+                         request jobs also write: {}; use `cache: []` or a key of its own",
+                        job.name,
+                        job.file,
+                        sharers.join(", ")
+                    ));
+                }
+            }
             if job.tags.is_empty() {
                 problems.push(format!(
                     "`{}` ({}) runs on protected refs without a runner tag, so any runner that \
@@ -227,6 +251,13 @@ mod tests {
 .windows_job:
   tags:
     - windows
+.cached:
+  cache:
+    key:
+      files:
+        - Cargo.lock
+    paths:
+      - .cargo/registry
 .mr_job:
   rules:
     - if: $CI_PIPELINE_SOURCE == \"merge_request_event\"
@@ -234,6 +265,7 @@ lint:windows:
   extends:
     - .windows_job
     - .mr_job
+    - .cached
 fuzz:scheduled:
   tags: [windows]
   rules:
@@ -379,6 +411,59 @@ build:
         )])
         .unwrap();
         assert!(RunnerIsolationCheck::from_config(&config).is_err());
+    }
+
+    #[test]
+    fn a_tag_job_restoring_the_cache_of_a_merge_request_job_fails() {
+        let problems = violations(
+            "\
+package:windows:release:
+  extends:
+    - .windows_job
+    - .cached
+  tags: [windows-release]
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+",
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("`package:windows:release` (package.yml)"));
+        assert!(
+            problems[0].contains("merge request jobs also write: `lint:windows` (quality.yml)")
+        );
+    }
+
+    #[test]
+    fn a_tag_job_without_the_shared_cache_passes() {
+        let problems = violations(
+            "\
+package:windows:release:
+  extends:
+    - .windows_job
+    - .cached
+  tags: [windows-release]
+  cache: []
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+publish:
+  extends: .windows_job
+  tags: [windows-release]
+  cache:
+    key: release-only
+    policy: pull
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+",
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn a_cache_that_cannot_be_evaluated_is_an_error() {
+        let result =
+            CiConfig::from_files(&[("ci.yml", "job:\n  cache:\n    - key: a\n      paths: [x]\n")])
+                .and_then(|config| config.jobs());
+        assert!(result.is_err());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! A reader for the subset of GitLab CI YAML the repository's pipeline files use: top-level
 //! blocks at column 0, two-space indentation, block lists, `- local:` includes. It resolves the
-//! keys the CI lint rules need (`extends`, `tags`, `rules`) and fails on constructs it cannot
+//! keys the CI lint rules need (`extends`, `tags`, `rules`, `cache`) and fails on constructs it cannot
 //! evaluate (`!reference`, anchors, `only`/`except`, parenthesised conditions) instead of
 //! guessing, so a rule built on it fails closed.
 
@@ -102,6 +102,8 @@ pub struct CiBlock {
     pub extends: Vec<String>,
     pub tags: Option<Vec<String>>,
     pub rules: Option<Vec<CiRule>>,
+    /// The key of each cache of a `cache:` map (empty for `cache: []`).
+    pub cache: Option<Vec<String>>,
 }
 
 impl CiBlock {
@@ -136,6 +138,7 @@ impl CiBlock {
                 "extends" => block.extends = Self::list(value, children).with_context(at)?,
                 "tags" => block.tags = Some(Self::list(value, children).with_context(at)?),
                 "rules" => block.rules = Some(Self::rules(value, children).with_context(at)?),
+                "cache" => block.cache = Some(Self::cache(value, children).with_context(at)?),
                 "only" | "except" => bail!("{}: `{key}` is not supported, use `rules`", at()),
                 _ => {}
             }
@@ -172,6 +175,48 @@ impl CiBlock {
                 Ok(unquote(item).to_string())
             })
             .collect()
+    }
+
+    /// The key of a `cache:` written as `[]` or as one map. Two caches that share a key share
+    /// an archive, so the key is all the lint rules compare: `key: <text>`, or `key:` with
+    /// `files:` and `prefix:`, or `default` (GitLab's key) when the map names none.
+    fn cache(value: &str, children: &[Line]) -> Result<Vec<String>> {
+        if value == "[]" {
+            return Ok(Vec::new());
+        }
+        if !value.is_empty()
+            || children
+                .first()
+                .is_some_and(|line| line.list_item().is_some())
+        {
+            bail!("`cache:` must be `[]` or one map, a list of caches cannot be evaluated");
+        }
+        let Some(key_indent) = children.first().map(|line| line.indent) else {
+            bail!("`cache:` has no entries");
+        };
+        let mut key = "default".to_string();
+        for (index, line) in children.iter().enumerate() {
+            if line.indent != key_indent {
+                continue;
+            }
+            let Some(("key", value)) = line.key_value() else {
+                continue;
+            };
+            if value.starts_with('{') || value.starts_with('!') {
+                bail!("line {}: `cache:key` cannot be evaluated", line.number);
+            }
+            if !value.is_empty() {
+                key = unquote(value).to_string();
+                continue;
+            }
+            let parts = children[index + 1..]
+                .iter()
+                .take_while(|part| part.indent > key_indent)
+                .map(|part| part.text)
+                .collect::<Vec<_>>();
+            key = parts.join(" ");
+        }
+        Ok(vec![key])
     }
 
     /// `- if: ...` entries, each with an optional `when:`.
@@ -226,6 +271,8 @@ pub struct CiJob {
     pub tags: Vec<String>,
     /// `None` when neither the job nor a template sets `rules`: the job runs in every pipeline.
     pub rules: Option<Vec<CiRule>>,
+    /// Cache keys; empty when the job and its templates set no cache or `cache: []`.
+    pub cache: Vec<String>,
 }
 
 /// Every top-level block of the root CI file and its `- local:` includes.
@@ -329,6 +376,9 @@ impl CiConfig {
                     file: block.file.clone(),
                     tags,
                     rules: self.resolve(name, 0, |block| block.rules.clone())?,
+                    cache: self
+                        .resolve(name, 0, |block| block.cache.clone())?
+                        .unwrap_or_default(),
                 })
             })
             .collect()

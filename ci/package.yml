@@ -205,3 +205,6 @@ package:linux:release:
     - .package_release
   tags:
     - linux-release
+  # The release runner restores no cache archive: `.linux_job`'s key is shared with every merge
+  # request job, and cargo does not re-hash an extracted `registry/src`.
+  cache: []

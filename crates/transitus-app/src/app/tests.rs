@@ -26,7 +26,7 @@ use self::settings_window::open_and_resize;
 use self::settings_window::settings_windows;
 use self::status_bar_segment::status_texts;
 use self::status_bar_segment::triggered_failure;
-use self::support::app_in;
+pub(super) use self::support::app_in;
 use self::tab_context_menu::SharedLink;
 use self::tab_context_menu::app_linked_by;
 use self::tab_context_menu::app_with_links;

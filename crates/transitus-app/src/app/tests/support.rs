@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn app_in(dir: &tempfile::TempDir, locked: LockedFields) -> App {
+pub(in crate::app) fn app_in(dir: &tempfile::TempDir, locked: LockedFields) -> App {
     let loaded = SettingsModel::load(dir.path());
     let settings = SettingsModel::from_resolved(
         dir.path().to_owned(),

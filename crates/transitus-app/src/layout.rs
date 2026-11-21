@@ -332,7 +332,7 @@ impl<'a, M: 'a> StatusBar<'a, M> {
 impl<'a, M: 'a> From<StatusBar<'a, M>> for Element<'a, M> {
     fn from(bar: StatusBar<'a, M>) -> Self {
         let content: Element<'a, M> = match (bar.text.is_empty(), bar.session) {
-            (true, Some(segment)) => container(segment).width(Length::Fill).into(),
+            (true, Some(segment)) => container(segment).width(Length::Fill).clip(true).into(),
             (true, None) => space().into(),
             (false, session) => {
                 let line = text(bar.text).size(13).wrapping(text::Wrapping::None);
@@ -1288,6 +1288,43 @@ mod tests {
                         differing(&long, &short, bounds.shrink(4.0)),
                         0,
                         "{theme:?} update {update}: the segment painted over a pill at {bounds:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The Details button of a long session segment keeps its own pixels: unwrapped summary text
+    /// that outruns its cell used to be drawn over the button.
+    #[test]
+    fn a_long_session_summary_does_not_paint_over_the_details_button() {
+        use crate::session::connect::ConnectionState;
+        use crate::session::status_bar::{DETAILS_BUTTON, Protocol, SessionStatus};
+
+        let state = ConnectionState::Connected;
+        let long_host = "switch-".to_owned() + &"long-host-name-".repeat(30);
+        for theme in [Theme::Dark, Theme::Light] {
+            for notice in [false, true] {
+                for update in [false, true] {
+                    let render = |host: &str| {
+                        let mut status = SessionStatus::new(Protocol::Telnet, host);
+                        status.on_ssh_event(&transitus_ssh::events::SshEvent::Banner(
+                            "Welcome".into(),
+                        ));
+                        let segment = crate::session::status_bar::view(&status, &state, |_| ());
+                        let text = if notice { "Panel layout notice" } else { "" };
+                        let bar = StatusBar::new(text.to_owned())
+                            .session(Some(segment))
+                            .update(update.then(update_pill));
+                        drawn_status(bar, &theme, &[DETAILS_BUTTON])
+                    };
+                    let (long, button, _) = render(&long_host);
+                    let (short, same, _) = render("switch:23");
+                    assert_eq!(button, same);
+                    assert_eq!(
+                        differing(&long, &short, button[0].shrink(4.0)),
+                        0,
+                        "{theme:?} notice {notice} update {update}: text over the Details button"
                     );
                 }
             }

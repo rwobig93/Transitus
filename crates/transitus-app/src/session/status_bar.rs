@@ -560,10 +560,16 @@ impl<'a, M: Clone + 'a> SessionSegment<'a, M> {
         if let Some(lead) = self.lead {
             line = line.push(lead);
         }
+        // Clipped to its own cell: a layer draws all its text after all its quads, so unwrapped
+        // text that outran the cell would be drawn over the button.
         line = line.push(
-            ClippedLine::new(details.summary.clone(), style::TEXT_BASE)
-                .tip_lines(details.summary_tip())
-                .view(),
+            container(
+                ClippedLine::new(details.summary.clone(), style::TEXT_BASE)
+                    .tip_lines(details.summary_tip())
+                    .view(),
+            )
+            .width(Length::Fill)
+            .clip(true),
         );
         if details.has_more() {
             line = line.push(details_button(self.on_details));

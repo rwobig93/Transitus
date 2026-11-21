@@ -443,6 +443,7 @@ async fn an_invoke_names_the_kind_of_what_went_wrong() {
         kinds(InvokeError::Failed("x".into())),
         ErrorKind::Unavailable
     );
+    assert_eq!(kinds(InvokeError::VaultDenied), ErrorKind::PermissionDenied);
 }
 
 /// Sends and broadcasts reach a VNC tab as typed keys and a terminal tab as the same bytes; a VNC
@@ -670,6 +671,7 @@ async fn a_button_invoked_by_the_api_types_into_a_vnc_tab() {
             bar.id,
             button,
             answers,
+            api::VaultAccess::none(),
             crate::vnc::Reply::new(tx),
         );
         let _ = automation.update(

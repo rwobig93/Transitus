@@ -204,11 +204,45 @@ impl LocalShellAccess {
     }
 }
 
+/// The vault entries the host may type for a caller, such as the `{vault:...}` and
+/// `{vault-user:...}` tokens of a button it invokes: those the `vault` list of its script's
+/// manifest names. Every other caller, the local API's owner and scoped tokens included, gets
+/// none, since vault secrets never leave Transitus through the API.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VaultAccess {
+    /// Each entry once.
+    entries: Vec<CredentialRef>,
+}
+
+impl VaultAccess {
+    /// No vault entry.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// The entries `entries` names.
+    pub fn only(entries: impl IntoIterator<Item = CredentialRef>) -> Self {
+        let mut unique = Vec::new();
+        for entry in entries {
+            if !unique.contains(&entry) {
+                unique.push(entry);
+            }
+        }
+        Self { entries: unique }
+    }
+}
+
+impl SecretGrant for VaultAccess {
+    fn allows(&self, credential: CredentialRef) -> bool {
+        self.entries.contains(&credential)
+    }
+}
+
 /// Who makes an API call, as the caller's trusted side knows it (the script host, a token's
 /// claims), never as a request says: a label that names the caller to the user, whether
 /// anyone is there to answer a dialog, the run it belongs to, the tabs it may act on, whether
-/// it may reach local shells, and the script's identity and the script secrets its manifest
-/// lists.
+/// it may reach local shells, the vault entries the host may type for it, and the script's
+/// identity and the script secrets its manifest lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallOrigin {
     label: String,
@@ -216,6 +250,7 @@ pub struct CallOrigin {
     run: Option<RunKey>,
     tab: TabAccess,
     local_shells: LocalShellAccess,
+    vault: VaultAccess,
     script: Option<ScriptIdentity>,
     /// Sorted, each name once.
     script_secrets: Vec<ScriptSecretName>,
@@ -227,7 +262,7 @@ impl CallOrigin {
 
     /// A caller that may act on every tab, local shells included, until
     /// [`CallOrigin::with_tab_access`] and [`CallOrigin::with_local_shells`] say otherwise. It
-    /// is no script and lists no script secret.
+    /// is no script, lists no script secret and has no vault entry typed for it.
     pub fn new(label: impl Into<String>, attended: bool) -> Self {
         Self {
             label: label.into(),
@@ -235,6 +270,7 @@ impl CallOrigin {
             run: None,
             tab: TabAccess::Any,
             local_shells: LocalShellAccess::Allowed,
+            vault: VaultAccess::none(),
             script: None,
             script_secrets: Vec::new(),
         }
@@ -290,6 +326,18 @@ impl CallOrigin {
     /// Whether the caller may reach local shells.
     pub fn local_shells(&self) -> LocalShellAccess {
         self.local_shells
+    }
+
+    /// The same caller with the vault entries `access` names typed for it.
+    #[must_use]
+    pub fn with_vault(mut self, access: VaultAccess) -> Self {
+        self.vault = access;
+        self
+    }
+
+    /// The vault entries the host may type for the caller.
+    pub fn vault(&self) -> &VaultAccess {
+        &self.vault
     }
 
     /// The same caller as a run of the script `script`, as the host derived it from the file
@@ -443,15 +491,19 @@ pub trait Host: Send + Sync {
 
     /// [`Self::invoke_button`] with answers to the button's `{prompt:...}` questions, which the
     /// host checks against the button: a label it does not ask is `InvalidRequest`, and so is a
-    /// prompt left unanswered unless `answers` says to use defaults. [`super::Api`] always calls
-    /// this one; the default runs a call without answers as [`Self::invoke_button`] and refuses
-    /// the rest.
+    /// prompt left unanswered unless `answers` says to use defaults. A button whose text types a
+    /// vault entry `vault` does not allow (`{vault:...}`, `{vault-user:...}`) is
+    /// `PermissionDenied` before anything is sent or read from the vault; a host that types vault
+    /// entries must override this to check it. [`super::Api`] always calls this one, with the
+    /// caller's [`CallOrigin::vault`]; the default runs a call without answers as
+    /// [`Self::invoke_button`] and refuses the rest.
     fn invoke_button_with(
         &self,
         tab: TabId,
         bar: ButtonBarId,
         index: u32,
         answers: ButtonAnswers,
+        _vault: VaultAccess,
     ) -> HostFuture<'_, ()> {
         if answers.is_empty() && !answers.use_defaults() {
             return self.invoke_button(tab, bar, index);

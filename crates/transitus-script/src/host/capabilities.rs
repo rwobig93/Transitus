@@ -297,6 +297,11 @@ impl Capabilities {
         &self.api
     }
 
+    /// The vault entries the manifest lists, whose secrets the run may read.
+    pub fn vault(&self) -> &[CredentialRef] {
+        &self.vault
+    }
+
     /// The script secret names the manifest lists, as written.
     pub fn script_secrets(&self) -> &[ScriptSecretName] {
         &self.secrets

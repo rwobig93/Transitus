@@ -94,7 +94,7 @@ use transitus_core::variables::{
     DateTime, PromptAnswers, PromptSpec, ResolveError, SecretError, SecretSource, SessionContext,
     Variable, VariableResolver,
 };
-use transitus_script::api::ButtonAnswers;
+use transitus_script::api::{ButtonAnswers, SecretGrant};
 use transitus_vault::{EntryKind, Opened, SourceError, SourceId, VaultEntry, VaultError};
 use zeroize::Zeroizing;
 
@@ -679,6 +679,8 @@ pub enum InvokeError {
     MissingAnswers(Vec<String>),
     /// The call answered a label the button does not ask.
     UnknownAnswer(String),
+    /// The string types a vault entry the caller has no grant for.
+    VaultDenied,
     Failed(String),
 }
 
@@ -1478,13 +1480,16 @@ impl ButtonBarPanel {
 
     /// Runs the button `index` of bar `bar` against `tab` for the automation API. `answers`
     /// answers the prompts of a string without asking (see [`SendPlan::scripted`]; script
-    /// buttons have none). The task carries the part of a string after a delay.
+    /// buttons have none). A string that types a vault entry `vault` does not allow is refused
+    /// before anything is sent or read from the vault. The task carries the part of a string
+    /// after a delay.
     pub fn invoke(
         &mut self,
         tab: TabId,
         bar: ButtonBarId,
         index: u32,
         answers: Option<&ButtonAnswers>,
+        vault: &dyn SecretGrant,
         sink: &dyn SendSink,
     ) -> Result<Task<Message>, InvokeError> {
         let button = self
@@ -1516,6 +1521,9 @@ impl ButtonBarPanel {
                     .map_err(|err| InvokeError::Failed(strings::button_bars_hook_error(&err)))
             }
             ButtonAction::SendString(text) => {
+                if text.credentials().into_iter().any(|id| !vault.allows(id)) {
+                    return Err(InvokeError::VaultDenied);
+                }
                 let kind = session.text_kind().map_err(InvokeError::Refused)?;
                 let mut plan = SendPlan::new(&session, kind, text).scripted(answers)?;
                 plan.reader = Reader::Unattended;
@@ -2158,6 +2166,7 @@ mod tests {
     use transitus_core::button_bar::{HookArg, HookArgs, Piece, ScriptHookId};
     use transitus_core::model::Button;
     use transitus_core::storage::AtomicWriter;
+    use transitus_script::api::VaultAccess;
     use transitus_vault::Vault;
 
     use super::*;
@@ -2714,7 +2723,8 @@ mod tests {
         let tab = active(None);
         let sink = Recorder::with_sessions(vec![tab.clone()]);
 
-        let result = rig.panel.invoke(tab.tab, bar, 0, None, &sink);
+        let grant = VaultAccess::only([rig.credential]);
+        let result = rig.panel.invoke(tab.tab, bar, 0, None, &grant, &sink);
 
         assert_eq!(
             result.err(),
@@ -2724,6 +2734,49 @@ mod tests {
         );
         assert_eq!(rig.asks(), 0);
         assert!(sink.written().is_empty());
+    }
+
+    /// An API caller whose grant lacks a credential the button types gets nothing typed and the
+    /// vault is not read, whichever token names it; the granted caller gets the password.
+    #[test]
+    fn invoke_types_a_vault_entry_only_for_a_caller_granted_it() {
+        for text in ["echo {vault:ID}\\r", "{vault-user:ID}"] {
+            let mut rig = LockedRig::new(text, true, true);
+            rig.locked.store(false, Ordering::SeqCst);
+            let bar = rig.panel.bars[0].id;
+            let tab = active(None);
+            let sink = Recorder::with_sessions(vec![tab.clone()]);
+
+            for denied in [
+                VaultAccess::none(),
+                VaultAccess::only([CredentialRef::random()]),
+            ] {
+                let result = rig.panel.invoke(tab.tab, bar, 0, None, &denied, &sink);
+
+                assert_eq!(result.err(), Some(InvokeError::VaultDenied), "{text}");
+            }
+            assert!(sink.written().is_empty(), "{text}");
+            assert_eq!(rig.asks(), 0);
+        }
+
+        let mut rig = LockedRig::new("echo {vault:ID}\\r", true, true);
+        rig.locked.store(false, Ordering::SeqCst);
+        let bar = rig.panel.bars[0].id;
+        let tab = active(None);
+        let sink = Recorder::with_sessions(vec![tab.clone()]);
+        let granted = VaultAccess::only([CredentialRef::random(), rig.credential]);
+
+        let _ = rig
+            .panel
+            .invoke(tab.tab, bar, 0, None, &granted, &sink)
+            .expect("granted");
+
+        assert_eq!(sink.written(), format!("echo {PASSWORD}\r").into_bytes());
+    }
+
+    #[test]
+    fn invoke_types_a_button_without_vault_tokens_for_a_caller_without_a_grant() {
+        assert_eq!(invoke_text("uptime\\r", None), Ok(b"uptime\r".to_vec()));
     }
 
     #[test]
@@ -3516,7 +3569,7 @@ mod tests {
         let sink = Recorder::with_sessions(vec![active(None)]);
 
         let _ = panel
-            .invoke(TabId::test(1), ops_id, 0, None, &sink)
+            .invoke(TabId::test(1), ops_id, 0, None, &VaultAccess::none(), &sink)
             .expect("invoked");
 
         assert!(!panel.take_acted(), "automation never closes the drawer");
@@ -4273,7 +4326,14 @@ mod tests {
         assert_ne!(panel.shown().map(|bar| bar.id), Some(prod_id));
 
         let _ = panel
-            .invoke(TabId::test(2), prod_id, 1, None, &sink)
+            .invoke(
+                TabId::test(2),
+                prod_id,
+                1,
+                None,
+                &VaultAccess::none(),
+                &sink,
+            )
             .expect("invoked");
 
         assert_eq!(sink.written_to(TabId::test(2)), b"ping 10.0.0.2\r");
@@ -4294,7 +4354,11 @@ mod tests {
         let sink = Recorder::with_sessions(vec![active(None), offline]);
         let tab = TabId::test(1);
 
-        let mut invoke = |tab, bar, index| panel.invoke(tab, bar, index, None, &sink).err();
+        let mut invoke = |tab, bar, index| {
+            panel
+                .invoke(tab, bar, index, None, &VaultAccess::none(), &sink)
+                .err()
+        };
 
         assert_eq!(
             invoke(tab, ButtonBarId::random(), 0),
@@ -4338,7 +4402,14 @@ mod tests {
         let mut panel = panel_with(&dir, vec![ops]);
         let sink = Recorder::with_sessions(vec![active(None)]);
 
-        let _ = panel.invoke(TabId::test(1), ops_id, 0, given, &sink)?;
+        let _ = panel.invoke(
+            TabId::test(1),
+            ops_id,
+            0,
+            given,
+            &VaultAccess::none(),
+            &sink,
+        )?;
 
         Ok(sink.written())
     }
@@ -4422,6 +4493,7 @@ mod tests {
             ops_id,
             0,
             Some(&answers(&[("Name", "x")], false)),
+            &VaultAccess::none(),
             &sink,
         );
 
@@ -4441,7 +4513,7 @@ mod tests {
         let sink = Recorder::with_sessions(vec![active(None)]);
 
         let _rest = panel
-            .invoke(TabId::test(1), seq_id, 0, None, &sink)
+            .invoke(TabId::test(1), seq_id, 0, None, &VaultAccess::none(), &sink)
             .expect("invoked");
 
         assert_eq!(sink.written(), b"a");
@@ -4506,12 +4578,12 @@ mod tests {
         let hooks = RecordingHooks::default();
 
         assert!(matches!(
-            panel.invoke(TabId::test(1), ops_id, 0, None, &sink),
+            panel.invoke(TabId::test(1), ops_id, 0, None, &VaultAccess::none(), &sink),
             Err(InvokeError::Failed(reason)) if reason == "The script engine is not available"
         ));
         panel.set_hooks(Box::new(hooks.clone()));
         let _ = panel
-            .invoke(TabId::test(1), ops_id, 0, None, &sink)
+            .invoke(TabId::test(1), ops_id, 0, None, &VaultAccess::none(), &sink)
             .expect("hook runs");
 
         assert_eq!(
@@ -4570,7 +4642,7 @@ mod tests {
 
         let _ = panel.update(Message::Pressed(0), &sink);
         let _ = panel
-            .invoke(TabId::test(1), ops_id, 0, None, &sink)
+            .invoke(TabId::test(1), ops_id, 0, None, &VaultAccess::none(), &sink)
             .expect("hook runs");
 
         assert_eq!(
@@ -5388,7 +5460,11 @@ mod tests {
         };
         let sink = Recorder::with_sessions(vec![active(None), desktop]);
 
-        let mut invoke = |tab, index| panel.invoke(tab, gated_id, index, None, &sink).err();
+        let mut invoke = |tab, index| {
+            panel
+                .invoke(tab, gated_id, index, None, &VaultAccess::none(), &sink)
+                .err()
+        };
 
         assert_eq!(
             invoke(TabId::test(4), 0),

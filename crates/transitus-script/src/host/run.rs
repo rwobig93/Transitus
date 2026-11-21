@@ -14,7 +14,7 @@ use super::log::{LogSink, RunLog};
 use super::registry::{Dispatch, EngineRegistry, ExternalRun};
 use crate::api::{
     Api, CallOrigin, CancelToken, EngineId, ErrorKind, LocalShellAccess, RunKey, ScriptError,
-    TabAccess, TabId,
+    TabAccess, TabId, VaultAccess,
 };
 use crate::rpc::Scope;
 
@@ -48,8 +48,9 @@ impl RunOrigin {
     }
 
     /// What the API sees of the run of `script`, whose identity is `identity`, granted
-    /// `capabilities`: its scopes decide the tabs and local shells it reaches, and its manifest's
-    /// `secrets` list the script secrets it may name.
+    /// `capabilities`: its scopes decide the tabs and local shells it reaches, its `vault`
+    /// grant the vault entries a button it invokes may type, and its manifest's `secrets` list
+    /// the script secrets it may name.
     pub fn call_origin(
         &self,
         script: &Script,
@@ -64,6 +65,7 @@ impl RunOrigin {
             .with_local_shells(LocalShellAccess::for_run(
                 scopes.contains(&Scope::TabsLocal),
             ))
+            .with_vault(VaultAccess::only(capabilities.vault().iter().copied()))
             .with_script(identity)
             .with_script_secrets(capabilities.script_secrets().iter().cloned())
     }
@@ -505,6 +507,33 @@ transitus.api.version()",
             .map(CallOrigin::tab_access)
             .collect();
         assert_eq!(access, [TabAccess::Bound(TabId(4)), TabAccess::Any]);
+    }
+
+    #[test]
+    fn a_runs_origin_allows_the_vault_entries_its_manifest_lists_and_no_other() {
+        use crate::api::SecretGrant;
+        use transitus_core::model::CredentialRef;
+
+        let fixture = Fixture::new();
+        let backend = Arc::new(ForwardingBackend::default());
+        let host = ScriptHost::with_backend(backend.clone(), EngineRegistry::builtin());
+        let listed = CredentialRef::random();
+        let source = format!(
+            "-- transitus:capabilities\n-- vault = [\"{}\"]\ntransitus.api.version()",
+            listed.0
+        );
+        let granted = write_script(fixture.dir.path(), "granted.lua", &source);
+        let plain = write_script(fixture.dir.path(), "plain.lua", "transitus.api.version()");
+
+        for script in [&granted, &plain] {
+            host.run(fixture.request(script, Arc::new(MemoryLog::default())))
+                .expect("run");
+        }
+
+        let origins = backend.1.lock().expect("lock");
+        assert_eq!(origins[0].vault(), &VaultAccess::only([listed]));
+        assert!(!origins[0].vault().allows(CredentialRef::random()));
+        assert!(!origins[1].vault().allows(listed));
     }
 
     #[test]

@@ -30,8 +30,8 @@ use transitus_script::api::{
     self, ApiError, BroadcastCaller, ButtonAnswers, CallOrigin, CommandOutput, ErrorKind,
     ExportJob, ExportWritten, Host, HostFuture, ImportJob, ImportReport, ProfileValidators,
     ReadTextSpec, RunCommandSpec, RunKey, RunUpdate, ScreenText, ScriptSecretAccess, SendResult,
-    TabHolder, TabInfo, TabKind, TabState, TextPage, TextRows, UiAnswer, UiPrompt, VaultMatch,
-    WaitMatch, WaitPattern,
+    TabHolder, TabInfo, TabKind, TabState, TextPage, TextRows, UiAnswer, UiPrompt, VaultAccess,
+    VaultMatch, WaitMatch, WaitPattern,
 };
 use transitus_script::host::{VaultRequest, VaultValues};
 use transitus_ssh::profile::AlgorithmValidator;
@@ -110,8 +110,16 @@ pub enum HostCall {
         BroadcastCaller,
         Answer<Vec<api::TabId>>,
     ),
-    /// Answered by the automation update, which holds the button bar panel.
-    InvokeButton(api::TabId, ButtonBarId, u32, ButtonAnswers, Answer<()>),
+    /// Answered by the automation update, which holds the button bar panel; the button may type
+    /// only the vault entries the caller's [`VaultAccess`] allows.
+    InvokeButton(
+        api::TabId,
+        ButtonBarId,
+        u32,
+        ButtonAnswers,
+        VaultAccess,
+        Answer<()>,
+    ),
     /// A script's question, answered by the user in a dialog the automation update queues.
     Ui(Box<UiCall>),
     /// The question `id` stopped waiting (cancelled, timed out, caller gone): its dialog goes.
@@ -1015,6 +1023,9 @@ impl From<InvokeError> for ApiError {
             InvokeError::UnknownAnswer(label) => {
                 ApiError::invalid(format!("the button has no prompt `{label}`"))
             }
+            InvokeError::VaultDenied => ApiError::denied(
+                "the button types a vault entry that the caller's `vault` grant does not list",
+            ),
             InvokeError::Failed(reason) => ApiError::new(ErrorKind::Unavailable, reason),
         }
     }
@@ -1146,7 +1157,13 @@ impl Host for GuiHost {
     }
 
     fn invoke_button(&self, tab: api::TabId, bar: ButtonBarId, index: u32) -> HostFuture<'_, ()> {
-        self.invoke_button_with(tab, bar, index, ButtonAnswers::default())
+        self.invoke_button_with(
+            tab,
+            bar,
+            index,
+            ButtonAnswers::default(),
+            VaultAccess::none(),
+        )
     }
 
     fn invoke_button_with(
@@ -1155,8 +1172,9 @@ impl Host for GuiHost {
         bar: ButtonBarId,
         index: u32,
         answers: ButtonAnswers,
+        vault: VaultAccess,
     ) -> HostFuture<'_, ()> {
-        self.ask(move |reply| HostCall::InvokeButton(tab, bar, index, answers, reply))
+        self.ask(move |reply| HostCall::InvokeButton(tab, bar, index, answers, vault, reply))
     }
 
     fn ui(&self, origin: CallOrigin, prompt: UiPrompt) -> HostFuture<'_, UiAnswer> {

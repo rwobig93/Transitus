@@ -19,7 +19,7 @@ use crate::api::prompt::UiAnswer;
 use crate::api::request::{RunCommandSpec, WaitPattern};
 use crate::api::text::{ReadTextSpec, TextPage};
 use crate::api::validators::ProfileValidators;
-use crate::api::{BroadcastCaller, LocalShellAccess, TabHolder};
+use crate::api::{BroadcastCaller, LocalShellAccess, TabHolder, VaultAccess};
 
 mod export;
 mod forwards;
@@ -78,6 +78,8 @@ struct FakeHost {
     sessions: Mutex<HashMap<TabId, SessionId>>,
     /// The progress and results that reached the host, by run.
     run_updates: Mutex<Vec<(RunKey, RunUpdate)>>,
+    /// The vault access each button invocation was handed.
+    button_vaults: Mutex<Vec<VaultAccess>>,
     /// The run holding each tab.
     holders: Mutex<HashMap<TabId, TabHolder>>,
     /// Who each broadcast that reached the host came from.
@@ -235,6 +237,28 @@ impl Host for FakeHost {
 
     fn invoke_button(&self, _tab: TabId, _bar: ButtonBarId, _index: u32) -> HostFuture<'_, ()> {
         Box::pin(async { Ok(()) })
+    }
+
+    fn invoke_button_with(
+        &self,
+        _tab: TabId,
+        _bar: ButtonBarId,
+        _index: u32,
+        answers: ButtonAnswers,
+        vault: VaultAccess,
+    ) -> HostFuture<'_, ()> {
+        self.button_vaults.lock().expect("lock").push(vault);
+        let taken = answers.is_empty() && !answers.use_defaults();
+        Box::pin(async move {
+            if taken {
+                Ok(())
+            } else {
+                Err(ApiError::new(
+                    ErrorKind::Unavailable,
+                    "this host cannot answer button prompts",
+                ))
+            }
+        })
     }
 
     fn vault_entries(&self) -> HostFuture<'_, Vec<CredentialRef>> {
@@ -1334,6 +1358,34 @@ async fn a_button_invoke_without_answers_runs_and_one_with_answers_needs_a_host_
             .expect_err("the fake host takes no answers");
         assert_eq!(err.kind, ErrorKind::Unavailable);
     }
+}
+
+#[tokio::test]
+async fn a_button_invoke_hands_the_host_the_callers_vault_access_and_an_anonymous_caller_none() {
+    let f = fixture();
+    let listed = CredentialRef::random();
+    let invoke = || {
+        Request::from_json(
+            "button_bars.invoke",
+            json!({ "tab": 1, "bar": BAR, "button": 0 }),
+        )
+        .expect("request")
+    };
+    let granted = CallOrigin::new("job.lua", true).with_vault(VaultAccess::only([listed]));
+
+    f.api
+        .call_as(invoke(), &granted, &CancelToken::new())
+        .await
+        .expect("granted caller");
+    f.api
+        .call(invoke(), &CancelToken::new())
+        .await
+        .expect("anonymous caller");
+
+    assert_eq!(
+        *f.host.button_vaults.lock().expect("lock"),
+        [VaultAccess::only([listed]), VaultAccess::none()]
+    );
 }
 
 #[tokio::test]

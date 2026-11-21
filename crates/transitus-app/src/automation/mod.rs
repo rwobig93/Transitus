@@ -1248,6 +1248,7 @@ impl Automation {
                 bar,
                 index,
                 answers,
+                vault,
                 reply,
             ))) => {
                 let tab = self
@@ -1265,6 +1266,7 @@ impl Automation {
                         bar,
                         index,
                         Some(&answers),
+                        &vault,
                         &SendTabs::new(windows, sessions),
                     )
                     .map_err(ApiError::from)

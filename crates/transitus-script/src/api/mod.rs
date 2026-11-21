@@ -54,7 +54,7 @@ pub use export::{ExportCategory, ExportCount, ExportJob, ExportWriteRequest, Exp
 pub use forwards::{AddForwardRequest, ForwardInfo, ForwardType, RemoveForwardRequest};
 pub use host::{
     BroadcastCaller, CallOrigin, Host, HostFuture, LocalShellAccess, RunKey, ScriptSecretAccess,
-    SecretGrant, TabAccess, TabHolder,
+    SecretGrant, TabAccess, TabHolder, VaultAccess,
 };
 pub use import::{
     ImportApplyRequest, ImportConflicts, ImportCount, ImportItem, ImportJob, ImportMode,

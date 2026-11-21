@@ -193,6 +193,9 @@ pub enum Message {
     VaultManager(vault_manager::Message),
     /// The dockable panels: tabs, pin, collapse, resize, shortcuts.
     Panels(panels::Message),
+    /// Dismiss visual focus in the panels; see `Panels::blur`. A window losing focus is checked
+    /// again on arrival: it is no blur when an app window has focus by then.
+    Blur(panels::BlurCause),
     /// The session tree panel (routed to it by id, see `route_session_tree`).
     SessionTree(session_tree::Message),
     /// The "move to folder" picker opened from the session tree's menu.
@@ -313,6 +316,9 @@ const SESSION_BACKUPS: usize = 5;
 const RENDER_HEALTH_POLL: Duration = Duration::from_secs(1);
 /// How often the wait for the exit scripts looks at its time limit.
 const EXIT_POLL: Duration = Duration::from_millis(200);
+/// How long after the main window loses focus the panels are blurred: by then the `Focused`
+/// event of an app window that took the focus has arrived, and such a move is no blur.
+const BLUR_SETTLE: Duration = Duration::from_millis(150);
 /// The widget scope of the question shown while the exit scripts run.
 const EXIT_SCRIPTS_POPUP: &str = "exit-scripts";
 
@@ -1409,6 +1415,14 @@ impl App {
                 let sessions = self.after_windows_changed();
                 return Task::batch([task, history, sessions]);
             }
+            // Focus that moved to one of the app's own windows, or came back, is no blur.
+            Message::Blur(panels::BlurCause::WindowUnfocus)
+                if self.windows.registry().focused().is_some() => {}
+            Message::Blur(cause) => {
+                let task = self.panels.blur(cause, None);
+                let sessions = self.after_windows_changed();
+                return Task::batch([task, sessions]);
+            }
             Message::SessionTree(message) => return self.route_session_tree(message),
             Message::FolderPicker(message) => return self.route_folder_picker(message),
             Message::SystemThemeMode(mode) => {
@@ -1470,12 +1484,13 @@ impl App {
                 } else {
                     Task::none()
                 };
+                let blur = self.blur_after(&message);
                 let task = self.windows.update(message, &mut self.settings);
                 if self.windows.is_shutting_down() {
                     self.automation.stop_local_api();
                 }
                 let sessions = self.after_windows_changed();
-                return Task::batch([claimed, left, task.map(Message::Windows), sessions]);
+                return Task::batch([claimed, left, blur, task.map(Message::Windows), sessions]);
             }
             Message::SessionProperties(window, message) => {
                 let updated = self.session_editors.update(window, message);
@@ -5318,6 +5333,19 @@ impl App {
                 .set_vault(self.session_lock.state(), self.session_lock.vault())
                 .map(Message::ImportExport),
             (false, None) => Task::none(),
+        }
+    }
+
+    /// The blur that follows `message` when it says the main window lost focus. It waits for
+    /// the focus to settle, so the arrival can tell a move to another application from one to
+    /// a dialog or viewer of the app.
+    fn blur_after(&self, message: &window_modes::Message) -> Task<Message> {
+        if message.unfocuses(self.windows.main_window()) {
+            // The timer is made on the executor, not here, where no runtime may be current.
+            let settle = async { tokio::time::sleep(BLUR_SETTLE).await };
+            Task::perform(settle, |()| Message::Blur(panels::BlurCause::WindowUnfocus))
+        } else {
+            Task::none()
         }
     }
 
@@ -11465,6 +11493,50 @@ mod tests {
             let _ = app.update(message);
         }
         assert_eq!(app.panels.dock().overlay(), None);
+    }
+
+    #[test]
+    fn the_main_window_losing_focus_blurs_the_panels_unless_an_app_window_took_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let main = app.windows.main_window();
+        let unfocused = |window| {
+            window_modes::Message::Window(windows::Message::Event(window, window::Event::Unfocused))
+        };
+        let _ = app.update(Message::OpenSettings);
+        let settings = settings_windows(&app)[0];
+
+        assert_eq!(
+            app.blur_after(&unfocused(main)).units(),
+            1,
+            "the main window"
+        );
+        assert_eq!(
+            app.blur_after(&unfocused(settings)).units(),
+            0,
+            "a dialog losing focus is no blur"
+        );
+
+        let tree = SessionTree::panel_id();
+        let _ = app.update(Message::Panels(panels::Message::FocusNext));
+        assert_eq!(app.panels.dock().focus(), Some(&tree));
+
+        let _ = app.update(Message::Windows(unfocused(main)));
+        focus_window(&mut app, settings);
+        let _ = app.update(Message::Blur(panels::BlurCause::WindowUnfocus));
+        assert_eq!(
+            app.panels.dock().focus(),
+            Some(&tree),
+            "focus went to a window of the app"
+        );
+
+        let _ = app.update(Message::Windows(unfocused(settings)));
+        let _ = app.update(Message::Blur(panels::BlurCause::WindowUnfocus));
+        assert_eq!(
+            app.panels.dock().focus(),
+            None,
+            "focus went to another application"
+        );
     }
 
     #[test]

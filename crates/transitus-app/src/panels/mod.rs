@@ -63,6 +63,12 @@
 //!   click on its tab makes it stay. A drawer opened from code ([`Panels::open_drawer`]) has no
 //!   focus and stays until one of those. The active tab is filled and underlined
 //!   with a bar, not only by its color. The drawer's height is resized like a slot and remembered.
+//! - A press on blank space inside a panel, or the main window losing focus to another
+//!   application, *blurs* the panels ([`Panels::blur`], [`BlurCause`]): highlights that only say
+//!   where the user was go (open and active tabs are drawn plain, each panel drops its own
+//!   through [`PanelHost::blur`]), a hover-opened overlay closes, and the empty click also
+//!   closes a click-opened overlay it did not land in. Losing window focus keeps a click-opened
+//!   drawer open and takes the keyboard from the panels.
 //! - Pin, collapse, slot visibility and sizes are saved to the config directory (see [`state`])
 //!   and restored at startup; a missing or corrupt file means the defaults. An open overlay,
 //!   the drawer included, is not saved.
@@ -116,7 +122,7 @@ use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key};
 use iced::{Element, Point, Subscription, Task, event, mouse, window};
 
-use dock::{Dock, DockError};
+use dock::{CloseOverlay, Dock, DockError};
 use state::{FileSplitPrefs, FolderMode, LayoutStore, OpenOn, PanelLayout, ViewItem, ViewPrefs};
 
 use crate::strings;
@@ -233,6 +239,17 @@ pub enum QuickLayout {
     Fill { min_width: f32 },
 }
 
+/// What dismissed visual focus (see [`Panels::blur`]). The two differ in what stays: an empty
+/// click also drops a selection and closes a click-opened drawer, a window losing focus keeps
+/// both for when the user comes back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlurCause {
+    /// A press on blank space inside a panel that nothing there took.
+    EmptyClick,
+    /// The main window lost focus to another application.
+    WindowUnfocus,
+}
+
 /// What a panel provides to be hosted; see the module docs. `M` is the app's message type.
 pub trait PanelHost<M: 'static>: Any {
     /// Stable and unique among registered panels.
@@ -292,6 +309,13 @@ pub trait PanelHost<M: 'static>: Any {
 
     /// The panel gained or lost focus.
     fn focus_changed(&mut self, _focused: bool) -> Task<M> {
+        Task::none()
+    }
+
+    /// Visual focus was dismissed (see [`Panels::blur`]): drop the highlights that only say where
+    /// the user was, such as a current row or an open menu. Focused text fields need nothing
+    /// here: the framework unfocuses them.
+    fn blur(&mut self, _cause: BlurCause) -> Task<M> {
         Task::none()
     }
 
@@ -366,6 +390,8 @@ pub enum Message {
     OverlayLeft,
     /// The pointer was pressed inside the overlay panel.
     PanelPressed(PanelId),
+    /// The pointer was pressed on blank space inside a panel: nothing in it took the press.
+    EmptyPressed(PanelId),
     FocusNext,
     FocusPrevious,
     /// A resize handle was pressed.
@@ -580,6 +606,7 @@ impl<M: Send + 'static> Panels<M> {
                 }
             }
             Message::PanelPressed(id) => self.claim_focus(&id),
+            Message::EmptyPressed(id) => return self.blur(BlurCause::EmptyClick, Some(&id)),
             Message::QuickFocused(focused) => self.quick_focused = focused,
             Message::FocusNext => self.dock.cycle_focus(false),
             Message::FocusPrevious => self.dock.cycle_focus(true),
@@ -795,6 +822,38 @@ impl<M: Send + 'static> Panels<M> {
         } else {
             synced
         }
+    }
+
+    /// Dismisses visual focus after a press on blank space inside panel `inside`
+    /// ([`BlurCause::EmptyClick`]) or the main window losing focus to another application
+    /// ([`BlurCause::WindowUnfocus`]). Every panel hears [`PanelHost::blur`] first. Then, unless
+    /// a drag or a menu holds the overlay open ([`PanelHost::keeps_open`]), an overlay the
+    /// pointer opened closes, and an empty click outside the overlay closes one opened by a
+    /// click or from code too, the drawer included; the open and active tabs are drawn plain
+    /// whatever stays open. A window losing focus also takes the keyboard from a panel or a
+    /// quick action field, keeping their text; after an empty click the press itself focuses
+    /// the panel it landed in.
+    pub fn blur(&mut self, cause: BlurCause, inside: Option<&PanelId>) -> Task<M> {
+        let hooks: Vec<Task<M>> = self.hosts.iter_mut().map(|host| host.blur(cause)).collect();
+        let away = cause == BlurCause::WindowUnfocus;
+        let quick = away && std::mem::take(&mut self.quick_focused);
+        if !self.overlay_keeps_open() {
+            let pressed_in_overlay = inside.is_some() && self.dock.overlay() == inside;
+            let close = match cause {
+                BlurCause::EmptyClick if pressed_in_overlay => CloseOverlay::Never,
+                BlurCause::EmptyClick => CloseOverlay::Any,
+                BlurCause::WindowUnfocus => CloseOverlay::Hovered,
+            };
+            self.dock.blur(close, !away);
+        }
+        self.persist();
+        let synced = self.sync();
+        let synced = if quick {
+            unfocus_all().chain(synced)
+        } else {
+            synced
+        };
+        Task::batch(hooks.into_iter().chain([synced]))
     }
 
     /// Keyboard shortcuts always, and pointer tracking while a resize is in progress. Each
@@ -1069,6 +1128,10 @@ mod tests {
         }
         fn focus_changed(&mut self, focused: bool) -> Task<()> {
             self.log.push(format!("focus={focused}"));
+            Task::none()
+        }
+        fn blur(&mut self, cause: BlurCause) -> Task<()> {
+            self.log.push(format!("blur={cause:?}"));
             Task::none()
         }
     }
@@ -1914,6 +1977,132 @@ mod tests {
 
         assert_eq!(panels.dock().drawer(), Some(&id("cmd")));
         assert_eq!(panels.dock().overlay(), Some(&id("cmd")));
+    }
+
+    #[test]
+    fn a_blur_reaches_every_panel_with_its_cause() {
+        let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+
+        let _ = panels.update(Message::EmptyPressed(id("tree")));
+        let _ = panels.blur(BlurCause::WindowUnfocus, None);
+
+        for name in ["tree", "cmd"] {
+            let blurs: Vec<String> = log(&panels, name)
+                .into_iter()
+                .filter(|entry| entry.starts_with("blur="))
+                .collect();
+            assert_eq!(blurs, ["blur=EmptyClick", "blur=WindowUnfocus"], "{name}");
+        }
+    }
+
+    /// `tree` docked and the bottom panel `cmd` open as the drawer by a click on its tab.
+    fn clicked_drawer_panels() -> Panels<()> {
+        let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        let _ = panels.update(Message::TabClicked(id("cmd")));
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")));
+        assert_eq!(panels.dock().focus(), Some(&id("cmd")));
+        panels
+    }
+
+    /// Whether the bottom strip draws `name`'s tab as the open or active one.
+    fn drawn_lit(panels: &Panels<()>, name: &str) -> bool {
+        let plan = panels.dock().plan(Slot::Bottom);
+        let tab = plan
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id(name))
+            .expect("a tab");
+        let drawn = plan.drawn(tab);
+        drawn.open || drawn.active
+    }
+
+    #[test]
+    fn an_empty_click_outside_a_click_opened_drawer_closes_it_and_leaves_its_tab_plain() {
+        let mut panels = clicked_drawer_panels();
+        assert!(drawn_lit(&panels, "cmd"));
+
+        let _ = panels.update(Message::EmptyPressed(id("tree")));
+
+        assert_eq!(panels.dock().drawer(), None);
+        assert!(!drawn_lit(&panels, "cmd"), "the active tab is drawn plain");
+
+        let _ = panels.update(Message::TabClicked(id("cmd")));
+        assert!(drawn_lit(&panels, "cmd"), "using the tab lights it again");
+    }
+
+    #[test]
+    fn an_empty_click_inside_the_drawer_keeps_it_open() {
+        let mut panels = clicked_drawer_panels();
+
+        let _ = panels.update(Message::EmptyPressed(id("cmd")));
+        let _ = panels.update(Message::PanelPressed(id("cmd")));
+
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")));
+        assert_eq!(panels.dock().focus(), Some(&id("cmd")));
+        assert!(drawn_lit(&panels, "cmd"), "pressing in the drawer uses it");
+    }
+
+    #[test]
+    fn losing_window_focus_keeps_a_click_opened_drawer_but_drops_its_focus_and_highlight() {
+        let mut panels = clicked_drawer_panels();
+
+        let _ = panels.blur(BlurCause::WindowUnfocus, None);
+
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")), "still open");
+        assert_eq!(
+            panels.dock().focus(),
+            None,
+            "the drawer header is not focused"
+        );
+        assert!(!drawn_lit(&panels, "cmd"), "its tab is drawn plain");
+        assert!(!panels.holds_keyboard());
+    }
+
+    #[test]
+    fn a_blur_closes_a_hover_opened_overlay_whatever_its_cause_unless_the_panel_keeps_it() {
+        for cause in [BlurCause::EmptyClick, BlurCause::WindowUnfocus] {
+            let mut panels = auto_hide_panels();
+            let _ = panels.update(Message::TabHovered(id("tree")));
+            let _ = panels.blur(cause, None);
+            assert_eq!(panels.dock().overlay(), None, "{cause:?}");
+
+            let mut panels = auto_hide_panels();
+            let _ = panels.update(Message::TabHovered(id("tree")));
+            panels.host_mut::<Busy>(&id("tree")).expect("busy").busy = true;
+            let _ = panels.blur(cause, None);
+            assert_eq!(panels.dock().overlay(), Some(&id("tree")), "{cause:?} busy");
+        }
+    }
+
+    #[test]
+    fn losing_window_focus_unfocuses_the_field_of_a_focused_panel_and_keeps_its_text() {
+        use focus_probe::{Probe, named};
+
+        let mut panels = Panels::<()>::default();
+        panels
+            .register(Field::new("cmd"), Slot::Bottom)
+            .expect("register");
+        let _ = panels.open_drawer(&id("cmd"));
+        let gained = panels.update(Message::FocusNext);
+        let lost = panels.blur(BlurCause::WindowUnfocus, None);
+
+        let mut probe = Probe::new(panels.host::<Field>(&id("cmd")).expect("field").view());
+        probe.apply(gained);
+        assert_eq!(probe.focused(), Some(named("cmd")));
+        probe.apply(lost);
+        assert_eq!(probe.focused(), None);
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")), "the drawer stays");
+    }
+
+    #[test]
+    fn an_empty_click_leaves_the_keyboard_to_the_press() {
+        let mut panels = clicked_drawer_panels();
+        let _ = panels.update(Message::QuickFocused(true));
+
+        let _ = panels.update(Message::EmptyPressed(id("cmd")));
+
+        assert_eq!(panels.dock().focus(), Some(&id("cmd")));
+        assert!(panels.holds_keyboard());
     }
 
     #[test]

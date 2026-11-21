@@ -175,6 +175,14 @@ impl Message {
         matches!(self, Self::Workspace(id, message) if *id == window && message.claims_keyboard())
     }
 
+    /// Whether this says `window` lost keyboard focus.
+    pub fn unfocuses(&self, window: window::Id) -> bool {
+        matches!(
+            self,
+            Self::Window(windows::Message::Event(id, window::Event::Unfocused)) if *id == window
+        )
+    }
+
     /// Whether this is the pointer entering a tab strip of the workspace of `window`.
     pub fn enters_tab_strip_of(&self, window: window::Id) -> bool {
         matches!(self, Self::Workspace(id, message) if *id == window && message.is_tab_strip_entry())
@@ -4042,6 +4050,16 @@ mod tests {
         assert!(click.claims_keyboard_of(main));
         assert!(!click.claims_keyboard_of(window::Id::unique()));
         assert!(!Message::CancelModeSwitch.claims_keyboard_of(main));
+    }
+
+    #[test]
+    fn only_the_unfocused_event_of_a_window_says_it_lost_focus() {
+        let main = window::Id::unique();
+        let event = |id, event| Message::Window(windows::Message::Event(id, event));
+
+        assert!(event(main, window::Event::Unfocused).unfocuses(main));
+        assert!(!event(main, window::Event::Unfocused).unfocuses(window::Id::unique()));
+        assert!(!event(main, window::Event::Focused).unfocuses(main));
     }
 
     #[test]

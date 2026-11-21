@@ -114,8 +114,8 @@ impl<M: Clone + Send + 'static> Panels<M> {
         let tabs = plan
             .tabs
             .iter()
-            .filter_map(|tab| Some((tab, self.host_ref(&tab.id)?)))
-            .map(|(tab, host)| tab_button(plan.slot, tab, host, plan.labelled(), wrap));
+            .filter_map(|tab| Some((plan.drawn(tab), self.host_ref(&tab.id)?)))
+            .map(|(tab, host)| tab_button(plan.slot, &tab, host, plan.labelled(), wrap));
         match plan.slot {
             Slot::Left => container(column(tabs).spacing(PADDING))
                 .width(plan.strip_thickness())
@@ -278,7 +278,7 @@ impl<M: Clone + Send + 'static> Panels<M> {
             header.close(close_label, wrap(Message::ToggleCollapsed(id)))
         };
 
-        container(
+        let framed = container(
             column![
                 header,
                 container(host.view())
@@ -291,8 +291,12 @@ impl<M: Clone + Send + 'static> Panels<M> {
         )
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(style::panel)
-        .into()
+        .style(style::panel);
+        // Under the panel: only a press that no control, row or field above took gets here,
+        // and none reaches it where the content shows a pointer of its own.
+        let blank =
+            mouse_area(fill(space::horizontal())).on_press(wrap(Message::EmptyPressed(host.id())));
+        stack![blank, framed].into()
     }
 }
 
@@ -411,7 +415,7 @@ fn hover_rail<'a, M: Clone + Send + 'static>(
     wrap: fn(Message) -> M,
 ) -> Element<'a, M> {
     let id = host.id();
-    let open = plan.overlay.as_ref() == Some(&id);
+    let open = plan.overlay.as_ref() == Some(&id) && !plan.quiet;
     let clicked = wrap(Message::TabClicked(id.clone()));
     let stop = key_button(space().width(Length::Fill).height(Length::Fill))
         .width(Length::Fill)
@@ -1115,7 +1119,10 @@ mod tests {
 
         let (moved, at) = pointer(100.0, 300.0);
         let inside = overlay.send_at(&[moved, press()], at);
-        assert_eq!(debug(vec![inside]), ["[PanelPressed(PanelId(\"tree\"))]"]);
+        assert_eq!(
+            debug(vec![inside]),
+            ["[EmptyPressed(PanelId(\"tree\")), PanelPressed(PanelId(\"tree\"))]"]
+        );
 
         // The divider takes the press for the resize and the panel still hears of it.
         let (moved, at) = pointer(217.0, 300.0);
@@ -1139,14 +1146,100 @@ mod tests {
         panels.register(Blank("tree"), Slot::Left).expect("left");
         let right = iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right));
 
-        for event in [press(), right] {
+        // Only the left press on blank space is an empty click.
+        for (event, expected) in [
+            (
+                press(),
+                "[EmptyPressed(PanelId(\"tree\")), PanelPressed(PanelId(\"tree\"))]",
+            ),
+            (right, "[PanelPressed(PanelId(\"tree\"))]"),
+        ] {
             let mut docked = Probe::new(slots_of(&panels).left.take().expect("docked"));
             let (moved, at) = pointer(100.0, 300.0);
-            assert_eq!(
-                debug(vec![docked.send_at(&[moved, event], at)]),
-                ["[PanelPressed(PanelId(\"tree\"))]"]
-            );
+            assert_eq!(debug(vec![docked.send_at(&[moved, event], at)]), [expected]);
         }
+    }
+
+    #[test]
+    fn after_a_blur_no_bottom_tab_carries_its_bar_until_one_is_used() {
+        use crate::panels::BlurCause;
+        use crate::widgets::selection_cue::Shape::Bar;
+        use crate::widgets::selection_cue::probe::flags;
+
+        let lit = |panels: &Panels<Message>| {
+            flags(slots_of(panels).bottom.take().expect("strip"), Bar).contains(&true)
+        };
+        for cause in [BlurCause::WindowUnfocus, BlurCause::EmptyClick] {
+            let mut panels = drawer_panels();
+            let _ = panels.update(Message::TabClicked(PanelId::new("log")));
+            assert!(lit(&panels), "baseline");
+
+            let _ = panels.blur(cause, None);
+            assert!(!lit(&panels), "{cause:?}");
+
+            let _ = panels.update(Message::TabActivated(PanelId::new("cmd")));
+            assert!(lit(&panels), "{cause:?}: using a tab lights it");
+        }
+    }
+
+    /// A panel whose content is a button over its top left corner.
+    struct Busy(&'static str);
+
+    impl PanelHost<Message> for Busy {
+        fn id(&self) -> PanelId {
+            PanelId::new(self.0)
+        }
+        fn title(&self) -> &str {
+            self.0
+        }
+        fn icon(&self) -> &str {
+            "U"
+        }
+        fn slots(&self) -> &[Slot] {
+            &Slot::ALL
+        }
+        fn view(&self) -> Element<'_, Message> {
+            iced::widget::column![
+                iced::widget::button(text("act"))
+                    .width(120.0)
+                    .height(40.0)
+                    .on_press(Message::FocusNext),
+                iced::widget::text_input("", "").width(120.0),
+            ]
+            .into()
+        }
+    }
+
+    #[test]
+    fn a_press_on_a_control_or_a_field_of_a_panel_is_no_empty_click() {
+        let mut panels = Panels::<Message>::default();
+        panels.register(Busy("tree"), Slot::Left).expect("left");
+        let pressed_at = |x, y| {
+            let mut docked = Probe::new(slots_of(&panels).left.take().expect("docked"));
+            let (moved, at) = pointer(x, y);
+            // A button publishes on the release.
+            debug(vec![docked.send_at(&[moved, press(), release()], at)]).concat()
+        };
+
+        let presses: Vec<String> = (0..160)
+            .step_by(4)
+            .map(|y| pressed_at(40.0, y as f32))
+            .collect();
+        let on_button: Vec<&String> = presses.iter().filter(|p| p.contains("FocusNext")).collect();
+        assert!(!on_button.is_empty(), "the sweep reaches the button");
+        assert!(
+            on_button.iter().all(|p| !p.contains("EmptyPressed")),
+            "{on_button:?}"
+        );
+        assert!(
+            presses.iter().any(|p| p.contains("PanelPressed")
+                && !p.contains("FocusNext")
+                && !p.contains("EmptyPressed")),
+            "the field takes its press: {presses:?}"
+        );
+
+        let blank = pressed_at(100.0, 400.0);
+        assert!(blank.contains("EmptyPressed"), "{blank}");
     }
 
     /// Bottom panels `log` and `cmd`, both closed drawer tabs.
@@ -1649,7 +1742,10 @@ mod tests {
 
         let (moved, at) = pointer(450.0, 650.0);
         let inside = overlay.send_at(&[moved, press()], at);
-        assert_eq!(debug(vec![inside]), ["[PanelPressed(PanelId(\"log\"))]"]);
+        assert_eq!(
+            debug(vec![inside]),
+            ["[EmptyPressed(PanelId(\"log\")), PanelPressed(PanelId(\"log\"))]"]
+        );
 
         // The divider along the drawer's top edge takes the press for the resize.
         let (moved, at) = pointer(450.0, 561.0);

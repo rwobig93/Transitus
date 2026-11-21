@@ -22,6 +22,9 @@
 //! - Focus is either a panel or the workspace (`None`). Focusing an unpinned or bottom panel
 //!   opens it as the overlay; moving focus anywhere else closes it again. A drawer opened from
 //!   code has no focus and stays until it is dismissed or focus moves to another panel.
+//! - A *blur* ([`Dock::blur`]) dismisses visual focus: focus returns to the workspace, a hover
+//!   overlay closes (a click-opened one too when asked) and the open and active tabs are drawn
+//!   plain ([`SlotPlan::quiet`]) until a tab or an overlay panel is used again.
 //! - A slot the View preferences hide is inert: its plan is empty, nothing in it can be opened,
 //!   focused or dropped on, and the overlay or focus that sat in it goes. Its saved flags stay.
 //! - The slot sizes and the per-panel pin and collapse flags live in a [`PanelLayout`], the
@@ -44,6 +47,16 @@ pub const RAIL_THICKNESS: f32 = STRIP_THICKNESS / 2.0;
 pub enum DockError {
     /// A panel with this id is already registered.
     Duplicate(PanelId),
+}
+
+/// Which overlay a [`Dock::blur`] closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseOverlay {
+    Never,
+    /// Only one the pointer opened.
+    Hovered,
+    /// Also one opened by a click or from code.
+    Any,
 }
 
 /// What kind of edge tab a non-docked panel gets.
@@ -85,9 +98,20 @@ pub struct SlotPlan {
     pub overlay: Option<PanelId>,
     /// The overlay panel fills the window area above the strip instead of using its own size.
     pub expanded: bool,
+    /// A blur held back the open and active looks of the tabs (see [`Dock::blur`]).
+    pub quiet: bool,
 }
 
 impl SlotPlan {
+    /// `tab` as it is drawn: open and active only while the plan is not [quiet](Self::quiet).
+    pub fn drawn(&self, tab: &Tab) -> Tab {
+        Tab {
+            open: tab.open && !self.quiet,
+            active: tab.active && !self.quiet,
+            ..tab.clone()
+        }
+    }
+
     /// Whether the edge tabs show their titles: only in the bottom strip, which is wide enough;
     /// the left one shows icons alone.
     pub fn labelled(&self) -> bool {
@@ -167,6 +191,9 @@ pub struct Dock {
     /// The open drawer that fills the window area above the strip. Session state: it lasts until
     /// the drawer closes and never touches the saved size.
     expanded: Option<PanelId>,
+    /// A blur held back the open and active tab looks; a tab or an overlay panel being used
+    /// again ends it.
+    quiet: bool,
 }
 
 impl Default for Dock {
@@ -186,6 +213,7 @@ impl Dock {
             last_drawer: None,
             drag: None,
             expanded: None,
+            quiet: false,
         }
     }
 
@@ -350,6 +378,7 @@ impl Dock {
         if self.slot_of(id) != Some(Slot::Bottom) || !self.slot_shown(Slot::Bottom) {
             return;
         }
+        self.quiet = false;
         if self.drawer().is_some() {
             self.open_drawer(id);
         } else {
@@ -366,6 +395,7 @@ impl Dock {
         }
         self.overlay = Some(id.clone());
         self.hover_opened = false;
+        self.quiet = false;
         self.normalize();
     }
 
@@ -432,6 +462,7 @@ impl Dock {
                 size: self.slot_size(slot),
                 overlay: None,
                 expanded: false,
+                quiet: self.quiet,
             };
         }
         let mut docked = Vec::new();
@@ -469,6 +500,7 @@ impl Dock {
             size: self.slot_size(slot),
             overlay,
             expanded,
+            quiet: self.quiet,
         }
     }
 
@@ -560,6 +592,7 @@ impl Dock {
         if !self.is_registered(id) || self.in_hidden_slot(id) {
             return;
         }
+        self.quiet = false;
         if self.auto_hides(id) && self.overlay.as_ref() == Some(id) {
             if self.hover_opened {
                 // Clicking the tab of an overlay the pointer opened keeps it open.
@@ -588,6 +621,7 @@ impl Dock {
         if self.overlay.is_none() || replaces_drawer {
             self.overlay = Some(id.clone());
             self.hover_opened = true;
+            self.quiet = false;
             self.normalize();
         }
     }
@@ -629,7 +663,10 @@ impl Dock {
         {
             match self.slot_of(id) {
                 Some(Slot::Left) if self.is_pinned(id) => self.reveal(id, Slot::Left),
-                _ => self.overlay = Some(id.clone()),
+                _ => {
+                    self.overlay = Some(id.clone());
+                    self.quiet = false;
+                }
             }
         }
         if let Some((overlay, hover_opened)) = kept {
@@ -675,6 +712,26 @@ impl Dock {
     pub fn dismiss_overlay(&mut self) {
         self.overlay = None;
         self.hover_opened = false;
+        self.normalize();
+    }
+
+    /// Dismisses visual focus. Focus returns to the workspace unless `keep_focus`, and the
+    /// overlay closes as `close` says. The open and active tabs are drawn plain until a tab or
+    /// an overlay panel is used again, so a drawer that stays open no longer stands out.
+    pub fn blur(&mut self, close: CloseOverlay, keep_focus: bool) {
+        let closes = match close {
+            CloseOverlay::Never => false,
+            CloseOverlay::Hovered => self.hover_opened,
+            CloseOverlay::Any => true,
+        };
+        if closes {
+            self.overlay = None;
+            self.hover_opened = false;
+        }
+        if !keep_focus {
+            self.focus = None;
+        }
+        self.quiet = true;
         self.normalize();
     }
 
@@ -1166,6 +1223,39 @@ mod tests {
         dock.set_open_on(Slot::Bottom, OpenOn::Hover);
         dock.hover_open(&id("bars"));
         assert_eq!(dock.drawer(), Some(&id("bars")));
+    }
+
+    #[test]
+    fn a_blur_closes_by_its_rule_and_quiets_the_tabs_until_one_is_used() {
+        let mut dock = click_drawer_dock();
+        dock.tab_clicked(&id("cmd"));
+        assert!(!dock.plan(Slot::Bottom).quiet);
+
+        dock.blur(CloseOverlay::Hovered, false);
+        assert_eq!(
+            dock.drawer(),
+            Some(&id("cmd")),
+            "opened by a click, it stays"
+        );
+        assert_eq!(dock.focus(), None);
+        assert!(dock.plan(Slot::Bottom).quiet);
+
+        dock.tab_clicked(&id("bars"));
+        assert!(!dock.plan(Slot::Bottom).quiet, "a tab was used");
+
+        dock.blur(CloseOverlay::Never, true);
+        assert_eq!(dock.drawer(), Some(&id("bars")));
+        assert_eq!(dock.focus(), Some(&id("bars")), "focus kept on request");
+
+        dock.blur(CloseOverlay::Any, true);
+        assert_eq!(dock.drawer(), None);
+        assert_eq!(dock.focus(), None, "focus does not stay on a closed drawer");
+
+        dock.hover_open(&id("tree"));
+        assert!(
+            dock.plan(Slot::Left).quiet,
+            "hovering a tab that opens nothing"
+        );
     }
 
     #[test]

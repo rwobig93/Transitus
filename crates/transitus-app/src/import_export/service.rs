@@ -35,7 +35,7 @@ use transitus_import::{
 use transitus_script::host::{BuiltinLibrary, ImportHooks, ScriptLibrary};
 use transitus_ssh::known_hosts::{KnownHostsStore, parse_known_hosts};
 use transitus_vault::Vault;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use crate::session_lock::STORE_BACKUPS;
 use crate::strings;
@@ -670,9 +670,8 @@ impl ImportExport {
     ) -> Result<ImportBundle, ImportError> {
         let mut importer = RemminaImporter::new().with_usernames(usernames);
         if let Some(pref) = secret {
-            let mut bytes = read_bounded(pref, MAX_PREF_BYTES)?;
+            let bytes = read_bounded_zeroizing(pref, MAX_PREF_BYTES)?;
             let secret = RemminaSecret::from_pref(&bytes);
-            bytes.zeroize();
             importer = importer.with_password_decryption(secret?);
         }
         if path.is_dir() {
@@ -1125,6 +1124,19 @@ fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, ImportError> {
     Ok(bytes)
 }
 
+/// [`read_bounded`] for a file holding a secret: the buffer is allocated once at its final
+/// size, so no discarded copy of a partial read stays on the heap, and it is wiped on drop.
+fn read_bounded_zeroizing(path: &Path, limit: usize) -> Result<Zeroizing<Vec<u8>>, ImportError> {
+    let mut bytes = Zeroizing::new(Vec::with_capacity(limit + 1));
+    File::open(path)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(ImportError::TooLarge { limit });
+    }
+    Ok(bytes)
+}
+
 /// `path` with the export extension when the user typed a name without any.
 pub fn with_export_extension(path: PathBuf) -> PathBuf {
     if path.extension().is_some() {
@@ -1138,6 +1150,23 @@ pub fn with_export_extension(path: PathBuf) -> PathBuf {
 mod tests {
     use super::*;
     use transitus_core::button_bar::{ScriptHookId, ScriptHooks};
+
+    #[test]
+    fn a_secret_file_is_read_into_one_fixed_buffer_and_bounded() {
+        let dir = tempfile::tempdir().expect("dir");
+        let at_limit = dir.path().join("at-limit");
+        std::fs::write(&at_limit, [b'a'; 64]).expect("write");
+        let bytes = read_bounded_zeroizing(&at_limit, 64).expect("at the limit");
+        assert_eq!(bytes.len(), 64);
+        assert_eq!(bytes.capacity(), 65, "never grows past limit + 1");
+
+        let over = dir.path().join("over");
+        std::fs::write(&over, [b'a'; 65]).expect("write");
+        assert!(matches!(
+            read_bounded_zeroizing(&over, 64),
+            Err(ImportError::TooLarge { limit: 64 })
+        ));
+    }
 
     #[test]
     fn imported_button_bars_are_checked_against_the_configured_library_folder() {

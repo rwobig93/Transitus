@@ -673,6 +673,28 @@ fn export_checks_the_passphrase_before_asking_where_to_save() {
 }
 
 #[test]
+fn a_short_passphrase_is_refused_only_when_credentials_go_in() {
+    let mut mode = Mode::new(VaultState::Unlocked);
+    mode.previewed();
+    mode.type_passphrases("short", "short");
+    mode.send(export_view::Message::Export);
+    assert_eq!(
+        mode.state.error(),
+        Some(strings::export_passphrase_too_short(5).as_str())
+    );
+    assert!(mode.picker.requests().is_empty(), "no dialog yet");
+
+    mode.send(export_view::Message::CategoryToggled(
+        Category::Credentials,
+        false,
+    ));
+    mode.previewed();
+    mode.send(export_view::Message::Export);
+    assert_eq!(mode.state.error(), None);
+    assert!(mode.state.is_picking());
+}
+
+#[test]
 fn nothing_to_export_or_a_preview_still_loading_blocks_export() {
     let mut mode = Mode::new(VaultState::Missing);
     mode.type_passphrases(PASSPHRASE, PASSPHRASE);

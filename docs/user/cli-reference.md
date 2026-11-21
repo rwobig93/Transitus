@@ -217,7 +217,7 @@ transitus-cli import /backup/transitus.txexport --passphrase-stdin < /root/trans
 transitus-cli import /backup/transitus.txexport --passphrase-stdin --apply --on-conflict rename < /root/transitus-passphrase
 ```
 
-The passphrase is the first line of standard input, without its line break, and is required: `--passphrase-stdin` has no alternative. There is no `--passphrase` option and no environment variable, because both can be read by other local users. An empty line is refused. Keep the passphrase file readable by you only. The file is always encrypted
+The passphrase is the first line of standard input, without its line break, and is required: `--passphrase-stdin` has no alternative. There is no `--passphrase` option and no environment variable, because both can be read by other local users. An empty line is refused, and `export --with-credentials` also refuses a passphrase shorter than 12 characters. Keep the passphrase file readable by you only. The file is always encrypted
 
 `export FILE` options:
 

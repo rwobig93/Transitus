@@ -42,7 +42,7 @@ pub use bundle::{Entities, ImportBundle, ItemKind, ItemRef, MAX_ITEMS_PER_KIND, 
 pub use error::{ImportError, Result};
 pub use export::{Exporter, ProfileRef, Selection};
 pub use external::{PortableLink, PortableSource, SourcesAccess, SourcesFolder};
-pub use format::{Envelope, Passphrase};
+pub use format::{Envelope, MIN_CREDENTIAL_PASSPHRASE_CHARS, Passphrase};
 pub use importer::{
     ConflictResolution, ImportPreview, ImportReport, Importer, ItemNote, ItemStatus, PreviewItem,
     Renamed, Resolutions, UnmappedField,

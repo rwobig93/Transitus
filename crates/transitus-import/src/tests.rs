@@ -1868,6 +1868,34 @@ fn empty_passphrases_are_refused() {
 }
 
 #[test]
+fn export_passphrases_with_credentials_need_the_minimum_length() {
+    let short = || Secret::new("a".repeat(MIN_CREDENTIAL_PASSPHRASE_CHARS - 1));
+    assert!(matches!(
+        Passphrase::new_for_export(short(), true),
+        Err(ImportError::PassphraseTooShort {
+            min: MIN_CREDENTIAL_PASSPHRASE_CHARS
+        })
+    ));
+    assert!(Passphrase::new_for_export(short(), false).is_ok());
+    let long = Secret::new("a".repeat(MIN_CREDENTIAL_PASSPHRASE_CHARS));
+    assert!(Passphrase::new_for_export(long, true).is_ok());
+    assert!(matches!(
+        Passphrase::new_for_export(Secret::new(String::new()), true),
+        Err(ImportError::EmptyPassphrase)
+    ));
+}
+
+#[test]
+fn a_file_sealed_under_a_short_passphrase_still_decrypts() {
+    let file = ImportBundle::default()
+        .seal(&passphrase("short"))
+        .expect("seal");
+    NativeImporter::new(passphrase("short"))
+        .parse(&file)
+        .expect("decrypts");
+}
+
+#[test]
 fn exports_use_the_vault_recommended_kdf_parameters() {
     let install = Install::new();
     assert_eq!(Exporter::new(&install.stores).kdf, KdfParams::RECOMMENDED);

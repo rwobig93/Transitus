@@ -42,7 +42,7 @@ impl<'a> ExportCommand<'a> {
     /// Writes the file and returns the lines to print. `input` holds the passphrase.
     pub fn run(&self, input: &mut dyn BufRead) -> Result<Vec<String>, Failure> {
         self.check_target()?;
-        let passphrase = PassphraseInput::read(input)?;
+        let passphrase = PassphraseInput::read_for_export(input, self.args.with_credentials)?;
         let bundle = self.bundle()?;
         let counts = Counts::of(&bundle);
         // After the store lock is released: the key derivation is the slow part.

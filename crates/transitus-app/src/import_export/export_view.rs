@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use iced::widget::{Column, column, container, row, space, text};
 use iced::{Element, Length, Task};
-use transitus_import::{ItemKind, Passphrase};
+use transitus_import::{ImportError, ItemKind, MIN_CREDENTIAL_PASSPHRASE_CHARS, Passphrase};
 use zeroize::Zeroize;
 
 use super::picker::{FileFilter, FilePicker, FileRequest, PickKind};
@@ -231,6 +231,14 @@ impl ExportState {
             PreviewState::Ready(_) if self.passphrase.is_empty() => {
                 strings::EXPORT_PASSPHRASE_EMPTY
             }
+            PreviewState::Ready(_)
+                if self.plan().includes_credentials()
+                    && self.passphrase.chars() < MIN_CREDENTIAL_PASSPHRASE_CHARS =>
+            {
+                return Some(strings::export_passphrase_too_short(
+                    self.passphrase.chars(),
+                ));
+            }
             PreviewState::Ready(_) if !self.passphrase.matches(&self.confirm) => {
                 strings::EXPORT_PASSPHRASE_MISMATCH
             }
@@ -344,8 +352,17 @@ impl ExportState {
         let Some(path) = path else {
             return Task::none();
         };
-        let passphrase = match Passphrase::new(self.passphrase.to_secret()) {
+        let passphrase = match Passphrase::new_for_export(
+            self.passphrase.to_secret(),
+            self.plan().includes_credentials(),
+        ) {
             Ok(passphrase) => passphrase,
+            Err(ImportError::PassphraseTooShort { .. }) => {
+                self.error = Some(strings::export_passphrase_too_short(
+                    self.passphrase.chars(),
+                ));
+                return Task::none();
+            }
             Err(_) => {
                 self.error = Some(strings::EXPORT_PASSPHRASE_EMPTY.to_owned());
                 return Task::none();

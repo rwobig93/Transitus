@@ -35,6 +35,7 @@ Good to know:
 - The file is written to a temporary file first and renamed, so an existing file is replaced only by a complete export
 - Closing the window while the file is being written asks first. **Close and stop** stops the export before it writes anything; **Keep waiting** (also Escape and Enter) keeps the window open
 - The passphrase cannot be recovered. Without it the file cannot be opened
+- When the file includes credentials, the passphrase needs at least 12 characters, like a vault master password. Without credentials any passphrase is accepted. Files saved earlier under a shorter passphrase still open
 
 ## Import
 

@@ -20,6 +20,8 @@ pub enum ImportError {
     Invalid(String),
     #[error("an export passphrase is required and must not be empty")]
     EmptyPassphrase,
+    #[error("an export that includes credentials needs a passphrase of at least {min} characters")]
+    PassphraseTooShort { min: usize },
     #[error("decryption failed: wrong passphrase, or the file was modified")]
     Decrypt,
     #[error("encryption failed")]

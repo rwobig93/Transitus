@@ -35,6 +35,17 @@ impl PassphraseInput {
         Passphrase::new(Secret::new(line)).map_err(|err| Failure::usage(err.to_string()))
     }
 
+    /// [`Self::read`] for a new export file; one that includes credentials needs the minimum
+    /// length.
+    pub fn read_for_export(
+        input: &mut dyn BufRead,
+        includes_credentials: bool,
+    ) -> Result<Passphrase, Failure> {
+        let line = Self::line(input)?;
+        Passphrase::new_for_export(Secret::new(line), includes_credentials)
+            .map_err(|err| Failure::usage(err.to_string()))
+    }
+
     fn line(input: &mut dyn BufRead) -> Result<String, Failure> {
         let mut line = String::new();
         let read = input
@@ -160,6 +171,7 @@ fn exit_of(err: &ImportError) -> Exit {
         | ImportError::Malformed(_)
         | ImportError::Invalid(_)
         | ImportError::EmptyPassphrase
+        | ImportError::PassphraseTooShort { .. }
         | ImportError::Decrypt
         | ImportError::TooMany(_)
         | ImportError::DuplicateId(_)
@@ -189,6 +201,20 @@ mod tests {
             " two words "
         );
         assert!(PassphraseInput::read(&mut "secret\n".as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn an_export_with_credentials_refuses_a_short_passphrase() {
+        let short = &mut "short\n".as_bytes();
+        let failure = PassphraseInput::read_for_export(short, true)
+            .err()
+            .expect("refused");
+        assert_eq!(failure.exit, Exit::Usage);
+        assert!(PassphraseInput::read_for_export(&mut "short\n".as_bytes(), false).is_ok());
+        assert!(
+            PassphraseInput::read_for_export(&mut "long enough passphrase\n".as_bytes(), true)
+                .is_ok()
+        );
     }
 
     #[test]

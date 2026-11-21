@@ -76,6 +76,10 @@ const TAG_EXTERNAL: u8 = 4;
 const LINK_LEN: usize = 16 + 16 + 1;
 const LINK_EXPECTS_PASSWORD: u8 = 1;
 
+/// Fewest characters an export passphrase has when the file holds credentials; equals the
+/// vault master password minimum.
+pub const MIN_CREDENTIAL_PASSPHRASE_CHARS: usize = 12;
+
 /// A non-empty export passphrase, zeroized on drop. It protects one export file and is
 /// unrelated to the vault's master password.
 pub struct Passphrase(Secret<String>);
@@ -86,6 +90,20 @@ impl Passphrase {
             return Err(ImportError::EmptyPassphrase);
         }
         Ok(Self(passphrase))
+    }
+
+    /// A passphrase for a new export. A file that includes credentials needs at least
+    /// [`MIN_CREDENTIAL_PASSPHRASE_CHARS`] characters; decrypting accepts any non-empty one.
+    pub fn new_for_export(passphrase: Secret<String>, includes_credentials: bool) -> Result<Self> {
+        if includes_credentials
+            && !passphrase.expose_secret().is_empty()
+            && passphrase.expose_secret().chars().count() < MIN_CREDENTIAL_PASSPHRASE_CHARS
+        {
+            return Err(ImportError::PassphraseTooShort {
+                min: MIN_CREDENTIAL_PASSPHRASE_CHARS,
+            });
+        }
+        Self::new(passphrase)
     }
 
     fn as_bytes(&self) -> &[u8] {

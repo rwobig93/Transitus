@@ -389,6 +389,13 @@ pub const EXPORT_NO_DATA_FOLDER: &str = "the data folder is not known";
 pub const EXPORT_DONE: &str = "Export finished";
 pub const EXPORT_ANOTHER: &str = "Export again";
 
+pub fn export_passphrase_too_short(typed: usize) -> String {
+    format!(
+        "With credentials the passphrase needs at least {} characters ({typed} so far)",
+        transitus_import::MIN_CREDENTIAL_PASSPHRASE_CHARS
+    )
+}
+
 pub fn export_failed(reason: &str) -> String {
     format!("The export failed: {reason}")
 }

@@ -220,6 +220,13 @@ If you enable this setting, add one absolute path per entry. A relative path is 
 
 If you disable or do not configure this setting, only the user's file and the system-wide file are read.</string>
 
+      <string id="SshCaHostsRequireCertificate">SSH hosts covered by a host certificate authority</string>
+      <string id="SshCaHostsRequireCertificate_Help">Controls what happens when an SSH host that a trusted host certificate authority covers (an @cert-authority line in a known_hosts file) connects without a valid certificate from that authority, for example with a plain key. Someone intercepting the connection could strip the certificate this way.
+
+If you enable this setting, such a host is refused unless its key is already trusted.
+
+If you disable or do not configure this setting, users are asked with a warning that names the authority and must confirm that they checked the key before they can accept it.</string>
+
       <string id="SshForbidLegacyAlgorithms">SSH legacy algorithm profiles</string>
       <string id="SshForbidLegacyAlgorithms_Help">Controls whether SSH algorithm profiles that enable legacy algorithms (the built-in "Legacy network gear" profile and saved profiles with the legacy option on) may be used.
 

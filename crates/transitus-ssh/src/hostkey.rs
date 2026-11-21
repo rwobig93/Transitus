@@ -23,6 +23,11 @@
 //!    verifier runs) and persist the key on "accept and store". If storing fails the user's
 //!    decision still stands for this connection (logged, and reported as
 //!    [`SshWarning::HostKeyNotStored`]); the next connection prompts again.
+//!    A host a trusted CA covers that came without a valid certificate from it may be a MITM that
+//!    stripped the certificate: the prompt names the CAs ([`HostKeyPromptRequest::covering_cas`])
+//!    so the UI asks with a danger prompt, and the admin policy
+//!    ([`KnownHostsVerifier::with_require_ca_certificate`]) refuses it instead. OpenSSH prompts as
+//!    usual here.
 //!
 //! A source that cannot be read only blocks TOFU (step 6): a key positively listed in a
 //! readable source is still accepted, although a `@revoked` line in the unreadable source
@@ -339,6 +344,10 @@ pub struct HostKeyPromptRequest {
     /// The server presented a certificate from a CA that is not trusted for this host; the
     /// fingerprint is that of the certified key.
     pub presented_as_certificate: bool,
+    /// The CAs (`@cert-authority`) trusted for this host. Non-empty means the host should have
+    /// presented a certificate from one of them and did not, which an attacker who strips the
+    /// certificate would also cause: the UI shows a danger prompt instead of the usual one.
+    pub covering_cas: Vec<HostKeyFingerprint>,
 }
 
 /// The user's answer to a [`HostKeyPromptRequest`].
@@ -568,6 +577,18 @@ impl Snapshot {
             .collect()
     }
 
+    /// The fingerprints of the CAs trusted for `name`, each once.
+    fn covering_cas(&self, name: &HostName) -> Vec<HostKeyFingerprint> {
+        let mut fingerprints = Vec::new();
+        for ca in self.trusted_cas(name) {
+            let fingerprint = HostKeyFingerprint::from_key_data(&ca);
+            if !fingerprints.contains(&fingerprint) {
+                fingerprints.push(fingerprint);
+            }
+        }
+        fingerprints
+    }
+
     fn classify(&self, name: &HostName, key: &KeyData) -> Lookup {
         if let Some(location) = self.revoked(name, key) {
             return Lookup::Revoked(location);
@@ -632,6 +653,9 @@ pub struct KnownHostsVerifier {
     clock: fn() -> u64,
     /// Admin policy: [`Self::override_changed_key`] always refuses.
     forbid_changed_key_override: AtomicBool,
+    /// Admin policy: a host a trusted CA covers is refused without a valid certificate instead
+    /// of being offered for TOFU.
+    require_ca_certificate: AtomicBool,
 }
 
 impl KnownHostsVerifier {
@@ -646,6 +670,7 @@ impl KnownHostsVerifier {
             pending: Mutex::new(HashMap::new()),
             clock: unix_now,
             forbid_changed_key_override: AtomicBool::new(false),
+            require_ca_certificate: AtomicBool::new(false),
         }
     }
 
@@ -666,6 +691,23 @@ impl KnownHostsVerifier {
     /// Whether the admin policy forbids the changed-key override, for the UI.
     pub fn forbids_changed_key_override(&self) -> bool {
         self.forbid_changed_key_override.load(Ordering::Relaxed)
+    }
+
+    /// Applies the admin policy that refuses a host a trusted CA covers when it comes without
+    /// a valid certificate from that CA, instead of asking with the danger prompt.
+    pub fn with_require_ca_certificate(self, require: bool) -> Self {
+        self.set_require_ca_certificate(require);
+        self
+    }
+
+    /// Changes that admin policy for the connections that follow.
+    pub fn set_require_ca_certificate(&self, require: bool) {
+        self.require_ca_certificate
+            .store(require, Ordering::Relaxed);
+    }
+
+    pub fn requires_ca_certificate(&self) -> bool {
+        self.require_ca_certificate.load(Ordering::Relaxed)
     }
 
     pub fn with_policy(self, policy: HostKeyPolicy) -> Self {
@@ -985,7 +1027,11 @@ impl KnownHostsVerifier {
             fingerprint,
             randomart: fingerprint.randomart(key),
             presented_as_certificate: via_certificate,
+            covering_cas: snapshot.covering_cas(name),
         };
+        if !request.covering_cas.is_empty() {
+            tracing::warn!(host = %name.host(), port = name.port(), %fingerprint, "host covered by a trusted CA presented no valid certificate from it; asking with the danger prompt");
+        }
         let answer = tokio::time::timeout(
             self.prompt_timeout,
             self.prompter.confirm_new_host_key(&request),
@@ -1059,6 +1105,17 @@ impl KnownHostsVerifier {
                 reason: format!("{name} is not a known host, and {by} does not allow new hosts"),
                 by: Some(by),
             });
+        }
+        if self.requires_ca_certificate() {
+            let cas = snapshot.covering_cas(name);
+            if !cas.is_empty() {
+                let cas: Vec<String> = cas.iter().map(ToString::to_string).collect();
+                return Some(reject(format!(
+                    "{name} is covered by the trusted host CA {} but presented no valid \
+                     certificate from it, and the administrator policy requires one",
+                    cas.join(", ")
+                )));
+            }
         }
         None
     }
@@ -1825,5 +1882,98 @@ mod tests {
         std::fs::create_dir(&global).unwrap();
         let reason = rejection(verifier.verify(&context(), &new_host_key()).await);
         assert!(reason.contains("could not be read completely"), "{reason}");
+    }
+
+    /// Accepts every TOFU prompt once and keeps the requests.
+    #[derive(Default)]
+    struct Recorded(Mutex<Vec<HostKeyPromptRequest>>);
+
+    impl HostKeyPrompter for Recorded {
+        fn confirm_new_host_key<'a>(
+            &'a self,
+            request: &'a HostKeyPromptRequest,
+        ) -> BoxFuture<'a, HostKeyPromptResponse> {
+            self.0.lock().unwrap().push(request.clone());
+            Box::pin(async { HostKeyPromptResponse::AcceptOnce })
+        }
+    }
+
+    fn host_certificate(ca: &PrivateKey, principal: &str) -> PublicKeyOrCertificate {
+        use russh::keys::ssh_key::certificate::{Builder, CertType};
+
+        let host = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+        let now = unix_now();
+        let mut builder = Builder::new_with_random_nonce(
+            &mut rand::rng(),
+            host.public_key().key_data().clone(),
+            now - 60,
+            now + 3600,
+        )
+        .unwrap();
+        builder.cert_type(CertType::Host).unwrap();
+        builder.valid_principal(principal).unwrap();
+        PublicKeyOrCertificate::Certificate(builder.sign(ca).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_ca_covered_host_without_its_certificate_gets_the_danger_prompt_or_a_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(KnownHostsStore::new(dir.path().join("known_hosts")));
+        let ca = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+        let ca_line = crate::known_hosts::format_key(ca.public_key().key_data()).unwrap();
+        let cas = dir.path().join("cas");
+        std::fs::write(&cas, format!("@cert-authority h {ca_line}\n")).unwrap();
+        let ca_fingerprint = HostKeyFingerprint::from_key_data(ca.public_key().key_data());
+        let prompter = Arc::new(Recorded::default());
+        let verifier = KnownHostsVerifier::new(store, prompter.clone())
+            .with_read_only(Arc::new(ReadOnlyKnownHosts::new(&cas)));
+        let other_ca = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+        let elsewhere = HostKeyContext {
+            host: "elsewhere".into(),
+            port: 22,
+        };
+
+        assert_eq!(
+            verifier
+                .verify(&context(), &host_certificate(&ca, "h"))
+                .await,
+            HostKeyDecision::Accept,
+            "a valid certificate needs no prompt"
+        );
+        assert!(prompter.0.lock().unwrap().is_empty());
+        for presented in [new_host_key(), host_certificate(&other_ca, "h")] {
+            assert_eq!(
+                verifier.verify(&context(), &presented).await,
+                HostKeyDecision::Accept
+            );
+        }
+        assert_eq!(
+            verifier.verify(&elsewhere, &new_host_key()).await,
+            HostKeyDecision::Accept
+        );
+        let requests = prompter.0.lock().unwrap().clone();
+        let covering: Vec<(&Vec<HostKeyFingerprint>, bool)> = requests
+            .iter()
+            .map(|request| (&request.covering_cas, request.presented_as_certificate))
+            .collect();
+        assert_eq!(
+            covering,
+            [
+                (&vec![ca_fingerprint], false),
+                (&vec![ca_fingerprint], true),
+                (&Vec::new(), false),
+            ]
+        );
+
+        verifier.set_require_ca_certificate(true);
+        let reason = rejection(verifier.verify(&context(), &new_host_key()).await);
+        assert!(reason.contains(&ca_fingerprint.to_string()), "{reason}");
+        assert!(reason.contains("administrator policy requires"), "{reason}");
+        assert_eq!(
+            verifier.verify(&elsewhere, &new_host_key()).await,
+            HostKeyDecision::Accept,
+            "a host no CA covers is asked as before"
+        );
+        assert_eq!(prompter.0.lock().unwrap().len(), 4);
     }
 }

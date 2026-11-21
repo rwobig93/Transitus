@@ -490,7 +490,8 @@ impl Sessions {
         let host_key_policy = Self::host_key_policy(effective);
         let verifier = KnownHostsVerifier::new(store, Arc::new(hub.clone()))
             .with_policy(host_key_policy)
-            .with_forbid_changed_key_override(forbid_changed);
+            .with_forbid_changed_key_override(forbid_changed)
+            .with_require_ca_certificate(effective.ssh_ca_hosts_require_certificate);
         self.prompts.set_forbid_changed_update(forbid_changed);
         let openssh = OpenSshKnownHosts::system();
         verifier.set_read_only(openssh.sources(&effective.ssh_known_hosts_files));
@@ -543,7 +544,7 @@ impl Sessions {
 
     /// Applies the policy and host key choices in `effective` to the connections that start from
     /// now on (new tabs and reconnects); open connections keep what they connected with. The host
-    /// key policy, the changed-key rule and the known_hosts files go to the one shared verifier, the
+    /// key policy, the changed-key and host CA rules and the known_hosts files go to the one shared verifier, the
     /// algorithm rules and the PKCS#11 module and the port knocking switch to the cells the connectors read. Returns whether anything changed;
     /// unchanged values are left alone, so saving an unrelated setting rebuilds nothing.
     pub fn refresh_policy(&mut self, effective: &EffectiveSettings) -> bool {
@@ -560,6 +561,11 @@ impl Sessions {
         if verifier.forbids_changed_key_override() != forbid_changed {
             verifier.set_forbid_changed_key_override(forbid_changed);
             self.prompts.set_forbid_changed_update(forbid_changed);
+            changed = true;
+        }
+        let require_ca = effective.ssh_ca_hosts_require_certificate;
+        if verifier.requires_ca_certificate() != require_ca {
+            verifier.set_require_ca_certificate(require_ca);
             changed = true;
         }
         changed |= verifier.set_read_only(live.openssh.sources(&effective.ssh_known_hosts_files));

@@ -170,16 +170,21 @@ fn the_host_key_and_changed_key_choices_reach_the_shared_verifier() {
     let verifier = h.sessions.verifier.clone().expect("verifier");
     assert!(!verifier.policy().strict_kex_required);
     assert!(!verifier.forbids_changed_key_override());
+    assert!(!verifier.requires_ca_certificate());
 
     assert!(refresh(&mut h, |effective| {
         effective.ssh_host_key_user.strict_kex_required = Some(true);
         effective.forbid_changed_identity_update = true;
+    }));
+    assert!(refresh(&mut h, |effective| {
+        effective.ssh_ca_hosts_require_certificate = true;
     }));
 
     let after = h.sessions.verifier.clone().expect("verifier");
     assert!(std::sync::Arc::ptr_eq(&verifier, &after), "the same one");
     assert!(after.policy().strict_kex_required);
     assert!(after.forbids_changed_key_override());
+    assert!(after.requires_ca_certificate());
 }
 
 #[test]

@@ -317,6 +317,10 @@ pub struct AdminPolicy {
     /// next to the user's and the system-wide OpenSSH files: host CAs (`@cert-authority`),
     /// revocations (`@revoked`) and pinned keys. Empty when unmanaged; policy files add to the
     /// list, each path once.
+    /// SSH hosts a trusted host CA (`@cert-authority`) covers: `Some(true)` refuses such a host
+    /// when it presents a plain key or a certificate from another CA, instead of asking with the
+    /// danger prompt; `Some(false)` or absent keeps the prompt.
+    pub ssh_ca_hosts_require_certificate: Option<bool>,
     pub ssh_known_hosts_files: Vec<PathBuf>,
 
     /// Protocol profiles the administrator provides, read-only for users; each was admitted by
@@ -533,6 +537,10 @@ fn merge_admin_policy(
                 overlay.ssh_host_key.allow_legacy_hostkey_algos,
             ),
         },
+        ssh_ca_hosts_require_certificate: merge_field(
+            base.ssh_ca_hosts_require_certificate,
+            overlay.ssh_ca_hosts_require_certificate,
+        ),
         ssh_known_hosts_files: with_new_paths(
             base.ssh_known_hosts_files,
             overlay.ssh_known_hosts_files,
@@ -681,6 +689,7 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "ssh_strict_kex_required",
     "ssh_allow_legacy_host_key_algorithms",
     "ssh_known_hosts_files",
+    "ssh_ca_hosts_require_certificate",
     "protocol_profiles",
 ];
 
@@ -1017,6 +1026,12 @@ fn build_admin_policy_from_toml(
             "ssh_allow_legacy_host_key_algorithms",
         ),
     };
+    let ssh_ca_hosts_require_certificate = toml_field::<bool>(
+        &mut table,
+        &mut issues,
+        source,
+        "ssh_ca_hosts_require_certificate",
+    );
     let ssh_known_hosts_files =
         toml_field::<Vec<PathBuf>>(&mut table, &mut issues, source, "ssh_known_hosts_files")
             .map(|paths| absolute_paths(paths, &mut issues, source, "ssh_known_hosts_files"))
@@ -1072,6 +1087,7 @@ fn build_admin_policy_from_toml(
             connect_confirm_above,
             close_tab_on_disconnect,
             ssh_host_key,
+            ssh_ca_hosts_require_certificate,
             ssh_known_hosts_files,
             protocol_profiles,
         },
@@ -2073,6 +2089,9 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             "SshAllowLegacyHostKeyAlgorithms",
         ),
     };
+    // Security switch: only DWORD 0 or 1 is understood.
+    let ssh_ca_hosts_require_certificate =
+        registry_flag(source, &mut issues, "SshCaHostsRequireCertificate");
     let ssh_known_hosts_files = registry_path_list(source, &mut issues, SSH_KNOWN_HOSTS_SUBKEY);
     let protocol_profiles = registry_protocol_profiles(source, &mut issues);
 
@@ -2125,6 +2144,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             connect_confirm_above,
             close_tab_on_disconnect,
             ssh_host_key,
+            ssh_ca_hosts_require_certificate,
             ssh_known_hosts_files,
             protocol_profiles,
         },
@@ -2729,6 +2749,29 @@ rdp_gateway_host_locked = true
             "an integer is not a boolean"
         );
         assert_eq!(issues.len(), 1);
+    }
+
+    #[test]
+    fn ca_hosts_require_certificate_maps_from_a_dword_of_0_or_1_and_a_toml_boolean() {
+        for (value, expected) in [(0, Some(false)), (1, Some(true)), (2, None)] {
+            let (policy, issues) = map_registry_policy(&MockSource {
+                strings: HashMap::new(),
+                dwords: HashMap::from([("SshCaHostsRequireCertificate", value)]),
+            });
+            assert_eq!(
+                policy.ssh_ca_hosts_require_certificate, expected,
+                "DWORD {value}"
+            );
+            assert_eq!(issues.len(), usize::from(expected.is_none()));
+        }
+        let (policy, issues) =
+            parse_policy_toml("ssh_ca_hosts_require_certificate = true\n", "test.toml")
+                .expect("toml");
+        assert_eq!(policy.ssh_ca_hosts_require_certificate, Some(true));
+        assert!(issues.is_empty(), "a known key");
+        let merged =
+            merge_admin_policy(AdminPolicy::default(), policy, "test.toml", &mut Vec::new());
+        assert_eq!(merged.ssh_ca_hosts_require_certificate, Some(true));
     }
 
     #[test]

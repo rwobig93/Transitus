@@ -50,12 +50,13 @@ WebAuthn redirection, which lets a website inside a session use your security ke
 
 ## Host keys
 
-Transitus keeps its own known hosts file (`ssh/known_hosts` in the data folder) and also reads your OpenSSH `~/.ssh/known_hosts`, which it never writes to
+Transitus keeps its own known hosts file (`ssh/known_hosts` in the data folder) and also reads your OpenSSH `~/.ssh/known_hosts`, the system-wide OpenSSH file (`%ProgramData%\ssh\ssh_known_hosts` on Windows, `/etc/ssh/ssh_known_hosts` on Linux) and any files your administrator lists. It never writes to them
 
 | Situation | What happens |
 | --- | --- |
 | Unknown host | A dialog shows the key type and SHA256 fingerprint. **Reject**, **Accept once** or **Accept and remember**. Compare the fingerprint with one from the server's administrator first |
 | Host certificate from a trusted `@cert-authority` | Accepted if the certificate is valid for the host |
+| A host a trusted `@cert-authority` covers, without a valid certificate from it | A warning dialog names the authority, because someone may have stripped the certificate. **Accept once** and **Accept and remember** work only after you tick that you checked the key with the server's administrator. An administrator can refuse such hosts instead |
 | Changed host key | The connection is refused. To trust the new key, verify it out of band and type its SHA256 fingerprint into the dialog. A host that now offers a key of a different type than before is treated as changed |
 | Revoked key (`@revoked`) | Refused, no override |
 

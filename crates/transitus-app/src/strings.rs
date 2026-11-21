@@ -4496,6 +4496,9 @@ pub const HOSTKEY_UNTRUSTED_CERTIFICATE: &str = "The server presented a certific
     authority that is not trusted for this host; the fingerprint is of the certified key.";
 pub const HOSTKEY_VERIFY_ADVICE: &str = "Compare the fingerprint with one obtained from the \
     server's administrator before trusting it.";
+pub const HOSTKEY_CA_EXPECTED_TITLE: &str = "Host certificate missing";
+pub const HOSTKEY_CA_EXPECTED_CONFIRM: &str =
+    "I checked this key with the server's administrator and trust it without a certificate";
 pub const HOSTKEY_REJECT: &str = "Reject";
 pub const HOSTKEY_ACCEPT_ONCE: &str = "Accept once";
 pub const HOSTKEY_ACCEPT_STORE: &str = "Accept and remember";
@@ -4519,6 +4522,17 @@ pub fn trusted_x11_timeout_note(seconds: u64) -> String {
 
 pub fn hostkey_unknown_intro(host: &str, port: u16) -> String {
     format!("The authenticity of {host} port {port} cannot be established.")
+}
+
+pub fn hostkey_ca_expected_intro(host: &str, port: u16, authorities: &[String]) -> String {
+    format!(
+        "{host} port {port} should present a host certificate from {}, but it did not. Someone \
+         may be intercepting the connection and hiding the certificate.",
+        match authorities {
+            [one] => format!("the trusted authority {one}"),
+            many => format!("one of the trusted authorities {}", many.join(", ")),
+        }
+    )
 }
 
 pub fn hostkey_type(key_type: &str) -> String {

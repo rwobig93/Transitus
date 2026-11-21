@@ -73,6 +73,7 @@ use crate::dialogs::ModalKeys;
 use crate::remote_prompt::Reply;
 use crate::strings;
 use crate::style;
+use crate::widgets::key_check::key_check;
 use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 use crate::workspace::TabId;
 
@@ -288,6 +289,9 @@ enum Pending {
         request: Box<HostKeyPromptRequest>,
         tab: Option<TabId>,
         sign_in: Option<String>,
+        /// A host a trusted CA covers came without a valid certificate: the accept buttons wait
+        /// for the user to tick that they checked the key.
+        confirmed: bool,
         reply: Reply<HostKeyPromptResponse>,
     },
     TrustedX11 {
@@ -405,6 +409,8 @@ pub enum Message {
     Submit,
     Cancel,
     HostKey(HostKeyPromptResponse),
+    /// The user ticked (or cleared) that they checked a key that came without its certificate.
+    HostKeyConfirmed(bool),
     /// The answer to the trusted X11 question: `true` allows forwarding.
     TrustedX11(bool),
     /// The answer to an FTPS certificate question.
@@ -422,6 +428,7 @@ impl fmt::Debug for Message {
             Self::Submit => f.write_str("Submit"),
             Self::Cancel => f.write_str("Cancel"),
             Self::HostKey(answer) => write!(f, "HostKey({answer:?})"),
+            Self::HostKeyConfirmed(on) => write!(f, "HostKeyConfirmed({on})"),
             Self::TrustedX11(allow) => write!(f, "TrustedX11({allow})"),
             Self::Certificate(decision) => write!(f, "Certificate({decision:?})"),
             Self::Override => f.write_str("Override"),
@@ -542,6 +549,7 @@ impl PromptQueue {
                     request,
                     tab,
                     sign_in,
+                    confirmed: false,
                     reply,
                 });
             }
@@ -687,9 +695,26 @@ impl PromptQueue {
                 reply.send(PromptResponse::Cancelled);
                 (true, Outcome::Nothing)
             }
-            (Pending::HostKey { reply, .. }, Message::HostKey(answer)) => {
-                reply.send(answer);
-                (true, Outcome::Nothing)
+            (Pending::HostKey { confirmed, .. }, Message::HostKeyConfirmed(on)) => {
+                *confirmed = on;
+                (false, Outcome::Nothing)
+            }
+            (
+                Pending::HostKey {
+                    request,
+                    confirmed,
+                    reply,
+                    ..
+                },
+                Message::HostKey(answer),
+            ) => {
+                let unconfirmed = !request.covering_cas.is_empty() && !*confirmed;
+                if unconfirmed && answer != HostKeyPromptResponse::Reject {
+                    (false, Outcome::Nothing)
+                } else {
+                    reply.send(answer);
+                    (true, Outcome::Nothing)
+                }
             }
             (Pending::HostKey { reply, .. }, Message::Cancel) => {
                 reply.send(HostKeyPromptResponse::Reject);
@@ -774,8 +799,11 @@ impl PromptQueue {
                 request, answers, ..
             } => auth_view(request, answers),
             Pending::HostKey {
-                request, sign_in, ..
-            } => host_key_view(request, sign_in.as_deref()),
+                request,
+                sign_in,
+                confirmed,
+                ..
+            } => host_key_view(request, sign_in.as_deref(), *confirmed),
             Pending::TrustedX11 { request, .. } => trusted_x11_view(request),
             Pending::Certificate { request, .. } => {
                 certificate::view(request, self.forbid_changed_update)
@@ -921,13 +949,29 @@ fn auth_view<'a>(
 fn host_key_view<'a>(
     request: &'a HostKeyPromptRequest,
     sign_in: Option<&'a str>,
+    confirmed: bool,
 ) -> Element<'a, Message> {
+    let host = clean_remote_text(&request.host, 255);
+    let ca_covered = !request.covering_cas.is_empty();
+    let (title, intro) = if ca_covered {
+        let authorities: Vec<String> = request
+            .covering_cas
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        (
+            strings::HOSTKEY_CA_EXPECTED_TITLE,
+            strings::hostkey_ca_expected_intro(&host, request.port, &authorities),
+        )
+    } else {
+        (
+            strings::HOSTKEY_UNKNOWN_TITLE,
+            strings::hostkey_unknown_intro(&host, request.port),
+        )
+    };
     let mut content = column![
-        WindowHeader::new(strings::HOSTKEY_UNKNOWN_TITLE),
-        text(strings::hostkey_unknown_intro(
-            &clean_remote_text(&request.host, 255),
-            request.port
-        )),
+        WindowHeader::new(title),
+        text(intro),
         text(strings::hostkey_type(&request.key_type)),
         text(strings::hostkey_fingerprint(
             &request.fingerprint.to_string()
@@ -945,6 +989,19 @@ fn host_key_view<'a>(
         content = content.push(text(sign_in).size(13));
     }
     content = content.push(text(strings::HOSTKEY_VERIFY_ADVICE).size(13));
+    // Without a certificate from the host's CA the accept buttons are dangerous and wait for
+    // the user to tick that the key was checked.
+    let accept_kind = if ca_covered {
+        content = content.push(
+            key_check(confirmed)
+                .label(strings::HOSTKEY_CA_EXPECTED_CONFIRM)
+                .on_toggle(Message::HostKeyConfirmed),
+        );
+        ButtonKind::Danger
+    } else {
+        ButtonKind::Secondary
+    };
+    let accept = |response| (!ca_covered || confirmed).then_some(Message::HostKey(response));
     content
         .push(
             ButtonRow::new()
@@ -957,14 +1014,14 @@ fn host_key_view<'a>(
                         .on_press(Message::HostKey(HostKeyPromptResponse::Reject)),
                 )
                 .push(
-                    ButtonKind::Secondary
+                    accept_kind
                         .button(strings::HOSTKEY_ACCEPT_ONCE)
-                        .on_press(Message::HostKey(HostKeyPromptResponse::AcceptOnce)),
+                        .on_press_maybe(accept(HostKeyPromptResponse::AcceptOnce)),
                 )
                 .push(
-                    ButtonKind::Secondary
+                    accept_kind
                         .button(strings::HOSTKEY_ACCEPT_STORE)
-                        .on_press(Message::HostKey(HostKeyPromptResponse::AcceptAndStore)),
+                        .on_press_maybe(accept(HostKeyPromptResponse::AcceptAndStore)),
                 ),
         )
         .into()
@@ -2118,5 +2175,86 @@ mod tests {
         assert_eq!(queue.askers().count(), 0);
         queue.update(Message::Dismiss);
         assert!(queue.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_host_without_the_certificate_of_its_ca_is_accepted_only_after_the_confirmation() {
+        use transitus_ssh::hostkey::HostKeyFingerprint;
+        use transitus_ssh::russh::keys::PrivateKey;
+        use transitus_ssh::russh::keys::ssh_key::Algorithm;
+
+        let (event, decision) = unknown_key().await;
+        let HubEvent::HostKey {
+            id,
+            mut request,
+            tab,
+            sign_in,
+            reply,
+        } = event
+        else {
+            panic!("not a host key question");
+        };
+        let ca = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("key");
+        let ca = HostKeyFingerprint::from_key(ca.public_key());
+        request.covering_cas = vec![ca];
+        let mut queue = PromptQueue::default();
+        queue.on_hub(HubEvent::HostKey {
+            id,
+            request,
+            tab,
+            sign_in,
+            reply,
+        });
+        let texts = crate::credential_origin::probe::texts(queue.view().expect("dialog shown"));
+        assert!(
+            texts
+                .iter()
+                .any(|line| line.contains(&ca.to_string()) && line.contains("router port 22")),
+            "{texts:?}"
+        );
+
+        queue.update(Message::HostKey(HostKeyPromptResponse::AcceptOnce));
+        assert_eq!(queue.len(), 1, "no answer before the confirmation");
+        queue.update(Message::HostKeyConfirmed(true));
+        queue.update(Message::HostKeyConfirmed(false));
+        queue.update(Message::HostKey(HostKeyPromptResponse::AcceptAndStore));
+        assert_eq!(queue.len(), 1, "the confirmation was cleared again");
+        queue.update(Message::HostKeyConfirmed(true));
+        queue.update(Message::HostKey(HostKeyPromptResponse::AcceptOnce));
+        assert!(queue.is_empty());
+        assert_eq!(
+            bounded(decision).await.expect("task"),
+            HostKeyDecision::Accept
+        );
+    }
+
+    #[tokio::test]
+    async fn rejecting_a_host_without_the_certificate_of_its_ca_needs_no_confirmation() {
+        let (event, decision) = unknown_key().await;
+        let HubEvent::HostKey {
+            id,
+            mut request,
+            tab,
+            sign_in,
+            reply,
+        } = event
+        else {
+            panic!("not a host key question");
+        };
+        request.covering_cas = vec![request.fingerprint];
+        let mut queue = PromptQueue::default();
+        queue.on_hub(HubEvent::HostKey {
+            id,
+            request,
+            tab,
+            sign_in,
+            reply,
+        });
+        queue.update(Message::HostKey(HostKeyPromptResponse::Reject));
+        assert!(queue.is_empty());
+        assert!(matches!(
+            bounded(decision).await.expect("task"),
+            HostKeyDecision::Reject { .. }
+        ));
     }
 }

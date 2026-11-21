@@ -201,6 +201,9 @@ pub struct EffectiveSettings {
     /// The known_hosts files the admin policy adds to every SSH host key check, read-only next
     /// to the OpenSSH files; empty when unmanaged.
     pub ssh_known_hosts_files: Vec<PathBuf>,
+    /// The admin policy refuses an SSH host a trusted CA covers when it comes without a valid
+    /// certificate from that CA; `false` when unmanaged, so the user is asked with a danger prompt.
+    pub ssh_ca_hosts_require_certificate: bool,
     /// The protocol profiles the admin policy provides: listed and resolved next to the stored
     /// ones and read-only. Empty when unmanaged.
     pub provided_protocol_profiles: ProvidedProfiles,
@@ -533,6 +536,7 @@ pub fn resolve_settings(
             ssh_host_key_user: user.unwrap_or(default).ssh_host_key,
             ssh_host_key_admin: policy.ssh_host_key,
             ssh_known_hosts_files: policy.ssh_known_hosts_files.clone(),
+            ssh_ca_hosts_require_certificate: policy.ssh_ca_hosts_require_certificate == Some(true),
             provided_protocol_profiles: policy.protocol_profiles.clone(),
             windows_not_remembered: user.unwrap_or(default).windows_not_remembered.clone(),
             allow_builtin_script_runs: user.unwrap_or(default).allow_builtin_script_runs,

@@ -384,6 +384,16 @@
         <list id="SshKnownHostsFiles_List" key="Software\Policies\Transitus\SshKnownHostsFiles" />
       </elements>
     </policy>
+    <policy name="SshCaHostsRequireCertificate" class="Machine" displayName="$(string.SshCaHostsRequireCertificate)" explainText="$(string.SshCaHostsRequireCertificate_Help)" key="Software\Policies\Transitus" valueName="SshCaHostsRequireCertificate">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
     <policy name="SshForbidLegacyAlgorithms" class="Machine" displayName="$(string.SshForbidLegacyAlgorithms)" explainText="$(string.SshForbidLegacyAlgorithms_Help)" key="Software\Policies\Transitus" valueName="SshForbidLegacyAlgorithms">
       <parentCategory ref="Transitus" />
       <supportedOn ref="SUPPORTED_Transitus" />

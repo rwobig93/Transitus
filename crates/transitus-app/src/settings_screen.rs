@@ -32,11 +32,13 @@ use transitus_core::model::{CredentialRef, SocksVersion};
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{
     self, AdminPolicy, ConnectBarChord, EffectiveSettings, GraphicsBackend, LockedFields, LogLevel,
-    MAX_CONNECT_CONFIRM_ABOVE, MAX_HISTORY_MAX, MAX_KEEPALIVE_MISS_LIMIT,
-    MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS, Osc52Policy, Pkcs11ModuleSetting,
-    Pkcs11PathProblem, PolicyIssue, PolicyTightening, ProxyKind, ProxyMode, ResultWindowSetting,
-    SettingsError, ThemeChoice, Tightened, TimeWindow, TitleBarStyle, UpdateMode, UserSettings,
-    Weekday, Weekdays, WindowMode,
+    MAX_CONNECT_CONFIRM_ABOVE, MAX_FONT_SIZE, MAX_HISTORY_MAX, MAX_KEEPALIVE_MISS_LIMIT,
+    MAX_LETTER_SPACING, MAX_LINE_HEIGHT, MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS,
+    MAX_ZOOM_PERCENT_PER_NOTCH, MAX_ZOOM_PX, MIN_FONT_SIZE, MIN_LETTER_SPACING, MIN_LINE_HEIGHT,
+    MIN_ZOOM_PERCENT_PER_NOTCH, MIN_ZOOM_PX, Osc52Policy, Pkcs11ModuleSetting, Pkcs11PathProblem,
+    PolicyIssue, PolicyTightening, ProxyKind, ProxyMode, ResultWindowSetting, SettingsError,
+    ThemeChoice, Tightened, TimeWindow, TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays,
+    WindowMode,
 };
 use transitus_core::storage::Loaded;
 use transitus_proto::restriction::{RestrictedSetting, Restriction};
@@ -179,6 +181,25 @@ pub enum RowId {
     LogLevel,
     /// Whether every script trigger is paused.
     PauseScriptTriggers,
+    /// The interface font family; applies after a restart.
+    UiFontFamily,
+    /// The interface text size; applies after a restart.
+    UiFontSize,
+    TerminalFontFamily,
+    TerminalFontSize,
+    /// The terminal line height as a multiple of the font's natural one.
+    LineHeight,
+    /// Extra pixels after each terminal character.
+    LetterSpacing,
+    BoldIsBright,
+    /// Whether bold text uses the font's bold face.
+    BoldWeight,
+    /// Whether Ctrl+0 resets a terminal's zoom.
+    ZoomResetShortcut,
+    ZoomMinPx,
+    ZoomMaxPx,
+    /// How much one wheel notch changes the zoom, as a percent of the size.
+    ZoomPercentPerNotch,
 }
 
 /// The backends the Graphics Backend row offers, automatic first.
@@ -259,6 +280,26 @@ impl RowId {
     /// The rows of the Downloads card of the Panels section, in display order.
     const DOWNLOADS: [Self; 1] = [Self::MarkDownloads];
 
+    /// The rows of the Typography card of the Appearance section, in display order.
+    const TYPOGRAPHY: [Self; 8] = [
+        Self::UiFontFamily,
+        Self::UiFontSize,
+        Self::TerminalFontFamily,
+        Self::TerminalFontSize,
+        Self::LineHeight,
+        Self::LetterSpacing,
+        Self::BoldIsBright,
+        Self::BoldWeight,
+    ];
+
+    /// The rows of the Mouse & Scrolling card of the Panels section, in display order.
+    const MOUSE: [Self; 4] = [
+        Self::ZoomResetShortcut,
+        Self::ZoomMinPx,
+        Self::ZoomMaxPx,
+        Self::ZoomPercentPerNotch,
+    ];
+
     /// The rows of the Send to sessions card of the Panels section, in display order.
     const SEND: [Self; 3] = [
         Self::SendLineEnding,
@@ -327,6 +368,18 @@ impl RowId {
             Self::HistoryMax => strings::DESC_HISTORY_MAX,
             Self::HistoryClearOnExit => strings::DESC_HISTORY_CLEAR_ON_EXIT,
             Self::MarkDownloads => strings::DESC_MARK_DOWNLOADS,
+            Self::UiFontFamily => strings::DESC_UI_FONT_FAMILY,
+            Self::UiFontSize => strings::DESC_UI_FONT_SIZE,
+            Self::TerminalFontFamily => strings::DESC_TERMINAL_FONT_FAMILY,
+            Self::TerminalFontSize => strings::DESC_TERMINAL_FONT_SIZE,
+            Self::LineHeight => strings::DESC_LINE_HEIGHT,
+            Self::LetterSpacing => strings::DESC_LETTER_SPACING,
+            Self::BoldIsBright => strings::DESC_BOLD_IS_BRIGHT,
+            Self::BoldWeight => strings::DESC_BOLD_WEIGHT,
+            Self::ZoomResetShortcut => strings::DESC_ZOOM_RESET_SHORTCUT,
+            Self::ZoomMinPx => strings::DESC_ZOOM_MIN,
+            Self::ZoomMaxPx => strings::DESC_ZOOM_MAX,
+            Self::ZoomPercentPerNotch => strings::DESC_ZOOM_PERCENT,
             Self::UpdateReleases => strings::DESC_UPDATE_RELEASES,
             Self::HostKeyTofu => strings::DESC_HOST_KEY_TOFU,
             Self::HostKeyStrictKex => strings::DESC_HOST_KEY_STRICT_KEX,
@@ -610,6 +663,179 @@ impl HistoryMax {
     }
 }
 
+/// A number typed into a Typography or Mouse & Scrolling row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberField {
+    UiFontSize,
+    TerminalFontSize,
+    LineHeight,
+    LetterSpacing,
+    ZoomMinPx,
+    ZoomMaxPx,
+    ZoomPercentPerNotch,
+}
+
+impl NumberField {
+    const ALL: [Self; 7] = [
+        Self::UiFontSize,
+        Self::TerminalFontSize,
+        Self::LineHeight,
+        Self::LetterSpacing,
+        Self::ZoomMinPx,
+        Self::ZoomMaxPx,
+        Self::ZoomPercentPerNotch,
+    ];
+
+    fn row(self) -> RowId {
+        match self {
+            Self::UiFontSize => RowId::UiFontSize,
+            Self::TerminalFontSize => RowId::TerminalFontSize,
+            Self::LineHeight => RowId::LineHeight,
+            Self::LetterSpacing => RowId::LetterSpacing,
+            Self::ZoomMinPx => RowId::ZoomMinPx,
+            Self::ZoomMaxPx => RowId::ZoomMaxPx,
+            Self::ZoomPercentPerNotch => RowId::ZoomPercentPerNotch,
+        }
+    }
+
+    /// The smallest and largest value the field accepts.
+    fn range(self) -> (f32, f32) {
+        match self {
+            Self::UiFontSize | Self::TerminalFontSize => (MIN_FONT_SIZE, MAX_FONT_SIZE),
+            Self::LineHeight => (MIN_LINE_HEIGHT, MAX_LINE_HEIGHT),
+            Self::LetterSpacing => (MIN_LETTER_SPACING, MAX_LETTER_SPACING),
+            Self::ZoomMinPx | Self::ZoomMaxPx => (MIN_ZOOM_PX, MAX_ZOOM_PX),
+            Self::ZoomPercentPerNotch => (MIN_ZOOM_PERCENT_PER_NOTCH, MAX_ZOOM_PERCENT_PER_NOTCH),
+        }
+    }
+
+    /// The number typed in `text`; `None` when it is not a number in range.
+    fn parse(self, text: &str) -> Option<f32> {
+        let (min, max) = self.range();
+        text.trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite() && (min..=max).contains(value))
+    }
+
+    /// The value the settings hold for the field.
+    fn value(self, settings: &EffectiveSettings) -> f32 {
+        match self {
+            Self::UiFontSize => settings.typography.ui_font_size,
+            Self::TerminalFontSize => settings.typography.terminal_font_size,
+            Self::LineHeight => settings.typography.terminal_line_height,
+            Self::LetterSpacing => settings.typography.terminal_letter_spacing,
+            Self::ZoomMinPx => settings.mouse.zoom_min_px,
+            Self::ZoomMaxPx => settings.mouse.zoom_max_px,
+            Self::ZoomPercentPerNotch => settings.mouse.zoom_percent_per_notch,
+        }
+    }
+
+    fn store(self, value: f32, user: &mut UserSettings) {
+        match self {
+            Self::UiFontSize => user.typography.ui_font_size = value,
+            Self::TerminalFontSize => user.typography.terminal_font_size = value,
+            Self::LineHeight => user.typography.terminal_line_height = value,
+            Self::LetterSpacing => user.typography.terminal_letter_spacing = value,
+            Self::ZoomMinPx => user.mouse.zoom_min_px = value,
+            Self::ZoomMaxPx => user.mouse.zoom_max_px = value,
+            Self::ZoomPercentPerNotch => user.mouse.zoom_percent_per_notch = value,
+        }
+    }
+
+    fn invalid_note(self) -> &'static str {
+        match self {
+            Self::UiFontSize | Self::TerminalFontSize => strings::NOTE_FONT_SIZE_INVALID,
+            Self::LineHeight => strings::NOTE_LINE_HEIGHT_INVALID,
+            Self::LetterSpacing => strings::NOTE_LETTER_SPACING_INVALID,
+            Self::ZoomMinPx | Self::ZoomMaxPx => strings::NOTE_ZOOM_SIZE_INVALID,
+            Self::ZoomPercentPerNotch => strings::NOTE_ZOOM_PERCENT_INVALID,
+        }
+    }
+
+    fn placeholder(self) -> &'static str {
+        match self {
+            Self::UiFontSize | Self::TerminalFontSize | Self::ZoomMinPx | Self::ZoomMaxPx => {
+                strings::FONT_SIZE_PLACEHOLDER
+            }
+            Self::LineHeight => strings::LINE_HEIGHT_PLACEHOLDER,
+            Self::LetterSpacing => strings::LETTER_SPACING_PLACEHOLDER,
+            Self::ZoomPercentPerNotch => strings::ZOOM_PERCENT_PLACEHOLDER,
+        }
+    }
+
+    /// The unit shown after the field; none for the line height, a multiple.
+    fn unit(self) -> Option<&'static str> {
+        match self {
+            Self::LineHeight => None,
+            Self::ZoomPercentPerNotch => Some(strings::ZOOM_PERCENT_UNIT),
+            _ => Some(strings::UNIT_PX),
+        }
+    }
+
+    /// What the field shows for `value`.
+    fn text(value: f32) -> String {
+        value.to_string()
+    }
+}
+
+/// The numbers being typed into the number rows, and which last submitted one was refused.
+#[derive(Clone, Debug, Default)]
+struct NumberDrafts {
+    texts: [String; NumberField::ALL.len()],
+    refused: [bool; NumberField::ALL.len()],
+}
+
+impl NumberDrafts {
+    fn of(settings: &EffectiveSettings) -> Self {
+        Self {
+            texts: NumberField::ALL.map(|field| NumberField::text(field.value(settings))),
+            refused: [false; NumberField::ALL.len()],
+        }
+    }
+
+    fn text(&self, field: NumberField) -> &str {
+        &self.texts[field as usize]
+    }
+
+    fn is_refused(&self, field: NumberField) -> bool {
+        self.refused[field as usize]
+    }
+
+    fn edit(&mut self, field: NumberField, text: String) {
+        self.texts[field as usize] = text;
+        self.refused[field as usize] = false;
+    }
+
+    fn refuse(&mut self, field: NumberField) {
+        self.refused[field as usize] = true;
+    }
+}
+
+/// The font families the family rows offer, filled by the app from the font database.
+#[derive(Clone, Debug, Default)]
+struct FontFamilies {
+    interface: Vec<String>,
+    terminal: Vec<String>,
+}
+
+impl FontFamilies {
+    /// The choices of a family row: the default first, then `installed`, then `current` when it
+    /// is not installed any more so a family saved earlier stays visible and selectable.
+    fn choices(installed: &[String], current: &str) -> Vec<PickerChoice<String>> {
+        let choice = |family: &str| PickerChoice {
+            value: family.to_owned(),
+            label: strings::font_family_label(family),
+        };
+        let mut choices = vec![choice("")];
+        choices.extend(installed.iter().map(|family| choice(family)));
+        if !current.is_empty() && !installed.iter().any(|family| family == current) {
+            choices.push(choice(current));
+        }
+        choices
+    }
+}
+
 /// A script library folder typed into the settings: empty or the word "Default" restores
 /// `<data dir>/scripts`, anything else is saved as typed (a relative one is reported by the
 /// settings issues line and not used).
@@ -762,6 +988,8 @@ pub enum SettingsRequest {
     OpenLogFormatHelp,
     /// The application log level now in effect (a policy lock can differ from the choice).
     LogLevel(LogLevel),
+    /// The typography values changed; open terminals follow the effective ones.
+    Typography,
 }
 
 /// What the screen shows for one setting.
@@ -798,7 +1026,7 @@ impl Row {
 }
 
 /// A user change to one setting.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Edit {
     /// A built-in choice; it also clears the custom theme.
     Theme(ThemeChoice),
@@ -842,6 +1070,13 @@ enum Edit {
     GraphicsBackend(GraphicsBackend),
     LogLevel(LogLevel),
     PauseScriptTriggers(bool),
+    UiFontFamily(String),
+    TerminalFontFamily(String),
+    BoldIsBright(bool),
+    BoldWeight(bool),
+    ZoomResetShortcut(bool),
+    /// A number row that was already checked to be in range.
+    Number(NumberField, f32),
 }
 
 impl Edit {
@@ -880,6 +1115,12 @@ impl Edit {
             Edit::GraphicsBackend(_) => RowId::GraphicsBackend,
             Edit::LogLevel(_) => RowId::LogLevel,
             Edit::PauseScriptTriggers(_) => RowId::PauseScriptTriggers,
+            Edit::UiFontFamily(_) => RowId::UiFontFamily,
+            Edit::TerminalFontFamily(_) => RowId::TerminalFontFamily,
+            Edit::BoldIsBright(_) => RowId::BoldIsBright,
+            Edit::BoldWeight(_) => RowId::BoldWeight,
+            Edit::ZoomResetShortcut(_) => RowId::ZoomResetShortcut,
+            Edit::Number(field, _) => field.row(),
         }
     }
 
@@ -934,6 +1175,14 @@ impl Edit {
             Edit::GraphicsBackend(backend) => user.graphics_backend = *backend,
             Edit::LogLevel(level) => user.log_level = *level,
             Edit::PauseScriptTriggers(paused) => user.pause_script_triggers = *paused,
+            Edit::UiFontFamily(family) => user.typography.ui_font_family.clone_from(family),
+            Edit::TerminalFontFamily(family) => {
+                user.typography.terminal_font_family.clone_from(family);
+            }
+            Edit::BoldIsBright(on) => user.typography.bold_is_bright = *on,
+            Edit::BoldWeight(on) => user.typography.bold_uses_bold_weight = *on,
+            Edit::ZoomResetShortcut(on) => user.mouse.zoom_reset_shortcut = *on,
+            Edit::Number(field, value) => field.store(*value, user),
         }
     }
 }
@@ -1013,6 +1262,10 @@ impl SettingsSection {
                     rows: &[RowId::WindowMemory],
                     keywords: strings::KEYWORDS_WINDOWS,
                 },
+                CardScope {
+                    rows: &RowId::TYPOGRAPHY,
+                    keywords: strings::KEYWORDS_TYPOGRAPHY,
+                },
             ],
             Self::Security => &[CardScope {
                 rows: &[
@@ -1077,6 +1330,10 @@ impl SettingsSection {
                 CardScope {
                     rows: &RowId::DOWNLOADS,
                     keywords: "",
+                },
+                CardScope {
+                    rows: &RowId::MOUSE,
+                    keywords: strings::KEYWORDS_MOUSE_AND_SCROLLING,
                 },
             ],
             Self::SshHostKeys => &[CardScope {
@@ -1233,6 +1490,15 @@ pub enum Message {
     VaultIdleLockSelected(IdleLockChoice),
     VaultScreenLockToggled(bool),
     CloseTabOnDisconnectToggled(bool),
+    /// A family row was picked; the empty family is the default.
+    UiFontFamilySelected(String),
+    TerminalFontFamilySelected(String),
+    BoldIsBrightToggled(bool),
+    BoldWeightToggled(bool),
+    ZoomResetShortcutToggled(bool),
+    NumberEdited(NumberField, String),
+    /// Saved when the draft is a number in the field's range.
+    NumberSubmitted(NumberField),
     SessionLogRetentionEdited(String),
     SessionLogRetentionSubmitted,
     SessionListOpenOnSelected(OpenOn),
@@ -1442,6 +1708,10 @@ pub struct SettingsModel {
     /// The session history size being typed, and whether the last submitted one was refused.
     history_max_draft: String,
     history_max_invalid: bool,
+    /// The numbers being typed into the typography and mouse rows.
+    number_drafts: NumberDrafts,
+    /// The font families the family rows offer.
+    font_families: FontFamilies,
     /// The proxy rows' draft, and the vault credentials its picker offers.
     proxy: ProxyForm,
     credentials: Vec<CredentialName>,
@@ -1503,6 +1773,7 @@ impl SettingsModel {
         let connect_confirm_draft = effective.connect_confirm_above.to_string();
         let keepalive_draft = effective.keepalive_miss_limit.to_string();
         let history_max_draft = effective.history_max.to_string();
+        let number_drafts = NumberDrafts::of(&effective);
         let selected = SettingsSection::first(
             policy_issues.iter().any(|issue| !issue.is_user_setting()),
             policy_issues.iter().any(PolicyIssue::is_user_setting),
@@ -1543,6 +1814,8 @@ impl SettingsModel {
             keepalive_invalid: false,
             history_max_draft,
             history_max_invalid: false,
+            number_drafts,
+            font_families: FontFamilies::default(),
             proxy,
             credentials: Vec::new(),
             requests: Vec::new(),
@@ -1566,6 +1839,15 @@ impl SettingsModel {
     /// the vault's entries or lock state change.
     pub fn set_credentials(&mut self, credentials: Vec<CredentialName>) {
         self.credentials = credentials;
+    }
+
+    /// Sets the font families the family rows offer, from the installed fonts; the app calls it
+    /// when the window opens.
+    pub fn set_font_families(&mut self, interface: Vec<String>, terminal: Vec<String>) {
+        self.font_families = FontFamilies {
+            interface,
+            terminal,
+        };
     }
 
     /// Replaces what the Open buttons open folders with.
@@ -1864,6 +2146,18 @@ impl SettingsModel {
             | RowId::ConnectBarChord
             | RowId::WindowMemory
             | RowId::SessionLogRetention
+            | RowId::UiFontFamily
+            | RowId::UiFontSize
+            | RowId::TerminalFontFamily
+            | RowId::TerminalFontSize
+            | RowId::LineHeight
+            | RowId::LetterSpacing
+            | RowId::BoldIsBright
+            | RowId::BoldWeight
+            | RowId::ZoomResetShortcut
+            | RowId::ZoomMinPx
+            | RowId::ZoomMaxPx
+            | RowId::ZoomPercentPerNotch
             | RowId::SessionLogNameFormat => false,
             RowId::Osc52Read | RowId::TitleReport | RowId::TerminalReplies | RowId::Hyperlinks => {
                 return RowState::Fixed;
@@ -2153,6 +2447,8 @@ impl SettingsModel {
         .chain(self.tab_rows())
         .chain(self.history_rows())
         .chain(self.download_rows())
+        .chain(self.mouse_rows())
+        .chain(self.typography_rows())
         .chain(self.host_key_rows())
         .chain(std::iter::once(Row::new(
             RowId::SessionLogRetention,
@@ -2367,6 +2663,135 @@ impl SettingsModel {
             self.row_state(RowId::MarkDownloads),
             None,
         )]
+    }
+
+    /// The Mouse & Scrolling card of the Panels section.
+    fn mouse_rows(&self) -> Vec<Row> {
+        let mouse = &self.effective.mouse;
+        let number = |field: NumberField, label, value: String| {
+            Row::new(
+                field.row(),
+                label,
+                value,
+                self.row_state(field.row()),
+                self.number_drafts
+                    .is_refused(field)
+                    .then_some(field.invalid_note()),
+            )
+        };
+        vec![
+            Row::new(
+                RowId::ZoomResetShortcut,
+                strings::LABEL_ZOOM_RESET_SHORTCUT,
+                strings::on_off_label(mouse.zoom_reset_shortcut).to_owned(),
+                self.row_state(RowId::ZoomResetShortcut),
+                None,
+            ),
+            number(
+                NumberField::ZoomMinPx,
+                strings::LABEL_ZOOM_MIN,
+                strings::px_label(mouse.zoom_min_px),
+            ),
+            number(
+                NumberField::ZoomMaxPx,
+                strings::LABEL_ZOOM_MAX,
+                strings::px_label(mouse.zoom_max_px),
+            ),
+            number(
+                NumberField::ZoomPercentPerNotch,
+                strings::LABEL_ZOOM_PERCENT,
+                format!(
+                    "{}{}",
+                    mouse.zoom_percent_per_notch,
+                    strings::ZOOM_PERCENT_UNIT
+                ),
+            ),
+        ]
+    }
+
+    /// The Typography card of the Appearance section. The interface rows carry the restart note
+    /// until a refused input needs the line.
+    fn typography_rows(&self) -> Vec<Row> {
+        let typography = &self.effective.typography;
+        let number = |field: NumberField, label, value: String, note: Option<&'static str>| {
+            Row::new(
+                field.row(),
+                label,
+                value,
+                self.row_state(field.row()),
+                if self.number_drafts.is_refused(field) {
+                    Some(field.invalid_note())
+                } else {
+                    note
+                },
+            )
+        };
+        let family = |id, label, family: &str, note| {
+            Row::new(
+                id,
+                label,
+                strings::font_family_label(family),
+                self.row_state(id),
+                note,
+            )
+        };
+        let flag = |id, label, on: bool| {
+            Row::new(
+                id,
+                label,
+                strings::on_off_label(on).to_owned(),
+                self.row_state(id),
+                None,
+            )
+        };
+        vec![
+            family(
+                RowId::UiFontFamily,
+                strings::LABEL_UI_FONT_FAMILY,
+                &typography.ui_font_family,
+                Some(strings::NOTE_FONT_RESTART),
+            ),
+            number(
+                NumberField::UiFontSize,
+                strings::LABEL_UI_FONT_SIZE,
+                strings::px_label(typography.ui_font_size),
+                Some(strings::NOTE_FONT_RESTART),
+            ),
+            family(
+                RowId::TerminalFontFamily,
+                strings::LABEL_TERMINAL_FONT_FAMILY,
+                &typography.terminal_font_family,
+                None,
+            ),
+            number(
+                NumberField::TerminalFontSize,
+                strings::LABEL_TERMINAL_FONT_SIZE,
+                strings::px_label(typography.terminal_font_size),
+                None,
+            ),
+            number(
+                NumberField::LineHeight,
+                strings::LABEL_LINE_HEIGHT,
+                strings::line_height_label(typography.terminal_line_height),
+                None,
+            ),
+            number(
+                NumberField::LetterSpacing,
+                strings::LABEL_LETTER_SPACING,
+                strings::px_label(typography.terminal_letter_spacing),
+                None,
+            ),
+            flag(
+                RowId::BoldIsBright,
+                strings::LABEL_BOLD_IS_BRIGHT,
+                typography.bold_is_bright,
+            ),
+            flag(
+                RowId::BoldWeight,
+                strings::LABEL_BOLD_WEIGHT,
+                typography.bold_uses_bold_weight,
+            ),
+        ]
     }
 
     /// The SSH host keys section: the policy's value while the administrator sets one, else the
@@ -2809,6 +3234,24 @@ impl SettingsModel {
             Message::VaultIdleLockSelected(IdleLockChoice(minutes)) => Edit::VaultIdleLock(minutes),
             Message::VaultScreenLockToggled(on) => Edit::VaultScreenLock(on),
             Message::CloseTabOnDisconnectToggled(on) => Edit::CloseTabOnDisconnect(on),
+            Message::UiFontFamilySelected(family) => Edit::UiFontFamily(family),
+            Message::TerminalFontFamilySelected(family) => Edit::TerminalFontFamily(family),
+            Message::BoldIsBrightToggled(on) => Edit::BoldIsBright(on),
+            Message::BoldWeightToggled(on) => Edit::BoldWeight(on),
+            Message::ZoomResetShortcutToggled(on) => Edit::ZoomResetShortcut(on),
+            Message::NumberEdited(field, draft) => {
+                if self.is_editable(field.row()) {
+                    self.number_drafts.edit(field, draft);
+                }
+                return;
+            }
+            Message::NumberSubmitted(field) => match field.parse(self.number_drafts.text(field)) {
+                Some(value) => Edit::Number(field, value),
+                None => {
+                    self.number_drafts.refuse(field);
+                    return;
+                }
+            },
             Message::SessionLogRetentionEdited(draft) => {
                 if self.is_editable(RowId::SessionLogRetention) {
                     self.retention_draft = draft;
@@ -2982,6 +3425,7 @@ impl SettingsModel {
             return;
         }
         let log_level = self.effective.log_level;
+        let typography = self.effective.typography.clone();
         match self.persist(&edit) {
             Ok(()) => {
                 self.save_error = None;
@@ -2989,6 +3433,9 @@ impl SettingsModel {
                 if self.effective.log_level != log_level {
                     self.requests
                         .push(SettingsRequest::LogLevel(self.effective.log_level));
+                }
+                if self.effective.typography != typography {
+                    self.requests.push(SettingsRequest::Typography);
                 }
             }
             Err(err) => {
@@ -3037,6 +3484,7 @@ impl SettingsModel {
         self.keepalive_invalid = false;
         self.history_max_draft = effective.history_max.to_string();
         self.history_max_invalid = false;
+        self.number_drafts = NumberDrafts::of(&effective);
         // A proxy being typed stays as typed unless the saved proxy changed.
         if effective.proxy != self.effective.proxy {
             self.proxy.follow(&effective.proxy);
@@ -3427,10 +3875,15 @@ impl SettingsModel {
                     later(3).map(|scope| self.rows_card(strings::SECTION_SESSION_HISTORY, scope)),
                 )
                 .chain(later(4).map(|scope| self.rows_card(strings::SECTION_DOWNLOADS, scope)))
+                .chain(
+                    later(5)
+                        .map(|scope| self.rows_card(strings::SECTION_MOUSE_AND_SCROLLING, scope)),
+                )
                 .collect(),
             SettingsSection::Appearance => later(1)
                 .map(|scope| self.windows_card(scope))
                 .into_iter()
+                .chain(later(2).map(|scope| self.rows_card(strings::SECTION_TYPOGRAPHY, scope)))
                 .collect(),
             _ => Vec::new(),
         }
@@ -3543,6 +3996,27 @@ impl SettingsModel {
             );
         }
         card
+    }
+
+    /// The control of a number row: the field, its unit and Apply.
+    fn number_view<'a>(&'a self, field: NumberField) -> Element<'a, Message> {
+        let mut line = row![
+            style::text_field(field.placeholder(), self.number_drafts.text(field))
+                .on_input(move |draft| Message::NumberEdited(field, draft))
+                .on_submit(Message::NumberSubmitted(field))
+                .width(Length::Fixed(100.0)),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
+        if let Some(unit) = field.unit() {
+            line = line.push(text(unit));
+        }
+        line.push(
+            ButtonKind::Secondary
+                .button(strings::BUTTON_APPLY)
+                .on_press(Message::NumberSubmitted(field)),
+        )
+        .into()
     }
 
     fn row_view<'a>(&'a self, row: &Row) -> Element<'a, Message> {
@@ -3851,6 +4325,53 @@ impl SettingsModel {
             (RowId::MarkDownloads, true) => key_check(self.effective.mark_downloads)
                 .label(strings::MARK_DOWNLOADS_ENABLE)
                 .on_toggle(Message::MarkDownloadsToggled)
+                .into(),
+            (RowId::UiFontFamily, true) => key_select(
+                FontFamilies::choices(
+                    &self.font_families.interface,
+                    &self.effective.typography.ui_font_family,
+                ),
+                Some(PickerChoice {
+                    value: self.effective.typography.ui_font_family.clone(),
+                    label: strings::font_family_label(&self.effective.typography.ui_font_family),
+                }),
+                |choice| Message::UiFontFamilySelected(choice.value),
+            )
+            .into(),
+            (RowId::TerminalFontFamily, true) => key_select(
+                FontFamilies::choices(
+                    &self.font_families.terminal,
+                    &self.effective.typography.terminal_font_family,
+                ),
+                Some(PickerChoice {
+                    value: self.effective.typography.terminal_font_family.clone(),
+                    label: strings::font_family_label(
+                        &self.effective.typography.terminal_font_family,
+                    ),
+                }),
+                |choice| Message::TerminalFontFamilySelected(choice.value),
+            )
+            .into(),
+            (RowId::UiFontSize, true) => self.number_view(NumberField::UiFontSize),
+            (RowId::TerminalFontSize, true) => self.number_view(NumberField::TerminalFontSize),
+            (RowId::LineHeight, true) => self.number_view(NumberField::LineHeight),
+            (RowId::LetterSpacing, true) => self.number_view(NumberField::LetterSpacing),
+            (RowId::ZoomMinPx, true) => self.number_view(NumberField::ZoomMinPx),
+            (RowId::ZoomMaxPx, true) => self.number_view(NumberField::ZoomMaxPx),
+            (RowId::ZoomPercentPerNotch, true) => {
+                self.number_view(NumberField::ZoomPercentPerNotch)
+            }
+            (RowId::BoldIsBright, true) => key_check(self.effective.typography.bold_is_bright)
+                .label(strings::BOLD_IS_BRIGHT_ENABLE)
+                .on_toggle(Message::BoldIsBrightToggled)
+                .into(),
+            (RowId::BoldWeight, true) => key_check(self.effective.typography.bold_uses_bold_weight)
+                .label(strings::BOLD_WEIGHT_ENABLE)
+                .on_toggle(Message::BoldWeightToggled)
+                .into(),
+            (RowId::ZoomResetShortcut, true) => key_check(self.effective.mouse.zoom_reset_shortcut)
+                .label(strings::ZOOM_RESET_SHORTCUT_ENABLE)
+                .on_toggle(Message::ZoomResetShortcutToggled)
                 .into(),
             (RowId::SessionListOpenOn, true) => open_on_select(
                 self.session_list_open_on,
@@ -6339,6 +6860,14 @@ mod tests {
                 strings::DESC_CONNECT_BAR_CHORD,
                 strings::DESC_GRAPHICS_BACKEND,
                 strings::DESC_WINDOW_MEMORY,
+                strings::DESC_UI_FONT_FAMILY,
+                strings::DESC_UI_FONT_SIZE,
+                strings::DESC_TERMINAL_FONT_FAMILY,
+                strings::DESC_TERMINAL_FONT_SIZE,
+                strings::DESC_LINE_HEIGHT,
+                strings::DESC_LETTER_SPACING,
+                strings::DESC_BOLD_IS_BRIGHT,
+                strings::DESC_BOLD_WEIGHT,
             ]
         );
     }
@@ -6645,7 +7174,8 @@ mod tests {
                 strings::SECTION_SEND_TO_SESSIONS,
                 strings::SECTION_TABS,
                 strings::SECTION_SESSION_HISTORY,
-                strings::SECTION_DOWNLOADS
+                strings::SECTION_DOWNLOADS,
+                strings::SECTION_MOUSE_AND_SCROLLING
             ]
         );
         assert_eq!(strings::SECTION_SEND_TO_SESSIONS, "Send to sessions");
@@ -6800,7 +7330,7 @@ mod tests {
         let more = model.more_cards(SettingsSection::Appearance);
         assert_eq!(
             more.iter().map(SectionCard::title).collect::<Vec<_>>(),
-            [strings::SECTION_WINDOWS]
+            [strings::SECTION_WINDOWS, strings::SECTION_TYPOGRAPHY]
         );
         assert_eq!(strings::SECTION_WINDOWS, "Windows");
 
@@ -8777,8 +9307,9 @@ mod tests {
         const CONTROLS: [(SettingsSection, usize); 15] = [
             // Theme, window mode and title bar lists, the tooltip delay field with its Apply button,
             // the connect bar shortcut list, the graphics backend list and the switch of every kind
-            // of dialog window.
-            (SettingsSection::Appearance, 7 + ChildKind::ALL.len()),
+            // of dialog window, then the interface and terminal font lists, the four size, line
+            // height and spacing fields with their Apply buttons and the two bold switches.
+            (SettingsSection::Appearance, 19 + ChildKind::ALL.len()),
             // The local API and forwarded script secrets switches, the script folder field with its
             // Browse and Apply buttons, the result window list and the built-in scripts, built-in
             // script runs and pause switches.
@@ -8801,8 +9332,9 @@ mod tests {
             // line ending list and the send and connect confirmation threshold fields, each with
             // its Apply button, then the close tab on disconnect switch, then the session history
             // size field with its Apply button and the clear on exit switch, then the mark
-            // downloads switch.
-            (SettingsSection::Panels, 13),
+            // downloads switch, then the zoom reset switch and the minimum, maximum and percent
+            // fields with their Apply buttons.
+            (SettingsSection::Panels, 20),
             // The Open protocol profiles button.
             (SettingsSection::ProtocolDefaults, 1),
             // The PKCS#11 field and its Apply button.

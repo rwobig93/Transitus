@@ -6871,6 +6871,56 @@ pub fn result_window_label(setting: transitus_core::settings::ResultWindowSettin
 pub const LABEL_GRAPHICS_BACKEND: &str = "Graphics Backend";
 pub const DESC_GRAPHICS_BACKEND: &str = "The graphics backend Transitus draws with. Automatic tries Direct3D 12, Vulkan and OpenGL in turn on Windows (Vulkan and OpenGL on Linux) and then a software renderer. Pick one backend or Software to work around a graphics driver problem. The WGPU_BACKEND environment variable overrides this setting";
 pub const NOTE_GRAPHICS_RESTART: &str = "Takes effect after a restart";
+pub const NOTE_FONT_RESTART: &str = NOTE_GRAPHICS_RESTART;
+pub const SECTION_TYPOGRAPHY: &str = "Typography";
+pub const KEYWORDS_TYPOGRAPHY: &str = "typography font family size line height letter spacing bold bright weight text terminal interface monospace";
+pub const LABEL_UI_FONT_FAMILY: &str = "Interface font";
+pub const DESC_UI_FONT_FAMILY: &str = "The font the interface text is drawn with. Default is the bundled JetBrains Mono. A font that is not installed any more falls back to the default. Applies after a restart";
+pub const LABEL_UI_FONT_SIZE: &str = "Interface font size";
+pub const DESC_UI_FONT_SIZE: &str = "The size of the interface text in pixels, from 6 to 72. The default is 13. The whole interface scales with it. Applies after a restart";
+pub const LABEL_TERMINAL_FONT_FAMILY: &str = "Terminal font";
+pub const DESC_TERMINAL_FONT_FAMILY: &str = "The monospace font the terminals draw with. Default is the bundled JetBrains Mono. Open terminals follow at once";
+pub const LABEL_TERMINAL_FONT_SIZE: &str = "Terminal font size";
+pub const DESC_TERMINAL_FONT_SIZE: &str = "The size of the terminal text in pixels, from 6 to 72. The default is 14. Open terminals follow at once";
+pub const LABEL_LINE_HEIGHT: &str = "Line height";
+pub const DESC_LINE_HEIGHT: &str = "The height of a terminal line as a multiple of the font's natural line height, from 0.8 to 2. The default is 1";
+pub const LABEL_LETTER_SPACING: &str = "Letter spacing";
+pub const DESC_LETTER_SPACING: &str =
+    "Extra space after each terminal character in pixels, from -2 to 8. The default is 0";
+pub const LABEL_BOLD_IS_BRIGHT: &str = "Bold uses bright colors";
+pub const BOLD_IS_BRIGHT_ENABLE: &str = "Draw bold text in the bright variant of its color";
+pub const DESC_BOLD_IS_BRIGHT: &str = "Bold terminal text in one of the eight normal ANSI colors is drawn in the matching bright color";
+pub const LABEL_BOLD_WEIGHT: &str = "Bold weight";
+pub const BOLD_WEIGHT_ENABLE: &str = "Draw bold text with the font's bold weight";
+pub const DESC_BOLD_WEIGHT: &str =
+    "Bold terminal text uses the bold face of the font. Off draws it in the regular weight";
+pub const FONT_FAMILY_DEFAULT: &str = "Default (JetBrains Mono)";
+pub const FONT_SIZE_PLACEHOLDER: &str = "6-72";
+pub const NOTE_FONT_SIZE_INVALID: &str = "Enter a size in pixels from 6 to 72";
+pub const LINE_HEIGHT_PLACEHOLDER: &str = "0.8-2";
+pub const NOTE_LINE_HEIGHT_INVALID: &str = "Enter a number from 0.8 to 2";
+pub const LETTER_SPACING_PLACEHOLDER: &str = "-2 to 8";
+pub const NOTE_LETTER_SPACING_INVALID: &str = "Enter a number of pixels from -2 to 8";
+pub const UNIT_PX: &str = "px";
+
+/// The value of a font family row: the family, or the default's name.
+pub fn font_family_label(family: &str) -> String {
+    if family.is_empty() {
+        FONT_FAMILY_DEFAULT.to_owned()
+    } else {
+        family.to_owned()
+    }
+}
+
+/// A pixel measure without trailing zeros, such as "14 px" or "1.5 px".
+pub fn px_label(px: f32) -> String {
+    format!("{px} px")
+}
+
+/// The line height multiple, such as "1" or "1.25".
+pub fn line_height_label(multiple: f32) -> String {
+    format!("{multiple}")
+}
 pub fn graphics_backend_label(backend: transitus_core::settings::GraphicsBackend) -> &'static str {
     use transitus_core::settings::GraphicsBackend;
     match backend {
@@ -6944,6 +6994,23 @@ pub const LABEL_MARK_DOWNLOADS: &str = "Mark downloads";
 pub const MARK_DOWNLOADS_ENABLE: &str =
     "Mark files downloaded from servers as coming from the internet";
 pub const DESC_MARK_DOWNLOADS: &str = "Windows only. Gives a file you download from a server into a folder the Mark of the Web, so SmartScreen, Office Protected View and macro blocking treat it like a browser download. Files Transitus caches to open or view are always marked. A volume that is not NTFS cannot hold the mark and leaves the file unmarked";
+pub const SECTION_MOUSE_AND_SCROLLING: &str = "Mouse & Scrolling";
+pub const KEYWORDS_MOUSE_AND_SCROLLING: &str =
+    "mouse scroll scrolling wheel notch zoom font size reset ctrl";
+pub const LABEL_ZOOM_RESET_SHORTCUT: &str = "Reset zoom";
+pub const ZOOM_RESET_SHORTCUT_ENABLE: &str = "Ctrl+0 resets a terminal's zoom";
+pub const DESC_ZOOM_RESET_SHORTCUT: &str =
+    "Pressing Ctrl+0 in a terminal returns its zoom to the configured font size";
+pub const LABEL_ZOOM_MIN: &str = "Minimum zoom size";
+pub const DESC_ZOOM_MIN: &str = "The smallest font size a terminal can be zoomed to, in pixels, from 6 to 72. A minimum above the maximum swaps the two";
+pub const LABEL_ZOOM_MAX: &str = "Maximum zoom size";
+pub const DESC_ZOOM_MAX: &str = "The largest font size a terminal can be zoomed to, in pixels, from 6 to 72. A larger size does not fit the glyph cache";
+pub const NOTE_ZOOM_SIZE_INVALID: &str = "Enter a size in pixels from 6 to 72";
+pub const LABEL_ZOOM_PERCENT: &str = "Zoom per wheel notch";
+pub const DESC_ZOOM_PERCENT: &str = "How much one notch of Ctrl and the mouse wheel changes the terminal font size, as a percent of the size, from 1 to 50. A notch always changes it by at least 1 pixel";
+pub const ZOOM_PERCENT_PLACEHOLDER: &str = "1-50";
+pub const ZOOM_PERCENT_UNIT: &str = "%";
+pub const NOTE_ZOOM_PERCENT_INVALID: &str = "Enter a percent from 1 to 50";
 
 /// The value of the Keep last row of the Session History card.
 pub fn history_max_label(sessions: u16) -> String {

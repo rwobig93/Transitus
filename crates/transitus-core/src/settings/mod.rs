@@ -15,6 +15,7 @@
 
 mod locks;
 mod merge;
+mod mouse;
 mod pkcs11_module;
 mod policy;
 mod provided_profiles;
@@ -33,6 +34,10 @@ pub use merge::{
     DEFAULT_UPDATE_CHECK_INTERVAL_HOURS, EffectiveSettings, LockedFields,
     MAX_CONNECT_CONFIRM_ABOVE, MAX_HISTORY_MAX, MAX_KEEPALIVE_MISS_LIMIT,
     MAX_SESSION_LOG_RETENTION_DAYS, MAX_TOOLTIP_DELAY_MS, SshAlgorithmPolicy, resolve_settings,
+};
+pub use mouse::{
+    DEFAULT_ZOOM_PERCENT_PER_NOTCH, MAX_ZOOM_PERCENT_PER_NOTCH, MAX_ZOOM_PX,
+    MIN_ZOOM_PERCENT_PER_NOTCH, MIN_ZOOM_PX, MouseSettings,
 };
 pub use pkcs11_module::{Pkcs11ModuleSetting, Pkcs11PathProblem};
 pub use policy::{

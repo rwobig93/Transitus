@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::model::{RdpChannelGate, SshConfigProfileId, SshForwardingGate};
 use crate::paths::AppPaths;
 
+use super::mouse::MouseSettings;
 use super::pkcs11_module::Pkcs11ModuleSetting;
 use super::policy::AdminPolicy;
 use super::provided_profiles::ProvidedProfiles;
@@ -226,6 +227,8 @@ pub struct EffectiveSettings {
     pub graphics_backend: GraphicsBackend,
     /// The typography values, clamped to their ranges; only the user sets them.
     pub typography: TypographySettings,
+    /// The mouse and scrolling values, clamped to their ranges; only the user sets them.
+    pub mouse: MouseSettings,
 }
 
 impl EffectiveSettings {
@@ -576,6 +579,7 @@ pub fn resolve_settings(
             allow_builtin_script_runs: user.unwrap_or(default).allow_builtin_script_runs,
             graphics_backend,
             typography: user.unwrap_or(default).typography.clamped(),
+            mouse: user.unwrap_or(default).mouse.clamped(),
         },
         LockedFields {
             theme: theme_locked,
@@ -692,6 +696,7 @@ mod tests {
             allow_builtin_script_runs: false,
             graphics_backend: GraphicsBackend::Vulkan,
             typography: TypographySettings::default(),
+            mouse: MouseSettings::default(),
             schema_version: UserSettings::SCHEMA_VERSION,
         }
     }
@@ -1241,6 +1246,38 @@ mod tests {
         assert_eq!(
             resolve_settings(&policy, None, &default).0.typography,
             TypographySettings::default()
+        );
+    }
+
+    #[test]
+    fn the_mouse_settings_are_the_users_clamped_and_the_default_without_a_user_file() {
+        use super::super::mouse::{MAX_ZOOM_PX, MouseSettings};
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        let user = UserSettings {
+            mouse: MouseSettings {
+                zoom_min_px: 30.0,
+                zoom_max_px: 10.0,
+                zoom_percent_per_notch: f32::NAN,
+                zoom_reset_shortcut: false,
+            },
+            ..UserSettings::default()
+        };
+
+        let mouse = resolve_settings(&policy, Some(&user), &default).0.mouse;
+
+        assert_eq!((mouse.zoom_min_px, mouse.zoom_max_px), (10.0, 30.0));
+        assert_eq!(
+            mouse.zoom_percent_per_notch,
+            MouseSettings::default().zoom_percent_per_notch
+        );
+        assert!(!mouse.zoom_reset_shortcut);
+        assert_eq!(
+            resolve_settings(&policy, None, &default)
+                .0
+                .mouse
+                .zoom_max_px,
+            MAX_ZOOM_PX
         );
     }
 

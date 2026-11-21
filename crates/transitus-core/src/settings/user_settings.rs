@@ -7,6 +7,7 @@ use crate::model::{CredentialRef, ProxyRefError, SocksVersion};
 use crate::storage::Versioned;
 use crate::tab_title::TabTitle;
 
+use super::mouse::MouseSettings;
 use super::typography::TypographySettings;
 
 /// UI color theme. `System` follows the OS light/dark preference only; `SystemHighContrast` is the
@@ -637,6 +638,10 @@ pub struct UserSettings {
     /// it loads the values the app drew before; no admin policy governs it.
     #[serde(default)]
     pub typography: TypographySettings,
+    /// Terminal zoom limits and step. A file written without it loads the defaults; no admin
+    /// policy governs it, and an export never carries it.
+    #[serde(default)]
+    pub mouse: MouseSettings,
     pub schema_version: u32,
 }
 
@@ -782,6 +787,7 @@ impl Default for UserSettings {
             allow_builtin_script_runs: default_allow_builtin_script_runs(),
             graphics_backend: GraphicsBackend::default(),
             typography: TypographySettings::default(),
+            mouse: MouseSettings::default(),
             schema_version: Self::SCHEMA_VERSION,
         }
     }
@@ -1443,6 +1449,42 @@ mod tests {
                 terminal_font_family: "Fira Code".into(),
                 terminal_font_size: 18.0,
                 ..TypographySettings::default()
+            },
+            ..UserSettings::default()
+        };
+        store.save(&custom).expect("save");
+        assert_eq!(store.load().expect("load").into_value(), custom);
+    }
+
+    #[test]
+    fn a_file_without_mouse_settings_loads_the_defaults_and_a_stored_one_is_kept() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        store.save(&UserSettings::default()).expect("save");
+        let path = dir.path().join("settings.toml");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let without: String = text
+            .lines()
+            .take_while(|line| !line.starts_with("[mouse"))
+            .map(|line| {
+                format!(
+                    "{line}
+"
+                )
+            })
+            .collect();
+        std::fs::write(&path, without).expect("write");
+        assert_eq!(
+            store.load().expect("old file loads").into_value().mouse,
+            MouseSettings::default()
+        );
+
+        let custom = UserSettings {
+            mouse: MouseSettings {
+                zoom_max_px: 40.0,
+                zoom_percent_per_notch: 20.0,
+                ..MouseSettings::default()
             },
             ..UserSettings::default()
         };
@@ -2188,6 +2230,7 @@ mod tests {
             allow_builtin_script_runs: false,
             graphics_backend: GraphicsBackend::Vulkan,
             typography: TypographySettings::default(),
+            mouse: MouseSettings::default(),
             schema_version: UserSettings::SCHEMA_VERSION,
         };
 
@@ -2271,6 +2314,7 @@ mod tests {
             allow_builtin_script_runs: false,
             graphics_backend: GraphicsBackend::Software,
             typography: TypographySettings::default(),
+            mouse: MouseSettings::default(),
             schema_version: UserSettings::SCHEMA_VERSION,
         };
         store.save(&settings).expect("save");

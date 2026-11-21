@@ -2434,6 +2434,8 @@ impl App {
                     )));
                 }
                 SettingsRequest::OpenLogFormatHelp => tasks.push(self.open_log_format_help()),
+                // Terminals read the effective typography whenever their font is resolved.
+                SettingsRequest::Typography => {}
                 SettingsRequest::LogLevel(level) => {
                     if let Some(Err(err)) = self
                         .log
@@ -4825,6 +4827,12 @@ impl App {
         self.settings.sync_updates(&self.updates);
         self.settings
             .set_credentials(self.session_lock.credential_names());
+        if let (Some(interface), Some(terminal)) = (
+            Fonts::shared().installed_families(false),
+            Fonts::shared().installed_families(true),
+        ) {
+            self.settings.set_font_families(interface, terminal);
+        }
         self.sync_settings_panels();
         self.open_child(ChildKind::Settings).1
     }

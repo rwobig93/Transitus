@@ -281,6 +281,19 @@ impl FontContext {
         })
     }
 
+    /// The installed and bundled family names, sorted and without repeats; only the monospaced
+    /// families when `monospace_only`.
+    pub fn family_names(&self, monospace_only: bool) -> Vec<String> {
+        let names: std::collections::BTreeSet<String> = self
+            .system
+            .db()
+            .faces()
+            .filter(|face| face.monospaced || !monospace_only)
+            .filter_map(|face| face.families.first().map(|(family, _)| family.clone()))
+            .collect();
+        names.into_iter().collect()
+    }
+
     fn attrs(style: GlyphStyle) -> Attrs<'static> {
         let weight = if style.bold() {
             Weight::BOLD
@@ -567,6 +580,16 @@ impl Fonts {
             })
             .inspect_err(|err| tracing::warn!(error = %err, "font scan thread did not start"))
             .ok()
+    }
+
+    /// The family names of the context, or `None` while it is not built yet or another thread
+    /// holds it (the system font scan runs in the background): the caller shows what it has and
+    /// asks again later instead of waiting.
+    pub fn installed_families(&self, monospace_only: bool) -> Option<Vec<String>> {
+        let guard = self.inner.try_lock().ok()?;
+        guard
+            .as_ref()
+            .map(|context| context.family_names(monospace_only))
     }
 
     /// Runs `f` with the context, creating it on first use.
@@ -1108,6 +1131,25 @@ pub(crate) mod tests {
             assert!(context.has_family("jetbrains mono"));
             assert!(!context.has_family("No Such Family"));
         });
+    }
+
+    #[test]
+    fn family_names_list_the_bundled_monospace_family_once_and_only_once_built() {
+        let fonts = Fonts::embedded();
+        assert_eq!(
+            fonts.installed_families(false),
+            None,
+            "not asked for before it is built"
+        );
+        fonts.with(|_| ());
+        assert_eq!(
+            fonts.installed_families(true),
+            Some(vec!["JetBrains Mono".to_owned()])
+        );
+        assert_eq!(
+            fonts.installed_families(false),
+            Some(vec!["JetBrains Mono".to_owned()])
+        );
     }
 
     #[test]

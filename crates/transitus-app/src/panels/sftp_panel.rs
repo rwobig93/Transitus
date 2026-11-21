@@ -264,8 +264,6 @@ impl PanelHost<app::Message> for SftpPanel {
     }
 }
 
-// --- Host: the panels of all sessions ---
-
 /// The SFTP panels of the app: opens and closes one per connected session and routes their
 /// messages and shared subscriptions. `App` holds one.
 pub struct SftpHost {

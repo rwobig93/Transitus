@@ -160,8 +160,6 @@ impl Builder {
     }
 }
 
-// --- iTerm2 -----------------------------------------------------------------------------
-
 /// A piece of an XML document that matters to a property list.
 enum Piece<'a> {
     Start(&'a str),
@@ -315,8 +313,6 @@ fn parse_iterm2(text: &str) -> Result<Scheme, ImportError> {
     builder.finish()
 }
 
-// --- Windows Terminal -------------------------------------------------------------------
-
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct WindowsTerminalScheme {
@@ -395,8 +391,6 @@ fn parse_windows_terminal(text: &str) -> Result<Scheme, ImportError> {
     builder.cursor = color(&scheme.cursor_color, "cursor")?;
     builder.finish()
 }
-
-// --- base16 -----------------------------------------------------------------------------
 
 /// Which `base0X` each ANSI color takes (base16-shell's convention).
 const BASE16_ANSI: [usize; 16] = [

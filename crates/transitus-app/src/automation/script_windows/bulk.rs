@@ -883,8 +883,6 @@ impl BulkWindow {
         Update::none()
     }
 
-    // ---- View --------------------------------------------------------------------------------
-
     pub fn view(&self) -> Element<'_, Message> {
         let mut body = column![
             self.table(),

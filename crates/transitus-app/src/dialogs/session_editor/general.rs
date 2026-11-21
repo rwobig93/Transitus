@@ -718,8 +718,6 @@ pub(super) fn endpoint(config: &mut ProtocolConfig) -> Endpoint<'_> {
     }
 }
 
-// ---- pickers ----
-
 /// The credential choices: none, every vault credential, and the current one when the vault
 /// does not list it (the vault is not open, or the entry was removed), so saving does not drop
 /// the reference.
@@ -816,8 +814,6 @@ pub fn jump_options(
     }
     JumpChoices { options, hidden }
 }
-
-// ---- view ----
 
 /// The protocols the picker offers: all of them, except Local shell while the administrator
 /// turned local shells off (a session that already is one keeps showing it).

@@ -285,10 +285,6 @@ pub struct PreeditOverlay<'a> {
     pub bg: [u8; 4],
 }
 
-// ---------------------------------------------------------------------------------------------
-// IME trace
-// ---------------------------------------------------------------------------------------------
-
 /// Set to `1` to turn the IME trace on (any build); read once, at the first traced event.
 pub const TRACE_ENV_VAR: &str = "TRANSITUS_DEBUG_IME";
 /// The file a dump is appended to; [`ImeTrace::out_path`] has the default.

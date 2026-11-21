@@ -584,8 +584,6 @@ impl Workspace {
         self.persistence.offer.is_some()
     }
 
-    // ---- Host API ----
-
     /// Opens a tab holding `terminal` in the focused tile and makes it active. `title`
     /// defaults to the session name; `session` is an opaque key stored with the tab.
     pub fn open_terminal(
@@ -1037,8 +1035,6 @@ impl Workspace {
     pub fn notice(&self) -> Option<&str> {
         self.persistence.notice.as_deref()
     }
-
-    // ---- Update ----
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         if self.modal && Self::blocked_by_modal(&message) {
@@ -1732,8 +1728,6 @@ impl Workspace {
         }
     }
 
-    // ---- View ----
-
     /// The tiles, under an optional banner for a restore offer or a layout problem.
     pub fn view(&self, theme: TerminalTheme) -> Element<'_, Message> {
         let context = GridContext {
@@ -1803,8 +1797,6 @@ impl Workspace {
                 .into(),
         )
     }
-
-    // ---- Subscription ----
 
     /// Keyboard shortcuts unless a modal is open; pointer tracking while a tab is pressed;
     /// Escape while the connect prompt is open (not under a modal); the

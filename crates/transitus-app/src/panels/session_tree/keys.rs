@@ -565,8 +565,6 @@ mod tests {
         (messages, statuses)
     }
 
-    // ---- key mapping ----
-
     #[test]
     fn keys_map_to_tree_actions() {
         let none = Modifiers::empty();
@@ -727,8 +725,6 @@ mod tests {
         }
     }
 
-    // ---- focus and traversal ----
-
     #[test]
     fn the_list_is_one_tab_stop_between_the_controls_around_it() {
         let mut ui = build(view(None));
@@ -790,8 +786,6 @@ mod tests {
             "a press outside the list unfocuses it"
         );
     }
-
-    // ---- keys through the widget ----
 
     #[test]
     fn an_unfocused_list_ignores_every_key() {
@@ -958,8 +952,6 @@ mod tests {
             )]
         );
     }
-
-    // ---- the current-row frame ----
 
     #[test]
     fn the_current_row_frame_is_the_focus_ring_width_on_that_row_in_every_theme() {

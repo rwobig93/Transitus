@@ -1731,8 +1731,6 @@ async fn a_run_from_the_scripts_panel_reaches_only_its_tab() {
     assert!(!transport.written().ends_with(b"reboot\r"));
 }
 
-// ---- Built-in scripts ----
-
 /// An opened automation whose library is `<dir>/library` and whose built-in folder holds
 /// `hello.lua` (prints `built-in`) and a helper under `lib/`.
 fn with_builtin(
@@ -1930,8 +1928,6 @@ async fn a_failed_copy_names_the_script_and_leaves_the_library_alone() {
     );
     assert!(!library.root().join("sysadmin").exists());
 }
-
-// ---- Script dialogs ----
 
 /// Plays the UI thread while a script waits for dialogs: host events go to the automation, and
 /// each dialog that comes up is answered with the next list of messages once it has been on

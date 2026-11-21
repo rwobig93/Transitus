@@ -1052,8 +1052,6 @@ impl SessionTree {
         }
     }
 
-    // ---- loading and refresh ----
-
     fn loaded(&mut self, result: Arc<Result<Snapshot, String>>) -> Outcome {
         let result = Arc::try_unwrap(result).unwrap_or_else(|shared| (*shared).clone());
         match result {
@@ -1193,8 +1191,6 @@ impl SessionTree {
         Outcome::task(self.refresh_rows())
     }
 
-    // ---- selection, drag and drop ----
-
     fn press(&mut self, node: NodeId) -> Outcome {
         self.drag = Drag::press(node);
         self.menu = None;
@@ -1315,8 +1311,6 @@ impl SessionTree {
             Outcome::none()
         }
     }
-
-    // ---- keyboard ----
 
     /// The index of the row the keyboard acts on: the current row, else the first selected one.
     fn current_index(&self) -> Option<usize> {
@@ -1589,8 +1583,6 @@ impl SessionTree {
         }
     }
 
-    // ---- create, rename, duplicate, delete ----
-
     fn create_folder(&mut self, parent: Option<FolderId>) -> Outcome {
         // A new folder would not match the filter, and it has to be visible to be named.
         self.set_search(String::new());
@@ -1737,8 +1729,6 @@ impl SessionTree {
             }
         }
     }
-
-    // ---- menu, connect ----
 
     fn menu_command(&mut self, command: MenuCommand) -> Outcome {
         match self.menu.take() {
@@ -1934,8 +1924,6 @@ impl SessionTree {
         self.menu_at = at;
         self.rename = None;
     }
-
-    // ---- view ----
 
     fn content(&self) -> Element<'_, Message> {
         let mut tree = column![self.with_panel_menu(self.tree_view())]

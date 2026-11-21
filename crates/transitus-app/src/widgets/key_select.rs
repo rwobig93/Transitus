@@ -627,8 +627,6 @@ mod tests {
 
     const ITEMS: [&str; 4] = ["a", "b", "c", "d"];
 
-    // ---- the selection steps ----
-
     fn step(mv: SelectMove, selected: Option<&'static str>) -> Option<&'static str> {
         mv.target(&ITEMS, selected.as_ref()).copied()
     }
@@ -690,8 +688,6 @@ mod tests {
         assert_eq!(SelectMove::from_key(&N(Named::PageDown)), None);
         assert_eq!(SelectMove::from_key(&Character("j".into())), None);
     }
-
-    // ---- the key state machine ----
 
     fn named_key(key: Named) -> keyboard::Key {
         keyboard::Key::Named(key)
@@ -888,8 +884,6 @@ mod tests {
         );
     }
 
-    // ---- widget tree ----
-
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum Msg {
         Theme(&'static str),
@@ -991,8 +985,6 @@ mod tests {
         let chord = key_event_with(true, Named::ArrowDown, false, keyboard::Modifiers::CTRL);
         assert!(send(&mut ui, &[chord], None).is_empty());
     }
-
-    // ---- the drop-down ----
 
     fn rebuild(ui: Ui<Msg>) -> Ui<Msg> {
         let cache = ui.into_cache();
@@ -1146,8 +1138,6 @@ mod tests {
             Status::Captured
         );
     }
-
-    // ---- drawing ----
 
     fn draw_with(
         options: &'static [&'static str],

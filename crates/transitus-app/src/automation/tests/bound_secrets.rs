@@ -285,8 +285,6 @@ async fn the_admin_policy_keeps_a_bound_secret_unread() {
     assert!(asked.try_recv().is_err(), "nothing asked the vault");
 }
 
-// ---- widening the allowed list ------------------------------------------------------------
-
 fn allowed(slot: &VaultSlot) -> Vec<String> {
     let vault = slot.get().expect("vault");
     let vault = vault.lock().expect("vault");

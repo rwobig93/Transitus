@@ -599,8 +599,6 @@ mod tests {
         assert_eq!(snapshot(&mut ui).1, None);
     }
 
-    // ---- drawing ----
-
     fn draw(focus: bool, enabled: bool, theme: &Theme) -> (Vec<Quad>, usize) {
         draw_quads(checkbox(enabled), focus, theme)
     }

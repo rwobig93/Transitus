@@ -221,8 +221,6 @@ fn occurrences(haystack: &[u8], needle: &[u8]) -> usize {
         .count()
 }
 
-// ---- Exec mode ----
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_returns_both_streams_and_the_status_and_leaves_the_terminal_alone() {
     let server = SshServer::start().await;
@@ -316,8 +314,6 @@ async fn exec_writes_the_secret_to_stdin_and_hides_it_in_the_output() {
     );
     assert_eq!(output.exit_status, Some(0));
 }
-
-// ---- Shell mode ----
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shell_mode_on_ssh_returns_the_output_without_echo_or_prompt() {
@@ -505,8 +501,6 @@ async fn a_run_bound_to_one_tab_never_reaches_the_host_for_another() {
     assert_eq!(occurrences(&transport.written(), b"echo hi"), 0);
 }
 
-// ---- Secrets in shell mode ----
-
 /// The secret is typed once, after its question shows; it never appears in the output, and
 /// neither the secret nor a command or its output reaches the log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -661,8 +655,6 @@ async fn a_secret_the_remote_echoes_is_hidden_in_the_output() {
     assert!(!output.stdout.contains(SECRET));
     assert_eq!(output.completed_by, CompletedBy::Prompt);
 }
-
-// ---- Local shell tabs ----
 
 /// A UI with one connected local shell tab on `pty`, its prompt on screen.
 async fn local_tab(pty: &FakePty) -> (Ui, TabId) {

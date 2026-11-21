@@ -14,8 +14,6 @@ fn close(actual: f32, expected: f32) -> bool {
     (actual - expected).abs() < 1e-5
 }
 
-// --- SplitState ---
-
 #[test]
 fn the_fraction_is_kept_between_the_minimums() {
     let state = |fraction| SplitState::new(fraction, 0.5).with_minimums(100.0, 100.0);
@@ -96,8 +94,6 @@ fn a_default_out_of_range_becomes_a_half_and_bad_minimums_none() {
     let state = SplitState::new(0.0, 0.5).with_minimums(f32::NAN, -10.0);
     assert_eq!(state.clamp(100.0), 0.0);
 }
-
-// --- The widget ---
 
 #[derive(Clone, Debug, PartialEq)]
 enum Seen {

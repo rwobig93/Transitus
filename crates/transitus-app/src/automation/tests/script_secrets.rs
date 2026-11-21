@@ -251,8 +251,6 @@ async fn uses_and_refusals_are_logged_with_the_script_and_the_name_never_the_val
     );
 }
 
-// ---- runs from the scripts panel ---------------------------------------------------------
-
 const PANEL_TOKEN: &str = "nbt_panel-token";
 
 /// A library script `sync.lua` reading `netbox`, then `other`.

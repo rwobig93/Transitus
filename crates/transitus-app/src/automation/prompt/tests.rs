@@ -235,8 +235,6 @@ fn taken(pending: &mut Pending) -> UiAnswer {
     answer(pending).expect("answered").expect("an answer")
 }
 
-// ---- The queue ----
-
 #[test]
 fn dialogs_come_up_in_the_order_the_calls_arrived() {
     let mut fx = Fixture::new();
@@ -344,8 +342,6 @@ fn closing_the_queue_dismisses_what_waits() {
     assert_eq!(taken(&mut waiting), UiAnswer::Dismissed);
 }
 
-// ---- Arming ----
-
 #[test]
 fn choosing_is_ignored_for_the_first_400_ms_and_cancelling_never_is() {
     let mut fx = Fixture::new();
@@ -400,8 +396,6 @@ fn the_next_dialog_has_a_window_of_its_own() {
     fx.send(Message::Yes);
     assert_eq!(taken(&mut second), UiAnswer::Confirm(true));
 }
-
-// ---- The keyboard ----
 
 #[test]
 fn escape_cancels_every_kind_of_dialog() {
@@ -557,8 +551,6 @@ fn tab_reaches_every_control_of_every_dialog() {
         assert_eq!(ui.focusables().len(), stops, "{method}");
     }
 }
-
-// ---- Answers ----
 
 #[test]
 fn a_confirm_answers_yes_no_and_dismissed() {
@@ -805,8 +797,6 @@ fn defaults_are_what_the_dialog_starts_with() {
     );
 }
 
-// ---- What the user is told ----
-
 #[test]
 fn the_banner_names_the_script_from_the_origin_and_nothing_else() {
     assert_eq!(
@@ -844,8 +834,6 @@ fn a_title_that_imitates_a_system_dialog_does_not_change_the_banner() {
     // The dialog draws without the text it cannot show.
     drop(fx.ui());
 }
-
-// ---- Secrets ----
 
 const TYPED: &str = "hunter2";
 

@@ -1972,8 +1972,6 @@ mod tests {
         assert!(!has(&texts, strings::SCRIPT_PROPS_ASK_NOTHING));
     }
 
-    // ---- Behaviors and the draft ------------------------------------------------------------
-
     /// Records every entry saved, and fails each save while `fail` is set.
     #[derive(Default)]
     struct RecordingStore {
@@ -2389,8 +2387,6 @@ mod tests {
         ui.focus(CLOSE_ID);
         assert!(matches!(&ui.tap(Named::Enter)[..], [Message::Close]));
     }
-
-    // ---- Parameter defaults and vault secrets ----------------------------------------------
 
     use std::collections::BTreeMap;
     use std::sync::Mutex;
@@ -3056,8 +3052,6 @@ mod tests {
         );
         assert!(!reopened.can_save(), "nothing changed since the save");
     }
-
-    // ---- Schedule ----------------------------------------------------------------------------
 
     use crate::automation::script_windows::schedule::{
         FixedKind, LastRun, ScheduleContext, ScheduleEdit,

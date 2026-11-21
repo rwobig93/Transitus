@@ -119,10 +119,6 @@ impl InputSink for NullInput {
     fn send(&mut self, _bytes: &[u8]) {}
 }
 
-// ---------------------------------------------------------------------------------------------
-// Keyboard
-// ---------------------------------------------------------------------------------------------
-
 /// Modifier state of a key or pointer event.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Mods {
@@ -608,10 +604,6 @@ fn named_key(named: Named) -> Option<NamedKey> {
     })
 }
 
-// ---------------------------------------------------------------------------------------------
-// Mouse
-// ---------------------------------------------------------------------------------------------
-
 /// A mouse button as the reporting protocol knows it (wheel directions are buttons 4-7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MouseButton {
@@ -876,10 +868,6 @@ impl CellGeometry {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Selection
-// ---------------------------------------------------------------------------------------------
-
 /// How a drag selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SelectMode {
@@ -1092,10 +1080,6 @@ pub fn block_text(grid: &Grid, sb: &Scrollback, span: &Span) -> String {
     out
 }
 
-// ---------------------------------------------------------------------------------------------
-// Links
-// ---------------------------------------------------------------------------------------------
-
 /// Link schemes Transitus hands to the system; anything else (`file:`, custom protocol
 /// handlers) is refused even after the user confirms.
 pub const OPENABLE_SCHEMES: &[&str] = &["http", "https", "mailto"];
@@ -1239,10 +1223,6 @@ impl LinkOpener for SystemOpener {
         Ok(())
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// iced glue
-// ---------------------------------------------------------------------------------------------
 
 /// A pointer event at a visible cell, sent to the terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

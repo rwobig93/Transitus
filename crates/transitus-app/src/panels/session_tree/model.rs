@@ -546,8 +546,6 @@ impl TreeModel {
         }
     }
 
-    // ---- sibling order ----
-
     /// Whether `node` has a sibling of its own kind above (`Up`) or below (`Down`) it.
     pub fn can_move(&self, node: NodeId, direction: Direction) -> bool {
         let Some(children) = self.children.get(&self.parent_of(node)) else {
@@ -663,8 +661,6 @@ impl TreeModel {
             NodeId::Session(id) => self.sessions.get(&id).and_then(|e| e.session.order),
         }
     }
-
-    // ---- filter and collapse state ----
 
     /// Sets the search text. Matching is a case-insensitive substring test against a session's
     /// name, host (the device path for serial) and tags, and against a folder's name: a folder
@@ -818,8 +814,6 @@ impl TreeModel {
         sessions
     }
 
-    // ---- rows ----
-
     /// The visible lines in display order.
     ///
     /// Without a filter this is the whole tree minus the contents of collapsed folders. With a
@@ -935,8 +929,6 @@ impl TreeModel {
             sessions.chain(folders)
         })
     }
-
-    // ---- drag and drop ----
 
     /// Checks a drop and says what it would change.
     pub fn resolve_move(&self, source: NodeId, target: DropTarget) -> Result<MovePlan, MoveError> {
@@ -1121,8 +1113,6 @@ impl TreeModel {
         }
         false
     }
-
-    // ---- delete and duplicate ----
 
     /// Everything deleting `nodes` removes: the nodes, and the whole content of every folder
     /// among them. Nodes that no longer exist are skipped.
@@ -1348,8 +1338,6 @@ impl TreeModel {
         }
     }
 
-    // ---- indexing ----
-
     fn reindex(&mut self) {
         let parents: Vec<(FolderId, Option<FolderId>)> = self
             .folders
@@ -1506,8 +1494,6 @@ fn first_free(taken: &HashSet<&str>, make: impl Fn(u32) -> String) -> String {
         .unwrap_or_default()
 }
 
-// ---- selection ----
-
 /// The sessions a bulk edit covers and how many selected folders they came from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BulkTargets {
@@ -1612,8 +1598,6 @@ impl Selection {
     }
 }
 
-// ---- virtual list window ----
-
 /// The rows to build for a scrolled list of fixed-height rows: those in view plus `overscan`
 /// rows on each side. Building only these keeps a 10 000-row tree cheap to redraw.
 pub fn visible_window(
@@ -1637,8 +1621,6 @@ pub fn visible_window(
         .min(total);
     start..end
 }
-
-// ---- keyboard navigation ----
 
 /// How the current row moves for Up, Down, Home and End.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3458,8 +3440,6 @@ mod tests {
         }
         panic!("16x the sessions cost far more than 16x the time in {ATTEMPTS} attempts: {last}");
     }
-
-    // ---- keyboard navigation ----
 
     #[test]
     fn a_step_moves_one_row_and_stops_at_both_ends() {

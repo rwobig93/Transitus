@@ -483,8 +483,6 @@ mod tests {
         );
     }
 
-    // ---- inert ----
-
     #[derive(Debug, Clone)]
     enum Msg {
         Press,
@@ -634,8 +632,6 @@ mod tests {
         );
         assert_eq!(focused(&mut ui), None, "and no focus operation reaches it");
     }
-
-    // ---- covered ----
 
     fn base_field() -> Element<'static, Msg, Theme, Recorder> {
         text_input::<Msg, Theme, Recorder>("", "")

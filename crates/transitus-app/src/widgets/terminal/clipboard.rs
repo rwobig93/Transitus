@@ -532,10 +532,6 @@ impl PromptKeys {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// iced glue: the confirmation card and the paste progress bar, drawn over the terminal.
-// ---------------------------------------------------------------------------------------------
-
 /// Lines of an OSC 52 payload shown (in a scrollable box).
 const CLIPBOARD_PREVIEW_LINES: usize = 200;
 

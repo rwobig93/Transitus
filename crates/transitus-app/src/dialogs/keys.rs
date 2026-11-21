@@ -883,8 +883,6 @@ mod tests {
         event
     }
 
-    // ---- the gate ----
-
     #[test]
     fn escape_acts_on_a_fresh_press_and_swallows_repeats() {
         let mut gate = KeyGate::default();
@@ -996,8 +994,6 @@ mod tests {
             assert!(!gate.is_armed());
         }
     }
-
-    // ---- the widget ----
 
     #[test]
     fn escape_cancels_even_from_inside_a_focused_text_field() {

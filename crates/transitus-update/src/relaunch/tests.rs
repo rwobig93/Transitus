@@ -5,6 +5,7 @@ use super::fakes::{
     unelevated, v,
 };
 use super::*;
+use crate::health::ROLLBACK_FLAG;
 use crate::install::MsiInstallRecord;
 use crate::rollback_prompt::{Answer, ScriptedPrompt};
 
@@ -21,8 +22,6 @@ fn absolute(name: &str) -> PathBuf {
     };
     PathBuf::from(root).join(name)
 }
-
-// ---- arguments ---------------------------------------------------------------------------------
 
 #[test]
 fn relaunch_arguments_drop_the_program_name_and_the_internal_flags() {
@@ -99,8 +98,6 @@ fn windows_arguments_are_quoted_so_they_read_back_unchanged() {
     assert!(windows_arguments(&[vec![b'a' as u16, 0]]).is_err());
 }
 
-// ---- the elevation decision --------------------------------------------------------------------
-
 fn spec() -> LaunchSpec {
     LaunchSpec::new(absolute("transitus")).with_args(os(&["--a"]))
 }
@@ -172,8 +169,6 @@ fn the_platform_policy_is_the_shell_handoff_only_on_windows() {
     };
     assert_eq!(WhenElevated::for_this_platform(), expected);
 }
-
-// ---- supervised restart ------------------------------------------------------------------------
 
 fn crash() -> ChildScript {
     ChildScript::exits(ChildExit::Failure(Some(3)))
@@ -351,8 +346,6 @@ fn without_a_marker_of_this_version_the_restart_is_unsupervised() {
     assert_eq!(spawner.routes().len(), 1);
     assert_eq!(prompt.asked(), 0);
 }
-
-// ---- after an MSI install ----------------------------------------------------------------------
 
 struct MsiFixture {
     _temp: tempfile::TempDir,
@@ -660,8 +653,6 @@ fn after_installer_copies_the_program_out_of_the_install_folder_and_starts_the_h
         "a helper that did not start leaves nothing behind"
     );
 }
-
-// ---- the real platform -------------------------------------------------------------------------
 
 #[test]
 fn the_elevation_of_this_process_can_be_read() {

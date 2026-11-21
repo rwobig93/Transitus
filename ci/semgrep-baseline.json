@@ -29,7 +29,8 @@
         "crates/transitus-app/src/updates/headless.rs": 2,
         "crates/transitus-cli/src/lib.rs": 2,
         "crates/transitus-update/src/health.rs": 1,
-        "crates/transitus-update/src/relaunch.rs": 2
+        "crates/transitus-update/src/relaunch.rs": 1,
+        "crates/transitus-update/src/relaunch/command.rs": 1
       }
     },
     "current-exe": {
@@ -150,7 +151,8 @@
         "crates/transitus-term/benches/scrollback_memory.rs": 4,
         "crates/transitus-update/src/install/msi.rs": 12,
         "crates/transitus-update/src/install/preflight.rs": 1,
-        "crates/transitus-update/src/relaunch.rs": 21,
+        "crates/transitus-update/src/relaunch/unix.rs": 1,
+        "crates/transitus-update/src/relaunch/win.rs": 20,
         "crates/transitus-update/src/rollback_prompt.rs": 6
       }
     }

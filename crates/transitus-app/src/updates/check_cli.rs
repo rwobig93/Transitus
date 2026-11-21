@@ -402,9 +402,8 @@ mod tests {
 
     #[test]
     fn settings_are_read_without_creating_the_settings_directory() {
-        let exe_dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(exe_dir.path().join("portable"), b"").expect("marker");
-        let paths = AppPaths::resolve_from(exe_dir.path()).expect("paths");
+        let exe_dir = crate::test_support::PortableDir::new();
+        let paths = exe_dir.paths();
 
         let resolved = ResolvedSettings::load(&paths).expect("defaults");
 

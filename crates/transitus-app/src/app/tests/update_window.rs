@@ -28,8 +28,7 @@ pub(super) fn faked_offer(dir: &tempfile::TempDir) -> Updates {
     };
     let data = dir.path().join("update-data");
     std::fs::create_dir_all(&data).expect("data dir");
-    std::fs::write(data.join("portable"), b"").expect("marker");
-    let paths = AppPaths::resolve_from(&data).expect("portable paths");
+    let paths = crate::test_support::PortableDir::paths_in(&data);
     Updates::faked(offer, paths)
 }
 

@@ -1486,9 +1486,8 @@ fn log_settings_decide_by_choice_default_and_admin_lock() {
 
 #[test]
 fn the_session_log_folder_is_the_app_paths_session_log_folder() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    std::fs::write(dir.path().join("portable"), b"").expect("marker");
-    let paths = transitus_core::paths::AppPaths::resolve_from(dir.path()).expect("resolve");
+    let dir = crate::test_support::PortableDir::new();
+    let paths = dir.paths();
     assert_eq!(
         paths
             .data_dir()

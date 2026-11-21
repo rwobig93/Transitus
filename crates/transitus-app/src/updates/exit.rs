@@ -167,8 +167,7 @@ mod tests {
 
     /// Portable paths under `dir` (the `portable` marker next to the "executable").
     fn paths(dir: &tempfile::TempDir) -> AppPaths {
-        std::fs::write(dir.path().join("portable"), b"").expect("marker");
-        AppPaths::resolve_from(dir.path()).expect("portable paths")
+        crate::test_support::PortableDir::paths_in(dir.path())
     }
 
     #[test]

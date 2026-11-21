@@ -125,8 +125,7 @@ impl UpdateControl for FakeControl {
 
 /// Portable paths under `dir`, so nothing outside it is touched.
 fn paths(dir: &tempfile::TempDir) -> AppPaths {
-    std::fs::write(dir.path().join("portable"), b"").expect("marker");
-    AppPaths::resolve_from(dir.path()).expect("portable paths")
+    crate::test_support::PortableDir::paths_in(dir.path())
 }
 
 /// An `Updates` attached to a fake service and a private exit slot.

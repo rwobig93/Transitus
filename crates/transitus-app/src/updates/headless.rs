@@ -704,9 +704,8 @@ mod tests {
 
     #[test]
     fn the_report_is_one_json_line_with_the_marker() {
-        let exe_dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(exe_dir.path().join("portable"), b"").expect("marker");
-        let paths = AppPaths::resolve_from(exe_dir.path()).expect("paths");
+        let exe_dir = crate::test_support::PortableDir::new();
+        let paths = exe_dir.paths();
         let control = service(CommandOutcome::Accepted, CommandOutcome::Accepted);
         let mut driver = Driver::new(&control, queue([]), fast());
         let end = driver.run(Action::Status);

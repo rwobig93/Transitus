@@ -55,6 +55,8 @@ mod snap_layouts;
 mod strings;
 mod style;
 mod sync;
+#[cfg(test)]
+mod test_support;
 mod theme;
 mod theme_store;
 mod title_bar;

@@ -177,14 +177,13 @@ struct Rig {
     opened: OpenerLog,
     windows: WindowModes,
     paths: AppPaths,
-    _dir: tempfile::TempDir,
+    _dir: crate::test_support::PortableDir,
 }
 
 impl Rig {
     fn new(kind: InstallKind) -> Self {
-        let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(dir.path().join("portable"), b"").expect("marker");
-        let paths = AppPaths::resolve_from(dir.path()).expect("portable paths");
+        let dir = crate::test_support::PortableDir::new();
+        let paths = dir.paths();
         let service = Recorder::new(kind);
         let opened = OpenerLog::default();
         let mut updates = Updates {

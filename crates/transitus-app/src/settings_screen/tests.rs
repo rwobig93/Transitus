@@ -1079,9 +1079,7 @@ fn a_relative_script_folder_is_reported_in_the_issues_line_and_not_used() {
 }
 
 fn portable_library_paths() -> AppPaths {
-    let exe = tempfile::tempdir().expect("tempdir");
-    std::fs::write(exe.path().join("portable"), b"").expect("marker");
-    AppPaths::resolve_from(exe.path()).expect("paths")
+    crate::test_support::PortableDir::new().paths()
 }
 
 #[test]
@@ -5159,10 +5157,9 @@ mod file_system {
     }
 
     /// Portable paths below a temp dir.
-    fn portable_paths() -> (AppPaths, tempfile::TempDir) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(dir.path().join("portable"), b"").expect("marker");
-        (AppPaths::resolve_from(dir.path()).expect("paths"), dir)
+    fn portable_paths() -> (AppPaths, crate::test_support::PortableDir) {
+        let dir = crate::test_support::PortableDir::new();
+        (dir.paths(), dir)
     }
 
     fn create_all(paths: &AppPaths) {

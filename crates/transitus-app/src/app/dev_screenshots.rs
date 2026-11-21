@@ -501,8 +501,7 @@ mod tests {
 
         let data = dir.path().join("update-data");
         std::fs::create_dir_all(&data).expect("data dir");
-        std::fs::write(data.join("portable"), b"").expect("marker");
-        let paths = AppPaths::resolve_from(&data).expect("portable paths");
+        let paths = crate::test_support::PortableDir::paths_in(&data);
         app.updates.attach_fixture(update_fixture(), &paths);
 
         let (window, _) = app.screenshot_open(scenario).expect("opens");
@@ -613,8 +612,7 @@ mod tests {
         let mut app = app_in(dir, LockedFields::default());
         let data = dir.path().join("update-data");
         std::fs::create_dir_all(&data).expect("data dir");
-        std::fs::write(data.join("portable"), b"").expect("marker");
-        let paths = AppPaths::resolve_from(&data).expect("portable paths");
+        let paths = crate::test_support::PortableDir::paths_in(&data);
         app.updates.attach_fixture(update_fixture(), &paths);
         app
     }

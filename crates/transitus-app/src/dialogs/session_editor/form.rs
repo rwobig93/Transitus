@@ -573,6 +573,20 @@ impl SessionForm {
         )
     }
 
+    /// A form for a new session that starts as `session`: it keeps the id, is saved as a new
+    /// record and leaves the folder to be picked.
+    pub fn new_from(session: &Session, policy: FieldPolicy) -> Self {
+        Self::build(
+            session.id,
+            true,
+            EditorMode::Session,
+            GeneralForm::prefilled(session),
+            ProtocolForms::from_config(&session.protocol),
+            policy,
+            None,
+        )
+    }
+
     /// A form for editing `session`.
     pub fn from_session(session: &Session, policy: FieldPolicy) -> Self {
         Self::build(

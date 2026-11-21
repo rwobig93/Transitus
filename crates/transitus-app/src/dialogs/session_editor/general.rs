@@ -255,6 +255,14 @@ impl GeneralForm {
         }
     }
 
+    /// The draft of a new session that starts as `session`, which is not stored.
+    pub fn prefilled(session: &Session) -> Self {
+        Self {
+            stored: None,
+            ..Self::from_session(session)
+        }
+    }
+
     pub fn from_session(session: &Session) -> Self {
         let config = &session.protocol;
         Self {

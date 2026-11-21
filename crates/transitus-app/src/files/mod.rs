@@ -279,10 +279,6 @@ impl Origin {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the tab action that saves a quick tab calls this")
-    )]
     fn spec_mut(&mut self) -> &mut ConnectSpec {
         match self {
             Self::Ssh(spec) | Self::Ftp(spec) => spec,
@@ -628,6 +624,11 @@ impl FileSessions {
         }
     }
 
+    /// What file-manager tab `tab` connected with.
+    pub fn spec(&self, tab: TabId) -> Option<&ConnectSpec> {
+        self.tabs.get(&tab).map(|record| record.origin.spec())
+    }
+
     /// Whether `tab` is a file-manager tab of this registry.
     pub fn contains(&self, tab: TabId) -> bool {
         self.tabs.contains_key(&tab)
@@ -695,10 +696,6 @@ impl FileSessions {
 
     /// Makes file tab `tab` the tab of saved session `id` named `title` without reconnecting:
     /// its reconnects read the stored session. Returns whether `tab` is a file tab.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the tab action that saves a quick tab calls this")
-    )]
     pub fn rebind(&mut self, tab: TabId, id: SessionId, title: &str) -> bool {
         let Some(record) = self.tabs.get_mut(&tab) else {
             return false;

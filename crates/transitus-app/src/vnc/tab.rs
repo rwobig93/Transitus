@@ -732,10 +732,6 @@ impl VncTab {
 
     /// Carries the tab under `key` from now on, with `follow` to read its saved session by.
     /// The live connection is kept.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the tab action that saves a quick tab calls this")
-    )]
     pub fn rebind(&mut self, key: VncKey, follow: Option<Follow>) {
         let recipe = Arc::make_mut(&mut self.recipe);
         recipe.target.key = key;
@@ -743,7 +739,6 @@ impl VncTab {
     }
 
     /// The key the tab carries.
-    #[cfg(test)]
     pub fn key(&self) -> &VncKey {
         &self.recipe.target.key
     }

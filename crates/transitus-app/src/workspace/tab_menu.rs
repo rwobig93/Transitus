@@ -28,6 +28,8 @@ pub enum TabAction {
     Disconnect,
     Reconnect,
     Properties,
+    /// Saves the tab's ad-hoc session as a saved one, through the session editor.
+    ConvertToSaved,
     /// Moves the tab into a window of its own.
     MoveToNewWindow,
     /// Moves the tab into another open window (the Move to window submenu).
@@ -44,10 +46,11 @@ pub enum TabAction {
 
 impl TabAction {
     /// The actions in the order the menu lists them; Send action follows Reconnect as a submenu.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Disconnect,
         Self::Reconnect,
         Self::Properties,
+        Self::ConvertToSaved,
         Self::MoveToNewWindow,
         Self::Close,
         Self::CloseRight,
@@ -71,6 +74,7 @@ impl TabAction {
             Self::Disconnect
             | Self::Reconnect
             | Self::Properties
+            | Self::ConvertToSaved
             | Self::MoveToNewWindow
             | Self::MoveToWindow(_)
             | Self::MoveAllToWindow(_)
@@ -84,6 +88,7 @@ impl TabAction {
             Self::Disconnect => strings::TAB_MENU_DISCONNECT,
             Self::Reconnect => strings::TAB_MENU_RECONNECT,
             Self::Properties => strings::TAB_MENU_PROPERTIES,
+            Self::ConvertToSaved => strings::TAB_MENU_CONVERT_TO_SAVED,
             Self::MoveToNewWindow => strings::TAB_MENU_MOVE_TO_NEW_WINDOW,
             Self::MoveToWindow(_) => strings::TAB_MENU_MOVE_TO_WINDOW,
             Self::MoveAllToWindow(_) => strings::TAB_MENU_MOVE_ALL_TO_WINDOW,
@@ -105,12 +110,19 @@ impl TabAction {
             }
             Self::Disconnect
             | Self::Reconnect
+            | Self::ConvertToSaved
             | Self::Close
             | Self::CloseRight
             | Self::CloseLeft
             | Self::CloseOthers
             | Self::Send(_) => None,
         }
+    }
+
+    /// Whether the menu leaves the row out, instead of showing it disabled, while the action is
+    /// not on.
+    fn hidden_when_off(self) -> bool {
+        self == Self::ConvertToSaved
     }
 }
 
@@ -121,6 +133,7 @@ pub struct TabMenuState {
     disconnect: bool,
     reconnect: bool,
     properties: bool,
+    convert_to_saved: bool,
     move_to_new_window: bool,
     /// Every window of Move to window and Move all tabs to window together.
     move_to_window: bool,
@@ -139,6 +152,7 @@ impl Default for TabMenuState {
             disconnect: false,
             reconnect: false,
             properties: false,
+            convert_to_saved: false,
             move_to_new_window: false,
             move_to_window: false,
             close: true,
@@ -158,6 +172,7 @@ impl TabMenuState {
             TabAction::Disconnect => self.disconnect = allowed,
             TabAction::Reconnect => self.reconnect = allowed,
             TabAction::Properties => self.properties = allowed,
+            TabAction::ConvertToSaved => self.convert_to_saved = allowed,
             TabAction::MoveToNewWindow => self.move_to_new_window = allowed,
             TabAction::MoveToWindow(_) | TabAction::MoveAllToWindow(_) => {
                 self.move_to_window = allowed;
@@ -176,6 +191,7 @@ impl TabMenuState {
             TabAction::Disconnect => self.disconnect,
             TabAction::Reconnect => self.reconnect,
             TabAction::Properties => self.properties,
+            TabAction::ConvertToSaved => self.convert_to_saved,
             TabAction::MoveToNewWindow => self.move_to_new_window,
             TabAction::MoveToWindow(_) | TabAction::MoveAllToWindow(_) => self.move_to_window,
             TabAction::Close => self.close,
@@ -302,6 +318,9 @@ impl TabMenu {
         };
         let mut entries = Vec::new();
         for action in TabAction::ALL {
+            if action.hidden_when_off() && !open.allowed.enabled(action) {
+                continue;
+            }
             if action == TabAction::BULK_CLOSE[0] {
                 entries.push(MenuEntry::Separator);
             }
@@ -607,6 +626,32 @@ mod tests {
         );
         assert!(TabAction::CloseOthers.bulk_close(&order, tab(9)).is_empty());
         assert!(TabAction::Close.bulk_close(&order, tab(2)).is_empty());
+    }
+
+    #[test]
+    fn convert_to_saved_is_left_out_until_allowed_and_then_follows_properties() {
+        let mut menu = TabMenu::default();
+        menu.open_at(tab(1), Point::ORIGIN);
+        let convert = item(strings::TAB_MENU_CONVERT_TO_SAVED, true, None);
+        let disabled = item(strings::TAB_MENU_CONVERT_TO_SAVED, false, None);
+        let before = shown(&menu, tab(1));
+        assert!(!before.contains(&convert) && !before.contains(&disabled));
+
+        menu.set_allowed(TabMenuState::default().allowing(TabAction::ConvertToSaved, true));
+
+        let rows = shown(&menu, tab(1));
+        let at = rows
+            .iter()
+            .position(|row| *row == convert)
+            .expect("offered");
+        assert_eq!(
+            rows[at - 1],
+            item(
+                strings::TAB_MENU_PROPERTIES,
+                false,
+                Some(strings::TAB_MENU_PROPERTIES_QUICK)
+            )
+        );
     }
 
     #[test]

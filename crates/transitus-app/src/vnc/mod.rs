@@ -116,10 +116,6 @@ pub enum VncKey {
 impl VncKey {
     /// The session that saves a quick connect, to prefill the session editor; `None` for a
     /// saved key.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the tab action that saves a quick tab calls this")
-    )]
     pub fn to_saved_session(&self) -> Option<Session> {
         let Self::Quick {
             host,
@@ -477,10 +473,6 @@ impl VncSessions {
     /// Makes VNC tab `tab` the tab of saved session `id` without reconnecting: its reconnects,
     /// manual and automatic, read the saved session from now on. Returns whether `tab` is a
     /// VNC tab.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the tab action that saves a quick tab calls this")
-    )]
     pub fn rebind(
         &mut self,
         tab: TabId,

@@ -634,6 +634,7 @@ impl BulkEditors {
                 task: Task::none(),
                 closed: matches!(message, Message::CloseRequested),
                 vanished: 0,
+                saved: None,
             };
         };
         let (task, closed) = editor.update(message);
@@ -645,6 +646,7 @@ impl BulkEditors {
             task,
             closed,
             vanished,
+            saved: None,
         }
     }
 

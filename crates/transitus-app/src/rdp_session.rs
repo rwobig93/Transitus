@@ -162,10 +162,6 @@ impl RdpKey {
 
     /// The session that saves a quick connect, to prefill the session editor; `None` for a
     /// saved key.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the tab action that saves a quick tab calls this")
-    )]
     pub fn to_saved_session(&self) -> Option<Session> {
         let Self::Quick {
             host,
@@ -924,6 +920,11 @@ impl RdpSessions {
     #[cfg(test)]
     pub fn contains(&self, tab: TabId) -> bool {
         self.entries.contains_key(&tab)
+    }
+
+    /// The key of RDP tab `tab`.
+    pub fn key(&self, tab: TabId) -> Option<&RdpKey> {
+        self.entries.get(&tab).map(|entry| &entry.target.key)
     }
 
     /// The tab's connection state (the automation host reports it).
@@ -1831,10 +1832,6 @@ impl RdpSessions {
     /// Makes RDP tab `tab` the tab of saved session `id` without reconnecting: its next connect
     /// reads the saved session, and the user names entered for it carry over. Returns whether
     /// `tab` is an RDP tab.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the tab action that saves a quick tab calls this")
-    )]
     pub fn rebind(&mut self, tab: TabId, id: SessionId) -> bool {
         let Some(entry) = self.entries.get_mut(&tab) else {
             return false;

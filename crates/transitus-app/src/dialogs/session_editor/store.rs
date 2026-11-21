@@ -54,6 +54,29 @@ pub struct FolderInfo {
     pub path: String,
 }
 
+/// Where a network session connects: its protocol, host, port and own user name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Destination {
+    kind: ProtocolKind,
+    /// Lower-cased: host names do not differ by case.
+    host: String,
+    port: u16,
+    user: Option<String>,
+}
+
+impl Destination {
+    /// Where `session` connects; `None` for a serial or local shell session.
+    pub fn of(session: &Session) -> Option<Self> {
+        let (host, port) = session.protocol.endpoint()?;
+        Some(Self {
+            kind: ProtocolKind::of(&session.protocol),
+            host: host.to_lowercase(),
+            port,
+            user: session.protocol.login_overrides().user_name,
+        })
+    }
+}
+
 /// A saved session as the jump host picker needs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionInfo {
@@ -65,6 +88,8 @@ pub struct SessionInfo {
     pub tags: Vec<String>,
     name_lc: String,
     host_lc: String,
+    /// Where the session connects, when it is a network session.
+    destination: Option<Destination>,
 }
 
 impl SessionInfo {
@@ -83,6 +108,7 @@ impl SessionInfo {
             host,
             folder,
             tags: Vec::new(),
+            destination: None,
         }
     }
 
@@ -92,13 +118,20 @@ impl SessionInfo {
     }
 
     pub fn of(session: &Session) -> Self {
-        Self::new(
+        let mut info = Self::new(
             session.id,
             session.name.as_str(),
             host_of(session),
             session.folder,
         )
-        .with_tags(session.tags.clone())
+        .with_tags(session.tags.clone());
+        info.destination = Destination::of(session);
+        info
+    }
+
+    /// Whether the session connects to `destination`.
+    pub fn connects_to(&self, destination: &Destination) -> bool {
+        self.destination.as_ref() == Some(destination)
     }
 
     /// Whether the name or host contains `needle`, which the caller has lower-cased.

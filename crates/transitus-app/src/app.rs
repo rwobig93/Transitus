@@ -75,7 +75,7 @@ use iced::widget::tooltip::Position;
 use iced::widget::{column, mouse_area, row, space, stack};
 use iced::{Element, Length, Subscription, Task, system, window};
 use transitus_core::logging::{GraphicsSignals, LogHandle};
-use transitus_core::model::SessionId;
+use transitus_core::model::{Session, SessionId};
 use transitus_core::paths::AppPaths;
 use transitus_core::profiles::PolicyBaseline;
 use transitus_core::seed::ExampleSeed;
@@ -135,7 +135,7 @@ use crate::remote_profiles::ProfileInputs;
 use crate::render_health::{HealthEvent, RecoverySnapshot, RelaunchReason, RenderHealth};
 use crate::session::connect::ConnectionState;
 use crate::session::sftp::SessionSftp;
-use crate::session::spec::saved_session_id;
+use crate::session::spec::{SessionKey, saved_session_id};
 use crate::session::status_bar::{self, BarAction};
 use crate::session::{self, Sessions};
 use crate::session_lock::{self, Deferred, ManagerOpening, SessionLock, VaultAtStart};
@@ -1481,6 +1481,11 @@ impl App {
             }
             Message::SessionProperties(window, message) => {
                 let updated = self.session_editors.update(window, message);
+                if let Some(saved) = &updated.saved
+                    && let Some(tab) = saved.origin
+                {
+                    self.bind_tab_to_saved(tab, saved.session, &saved.name);
+                }
                 let task = updated
                     .task
                     .map(move |message| Message::SessionProperties(window, message));
@@ -2078,6 +2083,7 @@ impl App {
                 found.session().and_then(saved_session_id).is_some()
                     && !matches!(found.content(), workspace::Content::Placeholder { .. }),
             )
+            .allowing(TabAction::ConvertToSaved, self.adhoc_session(tab).is_some())
             .allowing(
                 TabAction::MoveToNewWindow,
                 self.windows.can_move_to_new_window(tab),
@@ -2091,6 +2097,44 @@ impl App {
                 TabAction::Send(KeyCombo::CtrlAltDel),
                 !held && (self.rdp.can_send_keys(tab) || vnc.is_some_and(VncTab::can_send_keys)),
             )
+    }
+
+    /// The session that would save the ad-hoc session of tab `tab`, to prefill the editor;
+    /// `None` for a saved tab, a local shell and a tab without a session.
+    fn adhoc_session(&self, tab: TabId) -> Option<Session> {
+        if let Some(spec) = self.sessions.spec(tab).or_else(|| self.files.spec(tab)) {
+            return match &spec.key {
+                SessionKey::Quick(request) => request.to_saved_session(),
+                SessionKey::Saved(_) => None,
+            };
+        }
+        if let Some(key) = self.rdp.key(tab) {
+            return key.to_saved_session();
+        }
+        self.find_tab(tab)?
+            .chrome_as::<VncTab>()?
+            .key()
+            .to_saved_session()
+    }
+
+    /// Makes the ad-hoc tab `tab` the tab of the session `id`, saved as `name`, without
+    /// reconnecting. Nothing happens when the tab is gone or is no longer ad-hoc.
+    fn bind_tab_to_saved(&mut self, tab: TabId, id: SessionId, name: &str) {
+        if self.adhoc_session(tab).is_none() {
+            return;
+        }
+        let sessions = &self.sessions;
+        let chains = |username: &str, tab| sessions.chain_connector(username, tab);
+        let env = Self::vnc_env(sessions, &self.session_lock, &self.settings, &chains);
+        let rebound = self.vnc.rebind(tab, id, &env, &mut self.windows);
+        let rebound = rebound
+            || self.sessions.rebind(tab, id, name)
+            || self.files.rebind(tab, id, name)
+            || self.rdp.rebind(tab, id);
+        if rebound {
+            self.windows
+                .rebind_tab_session(tab, SessionKey::Saved(id).to_string(), name);
+        }
     }
 
     /// Runs `action` on the active tab of `window`, as its chord does.
@@ -2160,6 +2204,13 @@ impl App {
                     self.session_tree_action_from(session_tree::Action::Edit(id), Initiator::User)
                 })
             }
+            TabAction::ConvertToSaved => match self.adhoc_session(tab) {
+                Some(session) => self.open_properties_window(
+                    session_editor::Target::NewFrom(Box::new(session)),
+                    Some(tab),
+                ),
+                None => Task::none(),
+            },
             TabAction::Disconnect | TabAction::Reconnect => {
                 if action == TabAction::Disconnect && self.tab_held(tab) {
                     return Task::none();
@@ -4277,7 +4328,7 @@ impl App {
                 self.open_bulk_properties(&sessions, folders)
             }
             session_tree::Action::NewSession { folder } => {
-                self.open_properties_window(session_editor::Target::New(folder))
+                self.open_properties_window(session_editor::Target::New(folder), None)
             }
             session_tree::Action::StoreChanged(events) => {
                 let deleted: Vec<_> = events
@@ -4323,7 +4374,7 @@ impl App {
             .retain_open(|window| windows.role(window) == Some(WindowRole::SessionProperties));
         match self.session_editors.window_for(session) {
             Some(window) => self.windows.focus_window(window).map(Message::Windows),
-            None => self.open_properties_window(session_editor::Target::Edit(session)),
+            None => self.open_properties_window(session_editor::Target::Edit(session), None),
         }
     }
 
@@ -4353,8 +4404,13 @@ impl App {
         open.chain(load)
     }
 
-    /// Opens a new session properties window with an editor for `target`.
-    fn open_properties_window(&mut self, target: session_editor::Target) -> Task<Message> {
+    /// Opens a new session properties window with an editor for `target`, on behalf of tab
+    /// `origin` when there is one.
+    fn open_properties_window(
+        &mut self,
+        target: session_editor::Target,
+        origin: Option<TabId>,
+    ) -> Task<Message> {
         tracing::debug!("session properties requested");
         // The vault is listed with the editor's data, off the UI thread.
         let credentials = session_editor::Credentials::Read(self.session_lock.credential_reader());
@@ -4366,7 +4422,7 @@ impl App {
         let (window, open) = self.open_child(ChildKind::SessionProperties);
         let load = self
             .session_editors
-            .open(window, target, credentials, policy, index)
+            .open(window, target, origin, credentials, policy, index)
             .map(move |message| Message::SessionProperties(window, message));
         // The data loads while the window opens, but the editor's first focus request has to
         // find the window's widgets: it waits for Shown.
@@ -13129,6 +13185,104 @@ mod tests {
             assert!(app.find_tab(tab).is_none());
             assert!(app.sessions.state(tab).is_none(), "its session is gone");
         }
+    }
+
+    /// Opens the convert editor of `tab`, finished loading, and returns its window.
+    fn convert_editor(app: &mut App, tab: TabId) -> window::Id {
+        let _ = app.tab_action(tab, TabAction::ConvertToSaved);
+        let window = *properties_windows(app).last().expect("an editor window");
+        app.session_editors.finish_loading(window);
+        window
+    }
+
+    fn saved_session_ids(dir: &tempfile::TempDir) -> Vec<SessionId> {
+        let data = session_editor::EditorStore::open(dir.path())
+            .expect("store")
+            .load_data(None, None)
+            .expect("data");
+        data.context.sessions.iter().map(|saved| saved.id).collect()
+    }
+
+    fn convert_app(dir: &tempfile::TempDir) -> App {
+        let mut app = app_with_links(dir);
+        app.session_editors.set_data_dir(dir.path());
+        app
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn converting_a_quick_tab_opens_the_editor_and_saving_it_rebinds_the_tab() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = convert_app(&dir);
+        let quick = quick_telnet(&mut app, 2323);
+        connected(&mut app, quick).await;
+        assert!(app.tab_menu_state(quick).enabled(TabAction::ConvertToSaved));
+        assert!(!app.tab_menu_state(quick).enabled(TabAction::Properties));
+
+        let window = convert_editor(&mut app, quick);
+        assert_eq!(properties_windows(&app), [window]);
+        assert!(
+            app.sessions
+                .spec(quick)
+                .is_some_and(|spec| matches!(spec.key, SessionKey::Quick(_))),
+            "still ad-hoc until the editor saves"
+        );
+        let _ = app.update(Message::SessionProperties(
+            window,
+            session_editor::Message::Save,
+        ));
+
+        let spec = app.sessions.spec(quick).expect("the tab's session");
+        let SessionKey::Saved(id) = spec.key else {
+            panic!("the tab did not take the saved key");
+        };
+        assert_eq!(
+            app.find_tab(quick).and_then(workspace::Tab::session),
+            Some(SessionKey::Saved(id).to_string().as_str())
+        );
+        assert!(app.sessions.is_connected(quick), "the connection stays");
+        assert!(app.tab_menu_state(quick).enabled(TabAction::Properties));
+        assert!(!app.tab_menu_state(quick).enabled(TabAction::ConvertToSaved));
+        assert_eq!(saved_session_ids(&dir), [id]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelling_the_convert_editor_leaves_the_tab_ad_hoc() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = convert_app(&dir);
+        let quick = quick_telnet(&mut app, 2323);
+        connected(&mut app, quick).await;
+        let window = convert_editor(&mut app, quick);
+
+        let _ = app.update(Message::SessionProperties(
+            window,
+            session_editor::Message::Cancel,
+        ));
+
+        assert!(
+            app.sessions
+                .spec(quick)
+                .is_some_and(|spec| matches!(spec.key, SessionKey::Quick(_)))
+        );
+        assert!(app.tab_menu_state(quick).enabled(TabAction::ConvertToSaved));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_the_tab_before_the_editor_saves_still_saves_the_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = convert_app(&dir);
+        let quick = quick_telnet(&mut app, 2323);
+        connected(&mut app, quick).await;
+        let window = convert_editor(&mut app, quick);
+        let _ = app.tab_action(quick, TabAction::Close);
+        assert!(app.find_tab(quick).is_none());
+
+        let _ = app.update(Message::SessionProperties(
+            window,
+            session_editor::Message::Save,
+        ));
+
+        assert!(app.find_tab(quick).is_none());
+        assert_eq!(saved_session_ids(&dir).len(), 1);
     }
 
     // ---- Modal keyboard isolation ----

@@ -92,7 +92,7 @@ use std::time::Instant;
 use iced::advanced::widget::Id;
 use iced::widget::{column, container, space, text};
 use iced::{Element, Length, Subscription, Task, window};
-use transitus_core::model::{FolderId, SessionId};
+use transitus_core::model::{FolderId, Session, SessionId};
 use transitus_ssh::smartcard::CardKeyInfo;
 
 use self::fields::FieldView;
@@ -109,6 +109,7 @@ use crate::strings;
 use crate::style;
 use crate::widgets::tab_strip::{tab_pane, tab_strip};
 use crate::widgets::ui::{ButtonKind, ButtonRow};
+use crate::workspace::TabId;
 
 pub use self::bulk_editor::BulkEditors;
 pub use self::fields::Choice;
@@ -283,11 +284,25 @@ pub enum Message {
     CloseRequested,
 }
 
-/// What an editor is opened for: a new session (in a folder) or a stored one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What an editor is opened for: a new session (in a folder), a new session that starts as an
+/// in-memory one, or a stored one.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     New(Option<FolderId>),
+    /// A new session prefilled from the given one; it is saved as a new record only when the
+    /// user saves.
+    NewFrom(Box<Session>),
     Edit(SessionId),
+}
+
+/// A session the editor saved, reported to the app when [`SessionEditors::update`] returns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved {
+    pub session: SessionId,
+    /// The name it was saved under.
+    pub name: String,
+    /// The tab the editor was opened for, when it was opened on behalf of one.
+    pub origin: Option<TabId>,
 }
 
 enum DialogState {
@@ -389,6 +404,10 @@ pub struct SessionEditor {
     /// What had focus before the dialog opened; given back on close.
     restore: FocusRestore,
     ids: EditorIds,
+    /// The tab the editor was opened on behalf of, handed back with [`Saved`].
+    origin: Option<TabId>,
+    /// The session the last save wrote (id and name), until the owner takes it.
+    saved: Option<(SessionId, String)>,
 }
 
 impl SessionEditor {
@@ -445,6 +464,10 @@ impl SessionEditor {
             Credentials::Listed(names) => (Some(names), None),
             Credentials::Read(reader) => (None, Some(reader)),
         };
+        let edit = match &target {
+            Target::New(_) | Target::NewFrom(_) => None,
+            Target::Edit(id) => Some(*id),
+        };
         let mut dialog = Dialog {
             generation,
             target,
@@ -467,10 +490,7 @@ impl SessionEditor {
         self.dialog = Some(dialog);
         let load = EditorLoad {
             dir,
-            edit: match target {
-                Target::New(_) => None,
-                Target::Edit(id) => Some(id),
-            },
+            edit,
             index,
             credentials: reader,
             requested,
@@ -561,6 +581,7 @@ impl SessionEditor {
             }
             return Task::none();
         }
+        let mut saved = None;
         let mut focus = Task::none();
         let close = match (&mut dialog.state, message) {
             (DialogState::Ready(state), Message::Tab(tab)) => {
@@ -611,7 +632,14 @@ impl SessionEditor {
             }
             (DialogState::Ready(state), Message::Save) => match self.data_dir.as_deref() {
                 Some(dir) => match EditorStore::open(dir) {
-                    Ok(store) => state.save(&store) == SaveOutcome::Saved,
+                    Ok(store) => {
+                        let done = state.save(&store) == SaveOutcome::Saved;
+                        if done {
+                            saved =
+                                Some((state.form().id(), state.form().new_session_record().name));
+                        }
+                        done
+                    }
                     Err(err) => {
                         state.fail(&EditorError::from(err));
                         false
@@ -668,6 +696,9 @@ impl SessionEditor {
             (_, Message::Cancel | Message::Discard | Message::CloseRequested) => true,
             (_, _) => false,
         };
+        if saved.is_some() {
+            self.saved = saved;
+        }
         if close {
             self.dialog = None;
             return self.restore.restore();
@@ -702,7 +733,7 @@ impl SessionEditor {
     fn edited(&self) -> Option<SessionId> {
         match self.dialog.as_ref()?.target {
             Target::Edit(id) => Some(id),
-            Target::New(_) => None,
+            Target::New(_) | Target::NewFrom(_) => None,
         }
     }
 
@@ -712,7 +743,9 @@ impl SessionEditor {
             return strings::session_properties_title(strings::EDITOR_TITLE_EDIT, None);
         };
         match dialog.target {
-            Target::New(_) => strings::session_properties_title(strings::EDITOR_TITLE_NEW, None),
+            Target::New(_) | Target::NewFrom(_) => {
+                strings::session_properties_title(strings::EDITOR_TITLE_NEW, None)
+            }
             Target::Edit(_) => strings::session_properties_title(
                 strings::EDITOR_TITLE_EDIT,
                 dialog.saved_name.as_deref(),
@@ -750,6 +783,8 @@ pub struct Updated {
     /// Selected sessions a bulk editor found deleted when its load finished (always 0 for the
     /// session editor); the app tells the user once.
     pub vanished: usize,
+    /// The session the editor saved with this message, if it did.
+    pub saved: Option<Saved>,
 }
 
 /// A properties window closed because its session was deleted elsewhere.
@@ -809,11 +844,13 @@ impl SessionEditors {
     /// Opens a fresh editor for `target` in `window`, which may still be opening: the app sends
     /// [`Message::Shown`] once it exists. `credentials` are the vault's credentials for the
     /// picker, `policy` the fields the administrator locks and `index` the saved sessions the
-    /// caller holds (`None` makes the editor read them).
+    /// caller holds (`None` makes the editor read them). `origin` is the tab the editor opens on
+    /// behalf of, reported back with [`Saved`].
     pub fn open(
         &mut self,
         window: window::Id,
         target: Target,
+        origin: Option<TabId>,
         credentials: impl Into<Credentials>,
         policy: FieldPolicy,
         index: Option<Vec<SessionInfo>>,
@@ -825,6 +862,7 @@ impl SessionEditors {
             pkcs11_module: self.pkcs11_module.clone(),
             scripts: self.scripts.clone(),
             ids: EditorIds::numbered(self.opened),
+            origin,
             ..SessionEditor::default()
         };
         editor.open(target, credentials, policy, index)
@@ -838,10 +876,16 @@ impl SessionEditors {
                 task: Task::none(),
                 closed: matches!(message, Message::CloseRequested),
                 vanished: 0,
+                saved: None,
             };
         };
         let task = editor.update(message);
         let closed = !editor.is_open();
+        let saved = editor.saved.take().map(|(session, name)| Saved {
+            session,
+            name,
+            origin: editor.origin,
+        });
         if closed {
             self.editors.remove(&window);
         }
@@ -849,6 +893,7 @@ impl SessionEditors {
             task,
             closed,
             vanished: 0,
+            saved,
         }
     }
 
@@ -1023,15 +1068,18 @@ impl Dialog {
 
     /// Builds the form from what was read.
     fn loaded(&mut self, result: &Result<EditorData, EditorError>) {
-        if let (Ok(data), Target::Edit(_)) = (result, self.target) {
+        if let (Ok(data), Target::Edit(_)) = (result, &self.target) {
             self.saved_name = data.session.as_ref().map(|session| session.name.clone());
         }
         self.state = match result {
             Err(error) => DialogState::Failed(strings::editor_error(error)),
             Ok(data) => {
-                let form = match self.target {
+                let form = match &self.target {
                     Target::New(folder) => {
-                        Some(SessionForm::new_session(folder, self.policy.clone()))
+                        Some(SessionForm::new_session(*folder, self.policy.clone()))
+                    }
+                    Target::NewFrom(session) => {
+                        Some(SessionForm::new_from(session, self.policy.clone()))
                     }
                     Target::Edit(_) => data
                         .session
@@ -1047,7 +1095,11 @@ impl Dialog {
                         if let Some(credentials) = &self.credentials {
                             context.credentials.clone_from(credentials);
                         }
-                        DialogState::Ready(Box::new(EditorState::new(form, context)))
+                        let mut state = EditorState::new(form, context);
+                        if matches!(self.target, Target::NewFrom(_)) {
+                            state = state.warning_duplicates();
+                        }
+                        DialogState::Ready(Box::new(state))
                     }
                     None => DialogState::Failed(strings::editor_error(&EditorError::Gone)),
                 }
@@ -1124,6 +1176,10 @@ fn ready_view<'a>(
     }
     if !errors.is_empty() {
         notes = notes.push(text(strings::EDITOR_FIX_ERRORS).style(text::danger));
+    }
+    if let Some(duplicate) = state.duplicate() {
+        notes = notes
+            .push(text(strings::editor_duplicate_session(&duplicate.name)).style(text::warning));
     }
     if let Some(reason) = state.save_error() {
         notes = notes.push(text(reason.to_owned()).style(text::danger));
@@ -2357,13 +2413,30 @@ mod tests {
         store: &EditorStore,
         target: Target,
     ) -> (window::Id, Task<Message>) {
+        open_loaded_for(editors, store, target, None)
+    }
+
+    /// [`open_loaded`] on behalf of the tab `origin`.
+    fn open_loaded_for(
+        editors: &mut SessionEditors,
+        store: &EditorStore,
+        target: Target,
+        origin: Option<TabId>,
+    ) -> (window::Id, Task<Message>) {
         let window = window::Id::unique();
-        let _load = editors.open(window, target, Vec::new(), FieldPolicy::default(), None);
-        assert_eq!(editors.update(window, Message::Shown).task.units(), 0);
-        let edit = match target {
-            Target::Edit(id) => Some(id),
-            Target::New(_) => None,
+        let edit = match &target {
+            Target::Edit(id) => Some(*id),
+            Target::New(_) | Target::NewFrom(_) => None,
         };
+        let _load = editors.open(
+            window,
+            target,
+            origin,
+            Vec::new(),
+            FieldPolicy::default(),
+            None,
+        );
+        assert_eq!(editors.update(window, Message::Shown).task.units(), 0);
         let generation = editors.editors[&window].generation;
         let result = Arc::new(store.load_data(edit, None));
         let updated = editors.update(window, Message::Loaded { generation, result });
@@ -2405,7 +2478,14 @@ mod tests {
         let mut editors = editors_in(&dir);
         let window = window::Id::unique();
         let target = Target::New(Some(lab.id));
-        let _load = editors.open(window, target, Vec::new(), FieldPolicy::default(), None);
+        let _load = editors.open(
+            window,
+            target,
+            None,
+            Vec::new(),
+            FieldPolicy::default(),
+            None,
+        );
         let generation = editors.editors[&window].generation;
         let result = Arc::new(store.load_data(None, None));
 
@@ -2427,7 +2507,14 @@ mod tests {
         let mut editors = editors_in(&dir);
         let window = window::Id::unique();
         let target = Target::New(Some(lab.id));
-        let _load = editors.open(window, target, Vec::new(), FieldPolicy::default(), None);
+        let _load = editors.open(
+            window,
+            target,
+            None,
+            Vec::new(),
+            FieldPolicy::default(),
+            None,
+        );
 
         assert_eq!(
             editors.update(window, Message::Shown).task.units(),
@@ -2478,6 +2565,7 @@ mod tests {
         let _load = editors.open(
             window,
             Target::New(None),
+            None,
             reader,
             FieldPolicy::default(),
             None,
@@ -2670,6 +2758,7 @@ mod tests {
         let _load = editors.open(
             loading,
             Target::New(None),
+            None,
             Vec::new(),
             FieldPolicy::default(),
             None,
@@ -2732,6 +2821,7 @@ mod tests {
         let _load = editors.open(
             window,
             Target::Edit(sw.id),
+            None,
             Vec::new(),
             FieldPolicy::default(),
             None,
@@ -2956,5 +3046,141 @@ mod tests {
 
         let sent = view(&editor).tap(Named::Escape);
         assert_eq!(names(&sent), ["Cancel"]);
+    }
+
+    fn quick_ssh() -> Session {
+        crate::panels::session_tree::QuickConnect {
+            protocol: crate::panels::session_tree::QuickProtocol::Ssh,
+            username: Some("ops".to_owned()),
+            host: "box.example".to_owned(),
+            port: 2222,
+            port_typed: true,
+        }
+        .to_saved_session()
+        .expect("a session")
+    }
+
+    fn saved_count(store: &EditorStore) -> usize {
+        store
+            .load_data(None, None)
+            .expect("load")
+            .context
+            .sessions
+            .len()
+    }
+
+    #[test]
+    fn a_form_opened_from_a_session_starts_as_it_and_saves_a_new_record() {
+        let (dir, store) = store_with(&[], &[]);
+        let mut editors = editors_in(&dir);
+        let prefill = quick_ssh();
+        let (window, _) = open_loaded(
+            &mut editors,
+            &store,
+            Target::NewFrom(Box::new(prefill.clone())),
+        );
+
+        let state = ready(&editors, window).expect("ready");
+        let form = state.form();
+        assert!(form.is_new());
+        assert_eq!(form.id(), prefill.id);
+        assert!(!form.is_dirty(), "nothing was typed yet");
+        assert_eq!(form.general().name, "ops@box.example:2222");
+        assert_eq!(form.general().host, "box.example");
+        assert_eq!(form.general().folder, None);
+        let record = form.new_session_record();
+        let ProtocolConfig::Ssh(ssh) = &record.protocol else {
+            panic!("an SSH session");
+        };
+        assert_eq!(ssh.port, Some(2222));
+        assert_eq!(ssh.username.as_deref(), Some("ops"));
+        assert_eq!(
+            ssh.credential,
+            Some(transitus_core::model::CredentialChoice::None)
+        );
+        assert_eq!(saved_count(&store), 0, "nothing is saved before Save");
+
+        assert!(editors.update(window, Message::Save).closed);
+        assert_eq!(saved_count(&store), 1);
+        let saved = store.load_data(None, None).expect("load").context.sessions;
+        assert_eq!(saved[0].id, prefill.id);
+        assert_eq!(saved[0].name, "ops@box.example:2222");
+    }
+
+    #[test]
+    fn cancelling_a_prefilled_editor_saves_and_reports_nothing() {
+        let (dir, store) = store_with(&[], &[]);
+        let mut editors = editors_in(&dir);
+        let (window, _) = open_loaded_for(
+            &mut editors,
+            &store,
+            Target::NewFrom(Box::new(quick_ssh())),
+            Some(TabId::test(7)),
+        );
+
+        let updated = editors.update(window, Message::Cancel);
+
+        assert!(updated.closed);
+        assert_eq!(updated.saved, None);
+        assert_eq!(saved_count(&store), 0);
+    }
+
+    #[test]
+    fn saving_reports_the_new_session_and_the_tab_the_editor_was_opened_for() {
+        let (dir, store) = store_with(&[], &[]);
+        let mut editors = editors_in(&dir);
+        let prefill = quick_ssh();
+        let (window, _) = open_loaded_for(
+            &mut editors,
+            &store,
+            Target::NewFrom(Box::new(prefill.clone())),
+            Some(TabId::test(7)),
+        );
+        editors.update(window, Message::Edit(Edit::Name("router".to_owned())));
+
+        let updated = editors.update(window, Message::Save);
+
+        assert_eq!(
+            updated.saved,
+            Some(Saved {
+                session: prefill.id,
+                name: "router".to_owned(),
+                origin: Some(TabId::test(7)),
+            })
+        );
+        assert!(updated.closed);
+    }
+
+    #[test]
+    fn only_a_prefilled_editor_warns_about_a_saved_session_to_the_same_place() {
+        let lab = folder("Lab", None);
+        let mut twin = ssh_session("twin", lab.id, "BOX.example");
+        if let ProtocolConfig::Ssh(ssh) = &mut twin.protocol {
+            ssh.port = Some(2222);
+            ssh.username = Some("ops".to_owned());
+        }
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&twin));
+        let mut editors = editors_in(&dir);
+
+        let (prefilled, _) =
+            open_loaded(&mut editors, &store, Target::NewFrom(Box::new(quick_ssh())));
+        let (blank, _) = open_loaded(&mut editors, &store, Target::New(None));
+
+        let state = ready(&editors, prefilled).expect("ready");
+        assert_eq!(state.duplicate().map(|found| found.id), Some(twin.id));
+        editors.update(prefilled, Message::Edit(Edit::Port("2200".to_owned())));
+        assert!(
+            ready(&editors, prefilled)
+                .expect("ready")
+                .duplicate()
+                .is_none()
+        );
+        for edit in [
+            Edit::Host("box.example".to_owned()),
+            Edit::Port("2222".to_owned()),
+        ] {
+            editors.update(blank, Message::Edit(edit));
+        }
+        assert!(ready(&editors, blank).expect("ready").duplicate().is_none());
     }
 }

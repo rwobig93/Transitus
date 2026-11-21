@@ -23,7 +23,7 @@ use super::general::JumpDraft;
 use super::protocol_tabs::ProtocolKind;
 use super::script_params::{ParamsEdit, ScriptParams};
 use super::ssh_smartcard::KeyListing;
-use super::store::{EditorContext, EditorError, EditorStore};
+use super::store::{Destination, EditorContext, EditorError, EditorStore, SessionInfo};
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::widgets::field_filter::FieldFilter;
@@ -108,6 +108,8 @@ pub struct EditorState {
     scripts: Option<ScriptParams>,
     /// What the scripts' defaults are for; a profile's is set by [`Self::set_profile`].
     target: Option<ScopeTarget>,
+    /// Whether to warn when another saved session connects to the same place as the draft.
+    warn_duplicate: bool,
 }
 
 impl EditorState {
@@ -129,9 +131,29 @@ impl EditorState {
             search: FieldFilter::default(),
             scripts: None,
             target,
+            warn_duplicate: false,
         };
         state.offer_scripts();
         state
+    }
+
+    /// Turns on the warning about a saved session that connects to the same place as the draft.
+    pub fn warning_duplicates(mut self) -> Self {
+        self.warn_duplicate = true;
+        self
+    }
+
+    /// The saved session the draft duplicates (same protocol, host, port and user name), when
+    /// the warning is on.
+    pub fn duplicate(&self) -> Option<&SessionInfo> {
+        if !self.warn_duplicate {
+            return None;
+        }
+        let destination = Destination::of(&self.form.draft())?;
+        self.context
+            .sessions
+            .iter()
+            .find(|session| session.connects_to(&destination))
     }
 
     /// Makes the form the editor of protocol profile `id`, which the Script parameters section

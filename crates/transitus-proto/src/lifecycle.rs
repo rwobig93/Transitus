@@ -74,6 +74,9 @@ impl Drop for TaskGuard {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReconnectPolicy {
     pub enabled: bool,
+    /// Reconnects in a row before giving up. A connection that stayed up for
+    /// 30 s starts the count again; one the peer drops sooner (a peer that
+    /// accepts and closes at once) does not.
     pub max_attempts: u32,
     pub initial_backoff: Duration,
     pub max_backoff: Duration,
@@ -342,6 +345,9 @@ const KEEPALIVE_CLOSE_GRACE: Duration = Duration::from_secs(2);
 /// How long a dropped lifecycle's task gets to close its transport before it is aborted.
 const DROP_GRACE: Duration = Duration::from_secs(3);
 
+/// How long a connection must stay up before losing it starts the reconnect count again.
+const STABLE_CONNECTION: Duration = Duration::from_secs(30);
+
 /// Completes when the keepalive scheduler of the connection gave up on the peer; never without one.
 async fn keepalive_tripped_wait(tripped: &Option<CancellationToken>) {
     match tripped {
@@ -471,7 +477,7 @@ impl<T: Transport> Supervisor<T> {
             }
             initial = None;
             *self.attempt.lock().unwrap() = None;
-            attempt = 0;
+            let connected_at = tokio::time::Instant::now();
             self.set_state(TransportState::Connected);
 
             let activity = Arc::new(ActivityTracker::new());
@@ -560,6 +566,9 @@ impl<T: Transport> Supervisor<T> {
             }
 
             let _ = self.events.send(TransportEvent::Disconnected);
+            if connected_at.elapsed() >= STABLE_CONNECTION {
+                attempt = 0;
+            }
             if self.policy.enabled && attempt < self.policy.max_attempts {
                 attempt += 1;
                 if Self::wait_backoff(
@@ -1258,5 +1267,74 @@ mod tests {
         settle().await;
 
         assert_eq!(probe.active(), 0, "the hung close held the task");
+    }
+
+    /// Reconnects up to `max_attempts` times to a [`MockTransport`] the peer drops `up_for`
+    /// after each connect.
+    fn dropped_after(
+        up_for: Duration,
+        max_attempts: u32,
+    ) -> (ConnectionLifecycle, Arc<AtomicUsize>) {
+        let mock = MockTransport::new(MockTransportConfig {
+            force_disconnect_after: Some(up_for),
+            ..Default::default()
+        });
+        let connects = mock.connect_counter();
+        let policy = ReconnectPolicy {
+            max_attempts,
+            ..quick_retry()
+        };
+        let lifecycle = ConnectionLifecycle::spawn(mock, ConnectTarget::new("mock"), policy, None);
+        (lifecycle, connects)
+    }
+
+    /// Advances paused time in `step`s, `steps` times, unless the lifecycle failed first.
+    async fn run_for(lifecycle: &ConnectionLifecycle, step: Duration, steps: usize) {
+        settle().await;
+        for _ in 0..steps {
+            if matches!(lifecycle.state(), TransportState::Failed(_)) {
+                return;
+            }
+            tokio::time::advance(step).await;
+            settle().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_closes_every_connection_at_once_is_given_up_after_max_attempts() {
+        let (lifecycle, connects) = dropped_after(Duration::from_millis(10), 3);
+
+        run_for(&lifecycle, Duration::from_millis(5), 2000).await;
+
+        assert_eq!(lifecycle.state(), TransportState::Failed(ErrorKind::Io));
+        assert_eq!(
+            connects.load(AtomicOrdering::SeqCst),
+            4,
+            "the first and 3 more"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_stayed_up_starts_the_reconnect_count_again() {
+        let up_for = STABLE_CONNECTION + Duration::from_secs(1);
+        let (lifecycle, connects) = dropped_after(up_for, 1);
+
+        run_for(&lifecycle, Duration::from_millis(100), 1000).await;
+
+        assert!(
+            connects.load(AtomicOrdering::SeqCst) >= 3,
+            "reconnected after every stable connection"
+        );
+        assert!(!matches!(lifecycle.state(), TransportState::Failed(_)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unlimited_attempts_keep_reconnecting_to_a_peer_that_closes_at_once() {
+        let (lifecycle, connects) = dropped_after(Duration::from_millis(10), u32::MAX);
+
+        run_for(&lifecycle, Duration::from_millis(5), 2000).await;
+
+        assert!(connects.load(AtomicOrdering::SeqCst) >= 20);
+        assert!(!matches!(lifecycle.state(), TransportState::Failed(_)));
     }
 }

@@ -65,12 +65,11 @@ pub(crate) mod tests;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use iced::{Element, Task, window};
 use tokio::sync::mpsc;
-use transitus_core::model::{ProfileProtocol, Session, SessionId};
+use transitus_core::model::{ProfileProtocol, SessionId};
 use transitus_core::settings::ProxyMode;
 use transitus_display::{ClipboardError, Monitor};
 use transitus_rfb::security::{
@@ -89,89 +88,21 @@ use crate::credential_origin::InheritedUse;
 use crate::dialogs::{self, home::DialogOwner};
 use crate::monitor_windows::MonitorGroup;
 use crate::monitors::MonitorSignature;
-use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
+use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::rdp_session::START_FALLBACK;
 use crate::remote_profiles::{ProfileInputs, QuickProfile};
 pub use crate::remote_prompt::Reply;
 use crate::session::ChainSource;
-use crate::session::spec::{SavedResolver, SavedSession, folder_for_title};
+use crate::session::spec::{SavedResolver, remote_key};
 use crate::session_lock::ExternalSources;
 use crate::strings;
 use crate::widgets::remote_display;
 use crate::window_modes::{self, WindowModes};
 use crate::workspace::{self, Content, TabId, TitleRule};
 
-/// The key a VNC tab carries as its session key (kept apart from terminal and RDP keys, so those
-/// integrations skip these tabs on a layout restore). It names what to connect, never a
-/// credential.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum VncKey {
-    Saved(SessionId),
-    /// A connect bar entry; `username` is the `user@` typed with it.
-    Quick {
-        host: String,
-        port: u16,
-        username: Option<String>,
-    },
-}
-
-impl VncKey {
-    /// The session that saves a quick connect, to prefill the session editor; `None` for a
-    /// saved key.
-    pub fn to_saved_session(&self) -> Option<Session> {
-        let Self::Quick {
-            host,
-            port,
-            username,
-        } = self
-        else {
-            return None;
-        };
-        QuickConnect {
-            protocol: QuickProtocol::Vnc,
-            username: username.clone(),
-            host: host.clone(),
-            port: *port,
-            port_typed: true,
-        }
-        .to_saved_session()
-    }
-}
-
-impl fmt::Display for VncKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Saved(id) => write!(f, "vnc:saved:{}", id.0),
-            Self::Quick {
-                host,
-                port,
-                username,
-            } => write!(
-                f,
-                "vnc:quick:{}",
-                key_address(username.as_deref(), host, *port)
-            ),
-        }
-    }
-}
-
-impl FromStr for VncKey {
-    type Err = ();
-
-    fn from_str(key: &str) -> Result<Self, ()> {
-        let rest = key.strip_prefix("vnc:").ok_or(())?;
-        if let Some(id) = rest.strip_prefix("saved:") {
-            let id = uuid::Uuid::parse_str(id).map_err(|_| ())?;
-            return Ok(Self::Saved(SessionId(id)));
-        }
-        let quick = rest.strip_prefix("quick:").ok_or(())?;
-        let (username, host, port) = parse_key_address(quick).ok_or(())?;
-        Ok(Self::Quick {
-            host,
-            port,
-            username,
-        })
-    }
+remote_key! {
+    /// The key a VNC tab carries as its session key.
+    VncKey: QuickProtocol::Vnc
 }
 
 /// Where every VNC connection reports: one channel for all tabs, read by one iced task.
@@ -345,15 +276,8 @@ impl VncSessions {
 
     /// The target of saved session `id`; `None` when it is missing, unreadable or not VNC.
     fn saved_target(id: SessionId, env: &ConnectEnv<'_>) -> Option<Result<VncTarget, String>> {
-        let dir = env.data_dir?;
-        let resolved = env.profiles.resolve(dir, SavedSession::found(dir, id)?);
-        let session = &resolved.saved.session;
-        let mut target = VncTarget::from_resolved(&resolved, env.proxy, env.locked_proxy)?;
-        if let Ok(target) = &mut target {
-            target.folder = folder_for_title(dir, session);
-            target.action_bar = resolved.action_bar;
-        }
-        Some(target)
+        env.profiles
+            .saved_target(env.data_dir, id, env.proxy, env.locked_proxy)
     }
 
     /// Opens a quick-connect request in a new tab when it is VNC; `None` otherwise.

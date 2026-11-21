@@ -11,11 +11,12 @@ use transitus_core::model::{
 };
 use transitus_core::profiles::protocol::{Effective, Resolved};
 use transitus_core::profiles::{PolicyBaseline, ProtocolProfileSet};
+use transitus_core::settings::ProxyMode;
 use transitus_core::storage::TypedStore;
 use transitus_core::tab_title::TabTitle;
 
 use crate::credential_origin::{InheritedCredentialPolicy, InheritedLogin, Transport};
-use crate::session::spec::{ResolvingLookup, SavedSession};
+use crate::session::spec::{ResolvingLookup, SavedSession, folder_for_title};
 use crate::session_lock::VaultSlot;
 use crate::vnc::connect::SecurityChoice;
 
@@ -137,6 +138,43 @@ impl ProfileInputs {
             tab_title: resolved.saved.session.terminal.tab_title,
         })
     }
+
+    /// The target of saved session `id` under `dir`, resolved over the profiles as they are now
+    /// with its jump hosts read from the store; `None` without a data directory, or when the
+    /// session is missing, unreadable or of another protocol.
+    pub fn saved_target<T: RemoteTarget>(
+        &self,
+        dir: Option<&Path>,
+        id: SessionId,
+        proxy: &ProxyMode,
+        locked_proxy: bool,
+    ) -> Option<Result<T, String>> {
+        let dir = dir?;
+        let resolved = self.resolve(dir, SavedSession::found(dir, id)?);
+        let mut target = T::from_resolved(&resolved, proxy, locked_proxy)?;
+        if let Ok(target) = &mut target {
+            target.set_folder(folder_for_title(dir, &resolved.saved.session));
+            target.set_action_bar(resolved.action_bar);
+        }
+        Some(target)
+    }
+}
+
+/// What an RDP or VNC tab connects, read from a saved session ([`ProfileInputs::saved_target`]).
+pub trait RemoteTarget: Sized {
+    /// The target of `resolved`; `None` when it is not a session of this protocol. While the
+    /// admin policy locks the proxy (`locked_proxy`) only the app-wide `proxy` applies.
+    fn from_resolved(
+        resolved: &ResolvedSession,
+        proxy: &ProxyMode,
+        locked_proxy: bool,
+    ) -> Option<Result<Self, String>>;
+
+    /// Sets the name of the saved session's folder, which the tab title may show.
+    fn set_folder(&mut self, folder: Option<String>);
+
+    /// Sets whether the tab shows the remote action bar's chords.
+    fn set_action_bar(&mut self, action_bar: bool);
 }
 
 /// Whether a tab shows the remote action bar's chords: the resolved unit, else the built-in

@@ -19,7 +19,7 @@ use transitus_rdp::{ConnectAttempts, Refreshed, RetryRefresh, RetryTarget};
 
 use super::RdpTarget;
 use super::gateway::GatewayLeg;
-use crate::remote_profiles::ProfileInputs;
+use crate::remote_profiles::{ProfileInputs, RemoteTarget};
 use crate::session::ChainSource;
 use crate::session::spec::{SavedResolver, SavedStop};
 use crate::strings;

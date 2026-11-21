@@ -65,6 +65,28 @@ impl QuickProtocol {
             Self::Ftp => FtpSecurity::ExplicitTls.default_port(),
         }
     }
+
+    /// The name the protocol has in the tab keys saved layouts hold: a terminal tab's quick key
+    /// is `quick:<name>:...`, an RDP or VNC tab's key starts with `<name>:`.
+    pub const fn key_name(self) -> &'static str {
+        match self {
+            Self::Ssh => "ssh",
+            Self::Telnet => "telnet",
+            Self::Rdp => "rdp",
+            Self::Vnc => "vnc",
+            Self::Sftp => "sftp",
+            Self::Ftp => "ftp",
+            Self::LocalShell => "local",
+        }
+    }
+
+    /// The protocol whose [`key_name`](Self::key_name) is `name`.
+    pub fn from_key_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .chain([Self::LocalShell])
+            .find(|protocol| protocol.key_name() == name)
+    }
 }
 
 impl fmt::Display for QuickProtocol {

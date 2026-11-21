@@ -1788,6 +1788,88 @@ fn session_keys_round_trip() {
     }
 }
 
+#[test]
+fn tab_keys_keep_the_text_saved_layouts_hold() {
+    let id = SessionId(uuid::Uuid::from_u128(
+        0x0123_4567_89ab_cdef_0123_4567_89ab_cdef,
+    ));
+    let saved = "01234567-89ab-cdef-0123-456789abcdef";
+    let quick = |protocol, username: Option<&str>| {
+        SessionKey::Quick(QuickConnect {
+            protocol,
+            username: username.map(str::to_owned),
+            host: "fe80::1".into(),
+            port: 2222,
+            port_typed: true,
+        })
+    };
+    let keys = [
+        (SessionKey::Saved(id).to_string(), saved.to_owned()),
+        (
+            quick(QuickProtocol::Ssh, Some("alice")).to_string(),
+            "quick:ssh:alice@fe80::1:2222".into(),
+        ),
+        (
+            quick(QuickProtocol::Telnet, None).to_string(),
+            "quick:telnet:fe80::1:2222".into(),
+        ),
+        (
+            quick(QuickProtocol::Rdp, None).to_string(),
+            "quick:rdp:fe80::1:2222".into(),
+        ),
+        (
+            quick(QuickProtocol::Vnc, None).to_string(),
+            "quick:vnc:fe80::1:2222".into(),
+        ),
+        (
+            quick(QuickProtocol::Sftp, None).to_string(),
+            "quick:sftp:fe80::1:2222".into(),
+        ),
+        (
+            quick(QuickProtocol::Ftp, None).to_string(),
+            "quick:ftp:fe80::1:2222".into(),
+        ),
+        (
+            SessionKey::Quick(QuickConnect::local_shell()).to_string(),
+            "quick:local:localhost".into(),
+        ),
+        (RdpKey::Saved(id).to_string(), format!("rdp:saved:{saved}")),
+        (
+            RdpKey::Quick {
+                host: "win".into(),
+                port: 3389,
+                username: Some(r"CORP\alice".into()),
+            }
+            .to_string(),
+            r"rdp:quick:CORP\alice@win:3389".into(),
+        ),
+        (VncKey::Saved(id).to_string(), format!("vnc:saved:{saved}")),
+        (
+            VncKey::Quick {
+                host: "2001:db8::1".into(),
+                port: 5900,
+                username: None,
+            }
+            .to_string(),
+            "vnc:quick:2001:db8::1:5900".into(),
+        ),
+    ];
+    for (written, held) in keys {
+        assert_eq!(written, held);
+        let read_back = [
+            held.parse::<SessionKey>().map(|key| key.to_string()),
+            held.parse::<RdpKey>().map(|key| key.to_string()),
+            held.parse::<VncKey>().map(|key| key.to_string()),
+        ];
+        assert_eq!(
+            read_back.iter().filter(|read| read.is_ok()).count(),
+            1,
+            "exactly one integration reads {held}"
+        );
+        assert!(read_back.contains(&Ok(held.clone())), "{held}");
+    }
+}
+
 /// The "System" proxy mode, with the operating system's settings injected.
 mod system_proxy {
     use transitus_core::model::{ProfileProtocol, RdpSessionConfig, VncSessionConfig};

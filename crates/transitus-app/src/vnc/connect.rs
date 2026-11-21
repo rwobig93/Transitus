@@ -43,7 +43,7 @@ use crate::credential_origin::{
     InheritedCredentialPolicy, InheritedLogin, InheritedUse, Transport,
 };
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
-use crate::remote_profiles::{ProfileInputs, QuickProfile, ResolvedSession};
+use crate::remote_profiles::{ProfileInputs, QuickProfile, RemoteTarget, ResolvedSession};
 use crate::session::ChainSource;
 use crate::session::spec::{
     CredentialUsername, SavedResolver, endpoint, local_username, quick_chain, session_chain,
@@ -188,22 +188,6 @@ impl VncTarget {
                 .unwrap_or_else(|| RemoteDesktopUiSettings::builtin().action_bar),
             connect: config.connect_settings(),
         }))
-    }
-
-    /// The target of `resolved`, its inherited login decided ([`Self::inheriting`]); `None`
-    /// when it is not a VNC session.
-    pub fn from_resolved(
-        resolved: &ResolvedSession,
-        proxy: &ProxyMode,
-        locked_proxy: bool,
-    ) -> Option<Result<Self, String>> {
-        let target = Self::from_session(
-            &resolved.saved.session,
-            &resolved.lookup(),
-            proxy,
-            locked_proxy,
-        )?;
-        Some(target.map(|target| target.inheriting(resolved.inherited_login.clone())))
     }
 
     /// This target with `inherited` (what of its login a profile gave) decided: used when every
@@ -372,6 +356,32 @@ impl VncTarget {
         self.saved_username()
             .or(credential_username)
             .unwrap_or_else(local_username)
+    }
+}
+
+impl RemoteTarget for VncTarget {
+    /// The target of `resolved`, its inherited login decided ([`Self::inheriting`]); `None`
+    /// when it is not a VNC session.
+    fn from_resolved(
+        resolved: &ResolvedSession,
+        proxy: &ProxyMode,
+        locked_proxy: bool,
+    ) -> Option<Result<Self, String>> {
+        let target = Self::from_session(
+            &resolved.saved.session,
+            &resolved.lookup(),
+            proxy,
+            locked_proxy,
+        )?;
+        Some(target.map(|target| target.inheriting(resolved.inherited_login.clone())))
+    }
+
+    fn set_folder(&mut self, folder: Option<String>) {
+        self.folder = folder;
+    }
+
+    fn set_action_bar(&mut self, action_bar: bool) {
+        self.action_bar = action_bar;
     }
 }
 

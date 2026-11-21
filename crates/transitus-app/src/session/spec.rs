@@ -1241,21 +1241,12 @@ impl fmt::Display for SessionKey {
         match self {
             Self::Saved(id) => write!(f, "{}", id.0),
             Self::Quick(quick) => {
-                let protocol = match quick.protocol {
-                    QuickProtocol::Ssh => "ssh",
-                    QuickProtocol::Telnet => "telnet",
-                    QuickProtocol::Rdp => "rdp",
-                    QuickProtocol::Vnc => "vnc",
-                    QuickProtocol::Sftp => "sftp",
-                    QuickProtocol::Ftp => "ftp",
-                    QuickProtocol::LocalShell => "local",
-                };
                 // A local shell has no port to dial: its key names only the target.
                 let address = match quick.protocol {
                     QuickProtocol::LocalShell => quick.host.clone(),
                     _ => key_address(quick.username.as_deref(), &quick.host, quick.port),
                 };
-                write!(f, "{QUICK_PREFIX}{protocol}:{address}")
+                write!(f, "{QUICK_PREFIX}{}:{address}", quick.protocol.key_name())
             }
         }
     }
@@ -1272,20 +1263,12 @@ impl FromStr for SessionKey {
                 .map_err(|_| ());
         };
         let (protocol, rest) = rest.split_once(':').ok_or(())?;
-        if protocol == "local" {
+        let protocol = QuickProtocol::from_key_name(protocol).ok_or(())?;
+        if protocol == QuickProtocol::LocalShell {
             return (rest == ProtocolConfig::LOCAL_SHELL_TARGET)
                 .then(|| Self::Quick(QuickConnect::local_shell()))
                 .ok_or(());
         }
-        let protocol = match protocol {
-            "ssh" => QuickProtocol::Ssh,
-            "telnet" => QuickProtocol::Telnet,
-            "rdp" => QuickProtocol::Rdp,
-            "vnc" => QuickProtocol::Vnc,
-            "sftp" => QuickProtocol::Sftp,
-            "ftp" => QuickProtocol::Ftp,
-            _ => return Err(()),
-        };
         let (username, host, port) = parse_key_address(rest).ok_or(())?;
         Ok(Self::Quick(QuickConnect {
             protocol,
@@ -1296,6 +1279,95 @@ impl FromStr for SessionKey {
         }))
     }
 }
+
+/// Declares the key a remote display tab of one protocol carries (saved with the layout):
+/// `<name>:saved:<id>` for a saved session, `<name>:quick:[user@]host:port` for a connect bar
+/// entry, `<name>` being the protocol's [`QuickProtocol::key_name`]. Each protocol gets its own
+/// type with the same variants, so the integrations of the others (and the terminal one, which
+/// reads [`SessionKey`]) skip the tab on a layout restore. A key names what to connect, never a
+/// credential.
+macro_rules! remote_key {
+    ($(#[$meta:meta])* $name:ident: $protocol:expr) => {
+        $(#[$meta])*
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub enum $name {
+            Saved(::transitus_core::model::SessionId),
+            /// A connect bar entry; `username` is the `user@` typed with it.
+            Quick {
+                host: String,
+                port: u16,
+                username: Option<String>,
+            },
+        }
+
+        impl $name {
+            const PROTOCOL: $crate::panels::session_tree::QuickProtocol = $protocol;
+
+            /// The session that saves a quick connect, to prefill the session editor; `None`
+            /// for a saved key.
+            pub fn to_saved_session(&self) -> Option<::transitus_core::model::Session> {
+                let Self::Quick {
+                    host,
+                    port,
+                    username,
+                } = self
+                else {
+                    return None;
+                };
+                $crate::panels::session_tree::QuickConnect {
+                    protocol: Self::PROTOCOL,
+                    username: username.clone(),
+                    host: host.clone(),
+                    port: *port,
+                    port_typed: true,
+                }
+                .to_saved_session()
+            }
+        }
+
+        impl ::std::fmt::Display for $name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                let protocol = Self::PROTOCOL.key_name();
+                match self {
+                    Self::Saved(id) => write!(f, "{protocol}:saved:{}", id.0),
+                    Self::Quick {
+                        host,
+                        port,
+                        username,
+                    } => write!(
+                        f,
+                        "{protocol}:quick:{}",
+                        $crate::panels::session_tree::key_address(username.as_deref(), host, *port)
+                    ),
+                }
+            }
+        }
+
+        impl ::std::str::FromStr for $name {
+            type Err = ();
+
+            fn from_str(key: &str) -> Result<Self, ()> {
+                let rest = key
+                    .strip_prefix(Self::PROTOCOL.key_name())
+                    .and_then(|rest| rest.strip_prefix(':'))
+                    .ok_or(())?;
+                if let Some(id) = rest.strip_prefix("saved:") {
+                    let id = ::uuid::Uuid::parse_str(id).map_err(|_| ())?;
+                    return Ok(Self::Saved(::transitus_core::model::SessionId(id)));
+                }
+                let quick = rest.strip_prefix("quick:").ok_or(())?;
+                let (username, host, port) =
+                    $crate::panels::session_tree::parse_key_address(quick).ok_or(())?;
+                Ok(Self::Quick {
+                    host,
+                    port,
+                    username,
+                })
+            }
+        }
+    };
+}
+pub(crate) use remote_key;
 
 /// Where a unit of a terminal tab is stored: its saved session, or a stored protocol profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

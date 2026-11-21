@@ -68,7 +68,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -115,13 +114,13 @@ use crate::dialogs;
 use crate::dialogs::home::DialogOwner;
 use crate::keyboard_layout::KeyboardLayoutChoice;
 use crate::monitor_windows::MonitorGroup;
-use crate::panels::session_tree::{QuickConnect, QuickProtocol, key_address, parse_key_address};
+use crate::panels::session_tree::{QuickConnect, QuickProtocol};
 use crate::remote_attempts::FirstConnect;
-use crate::remote_profiles::{ProfileInputs, QuickProfile, ResolvedSession};
+use crate::remote_profiles::{ProfileInputs, QuickProfile, RemoteTarget, ResolvedSession};
 use crate::session::ChainSource;
 use crate::session::connect::{ConnectError, ConnectionState, DisconnectReason, SessionConnection};
 use crate::session::spec::{
-    CredentialUsername, SavedResolver, SavedSession, folder_for_title, local_username, quick_chain,
+    CredentialUsername, SavedResolver, SavedSession, local_username, quick_chain, remote_key,
     session_chain,
 };
 use crate::session::status_bar::{
@@ -140,17 +139,9 @@ const RETRY_REASON_CHARS: usize = 120;
 /// How long a new session waits for its display to report a size before it connects anyway.
 pub const START_FALLBACK: Duration = Duration::from_millis(750);
 
-/// The key an RDP tab carries (kept apart from terminal session keys, so the terminal
-/// integration skips these tabs on a layout restore).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RdpKey {
-    Saved(SessionId),
-    /// A connect bar entry; `username` is the `user@` typed with it.
-    Quick {
-        host: String,
-        port: u16,
-        username: Option<String>,
-    },
+remote_key! {
+    /// The key an RDP tab carries as its session key.
+    RdpKey: QuickProtocol::Rdp
 }
 
 impl RdpKey {
@@ -160,63 +151,6 @@ impl RdpKey {
             Self::Quick { username, .. } => username.as_deref(),
             Self::Saved(_) => None,
         }
-    }
-
-    /// The session that saves a quick connect, to prefill the session editor; `None` for a
-    /// saved key.
-    pub fn to_saved_session(&self) -> Option<Session> {
-        let Self::Quick {
-            host,
-            port,
-            username,
-        } = self
-        else {
-            return None;
-        };
-        QuickConnect {
-            protocol: QuickProtocol::Rdp,
-            username: username.clone(),
-            host: host.clone(),
-            port: *port,
-            port_typed: true,
-        }
-        .to_saved_session()
-    }
-}
-
-impl fmt::Display for RdpKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Saved(id) => write!(f, "rdp:saved:{}", id.0),
-            Self::Quick {
-                host,
-                port,
-                username,
-            } => write!(
-                f,
-                "rdp:quick:{}",
-                key_address(username.as_deref(), host, *port)
-            ),
-        }
-    }
-}
-
-impl FromStr for RdpKey {
-    type Err = ();
-
-    fn from_str(key: &str) -> Result<Self, ()> {
-        let rest = key.strip_prefix("rdp:").ok_or(())?;
-        if let Some(id) = rest.strip_prefix("saved:") {
-            let id = uuid::Uuid::parse_str(id).map_err(|_| ())?;
-            return Ok(Self::Saved(SessionId(id)));
-        }
-        let quick = rest.strip_prefix("quick:").ok_or(())?;
-        let (username, host, port) = parse_key_address(quick).ok_or(())?;
-        Ok(Self::Quick {
-            host,
-            port,
-            username,
-        })
     }
 }
 
@@ -305,39 +239,6 @@ impl RdpTarget {
             bar_position: settings.action_bar_position,
             inherited_login: None,
             gateway,
-        }))
-    }
-
-    /// The target of `resolved`, with what of its login (and of its gateway's) a protocol
-    /// profile gave; `None` when it is not an RDP session.
-    pub fn from_resolved(
-        resolved: &ResolvedSession,
-        proxy: &ProxyMode,
-        locked_proxy: bool,
-    ) -> Option<Result<Self, String>> {
-        let target = Self::from_session(
-            &resolved.saved.session,
-            &resolved.lookup(),
-            proxy,
-            locked_proxy,
-        )?;
-        let inherited =
-            InheritedCredentialPolicy::decide(Transport::Rdp, resolved.inherited_login.clone());
-        Some(target.map(|mut target| {
-            if let Some(gateway) = &mut target.gateway {
-                gateway.inherited = match gateway.credential {
-                    GatewayCredential::SameAsSession => inherited.clone(),
-                    GatewayCredential::Use(_) => InheritedCredentialPolicy::decide(
-                        Transport::Rdp,
-                        resolved.inherited_gateway.clone(),
-                    ),
-                    GatewayCredential::Ask => None,
-                };
-            }
-            Self {
-                inherited_login: inherited,
-                ..target
-            }
         }))
     }
 
@@ -521,6 +422,49 @@ impl RdpTarget {
         self.security = other.security;
         self.chain.clone_from(&other.chain);
         self.connect = other.connect.clone();
+    }
+}
+
+impl RemoteTarget for RdpTarget {
+    /// The target of `resolved`, with what of its login (and of its gateway's) a protocol
+    /// profile gave; `None` when it is not an RDP session.
+    fn from_resolved(
+        resolved: &ResolvedSession,
+        proxy: &ProxyMode,
+        locked_proxy: bool,
+    ) -> Option<Result<Self, String>> {
+        let target = Self::from_session(
+            &resolved.saved.session,
+            &resolved.lookup(),
+            proxy,
+            locked_proxy,
+        )?;
+        let inherited =
+            InheritedCredentialPolicy::decide(Transport::Rdp, resolved.inherited_login.clone());
+        Some(target.map(|mut target| {
+            if let Some(gateway) = &mut target.gateway {
+                gateway.inherited = match gateway.credential {
+                    GatewayCredential::SameAsSession => inherited.clone(),
+                    GatewayCredential::Use(_) => InheritedCredentialPolicy::decide(
+                        Transport::Rdp,
+                        resolved.inherited_gateway.clone(),
+                    ),
+                    GatewayCredential::Ask => None,
+                };
+            }
+            Self {
+                inherited_login: inherited,
+                ..target
+            }
+        }))
+    }
+
+    fn set_folder(&mut self, folder: Option<String>) {
+        self.folder = folder;
+    }
+
+    fn set_action_bar(&mut self, action_bar: bool) {
+        self.action_bar = action_bar;
     }
 }
 
@@ -1027,15 +971,8 @@ impl RdpSessions {
         proxy: &ProxyMode,
         locked_proxy: bool,
     ) -> Option<Result<RdpTarget, String>> {
-        let dir = self.data_dir.as_deref()?;
-        let resolved = self.profiles.resolve(dir, SavedSession::found(dir, id)?);
-        let session = &resolved.saved.session;
-        let mut target = RdpTarget::from_resolved(&resolved, proxy, locked_proxy)?;
-        if let Ok(target) = &mut target {
-            target.folder = folder_for_title(dir, session);
-            target.action_bar = resolved.action_bar;
-        }
-        Some(target)
+        self.profiles
+            .saved_target(self.data_dir.as_deref(), id, proxy, locked_proxy)
     }
 
     /// The hook that reads the saved session of `tab` again before each automatic reconnect of

@@ -18,6 +18,7 @@ use transitus_rfb::session::{Respec, RespecHook};
 use zeroize::Zeroizing;
 
 use super::connect::{Follow, Recipe, VncIo, VncTarget};
+use crate::remote_profiles::RemoteTarget;
 use crate::session::spec::{SavedStop, folder_for_title};
 use crate::strings;
 use crate::workspace::{TabId, TitleRule};

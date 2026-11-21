@@ -25,7 +25,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 
 ## Settings
 
-36 settings, 45 registry values plus the `ProtocolProfiles` subkey. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
+37 settings, 45 registry values plus the `ProtocolProfiles` and `SshKnownHostsFiles` subkeys. Booleans are `REG_DWORD` on Windows and TOML `true` or `false` on Linux
 
 | Setting | Registry value | TOML key | Allowed values | Unmanaged default |
 | --- | --- | --- | --- | --- |
@@ -68,6 +68,7 @@ Policy applies to every install type, portable ones included. Transitus only rea
 | SSH unknown host keys | `SshHostKeyTofu` (DWORD) | `ssh_host_key_tofu` | `0` or `1`, `false` or `true` | users choose, prompt |
 | SSH strict key exchange required | `SshStrictKexRequired` (DWORD) | `ssh_strict_kex_required` | `0` or `1`, `false` or `true` | users choose, warn only |
 | SSH legacy host key algorithms | `SshAllowLegacyHostKeyAlgorithms` (DWORD) | `ssh_allow_legacy_host_key_algorithms` | `0` or `1`, `false` or `true` | users choose, refused |
+| SSH known hosts files | subkey `SshKnownHostsFiles`, one string value per file | `ssh_known_hosts_files` | absolute paths, array of strings in TOML | only the user's and the system-wide OpenSSH files are read |
 | SSH legacy algorithm profiles | `SshForbidLegacyAlgorithms` (DWORD) | `ssh_forbid_legacy_algorithms` | `0` or `1`, `false` or `true` | legacy profiles allowed |
 | SSH allowed algorithm profiles | `SshAllowedProfiles` (string) | `ssh_allowed_profiles` | profile ids, comma-separated string on Windows, array of strings in TOML | every profile allowed |
 | Unattended vault unlock | `ForbidUnattendedVaultUnlock` (DWORD) | `forbid_unattended_vault_unlock` | `0` or `1`, `false` or `true` | users may turn it on |
@@ -112,6 +113,7 @@ Every switch except `SessionLoggingDefault` is a security switch: a DWORD other 
 | SSH unknown host keys | `0` refuses a host key that is not in a known hosts file, without a prompt (OpenSSH `StrictHostKeyChecking=yes`). `1` keeps the trust-on-first-use prompt and locks it on. A changed key is refused either way | Yes, applies to the next connection |
 | SSH strict key exchange required | `1` refuses SSH servers that do not support strict key exchange. `0` locks the warning-only behaviour | Yes, applies to the next connection |
 | SSH legacy host key algorithms | `0` refuses DSA and short RSA host keys and SHA-1 `ssh-rsa` host key signatures. `1` accepts them and locks that | Yes, applies to the next connection |
+| SSH known hosts files | More known_hosts files every host key check reads, see [Known hosts files](#known-hosts-files). Policy files add to the list | Yes, applies to the next connection |
 | SSH legacy algorithm profiles | `1` refuses to connect with any [algorithm profile](../user/profiles.md#ssh-algorithm-profiles) that has **Allow legacy algorithms** on, the built-in **Legacy network gear** profile and a session's own custom algorithm set included. The session fails with a message that the administrator forbids it and never falls back to another profile. `0` allows them and locks that | Yes, applies to the next connection |
 | SSH allowed algorithm profiles | Only the listed profiles may be used, see [Allowed SSH profiles](#allowed-ssh-profiles) | Yes, applies to the next connection |
 | Unattended vault unlock | `1` refuses `transitus-cli vault unattended enable` (exit code 6) and stops headless runs and `transitus-cli export --with-credentials` from using a key that was turned on before (exit code 8, nothing read from the keyring); an administrator's `0` leaves it to the user. `vault unattended disable` keeps working, so a user can remove the key. There is no Settings window row; the credential manager's unattended unlock row says that the administrator does not allow it | Yes, at the next `transitus-cli` run; the credential manager row updates when Settings are saved |
@@ -150,6 +152,16 @@ Sessions take settings they do not set themselves from [protocol profiles](../us
 - One invalid id rejects the whole list: it is reported under **Administrator policy problems** and the setting stays unmanaged, so the list is never applied in part. Repeated ids count once
 - An empty list (a blank string, or `[]`) is valid and allows no profile, so every SSH connection is refused, jump hosts included. Use it only on purpose
 - It combines with `SshForbidLegacyAlgorithms`: a profile must be listed and not legacy when both are set
+
+### Known hosts files
+
+Every SSH host key check reads, besides the Transitus store, the user's `~/.ssh/known_hosts` and the system-wide OpenSSH file: `%ProgramData%\ssh\ssh_known_hosts` on Windows, `/etc/ssh/ssh_known_hosts` on Linux. `SshKnownHostsFiles` (Windows) and `ssh_known_hosts_files` (Linux) add more files, for example a list of host certificate authorities or revoked keys. Transitus never writes any of them
+
+- An `@revoked` line in any file refuses that key, even for a host whose key a user accepted and stored before, and the changed-key override cannot bring it back
+- An `@cert-authority` line in any file trusts the host certificates that CA signs for the matching hosts, with no prompt
+- A file that does not exist counts as empty. A file that cannot be read, or that is over the size limits, lets known keys connect with a warning but refuses unknown hosts instead of asking. A malformed line for a host refuses that host's unknown keys the same way
+- Windows: one `REG_SZ` per file in the subkey, any value names, for example `1` = `C:\ProgramData\Contoso\ssh\known_hosts`. Linux: `ssh_known_hosts_files = ["/srv/ssh/known_hosts"]`
+- A relative path is ignored and reported under **Administrator policy problems**, and the other files still apply
 
 ### Allowed WebAuthn sites
 

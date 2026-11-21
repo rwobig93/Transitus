@@ -198,6 +198,9 @@ pub struct EffectiveSettings {
     /// a value.
     pub ssh_host_key_user: SshHostKeySettings,
     pub ssh_host_key_admin: SshHostKeySettings,
+    /// The known_hosts files the admin policy adds to every SSH host key check, read-only next
+    /// to the OpenSSH files; empty when unmanaged.
+    pub ssh_known_hosts_files: Vec<PathBuf>,
     /// The protocol profiles the admin policy provides: listed and resolved next to the stored
     /// ones and read-only. Empty when unmanaged.
     pub provided_protocol_profiles: ProvidedProfiles,
@@ -529,6 +532,7 @@ pub fn resolve_settings(
             terminal_scrollback_cap: policy.terminal_scrollback_max_lines,
             ssh_host_key_user: user.unwrap_or(default).ssh_host_key,
             ssh_host_key_admin: policy.ssh_host_key,
+            ssh_known_hosts_files: policy.ssh_known_hosts_files.clone(),
             provided_protocol_profiles: policy.protocol_profiles.clone(),
             windows_not_remembered: user.unwrap_or(default).windows_not_remembered.clone(),
             allow_builtin_script_runs: user.unwrap_or(default).allow_builtin_script_runs,

@@ -621,7 +621,7 @@ fn warning_reason(text: &str) -> String {
 /// instance can serve every connection (and every jump-host hop) of the app.
 pub struct KnownHostsVerifier {
     store: Arc<KnownHostsStore>,
-    read_only: Vec<Arc<ReadOnlyKnownHosts>>,
+    read_only: RwLock<Vec<Arc<ReadOnlyKnownHosts>>>,
     policy: RwLock<HostKeyPolicy>,
     prompter: Arc<dyn HostKeyPrompter>,
     prompt_timeout: Duration,
@@ -638,7 +638,7 @@ impl KnownHostsVerifier {
     pub fn new(store: Arc<KnownHostsStore>, prompter: Arc<dyn HostKeyPrompter>) -> Self {
         Self {
             store,
-            read_only: Vec::new(),
+            read_only: RwLock::new(Vec::new()),
             policy: RwLock::new(HostKeyPolicy::default()),
             prompter,
             prompt_timeout: DEFAULT_PROMPT_TIMEOUT,
@@ -681,9 +681,39 @@ impl KnownHostsVerifier {
 
     /// Also consult `source` (for example [`ReadOnlyKnownHosts::openssh_user`]) for lookups,
     /// CAs and revocations. It is never written.
-    pub fn with_read_only(mut self, source: Arc<ReadOnlyKnownHosts>) -> Self {
-        self.read_only.push(source);
+    pub fn with_read_only(self, source: Arc<ReadOnlyKnownHosts>) -> Self {
+        self.read_only
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(source);
         self
+    }
+
+    /// Consults `sources` instead of the read-only sources so far, for the connections that
+    /// follow (see [`OpenSshKnownHosts::sources`](crate::known_hosts::OpenSshKnownHosts::sources)).
+    /// Nothing changes, and the parsed files stay cached, when the paths are the same; returns
+    /// whether they differed.
+    pub fn set_read_only(&self, sources: Vec<Arc<ReadOnlyKnownHosts>>) -> bool {
+        let mut held = self
+            .read_only
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let same = held.len() == sources.len()
+            && held
+                .iter()
+                .zip(&sources)
+                .all(|(held, new)| held.path() == new.path());
+        if !same {
+            *held = sources;
+        }
+        !same
+    }
+
+    fn read_only_sources(&self) -> Vec<Arc<ReadOnlyKnownHosts>> {
+        self.read_only
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     pub fn with_prompt_timeout(mut self, timeout: Duration) -> Self {
@@ -719,7 +749,7 @@ impl KnownHostsVerifier {
 
     async fn snapshot(&self) -> Snapshot {
         let store = self.store.clone();
-        let read_only = self.read_only.clone();
+        let read_only = self.read_only_sources();
         match tokio::task::spawn_blocking(move || Snapshot::load(&store, &read_only)).await {
             Ok(snapshot) => snapshot,
             Err(err) => Snapshot {
@@ -1624,5 +1654,128 @@ mod tests {
             assert!(warnings.is_empty(), "{warnings:?}");
         }
         assert!(store.path().exists());
+    }
+
+    /// The OpenSSH user and global files of `dir`, neither written yet.
+    fn openssh_in(dir: &std::path::Path) -> crate::known_hosts::OpenSshKnownHosts {
+        crate::known_hosts::OpenSshKnownHosts {
+            user: Some(dir.join("user_known_hosts")),
+            global: Some(dir.join("ssh_known_hosts")),
+        }
+    }
+
+    fn rejection(decision: HostKeyDecision) -> String {
+        match decision {
+            HostKeyDecision::Reject { reason, .. } => reason,
+            HostKeyDecision::Accept => panic!("accepted"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stored_key_revoked_in_the_global_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(KnownHostsStore::new(dir.path().join("known_hosts")));
+        let key = new_host_key();
+        let name = HostName::new("h", 22).unwrap();
+        store.add_host_key(&name, key_data(&key)).unwrap();
+        let openssh = openssh_in(dir.path());
+        let revoked = crate::known_hosts::format_key(key_data(&key)).unwrap();
+        std::fs::write(
+            openssh.global.as_ref().unwrap(),
+            format!("@revoked * {revoked}\n"),
+        )
+        .unwrap();
+        let verifier = KnownHostsVerifier::new(store, accept_and_store());
+        assert_eq!(
+            verifier.verify(&context(), &key).await,
+            HostKeyDecision::Accept
+        );
+
+        assert!(verifier.set_read_only(openssh.sources(&[])));
+        let reason = rejection(verifier.verify(&context(), &key).await);
+        assert!(reason.contains("revoked"), "{reason}");
+        assert!(reason.contains("ssh_known_hosts"), "{reason}");
+        assert!(!verifier.set_read_only(openssh.sources(&[])));
+    }
+
+    #[tokio::test]
+    async fn a_cert_authority_in_the_global_file_trusts_its_host_certificates() {
+        use russh::keys::ssh_key::certificate::{Builder, CertType};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(KnownHostsStore::new(dir.path().join("known_hosts")));
+        let ca = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+        let host = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+        let now = unix_now();
+        let mut builder = Builder::new_with_random_nonce(
+            &mut rand::rng(),
+            host.public_key().key_data().clone(),
+            now - 60,
+            now + 3600,
+        )
+        .unwrap();
+        builder.cert_type(CertType::Host).unwrap();
+        builder.valid_principal("h").unwrap();
+        let certificate = PublicKeyOrCertificate::Certificate(builder.sign(&ca).unwrap());
+        let openssh = openssh_in(dir.path());
+        let ca_line = crate::known_hosts::format_key(ca.public_key().key_data()).unwrap();
+        std::fs::write(
+            openssh.global.as_ref().unwrap(),
+            format!("@cert-authority * {ca_line}\n"),
+        )
+        .unwrap();
+        let verifier = KnownHostsVerifier::new(store.clone(), Arc::new(NoHostKeyPrompter));
+        verifier.set_read_only(openssh.sources(&[]));
+
+        let (decision, warnings) = verifier.verify_noted(&context(), &certificate).await;
+
+        assert_eq!(decision, HostKeyDecision::Accept);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!store.path().exists());
+    }
+
+    #[tokio::test]
+    async fn missing_openssh_files_are_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(KnownHostsStore::new(dir.path().join("known_hosts")));
+        let key = new_host_key();
+        store
+            .add_host_key(&HostName::new("h", 22).unwrap(), key_data(&key))
+            .unwrap();
+        let verifier = KnownHostsVerifier::new(store, accept_and_store());
+        let admin = dir.path().join("admin_known_hosts");
+        verifier.set_read_only(openssh_in(dir.path()).sources(&[admin]));
+
+        let (decision, warnings) = verifier.verify_noted(&context(), &key).await;
+        assert_eq!(decision, HostKeyDecision::Accept);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let unknown = HostKeyContext {
+            host: "unknown".into(),
+            port: 22,
+        };
+        assert_eq!(
+            verifier.verify(&unknown, &new_host_key()).await,
+            HostKeyDecision::Accept,
+            "an unknown host is offered for TOFU"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_malformed_or_unreadable_global_file_blocks_tofu() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(KnownHostsStore::new(dir.path().join("known_hosts")));
+        let openssh = openssh_in(dir.path());
+        let global = openssh.global.clone().unwrap();
+        std::fs::write(&global, "h ssh-ed25519 not-base64\n").unwrap();
+        let verifier = KnownHostsVerifier::new(store, accept_and_store());
+        verifier.set_read_only(openssh.sources(&[]));
+
+        let reason = rejection(verifier.verify(&context(), &new_host_key()).await);
+        assert!(reason.contains("malformed"), "{reason}");
+
+        std::fs::remove_file(&global).unwrap();
+        std::fs::create_dir(&global).unwrap();
+        let reason = rejection(verifier.verify(&context(), &new_host_key()).await);
+        assert!(reason.contains("could not be read completely"), "{reason}");
     }
 }

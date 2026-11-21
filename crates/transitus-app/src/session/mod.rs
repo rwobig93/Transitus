@@ -87,7 +87,7 @@ use transitus_ssh::fido::FileCounterStore;
 use transitus_ssh::hostkey::{
     ChangedHostKey, HostKeyPolicy, HostKeyPolicyOverlay, KnownHostsVerifier,
 };
-use transitus_ssh::known_hosts::{KnownHostsStore, ReadOnlyKnownHosts};
+use transitus_ssh::known_hosts::{KnownHostsStore, OpenSshKnownHosts};
 use transitus_ssh::profile::{AlgorithmPolicy, legacy_in_use};
 use transitus_ssh::resources::ResourceProbe;
 use transitus_ssh::x11::TRUSTED_PROMPT_TIMEOUT;
@@ -342,6 +342,8 @@ struct LivePolicy {
     rules: Shared<AlgorithmRules>,
     pkcs11_module: Shared<Option<PathBuf>>,
     knock_forbidden: Shared<bool>,
+    /// The OpenSSH known_hosts files the verifier reads next to the policy's own.
+    openssh: OpenSshKnownHosts,
 }
 
 /// The session registry. See the module docs.
@@ -486,13 +488,12 @@ impl Sessions {
         // The admin policy that forbids accepting a changed host key.
         let forbid_changed = effective.forbid_changed_identity_update;
         let host_key_policy = Self::host_key_policy(effective);
-        let mut verifier = KnownHostsVerifier::new(store, Arc::new(hub.clone()))
+        let verifier = KnownHostsVerifier::new(store, Arc::new(hub.clone()))
             .with_policy(host_key_policy)
             .with_forbid_changed_key_override(forbid_changed);
         self.prompts.set_forbid_changed_update(forbid_changed);
-        if let Some(openssh) = ReadOnlyKnownHosts::openssh_user() {
-            verifier = verifier.with_read_only(Arc::new(openssh));
-        }
+        let openssh = OpenSshKnownHosts::system();
+        verifier.set_read_only(openssh.sources(&effective.ssh_known_hosts_files));
         let verifier = Arc::new(verifier);
         let rules = Shared::new(Self::algorithm_rules(effective));
         let pkcs11_module = Shared::new(effective.pkcs11_module_path.clone());
@@ -529,6 +530,7 @@ impl Sessions {
             rules,
             pkcs11_module,
             knock_forbidden,
+            openssh,
         });
         self.hub_rx = Some(rx);
         self.data_dir = Some(data_dir.to_owned());
@@ -541,8 +543,8 @@ impl Sessions {
 
     /// Applies the policy and host key choices in `effective` to the connections that start from
     /// now on (new tabs and reconnects); open connections keep what they connected with. The host
-    /// key policy and the changed-key rule go to the one shared verifier, the algorithm rules and
-    /// the PKCS#11 module and the port knocking switch to the cells the connectors read. Returns whether anything changed;
+    /// key policy, the changed-key rule and the known_hosts files go to the one shared verifier, the
+    /// algorithm rules and the PKCS#11 module and the port knocking switch to the cells the connectors read. Returns whether anything changed;
     /// unchanged values are left alone, so saving an unrelated setting rebuilds nothing.
     pub fn refresh_policy(&mut self, effective: &EffectiveSettings) -> bool {
         let (Some(verifier), Some(live)) = (&self.verifier, &self.live_policy) else {
@@ -560,6 +562,7 @@ impl Sessions {
             self.prompts.set_forbid_changed_update(forbid_changed);
             changed = true;
         }
+        changed |= verifier.set_read_only(live.openssh.sources(&effective.ssh_known_hosts_files));
         changed |= live.rules.set(Self::algorithm_rules(effective));
         changed |= live.pkcs11_module.set(effective.pkcs11_module_path.clone());
         changed |= live.knock_forbidden.set(!effective.ssh_port_knocking);

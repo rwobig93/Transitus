@@ -313,6 +313,11 @@ pub struct AdminPolicy {
     /// KEX, `allow_legacy_hostkey_algos = Some(false)` forbids legacy host key algorithms. A set
     /// field wins over the user's value and locks it; an unset one is left to the user.
     pub ssh_host_key: SshHostKeySettings,
+    /// More known_hosts files (absolute paths) every SSH host key check reads, never writes,
+    /// next to the user's and the system-wide OpenSSH files: host CAs (`@cert-authority`),
+    /// revocations (`@revoked`) and pinned keys. Empty when unmanaged; policy files add to the
+    /// list, each path once.
+    pub ssh_known_hosts_files: Vec<PathBuf>,
 
     /// Protocol profiles the administrator provides, read-only for users; each was admitted by
     /// [`ProvidedProfiles::admit`]. Empty when unmanaged. Policy files add to the list instead of
@@ -528,6 +533,10 @@ fn merge_admin_policy(
                 overlay.ssh_host_key.allow_legacy_hostkey_algos,
             ),
         },
+        ssh_known_hosts_files: with_new_paths(
+            base.ssh_known_hosts_files,
+            overlay.ssh_known_hosts_files,
+        ),
         protocol_profiles,
     }
 }
@@ -671,6 +680,7 @@ const KNOWN_TOML_KEYS: &[&str] = &[
     "ssh_host_key_tofu",
     "ssh_strict_kex_required",
     "ssh_allow_legacy_host_key_algorithms",
+    "ssh_known_hosts_files",
     "protocol_profiles",
 ];
 
@@ -1007,6 +1017,10 @@ fn build_admin_policy_from_toml(
             "ssh_allow_legacy_host_key_algorithms",
         ),
     };
+    let ssh_known_hosts_files =
+        toml_field::<Vec<PathBuf>>(&mut table, &mut issues, source, "ssh_known_hosts_files")
+            .map(|paths| absolute_paths(paths, &mut issues, source, "ssh_known_hosts_files"))
+            .unwrap_or_default();
     let protocol_profiles = toml_protocol_profiles(&mut table, &mut issues, source);
 
     (
@@ -1058,6 +1072,7 @@ fn build_admin_policy_from_toml(
             connect_confirm_above,
             close_tab_on_disconnect,
             ssh_host_key,
+            ssh_known_hosts_files,
             protocol_profiles,
         },
         issues,
@@ -1253,6 +1268,10 @@ pub(crate) type SubkeyValue = (String, Result<String, ValueKind>);
 /// The policy subkey whose values each hold one provided protocol profile.
 #[cfg(any(windows, test))]
 const PROTOCOL_PROFILES_SUBKEY: &str = "ProtocolProfiles";
+
+/// The policy subkey whose values each name one more known_hosts file.
+#[cfg(any(windows, test))]
+const SSH_KNOWN_HOSTS_SUBKEY: &str = "SshKnownHostsFiles";
 
 /// The registry type of a policy value, so a value of the wrong type is reported
 /// instead of looking absent.
@@ -1460,6 +1479,41 @@ fn absolute_library(
     None
 }
 
+/// The absolute paths of `paths`, each once; every other entry is reported under `key` and
+/// left out while the rest still apply.
+fn absolute_paths(
+    paths: Vec<PathBuf>,
+    issues: &mut Vec<PolicyIssue>,
+    source: &str,
+    key: &str,
+) -> Vec<PathBuf> {
+    let mut kept = Vec::with_capacity(paths.len());
+    for path in paths {
+        if !path.is_absolute() {
+            PolicyIssue::record(
+                issues,
+                source,
+                key,
+                path.display().to_string(),
+                "not an absolute path; the entry is ignored",
+            );
+        } else if !kept.contains(&path) {
+            kept.push(path);
+        }
+    }
+    kept
+}
+
+/// `base` followed by the paths of `overlay` it does not list yet.
+fn with_new_paths(mut base: Vec<PathBuf>, overlay: Vec<PathBuf>) -> Vec<PathBuf> {
+    for path in overlay {
+        if !base.contains(&path) {
+            base.push(path);
+        }
+    }
+    base
+}
+
 fn record_rejected_sites(
     issues: &mut Vec<PolicyIssue>,
     source: &str,
@@ -1493,6 +1547,58 @@ fn registry_site_list(
         .collect();
     record_rejected_sites(issues, "registry", name, &entries);
     Some(entries)
+}
+
+/// Reads the absolute paths the values of `subkey` name, in value name order. A value that is
+/// not a string, blank or relative is reported and left out; a subkey that cannot be read is
+/// reported and adds nothing.
+#[cfg(any(windows, test))]
+fn registry_path_list(
+    source: &dyn PolicySource,
+    issues: &mut Vec<PolicyIssue>,
+    subkey: &str,
+) -> Vec<PathBuf> {
+    let mut values = match source.subkey_strings(subkey) {
+        Ok(values) => values,
+        Err(reason) => {
+            PolicyIssue::record(
+                issues,
+                "registry",
+                subkey,
+                String::new(),
+                format!("{reason}; the setting is ignored"),
+            );
+            return Vec::new();
+        }
+    };
+    values.sort_by_cached_key(|(name, _)| name.to_lowercase());
+    let mut paths = Vec::with_capacity(values.len());
+    for (name, value) in values {
+        let key = format!(r"{subkey}\{name}");
+        match value {
+            Ok(text) if !text.trim().is_empty() => {
+                paths.extend(absolute_paths(
+                    vec![PathBuf::from(text.trim())],
+                    issues,
+                    "registry",
+                    &key,
+                ));
+            }
+            Ok(_) => {}
+            Err(kind) => PolicyIssue::record(
+                issues,
+                "registry",
+                &key,
+                String::new(),
+                format!(
+                    "expected {}, found {}; the entry is ignored",
+                    ValueKind::String.describe(),
+                    kind.describe()
+                ),
+            ),
+        }
+    }
+    with_new_paths(Vec::new(), paths)
 }
 
 /// Reads the provided protocol profiles from the values of the `ProtocolProfiles` subkey, in
@@ -1967,6 +2073,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             "SshAllowLegacyHostKeyAlgorithms",
         ),
     };
+    let ssh_known_hosts_files = registry_path_list(source, &mut issues, SSH_KNOWN_HOSTS_SUBKEY);
     let protocol_profiles = registry_protocol_profiles(source, &mut issues);
 
     (
@@ -2018,6 +2125,7 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             connect_confirm_above,
             close_tab_on_disconnect,
             ssh_host_key,
+            ssh_known_hosts_files,
             protocol_profiles,
         },
         issues,
@@ -4625,9 +4733,88 @@ rdp_gateway_host_locked = true
         }
 
         fn subkey_strings(&self, name: &str) -> Result<Vec<SubkeyValue>, String> {
-            assert_eq!(name, PROTOCOL_PROFILES_SUBKEY);
-            self.0.clone()
+            if name == PROTOCOL_PROFILES_SUBKEY {
+                self.0.clone()
+            } else {
+                Ok(Vec::new())
+            }
         }
+    }
+
+    /// A registry source with only the `SshKnownHostsFiles` subkey.
+    struct KnownHostsValues(Result<Vec<SubkeyValue>, String>);
+
+    impl PolicySource for KnownHostsValues {
+        fn kind(&self, _: &str) -> ValueKind {
+            ValueKind::Missing
+        }
+
+        fn string(&self, _: &str) -> Option<String> {
+            None
+        }
+
+        fn dword(&self, _: &str) -> Option<u32> {
+            None
+        }
+
+        fn subkey_strings(&self, name: &str) -> Result<Vec<SubkeyValue>, String> {
+            if name == SSH_KNOWN_HOSTS_SUBKEY {
+                self.0.clone()
+            } else {
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    #[test]
+    fn known_hosts_files_need_absolute_paths_and_add_up_across_policy_files() {
+        let absolute = if cfg!(windows) {
+            [r"C:\ssh\revoked", r"C:\ssh\cas"]
+        } else {
+            ["/srv/ssh/revoked", "/srv/ssh/cas"]
+        };
+        let values: Vec<SubkeyValue> = vec![
+            ("2".to_owned(), Ok(absolute[1].to_owned())),
+            ("1".to_owned(), Ok(absolute[0].to_owned())),
+            ("3".to_owned(), Ok("relative/known_hosts".to_owned())),
+            ("4".to_owned(), Err(ValueKind::Dword)),
+            ("5".to_owned(), Ok("  ".to_owned())),
+            ("6".to_owned(), Ok(absolute[0].to_owned())),
+        ];
+        let (policy, issues) = map_registry_policy(&KnownHostsValues(Ok(values)));
+        assert_eq!(
+            policy.ssh_known_hosts_files,
+            [PathBuf::from(absolute[0]), PathBuf::from(absolute[1])]
+        );
+        let keys: Vec<&str> = issues.iter().map(|issue| issue.key.as_str()).collect();
+        assert_eq!(keys, [r"SshKnownHostsFiles\3", r"SshKnownHostsFiles\4"]);
+
+        let (unreadable, issues) =
+            map_registry_policy(&KnownHostsValues(Err("access denied".to_owned())));
+        assert!(unreadable.ssh_known_hosts_files.is_empty());
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, SSH_KNOWN_HOSTS_SUBKEY);
+
+        let toml = |paths: &[&str]| {
+            let quoted: Vec<String> = paths.iter().map(|path| format!("{path:?}")).collect();
+            parse_policy_toml(
+                &format!("ssh_known_hosts_files = [{}]\n", quoted.join(", ")),
+                "test.toml",
+            )
+            .expect("toml")
+        };
+        let (first, issues) = toml(&[absolute[0], "relative"]);
+        assert_eq!(first.ssh_known_hosts_files, [PathBuf::from(absolute[0])]);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "ssh_known_hosts_files");
+        let (second, issues) = toml(&[absolute[1], absolute[0]]);
+        assert!(issues.is_empty(), "{issues:#?}");
+        let merged = merge_admin_policy(first, second, "test.toml", &mut Vec::new());
+        assert_eq!(
+            merged.ssh_known_hosts_files,
+            [PathBuf::from(absolute[0]), PathBuf::from(absolute[1])]
+        );
+        assert!(AdminPolicy::default().ssh_known_hosts_files.is_empty());
     }
 
     #[test]

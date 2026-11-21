@@ -734,6 +734,54 @@ impl ReadOnlyKnownHosts {
     }
 }
 
+/// The OpenSSH client's own known_hosts files, consulted read-only next to the Transitus store:
+/// the user's `~/.ssh/known_hosts` and the system-wide `ssh_known_hosts` (`/etc/ssh` on Unix,
+/// `%ProgramData%\ssh` on Windows), where administrators put `@cert-authority` and `@revoked`
+/// lines for every user.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpenSshKnownHosts {
+    pub user: Option<PathBuf>,
+    pub global: Option<PathBuf>,
+}
+
+impl OpenSshKnownHosts {
+    /// The files of this computer and user.
+    pub fn system() -> Self {
+        Self {
+            user: ReadOnlyKnownHosts::openssh_user().map(|file| file.file.path),
+            global: Self::global_file(),
+        }
+    }
+
+    /// The system-wide file OpenSSH reads (its `GlobalKnownHostsFile` default).
+    pub fn global_file() -> Option<PathBuf> {
+        #[cfg(windows)]
+        {
+            std::env::var_os("ProgramData")
+                .map(|data| PathBuf::from(data).join("ssh").join("ssh_known_hosts"))
+        }
+        #[cfg(not(windows))]
+        {
+            Some(PathBuf::from("/etc/ssh/ssh_known_hosts"))
+        }
+    }
+
+    /// Read-only sources for the user file, the global file and then `extra` (files an
+    /// administrator names), each path once.
+    pub fn sources(&self, extra: &[PathBuf]) -> Vec<Arc<ReadOnlyKnownHosts>> {
+        let mut paths: Vec<&PathBuf> = Vec::new();
+        for path in self.user.iter().chain(&self.global).chain(extra) {
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+        paths
+            .into_iter()
+            .map(|path| Arc::new(ReadOnlyKnownHosts::new(path.clone())))
+            .collect()
+    }
+}
+
 /// What [`KnownHostsStore::replace_host_key`] changed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReplaceOutcome {
@@ -1443,5 +1491,44 @@ mod tests {
         let err = store.remove_host(&name("host", 22)).unwrap_err();
         assert!(matches!(err, KnownHostsError::TooLarge(_)), "{err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), big);
+    }
+
+    #[test]
+    fn the_system_openssh_files_include_the_global_file() {
+        let global = OpenSshKnownHosts::global_file().expect("a global known_hosts path");
+        #[cfg(not(windows))]
+        assert_eq!(global, Path::new("/etc/ssh/ssh_known_hosts"));
+        #[cfg(windows)]
+        assert!(
+            global.ends_with(Path::new("ssh").join("ssh_known_hosts")),
+            "{global:?}"
+        );
+        assert_eq!(OpenSshKnownHosts::system().global, Some(global));
+    }
+
+    #[test]
+    fn openssh_sources_list_user_global_and_extra_files_once_in_order() {
+        let files = OpenSshKnownHosts {
+            user: Some(PathBuf::from("/u/known_hosts")),
+            global: Some(PathBuf::from("/etc/ssh/ssh_known_hosts")),
+        };
+        let extra = [
+            PathBuf::from("/srv/revoked"),
+            PathBuf::from("/u/known_hosts"),
+        ];
+        let paths: Vec<PathBuf> = files
+            .sources(&extra)
+            .iter()
+            .map(|source| source.path().to_path_buf())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from("/u/known_hosts"),
+                PathBuf::from("/etc/ssh/ssh_known_hosts"),
+                PathBuf::from("/srv/revoked"),
+            ]
+        );
+        assert!(OpenSshKnownHosts::default().sources(&[]).is_empty());
     }
 }

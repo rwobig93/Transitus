@@ -211,6 +211,15 @@ If you disable this setting, legacy host key algorithms are refused and users ca
 
 If you do not configure this setting, users choose and the default is to refuse them.</string>
 
+      <string id="SshKnownHostsFiles">SSH known hosts files</string>
+      <string id="SshKnownHostsFiles_Help">Names more known_hosts files that every SSH host key check reads, for example a file with the host certificate authorities (@cert-authority lines) or the revoked keys (@revoked lines) of your organisation. Transitus only reads these files and never changes them.
+
+Transitus always reads the user's own known_hosts file and the system-wide %ProgramData%\ssh\ssh_known_hosts file as well. A revoked key in any of them is refused, even when a user trusted it before.
+
+If you enable this setting, add one absolute path per entry. A relative path is ignored and reported in the Settings window. A file that does not exist is read as empty. A file that cannot be read, or whose entry for a host is malformed, stops Transitus from offering that host's key for confirmation.
+
+If you disable or do not configure this setting, only the user's file and the system-wide file are read.</string>
+
       <string id="SshForbidLegacyAlgorithms">SSH legacy algorithm profiles</string>
       <string id="SshForbidLegacyAlgorithms_Help">Controls whether SSH algorithm profiles that enable legacy algorithms (the built-in "Legacy network gear" profile and saved profiles with the legacy option on) may be used.
 
@@ -461,6 +470,9 @@ If you disable or do not configure this setting, the default (Notify) applies.</
       </presentation>
       <presentation id="ConnectConfirmAbove">
         <decimalTextBox refId="ConnectConfirmAbove_Value" defaultValue="5">Sessions (0 to 1000):</decimalTextBox>
+      </presentation>
+      <presentation id="SshKnownHostsFiles">
+        <listBox refId="SshKnownHostsFiles_List">Absolute paths of known_hosts files:</listBox>
       </presentation>
       <presentation id="ProtocolProfiles">
         <listBox refId="ProtocolProfiles_List">Profiles (value name: a label, value: the profile as one TOML inline table):</listBox>

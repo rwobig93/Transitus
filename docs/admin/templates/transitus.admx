@@ -377,6 +377,13 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
+    <policy name="SshKnownHostsFiles" class="Machine" displayName="$(string.SshKnownHostsFiles)" explainText="$(string.SshKnownHostsFiles_Help)" presentation="$(presentation.SshKnownHostsFiles)" key="Software\Policies\Transitus">
+      <parentCategory ref="Transitus" />
+      <supportedOn ref="SUPPORTED_Transitus" />
+      <elements>
+        <list id="SshKnownHostsFiles_List" key="Software\Policies\Transitus\SshKnownHostsFiles" />
+      </elements>
+    </policy>
     <policy name="SshForbidLegacyAlgorithms" class="Machine" displayName="$(string.SshForbidLegacyAlgorithms)" explainText="$(string.SshForbidLegacyAlgorithms_Help)" key="Software\Policies\Transitus" valueName="SshForbidLegacyAlgorithms">
       <parentCategory ref="Transitus" />
       <supportedOn ref="SUPPORTED_Transitus" />

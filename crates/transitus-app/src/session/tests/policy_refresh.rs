@@ -139,6 +139,31 @@ async fn turning_trust_on_first_use_off_refuses_the_next_unknown_host() {
     close_tab(&mut h, tab);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_revoked_in_a_policy_known_hosts_file_refuses_new_tabs_until_the_file_is_dropped() {
+    let server = SshServer::start().await;
+    let mut h = live_harness();
+    let spec = || spec_with_profile(server.addr.port(), None);
+    let revoked = h.dir.path().join("revoked_known_hosts");
+    let key = transitus_ssh::known_hosts::format_key(server.host_key.key_data()).expect("key");
+    std::fs::write(&revoked, format!("@revoked * {key}\n")).expect("write");
+
+    assert!(refresh(&mut h, |effective| {
+        effective.ssh_known_hosts_files = vec![revoked.clone()];
+    }));
+    assert!(!refresh(&mut h, |_| {}), "the same files again");
+    let tab = connect(&mut h, spec());
+    let reason = refused(&mut h, tab).await;
+    assert!(reason.contains("revoked"), "{reason}");
+
+    assert!(refresh(&mut h, |effective| {
+        effective.ssh_known_hosts_files.clear();
+    }));
+    let tab = connect(&mut h, spec());
+    states_until(&mut h, tab, is_connected).await;
+    close_tab(&mut h, tab);
+}
+
 #[test]
 fn the_host_key_and_changed_key_choices_reach_the_shared_verifier() {
     let mut h = live_harness();

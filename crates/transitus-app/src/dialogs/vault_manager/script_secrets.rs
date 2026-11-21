@@ -470,13 +470,13 @@ impl ScriptSecrets {
                 .id(row_id(index))
                 .width(Length::Fill)
                 .padding(TAB_PADDING)
-                .style(move |theme, status| style::nav_item(theme, status, selected))
+                .style(move |theme, status| style::list_item(theme, status, selected))
                 .on_press(Top::Secrets(Message::Select(stored.name.clone())))
                 .on_double_click(Top::Secrets(Message::Edit))
                 .into()
             });
             content = content.push(
-                container(style::scroll(column(rows).spacing(2)))
+                container(style::scroll(column(rows).spacing(4)))
                     .width(Length::Fill)
                     .height(Length::Fill),
             );

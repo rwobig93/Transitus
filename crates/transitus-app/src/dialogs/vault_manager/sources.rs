@@ -891,13 +891,13 @@ impl SourcesTab {
                     .id(row_id(index))
                     .width(Length::Fill)
                     .padding(TAB_PADDING)
-                    .style(move |theme, status| style::nav_item(theme, status, selected))
+                    .style(move |theme, status| style::list_item(theme, status, selected))
                     .on_press(Top::Sources(Message::Select(source.config.id)))
                     .on_double_click(Top::Sources(Message::Edit))
                     .into()
             });
             let mut list = column![
-                container(style::scroll(column(rows).spacing(2)))
+                container(style::scroll(column(rows).spacing(4)))
                     .width(Length::Fill)
                     .height(Length::Fill)
             ]

@@ -33,7 +33,7 @@ Implemented in `crates/transitus-vault`
 
 - KDF is Argon2id. The OWASP minimum is m=19 MiB, t=2, p=1 (alternative m=46 MiB, t=1, p=1)
 - AEAD is XChaCha20-Poly1305 (192-bit nonce). Avoid AES-GCM with random 96-bit nonces for a long-lived vault
-- Key hierarchy: a random data-encryption key (DEK) encrypts the entries; a key-encryption key (KEK) wraps the DEK. The KEK comes from Argon2id(master password) or from the OS keyring (Windows Credential Manager or DPAPI, Secret Service). Switching between keyring and master password is only a DEK re-wrap, and that is a design invariant
+- Key hierarchy: a random data-encryption key (DEK) encrypts the entries; a key-encryption key (KEK) wraps the DEK. The KEK comes from Argon2id(master password) or from the OS keyring (Windows Credential Manager or DPAPI, Secret Service). Switching between keyring and master password is only a DEK re-wrap, and that is a design invariant. A Windows keyring KEK is stored with Local persistence so it never roams with the user profile; an entry written by an earlier version is re-written as Local on its next successful read (`crates/transitus-vault/src/kek/credential_manager.rs`)
 - No default key: every KEK source needs a real secret, and an empty password or a missing keyring entry is an error
 - Decrypt on demand: unlocking decrypts only the DEK, and one entry is decrypted when it is read. Eager bulk decryption with a static key was mRemoteNG CVE-2023-30367
 - Encryption state is an invariant: persisted types hold only header, nonce and ciphertext, and plaintext types do not implement `Serialize`. A downgrade must fail loudly (mRemoteNG #1346 silently saved an encrypted file decrypted after an upgrade)
@@ -105,7 +105,7 @@ Implemented in `crates/transitus-script`
 
 Implemented in `crates/transitus-term` (`SecurityGate`)
 
-- OSC 52 write is gated; OSC 52 read is always disabled. The recommended default is deny or prompt. The app ships a deliberate human decision for `Allow` as the default, see `Osc52Policy` in `crates/transitus-core/src/settings/user_settings.rs`, and the setting is lockable by admin policy
+- OSC 52 write is gated; OSC 52 read is always disabled. The recommended default is deny or prompt. The app ships a deliberate human decision for `Allow` as the default, see `Osc52Policy` in `crates/transitus-core/src/settings/user_settings.rs`, and the setting is lockable by admin policy. Under `Allow`, a write with a line break or an invisible or direction-control character escalates to a confirmation, so a program cannot silently stage a paste that hides a second line; a terminal without keyboard focus (a background tab) drops every write
 - Title report and echo-back are disabled or bounded (CVE-2024-38396, iTerm2 title report with tmux)
 - DECRQSS and query replies are bounded (CVE-2022-45872, iTerm2 RCE from output; CVE-2026-41253, iTerm2 SSH-integration RCE)
 - OSC 8 hyperlink spoofing is a design risk with no verified CVE: show the real URL on hover and confirm before opening

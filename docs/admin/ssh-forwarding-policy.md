@@ -13,7 +13,7 @@ An SSH session can forward ports, forward the local SSH agent and forward X11. E
 | Agent forwarding | `SshAgentForwarding` | `ssh_agent_forwarding` | forwarding the local SSH agent |
 | X11 forwarding | `SshX11Forwarding` | `ssh_x11_forwarding` | X11 forwarding, untrusted and trusted |
 
-`1` or `true`, or no value, leaves the choice to each session (a forward beyond loopback still needs its own opt-in). A forbidden feature behaves the same way everywhere:
+`1` or `true`, or no value, leaves the choice to each session (a forward beyond loopback still needs its own opt-in). An allowed agent forward lets the remote host only list the agent's keys and ask it to sign; requests to add, remove or lock keys are refused. A forbidden feature behaves the same way everywhere:
 
 - The session editor shows the field with the lock badge and the stored value. A stored value stays on the session but is never used. Saving a session that has a forward beyond loopback is refused while `SshNonLoopbackBinds` is `0`; change the listen address to a loopback address first
 - Scripts and the automation API cannot add what is forbidden: a write that adds a forward, turns agent forwarding or X11 on, or adds a forward beyond loopback is refused with "... is locked by the administrator policy". A write that removes forwards or turns a feature off is always accepted

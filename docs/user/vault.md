@@ -11,7 +11,7 @@ Transitus uses the vault in the `vault` folder of its [data folder](settings.md#
 1. Choose **Create vault** (the shield with a plus at the right end of the toolbar; each toolbar icon shows its name when you hover it or Tab to it)
 2. Choose how the vault opens:
    - **With a master password**: type it twice. It needs at least 12 characters, and the line under the fields counts them. Nothing opens the vault without this password, and it cannot be recovered
-   - **With the system keyring**: the vault's key is kept in Windows Credential Manager or the Secret Service on Linux, and the vault opens without a password whenever you are signed in. If the keyring cannot keep the key, a message says why and the dialog switches to a master password
+   - **With the system keyring**: the vault's key is kept in Windows Credential Manager or the Secret Service on Linux, and the vault opens without a password whenever you are signed in. On Windows the key stays on this computer and does not roam with your Windows profile to other computers. If the keyring cannot keep the key, a message says why and the dialog switches to a master password
 3. Choose **Create**. Deriving the key from a password takes a moment
 
 The new vault is unlocked and in use at once: the credential manager, the session dialog's **Credential** list, new connections, button bars and scripts all read it without a restart. Connections that are already open keep the sign-in they started with

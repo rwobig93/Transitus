@@ -7,6 +7,8 @@ use crate::model::{CredentialRef, ProxyRefError, SocksVersion};
 use crate::storage::Versioned;
 use crate::tab_title::TabTitle;
 
+use super::typography::TypographySettings;
+
 /// UI color theme. `System` follows the OS light/dark preference only; `SystemHighContrast` is the
 /// opt-in that also follows the OS high-contrast setting (high-contrast dark or light while it is
 /// on, `System` otherwise).
@@ -631,6 +633,10 @@ pub struct UserSettings {
     /// value this build does not know, loads as [`GraphicsBackend::Auto`].
     #[serde(default)]
     pub graphics_backend: GraphicsBackend,
+    /// The interface and terminal fonts and how the terminal draws text. A file written without
+    /// it loads the values the app drew before; no admin policy governs it.
+    #[serde(default)]
+    pub typography: TypographySettings,
     pub schema_version: u32,
 }
 
@@ -775,6 +781,7 @@ impl Default for UserSettings {
             windows_not_remembered: BTreeSet::new(),
             allow_builtin_script_runs: default_allow_builtin_script_runs(),
             graphics_backend: GraphicsBackend::default(),
+            typography: TypographySettings::default(),
             schema_version: Self::SCHEMA_VERSION,
         }
     }
@@ -1406,6 +1413,41 @@ mod tests {
                 .tooltip_delay_ms,
             500
         );
+    }
+
+    #[test]
+    fn a_file_without_typography_loads_it_as_the_defaults_and_a_stored_one_is_kept() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: SingletonStore<UserSettings> =
+            SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
+        store.save(&UserSettings::default()).expect("save");
+        let path = dir.path().join("settings.toml");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let without: String = text
+            .lines()
+            .take_while(|line| !line.starts_with("[typography"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&path, without).expect("write");
+        assert_eq!(
+            store
+                .load()
+                .expect("old file loads")
+                .into_value()
+                .typography,
+            TypographySettings::default()
+        );
+
+        let custom = UserSettings {
+            typography: TypographySettings {
+                terminal_font_family: "Fira Code".into(),
+                terminal_font_size: 18.0,
+                ..TypographySettings::default()
+            },
+            ..UserSettings::default()
+        };
+        store.save(&custom).expect("save");
+        assert_eq!(store.load().expect("load").into_value(), custom);
     }
 
     #[test]
@@ -2145,6 +2187,7 @@ mod tests {
             windows_not_remembered: BTreeSet::from(["settings".to_owned(), "later".to_owned()]),
             allow_builtin_script_runs: false,
             graphics_backend: GraphicsBackend::Vulkan,
+            typography: TypographySettings::default(),
             schema_version: UserSettings::SCHEMA_VERSION,
         };
 
@@ -2227,6 +2270,7 @@ mod tests {
             windows_not_remembered: BTreeSet::new(),
             allow_builtin_script_runs: false,
             graphics_backend: GraphicsBackend::Software,
+            typography: TypographySettings::default(),
             schema_version: UserSettings::SCHEMA_VERSION,
         };
         store.save(&settings).expect("save");

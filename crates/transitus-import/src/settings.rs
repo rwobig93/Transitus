@@ -348,7 +348,7 @@ impl PortableSettings {
 
     /// The `UserSettings` fields an export never carries, and why: a local file name or folder
     /// (`custom_theme`, `pkcs11_module_path`, `script_library_dir`), the window layout and look
-    /// (`window_mode`, `title_bar`), start-up behavior (`log_level`, `graphics_backend`), the
+    /// (`window_mode`, `title_bar`, `typography`), start-up behavior (`log_level`, `graphics_backend`), the
     /// keepalive limit of this machine's network (`keepalive_miss_limit`), the security switches
     /// (`local_api_enabled`, `local_api_script_identities`), the settings that moved into the
     /// protocol default profiles (`session_logging_default`, `terminal_input`,
@@ -357,7 +357,7 @@ impl PortableSettings {
     /// belong to the scripts installed on this machine (`script_result_window`,
     /// `enable_builtin_scripts`, `allow_builtin_script_runs`, `pause_script_triggers`) and the file's own version
     /// (`schema_version`).
-    pub const EXCLUDED: [&'static str; 20] = [
+    pub const EXCLUDED: [&'static str; 21] = [
         "custom_theme",
         "window_mode",
         "title_bar",
@@ -375,6 +375,7 @@ impl PortableSettings {
         "windows_not_remembered",
         "allow_builtin_script_runs",
         "graphics_backend",
+        "typography",
         "keepalive_miss_limit",
         "pause_script_triggers",
         "schema_version",

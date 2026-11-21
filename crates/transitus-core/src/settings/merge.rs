@@ -13,6 +13,7 @@ use super::policy::AdminPolicy;
 use super::provided_profiles::ProvidedProfiles;
 use super::script_library::ScriptLibrarySetting;
 use super::site_allowlist::SiteAllowlist;
+use super::typography::TypographySettings;
 use super::user_settings::{
     ConnectBarChord, GraphicsBackend, LogLevel, Osc52Policy, ProxyMode, ResultWindowSetting,
     SshHostKeySettings, ThemeChoice, TitleBarStyle, UpdateMode, UserSettings, WindowMode,
@@ -223,6 +224,8 @@ pub struct EffectiveSettings {
     pub allow_builtin_script_runs: bool,
     /// The graphics backend the renderer tries first, from the next start.
     pub graphics_backend: GraphicsBackend,
+    /// The typography values, clamped to their ranges; only the user sets them.
+    pub typography: TypographySettings,
 }
 
 impl EffectiveSettings {
@@ -572,6 +575,7 @@ pub fn resolve_settings(
             windows_not_remembered: user.unwrap_or(default).windows_not_remembered.clone(),
             allow_builtin_script_runs: user.unwrap_or(default).allow_builtin_script_runs,
             graphics_backend,
+            typography: user.unwrap_or(default).typography.clamped(),
         },
         LockedFields {
             theme: theme_locked,
@@ -687,6 +691,7 @@ mod tests {
             windows_not_remembered: BTreeSet::from(["profiles".to_owned()]),
             allow_builtin_script_runs: false,
             graphics_backend: GraphicsBackend::Vulkan,
+            typography: TypographySettings::default(),
             schema_version: UserSettings::SCHEMA_VERSION,
         }
     }
@@ -1208,6 +1213,35 @@ mod tests {
         let unset = resolve_settings(&policy, None, &default).0;
         assert_eq!(unset.history_max, UserSettings::DEFAULT_HISTORY_MAX);
         assert!(unset.history_clear_on_exit);
+    }
+
+    #[test]
+    fn the_typography_is_the_users_clamped_and_the_default_without_a_user_file() {
+        use super::super::typography::{MAX_FONT_SIZE, TypographySettings};
+        let policy = AdminPolicy::default();
+        let default = UserSettings::default();
+        let user = UserSettings {
+            typography: TypographySettings {
+                terminal_font_size: 500.0,
+                terminal_line_height: f32::NAN,
+                ..TypographySettings::default()
+            },
+            ..UserSettings::default()
+        };
+
+        let typography = resolve_settings(&policy, Some(&user), &default)
+            .0
+            .typography;
+
+        assert_eq!(typography.terminal_font_size, MAX_FONT_SIZE);
+        assert_eq!(
+            typography.terminal_line_height,
+            TypographySettings::default().terminal_line_height
+        );
+        assert_eq!(
+            resolve_settings(&policy, None, &default).0.typography,
+            TypographySettings::default()
+        );
     }
 
     #[test]

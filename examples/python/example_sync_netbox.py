@@ -119,6 +119,7 @@ or put in the result. Copy this file, edit the manifest, the defaults below and 
 # Python native packages
 import ipaddress
 import json
+import re
 import ssl
 import sys
 import time
@@ -165,6 +166,91 @@ class UsageError(Exception):
 
 class InventoryError(Exception):
 	"""The server could not be read; the run ends with exit code 1."""
+
+
+@dataclass(frozen=True)
+class ProtocolRules:
+	"""Rules that pick the protocol of a device or virtual machine from its fields.
+
+	One rule per line, `PROTOCOL: keys => values`; blank lines and lines that start with `#` are ignored. Keys and values are comma-separated regular
+	expressions (use `|` inside one, a comma always separates). A rule matches when any key matches a field path of the row and any value matches the
+	text found there, both as a whole and in any case. The first matching rule wins.
+	"""
+
+	PROTOCOLS = ("Ssh", "Telnet", "Rdp", "Vnc", "Sftp", "Scp", "Ftp")
+	HOSTLESS = ("Serial", "LocalShell")
+	SKIPPED_FIELDS = frozenset({"config_context", "local_context_data", "comments"})
+	LABEL_SUFFIXES = (".name", ".slug", ".value", ".label", ".display")
+	MAX_DEPTH = 4
+
+	rules: tuple[tuple[str, tuple["re.Pattern[str]", ...], tuple["re.Pattern[str]", ...]], ...] = ()
+
+	@classmethod
+	def parse(cls, text: str) -> Self:
+		rules = []
+		for number, line in enumerate(text.splitlines(), start=1):
+			line = line.strip()
+			if not line or line.startswith("#"):
+				continue
+			protocol, colon, rest = line.partition(":")
+			keys, arrow, values = rest.partition("=>")
+			if not colon or not arrow:
+				raise UsageError(f"protocol_rules line {number}: expected PROTOCOL: keys => values")
+			protocol = protocol.strip()
+			if protocol in cls.HOSTLESS:
+				raise UsageError(f"protocol_rules line {number}: {protocol} has no host, so a device cannot get it")
+			if protocol not in cls.PROTOCOLS:
+				raise UsageError(f"protocol_rules line {number}: unknown protocol {protocol!r}, use one of {', '.join(cls.PROTOCOLS)}")
+			rules.append((protocol, cls.__patterns(number, "keys", keys), cls.__patterns(number, "values", values)))
+		return cls(tuple(rules))
+
+	@staticmethod
+	def __patterns(number: int, what: str, text: str) -> tuple["re.Pattern[str]", ...]:
+		patterns = []
+		for part in text.split(","):
+			part = part.strip()
+			if not part:
+				raise UsageError(f"protocol_rules line {number}: {what} must be a comma-separated list without empty entries")
+			try:
+				patterns.append(re.compile(part, re.IGNORECASE))
+			except re.error as error:
+				raise UsageError(f"protocol_rules line {number}: invalid pattern {part!r}: {error}") from None
+		return tuple(patterns)
+
+	def choose(self, row: Mapping[str, Any]) -> str | None:
+		"""The protocol of the first rule that matches `row`, or None."""
+		if not self.rules:
+			return None
+		fields = list(self.__fields(row, "", 1))
+		for protocol, keys, values in self.rules:
+			for names, value in fields:
+				if any(key.fullmatch(name) for key in keys for name in names) and any(pattern.fullmatch(value) for pattern in values):
+					return protocol
+		return None
+
+	@classmethod
+	def __fields(cls, node: Any, path: str, depth: int) -> Iterable[tuple[tuple[str, ...], str]]:
+		"""The scalars of `node` with the names each answers to; a list shares the path of its items."""
+		if isinstance(node, Mapping):
+			if depth > cls.MAX_DEPTH:
+				return
+			for name, child in node.items():
+				if name not in cls.SKIPPED_FIELDS:
+					yield from cls.__fields(child, f"{path}.{name}" if path else str(name), depth + 1)
+		elif isinstance(node, list):
+			for child in node:
+				yield from cls.__fields(child, path, depth)
+		elif node is not None and path:
+			yield cls.__names(path), str(node).lower() if isinstance(node, bool) else str(node)
+
+	@classmethod
+	def __names(cls, path: str) -> tuple[str, ...]:
+		names = [path]
+		for suffix in cls.LABEL_SUFFIXES:
+			if path.endswith(suffix):
+				names.append(path.removesuffix(suffix))
+				break
+		return tuple((*names, "tag") if "tags" in names else names)
 
 
 @dataclass(frozen=True)

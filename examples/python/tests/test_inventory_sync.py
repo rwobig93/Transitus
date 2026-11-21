@@ -9,6 +9,7 @@ binary, or run scripts/python-client-tests.sh). Every assertion about what a run
 # Python native packages
 import contextlib
 import importlib.util
+import inspect
 import io
 import os
 import subprocess
@@ -19,6 +20,7 @@ import unittest
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
+from unittest import mock
 
 # Local packages
 import test_client
@@ -898,6 +900,109 @@ class PlainHttpTests(unittest.TestCase):
 
 			self.assertEqual(settings.url, "http://inventory.example", script)
 			self.assertIn("plain http", warning, script)
+
+
+class ProtocolRulesTests(unittest.TestCase):
+	"""Parsing and matching of the protocol rules both scripts carry."""
+
+	SCRIPTS = ("example_sync_netbox.py", "example_sync_nautobot.py")
+	ROW = {
+		"name": "srv1",
+		"role": {"name": "Windows Server", "slug": "windows_server"},
+		"platform": {"name": "Windows 2022"},
+		"status": {"value": "active"},
+		"tags": [{"name": "Production", "slug": "production"}, {"name": "Edge", "slug": "edge"}],
+		"custom_fields": {"os": "Windows", "managed": True, "rack_unit": 4, "owner": None},
+		"comments": "windows",
+		"config_context": {"os": "windows"},
+	}
+
+	@staticmethod
+	def module(script: str) -> Any:
+		spec = importlib.util.spec_from_file_location(Path(script).stem, test_client.PYTHON_DIR / script)
+		assert spec is not None and spec.loader is not None
+		module = importlib.util.module_from_spec(spec)
+		spec.loader.exec_module(module)
+		return module
+
+	def choose(self, script: str, rules: str, row: Any = None) -> str | None:
+		return self.module(script).ProtocolRules.parse(rules).choose(self.ROW if row is None else row)
+
+	def test_comments_blank_lines_and_spaces_are_ignored_and_the_first_matching_rule_wins(self) -> None:
+		text = "\n# a comment\n\n  Vnc :  role  =>  nothing \n\tRdp:role,tag=>windows_server\nTelnet: role => .*\n"
+		for script in self.SCRIPTS:
+			self.assertEqual(self.choose(script, text), "Rdp", script)
+			self.assertEqual(self.choose(script, "Telnet: role => .*\nRdp: role => .*"), "Telnet", script)
+			self.assertIsNone(self.choose(script, ""), script)
+			self.assertIsNone(self.choose(script, "Rdp: role => linux"), script)
+
+	def test_any_key_and_any_value_match_and_case_is_ignored(self) -> None:
+		for script in self.SCRIPTS:
+			self.assertEqual(self.choose(script, "Rdp: nothing,PLATFORM => nope,WINDOWS 2022"), "Rdp", script)
+			self.assertIsNone(self.choose(script, "Rdp: nothing => windows 2022"), script)
+			self.assertIsNone(self.choose(script, "Rdp: platform => nope,none"), script)
+
+	def test_a_pattern_must_match_the_whole_name_or_value(self) -> None:
+		for script in self.SCRIPTS:
+			self.assertIsNone(self.choose(script, "Rdp: role => windows"), script)
+			self.assertIsNone(self.choose(script, "Rdp: role_group => windows_server"), script)
+			self.assertIsNone(self.choose(script, "Rdp: rol => windows_server"), script)
+			self.assertEqual(self.choose(script, "Rdp: role => .*server"), "Rdp", script)
+			self.assertEqual(self.choose(script, "Rdp: role => linux|windows_server"), "Rdp", script)
+
+	def test_list_items_nested_fields_and_the_tag_alias_are_matched(self) -> None:
+		for script in self.SCRIPTS:
+			self.assertEqual(self.choose(script, "Vnc: tag => edge"), "Vnc", script)
+			self.assertEqual(self.choose(script, "Vnc: tags => production"), "Vnc", script)
+			self.assertEqual(self.choose(script, "Vnc: tags.slug => production"), "Vnc", script)
+			self.assertEqual(self.choose(script, "Sftp: role.name => windows server"), "Sftp", script)
+			self.assertEqual(self.choose(script, "Sftp: status => active"), "Sftp", script)
+			self.assertEqual(self.choose(script, "Ftp: custom_fields.os => windows"), "Ftp", script)
+
+	def test_booleans_and_numbers_are_text_and_nulls_comments_and_contexts_are_skipped(self) -> None:
+		for script in self.SCRIPTS:
+			self.assertEqual(self.choose(script, "Scp: custom_fields.managed => true"), "Scp", script)
+			self.assertEqual(self.choose(script, "Scp: custom_fields.rack_unit => 4"), "Scp", script)
+			self.assertIsNone(self.choose(script, "Scp: custom_fields.owner => None|"), script)
+			self.assertIsNone(self.choose(script, "Scp: comments => windows"), script)
+			self.assertIsNone(self.choose(script, "Scp: config_context.os => windows"), script)
+			self.assertIsNone(self.choose(script, "Scp: name => srv1", {"name": None}), script)
+
+	def test_nesting_deeper_than_four_levels_is_not_read(self) -> None:
+		row = {"a": {"b": {"c": {"d": "deep"}}}}
+		for script in self.SCRIPTS:
+			self.assertEqual(self.choose(script, "Ssh: a.b.c.d => deep", row), "Ssh", script)
+			self.assertIsNone(self.choose(script, "Ssh: a.b.c.d.e => deep", {"a": {"b": {"c": {"d": {"e": "deep"}}}}}), script)
+
+	def test_a_bad_line_names_its_number_and_the_problem(self) -> None:
+		cases = {
+			"Rdp role windows": "line 1: expected",
+			"Rdp: role windows": "line 1: expected",
+			"\n# note\nRdp role => windows": "line 3: expected",
+			"Gopher: role => windows": "line 1: unknown protocol 'Gopher'",
+			"Serial: role => windows": "line 1: Serial has no host",
+			"LocalShell: role => windows": "line 1: LocalShell has no host",
+			"Rdp:  => windows": "line 1: keys must be",
+			"Rdp: role => ": "line 1: values must be",
+			"Rdp: role,, => windows": "line 1: keys must be",
+			"Rdp: role => windows\nRdp: role => (": "line 2: invalid pattern '('",
+		}
+		for script in self.SCRIPTS:
+			module = self.module(script)
+			for text, message in cases.items():
+				with self.assertRaises(module.UsageError, msg=f"{script}: {text!r}") as refused:
+					module.ProtocolRules.parse(text)
+				self.assertIn(message, str(refused.exception), f"{script}: {text!r}")
+				self.assertTrue(str(refused.exception).startswith("protocol_rules "), script)
+
+	def test_both_scripts_carry_the_same_class(self) -> None:
+		modules = [self.module(script) for script in self.SCRIPTS]
+
+		# inspect finds a class source through sys.modules, where the loader does not register the scripts
+		with mock.patch.dict(sys.modules, {module.__name__: module for module in modules}):
+			netbox, nautobot = (inspect.getsource(module.ProtocolRules) for module in modules)
+
+		self.assertEqual(netbox, nautobot)
 
 
 class ManifestTests(unittest.TestCase):

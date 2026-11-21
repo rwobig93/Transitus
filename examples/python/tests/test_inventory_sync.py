@@ -7,7 +7,9 @@ binary, or run scripts/python-client-tests.sh). Every assertion about what a run
 # region Imports
 
 # Python native packages
+import contextlib
 import importlib.util
+import io
 import os
 import subprocess
 import sys
@@ -836,6 +838,50 @@ class ProgressReporterTests(unittest.TestCase):
 			report(1.0, "b")
 
 			self.assertEqual(len(progress.sent), 2, script)
+
+
+class PlainHttpTests(unittest.TestCase):
+	"""Which base URLs the scripts accept, since the API token is sent to them."""
+
+	SCRIPTS = ("example_sync_netbox.py", "example_sync_nautobot.py")
+
+	@staticmethod
+	def settings_class(script: str) -> Any:
+		spec = importlib.util.spec_from_file_location(Path(script).stem, test_client.PYTHON_DIR / script)
+		assert spec is not None and spec.loader is not None
+		module = importlib.util.module_from_spec(spec)
+		spec.loader.exec_module(module)
+		return module
+
+	def parse(self, script: str, *arguments: str) -> tuple[Any, str]:
+		"""The settings of the arguments and what the parsing wrote to stderr."""
+		module = self.settings_class(script)
+		with contextlib.redirect_stderr(io.StringIO()) as stderr:
+			settings = module.Settings.from_arguments(list(arguments))
+		return settings, stderr.getvalue()
+
+	def test_plain_http_to_another_host_is_refused(self) -> None:
+		for script in self.SCRIPTS:
+			module = self.settings_class(script)
+
+			with self.assertRaises(module.UsageError, msg=script) as refused:
+				module.Settings.from_arguments(["url=http://inventory.example"])
+
+			self.assertIn("insecure_http=true", str(refused.exception), script)
+
+	def test_plain_http_to_this_machine_and_https_are_accepted_without_a_warning(self) -> None:
+		for script in self.SCRIPTS:
+			for url in ("http://127.0.0.1", "http://localhost:8000", "http://[::1]", "https://inventory.example"):
+				settings, warning = self.parse(script, f"url={url}")
+
+				self.assertEqual((settings.url, warning), (url, ""), script)
+
+	def test_insecure_http_allows_plain_http_to_another_host_with_a_warning(self) -> None:
+		for script in self.SCRIPTS:
+			settings, warning = self.parse(script, "url=http://inventory.example", "insecure_http=true")
+
+			self.assertEqual(settings.url, "http://inventory.example", script)
+			self.assertIn("plain http", warning, script)
 
 
 class ManifestTests(unittest.TestCase):

@@ -94,6 +94,12 @@
 # description = "Key of the custom field that holds the label of the vault credential, entered exactly as defined on the server (not its label, no custom_fields. prefix)"
 # default = "transitus_vault_entry"
 # [[parameter]]
+# name = "insecure_http"
+# type = "boolean"
+# label = "Allow plain http"
+# description = "Send the API token over an http:// URL that is not on this machine; the token then travels in clear text"
+# default = false
+# [[parameter]]
 # name = "apply"
 # type = "boolean"
 # label = "Save the changes"
@@ -112,6 +118,7 @@ or put in the result. Copy this file, edit the manifest, the defaults below and 
 # region Imports
 
 # Python native packages
+import ipaddress
 import json
 import ssl
 import sys
@@ -181,6 +188,7 @@ class Settings:
 	copy_tags: bool = True
 	use_vault_field: bool = True
 	vault_field: str = "transitus_vault_entry"
+	insecure_http: bool = False
 	apply: bool = False
 
 	@classmethod
@@ -191,6 +199,11 @@ class Settings:
 			raise UsageError("url is required, for example url=https://netbox.example.net")
 		if urlsplit(url).scheme not in ("http", "https") or not urlsplit(url).hostname:
 			raise UsageError("url must start with http:// or https:// and name a host")
+		insecure_http = values.get("insecure_http", "").strip().lower() == "true"
+		if urlsplit(url).scheme == "http" and not cls.__is_loopback(urlsplit(url).hostname or ""):
+			if not insecure_http:
+				raise UsageError("url must use https:// because the API token would travel in clear text; use insecure_http=true to allow http:// anyway")
+			print("warning: sending the API token over plain http", file=sys.stderr)
 
 		def flag(name: str, default: bool) -> bool:
 			return values[name].strip().lower() == "true" if name in values else default
@@ -221,8 +234,18 @@ class Settings:
 			copy_tags=flag("copy_tags", cls.copy_tags),
 			use_vault_field=flag("use_vault_field", cls.use_vault_field),
 			vault_field=values.get("vault_field", cls.vault_field).strip(),
+			insecure_http=insecure_http,
 			apply=flag("apply", cls.apply),
 		)
+
+	@staticmethod
+	def __is_loopback(host: str) -> bool:
+		if host.lower() == "localhost":
+			return True
+		try:
+			return ipaddress.ip_address(host).is_loopback
+		except ValueError:
+			return False
 
 	@property
 	def host(self) -> str:

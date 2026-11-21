@@ -249,7 +249,8 @@ fn a_label_follows_the_resolved_mode() {
     assert_eq!(templated.text, "core-sw (admin@core:~)");
 
     let inherited = TabTitle::default().label(&app, &context);
-    assert_eq!(inherited, both);
+    assert_eq!(inherited.text, "core-sw");
+    assert_eq!(inherited.host_title, None);
 }
 
 #[test]
@@ -281,7 +282,8 @@ fn uses_tells_whether_a_resolved_choice_needs_a_value() {
     assert!(!templated.uses(Placeholder::Folder));
     assert!(!templated.uses(Placeholder::Title));
     assert!(!invalid.uses(Placeholder::Host));
-    assert!(app.uses(Placeholder::Title));
+    assert!(!app.uses(Placeholder::Title));
+    assert!(choice(TabTitleMode::NameAndHost, "").uses(Placeholder::Title));
     assert!(!app.uses(Placeholder::Folder));
 }
 

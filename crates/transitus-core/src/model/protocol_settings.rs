@@ -242,7 +242,7 @@ impl TerminalGroupSettings {
             color_profile: ProfileChoice::Off,
             highlight_profile: ProfileChoice::Off,
             logging: SessionLogging::Off,
-            copy_on_select: false,
+            copy_on_select: true,
             confirm_multiline_paste: true,
             alternate_scroll: true,
             cursor_blink: true,
@@ -1688,7 +1688,7 @@ attempts = 2
                 color_profile: ProfileChoice::Off,
                 highlight_profile: ProfileChoice::Off,
                 logging: SessionLogging::Off,
-                copy_on_select: false,
+                copy_on_select: true,
                 confirm_multiline_paste: true,
                 alternate_scroll: true,
                 cursor_blink: true,
@@ -1701,7 +1701,7 @@ attempts = 2
         assert_eq!(
             TabTitleSettings::builtin().tab_title,
             TabTitle {
-                mode: TabTitleMode::NameAndHost,
+                mode: TabTitleMode::Name,
                 template: String::new(),
             }
         );

@@ -696,6 +696,29 @@ fn no_layer_below_the_profiles_carries_a_settings_value() {
 }
 
 #[test]
+fn copy_on_select_and_the_tab_title_default_to_on_and_the_session_name() {
+    let set = ProtocolProfileSet::new(&PolicyBaseline::default());
+    for protocol in [Ssh, Telnet, Serial, LocalShell] {
+        let unset = blank(protocol);
+        let resolved = set.resolve(&unset);
+        let terminal = resolved.terminal.expect("terminal");
+        assert!(terminal.settings.copy_on_select, "{protocol:?}");
+        assert_eq!(terminal.sources.copy_on_select, Source::BuiltIn);
+        assert_eq!(
+            resolved.tab_title.settings.tab_title.mode,
+            TabTitleMode::Name,
+            "{protocol:?}"
+        );
+
+        let mut off = blank(protocol);
+        off.terminal.copy_on_select = Some(false);
+        let terminal = set.resolve(&off).terminal.expect("terminal");
+        assert!(!terminal.settings.copy_on_select, "{protocol:?}");
+        assert_eq!(terminal.sources.copy_on_select, Source::Session);
+    }
+}
+
+#[test]
 fn no_layer_below_the_parent_names_a_keepalive_color_or_algorithm_profile() {
     let set = ProtocolProfileSet::new(&PolicyBaseline::default());
     let profile_units =

@@ -3544,7 +3544,10 @@ mod tests {
                 (ClipboardKind::Primary, line)
             ]
         );
-        terminal.set_input_config(InputConfig::default());
+        terminal.set_input_config(InputConfig {
+            copy_on_select: false,
+            ..InputConfig::default()
+        });
 
         click(
             &mut terminal,
@@ -5162,6 +5165,11 @@ mod tests {
         );
         assert_eq!(sink.take(), b"a\rb".to_vec());
 
+        terminal.set_input_config(InputConfig {
+            copy_on_select: false,
+            confirm_multiline_paste: false,
+            ..InputConfig::default()
+        });
         click(
             &mut terminal,
             MouseAction::Press(MouseButton::Left),

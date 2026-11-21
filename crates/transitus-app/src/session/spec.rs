@@ -1887,7 +1887,7 @@ mod tests {
                 highlight_profile: Some(ProfileChoice::Off),
                 keepalive_profile: Some(ProfileChoice::Off),
                 logging: transitus_core::model::SessionLogging::On,
-                copy_on_select: Some(false),
+                copy_on_select: Some(true),
                 confirm_multiline_paste: Some(true),
                 alternate_scroll: Some(true),
                 cursor_blink: Some(true),
@@ -2242,7 +2242,7 @@ mod tests {
         );
         assert_eq!(
             telnet.terminal.tab_title.mode,
-            transitus_core::tab_title::TabTitleMode::NameAndHost,
+            transitus_core::tab_title::TabTitleMode::Name,
             "the built-in title, resolved"
         );
 

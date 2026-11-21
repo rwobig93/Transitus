@@ -461,7 +461,7 @@ pub struct TerminalInputSettings {
 impl Default for TerminalInputSettings {
     fn default() -> Self {
         Self {
-            copy_on_select: false,
+            copy_on_select: true,
             confirm_multiline_paste: true,
             alternate_scroll: true,
         }
@@ -795,7 +795,7 @@ mod tests {
     use crate::tab_title::{TabTitle, TabTitleMode};
 
     #[test]
-    fn a_settings_file_without_a_tab_title_loads_the_name_and_host_title() {
+    fn a_settings_file_without_a_tab_title_loads_the_session_name() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store: SingletonStore<UserSettings> =
             SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
@@ -813,7 +813,7 @@ mod tests {
         std::fs::write(&path, old).expect("write");
 
         let loaded = store.load().expect("an old file loads").into_value();
-        assert_eq!(loaded.tab_title.mode, TabTitleMode::NameAndHost);
+        assert_eq!(loaded.tab_title.mode, TabTitleMode::Name);
     }
 
     /// Acceptance criterion: `Osc52Policy::default()` (and therefore
@@ -1327,13 +1327,13 @@ mod tests {
         let store: SingletonStore<UserSettings> =
             SingletonStore::open(dir.path(), "settings.toml", 5).expect("open");
         let defaults = TerminalInputSettings::default();
-        assert!(!defaults.copy_on_select);
+        assert!(defaults.copy_on_select);
         assert!(defaults.confirm_multiline_paste && defaults.alternate_scroll);
         store
             .save(&UserSettings {
                 theme: ThemeChoice::Light,
                 terminal_input: TerminalInputSettings {
-                    copy_on_select: true,
+                    copy_on_select: false,
                     ..defaults
                 },
                 ..UserSettings::default()
@@ -1341,7 +1341,7 @@ mod tests {
             .expect("save");
         let path = dir.path().join("settings.toml");
         let text = std::fs::read_to_string(&path).expect("read");
-        assert!(text.contains("copy_on_select = true"), "{text}");
+        assert!(text.contains("copy_on_select = false"), "{text}");
 
         let partial: String = text
             .lines()
@@ -1353,7 +1353,7 @@ mod tests {
         assert_eq!(
             loaded.terminal_input,
             TerminalInputSettings {
-                copy_on_select: true,
+                copy_on_select: false,
                 ..defaults
             }
         );
@@ -2027,7 +2027,7 @@ mod tests {
             theme: ThemeChoice::Dark,
             session_logging_default: true,
             terminal_input: TerminalInputSettings {
-                copy_on_select: true,
+                copy_on_select: false,
                 confirm_multiline_paste: false,
                 alternate_scroll: false,
             },
@@ -2128,7 +2128,7 @@ mod tests {
             enable_builtin_scripts: false,
             pause_script_triggers: true,
             terminal_input: TerminalInputSettings {
-                copy_on_select: true,
+                copy_on_select: false,
                 confirm_multiline_paste: false,
                 alternate_scroll: false,
             },
@@ -2210,7 +2210,7 @@ mod tests {
             enable_builtin_scripts: true,
             pause_script_triggers: false,
             terminal_input: TerminalInputSettings {
-                copy_on_select: true,
+                copy_on_select: false,
                 confirm_multiline_paste: true,
                 alternate_scroll: false,
             },

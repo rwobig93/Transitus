@@ -187,22 +187,22 @@ fn the_highlight_of_the_telnet_default_profile_reaches_the_open_tabs_that_inheri
 fn the_telnet_default_changes_only_the_input_of_telnet_tabs_and_not_those_with_their_own() {
     let mut f = Recolour::new();
     let mut own = telnet_session("own");
-    own.terminal.copy_on_select = Some(false);
+    own.terminal.copy_on_select = Some(true);
     let inheriting = f.open_saved(&telnet_session("switch"));
     let owner = f.open_saved(&own);
     let ssh = f.open_saved(&ssh_session("router"));
     let quick = f.open(quick_in(f.dir.path(), QuickProtocol::Telnet, "box.lan"));
-    assert!(!input_of(&mut f, inheriting).copy_on_select);
+    assert!(input_of(&mut f, inheriting).copy_on_select);
 
     let mut profile = TelnetProtocolProfile::empty("Lab".into());
-    profile.terminal.copy_on_select = Some(true);
+    profile.terminal.copy_on_select = Some(false);
     store_profile(f.dir.path(), &profile, true);
     f.reapply();
 
-    assert!(input_of(&mut f, inheriting).copy_on_select);
-    assert!(input_of(&mut f, quick).copy_on_select, "the quick tab too");
-    assert!(!input_of(&mut f, owner).copy_on_select, "its own value");
-    assert!(!input_of(&mut f, ssh).copy_on_select, "not a Telnet tab");
+    assert!(!input_of(&mut f, inheriting).copy_on_select);
+    assert!(!input_of(&mut f, quick).copy_on_select, "the quick tab too");
+    assert!(input_of(&mut f, owner).copy_on_select, "its own value");
+    assert!(input_of(&mut f, ssh).copy_on_select, "not a Telnet tab");
 
     clear_default::<TelnetProtocolProfile>(f.dir.path());
     f.reapply();

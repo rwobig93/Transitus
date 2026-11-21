@@ -865,7 +865,7 @@ fn moved_settings() -> UserSettings {
     UserSettings {
         session_logging_default: true,
         terminal_input: TerminalInputSettings {
-            copy_on_select: true,
+            copy_on_select: false,
             ..TerminalInputSettings::default()
         },
         remote_action_bar: false,
@@ -989,7 +989,7 @@ fn a_v1_install_keeps_its_settings_values_through_the_three_steps() {
             assert_eq!(quick.tab_title.sources.tab_title, Source::DefaultProfile);
         }
         if let Some(terminal) = &quick.terminal {
-            assert!(terminal.settings.copy_on_select, "{protocol:?}");
+            assert!(!terminal.settings.copy_on_select, "{protocol:?}");
             assert_eq!(terminal.settings.logging, SessionLogging::On);
             assert_eq!(
                 (
@@ -1029,7 +1029,7 @@ fn a_session_on_a_named_profile_keeps_the_built_in_values_it_had() {
     let session = install.stored(id);
     let resolved = install.profile_set().resolve(&session);
     let terminal = resolved.terminal.expect("terminal");
-    assert!(!terminal.settings.copy_on_select);
+    assert!(terminal.settings.copy_on_select);
     assert_eq!(terminal.sources.copy_on_select, Source::BuiltIn);
     assert_eq!(
         resolved.tab_title.settings.tab_title,
@@ -1049,7 +1049,7 @@ fn a_managed_logging_default_is_not_seeded_and_stays_the_policy_baseline() {
         .default_of::<SshProtocolProfile>()
         .expect("a default");
     assert_eq!(ssh.terminal.logging, SessionLogging::Inherit);
-    assert_eq!(ssh.terminal.copy_on_select, Some(true), "the rest moves");
+    assert_eq!(ssh.terminal.copy_on_select, Some(false), "the rest moves");
     let policy = PolicyBaseline {
         session_logging_default: Some(false),
     };
@@ -1086,7 +1086,7 @@ fn an_install_at_step_2_runs_only_step_3_and_keeps_the_units_already_set() {
     let mut ssh = install
         .default_of::<SshProtocolProfile>()
         .expect("a default");
-    ssh.terminal.copy_on_select = Some(false);
+    ssh.terminal.copy_on_select = Some(true);
     save(&install, &ssh);
     let mut rdp = install
         .default_of::<RdpProtocolProfile>()
@@ -1122,7 +1122,7 @@ fn an_install_at_step_2_runs_only_step_3_and_keeps_the_units_already_set() {
     );
     assert_eq!(install.applied(), STEPS.to_vec());
     let ssh = stored::<SshProtocolProfile>(&install, ssh.id);
-    assert_eq!(ssh.terminal.copy_on_select, Some(false), "kept");
+    assert_eq!(ssh.terminal.copy_on_select, Some(true), "kept");
     assert_eq!(ssh.terminal.logging, SessionLogging::On);
     assert_eq!(ssh.tab_title.tab_title, moved_settings().tab_title);
     let rdp = stored::<RdpProtocolProfile>(&install, rdp.id);

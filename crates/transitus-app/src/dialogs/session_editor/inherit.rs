@@ -1067,7 +1067,7 @@ mod tests {
         let copy = form.resolution().copy_on_select().expect("terminal unit");
 
         assert_eq!(copy.source, FieldSource::BuiltIn);
-        assert!(!copy.value);
+        assert!(copy.value);
     }
 
     #[test]

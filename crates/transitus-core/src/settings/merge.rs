@@ -674,7 +674,7 @@ mod tests {
             enable_builtin_scripts: false,
             pause_script_triggers: true,
             terminal_input: TerminalInputSettings {
-                copy_on_select: true,
+                copy_on_select: false,
                 confirm_multiline_paste: false,
                 alternate_scroll: false,
             },

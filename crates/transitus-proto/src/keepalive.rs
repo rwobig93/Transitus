@@ -237,6 +237,22 @@ async fn custom_keepalive_loop(
     }
 }
 
+/// Socket setup for an interactive connection: Nagle off (a failure is returned) and, with an
+/// `idle` time, TCP keepalive (best-effort: a failure is logged at debug and does not fail an
+/// otherwise good connection).
+pub fn tune_interactive_socket(
+    stream: &tokio::net::TcpStream,
+    idle: Option<Duration>,
+) -> std::io::Result<()> {
+    stream.set_nodelay(true)?;
+    if let Some(idle) = idle
+        && let Err(err) = apply_tcp_keepalive(stream, idle)
+    {
+        tracing::debug!(error = %err, "TCP keepalive could not be enabled");
+    }
+    Ok(())
+}
+
 /// Applies TCP-level keepalive (`SO_KEEPALIVE`, idle time, and
 /// interval/retry-count where the platform exposes them) to `stream`.
 /// Called once by the protocol crate right after a successful TCP connect -

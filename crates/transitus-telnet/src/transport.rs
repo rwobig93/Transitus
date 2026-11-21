@@ -32,7 +32,9 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::{CancellationToken, PollSender};
 
 use transitus_core::sync::MutexExt;
-use transitus_proto::keepalive::{CustomKeepaliveHook, ProtocolKeepaliveHook, apply_tcp_keepalive};
+use transitus_proto::keepalive::{
+    CustomKeepaliveHook, ProtocolKeepaliveHook, tune_interactive_socket,
+};
 use transitus_proto::transport::{
     ConnectTarget, ErrorKind, StateCell, Transport, TransportError, TransportEvent,
     TransportHalves, TransportState,
@@ -101,6 +103,16 @@ impl Shared {
 
     fn sender(&self) -> Option<mpsc::Sender<WriteCommand>> {
         self.writer.lock_recover().clone()
+    }
+
+    /// Queues `frame` as one write; a miss when not connected or the queue is full.
+    fn send_keepalive(&self, frame: Vec<u8>) -> Result<(), TransportError> {
+        let sender = self
+            .sender()
+            .ok_or_else(|| TransportError::Keepalive("not connected".into()))?;
+        sender
+            .try_send(WriteCommand::Frame(frame))
+            .map_err(|error| TransportError::Keepalive(error.to_string()))
     }
 
     /// Enters `Connecting` for a new attempt and returns its generation.
@@ -226,14 +238,7 @@ impl TelnetTransport {
         let shared = self.shared.clone();
         ProtocolKeepaliveHook::new(move || {
             let shared = shared.clone();
-            async move {
-                let sender = shared
-                    .sender()
-                    .ok_or_else(|| TransportError::Keepalive("not connected".into()))?;
-                sender
-                    .try_send(WriteCommand::Frame(vec![IAC, NOP]))
-                    .map_err(|error| TransportError::Keepalive(error.to_string()))
-            }
+            async move { shared.send_keepalive(vec![IAC, NOP]) }
         })
     }
 
@@ -249,17 +254,12 @@ impl TelnetTransport {
                 let bytes = payload
                     .to_bytes()
                     .map_err(|error| TransportError::Keepalive(error.to_string()))?;
-                let sender = shared
-                    .sender()
-                    .ok_or_else(|| TransportError::Keepalive("not connected".into()))?;
                 let mut frame = Vec::with_capacity(bytes.len() + bytes.len() / 8);
                 shared
                     .session
                     .lock_recover()
                     .encode_input(&bytes, &mut frame);
-                sender
-                    .try_send(WriteCommand::Frame(frame))
-                    .map_err(|error| TransportError::Keepalive(error.to_string()))
+                shared.send_keepalive(frame)
             }
         })
     }
@@ -418,29 +418,19 @@ async fn dial(target: &ConnectTarget, config: &TelnetConfig) -> Result<TcpStream
     let stream = match tokio::time::timeout(config.connect_timeout, attempt).await {
         Ok(Ok(stream)) => stream,
         Ok(Err(error)) => {
-            return Err(TransportError::Network {
-                text: format!("{host}:{port}: {error}"),
-                kind: error.kind(),
-                at: Some(format!("{host}:{port}")),
-            });
+            return Err(TransportError::unreachable(
+                &format!("{host}:{port}"),
+                &error,
+            ));
         }
         Err(_) => {
-            return Err(TransportError::Network {
-                text: format!(
-                    "{host}:{port}: timed out after {:?}",
-                    config.connect_timeout
-                ),
-                kind: std::io::ErrorKind::TimedOut,
-                at: Some(format!("{host}:{port}")),
-            });
+            return Err(TransportError::timed_out(
+                &format!("{host}:{port}"),
+                config.connect_timeout,
+            ));
         }
     };
-    // Interactive traffic: no Nagle delay. Both socket tweaks are
-    // best-effort and must not fail an otherwise good connection.
-    let _ = stream.set_nodelay(true);
-    if let Some(idle) = config.tcp_keepalive {
-        let _ = apply_tcp_keepalive(&stream, idle);
-    }
+    tune_interactive_socket(&stream, config.tcp_keepalive)?;
     Ok(stream)
 }
 

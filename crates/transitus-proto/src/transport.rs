@@ -91,6 +91,24 @@ pub enum TransportError {
 }
 
 impl TransportError {
+    /// A network connect failure at `addr` (`host:port`) with the I/O error behind it.
+    pub fn unreachable(addr: &str, error: &io::Error) -> Self {
+        TransportError::Network {
+            text: format!("{addr}: {error}"),
+            kind: error.kind(),
+            at: Some(addr.to_owned()),
+        }
+    }
+
+    /// A network connect failure at `addr` (`host:port`) that gave no answer within `after`.
+    pub fn timed_out(addr: &str, after: std::time::Duration) -> Self {
+        TransportError::Network {
+            text: format!("{addr}: timed out after {after:?}"),
+            kind: io::ErrorKind::TimedOut,
+            at: Some(addr.to_owned()),
+        }
+    }
+
     /// The [`ErrorKind`] this error maps to, for [`TransportState::Failed`].
     pub fn kind(&self) -> ErrorKind {
         match self {

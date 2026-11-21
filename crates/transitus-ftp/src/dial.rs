@@ -79,12 +79,7 @@ impl Dialer for TcpDialer {
     fn dial<'a>(&'a self, host: &'a str, port: u16) -> BoxFuture<'a, io::Result<Dialed>> {
         Box::pin(async move {
             let stream = TcpStream::connect((host, port)).await?;
-            stream.set_nodelay(true)?;
-            if let Err(err) =
-                transitus_proto::keepalive::apply_tcp_keepalive(&stream, TCP_KEEPALIVE_IDLE)
-            {
-                tracing::debug!(error = %err, "TCP keepalive could not be enabled");
-            }
+            transitus_proto::keepalive::tune_interactive_socket(&stream, Some(TCP_KEEPALIVE_IDLE))?;
             Ok(Dialed {
                 local_addr: stream.local_addr().ok(),
                 peer_addr: stream.peer_addr().ok(),

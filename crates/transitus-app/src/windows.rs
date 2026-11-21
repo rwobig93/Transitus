@@ -621,6 +621,14 @@ impl WindowRegistry {
         self.windows.keys().copied()
     }
 
+    /// The first of `ids` that is not closing.
+    pub fn first_open(&self, ids: impl IntoIterator<Item = window::Id>) -> Option<window::Id> {
+        ids.into_iter().find(|&id| {
+            self.info(id)
+                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
+        })
+    }
+
     /// The windows with `role`, oldest first.
     pub fn ids_with_role(&self, role: WindowRole) -> impl Iterator<Item = window::Id> + '_ {
         self.windows

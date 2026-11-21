@@ -1,4 +1,5 @@
 use super::*;
+use crate::windows::Lifecycle;
 
 pub(super) fn settings_windows(app: &App) -> Vec<window::Id> {
     app.windows

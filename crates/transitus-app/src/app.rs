@@ -163,7 +163,7 @@ use crate::widgets::named_button::{TipDelay, tip, tip_element};
 use crate::widgets::terminal::{Fonts, InputConfig, TerminalTheme};
 use crate::widgets::ui::{Pill, PillKind};
 use crate::window_modes::{self, ModeDecision, MoveTarget, WindowModes};
-use crate::windows::{self, Lifecycle, WindowRole};
+use crate::windows::{self, WindowRole};
 use crate::workspace::{self, TabAction, TabId, TabMenuState};
 
 mod auto_close;
@@ -914,7 +914,7 @@ impl App {
     /// assignments may have changed, so the button bar panel reads them again.
     fn sync_profiles_window(&mut self) -> Task<Message> {
         let close = match (self.profile_editors.is_open(), self.profiles_window()) {
-            (false, Some(window)) => self.windows.close_window(window).map(Message::Windows),
+            (false, Some(window)) => self.close(window),
             (true, None) => {
                 self.profile_editors.close();
                 Task::none()
@@ -1020,7 +1020,7 @@ impl App {
             self.session_lock.is_manager_open(),
             self.credentials_window(),
         ) {
-            (false, Some(window)) => self.windows.close_window(window).map(Message::Windows),
+            (false, Some(window)) => self.close(window),
             (true, None) => {
                 self.session_lock.close_manager();
                 self.refresh_editor_credentials();
@@ -1104,10 +1104,7 @@ impl App {
             return close;
         }
         let main = self.windows.main_window();
-        self.windows
-            .focus_window(main)
-            .map(Message::Windows)
-            .chain(window_modes::focus_exit_question())
+        self.focus(main).chain(window_modes::focus_exit_question())
     }
 
     /// Takes the keyboard from every workspace while a modal is open and gives it back when the
@@ -1249,11 +1246,7 @@ impl App {
                     return match decision {
                         ModeDecision::NeedsConfirmation { .. } => {
                             let main = self.windows.main_window();
-                            let ask = self
-                                .windows
-                                .focus_window(main)
-                                .map(Message::Windows)
-                                .chain(window_modes::focus_question());
+                            let ask = self.focus(main).chain(window_modes::focus_question());
                             Task::batch([requests, changed, ask])
                         }
                         _ => Task::batch([requests, changed, leave_fullscreen]),
@@ -1506,7 +1499,7 @@ impl App {
                 if updated.closed
                     && self.windows.role(window) == Some(WindowRole::SessionProperties)
                 {
-                    let close = self.windows.close_window(window).map(Message::Windows);
+                    let close = self.close(window);
                     return Task::batch([task, close]);
                 }
                 return task;
@@ -1521,7 +1514,7 @@ impl App {
                         .notify(strings::bulk_sessions_gone(updated.vanished));
                 }
                 if updated.closed && self.windows.role(window) == Some(WindowRole::BulkProperties) {
-                    let close = self.windows.close_window(window).map(Message::Windows);
+                    let close = self.close(window);
                     return Task::batch([task, close]);
                 }
                 return task;
@@ -1539,7 +1532,7 @@ impl App {
                     .task
                     .map(move |message| Message::Viewer(window, message));
                 if updated.closed && self.windows.role(window) == Some(WindowRole::FileViewer) {
-                    let close = self.windows.close_window(window).map(Message::Windows);
+                    let close = self.close(window);
                     return Task::batch([task, close]);
                 }
                 return task;
@@ -1550,7 +1543,7 @@ impl App {
                     .task
                     .map(move |message| Message::FailureDetail(window, message));
                 if updated.closed && self.windows.role(window) == Some(WindowRole::FailureDetail) {
-                    let close = self.windows.close_window(window).map(Message::Windows);
+                    let close = self.close(window);
                     return Task::batch([task, close]);
                 }
                 return task;
@@ -1578,7 +1571,7 @@ impl App {
                         )
                     )
                 {
-                    let close = self.windows.close_window(window).map(Message::Windows);
+                    let close = self.close(window);
                     return Task::batch([task, close]);
                 }
                 return task;
@@ -1590,7 +1583,7 @@ impl App {
             }
             Message::SessionWarnings(window, session_warnings::Message::Close) => {
                 if self.windows.role(window) == Some(WindowRole::SessionWarnings) {
-                    return self.windows.close_window(window).map(Message::Windows);
+                    return self.close(window);
                 }
                 return Task::none();
             }
@@ -1603,7 +1596,7 @@ impl App {
             Message::ToggleKeymaps => return self.toggle_keymaps(),
             Message::Keymaps(window, keymaps::Message::Close) => {
                 if self.windows.role(window) == Some(WindowRole::Keymaps) {
-                    return self.windows.close_window(window).map(Message::Windows);
+                    return self.close(window);
                 }
                 return Task::none();
             }
@@ -1613,7 +1606,7 @@ impl App {
             }
             Message::SendOptions(window, send_options::Message::Close) => {
                 if self.windows.role(window) == Some(WindowRole::SendOptions) {
-                    return self.windows.close_window(window).map(Message::Windows);
+                    return self.close(window);
                 }
                 return Task::none();
             }
@@ -1626,13 +1619,13 @@ impl App {
             ) => return self.open_script_properties(script),
             Message::TriggerFailures(window, script_windows::failures::Message::Close) => {
                 if self.windows.role(window) == Some(WindowRole::TriggerFailures) {
-                    return self.windows.close_window(window).map(Message::Windows);
+                    return self.close(window);
                 }
                 return Task::none();
             }
             Message::LogFormatHelp(window, log_format_help::Message::Close) => {
                 if self.windows.role(window) == Some(WindowRole::LogFormatHelp) {
-                    return self.windows.close_window(window).map(Message::Windows);
+                    return self.close(window);
                 }
                 return Task::none();
             }
@@ -1868,11 +1861,7 @@ impl App {
     /// when it is clicked.
     fn focus_main_workspace(&mut self) -> Task<Message> {
         let main = self.windows.main_window();
-        let shown = self
-            .windows
-            .focus_window(main)
-            .map(Message::Windows)
-            .chain(self.panels.focus_workspace());
+        let shown = self.focus(main).chain(self.panels.focus_workspace());
         let sessions = self.after_windows_changed();
         Task::batch([shown, sessions])
     }
@@ -1897,7 +1886,7 @@ impl App {
                 let main = self.windows.main_window();
                 self.view_menu_by_chord = true;
                 self.view_menu.open_on_content();
-                self.windows.focus_window(main).map(Message::Windows)
+                self.focus(main)
             }
             Chord::Reconnect => self.active_tab_action(window, TabAction::Reconnect),
             Chord::Disconnect => self.active_tab_action(window, TabAction::Disconnect),
@@ -3411,7 +3400,7 @@ impl App {
     /// Opens the window that lists the failed automatic runs, or brings it forward.
     fn open_trigger_failures(&mut self) -> Task<Message> {
         if let Some(window) = self.open_window_of(WindowRole::TriggerFailures) {
-            return self.windows.focus_window(window).map(Message::Windows);
+            return self.focus(window);
         }
         self.open_child(ChildKind::TriggerFailures).1
     }
@@ -3823,10 +3812,7 @@ impl App {
         self.exit_tree_history();
         updates::ExitSlot::process().request_gpu_relaunch();
         let main = self.windows.main_window();
-        Task::batch([
-            self.windows.close_window(main).map(Message::Windows),
-            iced::exit(),
-        ])
+        Task::batch([self.close(main), iced::exit()])
     }
 
     /// The pill that says the display runs without a graphics device; `None` otherwise.
@@ -4384,7 +4370,7 @@ impl App {
         self.session_editors
             .retain_open(|window| windows.role(window) == Some(WindowRole::SessionProperties));
         match self.session_editors.window_for(session) {
-            Some(window) => self.windows.focus_window(window).map(Message::Windows),
+            Some(window) => self.focus(window),
             None => self.open_properties_window(session_editor::Target::Edit(session), None),
         }
     }
@@ -4398,7 +4384,7 @@ impl App {
         self.bulk_editors
             .retain_open(|window| windows.role(window) == Some(WindowRole::BulkProperties));
         if let Some(window) = self.bulk_editors.window_for(sessions) {
-            return self.windows.focus_window(window).map(Message::Windows);
+            return self.focus(window);
         }
         // The vault is listed with the editor's data, off the UI thread.
         let credentials = session_editor::Credentials::Read(self.session_lock.credential_reader());
@@ -4457,12 +4443,9 @@ impl App {
 
     /// The window showing a failure of `tab`, unless it is closing.
     fn failure_detail_window(&self, tab: TabId) -> Option<window::Id> {
-        let registry = self.windows.registry();
-        self.failure_details.windows_for(tab).find(|&id| {
-            registry
-                .info(id)
-                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
-        })
+        self.windows
+            .registry()
+            .first_open(self.failure_details.windows_for(tab))
     }
 
     /// Opens the window with the whole failure of `tab`, or brings it forward when one is open.
@@ -4475,7 +4458,7 @@ impl App {
         let detail = FailureDetail::new(tab, origin, report, SystemTime::now());
         if let Some(window) = self.failure_detail_window(tab) {
             self.failure_details.show(window, detail);
-            return self.windows.focus_window(window).map(Message::Windows);
+            return self.focus(window);
         }
         let (window, open) = self.open_child(ChildKind::FailureDetail);
         self.failure_details.open(window, detail);
@@ -4486,7 +4469,7 @@ impl App {
     /// details has one.
     fn open_session_details(&mut self, tab: TabId) -> Task<Message> {
         if let Some(window) = self.session_details_window(tab) {
-            return self.windows.focus_window(window).map(Message::Windows);
+            return self.focus(window);
         }
         if self.session_details_of(tab).is_none() {
             return Task::none();
@@ -4498,12 +4481,9 @@ impl App {
 
     /// The live details window of `tab`, unless it is closing.
     fn session_details_window(&self, tab: TabId) -> Option<window::Id> {
-        let registry = self.windows.registry();
-        self.session_detail_windows.windows_for(tab).find(|&id| {
-            registry
-                .info(id)
-                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
-        })
+        self.windows
+            .registry()
+            .first_open(self.session_detail_windows.windows_for(tab))
     }
 
     /// Carries out what a details window asks for.
@@ -4515,7 +4495,7 @@ impl App {
         match message {
             session_details_window::Message::Close => {
                 if self.windows.role(window) == Some(WindowRole::SessionDetails) {
-                    return self.windows.close_window(window).map(Message::Windows);
+                    return self.close(window);
                 }
                 Task::none()
             }
@@ -4536,10 +4516,7 @@ impl App {
             })
             .map(|(window, _)| window)
             .collect();
-        Task::batch(
-            gone.into_iter()
-                .map(|window| self.windows.close_window(window).map(Message::Windows)),
-        )
+        self.close_windows(gone)
     }
 
     /// Whether the forwards window of `tab` can be opened: its SSH connection is up.
@@ -4549,18 +4526,15 @@ impl App {
 
     /// The live warnings window of `tab`, unless it is closing.
     fn session_warnings_window(&self, tab: TabId) -> Option<window::Id> {
-        let registry = self.windows.registry();
-        self.session_warning_windows.windows_for(tab).find(|&id| {
-            registry
-                .info(id)
-                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
-        })
+        self.windows
+            .registry()
+            .first_open(self.session_warning_windows.windows_for(tab))
     }
 
     /// Opens the warnings window of `tab`, or brings it forward when one is open.
     fn open_session_warnings(&mut self, tab: TabId) -> Task<Message> {
         if let Some(window) = self.session_warnings_window(tab) {
-            return self.windows.focus_window(window).map(Message::Windows);
+            return self.focus(window);
         }
         if self.session_warnings_of(tab).is_empty() {
             return Task::none();
@@ -4580,27 +4554,21 @@ impl App {
             })
             .map(|(window, _)| window)
             .collect();
-        Task::batch(
-            gone.into_iter()
-                .map(|window| self.windows.close_window(window).map(Message::Windows)),
-        )
+        self.close_windows(gone)
     }
 
     /// The live forwards window of `tab`, unless it is closing.
     fn live_forwards_window(&self, tab: TabId) -> Option<window::Id> {
-        let registry = self.windows.registry();
-        self.live_forward_windows.windows_for(tab).find(|&id| {
-            registry
-                .info(id)
-                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
-        })
+        self.windows
+            .registry()
+            .first_open(self.live_forward_windows.windows_for(tab))
     }
 
     /// Opens the forwards window of `tab`, or brings it forward when one is open; only a tab
     /// whose SSH connection is up has one.
     fn open_live_forwards(&mut self, tab: TabId) -> Task<Message> {
         if let Some(window) = self.live_forwards_window(tab) {
-            return self.windows.focus_window(window).map(Message::Windows);
+            return self.focus(window);
         }
         if !self.offers_live_forwards(tab) {
             return Task::none();
@@ -4625,7 +4593,7 @@ impl App {
         let reply = move |message| Message::LiveForwards(window, message);
         match shown.update(message, gate) {
             live_forwards::Action::None => Task::none(),
-            live_forwards::Action::Close => self.windows.close_window(window).map(Message::Windows),
+            live_forwards::Action::Close => self.close(window),
             live_forwards::Action::Add(spec) => match self.sessions.add_forward(tab, spec) {
                 Ok(answer) => Task::perform(
                     async move {
@@ -4681,10 +4649,7 @@ impl App {
             })
             .map(|(window, _)| window)
             .collect();
-        Task::batch(
-            gone.into_iter()
-                .map(|window| self.windows.close_window(window).map(Message::Windows)),
-        )
+        self.close_windows(gone)
     }
 
     /// The Scripts panel, once it is registered.
@@ -4845,16 +4810,14 @@ impl App {
         shown: ScriptWindow,
         focus: Focus,
     ) -> Task<Message> {
-        let registry = self.windows.registry();
-        let existing = self.script_windows.windows_for(&subject).find(|&id| {
-            registry
-                .info(id)
-                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
-        });
+        let existing = self
+            .windows
+            .registry()
+            .first_open(self.script_windows.windows_for(&subject));
         if let Some(window) = existing {
             self.script_windows.show(window, shown);
             return match focus {
-                Focus::Take => self.windows.focus_window(window).map(Message::Windows),
+                Focus::Take => self.focus(window),
                 Focus::Keep => Task::none(),
             };
         }
@@ -4878,19 +4841,14 @@ impl App {
 
     /// The settings window, unless it is closing.
     fn settings_window(&self) -> Option<window::Id> {
-        let registry = self.windows.registry();
-        registry.ids_with_role(WindowRole::Settings).find(|&id| {
-            registry
-                .info(id)
-                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
-        })
+        self.open_window_of(WindowRole::Settings)
     }
 
     /// Opens the settings window, or focuses it when it is already open. The OS or the title
     /// bar closes it directly, so it does not ask first.
     fn open_settings(&mut self) -> Task<Message> {
         if let Some(window) = self.settings_window() {
-            return self.windows.focus_window(window).map(Message::Windows);
+            return self.focus(window);
         }
         self.settings.sync_updates(&self.updates);
         self.settings
@@ -4917,11 +4875,7 @@ impl App {
     /// The first window of `role` that is not closing.
     fn open_window_of(&self, role: WindowRole) -> Option<window::Id> {
         let registry = self.windows.registry();
-        registry.ids_with_role(role).find(|&id| {
-            registry
-                .info(id)
-                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
-        })
+        registry.first_open(registry.ids_with_role(role))
     }
 
     /// The keyboard shortcuts window, when one is open.
@@ -4932,7 +4886,7 @@ impl App {
     /// Closes the keyboard shortcuts window when it is open, otherwise opens it.
     fn toggle_keymaps(&mut self) -> Task<Message> {
         match self.keymaps_window() {
-            Some(window) => self.windows.close_window(window).map(Message::Windows),
+            Some(window) => self.close(window),
             None => self.open_child(ChildKind::Keymaps).1,
         }
     }
@@ -4941,7 +4895,7 @@ impl App {
     /// the open one (which then inserts into that button).
     fn open_send_options(&mut self) -> Task<Message> {
         if let Some(window) = self.open_window_of(WindowRole::SendOptions) {
-            return self.windows.focus_window(window).map(Message::Windows);
+            return self.focus(window);
         }
         self.open_child(ChildKind::SendOptions).1
     }
@@ -4952,7 +4906,7 @@ impl App {
     fn sync_send_options_window(&mut self) -> Task<Message> {
         let window = self.open_window_of(WindowRole::SendOptions);
         match (self.profile_editors.options_target_name(), window) {
-            (None, Some(window)) => self.windows.close_window(window).map(Message::Windows),
+            (None, Some(window)) => self.close(window),
             (Some(_), None) => {
                 self.profile_editors.clear_options_target();
                 Task::none()
@@ -4964,7 +4918,7 @@ impl App {
     /// Opens the session log file name help window, or focuses it when it is already open.
     fn open_log_format_help(&mut self) -> Task<Message> {
         if let Some(window) = self.open_window_of(WindowRole::LogFormatHelp) {
-            return self.windows.focus_window(window).map(Message::Windows);
+            return self.focus(window);
         }
         self.open_child(ChildKind::LogFormatHelp).1
     }
@@ -4980,12 +4934,7 @@ impl App {
 
     /// The profile editors window, unless it is closing.
     fn profiles_window(&self) -> Option<window::Id> {
-        let registry = self.windows.registry();
-        registry.ids_with_role(WindowRole::Profiles).find(|&id| {
-            registry
-                .info(id)
-                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
-        })
+        self.open_window_of(WindowRole::Profiles)
     }
 
     /// Opens the button bar editor on `bar`. An editor open on another tab with unsaved changes
@@ -5035,10 +4984,7 @@ impl App {
         }
         match (opening, window) {
             (false, _) => task,
-            (true, Some(window)) => Task::batch([
-                self.windows.focus_window(window).map(Message::Windows),
-                task,
-            ]),
+            (true, Some(window)) => Task::batch([self.focus(window), task]),
             // The first focus request has to find the window's widgets.
             (true, None) => self.open_child(ChildKind::Profiles).1.chain(task),
         }
@@ -5061,12 +5007,7 @@ impl App {
 
     /// The theme editor window, unless it is closing.
     fn theme_editor_window(&self) -> Option<window::Id> {
-        let registry = self.windows.registry();
-        registry.ids_with_role(WindowRole::ThemeEditor).find(|&id| {
-            registry
-                .info(id)
-                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
-        })
+        self.open_window_of(WindowRole::ThemeEditor)
     }
 
     /// Opens the theme editor on the custom theme `id`, or on a new theme that starts as a copy
@@ -5093,10 +5034,7 @@ impl App {
             .show(subject, can_use)
             .map(Message::ThemeEditor);
         match window {
-            Some(window) => Task::batch([
-                self.windows.focus_window(window).map(Message::Windows),
-                task,
-            ]),
+            Some(window) => Task::batch([self.focus(window), task]),
             // The first focus request has to find the window's widgets.
             None => self.open_child(ChildKind::ThemeEditor).1.chain(task),
         }
@@ -5125,7 +5063,7 @@ impl App {
     /// and a window that went away takes the editor with it.
     fn sync_theme_editor_window(&mut self) -> Task<Message> {
         match (self.theme_editors.is_open(), self.theme_editor_window()) {
-            (false, Some(window)) => self.windows.close_window(window).map(Message::Windows),
+            (false, Some(window)) => self.close(window),
             (true, None) => {
                 self.theme_editors.close();
                 Task::none()
@@ -5136,12 +5074,7 @@ impl App {
 
     /// The update window, unless it is closing.
     fn update_window(&self) -> Option<window::Id> {
-        let registry = self.windows.registry();
-        registry.ids_with_role(WindowRole::Update).find(|&id| {
-            registry
-                .info(id)
-                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
-        })
+        self.open_window_of(WindowRole::Update)
     }
 
     /// Opens the update window on what the update needs now (the status bar notice and Settings'
@@ -5156,10 +5089,7 @@ impl App {
             return task;
         }
         match self.update_window() {
-            Some(window) => Task::batch([
-                self.windows.focus_window(window).map(Message::Windows),
-                task,
-            ]),
+            Some(window) => Task::batch([self.focus(window), task]),
             // The first focus request has to find the window's widgets.
             None => self.open_child(ChildKind::Update).1.chain(task),
         }
@@ -5169,7 +5099,7 @@ impl App {
     /// has nothing left to show or the user closed it, and a window the OS closed closes the UI.
     fn sync_update_window(&mut self) -> Task<Message> {
         match (self.updates.window_open(), self.update_window()) {
-            (false, Some(window)) => self.windows.close_window(window).map(Message::Windows),
+            (false, Some(window)) => self.close(window),
             (true, None) => self.updates.window_closed().map(Message::Updates),
             _ => Task::none(),
         }
@@ -5215,12 +5145,7 @@ impl App {
 
     /// The credential manager window, unless it is closing.
     fn credentials_window(&self) -> Option<window::Id> {
-        let registry = self.windows.registry();
-        registry.ids_with_role(WindowRole::Credentials).find(|&id| {
-            registry
-                .info(id)
-                .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
-        })
+        self.open_window_of(WindowRole::Credentials)
     }
 
     /// Opens the credential manager window, or focuses it when it is already open. A locked
@@ -5235,7 +5160,7 @@ impl App {
             ManagerOpening::Manager(task) => {
                 let task = task.map(Message::VaultManager);
                 match self.credentials_window() {
-                    Some(window) => self.windows.focus_window(window).map(Message::Windows),
+                    Some(window) => self.focus(window),
                     // The list's first focus request has to find the window's widgets.
                     None => self.open_child(ChildKind::Credentials).1.chain(task),
                 }
@@ -5245,25 +5170,30 @@ impl App {
         }
     }
 
+    /// Brings `window` forward.
+    fn focus(&self, window: window::Id) -> Task<Message> {
+        self.windows.focus_window(window).map(Message::Windows)
+    }
+
+    /// Closes `window`.
+    fn close(&mut self, window: window::Id) -> Task<Message> {
+        self.windows.close_window(window).map(Message::Windows)
+    }
+
+    /// Closes every window in `windows`.
+    fn close_windows(&mut self, windows: impl IntoIterator<Item = window::Id>) -> Task<Message> {
+        Task::batch(windows.into_iter().map(|window| self.close(window)))
+    }
+
     /// `task` after the main window has come forward.
     fn on_main_window(&mut self, task: Task<Message>) -> Task<Message> {
         let main = self.windows.main_window();
-        self.windows
-            .focus_window(main)
-            .map(Message::Windows)
-            .chain(task)
+        self.focus(main).chain(task)
     }
 
     /// The import and export window, unless it is closing.
     fn import_export_window(&self) -> Option<window::Id> {
-        let registry = self.windows.registry();
-        registry
-            .ids_with_role(WindowRole::ImportExport)
-            .find(|&id| {
-                registry
-                    .info(id)
-                    .is_some_and(|info| info.lifecycle != Lifecycle::Closing)
-            })
+        self.open_window_of(WindowRole::ImportExport)
     }
 
     /// Opens the import and export window in `direction`; an open one comes forward and switches
@@ -5280,10 +5210,7 @@ impl App {
         };
         let task = Task::batch([sync, task.map(Message::ImportExport)]);
         match window {
-            Some(window) => Task::batch([
-                self.windows.focus_window(window).map(Message::Windows),
-                task,
-            ]),
+            Some(window) => Task::batch([self.focus(window), task]),
             // The first focus request has to find the window's widgets.
             None => self.open_child(ChildKind::ImportExport).1.chain(task),
         }
@@ -5324,7 +5251,7 @@ impl App {
     /// window the vault's state.
     fn sync_import_export_window(&mut self) -> Task<Message> {
         match (self.import_export.is_open(), self.import_export_window()) {
-            (false, Some(window)) => self.windows.close_window(window).map(Message::Windows),
+            (false, Some(window)) => self.close(window),
             (true, None) => {
                 self.import_export.close();
                 Task::none()

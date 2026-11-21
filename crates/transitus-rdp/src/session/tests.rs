@@ -1,13 +1,20 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use transitus_core::model::ConnectAttemptsSettings;
 use transitus_display::{Framebuffer, SharedFramebuffer};
+use transitus_proto::transport::ErrorKind;
 
+use super::supervisor::Supervisor;
 use super::*;
+use crate::config::RdpConfig;
+use crate::display::DesktopLayout;
 use crate::pins::{MemoryPinStore, PinStore as _};
+use crate::reconnect::{Reconnector, Refreshed, RetryRefresh};
 use crate::tls::{
-    CertificateInfo, RejectUntrusted, TrustDecision, TrustProblem, UntrustedCertificate,
+    CertificateInfo, CertificateRole, RDP_PROMPT_TIMEOUT, RejectUntrusted, TrustDecision,
+    TrustProblem, UntrustedCertificate,
 };
 
 /// A scripted connection: each `connect` pops the next outcome; a successful one is
@@ -91,7 +98,7 @@ fn blank(ended: Ended) -> Run {
     }
 }
 
-fn lost() -> RdpError {
+pub(super) fn lost() -> RdpError {
     RdpError::Io("link down".into())
 }
 
@@ -112,7 +119,7 @@ impl TrustPrompter for Prompter {
     }
 }
 
-fn untrusted() -> RdpError {
+pub(super) fn untrusted() -> RdpError {
     RdpError::Untrusted(Box::new(UntrustedCertificate {
         info: CertificateInfo {
             endpoint: "h:3389".into(),
@@ -1023,19 +1030,8 @@ async fn a_changed_certificate_is_never_accepted_once_and_a_refusal_does_not_rec
     assert!(states(&events).contains(&TransportState::Connected));
 }
 
-fn indication(user_data: &[u8]) -> Vec<u8> {
-    ironrdp_core::encode_vec(&ironrdp_pdu::x224::X224(
-        ironrdp_pdu::mcs::SendDataIndication {
-            initiator_id: 1002,
-            channel_id: 1003,
-            user_data: std::borrow::Cow::Borrowed(user_data),
-        },
-    ))
-    .expect("encode")
-}
-
-fn hop_to(host: &str) -> RedirectHop {
-    RedirectHop {
+fn hop_to(host: &str) -> Box<RedirectHop> {
+    Box::new(RedirectHop {
         host: host.into(),
         port: 3389,
         routing_token: None,
@@ -1043,246 +1039,7 @@ fn hop_to(host: &str) -> RedirectHop {
         username: None,
         domain: None,
         password_cookie: None,
-    }
-}
-
-fn redirection_to(host: &str) -> Box<ServerRedirectionPdu> {
-    Box::new(ServerRedirectionPdu {
-        session_id: 5,
-        target_fqdn: Some(host.into()),
-        ..ServerRedirectionPdu::default()
     })
-}
-
-fn test_context() -> (Context, mpsc::Receiver<RdpEvent>) {
-    let (_commands, command_rx) = mpsc::channel(8);
-    let (events, event_rx) = mpsc::channel(256);
-    let cx = Context {
-        commands: command_rx,
-        events,
-        negotiator: ResizeNegotiator::new(DesktopLayout::default(), None),
-        close: CancellationToken::new(),
-        shown: false,
-    };
-    (cx, event_rx)
-}
-
-fn redirecting(events: &mut mpsc::Receiver<RdpEvent>) -> Vec<String> {
-    let mut seen = Vec::new();
-    while let Ok(event) = events.try_recv() {
-        if let RdpEvent::Redirecting { endpoint } = event {
-            seen.push(endpoint);
-        }
-    }
-    seen
-}
-
-/// Answers each attempt with the next scripted outcome and records its target.
-struct ScriptedAttempts {
-    script: VecDeque<Result<Attempted<String>, RdpError>>,
-    targets: Vec<String>,
-}
-
-impl ScriptedAttempts {
-    fn new(script: Vec<Result<Attempted<String>, RdpError>>) -> Self {
-        Self {
-            script: script.into(),
-            targets: Vec::new(),
-        }
-    }
-}
-
-impl Attempt for ScriptedAttempts {
-    type Connected = String;
-
-    async fn attempt(
-        &mut self,
-        target: &Target,
-        dialer: &Dialer,
-        _cx: &mut Context,
-    ) -> Result<Attempted<String>, RdpError> {
-        self.targets.push(target.endpoint());
-        // Records where the route points the dialer.
-        let _ = dialer.dial().await;
-        self.script
-            .pop_front()
-            .unwrap_or_else(|| Err(RdpError::Io("script ended".into())))
-    }
-}
-
-fn redirected_to(host: &str) -> Result<Attempted<String>, RdpError> {
-    Ok(Attempted::Redirected(redirection_to(host)))
-}
-
-fn reached() -> Result<Attempted<String>, RdpError> {
-    Ok(Attempted::Connected("done".into()))
-}
-
-/// A dialer that records its destinations and never connects.
-fn recording_dialer(dialled: &Arc<Mutex<Vec<String>>>) -> Dialer {
-    let dialled = dialled.clone();
-    Dialer::routed("farm", 3389, move |host, port| {
-        dialled
-            .lock()
-            .expect("dialled")
-            .push(format!("{host}:{port}"));
-        Box::pin(async { Err(std::io::Error::other("closed")) })
-    })
-}
-
-fn farm() -> Target {
-    Target {
-        host: "farm".into(),
-        port: 3389,
-        hop: None,
-    }
-}
-
-#[tokio::test]
-async fn redirects_are_followed_hop_by_hop_through_the_same_route() {
-    let dialled = Arc::default();
-    let mut attempts = ScriptedAttempts::new(vec![
-        redirected_to("host1"),
-        redirected_to("host2"),
-        reached(),
-    ]);
-    let (mut cx, mut events) = test_context();
-
-    let (connected, target) = Route::default()
-        .connect(&mut attempts, farm(), recording_dialer(&dialled), &mut cx)
-        .await
-        .expect("connected");
-
-    assert_eq!(connected, "done");
-    assert_eq!(target.endpoint(), "host2:3389");
-    let hops = ["farm:3389", "host1:3389", "host2:3389"];
-    assert_eq!(attempts.targets, hops);
-    assert_eq!(*dialled.lock().expect("dialled"), hops, "the route follows");
-    assert_eq!(redirecting(&mut events), ["host1:3389", "host2:3389"]);
-}
-
-#[tokio::test]
-async fn the_fourth_redirect_of_a_connect_fails() {
-    let dialled = Arc::default();
-    let mut attempts = ScriptedAttempts::new(vec![
-        redirected_to("a"),
-        redirected_to("b"),
-        redirected_to("c"),
-        redirected_to("d"),
-        reached(),
-    ]);
-    let (mut cx, _events) = test_context();
-
-    let error = Route::default()
-        .connect(&mut attempts, farm(), recording_dialer(&dialled), &mut cx)
-        .await
-        .expect_err("too many redirects");
-
-    assert!(
-        matches!(&error, RdpError::Protocol(reason) if reason.contains("more than 3 times")),
-        "{error:?}"
-    );
-    assert_eq!(
-        attempts.targets.len(),
-        4,
-        "the fourth redirect is not followed"
-    );
-}
-
-#[tokio::test]
-async fn an_untrusted_certificate_at_a_target_keeps_it_for_the_retry() {
-    let dialled = Arc::default();
-    let mut route = Route::default();
-    let (mut cx, _events) = test_context();
-    let mut first = ScriptedAttempts::new(vec![redirected_to("host1"), Err(untrusted())]);
-    let error = route
-        .connect(&mut first, farm(), recording_dialer(&dialled), &mut cx)
-        .await
-        .expect_err("untrusted");
-    assert!(matches!(error, RdpError::Untrusted(_)));
-
-    let mut retry = ScriptedAttempts::new(vec![reached()]);
-    route
-        .connect(&mut retry, farm(), recording_dialer(&dialled), &mut cx)
-        .await
-        .expect("connected");
-
-    assert_eq!(retry.targets, ["host1:3389"], "straight to the target");
-    assert_eq!(
-        dialled.lock().expect("dialled").last().map(String::as_str),
-        Some("host1:3389")
-    );
-}
-
-#[tokio::test]
-async fn any_other_failure_sends_the_next_attempt_to_the_saved_server() {
-    let dialled = Arc::default();
-    let mut route = Route::default();
-    let (mut cx, _events) = test_context();
-    let mut first = ScriptedAttempts::new(vec![redirected_to("host1"), Err(lost())]);
-    route
-        .connect(&mut first, farm(), recording_dialer(&dialled), &mut cx)
-        .await
-        .expect_err("lost");
-
-    let mut retry = ScriptedAttempts::new(vec![reached()]);
-    route
-        .connect(&mut retry, farm(), recording_dialer(&dialled), &mut cx)
-        .await
-        .expect("connected");
-
-    assert_eq!(retry.targets, ["farm:3389"]);
-}
-
-#[tokio::test]
-async fn an_untrusted_certificate_at_the_saved_server_leaves_no_target_behind() {
-    let dialled = Arc::default();
-    let mut route = Route::default();
-    let (mut cx, _events) = test_context();
-    let mut first = ScriptedAttempts::new(vec![Err(untrusted())]);
-    route
-        .connect(&mut first, farm(), recording_dialer(&dialled), &mut cx)
-        .await
-        .expect_err("untrusted");
-
-    let mut retry = ScriptedAttempts::new(vec![reached()]);
-    route
-        .connect(&mut retry, farm(), recording_dialer(&dialled), &mut cx)
-        .await
-        .expect("connected");
-
-    assert_eq!(retry.targets, ["farm:3389"]);
-}
-
-#[tokio::test]
-async fn a_redirect_through_a_fixed_route_fails_clearly() {
-    let mut attempts = ScriptedAttempts::new(vec![redirected_to("host1"), reached()]);
-    let fixed = Dialer::new(|| Box::pin(async { Err(std::io::Error::other("closed")) }));
-    let (mut cx, _events) = test_context();
-
-    let error = Route::default()
-        .connect(&mut attempts, farm(), fixed, &mut cx)
-        .await
-        .expect_err("cannot follow");
-
-    assert!(
-        matches!(&error, RdpError::Protocol(reason) if reason.contains("cannot follow")),
-        "{error:?}"
-    );
-    assert_eq!(attempts.targets, ["farm:3389"]);
-}
-
-#[test]
-fn a_mid_session_redirect_needs_a_route_that_can_follow() {
-    let pdu = redirection_to("host1");
-    let fixed = Dialer::new(|| Box::pin(async { Err(std::io::Error::other("closed")) }));
-    let routed = Dialer::tcp("farm", 3389);
-
-    let fixed = Route::default().follow(&pdu, &farm(), &fixed);
-    let routed = Route::default().follow(&pdu, &farm(), &routed);
-
-    assert!(fixed.is_err());
-    assert_eq!(routed.expect("followed").0.endpoint(), "host1:3389");
 }
 
 #[tokio::test(start_paused = true)]
@@ -1372,86 +1129,6 @@ async fn a_lost_link_after_a_redirect_reconnects_to_the_saved_server() {
     assert_eq!(
         *endpoints.lock().expect("endpoints"),
         ["h:3389", "target:3389", "h:3389"]
-    );
-}
-#[test]
-fn xrdps_short_deactivate_all_is_recognised_and_nothing_else() {
-    // totalLength 6, pduType DEACTIVATEALL | version 1, pduSource 1002.
-    assert!(is_short_deactivate_all(&indication(&[
-        6, 0, 0x16, 0, 0xEA, 0x03
-    ])));
-    // A demand active (type 1) of the same size, a full-size header, and garbage.
-    assert!(!is_short_deactivate_all(&indication(&[
-        6, 0, 0x11, 0, 0xEA, 0x03
-    ])));
-    assert!(!is_short_deactivate_all(&indication(&[
-        10, 0, 0x16, 0, 0xEA, 0x03, 1, 0, 0, 0
-    ])));
-    assert!(!is_short_deactivate_all(&[3, 0, 0, 4]));
-}
-
-/// Share Data of type `pdu_type2` carrying `payload`, laid out as xrdp sends it on the IO
-/// channel (IronRDP cannot encode updates).
-fn share_data(pdu_type2: u8, payload: &[u8]) -> Vec<u8> {
-    let total = u16::try_from(18 + payload.len()).expect("small");
-    let mut data = Vec::new();
-    data.extend(total.to_le_bytes());
-    data.extend([0x17, 0x00, 0xEA, 0x03]); // PDUTYPE_DATAPDU, pduSource 1002
-    data.extend(0x0001_03EA_u32.to_le_bytes()); // shareId
-    data.extend([0, 1]); // pad1, STREAM_LOW
-    data.extend(total.to_le_bytes()); // uncompressedLength
-    data.extend([pdu_type2, 0, 0, 0]); // pduType2, no compression
-    data.extend(payload);
-    indication(&data)
-}
-
-#[test]
-fn slow_path_updates_are_recognised_and_finalization_messages_are_not() {
-    const UPDATE: u8 = 0x02;
-    const POINTER: u8 = 0x1B;
-    const SYNCHRONIZE: u8 = 0x1F;
-    assert!(is_slow_path_update(&share_data(UPDATE, &[1, 0, 0, 0])));
-    assert!(is_slow_path_update(&share_data(POINTER, &[1, 0, 0, 0])));
-    // messageType SYNCMSGTYPE_SYNC, targetUser 1002.
-    assert!(!is_slow_path_update(&share_data(
-        SYNCHRONIZE,
-        &[1, 0, 0xEA, 0x03]
-    )));
-    assert!(!is_slow_path_update(&[3, 0, 0, 4]));
-}
-
-#[test]
-fn a_servers_monitor_layout_pdu_is_a_stage_output_and_no_error() {
-    const MONITOR_LAYOUT: u8 = 0x37;
-    // A monitor count of 1 followed by one 20-byte monitor definition: (0, 0) to
-    // (1023, 767), primary.
-    let mut one = 1_u32.to_le_bytes().to_vec();
-    for edge in [0_i32, 0, 1023, 767] {
-        one.extend(edge.to_le_bytes());
-    }
-    one.extend(1_u32.to_le_bytes());
-    let frame = share_data(MONITOR_LAYOUT, &one);
-    assert!(!is_slow_path_update(&frame));
-    let mut stage = ActiveStageBuilder {
-        static_channels: ironrdp_svc::StaticChannelSet::new(),
-        user_channel_id: 1007,
-        io_channel_id: 1003,
-        message_channel_id: None,
-        share_id: 0x0001_03EA,
-        compression_type: None,
-        enable_server_pointer: true,
-        pointer_software_rendering: false,
-    }
-    .build();
-    let mut image = DecodedImage::new(PixelFormat::RgbA32, 16, 16);
-
-    let outputs = stage
-        .process(&mut image, Action::X224, &frame, None)
-        .expect("the stage takes the Monitor Layout PDU");
-
-    assert!(
-        matches!(outputs.as_slice(), [ActiveStageOutput::MonitorLayout(monitors)] if monitors.len() == 1),
-        "{outputs:?}"
     );
 }
 

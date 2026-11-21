@@ -646,7 +646,7 @@ impl Derived {
     }
 
     /// The color that marks a session on `accent`'s tabs and tree row: the palette color of the
-    /// name, moved toward the body text just until it is [`floor::SELECTION`] from the page, so
+    /// name, or the custom color, moved toward the body text just until it is [`floor::SELECTION`] from the page, so
     /// it shows on a light, dark or custom page alike.
     pub fn session_accent(theme: &iced::Theme, accent: SessionAccent) -> Color {
         let palette = theme.palette();
@@ -660,6 +660,7 @@ impl Derived {
             SessionAccent::Purple => (0x8E, 0x4E, 0xC6),
             SessionAccent::Pink => (0xD6, 0x40, 0x9F),
             SessionAccent::Gray => (0x8B, 0x8D, 0x98),
+            SessionAccent::Custom(rgb) => (rgb.r, rgb.g, rgb.b),
         };
         Self::toward(Color::from_rgb8(r, g, b), palette.text, |color| {
             color.relative_contrast(palette.background) >= floor::SELECTION + Self::MARGIN
@@ -1660,16 +1661,36 @@ mod tests {
         ));
     }
 
+    fn custom_accents() -> [SessionAccent; 4] {
+        [(0, 0, 0), (255, 255, 255), (128, 128, 128), (0, 0, 255)]
+            .map(|(r, g, b)| SessionAccent::Custom(ProfileRgb { r, g, b }))
+    }
+
     #[test]
     fn every_session_accent_shows_against_the_page_of_every_built_in_theme() {
         for id in BUILT_IN_IDS {
             let theme = built_in(id);
             let page = theme.palette().background;
-            for accent in SessionAccent::ALL {
+            for accent in SessionAccent::ALL.into_iter().chain(custom_accents()) {
                 let ratio = Derived::session_accent(&theme, accent).relative_contrast(page);
                 assert!(ratio >= floor::SELECTION, "{accent:?} on {id}: {ratio:.2}");
             }
         }
+    }
+
+    #[test]
+    fn a_custom_accent_that_already_shows_is_drawn_as_typed_and_one_that_does_not_is_moved() {
+        let theme = built_in(DARK_ID);
+        let page = theme.palette().background;
+        let black = SessionAccent::Custom(ProfileRgb { r: 0, g: 0, b: 0 });
+        assert_ne!(Derived::session_accent(&theme, black), Color::BLACK);
+        let white = SessionAccent::Custom(ProfileRgb {
+            r: 255,
+            g: 255,
+            b: 255,
+        });
+        assert!(Color::WHITE.relative_contrast(page) >= floor::SELECTION);
+        assert_eq!(Derived::session_accent(&theme, white), Color::WHITE);
     }
 
     #[test]
@@ -1693,7 +1714,7 @@ mod tests {
         for id in BUILT_IN_IDS {
             let theme = built_in(id);
             let high = Derived::high_contrast(&theme);
-            for accent in SessionAccent::ALL {
+            for accent in SessionAccent::ALL.into_iter().chain(custom_accents()) {
                 let mark = Derived::accent_mark(&theme, accent);
                 if high {
                     assert_eq!(mark, theme.palette().text, "{accent:?} on {id}");

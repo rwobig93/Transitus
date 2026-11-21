@@ -63,6 +63,22 @@ mod tests {
     use crate::theme::ThemeCatalog;
 
     #[test]
+    fn a_dot_of_a_custom_color_is_filled_with_the_adjusted_color_and_named_by_its_hex() {
+        let custom = SessionAccent::Custom(transitus_core::model::Rgb { r: 0, g: 0, b: 0 });
+        for app_theme in ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let style = dot_style(&theme, custom, false);
+            assert_eq!(
+                style.background,
+                Some(Background::Color(Derived::accent_mark(&theme, custom))),
+                "{}",
+                app_theme.id
+            );
+        }
+        assert_eq!(strings::session_accent_tip(custom), "Color: Custom #000000");
+    }
+
+    #[test]
     fn the_dot_is_filled_with_the_mark_color_and_outlined_in_the_row_text() {
         for app_theme in ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();

@@ -208,7 +208,7 @@
 ---@field profile NewProfile # The profile to store, of the same `kind`; it gets a new id and the current schema version, so `id` and `schema_version` may be left out and are ignored when sent.
 
 ---@class CreateSessionRequest
----@field accent? SessionAccent # The color marking the session's tabs and row in the session tree: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`; none when absent.
+---@field accent? SessionAccent # The color marking the session's tabs and row in the session tree: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink`, `gray` or a custom `#rrggbb` color; none when absent.
 ---@field description? string # One line summarising the session; line breaks are replaced by spaces when saved.
 ---@field folder? FolderId # The folder to save the session in; top level when absent.
 ---@field name string
@@ -1639,7 +1639,7 @@
 
 --- A saved session.
 ---@class Session
----@field accent? SessionAccent # The color marking the session's tabs and row in the session tree: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`. Left out while the session has none. On `sessions.update`, absent clears it like every other field.
+---@field accent? SessionAccent # The color marking the session's tabs and row in the session tree: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`, or a custom `#rrggbb` color. Left out while the session has none. On `sessions.update`, absent clears it like every other field.
 ---@field description? string # One line summarising the session; line breaks are replaced by spaces when saved.
 ---@field folder? FolderId # The folder holding the session; null at the top level.
 ---@field id SessionId
@@ -1650,8 +1650,8 @@
 ---@field scripts_read_blocked? boolean # True when the session does not let scripts, the command line or the API read its tabs' text: `tabs.read_screen`, `read_scrollback`, `read_text`, `wait_for` and `run_command` fail with `permission_denied`. Left out while scripts may read. On `sessions.update`, absent keeps what is stored; `false` lifts the block and needs an attended run.
 ---@field tags string[]
 
---- The color a session is marked with on its tabs and in the session tree: a named color of a fixed palette rather than a free color, so every one can be drawn readably on each theme. Stored and exchanged by its lower-case name.
----@alias SessionAccent "red"|"orange"|"yellow"|"green"|"teal"|"blue"|"purple"|"pink"|"gray"
+--- The color a session is marked with on its tabs and in the session tree: a named color of a fixed palette or a custom `#rrggbb` color, which the app adjusts so it stays readable on each theme. Stored and exchanged as one string: the lower-case palette name or the lower-case `#rrggbb` hex form.
+---@alias SessionAccent string
 
 --- Id of a saved session.
 ---@alias SessionId string

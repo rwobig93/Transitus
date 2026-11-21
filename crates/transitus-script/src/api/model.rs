@@ -86,8 +86,8 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scripts_read_blocked: Option<bool>,
     /// The color marking the session's tabs and row in the session tree: `red`, `orange`,
-    /// `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`. Left out while the session
-    /// has none. On `sessions.update`, absent clears it like every other field.
+    /// `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`, or a custom `#rrggbb`
+    /// color. Left out while the session has none. On `sessions.update`, absent clears it like every other field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accent: Option<SessionAccent>,
 }

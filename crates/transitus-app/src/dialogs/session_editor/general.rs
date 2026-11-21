@@ -847,9 +847,10 @@ pub fn view<'a>(
     let accent_row = fields.row(
         FieldId::Accent,
         strings::EDITOR_LABEL_ACCENT,
-        current_accent
-            .map_or(strings::EDITOR_ACCENT_NONE, strings::session_accent_label)
-            .to_owned(),
+        current_accent.map_or_else(
+            || strings::EDITOR_ACCENT_NONE.to_owned(),
+            strings::session_accent_label,
+        ),
         move || accent_row::accent_choices(current_accent),
     );
     let protocol_note = if form.local_shell_locked() {

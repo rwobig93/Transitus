@@ -91,7 +91,8 @@ pub struct CreateSessionRequest {
     #[schemars(with = "Option<ProfileIdSchema>")]
     pub protocol_profile: Option<ProtocolProfileId>,
     /// The color marking the session's tabs and row in the session tree: `red`, `orange`,
-    /// `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`; none when absent.
+    /// `yellow`, `green`, `teal`, `blue`, `purple`, `pink`, `gray` or a custom `#rrggbb` color;
+    /// none when absent.
     #[serde(default)]
     pub accent: Option<SessionAccent>,
     /// True to keep scripts, the command line and the API from reading the text of the

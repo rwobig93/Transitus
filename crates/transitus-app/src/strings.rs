@@ -2309,17 +2309,18 @@ pub fn session_accent_tip(accent: SessionAccent) -> String {
     format!("Color: {}", session_accent_label(accent))
 }
 
-pub const fn session_accent_label(accent: SessionAccent) -> &'static str {
+pub fn session_accent_label(accent: SessionAccent) -> String {
     match accent {
-        SessionAccent::Red => "Red",
-        SessionAccent::Orange => "Orange",
-        SessionAccent::Yellow => "Yellow",
-        SessionAccent::Green => "Green",
-        SessionAccent::Teal => "Teal",
-        SessionAccent::Blue => "Blue",
-        SessionAccent::Purple => "Purple",
-        SessionAccent::Pink => "Pink",
-        SessionAccent::Gray => "Gray",
+        SessionAccent::Red => "Red".to_owned(),
+        SessionAccent::Orange => "Orange".to_owned(),
+        SessionAccent::Yellow => "Yellow".to_owned(),
+        SessionAccent::Green => "Green".to_owned(),
+        SessionAccent::Teal => "Teal".to_owned(),
+        SessionAccent::Blue => "Blue".to_owned(),
+        SessionAccent::Purple => "Purple".to_owned(),
+        SessionAccent::Pink => "Pink".to_owned(),
+        SessionAccent::Gray => "Gray".to_owned(),
+        SessionAccent::Custom(rgb) => format!("Custom {}", rgb.to_hex()),
     }
 }
 pub const EDITOR_LABEL_NOTES: &str = "Notes";
@@ -2438,8 +2439,7 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
     match kind {
         ErrorKind::Name(error) => name_error(error),
         ErrorKind::Tags(error) => tag_error(error),
-        ErrorKind::FolderMissing => "That folder no longer exists",
-        ErrorKind::NameTaken => "Another session in that folder already has this name",
+        ErrorKind::FolderMissing => "That folder no longer exists",        ErrorKind::NameTaken => "Another session in that folder already has this name",
         ErrorKind::HostEmpty => "Enter a host",
         ErrorKind::HostInvalid => "That is not a valid host name or address",
         ErrorKind::PortInvalid => "The port must be a number from 1 to 65535",

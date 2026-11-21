@@ -114,33 +114,12 @@ pub fn parse(bytes: &[u8]) -> Result<Scheme, ImportError> {
 
 /// `#rrggbb`, `rrggbb` or `#rgb` (each digit doubled).
 pub fn parse_hex(text: &str) -> Option<Rgb> {
-    let hex = text.trim();
-    let hex = hex.strip_prefix('#').unwrap_or(hex);
-    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let channel = |range: std::ops::Range<usize>| u8::from_str_radix(&hex[range], 16).ok();
-    match hex.len() {
-        6 => Some(Rgb {
-            r: channel(0..2)?,
-            g: channel(2..4)?,
-            b: channel(4..6)?,
-        }),
-        3 => {
-            let double = |i: usize| channel(i..i + 1).map(|n| n * 17);
-            Some(Rgb {
-                r: double(0)?,
-                g: double(1)?,
-                b: double(2)?,
-            })
-        }
-        _ => None,
-    }
+    Rgb::parse_hex(text)
 }
 
 /// `#rrggbb`.
 pub fn format_hex(color: Rgb) -> String {
-    format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b)
+    color.to_hex()
 }
 
 fn clean_name(name: &str) -> Option<String> {

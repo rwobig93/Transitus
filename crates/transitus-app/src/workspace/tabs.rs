@@ -1421,6 +1421,20 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_with_a_custom_color_draws_the_adjusted_color_on_its_top_edge() {
+        let custom = SessionAccent::Custom(transitus_core::model::Rgb { r: 0, g: 0, b: 0 });
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let id = &app_theme.id;
+            let mark = Derived::accent_mark(&theme, custom);
+            let image = accented_bar_image(&theme, Some(custom));
+
+            assert!(top_has(&image, BAR_SECOND_X, mark), "{id}: the marked tab");
+            assert!(!top_has(&image, BAR_FIRST_X, mark), "{id}: its neighbour");
+        }
+    }
+
+    #[test]
     fn a_tab_without_a_color_looks_exactly_as_it_did_before_colors_existed() {
         for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();

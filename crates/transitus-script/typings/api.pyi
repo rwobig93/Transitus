@@ -274,7 +274,7 @@ class CreateProfileRequest(TypedDict):
 
 class CreateSessionRequest(TypedDict):
 	accent: NotRequired[SessionAccent | None]
-	"""The color marking the session's tabs and row in the session tree: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`; none when absent."""
+	"""The color marking the session's tabs and row in the session tree: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink`, `gray` or a custom `#rrggbb` color; none when absent."""
 	description: NotRequired[str]
 	"""One line summarising the session; line breaks are replaced by spaces when saved."""
 	folder: NotRequired[FolderId | None]
@@ -2013,7 +2013,7 @@ class Session(TypedDict):
 	"""A saved session."""
 
 	accent: NotRequired[SessionAccent | None]
-	"""The color marking the session's tabs and row in the session tree: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`. Left out while the session has none. On `sessions.update`, absent clears it like every other field."""
+	"""The color marking the session's tabs and row in the session tree: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`, or a custom `#rrggbb` color. Left out while the session has none. On `sessions.update`, absent clears it like every other field."""
 	description: NotRequired[str]
 	"""One line summarising the session; line breaks are replaced by spaces when saved."""
 	folder: NotRequired[FolderId | None]
@@ -2030,8 +2030,8 @@ class Session(TypedDict):
 	"""True when the session does not let scripts, the command line or the API read its tabs' text: `tabs.read_screen`, `read_scrollback`, `read_text`, `wait_for` and `run_command` fail with `permission_denied`. Left out while scripts may read. On `sessions.update`, absent keeps what is stored; `false` lifts the block and needs an attended run."""
 	tags: list[str]
 
-# The color a session is marked with on its tabs and in the session tree: a named color of a fixed palette rather than a free color, so every one can be drawn readably on each theme. Stored and exchanged by its lower-case name.
-SessionAccent: TypeAlias = Literal["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "gray"]
+# The color a session is marked with on its tabs and in the session tree: a named color of a fixed palette or a custom `#rrggbb` color, which the app adjusts so it stays readable on each theme. Stored and exchanged as one string: the lower-case palette name or the lower-case `#rrggbb` hex form.
+SessionAccent: TypeAlias = str
 
 # Id of a saved session.
 SessionId: TypeAlias = str

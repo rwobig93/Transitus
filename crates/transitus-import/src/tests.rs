@@ -445,11 +445,20 @@ fn the_accent_of_a_session_round_trips_and_an_unmarked_one_stays_unmarked() {
     let source = Install::new();
     let mut marked = ssh_session("marked", None);
     marked.accent = Some(transitus_core::model::SessionAccent::Purple);
+    let mut custom = ssh_session("custom", None);
+    custom.accent = Some(transitus_core::model::SessionAccent::Custom(
+        transitus_core::model::Rgb {
+            r: 0x1a,
+            g: 0x2b,
+            b: 0x3c,
+        },
+    ));
     let plain = ssh_session("plain", None);
     source.save(&marked);
+    source.save(&custom);
     source.save(&plain);
     let file = source.export(&Selection {
-        sessions: vec![marked.id, plain.id],
+        sessions: vec![marked.id, custom.id, plain.id],
         ..Selection::default()
     });
 
@@ -457,6 +466,7 @@ fn the_accent_of_a_session_round_trips_and_an_unmarked_one_stays_unmarked() {
     target.import(&file, &Resolutions::new()).expect("import");
 
     assert_eq!(target.load(&marked).expect("session").accent, marked.accent);
+    assert_eq!(target.load(&custom).expect("session").accent, custom.accent);
     assert_eq!(target.load(&plain).expect("session").accent, None);
 }
 

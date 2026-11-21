@@ -265,7 +265,7 @@ export interface CreateProfileRequest {
 }
 
 export interface CreateSessionRequest {
-	/** The color marking the session's tabs and row in the session tree: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`; none when absent. */
+	/** The color marking the session's tabs and row in the session tree: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink`, `gray` or a custom `#rrggbb` color; none when absent. */
 	accent?: SessionAccent | null;
 	/** One line summarising the session; line breaks are replaced by spaces when saved. */
 	description?: string;
@@ -1567,7 +1567,7 @@ export interface SerialSessionConfig {
 
 /** A saved session. */
 export interface Session {
-	/** The color marking the session's tabs and row in the session tree: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`. Left out while the session has none. On `sessions.update`, absent clears it like every other field. */
+	/** The color marking the session's tabs and row in the session tree: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink` or `gray`, or a custom `#rrggbb` color. Left out while the session has none. On `sessions.update`, absent clears it like every other field. */
 	accent?: SessionAccent | null;
 	/** One line summarising the session; line breaks are replaced by spaces when saved. */
 	description?: string;
@@ -1586,17 +1586,8 @@ export interface Session {
 	tags: string[];
 }
 
-/** The color a session is marked with on its tabs and in the session tree: a named color of a fixed palette rather than a free color, so every one can be drawn readably on each theme. Stored and exchanged by its lower-case name. */
-export type SessionAccent =
-	| "red"
-	| "orange"
-	| "yellow"
-	| "green"
-	| "teal"
-	| "blue"
-	| "purple"
-	| "pink"
-	| "gray";
+/** The color a session is marked with on its tabs and in the session tree: a named color of a fixed palette or a custom `#rrggbb` color, which the app adjusts so it stays readable on each theme. Stored and exchanged as one string: the lower-case palette name or the lower-case `#rrggbb` hex form. */
+export type SessionAccent = string;
 
 /** Id of a saved session. */
 export type SessionId = string;

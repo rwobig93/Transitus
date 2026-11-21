@@ -505,6 +505,41 @@ fn a_redirect_shows_where_the_session_went_until_it_connects_to_the_saved_server
 }
 
 #[test]
+fn the_certificate_of_the_current_connection_is_kept_and_a_redirect_target_replaces_it() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let saved_endpoint = rdp.entries.get(&tab).expect("entry").target.endpoint();
+    let connected = |endpoint: &str, certificate: &[u8]| Message::Event {
+        tab,
+        generation: 1,
+        event: RdpEvent::Connected(transitus_rdp::ConnectionInfo {
+            security: RdpSecurity::Nla,
+            certificate: transitus_rdp::Fingerprint::of(certificate),
+            endpoint: endpoint.to_owned(),
+            gateway_limits: None,
+            h264_unavailable: None,
+        }),
+    };
+    let shown = |rdp: &RdpSessions| {
+        rdp.entries
+            .get(&tab)
+            .expect("entry")
+            .certificate_fingerprint()
+    };
+    assert_eq!(shown(&rdp), None);
+
+    let _ = rdp.update(connected(&saved_endpoint, b"saved"), &mut windows);
+    let saved = format!("{:?}", transitus_rdp::Fingerprint::of(b"saved"));
+    assert!(saved.starts_with("sha256:"));
+    assert_eq!(shown(&rdp), Some(saved));
+
+    let _ = rdp.update(connected("host1:3389", b"target"), &mut windows);
+    let target = format!("{:?}", transitus_rdp::Fingerprint::of(b"target"));
+    assert_eq!(shown(&rdp), Some(target));
+}
+
+#[test]
 fn a_user_disconnect_is_final_and_closing_the_tab_forgets_the_session() {
     let mut rdp = RdpSessions::default();
     let mut windows = windows();

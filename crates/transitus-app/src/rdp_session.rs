@@ -91,9 +91,9 @@ use transitus_proto::attempts::Retrying;
 use transitus_proto::transport::{TransportError, TransportEvent, TransportState};
 use transitus_rdp::{
     BoxFuture, CertificateRole, CertificateTrust, ConnectAttempts, Connection, Credentials,
-    DesktopLayout, Dialer, FilePinStore, H264Library, MultiMonitor, RdpConfig, RdpEvent,
-    RdpSession, RoutingCookie, SessionEnv, TrustDecision, TrustPrompter, UntrustedCertificate,
-    sync_stream,
+    DesktopLayout, Dialer, FilePinStore, Fingerprint, H264Library, MultiMonitor, RdpConfig,
+    RdpEvent, RdpSession, RoutingCookie, SessionEnv, TrustDecision, TrustPrompter,
+    UntrustedCertificate, sync_stream,
 };
 use transitus_ssh::jump::{ChainConnector, ProxyChain, SessionLookup};
 
@@ -707,6 +707,8 @@ struct Entry {
     error_source: Option<(std::io::ErrorKind, Option<String>)>,
     /// The server the connection was redirected to (`host:port`), when it is not the saved one.
     redirected: Option<String>,
+    /// The certificate the server presented on the current connection.
+    certificate: Option<Fingerprint>,
     /// The latest reason the server or the connection gave.
     reason: Option<String>,
     /// The monitors the desktop is shown on instead of the tab, and their windows while
@@ -2212,6 +2214,7 @@ impl RdpSessions {
                 // A reconnect after a lost link starts at the saved server again.
                 entry.redirected =
                     (info.endpoint != entry.target.endpoint()).then_some(info.endpoint);
+                entry.certificate = Some(info.certificate);
                 entry.sync_chrome(tab);
             }
             RdpEvent::GatewaySignInRefused => {
@@ -2586,6 +2589,7 @@ impl Entry {
             first_connect: FirstConnect::default(),
             error_source: None,
             redirected: None,
+            certificate: None,
             reason: None,
             monitors: None,
             group: None,
@@ -2697,6 +2701,14 @@ impl Entry {
             generation,
             hold,
         })
+    }
+
+    /// The certificate of the current connection as `sha256:<hex>`, once connected.
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the session details"))]
+    fn certificate_fingerprint(&self) -> Option<String> {
+        self.certificate
+            .as_ref()
+            .map(|fingerprint| format!("{fingerprint:?}"))
     }
 
     /// The summary line: protocol, endpoint, state, security, route, desktop, reconnect attempt.

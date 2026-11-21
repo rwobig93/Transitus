@@ -1486,6 +1486,7 @@ mod tests {
             client_mac: mac.into(),
             server_mac: mac.into(),
             strict_kex: true,
+            host_key_fingerprint: None,
         }
     }
 

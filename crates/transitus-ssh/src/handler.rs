@@ -15,6 +15,7 @@ use tokio::sync::{broadcast, watch};
 use crate::agent::{SshAgentClient, relay_agent_channel};
 use crate::error::Refusal;
 use crate::events::{NegotiatedAlgorithms, SshEvent, SshWarning};
+use crate::hostkey::HostKeyFingerprint;
 use crate::resources::{Resource, ResourceGuard, ResourceProbe};
 use crate::verifier::{HostKeyContext, HostKeyDecision, HostKeyVerifier, KexVerdict};
 use transitus_proto::restriction::Restriction;
@@ -126,6 +127,8 @@ pub(crate) struct SessionShared {
     /// Why [`HostKeyVerifier::review_kex`] refused the initial key exchange.
     pub kex_refusal: Mutex<Option<Refusal>>,
     pub negotiated: Mutex<Option<NegotiatedAlgorithms>>,
+    /// Fingerprint of the last accepted host key; a rekey reuses it.
+    pub host_key_fingerprint: Mutex<Option<String>>,
     pub agent_forwarding: Option<Arc<dyn SshAgentClient>>,
     /// Why agent forwarding is off, for the warning about an agent channel the server opens.
     pub agent_forwarding_off_by: Option<Restriction>,
@@ -150,6 +153,7 @@ impl SessionShared {
             host_key_rejection: Mutex::new(None),
             kex_refusal: Mutex::new(None),
             negotiated: Mutex::new(None),
+            host_key_fingerprint: Mutex::new(None),
             agent_forwarding,
             agent_forwarding_off_by: None,
             inbound,
@@ -325,6 +329,8 @@ impl russh::client::Handler for ClientHandler {
         };
         match decision {
             HostKeyDecision::Accept => {
+                *lock(&self.shared.host_key_fingerprint) =
+                    Some(HostKeyFingerprint::from_presented(server_public_key).to_string());
                 for warning in warnings {
                     let _ = self.shared.events.send(SshEvent::Warning(warning));
                 }
@@ -351,6 +357,7 @@ impl russh::client::Handler for ClientHandler {
             client_mac: names.client_mac.as_ref().to_owned(),
             server_mac: names.server_mac.as_ref().to_owned(),
             strict_kex: names.strict_kex(),
+            host_key_fingerprint: lock(&self.shared.host_key_fingerprint).clone(),
         };
         *lock(&self.shared.negotiated) = Some(negotiated.clone());
         let _ = self

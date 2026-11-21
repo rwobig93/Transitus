@@ -20,6 +20,7 @@ use transitus_proto::transport::{
 use transitus_ssh::client::{SessionEnd, SshClient};
 use transitus_ssh::error::{ConnectPhase, SshError};
 use transitus_ssh::events::{SshEvent, SshWarning};
+use transitus_ssh::hostkey::HostKeyFingerprint;
 use transitus_ssh::prompt::NoPrompter;
 use transitus_ssh::pty::{PtyRequest, SessionRequest, SshChannelReader};
 use transitus_ssh::resources::Resource;
@@ -534,6 +535,18 @@ async fn banner_and_negotiated_algorithms_are_published() {
         "russh server and client both support strict kex"
     );
     assert!(seen.contains(&SshEvent::Negotiated(negotiated)));
+}
+
+#[tokio::test]
+async fn negotiated_algorithms_carry_the_verified_host_key_fingerprint() {
+    let server = TestServer::start(password_behavior()).await;
+    let client = connect_with_password(&server, server.config("alice")).await;
+    let expected = HostKeyFingerprint::from_key(&server.host_key).to_string();
+    let negotiated = client.negotiated().expect("kex done");
+    assert_eq!(
+        negotiated.host_key_fingerprint.as_deref(),
+        Some(expected.as_str())
+    );
 }
 
 #[tokio::test]

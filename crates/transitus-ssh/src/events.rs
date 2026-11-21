@@ -22,6 +22,8 @@ pub struct NegotiatedAlgorithms {
     pub server_mac: String,
     /// Whether strict KEX (Terrapin mitigation) was negotiated; host key verification decides how to warn.
     pub strict_kex: bool,
+    /// SHA-256 fingerprint of the host key the connection verified, as the trust prompt shows it.
+    pub host_key_fingerprint: Option<String>,
 }
 
 /// Security-relevant conditions the UI must surface.

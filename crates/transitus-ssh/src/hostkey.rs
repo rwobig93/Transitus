@@ -91,6 +91,17 @@ impl HostKeyFingerprint {
         Self(key.fingerprint(HashAlg::Sha256))
     }
 
+    /// The fingerprint of what a server presented: the key itself, or the certified key of a
+    /// host certificate.
+    pub fn from_presented(presented: &PublicKeyOrCertificate) -> Self {
+        match presented {
+            PublicKeyOrCertificate::PublicKey { key, .. } => Self::from_key_data(key.key_data()),
+            PublicKeyOrCertificate::Certificate(certificate) => {
+                Self::from_key_data(certificate.public_key())
+            }
+        }
+    }
+
     /// Whether user-entered `text` names this fingerprint: with or without the `SHA256:`
     /// prefix, trailing `=` padding and surrounding whitespace ignored. Base64 is compared
     /// case-sensitively.
@@ -1399,6 +1410,7 @@ mod tests {
             client_mac: "none".into(),
             server_mac: "none".into(),
             strict_kex,
+            host_key_fingerprint: None,
         }
     }
 

@@ -679,6 +679,7 @@ mod tests {
             client_mac: "none".into(),
             server_mac: "none".into(),
             strict_kex,
+            host_key_fingerprint: None,
         }
     }
 

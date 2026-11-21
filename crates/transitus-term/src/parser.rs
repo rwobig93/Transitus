@@ -2,8 +2,7 @@
 //!
 //! # vte
 //!
-//! The escape-sequence state machine is `vte` 0.15.0 (verified 2026-09-28 as
-//! the latest crates.io release, published 2025-02-02, MIT OR Apache-2.0;
+//! The escape-sequence state machine is `vte` 0.15.0 (the latest crates.io release, MIT OR Apache-2.0;
 //! the 0.13.0 "latest" on GitHub releases is stale). Its `Perform` trait in
 //! 0.15.0 is `print(char)`, `execute(u8)`,
 //! `hook(&Params, &[u8], bool, char)`, `put(u8)`, `unhook()`,

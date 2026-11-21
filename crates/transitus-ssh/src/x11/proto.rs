@@ -215,10 +215,6 @@ pub fn cookies_match(expected: &[u8], actual: &[u8]) -> bool {
         == 0
 }
 
-// ---------------------------------------------------------------------------------------
-// Local X server client (little-endian): setup, QueryExtension, SECURITY.
-// ---------------------------------------------------------------------------------------
-
 const X_PROTOCOL_MAJOR: u16 = 11;
 const OP_QUERY_EXTENSION: u8 = 98;
 const SECURITY_GENERATE_AUTHORIZATION: u8 = 1;

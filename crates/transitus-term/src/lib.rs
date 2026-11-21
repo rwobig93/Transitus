@@ -8,15 +8,13 @@
 //!
 //! # Unicode data
 //!
-//! Verified 2026-11-07: `unicode-width` 0.2.3 ships UCD 18.0.0 tables
+//! `unicode-width` 0.2.3 ships UCD 18.0.0 tables
 //! (`UNICODE_VERSION = (18, 0, 0)`) and is a plain crates.io dependency.
-//! `unicode-segmentation` 1.13.3 (2026-06-01), its latest release, still ships
+//! `unicode-segmentation` 1.13.3, its latest crates.io release, still ships
 //! UCD 17.0.0, so `Cargo.toml` pins it as a git dependency at
 //! `unicode-rs/unicode-segmentation` rev `346f36a42592047c3f3f324141554f05ac0b5908`,
 //! which reports `UNICODE_VERSION = (18, 0, 0)`. `deny.toml`'s `[sources]`
-//! carries a matching temporary `allow-git` entry for that repo. Switch it back
-//! to a crates.io version once a release with `UNICODE_VERSION = (18, 0, 0)` is
-//! published, and drop the `allow-git` entry at the same time. Characters new
+//! carries a matching `allow-git` entry for that repo. Characters new
 //! in 18.0, such as its nine new emoji (for example U+1FADD PICKLE), now
 //! measure width 2. Unassigned code points in the East Asian wide ranges (for
 //! example the plane 3 Seal script block) already default to width 2. Bump

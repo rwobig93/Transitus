@@ -203,10 +203,6 @@ fn schemes_suffix(schemes: &[String]) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// Targets
-// ---------------------------------------------------------------------------------------
-
 /// A validated proxy target host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TargetHost<'a> {
@@ -267,10 +263,6 @@ fn sanitize_bytes(bytes: &[u8], max: usize) -> String {
     }
     out
 }
-
-// ---------------------------------------------------------------------------------------
-// HTTP CONNECT
-// ---------------------------------------------------------------------------------------
 
 /// Builds the `CONNECT` request. With `credentials`, adds a Basic `Proxy-Authorization`
 /// header; the returned buffer then holds the encoded password and zeroizes on drop.
@@ -542,10 +534,6 @@ where
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// SOCKS5
-// ---------------------------------------------------------------------------------------
-
 /// The authentication method a SOCKS5 proxy selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Socks5Method {
@@ -785,10 +773,6 @@ where
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// SOCKS4 / SOCKS4a
-// ---------------------------------------------------------------------------------------
-
 /// The SOCKS4 (or, with `socks4a`, SOCKS4a) CONNECT request. SOCKS4 needs an IPv4 literal;
 /// SOCKS4a sends host names for the proxy to resolve. Neither supports IPv6.
 pub fn socks4_connect_request(
@@ -896,10 +880,6 @@ async fn read_exact<S: AsyncRead + Unpin>(
         Err(err) => Err(ProxyError::Io(err)),
     }
 }
-
-// ---------------------------------------------------------------------------------------
-// Client and stream
-// ---------------------------------------------------------------------------------------
 
 /// One proxy handshake: protocol plus optional credentials, consumed by
 /// [`ProxyClient::handshake`] so the credentials live exactly as long as the handshake.

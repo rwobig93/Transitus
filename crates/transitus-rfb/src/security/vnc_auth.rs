@@ -162,25 +162,8 @@ mod tests {
 
     /// A full RFB VNC-auth (password, challenge) -> response test vector.
     ///
-    /// No publicly published (password, challenge, response) RFB VNC-auth
-    /// triple could be located (searched vnc-rs, whitequark/rust-vnc,
-    /// vncdotool, TigerVNC/TightVNC sources and common VNC-cracking
-    /// write-ups; captured-traffic examples that exist online omit the
-    /// password, and password-only worked examples omit a matching
-    /// challenge/response). This vector is therefore independently
-    /// computed rather than sourced, per this item's brief:
-    ///
-    /// Computed with Python's `cryptography` library (OpenSSL-backed, a
-    /// different implementation than this crate's RustCrypto `des`), using
-    /// `TripleDES(key, key, key)` in ECB mode - mathematically identical to
-    /// single-DES encryption, since 3DES-EDE with all three sub-keys equal
-    /// reduces to Encrypt-Decrypt(same key)-Encrypt = a single Encrypt. The
-    /// derivation script first re-verified that primitive against the same
-    /// FIPS 46-3 vector asserted above (bit-for-bit match) before deriving
-    /// this RFB vector, so the cross-check and this crate's own
-    /// `des_wiring_matches_the_published_fips_46_3_test_vector` test both
-    /// anchor to the same published DES ground truth from two independent
-    /// implementations.
+    /// The vector was computed independently with OpenSSL 3DES (`TripleDES(key, key, key)`
+    /// in ECB mode, equal to single DES) and cross-checked against the FIPS 46-3 vector above.
     #[test]
     fn vnc_auth_response_matches_an_independently_computed_vector() {
         let password = b"password";

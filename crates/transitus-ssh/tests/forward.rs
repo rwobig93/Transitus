@@ -185,10 +185,6 @@ fn localhost_bytes() -> Vec<u8> {
     out
 }
 
-// ---------------------------------------------------------------------------------------
-// Local forwards
-// ---------------------------------------------------------------------------------------
-
 #[tokio::test]
 async fn local_forward_proxies_a_tcp_echo_through_the_server() {
     let f = fixture(forwarding_behavior()).await;
@@ -278,10 +274,6 @@ async fn local_forward_closes_the_connection_when_the_server_refuses_the_channel
         .unwrap();
     wait_closed(&mut tcp).await;
 }
-
-// ---------------------------------------------------------------------------------------
-// Remote forwards
-// ---------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn remote_forward_delivers_a_server_channel_to_the_local_listener() {
@@ -406,10 +398,6 @@ async fn a_second_remote_forward_on_the_same_port_is_rejected() {
     );
     bounded(f.manager.add(remote(2201))).await.unwrap();
 }
-
-// ---------------------------------------------------------------------------------------
-// Dynamic (SOCKS5) forwards
-// ---------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn dynamic_forward_connects_the_requested_destination_through_the_session() {
@@ -542,10 +530,6 @@ async fn dynamic_forward_can_require_username_and_password() {
     assert_eq!(read_exactly(&mut tcp, 2).await, b"ok");
 }
 
-// ---------------------------------------------------------------------------------------
-// Bind policy and warnings
-// ---------------------------------------------------------------------------------------
-
 fn wildcard(port: u16) -> ForwardKind {
     ForwardKind::Local {
         bind_addr: "0.0.0.0".parse().unwrap(),
@@ -655,10 +639,6 @@ async fn managers_need_an_authenticated_live_session() {
         Err(ForwardError::Closed)
     ));
 }
-
-// ---------------------------------------------------------------------------------------
-// Teardown
-// ---------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn removing_a_forward_closes_its_listener_and_in_flight_connections() {

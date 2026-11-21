@@ -1,5 +1,4 @@
-//! RemoteFX tile decode timing harness for the release profile experiment (31-15) and for the
-//! ironrdp-graphics upgrade check.
+//! RemoteFX tile decode timing harness for the ironrdp-graphics upgrade check.
 //!
 //! Synthetic 64x64 tiles (flat, gradient and gradient plus noise; no recording of real RemoteFX
 //! traffic exists) are encoded with the graphics crate and the decode path of

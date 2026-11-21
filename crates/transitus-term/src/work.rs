@@ -5,7 +5,7 @@
 //! scrolls and erases that fill with a background color), and the app parses
 //! on its UI thread. Every action charges an estimate of its cost in units of
 //! about one printed character of plain text (0.06-0.1 us in a release build
-//! on the dev host, 2026-10-01), and `feed` stops at the first action boundary
+//! on the dev host), and `feed` stops at the first action boundary
 //! once a call has spent [`FEED_WORK_BUDGET`]. Estimates err high: an
 //! overcharge only spreads the input over more calls and never changes what is
 //! drawn.

@@ -68,9 +68,7 @@ impl Drop for TaskGuard {
 /// Reconnect is disabled by default: a silent auto-reconnect can mask a
 /// security-relevant disconnect - an SSH host-key change or a
 /// MITM-induced drop - so a session must opt in explicitly rather than
-/// inherit reconnect-by-default for free. This item does not implement
-/// host-key verification; it only makes sure the lifecycle's default
-/// behavior does not silently paper over a dropped connection.
+/// inherit reconnect-by-default for free.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReconnectPolicy {
     pub enabled: bool,

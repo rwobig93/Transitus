@@ -877,10 +877,7 @@ impl SshAgentClient for InMemoryAgent {
     }
 }
 
-// ---------------------------------------------------------------------------------------
 // PuTTY PPK encoding (test-only), per the PuTTY manual appendix C "PPK file format".
-// ---------------------------------------------------------------------------------------
-
 fn b64_lines(bytes: &[u8]) -> Vec<String> {
     use base64ct::Encoding;
     let encoded = base64ct::Base64::encode_string(bytes);

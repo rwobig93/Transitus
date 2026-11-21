@@ -37,7 +37,7 @@ use crate::version::ProtocolVersion;
 pub const MAX_SECURITY_REASON_LEN: u32 = 64 * 1024;
 
 /// A message received from the server outside of a specific request/response
-/// exchange (RFC 6143 section 7.6). Message types this item does not parse
+/// exchange (RFC 6143 section 7.6). Message types the client does not parse
 /// (`SetColourMapEntries`) surface as [`RfbError::Protocol`] rather than
 /// being silently dropped or panicking.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,7 +77,7 @@ impl<S> RfbClient<S>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
-    /// Wraps an already-connected transport with this item's baseline
+    /// Wraps an already-connected transport with the baseline
     /// security registry (`None` + VNC auth) and decoder registry (Raw +
     /// CopyRect). Call [`Self::handshake`] before sending any other
     /// message.
@@ -397,7 +397,7 @@ where
                 Ok(ServerMessage::Fence(fence))
             }
             other => Err(RfbError::Protocol(format!(
-                "unsupported server message type {other} (SetColourMapEntries and beyond are out of this item's scope)"
+                "unsupported server message type {other} (SetColourMapEntries and beyond are not supported)"
             ))),
         }
     }

@@ -6,7 +6,7 @@
 //! Every channel is off unless the session turns it on
 //! ([`ChannelConfig`]), and a channel that is off is not offered to the server at all.
 //!
-//! # IronRDP channel crates (2026-10 release train, read 2026-10)
+//! # IronRDP channel crates
 //!
 //! - `ironrdp-cliprdr` 0.9: a complete CLIPRDR state machine (text, file lists and streams,
 //!   locks, bounded lock and request tables); used for text only, file copy is not negotiated.

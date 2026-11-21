@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-/// Clipboard content. Text only for now; images and files are later formats.
+/// Clipboard content. Text only; images and files are not carried.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClipboardContent {
     Text(String),

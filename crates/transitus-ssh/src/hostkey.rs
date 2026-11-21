@@ -74,10 +74,6 @@ pub const MIN_RSA_BITS: u32 = 2048;
 /// Longest reason text carried by a host key [`SshWarning`].
 const MAX_WARNING_REASON_CHARS: usize = 600;
 
-// ---------------------------------------------------------------------------------------
-// Fingerprints and randomart
-// ---------------------------------------------------------------------------------------
-
 /// A SHA-256 host key fingerprint, displayed as OpenSSH does (`SHA256:<unpadded base64>`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct HostKeyFingerprint(Fingerprint);
@@ -163,10 +159,6 @@ fn mpint_bits(bytes: Option<&[u8]>) -> u32 {
     rest_bits + (8 - first.leading_zeros())
 }
 
-// ---------------------------------------------------------------------------------------
-// Algorithm policy helpers
-// ---------------------------------------------------------------------------------------
-
 /// DSA keys and RSA keys under [`MIN_RSA_BITS`].
 pub fn is_legacy_key(key: &KeyData) -> bool {
     match key {
@@ -208,10 +200,6 @@ fn same_key_family(algorithm: &Algorithm, key: &Algorithm) -> bool {
         (a, k) => a == k,
     }
 }
-
-// ---------------------------------------------------------------------------------------
-// Policy
-// ---------------------------------------------------------------------------------------
 
 /// Effective host key policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -337,10 +325,6 @@ impl HostKeyPolicy {
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// Prompt
-// ---------------------------------------------------------------------------------------
-
 /// A first-seen host key awaiting the user's decision. The UI shows host, key type,
 /// fingerprint and randomart, and must render them as plain text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -401,10 +385,6 @@ impl HostKeyPrompter for NoHostKeyPrompter {
         Box::pin(async { HostKeyPromptResponse::Unavailable })
     }
 }
-
-// ---------------------------------------------------------------------------------------
-// Changed keys and the override flow
-// ---------------------------------------------------------------------------------------
 
 /// Where a trusted key for a host is recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -505,10 +485,6 @@ pub enum OverrideError {
     #[error("known_hosts task failed: {0}")]
     Task(String),
 }
-
-// ---------------------------------------------------------------------------------------
-// Verifier
-// ---------------------------------------------------------------------------------------
 
 /// The known_hosts content consulted for one decision.
 struct Snapshot {

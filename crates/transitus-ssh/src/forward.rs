@@ -494,10 +494,6 @@ impl ActiveForward {
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// Inbound routing (remote forwards)
-// ---------------------------------------------------------------------------------------
-
 /// A tunnelled channel plus its [`Resource::Channel`] guard. Dropping it closes the channel.
 struct TunnelStream {
     stream: ChannelStream<Msg>,
@@ -613,10 +609,6 @@ impl InboundChannels for ForwardRouter {
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------
-// Tasks
-// ---------------------------------------------------------------------------------------
 
 /// Aborts its task when dropped, which drops everything the task owns (listener, connections).
 struct TaskHandle(JoinHandle<()>);
@@ -839,10 +831,6 @@ async fn remote_loop(
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------
-// Manager
-// ---------------------------------------------------------------------------------------
 
 struct Entry {
     forward: ActiveForward,

@@ -1,6 +1,6 @@
 //! Cisco's prebuilt OpenH264 binaries the graphics pipeline loads, pinned by the SHA-256 Cisco
 //! publishes next to each download (`<file>.signed.sha256.txt` on ciscobinary.openh264.org,
-//! read 2026-11-09 for release 2.7.0).
+//! for release 2.7.0).
 //!
 //! Only these exact files load. 2.7.0 is the first release Cisco publishes SHA-256 values for
 //! (2.6.0 and earlier have MD5 only), and it carries the decoder hardening of that release; its

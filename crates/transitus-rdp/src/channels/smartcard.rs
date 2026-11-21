@@ -4,7 +4,7 @@
 //! PIN prompt of its own; the PIN reaches the card as an APDU and never passes through this
 //! application's UI.
 //!
-//! # IronRDP (`ironrdp-rdpdr` 0.9, read 2026-10)
+//! # IronRDP (`ironrdp-rdpdr` 0.9)
 //!
 //! `ironrdp-rdpdr` announces a smart card device (`Rdpdr::with_smartcard`) and decodes the
 //! IOCTL calls of MS-RDPESC 2.2.2 into `ScardCall`s with the input bounds-checked (the APDU of
@@ -68,7 +68,7 @@
 //!
 //! # Smart card sign-in without NLA
 //!
-//! Smart card NLA (PKINIT in CredSSP) is a no-go for now: IronRDP's `Credentials::SmartCard`
+//! Smart card NLA (PKINIT in CredSSP) is not supported: IronRDP's `Credentials::SmartCard`
 //! needs the card's private key in software, and sspi's real-card path cannot share this
 //! application's PKCS#11 module (`docs/dev/design-notes.md`, RDP smart card NLA). The fallback
 //! lives here, on the share: [`SmartCardShare::sign_in_without_nla`] marks the one session

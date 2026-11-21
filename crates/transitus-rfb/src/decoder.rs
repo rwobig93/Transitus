@@ -76,7 +76,7 @@ pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Decodes one rectangle's encoding-specific payload from the wire.
 ///
 /// Implements this trait for Hextile/ZRLE/Tight/TightPNG and registers
-/// instances in a [`DecoderRegistry`] without touching this item's
+/// instances in a [`DecoderRegistry`] without touching the
 /// `FramebufferUpdate` parsing loop ([`read_framebuffer_update`]).
 pub trait RfbDecoder: Send + Sync {
     /// The encoding wire value this decoder handles.
@@ -107,7 +107,7 @@ impl DecoderRegistry {
         Self::default()
     }
 
-    /// A registry with this item's baseline decoders: Raw and CopyRect, the
+    /// The default registry, with the baseline decoders Raw and CopyRect, the
     /// two encodings every RFB server supports.
     pub fn with_baseline() -> Self {
         let mut registry = Self::new();

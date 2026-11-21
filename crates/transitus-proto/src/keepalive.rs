@@ -162,7 +162,7 @@ impl Drop for KeepaliveScheduler {
     fn drop(&mut self) {
         // Sole shutdown signal for the spawned task: it does not observe
         // any channel closing, so removing this call leaves the task
-        // running forever - the mutation this item's teardown test guards
+        // running forever - the mutation the teardown test guards
         // against.
         self.cancel.cancel();
     }

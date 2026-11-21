@@ -2,8 +2,8 @@ use crate::model::id_type;
 
 id_type!(
     CredentialRef,
-    "Opaque reference into the vault (2-4) by entry id; never holds secret \
-     material - only 2-4's vault storage resolves this to a decrypted \
+    "Opaque reference into the vault by entry id; never holds secret \
+     material - only the vault storage resolves this to a decrypted \
      credential.",
     schema "VaultId",
     "Id of a vault entry; never the secret itself."

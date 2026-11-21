@@ -8,29 +8,13 @@
 //! - `reflow_step/<lines>`: one `reflow_step(REFLOW_STEP_ROWS)` on a terminal with pending
 //!   history - the longest stall between two UI frames while the rest re-wraps.
 //! - `full_narrow/<lines>` and `full_wide/<lines>`: `resize` plus every step to completion
-//!   (`reflow::reflow`) - total work, reported as time and lines per second.
+//!   (`reflow::reflow`) - total work, reported as time and lines per second (the throughput
+//!   column only means something for these two).
 //!
-//! No pass/fail threshold; the numbers below are the baseline to compare against.
-//!
-//! Baseline (2026-09-28, rustc 1.98.1, `cargo bench -p transitus-term --bench reflow_cost --
-//! --warm-up-time 1 --measurement-time 5`, Intel Xeon Platinum 8168 2.7 GHz, 32 GB,
-//! Windows 11; median of 10 samples; the throughput column only means something for
-//! `full_*`, the other two report one call):
-//!
-//! ```text
-//! lines       sync_resize   reflow_step(1024)   full_narrow (120 -> 80)   full_wide (120 -> 200)
-//! 1 000       105 us        2.0 ms              2.5 ms                    2.0 ms
-//! 10 000      111 us        2.0 ms              23.8 ms                   20.5 ms
-//! 100 000     163 us        2.7 ms              278 ms                    268 ms
-//! 1 000 000   214 us        4.5 ms              3.03 s                    2.46 s
-//! ```
-//!
-//! Total cost is linear in history (about 330 000 to 410 000 lines per second, so about 3 s
-//! for a full 1M line scrollback) while the two figures a UI feels stay flat: the blocking
-//! `resize` call is 0.1 to 0.2 ms at every size and the longest stall between frames while
-//! the rest re-wraps is one step, 2 to 4.5 ms. A step handles about 1024 rows, so the
-//! 1 000 line history (roughly 1 200 rows) is nearly a single step, which is why its
-//! `reflow_step` time is close to the larger sizes.
+//! No pass/fail threshold. Total cost is expected to be linear in history while the two
+//! figures a UI feels stay flat: the blocking `resize` call and one step (about 1024 rows)
+//! must not grow with the history size. The 1 000 line history (roughly 1 200 rows) is
+//! nearly a single step, so its `reflow_step` time is close to the larger sizes.
 
 mod common;
 

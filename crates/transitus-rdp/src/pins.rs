@@ -1,5 +1,5 @@
 //! Server certificates the user chose to trust: [`PinStore`], persisted by [`FilePinStore`]
-//! like SSH's known_hosts (5-2): one `endpoint sha256:<hex>` line per server, written
+//! like SSH's known_hosts: one `endpoint sha256:<hex>` line per server, written
 //! atomically under a lock (the shared [`EndpointPinFile`] format). A pin only matters for
 //! certificates the OS trust store does not vouch for (typically the self-signed certificate
 //! every RDP host generates).

@@ -40,10 +40,6 @@ fn generated_cookie(n: usize) -> [u8; 16] {
 }
 const SECURITY_OPCODE: u8 = 130;
 
-// ---------------------------------------------------------------------------------------
-// Fake local X server
-// ---------------------------------------------------------------------------------------
-
 #[derive(Default)]
 struct XState {
     /// `(auth name, auth data)` of every connection setup the server received.
@@ -200,10 +196,6 @@ where
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------------------
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -381,10 +373,6 @@ async fn assert_untrusted_relay(x: &FakeXServer) {
     assert_eq!(forwarder.active_channels(), 1);
 }
 
-// ---------------------------------------------------------------------------------------
-// Cookie substitution and relay
-// ---------------------------------------------------------------------------------------
-
 #[tokio::test]
 async fn untrusted_forwarding_substitutes_the_cookie_and_relays_over_tcp() {
     let x = FakeXServer::start_tcp(true, Some(REAL)).await;
@@ -509,10 +497,6 @@ async fn untrusted_forwarding_is_the_default_and_never_trusted_without_a_warning
     let _session = open(&client, &shell_with(&forwarder)).await;
     assert!(warnings(&mut events).is_empty());
 }
-
-// ---------------------------------------------------------------------------------------
-// Rejection
-// ---------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn channels_with_a_wrong_or_malformed_setup_are_closed_without_reaching_the_x_server() {
@@ -877,10 +861,6 @@ async fn a_server_refusing_x11_req_warns_and_leaves_the_session_working() {
     assert!(open_x11(&server).await.is_err(), "nothing was granted");
 }
 
-// ---------------------------------------------------------------------------------------
-// Local server discovery failures
-// ---------------------------------------------------------------------------------------
-
 #[tokio::test]
 async fn a_missing_display_is_a_clear_warning_not_a_failed_session() {
     let server = TestServer::start(password_behavior()).await;
@@ -954,10 +934,6 @@ async fn a_server_that_rejects_the_cookie_is_reported_at_setup() {
     };
     assert_eq!(reason, "denied");
 }
-
-// ---------------------------------------------------------------------------------------
-// Teardown
-// ---------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn closing_the_forwarder_closes_relays_revokes_the_cookie_and_stops_accepting() {
@@ -1131,10 +1107,6 @@ async fn an_abruptly_killed_server_releases_all_x11_resources() {
     assert_eq!(forwarder.active_channels(), 0);
     wait_until(|| x.revoked() == [AUTHORIZATION_ID]).await;
 }
-
-// ---------------------------------------------------------------------------------------
-// Composition with port forwarding
-// ---------------------------------------------------------------------------------------
 
 /// The session-level `ForwardRouter` owns `forwarded-tcpip` and hands `x11` channels to the
 /// attached forwarder: both kinds work on one connection, and neither serves the other's

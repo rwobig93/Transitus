@@ -1,7 +1,7 @@
 //! Raw VT parser throughput: `TermParser::feed` over a 100 MiB (104.9 MB) synthetic host
 //! stream on a 24x80 window with the default scrollback limits (10 000 lines, so eviction
-//! is part of the cost). Reported as MB/s (decimal). No pass/fail threshold yet; the
-//! numbers below are the baseline to compare against.
+//! is part of the cost). Reported as MB/s (decimal). No pass/fail threshold; compare runs
+//! taken back to back on the same host.
 //!
 //! Streams (each built from a 1 MiB block repeated 100 times):
 //! - `mixed`: log lines, 16 / 256 / true-color SGR, cursor addressing with erase and
@@ -9,54 +9,17 @@
 //!   window.
 //! - `plain_ascii`: printable ASCII lines with CR LF only (no escape sequences).
 //!
-//! Baseline (2026-09-28, rustc 1.98.1, `cargo bench -p transitus-term --bench
-//! parser_throughput -- --warm-up-time 1 --measurement-time 8`, Intel Xeon Platinum 8168
-//! 2.7 GHz, 32 GB, Windows 11; criterion warns that 10 samples do not fit in 8 s, so each
-//! result is 10 single iterations):
-//!
-//! ```text
-//! parser/mixed_100mib        time: [4.3611 s 4.4270 s 4.4997 s]  thrpt: [23.304 MB/s 23.687 MB/s 24.045 MB/s]
-//! parser/plain_ascii_100mib  time: [5.6782 s 5.7355 s 5.7965 s]  thrpt: [18.091 MB/s 18.283 MB/s 18.468 MB/s]
-//! ```
-//!
-//! Plain ASCII measured slower than the mixed stream: every byte of it is a printed
-//! character, while part of the mixed stream is escape bytes that print nothing. Profiled
-//! in the parser profiling (Linux `perf`, then callgrind for instruction counts): the cost was spread over
-//! the per-character path (`print_char`, `Grid::print`, `Row::put`, a few reallocations per
-//! row), not one hot spot, and `vte` itself decodes 1 GB/s. The fix is structural. Printable
-//! ASCII is queued in a `PlainRun` and written to the cursor row in one go (see the parser's
-//! "Plain text runs" docs); scrolled rows reuse their allocation and the evicted history
-//! row's; grapheme segmentation is skipped between characters that cannot cluster (ASCII,
-//! kana, CJK, ...) and the `AttrTable` checks its last four values before hashing. After
-//! (2026-10-02, same host and command, quiet host, `-- parser/`):
-//!
-//! ```text
-//! parser/mixed_100mib        time: [1.8730 s 1.9069 s 1.9529 s]  thrpt: [53.694 MB/s 54.992 MB/s 55.987 MB/s]
-//! parser/plain_ascii_100mib  time: [778.71 ms 799.20 ms 821.22 ms]  thrpt: [127.69 MB/s 131.21 MB/s 134.66 MB/s]
-//! ```
-//!
-//! (The same command with the host loaded by parallel builds read 40.8-45.0 and 78.0-95.8
-//! MB/s; this host is shared, so compare runs taken back to back.) The per-chunk numbers of
-//! the performance review (64 MiB streams, median of 3 runs) went
-//! from 18.2 and 13.7 MB/s to 54-56 and 128-136 MB/s.
+//! Printable ASCII is queued in a `PlainRun` and written to the cursor row in one go (see
+//! the parser's "Plain text runs" docs), scrolled rows reuse their allocation and the
+//! evicted history row's, grapheme segmentation is skipped between characters that cannot
+//! cluster, and the `AttrTable` checks its last four values before hashing.
 //!
 //! `parser_costly` feeds one 64 KiB chunk of sequences whose cost is out of proportion
 //! to their size on a 50x200 window: REP (`X` + `CSI 65535 b`), REP in insert mode with a
-//! wide character, DECALN and combining marks. Before the parser fix one `feed` call parsed the chunk
-//! whole: 3.7 s, 7.0 s, 2.1 s and 13.7 s (a throwaway release measurement, 2026-10-01). Now
-//! REP stops at the end of the line, DECALN copies one row, clusters stop at
-//! `MAX_CLUSTER_BYTES`, and each call returns after `FEED_WORK_BUDGET`; the whole chunk takes
-//! (2026-10-01, same host and command, `-- parser_costly`, host loaded by parallel builds):
-//!
-//! ```text
-//! parser_costly/rep_64kib           time: [74.928 ms 93.598 ms 119.50 ms]
-//! parser_costly/rep_irm_wide_64kib  time: [133.62 ms 146.94 ms 161.85 ms]
-//! parser_costly/decaln_64kib        time: [67.172 ms 70.211 ms 73.303 ms]
-//! parser_costly/combining_64kib     time: [44.994 ms 50.649 ms 54.707 ms]
-//! ```
-//!
-//! spread over 5-120 calls averaging 1-10 ms each (worst single call seen: 14 ms, with the
-//! host loaded).
+//! wide character, DECALN and combining marks. REP stops at the end of the line, DECALN
+//! copies one row, clusters stop at `MAX_CLUSTER_BYTES`, and each `feed` call returns after
+//! `FEED_WORK_BUDGET`, so the chunk is spread over many calls of a few milliseconds each
+//! instead of one call that blocks the UI thread.
 
 use std::fmt::Write as _;
 use std::hint::black_box;

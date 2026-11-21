@@ -79,9 +79,7 @@ pub struct SessionState {
     /// Set once, for the life of the session, when the negotiated security
     /// type leaves the connection without transport confidentiality (`None`
     /// or classic VNC auth). the VNC session layer surfaces this as a non-dismissable
-    /// indicator for the session's duration, not a one-time toast (this
-    /// item's brief step 4; `security.md` section 4's DES-only warning
-    /// requirement).
+    /// indicator for the session's duration, not a one-time toast.
     pub weak_auth: bool,
 }
 
@@ -91,8 +89,7 @@ impl SessionState {
     /// flag in `registry`. This works for any registered security type,
     /// including ones VNC trust adds later - the flag is derived from the trait,
     /// not a hardcoded list of ids, so a strong future type (e.g. VeNCrypt
-    /// with TLS) correctly leaves the flag unset even though this item does
-    /// not implement it.
+    /// with TLS) correctly leaves the flag unset.
     pub fn from_handshake(
         state: HandshakeState,
         registry: &SecurityRegistry,
@@ -125,10 +122,6 @@ impl SessionState {
         })
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Types shared with the display layer
-// ---------------------------------------------------------------------------------------------
 
 /// The pixel format the session asks for: 32 bits, little-endian, red in the lowest byte, so
 /// a pixel's bytes are already R, G, B (the display's RGBA8 minus alpha).
@@ -484,10 +477,6 @@ impl Events {
         self.send(SessionEvent::Redraw)
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// One connection
-// ---------------------------------------------------------------------------------------------
 
 /// Why [`RfbSession::run`] returned without an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -947,10 +936,6 @@ fn latin1(text: &str) -> Vec<u8> {
         .map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?'))
         .collect()
 }
-
-// ---------------------------------------------------------------------------------------------
-// The reconnecting connection
-// ---------------------------------------------------------------------------------------------
 
 /// When to reconnect after the link is lost. Only transport failures of a session that was up
 /// are retried; see [`is_transient`].

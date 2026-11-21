@@ -14,7 +14,7 @@ use crate::error::RfbError;
 pub enum EncodingId {
     Raw,
     CopyRect,
-    /// A pseudo-encoding, or a real encoding this item does not implement
+    /// A pseudo-encoding, or a real encoding the baseline does not implement
     /// (Hextile/ZRLE/Tight are the scope), carried by its raw wire value.
     Other(i32),
 }
@@ -42,7 +42,7 @@ impl EncodingId {
 /// without decoding framebuffer rectangle data for it (e.g. Cursor,
 /// DesktopSize, ContinuousUpdates, Fence). VNC multi-monitor and the VNC decoder set implement this for
 /// their own pseudo-encodings and register them via
-/// [`EncodingList::push_pseudo`]; this item defines the extension point
+/// [`EncodingList::push_pseudo`]; the baseline defines the extension point
 /// only and implements none of the pseudo-encodings itself.
 pub trait PseudoEncoding: Send + Sync {
     /// The (conventionally negative) wire value of this pseudo-encoding.

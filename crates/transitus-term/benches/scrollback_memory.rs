@@ -10,30 +10,11 @@
 //! `memory <variant>: <rows> rows, <lines> lines, <chars> chars, heap <bytes> B (<b/line>
 //! B/line, <b/char> B/char), accounted <bytes> B`.
 //!
-//! Baseline (2026-09-28, rustc 1.98.1, `cargo bench -p transitus-term --bench
-//! scrollback_memory -- --warm-up-time 1 --measurement-time 8`, Intel Xeon Platinum 8168
-//! 2.7 GHz, 32 GB, Windows 11):
-//!
-//! ```text
-//! memory typical_120col: 1058334 rows, 1000000 lines, 67501610 chars, heap 673208181 B (673.2 B/line, 9.97 B/char), accounted 606697568 B (606.7 B/line)
-//! memory short_200col: 1000000 rows, 1000000 lines, 8000185 chars, heap 130110485 B (130.1 B/line, 16.26 B/char), accounted 126996896 B (127.0 B/line)
-//! memory wrapped_80col: 4000001 rows, 1000000 lines, 300007200 chars, heap 2664522653 B (2664.5 B/line, 8.88 B/char), accounted 2652064136 B (2652.1 B/line)
-//! memory cjk_wide_80col: 1000000 rows, 1000000 lines, 30000720 chars, heap 547123253 B (547.1 B/line, 18.24 B/char), accounted 544000000 B (544.0 B/line)
-//! memory emoji_clusters_80col: 1000000 rows, 1000000 lines, 36000864 chars, heap 535134253 B (535.1 B/line, 14.86 B/char), accounted 532000000 B (532.0 B/line)
-//! scrollback_memory/fill_1m_typical_lines  time: [3.8119 s 3.8592 s 3.9125 s]  thrpt: [255.59 Kelem/s 259.12 Kelem/s 262.33 Kelem/s]
-//! ```
-//!
-//! The memory lines were re-measured on 2026-10-07 after rows gained a link table pointer
-//! (8 bytes per row; before: 9.72, 15.21, 8.77, 17.96 and 14.63 B/char). The timing line is
-//! from the first baseline.
-//!
-//! All five variants stay under the 20 bytes per character (a CJK character occupies two
-//! cells, the densest case at 18.24). A cell is 8 bytes and a `Row` struct 64 bytes, so
-//! short lines cost more per character because that fixed row overhead is spread over few
-//! characters, and trailing blanks are not stored (a 200 column row holding 8 characters
-//! takes 122 bytes, not 200 cells). The scrollback's own accounting (`byte_size`, which the
-//! byte cap uses) was 0.4 to 9 percent below the measured heap; the largest gap is the
-//! typical case, consistent with unaccounted slack in the row ring buffer (not verified).
+//! A cell is 8 bytes and a `Row` struct 64 bytes, so short lines cost more per character
+//! because that fixed row overhead is spread over few characters, and trailing blanks are
+//! not stored. A CJK character occupies two cells and is the densest case. The scrollback's
+//! own accounting (`byte_size`, which the byte cap uses) runs slightly below the measured
+//! heap, consistent with unaccounted slack in the row ring buffer.
 
 // The counting allocator needs `unsafe impl GlobalAlloc`; this bench crate is the only
 // place in the workspace that does. Workspace policy (`unsafe_code = "deny"`) is relaxed for

@@ -237,7 +237,7 @@ mod tests {
         let registry = SecurityRegistry::with_baseline();
 
         // 19 = VeNCrypt, 16 = Tight - both real rfbproto ids, neither
-        // registered in the baseline registry this item ships.
+        // registered in the baseline registry.
         let err = handshake
             .choose_security_type(SecurityOffer::List(vec![16, 19]), &registry)
             .unwrap_err();

@@ -38,10 +38,6 @@ use transitus_ssh::prompt::{AuthPrompter, NoPrompter, PromptKind, PromptRequest,
 use transitus_ssh::signer::{SignerContext, SshSigner};
 use transitus_vault::EntryKind;
 
-// ---------------------------------------------------------------------------------------------
-// Software authenticator
-// ---------------------------------------------------------------------------------------------
-
 enum SoftKey {
     Ed25519(Ed25519Keypair),
     P256(p256::ecdsa::SigningKey),
@@ -268,10 +264,6 @@ fn auth_data(application: &str, flags: u8, counter: u32) -> Vec<u8> {
     data
 }
 
-// ---------------------------------------------------------------------------------------------
-// Prompter and helpers
-// ---------------------------------------------------------------------------------------------
-
 #[derive(Clone, Copy)]
 enum Touch {
     /// The notice stays open until the signer drops it.
@@ -395,10 +387,6 @@ fn take_string<'a>(data: &mut &'a [u8]) -> &'a [u8] {
     *data = rest;
     value
 }
-
-// ---------------------------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn sk_keys_authenticate_end_to_end_against_the_server() {
@@ -1114,9 +1102,7 @@ async fn resident_keys_enumerate_with_metadata_and_import_as_vault_references() 
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// Real hardware (manual): run with `cargo test -p transitus-ssh --test fido -- --ignored`
-// ---------------------------------------------------------------------------------------------
+// Real hardware checks run with `cargo test -p transitus-ssh --test fido -- --ignored`.
 //
 // Manual checklist (YubiKey 5 / SoloKey; once on Windows 11 non-elevated, once on Linux):
 // 1. Touch: `ssh-keygen -t ed25519-sk -f k1` and `-t ecdsa-sk -f k2`; with

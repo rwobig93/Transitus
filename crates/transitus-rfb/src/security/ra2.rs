@@ -2,9 +2,9 @@
 //!
 //! UNVERIFIED AGAINST AN AUTHORITATIVE SPECIFICATION. RealVNC publishes no wire spec. This
 //! module follows the community rfbproto document ("RSA-AES Security Type" and following
-//! sections of github.com/rfbproto/rfbproto `rfbproto.rst`, fetched 2026-09-29) and the
+//! sections of github.com/rfbproto/rfbproto `rfbproto.rst`) and the
 //! interoperable TigerVNC client (`common/rfb/CSecurityRSAAES.cxx`,
-//! `common/rdr/AES{In,Out}Stream.cxx`, master as of 2026-09-29). Neither is RealVNC's own, and
+//! `common/rdr/AES{In,Out}Stream.cxx`, master). Neither is RealVNC's own, and
 //! the security-analysis PDF cited in `docs/dev/design-notes.md` (VNC client) could not be text-extracted
 //! here, so every detail below needs re-verification against a live RealVNC server:
 //!

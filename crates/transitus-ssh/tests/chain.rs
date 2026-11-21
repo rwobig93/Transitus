@@ -36,10 +36,6 @@ use transitus_ssh::pty::SessionRequest;
 use transitus_ssh::resources::Resource;
 use transitus_ssh::verifier::{HostKeyVerifier, PinnedHostKeys};
 
-// ---------------------------------------------------------------------------------------
-// Environment and fixtures
-// ---------------------------------------------------------------------------------------
-
 struct HopAuth {
     password: &'static str,
     verifier: Arc<dyn HostKeyVerifier>,
@@ -490,10 +486,6 @@ async fn socks4_connection(mut client: TcpStream, log: ProxyLog) -> std::io::Res
     tokio::io::copy_bidirectional(&mut client, &mut upstream).await?;
     Ok(())
 }
-
-// ---------------------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn three_hop_chain_delivers_data_end_to_end() {
@@ -1001,10 +993,6 @@ async fn an_app_wide_socks4_proxy_sends_its_user_id_and_reaches_the_target() {
         wait_idle(&probe).await;
     }
 }
-
-// ---------------------------------------------------------------------------------------
-// Shared hops (ChainSession)
-// ---------------------------------------------------------------------------------------
 
 fn ssh_hops(ports: &[u16]) -> Vec<JumpHop> {
     ports

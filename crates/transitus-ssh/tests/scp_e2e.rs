@@ -14,10 +14,6 @@
 //!
 //! The benchmark prints `scp-bench: ...` lines with the size, time and rate of one upload and one
 //! download; there is no pass or fail threshold, the values are recorded by the script.
-//!
-//! Baseline (2026-09-29, Docker Desktop on a Windows 11 host, `rust:1.98.1-bookworm` with
-//! OpenSSH 9.2p1 over loopback, unoptimized test build, 64 MiB of incompressible data, default
-//! ciphers): upload 1.73 s (37.1 MiB/s), download 2.89 s (22.1 MiB/s).
 
 mod common;
 

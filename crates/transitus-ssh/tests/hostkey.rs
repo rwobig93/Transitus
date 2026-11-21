@@ -29,10 +29,6 @@ use transitus_ssh::known_hosts::{
 use transitus_ssh::profile::AlgorithmProfile;
 use transitus_ssh::verifier::{HostKeyContext, HostKeyVerifier};
 
-// ---------------------------------------------------------------------------------------
-// Fixtures
-// ---------------------------------------------------------------------------------------
-
 struct NoopServer;
 
 impl russh::server::Handler for NoopServer {
@@ -227,10 +223,6 @@ fn rejection(result: Result<SshClient, SshError>) -> String {
         other => panic!("expected a host key rejection, got {other:?}"),
     }
 }
-
-// ---------------------------------------------------------------------------------------
-// TOFU
-// ---------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn first_seen_key_prompts_exactly_once_and_is_persisted() {
@@ -446,10 +438,6 @@ async fn a_malformed_entry_for_the_host_blocks_tofu() {
     assert!(prompter.requests().is_empty());
 }
 
-// ---------------------------------------------------------------------------------------
-// Changed keys
-// ---------------------------------------------------------------------------------------
-
 #[tokio::test]
 async fn a_changed_key_is_refused_and_only_the_override_flow_reconnects() {
     let (old, new) = (ed25519_key(), ed25519_key());
@@ -613,10 +601,6 @@ async fn host_key_types_known_for_the_host_are_negotiated_first() {
     assert!(prompter.requests().is_empty());
 }
 
-// ---------------------------------------------------------------------------------------
-// Foreign (OpenSSH) known_hosts
-// ---------------------------------------------------------------------------------------
-
 #[test]
 fn ssh_keygen_hashed_fixture_resolves_lookups() {
     // `tests/fixtures/known_hosts_hashed` was hashed by OpenSSH 10.3 `ssh-keygen -H` from
@@ -710,10 +694,6 @@ async fn overriding_a_key_known_from_the_foreign_file_leaves_that_file_alone() {
         .expect("reconnect after override");
     assert_eq!(file_state(&foreign_path), before);
 }
-
-// ---------------------------------------------------------------------------------------
-// Host certificate authorities and revocation
-// ---------------------------------------------------------------------------------------
 
 fn host_certificate(ca: &PrivateKey, host: &PrivateKey, principal: &str) -> Certificate {
     let now = transitus_ssh::cert::unix_now();
@@ -909,10 +889,6 @@ async fn a_revoked_plain_key_is_refused_even_when_listed_as_known() {
     assert!(prompter.requests().is_empty());
     assert!(prompter.changes().is_empty());
 }
-
-// ---------------------------------------------------------------------------------------
-// Strict KEX (Terrapin)
-// ---------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn a_server_without_strict_kex_warns_and_policy_can_refuse_it() {

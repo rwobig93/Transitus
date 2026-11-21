@@ -9,40 +9,26 @@
 //! `cargo bench -p transitus-term --bench highlight_throughput -- highlight_budget --save-baseline main`
 //! and compare later runs with `--baseline main`; a regression past the table is a bug.
 //!
-//! | case                   | lines   | budget  | measured (Windows dev host, release, criterion median, 2026-11-13) |
-//! |------------------------|---------|---------|---------|
-//! | `7_rules`              | 200 000 | 0.25 s  | 0.239 s |
-//! | `100_rules`            | 200 000 | 0.30 s  | 0.241 s |
-//! | `no_match_7_rules`     | 200 000 | 0.10 s  | 0.082 s |
-//! | `7_rules_non_ascii`    |  20 000 | none    | 0.060 s (3.0 us per row; 1.42 s before) |
-//! | `100_rules_non_ascii`  |  20 000 | none    | 0.059 s (2.9 us per row; 10.9 s before) |
+//! | case                   | lines   | budget  |
+//! |------------------------|---------|---------|
+//! | `7_rules`              | 200 000 | 0.25 s  |
+//! | `100_rules`            | 200 000 | 0.30 s  |
+//! | `no_match_7_rules`     | 200 000 | 0.10 s  |
+//! | `7_rules_non_ascii`    |  20 000 | none    |
+//! | `100_rules_non_ascii`  |  20 000 | none    |
 //!
 //! The non-ASCII cases (rows with a CJK and box-drawing tail, patterns with `\b`) have no
-//! budget; they cost about 2.5 times an ASCII row at the same rule count (about 1.2 us), part
-//! of it building the row text and byte-to-column table. A Unicode `\b` makes
-//! `regex-automata`'s lazy DFA quit on the first non-ASCII byte and rerun on the PikeVM (0.4.18,
-//! `meta/strategy.rs`), which cost 74 us per row with 7 rules and 540 us with 100. Non-ASCII
-//! rows now find candidate rules with a copy of the pattern set whose Unicode word boundaries
-//! are dropped, and each candidate rule's exact search starts where its relaxed regex first
-//! matches, so most rows never leave the lazy DFA. Pure-ASCII rows use the exact set as before.
+//! budget; they cost more than an ASCII row at the same rule count, part of it building the
+//! row text and byte-to-column table. A Unicode `\b` makes `regex-automata`'s lazy DFA quit
+//! on the first non-ASCII byte and rerun on the PikeVM, so non-ASCII rows find candidate
+//! rules with a copy of the pattern set whose Unicode word boundaries are dropped, and each
+//! candidate rule's exact search starts where its relaxed regex first matches, so most rows
+//! never leave the lazy DFA. Pure-ASCII rows use the exact set.
 //!
-//! Earlier ratio-based notes. The comparison `grid_plus_highlight` vs `grid_only` at 100 active
-//! rules (the 7 bundled network gear rules plus 93 generated ones) highlights each row once,
-//! when it commits to scrollback. Measured on the Windows dev host (release, minimum of 7 runs,
-//! 200 000 network gear lines, `HighlightEngine::apply_committed` only):
-//! 0.35 s (7 rules) / 0.40 s (100 rules) before the highlight fix, 0.23 s / 0.25 s after
-//! (ASCII rows scanned without a byte-to-column table, no literal prefilter
-//! on per-rule searches, early exit of the pattern-set walk). Lines without
-//! any match cost 0.155 s / 0.200 s before and 0.085 s after.
-//!
-//! Built-in profiles (34-11): `compile/<slug>` times `CompiledRules::new` over the built-in
+//! Built-in profiles: `compile/<slug>` times `CompiledRules::new` over the built-in
 //! rules and `builtin_throughput/<slug>/{ascii,mixed}` runs 200 000 lines built from the
 //! profile's sample (ASCII, then with a CJK and box-drawing tail); each run is the grid path
-//! plus highlight (`grid_plus_highlight`), not the highlight pass alone. Measured on the
-//! Windows 11 dev host on 2026-10-20 (release, criterion median, 10 samples, the 12 built-ins): compile 8.6 ms (serial-console) to 23.9 ms (linux-servers), 12.5 to
-//! 14.9 ms for most; 200 000 ASCII lines 0.65 s (app-logs) to 1.59 s (firewall-security),
-//! 200 000 mixed lines 0.85 s (serial-console) to 1.84 s (firewall-security); about 13 to 15
-//! MiB/s for every profile.
+//! plus highlight (`grid_plus_highlight`), not the highlight pass alone.
 
 use std::hint::black_box;
 use std::sync::Arc;

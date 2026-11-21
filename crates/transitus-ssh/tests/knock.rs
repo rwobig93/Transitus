@@ -1,4 +1,4 @@
-//! Port knocking before an SSH connection (37-06): the client sends the configured sequence and
+//! Port knocking before an SSH connection: the client sends the configured sequence and
 //! then dials the address it knocked, only `SshClient::connect` knocks (never a connection over
 //! an existing stream or a chain destination), and a bad sequence fails before any dial. The
 //! gate fixture forwards to the in-process server only after the expected knocks arrived in

@@ -1186,8 +1186,7 @@ fn parse_policy_toml(
 /// No ownership or mode check is performed here - see
 /// [`load_from_directory`] for the unix entry point that adds them. `pub`
 /// (and not `cfg(unix)`-gated) so the Linux reader's I/O is unit-testable by
-/// pointing it at a tempdir on any host OS, per this item's testability
-/// requirement.
+/// pointing it at a tempdir on any host OS.
 pub fn merge_policy_files(dir: &Path) -> (AdminPolicy, Vec<PolicyIssue>) {
     merge_policy_files_checked(dir, &|_| None)
 }

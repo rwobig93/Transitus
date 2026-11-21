@@ -71,10 +71,6 @@ pub(crate) fn endpoint(host: &str, port: u16) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// Chain model
-// ---------------------------------------------------------------------------------------
-
 /// An SSH server used as a jump host: a saved session or an ad hoc host/port/credential.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SshHop {
@@ -529,10 +525,6 @@ fn protocol_name(protocol: &ProtocolConfig) -> &'static str {
     }
 }
 
-// ---------------------------------------------------------------------------------------
-// Errors
-// ---------------------------------------------------------------------------------------
-
 /// Chain resolution or connection failure. Never carries credentials.
 #[derive(Debug, thiserror::Error)]
 pub enum ChainError {
@@ -683,10 +675,6 @@ impl ChainError {
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------
-// Environment and connector
-// ---------------------------------------------------------------------------------------
 
 /// Everything one SSH hop needs, owned by that hop alone.
 pub struct SshHopSetup {
@@ -1228,10 +1216,6 @@ async fn authenticate(
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------
-// Teardown
-// ---------------------------------------------------------------------------------------
 
 /// A hop that can be torn down; implemented by [`SshClient`] (and by test doubles).
 pub(crate) trait HopTeardown: Send + 'static {

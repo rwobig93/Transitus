@@ -47,7 +47,7 @@ If you do not configure this setting, transcript logging is off by default and u
       <string id="Osc52Policy">Terminal clipboard write (OSC 52)</string>
       <string id="Osc52Policy_Help">Controls whether a program running in a terminal session may write to the clipboard with the OSC 52 escape sequence. Reading the clipboard from a terminal is always denied.
 
-If you enable this setting, Transitus applies the selected behavior and users cannot change it. Deny blocks every write, Prompt asks before every write, Allow writes plain text silently and still asks for binary or control-character data.
+If you enable this setting, Transitus applies the selected behavior and users cannot change it. Deny blocks every write, Prompt asks before every write, Allow writes a single line of visible text silently and still asks for line breaks, invisible or direction-control characters, other control characters or binary data. A write from a terminal without keyboard focus, such as a background tab, is always dropped.
 
 If you disable or do not configure this setting, users choose their own behavior (the default is Allow).</string>
       <string id="Osc52Policy_Deny">Deny</string>

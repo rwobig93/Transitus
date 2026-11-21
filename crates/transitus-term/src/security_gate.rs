@@ -7,7 +7,7 @@
 //!
 //! | Action | Default | Configurable | Strict mode |
 //! |---|---|---|---|
-//! | OSC 52 clipboard write | the effective `Osc52Policy` setting, default `Allow` (scope decision N8): `Allow` -> [`Verdict::Allow`], `Prompt` -> [`Verdict::Confirm`], `Deny` -> [`Verdict::Deny`]. An `Allow` is raised to `Confirm` when the payload is not UTF-8 or holds control characters other than tab, CR and LF | user setting `osc52_policy`, lockable by admin policy | `Deny` |
+//! | OSC 52 clipboard write | the effective `Osc52Policy` setting, default `Allow` (scope decision N8): `Allow` -> [`Verdict::Allow`], `Prompt` -> [`Verdict::Confirm`], `Deny` -> [`Verdict::Deny`]. An `Allow` is raised to `Confirm` when the payload is not UTF-8, holds a line break (CR or LF), a control character other than tab, or an [`is_invisible`] character, so pasting it cannot run a hidden second line or show different text than it holds | user setting `osc52_policy`, lockable by admin policy | `Deny` |
 //! | OSC 52 clipboard read | `Deny` | no | `Deny` |
 //! | Title report (`CSI 20 t`, `CSI 21 t`) | `Deny` (CVE-2024-38396) | no | `Deny` |
 //! | DECRQSS (`DCS $ q`) | reply sent only if it is a state report of at most [`MAX_REPLY_BYTES`]: `DCS 1 $ r <digits ; :> <selector> ST` whose selector is the request, or exactly `DCS 0 $ r ST` (CVE-2022-45872) | no | `Deny` |
@@ -140,7 +140,7 @@ impl EscapePolicy {
         match self.osc52_write_policy() {
             Osc52Policy::Deny => Verdict::Deny,
             Osc52Policy::Prompt => Verdict::Confirm,
-            Osc52Policy::Allow if is_plain_text(&request.data) => Verdict::Allow,
+            Osc52Policy::Allow if is_single_visible_line(&request.data) => Verdict::Allow,
             Osc52Policy::Allow => Verdict::Confirm,
         }
     }
@@ -226,12 +226,31 @@ impl SecurityGate for SharedEscapePolicy {
     }
 }
 
-/// UTF-8 text with no control characters besides tab, CR and LF. Anything
-/// else (escape sequences, C1 controls, binary) could act on paste.
-fn is_plain_text(data: &[u8]) -> bool {
+/// Zero-width, bidirectional and other format characters that draw nothing yet
+/// change how text reads or what it contains. Control characters are not part
+/// of the set; U+2028 and U+2029 (line and paragraph separators) are.
+pub fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}'
+            | '\u{061c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+    )
+}
+
+/// UTF-8 text on one line that shows every character it holds: no control
+/// character but tab, and nothing [`is_invisible`]. A line break would run
+/// what follows it on paste; escape sequences, C1 controls and binary could
+/// act on paste; invisible or bidirectional characters hide what is pasted.
+fn is_single_visible_line(data: &[u8]) -> bool {
     std::str::from_utf8(data).is_ok_and(|text| {
         text.chars()
-            .all(|c| !c.is_control() || matches!(c, '\t' | '\r' | '\n'))
+            .all(|c| (!c.is_control() || c == '\t') && !is_invisible(c))
     })
 }
 
@@ -310,17 +329,6 @@ mod tests {
         for bad in [&b""[..], b"q ", b"   q", b"\rm", b";m", b"m\x1b", b"0m"] {
             assert!(!is_decrqss_selector(bad), "{bad:?}");
         }
-    }
-
-    #[test]
-    fn plain_text_allows_only_tab_cr_lf() {
-        assert!(is_plain_text(b"ls -la\r\n\tx"));
-        assert!(is_plain_text("caf\u{e9}".as_bytes()));
-        assert!(is_plain_text(b""));
-        assert!(!is_plain_text(b"a\x1b[201~b"));
-        assert!(!is_plain_text("\u{9b}201~".as_bytes()), "C1 CSI");
-        assert!(!is_plain_text(b"\x7f"));
-        assert!(!is_plain_text(b"\xff\xfe"));
     }
 
     #[test]

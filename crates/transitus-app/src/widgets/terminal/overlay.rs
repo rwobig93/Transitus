@@ -20,6 +20,7 @@ use transitus_term::csi::CursorShape;
 use transitus_term::grid::Grid;
 use transitus_term::highlight::HighlightSpan;
 use transitus_term::scrollback::Scrollback;
+use transitus_term::security_gate::is_invisible;
 
 use super::frame::{CellFrame, CellInstance};
 use super::glyph_atlas::CellMetrics;
@@ -58,18 +59,7 @@ pub fn display_uri(uri: &str) -> String {
 }
 
 fn is_invisible_or_control(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{00ad}'
-                | '\u{061c}'
-                | '\u{180e}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{2069}'
-                | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}'
-        )
+    c.is_control() || is_invisible(c)
 }
 
 /// One overlay quad. Rectangles are physical pixels relative to the grid origin.

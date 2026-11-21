@@ -13,7 +13,8 @@
 //!   [`PreparedPaste`]. Nothing in this module or in `Terminal` can read the clipboard.
 //! - **Host to local clipboard (OSC 52 write).** The parser's gate already decided; a
 //!   `confirm` write becomes [`Prompt::ClipboardWrite`] showing the data and targets, the rest are
-//!   queued as [`PendingWrite`]s that the widget flushes.
+//!   queued as [`PendingWrite`]s that the widget flushes. A terminal without keyboard focus
+//!   (`Terminal::set_focused`), such as a background tab, drops every write.
 //!
 //! Host clipboard *reads* (OSC 52 `?`) have no path at all: the policy always denies them, and
 //! `Terminal` drops a `TermEvent::ClipboardRead` should a custom gate ever let one through,
@@ -68,6 +69,7 @@ use std::time::{Duration, Instant};
 
 use iced::widget::{Column, button, container, row, text};
 use iced::{Alignment, Element, Length};
+pub use transitus_term::security_gate::is_invisible;
 
 use super::Message;
 use super::overlay::display_uri;
@@ -298,22 +300,6 @@ pub fn preview(text: &str, keep_lines: bool, max_lines: usize) -> String {
         push_visible(&mut out, c);
     }
     out
-}
-
-/// Zero-width, bidirectional and other format characters that draw nothing yet change how text
-/// reads or what it contains (control characters are not part of the set).
-pub fn is_invisible(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00ad}'
-            | '\u{061c}'
-            | '\u{180e}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{2069}'
-            | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}'
-    )
 }
 
 /// How many invisible or direction-control characters `text` holds (the ones [`preview`]

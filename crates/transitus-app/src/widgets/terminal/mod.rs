@@ -1891,6 +1891,13 @@ impl Terminal {
         if kinds.is_empty() || text.is_empty() {
             return;
         }
+        // A background tab (or one a panel, dialog or script run holds the keys from) cannot
+        // replace what the user copied elsewhere, silently or behind a prompt they did not
+        // cause. Window focus is not part of it: a hidden tab misses window focus events.
+        if !self.focused {
+            tracing::debug!("OSC 52 clipboard write dropped: the terminal is not focused");
+            return;
+        }
         if confirm {
             self.push_prompt(Prompt::ClipboardWrite {
                 kinds,
@@ -3921,6 +3928,40 @@ mod tests {
         let (mut deny, _) = wired(2, 20, Box::new(EscapePolicy::new(Osc52Policy::Deny)));
         deny.feed(b"\x1b]52;c;aGVsbG8=\x07");
         assert!(deny.prompt().is_none() && deny.take_clipboard_writes().is_empty());
+    }
+
+    #[test]
+    fn osc52_allow_confirms_a_multi_line_write() {
+        use transitus_core::settings::Osc52Policy;
+
+        let (mut terminal, _) = wired(2, 20, Box::new(EscapePolicy::new(Osc52Policy::Allow)));
+        // "a\nb" in base64.
+        terminal.feed(b"\x1b]52;c;YQpi\x07");
+        assert!(terminal.take_clipboard_writes().is_empty());
+        assert!(matches!(
+            terminal.prompt(),
+            Some(Prompt::ClipboardWrite { text, .. }) if text == "a\nb"
+        ));
+    }
+
+    #[test]
+    fn osc52_writes_from_an_unfocused_terminal_are_dropped() {
+        use transitus_core::settings::Osc52Policy;
+
+        for policy in [Osc52Policy::Allow, Osc52Policy::Prompt] {
+            let (mut terminal, _) = wired(2, 20, Box::new(EscapePolicy::new(policy)));
+            terminal.set_focused(false);
+            terminal.feed(b"\x1b]52;c;aGVsbG8=\x07");
+            assert!(terminal.prompt().is_none(), "{policy:?}");
+            assert!(terminal.take_clipboard_writes().is_empty(), "{policy:?}");
+
+            terminal.set_focused(true);
+            terminal.feed(b"\x1b]52;c;aGVsbG8=\x07");
+            assert!(
+                terminal.prompt().is_some() || !terminal.take_clipboard_writes().is_empty(),
+                "{policy:?}: focused again"
+            );
+        }
     }
 
     /// A gate that allows everything, to prove the terminal itself never answers a clipboard

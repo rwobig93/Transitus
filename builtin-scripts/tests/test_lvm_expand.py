@@ -138,7 +138,7 @@ class GrowTests(LvmExpandCase):
 		self.assertEqual(first.ui.prompts[-1].pattern, "^/dev/sda$")
 		self.assertEqual(len(first.log.prompts("text")), 1)
 		first.ui.assert_all_used()
-		code, second = rig.run()
+		code, second = rig.run("target=/")
 		self.assertEqual(code, ExitCode.OK)
 		self.assertEqual(mutating(second), [])
 		second.log.assert_pure_before_confirm()
@@ -149,7 +149,7 @@ class GrowTests(LvmExpandCase):
 
 	def test_nothing_to_grow_plans_no_change_and_says_so(self) -> None:
 		rig = Rig()
-		code, harness = rig.run(answers=False)
+		code, harness = rig.run("target=/", answers=False)
 		self.assertEqual(code, ExitCode.OK)
 		self.assertEqual(harness.log.prompts(), [])
 		self.assertEqual(mutating(harness), [])
@@ -161,12 +161,12 @@ class GrowTests(LvmExpandCase):
 	def test_growth_the_kernel_has_not_seen_needs_force_rescan_and_a_second_run(self) -> None:
 		rig = Rig()
 		rig.sim.grow_disk("sda", 10 * GIB, visible=False)
-		code, quiet = rig.run(answers=False)
+		code, quiet = rig.run("target=/", answers=False)
 		self.assertEqual((code, mutating(quiet)), (ExitCode.OK, []))
 		self.assertIn("force_rescan=true", log_text(quiet))
 		harness = rig.session()
 		harness.ui.answer("confirm", True)
-		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), ["force_rescan=true"])
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), ["target=/", "force_rescan=true"])
 		self.assertEqual(code, ExitCode.OK, log_text(harness))
 		self.assertEqual(mutating(harness), [RESCAN])
 		self.assertEqual(harness.log.prompts("text"), [])
@@ -246,11 +246,11 @@ class GrowTests(LvmExpandCase):
 				sim.grow_disk("sda", 10 * GIB)
 				df = sim.df_size("/")
 				rig = Rig(sim)
-				code, harness = rig.run()
+				code, harness = rig.run("target=/")
 				self.assertEqual(code, ExitCode.OK, log_text(harness))
 				self.assertEqual(mutating(harness), [RESCAN, "growpart /dev/sda 2", "partprobe /dev/sda", grow])
 				self.assertEqual(sim.df_size("/"), df + 10 * GIB)
-				code, again = rig.run(answers=False)
+				code, again = rig.run("target=/", answers=False)
 				self.assertEqual((code, mutating(again)), (ExitCode.OK, []))
 
 	def test_a_nvme_partition_name_works_through_the_whole_flow(self) -> None:
@@ -407,7 +407,7 @@ class RefusalTests(LvmExpandCase):
 		sim = SimulatedLvmHost().add_disk("sda", 20 * GIB)
 		sim.add_partition("sda", GIB, fstype="xfs", mountpoint="/boot")
 		sim.add_partition("sda", fstype="btrfs", mountpoint="/")
-		self.refused("btrfs directly on a partition", rig=Rig(sim))
+		self.refused("btrfs directly on a partition", rig=Rig(sim), argv=("target=/",))
 
 	def test_zfs_is_refused(self) -> None:
 		def zfs(invocation: Invocation) -> Answer | None:
@@ -501,8 +501,68 @@ class ParameterTests(LvmExpandCase):
 		sim.add_partition("sda", GIB, fstype="xfs", mountpoint="/boot")
 		sim.add_partition("sda", fstype="ext4", mountpoint="/")
 		harness = Rig(sim).session()
-		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), ["grow_by=3G"])
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), ["target=/", "grow_by=3G"])
 		self.assertRefused(harness, code, "needs a logical volume")
+
+
+class ChooseTargetTests(LvmExpandCase):
+	WHICH = "Which filesystem should be grown"
+
+	@staticmethod
+	def two_volumes() -> Rig:
+		"""A volume group with 10 GiB free and an ext4 root and an xfs /var in it."""
+		sim = SimulatedLvmHost().add_disk("sda", 20 * GIB)
+		sim.add_partition("sda", GIB, fstype="xfs", mountpoint="/boot")
+		sim.add_pv(sim.add_partition("sda")).add_vg("rhel", "sda2")
+		sim.add_lv("rhel", "root", 4 * GIB, fstype="ext4", mountpoint="/").add_lv("rhel", "var", 4 * GIB, fstype="xfs", mountpoint="/var")
+		return Rig(sim)
+
+	def test_two_candidates_ask_which_one_and_only_that_volume_grows(self) -> None:
+		rig = self.two_volumes()
+		harness = rig.session()
+		harness.ui.answer("select", "/var", matching=self.WHICH)
+		Rig.confirmed(harness)
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertEqual(mutating(harness), ["vgcfgbackup -f " + BACKUP + " rhel", "lvextend -r -l +100%FREE /dev/rhel/var"])
+		options = harness.ui.prompts[0].options
+		self.assertEqual([option.value for option in options], ["/", "/var"])
+		self.assertIn("ext4", options[0].label or "")
+		self.assertIn("xfs", options[1].label or "")
+		self.assertIn("/dev/rhel/var", options[1].label or "")
+		self.assertIn("can gain 11.0 GiB", options[1].label or "")
+
+	def test_one_candidate_is_used_without_asking(self) -> None:
+		rig = Rig()
+		rig.sim.grow_disk("sda", 10 * GIB)
+		code, harness = rig.run()
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertEqual(harness.log.prompts("select"), [])
+		self.assertIn("(the only one that can grow)", log_text(harness))
+		self.assertEqual(mutating(harness)[1:3], ["growpart /dev/sda 2", "partprobe /dev/sda"])
+
+	def test_nothing_to_grow_is_refused_with_the_reasons(self) -> None:
+		code, harness = Rig().run(answers=False)
+		self.assertRefused(harness, code, "no mounted logical volume can grow")
+		self.assertIn("Not offered: / (/dev/rhel/root)", log_text(harness))
+		self.assertEqual(harness.log.prompts("select"), [])
+
+	def test_an_explicit_target_skips_the_list(self) -> None:
+		rig = self.two_volumes()
+		code, harness = rig.run("target=/var")
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertEqual(harness.log.prompts("select"), [])
+		self.assertEqual(mutating(harness)[-1], "lvextend -r -l +100%FREE /dev/rhel/var")
+
+	def test_a_cancelled_choice_changes_nothing(self) -> None:
+		rig = self.two_volumes()
+		harness = rig.session()
+		harness.ui.answer("select", None, matching=self.WHICH)
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+		self.assertNotEqual(code, ExitCode.FAILED, log_text(harness))
+		self.assertIn("no mount point was chosen", log_text(harness))
+		self.assertEqual(mutating(harness), [])
+		self.assertEqual(harness.log.prompts("confirm"), [])
 
 
 class ConfirmationTests(LvmExpandCase):
@@ -550,7 +610,7 @@ class ConfirmationTests(LvmExpandCase):
 		rig.sim.grow_disk("sda", 10 * GIB, visible=False)
 		harness = rig.session()
 		harness.ui.answer("confirm", True)
-		harness.run(LvmExpandTask(lambda: FIXED_NOW), ["force_rescan=true"])
+		harness.run(LvmExpandTask(lambda: FIXED_NOW), ["target=/", "force_rescan=true"])
 		self.assertFalse(harness.ui.prompts[0].danger)
 
 	def test_dry_run_only_stops_after_the_plan(self) -> None:

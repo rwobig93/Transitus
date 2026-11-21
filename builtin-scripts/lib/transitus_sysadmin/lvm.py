@@ -21,7 +21,7 @@ from .errors import RefusedError, StepFailedError, ValidationError
 from .formatting import SizeFormatter, SizeParser
 from .plan import Step
 from .protocols import CommandResult
-from .validators import TerminalText, Validators
+from .validators import TerminalText, ValidatorKind, Validators
 
 if TYPE_CHECKING:
 	from .task import TaskContext
@@ -704,6 +704,60 @@ class LvmStateReader:
 		if partition is None:
 			raise self.__failure(f"partition {number} of {table.path} is not in the parted output")
 		return Member(device, base.kname, number, base.size, partition.start, table.free_after(number), pv)
+
+
+@dataclass(frozen=True)
+class ExpandCandidate:
+	"""A mounted logical volume and whether the layers below it can grow it (empty `reasons`: they can, by `gain` bytes)."""
+
+	mountpoint: str
+	lv_path: str
+	fstype: str
+	size: int
+	gain: int
+	reasons: tuple[str, ...]
+
+	@property
+	def offered(self) -> bool:
+		return not self.reasons
+
+	def label(self) -> str:
+		return f"{self.mountpoint}  {self.lv_path}  {self.fstype}, {SizeFormatter.format(self.size)}, can gain {SizeFormatter.format(self.gain)}"
+
+
+class ExpandFinder:
+	"""Surveys every mounted logical volume with the growth rules of `LvmState`."""
+
+	def __init__(self, run: Callable[[Command], CommandResult]) -> None:
+		self.__reader = LvmStateReader(run)
+
+	def survey(self) -> tuple[ExpandCandidate, ...]:
+		blocks = self.__reader.blocks()
+		found = []
+		for lv in self.__reader.lvs():
+			chains = blocks.chains(frozenset({lv.mapper_name}))
+			node = chains[0][-1] if chains else None
+			if node is None or not node.mountpoint or node.mountpoint == "[SWAP]":
+				continue
+			found.append(self.__candidate(lv, node))
+		return tuple(found)
+
+	def __candidate(self, lv: LvInfo, node: BlockNode) -> ExpandCandidate:
+		def refused(*reasons: str) -> ExpandCandidate:
+			return ExpandCandidate(node.mountpoint, lv.path, node.fstype, lv.size, 0, reasons)
+
+		if not Validators.is_valid(ValidatorKind.ABS_PATH, node.mountpoint):
+			return refused("its mount point cannot be used in a command")
+		try:
+			state = self.__reader.read(node.mountpoint)
+		except RefusedError as error:
+			return refused(str(error))
+		everything = GrowBy()
+		if state.lv_grows(everything):
+			return ExpandCandidate(state.target, lv.path, state.fstype, lv.size, state.lv_growth(everything), ())
+		if state.fs_grows(everything):
+			return ExpandCandidate(state.target, lv.path, state.fstype, lv.size, max(0, lv.size - state.df.size), ())
+		return refused("its volume group has no free space and no disk or partition below it is larger than its physical volume")
 
 
 @dataclass(frozen=True)

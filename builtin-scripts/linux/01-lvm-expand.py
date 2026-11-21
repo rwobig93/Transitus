@@ -7,8 +7,7 @@
 # name = "target"
 # type = "string"
 # label = "Mount point"
-# description = "The mount point of the filesystem to grow, for example / or /var."
-# default = "/"
+# description = "The mount point of the filesystem to grow, for example / or /var. Leave empty to choose from the mounted logical volumes that can grow."
 # [[parameter]]
 # name = "grow_by"
 # type = "string"
@@ -38,7 +37,10 @@ after the hypervisor or cloud disk was enlarged. It never shrinks anything. A fi
 
 It stops (exit code 2, nothing changed) when the layout is not one it can grow with certainty: encrypted (LUKS) volumes, software RAID,
 multipath, thin or stacked LVM, MBR logical partitions, btrfs or ZFS without LVM, a degraded RAID array, a volume group with a missing
-physical volume, or a volume that spans several disks."""
+physical volume, or a volume that spans several disks.
+
+Without a mount point it lists the mounted logical volumes that can grow (their volume group has free space, a partition or disk below
+is larger than its physical volume, or the filesystem is behind its volume) and asks which one; a single candidate is used without asking."""
 
 # region Imports
 
@@ -49,6 +51,8 @@ from datetime import UTC, datetime
 
 # Local packages
 from transitus_sysadmin import (
+	CancelledError,
+	Choice,
 	DistroFamily,
 	PackageManager,
 	ParamSpec,
@@ -72,6 +76,7 @@ from transitus_sysadmin import (
 )
 from transitus_sysadmin.lvm import (
 	GROW_THRESHOLD,
+	ExpandFinder,
 	FilesystemGrowStep,
 	GrowBy,
 	GrowLvStep,
@@ -121,19 +126,19 @@ class LvmExpandTask(SysadminTask):
 
 	def parameter_spec(self) -> list[ParamSpec]:
 		return [
-			ParamSpec("target", ParamType.STRING, default="/", kind=ValidatorKind.ABS_PATH),
+			ParamSpec("target", ParamType.STRING, kind=ValidatorKind.ABS_PATH),
 			ParamSpec("grow_by", ParamType.STRING, default="all"),
 			ParamSpec("rescan", ParamType.BOOLEAN, default="true"),
 			ParamSpec("force_rescan", ParamType.BOOLEAN, default="false"),
 		]
 
 	def probe(self, ctx: TaskContext) -> None:
-		target = ctx.params.require_text("target")
 		self.__grow = self.__parse_grow(ctx.params.require_text("grow_by"))
 		self.__rescan = ctx.params.flag("rescan")
 		self.__force_rescan = ctx.params.flag("force_rescan")
 		if self.__force_rescan and not self.__rescan:
 			raise ValidationError("force_rescan=true and rescan=false contradict each other; choose one")
+		target = ctx.params.text("target") or self.__choose_target(ctx)
 		ctx.progress(None, f"Reading the filesystem, partitions and volumes of {target}")
 		state = LvmStateReader(ctx.run).read(target)
 		self.__state = state
@@ -196,6 +201,29 @@ class LvmExpandTask(SysadminTask):
 			report.next_actions.append(
 				"if the disk was enlarged just now and its size above has not changed, the kernel may not have noticed yet; run again with force_rescan=true (and then once more)"
 			)
+
+	@staticmethod
+	def __choose_target(ctx: TaskContext) -> str:
+		ctx.progress(None, "Looking for mounted logical volumes that can grow")
+		candidates = ExpandFinder(ctx.run).survey()
+		for row in candidates:
+			if not row.offered:
+				ctx.out(f"Not offered: {row.mountpoint} ({row.lv_path}): {'; '.join(row.reasons)}")
+		offered = [row for row in candidates if row.offered]
+		if not offered:
+			raise RefusedError(
+				"no mounted logical volume can grow: "
+				+ ("; ".join(f"{row.mountpoint}: {row.reasons[0]}" for row in candidates) or "there is no mounted logical volume")
+				+ ". Enlarge the disk in the hypervisor or add a disk to the volume group, then run this script again"
+			)
+		if len(offered) == 1:
+			ctx.out(f"Mount point: {offered[0].label()} (the only one that can grow)")
+			return offered[0].mountpoint
+		options = [Choice(row.mountpoint, row.label()) for row in offered]
+		value = ctx.ui.select("Which filesystem should be grown?", options, title="Grow a filesystem")
+		if value is None:
+			raise CancelledError("no mount point was chosen; nothing was changed")
+		return value
 
 	@staticmethod
 	def __parse_grow(text: str) -> GrowBy:

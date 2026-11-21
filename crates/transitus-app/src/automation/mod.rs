@@ -50,13 +50,16 @@ pub mod drops;
 pub mod history;
 pub mod holds;
 pub mod host;
+mod host_calls;
 pub mod local_api;
 pub mod panel;
+mod panel_messages;
 pub mod parameters;
 pub mod profile_changes;
 pub mod prompt;
 pub mod python;
 pub mod run_board;
+mod runs;
 pub mod script_windows;
 pub mod tab_needs;
 pub mod triggers;
@@ -108,7 +111,7 @@ use self::triggers::planner::Now as TriggerNow;
 use self::triggers::state::Outcome as TriggerOutcome;
 use self::triggers::{
     Admission, BoundTrigger, DueRun, EXIT_LIMIT, ExitProgress, ExitWait, ScriptPresence,
-    SkipReason, TriggerEvent, TriggerGate, TriggerHub, TriggerLaunch, TriggerRuns, TriggerScripts,
+    TriggerEvent, TriggerGate, TriggerHub, TriggerLaunch, TriggerRuns, TriggerScripts,
     TriggeredFailure, VaultNeeds,
 };
 use crate::dialogs::home::DialogOwner;
@@ -868,227 +871,6 @@ impl Automation {
         self.trigger_gate.admit(due, &scripts)
     }
 
-    /// Settles the parameters of the due run `due` without asking anyone and starts it
-    /// unattended, bound to no tab, in the history of `panel`; or says why it does not start.
-    /// Never opens a form, a question or the unlock dialog.
-    fn launch_triggered(
-        &mut self,
-        due: DueRun,
-        panel: &mut ScriptsPanel,
-    ) -> (TriggerLaunch, Task<Message>) {
-        let (launch, task) = self.try_launch_triggered(&due, panel);
-        self.settle_trigger(due, &launch);
-        (launch, task)
-    }
-
-    fn try_launch_triggered(
-        &mut self,
-        due: &DueRun,
-        panel: &mut ScriptsPanel,
-    ) -> (TriggerLaunch, Task<Message>) {
-        let name = due.identity.as_str();
-        let (Some(library), Some(scripts), Some(binder), Some(needs)) = (
-            &self.library,
-            &self.scripts,
-            self.binder(),
-            self.vault_needs(),
-        ) else {
-            return (
-                TriggerLaunch::Skipped(SkipReason::EngineUnavailable),
-                Task::none(),
-            );
-        };
-        let Ok(path) = self.builtin.resolve_in(library, name) else {
-            return (
-                TriggerLaunch::Skipped(SkipReason::ScriptMissing),
-                Task::none(),
-            );
-        };
-        // Read again now: the script or its bindings may have changed since it came due.
-        let verdict =
-            TriggerLaunch::vault_verdict(due.cause, needs.of(&due.identity), self.vault_unlocked());
-        if let Some(verdict) = verdict {
-            return (verdict, Task::none());
-        }
-        let declared = match self.declared(scripts.registry(), &path, &due.scope) {
-            Ok(declared) => declared,
-            Err(reason) => {
-                return (
-                    TriggerLaunch::Refused(strings::scripts_not_started(name, &reason)),
-                    Task::none(),
-                );
-            }
-        };
-        let run = RunKey::generate();
-        let requests = declared.vault_requests(&BTreeMap::new());
-        if let (false, Some(host)) = (requests.is_empty(), self.host.clone()) {
-            // The vault fields, then the bound secrets, are read off the UI thread.
-            let (name, key) = (name.to_owned(), run.clone());
-            let read = async move {
-                let origin = CallOrigin::new(name.as_str(), false);
-                let declared = declared.read_vault(requests, &host, &origin).await?;
-                let args = declared.decide_unattended(&BTreeMap::new())?;
-                match declared.bind_unattended(&name, key, args.clone(), &binder) {
-                    Some(bound) => bound.await,
-                    None => Ok(args),
-                }
-            };
-            self.trigger_runs.reading(due.key());
-            let due = due.clone();
-            let task = Task::future(read).map(move |result| {
-                Message::TriggerBound(Box::new(BoundTrigger {
-                    due: due.clone(),
-                    run: run.clone(),
-                    result,
-                }))
-            });
-            return (TriggerLaunch::Binding, task);
-        }
-        let settled = declared
-            .decide_unattended(&BTreeMap::new())
-            .map(|args| (declared, args));
-        let args = match settled {
-            Ok((declared, args)) => {
-                match declared.bind_unattended(name, run.clone(), args.clone(), &binder) {
-                    Some(read) => {
-                        self.trigger_runs.reading(due.key());
-                        let due = due.clone();
-                        let task = Task::future(read).map(move |result| {
-                            Message::TriggerBound(Box::new(BoundTrigger {
-                                due: due.clone(),
-                                run: run.clone(),
-                                result,
-                            }))
-                        });
-                        return (TriggerLaunch::Binding, task);
-                    }
-                    None => args,
-                }
-            }
-            Err(reason) => {
-                return (
-                    TriggerLaunch::Refused(strings::scripts_not_started(name, &reason)),
-                    Task::none(),
-                );
-            }
-        };
-        let origin = RunOrigin {
-            run,
-            ..RunOrigin::unattended()
-        };
-        let launch = self.start_triggered(due, args, origin, panel);
-        (launch, Task::none())
-    }
-
-    /// The bound secrets of a triggered run were read: it starts now, as the key they were
-    /// kept under.
-    fn trigger_bound(&mut self, bound: BoundTrigger, panel: &mut ScriptsPanel) -> TriggerLaunch {
-        let BoundTrigger { due, run, result } = bound;
-        self.trigger_runs.read(&due.key());
-        let launch = match result {
-            Ok(args) => {
-                let origin = RunOrigin {
-                    run,
-                    ..RunOrigin::unattended()
-                };
-                self.start_triggered(&due, args, origin, panel)
-            }
-            Err(reason) => {
-                self.forget(&run);
-                // The vault locked while the secrets were read: the run waits for the unlock.
-                TriggerLaunch::vault_verdict(due.cause, true, self.vault_unlocked()).unwrap_or_else(
-                    || {
-                        TriggerLaunch::Refused(strings::scripts_not_started(
-                            due.identity.as_str(),
-                            &reason,
-                        ))
-                    },
-                )
-            }
-        };
-        self.settle_trigger(due, &launch);
-        launch
-    }
-
-    /// Starts the triggered run `due` with `args` as `origin`, which is unattended.
-    fn start_triggered(
-        &mut self,
-        due: &DueRun,
-        args: BTreeMap<String, String>,
-        origin: RunOrigin,
-        panel: &mut ScriptsPanel,
-    ) -> TriggerLaunch {
-        let name = due.identity.as_str();
-        let run = origin.run.clone();
-        match self.try_spawn(name, args, origin) {
-            Ok((id, cancel)) => {
-                panel.started(id, name.to_owned(), cancel);
-                panel.set_trigger(id, due.trigger.clone());
-                // Nobody asked for this run, so its result window never opens by itself.
-                self.opens_result.insert(id, ResultWindow::Never);
-                self.triggers.record_start(&due.key());
-                self.trigger_runs.started(id, due.key());
-                tracing::info!(
-                    script = %due.identity,
-                    trigger = %due.trigger,
-                    run = id.0,
-                    "a trigger started a script run"
-                );
-                TriggerLaunch::Started(id)
-            }
-            Err(notice) => {
-                self.forget(&run);
-                TriggerLaunch::Refused(notice)
-            }
-        }
-    }
-
-    /// What follows from what became of `due`: a skip is noted, a run that needs the vault
-    /// waits for the next unlock, and a refusal is logged.
-    fn settle_trigger(&mut self, due: DueRun, launch: &TriggerLaunch) {
-        self.next_runs_minute = None;
-        match launch {
-            TriggerLaunch::Started(_) | TriggerLaunch::Binding => {}
-            // The reason may quote a default value, so it stays out of the log.
-            TriggerLaunch::Refused(reason) => {
-                tracing::warn!(
-                    script = %due.identity,
-                    trigger = %due.trigger,
-                    "a trigger did not start a script run"
-                );
-                self.refused_triggers.push(TriggeredFailure {
-                    run: None,
-                    identity: due.identity.clone(),
-                    trigger: due.trigger.clone(),
-                    reason: TriggerOutcome::bounded(reason),
-                });
-            }
-            TriggerLaunch::Skipped(reason) if reason.is_recorded() => {
-                tracing::info!(
-                    script = %due.identity,
-                    trigger = %due.trigger,
-                    reason = reason.id(),
-                    "a trigger skipped a script run"
-                );
-                self.triggers.record_skip(&due.key(), *reason);
-            }
-            // These come and go (a daily time still running retries every tick), so they are
-            // not worth more than a debug line.
-            TriggerLaunch::Skipped(reason) => {
-                tracing::debug!(
-                    script = %due.identity,
-                    trigger = %due.trigger,
-                    reason = reason.id(),
-                    "a trigger skipped a script run"
-                );
-                if reason.retries() {
-                    self.triggers.retry_later(&due.key());
-                }
-            }
-            TriggerLaunch::NeedsVault => self.triggers.hold(due),
-        }
-    }
-
     /// The launches the triggers made that were refused since the last call.
     pub fn take_refused_triggers(&mut self) -> Vec<TriggeredFailure> {
         std::mem::take(&mut self.refused_triggers)
@@ -1225,280 +1007,74 @@ impl Automation {
             _ => None,
         };
         let launch_scope = tab_scope(windows, panels, launch_tab);
-        let panel = panels.host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id());
         match message {
-            Message::Event(Event::Host(HostCall::Connect(session, reply))) => {
-                let mut live = self.live(sessions, rdp, windows);
-                let before = live.tabs().into_iter().map(|tab| tab.id.0).collect();
-                return Outcome {
-                    connect: Some(PendingConnect {
-                        session,
-                        before,
-                        reply,
-                    }),
-                    ..Outcome::of(Task::none())
-                };
-            }
-            Message::Event(Event::Host(HostCall::InvokeButton(
-                tab,
-                bar,
-                index,
-                answers,
-                vault,
-                reply,
-            ))) => {
-                let tab = self
-                    .live(sessions, rdp, windows)
-                    .open_tab(tab)
-                    .ok_or_else(|| ApiError::not_found(format!("no tab {}", tab.0)));
-                let invoked = tab.and_then(|tab| {
-                    let bars = panels
-                        .host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
-                        .ok_or_else(|| {
-                            ApiError::new(ErrorKind::Unavailable, "button bars are not available")
-                        })?;
-                    bars.invoke(
-                        tab,
-                        bar,
-                        index,
-                        Some(&answers),
-                        &vault,
-                        &SendTabs::new(windows, sessions),
-                    )
-                    .map_err(ApiError::from)
-                });
-                return match invoked {
-                    Ok(task) => {
-                        reply.send(Ok(()));
-                        Outcome::of(task.map(Message::Bars))
-                    }
-                    Err(err) => {
-                        reply.send(Err(err));
-                        Outcome::of(Task::none())
-                    }
-                };
-            }
-            Message::Event(Event::Host(HostCall::Ui(call))) => {
-                let UiCall {
-                    id,
-                    origin,
-                    prompt,
-                    reply,
-                } = *call;
-                // A request's tab picks the window; one that is not open leaves it to the
-                // window used last.
-                let owner = prompt
-                    .tab()
-                    .and_then(|tab| self.live(sessions, rdp, windows).open_tab(tab))
-                    .map_or(DialogOwner::Recent, DialogOwner::Tab);
-                let outcome = self.prompts.push(id, origin, owner, prompt, reply);
-                return Outcome::of(self.prompt_task(outcome, windows));
-            }
-            Message::Event(Event::Host(HostCall::UiWithdrawn(id))) => {
-                let outcome = self.prompts.withdraw(id);
-                return Outcome::of(self.prompt_task(outcome, windows));
-            }
-            Message::Prompt(message) => {
-                let outcome = self.prompts.update(message);
-                return Outcome::of(self.prompt_task(outcome, windows));
-            }
-            Message::Event(Event::Host(HostCall::Hold(key, tabs, reply))) => {
-                let script = self.run_keys.get(&key).copied().and_then(|id| {
-                    let run = panel.as_deref()?.run(id)?;
-                    Some((id, run.name.clone()))
-                });
-                if let Some((id, script)) = script {
-                    for tab in tabs.into_iter().filter(|tab| {
-                        holds::can_hold(windows, sessions, *tab)
-                            && self.holds.holder(*tab).is_none_or(|hold| hold.run == id)
-                    }) {
-                        let hold = Hold {
-                            run: id,
-                            key: key.clone(),
-                            script: script.clone(),
-                        };
-                        self.holds.hold(tab, hold);
-                    }
-                }
-                reply.send(Ok(()));
-                return Outcome::of(Task::none());
-            }
             Message::Event(Event::Host(call)) => {
-                call.answer(&mut self.live(sessions, rdp, windows))
+                self.host_call(call, sessions, rdp, windows, panels)
             }
-            Message::Bars(message) => {
-                if let Some(bars) = panels.host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id()) {
-                    return Outcome::of(
-                        bars.update(message, &SendTabs::new(windows, sessions))
-                            .map(Message::Bars),
-                    );
-                }
-            }
-            Message::Event(Event::Hook(name, args, ask, _)) => {
-                if let Some(panel) = panel {
-                    let asking = if ask {
-                        Asking::Prefilled
-                    } else {
-                        Asking::Never
-                    };
-                    let launch = Launch::new(name, asking, launch_tab)
-                        .with_values(args.to_map())
-                        .with_scope(launch_scope);
-                    // A hook queued before the setting turned off is stopped here.
-                    let launched = match self.builtin_run_gate().check(&launch.name) {
-                        Ok(()) => self.launch(launch, windows, sessions, panel),
-                        Err(off) => {
-                            Err(strings::scripts_not_started(&launch.name, &off.to_string()))
-                        }
-                    };
-                    let task = match launched {
-                        Ok(launched) => launched.task,
-                        Err(notice) => {
-                            // The press happened in the bar, so that is where it is answered.
-                            if let Some(bars) =
-                                panels.host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
-                            {
-                                bars.set_notice(notice);
-                            }
-                            Task::none()
-                        }
-                    };
-                    return Outcome::of(task);
-                }
-            }
+            Message::Event(Event::Hook(name, args, ask, _)) => self.hook(
+                name,
+                args,
+                ask,
+                launch_tab,
+                launch_scope,
+                windows,
+                sessions,
+                panels,
+            ),
             Message::Event(Event::Run(id, event)) => {
-                let finished = matches!(event, RunEvent::Finished { .. });
-                let mut ended = EndedRun::of(&event);
-                if let Some(panel) = panel {
-                    // What the run reported last is kept before it is marked finished.
-                    if finished {
-                        self.run_updates(panel);
-                    }
-                    panel.on_run_event(id, event);
-                    if finished && let Some(record) = panel.run(id) {
-                        ended = EndedRun::of_record(record);
-                    }
-                }
-                if finished {
-                    let trigger = self.run_ended(id);
-                    let triggered_failure =
-                        trigger.and_then(|key| self.triggered_run_ended(id, key, ended));
-                    // Decided now, so a changed setting applies to the next end.
-                    let opens = self.opens_result.remove(&id).is_some_and(|window| {
-                        self.result_window.opens(window == ResultWindow::Auto)
-                    });
-                    return Outcome {
-                        open_run: opens.then_some(id),
-                        triggered_failure,
-                        ..Outcome::of(Task::none())
-                    };
-                }
+                self.run_event(id, event, scripts_panel(panels))
             }
             Message::Event(Event::RunUpdates) => {
-                if let Some(panel) = panel {
+                if let Some(panel) = scripts_panel(panels) {
                     self.run_updates(panel);
                 }
+                Outcome::of(Task::none())
             }
-            // The app owns the settings and the tabs: it reloads and reapplies them.
-            Message::Event(Event::ImportApplied { .. }) => {}
-            Message::Panel(panel::Message::Run(name)) => {
-                return self.pressed(
-                    name,
-                    Asking::ByScript,
-                    launch_scope,
-                    windows,
-                    sessions,
-                    panel,
-                );
+            Message::Panel(message) => self.panel_message(
+                message,
+                launch_scope,
+                windows,
+                sessions,
+                scripts_panel(panels),
+            ),
+            Message::Prompt(message) => {
+                let outcome = self.prompts.update(message);
+                Outcome::of(self.prompt_task(outcome, windows))
             }
-            Message::Panel(panel::Message::RunAsk(name)) => {
-                return self.pressed(name, Asking::Always, launch_scope, windows, sessions, panel);
+            Message::Bars(message) => {
+                let bars = panels.host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id());
+                Outcome::of(bars.map_or_else(Task::none, |bars| {
+                    bars.update(message, &SendTabs::new(windows, sessions))
+                        .map(Message::Bars)
+                }))
             }
             Message::Parameters(answered) => {
+                let panel = scripts_panel(panels);
                 let attempted = self.parameters_answered(answered, windows, sessions, panel);
-                return Outcome::of(Task::none()).attempted(attempted);
+                Outcome::of(Task::none()).attempted(attempted)
             }
-            Message::Panel(panel::Message::Refresh) => {
-                if let Some(panel) = panel {
-                    return Outcome::of(self.refresh(panel));
-                }
-            }
-            Message::Panel(panel::Message::CopyBuiltin(name)) => {
-                if let Some(panel) = panel {
-                    // The copy is listed in the library at once.
-                    let copied = self.copy_builtin(&name, panel);
-                    return Outcome::of(if copied {
-                        self.refresh(panel)
-                    } else {
-                        Task::none()
-                    });
-                }
-            }
-            Message::Panel(panel::Message::Dropped(path)) => {
-                if panel.is_some() {
-                    let first = self.dropped.is_empty();
-                    self.dropped.push(path);
-                    if first {
-                        return Outcome::of(Task::future(async {
-                            tokio::time::sleep(drops::SETTLE).await;
-                            Message::ImportDrops
-                        }));
+            Message::ImportDrops => self.import_drops(scripts_panel(panels)),
+            Message::TriggerBound(bound) => {
+                match scripts_panel(panels) {
+                    Some(panel) => {
+                        let _ = self.trigger_bound(*bound, panel);
                     }
+                    None => self.forget(&bound.run),
                 }
+                Outcome::of(Task::none())
             }
-            Message::ImportDrops => {
-                let import = self.take_drops();
-                if let Some(panel) = panel {
-                    return Outcome::of(match import {
-                        Some(import) => Task::future(async move {
-                            tokio::task::spawn_blocking(move || import.run()).await.ok()
-                        })
-                        .then(|report| {
-                            report.map_or_else(Task::none, |report| {
-                                Task::done(Message::Panel(panel::Message::Imported(report)))
-                            })
-                        }),
-                        None => {
-                            panel.set_notice(strings::SCRIPTS_UNAVAILABLE.to_owned());
-                            Task::none()
-                        }
-                    });
-                }
-            }
-            Message::Panel(panel::Message::Imported(report)) => {
-                if let Some(panel) = panel {
-                    panel.update(panel::Message::Imported(report));
-                    // The copies are listed at once.
-                    return Outcome::of(self.refresh(panel));
-                }
-            }
-            // The app opens these windows (`App::open_script_properties`, `App::open_script_run`).
-            Message::Panel(
-                panel::Message::Properties(_)
-                | panel::Message::OpenRun(_)
-                | panel::Message::EditSeveral,
-            ) => {}
-            Message::Panel(message) => {
-                if let Some(panel) = panel {
-                    panel.update(message);
-                }
-            }
-            // The app owns the tabs: it reapplies their profiles before this update.
-            Message::ProfilesChanged => {}
-            Message::TriggerBound(bound) => match panel {
+            Message::VaultRead(read) => match scripts_panel(panels) {
                 Some(panel) => {
-                    let _ = self.trigger_bound(*bound, panel);
-                }
-                None => self.forget(&bound.run),
-            },
-            Message::VaultRead(read) => {
-                if let Some(panel) = panel {
                     let (task, attempted) = self.vault_read(*read, windows, sessions, panel);
-                    return Outcome::of(task).attempted(attempted);
+                    Outcome::of(task).attempted(attempted)
                 }
+                None => Outcome::of(Task::none()),
+            },
+            // The app owns the settings and the tabs: it reloads and reapplies them.
+            Message::Event(Event::ImportApplied { .. }) | Message::ProfilesChanged => {
+                Outcome::of(Task::none())
             }
         }
-        Outcome::of(Task::none())
     }
 
     /// A Run or Run... press of the panel, bound to the tab active now.
@@ -2247,6 +1823,11 @@ impl Automation {
             host.board().unregister(key);
         }
     }
+}
+
+/// The scripts panel, when the window has one.
+fn scripts_panel(panels: &mut Panels<crate::app::Message>) -> Option<&mut ScriptsPanel> {
+    panels.host_mut::<ScriptsPanel>(&ScriptsPanel::panel_id())
 }
 
 /// The tab a run started now is bound to: the active tab of the window used last that shows

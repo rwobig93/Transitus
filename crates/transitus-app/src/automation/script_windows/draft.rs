@@ -66,6 +66,12 @@ impl DefaultInput {
         self.chosen
     }
 
+    /// The default the control shows while it holds no value of the user's: the declared one,
+    /// or the one a scope inherits.
+    pub fn inherited_text(&self) -> Option<String> {
+        self.field.default.as_ref().map(FormValue::to_arg)
+    }
+
     /// How the value stands against the declaration.
     pub fn standing(&self) -> Standing {
         self.entry.standing(&self.field)
@@ -125,6 +131,9 @@ pub struct ParamDraft {
     source: ParamSource,
     /// The vault field picked, kept while the source is switched back and forth.
     vault: VaultPick,
+    /// The user overrides the default: Use Default is off. Set by loading an override or by
+    /// turning Use Default off, so a control the user has not typed in yet still counts.
+    overriding: bool,
 }
 
 impl ParamDraft {
@@ -153,14 +162,17 @@ impl ParamDraft {
             }
             (Some(input), None)
         };
-        Self {
+        let mut param = Self {
             name: field.name.clone(),
             kept,
             default,
             secret,
             source,
             vault,
-        }
+            overriding: false,
+        };
+        param.overriding = param.has_default();
+        param
     }
 
     /// The draft of choices for a parameter the script does not declare: kept as they are.
@@ -172,6 +184,7 @@ impl ParamDraft {
             secret: None,
             source: ParamSource::Literal,
             vault: VaultPick::default(),
+            overriding: false,
         }
     }
 
@@ -200,8 +213,13 @@ impl ParamDraft {
         self.binding_result().ok().flatten()
     }
 
-    /// Whether Clear has a default to drop.
-    pub fn has_default(&self) -> bool {
+    /// Whether the user overrides the default, so Use Default is off.
+    pub fn is_overriding(&self) -> bool {
+        self.overriding
+    }
+
+    /// Whether the draft holds a default of the user's.
+    fn has_default(&self) -> bool {
         self.kept.default.is_some()
             || self.source == ParamSource::Vault
             || self.default.as_ref().is_some_and(DefaultInput::is_chosen)
@@ -268,10 +286,13 @@ impl ParamDraft {
         if let Some(input) = &mut self.default {
             input.apply(edit);
             self.source = ParamSource::Literal;
+            self.overriding = true;
         }
     }
 
+    /// Use Default: drops a typed value and a vault field.
     fn clear_default(&mut self) {
+        self.overriding = false;
         self.kept.default = None;
         self.source = ParamSource::Literal;
         self.vault = VaultPick::default();
@@ -284,6 +305,14 @@ impl ParamDraft {
     fn set_source(&mut self, source: ParamSource) {
         if self.default.is_some() {
             self.source = source;
+            self.overriding = true;
+        }
+    }
+
+    /// Turns Use Default off; the control keeps showing the value a run would start with.
+    fn start_override(&mut self) {
+        if self.default.is_some() {
+            self.overriding = true;
         }
     }
 
@@ -378,6 +407,13 @@ impl ScopeDraft {
     pub fn clear_default(&mut self, name: &str) {
         if let Some(param) = self.params.iter_mut().find(|param| param.name == name) {
             param.clear_default();
+        }
+    }
+
+    /// Turns Use Default off for `name`.
+    pub fn start_override(&mut self, name: &str) {
+        if let Some(param) = self.params.iter_mut().find(|param| param.name == name) {
+            param.start_override();
         }
     }
 
@@ -570,6 +606,15 @@ impl SettingsDraft {
             scope.clear_default(name);
         } else if let Some(param) = self.param_mut(name) {
             param.clear_default();
+        }
+    }
+
+    /// Turns Use Default off for `name`, in the selected scope when there is one.
+    pub fn start_override(&mut self, name: &str) {
+        if let Some(scope) = self.selected_mut() {
+            scope.start_override(name);
+        } else if let Some(param) = self.param_mut(name) {
+            param.start_override();
         }
     }
 

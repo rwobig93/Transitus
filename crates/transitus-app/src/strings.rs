@@ -6260,7 +6260,11 @@ pub fn script_props_declared_default(value: &str) -> String {
 // Script properties window: a parameter's default and vault secret
 
 pub const SCRIPT_PROPS_DEFAULT_VALUE: &str = "Default value";
-pub const SCRIPT_PROPS_CLEAR_DEFAULT: &str = "Clear";
+pub const SCRIPT_PROPS_USE_DEFAULT: &str = "Use Default";
+/// What a parameter without a default shows while Use Default is on.
+pub const SCRIPT_PROPS_NO_DEFAULT: &str = "No default";
+/// Between the parts of a parameter header.
+pub const SCRIPT_PROPS_SEPARATOR: &str = "|";
 pub const SCRIPT_PROPS_NO_DEFAULT_ASKS: &str = "No default, so a run asks for a value";
 pub const SCRIPT_PROPS_NO_DEFAULT_REFUSED: &str =
     "No default, so a run that is not given a value does not start";
@@ -6276,7 +6280,6 @@ pub const SCRIPT_PROPS_ALLOW: &str = "Allow";
 
 // Script properties window: a parameter default read from a vault entry field
 
-pub const SCRIPT_PROPS_SOURCE: &str = "Default from";
 pub const SCRIPT_PROPS_SOURCE_LITERAL: &str = "A value typed here";
 pub const SCRIPT_PROPS_SOURCE_VAULT: &str = "A vault entry field";
 pub const SCRIPT_PROPS_VAULT_ENTRY: &str = "Vault entry";
@@ -8046,9 +8049,9 @@ pub const SESSION_PROPERTIES_LIVE_TABS: &str = "Open tabs keep their settings un
 /// The heading of the section that sets script parameter defaults for a session or profile.
 pub const EDITOR_SCRIPT_PARAMS: &str = "Script parameters";
 /// Explains the section in a session's editor.
-pub const EDITOR_SCRIPT_PARAMS_SESSION_NOTE: &str = "Default values for the parameters of scripts that run on this session. A value here replaces the script's own default; Clear goes back to it";
+pub const EDITOR_SCRIPT_PARAMS_SESSION_NOTE: &str = "Default values for the parameters of scripts that run on this session. A value here replaces the script's own default; Use Default goes back to it";
 /// Explains the section in a protocol profile's editor.
-pub const EDITOR_SCRIPT_PARAMS_PROFILE_NOTE: &str = "Default values for the parameters of scripts that run on sessions using this profile. A session's own value wins; Clear goes back to the script's own default";
+pub const EDITOR_SCRIPT_PARAMS_PROFILE_NOTE: &str = "Default values for the parameters of scripts that run on sessions using this profile. A session's own value wins; Use Default goes back to the script's own default";
 /// The placeholder of the list that adds a script to the section.
 pub const EDITOR_SCRIPT_PARAMS_ADD: &str = "Add script";
 /// Removes the override of one parameter.

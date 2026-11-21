@@ -379,7 +379,7 @@ fn a_vault_bound_override_is_removed_on_save_even_when_the_entry_is_gone() {
     let row = &state.scripts().expect("the section").rows[0];
     let param = row.draft.param("folder").expect("the parameter");
     assert_eq!(param.source(), ParamSource::Vault);
-    assert!(param.has_default());
+    assert!(param.is_overriding());
     let line = ScriptParams::vault_line(param.vault(), &[]);
     assert!(line.contains("not in the vault"), "{line}");
 
@@ -426,4 +426,107 @@ fn removing_a_script_drops_every_override_and_offers_it_again() {
         Some(vec![("count".to_owned(), Some(DefaultValue::Integer(2)))])
     );
     assert!(!state.scripts().expect("the section").rows[0].listed);
+}
+
+fn param_of<'a>(
+    state: &'a EditorState,
+    name: &str,
+) -> &'a crate::automation::script_windows::draft::ParamDraft {
+    state.scripts().expect("the section").rows[0]
+        .draft
+        .param(name)
+        .expect("the parameter")
+}
+
+#[test]
+fn use_default_is_on_until_the_target_has_a_value_of_its_own() {
+    let lab = lab();
+    lab.scoped_count(ScopeTarget::Session(lab.session.id), 5);
+    let mut state = lab.editor();
+
+    assert!(param_of(&state, "count").is_overriding());
+    assert!(!param_of(&state, "folder").is_overriding());
+
+    state.edit_scripts(ParamsEdit::Override(identity(), "folder".into()));
+    assert!(param_of(&state, "folder").is_overriding());
+
+    state.edit_scripts(ParamsEdit::Clear(identity(), "folder".into()));
+    assert!(!param_of(&state, "folder").is_overriding());
+}
+
+#[test]
+fn turning_use_default_off_starts_from_the_value_a_run_would_use_and_saves_nothing_until_typed() {
+    let lab = lab();
+    let target = ScopeTarget::Session(lab.session.id);
+    lab.scoped_count(target, 5);
+    let mut state = lab.editor();
+    state.edit_scripts(ParamsEdit::Clear(identity(), "count".into()));
+    assert!(!param_of(&state, "count").is_overriding());
+
+    state.edit_scripts(ParamsEdit::Override(identity(), "count".into()));
+
+    let input = param_of(&state, "count")
+        .default_input()
+        .expect("a control");
+    assert_eq!(input.inherited_text().as_deref(), Some("3"));
+    assert_eq!(
+        input.standing(),
+        Standing::Ready(Some(FormValue::Integer(3)))
+    );
+    state.edit_scripts(ParamsEdit::Set(
+        identity(),
+        "count".into(),
+        ValueEdit::Text("8".into()),
+    ));
+    assert_eq!(state.save(&lab.store), SaveOutcome::Saved);
+    assert_eq!(
+        lab.saved(target),
+        Some(vec![("count".to_owned(), Some(DefaultValue::Integer(8)))])
+    );
+}
+
+#[test]
+fn checking_use_default_drops_a_saved_value_and_a_vault_binding() {
+    let lab = lab();
+    let target = ScopeTarget::Session(lab.session.id);
+    lab.scoped_count(target, 5);
+    lab.scoped_vault(target, CredentialRef::random());
+    let mut state = lab.editor();
+
+    state.edit_scripts(ParamsEdit::Clear(identity(), "count".into()));
+    state.edit_scripts(ParamsEdit::Clear(identity(), "folder".into()));
+    assert_eq!(state.save(&lab.store), SaveOutcome::Saved);
+
+    assert_eq!(lab.saved(target), None);
+}
+
+#[test]
+fn the_card_shows_the_header_and_the_use_default_check_for_each_parameter() {
+    let lab = lab();
+    lab.scoped_count(ScopeTarget::Session(lab.session.id), 5);
+    let state = lab.editor();
+
+    let texts =
+        crate::credential_origin::probe::texts(state.scripts().expect("the section").view(&[]));
+
+    assert!(texts.iter().any(|text| text == "count"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "whole number, optional"));
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == strings::SCRIPT_PROPS_SEPARATOR)
+    );
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|text| *text == strings::SCRIPT_PROPS_USE_DEFAULT)
+            .count(),
+        2,
+        "count and folder, not the secret"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == strings::SCRIPT_PROPS_NO_DEFAULT)
+    );
 }

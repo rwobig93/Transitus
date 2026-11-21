@@ -4,7 +4,7 @@
 //! The section lists the scripts that have defaults for the target and offers the others in an
 //! Add script list. It edits the same `[[script.scope]]` data as the Script Properties window,
 //! through [`ScopeDraft`]: a control shows the value a run would start with when the target has
-//! none, and Clear goes back to it. Secrets are never offered here; they are bound per script.
+//! none, and Use Default goes back to it. Secrets are never offered here; they are bound per script.
 
 use std::fmt;
 use std::sync::Arc;
@@ -21,10 +21,12 @@ use crate::automation::panel::ScriptDetails;
 use crate::automation::prompt::Edit as ValueEdit;
 use crate::automation::prompt::field::{self, FocusSlot};
 use crate::automation::script_windows::draft::{ParamSource, ScopeDraft, ScopeStore, VaultPick};
+use crate::automation::script_windows::param_header::ParamHeader;
 use crate::automation::script_windows::properties::FieldChoice;
 use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
+use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 use crate::widgets::named_button::with_reason;
 use crate::widgets::ui::{ButtonKind, SectionHeader};
@@ -75,8 +77,10 @@ pub enum ParamsEdit {
     Add(ScriptIdentity),
     /// An edit of the Default value control of a parameter.
     Set(ScriptIdentity, String, ValueEdit),
-    /// Drop the target's default of a parameter.
+    /// Use Default turned on: drop the target's default of a parameter.
     Clear(ScriptIdentity, String),
+    /// Use Default turned off: the target gets its own default of a parameter.
+    Override(ScriptIdentity, String),
     /// Drop the target's choice for a parameter the script does not declare any more.
     Remove(ScriptIdentity, String),
     /// Drop every default of the script for the target.
@@ -148,6 +152,11 @@ impl ScriptParams {
             ParamsEdit::Clear(identity, name) => {
                 if let Some(row) = self.row_mut(&identity) {
                     row.draft.clear_default(&name);
+                }
+            }
+            ParamsEdit::Override(identity, name) => {
+                if let Some(row) = self.row_mut(&identity) {
+                    row.draft.start_override(&name);
                 }
             }
             ParamsEdit::Remove(identity, name) => {
@@ -291,43 +300,54 @@ impl ScriptParams {
                 continue;
             };
             let (identity, name) = (row.script.identity.clone(), field.name.clone());
-            if param.source() == ParamSource::Vault {
-                let label = field::labelled(field.label.as_deref(), &field.name);
-                card = card.push(
-                    row![
-                        column![
-                            text(label).size(style::TEXT_BASE),
-                            note(Self::vault_line(param.vault(), credentials)),
-                        ]
-                        .width(Length::Fill),
-                        Self::remove_button(true, ParamsEdit::Clear(identity, name)),
-                    ]
-                    .spacing(style::SPACE_SM),
-                );
-                if let Some(error) = param.error() {
-                    card = card.push(text(error).style(text::danger));
-                }
+            let mut entry = column![ParamHeader::of(field).view()].spacing(style::SPACE_XS);
+            if let Some(description) = field.description.as_deref() {
+                entry = entry.push(note(description));
+            }
+            let overriding = param.is_overriding();
+            entry = entry.push(
+                key_check(!overriding)
+                    .label(strings::SCRIPT_PROPS_USE_DEFAULT)
+                    .on_toggle({
+                        let (identity, name) = (identity.clone(), name.clone());
+                        move |on| {
+                            Message::ScriptParams(if on {
+                                ParamsEdit::Clear(identity.clone(), name.clone())
+                            } else {
+                                ParamsEdit::Override(identity.clone(), name.clone())
+                            })
+                        }
+                    }),
+            );
+            if !overriding {
+                let shown = input.inherited_text().filter(|shown| !shown.is_empty());
+                card = card.push(entry.push(note(
+                    shown.unwrap_or_else(|| strings::SCRIPT_PROPS_NO_DEFAULT.to_owned()),
+                )));
                 continue;
             }
-            let on_edit = {
-                let (identity, name) = (identity.clone(), name.clone());
-                move |edit| {
-                    Message::ScriptParams(ParamsEdit::Set(identity.clone(), name.clone(), edit))
-                }
-            };
-            let label = field::labelled(field.label.as_deref(), &field.name);
-            let control = field::control(
-                input.field(),
-                input.entry(),
-                label,
-                on_edit,
-                &mut FocusSlot::none(),
-            );
-            let clear = Self::remove_button(param.has_default(), ParamsEdit::Clear(identity, name));
-            card = card.push(row![control, clear].spacing(style::SPACE_SM));
-            if let Some(error) = param.error() {
-                card = card.push(text(error).style(text::danger));
+            if param.source() == ParamSource::Vault {
+                entry = entry.push(note(Self::vault_line(param.vault(), credentials)));
+            } else {
+                let on_edit = {
+                    let (identity, name) = (identity.clone(), name.clone());
+                    move |edit| {
+                        Message::ScriptParams(ParamsEdit::Set(identity.clone(), name.clone(), edit))
+                    }
+                };
+                let label = field::labelled(field.label.as_deref(), &field.name);
+                entry = entry.push(field::control(
+                    input.field(),
+                    input.entry(),
+                    label,
+                    on_edit,
+                    &mut FocusSlot::none(),
+                ));
             }
+            if let Some(error) = param.error() {
+                entry = entry.push(text(error).style(text::danger));
+            }
+            card = card.push(entry);
         }
         for name in row.draft.undeclared() {
             card = card.push(

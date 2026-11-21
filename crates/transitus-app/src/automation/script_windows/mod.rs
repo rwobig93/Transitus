@@ -25,6 +25,7 @@ use crate::strings;
 pub mod bulk;
 pub mod draft;
 pub mod failures;
+pub mod param_header;
 pub mod properties;
 pub mod run;
 pub mod schedule;

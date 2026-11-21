@@ -28,6 +28,7 @@ use transitus_script::host::{AskMode, ResultWindow, StalePart};
 
 use super::Update;
 use super::draft::{DefaultInput, ParamDraft, ParamSource, SettingsDraft, SettingsStore};
+use super::param_header::ParamHeader;
 use super::schedule::{ScheduleContext, ScheduleEdit, ScheduleView};
 #[cfg(test)]
 use super::secrets::SecretEntry;
@@ -42,6 +43,7 @@ use crate::dialogs::popup::{self, Popup};
 use crate::dialogs::session_editor::{Choice, credential_choices};
 use crate::strings;
 use crate::style;
+use crate::widgets::key_check::key_check;
 use crate::widgets::key_select::key_select;
 use crate::widgets::key_value_rows::KeyValueRows;
 use crate::widgets::ui::{ButtonKind, ButtonRow, SectionHeader, WindowHeader};
@@ -80,8 +82,8 @@ pub enum Message {
     RemoveStale,
     /// An edit of the Default value control of a parameter.
     Default(String, Edit),
-    /// Clear the user's default of a parameter.
-    ClearDefault(String),
+    /// Use Default of a parameter turned on (`true`: drop the user's default) or off.
+    UseDefault(String, bool),
     /// Where a parameter takes its default from.
     Source(String, ParamSource),
     /// The vault entry a parameter reads its default from; `None` for none.
@@ -699,8 +701,14 @@ impl PropertiesWindow {
                 self.edit_draft(|draft| draft.edit_default(&name, edit));
                 Update::none()
             }
-            Message::ClearDefault(name) => {
-                self.edit_draft(|draft| draft.clear_default(&name));
+            Message::UseDefault(name, on) => {
+                self.edit_draft(|draft| {
+                    if on {
+                        draft.clear_default(&name);
+                    } else {
+                        draft.start_override(&name);
+                    }
+                });
                 Update::none()
             }
             Message::Source(name, source) => {
@@ -1252,8 +1260,7 @@ impl PropertiesWindow {
         }
     }
 
-    /// The Default value control of a parameter that is not a secret, its error, Clear, and
-    /// what a run does without a default.
+    /// The Default value control of a parameter that is not a secret, and its error.
     fn default_control<'a>(
         &'a self,
         parameter: &'a ParamSummary,
@@ -1261,7 +1268,6 @@ impl PropertiesWindow {
         input: &'a DefaultInput,
         scoped: bool,
     ) -> Element<'a, Message> {
-        let editable = self.editable();
         let name = parameter.name.clone();
         let label = field::labelled(parameter.label.as_deref(), &parameter.name);
         let on_edit = move |edit| Message::Default(name.clone(), edit);
@@ -1272,12 +1278,6 @@ impl PropertiesWindow {
             on_edit,
             &mut FocusSlot::none(),
         );
-        let clear = ButtonKind::Secondary
-            .compact(strings::SCRIPT_PROPS_CLEAR_DEFAULT)
-            .on_press_maybe(
-                (editable && param.has_default())
-                    .then(|| Message::ClearDefault(parameter.name.clone())),
-            );
         let mut body = column![
             Self::note(strings::SCRIPT_PROPS_DEFAULT_VALUE.to_owned()),
             control
@@ -1286,19 +1286,67 @@ impl PropertiesWindow {
         if let Some(error) = param.error() {
             body = body.push(Self::warning(error));
         }
-        body = body.push(clear);
         let has_value = param
             .to_override()
             .is_ok_and(|chosen| chosen.default.is_some());
-        if !scoped && parameter.required && parameter.declared_default.is_none() && !has_value {
-            body = body.push(Self::note(
+        if !has_value && let Some(note) = self.no_default_note(parameter, scoped) {
+            body = body.push(note);
+        }
+        body.into()
+    }
+
+    /// What a run does with a required parameter that has no default of any kind.
+    fn no_default_note<'a>(
+        &self,
+        parameter: &ParamSummary,
+        scoped: bool,
+    ) -> Option<Element<'a, Message>> {
+        (!scoped && parameter.required && parameter.declared_default.is_none()).then(|| {
+            Self::note(
                 if self.drafted_ask() == AskMode::Never {
                     strings::SCRIPT_PROPS_NO_DEFAULT_REFUSED
                 } else {
                     strings::SCRIPT_PROPS_NO_DEFAULT_ASKS
                 }
                 .to_owned(),
-            ));
+            )
+        })
+    }
+
+    /// The Use Default check of a parameter: on while the user has no default of their own.
+    fn use_default_check<'a>(
+        &self,
+        parameter: &ParamSummary,
+        param: &ParamDraft,
+    ) -> Element<'a, Message> {
+        let name = parameter.name.clone();
+        key_check(!param.is_overriding())
+            .label(strings::SCRIPT_PROPS_USE_DEFAULT)
+            .on_toggle_maybe(
+                self.editable()
+                    .then_some(move |on| Message::UseDefault(name.clone(), on)),
+            )
+            .into()
+    }
+
+    /// The default a run starts with while Use Default is on, read-only.
+    fn inherited_control<'a>(
+        &self,
+        parameter: &ParamSummary,
+        input: &DefaultInput,
+        scoped: bool,
+    ) -> Element<'a, Message> {
+        let shown = input.inherited_text().filter(|shown| !shown.is_empty());
+        let note = shown
+            .is_none()
+            .then(|| self.no_default_note(parameter, scoped))
+            .flatten();
+        let mut body = column![Self::line(
+            shown.unwrap_or_else(|| strings::SCRIPT_PROPS_NO_DEFAULT.to_owned()),
+        )]
+        .spacing(style::SPACE_XS);
+        if let Some(note) = note {
+            body = body.push(note);
         }
         body.into()
     }
@@ -1317,14 +1365,10 @@ impl PropertiesWindow {
             .cloned();
         let options = if self.editable() { choices } else { Vec::new() };
         let name = parameter.name.clone();
-        row![
-            text(strings::SCRIPT_PROPS_SOURCE).size(style::TEXT_BASE),
-            key_select(options, selected, move |choice: SourceChoice| {
-                Message::Source(name.clone(), choice.source)
-            })
-            .width(Length::Fixed(240.0)),
-        ]
-        .spacing(style::SPACE_SM)
+        key_select(options, selected, move |choice: SourceChoice| {
+            Message::Source(name.clone(), choice.source)
+        })
+        .width(Length::Fixed(240.0))
         .into()
     }
 
@@ -1395,13 +1439,8 @@ impl PropertiesWindow {
         if let Some(error) = param.error() {
             body = body.push(Self::warning(error));
         }
-        body.push(
-            ButtonKind::Secondary
-                .compact(strings::SCRIPT_PROPS_CLEAR_DEFAULT)
-                .on_press_maybe(editable.then(|| Message::ClearDefault(parameter.name.clone()))),
-        )
-        .push(Self::note(strings::SCRIPT_PROPS_VAULT_HELP.to_owned()))
-        .into()
+        body.push(Self::note(strings::SCRIPT_PROPS_VAULT_HELP.to_owned()))
+            .into()
     }
 
     /// The Vault secret control of a secret parameter: a pick list of the script secret names
@@ -1496,37 +1535,15 @@ impl PropertiesWindow {
     }
 
     fn parameter<'a>(&'a self, parameter: &'a ParamSummary) -> Element<'a, Message> {
-        let required = if parameter.required {
-            strings::SCRIPT_PROPS_REQUIRED
-        } else {
-            strings::SCRIPT_PROPS_OPTIONAL
-        };
-        let mut body = column![
-            row![
-                text(parameter.name.as_str())
-                    .size(style::TEXT_BASE)
-                    .font(Font::MONOSPACE),
-                text(format!("{}, {required}", parameter.kind))
-                    .size(style::TEXT_BASE)
-                    .style(crate::theme::secondary_text),
-            ]
-            .spacing(style::SPACE_SM)
-        ]
-        .spacing(style::SPACE_XS);
-        for line in [
-            parameter
-                .label
-                .as_deref()
-                .filter(|label| *label != parameter.name),
-            parameter.description.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            body = body.push(Self::line(line.to_owned()));
-        }
-        if let Some(default) = &parameter.declared_default {
-            body = body.push(Self::note(strings::script_props_declared_default(default)));
+        let header = ParamHeader::new(
+            &parameter.name,
+            parameter.kind,
+            parameter.required,
+            parameter.label.as_deref(),
+        );
+        let mut body = column![header.view()].spacing(style::SPACE_XS);
+        if let Some(description) = parameter.description.as_deref() {
+            body = body.push(Self::line(description.to_owned()));
         }
         let scope = self.draft.as_ref().and_then(SettingsDraft::selected_scope);
         let param = match scope {
@@ -1542,19 +1559,32 @@ impl PropertiesWindow {
             }
             Some(param) => {
                 if let Some(input) = param.default_input() {
-                    body = body.push(self.source_control(parameter, param));
-                    body = body.push(match param.source() {
-                        ParamSource::Vault => self.vault_control(parameter, param),
-                        ParamSource::Literal => {
-                            self.default_control(parameter, param, input, scope.is_some())
+                    body = body.push(self.use_default_check(parameter, param));
+                    if param.is_overriding() {
+                        if let Some(default) = &parameter.declared_default {
+                            body = body
+                                .push(Self::note(strings::script_props_declared_default(default)));
                         }
-                    });
+                        body = body.push(self.source_control(parameter, param));
+                        body = body.push(match param.source() {
+                            ParamSource::Vault => self.vault_control(parameter, param),
+                            ParamSource::Literal => {
+                                self.default_control(parameter, param, input, scope.is_some())
+                            }
+                        });
+                    } else {
+                        body = body.push(self.inherited_control(parameter, input, scope.is_some()));
+                    }
                 }
             }
             None if scope.is_some() => {
                 body = body.push(Self::note(strings::SCRIPT_PROPS_SCOPE_SECRET.to_owned()));
             }
-            None => {}
+            None => {
+                if let Some(default) = &parameter.declared_default {
+                    body = body.push(Self::note(strings::script_props_declared_default(default)));
+                }
+            }
         }
         container(body)
             .padding(style::SPACE_SM)
@@ -1607,7 +1637,7 @@ mod tests {
 
     use iced::futures::StreamExt;
     use iced::keyboard::key::Named;
-    use transitus_core::model::{DefaultValue, ParamOverride, ScriptIdentity};
+    use transitus_core::model::{DefaultValue, ParamOverride, ScriptIdentity, VaultRef};
     use transitus_script::api::{EngineId, FormField, FormFieldType};
 
     use super::*;
@@ -2486,6 +2516,7 @@ mod tests {
             ..declared("count", FormFieldType::Integer)
         };
         let mut window = declaring(&store, vec![count], ScriptEntry::default());
+        let _ = window.update(Message::UseDefault("count".into(), false));
         assert!(has(&shown(&window), strings::SCRIPT_PROPS_DEFAULT_VALUE));
 
         let _ = window.update(Message::Default("count".into(), Edit::Text("12".into())));
@@ -2527,6 +2558,7 @@ mod tests {
             ..declared("mode", FormFieldType::Choice)
         };
         let mut window = declaring(&store, vec![mode], ScriptEntry::default());
+        let _ = window.update(Message::UseDefault("mode".into(), false));
 
         let mut ui = Ui::new(window.view());
         let mut picks = Vec::new();
@@ -2551,7 +2583,7 @@ mod tests {
     }
 
     #[test]
-    fn clear_drops_the_users_default_back_to_the_declared_one() {
+    fn checking_use_default_drops_the_users_default_back_to_the_declared_one() {
         let store = Arc::new(RecordingStore::default());
         let count = FormField {
             default: Some(FormValue::Integer(3)),
@@ -2561,11 +2593,110 @@ mod tests {
         saved.parameter_mut("count").default = Some(DefaultValue::Integer(5));
         let mut window = declaring(&store, vec![count], saved);
         assert!(has(&shown(&window), "Declared default: 3"));
+        assert!(has(&shown(&window), strings::SCRIPT_PROPS_USE_DEFAULT));
 
-        let _ = window.update(Message::ClearDefault("count".into()));
+        let _ = window.update(Message::UseDefault("count".into(), true));
 
         assert_eq!(entry(&window), ScriptEntry::default());
         assert!(window.can_save());
+        let texts = shown(&window);
+        assert!(
+            has(&texts, "3"),
+            "the declared default, read-only: {texts:?}"
+        );
+        assert!(!has(&texts, strings::SCRIPT_PROPS_DEFAULT_VALUE));
+    }
+
+    #[test]
+    fn checking_use_default_drops_a_vault_binding_too() {
+        let store = Arc::new(RecordingStore::default());
+        let mut saved = ScriptEntry::default();
+        saved.parameter_mut("folder").vault = Some(VaultRef {
+            entry: CredentialRef::random(),
+            field: VaultField::Host,
+        });
+        let mut window = declaring(
+            &store,
+            vec![declared("folder", FormFieldType::String)],
+            saved,
+        );
+        assert!(has(&shown(&window), strings::SCRIPT_PROPS_VAULT_ENTRY));
+
+        let _ = window.update(Message::UseDefault("folder".into(), true));
+
+        assert_eq!(entry(&window), ScriptEntry::default());
+        let texts = shown(&window);
+        assert!(has(&texts, strings::SCRIPT_PROPS_NO_DEFAULT), "{texts:?}");
+        assert!(!has(&texts, strings::SCRIPT_PROPS_VAULT_ENTRY));
+    }
+
+    #[test]
+    fn unchecking_use_default_shows_the_editable_control_seeded_with_the_default() {
+        let store = Arc::new(RecordingStore::default());
+        let count = FormField {
+            default: Some(FormValue::Integer(3)),
+            ..declared("count", FormFieldType::Integer)
+        };
+        let mut window = declaring(&store, vec![count], ScriptEntry::default());
+        let before = shown(&window);
+        assert!(
+            !has(&before, strings::SCRIPT_PROPS_DEFAULT_VALUE),
+            "read-only while checked"
+        );
+
+        let _ = window.update(Message::UseDefault("count".into(), false));
+
+        let after = shown(&window);
+        assert!(
+            has(&after, strings::SCRIPT_PROPS_DEFAULT_VALUE),
+            "{after:?}"
+        );
+        assert_eq!(entry(&window), ScriptEntry::default(), "nothing typed yet");
+        let _ = window.update(Message::Default("count".into(), Edit::Text("8".into())));
+        assert_eq!(
+            entry(&window)
+                .parameter("count")
+                .and_then(|param| param.default.clone()),
+            Some(DefaultValue::Integer(8))
+        );
+    }
+
+    #[test]
+    fn a_parameter_without_a_default_still_has_the_check_and_says_so_while_it_is_on() {
+        let store = Arc::new(RecordingStore::default());
+        let window = declaring(
+            &store,
+            vec![declared("folder", FormFieldType::String)],
+            ScriptEntry::default(),
+        );
+
+        let texts = shown(&window);
+
+        assert!(has(&texts, strings::SCRIPT_PROPS_USE_DEFAULT));
+        assert!(has(&texts, strings::SCRIPT_PROPS_NO_DEFAULT));
+    }
+
+    #[test]
+    fn use_default_is_per_scope_and_reset_brings_back_the_saved_state() {
+        let store = Arc::new(RecordingStore::default());
+        let (names, session, _) = scoped_names();
+        let mut window = editable(&store).with_scope_names(names);
+        let _ = window.update(Message::SelectScope(Some(session)));
+
+        let _ = window.update(Message::UseDefault("folder".into(), false));
+        let _ = window.update(Message::Default("folder".into(), Edit::Text("/srv".into())));
+        assert!(entry(&window).scope(session).is_some());
+
+        let _ = window.update(Message::UseDefault("folder".into(), true));
+        assert_eq!(entry(&window).scope(session), None);
+
+        let _ = window.update(Message::UseDefault("folder".into(), false));
+        let _ = window.update(Message::Reset);
+        let texts = shown(&window);
+        assert!(
+            !has(&texts, strings::SCRIPT_PROPS_DEFAULT_VALUE),
+            "{texts:?}"
+        );
     }
 
     #[test]
@@ -2600,7 +2731,7 @@ mod tests {
         assert!(has(&texts, strings::SCRIPT_PROPS_VAULT_SECRET), "{texts:?}");
         assert!(has(&texts, strings::SCRIPT_PROPS_SECRET_HELP));
         assert!(!has(&texts, strings::SCRIPT_PROPS_DEFAULT_VALUE));
-        assert!(!has(&texts, strings::SCRIPT_PROPS_CLEAR_DEFAULT));
+        assert!(!has(&texts, strings::SCRIPT_PROPS_USE_DEFAULT));
         let _ = window.update(Message::Default("token".into(), Edit::Text("typed".into())));
         assert_eq!(
             entry(&window)

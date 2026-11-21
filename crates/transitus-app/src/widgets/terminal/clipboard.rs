@@ -72,6 +72,7 @@ use iced::{Alignment, Element, Length};
 pub use transitus_term::security_gate::is_invisible;
 
 use super::Message;
+use super::input::LinkTarget;
 use super::overlay::display_uri;
 use crate::strings;
 use crate::style;
@@ -566,14 +567,19 @@ pub fn prompt_view<'a>(
             Some(strings::TERMINAL_CLIPBOARD_ALLOW),
             strings::TERMINAL_CLIPBOARD_DENY,
         ),
-        Prompt::OpenLink { uri } => (
-            vec![
-                WindowHeader::new(strings::TERMINAL_LINK_TITLE).into(),
-                body(display_uri(uri)).into(),
-            ],
-            Some(strings::TERMINAL_LINK_OPEN),
-            strings::TERMINAL_PROMPT_CANCEL,
-        ),
+        Prompt::OpenLink { uri } => {
+            let mut items = vec![WindowHeader::new(strings::TERMINAL_LINK_TITLE).into()];
+            if let Some(target) = LinkTarget::parse(uri) {
+                let target = display_uri(&target.label());
+                items.push(body(strings::terminal_link_destination(&target)).into());
+            }
+            items.push(body(display_uri(uri)).into());
+            (
+                items,
+                Some(strings::TERMINAL_LINK_OPEN),
+                strings::TERMINAL_PROMPT_CANCEL,
+            )
+        }
         Prompt::PasteTooLarge { bytes } => (
             vec![body(strings::terminal_paste_too_large(*bytes, MAX_PASTE_BYTES)).into()],
             None,

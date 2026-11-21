@@ -2115,7 +2115,15 @@ pub fn terminal_paste_too_large(bytes: usize, max: usize) -> String {
 
 /// `uri` is already made safe to display.
 pub fn terminal_link_refused(uri: &str) -> String {
-    format!("Only http, https and mailto links can be opened: {uri}")
+    format!(
+        "Only http, https and mailto links with a plain host and no user name can be opened: {uri}"
+    )
+}
+
+/// The scheme and host a link opens, above its full address; `target` is already made safe to
+/// display.
+pub fn terminal_link_destination(target: &str) -> String {
+    format!("Opens {target}")
 }
 
 pub fn terminal_paste_progress(sent: usize, total: usize) -> String {

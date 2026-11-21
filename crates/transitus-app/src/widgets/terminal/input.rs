@@ -16,8 +16,9 @@
 //!   click words, a triple click logical lines (following soft wraps). Linear selections are
 //!   stored as the grid's reflow-aware anchors, so they survive resize and reflow; a block
 //!   selection is cleared by a resize because its columns have no meaning at another width.
-//! - Ctrl+click on an OSC 8 link asks the gate; a `Confirm` verdict shows the stored URI
-//!   before [`SystemOpener`] opens it, and only [`OPENABLE_SCHEMES`] are ever opened. Middle
+//! - Ctrl+click on an OSC 8 link asks the gate; a `Confirm` verdict shows the stored URI, and
+//!   the scheme and host it leads to ([`LinkTarget`]), before [`SystemOpener`] opens it. Only
+//!   [`OPENABLE_SCHEMES`] are ever opened, never with a user name before the host. Middle
 //!   click pastes the primary selection; a finished selection becomes the primary selection.
 //!
 //! [`InputLayer`] is the iced glue: a thin wrapper widget around the terminal's view that turns
@@ -1073,17 +1074,99 @@ pub fn block_text(grid: &Grid, sb: &Scrollback, span: &Span) -> String {
 /// handlers) is refused even after the user confirms.
 pub const OPENABLE_SCHEMES: &[&str] = &["http", "https", "mailto"];
 
-/// Whether `uri` may be opened: an allowed scheme and only printable ASCII without quotes, so it
-/// passes to the opener as one plain argument.
+/// Longest web host accepted, in characters (the DNS name limit). A longer host could push its
+/// real end out of sight in the confirmation.
+const MAX_LINK_HOST_CHARS: usize = 253;
+
+/// Whether `uri` may be opened: only printable ASCII without quotes, so it passes to the opener
+/// as one plain argument, and a [`LinkTarget`] (an allowed scheme, no user name in front of a
+/// web host).
 pub fn is_openable(uri: &str) -> bool {
-    let Some((scheme, rest)) = uri.split_once(':') else {
-        return false;
-    };
-    OPENABLE_SCHEMES
-        .iter()
-        .any(|s| scheme.eq_ignore_ascii_case(s))
-        && !rest.is_empty()
-        && uri.chars().all(|c| c.is_ascii_graphic() && c != '"')
+    uri.chars().all(|c| c.is_ascii_graphic() && c != '"') && LinkTarget::parse(uri).is_some()
+}
+
+/// Where a link leads, read the way a browser reads it: the scheme with, for web links, the
+/// host and port, or for `mailto:` the recipients. The confirmation shows it on its own line,
+/// so a long or disguised address cannot hide the real destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkTarget<'a> {
+    scheme: &'a str,
+    /// Web host (an IPv6 address keeps its brackets), or the `mailto:` recipients.
+    host: &'a str,
+    port: Option<u16>,
+}
+
+impl<'a> LinkTarget<'a> {
+    /// The target of `uri` when its scheme is one of [`OPENABLE_SCHEMES`]. A web link is
+    /// refused when it carries a user name or password before the host (`user@host`, which
+    /// lets a long fake host prefix sit in front of the real one), when its host is empty,
+    /// longer than [`MAX_LINK_HOST_CHARS`] or has characters a browser would rewrite (such as
+    /// percent escapes), or when its port is not a number up to 65535.
+    pub fn parse(uri: &'a str) -> Option<Self> {
+        let (scheme, rest) = uri.split_once(':')?;
+        let scheme = *OPENABLE_SCHEMES
+            .iter()
+            .find(|s| scheme.eq_ignore_ascii_case(s))?;
+        if scheme == "mailto" {
+            let recipients = rest.split(['?', '#']).next().unwrap_or_default();
+            return (!rest.is_empty()).then_some(Self {
+                scheme,
+                host: recipients,
+                port: None,
+            });
+        }
+        // Browsers skip every slash and backslash after a web scheme and end the host part at
+        // the next one, so `https:\\a` and `https:a` both lead to `a`.
+        let authority = rest
+            .trim_start_matches(['/', '\\'])
+            .split(['/', '\\', '?', '#'])
+            .next()
+            .unwrap_or_default();
+        if authority.contains('@') {
+            return None;
+        }
+        let (host, port) = match authority.strip_prefix('[') {
+            Some(bracketed) => {
+                let (address, port) = bracketed.split_once(']')?;
+                let valid = !address.is_empty()
+                    && address
+                        .chars()
+                        .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'));
+                (valid.then_some(&authority[..address.len() + 2])?, port)
+            }
+            None => {
+                let (host, port) =
+                    authority.split_at(authority.find(':').unwrap_or(authority.len()));
+                let valid = !host.is_empty()
+                    && host.len() <= MAX_LINK_HOST_CHARS
+                    && host
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'));
+                (valid.then_some(host)?, port)
+            }
+        };
+        let port = match port {
+            "" | ":" => None,
+            port => {
+                let digits = port.strip_prefix(':')?;
+                if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                Some(digits.parse().ok()?)
+            }
+        };
+        Some(Self { scheme, host, port })
+    }
+
+    /// `https://host:port` (scheme and host in lower case, as the browser uses them) or
+    /// `mailto:recipients`.
+    pub fn label(&self) -> String {
+        if self.scheme == "mailto" {
+            return format!("mailto:{}", self.host);
+        }
+        let port = self.port.map(|port| format!(":{port}")).unwrap_or_default();
+        format!("{}://{}{port}", self.scheme, self.host.to_ascii_lowercase())
+    }
 }
 
 /// Opens a confirmed link. Tests substitute a recorder.
@@ -3104,6 +3187,59 @@ mod tests {
         ] {
             assert!(!is_openable(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_user_name_before_the_host_is_refused() {
+        let filler = "a".repeat(500);
+        for bad in [
+            format!("https://login.bank.example-{filler}@evil.example/"),
+            "https://user:pass@example.com/".to_owned(),
+        ] {
+            assert!(!is_openable(&bad), "{bad}");
+        }
+        // An `@` past the host belongs to the path or query.
+        assert!(is_openable("https://example.com/@user?to=a@b.example"));
+    }
+
+    #[test]
+    fn the_link_target_is_the_host_the_browser_uses() {
+        let label = |uri| LinkTarget::parse(uri).map(|target| target.label());
+        for (uri, target) in [
+            ("https://Example.COM/a?b=c#d", "https://example.com"),
+            ("HTTP://example.com:8080", "http://example.com:8080"),
+            ("https://example.com:/x", "https://example.com"),
+            ("https://[2001:DB8::1]:8443/x", "https://[2001:db8::1]:8443"),
+            ("http://[::1]", "http://[::1]"),
+            (
+                "https:\\\\evil.example\\good.example",
+                "https://evil.example",
+            ),
+            ("https:evil.example", "https://evil.example"),
+            ("http://good.example\\@evil.example/", "http://good.example"),
+            ("http://192.0.2.1:80", "http://192.0.2.1:80"),
+            (
+                "mailto:ops@example.com?subject=hi",
+                "mailto:ops@example.com",
+            ),
+        ] {
+            assert_eq!(label(uri).as_deref(), Some(target), "{uri}");
+        }
+        for bad in [
+            "https://",
+            "https://:443/",
+            "https://example.com:65536/",
+            "https://example.com:+80/",
+            "https://example.com:http/",
+            "https://%65vil.example/",
+            "https://[::1/",
+            "https://[]/",
+            "https://[fe80::1%25eth0]/",
+        ] {
+            assert_eq!(label(bad), None, "{bad}");
+        }
+        let long = format!("https://{}.example/", "a".repeat(MAX_LINK_HOST_CHARS));
+        assert_eq!(label(&long), None);
     }
 }
 

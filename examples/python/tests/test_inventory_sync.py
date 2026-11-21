@@ -152,7 +152,7 @@ class SyncCases(test_client.ServerTestCase):
 			"Munich/Cage B/Access Switch/lab-sw2": ("10.2.0.2", self.core_description, None),
 		}
 
-	def vm_tree(self, folder: str = "Servers", unknown: str = "Unknown") -> dict[str, tuple[str, str, str | None]]:
+	def vm_tree(self, folder: str = "", unknown: str = "Unknown") -> dict[str, tuple[str, str, str | None]]:
 		"""What a run saves for the virtual machines of the fixture inventory that have a primary IP, with the given extra and unknown location folders."""
 
 		def path(*parts: str) -> str:
@@ -502,7 +502,7 @@ class SyncCases(test_client.ServerTestCase):
 		"""The device tree with `folder` as the last folder of every path."""
 		return {f"{path.rpartition('/')[0]}/{folder}/{path.rpartition('/')[2]}": row for path, row in self.tree().items()}
 
-	def test_the_defaults_create_the_devices_as_before_and_the_virtual_machines_in_the_servers_folder(self) -> None:
+	def test_the_defaults_create_the_devices_and_the_virtual_machines_directly_in_their_role_folders(self) -> None:
 		server = self.serve()
 
 		lines = self.sync(server, vms=True)
@@ -511,8 +511,8 @@ class SyncCases(test_client.ServerTestCase):
 		self.assertEqual(lines[-1], "done: 8 created, 0 updated, 0 deleted, 0 conflicts")
 		sessions = self.sessions()
 		self.assertEqual(set(sessions["Berlin/Floor 1/Room 101/Core Switch/core-sw2"]["tags"]), self.tags_of(2))
-		self.assertEqual(set(sessions[f"{self.vm_place}/Web Server/Servers/web-vm1"]["tags"]), self.vm_tags(1, "production"))
-		self.assertEqual(set(sessions["Unknown/Web Server/Servers/orphan-vm1"]["tags"]), self.vm_tags(2, "lab"))
+		self.assertEqual(set(sessions[f"{self.vm_place}/Web Server/web-vm1"]["tags"]), self.vm_tags(1, "production"))
+		self.assertEqual(set(sessions["Unknown/Web Server/orphan-vm1"]["tags"]), self.vm_tags(2, "lab"))
 		self.assertEqual([request.query.get("has_primary_ip") for request in server.requests if request.path == VM_TABLE], [["true"]])
 		self.assertEqual(self.sync(server, vms=True)[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
 
@@ -521,16 +521,32 @@ class SyncCases(test_client.ServerTestCase):
 
 		lines = self.sync(server, "require_ip=false", vms=True)
 
-		self.assertEqual(self.view()["Munich/Servers/no-ip-vm1"], ("no-ip-vm1", "", None))
+		self.assertEqual(self.view()["Munich/no-ip-vm1"], ("no-ip-vm1", "", None))
 		self.assertEqual(lines[-1], "done: 10 created, 0 updated, 0 deleted, 0 conflicts")
 		self.assertEqual([request.query.get("has_primary_ip") for request in server.requests if request.path == VM_TABLE], [None])
 
-	def test_an_empty_vm_folder_puts_the_virtual_machines_beside_the_devices_of_their_role(self) -> None:
+	def test_a_vm_folder_and_a_device_folder_go_below_the_role_folder_and_a_second_run_changes_nothing(self) -> None:
 		server = self.serve()
 
-		self.sync(server, "vm_folder=", vms=True)
+		self.sync(server, "vm_folder=Servers", "device_folder=Devices", vms=True)
 
-		self.assertEqual(self.view(), {**self.tree(), **self.vm_tree(folder="")})
+		self.assertEqual(self.view(), {**self.device_in("Devices"), **self.vm_tree(folder="Servers")})
+		self.assertIn(f"{self.vm_place}/Web Server/Servers", self.folders())
+		self.assertEqual(self.sync(server, "vm_folder=Servers", "device_folder=Devices", vms=True)[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
+
+	def test_the_old_servers_folder_is_left_by_the_virtual_machines_when_the_vm_folder_is_empty(self) -> None:
+		server = self.serve()
+		self.sync(server, "vm_folder=Servers", vms=True)
+		before = {session["name"]: session["id"] for session in self.sessions().values() if session["name"].endswith("-vm1")}
+
+		lines = self.sync(server, vms=True)
+
+		self.assertEqual(self.view(), {**self.tree(), **self.vm_tree()})
+		self.assertEqual({session["name"]: session["id"] for session in self.sessions().values() if session["name"].endswith("-vm1")}, before)
+		self.assertEqual(len([line for line in lines if line.startswith("move ")]), 2)
+		self.assertNotIn(f"{self.vm_place}/Web Server/Servers", self.folders())
+		self.assertNotIn("Unknown/Web Server/Servers", self.folders())
+		self.assertEqual(self.sync(server, vms=True)[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
 
 	def test_a_device_folder_moves_the_devices_by_updating_their_sessions(self) -> None:
 		server = self.serve()
@@ -560,9 +576,9 @@ class SyncCases(test_client.ServerTestCase):
 		lines = self.sync(server, "sync_vms=false")
 
 		self.assertEqual(self.view(), self.tree())
-		self.assertEqual(lines[-1], "done: 0 created, 0 updated, 7 deleted, 0 conflicts")
-		self.assertIn(f"delete {self.vm_place}/Web Server/Servers/web-vm1", lines)
-		self.assertIn("delete Unknown/Web Server/Servers/orphan-vm1", lines)
+		self.assertEqual(lines[-1], "done: 0 created, 0 updated, 5 deleted, 0 conflicts")
+		self.assertIn(f"delete {self.vm_place}/Web Server/web-vm1", lines)
+		self.assertIn("delete Unknown/Web Server/orphan-vm1", lines)
 		self.assertIn("delete folder Unknown", lines)
 		self.assertNotIn("Unknown", self.folders())
 		self.assertNotIn(f"{self.vm_place}/Web Server", self.folders())
@@ -587,19 +603,19 @@ class SyncCases(test_client.ServerTestCase):
 		self.sync(server, vms=True)
 		sessions = self.sessions()
 		self.assertIn(f"inventory:{self.product.name}:127.0.0.1:device:{self.device_id(1)}", sessions["Berlin/Floor 1/Room 101/Core Switch/core-sw1"]["tags"])
-		self.assertIn(f"inventory:{self.product.name}:127.0.0.1:vm:{self.vm_id(1)}", sessions[f"{self.vm_place}/Web Server/Servers/web-vm1"]["tags"])
+		self.assertIn(f"inventory:{self.product.name}:127.0.0.1:vm:{self.vm_id(1)}", sessions[f"{self.vm_place}/Web Server/web-vm1"]["tags"])
 
 		self.sync(server, "exclude_tags=retired", vms=True)
 
 		self.assertNotIn("Berlin/Floor 1/Room 101/Core Switch/core-sw1", self.sessions())
-		self.assertIn(f"{self.vm_place}/Web Server/Servers/web-vm1", self.sessions())
+		self.assertIn(f"{self.vm_place}/Web Server/web-vm1", self.sessions())
 		self.wipe()
 		self.sync(server, vms=True)
 
 		self.sync(server, "sync_vms=false")
 
 		self.assertIn("Berlin/Floor 1/Room 101/Core Switch/core-sw1", self.sessions())
-		self.assertNotIn(f"{self.vm_place}/Web Server/Servers/web-vm1", self.sessions())
+		self.assertNotIn(f"{self.vm_place}/Web Server/web-vm1", self.sessions())
 
 	def test_an_object_without_a_site_or_location_goes_into_the_unknown_location_folder(self) -> None:
 		server = self.serve().without_location("lab-sw1")
@@ -910,8 +926,9 @@ class ManifestTests(unittest.TestCase):
 			self.assertEqual(by_name["apply"]["default"], False, script)
 			self.assertEqual(by_name["copy_tags"]["default"], True, script)
 			self.assertEqual((by_name["sync_devices"]["default"], by_name["sync_vms"]["default"]), (True, True), script)
-			self.assertEqual((by_name["vm_folder"]["default"], by_name["unknown_location_folder"]["default"]), ("Servers", "Unknown"), script)
+			self.assertEqual(by_name["unknown_location_folder"]["default"], "Unknown", script)
 			self.assertNotIn("default", by_name["device_folder"], script)
+			self.assertNotIn("default", by_name["vm_folder"], script)
 
 	def test_no_script_reads_the_environment_or_names_a_credential_word_as_a_parameter(self) -> None:
 		for script in ("example_sync_netbox.py", "example_sync_nautobot.py"):

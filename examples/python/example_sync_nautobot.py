@@ -40,13 +40,12 @@
 # name = "device_folder"
 # type = "string"
 # label = "Device folder"
-# description = "Name of an extra folder for devices, below the role folder; empty puts devices directly in the role folder"
+# description = "Name of a folder to create below the role folder of each device; empty puts devices directly in the role folder"
 # [[parameter]]
 # name = "vm_folder"
 # type = "string"
 # label = "Virtual machine folder"
-# description = "Name of an extra folder for virtual machines, below the role folder; empty puts them directly in the role folder"
-# default = "Servers"
+# description = "Name of a folder to create below the role folder of each virtual machine; empty puts them directly in the role folder"
 # [[parameter]]
 # name = "unknown_location_folder"
 # type = "string"
@@ -57,17 +56,17 @@
 # name = "include_tags"
 # type = "string"
 # label = "Include tags"
-# description = "Comma-separated tags; a device needs at least one. Empty takes every device"
+# description = "Comma-separated tags; a device or virtual machine needs at least one. Empty takes everything"
 # [[parameter]]
 # name = "exclude_tags"
 # type = "string"
 # label = "Exclude tags"
-# description = "Comma-separated tags; a device with any of them is left out"
+# description = "Comma-separated tags; a device or virtual machine with any of them is left out"
 # [[parameter]]
 # name = "require_ip"
 # type = "boolean"
 # label = "Require a primary IP"
-# description = "Leave out devices without a primary IP"
+# description = "Leave out devices and virtual machines without a primary IP"
 # default = true
 # [[parameter]]
 # name = "rack_info"
@@ -78,14 +77,14 @@
 # [[parameter]]
 # name = "copy_tags"
 # type = "boolean"
-# label = "Copy device tags"
-# description = "Put the tags of the device on the session as nautobot:<tag name>, and keep them in step on later runs"
+# label = "Copy tags"
+# description = "Put the tags of the device or virtual machine on the session as nautobot:<tag name>, and keep them in step on later runs"
 # default = true
 # [[parameter]]
 # name = "use_vault_field"
 # type = "boolean"
 # label = "Assign vault credentials"
-# description = "Assign the vault credential named by a custom field of the device"
+# description = "Assign the vault credential named by a custom field of the device or virtual machine"
 # default = true
 # [[parameter]]
 # name = "vault_field"
@@ -179,7 +178,7 @@ class Settings:
 	sync_devices: bool = True
 	sync_vms: bool = True
 	device_folder: str = ""
-	vm_folder: str = "Servers"
+	vm_folder: str = ""
 	unknown_location_folder: str = "Unknown"
 	include_tags: frozenset[str] = frozenset()
 	exclude_tags: frozenset[str] = frozenset()

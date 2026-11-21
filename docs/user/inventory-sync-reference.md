@@ -18,17 +18,20 @@ The names are the same for both products. A script declares them in its `transit
 | `root` | empty | Name of a folder to put the tree under. Empty puts the tree at the top level |
 | `sync_devices` | on | Keep a session for each device. Off deletes the sessions the script made for devices on the next run |
 | `sync_vms` | on | Keep a session for each virtual machine. Off deletes the sessions the script made for virtual machines on the next run |
-| `device_folder` | empty | Name of an extra folder for devices, below the role folder. Empty puts devices directly in the role folder |
-| `vm_folder` | `Servers` | Name of an extra folder for virtual machines, below the role folder. Empty puts them directly in the role folder |
+| `device_folder` | empty | Name of a folder to create below the role folder of each device. Empty puts devices directly in the role folder |
+| `vm_folder` | empty | Name of a folder to create below the role folder of each virtual machine. Empty puts them directly in the role folder |
 | `unknown_location_folder` | `Unknown` | Name of the folder for a device or virtual machine with no site or location. Empty puts it at the top of the tree |
 | `include_tags` | empty | Comma-separated tags; a device or virtual machine needs at least one. Empty takes everything |
 | `exclude_tags` | empty | Comma-separated tags; a device or virtual machine with any of them is left out |
 | `require_ip` | on | Leave out devices and virtual machines without a primary IP. Also sent to the server as `has_primary_ip=true` |
 | `rack_info` | on | Keep the session description in step with the device's rack |
-| `copy_tags` | on | Put the tags of the device on the session as `<source>:<tag name>` and keep them in step |
-| `use_vault_field` | on | Assign a vault credential from a custom field of the device |
+| `copy_tags` | on | Put the tags of the device or virtual machine on the session as `<source>:<tag name>` and keep them in step |
+| `use_vault_field` | on | Assign a vault credential from a custom field of the device or virtual machine |
 | `vault_field` | `transitus_vault_entry` | Key of that custom field, entered exactly as defined on the server - not its label and without a `custom_fields.` prefix |
+| `insecure_http` | off | Send the API token over an `http://` URL that is not on this machine. The token then travels in clear text. Without it such a URL is refused |
 | `apply` | off | Off is a dry run that only reports. On saves the changes |
+
+Runs before the `vm_folder` default became empty put virtual machines in `Servers`: the next run with `apply` on moves those sessions once and deletes the emptied `Servers` folders. Set `vm_folder=Servers` to keep that layout
 
 A folder name is trimmed, and a name with a `/` is refused with exit code 2 because `/` separates the folders of a path
 
@@ -70,8 +73,8 @@ Sessions are placed in this tree, with a `/` between the levels:
 | NetBox | The `site`, then the device's `location` (when set) and its chain of parent locations. A virtual machine has a `site` but no `location` |
 
 - `<role>` is the device or virtual machine role. An object without a role skips that level
-- `<device or vm folder>` is `device_folder` for a device and `vm_folder` for a virtual machine, each skipped when empty. With the defaults devices sit directly in the role folder and virtual machines in `Servers` below it
-- A device or virtual machine with no site and no location goes under one folder named by `unknown_location_folder` instead of the location levels, for example `Unknown/<role>/Servers/<name>`. With `unknown_location_folder` empty it goes at the top of the tree, below `<root>`
+- `<device or vm folder>` is `device_folder` for a device and `vm_folder` for a virtual machine, each skipped when empty. With the defaults both sit directly in the role folder, and a name set in either parameter creates a folder of that name below the role folder
+- A device or virtual machine with no site and no location goes under one folder named by `unknown_location_folder` instead of the location levels, for example `Unknown/<role>/<name>`. With `unknown_location_folder` empty it goes at the top of the tree, below `<root>`
 
 A folder in the tree is reused when a folder with that name already exists at that place, and created otherwise. Changing `device_folder` or `vm_folder` moves the sessions of the script, and the folders that this empties are deleted
 
@@ -130,9 +133,9 @@ A device without a name is skipped and reported, whatever the filters say
 
 ## Tags
 
-With `copy_tags` on, each tag of a device is put on its session as `<source>:<tag name>`, for example `netbox:Production` or `nautobot:lab`. The name is used, not the slug. Names are trimmed, a name that is empty or holds a comma or a control character is left out, and a tag longer than 256 characters is cut
+With `copy_tags` on, each tag of a device or virtual machine is put on its session as `<source>:<tag name>`, for example `netbox:Production` or `nautobot:lab`. The name is used, not the slug. Names are trimmed, a name that is empty or holds a comma or a control character is left out, and a tag longer than 256 characters is cut
 
-The run owns the tags that start with `<source>:`: it adds the current ones and removes the ones the device no longer has. It never changes any other tag, so tags you add by hand and the two ownership tags stay. A tag you type yourself as `<source>:...` is removed on the next run unless the device has it. A session holds at most 32 tags; the ownership tags and your own tags come first and device tags fill the rest in server order. With `copy_tags` off the copied tags are not added, removed or compared
+The run owns the tags that start with `<source>:`: it adds the current ones and removes the ones the device or virtual machine no longer has. It never changes any other tag, so tags you add by hand and the two ownership tags stay. A tag you type yourself as `<source>:...` is removed on the next run unless the device or virtual machine has it. A session holds at most 32 tags; the ownership tags and your own tags come first and copied tags fill the rest in server order. With `copy_tags` off the copied tags are not added, removed or compared
 
 ## Server API
 

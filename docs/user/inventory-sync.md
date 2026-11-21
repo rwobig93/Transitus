@@ -82,7 +82,7 @@ icacls "$env:USERPROFILE\netbox-token.txt" /inheritance:r /grant:r "${env:USERNA
    | Token file | `auth_file` | The path of the token file, or leave it empty to use the script secret |
    | Token secret | `auth_name` | The name of the script secret |
    | Root folder | `root` | A folder to put the tree under, or empty for the top level |
-   | Include tags, Exclude tags | `include_tags`, `exclude_tags` | Comma-separated device tags |
+   | Include tags, Exclude tags | `include_tags`, `exclude_tags` | Comma-separated tags of devices and virtual machines |
    | Save the changes | `apply` | Leave it off for the first run |
 
 2. Choose **Run** with **Save the changes** off. Open the run's row in **Script Run History**. **Summary** shows the counts and **Output** has one line for each change the run would make
@@ -207,12 +207,14 @@ The `S4U` task of that guide can read the token file. To use a script secret ins
 
 ## Virtual machines and folder names
 
-Both scripts also sync virtual machines, one session each, in the same location and role folders as the devices plus a `Servers` folder below the role. The API token needs read access to virtual machines too (and to clusters on Nautobot). Set these parameters to change the layout, see [Folder tree](inventory-sync-reference.md#folder-tree):
+Both scripts also sync virtual machines, one session each, in the same location and role folders as the devices. The API token needs read access to virtual machines too (and to clusters on Nautobot). Set these parameters to change the layout, see [Folder tree](inventory-sync-reference.md#folder-tree):
 
-- `vm_folder`: the name of the extra folder for virtual machines. Empty puts them directly in the role folder
-- `device_folder`: an extra folder for devices below the role folder. Empty, the default, keeps the layout of earlier runs
+- `vm_folder`: a folder to create below the role folder of each virtual machine. Empty, the default, puts them directly in the role folder
+- `device_folder`: a folder to create below the role folder of each device. Empty, the default, puts devices directly in the role folder
 - `unknown_location_folder`: the folder for a device or virtual machine with no site or location, `Unknown` by default. Empty puts it at the top of the tree
 - `sync_devices`, `sync_vms`: turn one kind off. The next run with `apply` on deletes the sessions the script made for that kind
+
+Runs before this default changed put virtual machines in a `Servers` folder. The next run with `apply` on moves those sessions once into their role folder and deletes the emptied `Servers` folders. Set `vm_folder=Servers` to keep the old layout
 
 ## Read the result
 

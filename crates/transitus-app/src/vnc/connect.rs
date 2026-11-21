@@ -131,6 +131,13 @@ impl SecurityChoice<'_> {
             .filter(|id| registry.contains(*id))
             .all(authenticates)
     }
+
+    /// Whether the negotiation guards against downgrades
+    /// ([`SecurityNegotiator::guard_unverified_servers`]): under Auto, where the server's offer
+    /// decides the type. A type the user chose is used as chosen.
+    pub fn guards_downgrade(&self) -> bool {
+        self.0.security == VncSecurityPreference::Auto
+    }
 }
 
 impl VncTarget {
@@ -604,6 +611,7 @@ impl Recipe {
                     .with_forbid_changed_update(self.forbid_changed_identity_update),
             )
             .allow_plaintext_credentials(self.target.settings.allow_plaintext_credentials)
+            .guard_unverified_servers(SecurityChoice(&self.target.settings).guards_downgrade())
     }
 
     /// Opens the target's stream for each attempt: TCP, or a tunnel through the jump chain.
@@ -783,7 +791,8 @@ mod tests {
 
     use transitus_rfb::RfbError;
     use transitus_rfb::security::{
-        Fingerprint, IdentityKind, PresentedIdentity, UntrustedReason, UntrustedServer,
+        Fingerprint, IdentityKind, NegotiatedSecurity, PresentedIdentity, UntrustedReason,
+        UntrustedServer,
     };
 
     use transitus_core::model::{
@@ -831,7 +840,9 @@ mod tests {
         match error {
             RfbError::Io(_) => FailureReason::ConnectFailed,
             RfbError::TimedOut(_) => FailureReason::TimedOut,
-            RfbError::UntrustedServer(_) => FailureReason::Untrusted,
+            RfbError::UntrustedServer(_)
+            | RfbError::DowngradeRefused
+            | RfbError::PasswordWithheld => FailureReason::Untrusted,
             RfbError::SecurityHandshakeFailed(_)
             | RfbError::CredentialsRequired
             | RfbError::Authentication(_) => FailureReason::SignInFailed,
@@ -861,6 +872,8 @@ mod tests {
             RfbError::Io(io::ErrorKind::ConnectionRefused.into()),
             RfbError::TimedOut(Duration::from_secs(30)),
             RfbError::UntrustedServer(Box::new(untrusted)),
+            RfbError::DowngradeRefused,
+            RfbError::PasswordWithheld,
             RfbError::SecurityHandshakeFailed("too many attempts".into()),
             RfbError::CredentialsRequired,
             RfbError::Authentication("bad password".into()),
@@ -1279,5 +1292,135 @@ mod tests {
                 "{case}: {verdict:?}"
             );
         }
+    }
+
+    /// Answers the question about a password for an unverified server with `agree`, counting
+    /// the questions.
+    struct Consent {
+        agree: bool,
+        asked: Mutex<Vec<u8>>,
+    }
+
+    impl IdentityPrompter for Consent {
+        fn confirm_identity<'a>(
+            &'a self,
+            _identity: &'a PresentedIdentity,
+            _previous: Option<Fingerprint>,
+        ) -> BoxFuture<'a, transitus_rfb::security::TrustDecision> {
+            Box::pin(async { transitus_rfb::security::TrustDecision::Reject })
+        }
+
+        fn confirm_unverified_login<'a>(
+            &'a self,
+            login: &'a transitus_rfb::security::UnverifiedLogin,
+        ) -> BoxFuture<'a, bool> {
+            self.asked.lock().unwrap().push(login.security_type);
+            let agree = self.agree;
+            Box::pin(async move { agree })
+        }
+    }
+
+    /// A server offering `types` (RFB 3.8) that answers a VNC auth choice with a challenge and
+    /// success; returns every byte the client sent after its version line.
+    async fn serve(mut io: tokio::io::DuplexStream, types: &'static [u8]) -> Vec<u8> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        io.write_all(b"RFB 003.008\n").await.unwrap();
+        let mut greeting = [0u8; 12];
+        io.read_exact(&mut greeting).await.unwrap();
+        io.write_u8(types.len() as u8).await.unwrap();
+        io.write_all(types).await.unwrap();
+        let mut sent = Vec::new();
+        let Ok(chosen) = io.read_u8().await else {
+            return sent;
+        };
+        sent.push(chosen);
+        if chosen == 2 {
+            io.write_all(&[0x21; 16]).await.unwrap();
+            let mut response = [0u8; 16];
+            io.read_exact(&mut response).await.unwrap();
+            sent.extend_from_slice(&response);
+            io.write_u32(0).await.unwrap();
+        }
+        sent
+    }
+
+    /// Negotiates `recipe` with the stored password against a server offering `types`.
+    async fn negotiate(
+        recipe: &Recipe,
+        agree: bool,
+        types: &'static [u8],
+    ) -> (Result<NegotiatedSecurity, RfbError>, Vec<u8>, Vec<u8>) {
+        let consent = Arc::new(Consent {
+            agree,
+            asked: Mutex::new(Vec::new()),
+        });
+        let (client, server) = tokio::io::duplex(1024);
+        let server = tokio::spawn(serve(server, types));
+        let result = recipe
+            .negotiator(None, consent.clone())
+            .negotiate(client)
+            .await
+            .map(|negotiated| negotiated.security());
+        let sent = server.await.unwrap();
+        let asked = consent.asked.lock().unwrap().clone();
+        (result, sent, asked)
+    }
+
+    fn pinned(recipe: &mut Recipe) {
+        let pins = transitus_rfb::security::MemoryPinStore::new();
+        pins.pin(
+            &recipe.target.host,
+            recipe.target.port,
+            IdentityKind::TlsCertificate,
+            Fingerprint::of(b"cert"),
+            None,
+        )
+        .unwrap();
+        recipe.pins = Arc::new(pins);
+    }
+
+    #[tokio::test]
+    async fn auto_refuses_a_pinned_server_that_offers_only_types_without_server_proof() {
+        let (mut recipe, _dir) = recipe_with_credential(None);
+        assert_eq!(recipe.target.settings.security, VncSecurityPreference::Auto);
+        pinned(&mut recipe);
+
+        let (result, sent, asked) = negotiate(&recipe, true, &[30, 113, 2, 1]).await;
+        assert!(
+            matches!(result, Err(RfbError::DowngradeRefused)),
+            "{result:?}"
+        );
+        assert!(sent.is_empty(), "no type was chosen and no password sent");
+        assert!(asked.is_empty());
+    }
+
+    #[tokio::test]
+    async fn auto_asks_before_the_password_goes_to_an_unpinned_server_over_vnc_auth() {
+        let (recipe, _dir) = recipe_with_credential(None);
+
+        let (result, sent, asked) = negotiate(&recipe, false, &[2, 1]).await;
+        assert!(
+            matches!(result, Err(RfbError::PasswordWithheld)),
+            "{result:?}"
+        );
+        assert!(sent.is_empty(), "refused before the type was chosen");
+        assert_eq!(asked, [2]);
+
+        let (result, sent, asked) = negotiate(&recipe, true, &[2, 1]).await;
+        assert_eq!(result.unwrap(), NegotiatedSecurity::VncAuth);
+        assert_eq!(sent.len(), 17, "the choice and the response went out");
+        assert_eq!(asked, [2]);
+    }
+
+    #[tokio::test]
+    async fn a_security_type_the_session_chose_is_used_without_the_guard() {
+        let (mut recipe, _dir) = recipe_with_credential(None);
+        recipe.target.settings.security = VncSecurityPreference::VncAuth;
+        pinned(&mut recipe);
+
+        let (result, _sent, asked) = negotiate(&recipe, false, &[2]).await;
+        assert_eq!(result.unwrap(), NegotiatedSecurity::VncAuth);
+        assert!(asked.is_empty());
     }
 }

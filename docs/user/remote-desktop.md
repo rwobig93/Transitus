@@ -227,7 +227,7 @@ A session inherits each of these from its [protocol profile](profiles.md#protoco
 
 | Setting | Default | Notes |
 | --- | --- | --- |
-| Security type | Strongest available | Or pin one: None, VNC password (DES), VeNCrypt (TLS), Tight, RealVNC RA2, Apple Remote Desktop. A pinned type that the server does not offer fails the connection. UltraVNC MS-Logon II is used only with Strongest available, when the server offers it and the session has a username and a password. It protects the login with a 64-bit key exchange and DES, so it counts as weak and shows the unencrypted-connection warning; prefer VeNCrypt or an SSH tunnel |
+| Security type | Strongest available | Or pin one: None, VNC password (DES), VeNCrypt (TLS), Tight, RealVNC RA2, Apple Remote Desktop. A pinned type that the server does not offer fails the connection. UltraVNC MS-Logon II is used only with Strongest available, when the server offers it and the session has a username and a password. It protects the login with a 64-bit key exchange and DES, so it counts as weak and shows the unencrypted-connection warning; prefer VeNCrypt or an SSH tunnel. With Strongest available, a server whose TLS certificate or RA2 key is saved must offer VeNCrypt or RA2, and Transitus asks before it sends a password over a type that does not prove the server's identity (see [Server identities](#server-identities)) |
 | Username | none | For VeNCrypt Plain, Apple Remote Desktop, UltraVNC MS-Logon II, RA2 and the jump hosts on the way. When empty, the username of the session's vault credential is used while the vault is unlocked; the jump hosts then fall back to your local user name |
 | VeNCrypt Plain (no TLS) | Off | Sends the password in clear text; stays off unless you opt in |
 | Connect timeout (seconds) | 30 | 1 to 300. How long one attempt to connect may take |
@@ -255,6 +255,8 @@ The password and server identity questions are dialogs, like the RDP and SSH one
 
 Trusted TLS certificates and RA2 keys are pinned in `vnc/known_servers` in the data folder. A server that later presents a different identity gets a dialog with both fingerprints side by side. Only **Update and connect** replaces the pin; closing the dialog keeps the old pin and does not reconnect. The dialog starts with focus on **Reject** (**Close** for a changed identity): Enter presses the focused button, Escape rejects from anywhere, and trusting takes Tab to a trust button and Enter or Space on it. An administrator can remove the update option ([policy](../admin/changed-identity-policy.md)). **Forget saved server identity** in the tab's bar removes the saved certificate and RA2 key of that server and port, so the next connection asks about its identity again; the open connection stays
 
+With **Strongest available** the server's offer decides the security type, so someone on the network could offer only a type that does not prove the server's identity (VNC password, Tight, Apple Remote Desktop or MS-Logon II). Once a certificate or RA2 key of that server and port is saved, such an offer fails with "the server no longer offers secure authentication" and no password is sent. Without a saved identity a dialog asks before the password goes out: **Do not send** (the default, also Escape) ends the connection, **Send this time** sends it for this connection, and **Send for this tab** also covers the later connections of the tab to that server. A security type you choose in the session is used as chosen and is not asked about
+
 ### Several screens
 
 For a server with several screens, **Split screens** shows one screen per window on your monitors, **Span** returns to the single view, and **Fit remote to monitors** asks the server to resize its screens to your monitors' sizes. Servers that do not report screens are split into side-by-side columns. Ctrl+Alt+Enter or **Exit full screen** in a screen window returns to the tab
@@ -280,6 +282,7 @@ For a server with several screens, **Split screens** shows one screen per window
 | Windows: the tab warns that this Windows version cannot answer a security key request | The server sends only a hash of the request and this Windows version cannot answer that kind | Update Windows, or use a server that sends the full request |
 | The tab warns that H.264 graphics are off for this connection | The OpenH264 library is missing, is not Cisco's 2.7.0 file for this computer, or did not load; the warning names which | Follow [H.264 graphics](#h264-graphics) and keep the file name Cisco gives it |
 | VNC says the server does not offer the security type | The session pins a type the server lacks | Set **Strongest available**, or the type the server offers |
+| VNC says the server no longer offers secure authentication | The server's certificate or RA2 key is saved, but it offered only types that do not prove its identity, which someone on the network can cause | Check the server's security settings. When it really dropped VeNCrypt and RA2, choose **Forget saved server identity** in the tab's bar and connect again |
 
 ## Next steps
 

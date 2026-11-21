@@ -1,7 +1,8 @@
 //! The questions a VNC connection asks the user, as dialogs (the style RDP and SSH questions
-//! use): an unknown or changed server identity, and the password a server needs that no stored
-//! credential supplies. They wait in arrival order; the first one is drawn over the window of
-//! the tab that asks (`VncSessions::overlay`).
+//! use): an unknown or changed server identity, whether a password may go to a server that does
+//! not prove its identity, and the password a server needs that no stored credential supplies.
+//! They wait in arrival order; the first one is drawn over the window of the tab that asks
+//! (`VncSessions::overlay`).
 //!
 //! # Security
 //!
@@ -9,19 +10,21 @@
 //! alone, withdrawn when its connection stops waiting, Close first and no trust-once for a
 //! changed identity, Close only under the admin policy. A typed password stays in a zeroizing
 //! draft, moves to the tab as bytes on Connect (the draft is wiped) and is never printed.
+//! The question before a password goes to a server that does not prove its identity is withdrawn
+//! like the identity one and starts on "Do not send".
 //!
 //! # Keyboard
 //!
-//! The identity question starts on Reject (Close), Escape rejects and Enter presses only the
-//! focused button. The password question starts on the password field; Enter connects and
-//! Escape cancels.
+//! The identity question starts on Reject (Close) and the unverified-server password question on
+//! "Do not send"; Escape refuses and Enter presses only the focused button. The password question
+//! starts on the password field; Enter connects and Escape cancels.
 
 use std::collections::VecDeque;
 use std::fmt;
 
 use iced::widget::{column, row, space, text};
 use iced::{Alignment, Element};
-use transitus_rfb::security::{Fingerprint, PresentedIdentity, TrustDecision};
+use transitus_rfb::security::{Fingerprint, PresentedIdentity, TrustDecision, UnverifiedLogin};
 use zeroize::Zeroizing;
 
 use crate::dialogs::ModalKeys;
@@ -98,6 +101,26 @@ impl IdentityAsk {
     }
 }
 
+/// What the user said to sending the password to a server that does not prove its identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginConsent {
+    Refuse,
+    /// Send it for this connection.
+    Once,
+    /// Send it, and do not ask again while the tab is open.
+    ForTab,
+}
+
+/// Whether `tab`'s connection number `generation` may send the password over a security type
+/// that does not check the server's identity.
+#[derive(Debug)]
+pub struct LoginAsk {
+    pub tab: TabId,
+    pub generation: u64,
+    pub login: UnverifiedLogin,
+    pub reply: Reply<LoginConsent>,
+}
+
 /// The password `tab`'s connection number `generation` ended without.
 struct PasswordAsk {
     tab: TabId,
@@ -111,6 +134,7 @@ struct PasswordAsk {
 
 enum Pending {
     Identity(IdentityAsk),
+    Login(LoginAsk),
     Password(PasswordAsk),
     /// Something a connect tells the user; nobody waits for it.
     Notice(String),
@@ -120,6 +144,7 @@ enum Pending {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asked {
     Identity,
+    Login,
     Password,
 }
 
@@ -128,6 +153,7 @@ impl Pending {
     fn tab(&self) -> Option<TabId> {
         match self {
             Self::Identity(ask) => Some(ask.tab),
+            Self::Login(ask) => Some(ask.tab),
             Self::Password(ask) => Some(ask.tab),
             Self::Notice(_) => None,
         }
@@ -140,6 +166,9 @@ impl Pending {
             Self::Identity(ask) => {
                 !ask.reply.is_closed() && current(ask.tab, ask.generation, Asked::Identity)
             }
+            Self::Login(ask) => {
+                !ask.reply.is_closed() && current(ask.tab, ask.generation, Asked::Login)
+            }
             Self::Password(ask) => current(ask.tab, ask.generation, Asked::Password),
             Self::Notice(_) => true,
         }
@@ -149,6 +178,7 @@ impl Pending {
     fn withdrawn(&self) -> bool {
         match self {
             Self::Identity(ask) => ask.reply.is_closed(),
+            Self::Login(ask) => ask.reply.is_closed(),
             Self::Password(_) | Self::Notice(_) => false,
         }
     }
@@ -157,6 +187,7 @@ impl Pending {
 #[derive(Clone)]
 pub enum Message {
     Trust(TrustDecision),
+    Login(LoginConsent),
     /// The typed password: never printed, see `Debug`.
     Password(String),
     Submit,
@@ -167,6 +198,7 @@ impl fmt::Debug for Message {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Trust(decision) => f.debug_tuple("Trust").field(decision).finish(),
+            Self::Login(consent) => f.debug_tuple("Login").field(consent).finish(),
             Self::Password(_) => f.write_str("Password(<redacted>)"),
             Self::Submit => f.write_str("Submit"),
             Self::Cancel => f.write_str("Cancel"),
@@ -223,6 +255,10 @@ impl PromptQueue {
         self.items.push_back(Pending::Identity(ask));
     }
 
+    pub fn ask_login(&mut self, ask: LoginAsk) {
+        self.items.push_back(Pending::Login(ask));
+    }
+
     /// Shows `text` in a notice dialog.
     pub fn notice(&mut self, text: String) {
         self.items.push_back(Pending::Notice(text));
@@ -238,6 +274,15 @@ impl PromptQueue {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Tests: the tab whose unverified-server password question is on screen.
+    #[cfg(test)]
+    pub fn login_on_screen(&self) -> Option<TabId> {
+        match self.items.front()? {
+            Pending::Login(ask) => Some(ask.tab),
+            _ => None,
+        }
     }
 
     /// Tests: the sign-in line of each identity question waiting, in order.
@@ -313,6 +358,14 @@ impl PromptQueue {
                 ask.reply.send(TrustDecision::Reject);
                 self.items.pop_front();
             }
+            (Pending::Login(ask), Message::Login(consent)) => {
+                ask.reply.send(consent);
+                self.items.pop_front();
+            }
+            (Pending::Login(ask), Message::Cancel) => {
+                ask.reply.send(LoginConsent::Refuse);
+                self.items.pop_front();
+            }
             (Pending::Password(ask), Message::Password(value)) => {
                 // The old draft is wiped as it is replaced; the new text moves in unchanged.
                 ask.draft = Zeroizing::new(value);
@@ -344,6 +397,9 @@ impl PromptQueue {
     fn front_keys(&self) -> Option<ModalKeys<Message>> {
         Some(match self.items.front()? {
             Pending::Identity(ask) => ask.question().keys(Message::Trust),
+            Pending::Login(_) => {
+                ModalKeys::new("vnc-unverified-login").cancel(Message::Login(LoginConsent::Refuse))
+            }
             Pending::Password(_) => ModalKeys::new("vnc-password")
                 .cancel(Message::Cancel)
                 .default_action(Message::Submit),
@@ -356,6 +412,7 @@ impl PromptQueue {
     pub fn view(&self) -> Option<Element<'_, Message>> {
         let body = match self.items.front()? {
             Pending::Identity(ask) => ask.question().view(INPUT_ID, Message::Trust),
+            Pending::Login(ask) => login_view(ask),
             Pending::Password(ask) => password_view(ask),
             Pending::Notice(notice) => column![
                 text(notice.as_str()),
@@ -373,6 +430,41 @@ impl PromptQueue {
         let keys = self.front_keys()?;
         Some(remote_prompt::dialog(body, self.items.len() - 1, keys))
     }
+}
+
+/// The password question for a server that does not prove its identity: "Do not send" comes
+/// first, is the primary button and has focus, and there is no Enter default.
+fn login_view(ask: &LoginAsk) -> Element<'_, Message> {
+    let login = &ask.login;
+    let endpoint = crate::session::spec::endpoint(&login.host, login.port);
+    column![
+        WindowHeader::new(strings::vnc_unverified_login_title(&endpoint)).danger(),
+        text(strings::vnc_unverified_login_warning(
+            &login.security_name()
+        )),
+        text(strings::VNC_UNVERIFIED_LOGIN_HINT)
+            .size(13)
+            .style(crate::theme::secondary_text),
+        ButtonRow::new()
+            .push(
+                ButtonKind::Primary
+                    .button(strings::VNC_LOGIN_REFUSE)
+                    .id(INPUT_ID)
+                    .on_press(Message::Login(LoginConsent::Refuse)),
+            )
+            .push(
+                ButtonKind::Danger
+                    .button(strings::VNC_LOGIN_ONCE)
+                    .on_press(Message::Login(LoginConsent::Once)),
+            )
+            .push(
+                ButtonKind::Danger
+                    .button(strings::VNC_LOGIN_FOR_TAB)
+                    .on_press(Message::Login(LoginConsent::ForTab)),
+            ),
+    ]
+    .spacing(10)
+    .into()
 }
 
 fn password_view(ask: &PasswordAsk) -> Element<'_, Message> {
@@ -463,6 +555,45 @@ mod tests {
         assert_eq!(rx.try_recv(), Ok(TrustDecision::AcceptAndStore));
         assert!(queue.is_empty());
         assert_eq!(queue.front_owner(), None);
+    }
+
+    #[test]
+    fn the_unverified_password_question_answers_its_connection_and_escape_refuses() {
+        let login = |tab| {
+            let (tx, rx) = oneshot::channel();
+            let ask = LoginAsk {
+                tab: TabId::test(tab),
+                generation: 1,
+                login: UnverifiedLogin {
+                    host: "kvm.lan".into(),
+                    port: 5900,
+                    security_type: 30,
+                },
+                reply: Reply::new(tx),
+            };
+            (ask, rx)
+        };
+        let mut queue = PromptQueue::default();
+        let (ask, mut rx) = login(4);
+        queue.ask_login(ask);
+        assert_eq!(queue.front_owner(), Some(DialogOwner::Tab(TabId::test(4))));
+        assert!(queue.view().is_some());
+        queue.update(Message::Submit);
+        assert!(rx.try_recv().is_err(), "there is no Enter default");
+        queue.update(Message::Login(LoginConsent::ForTab));
+        assert_eq!(rx.try_recv(), Ok(LoginConsent::ForTab));
+        assert!(queue.is_empty());
+
+        let (ask, mut rx) = login(4);
+        queue.ask_login(ask);
+        queue.update(Message::Cancel);
+        assert_eq!(rx.try_recv(), Ok(LoginConsent::Refuse));
+
+        // A connection that stopped waiting withdraws its question.
+        let (ask, rx) = login(5);
+        queue.ask_login(ask);
+        drop(rx);
+        assert_eq!(queue.tabs_waiting().count(), 0);
     }
 
     #[test]

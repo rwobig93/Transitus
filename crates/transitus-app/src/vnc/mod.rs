@@ -73,7 +73,9 @@ use tokio::sync::mpsc;
 use transitus_core::model::{ProfileProtocol, Session, SessionId};
 use transitus_core::settings::ProxyMode;
 use transitus_display::{ClipboardError, Monitor};
-use transitus_rfb::security::{Fingerprint, PinStore, PresentedIdentity, TrustDecision};
+use transitus_rfb::security::{
+    Fingerprint, PinStore, PresentedIdentity, TrustDecision, UnverifiedLogin,
+};
 use transitus_rfb::session::{LinkState, ReconnectPolicy, SessionEvent};
 use transitus_ssh::jump::ChainConnector;
 use transitus_vault::Vault;
@@ -81,7 +83,7 @@ use transitus_vault::Vault;
 use self::connect::{Follow, Recipe, Stored, VncTarget};
 use self::multimonitor::{Request, Resync, SplitPlan, SplitSource, VncSplits, fit_to_monitors};
 use self::pins::FilePinStore;
-use self::prompt::{IdentityAsk, Outcome, PromptQueue};
+use self::prompt::{IdentityAsk, LoginAsk, LoginConsent, Outcome, PromptQueue};
 use self::tab::{TabState, VncTab};
 use crate::credential_origin::InheritedUse;
 use crate::dialogs::{self, home::DialogOwner};
@@ -200,6 +202,14 @@ pub enum Message {
         identity: Box<PresentedIdentity>,
         previous: Option<Fingerprint>,
         reply: Reply<TrustDecision>,
+    },
+    /// The connection is about to send the password over a security type that does not check
+    /// the server's identity; a dialog asks the user first.
+    UnverifiedLogin {
+        tab: TabId,
+        generation: u64,
+        login: Box<UnverifiedLogin>,
+        reply: Reply<LoginConsent>,
     },
     /// The server's clipboard text arrived (or its transfer failed or timed out).
     ClipboardReceived {
@@ -1030,6 +1040,29 @@ impl VncSessions {
         focus_prompt()
     }
 
+    /// Queues the question whether `tab`'s connection number `generation` may send the password
+    /// to a server that does not prove its identity; one of an older connection is dropped,
+    /// which refuses.
+    fn ask_login(
+        &mut self,
+        tab: TabId,
+        generation: u64,
+        login: UnverifiedLogin,
+        reply: Reply<LoginConsent>,
+        windows: &mut WindowModes,
+    ) -> Task<Message> {
+        if Self::vnc_tab(windows, tab).is_none_or(|vnc| !vnc.is_current(generation)) {
+            return Task::none();
+        }
+        self.prompts.ask_login(LoginAsk {
+            tab,
+            generation,
+            login,
+            reply,
+        });
+        focus_prompt()
+    }
+
     /// Queues the password question of `tab` when its connection number `generation` ended
     /// needing a password nobody stored.
     fn ask_password(
@@ -1086,6 +1119,12 @@ impl VncSessions {
                 previous,
                 reply,
             } => return self.ask_identity(tab, generation, *identity, previous, reply, windows),
+            Message::UnverifiedLogin {
+                tab,
+                generation,
+                login,
+                reply,
+            } => return self.ask_login(tab, generation, *login, reply, windows),
             Message::Monitors { tab, request } => {
                 return self.monitors_request(tab, request, windows);
             }
@@ -1184,6 +1223,7 @@ impl VncSessions {
             }
             Message::Prompt(_)
             | Message::Identity { .. }
+            | Message::UnverifiedLogin { .. }
             | Message::Monitors { .. }
             | Message::Reconnect { .. }
             | Message::StartDue { .. } => Task::none(),

@@ -475,6 +475,15 @@ async fn a_tight_server_asks_for_the_password_and_the_typed_one_connects_with_th
     assert!(!display.has_keyboard(), "nothing connected to type into");
 
     answer_password(&mut vnc, &mut windows, tab, VNC_PASSWORD);
+    // Auto security: Tight's VNC auth does not prove the server's identity, so it asks first.
+    answer_login(
+        &mut vnc,
+        &mut hub,
+        &mut windows,
+        tab,
+        prompt::LoginConsent::Once,
+    )
+    .await;
     pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
         state(windows, tab) == TabState::Connected
     })
@@ -498,6 +507,26 @@ fn answer_password(vnc: &mut VncSessions, windows: &mut WindowModes, tab: TabId,
     ] {
         let _ = vnc.update(Message::Prompt(message), windows);
     }
+}
+
+/// Delivers hub messages until `tab`'s connection asks before its password goes to a server
+/// that does not prove its identity, and answers with `consent`.
+async fn answer_login(
+    vnc: &mut VncSessions,
+    hub: &mut mpsc::UnboundedReceiver<Message>,
+    windows: &mut WindowModes,
+    tab: TabId,
+    consent: prompt::LoginConsent,
+) {
+    bounded(async {
+        while vnc.prompts.login_on_screen() != Some(tab) {
+            let message = hub.recv().await.expect("the hub is open");
+            let _ = vnc.update(message, windows);
+        }
+    })
+    .await;
+    assert_eq!(vnc.dialog_owner(), Some(DialogOwner::Tab(tab)));
+    let _ = vnc.update(Message::Prompt(prompt::Message::Login(consent)), windows);
 }
 
 /// A quick VNC tab connecting to a port nobody listens on; it stays connecting while the hub
@@ -2555,8 +2584,17 @@ async fn a_typed_password_follows_a_security_edit_but_an_edited_server_stops_the
         config.display.security = Some(VncSecurityPreference::Auto);
     }
     data.save(&saved);
-    let settled = cut_and_settle(&first, tab, &mut vnc, &mut hub, &mut windows).await;
-    assert_eq!(settled, TabState::Connected);
+    // Auto asks before the typed password goes over VNC auth, which does not prove the server.
+    first.cut();
+    answer_login(
+        &mut vnc,
+        &mut hub,
+        &mut windows,
+        tab,
+        prompt::LoginConsent::Once,
+    )
+    .await;
+    until_connected(tab, &mut vnc, &mut hub, &mut windows).await;
     assert_eq!(first.accepted(), 3);
 
     saved.protocol = vnc_session("desktop", second.port(), None).protocol;
@@ -2594,7 +2632,22 @@ async fn a_quick_tab_reconnects_by_itself_to_its_own_target() {
         .connect_quick(&request, &env, &mut windows)
         .expect("VNC");
     let tab = only_tab(&windows);
-    type_and_reconnect(tab, &mut vnc, &mut hub, &mut windows).await;
+    pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
+        matches!(state(windows, tab), TabState::Closed { .. })
+    })
+    .await;
+    answer_password(&mut vnc, &mut windows, tab, VNC_PASSWORD);
+    // A quick connect is Auto: it asks before the password goes over VNC auth, and "Send for
+    // this tab" covers the reconnect.
+    answer_login(
+        &mut vnc,
+        &mut hub,
+        &mut windows,
+        tab,
+        prompt::LoginConsent::ForTab,
+    )
+    .await;
+    until_connected(tab, &mut vnc, &mut hub, &mut windows).await;
 
     let settled = cut_and_settle(&server, tab, &mut vnc, &mut hub, &mut windows).await;
     assert_eq!(settled, TabState::Connected);

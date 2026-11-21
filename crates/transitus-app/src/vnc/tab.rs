@@ -11,12 +11,14 @@
 //! tab id).
 //! Closing the tab drops the tab and with it this chrome, which aborts its connection task.
 //!
-//! The questions of a connection (server identity, password) are dialogs of `super::prompt`,
-//! owned by `VncSessions`; the tab is told whether one waits on it ([`VncTab::set_asking`]),
-//! which pauses its connect clock and marks the tab.
+//! The questions of a connection (server identity, a password for a server that does not prove
+//! its identity, password) are dialogs of `super::prompt`, owned by `VncSessions`; the tab is
+//! told whether one waits on it ([`VncTab::set_asking`]), which pauses its connect clock and
+//! marks the tab.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use iced::widget::{column, container, row, text};
@@ -33,6 +35,7 @@ use transitus_rfb::multimonitor::{
 use transitus_rfb::pseudo::ServerFeatures;
 use transitus_rfb::security::{
     BoxFuture, Fingerprint, IdentityKind, IdentityPrompter, PresentedIdentity, TrustDecision,
+    UnverifiedLogin,
 };
 use transitus_rfb::session::{ConnectionTask, LinkState, SessionEvent, SessionHandle, SessionInfo};
 use transitus_rfb::{FailureKind, RfbFailure};
@@ -43,7 +46,7 @@ use zeroize::Zeroizing;
 use super::connect::{Follow, Password, Recipe, Stored, StoredRead, failure_report};
 use super::input::{KeyStrokes, MAX_EVENTS, Outbound, Refusal, VncInput};
 use super::multimonitor::{MonitorSplit, MonitorTarget, Request, SplitSource};
-use super::prompt::Asked;
+use super::prompt::{Asked, LoginConsent};
 use super::retry::Retargets;
 use super::{Hub, Message, Reply, VncKey};
 use crate::remote_attempts::FirstConnect;
@@ -172,6 +175,9 @@ pub struct VncTab {
     layout_note: Option<String>,
     /// What forgetting the saved server identity did, until the next connect.
     identity_note: Option<String>,
+    /// The servers the user let the password go to without proof of identity while the tab
+    /// is open.
+    unverified_logins: UnverifiedLogins,
     /// The last pointer shape the server sent, for monitor windows opened later.
     last_cursor: Option<CursorImage>,
     bar: TabBar,
@@ -231,6 +237,7 @@ impl VncTab {
             split_shown: None,
             layout_note: None,
             identity_note: None,
+            unverified_logins: UnverifiedLogins::default(),
             last_cursor: None,
             bar: TabBar::collapsed(&KeyCombo::ALL),
         };
@@ -498,6 +505,7 @@ impl VncTab {
             hub: self.hub.clone(),
             tab,
             generation,
+            unverified_logins: self.unverified_logins.clone(),
         });
         let hub = self.hub.clone();
         let deliver = move |event| {
@@ -607,7 +615,7 @@ impl VncTab {
     pub fn still_asks(&self, generation: u64, asked: Asked) -> bool {
         self.is_current(generation)
             && match asked {
-                Asked::Identity => self.live.is_some(),
+                Asked::Identity | Asked::Login => self.live.is_some(),
                 Asked::Password => self.can_reconnect(),
             }
     }
@@ -1385,6 +1393,27 @@ struct TabPrompter {
     hub: Hub,
     tab: TabId,
     generation: u64,
+    unverified_logins: UnverifiedLogins,
+}
+
+/// The endpoints a tab's connections may send the password to without proof of the server's
+/// identity, because the user answered "Send for this tab". Shared by every connection of the
+/// tab and dropped with it.
+#[derive(Clone, Default)]
+struct UnverifiedLogins(Arc<Mutex<HashSet<(String, u16)>>>);
+
+impl UnverifiedLogins {
+    fn allows(&self, login: &UnverifiedLogin) -> bool {
+        self.lock().contains(&(login.host.clone(), login.port))
+    }
+
+    fn allow(&self, login: &UnverifiedLogin) {
+        self.lock().insert((login.host.clone(), login.port));
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashSet<(String, u16)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl IdentityPrompter for TabPrompter {
@@ -1406,6 +1435,32 @@ impl IdentityPrompter for TabPrompter {
                 return TrustDecision::Unavailable;
             }
             rx.await.unwrap_or(TrustDecision::Unavailable)
+        })
+    }
+
+    fn confirm_unverified_login<'a>(&'a self, login: &'a UnverifiedLogin) -> BoxFuture<'a, bool> {
+        if self.unverified_logins.allows(login) {
+            return Box::pin(async { true });
+        }
+        let (tx, rx) = oneshot::channel();
+        let asked = self.hub.send(Message::UnverifiedLogin {
+            tab: self.tab,
+            generation: self.generation,
+            login: Box::new(login.clone()),
+            reply: Reply::new(tx),
+        });
+        Box::pin(async move {
+            if !asked {
+                return false;
+            }
+            match rx.await {
+                Ok(LoginConsent::ForTab) => {
+                    self.unverified_logins.allow(login);
+                    true
+                }
+                Ok(LoginConsent::Once) => true,
+                Ok(LoginConsent::Refuse) | Err(_) => false,
+            }
         })
     }
 }
@@ -2077,6 +2132,7 @@ mod tests {
             hub: tab.hub.clone(),
             tab: TabId::test(1),
             generation: 3,
+            unverified_logins: UnverifiedLogins::default(),
         };
         let identity = presented(b"cert");
         let previous = Some(Fingerprint::of(b"old"));
@@ -2103,10 +2159,64 @@ mod tests {
             hub: tab.hub.clone(),
             tab: TabId::test(1),
             generation: 3,
+            unverified_logins: UnverifiedLogins::default(),
         };
         let answer = tokio::spawn(async move { prompter.confirm_identity(&identity, None).await });
         drop(hub.recv().await);
         assert_eq!(answer.await.unwrap(), TrustDecision::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn send_for_this_tab_stops_the_unverified_password_question_for_that_server_only() {
+        let (tab, mut hub) = tab();
+        let prompter = Arc::new(TabPrompter {
+            hub: tab.hub.clone(),
+            tab: TabId::test(1),
+            generation: 3,
+            unverified_logins: tab.unverified_logins.clone(),
+        });
+        let login = |host: &str| UnverifiedLogin {
+            host: host.into(),
+            port: 5900,
+            security_type: 2,
+        };
+        let ask = |login: UnverifiedLogin| {
+            let prompter = prompter.clone();
+            tokio::spawn(async move { prompter.confirm_unverified_login(&login).await })
+        };
+        let answer = |message: Option<Message>, consent: LoginConsent| {
+            let Some(Message::UnverifiedLogin {
+                tab,
+                generation,
+                reply,
+                ..
+            }) = message
+            else {
+                panic!("an unverified password question");
+            };
+            assert_eq!((tab, generation), (TabId::test(1), 3));
+            assert!(reply.send(consent));
+        };
+
+        let once = ask(login("kvm.lan"));
+        answer(hub.recv().await, LoginConsent::Once);
+        assert!(once.await.unwrap());
+        let refused = ask(login("kvm.lan"));
+        answer(hub.recv().await, LoginConsent::Refuse);
+        assert!(!refused.await.unwrap(), "Send this time is not remembered");
+
+        let remembered = ask(login("kvm.lan"));
+        answer(hub.recv().await, LoginConsent::ForTab);
+        assert!(remembered.await.unwrap());
+        assert!(ask(login("kvm.lan")).await.unwrap(), "not asked again");
+        assert!(hub.try_recv().is_err());
+
+        // Another server of the same tab, and a new tab, are asked again.
+        let other = ask(login("other.lan"));
+        answer(hub.recv().await, LoginConsent::Refuse);
+        assert!(!other.await.unwrap());
+        let (fresh, _hub) = tab_with_policy(false);
+        assert!(!fresh.unverified_logins.allows(&login("kvm.lan")));
     }
 
     #[test]

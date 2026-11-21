@@ -5207,6 +5207,25 @@ pub fn vnc_identity_forget_failed(endpoint: &str, error: &str) -> String {
     format!("Could not forget the saved identity for {endpoint}: {error}")
 }
 
+/// Title of the question before a VNC password goes to `endpoint`, which does not prove its
+/// identity.
+pub fn vnc_unverified_login_title(endpoint: &str) -> String {
+    format!("Send the password to {endpoint}?")
+}
+
+/// Why the question asks: `security` (the negotiated security type) does not check the server.
+pub fn vnc_unverified_login_warning(security: &str) -> String {
+    format!(
+        "The server signs in with {security}, which does not prove its identity: anyone on \
+         the network path could pose as this server and capture the password."
+    )
+}
+pub const VNC_UNVERIFIED_LOGIN_HINT: &str =
+    "Choosing a security type in the session's settings stops this question.";
+pub const VNC_LOGIN_REFUSE: &str = "Do not send";
+pub const VNC_LOGIN_ONCE: &str = "Send this time";
+pub const VNC_LOGIN_FOR_TAB: &str = "Send for this tab";
+
 pub const VNC_NEEDS_PASSWORD: &str = "This server needs a password";
 
 /// Title of the password dialog of a VNC tab connecting to `endpoint`.

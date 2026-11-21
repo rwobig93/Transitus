@@ -147,6 +147,31 @@ pub trait IdentityPrompter: Send + Sync {
         identity: &'a PresentedIdentity,
         previous: Option<Fingerprint>,
     ) -> BoxFuture<'a, TrustDecision>;
+
+    /// Whether the password may go to a server over a security type that does not check the
+    /// server's identity (asked only by a negotiation that guards against downgrades, see
+    /// [`crate::security::SecurityNegotiator::guard_unverified_servers`]). Without a user nobody
+    /// agrees, so the default refuses.
+    fn confirm_unverified_login<'a>(&'a self, _login: &'a UnverifiedLogin) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
+}
+
+/// A password about to go to a server that has not proven its identity: the endpoint and the
+/// negotiated security type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnverifiedLogin {
+    pub host: String,
+    pub port: u16,
+    pub security_type: u8,
+}
+
+impl UnverifiedLogin {
+    /// The security type's display name, or its number when this crate does not name it.
+    pub fn security_name(&self) -> String {
+        super::security_type_name(self.security_type)
+            .map_or_else(|| format!("type {}", self.security_type), str::to_owned)
+    }
 }
 
 /// Prompter for headless use: unknown and changed identities are refused.
@@ -365,6 +390,31 @@ impl ServerTrust {
 
     pub fn store(&self) -> &Arc<dyn PinStore> {
         &self.store
+    }
+
+    /// Whether a TLS certificate or an RA2 key is pinned for `host:port`: the server proved
+    /// its identity to this client before.
+    pub fn pins_identity(&self, host: &str, port: u16) -> bool {
+        [IdentityKind::TlsCertificate, IdentityKind::Ra2PublicKey]
+            .into_iter()
+            .any(|kind| self.store.pinned(host, port, kind).is_some())
+    }
+
+    /// Asks the prompter whether the password may go out over `login`'s security type, within
+    /// the prompt timeout; a refusal or a timeout is [`RfbError::PasswordWithheld`].
+    pub(crate) async fn consent(&self, login: UnverifiedLogin) -> Result<(), RfbError> {
+        let agreed = {
+            let _prompting = Prompting::start(&self.prompting);
+            tokio::time::timeout(
+                self.prompt_timeout,
+                self.prompter.confirm_unverified_login(&login),
+            )
+            .await
+        };
+        match agreed {
+            Ok(true) => Ok(()),
+            Ok(false) | Err(_) => Err(RfbError::PasswordWithheld),
+        }
     }
 
     /// Stores the pin on the blocking pool: a file store waits for a lock another process may

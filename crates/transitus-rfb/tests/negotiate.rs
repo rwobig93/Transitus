@@ -19,7 +19,7 @@ use transitus_rfb::security::{
     BoxFuture, Capability, Confidentiality, Credentials, Fingerprint, IdentityKind,
     IdentityPrompter, MemoryPinStore, NegotiatedSecurity, PinStore, PresentedIdentity, Ra2Stream,
     Ra2Variant, SecureStream, SecurityNegotiator, SecurityRegistry, ServerTrust, TightAuth,
-    TrustDecision, UntrustedReason, WireKey, vnc_auth_response,
+    TrustDecision, UntrustedReason, UnverifiedLogin, WireKey, vnc_auth_response,
 };
 use transitus_rfb::{RfbClient, RfbError};
 
@@ -570,4 +570,221 @@ mod ms_logon_ii {
             assert_eq!(server.await.unwrap(), 1);
         }
     }
+}
+
+/// Answers the question about sending the password to an unverified server with `agree` and
+/// records what it was asked; refuses every identity.
+struct Consent {
+    agree: bool,
+    asked: Mutex<Vec<UnverifiedLogin>>,
+}
+
+impl Consent {
+    fn new(agree: bool) -> Arc<Self> {
+        Arc::new(Self {
+            agree,
+            asked: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn asked(&self) -> Vec<UnverifiedLogin> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl IdentityPrompter for Consent {
+    fn confirm_identity<'a>(
+        &'a self,
+        _identity: &'a PresentedIdentity,
+        _previous: Option<Fingerprint>,
+    ) -> BoxFuture<'a, TrustDecision> {
+        Box::pin(async { TrustDecision::Reject })
+    }
+
+    fn confirm_unverified_login<'a>(&'a self, login: &'a UnverifiedLogin) -> BoxFuture<'a, bool> {
+        self.asked.lock().unwrap().push(login.clone());
+        let agree = self.agree;
+        Box::pin(async move { agree })
+    }
+}
+
+/// A server that greets with `version`, sends `types` as its security offer and returns
+/// everything the client writes after its version line.
+async fn offer_and_listen(mut io: DuplexStream, version: &[u8; 12], types: &[u8]) -> Vec<u8> {
+    io.write_all(version).await.unwrap();
+    let mut greeting = [0u8; 12];
+    io.read_exact(&mut greeting).await.unwrap();
+    io.write_all(types).await.unwrap();
+    let mut rest = Vec::new();
+    let _ = io.read_to_end(&mut rest).await;
+    rest
+}
+
+fn guarded(trust: ServerTrust) -> SecurityNegotiator {
+    SecurityNegotiator::new(HOST, PORT)
+        .with_credentials(
+            Credentials::new()
+                .with_username("alice")
+                .with_password("secret42"),
+        )
+        .with_trust(trust)
+        .guard_unverified_servers(true)
+}
+
+#[tokio::test]
+async fn a_pinned_server_offering_only_unverified_types_fails_closed_before_any_choice() {
+    let cases: [(&'static [u8; 12], &'static [u8]); 3] = [
+        // RFB 3.8: ARD, VNC auth and None offered.
+        (b"RFB 003.008\n", &[3, 30, 2, 1]),
+        // RFB 3.8: MS-Logon II and Tight.
+        (b"RFB 003.008\n", &[2, 113, 16]),
+        // RFB 3.3: the server dictates VNC auth.
+        (b"RFB 003.003\n", &[0, 0, 0, 2]),
+    ];
+    for (version, types) in cases {
+        let consent = Consent::new(true);
+        let trust = ServerTrust::new(store_with_old_key(), consent.clone());
+        let (client, server) = tokio::io::duplex(1024);
+        let server = tokio::spawn(offer_and_listen(server, version, types));
+        let err = guarded(trust).negotiate(client).await.unwrap_err();
+        assert!(matches!(err, RfbError::DowngradeRefused), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            "the server no longer offers secure authentication"
+        );
+        assert!(
+            server.await.unwrap().is_empty(),
+            "nothing is sent after the version"
+        );
+        assert!(
+            consent.asked().is_empty(),
+            "a pinned server is never asked about"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unguarded_negotiation_still_takes_vnc_auth_from_a_pinned_server() {
+    // The guard is what refuses the downgrade: an explicit choice of types stays as it was.
+    let (client, mut server) = tokio::io::duplex(1024);
+    tokio::spawn(async move {
+        assert_eq!(serve_version_and_types(&mut server, &[2]).await, 2);
+        server.write_all(&[0x11; 16]).await.unwrap();
+        let mut response = [0u8; 16];
+        server.read_exact(&mut response).await.unwrap();
+        server.write_u32(0).await.unwrap();
+    });
+    let trust = ServerTrust::new(store_with_old_key(), Consent::new(false));
+    let negotiated = guarded(trust)
+        .guard_unverified_servers(false)
+        .negotiate(client)
+        .await
+        .unwrap();
+    assert_eq!(negotiated.security(), NegotiatedSecurity::VncAuth);
+}
+
+#[tokio::test]
+async fn a_pinned_server_offering_ra2_still_connects_under_the_guard() {
+    let store = Arc::new(MemoryPinStore::new());
+    let wire_key = WireKey::from_public_key(&server_key().to_public_key());
+    store
+        .pin(
+            HOST,
+            PORT,
+            IdentityKind::Ra2PublicKey,
+            Fingerprint::of(&wire_key.to_bytes()),
+            None,
+        )
+        .unwrap();
+    let consent = Consent::new(false);
+    let trust = ServerTrust::new(store, consent.clone());
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let server = tokio::spawn(ra2_server(server));
+    let negotiated = ra2_negotiator(trust)
+        .guard_unverified_servers(true)
+        .negotiate(client)
+        .await
+        .unwrap();
+    assert_eq!(
+        negotiated.security(),
+        NegotiatedSecurity::Ra2(Ra2Variant::Ra2)
+    );
+    negotiated.into_client().init(true).await.unwrap();
+    assert_eq!(server.await.unwrap().unwrap(), b"alice:s3cret");
+    assert!(consent.asked().is_empty());
+}
+
+#[tokio::test]
+async fn an_unpinned_server_gets_the_password_over_vnc_auth_only_with_consent() {
+    // Refused: the client neither chooses the type nor answers a challenge.
+    let consent = Consent::new(false);
+    let trust = ServerTrust::new(Arc::new(MemoryPinStore::new()), consent.clone());
+    let (client, server) = tokio::io::duplex(1024);
+    let server = tokio::spawn(offer_and_listen(server, b"RFB 003.008\n", &[2, 2, 1]));
+    let err = guarded(trust).negotiate(client).await.unwrap_err();
+    assert!(matches!(err, RfbError::PasswordWithheld), "{err:?}");
+    assert!(server.await.unwrap().is_empty(), "nothing is sent");
+    assert_eq!(
+        consent.asked(),
+        [UnverifiedLogin {
+            host: HOST.into(),
+            port: PORT,
+            security_type: 2,
+        }]
+    );
+    assert_eq!(consent.asked()[0].security_name(), "VNC Authentication");
+
+    // Agreed: VNC auth runs as before.
+    let consent = Consent::new(true);
+    let trust = ServerTrust::new(Arc::new(MemoryPinStore::new()), consent.clone());
+    let challenge = [0x33u8; 16];
+    let (client, mut server) = tokio::io::duplex(1024);
+    let server = tokio::spawn(async move {
+        assert_eq!(serve_version_and_types(&mut server, &[2, 1]).await, 2);
+        server.write_all(&challenge).await.unwrap();
+        let mut response = [0u8; 16];
+        server.read_exact(&mut response).await.unwrap();
+        server.write_u32(0).await.unwrap();
+        response
+    });
+    let negotiated = guarded(trust).negotiate(client).await.unwrap();
+    assert_eq!(negotiated.security(), NegotiatedSecurity::VncAuth);
+    assert_eq!(
+        server.await.unwrap(),
+        vnc_auth_response(b"secret42", &challenge)
+    );
+    assert_eq!(consent.asked().len(), 1);
+}
+
+#[tokio::test]
+async fn an_unpinned_tight_server_asks_only_when_its_inner_auth_takes_the_password() {
+    // Tight with VNC auth inside: asked, and refused before the auth choice is sent.
+    let consent = Consent::new(false);
+    let trust = ServerTrust::new(Arc::new(MemoryPinStore::new()), consent.clone());
+    let (client, mut server) = tokio::io::duplex(1024);
+    let served = tokio::spawn(async move {
+        assert_eq!(serve_version_and_types(&mut server, &[16]).await, 16);
+        server.write_u32(0).await.unwrap();
+        server.write_u32(1).await.unwrap();
+        server.write_all(&cap(Capability::VNC_AUTH)).await.unwrap();
+        let mut sent = Vec::new();
+        server.read_to_end(&mut sent).await.unwrap();
+        sent
+    });
+    let err = guarded(trust).negotiate(client).await.unwrap_err();
+    assert!(matches!(err, RfbError::PasswordWithheld), "{err:?}");
+    assert!(served.await.unwrap().is_empty(), "no auth type was chosen");
+    assert_eq!(consent.asked()[0].security_type, 16);
+
+    // None offered: nothing to ask about.
+    let consent = Consent::new(false);
+    let trust = ServerTrust::new(Arc::new(MemoryPinStore::new()), consent.clone());
+    let (client, mut server) = tokio::io::duplex(1024);
+    tokio::spawn(async move {
+        assert_eq!(serve_version_and_types(&mut server, &[1]).await, 1);
+        server.write_u32(0).await.unwrap();
+    });
+    let negotiated = guarded(trust).negotiate(client).await.unwrap();
+    assert_eq!(negotiated.security(), NegotiatedSecurity::None);
+    assert!(consent.asked().is_empty());
 }

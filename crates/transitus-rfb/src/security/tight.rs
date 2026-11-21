@@ -11,6 +11,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::SecurityType;
 use super::credentials::Credentials;
+use super::negotiate::PasswordGate;
 use super::vnc_auth::perform_vnc_auth;
 use crate::error::RfbError;
 
@@ -108,6 +109,7 @@ async fn read_capabilities<S: AsyncRead + Unpin>(
 pub(crate) async fn negotiate<S>(
     stream: &mut S,
     credentials: &Credentials,
+    gate: &PasswordGate<'_>,
 ) -> Result<TightAuth, RfbError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -145,6 +147,9 @@ where
                 failed(format!("no usable auth type in {auths:?}"))
             }
         })?;
+    if chosen == TightAuth::VncAuth {
+        gate.pass(TIGHT_ID).await?;
+    }
     let code = match chosen {
         TightAuth::None => Capability::NO_AUTH.code,
         TightAuth::VncAuth => Capability::VNC_AUTH.code,
@@ -217,7 +222,9 @@ mod tests {
                 crate::security::vnc_auth_response(b"secret42", &challenge)
             );
         });
-        let auth = negotiate(&mut client, &credentials).await.unwrap();
+        let auth = negotiate(&mut client, &credentials, &PasswordGate::OPEN)
+            .await
+            .unwrap();
         server_task.await.unwrap();
         assert_eq!(auth, TightAuth::VncAuth);
     }
@@ -227,7 +234,9 @@ mod tests {
         let (mut server, mut client) = tokio::io::duplex(64);
         server.write_u32(0).await.unwrap();
         server.write_u32(0).await.unwrap();
-        let auth = negotiate(&mut client, &Credentials::new()).await.unwrap();
+        let auth = negotiate(&mut client, &Credentials::new(), &PasswordGate::OPEN)
+            .await
+            .unwrap();
         assert_eq!(auth, TightAuth::None);
         drop(client);
         let mut rest = Vec::new();
@@ -246,7 +255,7 @@ mod tests {
             .write_all(&cap_bytes(Capability::new(1, b"SICR", b"SCHANNEL")))
             .await
             .unwrap();
-        let err = negotiate(&mut client, &Credentials::new())
+        let err = negotiate(&mut client, &Credentials::new(), &PasswordGate::OPEN)
             .await
             .unwrap_err();
         assert!(matches!(err, RfbError::SecurityHandshakeFailed(_)));
@@ -265,7 +274,7 @@ mod tests {
             .write_all(&cap_bytes(Capability::VNC_AUTH))
             .await
             .unwrap();
-        let err = negotiate(&mut client, &Credentials::new())
+        let err = negotiate(&mut client, &Credentials::new(), &PasswordGate::OPEN)
             .await
             .unwrap_err();
         assert!(matches!(err, RfbError::CredentialsRequired), "{err:?}");
@@ -283,7 +292,9 @@ mod tests {
         for capability in [Capability::VNC_AUTH, Capability::NO_AUTH] {
             server.write_all(&cap_bytes(capability)).await.unwrap();
         }
-        let auth = negotiate(&mut client, &Credentials::new()).await.unwrap();
+        let auth = negotiate(&mut client, &Credentials::new(), &PasswordGate::OPEN)
+            .await
+            .unwrap();
         assert_eq!(auth, TightAuth::None);
         assert_eq!(server.read_i32().await.unwrap(), 1);
     }
@@ -297,7 +308,7 @@ mod tests {
             .write_all(&cap_bytes(Capability::new(2, b"XXXX", b"VNCAUTH_")))
             .await
             .unwrap();
-        let err = negotiate(&mut client, &Credentials::new())
+        let err = negotiate(&mut client, &Credentials::new(), &PasswordGate::OPEN)
             .await
             .unwrap_err();
         assert!(

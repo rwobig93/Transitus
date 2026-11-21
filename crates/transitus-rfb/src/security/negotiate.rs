@@ -7,7 +7,7 @@ use super::classification::{Classification, NegotiatedSecurity};
 use super::credentials::Credentials;
 use super::ra2::{self, Ra2Variant};
 use super::stream::SecureStream;
-use super::trust::ServerTrust;
+use super::trust::{ServerTrust, UnverifiedLogin};
 use super::{
     ARD_ID, MS_LOGON_II_ID, NONE_ID, SecurityRegistry, TIGHT_ID, VENCRYPT_ID, VNC_AUTH_ID, ard,
     ms_logon_ii, security_type_name, tight, vencrypt,
@@ -38,6 +38,7 @@ pub struct SecurityNegotiator {
     trust: ServerTrust,
     registry: SecurityRegistry,
     allow_plaintext_credentials: bool,
+    guard_unverified: bool,
     ra2_client_key: Option<Arc<RsaPrivateKey>>,
 }
 
@@ -53,6 +54,7 @@ impl SecurityNegotiator {
             trust: ServerTrust::default(),
             registry: SecurityRegistry::with_extended(),
             allow_plaintext_credentials: false,
+            guard_unverified: false,
             ra2_client_key: None,
         }
     }
@@ -84,6 +86,17 @@ impl SecurityNegotiator {
         self
     }
 
+    /// Guards an automatic choice of security type against downgrades. Once the trust store
+    /// pins a TLS certificate or RA2 key for this host and port, only types that check that
+    /// identity are negotiated (VeNCrypt without Plain, RA2), and a server offering none of
+    /// them fails with [`RfbError::DowngradeRefused`]. Without a pin, the password goes over a
+    /// type that does not check the server only after
+    /// [`super::IdentityPrompter::confirm_unverified_login`] agrees. Off by default.
+    pub fn guard_unverified_servers(mut self, guard: bool) -> Self {
+        self.guard_unverified = guard;
+        self
+    }
+
     /// Reuses a client RSA key for RA2 instead of generating a 2048-bit key per connection
     /// (tests; or callers that amortise key generation at the cost of forward secrecy).
     pub fn with_ra2_client_key(mut self, key: Arc<RsaPrivateKey>) -> Self {
@@ -91,10 +104,22 @@ impl SecurityNegotiator {
         self
     }
 
-    /// The registry minus types whose credentials are missing, so the negotiation does not
-    /// pick a type it cannot complete.
-    fn usable_registry(&self) -> SecurityRegistry {
-        let mut registry = self.registry.clone();
+    /// The types this negotiation may choose from: all registered ones, or only those that
+    /// check the server's identity when the guard is on and that identity is pinned.
+    fn allowed(&self) -> Allowed {
+        let pinned = self.guard_unverified && self.trust.pins_identity(&self.host, self.port);
+        let registry = if pinned {
+            self.registry.authenticating()
+        } else {
+            self.registry.clone()
+        };
+        Allowed { registry, pinned }
+    }
+
+    /// `allowed` minus types whose credentials are missing, so the negotiation does not pick a
+    /// type it cannot complete.
+    fn usable_registry(&self, allowed: &SecurityRegistry) -> SecurityRegistry {
+        let mut registry = allowed.clone();
         let password = self.credentials.has_password();
         if !password {
             registry.remove(VNC_AUTH_ID);
@@ -109,12 +134,19 @@ impl SecurityNegotiator {
         registry
     }
 
-    /// `error` as the password question when the offer holds a type that only the missing
+    /// `error` as the downgrade it is when a pinned server offers no type that checks its
+    /// identity, as the password question when the offer holds a type that only the missing
     /// password kept out of the choice, else with why each offered type was left out.
-    fn missing_password(&self, error: RfbError) -> RfbError {
+    fn explain_no_choice(&self, error: RfbError, allowed: &Allowed) -> RfbError {
         match error {
             RfbError::NoCommonSecurityType { offered, .. }
-                if !self.credentials.has_password() && self.registry.choose(&offered).is_some() =>
+                if allowed.pinned && allowed.registry.choose(&offered).is_none() =>
+            {
+                RfbError::DowngradeRefused
+            }
+            RfbError::NoCommonSecurityType { offered, .. }
+                if !self.credentials.has_password()
+                    && allowed.registry.choose(&offered).is_some() =>
             {
                 RfbError::CredentialsRequired
             }
@@ -123,7 +155,7 @@ impl SecurityNegotiator {
                     .iter()
                     .map(|&id| LeftOut {
                         id,
-                        because: self.left_out_because(id),
+                        because: Self::left_out_because(id, &allowed.registry),
                     })
                     .collect();
                 RfbError::NoCommonSecurityType { offered, left_out }
@@ -132,10 +164,11 @@ impl SecurityNegotiator {
         }
     }
 
-    /// Why the offered type `id` is not one the negotiation could choose: the session's
-    /// security type leaves it out, the session lacks its credentials, or it is unknown.
-    fn left_out_because(&self, id: u8) -> LeftOutBecause {
-        if !self.registry.contains(id) {
+    /// Why the offered type `id` is not one the negotiation could choose from `allowed`: the
+    /// session's security type leaves it out, the session lacks its credentials, or it is
+    /// unknown.
+    fn left_out_because(id: u8, allowed: &SecurityRegistry) -> LeftOutBecause {
+        if !allowed.contains(id) {
             return match security_type_name(id) {
                 Some(_) => LeftOutBecause::NotSelected,
                 None => LeftOutBecause::Unsupported,
@@ -144,6 +177,24 @@ impl SecurityNegotiator {
         match id {
             ARD_ID | MS_LOGON_II_ID => LeftOutBecause::NoLogin,
             _ => LeftOutBecause::NoPassword,
+        }
+    }
+
+    /// Asks before the password goes out over `chosen` when the guard is on and `chosen` does
+    /// not check the server's identity. Types that send no password are not asked about; Tight
+    /// asks once its inner authentication turns out to be VNC authentication.
+    async fn password_gate(&self, chosen: u8) -> Result<(), RfbError> {
+        match chosen {
+            VNC_AUTH_ID | ARD_ID | MS_LOGON_II_ID => self.gate().pass(chosen).await,
+            _ => Ok(()),
+        }
+    }
+
+    fn gate(&self) -> PasswordGate<'_> {
+        PasswordGate {
+            ask: self.guard_unverified.then_some(&self.trust),
+            host: &self.host,
+            port: self.port,
         }
     }
 
@@ -160,9 +211,11 @@ impl SecurityNegotiator {
         stream.flush().await?;
 
         let offer = read_security_offer(&mut stream, version).await?;
+        let allowed = self.allowed();
         let chosen = handshake
-            .choose_security_type(offer, &self.usable_registry())
-            .map_err(|error| self.missing_password(error))?;
+            .choose_security_type(offer, &self.usable_registry(&allowed.registry))
+            .map_err(|error| self.explain_no_choice(error, &allowed))?;
+        self.password_gate(chosen).await?;
         if version.client_chooses_security_type() {
             stream.write_all(&[chosen]).await?;
             stream.flush().await?;
@@ -178,7 +231,7 @@ impl SecurityNegotiator {
                 (SecureStream::Plain(stream), NegotiatedSecurity::VncAuth)
             }
             TIGHT_ID => {
-                let auth = tight::negotiate(&mut stream, credentials).await?;
+                let auth = tight::negotiate(&mut stream, credentials, &self.gate()).await?;
                 (SecureStream::Plain(stream), NegotiatedSecurity::Tight(auth))
             }
             VENCRYPT_ID => {
@@ -188,7 +241,8 @@ impl SecurityNegotiator {
                     &self.trust,
                     &self.host,
                     self.port,
-                    self.allow_plaintext_credentials,
+                    // A pinned server's downgrade to cleartext Plain is refused like any other.
+                    self.allow_plaintext_credentials && !allowed.pinned,
                 )
                 .await?;
                 (secure, NegotiatedSecurity::VeNCrypt(subtype))
@@ -237,6 +291,50 @@ impl SecurityNegotiator {
             session,
             security,
         })
+    }
+}
+
+/// The types one negotiation may choose from.
+struct Allowed {
+    registry: SecurityRegistry,
+    /// The downgrade guard is on and the server's identity is pinned: only types that check
+    /// it are in `registry`.
+    pinned: bool,
+}
+
+/// Holds the password back from a server that has not proven its identity until the user
+/// agrees ([`SecurityNegotiator::guard_unverified_servers`]).
+pub(crate) struct PasswordGate<'a> {
+    /// Who is asked; `None` lets the password through without asking.
+    ask: Option<&'a ServerTrust>,
+    host: &'a str,
+    port: u16,
+}
+
+impl PasswordGate<'static> {
+    /// A gate that never asks.
+    #[cfg(test)]
+    pub(crate) const OPEN: Self = Self {
+        ask: None,
+        host: "",
+        port: 0,
+    };
+}
+
+impl PasswordGate<'_> {
+    /// Lets the password go out over `security_type`: at once without the guard, else once the
+    /// prompter agrees.
+    pub(crate) async fn pass(&self, security_type: u8) -> Result<(), RfbError> {
+        let Some(trust) = self.ask else {
+            return Ok(());
+        };
+        trust
+            .consent(UnverifiedLogin {
+                host: self.host.to_owned(),
+                port: self.port,
+                security_type,
+            })
+            .await
     }
 }
 

@@ -135,6 +135,10 @@ impl SecurityType for VencryptSecurity {
     fn preference(&self) -> u8 {
         100
     }
+
+    fn authenticates_server(&self) -> bool {
+        true
+    }
 }
 
 /// Picks the most preferred offered subtype the credentials can satisfy.

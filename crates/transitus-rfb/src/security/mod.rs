@@ -43,7 +43,7 @@ pub use tight::{Capability, TIGHT_ID, TightAuth, TightSecurity, skip_server_init
 pub use trust::{
     BoxFuture, DEFAULT_PROMPT_TIMEOUT, Fingerprint, IdentityKind, IdentityPrompter, MemoryPinStore,
     NoIdentityPrompter, PinDisplay, PinStore, PresentedIdentity, ServerTrust, TrustDecision,
-    UntrustedReason, UntrustedServer,
+    UntrustedReason, UntrustedServer, UnverifiedLogin,
 };
 pub use vencrypt::{VENCRYPT_ID, VencryptSecurity, VencryptSubtype};
 pub use vnc_auth::{
@@ -83,5 +83,12 @@ pub trait SecurityType: Send + Sync {
     /// Encrypting types rank above credentials-only types, which rank above unencrypted ones.
     fn preference(&self) -> u8 {
         0
+    }
+
+    /// Whether the type checks the server's identity (a TLS certificate or an RA2 key, through
+    /// [`ServerTrust`]) before credentials cross. VeNCrypt counts: its Plain subtype is only
+    /// negotiated with an explicit opt-in.
+    fn authenticates_server(&self) -> bool {
+        false
     }
 }

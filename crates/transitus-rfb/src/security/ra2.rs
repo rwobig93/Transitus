@@ -173,6 +173,10 @@ impl SecurityType for Ra2Security {
             Ra2Variant::Ra2ne => 55,
         }
     }
+
+    fn authenticates_server(&self) -> bool {
+        true
+    }
 }
 
 /// An RSA public key in RA2 wire form: bit length, then modulus and exponent padded to

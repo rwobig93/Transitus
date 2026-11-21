@@ -55,6 +55,17 @@ pub enum RfbError {
     #[error("untrusted server identity: {0}")]
     UntrustedServer(Box<crate::security::UntrustedServer>),
 
+    /// A server whose TLS certificate or RA2 key is pinned offered only security types that do
+    /// not check that identity (a possible downgrade), under a negotiation that guards against
+    /// it.
+    #[error("the server no longer offers secure authentication")]
+    DowngradeRefused,
+
+    /// The user did not agree to send the password over a security type that does not check
+    /// the server's identity.
+    #[error("the password was not sent: the server does not prove its identity")]
+    PasswordWithheld,
+
     /// A `FramebufferUpdate` rectangle used an encoding with no registered
     /// decoder.
     #[error("no decoder registered for encoding {0}")]
@@ -84,6 +95,8 @@ impl RfbError {
             Self::Io(_) => "Connection lost",
             Self::TimedOut(_) => "Connecting timed out",
             Self::UntrustedServer(_) => "Server identity not trusted",
+            Self::DowngradeRefused => "Secure authentication not offered",
+            Self::PasswordWithheld => "Password not sent",
             Self::Authentication(_) | Self::SecurityHandshakeFailed(_) => "Sign-in failed",
             Self::CredentialsRequired => "A password is needed",
             Self::NoCommonSecurityType { .. } => "No supported security type",
@@ -100,7 +113,9 @@ impl RfbError {
         match self {
             Self::Io(_) => FailureKind::Transport,
             Self::TimedOut(_) => FailureKind::TimedOut,
-            Self::UntrustedServer(_) => FailureKind::Untrusted,
+            Self::UntrustedServer(_) | Self::DowngradeRefused | Self::PasswordWithheld => {
+                FailureKind::Untrusted
+            }
             Self::Authentication(_) | Self::SecurityHandshakeFailed(_) => FailureKind::SignIn,
             Self::CredentialsRequired => FailureKind::CredentialsRequired,
             Self::NoCommonSecurityType { .. }
@@ -272,6 +287,8 @@ mod tests {
                 },
                 reason: UntrustedReason::PromptTimedOut,
             })),
+            RfbError::DowngradeRefused,
+            RfbError::PasswordWithheld,
             RfbError::SecurityHandshakeFailed(raw.into()),
             RfbError::CredentialsRequired,
             RfbError::Authentication(raw.into()),
@@ -317,6 +334,8 @@ mod tests {
             [
                 FailureKind::Transport,
                 FailureKind::TimedOut,
+                FailureKind::Untrusted,
+                FailureKind::Untrusted,
                 FailureKind::Untrusted,
                 FailureKind::SignIn,
                 FailureKind::CredentialsRequired,

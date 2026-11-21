@@ -71,6 +71,16 @@ impl SecurityRegistry {
         self.types.contains_key(&id)
     }
 
+    /// The registered types that check the server's identity before credentials cross
+    /// ([`SecurityType::authenticates_server`]).
+    pub fn authenticating(&self) -> Self {
+        let mut registry = self.clone();
+        registry
+            .types
+            .retain(|_, security_type| security_type.authenticates_server());
+        registry
+    }
+
     /// Picks the most preferred security type present in both `offered` and this registry:
     /// highest [`SecurityType::preference`], ties broken by the higher id. Returns `None` when
     /// there is no overlap; the handshake state machine turns that into
@@ -131,5 +141,17 @@ mod tests {
         assert_eq!(registry.choose(&[2, 113]), Some(113));
         assert_eq!(registry.choose(&[30, 113]), Some(30));
         assert_eq!(registry.choose(&[13]), None);
+    }
+
+    #[test]
+    fn only_vencrypt_and_ra2_authenticate_the_server() {
+        let registry = SecurityRegistry::with_extended().authenticating();
+        for id in [19, 5, 6, 129, 130] {
+            assert!(registry.contains(id), "{id}");
+        }
+        for id in [1, 2, 16, 30, 113] {
+            assert!(!registry.contains(id), "{id}");
+        }
+        assert_eq!(registry.choose(&[1, 2, 30, 113]), None);
     }
 }

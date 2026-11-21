@@ -474,6 +474,49 @@ async fn cleartext_plain_is_refused_by_default_and_flagged_when_allowed() {
 }
 
 #[tokio::test]
+async fn a_pinned_server_negotiates_vencrypt_under_the_downgrade_guard_but_never_plain() {
+    // VeNCrypt, VNC auth and None offered: the pinned certificate is used as before.
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let server = tokio::spawn(vencrypt_server(server, vec![261]));
+    let negotiated = SecurityNegotiator::new(HOST, PORT)
+        .with_credentials(Credentials::new().with_password("secret42"))
+        .with_trust(pinned_trust())
+        .guard_unverified_servers(true)
+        .negotiate(client)
+        .await
+        .unwrap();
+    assert_eq!(
+        negotiated.security(),
+        NegotiatedSecurity::VeNCrypt(VencryptSubtype::X509Vnc)
+    );
+    negotiated.into_client().init(true).await.unwrap();
+    server.await.unwrap();
+
+    // Only cleartext Plain left in the VeNCrypt offer: refused even with the opt-in.
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let (client, wire) = Tap::new(client);
+    let server = tokio::spawn(vencrypt_server(server, vec![256]));
+    let err = SecurityNegotiator::new(HOST, PORT)
+        .with_credentials(
+            Credentials::new()
+                .with_username("u")
+                .with_password("pw123456"),
+        )
+        .with_trust(pinned_trust())
+        .allow_plaintext_credentials(true)
+        .guard_unverified_servers(true)
+        .negotiate(client)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, RfbError::SecurityHandshakeFailed(_)),
+        "{err:?}"
+    );
+    assert_eq!(server.await.unwrap().subtype, 0, "no subtype was chosen");
+    assert!(!contains(&wire.lock().unwrap(), b"pw123456"));
+}
+
+#[tokio::test]
 async fn a_server_refusing_version_0_2_or_the_tls_ack_aborts_cleanly() {
     let (client, mut server) = tokio::io::duplex(1024);
     let server = tokio::spawn(async move {

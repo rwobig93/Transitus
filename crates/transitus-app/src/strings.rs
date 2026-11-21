@@ -1340,6 +1340,17 @@ pub fn file_open_failed(name: &str, reason: &str) -> String {
     format!("Cannot open {name}: {reason}")
 }
 
+pub const FILE_OPEN_ASK_TITLE: &str = "Open file from the server?";
+pub const FILE_OPEN_ASK_CONFIRM: &str = "Open";
+pub const FILE_OPEN_ASK_SERVER_FALLBACK: &str = "the server";
+
+pub fn file_open_ask(name: &str, server: &str) -> String {
+    format!(
+        "{name} came from {server} and is not a plain document, image or media file. Opening it \
+         with its default application could run code from the server."
+    )
+}
+
 pub fn file_cache_failed(name: &str, reason: &str) -> String {
     format!("Cannot download {name} to open it: {reason}")
 }

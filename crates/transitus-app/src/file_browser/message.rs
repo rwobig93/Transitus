@@ -74,6 +74,10 @@ pub enum Message {
     File(Side, FileAction),
     /// An open or open with ended.
     Opened(OpenResult),
+    /// The question before opening a server file of an unknown type was answered with Open.
+    OpenConfirm,
+    /// The same question was answered with Cancel (or Escape).
+    OpenCancel,
     /// The program picked for Open with when the desktop has no chooser; `None` when the user
     /// cancelled.
     ProgramPicked {

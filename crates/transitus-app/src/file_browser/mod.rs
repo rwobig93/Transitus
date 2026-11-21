@@ -221,6 +221,8 @@ use crate::strings;
 const DELETE_POPUP: &str = "sftp-delete-question";
 /// The kind of the name-already-exists popup; its Cancel button is focused when it opens.
 const CONFLICT_POPUP: &str = "sftp-conflict";
+/// The kind of the open-a-server-file question popup; its Cancel button is focused when it opens.
+const OPEN_POPUP: &str = "sftp-open-question";
 /// How often the browsers redraw progress while transfers are unfinished.
 const TICK: Duration = Duration::from_millis(200);
 /// How long the files of one drop from the file manager are gathered: the window reports one

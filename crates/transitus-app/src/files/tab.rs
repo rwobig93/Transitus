@@ -326,6 +326,7 @@ impl FilesTab {
                 self.browser = Some(
                     browser
                         .with_cache(&self.cache)
+                        .with_server_name(&self.endpoint)
                         .arranged(Arrangement::Stacked, &self.splits),
                 );
                 load

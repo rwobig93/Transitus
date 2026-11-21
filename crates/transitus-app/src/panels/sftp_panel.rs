@@ -171,7 +171,7 @@ impl SftpPanel {
             local_start,
         });
         let title = strings::sftp_title(&display_safe(session_name));
-        let browser = browser.with_cache(cache);
+        let browser = browser.with_cache(cache).with_server_name(session_name);
         (
             Self {
                 id,

@@ -20,6 +20,7 @@ impl OpenRig {
         let fs = MemoryFs::new();
         fs.add_dir("/srv");
         fs.add_file("/srv/zed.txt", b"remote bytes");
+        fs.add_file("/srv/tool.sh", b"#!/bin/sh");
         fs.add_dir("/srv/docs");
         Self::on(fs.clone(), sftp_queue(&fs), opener).await
     }
@@ -29,12 +30,15 @@ impl OpenRig {
         std::fs::write(dir.path().join("local.txt"), b"local bytes").unwrap();
         let cache = tempfile::tempdir().unwrap();
         let (browser, effects) = FileBrowser::start(spec("open", &fs, &queue, dir.path()));
-        let mut browser = browser.with_cache(&FileCache::new(cache.path().join("file-cache")));
+        let mut browser = browser
+            .with_cache(&FileCache::new(cache.path().join("file-cache")))
+            .with_server_name("files.example");
         let picker = RecordingPicker::default();
         browser.opens.use_tools(FileTools::new(
             Arc::new(opener.clone()),
             Arc::new(picker.clone()),
         ));
+        browser.opens.confirm_unknown_types(true);
         let mut rig = Rig { browser, fs, dir };
         rig.run(effects).await;
         rig.open_remote("/srv").await;
@@ -431,4 +435,60 @@ async fn f3_in_a_focused_list_views_the_selected_file() {
     assert_eq!(ready.len(), 1);
     assert_eq!(ready[0].action, FileAction::View);
     assert_eq!(ready[0].path, rig.local_path("local.txt"));
+}
+
+#[tokio::test]
+async fn a_server_file_of_an_unknown_type_waits_for_the_answer_before_it_opens() {
+    let mut rig = OpenRig::new(RecordingOpener::default()).await;
+    rig.select(Side::Remote, "tool.sh").await;
+    rig.deliver(Message::File(Side::Remote, FileAction::Open));
+    let copy = jobs(&rig.rig).remove(0).local_path;
+    rig.downloaded().await;
+
+    rig.deliver(Message::Tick);
+
+    assert!(
+        rig.opener.calls().is_empty(),
+        "nothing opens before the answer"
+    );
+    let notice = rig.rig.browser.open_popup().is_some();
+    assert!(notice, "the question is up");
+    assert!(rig.rig.browser.popup().is_some());
+    assert!(copy.exists());
+
+    rig.deliver(Message::OpenConfirm);
+
+    assert_eq!(rig.opener.calls(), [Call::Open(copy)]);
+    assert!(rig.rig.browser.popup().is_none());
+}
+
+#[tokio::test]
+async fn cancelling_the_question_opens_nothing_and_removes_the_copy() {
+    let mut rig = OpenRig::new(RecordingOpener::default()).await;
+    rig.select(Side::Remote, "tool.sh").await;
+    rig.deliver(Message::File(Side::Remote, FileAction::Open));
+    let copy = jobs(&rig.rig).remove(0).local_path;
+    rig.downloaded().await;
+    rig.deliver(Message::Tick);
+
+    rig.deliver(Message::OpenCancel);
+
+    assert!(rig.opener.calls().is_empty());
+    assert!(rig.rig.browser.popup().is_none());
+    assert!(!copy.exists(), "the copy is discarded");
+}
+
+#[tokio::test]
+async fn open_with_view_and_known_types_are_not_questioned() {
+    let mut rig = OpenRig::new(RecordingOpener::default()).await;
+    rig.select(Side::Remote, "tool.sh").await;
+    rig.deliver(Message::File(Side::Remote, FileAction::OpenWith));
+    rig.select(Side::Remote, "zed.txt").await;
+    rig.deliver(Message::File(Side::Remote, FileAction::Open));
+    rig.downloaded().await;
+
+    rig.deliver(Message::Tick);
+
+    assert!(rig.rig.browser.popup().is_none());
+    assert_eq!(rig.opener.calls().len(), 2);
 }

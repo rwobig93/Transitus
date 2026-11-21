@@ -9,7 +9,10 @@
 //! The file browser opens files through [`FileOpener`]: the default application, the platform's
 //! "Open with" chooser (the Windows dialog, the XDG desktop portal on Linux) or a program the
 //! user picked. The default application is never asked to open a program or script
-//! ([`runs_code`]), so a file from a server cannot start by being opened.
+//! ([`runs_code`]), so a file from a server cannot start by being opened. On Windows the open
+//! goes through the system's attachment policy, which reads the file's zone and decides whether
+//! to open, ask or refuse; elsewhere the browser confirms any type that is not plain data
+//! ([`is_known_data`]) first.
 
 use std::io;
 use std::path::Path;
@@ -76,7 +79,7 @@ pub trait FileOpener: Send + Sync {
 }
 
 /// File types the desktop starts as programs or scripts when they are opened.
-const CODE_EXTENSIONS: [&str; 26] = [
+const CODE_EXTENSIONS: &[&str] = &[
     "exe",
     "com",
     "bat",
@@ -103,21 +106,78 @@ const CODE_EXTENSIONS: [&str; 26] = [
     "appimage",
     "run",
     "application",
+    "msc",
+    "chm",
+    "py",
+    "pyw",
+    "pyz",
+    "wsc",
+    "sct",
+    "ws",
+    "vb",
+    "inf",
+    "ins",
+    "isp",
+    "mst",
+    "ps1xml",
+    "psc1",
+    "appref-ms",
+    "settingcontent-ms",
+    "appx",
+    "msix",
+    "appinstaller",
+    "diagcab",
+    "xll",
+    "theme",
+    "themepack",
+    "library-ms",
+    "searchconnector-ms",
+    "iso",
+    "img",
+    "vhd",
+    "vhdx",
+    "terminal",
+    "webloc",
+    "fileloc",
 ];
+
+/// File types that are plain data to every desktop: opening one cannot start code. Any other
+/// type from a server is confirmed before the default application gets it where the system has
+/// no attachment policy.
+const DATA_EXTENSIONS: &[&str] = &[
+    "txt", "md", "log", "csv", "tsv", "json", "xml", "yaml", "yml", "toml", "ini", "pdf", "png",
+    "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff", "svg", "ico", "mp3", "flac", "ogg", "wav",
+    "m4a", "mp4", "mkv", "webm", "avi", "mov", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt",
+    "ods", "odp", "rtf",
+];
+
+/// Whether the type of `path` is one of the plain data types, going by the name as Windows reads
+/// it.
+pub fn is_known_data(path: &Path) -> bool {
+    extension_of(path).is_some_and(|extension| {
+        DATA_EXTENSIONS
+            .iter()
+            .any(|data| data.eq_ignore_ascii_case(extension))
+    })
+}
+
+/// The extension of the last component of `path` as Windows reads it (trailing dots and spaces
+/// dropped).
+fn extension_of(path: &Path) -> Option<&str> {
+    let name = path.file_name()?.to_str()?;
+    name.trim_end_matches(['.', ' '])
+        .rsplit_once('.')
+        .map(|(_, extension)| extension)
+}
 
 /// Whether opening `path` with its default application would run it as code, going by the name
 /// as Windows reads it (trailing dots and spaces dropped, any case).
 pub fn runs_code(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    name.trim_end_matches(['.', ' '])
-        .rsplit_once('.')
-        .is_some_and(|(_, extension)| {
-            CODE_EXTENSIONS
-                .iter()
-                .any(|code| code.eq_ignore_ascii_case(extension))
-        })
+    extension_of(path).is_some_and(|extension| {
+        CODE_EXTENSIONS
+            .iter()
+            .any(|code| code.eq_ignore_ascii_case(extension))
+    })
 }
 
 /// The link of the release page of `info`, only when it is https on the release origin.
@@ -268,9 +328,16 @@ impl FileOpener for SystemOpener {
                 "programs and scripts are not run from here",
             ));
         }
-        let mut command = Self::path_handler();
-        command.arg(path);
-        Self::spawn(command)
+        #[cfg(windows)]
+        {
+            windows::open_attachment(path)
+        }
+        #[cfg(not(windows))]
+        {
+            let mut command = Self::path_handler();
+            command.arg(path);
+            Self::spawn(command)
+        }
     }
 
     fn open_with(&self, path: &Path) -> BoxFuture<'static, io::Result<OpenWith>> {
@@ -511,6 +578,73 @@ mod tests {
             "folder/",
         ] {
             assert!(!runs_code(Path::new(data)), "{data}");
+        }
+    }
+
+    #[test]
+    fn every_type_the_desktop_starts_or_mounts_is_refused_in_any_case() {
+        for extension in [
+            "msc",
+            "chm",
+            "py",
+            "pyw",
+            "pyz",
+            "wsc",
+            "sct",
+            "ws",
+            "vb",
+            "inf",
+            "ins",
+            "isp",
+            "mst",
+            "ps1xml",
+            "psc1",
+            "appref-ms",
+            "settingcontent-ms",
+            "appx",
+            "msix",
+            "appinstaller",
+            "diagcab",
+            "xll",
+            "theme",
+            "themepack",
+            "library-ms",
+            "searchConnector-ms",
+            "iso",
+            "img",
+            "vhd",
+            "vhdx",
+            "terminal",
+            "webloc",
+            "fileloc",
+        ] {
+            let name = format!("a.{extension}");
+            assert!(runs_code(Path::new(&name)), "{name}");
+            let upper = name.to_ascii_uppercase();
+            assert!(runs_code(Path::new(&upper)), "{upper}");
+        }
+        assert!(runs_code(Path::new("A.CHM")));
+        assert!(
+            !runs_code(Path::new("a.chm.txt")),
+            "the last extension counts"
+        );
+        assert!(!runs_code(Path::new("a,b.txt")));
+    }
+
+    #[test]
+    fn only_plain_data_types_are_known_data() {
+        for known in ["notes.txt", "SCAN.PDF", "photo.JPG", "a.b.png", "movie.mp4"] {
+            assert!(is_known_data(Path::new(known)), "{known}");
+        }
+        for unknown in [
+            "tool.sh",
+            "archive.zip",
+            "Makefile",
+            "x.",
+            "x.txt.sh",
+            "a.exe",
+        ] {
+            assert!(!is_known_data(Path::new(unknown)), "{unknown}");
         }
     }
 

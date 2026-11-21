@@ -12,6 +12,7 @@
 //!   what became ready, and [`FileBrowser::update`] turns it into tasks that use the opener, the
 //!   picker or (for View) the host.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,10 +22,12 @@ use transitus_ssh::transfer::paths::{display_safe, sanitize_component};
 use transitus_ssh::transfer::{TransferId, TransferRequest, TransferState};
 
 use super::FileBrowser;
+use super::OPEN_POPUP;
 use super::browser::Side;
 use super::cache::{self, FileCache};
 use super::mark::MarkOfTheWeb;
 use super::message::Message;
+use crate::dialogs::popup::Popup;
 use crate::import_export::picker::{FilePicker, FileRequest, PickKind};
 use crate::opener::{FileOpener, OpenWith};
 use crate::strings;
@@ -67,6 +70,8 @@ pub(super) struct ReadyFile {
     pub path: PathBuf,
     /// The name to show for it.
     pub title: String,
+    /// Whether it was downloaded from the server.
+    pub remote: bool,
 }
 
 /// A file being downloaded to the cache, for the action that waits for it.
@@ -115,6 +120,13 @@ pub(super) struct FileOpens {
     session: cache::CacheSession,
     waiting: Vec<Waiting>,
     ready: Vec<ReadyFile>,
+    /// Server files of a type that is not plain data, which wait for the user's answer before
+    /// the default application gets them; the first one is the open question.
+    asking: VecDeque<ReadyFile>,
+    /// Whether such files are asked about. Windows decides by its attachment policy instead.
+    confirms: bool,
+    /// What the question calls the server.
+    server: String,
 }
 
 impl FileOpens {
@@ -124,7 +136,23 @@ impl FileOpens {
             session: FileCache::unset().session(scope),
             waiting: Vec::new(),
             ready: Vec::new(),
+            asking: VecDeque::new(),
+            confirms: !cfg!(windows),
+            server: String::new(),
         }
+    }
+
+    /// Whether the question about a server file is open.
+    pub fn is_asking(&self) -> bool {
+        !self.asking.is_empty()
+    }
+
+    /// Whether `file` has to be confirmed before the default application opens it.
+    fn needs_confirmation(&self, file: &ReadyFile) -> bool {
+        self.confirms
+            && file.remote
+            && file.action == FileAction::Open
+            && !crate::opener::is_known_data(&file.path)
     }
 
     pub fn use_cache(&mut self, cache: &FileCache, scope: &str) {
@@ -139,6 +167,11 @@ impl FileOpens {
     #[cfg(test)]
     pub fn use_tools(&mut self, tools: FileTools) {
         self.tools = tools;
+    }
+
+    #[cfg(test)]
+    pub fn confirm_unknown_types(&mut self, confirms: bool) {
+        self.confirms = confirms;
     }
 
     #[cfg(test)]
@@ -166,6 +199,46 @@ impl FileBrowser {
         self
     }
 
+    /// Names the server in the question that asks before a file of an unknown type is opened.
+    #[must_use]
+    pub fn with_server_name(mut self, name: &str) -> Self {
+        self.opens.server = display_safe(name);
+        self
+    }
+
+    /// The question about the first server file waiting to be opened, if one is.
+    pub(super) fn open_popup(&self) -> Option<Popup<'_, Message>> {
+        let file = self.opens.asking.front()?;
+        let server = if self.opens.server.is_empty() {
+            strings::FILE_OPEN_ASK_SERVER_FALLBACK
+        } else {
+            &self.opens.server
+        };
+        Some(Popup::confirm(
+            OPEN_POPUP,
+            strings::FILE_OPEN_ASK_TITLE,
+            strings::file_open_ask(&file.title, server),
+            strings::FILE_OPEN_ASK_CONFIRM,
+            Message::OpenConfirm,
+            Message::OpenCancel,
+        ))
+    }
+
+    /// The answer Open: the default application gets the file.
+    pub(super) fn confirm_open(&mut self) -> Task<Message> {
+        match self.opens.asking.pop_front() {
+            Some(file) => self.file_task(file),
+            None => Task::none(),
+        }
+    }
+
+    /// The answer Cancel: the downloaded copy goes.
+    pub(super) fn cancel_open(&mut self) {
+        if let Some(file) = self.opens.asking.pop_front() {
+            self.opens.session.discard(&file.path);
+        }
+    }
+
     /// The selected entry of `side` gets `action`.
     pub(super) fn start_file(&mut self, side: Side, action: FileAction) {
         match self.pane(side).selected_entry().cloned() {
@@ -186,6 +259,7 @@ impl FileBrowser {
                 action,
                 path: PathBuf::from(self.local.child(&entry.name)),
                 title,
+                remote: false,
             });
             return;
         }
@@ -215,6 +289,7 @@ impl FileBrowser {
                         action,
                         path,
                         title,
+                        remote: true,
                     },
                 });
             }
@@ -258,7 +333,15 @@ impl FileBrowser {
     /// The tasks for the files that became ready since the last call.
     pub(super) fn file_tasks(&mut self) -> Task<Message> {
         let ready = std::mem::take(&mut self.opens.ready);
-        Task::batch(ready.into_iter().map(|file| self.file_task(file)))
+        let mut tasks = Vec::new();
+        for file in ready {
+            if self.opens.needs_confirmation(&file) {
+                self.opens.asking.push_back(file);
+            } else {
+                tasks.push(self.file_task(file));
+            }
+        }
+        Task::batch(tasks)
     }
 
     fn file_task(&self, file: ReadyFile) -> Task<Message> {
@@ -266,6 +349,7 @@ impl FileBrowser {
             action,
             path,
             title,
+            ..
         } = file;
         let opener = self.opens.tools.opener.clone();
         match action {

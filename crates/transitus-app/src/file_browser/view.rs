@@ -630,7 +630,9 @@ impl FileBrowser {
     /// The blocking question, if one is open: the delete confirmation or the name-already-exists
     /// question. The host draws it over what it blocks.
     pub fn popup(&self) -> Option<Popup<'_, Message>> {
-        self.delete_popup().or_else(|| self.conflict_popup())
+        self.delete_popup()
+            .or_else(|| self.conflict_popup())
+            .or_else(|| self.open_popup())
     }
 
     /// Puts the cursor in the local path input, the browser's first control (the host's focus

@@ -25,8 +25,8 @@ use super::open::{FileAction, OpenResult};
 use super::typed::RemotePath;
 use super::{
     ActionPhase, CONFLICT_POPUP, DELETE_POPUP, DeleteAsk, DeleteItem, DeletePhase, Drag,
-    EXISTS_ENDING, EditKind, FileBrowser, MAX_ROWS, NameEdit, PendingAction, PlannedDelete,
-    ROW_HEIGHT, join_notice, valid_name, within_remote,
+    EXISTS_ENDING, EditKind, FileBrowser, MAX_ROWS, NameEdit, OPEN_POPUP, PendingAction,
+    PlannedDelete, ROW_HEIGHT, join_notice, valid_name, within_remote,
 };
 use crate::dialogs::popup;
 use crate::strings;
@@ -502,9 +502,14 @@ impl FileBrowser {
                 self.notice = Some(notice);
                 Vec::new()
             }
-            Message::Opened(_) | Message::ProgramPicked { .. } | Message::ViewReady { .. } => {
+            Message::OpenCancel => {
+                self.cancel_open();
                 Vec::new()
             }
+            Message::Opened(_)
+            | Message::OpenConfirm
+            | Message::ProgramPicked { .. }
+            | Message::ViewReady { .. } => Vec::new(),
             Message::FocusPane(_) => Vec::new(),
             Message::Scrolled(side, offset, height) => {
                 self.pane_mut(side)
@@ -1121,6 +1126,7 @@ impl FileBrowser {
                 return Task::batch([caret, self.tasks(effects)]);
             }
             Message::Opened(OpenResult::NeedsProgram(file)) => return self.pick_program(file),
+            Message::OpenConfirm => return self.confirm_open(),
             Message::ProgramPicked { file, program } => {
                 return self.run_program(&file, program);
             }
@@ -1171,9 +1177,17 @@ impl FileBrowser {
             _ => Task::none(),
         };
         let scroll = self.reveal_task();
+        let was_open_asking = self.opens.is_asking();
+        let file_tasks = self.file_tasks();
+        let open_focus = match (was_open_asking, self.opens.is_asking()) {
+            (false, true) => popup::focus(OPEN_POPUP),
+            (true, false) => self.focus_pane(Side::Remote),
+            _ => Task::none(),
+        };
         Task::batch([
+            open_focus,
             self.tasks(effects),
-            self.file_tasks(),
+            file_tasks,
             scroll,
             focus,
             delete_focus,

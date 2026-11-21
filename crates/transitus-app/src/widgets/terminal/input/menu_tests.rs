@@ -1,16 +1,16 @@
 use std::sync::{Arc, Mutex};
 
 use iced::advanced::clipboard::{self, Clipboard};
-use iced::keyboard::Modifiers;
 use iced::keyboard::key::Named;
+use iced::keyboard::{self, Modifiers};
 use iced::{Event, Point, Size, mouse, window};
 use iced_runtime::user_interface::{Cache, UserInterface};
 use transitus_term::reply::NullReply;
 use transitus_term::security_gate::EscapePolicy;
 
 use super::super::{Kind, Message, Terminal, TerminalConfig, TerminalTheme};
+use super::InputSink;
 use super::modal_tests::renderer;
-use super::{InputSink, keyboard};
 use crate::workspace::test_support::key_press;
 
 #[derive(Clone, Default)]

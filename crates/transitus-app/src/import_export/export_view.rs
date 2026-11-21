@@ -209,9 +209,12 @@ impl ExportState {
         self.generation += 1;
         self.preview = PreviewState::Loading;
         let generation = self.generation;
-        service
-            .preview_task(self.plan())
-            .map(move |result| Message::Previewed(generation, result))
+        service.preview_task(self.plan()).map(move |result| {
+            Message::Previewed(
+                generation,
+                result.map_err(|error| error.text(strings::EXPORT_INTERRUPTED)),
+            )
+        })
     }
 
     fn can_edit(&self) -> bool {
@@ -377,7 +380,9 @@ impl ExportState {
                 path: with_export_extension(path),
                 cancel,
             })
-            .map(Message::Finished)
+            .map(|result| {
+                Message::Finished(result.map_err(|error| error.text(strings::EXPORT_INTERRUPTED)))
+            })
     }
 
     /// The mode's content, filling the window below the mode tabs.

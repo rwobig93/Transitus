@@ -494,7 +494,9 @@ impl Report {
     fn print(&self) {
         println!(
             "{}",
-            serde_json::to_string(self).expect("the headless report serializes")
+            serde_json::to_string(self).unwrap_or_else(|error| {
+                serde_json::json!({ "error": error.to_string() }).to_string()
+            })
         );
     }
 }

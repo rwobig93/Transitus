@@ -385,18 +385,26 @@ impl Effect {
                 .picker
                 .pick(env.window, request)
                 .map(move |path| Message::Picked(field, path)),
-            Some(Self::Read(generation, source)) => env
-                .service
-                .read_task(source)
-                .map(move |result| Message::Prepared(generation, result)),
-            Some(Self::Prepare(generation, loaded)) => env
-                .service
-                .prepare_task(loaded)
-                .map(move |result| Message::Prepared(generation, result)),
-            Some(Self::Apply(job)) => env
-                .service
-                .apply_task(job)
-                .map(|result| Message::Applied(result.map(Box::new))),
+            Some(Self::Read(generation, source)) => {
+                env.service.read_task(source).map(move |result| {
+                    Message::Prepared(
+                        generation,
+                        result.map_err(|error| error.text(strings::IMPORT_INTERRUPTED)),
+                    )
+                })
+            }
+            Some(Self::Prepare(generation, loaded)) => {
+                env.service.prepare_task(loaded).map(move |result| {
+                    Message::Prepared(
+                        generation,
+                        result.map_err(|error| error.text(strings::IMPORT_INTERRUPTED)),
+                    )
+                })
+            }
+            Some(Self::Apply(job)) => env.service.apply_task(job).map(|result| {
+                let result = result.map_err(|error| error.text(strings::IMPORT_INTERRUPTED));
+                Message::Applied(result.map(Box::new))
+            }),
             Some(Self::Focus(id)) => iced::widget::operation::focus(Id::new(id)),
             Some(Self::Applied { settings, profiles }) => {
                 let focus = iced::widget::operation::focus(Id::new(CLOSE_ID));

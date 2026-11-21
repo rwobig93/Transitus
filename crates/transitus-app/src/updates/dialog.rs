@@ -748,44 +748,15 @@ impl Model {
                     .style(style::card),
             );
         }
-        match self.notes {
-            Some(notes) => {
-                // The right padding keeps the scroll bar off the text.
-                let notes = container(text(notes).size(style::TEXT_BASE))
-                    .width(Length::Fill)
-                    .padding(Padding::ZERO.right(style::SPACE_MD));
-                let mut changelog = SectionCard::new(strings::UPDATE_NOTES_HEADING).push(
-                    style::scroll(notes)
-                        .width(Length::Fill)
-                        .height(Length::Fill),
-                );
-                if self.notes_link {
-                    changelog = changelog.push(
-                        ButtonKind::Secondary
-                            .button(strings::UPDATE_NOTES_RELEASE_PAGE)
-                            .id(ids::NOTES_RELEASE)
-                            .on_press(Message::ReleasePage),
-                    );
-                }
-                content = content.push(changelog.into_element());
-            }
+        content = content.push(match self.notes {
+            Some(notes) => Self::changelog(notes, self.notes_link),
             // Without a changelog to fill the window the buttons still sit at the bottom.
-            None => content = content.push(space::vertical()),
-        }
+            None => space::vertical().into(),
+        });
         if let Some(feedback) = self.feedback {
             content = content.push(text(feedback).size(style::TEXT_BASE));
         }
-        let buttons = self.buttons.into_iter().map(Button::view);
-        content = content.push(
-            container(
-                row![
-                    space::horizontal(),
-                    row(buttons).spacing(style::SPACE_SM).wrap()
-                ]
-                .spacing(style::SPACE_SM),
-            )
-            .id(ids::BUTTONS),
-        );
+        content = content.push(Self::button_row(self.buttons));
         let window: Element<'a, Message> = container(content)
             .padding(16)
             .width(Length::Fill)
@@ -796,6 +767,42 @@ impl Model {
             .default_action_maybe(self.default)
             .with_tab_traversal()
             .wrap(window)
+    }
+
+    /// The changelog card, filling the space left in the window.
+    fn changelog<'a>(notes: String, release_link: bool) -> Element<'a, Message> {
+        // The right padding keeps the scroll bar off the text.
+        let notes = container(text(notes).size(style::TEXT_BASE))
+            .width(Length::Fill)
+            .padding(Padding::ZERO.right(style::SPACE_MD));
+        let mut changelog = SectionCard::new(strings::UPDATE_NOTES_HEADING).push(
+            style::scroll(notes)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        );
+        if release_link {
+            changelog = changelog.push(
+                ButtonKind::Secondary
+                    .button(strings::UPDATE_NOTES_RELEASE_PAGE)
+                    .id(ids::NOTES_RELEASE)
+                    .on_press(Message::ReleasePage),
+            );
+        }
+        changelog.into_element()
+    }
+
+    /// The buttons, right-aligned at the bottom.
+    fn button_row<'a>(buttons: Vec<Button>) -> Element<'a, Message> {
+        let buttons = buttons.into_iter().map(Button::view);
+        container(
+            row![
+                space::horizontal(),
+                row(buttons).spacing(style::SPACE_SM).wrap()
+            ]
+            .spacing(style::SPACE_SM),
+        )
+        .id(ids::BUTTONS)
+        .into()
     }
 }
 

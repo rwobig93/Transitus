@@ -592,16 +592,16 @@ impl ImportExport {
         })
     }
 
-    /// [`Self::preview`] off the UI thread; the error is the text the window shows.
-    pub fn preview_task(&self, plan: ExportPlan) -> Task<Result<Preview, String>> {
+    /// [`Self::preview`] off the UI thread; the error says why it failed.
+    pub fn preview_task(&self, plan: ExportPlan) -> Task<Result<Preview, TaskError<ExportError>>> {
         let service = self.clone();
-        Self::background(move || service.preview(plan), strings::EXPORT_INTERRUPTED)
+        Self::background(move || service.preview(plan))
     }
 
-    /// [`Self::export`] off the UI thread; the error is the text the window shows.
-    pub fn export_task(&self, job: ExportJob) -> Task<Result<Exported, String>> {
+    /// [`Self::export`] off the UI thread; the error says why it failed.
+    pub fn export_task(&self, job: ExportJob) -> Task<Result<Exported, TaskError<ExportError>>> {
         let service = self.clone();
-        Self::background(move || service.export(&job), strings::EXPORT_INTERRUPTED)
+        Self::background(move || service.export(&job))
     }
 
     /// Reads what `source` holds. Nothing is written.
@@ -835,49 +835,68 @@ impl ImportExport {
         }
     }
 
-    /// [`Self::read`] then [`Self::prepare`] off the UI thread; the error is the text the
-    /// window shows.
-    pub fn read_task(&self, source: ImportSource) -> Task<Result<Slot<Prepared>, String>> {
+    /// [`Self::read`] then [`Self::prepare`] off the UI thread; the error says why it
+    /// failed.
+    pub fn read_task(
+        &self,
+        source: ImportSource,
+    ) -> Task<Result<Slot<Prepared>, TaskError<ImportFailure>>> {
         let service = self.clone();
-        Self::background(
-            move || {
-                let loaded = service.read(source)?;
-                service.prepare(loaded).map(Slot::new)
-            },
-            strings::IMPORT_INTERRUPTED,
-        )
+        Self::background(move || {
+            let loaded = service.read(source)?;
+            service.prepare(loaded).map(Slot::new)
+        })
     }
 
     /// [`Self::prepare`] off the UI thread.
-    pub fn prepare_task(&self, loaded: Loaded) -> Task<Result<Slot<Prepared>, String>> {
+    pub fn prepare_task(
+        &self,
+        loaded: Loaded,
+    ) -> Task<Result<Slot<Prepared>, TaskError<ImportFailure>>> {
         let service = self.clone();
-        Self::background(
-            move || service.prepare(loaded).map(Slot::new),
-            strings::IMPORT_INTERRUPTED,
-        )
+        Self::background(move || service.prepare(loaded).map(Slot::new))
     }
 
     /// [`Self::apply`] off the UI thread.
-    pub fn apply_task(&self, job: ApplyJob) -> Task<Result<ImportOutcome, String>> {
+    pub fn apply_task(
+        &self,
+        job: ApplyJob,
+    ) -> Task<Result<ImportOutcome, TaskError<ImportFailure>>> {
         let service = self.clone();
-        Self::background(move || service.apply(job), strings::IMPORT_INTERRUPTED)
+        Self::background(move || service.apply(job))
     }
 
-    /// Runs `work` on a blocking thread (key derivation and file access take a while);
-    /// `interrupted` is the error when it ends without an answer.
-    fn background<T: Send + 'static, E: fmt::Display + Send + 'static>(
+    /// Runs `work` on a blocking thread (key derivation and file access take a while).
+    fn background<T: Send + 'static, E: Send + 'static>(
         work: impl FnOnce() -> Result<T, E> + Send + 'static,
-        interrupted: &'static str,
-    ) -> Task<Result<T, String>> {
+    ) -> Task<Result<T, TaskError<E>>> {
         Task::perform(
             async move {
                 match tokio::task::spawn_blocking(work).await {
-                    Ok(result) => result.map_err(|error| error.to_string()),
-                    Err(_) => Err(interrupted.to_owned()),
+                    Ok(result) => result.map_err(TaskError::Failed),
+                    Err(_) => Err(TaskError::Interrupted),
                 }
             },
             std::convert::identity,
         )
+    }
+}
+
+/// Why background work gave no result.
+#[derive(Debug)]
+pub enum TaskError<E> {
+    Failed(E),
+    /// The blocking thread ended without an answer.
+    Interrupted,
+}
+
+impl<E: fmt::Display> TaskError<E> {
+    /// The text the window shows; `interrupted` stands in when the work ended without an answer.
+    pub fn text(self, interrupted: &'static str) -> String {
+        match self {
+            Self::Failed(error) => error.to_string(),
+            Self::Interrupted => interrupted.to_owned(),
+        }
     }
 }
 

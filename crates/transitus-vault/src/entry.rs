@@ -15,6 +15,58 @@ use crate::header::{Header, Purpose, Sealed};
 use crate::script_secret::AllowedScripts;
 use crate::source::{ExternalKind, SourceId};
 
+/// Generates the builder methods of the metadata fields an entry and a link entry share.
+macro_rules! metadata_setters {
+    () => {
+        fn metadata(&self) -> EntryMetadata<'_> {
+            EntryMetadata {
+                label: self.label.as_deref(),
+                username: self
+                    .username
+                    .as_ref()
+                    .map(|username| username.expose_secret().as_str()),
+                tags: &self.tags,
+                host: self.host.as_deref(),
+                fields: &self.fields,
+            }
+        }
+
+        /// Sets the host, trimmed; see [`EntryHost::parse`] for the rules.
+        pub fn with_host(mut self, host: &str) -> Result<Self> {
+            self.host = Some(EntryHost::parse(host)?);
+            Ok(self)
+        }
+
+        /// Sets the custom fields; see [`EntryFields::parse`] for the rules.
+        pub fn with_fields(mut self, fields: &[CustomField]) -> Result<Self> {
+            self.fields = EntryFields::parse(fields)?;
+            Ok(self)
+        }
+
+        /// Sets the tags; see [`EntryTags::parse`] for the rules.
+        pub fn with_tags<I, S>(mut self, tags: I) -> Result<Self>
+        where
+            I: IntoIterator<Item = S>,
+            S: AsRef<str>,
+        {
+            self.tags = EntryTags::parse(tags)?;
+            Ok(self)
+        }
+
+        /// Sets the label, trimmed; see [`EntryLabel::parse`] for the rules.
+        pub fn with_label(mut self, label: &str) -> Result<Self> {
+            self.label = Some(EntryLabel::parse(label)?);
+            Ok(self)
+        }
+
+        /// Sets the username, trimmed; see [`EntryUsername::parse`] for the rules.
+        pub fn with_username(mut self, username: &str) -> Result<Self> {
+            self.username = Some(Secret::new(EntryUsername::parse(username)?));
+            Ok(self)
+        }
+    };
+}
+
 /// A decrypted credential. Plaintext types deliberately do not implement `Serialize` (a
 /// compile-time assertion below enforces it), so no serde path can write them to disk.
 #[derive(Debug)]
@@ -70,39 +122,7 @@ impl VaultEntry {
         }
     }
 
-    /// Sets the host, trimmed; see [`EntryHost::parse`] for the rules.
-    pub fn with_host(mut self, host: &str) -> Result<Self> {
-        self.host = Some(EntryHost::parse(host)?);
-        Ok(self)
-    }
-
-    /// Sets the custom fields; see [`EntryFields::parse`] for the rules.
-    pub fn with_fields(mut self, fields: &[CustomField]) -> Result<Self> {
-        self.fields = EntryFields::parse(fields)?;
-        Ok(self)
-    }
-
-    /// Sets the tags; see [`EntryTags::parse`] for the rules.
-    pub fn with_tags<I, S>(mut self, tags: I) -> Result<Self>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<str>,
-    {
-        self.tags = EntryTags::parse(tags)?;
-        Ok(self)
-    }
-
-    /// Sets the label, trimmed; see [`EntryLabel::parse`] for the rules.
-    pub fn with_label(mut self, label: &str) -> Result<Self> {
-        self.label = Some(EntryLabel::parse(label)?);
-        Ok(self)
-    }
-
-    /// Sets the username, trimmed; see [`EntryUsername::parse`] for the rules.
-    pub fn with_username(mut self, username: &str) -> Result<Self> {
-        self.username = Some(Secret::new(EntryUsername::parse(username)?));
-        Ok(self)
-    }
+    metadata_setters!();
 }
 
 /// Where a link entry's secret lives: one item of one external source. Neither id is
@@ -198,39 +218,7 @@ impl LinkEntry {
         }
     }
 
-    /// Sets the host, trimmed; see [`EntryHost::parse`] for the rules.
-    pub fn with_host(mut self, host: &str) -> Result<Self> {
-        self.host = Some(EntryHost::parse(host)?);
-        Ok(self)
-    }
-
-    /// Sets the custom fields; see [`EntryFields::parse`] for the rules.
-    pub fn with_fields(mut self, fields: &[CustomField]) -> Result<Self> {
-        self.fields = EntryFields::parse(fields)?;
-        Ok(self)
-    }
-
-    /// Sets the label, trimmed; see [`EntryLabel::parse`] for the rules.
-    pub fn with_label(mut self, label: &str) -> Result<Self> {
-        self.label = Some(EntryLabel::parse(label)?);
-        Ok(self)
-    }
-
-    /// Sets the local username, trimmed; see [`EntryUsername::parse`] for the rules.
-    pub fn with_username(mut self, username: &str) -> Result<Self> {
-        self.username = Some(Secret::new(EntryUsername::parse(username)?));
-        Ok(self)
-    }
-
-    /// Sets the tags; see [`EntryTags::parse`] for the rules.
-    pub fn with_tags<I, S>(mut self, tags: I) -> Result<Self>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<str>,
-    {
-        self.tags = EntryTags::parse(tags)?;
-        Ok(self)
-    }
+    metadata_setters!();
 }
 
 /// Whether an entry holds its own secret or points at an external source
@@ -886,6 +874,36 @@ struct OpenedMetadata {
     fields: Vec<CustomField>,
 }
 
+/// The plaintext metadata of one entry, borrowed for sealing.
+struct EntryMetadata<'a> {
+    label: Option<&'a str>,
+    username: Option<&'a str>,
+    tags: &'a [String],
+    host: Option<&'a str>,
+    fields: &'a [CustomField],
+}
+
+/// The metadata blobs [`EntryMetadata::seal`] produced.
+struct SealedMetadata {
+    label: Option<Sealed>,
+    username: Option<Sealed>,
+    tags: Option<Sealed>,
+    host: Option<Sealed>,
+    fields: Option<Sealed>,
+}
+
+impl EntryMetadata<'_> {
+    fn seal(&self, dek: &Dek, id: CredentialRef) -> Result<SealedMetadata> {
+        Ok(SealedMetadata {
+            label: Metadata::Label.seal(dek, id, self.label)?,
+            username: Metadata::Username.seal(dek, id, self.username)?,
+            tags: Metadata::seal_tags(dek, id, self.tags)?,
+            host: Metadata::Host.seal(dek, id, self.host)?,
+            fields: Metadata::seal_fields(dek, id, self.fields)?,
+        })
+    }
+}
+
 impl Metadata {
     fn purpose(self) -> Purpose {
         match self {
@@ -1050,20 +1068,17 @@ impl EntryCipher for XChaChaEntryCipher {
     fn encrypt(&self, dek: &Dek, entry: &VaultEntry) -> Result<EntryRecord> {
         let plaintext = encode(&entry.kind)?;
         let header = Header::new(Purpose::Entry, entry.id.0, None)?;
-        let username = entry
-            .username
-            .as_ref()
-            .map(|username| username.expose_secret().as_str());
+        let metadata = entry.metadata().seal(dek, entry.id)?;
         Ok(EntryRecord {
             schema_version: EntryRecord::SCHEMA_VERSION,
             id: entry.id,
             sealed: Sealed::seal(dek.key(), &header, &plaintext)?,
-            label: Metadata::Label.seal(dek, entry.id, entry.label.as_deref())?,
-            username: Metadata::Username.seal(dek, entry.id, username)?,
-            tags: Metadata::seal_tags(dek, entry.id, &entry.tags)?,
+            label: metadata.label,
+            username: metadata.username,
+            tags: metadata.tags,
             external: None,
-            host: Metadata::Host.seal(dek, entry.id, entry.host.as_deref())?,
-            fields: Metadata::seal_fields(dek, entry.id, &entry.fields)?,
+            host: metadata.host,
+            fields: metadata.fields,
             scripts: None,
         }
         .versioned())
@@ -1097,25 +1112,22 @@ impl EntryCipher for XChaChaEntryCipher {
     }
 
     fn encrypt_link(&self, dek: &Dek, link: &LinkEntry) -> Result<EntryRecord> {
-        let username = link
-            .username
-            .as_ref()
-            .map(|username| username.expose_secret().as_str());
+        let metadata = link.metadata().seal(dek, link.id)?;
         Ok(EntryRecord {
             schema_version: EntryRecord::SCHEMA_VERSION,
             id: link.id,
             sealed: seal_blob(Purpose::Entry, dek, link.id, &encode_external()?)?,
-            label: Metadata::Label.seal(dek, link.id, link.label.as_deref())?,
-            username: Metadata::Username.seal(dek, link.id, username)?,
-            tags: Metadata::seal_tags(dek, link.id, &link.tags)?,
+            label: metadata.label,
+            username: metadata.username,
+            tags: metadata.tags,
             external: Some(seal_blob(
                 Purpose::EntryExternal,
                 dek,
                 link.id,
                 &link.link.to_bytes(),
             )?),
-            host: Metadata::Host.seal(dek, link.id, link.host.as_deref())?,
-            fields: Metadata::seal_fields(dek, link.id, &link.fields)?,
+            host: metadata.host,
+            fields: metadata.fields,
             scripts: None,
         }
         .versioned())

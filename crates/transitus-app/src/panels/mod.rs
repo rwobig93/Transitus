@@ -908,6 +908,19 @@ impl<M: Send + 'static> Panels<M> {
         self.persist();
     }
 
+    /// The profile list's share of the profiles window's width: the saved one, or the default.
+    pub fn profile_list_split(&self) -> f32 {
+        self.dock.layout().profile_list_split()
+    }
+
+    /// Keeps `share` (clamped) as the profile list's share of the profiles window and saves it.
+    pub fn set_profile_list_split(&mut self, share: f32) {
+        let mut layout = self.dock.layout().clone();
+        layout.profile_list_split = Some(PanelLayout::clamp_profile_list_split(share));
+        self.dock.apply_layout(layout);
+        self.persist();
+    }
+
     /// The session history's share of the session list's height.
     pub fn history_split(&self) -> f32 {
         self.dock.layout().history_split
@@ -2381,6 +2394,36 @@ mod tests {
         let mut again = panels_with(&[("tree", Slot::Left)]);
         again.load_persisted(dir.path());
         assert_eq!(again.connect_width(), state::CONNECT_WIDTH_MIN);
+    }
+
+    #[test]
+    fn the_profile_list_split_is_clamped_saved_and_loaded_again() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut panels = panels_with(&[("tree", Slot::Left)]);
+        panels.load_persisted(dir.path());
+        assert_eq!(
+            panels.profile_list_split(),
+            state::PROFILE_LIST_SPLIT_DEFAULT
+        );
+        let saved = || {
+            LayoutStore::open(dir.path())
+                .expect("open")
+                .load()
+                .layout
+                .profile_list_split
+        };
+        assert_eq!(saved(), None);
+
+        panels.set_profile_list_split(0.3);
+        assert_eq!(panels.profile_list_split(), 0.3);
+        assert_eq!(saved(), Some(0.3));
+
+        panels.set_profile_list_split(0.99);
+        assert_eq!(saved(), Some(state::PROFILE_LIST_SPLIT_MAX));
+
+        let mut again = panels_with(&[("tree", Slot::Left)]);
+        again.load_persisted(dir.path());
+        assert_eq!(again.profile_list_split(), state::PROFILE_LIST_SPLIT_MAX);
     }
 
     #[test]

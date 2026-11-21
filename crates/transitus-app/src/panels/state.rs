@@ -32,6 +32,13 @@ pub const CONNECT_WIDTH_DEFAULT: f32 = 900.0;
 /// The narrowest and widest the user can make the connect bar.
 pub const CONNECT_WIDTH_MIN: f32 = 320.0;
 pub const CONNECT_WIDTH_MAX: f32 = 2000.0;
+/// The profile list's share of the profiles window's width until the user drags its divider
+/// (260 px at the 1120 px default window).
+pub const PROFILE_LIST_SPLIT_DEFAULT: f32 = 260.0 / 1120.0;
+/// The smallest and largest share the saved layout keeps for the profile list; the pane
+/// minimums apply on top when the window is drawn.
+pub const PROFILE_LIST_SPLIT_MIN: f32 = 0.1;
+pub const PROFILE_LIST_SPLIT_MAX: f32 = 0.6;
 /// The session history's share of the session list's height until the user drags its divider.
 pub const HISTORY_SPLIT_DEFAULT: f32 = 0.25;
 /// The smallest share either the tree or the history keeps in the saved layout; the row
@@ -327,6 +334,11 @@ pub struct PanelLayout {
     /// so also declared before the tables.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connect_width: Option<f32>,
+    /// The share of the profiles window's width the user gave the profile list, shared by every
+    /// protocol tab; absent until the user resizes it ([`PanelLayout::profile_list_split`] then
+    /// gives the default). A plain value, so also declared before the tables.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_list_split: Option<f32>,
     /// The session history's share of the session list's height, below the tree. A plain value,
     /// so also declared before the tables.
     pub history_split: f32,
@@ -442,6 +454,7 @@ impl PanelLayout {
             self.drawer_sizes.pop_last();
         }
         self.connect_width = self.connect_width.map(Self::clamp_connect_width);
+        self.profile_list_split = self.profile_list_split.map(Self::clamp_profile_list_split);
         self.history_split = Self::clamp_history_split(self.history_split);
         self.files_split = self.files_split.map(FileSplitPrefs::sanitized);
         self
@@ -464,6 +477,23 @@ impl PanelLayout {
             width.clamp(CONNECT_WIDTH_MIN, CONNECT_WIDTH_MAX)
         } else {
             CONNECT_WIDTH_DEFAULT
+        }
+    }
+
+    /// The profile list's share of the profiles window: the user's, or
+    /// [`PROFILE_LIST_SPLIT_DEFAULT`].
+    pub fn profile_list_split(&self) -> f32 {
+        self.profile_list_split
+            .unwrap_or(PROFILE_LIST_SPLIT_DEFAULT)
+    }
+
+    /// `share` within [`PROFILE_LIST_SPLIT_MIN`] and [`PROFILE_LIST_SPLIT_MAX`]; a value that is
+    /// not a number becomes the default.
+    pub fn clamp_profile_list_split(share: f32) -> f32 {
+        if share.is_finite() {
+            share.clamp(PROFILE_LIST_SPLIT_MIN, PROFILE_LIST_SPLIT_MAX)
+        } else {
+            PROFILE_LIST_SPLIT_DEFAULT
         }
     }
 
@@ -497,6 +527,7 @@ impl Default for PanelLayout {
             legacy_remember_folders: None,
             drawer: None,
             connect_width: None,
+            profile_list_split: None,
             history_split: HISTORY_SPLIT_DEFAULT,
             files_split: None,
             panels: BTreeMap::new(),
@@ -897,6 +928,36 @@ pinned = false
 
         let text = std::fs::read_to_string(dir.path().join(LAYOUT_FILE_NAME)).expect("read");
         assert!(!text.contains("connect_width"), "{text}");
+    }
+
+    #[test]
+    fn an_unset_profile_list_split_is_not_written_and_loads_as_the_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        store(&dir).save(&PanelLayout::default()).expect("save");
+
+        let text = std::fs::read_to_string(dir.path().join(LAYOUT_FILE_NAME)).expect("read");
+        assert!(!text.contains("profile_list_split"), "{text}");
+        let loaded = store(&dir).load().layout;
+        assert_eq!(loaded.profile_list_split, None);
+        assert_eq!(loaded.profile_list_split(), PROFILE_LIST_SPLIT_DEFAULT);
+    }
+
+    #[test]
+    fn a_hand_edited_profile_list_split_is_clamped_or_reset_on_load() {
+        let load = |value: &str| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(
+                dir.path().join(LAYOUT_FILE_NAME),
+                format!("schema_version = 2\nprofile_list_split = {value}\n"),
+            )
+            .expect("write");
+            store(&dir).load().layout.profile_list_split()
+        };
+
+        assert_eq!(load("0.0"), PROFILE_LIST_SPLIT_MIN);
+        assert_eq!(load("5.0"), PROFILE_LIST_SPLIT_MAX);
+        assert_eq!(load("nan"), PROFILE_LIST_SPLIT_DEFAULT);
+        assert_eq!(load("0.3"), 0.3);
     }
 
     #[test]

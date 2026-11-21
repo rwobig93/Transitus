@@ -12,10 +12,11 @@ use std::collections::BTreeMap;
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
+use transitus_core::sync::MutexExt;
 
 use crate::port::{PortBackend, PortKind, SerialConfig, SerialLink, SerialPortInfo};
 
@@ -40,10 +41,6 @@ struct FakeState {
     fail_list: bool,
 }
 
-fn lock(state: &Mutex<FakeState>) -> MutexGuard<'_, FakeState> {
-    state.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// Shared "device was yanked" flag of one open link, with the reader's waker
 /// so an unplug wakes a pending read.
 #[derive(Default)]
@@ -55,12 +52,7 @@ struct Broken {
 impl Broken {
     fn trip(&self) {
         self.flag.store(true, Ordering::SeqCst);
-        if let Some(waker) = self
-            .waker
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+        if let Some(waker) = self.waker.lock_recover().take() {
             waker.wake();
         }
     }
@@ -83,14 +75,14 @@ impl FakeBackend {
 
     /// Makes `path` available to enumerate and open.
     pub fn plug(&self, path: &str) {
-        lock(&self.state).present.insert(path.into(), ());
+        self.state.lock_recover().present.insert(path.into(), ());
     }
 
     /// Removes `path` and breaks its live link, as pulling a USB adapter
     /// does: pending and future reads and writes fail with `BrokenPipe`
     /// (which [`is_unplug_error`](crate::port::is_unplug_error) recognises).
     pub fn unplug(&self, path: &str) {
-        let mut state = lock(&self.state);
+        let mut state = self.state.lock_recover();
         state.present.remove(path);
         state.peers.remove(path);
         if let Some(broken) = state.live.remove(path) {
@@ -100,27 +92,27 @@ impl FakeBackend {
 
     /// Makes every subsequent open fail with `PermissionDenied`.
     pub fn deny_permission(&self, deny: bool) {
-        lock(&self.state).deny_permission = deny;
+        self.state.lock_recover().deny_permission = deny;
     }
 
     /// Makes enumeration fail.
     pub fn fail_listing(&self, fail: bool) {
-        lock(&self.state).fail_list = fail;
+        self.state.lock_recover().fail_list = fail;
     }
 
     /// Takes the device-side half of the most recent open of `path`.
     pub fn take_peer(&self, path: &str) -> Option<DuplexStream> {
-        lock(&self.state).peers.remove(path)
+        self.state.lock_recover().peers.remove(path)
     }
 
     /// Every `(path, config)` this backend was asked to open, in order.
     pub fn opens(&self) -> Vec<(String, SerialConfig)> {
-        lock(&self.state).opens.clone()
+        self.state.lock_recover().opens.clone()
     }
 
     /// Every control-line call made on any port of this backend, in order.
     pub fn control_calls(&self) -> Vec<ControlCall> {
-        lock(&self.state).controls.clone()
+        self.state.lock_recover().controls.clone()
     }
 }
 
@@ -128,7 +120,7 @@ impl PortBackend for FakeBackend {
     type Link = FakeLink;
 
     fn list(&self) -> io::Result<Vec<SerialPortInfo>> {
-        let state = lock(&self.state);
+        let state = self.state.lock_recover();
         if state.fail_list {
             return Err(io::Error::other("enumeration failed"));
         }
@@ -143,7 +135,7 @@ impl PortBackend for FakeBackend {
     }
 
     fn open(&self, path: &str, config: &SerialConfig) -> io::Result<Self::Link> {
-        let mut state = lock(&self.state);
+        let mut state = self.state.lock_recover();
         state.opens.push((path.into(), *config));
         if state.deny_permission {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -175,7 +167,7 @@ impl FakeLink {
         if self.broken.is_tripped() {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        lock(&self.state).controls.push(call);
+        self.state.lock_recover().controls.push(call);
         Ok(())
     }
 }
@@ -204,11 +196,7 @@ impl AsyncRead for FakeLink {
         if this.broken.is_tripped() {
             return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
         }
-        *this
-            .broken
-            .waker
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(cx.waker().clone());
+        *this.broken.waker.lock_recover() = Some(cx.waker().clone());
         // Re-check after registering, so a trip racing the registration is
         // not missed.
         if this.broken.is_tripped() {

@@ -16,7 +16,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tracing::field::{Field, Visit};
@@ -26,6 +26,8 @@ use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::time::{FormatTime, SystemTime};
 use tracing_subscriber::layer::{Context, Filter, Layer};
+
+use crate::sync::MutexExt;
 
 /// Target of the lines this module writes; it is not in [`GRAPHICS_TARGETS`], so they are never
 /// filtered or inspected again.
@@ -251,10 +253,6 @@ struct Shared {
     sink: LineSink,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Shared {
     fn new(clock: GraphicsClock, sink: LineSink) -> Arc<Self> {
         Arc::new(Self {
@@ -300,7 +298,7 @@ impl GraphicsSignals {
     /// Detached signals that report `adapter` as the selected one and never change after that.
     pub fn with_adapter(adapter: AdapterSummary) -> Self {
         let signals = Self::default();
-        lock(&signals.shared.state).adapter = Some(adapter);
+        signals.shared.state.lock_recover().adapter = Some(adapter);
         signals
     }
 
@@ -311,7 +309,7 @@ impl GraphicsSignals {
 
     pub fn snapshot(&self) -> GraphicsSnapshot {
         let now = self.shared.now();
-        let mut state = lock(&self.shared.state);
+        let mut state = self.shared.state.lock_recover();
         state.prune(now);
         GraphicsSnapshot {
             adapter: state.adapter.clone(),
@@ -420,7 +418,7 @@ impl RepeatGuard {
     /// Whether the event passes. A different message after hidden repeats queues a summary.
     fn admit(&self, target: &str, level: Level, message: String) -> bool {
         let now = self.shared.now();
-        let mut repeats = lock(&self.shared.repeats);
+        let mut repeats = self.shared.repeats.lock_recover();
         let repeats = &mut *repeats;
         let Some(entry) = repeats.entries.get_mut(target) else {
             if repeats.entries.len() >= MAX_REPEAT_TARGETS {
@@ -508,7 +506,7 @@ impl GraphicsLayer {
         if !self.shared.has_pending.swap(false, Ordering::Acquire) {
             return;
         }
-        let pending = std::mem::take(&mut lock(&self.shared.repeats).pending);
+        let pending = std::mem::take(&mut self.shared.repeats.lock_recover().pending);
         for PendingSummary {
             target,
             hidden,
@@ -524,7 +522,7 @@ impl GraphicsLayer {
 
     fn record_present_failure(&self, kind: &str) -> Option<String> {
         let now = self.shared.now();
-        let mut state = lock(&self.shared.state);
+        let mut state = self.shared.state.lock_recover();
         state.rearm_if_quiet(now);
         state.consecutive = state.consecutive.saturating_add(1);
         state.prune(now);
@@ -541,7 +539,7 @@ impl GraphicsLayer {
 
     fn record_device_lost(&self) -> Option<String> {
         let now = self.shared.now();
-        let mut state = lock(&self.shared.state);
+        let mut state = self.shared.state.lock_recover();
         state.rearm_if_quiet(now);
         state.device_lost = true;
         let incident = state.take_incident(now);
@@ -552,7 +550,7 @@ impl GraphicsLayer {
 
     fn record_adapter(&self, text: &str) {
         let adapter = AdapterSummary::parse(text);
-        lock(&self.shared.state).adapter = Some(adapter);
+        self.shared.state.lock_recover().adapter = Some(adapter);
         self.shared.bump();
     }
 }
@@ -609,7 +607,7 @@ mod tests {
 
     impl io::Write for Capture {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            lock(&self.0).extend_from_slice(buf);
+            self.0.lock_recover().extend_from_slice(buf);
             Ok(buf.len())
         }
 
@@ -628,7 +626,7 @@ mod tests {
 
     impl Capture {
         fn text(&self) -> String {
-            String::from_utf8(lock(&self.0).clone()).expect("utf8 log")
+            String::from_utf8(self.0.lock_recover().clone()).expect("utf8 log")
         }
     }
 

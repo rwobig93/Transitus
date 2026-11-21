@@ -4,9 +4,11 @@
 use std::fmt;
 use std::future::Future;
 use std::io;
+use std::sync::{Arc, Mutex};
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::broadcast;
+use transitus_core::sync::MutexExt;
 
 use crate::attempts::{Attempt, AttemptSummary, Retrying};
 use crate::restriction::Restriction;
@@ -205,6 +207,66 @@ pub enum TransportEvent {
     Retrying(Retrying),
     /// A lifecycle's first connect gave up after these attempts; the `Failed` state follows.
     ConnectGaveUp(AttemptSummary),
+}
+
+/// Default capacity of a transport's [`TransportEvent`] channel.
+pub const EVENTS_CAPACITY: usize = 16;
+
+/// A transport's [`TransportState`] plus its [`TransportEvent`] stream, for
+/// sharing with the tasks and I/O halves that report a disconnect. Clones
+/// share the same state and channel.
+#[derive(Clone, Debug)]
+pub struct StateCell {
+    state: Arc<Mutex<TransportState>>,
+    events: broadcast::Sender<TransportEvent>,
+}
+
+impl Default for StateCell {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StateCell {
+    /// A `Closed` cell with an [`EVENTS_CAPACITY`] channel.
+    pub fn new() -> Self {
+        Self::with_capacity(EVENTS_CAPACITY)
+    }
+
+    /// A `Closed` cell whose event channel holds `capacity` events.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(TransportState::Closed)),
+            events: broadcast::channel(capacity).0,
+        }
+    }
+
+    pub fn get(&self) -> TransportState {
+        *self.state.lock_recover()
+    }
+
+    /// Sets the state and emits [`TransportEvent::StateChanged`] if it
+    /// actually changed.
+    pub fn set(&self, new_state: TransportState) {
+        if self.replace(new_state) != new_state {
+            self.emit(TransportEvent::StateChanged(new_state));
+        }
+    }
+
+    /// Sets the state without emitting anything and returns the previous
+    /// one, for callers that decide on or delay the event themselves.
+    pub fn replace(&self, new_state: TransportState) -> TransportState {
+        std::mem::replace(&mut *self.state.lock_recover(), new_state)
+    }
+
+    /// Sends `event` to the current subscribers, if any.
+    pub fn emit(&self, event: TransportEvent) {
+        let _ = self.events.send(event);
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<TransportEvent> {
+        self.events.subscribe()
+    }
 }
 
 /// Owned read/write halves returned by [`Transport::split`]. Boxed rather
@@ -426,5 +488,25 @@ mod tests {
         );
         assert_eq!(TransportError::Connect("x".into()).restriction(), None);
         assert_eq!(restricted(ErrorKind::Connect).io_kind(), None);
+    }
+
+    #[test]
+    fn a_state_cell_reports_only_real_changes_and_replace_stays_silent() {
+        let cell = StateCell::new();
+        let mut events = cell.clone().subscribe();
+        cell.set(TransportState::Connecting);
+        cell.set(TransportState::Connecting);
+        assert_eq!(
+            cell.replace(TransportState::Connected),
+            TransportState::Connecting
+        );
+        cell.emit(TransportEvent::Disconnected);
+        assert_eq!(cell.get(), TransportState::Connected);
+        assert_eq!(
+            events.try_recv().unwrap(),
+            TransportEvent::StateChanged(TransportState::Connecting)
+        );
+        assert_eq!(events.try_recv().unwrap(), TransportEvent::Disconnected);
+        assert!(events.try_recv().is_err());
     }
 }

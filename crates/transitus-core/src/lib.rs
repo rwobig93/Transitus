@@ -10,5 +10,6 @@ pub mod profiles;
 pub mod seed;
 pub mod settings;
 pub mod storage;
+pub mod sync;
 pub mod tab_title;
 pub mod variables;

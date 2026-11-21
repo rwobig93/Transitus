@@ -21,7 +21,7 @@
 
 use std::io;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
@@ -31,10 +31,11 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::{CancellationToken, PollSender};
 
+use transitus_core::sync::MutexExt;
 use transitus_proto::keepalive::{CustomKeepaliveHook, ProtocolKeepaliveHook, apply_tcp_keepalive};
 use transitus_proto::transport::{
-    ConnectTarget, ErrorKind, Transport, TransportError, TransportEvent, TransportHalves,
-    TransportState,
+    ConnectTarget, ErrorKind, StateCell, Transport, TransportError, TransportEvent,
+    TransportHalves, TransportState,
 };
 
 use crate::config::{DEFAULT_PORT, TelnetConfig};
@@ -42,7 +43,6 @@ use crate::iac::{IAC, NOP};
 use crate::negotiate::NegotiatedOptions;
 use crate::session::TelnetSession;
 
-const EVENTS_CAPACITY: usize = 16;
 /// Frames queued between producers and the write task.
 const WRITE_QUEUE: usize = 32;
 /// Decoded-data pipe between the read task and the reader half.
@@ -77,47 +77,39 @@ enum WriteCommand {
     Shutdown,
 }
 
-struct Status {
-    state: TransportState,
-    /// Bumped on every connect attempt so a task from a torn-down
-    /// connection can never change the state of its successor.
-    generation: u64,
-}
-
 /// State shared between the transport handle, the keepalive hook, the
 /// writer half and both tasks.
 struct Shared {
-    status: Mutex<Status>,
+    cell: StateCell,
+    /// Bumped on every connect attempt so a task from a torn-down
+    /// connection can never change the state of its successor. Held across
+    /// every state change, so checking it and changing the state are one step.
+    generation: Mutex<u64>,
     session: Mutex<TelnetSession>,
     writer: Mutex<Option<mpsc::Sender<WriteCommand>>>,
-    events: broadcast::Sender<TransportEvent>,
     options: watch::Sender<NegotiatedOptions>,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Shared {
     fn emit(&self, event: TransportEvent) {
-        let _ = self.events.send(event);
+        self.cell.emit(event);
     }
 
     fn state(&self) -> TransportState {
-        lock(&self.status).state
+        self.cell.get()
     }
 
     fn sender(&self) -> Option<mpsc::Sender<WriteCommand>> {
-        lock(&self.writer).clone()
+        self.writer.lock_recover().clone()
     }
 
     /// Enters `Connecting` for a new attempt and returns its generation.
     fn begin_connect(&self) -> u64 {
         let generation = {
-            let mut status = lock(&self.status);
-            status.generation += 1;
-            status.state = TransportState::Connecting;
-            status.generation
+            let mut generation = self.generation.lock_recover();
+            *generation += 1;
+            self.cell.replace(TransportState::Connecting);
+            *generation
         };
         self.emit(TransportEvent::StateChanged(TransportState::Connecting));
         generation
@@ -125,11 +117,11 @@ impl Shared {
 
     fn set_state(&self, generation: u64, new_state: TransportState) -> bool {
         {
-            let mut status = lock(&self.status);
-            if status.generation != generation {
+            let current = self.generation.lock_recover();
+            if *current != generation {
                 return false;
             }
-            status.state = new_state;
+            self.cell.replace(new_state);
         }
         self.emit(TransportEvent::StateChanged(new_state));
         true
@@ -139,11 +131,11 @@ impl Shared {
     /// `Failed`, never `Closed`, per the transport contract.
     fn fail(&self, generation: u64) {
         {
-            let mut status = lock(&self.status);
-            if status.generation != generation || status.state != TransportState::Connected {
+            let current = self.generation.lock_recover();
+            if *current != generation || self.cell.get() != TransportState::Connected {
                 return;
             }
-            status.state = TransportState::Failed(ErrorKind::Io);
+            self.cell.replace(TransportState::Failed(ErrorKind::Io));
         }
         self.emit(TransportEvent::Disconnected);
         self.emit(TransportEvent::StateChanged(TransportState::Failed(
@@ -187,16 +179,12 @@ pub struct TelnetTransport {
 impl TelnetTransport {
     pub fn new(config: TelnetConfig) -> Self {
         let window = (config.cols, config.rows);
-        let (events, _) = broadcast::channel(EVENTS_CAPACITY);
         let (options, _) = watch::channel(NegotiatedOptions::default());
         let shared = Shared {
-            status: Mutex::new(Status {
-                state: TransportState::Closed,
-                generation: 0,
-            }),
+            cell: StateCell::new(),
+            generation: Mutex::new(0),
             session: Mutex::new(TelnetSession::new(&config, window)),
             writer: Mutex::new(None),
-            events,
             options,
         };
         Self {
@@ -265,7 +253,10 @@ impl TelnetTransport {
                     .sender()
                     .ok_or_else(|| TransportError::Keepalive("not connected".into()))?;
                 let mut frame = Vec::with_capacity(bytes.len() + bytes.len() / 8);
-                lock(&shared.session).encode_input(&bytes, &mut frame);
+                shared
+                    .session
+                    .lock_recover()
+                    .encode_input(&bytes, &mut frame);
                 sender
                     .try_send(WriteCommand::Frame(frame))
                     .map_err(|error| TransportError::Keepalive(error.to_string()))
@@ -296,7 +287,7 @@ impl TelnetTransport {
         let (sink, source) = tokio::io::duplex(DATA_PIPE_BYTES);
 
         let opening = {
-            let mut session = lock(&self.shared.session);
+            let mut session = self.shared.session.lock_recover();
             *session = TelnetSession::new(&self.config, self.window);
             let opening = session.start();
             self.shared.publish_options(session.options());
@@ -304,7 +295,7 @@ impl TelnetTransport {
         };
         // The queue is fresh and empty, so this cannot fail.
         let _ = write_tx.try_send(WriteCommand::Frame(opening));
-        *lock(&self.shared.writer) = Some(write_tx.clone());
+        *self.shared.writer.lock_recover() = Some(write_tx.clone());
 
         let tasks = vec![
             tokio::spawn(write_task(
@@ -345,7 +336,7 @@ impl TelnetTransport {
             return;
         };
         connection.cancel.cancel();
-        *lock(&self.shared.writer) = None;
+        *self.shared.writer.lock_recover() = None;
         for task in std::mem::take(&mut connection.tasks) {
             let _ = tokio::time::timeout(TEARDOWN_GRACE, task).await;
         }
@@ -378,7 +369,7 @@ impl Transport for TelnetTransport {
 
     async fn resize(&mut self, cols: u16, rows: u16) -> Result<(), TransportError> {
         self.window = (cols, rows);
-        let report = lock(&self.shared.session).set_window(cols, rows);
+        let report = self.shared.session.lock_recover().set_window(cols, rows);
         if report.is_empty() {
             // NAWS not negotiated (yet): the new size is reported if and
             // when the server asks for it.
@@ -393,12 +384,12 @@ impl Transport for TelnetTransport {
 
     async fn close(&mut self) -> Result<(), TransportError> {
         let changed = {
-            let mut status = lock(&self.shared.status);
-            let changed = status.state != TransportState::Closed;
-            status.state = TransportState::Closed;
+            let mut generation = self.shared.generation.lock_recover();
+            let changed =
+                self.shared.cell.replace(TransportState::Closed) != TransportState::Closed;
             // Retire the connection's tasks so none can report a failure
             // for a session that was closed on purpose.
-            status.generation += 1;
+            *generation += 1;
             changed
         };
         self.teardown().await;
@@ -414,7 +405,7 @@ impl Transport for TelnetTransport {
     }
 
     fn subscribe_events(&self) -> broadcast::Receiver<TransportEvent> {
-        self.shared.events.subscribe()
+        self.shared.cell.subscribe()
     }
 }
 
@@ -511,7 +502,7 @@ async fn read_task<R>(
 
         data.clear();
         let options = {
-            let mut session = lock(&shared.session);
+            let mut session = shared.session.lock_recover();
             session.receive(&buffer[..count], &mut data, &mut replies);
             session.options()
         };
@@ -575,7 +566,10 @@ impl AsyncWrite for TelnetWriter {
             take -= 1;
         }
         let mut frame = Vec::with_capacity(take + take / 8);
-        lock(&this.shared.session).encode_input(&buf[..take], &mut frame);
+        this.shared
+            .session
+            .lock_recover()
+            .encode_input(&buf[..take], &mut frame);
         match this.queue.send_item(WriteCommand::Frame(frame)) {
             Ok(()) => Poll::Ready(Ok(take)),
             Err(_) => Poll::Ready(Err(broken_pipe())),

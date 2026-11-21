@@ -46,7 +46,7 @@ mod tests;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use ironrdp_rdpewa::pdu::{
@@ -57,6 +57,7 @@ use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use transitus_core::logging::Secret;
+use transitus_core::sync::MutexExt;
 use transitus_fido::ble::platform::{self as ble_platform, BleLink};
 use transitus_fido::ble::{BleChannel, BleDeviceInfo, BleIo};
 use transitus_fido::credman::{Credential, CredentialManagement};
@@ -300,10 +301,6 @@ impl Stop {
 /// The ceremonies running now, by the id a cancel names them by.
 type Running = Arc<Mutex<HashMap<OperationId, Arc<Stop>>>>;
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// What one session's ceremonies and listings share.
 #[derive(Default)]
 struct Shared {
@@ -390,14 +387,15 @@ impl<K: SecurityKeys> HidBackend<K> {
             reply.raw(credential_list("", &[]));
             return Ok(());
         };
-        let busy = !lock(&self.running).is_empty() || lock(&self.shared.listing).is_some();
+        let busy =
+            !self.running.lock_recover().is_empty() || self.shared.listing.lock_recover().is_some();
         if busy || self.shared.listing_declined.load(Ordering::Acquire) {
             tracing::debug!(busy, "credentials not listed");
             reply.raw(credential_list(&rp_id, &[]));
             return Ok(());
         }
         let stop = Arc::new(Stop::default());
-        *lock(&self.shared.listing) = Some(stop.clone());
+        *self.shared.listing.lock_recover() = Some(stop.clone());
         let prompter = reply.prompter();
         let listing = Listing {
             access: Access {
@@ -419,7 +417,7 @@ impl<K: SecurityKeys> HidBackend<K> {
                 listing.run()
             },
             move |listed| {
-                *lock(&shared.listing) = None;
+                *shared.listing.lock_recover() = None;
                 let listed = listed.unwrap_or_else(|error| {
                     tracing::warn!(%error, "the security key listing failed");
                     Vec::new()
@@ -431,7 +429,7 @@ impl<K: SecurityKeys> HidBackend<K> {
     }
 
     fn stop_listing(&self) {
-        if let Some(listing) = lock(&self.shared.listing).as_ref() {
+        if let Some(listing) = self.shared.listing.lock_recover().as_ref() {
             listing.stop();
         }
     }
@@ -452,7 +450,7 @@ impl<K: SecurityKeys> WebAuthnBackend for HidBackend<K> {
         let id = reply.operation().ok_or(Hresult::E_FAIL)?;
         self.stop_listing();
         let stop = Arc::new(Stop::default());
-        lock(&self.running).insert(id, stop.clone());
+        self.running.lock_recover().insert(id, stop.clone());
         let prompter = reply.prompter();
         let cancel = reply.canceller().ok_or(Hresult::E_FAIL)?;
         let ceremony = Ceremony {
@@ -481,7 +479,7 @@ impl<K: SecurityKeys> WebAuthnBackend for HidBackend<K> {
                     tracing::warn!(%error, "the security key ceremony failed");
                     Answer::Hresult(Hresult::E_FAIL)
                 });
-                lock(&running).remove(&id);
+                running.lock_recover().remove(&id);
                 answer.send(reply);
             },
         );
@@ -489,7 +487,7 @@ impl<K: SecurityKeys> WebAuthnBackend for HidBackend<K> {
     }
 
     fn cancel(&self, operation: OperationId) {
-        if let Some(stop) = lock(&self.running).get(&operation) {
+        if let Some(stop) = self.running.lock_recover().get(&operation) {
             stop.stop();
         }
     }
@@ -911,7 +909,7 @@ struct Ceremony<K> {
 
 impl<K: SecurityKeys> Ceremony<K> {
     fn run(&self) -> Answer {
-        let _keys = lock(&self.shared.keys_in_use);
+        let _keys = self.shared.keys_in_use.lock_recover();
         match self.attempt() {
             Ok(answer) => answer,
             Err(_) if self.access.stop.stopped() => Answer::Hresult(Hresult::NTE_USER_CANCELLED),

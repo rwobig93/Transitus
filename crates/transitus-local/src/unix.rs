@@ -4,13 +4,14 @@
 
 use std::io;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
 
 use nix::errno::Errno;
 use pty_process::{Pty, Size};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Notify, watch};
+use transitus_proto::MutexExt;
 
 use crate::backend::{LocalError, PtyControl, PtyProcess, ShellExit};
 use crate::shell::ShellLaunch;
@@ -21,7 +22,7 @@ struct Master(Arc<Mutex<Option<Pty>>>);
 
 impl Master {
     fn lock(&self) -> MutexGuard<'_, Option<Pty>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.lock_recover()
     }
 }
 

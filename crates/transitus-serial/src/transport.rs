@@ -22,24 +22,23 @@
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::broadcast;
+use transitus_core::sync::MutexExt;
 use transitus_proto::lifecycle::ReconnectPolicy;
 use transitus_proto::transport::{
-    ConnectTarget, ErrorKind, Transport, TransportError, TransportEvent, TransportHalves,
-    TransportState,
+    ConnectTarget, ErrorKind, StateCell, Transport, TransportError, TransportEvent,
+    TransportHalves, TransportState,
 };
 
 use crate::port::{
     PortBackend, SerialConfig, SerialError, SerialLink, SerialPortInfo, SystemBackend,
     is_unplug_error,
 };
-
-const EVENTS_CAPACITY: usize = 16;
 
 /// How long [`SerialControl::send_break`] holds the break by default. 250 ms
 /// is long enough for every common device (a break must exceed one character
@@ -60,10 +59,6 @@ pub fn reconnect_policy(interval: Duration) -> ReconnectPolicy {
         initial_backoff: interval,
         max_backoff: interval,
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The open port shared by the reader half, the writer half and the control
@@ -90,18 +85,24 @@ trait ControlSink: Send + Sync {
 
 impl<L: SerialLink> ControlSink for Mutex<Option<L>> {
     fn set_break(&self, asserted: bool) -> io::Result<()> {
-        lock(self)
+        self.lock_recover()
             .as_mut()
             .ok_or_else(closed_error)?
             .set_break(asserted)
     }
 
     fn set_dtr(&self, level: bool) -> io::Result<()> {
-        lock(self).as_mut().ok_or_else(closed_error)?.set_dtr(level)
+        self.lock_recover()
+            .as_mut()
+            .ok_or_else(closed_error)?
+            .set_dtr(level)
     }
 
     fn set_rts(&self, level: bool) -> io::Result<()> {
-        lock(self).as_mut().ok_or_else(closed_error)?.set_rts(level)
+        self.lock_recover()
+            .as_mut()
+            .ok_or_else(closed_error)?
+            .set_rts(level)
     }
 }
 
@@ -119,11 +120,14 @@ pub struct SerialControl {
 
 impl SerialControl {
     fn attach(&self, sink: Arc<dyn ControlSink>) {
-        *lock(&self.sink) = Some(sink);
+        *self.sink.lock_recover() = Some(sink);
     }
 
     fn current(&self) -> Result<Arc<dyn ControlSink>, SerialError> {
-        lock(&self.sink).clone().ok_or(SerialError::NotConnected)
+        self.sink
+            .lock_recover()
+            .clone()
+            .ok_or(SerialError::NotConnected)
     }
 
     fn map(result: io::Result<()>) -> Result<(), SerialError> {
@@ -190,42 +194,9 @@ impl Drop for BreakRelease {
     }
 }
 
-/// Transport state plus its event stream, shared with the I/O halves so they
-/// can report an unplug from inside a poll.
-struct Status {
-    state: Mutex<TransportState>,
-    events: broadcast::Sender<TransportEvent>,
-}
-
-impl Status {
-    fn new() -> Self {
-        let (events, _) = broadcast::channel(EVENTS_CAPACITY);
-        Self {
-            state: Mutex::new(TransportState::Closed),
-            events,
-        }
-    }
-
-    fn get(&self) -> TransportState {
-        *lock(&self.state)
-    }
-
-    fn set(&self, new_state: TransportState) {
-        let changed = {
-            let mut state = lock(&self.state);
-            let changed = *state != new_state;
-            *state = new_state;
-            changed
-        };
-        if changed {
-            let _ = self.events.send(TransportEvent::StateChanged(new_state));
-        }
-    }
-}
-
 /// One open connection, for reporting its disconnect exactly once.
 struct Connection {
-    status: Arc<Status>,
+    status: StateCell,
     finished: AtomicBool,
 }
 
@@ -235,7 +206,7 @@ impl Connection {
     fn report_disconnect(&self) {
         if !self.finished.swap(true, Ordering::SeqCst) {
             self.status.set(TransportState::Failed(ErrorKind::Io));
-            let _ = self.status.events.send(TransportEvent::Disconnected);
+            self.status.emit(TransportEvent::Disconnected);
         }
     }
 
@@ -268,7 +239,7 @@ impl<L: SerialLink> AsyncRead for Half<L> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        let mut guard = lock(&this.shared.0);
+        let mut guard = this.shared.0.lock_recover();
         let Some(link) = guard.as_mut() else {
             return Poll::Ready(Err(closed_error()));
         };
@@ -292,7 +263,7 @@ impl<L: SerialLink> AsyncWrite for Half<L> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        let mut guard = lock(&this.shared.0);
+        let mut guard = this.shared.0.lock_recover();
         let Some(link) = guard.as_mut() else {
             return Poll::Ready(Err(closed_error()));
         };
@@ -304,7 +275,7 @@ impl<L: SerialLink> AsyncWrite for Half<L> {
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        let mut guard = lock(&this.shared.0);
+        let mut guard = this.shared.0.lock_recover();
         let Some(link) = guard.as_mut() else {
             return Poll::Ready(Err(closed_error()));
         };
@@ -316,7 +287,7 @@ impl<L: SerialLink> AsyncWrite for Half<L> {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        let mut guard = lock(&this.shared.0);
+        let mut guard = this.shared.0.lock_recover();
         let Some(link) = guard.as_mut() else {
             return Poll::Ready(Ok(()));
         };
@@ -336,7 +307,7 @@ struct Open<L> {
 pub struct SerialTransport<B: PortBackend = SystemBackend> {
     backend: Arc<B>,
     config: SerialConfig,
-    status: Arc<Status>,
+    status: StateCell,
     control: SerialControl,
     open: Option<Open<B::Link>>,
 }
@@ -362,7 +333,7 @@ impl<B: PortBackend> SerialTransport<B> {
         Self {
             backend: Arc::new(backend),
             config,
-            status: Arc::new(Status::new()),
+            status: StateCell::new(),
             control: SerialControl::default(),
             open: None,
         }
@@ -389,7 +360,7 @@ impl<B: PortBackend> SerialTransport<B> {
     fn release(&mut self) {
         if let Some(open) = self.open.take() {
             open.connection.finish();
-            lock(&open.shared.0).take();
+            open.shared.0.lock_recover().take();
         }
     }
 }
@@ -466,7 +437,7 @@ impl<B: PortBackend> Transport for SerialTransport<B> {
     }
 
     fn subscribe_events(&self) -> broadcast::Receiver<TransportEvent> {
-        self.status.events.subscribe()
+        self.status.subscribe()
     }
 }
 

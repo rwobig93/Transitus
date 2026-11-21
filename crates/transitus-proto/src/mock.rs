@@ -17,10 +17,9 @@ use transitus_core::model::KeepaliveSequence;
 
 use crate::keepalive::{CustomKeepaliveHook, ProtocolKeepaliveHook};
 use crate::transport::{
-    ConnectTarget, Transport, TransportError, TransportEvent, TransportHalves, TransportState,
+    ConnectTarget, EVENTS_CAPACITY, Transport, TransportError, TransportEvent, TransportHalves,
+    TransportState,
 };
-
-const EVENTS_CAPACITY: usize = 16;
 
 /// Configures a [`MockTransport`] instance's simulated behavior.
 #[derive(Clone, Debug)]

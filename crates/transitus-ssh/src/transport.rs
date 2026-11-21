@@ -18,10 +18,11 @@ use std::sync::{Arc, Mutex, Weak};
 
 use tokio::sync::broadcast;
 use transitus_core::model::{KeepaliveProfile, KeepaliveSequence};
+use transitus_core::sync::MutexExt;
 use transitus_proto::keepalive::{CustomKeepaliveHook, KeepaliveHooks, ProtocolKeepaliveHook};
 use transitus_proto::transport::{
-    ConnectTarget, ErrorKind, Transport, TransportError, TransportEvent, TransportHalves,
-    TransportState,
+    ConnectTarget, ErrorKind, StateCell, Transport, TransportError, TransportEvent,
+    TransportHalves, TransportState,
 };
 
 use crate::auth::{AuthRegistry, AuthSuccess};
@@ -42,38 +43,6 @@ struct Live {
 }
 
 type LiveSlot = Arc<Mutex<Option<Live>>>;
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Shared state/event plumbing, cloned into the session-end listener.
-#[derive(Clone)]
-struct StateCell {
-    state: Arc<Mutex<TransportState>>,
-    events: broadcast::Sender<TransportEvent>,
-}
-
-impl StateCell {
-    fn get(&self) -> TransportState {
-        *lock(&self.state)
-    }
-
-    /// Sets the state and emits `StateChanged` if it actually changed.
-    fn set(&self, new_state: TransportState) {
-        let changed = {
-            let mut state = lock(&self.state);
-            let changed = *state != new_state;
-            *state = new_state;
-            changed
-        };
-        if changed {
-            let _ = self.events.send(TransportEvent::StateChanged(new_state));
-        }
-    }
-}
 
 /// SSH implementation of [`Transport`]: connect = TCP + handshake + auth + session channel.
 pub struct SshTransport {
@@ -103,10 +72,7 @@ impl SshTransport {
             registry,
             prompter,
             request,
-            cell: StateCell {
-                state: Arc::new(Mutex::new(TransportState::Closed)),
-                events: broadcast::channel(EVENTS_CAPACITY).0,
-            },
+            cell: StateCell::with_capacity(EVENTS_CAPACITY),
             live: Arc::new(Mutex::new(None)),
             io: None,
             closing: Arc::new(AtomicBool::new(false)),
@@ -126,7 +92,10 @@ impl SshTransport {
 
     /// The live client, for opening further channels (forwarding, SFTP) on this connection.
     pub fn client(&self) -> Option<Arc<SshClient>> {
-        lock(&self.live).as_ref().map(|live| live.client.clone())
+        self.live
+            .lock_recover()
+            .as_ref()
+            .map(|live| live.client.clone())
     }
 
     pub fn resource_probe(&self) -> ResourceProbe {
@@ -175,7 +144,7 @@ impl SshTransport {
 
     fn release(&mut self) -> Option<Live> {
         self.io = None;
-        lock(&self.live).take()
+        self.live.lock_recover().take()
     }
 }
 
@@ -196,13 +165,13 @@ async fn establish(
 
 fn live_client(slot: &Weak<Mutex<Option<Live>>>) -> Option<Arc<SshClient>> {
     let slot = slot.upgrade()?;
-    let live = lock(&slot);
+    let live = slot.lock_recover();
     live.as_ref().map(|live| live.client.clone())
 }
 
 fn live_control(slot: &Weak<Mutex<Option<Live>>>) -> Option<SessionControl> {
     let slot = slot.upgrade()?;
-    let live = lock(&slot);
+    let live = slot.lock_recover();
     live.as_ref().map(|live| live.control.clone())
 }
 
@@ -298,12 +267,12 @@ impl Transport for SshTransport {
                 return;
             }
             tracing::info!(reason = %end.describe(), "ssh session ended unexpectedly");
-            let _ = cell.events.send(TransportEvent::Disconnected);
+            cell.emit(TransportEvent::Disconnected);
             cell.set(TransportState::Failed(ErrorKind::Io));
         }));
 
         self.io = session.take_io();
-        *lock(&self.live) = Some(Live {
+        *self.live.lock_recover() = Some(Live {
             client: Arc::new(client),
             control: session.control(),
         });
@@ -356,7 +325,7 @@ impl Transport for SshTransport {
     }
 
     fn subscribe_events(&self) -> broadcast::Receiver<TransportEvent> {
-        self.cell.events.subscribe()
+        self.cell.subscribe()
     }
 }
 

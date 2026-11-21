@@ -15,3 +15,5 @@ pub mod mock;
 pub mod restriction;
 pub mod timeout;
 pub mod transport;
+
+pub use transitus_core::sync::MutexExt;

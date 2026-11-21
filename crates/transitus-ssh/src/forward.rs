@@ -31,7 +31,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use russh::ChannelStream;
@@ -41,6 +41,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
 use transitus_core::model::PortForwardSpec;
+use transitus_core::sync::MutexExt;
 
 use crate::client::{ClientHandler, InboundChannelKind, InboundChannels, SshClient};
 use crate::events::{SshEvent, SshWarning};
@@ -59,10 +60,6 @@ const REMOTE_QUEUE: usize = 32;
 /// Pause after a failed `accept` (for example file descriptor exhaustion) to avoid spinning.
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 const MAX_HOST_LEN: usize = 255;
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// Which kind of forward, with its endpoints.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -547,17 +544,17 @@ impl ForwardRouter {
     }
 
     fn register(&self, route: Route) {
-        lock(&self.routes).push(route);
+        self.routes.lock_recover().push(route);
     }
 
     fn set_port(&self, id: ForwardId, port: u32) {
-        if let Some(route) = lock(&self.routes).iter_mut().find(|r| r.id == id) {
+        if let Some(route) = self.routes.lock_recover().iter_mut().find(|r| r.id == id) {
             route.port = Some(port);
         }
     }
 
     fn unregister(&self, id: ForwardId) {
-        lock(&self.routes).retain(|route| route.id != id);
+        self.routes.lock_recover().retain(|route| route.id != id);
     }
 }
 
@@ -568,7 +565,9 @@ impl InboundChannels for ForwardRouter {
                 connected_address,
                 connected_port,
                 ..
-            } => lock(&self.routes)
+            } => self
+                .routes
+                .lock_recover()
                 .iter()
                 .any(|route| route.matches(connected_address, *connected_port)),
             other => self
@@ -595,7 +594,9 @@ impl InboundChannels for ForwardRouter {
             stream: channel.into_stream(),
             _guard: self.probe.track(Resource::Channel),
         };
-        let sink = lock(&self.routes)
+        let sink = self
+            .routes
+            .lock_recover()
             .iter()
             .find(|route| route.matches(connected_address, *connected_port))
             .map(|route| route.sink.clone());
@@ -847,7 +848,7 @@ struct Registry {
 
 impl Registry {
     fn insert(&self, entry: Entry) -> Result<(), Entry> {
-        match lock(&self.entries).as_mut() {
+        match self.entries.lock_recover().as_mut() {
             Some(entries) => {
                 entries.insert(entry.forward.id, entry);
                 Ok(())
@@ -857,11 +858,16 @@ impl Registry {
     }
 
     fn take(&self, id: ForwardId) -> Option<Entry> {
-        lock(&self.entries).as_mut().and_then(|e| e.remove(&id))
+        self.entries
+            .lock_recover()
+            .as_mut()
+            .and_then(|e| e.remove(&id))
     }
 
     fn list(&self) -> Vec<ActiveForward> {
-        let mut list: Vec<_> = lock(&self.entries)
+        let mut list: Vec<_> = self
+            .entries
+            .lock_recover()
             .as_ref()
             .map(|entries| entries.values().map(|e| e.forward.clone()).collect())
             .unwrap_or_default();
@@ -870,12 +876,12 @@ impl Registry {
     }
 
     fn is_closed(&self) -> bool {
-        lock(&self.entries).is_none()
+        self.entries.lock_recover().is_none()
     }
 
     /// Aborts every forward. Idempotent.
     fn shutdown(&self) {
-        let entries = lock(&self.entries).take();
+        let entries = self.entries.lock_recover().take();
         if let Some(entries) = entries {
             for id in entries.keys() {
                 self.router.unregister(*id);
@@ -936,7 +942,7 @@ impl ForwardManager {
 
     /// Replaces the policy for forwards added from now on; active forwards are untouched.
     pub fn set_policy(&self, policy: ForwardPolicy) {
-        *lock(&self.policy) = policy;
+        *self.policy.lock_recover() = policy;
     }
 
     /// The active forwards, oldest first.
@@ -951,7 +957,7 @@ impl ForwardManager {
         forward: impl Into<PortForward>,
     ) -> Result<ActiveForward, ForwardError> {
         let forward = forward.into();
-        let policy = *lock(&self.policy);
+        let policy = *self.policy.lock_recover();
         let exposure = forward.check(&policy)?;
         if self.registry.is_closed() || self.tunnels.handle.is_closed() {
             return Err(ForwardError::Closed);

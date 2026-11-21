@@ -2,11 +2,12 @@
 
 use std::io;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
 
 use tokio::io::AsyncWrite;
 use tokio::sync::{mpsc, watch};
+use transitus_proto::MutexExt;
 
 use crate::backend::{ChannelReader, LocalError, PtyBackend, PtyControl, PtyProcess, ShellExit};
 use crate::shell::ShellLaunch;
@@ -60,7 +61,7 @@ impl FakePty {
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
-        lock(&self.state)
+        self.state.lock_recover()
     }
 
     /// Output the next shell prints as soon as it starts.
@@ -117,10 +118,6 @@ impl FakePty {
     }
 }
 
-fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
-    state.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl PtyBackend for FakePty {
     fn spawn(&self, launch: &ShellLaunch, cols: u16, rows: u16) -> Result<PtyProcess, LocalError> {
         let mut state = self.lock();
@@ -160,12 +157,12 @@ struct FakeControl(Arc<Mutex<State>>);
 
 impl PtyControl for FakeControl {
     fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
-        lock(&self.0).sizes.push((cols, rows));
+        self.0.lock_recover().sizes.push((cols, rows));
         Ok(())
     }
 
     fn hang_up(&self) {
-        let mut state = lock(&self.0);
+        let mut state = self.0.lock_recover();
         let ignores = state.ignores_hang_up;
         let Some(live) = &mut state.live else {
             return;
@@ -184,7 +181,7 @@ impl PtyControl for FakeControl {
     }
 
     fn kill(&self) {
-        let mut state = lock(&self.0);
+        let mut state = self.0.lock_recover();
         state.kills += 1;
         state.end(ShellExit {
             code: None,
@@ -201,7 +198,7 @@ impl AsyncWrite for FakeWriter {
         _cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let mut state = lock(&self.0);
+        let mut state = self.0.lock_recover();
         if state.live.as_ref().is_none_or(|live| live.hung_up) {
             return Poll::Ready(Err(io::Error::from(io::ErrorKind::NotConnected)));
         }

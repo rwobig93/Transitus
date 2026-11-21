@@ -7,20 +7,19 @@
 //! [`LocalShellTransport::exit_watch`] after the transport moved into a
 //! `ConnectionLifecycle`.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::{broadcast, watch};
 use transitus_proto::lifecycle::ReconnectPolicy;
 use transitus_proto::transport::{
-    ConnectTarget, Transport, TransportError, TransportEvent, TransportHalves, TransportState,
+    ConnectTarget, StateCell, Transport, TransportError, TransportEvent, TransportHalves,
+    TransportState,
 };
 
 use crate::backend::{EndsWithExit, PtyBackend, PtyProcess, ShellExit, SystemPty};
 use crate::shell::ShellLaunch;
-
-const EVENTS_CAPACITY: usize = 16;
 
 /// How long a hung-up shell may take to exit before it is killed.
 pub const CLOSE_GRACE: Duration = Duration::from_secs(2);
@@ -39,33 +38,16 @@ pub fn local_policy() -> ReconnectPolicy {
 
 /// State, events and the last exit, shared with the per-shell exit task.
 struct Status {
-    state: Mutex<TransportState>,
-    events: broadcast::Sender<TransportEvent>,
+    cell: StateCell,
     exit: watch::Sender<Option<ShellExit>>,
 }
 
 impl Status {
     fn new() -> Self {
-        let (events, _) = broadcast::channel(EVENTS_CAPACITY);
         let (exit, _) = watch::channel(None);
         Self {
-            state: Mutex::new(TransportState::Closed),
-            events,
+            cell: StateCell::new(),
             exit,
-        }
-    }
-
-    fn get(&self) -> TransportState {
-        *self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn set(&self, new_state: TransportState) {
-        let changed = {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            std::mem::replace(&mut *state, new_state) != new_state
-        };
-        if changed {
-            let _ = self.events.send(TransportEvent::StateChanged(new_state));
         }
     }
 }
@@ -156,8 +138,8 @@ impl<B: PtyBackend> LocalShellTransport<B> {
             let code = PtyProcess::wait_on(&mut exit).await;
             if !ended.swap(true, Ordering::SeqCst) {
                 Shell::publish(&status, Some(code));
-                status.set(TransportState::Closed);
-                let _ = status.events.send(TransportEvent::Disconnected);
+                status.cell.set(TransportState::Closed);
+                status.cell.emit(TransportEvent::Disconnected);
             }
         });
     }
@@ -166,14 +148,14 @@ impl<B: PtyBackend> LocalShellTransport<B> {
 impl<B: PtyBackend> Transport for LocalShellTransport<B> {
     async fn connect(&mut self, _target: ConnectTarget) -> Result<(), TransportError> {
         self.release().await;
-        self.status.set(TransportState::Connecting);
+        self.status.cell.set(TransportState::Connecting);
         self.status.exit.send_replace(None);
         let (cols, rows) = self.size;
         let process = match self.backend.spawn(&self.launch, cols, rows) {
             Ok(process) => process,
             Err(err) => {
                 let err = TransportError::Connect(err.to_string());
-                self.status.set(TransportState::Failed(err.kind()));
+                self.status.cell.set(TransportState::Failed(err.kind()));
                 return Err(err);
             }
         };
@@ -189,7 +171,7 @@ impl<B: PtyBackend> Transport for LocalShellTransport<B> {
             ended,
             split_taken: false,
         });
-        self.status.set(TransportState::Connected);
+        self.status.cell.set(TransportState::Connected);
         Ok(())
     }
 
@@ -223,16 +205,16 @@ impl<B: PtyBackend> Transport for LocalShellTransport<B> {
 
     async fn close(&mut self) -> Result<(), TransportError> {
         self.release().await;
-        self.status.set(TransportState::Closed);
+        self.status.cell.set(TransportState::Closed);
         Ok(())
     }
 
     fn state(&self) -> TransportState {
-        self.status.get()
+        self.status.cell.get()
     }
 
     fn subscribe_events(&self) -> broadcast::Receiver<TransportEvent> {
-        self.status.events.subscribe()
+        self.status.cell.subscribe()
     }
 }
 

@@ -11,6 +11,7 @@ use russh::client::{DisconnectReason, Msg, Session};
 use russh::keys::PublicKeyOrCertificate;
 use russh::{Channel, ChannelOpenFailure};
 use tokio::sync::{broadcast, watch};
+use transitus_core::sync::MutexExt;
 
 use crate::agent::{SshAgentClient, relay_agent_channel};
 use crate::error::Refusal;
@@ -177,7 +178,7 @@ impl SessionShared {
     pub fn on_end(&self, listener: EndListener) {
         // Check-and-register under the listeners lock; `finish` publishes the end under the
         // same lock, so a listener can never be registered after `finish` drained the list.
-        let mut listeners = lock(&self.listeners);
+        let mut listeners = self.listeners.lock_recover();
         let ended = self.ended.borrow().clone();
         match ended {
             Some(end) => {
@@ -189,13 +190,15 @@ impl SessionShared {
     }
 
     fn record_end_reason(&self, end: SessionEnd) {
-        lock(&self.end_reason).get_or_insert(end);
+        self.end_reason.lock_recover().get_or_insert(end);
     }
 
     /// Publishes the final end reason. Called from the handler's `Drop`, i.e. only once the
     /// russh session task has really finished with the connection.
     fn finish(&self) {
-        let end = lock(&self.end_reason)
+        let end = self
+            .end_reason
+            .lock_recover()
             .take()
             .unwrap_or_else(|| SessionEnd::Failed {
                 cause: EndCause::Other,
@@ -205,7 +208,7 @@ impl SessionShared {
             .events
             .send(SshEvent::SessionEnded { end: end.clone() });
         let listeners = {
-            let mut listeners = lock(&self.listeners);
+            let mut listeners = self.listeners.lock_recover();
             self.ended.send_replace(Some(end.clone()));
             std::mem::take(&mut *listeners)
         };
@@ -228,12 +231,6 @@ impl Drop for VerifyingGuard<'_> {
     fn drop(&mut self) {
         self.0.send_replace(false);
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// russh client handler for one connection. Not constructible outside this crate; exposed
@@ -329,7 +326,7 @@ impl russh::client::Handler for ClientHandler {
         };
         match decision {
             HostKeyDecision::Accept => {
-                *lock(&self.shared.host_key_fingerprint) =
+                *self.shared.host_key_fingerprint.lock_recover() =
                     Some(HostKeyFingerprint::from_presented(server_public_key).to_string());
                 for warning in warnings {
                     let _ = self.shared.events.send(SshEvent::Warning(warning));
@@ -338,7 +335,7 @@ impl russh::client::Handler for ClientHandler {
             }
             HostKeyDecision::Reject { reason, by } => {
                 tracing::warn!(host = %self.context.host, port = self.context.port, %reason, "host key rejected");
-                *lock(&self.shared.host_key_rejection) = Some(Refusal::new(reason, by));
+                *self.shared.host_key_rejection.lock_recover() = Some(Refusal::new(reason, by));
                 Ok(false)
             }
         }
@@ -357,9 +354,9 @@ impl russh::client::Handler for ClientHandler {
             client_mac: names.client_mac.as_ref().to_owned(),
             server_mac: names.server_mac.as_ref().to_owned(),
             strict_kex: names.strict_kex(),
-            host_key_fingerprint: lock(&self.shared.host_key_fingerprint).clone(),
+            host_key_fingerprint: self.shared.host_key_fingerprint.lock_recover().clone(),
         };
-        *lock(&self.shared.negotiated) = Some(negotiated.clone());
+        *self.shared.negotiated.lock_recover() = Some(negotiated.clone());
         let _ = self
             .shared
             .events
@@ -380,7 +377,7 @@ impl russh::client::Handler for ClientHandler {
             self.verifier.review_kex(&self.context, &negotiated)
         {
             tracing::warn!(host = %self.context.host, port = self.context.port, %reason, "key exchange refused");
-            *lock(&self.shared.kex_refusal) = Some(Refusal::new(reason, by));
+            *self.shared.kex_refusal.lock_recover() = Some(Refusal::new(reason, by));
             return Err(russh::Error::Kex);
         }
         Ok(())

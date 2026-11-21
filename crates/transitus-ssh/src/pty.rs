@@ -19,6 +19,7 @@ use russh::client::{Handle, Msg};
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Pty};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::broadcast;
+use transitus_core::sync::MutexExt;
 
 use crate::BoxFuture;
 use crate::error::SshError;
@@ -176,14 +177,8 @@ impl SessionControl {
     }
 
     pub fn exit_info(&self) -> ExitInfo {
-        lock(&self.0.exit).clone()
+        self.0.exit.lock_recover().clone()
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// An open session channel.
@@ -369,11 +364,11 @@ impl SshChannelReader {
             ChannelMsg::Data { data } => self.leftover = data,
             ChannelMsg::ExtendedData { data, ext: 1 } => self.leftover = data,
             ChannelMsg::ExitStatus { exit_status } => {
-                lock(&self.exit).status = Some(exit_status);
+                self.exit.lock_recover().status = Some(exit_status);
                 let _ = self.events.send(SshEvent::ExitStatus(exit_status));
             }
             ChannelMsg::ExitSignal { signal_name, .. } => {
-                lock(&self.exit).signal = Some(format!("{signal_name:?}"));
+                self.exit.lock_recover().signal = Some(format!("{signal_name:?}"));
             }
             // EOF only ends the remote's output; exit-status may still follow before close.
             ChannelMsg::Close => return true,

@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use semver::Version;
+use transitus_core::sync::MutexExt;
 
 /// The command that rolls back by hand when no question could be asked.
 pub const ROLLBACK_COMMAND: &str = "transitus --rollback-update";
@@ -149,35 +150,29 @@ impl ScriptedPrompt {
 
     /// Every question asked so far.
     pub fn questions(&self) -> Vec<Question> {
-        lock(&self.asked).clone()
+        self.asked.lock_recover().clone()
     }
 
     /// How many questions were asked.
     pub fn asked(&self) -> usize {
-        lock(&self.asked).len()
+        self.asked.lock_recover().len()
     }
 
     /// Every message shown through [`RollbackPrompt::tell`].
     pub fn told(&self) -> Vec<String> {
-        lock(&self.told).clone()
+        self.told.lock_recover().clone()
     }
 }
 
 impl RollbackPrompt for ScriptedPrompt {
     fn ask(&self, question: &Question) -> Answer {
-        lock(&self.asked).push(question.clone());
-        lock(&self.answers).pop_front().unwrap_or(self.then)
+        self.asked.lock_recover().push(question.clone());
+        self.answers.lock_recover().pop_front().unwrap_or(self.then)
     }
 
     fn tell(&self, text: &str) {
-        lock(&self.told).push(text.to_string());
+        self.told.lock_recover().push(text.to_string());
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(windows)]

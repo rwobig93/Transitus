@@ -686,6 +686,15 @@ pub trait Host: Send + Sync {
     fn tab_holder(&self, _tab: TabId) -> Option<TabHolder> {
         None
     }
+
+    /// Makes `run`, a run with `tabs:any`, the holder of `tab` before [`super::Api`] lets its
+    /// write to the tab through, so the run holds the tabs it writes to until it ends.
+    /// [`super::Api`] has checked that no other run holds the tab. A tab that cannot be held is
+    /// left alone, and so is a run the host does not know. A host whose runs hold no tabs keeps
+    /// this default.
+    fn tab_acquire(&self, _run: &RunKey, _tab: TabId) -> HostFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// Whether a script secret call reads (`secrets.get`) or writes (`secrets.set`).

@@ -102,7 +102,7 @@ use self::script_windows::bulk::BulkStore;
 use self::script_windows::draft::{ScopeStore, SettingsStore};
 use self::script_windows::schedule::{LastRun, ScheduleContext};
 use self::script_windows::secrets::{HostVault, SecretVault};
-use self::tab_needs::{TabNeeds, TabNeedsCache};
+use self::tab_needs::{ScriptTabNeeds, TabNeeds, TabNeedsCache};
 use self::triggers::TriggerKey;
 use self::triggers::planner::Now as TriggerNow;
 use self::triggers::state::Outcome as TriggerOutcome;
@@ -1308,6 +1308,25 @@ impl Automation {
                 let outcome = self.prompts.update(message);
                 return Outcome::of(self.prompt_task(outcome, windows));
             }
+            Message::Event(Event::Host(HostCall::Hold(key, tabs, reply))) => {
+                if let (Some(&id), Some(panel)) = (self.run_keys.get(&key), panel.as_deref()) {
+                    if let Some(script) = panel.run(id).map(|run| run.name.clone()) {
+                        for tab in tabs.into_iter().filter(|tab| {
+                            holds::can_hold(windows, sessions, *tab)
+                                && self.holds.holder(*tab).is_none_or(|hold| hold.run == id)
+                        }) {
+                            let hold = Hold {
+                                run: id,
+                                key: key.clone(),
+                                script: script.clone(),
+                            };
+                            self.holds.hold(tab, hold);
+                        }
+                    }
+                }
+                reply.send(Ok(()));
+                return Outcome::of(Task::none());
+            }
             Message::Event(Event::Host(call)) => {
                 call.answer(&mut self.live(sessions, rdp, windows))
             }
@@ -2014,10 +2033,17 @@ impl Automation {
         let run = origin.run.clone();
         let tab = origin.tab;
         let unbound = origin.tab.is_none();
+        // Only a script that acts on its bound tab holds it at start; an unreadable manifest
+        // counts as one that does.
+        let holds_bound = !matches!(
+            self.script_tab_needs(&[name.to_owned()]).of(name),
+            Some(ScriptTabNeeds::None | ScriptTabNeeds::Any)
+        );
         match self.try_spawn(name, args, origin) {
             Ok((id, cancel)) => {
                 panel.started(id, name.to_owned(), cancel);
-                if let Some(tab) = tab.filter(|tab| holds::can_hold(windows, sessions, *tab)) {
+                let bound = tab.filter(|_| holds_bound);
+                if let Some(tab) = bound.filter(|tab| holds::can_hold(windows, sessions, *tab)) {
                     let hold = Hold {
                         run: id,
                         key: run.clone(),

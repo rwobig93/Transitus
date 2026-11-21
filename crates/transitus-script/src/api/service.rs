@@ -20,6 +20,7 @@ use super::events::Events;
 use super::export::{ExportJob, ExportWriteRequest, ExportWritten};
 use super::host::{
     BroadcastCaller, CallOrigin, Host, HostFuture, RunKey, ScriptSecretAccess, SecretGrant,
+    TabAccess,
 };
 use super::import::{ImportApplyRequest, ImportJob, ImportReport};
 use super::model::{
@@ -164,6 +165,12 @@ impl Api {
             Err(err) => Err(err),
         }
         .and_then(|()| self.admit_tab_hold(&request, origin));
+        let admitted = match admitted {
+            Ok(()) if access == TabAccess::Any => {
+                self.acquire_tab_hold(&request, origin, cancel).await
+            }
+            admitted => admitted,
+        };
         let result = match admitted {
             Ok(()) => self.dispatch(request, origin, cancel).await,
             Err(err) => Err(err),
@@ -259,6 +266,24 @@ impl Api {
                     tab.0, holder.label
                 ),
             )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Has the host hold the tab a write of a `tabs:any` run reaches for that run, so the run
+    /// holds the tabs it writes to and no others. The host skips a tab it cannot hold; only a
+    /// cancel fails the call.
+    async fn acquire_tab_hold(
+        &self,
+        request: &Request,
+        origin: &CallOrigin,
+        cancel: &CancelToken,
+    ) -> Result<(), ApiError> {
+        let (HoldReach::Tab(tab), Some(run)) = (HoldReach::of(request), origin.run()) else {
+            return Ok(());
+        };
+        match live(cancel, self.host.tab_acquire(run, tab)).await {
+            Err(err) if err.kind == ErrorKind::Cancelled => Err(err),
             _ => Ok(()),
         }
     }

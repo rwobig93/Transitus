@@ -209,3 +209,53 @@ async fn a_broadcast_tells_the_host_which_run_and_local_shell_access_it_comes_fr
         ]
     );
 }
+
+fn acquired(f: &Fixture) -> Vec<(RunKey, TabId)> {
+    f.host.acquired.lock().expect("lock").clone()
+}
+
+#[tokio::test]
+async fn a_tabs_any_run_acquires_each_tab_it_writes_to_and_none_it_reads() {
+    let f = held_by(&RunKey::generate());
+    let key = RunKey::generate();
+    let origin = run(&key);
+
+    f.call_with(&origin, "tabs.read_screen", json!({ "tab": 2 }))
+        .await
+        .expect("read");
+    assert_eq!(acquired(&f), [], "a read acquires nothing");
+    f.call_with(
+        &origin,
+        "tabs.send_text",
+        json!({ "tab": 2, "text": "ls\r" }),
+    )
+    .await
+    .expect("write");
+
+    assert_eq!(acquired(&f), [(key, TabId(2))]);
+}
+
+#[tokio::test]
+async fn a_refused_write_and_a_bound_run_acquire_nothing() {
+    let f = held_by(&RunKey::generate());
+    let bound = CallOrigin::new("other.lua", false)
+        .with_run(RunKey::generate())
+        .with_tab_access(TabAccess::Bound(TabId(2)));
+
+    f.call_with(
+        &run(&RunKey::generate()),
+        "tabs.send_text",
+        json!({ "tab": 1, "text": "ls\r" }),
+    )
+    .await
+    .expect_err("tab 1 is busy");
+    f.call_with(
+        &bound,
+        "tabs.send_text",
+        json!({ "tab": 2, "text": "ls\r" }),
+    )
+    .await
+    .expect("bound write");
+
+    assert_eq!(acquired(&f), []);
+}

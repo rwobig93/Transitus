@@ -43,7 +43,7 @@ async fn a_run_bound_to_no_tab_holds_nothing() {
 
     let _ = rig.run("wait.lua");
 
-    assert_eq!(rig.automation.holds.release_run(RunId(1)), None);
+    assert_eq!(rig.automation.holds.release_run(RunId(1)), []);
     settle(&mut rig, true).await;
 }
 
@@ -71,28 +71,56 @@ async fn only_terminal_and_vnc_tabs_can_be_held() {
     let _ = rig.run("wait.lua");
     assert_eq!(
         rig.automation.holds.release_run(RunId(1)),
-        None,
+        [],
         "the active tab is a remote display"
     );
     settle(&mut rig, true).await;
 }
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_script_with_tabs_any_still_holds_the_tab_it_started_in() {
+async fn a_script_with_tabs_any_holds_only_the_tabs_it_writes_to() {
     let (mut rig, tab) = held().await;
     rig.write(
         "any.lua",
-        "-- transitus:capabilities\n-- api = [\"tabs:read\", \"tabs:any\"]\n\
-         transitus.tabs.list()\n",
+        &format!(
+            "-- transitus:capabilities\n-- api = [\"tabs:write\", \"tabs:any\"]\n\
+             transitus.tabs.send_text{{ tab = {}, text = 'x' }}\ntransitus.tabs.list()\n",
+            tab.get()
+        ),
     );
     rig.allow("any.lua");
 
     let _ = rig.run("any.lua");
 
+    assert_eq!(holder(&rig, tab), None, "nothing is held at the start");
+    while holder(&rig, tab).is_none() {
+        let event = tokio::time::timeout(Duration::from_secs(20), rig.rx.recv())
+            .await
+            .expect("the run reports")
+            .expect("open");
+        let _ = rig.update(Message::Event(event));
+    }
     assert_eq!(
-        holder(&rig, tab).map(|hold| hold.script),
-        Some("any.lua".to_owned())
+        holder(&rig, tab).map(|hold| (hold.run, hold.script)),
+        Some((RunId(1), "any.lua".to_owned())),
+        "held once it wrote to the tab"
     );
+    settle(&mut rig, true).await;
+    assert_eq!(holder(&rig, tab), None, "released at the end");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_script_without_tab_scopes_holds_nothing() {
+    let (mut rig, tab) = held().await;
+    rig.write(
+        "sessions.lua",
+        "-- transitus:capabilities\n-- api = [\"sessions:read\"]\ntransitus.sessions.list()\n",
+    );
+    rig.allow("sessions.lua");
+
+    let _ = rig.run("sessions.lua");
+
+    assert_eq!(holder(&rig, tab), None);
+    assert_eq!(rig.panel().run_count(), 1, "the run is in the history");
     settle(&mut rig, true).await;
 }
 

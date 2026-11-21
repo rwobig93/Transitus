@@ -1,5 +1,6 @@
-//! The tabs Transitus' own script runs hold: a run started from the Scripts panel, the bars or a
-//! button holds the terminal or VNC tab it is bound to until it ends. The registry is written on
+//! The tabs Transitus' own script runs hold: a run holds the terminal or VNC tabs it runs
+//! against until it ends, its bound tab when its manifest acts on the bound tab and each tab a
+//! `tabs:any` run writes to. A run that targets no tab holds nothing. The registry is written on
 //! the UI thread and read by the API's host threads.
 
 use std::collections::BTreeMap;
@@ -34,14 +35,17 @@ impl TabHolds {
             .insert(tab, hold);
     }
 
-    /// Ends the hold of run `run`; the tab it held.
-    pub fn release_run(&self, run: RunId) -> Option<TabId> {
+    /// Ends every hold of run `run`; the tabs it held.
+    pub fn release_run(&self, run: RunId) -> Vec<TabId> {
         let mut holds = self.0.write().unwrap_or_else(PoisonError::into_inner);
-        let tab = holds
+        let tabs: Vec<TabId> = holds
             .iter()
-            .find_map(|(tab, hold)| (hold.run == run).then_some(*tab))?;
-        holds.remove(&tab);
-        Some(tab)
+            .filter_map(|(tab, hold)| (hold.run == run).then_some(*tab))
+            .collect();
+        for tab in &tabs {
+            holds.remove(tab);
+        }
+        tabs
     }
 
     /// Ends the hold on `tab`; its holder.
@@ -116,18 +120,31 @@ mod tests {
             shared.held(),
             [(TabId(10), first), (TabId(11), second.clone())]
         );
-        assert_eq!(holds.release_run(RunId(1)), Some(TabId(10)));
+        assert_eq!(holds.release_run(RunId(1)), [TabId(10)]);
         assert_eq!(holds.holder(TabId(10)), None);
         assert_eq!(holds.release_tab(TabId(11)), Some(second));
         assert_eq!(holds.release_tab(TabId(11)), None);
     }
 
     #[test]
-    fn releasing_a_run_that_holds_nothing_is_none() {
+    fn releasing_a_run_that_holds_nothing_releases_no_tab() {
         let holds = TabHolds::default();
         holds.hold(TabId(1), hold(1));
 
-        assert_eq!(holds.release_run(RunId(9)), None);
+        assert_eq!(holds.release_run(RunId(9)), []);
         assert!(holds.holder(TabId(1)).is_some());
+    }
+
+    #[test]
+    fn releasing_a_run_releases_every_tab_it_holds_and_only_those() {
+        let holds = TabHolds::default();
+        holds.hold(TabId(1), hold(1));
+        holds.hold(TabId(2), hold(2));
+        holds.hold(TabId(3), hold(1));
+
+        assert_eq!(holds.release_run(RunId(1)), [TabId(1), TabId(3)]);
+        assert_eq!(holds.holder(TabId(1)), None);
+        assert_eq!(holds.holder(TabId(3)), None);
+        assert!(holds.holder(TabId(2)).is_some());
     }
 }

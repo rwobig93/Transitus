@@ -120,6 +120,9 @@ pub enum HostCall {
         VaultAccess,
         Answer<()>,
     ),
+    /// Makes the run the holder of the tabs it writes to. Answered by the automation update,
+    /// which knows the runs; a run it does not know and a tab that cannot be held are left alone.
+    Hold(RunKey, Vec<api::TabId>, Answer<()>),
     /// A script's question, answered by the user in a dialog the automation update queues.
     Ui(Box<UiCall>),
     /// The question `id` stopped waiting (cancelled, timed out, caller gone): its dialog goes.
@@ -170,6 +173,12 @@ impl HostCall {
                 reply.send(Err(ApiError::new(
                     ErrorKind::Unavailable,
                     "button bars are handled by the app",
+                )));
+            }
+            Self::Hold(.., reply) => {
+                reply.send(Err(ApiError::new(
+                    ErrorKind::Unavailable,
+                    "tab holds are handled by the app",
                 )));
             }
             Self::Ui(call) => {
@@ -1104,6 +1113,11 @@ impl Host for GuiHost {
         })
     }
 
+    fn tab_acquire(&self, run: &RunKey, tab: api::TabId) -> HostFuture<'_, ()> {
+        let run = run.clone();
+        self.ask(move |reply| HostCall::Hold(run, vec![tab], reply))
+    }
+
     fn run_update(&self, run: RunKey, update: RunUpdate) -> HostFuture<'_, ()> {
         if self.board.post(&run, update) {
             let _ = self.calls.send(Event::RunUpdates);
@@ -1202,7 +1216,20 @@ impl Host for GuiHost {
         bytes: Vec<u8>,
         caller: BroadcastCaller,
     ) -> HostFuture<'_, Vec<api::TabId>> {
-        self.ask(move |reply| HostCall::Broadcast(target, Bytes(bytes), caller, reply))
+        let run = caller.run.clone();
+        let reached =
+            self.ask(move |reply| HostCall::Broadcast(target, Bytes(bytes), caller, reply));
+        Box::pin(async move {
+            let tabs = reached.await?;
+            if let Some(run) = run {
+                // The tabs it typed into are the tabs it holds; a refused hold changes nothing.
+                let held = tabs.clone();
+                let _ = self
+                    .ask(move |reply| HostCall::Hold(run, held, reply))
+                    .await;
+            }
+            Ok(tabs)
+        })
     }
 
     fn invoke_button(&self, tab: api::TabId, bar: ButtonBarId, index: u32) -> HostFuture<'_, ()> {

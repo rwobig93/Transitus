@@ -84,6 +84,8 @@ struct FakeHost {
     button_vaults: Mutex<Vec<VaultAccess>>,
     /// The run holding each tab.
     holders: Mutex<HashMap<TabId, TabHolder>>,
+    /// The tabs each run asked to hold, in order.
+    acquired: Mutex<Vec<(RunKey, TabId)>>,
     /// Who each broadcast that reached the host came from.
     broadcast_callers: Mutex<Vec<BroadcastCaller>>,
     /// The script secrets and their allowed scripts.
@@ -434,6 +436,11 @@ impl Host for FakeHost {
 
     fn tab_holder(&self, tab: TabId) -> Option<TabHolder> {
         self.holders.lock().expect("lock").get(&tab).cloned()
+    }
+
+    fn tab_acquire(&self, run: &RunKey, tab: TabId) -> HostFuture<'_, ()> {
+        self.acquired.lock().expect("lock").push((run.clone(), tab));
+        Box::pin(async { Ok(()) })
     }
 }
 

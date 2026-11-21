@@ -729,6 +729,7 @@ impl App {
         }
         let mut sessions = Sessions::new(escape_policy.clone());
         sessions.set_tracker(windows.live_tracker().clone());
+        sessions.set_mouse_settings(&settings.effective().mouse, &mut windows);
         TipDelay::set_global(settings.effective().tooltip_delay_ms);
         MarkOfTheWeb::set_user_downloads(settings.effective().mark_downloads);
         chrome_keys::ConnectBarChordSetting::set_global(settings.effective().connect_bar_chord);
@@ -1191,6 +1192,8 @@ impl App {
                     self.settings.effective().terminal_scrollback_cap,
                     &mut self.windows,
                 );
+                self.sessions
+                    .set_mouse_settings(&self.settings.effective().mouse, &mut self.windows);
                 let tightened = self.settings.take_tightened();
                 if !tightened.is_empty() {
                     // Open tabs keep what they connected with; the ones holding something the
@@ -2434,8 +2437,7 @@ impl App {
                     )));
                 }
                 SettingsRequest::OpenLogFormatHelp => tasks.push(self.open_log_format_help()),
-                // Terminals read the effective typography whenever their font is resolved.
-                SettingsRequest::Typography => {}
+                SettingsRequest::Typography => self.reapply_profiles(),
                 SettingsRequest::LogLevel(level) => {
                     if let Some(Err(err)) = self
                         .log

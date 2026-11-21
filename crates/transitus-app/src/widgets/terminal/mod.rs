@@ -84,6 +84,7 @@ use std::time::{Duration, Instant};
 use iced::widget::shader::{self, Shader};
 use iced::widget::{Stack, container, space, text};
 use iced::{Element, Length, Point, Rectangle, Size, mouse, window};
+use transitus_core::settings::MouseSettings;
 use transitus_term::csi::{CursorShape, CursorStyle, MouseTracking};
 use transitus_term::gate::{self, SecurityGate, Verdict};
 use transitus_term::grid::{Grid, clamp_dims};
@@ -293,6 +294,12 @@ enum Kind {
         cell: PointerCell,
         mods: Mods,
     },
+    /// Ctrl + wheel: whole notches of zoom; positive is larger text.
+    Zoom {
+        steps: i32,
+    },
+    /// Ctrl+0: back to the configured size.
+    ZoomReset,
     /// Whole columns of horizontal wheel movement; positive is left. Only a host tracking the
     /// mouse hears it.
     SideWheel {
@@ -345,6 +352,8 @@ impl std::fmt::Debug for Kind {
             Self::PasteTick => f.write_str("PasteTick"),
             Self::Pointer(input) => f.debug_tuple("Pointer").field(input).finish(),
             Self::Wheel { rows, .. } => f.debug_struct("Wheel").field("rows", rows).finish(),
+            Self::Zoom { steps } => f.debug_struct("Zoom").field("steps", steps).finish(),
+            Self::ZoomReset => f.write_str("ZoomReset"),
             Self::SideWheel { columns, .. } => f
                 .debug_struct("SideWheel")
                 .field("columns", columns)
@@ -391,6 +400,8 @@ impl Kind {
             | Self::PasteTick
             | Self::Pointer(_)
             | Self::Wheel { .. }
+            | Self::Zoom { .. }
+            | Self::ZoomReset
             | Self::SideWheel { .. }
             | Self::Autoscroll { .. }
             | Self::Ime(ImeEvent::Closed)
@@ -530,6 +541,11 @@ pub struct Terminal {
     highlight: RefCell<HighlightEngine>,
     fonts: Fonts,
     font: TerminalFont,
+    /// The size the font has before any zoom: what Ctrl+0 returns to.
+    base_size: f32,
+    /// The size the user zoomed to; it replaces the font size until reset.
+    zoom: Option<f32>,
+    mouse: MouseSettings,
     /// Scale factor the frame is built for (updated from what the renderer reports).
     scale: f32,
     theme: Option<TerminalTheme>,
@@ -631,7 +647,10 @@ impl Terminal {
             parser,
             highlight: RefCell::new(HighlightEngine::new(ProfileSelection::new(None))),
             fonts,
+            base_size: config.font.size,
             font: config.font,
+            zoom: None,
+            mouse: MouseSettings::default(),
             scale: 1.0,
             theme: None,
             theme_override: None,
@@ -937,6 +956,14 @@ impl Terminal {
                 self.on_wheel(rows, cell, mods);
                 None
             }
+            Kind::Zoom { steps } => {
+                self.zoom_by(steps);
+                None
+            }
+            Kind::ZoomReset => {
+                self.set_zoom(None);
+                None
+            }
             Kind::SideWheel {
                 columns,
                 cell,
@@ -1115,13 +1142,65 @@ impl Terminal {
     /// Draws the text with `font`. A changed family, size, line height or letter spacing gives
     /// the cells another size: the atlas is rebuilt on the next frame and the grid refits on
     /// the next layout, which reflows the scrollback.
-    pub fn set_font(&mut self, font: TerminalFont) {
+    ///
+    /// The size of `font` is the configured one; a zoom the user made stays in force over it.
+    pub fn set_font(&mut self, mut font: TerminalFont) {
+        self.base_size = font.size;
+        if let Some(zoom) = self.zoom {
+            font.size = zoom;
+        }
+        self.apply_font(font);
+    }
+
+    /// The font the text is drawn with, the zoom included.
+    pub fn font(&self) -> &TerminalFont {
+        &self.font
+    }
+
+    fn apply_font(&mut self, font: TerminalFont) {
         if self.font == font {
             return;
         }
         self.font = font;
         self.render.get_mut().measured = None;
         self.changed();
+    }
+
+    /// The limits and step of the zoom and whether Ctrl+0 resets it.
+    pub fn set_mouse_settings(&mut self, mouse: &MouseSettings) {
+        self.mouse = mouse.clamped();
+    }
+
+    /// Whether Ctrl+0 resets the zoom instead of reaching the host.
+    pub fn zoom_reset_shortcut(&self) -> bool {
+        self.mouse.zoom_reset_shortcut
+    }
+
+    /// The size the user zoomed this terminal to; `None` while it draws the configured size.
+    pub fn zoom(&self) -> Option<f32> {
+        self.zoom
+    }
+
+    /// Zooms by `steps` wheel notches (positive is larger), each one the configured percent of
+    /// the current size and at least a pixel, within the configured limits.
+    pub fn zoom_by(&mut self, steps: i32) {
+        let mut size = self.font.size;
+        for _ in 0..steps.unsigned_abs() {
+            let step = self.mouse.zoom_step_px(size);
+            size = if steps > 0 { size + step } else { size - step };
+            size = size.clamp(self.mouse.zoom_min_px, self.mouse.zoom_max_px);
+        }
+        self.set_zoom(Some(size));
+    }
+
+    /// Draws at `size` until reset; `None` returns to the configured size. A size equal to the
+    /// configured one is no zoom.
+    pub fn set_zoom(&mut self, size: Option<f32>) {
+        self.zoom = size.filter(|size| *size != self.base_size);
+        self.apply_font(TerminalFont {
+            size: self.zoom.unwrap_or(self.base_size),
+            ..self.font.clone()
+        });
     }
 
     fn resize(&mut self, rows: usize, cols: usize) {
@@ -3331,6 +3410,81 @@ mod tests {
             kept + new_rows as u64 >= history + rows as u64,
             "every row is still held, as history or on screen"
         );
+    }
+
+    fn zooming(percent: f32, min: f32, max: f32) -> Terminal {
+        let mut terminal = terminal(10, 40);
+        terminal.set_mouse_settings(&MouseSettings {
+            zoom_percent_per_notch: percent,
+            zoom_min_px: min,
+            zoom_max_px: max,
+            ..MouseSettings::default()
+        });
+        terminal
+    }
+
+    #[test]
+    fn a_zoom_notch_is_the_configured_percent_of_the_size_and_at_least_a_pixel() {
+        let mut terminal = zooming(50.0, 6.0, 72.0);
+        assert_eq!(terminal.font().size, 14.0);
+        send(&mut terminal, Kind::Zoom { steps: 1 });
+        assert_eq!(terminal.font().size, 21.0);
+        send(&mut terminal, Kind::Zoom { steps: -2 });
+        assert_eq!(
+            terminal.font().size,
+            6.0,
+            "21 - 11, then 10 - 5 held at the minimum"
+        );
+
+        let mut small = zooming(1.0, 6.0, 72.0);
+        send(&mut small, Kind::Zoom { steps: 1 });
+        assert_eq!(
+            small.font().size,
+            15.0,
+            "one percent of 14 px is still a pixel"
+        );
+    }
+
+    #[test]
+    fn the_zoom_stops_at_the_configured_limits() {
+        let mut terminal = zooming(10.0, 10.0, 18.0);
+        send(&mut terminal, Kind::Zoom { steps: 50 });
+        assert_eq!(terminal.font().size, 18.0);
+        send(&mut terminal, Kind::Zoom { steps: -50 });
+        assert_eq!(terminal.font().size, 10.0);
+    }
+
+    #[test]
+    fn a_zoom_changes_the_cell_size_and_the_grid_refits() {
+        let mut terminal = zooming(10.0, 6.0, 72.0);
+        let window = Size::new(400.0, 300.0);
+        let (rows, cols) = terminal.fit(window, 1.0).expect("fits");
+        send(&mut terminal, Kind::Zoom { steps: 3 });
+        let (zoomed_rows, zoomed_cols) = terminal.fit(window, 1.0).expect("fits");
+        assert!(
+            zoomed_rows < rows && zoomed_cols < cols,
+            "fewer, larger cells"
+        );
+    }
+
+    #[test]
+    fn a_zoom_reset_returns_to_the_configured_size_and_a_new_configured_size_keeps_the_zoom() {
+        let mut terminal = zooming(10.0, 6.0, 72.0);
+        send(&mut terminal, Kind::Zoom { steps: 2 });
+        assert_eq!(terminal.zoom(), Some(terminal.font().size));
+
+        terminal.set_font(TerminalFont {
+            size: 20.0,
+            ..TerminalFont::default()
+        });
+        assert_eq!(
+            terminal.font().size,
+            17.0,
+            "the zoom stays over a new configured size"
+        );
+
+        send(&mut terminal, Kind::ZoomReset);
+        assert_eq!((terminal.font().size, terminal.zoom()), (20.0, None));
     }
 
     #[test]

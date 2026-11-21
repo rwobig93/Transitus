@@ -407,6 +407,18 @@ pub struct KeyContext {
     pub pasting: bool,
 }
 
+/// Whether `event` is Ctrl+0 on its own, the key that returns a zoomed terminal to its size.
+pub fn is_zoom_reset(event: &keyboard::Event) -> bool {
+    matches!(
+        event,
+        keyboard::Event::KeyPressed {
+            key: keyboard::Key::Character(character),
+            modifiers,
+            ..
+        } if character.as_str() == "0" && *modifiers == keyboard::Modifiers::CTRL
+    )
+}
+
 /// Maps a key press to what the terminal does with it.
 pub fn key_action(input: &KeyInput, modes: KeyModes, ctx: KeyContext) -> KeyAction {
     let m = input.mods;
@@ -724,6 +736,16 @@ pub enum WheelDelta {
 /// Rows scrolled per wheel notch.
 pub const WHEEL_ROWS_PER_LINE: f32 = 3.0;
 
+impl WheelDelta {
+    fn in_rows(self, cell_height: f32) -> f32 {
+        match self {
+            Self::Lines(y) => y * WHEEL_ROWS_PER_LINE,
+            Self::Pixels(y) if cell_height > 0.0 => y / cell_height,
+            Self::Pixels(_) => 0.0,
+        }
+    }
+}
+
 /// Turns wheel deltas into whole rows, carrying fractions (touchpads) between events.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WheelAccumulator {
@@ -733,11 +755,15 @@ pub struct WheelAccumulator {
 impl WheelAccumulator {
     /// Whole rows to scroll for `delta`; `cell_height` is logical pixels per row.
     pub fn rows(&mut self, delta: WheelDelta, cell_height: f32) -> i32 {
-        let rows = match delta {
-            WheelDelta::Lines(y) => y * WHEEL_ROWS_PER_LINE,
-            WheelDelta::Pixels(y) if cell_height > 0.0 => y / cell_height,
-            WheelDelta::Pixels(_) => 0.0,
-        };
+        self.accumulate(delta.in_rows(cell_height))
+    }
+
+    /// Whole zoom notches for `delta`: [`WHEEL_ROWS_PER_LINE`] rows of movement are one notch.
+    pub fn notches(&mut self, delta: WheelDelta, cell_height: f32) -> i32 {
+        self.accumulate(delta.in_rows(cell_height) / WHEEL_ROWS_PER_LINE)
+    }
+
+    fn accumulate(&mut self, rows: f32) -> i32 {
         if !rows.is_finite() {
             return 0;
         }
@@ -1236,6 +1262,7 @@ struct LayerState {
     clicks: ClickTracker,
     wheel: WheelAccumulator,
     side_wheel: WheelAccumulator,
+    zoom_wheel: WheelAccumulator,
     /// When the next autoscroll tick is due while a selection drag is held past an edge.
     next_autoscroll: Option<Instant>,
     modifiers: keyboard::Modifiers,
@@ -1337,6 +1364,13 @@ impl<'a> InputLayer<'a> {
             return;
         }
         if !matches!(event, keyboard::Event::KeyPressed { .. }) || state.composing {
+            return;
+        }
+        // Ctrl+0 returns a zoomed terminal to its configured size, unless the setting leaves the
+        // key to the host.
+        if terminal.zoom_reset_shortcut() && is_zoom_reset(event) {
+            self.publish(shell, Kind::ZoomReset);
+            shell.capture_event();
             return;
         }
         // The Menu key is not a key the host ever receives (it has no encoding), so it opens
@@ -1507,6 +1541,16 @@ impl<'a> InputLayer<'a> {
                     }
                 };
                 let scale = geometry.scale.max(f32::EPSILON);
+                if mods.ctrl && !mods.shift && !mods.alt {
+                    let steps = state
+                        .zoom_wheel
+                        .notches(vertical, geometry.cell_height / scale);
+                    if steps != 0 {
+                        self.publish(shell, Kind::Zoom { steps });
+                    }
+                    shell.capture_event();
+                    return;
+                }
                 let rows = state.wheel.rows(vertical, geometry.cell_height / scale);
                 if rows != 0 {
                     self.publish(shell, Kind::Wheel { rows, cell, mods });
@@ -2874,6 +2918,37 @@ mod tests {
             encode_mouse(&far(999), MouseTracking::Normal, MouseEncoding::Sgr),
             Some(b"\x1b[<0;1000;1M".to_vec())
         );
+    }
+
+    #[test]
+    fn a_pad_zooms_one_notch_per_three_rows_of_movement_and_keeps_the_remainder() {
+        let mut wheel = WheelAccumulator::default();
+        assert_eq!(wheel.notches(WheelDelta::Lines(1.0), 16.0), 1);
+        assert_eq!(wheel.notches(WheelDelta::Lines(-2.0), 16.0), -2);
+        assert_eq!(wheel.notches(WheelDelta::Pixels(32.0), 16.0), 0, "two rows");
+        assert_eq!(
+            wheel.notches(WheelDelta::Pixels(16.0), 16.0),
+            1,
+            "the third row"
+        );
+    }
+
+    #[test]
+    fn ctrl_zero_alone_is_the_zoom_reset_chord() {
+        let zero = || keyboard::Key::Character("0".into());
+        assert!(is_zoom_reset(&key_event(zero(), Modifiers::CTRL, false)));
+        for other in [
+            Modifiers::empty(),
+            ICED_CTRL_SHIFT,
+            Modifiers::CTRL.union(Modifiers::ALT),
+        ] {
+            assert!(
+                !is_zoom_reset(&key_event(zero(), other, false)),
+                "{other:?}"
+            );
+        }
+        let one = keyboard::Key::Character("1".into());
+        assert!(!is_zoom_reset(&key_event(one, Modifiers::CTRL, false)));
     }
 
     #[test]

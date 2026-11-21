@@ -523,3 +523,77 @@ fn the_os_reduced_motion_reaches_open_and_later_tabs_and_leaves_the_switch_alone
     let terminal = f.windows.terminal_mut(reopened).expect("terminal");
     assert_eq!(terminal.text_motion(), (true, false));
 }
+
+/// Reapplies the profiles with the application's terminal font size set to `size`.
+fn reapply_with_app_font_size(f: &mut Recolour, size: f32) {
+    let (mut effective, locked, _) =
+        transitus_core::settings::load_effective(f.dir.path()).expect("settings");
+    effective.typography.terminal_font_size = size;
+    f.sessions
+        .reapply_profiles(&effective, &locked, &mut f.windows);
+}
+
+fn font_size_of(f: &mut Recolour, tab: TabId) -> f32 {
+    f.windows.terminal_mut(tab).expect("terminal").font().size
+}
+
+#[test]
+fn a_settings_font_size_reaches_the_open_tabs_that_inherit_it_and_not_the_ones_that_set_their_own()
+{
+    let mut f = Recolour::new();
+    let inheriting = f.open_saved(&ssh_session("router"));
+    let mut own = ssh_session("own");
+    own.terminal.font_size = Some(30.0);
+    let owner = f.open_saved(&own);
+    let quick = f.open(quick_in(f.dir.path(), QuickProtocol::Telnet, "box.lan"));
+    assert_eq!(font_size_of(&mut f, owner), 30.0);
+
+    reapply_with_app_font_size(&mut f, 20.0);
+
+    assert_eq!(font_size_of(&mut f, inheriting), 20.0);
+    assert_eq!(font_size_of(&mut f, quick), 20.0);
+    assert_eq!(font_size_of(&mut f, owner), 30.0, "its own size stays");
+}
+
+#[test]
+fn a_profile_font_reaches_the_open_tabs_of_its_protocol() {
+    let mut f = Recolour::new();
+    let ssh = f.open_saved(&ssh_session("router"));
+    let telnet = f.open_saved(&telnet_session("switch"));
+    let before = font_size_of(&mut f, telnet);
+
+    let mut profile = SshProtocolProfile::empty("Lab".into());
+    profile.typography.font_size = Some(24.0);
+    profile.typography.font_family = transitus_core::model::FontFamily::new("Test Mono");
+    store_profile(f.dir.path(), &profile, true);
+    f.reapply();
+
+    let font = f
+        .windows
+        .terminal_mut(ssh)
+        .expect("terminal")
+        .font()
+        .clone();
+    assert_eq!((font.size, font.family.as_str()), (24.0, "Test Mono"));
+    assert_eq!(font_size_of(&mut f, telnet), before, "another protocol");
+}
+
+#[test]
+fn a_zoomed_tab_keeps_its_zoom_through_a_settings_change() {
+    let mut f = Recolour::new();
+    let tab = f.open_saved(&ssh_session("router"));
+    f.windows.terminal_mut(tab).expect("terminal").zoom_by(2);
+    let zoomed = font_size_of(&mut f, tab);
+    assert!(zoomed > 14.0);
+
+    reapply_with_app_font_size(&mut f, 20.0);
+    assert_eq!(font_size_of(&mut f, tab), zoomed);
+
+    let terminal = f.windows.terminal_mut(tab).expect("terminal");
+    terminal.set_zoom(None);
+    assert_eq!(
+        terminal.font().size,
+        20.0,
+        "reset returns to the new setting"
+    );
+}

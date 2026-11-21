@@ -49,6 +49,7 @@ use cosmic_text::{
     Attrs, AttrsList, CacheKey, CacheKeyFlags, Family, FontSystem, ShapeLine, Shaping, SwashCache,
     SwashContent, Weight,
 };
+use transitus_core::model::{TerminalSettings, TypographyGroupSettings};
 use transitus_term::grid::Grapheme;
 
 use crate::theme;
@@ -93,6 +94,27 @@ impl Default for TerminalFont {
             letter_spacing: 0.0,
             bold_is_bright: false,
             bold_uses_bold_weight: true,
+        }
+    }
+}
+
+impl TerminalFont {
+    /// The font `settings` resolve to; a unit they leave unset is the built-in typography.
+    pub fn of(settings: &TerminalSettings) -> Self {
+        let builtin = TypographyGroupSettings::builtin();
+        Self {
+            family: if settings.font_family.as_str().is_empty() {
+                builtin.font_family.as_str().to_owned()
+            } else {
+                settings.font_family.as_str().to_owned()
+            },
+            size: settings.font_size.unwrap_or(builtin.font_size),
+            line_height: settings.line_height.unwrap_or(builtin.line_height),
+            letter_spacing: settings.letter_spacing.unwrap_or(builtin.letter_spacing),
+            bold_is_bright: settings.bold_is_bright.unwrap_or(builtin.bold_is_bright),
+            bold_uses_bold_weight: settings
+                .bold_uses_bold_weight
+                .unwrap_or(builtin.bold_uses_bold_weight),
         }
     }
 }

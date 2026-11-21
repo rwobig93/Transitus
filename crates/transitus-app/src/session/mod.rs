@@ -77,7 +77,9 @@ use transitus_core::model::{
     TerminalSettings, X11Mode,
 };
 use transitus_core::profiles::{PolicyBaseline, ProtocolProfileSet};
-use transitus_core::settings::{EffectiveSettings, LockedFields, SshHostKeySettings, Tightened};
+use transitus_core::settings::{
+    EffectiveSettings, LockedFields, MouseSettings, SshHostKeySettings, Tightened,
+};
 use transitus_core::tab_title::TabTitle;
 use transitus_local::ShellExit;
 use transitus_serial::SerialControl;
@@ -123,7 +125,7 @@ use crate::dialogs::home::DialogOwner;
 use crate::panels::session_tree::QuickConnect;
 use crate::session_lock::{UnlockHub, VaultSlot};
 use crate::strings;
-use crate::widgets::terminal::{Terminal, TerminalConfig};
+use crate::widgets::terminal::{Terminal, TerminalConfig, TerminalFont};
 use crate::window_modes::{self, WindowModes};
 use crate::workspace::{
     self, ConnState, Content, LiveGuard, LiveTracker, SessionOverlay, TabId, TitleRule,
@@ -376,6 +378,8 @@ pub struct Sessions {
     reduced_motion: bool,
     /// The administrator's cap on the history lines of every terminal; `None` when unmanaged.
     scrollback_cap: Option<u32>,
+    /// The zoom limits and step every terminal follows.
+    mouse: MouseSettings,
     /// Tabs a script run holds: their connection is left as it is until the run ends.
     held: BTreeSet<TabId>,
     /// Tests: pump receivers kept instead of iced tasks.
@@ -423,6 +427,7 @@ impl Sessions {
             file_opens: Vec::new(),
             reduced_motion: false,
             scrollback_cap: None,
+            mouse: MouseSettings::default(),
             held: BTreeSet::new(),
             #[cfg(test)]
             collected: None,
@@ -1158,6 +1163,7 @@ impl Sessions {
         );
         terminal.set_input_sink(input.sink());
         terminal.set_reduced_motion(self.reduced_motion);
+        terminal.set_mouse_settings(&self.mouse);
         terminal
     }
 
@@ -1190,6 +1196,7 @@ impl Sessions {
             defaults.highlight,
         );
         Self::apply_terminal_units(terminal, settings, self.scrollback_cap);
+        terminal.set_font(TerminalFont::of(settings));
     }
 
     /// Gives `terminal` the cursor blink, the blinking text switch and the history limit
@@ -1233,6 +1240,19 @@ impl Sessions {
         for (tab, entry) in &self.entries {
             if let Some(terminal) = windows.terminal_mut(*tab) {
                 Self::apply_scrollback(terminal, &entry.spec.terminal, cap);
+            }
+        }
+    }
+
+    /// Gives every open terminal and every later one the zoom limits and step of `mouse`.
+    pub fn set_mouse_settings(&mut self, mouse: &MouseSettings, windows: &mut WindowModes) {
+        if self.mouse == *mouse {
+            return;
+        }
+        self.mouse = mouse.clone();
+        for tab in self.entries.keys() {
+            if let Some(terminal) = windows.terminal_mut(*tab) {
+                terminal.set_mouse_settings(mouse);
             }
         }
     }
@@ -1360,7 +1380,11 @@ impl Sessions {
         let input = InputQueue::default();
         let terminal = self.terminal_for(&input, &spec);
         match windows.terminal_mut(tab) {
-            Some(slot) => *slot = terminal,
+            Some(slot) => {
+                let zoom = slot.zoom();
+                *slot = terminal;
+                slot.set_zoom(zoom);
+            }
             None => return Effects::none(),
         }
         self.register(tab, spec, input, windows)

@@ -551,6 +551,17 @@ impl Tab {
         self.accent = accent;
     }
 
+    /// Binds the tab to another session key and title without touching its content, and
+    /// takes its number among the tabs of that key from `tracker`.
+    pub fn rebind(&mut self, tracker: &LiveTracker, session: String, title: &str) {
+        self.slot = tracker
+            .index
+            .claim(Some(&session), self.content.kind() == KIND_FILES);
+        self.session = Some(session);
+        self.title = sanitize_text(title, MAX_TITLE_CHARS);
+        self.relabel();
+    }
+
     /// Whether the tab showed new output in the background and has not been shown since.
     pub fn changed(&self) -> bool {
         self.changed

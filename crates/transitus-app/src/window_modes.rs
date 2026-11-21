@@ -575,6 +575,16 @@ impl WindowModes {
         self.workspace_mut(window)?.terminal_mut(tab)
     }
 
+    /// Binds tab `tab` to the session key `session` and shows `title` as its name, in whichever
+    /// window it is, keeping its content. Returns whether the tab exists.
+    pub fn rebind_tab_session(&mut self, tab: TabId, session: String, title: &str) -> bool {
+        let Some(window) = self.find_tab(tab) else {
+            return false;
+        };
+        self.workspace_mut(window)
+            .is_some_and(|workspace| workspace.rebind_tab_session(tab, session, title))
+    }
+
     /// Sets the title rule of tab `tab`, in whichever window it is; nothing for a missing tab.
     pub fn set_tab_title_rule(&mut self, tab: TabId, rule: TitleRule) {
         if let Some(window) = self.find_tab(tab)

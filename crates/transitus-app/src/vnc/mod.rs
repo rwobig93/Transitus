@@ -70,7 +70,7 @@ use std::sync::{Arc, Mutex};
 
 use iced::{Element, Task, window};
 use tokio::sync::mpsc;
-use transitus_core::model::{ProfileProtocol, SessionId};
+use transitus_core::model::{ProfileProtocol, Session, SessionId};
 use transitus_core::settings::ProxyMode;
 use transitus_display::{ClipboardError, Monitor};
 use transitus_rfb::security::{Fingerprint, PinStore, PresentedIdentity, TrustDecision};
@@ -111,6 +111,33 @@ pub enum VncKey {
         port: u16,
         username: Option<String>,
     },
+}
+
+impl VncKey {
+    /// The session that saves a quick connect, to prefill the session editor; `None` for a
+    /// saved key.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the tab action that saves a quick tab calls this")
+    )]
+    pub fn to_saved_session(&self) -> Option<Session> {
+        let Self::Quick {
+            host,
+            port,
+            username,
+        } = self
+        else {
+            return None;
+        };
+        QuickConnect {
+            protocol: QuickProtocol::Vnc,
+            username: username.clone(),
+            host: host.clone(),
+            port: *port,
+            port_typed: true,
+        }
+        .to_saved_session()
+    }
 }
 
 impl fmt::Display for VncKey {
@@ -426,21 +453,56 @@ impl VncSessions {
             forbid_changed_identity_update: env.forbid_changed_identity_update,
             chains: None,
             policy: self.policy,
-            follow: SavedResolver::for_key(env.data_dir, &target.key.to_string()).map(|saved| {
-                Follow {
-                    saved,
-                    proxy: env.proxy.clone(),
-                    locked_proxy: env.locked_proxy,
-                    profiles: env.profiles.clone(),
-                    chains: env.chain_source.clone(),
-                }
-            }),
+            follow: Self::follow(&target.key, env),
             target,
         };
         if let Some(tab) = tab {
             recipe.chains = Self::chains(&recipe, env, tab);
         }
         recipe
+    }
+
+    /// What the automatic reconnects of a tab under `key` read its saved session with; `None`
+    /// for a quick tab.
+    fn follow(key: &VncKey, env: &ConnectEnv<'_>) -> Option<Follow> {
+        SavedResolver::for_key(env.data_dir, &key.to_string()).map(|saved| Follow {
+            saved,
+            proxy: env.proxy.clone(),
+            locked_proxy: env.locked_proxy,
+            profiles: env.profiles.clone(),
+            chains: env.chain_source.clone(),
+        })
+    }
+
+    /// Makes VNC tab `tab` the tab of saved session `id` without reconnecting: its reconnects,
+    /// manual and automatic, read the saved session from now on. Returns whether `tab` is a
+    /// VNC tab.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the tab action that saves a quick tab calls this")
+    )]
+    pub fn rebind(
+        &mut self,
+        tab: TabId,
+        id: SessionId,
+        env: &ConnectEnv<'_>,
+        windows: &mut WindowModes,
+    ) -> bool {
+        let old = windows
+            .workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .find(|candidate| candidate.id() == tab)
+            .and_then(|tab| tab.session().map(str::to_owned));
+        let key = VncKey::Saved(id);
+        let follow = Self::follow(&key, env);
+        let Some((_, vnc)) = windows.display_tab_mut::<VncTab>(tab) else {
+            return false;
+        };
+        vnc.rebind(key.clone(), follow);
+        if let Some(note) = old.and_then(|old| self.sign_in_notes.remove(&old)) {
+            self.sign_in_notes.insert(key.to_string(), note);
+        }
+        true
     }
 
     /// Keeps the identity question line of `target`'s inherited login for its session key.

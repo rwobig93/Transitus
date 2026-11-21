@@ -664,6 +664,64 @@ async fn a_reconnect_dials_the_saved_session_as_it_is_now() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quick_file_tab_rebound_to_a_saved_session_stays_connected_and_reconnects_from_the_store()
+{
+    let server = SshServer::start_with_sftp(SftpFiles::new()).await;
+    let mut rig = Rig::new(&server);
+    let closed = ClosedPort::reserve();
+    let session = Session {
+        accent: None,
+        id: SessionId::random(),
+        name: "files".into(),
+        folder: None,
+        tags: Vec::new(),
+        protocol: ProtocolConfig::Sftp(SshSessionConfig {
+            host: "127.0.0.1".into(),
+            port: Some(closed.port()),
+            auth_method: Some(SshAuthMethod::Password),
+            ..Default::default()
+        }),
+        schema_version: Session::SCHEMA_VERSION,
+        description: String::new(),
+        notes: String::new(),
+        protocol_profile: None,
+        terminal: TerminalSettings::default(),
+        order: None,
+    };
+    TypedStore::<Session>::open(rig.h.dir.path(), 5)
+        .expect("store")
+        .save(&session)
+        .expect("save");
+    rig.h.sessions.set_data_dir(rig.h.dir.path());
+    let tab = rig.open(sftp_spec(&server), None);
+    rig.until(tab, |status| *status == Status::Connected).await;
+
+    assert!(rig.files.rebind(tab, session.id, &session.name));
+
+    let spec = rig.files.tabs[&tab].origin.spec();
+    assert_eq!(spec.key, SessionKey::Saved(session.id));
+    assert_eq!(spec.title, "files");
+    assert_eq!(
+        rig.tab(tab).map(|files| files.status().clone()),
+        Some(Status::Connected),
+        "kept live"
+    );
+    rig.files.disconnect(tab, &mut rig.h.windows);
+    let _ = rig.files.reconnect(
+        tab,
+        &mut rig.h.sessions,
+        &rig.h.effective,
+        &rig.h.locked,
+        &mut rig.h.windows,
+    );
+    assert_eq!(
+        rig.files.tabs[&tab].origin.spec().host_port(),
+        Some(("127.0.0.1", closed.port())),
+        "the reconnect reads the saved session"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_file_session_counts_as_open_work_with_its_transfers() {
     let remote = SftpFiles::new();
     remote.add_file("/data.bin", &pattern(5));

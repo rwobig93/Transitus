@@ -757,6 +757,21 @@ impl Sessions {
         self.entries.get(&tab).map(|entry| &entry.spec)
     }
 
+    /// Makes terminal tab `tab` the tab of saved session `id` named `title` without
+    /// reconnecting: its reconnects read the stored session, and the user name typed for it
+    /// carries over. Returns whether `tab` is a session tab.
+    pub fn rebind(&mut self, tab: TabId, id: SessionId, title: &str) -> bool {
+        let Some(entry) = self.entries.get_mut(&tab) else {
+            return false;
+        };
+        let old = entry.spec.key.to_string();
+        entry.spec.rebind(id, title);
+        if let Some(name) = self.usernames.remove(&old) {
+            self.usernames.insert(entry.spec.key.to_string(), name);
+        }
+        true
+    }
+
     /// Sends `bytes` to the tab's host as if typed. False when not connected or the input
     /// queue is full (never blocks).
     pub fn send(&self, tab: TabId, bytes: &[u8]) -> bool {

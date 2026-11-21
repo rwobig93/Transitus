@@ -214,3 +214,40 @@ async fn a_restored_layout_connects_its_saved_session_as_it_is_now() {
     states_until(&mut h, restored, is_connected).await;
     assert_eq!(transport.connects(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quick_tab_rebound_to_a_saved_session_stays_connected_and_reconnects_from_the_store() {
+    let ports = FakeBackend::new();
+    ports.plug(SERIAL_PORT);
+    let data = tempfile::tempdir().expect("data");
+    let mut h = reading(&ports, data.path());
+    let mut spec = serial_spec();
+    spec.key = SessionKey::Quick(QuickConnect {
+        protocol: QuickProtocol::Telnet,
+        username: None,
+        host: "console".into(),
+        port: 23,
+        port_typed: true,
+    });
+    let tab = connect(&mut h, spec);
+    states_until(&mut h, tab, is_connected).await;
+    assert_eq!(last_open(&ports), (SERIAL_PORT.to_owned(), 115_200));
+
+    let session = saved("renamed", serial_config(SERIAL_PORT, 57_600));
+    store(data.path()).save(&session).expect("save");
+    assert!(h.sessions.rebind(tab, session.id, &session.name));
+
+    let spec = h.sessions.spec(tab).expect("spec");
+    assert_eq!(spec.key, SessionKey::Saved(session.id));
+    assert_eq!(spec.title, "renamed");
+    assert!(is_connected(&state(&h, tab)), "kept live");
+
+    let _ = h
+        .sessions
+        .reconnect(tab, &h.effective, &h.locked, &mut h.windows);
+    wait_until(|| ports.opens().len() == 2).await;
+    states_until(&mut h, tab, is_connected).await;
+    assert_eq!(last_open(&ports), (SERIAL_PORT.to_owned(), 57_600));
+    close_tab(&mut h, tab);
+    wait_until(|| h.windows.live_tracker().live() == 0).await;
+}

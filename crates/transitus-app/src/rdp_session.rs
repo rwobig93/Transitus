@@ -159,6 +159,31 @@ impl RdpKey {
             Self::Saved(_) => None,
         }
     }
+
+    /// The session that saves a quick connect, to prefill the session editor; `None` for a
+    /// saved key.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the tab action that saves a quick tab calls this")
+    )]
+    pub fn to_saved_session(&self) -> Option<Session> {
+        let Self::Quick {
+            host,
+            port,
+            username,
+        } = self
+        else {
+            return None;
+        };
+        QuickConnect {
+            protocol: QuickProtocol::Rdp,
+            username: username.clone(),
+            host: host.clone(),
+            port: *port,
+            port_typed: true,
+        }
+        .to_saved_session()
+    }
 }
 
 impl fmt::Display for RdpKey {
@@ -1801,6 +1826,28 @@ impl RdpSessions {
                 windows.set_tab_title_rule(*tab, rule);
             }
         }
+    }
+
+    /// Makes RDP tab `tab` the tab of saved session `id` without reconnecting: its next connect
+    /// reads the saved session, and the user names entered for it carry over. Returns whether
+    /// `tab` is an RDP tab.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the tab action that saves a quick tab calls this")
+    )]
+    pub fn rebind(&mut self, tab: TabId, id: SessionId) -> bool {
+        let Some(entry) = self.entries.get_mut(&tab) else {
+            return false;
+        };
+        let old = entry.target.key.to_string();
+        entry.target.key = RdpKey::Saved(id);
+        let new = entry.target.key.to_string();
+        for names in [&mut self.usernames, &mut self.gateway_usernames] {
+            if let Some(name) = names.remove(&old) {
+                names.insert(new.clone(), name);
+            }
+        }
+        true
     }
 
     /// Asks for the account of tab `tab` again and connects it.

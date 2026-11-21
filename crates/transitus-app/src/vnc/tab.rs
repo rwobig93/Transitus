@@ -40,12 +40,12 @@ use transitus_ssh::jump::ChainConnector;
 use transitus_vault::Vault;
 use zeroize::Zeroizing;
 
-use super::connect::{Password, Recipe, Stored, StoredRead, failure_report};
+use super::connect::{Follow, Password, Recipe, Stored, StoredRead, failure_report};
 use super::input::{KeyStrokes, MAX_EVENTS, Outbound, Refusal, VncInput};
 use super::multimonitor::{MonitorSplit, MonitorTarget, Request, SplitSource};
 use super::prompt::Asked;
 use super::retry::Retargets;
-use super::{Hub, Message, Reply};
+use super::{Hub, Message, Reply, VncKey};
 use crate::remote_attempts::FirstConnect;
 use crate::remote_profiles::RemoteLook;
 use crate::session::failure_cause::{Endpoint, FailureCause};
@@ -728,6 +728,24 @@ impl VncTab {
             display.set_scale_mode(scale_mode(after.scale));
         }
         self.recipe = recipe;
+    }
+
+    /// Carries the tab under `key` from now on, with `follow` to read its saved session by.
+    /// The live connection is kept.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the tab action that saves a quick tab calls this")
+    )]
+    pub fn rebind(&mut self, key: VncKey, follow: Option<Follow>) {
+        let recipe = Arc::make_mut(&mut self.recipe);
+        recipe.target.key = key;
+        recipe.follow = follow;
+    }
+
+    /// The key the tab carries.
+    #[cfg(test)]
+    pub fn key(&self) -> &VncKey {
+        &self.recipe.target.key
     }
 
     /// Follows the action bar flag and the tab title a profile change gave the session; tells

@@ -54,10 +54,10 @@ use std::sync::{Mutex, PoisonError};
 use transitus_core::model::{
     ConnectAttemptsSettings, CredentialChoice, CredentialRef, Folder, ForwardingFeature,
     FtpSessionConfig, KnockSequence, LocalShellConfig, ProfileProtocol, ProtocolConfig,
-    ProtocolProfileId, ProxyChoice, RdpSessionConfig, SerialSessionConfig, Session, SessionId,
-    Source, SshAuthMethod, SshConfigProfileId, SshForwardingGate, SshOptionSettings,
-    SshSessionConfig, SshSessionOptions, TelnetSessionConfig, TerminalGroupSettings,
-    TerminalSettings, TransferMode,
+    ProtocolProfileId, ProxyChoice, RdpChannelOverrides, RdpDisplayOverrides, RdpSessionConfig,
+    SerialSessionConfig, Session, SessionId, Source, SshAuthMethod, SshConfigProfileId,
+    SshForwardingGate, SshOptionSettings, SshSessionConfig, SshSessionOptions, TelnetSessionConfig,
+    TerminalGroupSettings, TerminalSettings, TransferMode, VncDisplayOverrides, VncSessionConfig,
 };
 use transitus_core::profiles::protocol::{Effective, ProtocolStores};
 use transitus_core::profiles::{PolicyBaseline, ProtocolProfileSet};
@@ -341,6 +341,13 @@ pub enum SpecError {
 }
 
 impl ConnectSpec {
+    /// Makes this the spec of saved session `id` named `title`: it is still the spec the tab
+    /// connected with, but reconnects read the stored session.
+    pub fn rebind(&mut self, id: SessionId, title: &str) {
+        self.key = SessionKey::Saved(id);
+        title.clone_into(&mut self.title);
+    }
+
     /// The protocol whose default profile this session inherits from.
     pub fn profile_protocol(&self) -> ProfileProtocol {
         match (&self.target, self.files) {
@@ -834,6 +841,115 @@ fn input_of(effective: &Effective<'_>) -> InputConfig {
     }
 }
 
+impl QuickConnect {
+    /// The protocol table of a session for this request, every unit but the address unset (so
+    /// inheriting); `port` is stored as given. RDP and VNC carry no user name: the model stores
+    /// none for them.
+    fn protocol_config(&self, port: Option<u16>) -> ProtocolConfig {
+        let host = self.host.clone();
+        let ssh = || SshSessionConfig {
+            connect_timeout_secs: None,
+            connect_attempts: None,
+            host: host.clone(),
+            port,
+            auth_method: None,
+            algorithm_profile: None,
+            credential: None,
+            proxy: None,
+            username: self.username.clone(),
+            transfer_mode: None,
+            options: SshSessionOptions::default(),
+        };
+        match self.protocol {
+            QuickProtocol::Ssh => ProtocolConfig::Ssh(ssh()),
+            QuickProtocol::Sftp => ProtocolConfig::Sftp(ssh()),
+            QuickProtocol::Telnet => ProtocolConfig::Telnet(TelnetSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
+                host,
+                port,
+                terminal_type: None,
+                credential: None,
+                proxy: None,
+                allow_cleartext_credential: None,
+            }),
+            QuickProtocol::Ftp => ProtocolConfig::Ftp(FtpSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
+                host,
+                port,
+                security: None,
+                username: self.username.clone(),
+                credential: None,
+                passive: None,
+                proxy: None,
+                allow_cleartext_credential: None,
+            }),
+            QuickProtocol::Rdp => ProtocolConfig::Rdp(RdpSessionConfig {
+                host,
+                port,
+                display: RdpDisplayOverrides::default(),
+                credential: None,
+                proxy: None,
+                security: None,
+                connect_timeout_secs: None,
+                connect_attempts: None,
+                channels: RdpChannelOverrides::default(),
+                action_bar: None,
+                action_bar_position: None,
+                gateway: None,
+            }),
+            QuickProtocol::Vnc => ProtocolConfig::Vnc(VncSessionConfig {
+                host,
+                port,
+                display: VncDisplayOverrides::default(),
+                credential: None,
+                proxy: None,
+                action_bar: None,
+                allow_cleartext_credential: None,
+                connect_timeout_secs: None,
+                connect_attempts: None,
+            }),
+            QuickProtocol::LocalShell => ProtocolConfig::LocalShell(LocalShellConfig::default()),
+        }
+    }
+
+    /// A new top-level session named after the request around `protocol`, with no tags, notes
+    /// or terminal overrides.
+    fn unsaved_session(&self, protocol: ProtocolConfig) -> Session {
+        Session {
+            accent: None,
+            id: SessionId::random(),
+            name: self.title(),
+            folder: None,
+            tags: Vec::new(),
+            protocol,
+            schema_version: Session::SCHEMA_VERSION,
+            terminal: TerminalSettings::default(),
+            order: None,
+            description: String::new(),
+            notes: String::new(),
+            protocol_profile: None,
+        }
+    }
+
+    /// The session that saves this request, to prefill the session editor. Every unit inherits
+    /// (nothing is materialised from a profile) and no credential is attached; the port is
+    /// stored only when it is not the protocol's standard one. `None` for a local shell, which
+    /// is never saved from a quick connect.
+    pub fn to_saved_session(&self) -> Option<Session> {
+        if self.protocol == QuickProtocol::LocalShell {
+            return None;
+        }
+        let port = (self.port != self.protocol.default_port()).then_some(self.port);
+        let mut session = self.unsaved_session(self.protocol_config(port));
+        if let Some(credential) = session.protocol.credential_mut() {
+            *credential = Some(CredentialChoice::None);
+        }
+        Some(session)
+    }
+}
+
 /// The session a quick connect stands for, and the login it takes from the default profile.
 struct QuickSession {
     session: Session,
@@ -852,64 +968,13 @@ fn quick_session(
     request: &QuickConnect,
     profiles: &ProtocolProfileSet,
 ) -> Result<QuickSession, SpecError> {
-    let host = request.host.clone();
     let port = request.port_typed.then_some(request.port);
-    let ssh = || SshSessionConfig {
-        connect_timeout_secs: None,
-        connect_attempts: None,
-        host: host.clone(),
-        port,
-        auth_method: None,
-        algorithm_profile: None,
-        credential: None,
-        proxy: None,
-        username: request.username.clone(),
-        transfer_mode: None,
-        options: SshSessionOptions::default(),
-    };
     let protocol = match request.protocol {
-        QuickProtocol::Ssh => ProtocolConfig::Ssh(ssh()),
-        QuickProtocol::Sftp => ProtocolConfig::Sftp(ssh()),
-        QuickProtocol::Telnet => ProtocolConfig::Telnet(TelnetSessionConfig {
-            connect_timeout_secs: None,
-            connect_attempts: None,
-            host,
-            port,
-            terminal_type: None,
-            credential: None,
-            proxy: None,
-            allow_cleartext_credential: None,
-        }),
-        QuickProtocol::Ftp => ProtocolConfig::Ftp(FtpSessionConfig {
-            connect_timeout_secs: None,
-            connect_attempts: None,
-            host,
-            port,
-            security: None,
-            username: request.username.clone(),
-            credential: None,
-            passive: None,
-            proxy: None,
-            allow_cleartext_credential: None,
-        }),
-        QuickProtocol::LocalShell => ProtocolConfig::LocalShell(LocalShellConfig::default()),
         QuickProtocol::Rdp => return Err(SpecError::Unsupported("RDP")),
         QuickProtocol::Vnc => return Err(SpecError::Unsupported("VNC")),
+        _ => request.protocol_config(port),
     };
-    let typed = Session {
-        accent: None,
-        id: SessionId::random(),
-        name: request.title(),
-        folder: None,
-        tags: Vec::new(),
-        protocol,
-        schema_version: Session::SCHEMA_VERSION,
-        terminal: TerminalSettings::default(),
-        order: None,
-        description: String::new(),
-        notes: String::new(),
-        protocol_profile: None,
-    };
+    let typed = request.unsaved_session(protocol);
     let effective = profiles.resolve(&typed);
     let cleartext = effective
         .cleartext
@@ -3835,6 +3900,143 @@ mod tests {
             drop(os(&[("ALL_PROXY", "proxy.corp:3128")]));
 
             assert_eq!(quick_route(QuickProtocol::Ssh, "db.example", 22), None);
+        }
+    }
+
+    mod saved_from_quick {
+        use super::*;
+
+        fn address(protocol: &ProtocolConfig) -> (&str, Option<u16>) {
+            match protocol {
+                ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) => (&c.host, c.port),
+                ProtocolConfig::Telnet(c) => (&c.host, c.port),
+                ProtocolConfig::Ftp(c) => (&c.host, c.port),
+                ProtocolConfig::Rdp(c) => (&c.host, c.port),
+                ProtocolConfig::Vnc(c) => (&c.host, c.port),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+
+        fn quick(protocol: QuickProtocol, port: u16) -> QuickConnect {
+            QuickConnect {
+                protocol,
+                username: Some("ops".into()),
+                host: "box.example".into(),
+                port,
+                port_typed: true,
+            }
+        }
+
+        #[test]
+        fn terminal_and_file_protocols_carry_address_user_and_no_credential() {
+            for protocol in [
+                QuickProtocol::Ssh,
+                QuickProtocol::Sftp,
+                QuickProtocol::Telnet,
+                QuickProtocol::Ftp,
+            ] {
+                let request = quick(protocol, 2222);
+                let session = request.to_saved_session().expect("saved session");
+
+                assert_eq!(session.name, "ops@box.example:2222");
+                assert_eq!(session.folder, None);
+                assert_eq!(
+                    address(&session.protocol),
+                    ("box.example", Some(2222)),
+                    "{protocol:?}"
+                );
+                assert_eq!(
+                    *session.protocol.credential_unit(),
+                    Some(CredentialChoice::None)
+                );
+                assert_eq!(session.protocol_profile, None);
+                assert_eq!(session.terminal, TerminalSettings::default());
+                match &session.protocol {
+                    ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) => {
+                        assert_eq!(c.username.as_deref(), Some("ops"));
+                        assert!(
+                            c.auth_method.is_none() && c.options == SshSessionOptions::default()
+                        );
+                    }
+                    ProtocolConfig::Ftp(c) => {
+                        assert_eq!(c.username.as_deref(), Some("ops"));
+                        assert!(c.security.is_none() && c.passive.is_none());
+                    }
+                    ProtocolConfig::Telnet(c) => assert!(c.terminal_type.is_none()),
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        }
+
+        #[test]
+        fn remote_desktop_keys_carry_address_and_inherit_every_unit() {
+            let rdp = RdpKey::Quick {
+                host: "win.example".into(),
+                port: 3390,
+                username: Some("admin".into()),
+            }
+            .to_saved_session()
+            .expect("rdp");
+            let ProtocolConfig::Rdp(config) = &rdp.protocol else {
+                panic!("not RDP");
+            };
+            assert_eq!(rdp.name, "admin@win.example:3390");
+            assert_eq!(config.host, "win.example");
+            assert_eq!(config.port, Some(3390));
+            assert_eq!(config.credential, Some(CredentialChoice::None));
+            assert!(config.security.is_none() && config.gateway.is_none());
+            assert_eq!(config.display, RdpDisplayOverrides::default());
+
+            let vnc = VncKey::Quick {
+                host: "kiosk.example".into(),
+                port: 5901,
+                username: None,
+            }
+            .to_saved_session()
+            .expect("vnc");
+            let ProtocolConfig::Vnc(config) = &vnc.protocol else {
+                panic!("not VNC");
+            };
+            assert_eq!(vnc.name, "kiosk.example:5901");
+            assert_eq!(config.port, Some(5901));
+            assert_eq!(config.credential, Some(CredentialChoice::None));
+            assert_eq!(config.display, VncDisplayOverrides::default());
+        }
+
+        #[test]
+        fn the_standard_port_is_left_to_the_profile() {
+            for protocol in QuickProtocol::ALL {
+                let session = quick(protocol, protocol.default_port())
+                    .to_saved_session()
+                    .expect("saved session");
+
+                assert_eq!(address(&session.protocol).1, None, "{protocol:?}");
+            }
+        }
+
+        #[test]
+        fn a_saved_key_and_a_local_shell_have_nothing_to_save() {
+            assert!(
+                RdpKey::Saved(SessionId::random())
+                    .to_saved_session()
+                    .is_none()
+            );
+            assert!(
+                VncKey::Saved(SessionId::random())
+                    .to_saved_session()
+                    .is_none()
+            );
+            assert!(QuickConnect::local_shell().to_saved_session().is_none());
+        }
+
+        #[test]
+        fn each_conversion_is_a_new_session() {
+            let request = quick(QuickProtocol::Ssh, 22);
+
+            assert_ne!(
+                request.to_saved_session().unwrap().id,
+                request.to_saved_session().unwrap().id
+            );
         }
     }
 }

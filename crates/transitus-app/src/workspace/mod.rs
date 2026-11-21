@@ -850,6 +850,17 @@ impl Workspace {
         }
     }
 
+    /// Binds tab `id` to the session key `session` and shows `title` as its name, keeping its
+    /// content, then saves the layout with the new key. Returns whether the tab exists.
+    pub fn rebind_tab_session(&mut self, id: TabId, session: String, title: &str) -> bool {
+        let Some(tab) = self.tiling.tab_mut(id) else {
+            return false;
+        };
+        tab.rebind(&self.tracker, session, title);
+        self.persist();
+        true
+    }
+
     /// Marks tab `id` with the color of its session (`None` clears it). Returns whether the
     /// tab's color changed.
     pub fn set_tab_accent(&mut self, id: TabId, accent: Option<SessionAccent>) -> bool {
@@ -3903,6 +3914,42 @@ mod tests {
         assert!(kinds.contains(&"rdp"), "unknown kinds become placeholders");
         assert!(relaunched.take_events().contains(&Event::LayoutRestored));
         assert_eq!(relaunched.tiling.splits()[0].ratio, 0.3);
+    }
+
+    #[test]
+    fn rebinding_a_tab_moves_its_number_title_and_saved_key_and_keeps_its_content() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut workspace = empty();
+        workspace.load_persisted(dir.path());
+        let adhoc = workspace.open_content("quick", Some("quick:ssh:h:22".into()), placeholder());
+        let saved = workspace.open_content("router", Some("session-1".into()), placeholder());
+        let number = |workspace: &Workspace, id| {
+            workspace
+                .tabs()
+                .find(|tab| tab.id() == id)
+                .and_then(|tab| tab.number())
+                .map(|badge| (badge.number, badge.of))
+        };
+        assert_eq!(number(&workspace, adhoc), None);
+
+        assert!(workspace.rebind_tab_session(adhoc, "session-1".into(), "router"));
+
+        assert_eq!(number(&workspace, adhoc), Some((2, 2)));
+        assert_eq!(number(&workspace, saved), Some((1, 2)));
+        let tab = workspace.tabs().find(|tab| tab.id() == adhoc).expect("tab");
+        assert_eq!((tab.session(), tab.title()), (Some("session-1"), "router"));
+        assert_eq!(tab.content().kind(), placeholder().kind());
+        assert_eq!(workspace.live_tracker().live(), 2);
+        let saved_keys = SavedLayout::capture(&workspace.tiling);
+        let mut relaunched = Workspace::new(policy());
+        relaunched.load_persisted(dir.path());
+        send(&mut relaunched, Message::RestoreAccepted);
+        assert_eq!(SavedLayout::capture(&relaunched.tiling), saved_keys);
+        assert!(
+            relaunched
+                .tabs()
+                .all(|tab| tab.session() == Some("session-1"))
+        );
     }
 
     #[test]

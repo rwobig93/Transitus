@@ -2601,3 +2601,50 @@ async fn a_quick_tab_reconnects_by_itself_to_its_own_target() {
     assert_eq!(server.accepted(), 3);
     assert_eq!(host_port_of(&mut windows, tab), server.port());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quick_tab_rebound_to_a_saved_session_keeps_its_connection_and_reconnects_from_the_store()
+{
+    let data = Data::new();
+    let (quick, _quick_closed) = fake_vnc_server().await;
+    let (stored, _stored_closed) = fake_vnc_server().await;
+    let saved = vnc_session("desktop", stored.port(), Some(data.credential));
+    data.save(&saved);
+    let no_chains = |_: &str, _| None;
+    let env = data.env(&no_chains);
+    let mut windows = windows();
+    let mut vnc = VncSessions::default();
+    let _hub = vnc.take_hub();
+    let request = QuickConnect {
+        protocol: QuickProtocol::Vnc,
+        username: None,
+        host: "127.0.0.1".into(),
+        port: quick.port(),
+        port_typed: true,
+    };
+    let _ = vnc
+        .connect_quick(&request, &env, &mut windows)
+        .expect("VNC");
+    let tab = only_tab(&windows);
+    let before = state(&mut windows, tab);
+
+    let key = VncKey::Saved(saved.id);
+    assert!(vnc.rebind(tab, saved.id, &env, &mut windows));
+    assert!(windows.rebind_tab_session(tab, key.to_string(), &saved.name));
+
+    assert_eq!(state(&mut windows, tab), before, "the connection is kept");
+    let (_, chrome) = windows.display_tab_mut::<VncTab>(tab).expect("a VNC tab");
+    assert_eq!(chrome.key(), &key);
+    let workspace = windows.workspace(windows.main_window()).expect("main");
+    let shown = workspace.tabs().next().expect("tab");
+    assert_eq!(shown.session(), Some(key.to_string().as_str()));
+    assert_eq!(shown.title(), saved.name);
+    assert_eq!(host_port_of(&mut windows, tab), quick.port());
+
+    assert_eq!(vnc.reconnect(tab, &env, &mut windows), None);
+    assert_eq!(
+        host_port_of(&mut windows, tab),
+        stored.port(),
+        "the reconnect reads the saved session"
+    );
+}

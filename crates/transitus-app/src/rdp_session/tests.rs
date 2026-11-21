@@ -2691,3 +2691,44 @@ fn a_tls_only_tab_is_warned_when_the_policy_forbids_tls_only() {
     ));
     assert!(rdp.status(nla).expect("status").1.is_empty());
 }
+
+#[test]
+fn a_quick_tab_rebound_to_a_saved_session_keeps_its_entry_and_reads_the_store_on_reconnect() {
+    let dir = tempfile::tempdir().expect("data");
+    let mut rdp = RdpSessions::default();
+    rdp.open_system(dir.path(), VaultSlot::default(), false);
+    let mut windows = windows();
+    let quick = RdpKey::Quick {
+        host: "127.0.0.1".into(),
+        port: 1,
+        username: None,
+    };
+    let target = RdpTarget {
+        key: quick.clone(),
+        ..local(target(RdpSecurity::Nla))
+    };
+    let tab = connect(&mut rdp, &mut windows, target);
+    rdp.usernames.insert(quick.to_string(), "bob".into());
+    assert!(
+        rdp.saved_retry(tab, RdpChannelSettings::default())
+            .is_none(),
+        "a quick tab keeps its target"
+    );
+    let id = SessionId::random();
+
+    assert!(rdp.rebind(tab, id));
+
+    assert!(rdp.contains(tab), "the entry is kept");
+    let key = RdpKey::Saved(id);
+    assert_eq!(rdp.entries[&tab].target.key, key);
+    assert_eq!(
+        rdp.usernames.get(&key.to_string()).map(String::as_str),
+        Some("bob")
+    );
+    assert!(!rdp.usernames.contains_key(&quick.to_string()));
+    assert!(
+        rdp.saved_retry(tab, RdpChannelSettings::default())
+            .is_some(),
+        "the automatic reconnect reads the saved session"
+    );
+}

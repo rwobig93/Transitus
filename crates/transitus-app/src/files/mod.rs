@@ -56,6 +56,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use iced::{Subscription, Task, window};
 use tokio::sync::mpsc;
+use transitus_core::model::SessionId;
 use transitus_core::settings::{EffectiveSettings, LockedFields};
 use transitus_core::tab_title::TabTitle;
 use transitus_proto::attempts::AttemptEvent;
@@ -273,6 +274,16 @@ pub enum Origin {
 
 impl Origin {
     pub fn spec(&self) -> &ConnectSpec {
+        match self {
+            Self::Ssh(spec) | Self::Ftp(spec) => spec,
+        }
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the tab action that saves a quick tab calls this")
+    )]
+    fn spec_mut(&mut self) -> &mut ConnectSpec {
         match self {
             Self::Ssh(spec) | Self::Ftp(spec) => spec,
         }
@@ -680,6 +691,20 @@ impl FileSessions {
             record.origin = origin;
         }
         self.start(tab, windows)
+    }
+
+    /// Makes file tab `tab` the tab of saved session `id` named `title` without reconnecting:
+    /// its reconnects read the stored session. Returns whether `tab` is a file tab.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the tab action that saves a quick tab calls this")
+    )]
+    pub fn rebind(&mut self, tab: TabId, id: SessionId, title: &str) -> bool {
+        let Some(record) = self.tabs.get_mut(&tab) else {
+            return false;
+        };
+        record.origin.spec_mut().rebind(id, title);
+        true
     }
 
     /// A tab closed (any path; the tab itself already cancelled its transfers and closes its

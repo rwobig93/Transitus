@@ -1,10 +1,11 @@
 //! `xtask lint`: enforces `[workspace.metadata.transitus].dev-only-features`, checks that
-//! the Rust toolchain pins agree, checks the RDP credential logging audit record, checks the
+//! the Rust toolchain pins agree and the CI Dockerfiles pin their base images by digest, checks the RDP credential logging audit record, checks the
 //! documentation links, checks that protected-ref CI jobs share no runner tag with merge request
 //! jobs, then runs clippy with warnings denied.
 
 mod ci_config;
 mod dev_only_features;
+mod dockerfile_pins;
 mod docs_links;
 mod logging_audit;
 mod runner_isolation;
@@ -13,6 +14,7 @@ mod toolchain_pins;
 use super::{FeaturePass, XtaskCommand, run_streaming, workspace_root};
 use anyhow::Result;
 use dev_only_features::DevOnlyFeatureCheck;
+use dockerfile_pins::DockerfilePinCheck;
 use docs_links::DocsLinkCheck;
 use logging_audit::LoggingAuditCheck;
 use runner_isolation::RunnerIsolationCheck;
@@ -29,9 +31,12 @@ impl StaticChecks {
         DevOnlyFeatureCheck::from_workspace(&workspace_root)?.check_workspace(&workspace_root)
     }
 
-    /// Fails when the Rust version pins of the toolchain file, CI image and scripts differ.
+    /// Fails when the Rust version pins of the toolchain file, CI image and scripts differ, or a
+    /// CI Dockerfile has a base image without a digest or a floating installer.
     pub(crate) fn toolchain_pins() -> Result<()> {
-        ToolchainPinCheck::from_workspace(&workspace_root())?.check()
+        let workspace_root = workspace_root();
+        ToolchainPinCheck::from_workspace(&workspace_root)?.check()?;
+        DockerfilePinCheck::from_workspace(&workspace_root)?.check()
     }
 
     /// Fails when a crate on the RDP credential path changed version since the logging audit.

@@ -9,13 +9,18 @@
 # (22.04 ends standard support in April 2027). AppImages and portable tarballs built in this
 # image link against glibc 2.39, so that is the accepted floor on user systems; Ubuntu 22.04,
 # Debian 12 (2.36) and RHEL 9 (2.34) are below it.
-ARG BASE_IMAGE=mcr.microsoft.com/devcontainers/base:ubuntu-24.04
+ARG BASE_IMAGE=mcr.microsoft.com/devcontainers/base:ubuntu-24.04@sha256:d94c97dd9cacf183d0a6fd12a8e87b526e9e928307674ae9c94139139c0c6eae
 FROM ${BASE_IMAGE}
 
 # Rust channel. Kept as a literal default (not read from /rust-toolchain.toml) because the
 # documented build context is ci/linux (see build-image.md), so the repo-root file is not
 # reachable here. Must be bumped in lockstep with /rust-toolchain.toml.
 ARG RUST_VERSION=1.99.1
+
+# rustup-init, pinned to a release and to the sha256 of its x86_64 Linux binary (the .sha256
+# file next to it on static.rust-lang.org); see ci/linux/build-image.md.
+ARG RUSTUP_INIT_VERSION=1.29.3
+ARG RUSTUP_INIT_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
 
 # Pinned cargo-tool versions. Bump here, not inline below.
 ARG NEXTEST_VERSION=0.9.151
@@ -85,14 +90,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         dbus-daemon \
     && rm -rf /var/lib/apt/lists/*
 
-# Rust toolchain via rustup, pinned to RUST_VERSION, matching /rust-toolchain.toml.
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-        -o /tmp/rustup-init.sh \
-    && sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal --default-toolchain none \
-    && rm /tmp/rustup-init.sh \
-    && rustup toolchain install "${RUST_VERSION}" --profile minimal --component clippy --component rustfmt \
-    && rustup default "${RUST_VERSION}" \
-    && chmod -R a+rwX /usr/local/rustup /usr/local/cargo
+# Rust toolchain via rustup, pinned to RUST_VERSION, matching /rust-toolchain.toml. rustup-init
+# is the versioned binary from static.rust-lang.org, checked against RUSTUP_INIT_SHA256.
+RUN set -eux; \
+    curl --proto '=https' --tlsv1.2 -fsSL \
+        -o /tmp/rustup-init \
+        "https://static.rust-lang.org/rustup/archive/${RUSTUP_INIT_VERSION}/x86_64-unknown-linux-gnu/rustup-init"; \
+    echo "${RUSTUP_INIT_SHA256}  /tmp/rustup-init" | sha256sum -c -; \
+    chmod +x /tmp/rustup-init; \
+    /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain none; \
+    rm /tmp/rustup-init; \
+    rustup toolchain install "${RUST_VERSION}" --profile minimal --component clippy --component rustfmt; \
+    rustup default "${RUST_VERSION}"; \
+    chmod -R a+rwX /usr/local/rustup /usr/local/cargo
 
 # cargo-nextest, cargo-deny, git-cliff: installed from pinned,
 # checksum-verified prebuilt release binaries (musl static builds where published) rather

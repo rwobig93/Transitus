@@ -75,8 +75,9 @@ docker run --rm transitus-ci-linux:local glab --version
 
 | Tool | Version | Source checked |
 |---|---|---|
-| Base image | `mcr.microsoft.com/devcontainers/base:ubuntu-24.04` | [devcontainers/images](https://github.com/devcontainers/images), tag list at `https://mcr.microsoft.com/v2/devcontainers/base/tags/list` |
+| Base image | `mcr.microsoft.com/devcontainers/base:ubuntu-24.04`, pinned by the digest of its multi-arch index (`sha256:d94c97dd...6eae`, resolved 2026-11-20 with `docker buildx imagetools inspect`); `xtask lint` fails on a base image without a digest | [devcontainers/images](https://github.com/devcontainers/images), tag list at `https://mcr.microsoft.com/v2/devcontainers/base/tags/list` |
 | Rust | 1.99.1 | `/rust-toolchain.toml` |
+| rustup-init | 1.29.3, the versioned binary from `static.rust-lang.org`, pinned by sha256 | `https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init.sha256`, matched against the downloaded binary on 2026-11-20 |
 | cargo-nextest | 0.9.151 | [nextest-rs/nextest releases](https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.151) |
 | cargo-deny | 0.20.2 | [EmbarkStudios/cargo-deny releases](https://github.com/EmbarkStudios/cargo-deny/releases/tag/0.20.2) |
 | git-cliff | 2.14.2 | [orhun/git-cliff releases](https://github.com/orhun/git-cliff/releases/tag/v2.14.2) |

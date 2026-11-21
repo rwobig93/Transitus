@@ -64,6 +64,7 @@
         }
       ],
       "custom_fields": {
+        "os": "linux",
         "transitus_vault_entry": "netops-ro",
         "owner": null
       }
@@ -87,7 +88,13 @@
         "slug": "web-server"
       },
       "tenant": null,
-      "platform": null,
+      "platform": {
+        "id": 3,
+        "url": "https://netbox.example.net/api/dcim/platforms/3/",
+        "display": "Windows Server 2022",
+        "name": "Windows Server 2022",
+        "slug": "windows-server-2022"
+      },
       "primary_ip": {
         "id": 6,
         "url": "https://netbox.example.net/api/ipam/ip-addresses/6/",

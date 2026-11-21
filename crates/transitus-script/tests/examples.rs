@@ -466,6 +466,8 @@ const INVENTORY_SYNC_PARAMETERS: &[&str] = &[
     "copy_tags",
     "use_vault_field",
     "vault_field",
+    "insecure_http",
+    "protocol_rules",
     "apply",
 ];
 

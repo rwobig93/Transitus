@@ -76,6 +76,7 @@
         }
       ],
       "custom_fields": {
+        "os": "ios",
         "transitus_vault_entry": "netops-ro",
         "owner": null
       }
@@ -174,7 +175,13 @@
         "color": "9e9e9e"
       },
       "tenant": null,
-      "platform": null,
+      "platform": {
+        "id": "90000000-0000-4000-8000-000000000001",
+        "object_type": "dcim.platform",
+        "display": "Cisco IOS",
+        "url": "https://nautobot.example.net/api/dcim/platforms/90000000-0000-4000-8000-000000000001/",
+        "name": "Cisco IOS"
+      },
       "serial": "",
       "asset_tag": null,
       "location": {
@@ -251,7 +258,13 @@
         "color": "9e9e9e"
       },
       "tenant": null,
-      "platform": null,
+      "platform": {
+        "id": "90000000-0000-4000-8000-000000000002",
+        "object_type": "dcim.platform",
+        "display": "ESXi 8",
+        "url": "https://nautobot.example.net/api/dcim/platforms/90000000-0000-4000-8000-000000000002/",
+        "name": "ESXi 8"
+      },
       "serial": "",
       "asset_tag": null,
       "location": {
@@ -342,12 +355,12 @@
         "label": "Front"
       },
       "status": {
-        "id": "10000000-0000-4000-8000-000000000001",
+        "id": "10000000-0000-4000-8000-000000000002",
         "object_type": "extras.status",
-        "display": "Active",
-        "url": "https://nautobot.example.net/api/extras/statuses/10000000-0000-4000-8000-000000000001/",
-        "name": "Active",
-        "color": "4caf50"
+        "display": "Offline",
+        "url": "https://nautobot.example.net/api/extras/statuses/10000000-0000-4000-8000-000000000002/",
+        "name": "Offline",
+        "color": "9e9e9e"
       },
       "primary_ip4": {
         "id": "f0000000-0000-4000-8000-000000000005",
@@ -380,6 +393,7 @@
         }
       ],
       "custom_fields": {
+        "os": "ios-xe",
         "transitus_vault_entry": "",
         "owner": null
       }
@@ -579,6 +593,14 @@
           "display": "lab",
           "url": "https://nautobot.example.net/api/extras/tags/e0000000-0000-4000-8000-000000000002/",
           "name": "lab",
+          "color": "9e9e9e"
+        },
+        {
+          "id": "e0000000-0000-4000-8000-000000000003",
+          "object_type": "extras.tag",
+          "display": "windows_server",
+          "url": "https://nautobot.example.net/api/extras/tags/e0000000-0000-4000-8000-000000000003/",
+          "name": "windows_server",
           "color": "9e9e9e"
         }
       ],

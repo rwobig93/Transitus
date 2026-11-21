@@ -103,7 +103,7 @@
 # type = "string"
 # label = "Protocol rules"
 # multiline = true
-# description = "One rule per line: PROTOCOL: keys => values, for example Rdp: role,tag => windows,windows_server. A rule matches when any key (a regex over a field such as role, tag, platform, custom_fields.os) has a value matching any value (regex, whole value, any case). The first matching rule wins; no match keeps SSH. Empty keeps every session as it is"
+# description = "One rule per line: PROTOCOL: keys => values, for example Rdp: role,tag => windows. Regexes match a whole value in any case; the first matching rule wins, no match gives SSH. Empty keeps every protocol"
 # [[parameter]]
 # name = "apply"
 # type = "boolean"

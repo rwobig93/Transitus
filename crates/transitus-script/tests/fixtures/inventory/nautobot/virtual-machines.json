@@ -57,6 +57,7 @@
         }
       ],
       "custom_fields": {
+        "os": "linux",
         "transitus_vault_entry": "netops-ro",
         "owner": null
       }
@@ -91,7 +92,13 @@
         "color": "9e9e9e"
       },
       "tenant": null,
-      "platform": null,
+      "platform": {
+        "id": "90000000-0000-4000-8000-000000000003",
+        "object_type": "dcim.platform",
+        "display": "Windows Server 2022",
+        "url": "https://nautobot.example.net/api/dcim/platforms/90000000-0000-4000-8000-000000000003/",
+        "name": "Windows Server 2022"
+      },
       "primary_ip4": {
         "id": "f0000000-0000-4000-8000-000000000006",
         "object_type": "ipam.ipaddress",

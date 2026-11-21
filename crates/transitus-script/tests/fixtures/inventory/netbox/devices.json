@@ -84,6 +84,7 @@
         }
       ],
       "custom_fields": {
+        "os": "ios",
         "transitus_vault_entry": "netops-ro",
         "owner": null
       }
@@ -192,7 +193,13 @@
         "slug": "firewall"
       },
       "tenant": null,
-      "platform": null,
+      "platform": {
+        "id": 1,
+        "url": "https://netbox.example.net/api/dcim/platforms/1/",
+        "display": "Cisco IOS",
+        "name": "Cisco IOS",
+        "slug": "cisco-ios"
+      },
       "serial": "",
       "asset_tag": null,
       "site": {
@@ -271,7 +278,13 @@
         "slug": "access-switch"
       },
       "tenant": null,
-      "platform": null,
+      "platform": {
+        "id": 2,
+        "url": "https://netbox.example.net/api/dcim/platforms/2/",
+        "display": "ESXi 8",
+        "name": "ESXi 8",
+        "slug": "esxi-8"
+      },
       "serial": "",
       "asset_tag": null,
       "site": {
@@ -371,8 +384,8 @@
         "label": "Front"
       },
       "status": {
-        "value": "active",
-        "label": "Active"
+        "value": "offline",
+        "label": "Offline"
       },
       "primary_ip": {
         "id": 5,
@@ -410,6 +423,7 @@
         }
       ],
       "custom_fields": {
+        "os": "ios-xe",
         "transitus_vault_entry": "",
         "owner": null
       }
@@ -628,6 +642,12 @@
           "display": "Lab",
           "name": "Lab",
           "slug": "lab"
+        },
+        {
+          "id": 3,
+          "display": "Windows_server",
+          "name": "Windows_server",
+          "slug": "windows_server"
         }
       ],
       "custom_fields": {

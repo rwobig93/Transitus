@@ -39,7 +39,7 @@ NETOPS_RO = "00000000-0000-0000-0000-6e65746f7073"
 DEVICE_TABLE = "/api/dcim/devices/"
 VM_TABLE = "/api/virtualization/virtual-machines/"
 # The tag names of each fixture device, lowercased
-DEVICE_TAGS = {1: ("production",), 2: ("production",), 3: ("production",), 4: ("lab",), 5: ("production", "decommissioning"), 8: ("lab",)}
+DEVICE_TAGS = {1: ("production",), 2: ("production",), 3: ("production",), 4: ("lab",), 5: ("production", "decommissioning"), 8: ("lab", "windows_server")}
 
 # endregion
 
@@ -900,6 +900,82 @@ class SyncCases(test_client.ServerTestCase):
 
 	# endregion
 
+	# region Matching the rules against the fields of each product
+
+	CORE = ("Berlin/Floor 1/Room 101/Core Switch/core-sw1", "Berlin/Floor 1/Room 101/Core Switch/core-sw2")
+	EDGE = "Berlin/Firewall/edge-fw1"
+	LAB_SW1 = "Munich/Access Switch/lab-sw1"
+	SPARE = "Berlin/Floor 1/Access Switch/spare-sw1"
+	LAB_SW2 = "Munich/Cage B/Access Switch/lab-sw2"
+
+	def matched(self, rules: str, protocol: str = "Rdp", *arguments: str, vms: bool = False) -> list[str]:
+		"""The paths of the sessions that end up with `protocol` after a run with `rules`; a second run must change nothing."""
+		server = self.serve()
+		self.sync(server, f"protocol_rules={rules}", *arguments, vms=vms)
+		self.assertEqual(self.sync(server, f"protocol_rules={rules}", *arguments, vms=vms)[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
+		return sorted(path for path, session in self.sessions().items() if session["protocol"]["protocol"] == protocol)
+
+	def test_a_role_matches_by_name_whatever_the_case(self) -> None:
+		self.assertEqual(self.matched("Rdp: role => core switch"), sorted(self.CORE))
+
+	def test_a_tag_of_a_list_matches(self) -> None:
+		self.assertEqual(self.matched("Rdp: tag => decommissioning"), [self.SPARE])
+		self.assertEqual(self.matched("Rdp: tags => lab"), sorted([self.LAB_SW1, self.LAB_SW2]))
+
+	def test_a_custom_field_key_matches_the_whole_value(self) -> None:
+		self.assertEqual(self.matched(r"Telnet: custom_fields\.os => ios", "Telnet"), [self.CORE[0]])
+
+	def test_a_nested_platform_name_matches(self) -> None:
+		self.assertEqual(self.matched("Vnc: platform => esxi.*", "Vnc"), [self.LAB_SW1])
+
+	def test_a_status_matches_and_the_first_matching_rule_wins(self) -> None:
+		rules = "Ssh: status => offline\nRdp: tag => production"
+
+		self.assertEqual(self.matched(rules), sorted([*self.CORE, self.EDGE]))
+
+	def test_the_first_rule_wins_when_two_match(self) -> None:
+		rules = "Vnc: tag => lab\nRdp: tag => lab,windows_server"
+
+		self.assertEqual(self.matched(rules, "Vnc"), sorted([self.LAB_SW1, self.LAB_SW2]))
+		self.assertEqual(self.matched(rules), [])
+
+	def test_a_value_must_match_the_whole_text_unless_it_says_otherwise(self) -> None:
+		self.assertEqual(self.matched("Rdp: tag => windows"), [])
+		self.assertEqual(self.matched("Rdp: tag => windows.*"), [self.LAB_SW2])
+		self.assertEqual(self.matched("Rdp: tag => .*server.*"), [self.LAB_SW2])
+
+	def test_any_key_and_any_value_can_match(self) -> None:
+		self.assertEqual(self.matched("Rdp: .* => windows_server"), [self.LAB_SW2])
+		self.assertEqual(self.matched("Rdp: role => no match,firewall|core switch"), sorted([*self.CORE, self.EDGE]))
+
+	def test_a_virtual_machine_matches_by_platform_and_custom_field(self) -> None:
+		orphan = "Unknown/Web Server/orphan-vm1"
+		web = f"{self.vm_place}/Web Server/web-vm1"
+
+		self.assertEqual(self.matched("Rdp: platform => windows.*", "Rdp", vms=True), [orphan])
+		self.assertEqual(self.matched(r"Telnet: custom_fields\.os => linux", "Telnet", vms=True), [web])
+
+	def test_a_row_without_platform_or_tags_does_not_raise(self) -> None:
+		paths = self.matched("Rdp: platform,tag => .*", "Ssh", "require_ip=false", vms=True)
+
+		self.assertIn("Munich/no-ip-vm1", paths)
+
+	def test_the_rules_combine_with_the_tag_filter_and_copy_tags(self) -> None:
+		server = self.serve()
+		arguments = ("include_tags=lab", "copy_tags=false", "protocol_rules=Rdp: tag => windows_server")
+
+		self.sync(server, *arguments)
+		lines = self.sync(server, *arguments)
+
+		sessions = self.sessions()
+		self.assertEqual(sorted(sessions), sorted([self.LAB_SW1, self.LAB_SW2]))
+		self.assertEqual(sessions[self.LAB_SW1]["protocol"]["protocol"], "Ssh")
+		self.assertEqual(sessions[self.LAB_SW2]["protocol"]["protocol"], "Rdp")
+		self.assertEqual(set(sessions[self.LAB_SW2]["tags"]), self.tags_of(8) - {f"{self.product.name}:{self.tag_name(name)}" for name in DEVICE_TAGS[8]})
+		self.assertEqual(lines[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
+
+	# endregion
+
 
 class ProgressReporterTests(unittest.TestCase):
 	"""The throttle of run.set_progress in both scripts, driven with a fake client and a fake clock."""
@@ -1158,6 +1234,9 @@ class NetboxSyncTests(SyncCases):
 	product = NETBOX
 	token_key = "netbox_sync_token"
 	secret_name = "netbox"
+
+	def test_a_role_matches_by_slug(self) -> None:
+		self.assertEqual(self.matched("Rdp: role => core-switch"), sorted(self.CORE))
 
 
 class NautobotSyncTests(SyncCases):

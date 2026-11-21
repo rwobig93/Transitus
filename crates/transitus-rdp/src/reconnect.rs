@@ -189,12 +189,9 @@ impl Reconnector {
 
     /// The policy for a session that reconnects as often as `connect` allows.
     fn policy(connect: &ConnectAttempts) -> ReconnectPolicy {
-        let max_attempts = connect.reconnect_tries();
         ReconnectPolicy {
-            enabled: max_attempts > 0,
-            max_attempts,
             initial_backoff: Duration::from_secs(1),
-            max_backoff: Duration::from_secs(30),
+            ..ReconnectPolicy::from_attempts(connect)
         }
     }
 
@@ -256,17 +253,17 @@ impl Reconnector {
     /// A connection that came up failed or was lost: reconnected only once it has shown the
     /// desktop (a dropped bad sign-in is never retried).
     pub fn on_failure(&mut self, error: &RdpError) -> Next {
-        let retry = self.established
-            && self.policy.enabled
-            && error.is_transient()
-            && self.attempt < self.policy.max_attempts;
+        let retry =
+            self.established && error.is_transient() && self.attempt < self.policy.max_attempts;
         if !retry {
             return Next::GiveUp;
         }
         self.attempt += 1;
         Next::Retry {
             attempt: self.attempt,
-            delay: self.policy.backoff_for(self.attempt),
+            // One step ahead of the attempt count: the first reconnect waits up to twice
+            // `initial_backoff`.
+            delay: self.policy.backoff_random(self.attempt.saturating_add(1)),
         }
     }
 }

@@ -30,10 +30,7 @@ pub const DEFAULT_SIZE: (u16, u16) = (80, 24);
 /// A local shell is never restarted automatically: it ended because the
 /// user exited it or it was closed.
 pub fn local_policy() -> ReconnectPolicy {
-    ReconnectPolicy {
-        enabled: false,
-        ..ReconnectPolicy::default()
-    }
+    ReconnectPolicy::default()
 }
 
 /// State, events and the last exit, shared with the per-shell exit task.
@@ -280,7 +277,7 @@ mod tests {
 
     #[test]
     fn local_policy_never_reconnects() {
-        assert!(!local_policy().enabled);
+        assert_eq!(local_policy().max_attempts, 0);
     }
 
     #[tokio::test]

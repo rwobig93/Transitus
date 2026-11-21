@@ -54,7 +54,6 @@ pub const DEFAULT_RECONNECT_INTERVAL: Duration = Duration::from_secs(2);
 /// previous one.
 pub fn reconnect_policy(interval: Duration) -> ReconnectPolicy {
     ReconnectPolicy {
-        enabled: true,
         max_attempts: u32::MAX,
         initial_backoff: interval,
         max_backoff: interval,
@@ -467,7 +466,6 @@ mod tests {
     #[test]
     fn reconnect_policy_retries_forever_at_a_fixed_interval() {
         let policy = reconnect_policy(Duration::from_secs(3));
-        assert!(policy.enabled);
         assert_eq!(policy.max_attempts, u32::MAX);
         assert_eq!(policy.initial_backoff, Duration::from_secs(3));
         assert_eq!(policy.max_backoff, Duration::from_secs(3));

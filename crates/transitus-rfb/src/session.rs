@@ -939,49 +939,7 @@ fn latin1(text: &str) -> Vec<u8> {
 
 /// When to reconnect after the link is lost. Only transport failures of a session that was up
 /// are retried; see [`is_transient`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReconnectPolicy {
-    /// Attempts after a loss before giving up; 0 disables reconnecting.
-    pub max_attempts: u32,
-    pub initial_backoff: Duration,
-    pub max_backoff: Duration,
-}
-
-impl Default for ReconnectPolicy {
-    fn default() -> Self {
-        Self {
-            max_attempts: 5,
-            initial_backoff: Duration::from_millis(500),
-            max_backoff: Duration::from_secs(30),
-        }
-    }
-}
-
-impl ReconnectPolicy {
-    /// The base delay before attempt `attempt` (1-based): doubling from `initial_backoff`,
-    /// capped.
-    pub fn backoff(&self, attempt: u32) -> Duration {
-        let factor = 1u32
-            .checked_shl(attempt.saturating_sub(1).min(16))
-            .unwrap_or(u32::MAX);
-        self.initial_backoff
-            .saturating_mul(factor)
-            .min(self.max_backoff)
-    }
-
-    /// The wait before attempt `attempt`: the base delay scaled into `[0.5, 1.0]` by `sample`
-    /// (a value in `[0, 1]`; out of range is clamped, NaN counts as 1), so clients that lost the
-    /// same server do not retry in lockstep.
-    pub fn backoff_jittered(&self, attempt: u32, sample: impl FnOnce() -> f64) -> Duration {
-        let unit = sample();
-        let unit = if unit.is_nan() {
-            1.0
-        } else {
-            unit.clamp(0.0, 1.0)
-        };
-        self.backoff(attempt).mul_f64(0.5 + 0.5 * unit)
-    }
-}
+pub use transitus_proto::lifecycle::ReconnectPolicy;
 
 /// Transport failures (reset, EOF, refused, timeout) are worth a reconnect; authentication,
 /// identity, negotiation and protocol errors are not - retrying cannot fix them and could hide
@@ -1218,7 +1176,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
                 );
                 return self.failed(&error, RfbFailure::of(&error, true).with_detail(detail));
             }
-            let delay = self.policy.backoff_jittered(attempt, rand::random::<f64>);
+            let delay = self.policy.backoff_random(attempt);
             let state = LinkState::Reconnecting {
                 attempt,
                 max_attempts: self.policy.max_attempts,

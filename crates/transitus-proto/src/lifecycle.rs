@@ -63,18 +63,19 @@ impl Drop for TaskGuard {
     }
 }
 
-/// Reconnect/backoff policy for [`ConnectionLifecycle`].
+/// Reconnect/backoff policy for [`ConnectionLifecycle`] and the RDP and VNC
+/// sessions.
 ///
 /// Reconnect is disabled by default: a silent auto-reconnect can mask a
 /// security-relevant disconnect - an SSH host-key change or a
 /// MITM-induced drop - so a session must opt in explicitly rather than
 /// inherit reconnect-by-default for free.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReconnectPolicy {
-    pub enabled: bool,
-    /// Reconnects in a row before giving up. A connection that stayed up for
-    /// 30 s starts the count again; one the peer drops sooner (a peer that
-    /// accepts and closes at once) does not.
+    /// Reconnects in a row before giving up; 0 disables reconnecting. In a
+    /// [`ConnectionLifecycle`], a connection that stayed up for 30 s starts
+    /// the count again; one the peer drops sooner (a peer that accepts and
+    /// closes at once) does not.
     pub max_attempts: u32,
     pub initial_backoff: Duration,
     pub max_backoff: Duration,
@@ -83,8 +84,7 @@ pub struct ReconnectPolicy {
 impl Default for ReconnectPolicy {
     fn default() -> Self {
         Self {
-            enabled: false,
-            max_attempts: 5,
+            max_attempts: 0,
             initial_backoff: Duration::from_millis(500),
             max_backoff: Duration::from_secs(30),
         }
@@ -92,16 +92,42 @@ impl Default for ReconnectPolicy {
 }
 
 impl ReconnectPolicy {
-    /// Exponential backoff (base `initial_backoff`, doubling per attempt)
-    /// with full jitter, capped at `max_backoff`.
-    pub fn backoff_for(&self, attempt: u32) -> Duration {
-        let factor = 1u32.checked_shl(attempt.min(16)).unwrap_or(u32::MAX);
-        let exponential = self
-            .initial_backoff
+    /// The default backoff with as many reconnects as `attempts` allows.
+    pub fn from_attempts(attempts: &ConnectAttempts) -> Self {
+        Self {
+            max_attempts: attempts.reconnect_tries(),
+            ..Self::default()
+        }
+    }
+
+    /// The base delay before attempt `attempt` (1-based): doubling from
+    /// `initial_backoff`, capped at `max_backoff`.
+    pub fn backoff(&self, attempt: u32) -> Duration {
+        let factor = 1u32
+            .checked_shl(attempt.saturating_sub(1).min(16))
+            .unwrap_or(u32::MAX);
+        self.initial_backoff
             .saturating_mul(factor)
-            .min(self.max_backoff);
-        let jittered = exponential.as_secs_f64() * rand::random_range(0.5..1.0);
-        Duration::from_secs_f64(jittered)
+            .min(self.max_backoff)
+    }
+
+    /// The wait before attempt `attempt`: the base delay scaled into
+    /// `[0.5, 1.0]` by `sample` (a value in `[0, 1]`; out of range is clamped,
+    /// NaN counts as 1), so clients that lost the same server do not retry in
+    /// lockstep.
+    pub fn backoff_jittered(&self, attempt: u32, sample: impl FnOnce() -> f64) -> Duration {
+        let unit = sample();
+        let unit = if unit.is_nan() {
+            1.0
+        } else {
+            unit.clamp(0.0, 1.0)
+        };
+        self.backoff(attempt).mul_f64(0.5 + 0.5 * unit)
+    }
+
+    /// [`backoff_jittered`](Self::backoff_jittered) with a random sample.
+    pub fn backoff_random(&self, attempt: u32) -> Duration {
+        self.backoff_jittered(attempt, rand::random::<f64>)
     }
 }
 
@@ -405,7 +431,9 @@ impl<T: Transport> Supervisor<T> {
         attempt: u32,
     ) -> bool {
         set_state(state, events, TransportState::Reconnecting);
-        let backoff = policy.backoff_for(attempt);
+        // One step ahead of the attempt count: the first reconnect waits up to
+        // twice `initial_backoff`.
+        let backoff = policy.backoff_random(attempt.saturating_add(1));
         tokio::select! {
             _ = cancel.cancelled() => true,
             _ = tokio::time::sleep(backoff) => false,
@@ -452,7 +480,7 @@ impl<T: Transport> Supervisor<T> {
                 }
                 let gave_up = initial.take().map(|run| run.summary());
                 *self.attempt.lock().unwrap() = None;
-                if self.policy.enabled && attempt < self.policy.max_attempts {
+                if attempt < self.policy.max_attempts {
                     attempt += 1;
                     if Self::wait_backoff(
                         &self.cancel,
@@ -567,7 +595,7 @@ impl<T: Transport> Supervisor<T> {
             if connected_at.elapsed() >= STABLE_CONNECTION {
                 attempt = 0;
             }
-            if self.policy.enabled && attempt < self.policy.max_attempts {
+            if attempt < self.policy.max_attempts {
                 attempt += 1;
                 if Self::wait_backoff(
                     &self.cancel,
@@ -639,7 +667,6 @@ mod tests {
         let connect_calls = mock.connect_counter();
 
         let policy = ReconnectPolicy {
-            enabled: true,
             max_attempts: 2,
             initial_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(20),
@@ -666,9 +693,100 @@ mod tests {
         );
     }
 
+    #[test]
+    fn backoff_doubles_from_the_initial_delay_and_is_capped() {
+        let policy = ReconnectPolicy {
+            max_attempts: 10,
+            initial_backoff: Duration::from_millis(500),
+            max_backoff: Duration::from_secs(3),
+        };
+        let delays: Vec<_> = (1..=5).map(|n| policy.backoff(n).as_millis()).collect();
+        assert_eq!(delays, [500, 1000, 2000, 3000, 3000]);
+    }
+
+    #[test]
+    fn jittered_backoff_stays_between_half_the_base_and_the_base() {
+        let policy = ReconnectPolicy {
+            max_attempts: 20,
+            initial_backoff: Duration::from_millis(500),
+            max_backoff: Duration::from_secs(3),
+        };
+        for attempt in 1..=20 {
+            let base = policy.backoff(attempt);
+            assert_eq!(policy.backoff_jittered(attempt, || 0.0), base / 2);
+            assert_eq!(policy.backoff_jittered(attempt, || 1.0), base);
+            for _ in 0..20 {
+                let real = policy.backoff_random(attempt);
+                assert!(
+                    real >= base / 2 && real <= base,
+                    "{real:?} outside {base:?}"
+                );
+                assert!(real <= policy.max_backoff);
+            }
+        }
+        // Out of range or invalid samples cannot leave the bounds.
+        let base = policy.backoff(3);
+        assert_eq!(policy.backoff_jittered(3, || -4.0), base / 2);
+        assert_eq!(policy.backoff_jittered(3, || 9.0), base);
+        assert_eq!(policy.backoff_jittered(3, || f64::NAN), base);
+    }
+
+    #[test]
+    fn real_jitter_differs_between_retries() {
+        let policy = ReconnectPolicy::default();
+        let delays: std::collections::HashSet<_> =
+            (0..20).map(|_| policy.backoff_random(4)).collect();
+        assert!(delays.len() > 1, "twenty retries all waited {delays:?}");
+    }
+
+    #[test]
+    fn a_policy_from_attempts_reconnects_only_when_they_allow_it() {
+        let every = ConnectAttempts::limited(3, Duration::from_secs(5));
+        assert_eq!(ReconnectPolicy::from_attempts(&every).max_attempts, 3);
+        let first_only = every.without_reconnect();
+        assert_eq!(ReconnectPolicy::from_attempts(&first_only).max_attempts, 0);
+        assert_eq!(ReconnectPolicy::default().max_attempts, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_reconnect_waits_between_one_and_two_initial_backoffs() {
+        let policy = ReconnectPolicy {
+            max_attempts: 1,
+            initial_backoff: Duration::from_secs(1),
+            max_backoff: Duration::from_secs(60),
+        };
+        for _ in 0..10 {
+            let lifecycle = ConnectionLifecycle::spawn(
+                MockTransport::new(MockTransportConfig {
+                    force_disconnect_after: Some(Duration::from_millis(10)),
+                    ..Default::default()
+                }),
+                ConnectTarget::new("mock"),
+                policy,
+                None,
+            );
+            let mut events = lifecycle.subscribe_events();
+            let mut lost_at = None;
+            let waited = loop {
+                match events.recv().await.expect("lifecycle events") {
+                    TransportEvent::Disconnected => lost_at = Some(tokio::time::Instant::now()),
+                    TransportEvent::StateChanged(TransportState::Connected) => {
+                        if let Some(lost_at) = lost_at {
+                            break lost_at.elapsed();
+                        }
+                    }
+                    _ => {}
+                }
+            };
+            assert!(
+                waited >= Duration::from_secs(1) && waited < Duration::from_secs(2),
+                "{waited:?}"
+            );
+        }
+    }
+
     fn quick_retry() -> ReconnectPolicy {
         ReconnectPolicy {
-            enabled: true,
             max_attempts: 2,
             initial_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(20),

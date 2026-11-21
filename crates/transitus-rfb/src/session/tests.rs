@@ -307,6 +307,14 @@ async fn until(
     }
 }
 
+/// Five reconnects on the default backoff.
+fn five_reconnects() -> ReconnectPolicy {
+    ReconnectPolicy {
+        max_attempts: 5,
+        ..ReconnectPolicy::default()
+    }
+}
+
 fn spawn(
     password: Option<&[u8]>,
     options: SessionOptions,
@@ -326,11 +334,8 @@ fn spawn(
 
 #[tokio::test]
 async fn vnc_auth_connects_decodes_rgba_and_keeps_the_weak_auth_flag() {
-    let (mut connection, mut accepted, _, recorder) = spawn(
-        Some(PASSWORD),
-        SessionOptions::default(),
-        ReconnectPolicy::default(),
-    );
+    let (mut connection, mut accepted, _, recorder) =
+        spawn(Some(PASSWORD), SessionOptions::default(), five_reconnects());
     let far = accepted.recv().await.unwrap();
     let mut server = Server::accept(far, VNC_AUTH_ID, 64, 48).await;
 
@@ -386,7 +391,7 @@ async fn a_wrong_password_fails_without_reconnecting_or_trying_again() {
             connect: ConnectAttempts::new(5, Some(DEFAULT_CONNECT_TIMEOUT), CONNECT_PAUSE),
             ..SessionOptions::default()
         },
-        ReconnectPolicy::default(),
+        five_reconnects(),
     );
     let far = accepted.recv().await.unwrap();
     let _server = Server::accept(far, VNC_AUTH_ID, 8, 8).await;
@@ -406,8 +411,7 @@ async fn view_only_drops_every_outbound_event_but_still_applies_updates() {
         view_only: true,
         ..SessionOptions::default()
     };
-    let (mut connection, mut accepted, _, recorder) =
-        spawn(None, options, ReconnectPolicy::default());
+    let (mut connection, mut accepted, _, recorder) = spawn(None, options, five_reconnects());
     let far = accepted.recv().await.unwrap();
     let mut server = Server::accept(far, 1, 16, 16).await;
     until(&mut connection.events, |e| {
@@ -442,7 +446,7 @@ async fn a_clipboard_request_the_server_never_answers_times_out_in_the_bridge_pa
     // The ClipboardBridge pattern: the transfer future is bounded by a hard timeout.
     const TIMEOUT: Duration = Duration::from_secs(2);
     let (mut connection, mut accepted, _, _) =
-        spawn(None, SessionOptions::default(), ReconnectPolicy::default());
+        spawn(None, SessionOptions::default(), five_reconnects());
     let far = accepted.recv().await.unwrap();
     let mut server = Server::accept(far, 1, 8, 8).await;
     until(&mut connection.events, |e| {
@@ -517,7 +521,7 @@ async fn a_clipboard_request_the_server_never_answers_times_out_in_the_bridge_pa
 #[tokio::test]
 async fn local_text_is_announced_and_provided_on_request() {
     let (mut connection, mut accepted, _, _) =
-        spawn(None, SessionOptions::default(), ReconnectPolicy::default());
+        spawn(None, SessionOptions::default(), five_reconnects());
     let far = accepted.recv().await.unwrap();
     let mut server = Server::accept(far, 1, 8, 8).await;
     until(&mut connection.events, |e| {
@@ -616,7 +620,7 @@ async fn a_lost_link_reconnects_with_backoff_up_to_the_retry_cap() {
 #[tokio::test]
 async fn a_user_close_ends_without_reconnecting_and_an_unreachable_first_connect_is_not_retried() {
     let (mut connection, mut accepted, count, _) =
-        spawn(None, SessionOptions::default(), ReconnectPolicy::default());
+        spawn(None, SessionOptions::default(), five_reconnects());
     let far = accepted.recv().await.unwrap();
     let _server = Server::accept(far, 1, 8, 8).await;
     until(&mut connection.events, |e| {
@@ -642,7 +646,7 @@ async fn a_user_close_ends_without_reconnecting_and_an_unreachable_first_connect
         },
         negotiator(None),
         SessionOptions::default(),
-        ReconnectPolicy::default(),
+        five_reconnects(),
         Box::new(Recorder::default()),
     );
     let source = until(&mut failing.events, |e| {
@@ -680,7 +684,7 @@ async fn a_hop_that_refuses_is_named_in_the_error_source() {
         },
         negotiator(None),
         SessionOptions::default(),
-        ReconnectPolicy::default(),
+        five_reconnects(),
         Box::new(Recorder::default()),
     );
     let source = until(&mut failing.events, |e| {
@@ -699,7 +703,7 @@ async fn a_hop_that_refuses_is_named_in_the_error_source() {
 #[tokio::test(start_paused = true)]
 async fn a_server_that_never_answers_closes_the_link_after_the_connect_timeout() {
     let (mut connection, mut accepted, count, _) =
-        spawn(None, SessionOptions::default(), ReconnectPolicy::default());
+        spawn(None, SessionOptions::default(), five_reconnects());
     let _silent = accepted.recv().await.unwrap();
     let started = tokio::time::Instant::now();
     let closed = loop {
@@ -738,7 +742,7 @@ fn refusing(options: SessionOptions) -> (RfbConnection, Arc<Mutex<Vec<tokio::tim
         },
         negotiator(None),
         options,
-        ReconnectPolicy::default(),
+        five_reconnects(),
         Box::new(Recorder::default()),
     );
     (connection, starts)
@@ -803,7 +807,7 @@ async fn a_first_connect_that_times_out_is_attempted_again_with_the_configured_t
         connect: ConnectAttempts::new(3, Some(timeout), CONNECT_PAUSE),
         ..SessionOptions::default()
     };
-    let (mut connection, mut accepted, count, _) = spawn(None, options, ReconnectPolicy::default());
+    let (mut connection, mut accepted, count, _) = spawn(None, options, five_reconnects());
     let started = tokio::time::Instant::now();
     let mut silent = Vec::new();
     let closed = loop {
@@ -912,54 +916,11 @@ async fn a_reconnect_makes_at_most_the_attempts_each_with_the_connect_timeout() 
 }
 
 #[test]
-fn backoff_doubles_from_the_initial_delay_and_is_capped() {
-    let policy = ReconnectPolicy {
-        max_attempts: 10,
-        initial_backoff: Duration::from_millis(500),
-        max_backoff: Duration::from_secs(3),
-    };
-    let delays: Vec<_> = (1..=5).map(|n| policy.backoff(n).as_millis()).collect();
-    assert_eq!(delays, [500, 1000, 2000, 3000, 3000]);
+fn only_transport_failures_are_transient() {
     assert!(is_transient(&RfbError::Io(
         io::ErrorKind::ConnectionReset.into()
     )));
     assert!(!is_transient(&RfbError::Authentication("no".into())));
-}
-
-#[test]
-fn jittered_backoff_stays_between_half_the_base_and_the_base() {
-    let policy = ReconnectPolicy {
-        max_attempts: 20,
-        initial_backoff: Duration::from_millis(500),
-        max_backoff: Duration::from_secs(3),
-    };
-    for attempt in 1..=20 {
-        let base = policy.backoff(attempt);
-        assert_eq!(policy.backoff_jittered(attempt, || 0.0), base / 2);
-        assert_eq!(policy.backoff_jittered(attempt, || 1.0), base);
-        for _ in 0..20 {
-            let real = policy.backoff_jittered(attempt, rand::random::<f64>);
-            assert!(
-                real >= base / 2 && real <= base,
-                "{real:?} outside {base:?}"
-            );
-            assert!(real <= policy.max_backoff);
-        }
-    }
-    // Out of range or invalid samples cannot leave the bounds.
-    let base = policy.backoff(3);
-    assert_eq!(policy.backoff_jittered(3, || -4.0), base / 2);
-    assert_eq!(policy.backoff_jittered(3, || 9.0), base);
-    assert_eq!(policy.backoff_jittered(3, || f64::NAN), base);
-}
-
-#[test]
-fn real_jitter_differs_between_retries() {
-    let policy = ReconnectPolicy::default();
-    let delays: std::collections::HashSet<_> = (0..20)
-        .map(|_| policy.backoff_jittered(4, rand::random::<f64>))
-        .collect();
-    assert!(delays.len() > 1, "twenty retries all waited {delays:?}");
 }
 
 /// An update holding one ExtendedDesktopSize rectangle.
@@ -989,7 +950,7 @@ fn head(id: u32, x: u16, width: u16, height: u16) -> Screen {
 #[tokio::test]
 async fn screen_layouts_are_reported_and_only_a_new_size_resizes_and_refreshes() {
     let (mut connection, mut accepted, _, recorder) =
-        spawn(None, SessionOptions::default(), ReconnectPolicy::default());
+        spawn(None, SessionOptions::default(), five_reconnects());
     let far = accepted.recv().await.unwrap();
     let mut server = Server::accept(far, 1, 16, 8).await;
     assert!(server.encodings.contains(&EXTENDED_DESKTOP_SIZE_ENCODING));

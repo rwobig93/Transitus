@@ -135,6 +135,7 @@ use crate::widgets::protocol_tag::{ProtocolTag, secondary_in_row};
 use crate::widgets::split::{Axis, SplitChange, SplitState, split};
 use crate::widgets::ui::ButtonKind;
 use crate::windows::FromWindow;
+use crate::workspace::DRAG_DEADBAND;
 use crate::{strings, theme};
 
 pub use self::model::{ConnectMatch, MoveError, MoveRequest, NameError, host_of, validate_name};
@@ -394,6 +395,8 @@ pub enum Message {
     Pressed(NodeId),
     /// A double click on a row: connect a session, open or close a folder.
     Activated(NodeId),
+    /// The pointer moved while a row is pressed, in window coordinates.
+    DragMoved(Point),
     /// The pointer entered a drop target while a drag was in progress.
     Entered(DropTarget),
     Exited(DropTarget),
@@ -485,6 +488,8 @@ struct PendingDelete {
     nodes: Vec<NodeId>,
 }
 
+/// A press on a row, which becomes a drag once the pointer travels past [`DRAG_DEADBAND`];
+/// until then a release is a click.
 #[derive(Default)]
 struct Drag {
     pressed: Option<NodeId>,
@@ -492,6 +497,36 @@ struct Drag {
     /// A plain press kept a multi-selection so it can be dragged; a release without a drop
     /// collapses it to the pressed row.
     collapse_on_release: bool,
+    /// Where the pointer was first reported after the press, in window coordinates, which stay
+    /// put when the list scrolls or shrinks under a still pointer.
+    origin: Option<Point>,
+    active: bool,
+}
+
+impl Drag {
+    fn press(node: NodeId) -> Self {
+        Self {
+            pressed: Some(node),
+            hover: Some(DropTarget::Node(node)),
+            ..Self::default()
+        }
+    }
+
+    /// The pointer moved to `point` (window coordinates).
+    fn moved(&mut self, point: Point) {
+        if self.pressed.is_none() {
+            return;
+        }
+        let origin = *self.origin.get_or_insert(point);
+        if !self.active && origin.distance(point) > DRAG_DEADBAND {
+            self.active = true;
+        }
+    }
+
+    /// The dragged row, once the press has become a drag.
+    fn source(&self) -> Option<NodeId> {
+        self.pressed.filter(|_| self.active)
+    }
 }
 
 struct Scroll {
@@ -807,6 +842,9 @@ impl SessionTree {
         // Always on, not only during a drag: a release that arrives in the same frame as its
         // press would otherwise be missed and leave a drag hanging.
         parts.push(event::listen_with(release_event));
+        if self.drag.pressed.is_some() && !self.drag.active {
+            parts.push(event::listen_with(drag_move_event));
+        }
         // Escape only while there is something for it to cancel, so it stays free for the
         // panel framework otherwise. A rename's text input consumes Escape itself, so there it
         // is heard whatever its status.
@@ -852,16 +890,23 @@ impl SessionTree {
                 NodeId::Session(id) => Outcome::actions(vec![Action::Connect(id)]),
                 NodeId::Folder(id) => self.toggle_folder(id),
             },
+            Message::DragMoved(point) => {
+                self.drag.moved(point);
+                Outcome::none()
+            }
             Message::Entered(target) => {
-                self.drag.hover = Some(target);
+                if self.drag.active {
+                    self.drag.hover = Some(target);
+                }
                 Outcome::none()
             }
             Message::Exited(target) => {
                 // The pointer may already be on another part of the same row.
-                if self
-                    .drag
-                    .hover
-                    .is_some_and(|hover| hover.row() == target.row())
+                if self.drag.active
+                    && self
+                        .drag
+                        .hover
+                        .is_some_and(|hover| hover.row() == target.row())
                 {
                     self.drag.hover = None;
                 }
@@ -1065,7 +1110,17 @@ impl SessionTree {
     /// Recomputes the rows after any change to the model, filter or collapse state, and drops
     /// selection, menu and rename state that points at rows that are gone.
     fn refresh_rows(&mut self) -> Task<Message> {
-        self.rows = self.model.rows();
+        let before = std::mem::replace(&mut self.rows, self.model.rows());
+        // Other rows may now be under the pointer (a folder closed by a double click shortens the
+        // list, which scrolls back), so a press made on the old rows must not drop on them. An
+        // echo of the panel's own write leaves the rows as they were and keeps the drag.
+        if !before
+            .iter()
+            .map(|row| row.node)
+            .eq(self.rows.iter().map(|row| row.node))
+        {
+            self.drag = Drag::default();
+        }
         self.selection.retain_visible(&self.rows);
         let shown = |node: NodeId| self.rows.iter().any(|row| row.node == node);
         if matches!(self.menu, Some(MenuTarget::Row(node)) if !shown(node))
@@ -1141,11 +1196,7 @@ impl SessionTree {
     // ---- selection, drag and drop ----
 
     fn press(&mut self, node: NodeId) -> Outcome {
-        self.drag = Drag {
-            pressed: Some(node),
-            hover: Some(DropTarget::Node(node)),
-            collapse_on_release: false,
-        };
+        self.drag = Drag::press(node);
         self.menu = None;
         self.focus = Some(node);
         if self.rename.as_ref().is_some_and(|r| r.node != node) {
@@ -1164,19 +1215,19 @@ impl SessionTree {
     }
 
     fn release(&mut self) -> Outcome {
-        let Some(source) = self.drag.pressed.take() else {
+        let drag = std::mem::take(&mut self.drag);
+        let Some(source) = drag.pressed else {
             return Outcome::none();
         };
-        let collapse = std::mem::take(&mut self.drag.collapse_on_release);
-        match self.drag.hover.take() {
-            Some(target) if target.row() != Some(source) => {
+        match drag.hover {
+            Some(target) if drag.active && target.row() != Some(source) => {
                 let nodes = self.dragged(source);
                 let (task, _) = self.move_all(&nodes, target);
                 Outcome::task(task)
             }
             hover => {
                 // A release off every row cancels a drag and leaves the selection alone.
-                if collapse && hover.is_some() {
+                if drag.collapse_on_release && hover.is_some() {
                     self.selection.select_only(source);
                 }
                 Outcome::none()
@@ -2272,7 +2323,7 @@ impl SessionTree {
             .on_press(Message::Pressed(node))
             .on_double_click(Message::Activated(node))
             .interaction(mouse::Interaction::Pointer);
-        if self.drag.pressed.is_some() {
+        if self.drag.active {
             // The part of the row under the pointer says whether this is before, into or after.
             let open = line.expanded && line.has_children;
             area = area
@@ -2288,7 +2339,7 @@ impl SessionTree {
     /// (`Some(false)`), or is not being considered at all (`None`), which includes a drop that
     /// would leave the node where it is.
     fn drop_hint(&self, target: DropTarget) -> Option<bool> {
-        let source = self.drag.pressed?;
+        let source = self.drag.source()?;
         if self.drag.hover != Some(target) || target.row() == Some(source) {
             return None;
         }
@@ -2304,7 +2355,7 @@ impl SessionTree {
     /// no strip.
     fn shows_top_level_drop(&self) -> bool {
         self.drag
-            .pressed
+            .source()
             .is_some_and(|source| self.drag.hover.and_then(DropTarget::row) != Some(source))
     }
 
@@ -2605,6 +2656,19 @@ fn release_event(
     match event {
         iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
             Some((Some(window), Message::Released))
+        }
+        _ => None,
+    }
+}
+
+fn drag_move_event(
+    event: iced::Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<FromWindow<Message>> {
+    match event {
+        iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+            Some((Some(window), Message::DragMoved(position)))
         }
         _ => None,
     }
@@ -3288,8 +3352,20 @@ mod tests {
 
     // ---- drag and drop ----
 
-    fn drag(h: &mut Harness, source: NodeId, target: DropTarget) {
+    /// Presses `source` and moves the pointer past the deadband, so the press is a drag.
+    fn begin_drag(h: &mut Harness, source: NodeId) {
         let _ = h.send(Message::Pressed(source));
+        drag_pointer(h);
+    }
+
+    /// Moves the pointer of the pressed row past the deadband.
+    fn drag_pointer(h: &mut Harness) {
+        let _ = h.send(Message::DragMoved(Point::new(100.0, 100.0)));
+        let _ = h.send(Message::DragMoved(Point::new(100.0, 101.0 + DRAG_DEADBAND)));
+    }
+
+    fn drag(h: &mut Harness, source: NodeId, target: DropTarget) {
+        begin_drag(h, source);
         let _ = h.send(Message::Entered(target));
         let _ = h.send(Message::Released);
     }
@@ -3449,7 +3525,7 @@ mod tests {
         let other = folder("Other", None);
         let mut h = Harness::new(&[lab, core, other.clone()], std::slice::from_ref(&a));
 
-        let _ = h.send(Message::Pressed(node_of(&a)));
+        begin_drag(&mut h, node_of(&a));
         let _ = h.send(Message::Entered(DropTarget::Node(NodeId::Folder(other.id))));
         let _ = h.send(Message::Exited(DropTarget::Node(NodeId::Folder(other.id))));
         let _ = h.send(Message::Released);
@@ -3471,6 +3547,7 @@ mod tests {
             !h.tree.shows_top_level_drop(),
             "a plain press on a row is not a drag yet"
         );
+        drag_pointer(&mut h);
         let _ = h.send(Message::Exited(DropTarget::Node(node_of(&a))));
         assert!(
             h.tree.shows_top_level_drop(),
@@ -3642,6 +3719,7 @@ mod tests {
             for node in nodes {
                 let _ = h.send(Message::Pressed(node_of(node)));
             }
+            drag_pointer(h);
         };
 
         // s3 then s1 are picked, but they travel in the list's order: s1, s3.
@@ -3662,7 +3740,7 @@ mod tests {
         let (mut h, boxed, other, s, _) = reorder_fixture();
         let _ = h.send(Message::ModifiersChanged(Modifiers::COMMAND));
         let _ = h.send(Message::Pressed(NodeId::Folder(boxed.id)));
-        let _ = h.send(Message::Pressed(node_of(&s[0])));
+        begin_drag(&mut h, node_of(&s[0]));
         let _ = h.send(Message::Entered(DropTarget::After(NodeId::Folder(
             other.id,
         ))));
@@ -3725,7 +3803,7 @@ mod tests {
         let (mut h, _, _, s, _) = reorder_fixture();
         ctrl_select(&mut h, &[node_of(&s[0]), node_of(&s[1])]);
 
-        let _ = h.send(Message::Pressed(node_of(&s[1])));
+        begin_drag(&mut h, node_of(&s[1]));
         let _ = h.send(Message::Exited(DropTarget::Node(node_of(&s[1]))));
         let _ = h.send(Message::Released);
 
@@ -3879,7 +3957,7 @@ mod tests {
     fn the_pointer_height_over_a_row_picks_the_drop_target() {
         use crate::panels::row_cues::paint::pointer_moved;
         let (mut h, lab, core, other, a, _) = move_fixture();
-        let _ = h.send(Message::Pressed(node_of(&a)));
+        begin_drag(&mut h, node_of(&a));
         let target_at = |h: &Harness, node: NodeId, y: f32| {
             let line = h.tree.rows.iter().find(|r| r.node == node).expect("row");
             let size = iced::Size::new(300, ROW_HEIGHT as u32);
@@ -3927,7 +4005,7 @@ mod tests {
     #[test]
     fn hovering_over_the_pressed_rows_edge_is_no_drop_and_keeps_the_strip_hidden() {
         let (mut h, _, _, _, a, _) = move_fixture();
-        let _ = h.send(Message::Pressed(node_of(&a)));
+        begin_drag(&mut h, node_of(&a));
 
         let _ = h.send(Message::Entered(DropTarget::Before(node_of(&a))));
 
@@ -3946,7 +4024,7 @@ mod tests {
         use crate::contrast::Floors;
         use crate::panels::row_cues::paint::{GLYPH_SCALE, rgb8};
         let (mut h, _, _, _, a, b) = move_fixture();
-        let _ = h.send(Message::Pressed(node_of(&b)));
+        begin_drag(&mut h, node_of(&b));
         for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
             let line = rgb8(row_cues::insertion_line_color(&theme));
@@ -4019,7 +4097,7 @@ mod tests {
         let line = rgb8(row_cues::insertion_line_color(&theme));
         let last = ROW_HEIGHT as u32 - 1;
 
-        let _ = h.send(Message::Pressed(node_of(&c)));
+        begin_drag(&mut h, node_of(&c));
         let _ = h.send(Message::Entered(DropTarget::Before(node_of(&b))));
         let above = paint_row_scaled(&h, node_of(&b), &theme, GLYPH_SCALE);
         let _ = h.send(Message::Entered(DropTarget::After(node_of(&a))));
@@ -4039,7 +4117,7 @@ mod tests {
 
         // Lab dragged above a row of its own subtree: refused, so words and fill but no line.
         let _ = h.send(Message::Released);
-        let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+        begin_drag(&mut h, NodeId::Folder(lab.id));
         let _ = h.send(Message::Entered(DropTarget::Before(node_of(&a))));
         assert_eq!(
             h.tree.drop_hint(DropTarget::Before(node_of(&a))),
@@ -4417,6 +4495,111 @@ mod tests {
         assert_eq!(h.names(), ["Lab"], "the folder collapsed");
     }
 
+    #[test]
+    fn double_clicking_a_folder_at_the_bottom_of_a_scrolled_list_only_collapses_it() {
+        let bulk = folder("Bulk", None);
+        let other = folder("Other", None);
+        let zed = folder("Zed", None);
+        let mut sessions: Vec<Session> = (0..95)
+            .map(|i| session(&format!("host-{i:03}"), bulk.id, "10.0.0.1", &[]))
+            .collect();
+        sessions.push(session("other-1", other.id, "10.0.0.2", &[]));
+        sessions.extend((0..3).map(|i| session(&format!("zed-{i}"), zed.id, "10.0.0.3", &[])));
+        let mut h = Harness::new(&[bulk, other.clone(), zed.clone()], &sessions);
+        let rows = h.tree.rows.len() as f32;
+        assert_eq!(h.names().last().map(String::as_str), Some("  zed-2"));
+        let _ = h.send(Message::Scrolled {
+            offset_y: rows * ROW_HEIGHT - 240.0,
+            viewport_height: 240.0,
+        });
+
+        // The double click: the first press and release, then the second press, which the row
+        // reports together with the double click.
+        let zed_node = NodeId::Folder(zed.id);
+        let _ = h.send(Message::Pressed(zed_node));
+        let _ = h.send(Message::Released);
+        let _ = h.send(Message::Pressed(zed_node));
+        let _ = h.send(Message::Activated(zed_node));
+        // The shorter list scrolled back, so another folder is now under the still pointer.
+        let _ = h.send(Message::Entered(DropTarget::Node(NodeId::Folder(other.id))));
+        let _ = h.send(Message::Released);
+
+        assert!(h.tree.model.is_collapsed(zed.id), "the folder collapsed");
+        let stored = h.stored();
+        let zed_stored = stored
+            .folders
+            .iter()
+            .find(|f| f.id == zed.id)
+            .expect("stored");
+        assert_eq!(zed_stored.parent, None, "the folder stayed where it was");
+    }
+
+    fn folder_parent(h: &Harness, id: FolderId) -> Option<FolderId> {
+        h.stored()
+            .folders
+            .iter()
+            .find(|f| f.id == id)
+            .expect("stored")
+            .parent
+    }
+
+    #[test]
+    fn a_press_that_moves_past_the_deadband_onto_another_folder_moves_it() {
+        let (mut h, lab, _, other, ..) = move_fixture();
+
+        let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+        let _ = h.send(Message::DragMoved(Point::new(50.0, 10.0)));
+        let _ = h.send(Message::DragMoved(Point::new(
+            50.0,
+            10.0 + DRAG_DEADBAND + 1.0,
+        )));
+        let _ = h.send(Message::Entered(DropTarget::Node(NodeId::Folder(other.id))));
+        let _ = h.send(Message::Released);
+
+        assert_eq!(folder_parent(&h, lab.id), Some(other.id));
+    }
+
+    #[test]
+    fn pointer_jitter_within_the_deadband_leaves_a_press_a_click() {
+        use crate::panels::row_cues::paint::pointer_moved;
+        let (mut h, lab, _, other, ..) = move_fixture();
+
+        let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+        let _ = h.send(Message::DragMoved(Point::new(50.0, 10.0)));
+        let _ = h.send(Message::DragMoved(Point::new(53.0, 13.0)));
+
+        let line = h
+            .tree
+            .rows
+            .iter()
+            .find(|r| r.node == NodeId::Folder(other.id))
+            .expect("row");
+        let size = iced::Size::new(300, ROW_HEIGHT as u32);
+        let messages = pointer_moved(h.tree.row_view(line), size, Point::new(100.0, 12.0));
+        assert!(
+            !messages.iter().any(|m| matches!(m, Message::Entered(_))),
+            "no row offers a drop yet, got {messages:?}"
+        );
+        assert!(!h.tree.shows_top_level_drop());
+        let _ = h.send(Message::Entered(DropTarget::Node(NodeId::Folder(other.id))));
+        let _ = h.send(Message::Released);
+
+        assert_eq!(folder_parent(&h, lab.id), None);
+        assert!(h.tree.drag.pressed.is_none());
+    }
+
+    #[test]
+    fn a_drag_survives_a_refresh_that_keeps_the_rows_and_ends_with_one_that_changes_them() {
+        let (mut h, lab, ..) = move_fixture();
+        begin_drag(&mut h, NodeId::Folder(lab.id));
+
+        let _ = h.tree.refresh_rows();
+        assert!(h.tree.drag.active, "the same rows keep the drag");
+
+        let _ = h.send(Message::ToggleFolder(lab.id));
+        assert!(h.tree.drag.pressed.is_none(), "other rows end it");
+    }
+
     /// Feeds the pointer press the widget tree would get, with the pointer at `at`, to a view
     /// built on `cache`; returns the messages it made and the widget state to continue from.
     fn press_row(
@@ -4780,6 +4963,8 @@ mod tests {
         let _ = h.send(Message::DeleteCancel);
 
         let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+        drop(h.tree.content());
+        drag_pointer(&mut h);
         drop(h.tree.content());
         let _ = h.send(Message::Entered(DropTarget::TopLevel));
         drop(h.tree.content());
@@ -7204,7 +7389,7 @@ mod tests {
         let target = |folder: &Folder| DropTarget::Node(NodeId::Folder(folder.id));
 
         // A folder dragged into its own subfolder is refused, onto a sibling it is accepted.
-        let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+        begin_drag(&mut h, NodeId::Folder(lab.id));
         let _ = h.send(Message::Entered(target(&core)));
         let refused = row_cues::drop_label(h.tree.drop_hint(target(&core)));
         assert_eq!(refused, Some(strings::TREE_DROP_REFUSE));
@@ -7225,7 +7410,7 @@ mod tests {
 
         let (mut h, lab, core, other, ..) = move_fixture();
         let target = |folder: &Folder| DropTarget::Node(NodeId::Folder(folder.id));
-        let _ = h.send(Message::Pressed(NodeId::Folder(lab.id)));
+        begin_drag(&mut h, NodeId::Folder(lab.id));
         for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
             let theme = app_theme.iced();
             let floors = if app_theme.id.starts_with("high-contrast") {
@@ -7738,7 +7923,7 @@ mod tests {
         assert!(!h.tree.shows_top_level_drop(), "a click is not a drag");
         let _ = h.send(Message::Released);
 
-        let _ = h.send(Message::Pressed(node_of(&a)));
+        begin_drag(&mut h, node_of(&a));
         let _ = h.send(Message::Exited(DropTarget::Node(node_of(&a))));
         assert!(h.tree.shows_top_level_drop(), "the pointer left the row");
         let _ = h.send(Message::Entered(DropTarget::TopLevel));

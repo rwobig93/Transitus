@@ -170,6 +170,7 @@ pub use persist::{SavedLayout, SavedWindow, SavedWindows, WindowsStore};
 use persist::{SavedTab, WorkspaceStore};
 pub use tab_menu::{TabAction, TabMenu, TabMenuState};
 use tab_scroll::TabScroll;
+pub use tabs::DRAG_DEADBAND;
 pub use tabs::Tile;
 use tabs::{DragOutcome, DropTarget, TabDrag};
 pub use tiling::Pane;

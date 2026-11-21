@@ -1532,6 +1532,7 @@ mod keyboard {
             Some(Ui::<Message>::named(TAB_ID)),
             None,
             None,
+            Some(Ui::<Message>::named(SEARCH_ID)),
             Some(format!("{:?}", row_id(0))),
             Some(Ui::<Message>::named(NEW_ID)),
             Some(Ui::<Message>::named(ADD_FROM_SOURCE_ID)),
@@ -1665,6 +1666,7 @@ mod links;
 mod master_password;
 mod rotate_key;
 mod script_secrets;
+mod search;
 mod unattended;
 
 #[test]

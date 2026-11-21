@@ -582,6 +582,7 @@ mod keyboard {
             None,
             None,
             named(TAB_ID),
+            named(secrets::SEARCH_ID),
             Some(format!("{:?}", Id::from("vault-manager-secret-0"))),
             named(secrets::NEW_ID),
             named(secrets::EDIT_ID),

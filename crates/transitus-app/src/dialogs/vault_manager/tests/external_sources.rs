@@ -11,7 +11,7 @@ use crate::dialogs::vault_manager::sources as tab;
 use crate::dialogs::vault_manager::sources::{DataDirChoice, KindChoice, UnlockChoice};
 use crate::session_lock::{ExternalSources, SourcePolicy};
 
-fn absolute(name: &str) -> PathBuf {
+pub(super) fn absolute(name: &str) -> PathBuf {
     std::env::temp_dir().join(name)
 }
 
@@ -25,7 +25,11 @@ fn env(config: &Path, policy: SourcePolicy) -> SourcesEnv {
 }
 
 /// A manager on the Sources tab over an unlocked vault.
-fn on_sources(vault: &Mutex<Vault>, config: &Path, policy: SourcePolicy) -> VaultManager {
+pub(super) fn on_sources(
+    vault: &Mutex<Vault>,
+    config: &Path,
+    policy: SourcePolicy,
+) -> VaultManager {
     let mut manager = VaultManager::default();
     manager.set_sources(Some(env(config, policy)));
     let _ = manager.open(vault);
@@ -34,7 +38,7 @@ fn on_sources(vault: &Mutex<Vault>, config: &Path, policy: SourcePolicy) -> Vaul
     manager
 }
 
-fn go(manager: &mut VaultManager, vault: &Mutex<Vault>, messages: Vec<tab::Message>) {
+pub(super) fn go(manager: &mut VaultManager, vault: &Mutex<Vault>, messages: Vec<tab::Message>) {
     for message in messages {
         send(manager, vault, Message::Sources(message));
     }
@@ -47,7 +51,7 @@ fn stored(config: &Path) -> Vec<SourceConfig> {
         .sources
 }
 
-fn form(manager: &VaultManager) -> &tab::SourceForm {
+pub(super) fn form(manager: &VaultManager) -> &tab::SourceForm {
     match &open(manager).sources.view {
         tab::SView::Form(form) => form,
         _ => panic!("no source form"),

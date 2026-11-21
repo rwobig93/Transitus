@@ -95,6 +95,7 @@ use crate::dialogs::vault_setup::{self, Chosen, CreateAttempt, Keks, SetupFailur
 use crate::dialogs::vault_unlock::{self, Failure, Opened, Request, UnlockMethod, VaultUnlock};
 use crate::os_session::{SessionEvent, SessionEvents};
 use crate::remote_profiles::ProfileInputs;
+use crate::widgets::field_filter::FieldFilter;
 use crate::widgets::icon::Icon;
 use crate::workspace::TabId;
 use crate::{layout, strings, style};
@@ -326,6 +327,20 @@ impl CredentialName {
     /// The badge naming the source of a link entry.
     pub fn badge(&self) -> Option<&'static str> {
         self.source.map(|source| strings::source_badge(source.kind))
+    }
+
+    /// Whether `filter` admits the entry: the words may be spread over its label (or short id),
+    /// username, tags and source badge. The secret is never looked at.
+    pub fn matches(&self, filter: &FieldFilter) -> bool {
+        let name = self
+            .label
+            .clone()
+            .unwrap_or_else(|| strings::credential_label(self.id));
+        let mut texts = vec![name.as_str()];
+        texts.extend(self.username.as_deref());
+        texts.extend(self.tags.iter().map(String::as_str));
+        texts.extend(self.badge());
+        filter.admits_any(&texts)
     }
 
     /// The label, or the short id when there is none (or the vault is locked), followed by

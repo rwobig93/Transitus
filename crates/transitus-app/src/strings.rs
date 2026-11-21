@@ -7375,6 +7375,8 @@ pub fn link_picker_item(title: &str, username: Option<&str>) -> String {
 }
 
 pub const SOURCES_EMPTY: &str = "No credential sources yet. A source lets you use passwords stored in a KeePass database or a Bitwarden account without copying them into the vault";
+pub const SOURCES_SEARCH: &str = "Search name, kind or path";
+pub const SOURCES_NO_MATCHES: &str = "No source matches the search";
 pub const SOURCES_NEW_TITLE: &str = "New credential source";
 pub const SOURCES_EDIT_TITLE: &str = "Edit credential source";
 pub const SOURCES_NAME: &str = "Name";
@@ -7590,6 +7592,9 @@ pub fn credentials_window_title() -> String {
 }
 
 pub const VAULT_MANAGER_EMPTY: &str = "The vault holds no credentials yet";
+pub const VAULT_MANAGER_SEARCH: &str = "Search name, user, tag or source";
+pub const VAULT_MANAGER_NO_MATCHES: &str = "No credential matches the search";
+pub const VAULT_MANAGER_CLEAR_SEARCH: &str = "Clear";
 pub const VAULT_MANAGER_NEW: &str = "New";
 pub const VAULT_MANAGER_EDIT: &str = "Edit";
 pub const VAULT_MANAGER_RENAME: &str = "Rename";
@@ -7670,6 +7675,8 @@ pub fn vault_key_failed(failure: &KeyFailure) -> String {
 pub const VAULT_MANAGER_TAB_CREDENTIALS: &str = "Credentials";
 pub const VAULT_MANAGER_TAB_SCRIPT_SECRETS: &str = "Script secrets";
 pub const SCRIPT_SECRETS_EMPTY: &str = "No script secrets yet. A script secret is a value, such as an API token, that allowed scripts read by name";
+pub const SCRIPT_SECRETS_SEARCH: &str = "Search name or script";
+pub const SCRIPT_SECRETS_NO_MATCHES: &str = "No script secret matches the search";
 pub const SCRIPT_SECRETS_NEW_TITLE: &str = "New script secret";
 pub const SCRIPT_SECRETS_EDIT_TITLE: &str = "Edit script secret";
 pub const SCRIPT_SECRETS_RENAME_TITLE: &str = "Rename script secret";

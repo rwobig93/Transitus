@@ -36,6 +36,7 @@ use crate::import_export::picker::{FileFilter, FileRequest, PickKind};
 use crate::session_lock::{CredentialName, ExternalSources, SourcePolicy};
 use crate::strings;
 use crate::style;
+use crate::widgets::field_filter::{FieldFilter, search_bar};
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
@@ -43,6 +44,7 @@ use crate::widgets::tab_strip::TAB_PADDING;
 use crate::widgets::ui::ButtonKind;
 
 pub const NEW_ID: &str = "vault-manager-source-new";
+pub const SEARCH_ID: &str = "vault-manager-source-search";
 pub const EDIT_ID: &str = "vault-manager-source-edit";
 pub const DELETE_ID: &str = "vault-manager-source-delete";
 pub const UNLOCK_ID: &str = "vault-manager-source-unlock";
@@ -197,6 +199,10 @@ pub struct SourcesEnv {
 #[derive(Clone)]
 pub enum Message {
     Select(Uuid),
+    SearchChanged(String),
+    SearchCleared,
+    /// Ctrl+F: focus the search box.
+    FocusSearch,
     New,
     Edit,
     Delete,
@@ -227,6 +233,9 @@ impl fmt::Debug for Message {
             Self::Browse(field) => return write!(f, "Browse({field:?})"),
             Self::Browsed(field, _) => return write!(f, "Browsed({field:?}, <redacted>)"),
             Self::Detected(_) => "Detected(<redacted>)",
+            Self::SearchChanged(_) => "SearchChanged(<redacted>)",
+            Self::SearchCleared => "SearchCleared",
+            Self::FocusSearch => "FocusSearch",
             Self::New => "New",
             Self::Edit => "Edit",
             Self::Delete => "Delete",
@@ -457,11 +466,32 @@ pub(super) struct Row {
     pub(super) state: SourceStateText,
 }
 
+impl Row {
+    /// Whether `filter` admits the source: its name, the label of its kind and the paths it
+    /// is configured with (a KeePass database and key file, the Bitwarden program). Nothing it
+    /// reads from the source is looked at.
+    pub(super) fn matches(&self, filter: &FieldFilter) -> bool {
+        let kind = strings::sources_kind(KindChoice::of(&self.config.kind));
+        let mut texts = vec![self.config.name.as_str(), kind];
+        let paths: Vec<_> = match &self.config.kind {
+            SourceKind::KeePass { database, key_file } => {
+                std::iter::once(database).chain(key_file).collect()
+            }
+            SourceKind::BitwardenCli { executable, .. } => executable.iter().collect(),
+        };
+        let paths: Vec<_> = paths.iter().map(|path| path.to_string_lossy()).collect();
+        texts.extend(paths.iter().map(|path| path.as_ref()));
+        filter.admits_any(&texts)
+    }
+}
+
 /// The tab's state.
 pub struct SourcesTab {
     env: Option<SourcesEnv>,
     pub(super) rows: Vec<Row>,
     selected: Option<Uuid>,
+    /// The search; view-only and never saved.
+    filter: FieldFilter,
     pub(super) view: SView,
     pub(super) error: Option<String>,
     /// Why the configuration file cannot be changed.
@@ -476,6 +506,7 @@ impl SourcesTab {
             env,
             rows: Vec::new(),
             selected: None,
+            filter: FieldFilter::default(),
             view: SView::List,
             error: None,
             unreadable: None,
@@ -611,7 +642,7 @@ impl SourcesTab {
     }
 
     pub fn focus_list(&self) -> Task<Top> {
-        if self.rows.is_empty() {
+        if self.visible().next().is_none() {
             focus(NEW_ID)
         } else {
             focus(row_id(0))
@@ -625,6 +656,23 @@ impl SourcesTab {
     fn selected(&self) -> Option<&Row> {
         let id = self.selected?;
         self.rows.iter().find(|row| row.config.id == id)
+    }
+
+    /// The sources the search admits, in list order.
+    fn visible(&self) -> impl Iterator<Item = &Row> {
+        self.rows.iter().filter(|row| row.matches(&self.filter))
+    }
+
+    /// Applies a new search text. A selected source the search hides is deselected, so Edit,
+    /// Delete, Unlock and Lock cannot act on a row that is not shown.
+    fn set_search(&mut self, text: String) {
+        self.filter.set(text);
+        let hidden = self
+            .selected()
+            .is_some_and(|row| !row.matches(&self.filter));
+        if hidden {
+            self.selected = None;
+        }
     }
 
     /// Takes the answer of an unlock that read the source's password from the vault.
@@ -647,6 +695,9 @@ impl SourcesTab {
         let in_list = self.is_list();
         match message {
             Message::Select(id) if in_list => self.selected = Some(id),
+            Message::SearchChanged(text) if in_list => self.set_search(text),
+            Message::SearchCleared if in_list => self.filter.clear(),
+            Message::FocusSearch if in_list => return focus(SEARCH_ID),
             Message::New if in_list => return self.new_form(entries),
             Message::Edit if in_list => {
                 if let Some(row) = self.selected()
@@ -880,28 +931,45 @@ impl SourcesTab {
         if self.rows.is_empty() {
             content = content.push(container(text(strings::SOURCES_EMPTY)).height(Length::Fill));
         } else {
-            let rows = self.rows.iter().enumerate().map(|(index, source)| {
-                let selected = self.selected == Some(source.config.id);
-                let line = strings::sources_row(
-                    &source.config.name,
-                    strings::sources_kind(KindChoice::of(&source.config.kind)),
-                    &strings::sources_state(&source.state),
-                );
-                key_button(marked(text(line), selected, DEFAULT_TEXT_SIZE))
-                    .id(row_id(index))
-                    .width(Length::Fill)
-                    .padding(TAB_PADDING)
-                    .style(move |theme, status| style::list_item(theme, status, selected))
-                    .on_press(Top::Sources(Message::Select(source.config.id)))
-                    .on_double_click(Top::Sources(Message::Edit))
+            content = content.push(search_bar(
+                strings::SOURCES_SEARCH,
+                self.filter.query(),
+                SEARCH_ID.into(),
+                strings::VAULT_MANAGER_CLEAR_SEARCH,
+                |text| Top::Sources(Message::SearchChanged(text)),
+                Top::Sources(Message::SearchCleared),
+            ));
+            let rows: Vec<Element<'_, Top>> = self
+                .visible()
+                .enumerate()
+                .map(|(index, source)| {
+                    let selected = self.selected == Some(source.config.id);
+                    let line = strings::sources_row(
+                        &source.config.name,
+                        strings::sources_kind(KindChoice::of(&source.config.kind)),
+                        &strings::sources_state(&source.state),
+                    );
+                    key_button(marked(text(line), selected, DEFAULT_TEXT_SIZE))
+                        .id(row_id(index))
+                        .width(Length::Fill)
+                        .padding(TAB_PADDING)
+                        .style(move |theme, status| style::list_item(theme, status, selected))
+                        .on_press(Top::Sources(Message::Select(source.config.id)))
+                        .on_double_click(Top::Sources(Message::Edit))
+                        .into()
+                })
+                .collect();
+            let shown: Element<'_, Top> = if rows.is_empty() {
+                container(text(strings::SOURCES_NO_MATCHES))
+                    .height(Length::Fill)
                     .into()
-            });
-            let mut list = column![
+            } else {
                 container(style::scroll(column(rows).spacing(4)))
                     .width(Length::Fill)
                     .height(Length::Fill)
-            ]
-            .spacing(10);
+                    .into()
+            };
+            let mut list = column![shown].spacing(10);
             if let Some(help) = self.selected_help() {
                 list = list.push(help);
             }

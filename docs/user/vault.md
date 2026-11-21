@@ -26,6 +26,8 @@ Choose **Credentials** (the key icon) in the toolbar while the vault is unlocked
 
 The manager opens in a window of its own, centered over the main window and opening at the size you last gave it; choosing it again brings that window forward. It has three tabs under the title: **Credentials**, described here, [**Script secrets**](#script-secrets) and [**Sources**](#credential-sources). New, Edit and Rename show their form in the same window, and the discard and delete questions appear over it. Switching tabs with a form that holds typed text asks first, like leaving the form. The window's close button closes the manager, asking first if a form holds typed text
 
+Each list has a search box above it, focused with Ctrl+F: type words to show only the rows that contain all of them. Credentials match on name, user, tag and source, sources on name, kind and path, and script secrets on name and allowed script; a stored secret value is never searched. **Clear** shows every row again. A selected row that the search hides is deselected, and each tab keeps its own search while you switch tabs
+
 | Action | What it does |
 | --- | --- |
 | **New** | Adds an entry. Give it a name, optionally the **Username** to sign in with, and choose its kind: **Password**, **SSH key** or **Key file reference**. A session using the entry signs in with its username: SSH skips the user name prompt, RDP connects without a connect dialog (the dialog opens, filled in, only when the credential has no password) and VNC uses it when the session has no username of its own (see [User name](ssh-authentication.md#user-name)). A name typed at connect is never saved to the entry |

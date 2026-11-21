@@ -24,6 +24,7 @@ use crate::dialogs::popup::{Popup, PopupButton};
 use crate::dialogs::secret_field::{Reveal, SecretField};
 use crate::strings;
 use crate::style;
+use crate::widgets::field_filter::{FieldFilter, search_bar};
 use crate::widgets::hold_reveal::hold_reveal;
 use crate::widgets::key_button::key_button;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
@@ -31,6 +32,7 @@ use crate::widgets::tab_strip::TAB_PADDING;
 use crate::widgets::ui::ButtonKind;
 
 pub const NEW_ID: &str = "vault-manager-secret-new";
+pub const SEARCH_ID: &str = "vault-manager-secret-search";
 pub const EDIT_ID: &str = "vault-manager-secret-edit";
 pub const RENAME_ID: &str = "vault-manager-secret-rename";
 pub const DELETE_ID: &str = "vault-manager-secret-delete";
@@ -46,6 +48,10 @@ fn row_id(index: usize) -> Id {
 #[derive(Clone)]
 pub enum Message {
     Select(ScriptSecretName),
+    SearchChanged(String),
+    SearchCleared,
+    /// Ctrl+F: focus the search box.
+    FocusSearch,
     New,
     Edit,
     Rename,
@@ -65,6 +71,9 @@ impl std::fmt::Debug for Message {
             Self::Show(show) => return write!(f, "Show({show})"),
             Self::Hide(generation) => return write!(f, "Hide({generation})"),
             Self::Allowed(message) => return write!(f, "Allowed({message:?})"),
+            Self::SearchChanged(_) => "SearchChanged(<redacted>)",
+            Self::SearchCleared => "SearchCleared",
+            Self::FocusSearch => "FocusSearch",
             Self::New => "New",
             Self::Edit => "Edit",
             Self::Rename => "Rename",
@@ -79,7 +88,17 @@ impl std::fmt::Debug for Message {
 /// A stored secret as the list knows it: its name and the scripts it allows.
 pub(super) struct Stored {
     pub(super) name: ScriptSecretName,
-    allowed: Vec<ScriptIdentity>,
+    pub(super) allowed: Vec<ScriptIdentity>,
+}
+
+impl Stored {
+    /// Whether `filter` admits the secret: its name or the scripts it allows. The value is
+    /// never looked at.
+    pub(super) fn matches(&self, filter: &FieldFilter) -> bool {
+        let mut texts = vec![self.name.as_str()];
+        texts.extend(self.allowed.iter().map(ScriptIdentity::as_str));
+        filter.admits_any(&texts)
+    }
 }
 
 /// The add or edit form.
@@ -168,6 +187,8 @@ pub(super) enum SecretsView {
 pub struct ScriptSecrets {
     pub(super) entries: Vec<Stored>,
     selected: Option<ScriptSecretName>,
+    /// The search; view-only and never saved.
+    filter: FieldFilter,
     pub(super) view: SecretsView,
     pub(super) error: Option<String>,
     /// The administrator forbids scripts to use script secrets.
@@ -180,6 +201,7 @@ impl ScriptSecrets {
         Self {
             entries: Vec::new(),
             selected: None,
+            filter: FieldFilter::default(),
             view: SecretsView::List,
             error: None,
             forbidden,
@@ -270,7 +292,7 @@ impl ScriptSecrets {
     }
 
     pub fn focus_list(&self) -> Task<Top> {
-        if self.entries.is_empty() {
+        if self.visible().next().is_none() {
             focus(NEW_ID)
         } else {
             focus(row_id(0))
@@ -290,6 +312,25 @@ impl ScriptSecrets {
         self.entries.iter().find(|stored| &stored.name == name)
     }
 
+    /// The secrets the search admits, in list order.
+    fn visible(&self) -> impl Iterator<Item = &Stored> {
+        self.entries
+            .iter()
+            .filter(|stored| stored.matches(&self.filter))
+    }
+
+    /// Applies a new search text. A selected secret the search hides is deselected, so Edit,
+    /// Rename and Delete cannot act on a row that is not shown.
+    fn set_search(&mut self, text: String) {
+        self.filter.set(text);
+        let hidden = self
+            .selected()
+            .is_some_and(|stored| !stored.matches(&self.filter));
+        if hidden {
+            self.selected = None;
+        }
+    }
+
     fn show(&mut self, view: SecretsView) -> Task<Top> {
         self.error = None;
         self.view = view;
@@ -304,6 +345,9 @@ impl ScriptSecrets {
         let in_list = self.is_list();
         match message {
             Message::Select(name) if in_list => self.selected = Some(name),
+            Message::SearchChanged(text) if in_list => self.set_search(text),
+            Message::SearchCleared if in_list => self.filter.clear(),
+            Message::FocusSearch if in_list => return focus(SEARCH_ID),
             Message::New if in_list => {
                 return self.show(SecretsView::Form(Box::new(SecretForm::new())));
             }
@@ -355,6 +399,9 @@ impl ScriptSecrets {
                 }
             }
             Message::Select(_)
+            | Message::SearchChanged(_)
+            | Message::SearchCleared
+            | Message::FocusSearch
             | Message::New
             | Message::Edit
             | Message::Rename
@@ -460,26 +507,40 @@ impl ScriptSecrets {
             content =
                 content.push(container(text(strings::SCRIPT_SECRETS_EMPTY)).height(Length::Fill));
         } else {
-            let rows = self.entries.iter().enumerate().map(|(index, stored)| {
-                let selected = self.selected.as_ref() == Some(&stored.name);
-                key_button(marked(
-                    Self::list_row(stored, selected),
-                    selected,
-                    DEFAULT_TEXT_SIZE,
-                ))
-                .id(row_id(index))
-                .width(Length::Fill)
-                .padding(TAB_PADDING)
-                .style(move |theme, status| style::list_item(theme, status, selected))
-                .on_press(Top::Secrets(Message::Select(stored.name.clone())))
-                .on_double_click(Top::Secrets(Message::Edit))
-                .into()
-            });
-            content = content.push(
+            content = content.push(search_bar(
+                strings::SCRIPT_SECRETS_SEARCH,
+                self.filter.query(),
+                SEARCH_ID.into(),
+                strings::VAULT_MANAGER_CLEAR_SEARCH,
+                |text| Top::Secrets(Message::SearchChanged(text)),
+                Top::Secrets(Message::SearchCleared),
+            ));
+            let rows: Vec<Element<'_, Top>> = self
+                .visible()
+                .enumerate()
+                .map(|(index, stored)| {
+                    let selected = self.selected.as_ref() == Some(&stored.name);
+                    key_button(marked(
+                        Self::list_row(stored, selected),
+                        selected,
+                        DEFAULT_TEXT_SIZE,
+                    ))
+                    .id(row_id(index))
+                    .width(Length::Fill)
+                    .padding(TAB_PADDING)
+                    .style(move |theme, status| style::list_item(theme, status, selected))
+                    .on_press(Top::Secrets(Message::Select(stored.name.clone())))
+                    .on_double_click(Top::Secrets(Message::Edit))
+                    .into()
+                })
+                .collect();
+            content = content.push(if rows.is_empty() {
+                container(text(strings::SCRIPT_SECRETS_NO_MATCHES)).height(Length::Fill)
+            } else {
                 container(style::scroll(column(rows).spacing(4)))
                     .width(Length::Fill)
-                    .height(Length::Fill),
-            );
+                    .height(Length::Fill)
+            });
         }
         let chosen = self.selected.is_some();
         let pick = |label, id, message| {

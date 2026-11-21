@@ -141,6 +141,7 @@ use super::session_editor::{TAG_LABELS, TagRules};
 use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
+use crate::widgets::field_filter::{FieldFilter, search_bar};
 use crate::widgets::hold_reveal::hold_reveal;
 use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
@@ -150,6 +151,7 @@ use crate::widgets::tab_strip::{TAB_PADDING, tab_pane, tab_strip};
 use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
 pub const NEW_ID: &str = "vault-manager-new";
+pub const SEARCH_ID: &str = "vault-manager-search";
 pub const ADD_FROM_SOURCE_ID: &str = "vault-manager-add-from-source";
 pub const EDIT_ID: &str = "vault-manager-edit";
 pub const RENAME_ID: &str = "vault-manager-rename";
@@ -257,6 +259,11 @@ pub enum Message {
     /// An unlock of a source from its vault entry ended.
     SourceUnlocked(SourceId, Result<(), String>),
     Select(CredentialRef),
+    /// The text of the credentials search box changed.
+    SearchChanged(String),
+    SearchCleared,
+    /// Ctrl+F: focus the search box of the shown list.
+    FocusSearch,
     New,
     Edit,
     Rename,
@@ -342,6 +349,9 @@ impl fmt::Debug for Message {
                 return write!(f, "SourceUnlocked({source}, ok: {})", result.is_ok());
             }
             Self::AddFromSource => "AddFromSource",
+            Self::SearchChanged(_) => "SearchChanged(<redacted>)",
+            Self::SearchCleared => "SearchCleared",
+            Self::FocusSearch => "FocusSearch",
             Self::PasswordChanged(result) => return write!(f, "PasswordChanged({result:?})"),
             Self::Rotated(result) => return write!(f, "Rotated({result:?})"),
             Self::KnownTags(tags) => return write!(f, "KnownTags({})", tags.len()),
@@ -1027,6 +1037,8 @@ impl Retire {
 struct Open {
     entries: Vec<CredentialName>,
     selected: Option<CredentialRef>,
+    /// The credentials search; view-only and never saved.
+    filter: FieldFilter,
     unattended: Unattended,
     interactive: Interactive,
     /// A data key rotation was left unfinished.
@@ -1075,6 +1087,7 @@ impl Open {
         let mut open = Self {
             entries: Vec::new(),
             selected: None,
+            filter: FieldFilter::default(),
             unattended: Unattended::Unknown,
             interactive: Interactive::Unknown,
             rotation_pending: false,
@@ -1190,7 +1203,7 @@ impl Open {
             self.secrets.focus_list()
         } else if self.tab == Tab::Sources {
             self.sources.focus_list()
-        } else if self.entries.is_empty() {
+        } else if self.visible().next().is_none() {
             focus(NEW_ID)
         } else {
             focus(row_id(0))
@@ -1200,6 +1213,25 @@ impl Open {
     fn selected(&self) -> Option<CredentialName> {
         let id = self.selected?;
         self.entries.iter().find(|entry| entry.id == id).cloned()
+    }
+
+    /// The entries the search admits, in list order.
+    fn visible(&self) -> impl Iterator<Item = &CredentialName> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.matches(&self.filter))
+    }
+
+    /// Applies a new search text. A selected entry the search hides is deselected, so Edit,
+    /// Rename and Delete cannot act on a row that is not shown.
+    fn set_search(&mut self, text: String) {
+        self.filter.set(text);
+        let hidden = self
+            .selected()
+            .is_some_and(|entry| !entry.matches(&self.filter));
+        if hidden {
+            self.selected = None;
+        }
     }
 
     fn update(
@@ -1255,6 +1287,9 @@ impl Open {
         let in_list = matches!(self.view, View::List);
         match message {
             Message::Select(id) if in_list => self.selected = Some(id),
+            Message::SearchChanged(text) if in_list => self.set_search(text),
+            Message::SearchCleared if in_list => self.filter.clear(),
+            Message::FocusSearch if in_list => return focus(SEARCH_ID),
             Message::New if in_list => return self.show(View::Form(Box::new(EntryForm::new()))),
             Message::AddFromSource if in_list => {
                 let mut picker = LinkPicker::new(&guard(vault), self.sources.env());
@@ -1916,7 +1951,9 @@ impl VaultManager {
             View::List => (
                 strings::VAULT_MANAGER_TITLE,
                 Self::list_view(open),
-                ModalKeys::new("vault-manager").cancel(Message::Close),
+                ModalKeys::new("vault-manager")
+                    .cancel(Message::Close)
+                    .find(Message::FocusSearch),
             ),
             View::Delete(_) | View::TurnOff => (
                 strings::VAULT_MANAGER_TITLE,
@@ -1989,7 +2026,9 @@ impl VaultManager {
         } else if sources.is_question() {
             ModalKeys::new("vault-manager").cancel(Message::Back)
         } else {
-            ModalKeys::new("vault-manager").cancel(Message::Close)
+            ModalKeys::new("vault-manager")
+                .cancel(Message::Close)
+                .find(Message::Sources(sources::Message::FocusSearch))
         };
         let content = sources.body();
         let content: Element<'_, Message> = if sources.is_editing() {
@@ -2011,7 +2050,9 @@ impl VaultManager {
         } else if secrets.is_question() {
             ModalKeys::new("vault-manager").cancel(Message::Back)
         } else {
-            ModalKeys::new("vault-manager").cancel(Message::Close)
+            ModalKeys::new("vault-manager")
+                .cancel(Message::Close)
+                .find(Message::Secrets(script_secrets::Message::FocusSearch))
         };
         let content = secrets.body();
         let content: Element<'_, Message> = if secrets.is_editing() {
@@ -2041,22 +2082,36 @@ impl VaultManager {
             content =
                 content.push(container(text(strings::VAULT_MANAGER_EMPTY)).height(Length::Fill));
         } else {
-            let rows = open.entries.iter().enumerate().map(|(index, entry)| {
-                let selected = open.selected == Some(entry.id);
-                key_button(marked(text(entry.display()), selected, DEFAULT_TEXT_SIZE))
-                    .id(row_id(index))
-                    .width(Length::Fill)
-                    .padding(TAB_PADDING)
-                    .style(move |theme, status| style::list_item(theme, status, selected))
-                    .on_press(Message::Select(entry.id))
-                    .on_double_click(Message::Edit)
-                    .into()
-            });
-            content = content.push(
+            content = content.push(search_bar(
+                strings::VAULT_MANAGER_SEARCH,
+                open.filter.query(),
+                SEARCH_ID.into(),
+                strings::VAULT_MANAGER_CLEAR_SEARCH,
+                Message::SearchChanged,
+                Message::SearchCleared,
+            ));
+            let rows: Vec<Element<'_, Message>> = open
+                .visible()
+                .enumerate()
+                .map(|(index, entry)| {
+                    let selected = open.selected == Some(entry.id);
+                    key_button(marked(text(entry.display()), selected, DEFAULT_TEXT_SIZE))
+                        .id(row_id(index))
+                        .width(Length::Fill)
+                        .padding(TAB_PADDING)
+                        .style(move |theme, status| style::list_item(theme, status, selected))
+                        .on_press(Message::Select(entry.id))
+                        .on_double_click(Message::Edit)
+                        .into()
+                })
+                .collect();
+            content = content.push(if rows.is_empty() {
+                container(text(strings::VAULT_MANAGER_NO_MATCHES)).height(Length::Fill)
+            } else {
                 container(style::scroll(column(rows).spacing(4)))
                     .width(Length::Fill)
-                    .height(Length::Fill),
-            );
+                    .height(Length::Fill)
+            });
         }
         let chosen = open.selected.is_some();
         let pick = |label, id, message| {

@@ -101,7 +101,7 @@ if sys.platform == "win32":
 			error_pipe_busy = 231
 			for _ in range(50):
 				try:
-					return open(path, "r+b", buffering=0)
+					return WindowsPipe.open(path)
 				except OSError as ex:
 					if getattr(ex, "winerror", None) == error_pipe_busy:
 						time.sleep(0.02)
@@ -127,6 +127,51 @@ if sys.platform == "win32":
 
 		def close(self) -> None:
 			self.__file.close()
+
+
+	class WindowsPipe:
+		"""Opens a named pipe at identification level, so the server cannot impersonate this process."""
+
+		GENERIC_READ = 0x80000000
+		GENERIC_WRITE = 0x40000000
+		OPEN_EXISTING = 3
+		SECURITY_SQOS_PRESENT = 0x00100000
+		SECURITY_IDENTIFICATION = 0x00010000
+
+		@classmethod
+		def open(cls, path: str) -> BinaryIO:
+			"""Raises OSError (with `winerror`) when the pipe cannot be opened."""
+			import msvcrt
+
+			kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+			kernel32.CreateFileW.argtypes = [
+				wintypes.LPCWSTR,
+				wintypes.DWORD,
+				wintypes.DWORD,
+				ctypes.c_void_p,
+				wintypes.DWORD,
+				wintypes.DWORD,
+				wintypes.HANDLE,
+			]
+			kernel32.CreateFileW.restype = wintypes.HANDLE
+			kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+			handle = kernel32.CreateFileW(
+				path,
+				cls.GENERIC_READ | cls.GENERIC_WRITE,
+				0,
+				None,
+				cls.OPEN_EXISTING,
+				cls.SECURITY_SQOS_PRESENT | cls.SECURITY_IDENTIFICATION,
+				None,
+			)
+			if handle is None or handle == wintypes.HANDLE(-1).value:
+				raise ctypes.WinError(ctypes.get_last_error())
+			try:
+				descriptor = msvcrt.open_osfhandle(handle, os.O_RDWR | os.O_BINARY)
+			except OSError:
+				kernel32.CloseHandle(handle)
+				raise
+			return cast(BinaryIO, os.fdopen(descriptor, "r+b", buffering=0))
 
 
 	class WindowsIdentity:

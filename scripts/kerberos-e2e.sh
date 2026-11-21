@@ -12,9 +12,12 @@
 #                                      Rust toolchain on PATH (this is what the first form runs)
 #
 # Environment (Docker form):
-#   KRB5_E2E_IMAGE   container image, default public.ecr.aws/docker/library/rust:1.99.1-bookworm
+#   KRB5_E2E_IMAGE   container image, default RUST_IMAGE in scripts/lib/docker.sh
 #   KRB5_E2E_TARGET  named Docker volume for cargo's target dir, default transitus-krb5-target
 set -euo pipefail
+# shellcheck source=scripts/lib/docker.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/docker.sh"
+RUST_IMAGE="${KRB5_E2E_IMAGE:-$RUST_IMAGE}"
 
 REALM="TRANSITUS.TEST"
 TEST_USER="tuser"
@@ -22,17 +25,7 @@ TEST_PASSWORD="tuser-pass"
 SSHD_PORT=2222
 
 if [[ "${1:-}" != "--inside" ]]; then
-    repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-    if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
-        repo_root="$(cd "$repo_root" && pwd -W)"
-        export MSYS_NO_PATHCONV=1
-    fi
-    exec docker run --rm \
-        -v "${repo_root}:/src:ro" \
-        -v "${KRB5_E2E_TARGET:-transitus-krb5-target}:/target" \
-        -e CARGO_TARGET_DIR=/target -e SRC=/src \
-        -w /src "${KRB5_E2E_IMAGE:-public.ecr.aws/docker/library/rust:1.99.1-bookworm}" \
-        bash /src/scripts/kerberos-e2e.sh --inside
+    docker_rust_run "${KRB5_E2E_TARGET:-transitus-krb5-target}" kerberos-e2e.sh
 fi
 
 SRC="${SRC:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"

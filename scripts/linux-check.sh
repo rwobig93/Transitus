@@ -9,7 +9,7 @@
 #
 # Usage: scripts/linux-check.sh <package> [<package>...]
 #        scripts/linux-check.sh --workspace     (everything except xtask's tests)
-#   TRANSITUS_LINUX_IMAGE          image (default public.ecr.aws/docker/library/rust:1.99.1-bookworm, the CI toolchain)
+#   TRANSITUS_LINUX_IMAGE          image (default RUST_IMAGE in scripts/lib/docker.sh, the CI toolchain)
 #   TRANSITUS_LINUX_TEST_ARGS      extra arguments after `cargo test`,
 #                                  e.g. "--test smartcard -- --nocapture"
 #   TRANSITUS_LINUX_SKIP_CLIPPY    set to skip the clippy step
@@ -33,15 +33,17 @@
 # The source tree is mounted read-only; build output lives in the named volume (bind-mounted
 # target directories are far too slow).
 set -euo pipefail
+# shellcheck source=scripts/lib/docker.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/docker.sh"
 
 if [ "$#" -eq 0 ]; then
     echo "usage: $0 <package> [<package>...] | --workspace" >&2
     exit 2
 fi
 
-image="${TRANSITUS_LINUX_IMAGE:-public.ecr.aws/docker/library/rust:1.99.1-bookworm}"
+image="${TRANSITUS_LINUX_IMAGE:-$RUST_IMAGE}"
 test_args="${TRANSITUS_LINUX_TEST_ARGS:-}"
-source_dir="$(pwd -W 2>/dev/null || pwd)"
+source_dir="$DOCKER_SOURCE_DIR"
 # shellcheck source=scripts/linux-volume.sh
 source "$(dirname "${BASH_SOURCE[0]}")/linux-volume.sh"
 resolve_linux_volumes "$source_dir"

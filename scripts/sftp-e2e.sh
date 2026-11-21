@@ -13,30 +13,18 @@
 #                                  toolchain on PATH (this is what the first form runs)
 #
 # Environment (Docker form):
-#   SFTP_E2E_IMAGE   container image, default public.ecr.aws/docker/library/rust:1.99.1-bookworm
+#   SFTP_E2E_IMAGE   container image, default RUST_IMAGE in scripts/lib/docker.sh
 #   SFTP_E2E_TARGET  named Docker volume for cargo's target dir, default transitus-sftp-target
 set -euo pipefail
+# shellcheck source=scripts/lib/docker.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/docker.sh"
+RUST_IMAGE="${SFTP_E2E_IMAGE:-$RUST_IMAGE}"
 
 TEST_USER="tuser"
 # The test logs in with the password the fixtures use everywhere (`hunter2`); the account only
 # exists inside the throwaway container.
 TEST_PASSWORD="hunter2"
 SSHD_PORT=2222
-
-run_in_docker() {
-    local repo_root
-    repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-    if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
-        repo_root="$(cd "$repo_root" && pwd -W)"
-        export MSYS_NO_PATHCONV=1
-    fi
-    exec docker run --rm \
-        -v "${repo_root}:/src:ro" \
-        -v "${SFTP_E2E_TARGET:-transitus-sftp-target}:/target" \
-        -e CARGO_TARGET_DIR=/target -e SRC=/src \
-        -w /src "${SFTP_E2E_IMAGE:-public.ecr.aws/docker/library/rust:1.99.1-bookworm}" \
-        bash /src/scripts/sftp-e2e.sh --inside
-}
 
 install_packages() {
     export DEBIAN_FRONTEND=noninteractive
@@ -68,7 +56,7 @@ EOF
 }
 
 if [[ "${1:-}" != "--inside" ]]; then
-    run_in_docker
+    docker_rust_run "${SFTP_E2E_TARGET:-transitus-sftp-target}" sftp-e2e.sh
 fi
 
 SRC="${SRC:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"

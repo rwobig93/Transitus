@@ -14,11 +14,13 @@
 #   TRANSITUS_PYTHON              interpreter to use on this host (default: python3, then python)
 #   TRANSITUS_RPC_FIXTURE          prebuilt rpc_fixture binary (CI builds it in a separate job);
 #                                  without it the script builds the example with cargo
-#   TRANSITUS_LINUX_IMAGE          image for --docker (default public.ecr.aws/docker/library/rust:1.99.1-bookworm)
+#   TRANSITUS_LINUX_IMAGE          image for --docker (default RUST_IMAGE in scripts/lib/docker.sh)
 #   TRANSITUS_LINUX_TARGET_VOLUME  named volume holding target/ (default transitus-linux-target-<hash>, one per checkout
 #                                  path as in scripts/linux-check.sh; "<name>-cargo" caches downloaded crates, by default
 #                                  the shared transitus-linux-target-cargo)
 set -euo pipefail
+# shellcheck source=scripts/lib/docker.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/docker.sh"
 cd "$(dirname "$0")/.."
 repo="$(pwd)"
 # shellcheck source=scripts/python-pins.sh
@@ -28,8 +30,8 @@ source scripts/linux-volume.sh
 
 if [ "${1:-}" = "--docker" ]; then
     shift
-    image="${TRANSITUS_LINUX_IMAGE:-public.ecr.aws/docker/library/rust:1.99.1-bookworm}"
-    source_dir="$(pwd -W 2>/dev/null || pwd)"
+    image="${TRANSITUS_LINUX_IMAGE:-$RUST_IMAGE}"
+    source_dir="$DOCKER_SOURCE_DIR"
     resolve_linux_volumes "$source_dir"
     # Git Bash rewrites container paths (/src, /target) unless told not to.
     MSYS_NO_PATHCONV=1 exec docker run --rm \

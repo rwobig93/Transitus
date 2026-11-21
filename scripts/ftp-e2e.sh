@@ -23,9 +23,12 @@
 #                                 the `ftp-interop` CI job runs)
 #
 # Environment (Docker form):
-#   FTP_E2E_IMAGE   container image, default public.ecr.aws/docker/library/rust:1.99.1-bookworm
+#   FTP_E2E_IMAGE   container image, default RUST_IMAGE in scripts/lib/docker.sh
 #   FTP_E2E_TARGET  named Docker volume for cargo's target dir, default transitus-ftp-target
 set -euo pipefail
+# shellcheck source=scripts/lib/docker.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/docker.sh"
+RUST_IMAGE="${FTP_E2E_IMAGE:-$RUST_IMAGE}"
 
 TEST_USER="tuser"
 # The test logs in with the password the fixtures use everywhere (`hunter2`); the account only
@@ -43,21 +46,6 @@ CASES=(
     "proftpd:2124:explicit:mlsd"
     "proftpd:2125:none:list"
 )
-
-run_in_docker() {
-    local repo_root
-    repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-    if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
-        repo_root="$(cd "$repo_root" && pwd -W)"
-        export MSYS_NO_PATHCONV=1
-    fi
-    exec docker run --rm \
-        -v "${repo_root}:/src:ro" \
-        -v "${FTP_E2E_TARGET:-transitus-ftp-target}:/target" \
-        -e CARGO_TARGET_DIR=/target -e SRC=/src \
-        -w /src "${FTP_E2E_IMAGE:-public.ecr.aws/docker/library/rust:1.99.1-bookworm}" \
-        bash /src/scripts/ftp-e2e.sh --inside
-}
 
 install_build_packages() {
     export DEBIAN_FRONTEND=noninteractive
@@ -256,7 +244,7 @@ run_case() {
 }
 
 if [[ "${1:-}" != "--inside" ]]; then
-    run_in_docker
+    docker_rust_run "${FTP_E2E_TARGET:-transitus-ftp-target}" ftp-e2e.sh
 fi
 
 if [[ "$(id -u)" != 0 ]]; then

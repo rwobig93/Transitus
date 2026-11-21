@@ -19,15 +19,17 @@
 #                       (or a git archive copy) never share build output
 #   FUZZ_REPLAY_TIMEOUT per-file timeout in seconds for replay, default 60
 #   FUZZ_TOOLCHAIN      nightly, default nightly-2026-09-25 (keep in step with ci/fuzz.yml)
-#   FUZZ_IMAGE          container image, default public.ecr.aws/docker/library/rust:1.99.1-bookworm
+#   FUZZ_IMAGE          container image, default RUST_IMAGE in scripts/lib/docker.sh
 # The cargo and rustup homes live in the volumes transitus-fuzz-cargo and transitus-fuzz-rustup
 # so the toolchain and cargo-fuzz (needed by run and replay, installed on first use) install once.
 set -euo pipefail
+# shellcheck source=scripts/lib/docker.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/docker.sh"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
     export MSYS_NO_PATHCONV=1
-    mount_source="$(cd "$repo_root" && pwd -W)"
+    mount_source="$DOCKER_SOURCE_DIR"
 else
     mount_source="$repo_root"
 fi
@@ -37,7 +39,7 @@ shift || true
 
 toolchain="${FUZZ_TOOLCHAIN:-nightly-2026-09-25}"
 cargo_fuzz_version="0.13.2"
-image="${FUZZ_IMAGE:-public.ecr.aws/docker/library/rust:1.99.1-bookworm}"
+image="${FUZZ_IMAGE:-$RUST_IMAGE}"
 tree_id="$(printf '%s' "$repo_root" | cksum | cut -d' ' -f1)"
 target_volume="${FUZZ_TARGET_VOLUME:-transitus-fuzz-target-$tree_id}"
 replay_timeout="${FUZZ_REPLAY_TIMEOUT:-60}"

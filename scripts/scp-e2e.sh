@@ -26,32 +26,19 @@
 #                                 toolchain on PATH (this is what the first form runs)
 #
 # Environment (Docker form):
-#   SCP_E2E_IMAGE      container image, default public.ecr.aws/docker/library/rust:1.99.1-bookworm
+#   SCP_E2E_IMAGE      container image, default RUST_IMAGE in scripts/lib/docker.sh
 #   SCP_E2E_TARGET     named Docker volume for cargo's target dir, default transitus-scp-target
 #   SCP_E2E_BENCH_MIB  size of the benchmark transfer in MiB, default 64
 set -euo pipefail
+# shellcheck source=scripts/lib/docker.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/docker.sh"
+RUST_IMAGE="${SCP_E2E_IMAGE:-$RUST_IMAGE}"
 
 TEST_USER="tuser"
 # The test logs in with the password the fixtures use everywhere (`hunter2`); the account only
 # exists inside the throwaway container. The real scp client uses a key.
 TEST_PASSWORD="hunter2"
 SSHD_PORT=2222
-
-run_in_docker() {
-    local repo_root
-    repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-    if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
-        repo_root="$(cd "$repo_root" && pwd -W)"
-        export MSYS_NO_PATHCONV=1
-    fi
-    exec docker run --rm \
-        -v "${repo_root}:/src:ro" \
-        -v "${SCP_E2E_TARGET:-transitus-scp-target}:/target" \
-        -e CARGO_TARGET_DIR=/target -e SRC=/src \
-        -e "SCP_E2E_BENCH_MIB=${SCP_E2E_BENCH_MIB:-64}" \
-        -w /src "${SCP_E2E_IMAGE:-public.ecr.aws/docker/library/rust:1.99.1-bookworm}" \
-        bash /src/scripts/scp-e2e.sh --inside
-}
 
 install_packages() {
     export DEBIAN_FRONTEND=noninteractive
@@ -101,7 +88,7 @@ tree_listing() {
 }
 
 if [[ "${1:-}" != "--inside" ]]; then
-    run_in_docker
+    docker_rust_run "${SCP_E2E_TARGET:-transitus-scp-target}" scp-e2e.sh -e "SCP_E2E_BENCH_MIB=${SCP_E2E_BENCH_MIB:-64}"
 fi
 
 SRC="${SRC:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"

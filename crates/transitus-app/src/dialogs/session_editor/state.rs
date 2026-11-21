@@ -967,6 +967,72 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_hex_saves_as_a_custom_color_in_either_form_and_a_palette_color_replaces_it() {
+        let lab = folder("Lab", None);
+        let sw = ssh_session("sw", lab.id, "10.0.0.1");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+        let custom = |r, g, b| {
+            Some(SessionAccent::Custom(transitus_core::model::Rgb {
+                r,
+                g,
+                b,
+            }))
+        };
+
+        let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+        state.edit(Edit::AccentCustom);
+        state.edit(Edit::AccentCustomText("#fa0".to_owned()));
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+        assert_eq!(stored(&dir, sw.id).accent, custom(0xff, 0xaa, 0));
+
+        let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+        assert!(state.form().general().accent_is_custom());
+        assert_eq!(state.form().general().accent_hex(), "#ffaa00");
+        state.edit(Edit::AccentCustomText("1a2B3c".to_owned()));
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+        assert_eq!(stored(&dir, sw.id).accent, custom(0x1a, 0x2b, 0x3c));
+
+        let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+        state.edit(Edit::Accent(Some(SessionAccent::Teal)));
+        assert!(!state.form().general().accent_is_custom());
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+        assert_eq!(stored(&dir, sw.id).accent, Some(SessionAccent::Teal));
+
+        let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+        state.edit(Edit::AccentCustom);
+        state.edit(Edit::Accent(None));
+        assert_eq!(state.save(&store), SaveOutcome::Saved);
+        assert_eq!(stored(&dir, sw.id).accent, None);
+    }
+
+    #[test]
+    fn an_invalid_custom_hex_blocks_the_save_and_writes_nothing() {
+        let lab = folder("Lab", None);
+        let mut sw = ssh_session("sw", lab.id, "10.0.0.1");
+        sw.accent = Some(SessionAccent::Orange);
+        let (dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+
+        for bad in ["", "#12", "#12345g", "red"] {
+            let mut state = open_edit(&store, sw.id, FieldPolicy::default());
+            state.edit(Edit::AccentCustom);
+            state.edit(Edit::AccentCustomText(bad.to_owned()));
+            assert_eq!(state.save(&store), SaveOutcome::Blocked, "{bad:?}");
+            assert!(
+                state
+                    .errors()
+                    .iter()
+                    .any(|e| e.field == FieldId::Accent && e.kind == ErrorKind::AccentInvalid),
+                "{bad:?}"
+            );
+            assert_eq!(
+                stored(&dir, sw.id).accent,
+                Some(SessionAccent::Orange),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_script_recolor_survives_a_save_that_leaves_the_color_row_alone() {
         let lab = folder("Lab", None);
         let sw = ssh_session("sw", lab.id, "10.0.0.1");

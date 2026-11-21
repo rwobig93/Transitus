@@ -36,7 +36,7 @@ use iced::widget::{column, text, text_editor};
 use iced::{Element, Length};
 use transitus_core::model::{
     CredentialChoice, CredentialRef, FolderId, ProtocolConfig, ProtocolProfileId, ProxyChoice,
-    ProxyRef, Session, SessionAccent, SessionId, SocksVersion, Tags,
+    ProxyRef, Rgb, Session, SessionAccent, SessionId, SocksVersion, Tags,
 };
 
 use super::accent_row;
@@ -210,6 +210,10 @@ pub struct GeneralForm {
     pub accent: Option<SessionAccent>,
     /// The color as stored when the form was opened; written only once it differs, like the tags.
     accent_loaded: Option<SessionAccent>,
+    /// Whether the Custom choice of the Color row is the one picked.
+    accent_custom: bool,
+    /// The hex of the Custom choice as typed; `accent` follows it while it parses.
+    accent_hex: String,
     pub notes: String,
     pub folder: Option<FolderId>,
     pub protocol: ProtocolKind,
@@ -240,6 +244,8 @@ impl GeneralForm {
             tags_loaded: Vec::new(),
             accent: None,
             accent_loaded: None,
+            accent_custom: false,
+            accent_hex: String::new(),
             notes: String::new(),
             folder,
             protocol: ProtocolKind::Ssh,
@@ -274,6 +280,11 @@ impl GeneralForm {
                 .to_vec(),
             accent: session.accent,
             accent_loaded: session.accent,
+            accent_custom: matches!(session.accent, Some(SessionAccent::Custom(_))),
+            accent_hex: match session.accent {
+                Some(SessionAccent::Custom(rgb)) => rgb.to_hex(),
+                _ => String::new(),
+            },
             notes: session.notes.clone(),
             folder: session.folder,
             protocol: ProtocolKind::of(config),
@@ -295,6 +306,54 @@ impl GeneralForm {
             tab_title: TabTitleForm::from_session(session),
             stored: Some((session.name.clone(), session.folder)),
         }
+    }
+
+    /// Picks a palette color, or none; leaves the Custom choice.
+    pub fn choose_accent(&mut self, accent: Option<SessionAccent>) {
+        self.accent = accent;
+        self.accent_custom = false;
+    }
+
+    /// Picks the Custom choice, starting from the hex typed before, or grey.
+    pub fn choose_custom_accent(&mut self) {
+        if Rgb::parse_hex(&self.accent_hex).is_none() {
+            self.accent_hex = Self::DEFAULT_CUSTOM_ACCENT.to_owned();
+        }
+        self.type_accent_hex(self.accent_hex.clone());
+    }
+
+    /// Types the hex of the Custom choice. The color follows once it parses; until then the
+    /// previous color is kept and the row reports [`ErrorKind::AccentInvalid`].
+    pub fn type_accent_hex(&mut self, text: String) {
+        self.accent_custom = true;
+        if let Some(rgb) = Rgb::parse_hex(&text) {
+            self.accent = Some(SessionAccent::Custom(rgb));
+        }
+        self.accent_hex = text;
+    }
+
+    const DEFAULT_CUSTOM_ACCENT: &'static str = "#808080";
+
+    /// Whether the Custom choice is the one picked.
+    pub fn accent_is_custom(&self) -> bool {
+        self.accent_custom
+    }
+
+    /// The hex typed for the Custom choice.
+    pub fn accent_hex(&self) -> &str {
+        &self.accent_hex
+    }
+
+    /// Whether the Custom choice is picked and its hex does not parse.
+    pub fn accent_hex_invalid(&self) -> bool {
+        self.accent_custom && Rgb::parse_hex(&self.accent_hex).is_none()
+    }
+
+    /// Takes the color choice of `from`, as typed.
+    pub fn copy_accent(&mut self, from: &Self) {
+        self.accent = from.accent;
+        self.accent_custom = from.accent_custom;
+        self.accent_hex.clone_from(&from.accent_hex);
     }
 
     /// Changes what the session connects through. A proxy already typed carries over between
@@ -464,6 +523,9 @@ impl GeneralForm {
             && let Err(error) = Tags::normalize(self.tags.entries())
         {
             report(FieldId::Tags, ErrorKind::Tags(error));
+        }
+        if policy.allows(FieldId::Accent) && self.accent_hex_invalid() {
+            report(FieldId::Accent, ErrorKind::AccentInvalid);
         }
         if let Some(field) = self.sibling_clash(id, policy, refs) {
             report(field, ErrorKind::NameTaken);
@@ -843,15 +905,15 @@ pub fn view<'a>(
                 .into()
         },
     );
-    let current_accent = general.accent;
+    let accent_draft = accent_row::AccentDraft::of(general);
     let accent_row = fields.row(
         FieldId::Accent,
         strings::EDITOR_LABEL_ACCENT,
-        current_accent.map_or_else(
+        general.accent.map_or_else(
             || strings::EDITOR_ACCENT_NONE.to_owned(),
             strings::session_accent_label,
         ),
-        move || accent_row::accent_choices(current_accent),
+        move || accent_draft.view(),
     );
     let protocol_note = if form.local_shell_locked() {
         Some(strings::EDITOR_LOCAL_SHELLS_OFF)

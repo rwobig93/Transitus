@@ -167,7 +167,7 @@ pub struct Unchanged(pub FieldId);
 const fn edited_as_whole(field: FieldId) -> bool {
     matches!(
         field,
-        FieldId::Forwarding | FieldId::SshPortKnock | FieldId::RdpMonitors
+        FieldId::Forwarding | FieldId::SshPortKnock | FieldId::RdpMonitors | FieldId::Accent
     )
 }
 

@@ -388,6 +388,8 @@ pub enum ErrorKind {
     Name(NameError),
     Tags(TagError),
     FolderMissing,
+    /// The hex typed for the Custom color is not `#rrggbb` or `#rgb`.
+    AccentInvalid,
     /// Another session in the same folder already has this name.
     NameTaken,
     HostEmpty,
@@ -462,6 +464,10 @@ pub enum Edit {
     TagsRemove(ListEdit),
     /// The color of the session; `None` marks nothing.
     Accent(Option<SessionAccent>),
+    /// Picks the Custom color, starting from the hex typed before or grey.
+    AccentCustom,
+    /// The hex typed for the Custom color.
+    AccentCustomText(String),
     Notes(String),
     /// The folder to save the session in; `None` is the top level.
     Folder(Option<FolderId>),
@@ -511,7 +517,7 @@ impl Edit {
             Self::Name(_) => FieldId::Name,
             Self::Description(_) => FieldId::Description,
             Self::Tags(_) | Self::TagsRemove(_) => FieldId::Tags,
-            Self::Accent(_) => FieldId::Accent,
+            Self::Accent(_) | Self::AccentCustom | Self::AccentCustomText(_) => FieldId::Accent,
             Self::Notes(_) => FieldId::Notes,
             Self::Folder(_) => FieldId::Folder,
             Self::Kind(_) => FieldId::Protocol,
@@ -869,7 +875,9 @@ impl SessionForm {
             }
             Edit::Tags(change) => self.general.tags.apply(change, &TagRules),
             Edit::TagsRemove(_) => {}
-            Edit::Accent(accent) => self.general.accent = accent,
+            Edit::Accent(accent) => self.general.choose_accent(accent),
+            Edit::AccentCustom => self.general.choose_custom_accent(),
+            Edit::AccentCustomText(text) => self.general.type_accent_hex(text),
             Edit::Notes(value) => self.general.notes = value,
             Edit::Folder(folder) => self.general.folder = folder,
             Edit::Kind(kind) => {

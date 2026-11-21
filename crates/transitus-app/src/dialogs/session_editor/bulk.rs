@@ -222,7 +222,6 @@ impl BulkForm {
         let only = |kind: ProtocolKind| self.kinds == [kind];
         match field {
             FieldId::Name
-            | FieldId::Accent
             | FieldId::Notes
             | FieldId::Protocol
             | FieldId::TerminalCopyOnSelect
@@ -231,7 +230,8 @@ impl BulkForm {
             | FieldId::TerminalWordDelimiters
             | FieldId::ForwardBinds
             | FieldId::CleartextCredential => false,
-            FieldId::Description
+            FieldId::Accent
+            | FieldId::Description
             | FieldId::Tags
             | FieldId::Folder
             | FieldId::TabTitle
@@ -506,6 +506,7 @@ impl BulkForm {
             match field {
                 FieldId::ProtocolProfile => general.protocol_profile = from.protocol_profile,
                 FieldId::Description => general.description.clone_from(&from.description),
+                FieldId::Accent => general.copy_accent(from),
                 FieldId::Tags => {
                     general.merge_tags(from.tags.entries(), self.tags_remove.entries())
                 }
@@ -657,7 +658,6 @@ impl BulkForm {
                 FieldId::FtpUsername => protocols.ftp.username.clone_from(&typed.ftp.username),
                 FieldId::FtpPassive => protocols.ftp.passive = typed.ftp.passive,
                 FieldId::Name
-                | FieldId::Accent
                 | FieldId::Notes
                 | FieldId::Protocol
                 | FieldId::ForwardBinds
@@ -1889,6 +1889,41 @@ mod tests {
             };
             assert_eq!(config.proxy, None);
             assert_eq!(config.options.forwards, None);
+        }
+    }
+
+    #[test]
+    fn a_custom_color_is_written_to_every_selected_session_and_a_bad_hex_blocks_the_save() {
+        use transitus_core::model::{Rgb, SessionAccent};
+
+        let lab = folder("Lab", None);
+        let mut a = ssh_session("a", lab.id, "10.0.0.1");
+        a.accent = Some(SessionAccent::Red);
+        let b = ssh_session("b", lab.id, "10.0.0.2");
+        let (dir, store) = store_with(std::slice::from_ref(&lab), &[a.clone(), b.clone()]);
+        let mut bulk = form(&[a.clone(), b.clone()]);
+
+        assert!(bulk.applies_to_all(FieldId::Accent));
+        bulk.edit(Edit::AccentCustom).expect("custom");
+        bulk.edit(Edit::AccentCustomText("#12".to_owned()))
+            .expect("typing");
+        assert!(
+            bulk.validate(&store)
+                .iter()
+                .any(|error| error.kind == ErrorKind::AccentInvalid)
+        );
+
+        bulk.edit(Edit::AccentCustomText("#1A2b3c".to_owned()))
+            .expect("typing");
+        store.save_bulk(&bulk).expect("valid");
+
+        let custom = Some(SessionAccent::Custom(Rgb {
+            r: 0x1a,
+            g: 0x2b,
+            b: 0x3c,
+        }));
+        for id in [a.id, b.id] {
+            assert_eq!(stored(dir.path(), id).accent, custom);
         }
     }
 

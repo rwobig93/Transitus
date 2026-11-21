@@ -754,8 +754,9 @@ mod tests {
     use crate::widgets::list_editor::ListEdit;
 
     /// What every drawn row of the General tab of SSH sessions is, in tree order.
-    const SSH_GENERAL: [FieldId; 16] = [
+    const SSH_GENERAL: [FieldId; 17] = [
         FieldId::Description,
+        FieldId::Accent,
         FieldId::Folder,
         FieldId::ProtocolProfile,
         FieldId::Host,
@@ -991,6 +992,7 @@ mod tests {
             unchanged(&editors, window),
             [
                 FieldId::Description,
+                FieldId::Accent,
                 FieldId::Folder,
                 FieldId::Credential,
                 FieldId::TerminalColor,
@@ -1019,6 +1021,7 @@ mod tests {
             unchanged(&editors, window),
             [
                 FieldId::Description,
+                FieldId::Accent,
                 FieldId::Folder,
                 FieldId::Host,
                 FieldId::Port,

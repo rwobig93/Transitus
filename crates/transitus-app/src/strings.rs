@@ -2304,6 +2304,10 @@ pub const EDITOR_TAGS_BULK_REMOVE: &str = "Remove tags";
 pub const EDITOR_TAGS_BULK_NOTE: &str = "Other tags of each session are kept";
 pub const EDITOR_LABEL_ACCENT: &str = "Color";
 pub const EDITOR_ACCENT_NONE: &str = "None";
+pub const EDITOR_ACCENT_CUSTOM: &str = "Custom";
+pub const EDITOR_ACCENT_CUSTOM_HEX: &str = "Hex color";
+/// Under the Custom color field: the chip beside it is the color as the tabs and tree draw it.
+pub const EDITOR_ACCENT_DRAWN: &str = "As shown on tabs and in the session list";
 
 pub fn session_accent_tip(accent: SessionAccent) -> String {
     format!("Color: {}", session_accent_label(accent))
@@ -2439,7 +2443,9 @@ pub const fn form_error(kind: ErrorKind) -> &'static str {
     match kind {
         ErrorKind::Name(error) => name_error(error),
         ErrorKind::Tags(error) => tag_error(error),
-        ErrorKind::FolderMissing => "That folder no longer exists",        ErrorKind::NameTaken => "Another session in that folder already has this name",
+        ErrorKind::FolderMissing => "That folder no longer exists",
+        ErrorKind::AccentInvalid => "Enter the color as #rrggbb or #rgb",
+        ErrorKind::NameTaken => "Another session in that folder already has this name",
         ErrorKind::HostEmpty => "Enter a host",
         ErrorKind::HostInvalid => "That is not a valid host name or address",
         ErrorKind::PortInvalid => "The port must be a number from 1 to 65535",

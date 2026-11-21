@@ -873,6 +873,62 @@ impl RetentionDays {
     }
 }
 
+/// A number typed into a settings field, and whether the last submitted one was refused.
+#[derive(Clone, Debug, Default)]
+struct DraftField {
+    text: String,
+    invalid: bool,
+}
+
+impl DraftField {
+    fn new(text: String) -> Self {
+        Self {
+            text,
+            invalid: false,
+        }
+    }
+
+    /// Shows `text` again, as after the file was read.
+    fn reset(&mut self, text: String) {
+        *self = Self::new(text);
+    }
+
+    fn edit(&mut self, text: String) {
+        self.text = text;
+        self.invalid = false;
+    }
+
+    /// The value `parse` reads from the text; `None` marks the draft refused.
+    fn submit<T>(&mut self, parse: impl FnOnce(&str) -> Option<T>) -> Option<T> {
+        let value = parse(&self.text);
+        self.invalid = value.is_none();
+        value
+    }
+
+    /// The field with its unit and Apply button.
+    fn view<'a>(
+        &'a self,
+        placeholder: &'static str,
+        unit: &'static str,
+        on_input: impl Fn(String) -> Message + 'a,
+        on_submit: Message,
+    ) -> Element<'a, Message> {
+        row![
+            style::text_field(placeholder, &self.text)
+                .on_input(on_input)
+                .on_submit(on_submit.clone())
+                .width(Length::Fixed(100.0)),
+            text(unit),
+            ButtonKind::Secondary
+                .button(strings::BUTTON_APPLY)
+                .on_press(on_submit),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center)
+        .into()
+    }
+}
+
 /// A time of day offered by the install window selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockChoice {
@@ -1687,25 +1743,19 @@ pub struct SettingsModel {
     threshold_draft: String,
     /// The last submitted threshold was not a number from 0 to 1000.
     threshold_invalid: bool,
-    /// The session log retention being typed, and whether the last submitted one was refused.
-    retention_draft: String,
-    retention_invalid: bool,
+    /// The session log retention being typed.
+    retention: DraftField,
     /// The session log name format being typed, and why the last submitted one was refused.
     name_format_draft: String,
     name_format_error: Option<String>,
-    /// The tooltip delay being typed, and whether the last submitted one was refused.
-    tooltip_draft: String,
-    tooltip_invalid: bool,
-    /// The connect confirmation threshold being typed, and whether the last submitted one was
-    /// refused.
-    connect_confirm_draft: String,
-    connect_confirm_invalid: bool,
-    /// The keepalive miss limit being typed, and whether the last submitted one was refused.
-    keepalive_draft: String,
-    keepalive_invalid: bool,
-    /// The session history size being typed, and whether the last submitted one was refused.
-    history_max_draft: String,
-    history_max_invalid: bool,
+    /// The tooltip delay being typed.
+    tooltip: DraftField,
+    /// The connect confirmation threshold being typed.
+    connect_confirm: DraftField,
+    /// The keepalive miss limit being typed.
+    keepalive: DraftField,
+    /// The session history size being typed.
+    history_max: DraftField,
     /// The numbers being typed into the typography and mouse rows.
     number_drafts: NumberDrafts,
     /// The font families the family rows offer.
@@ -1762,15 +1812,15 @@ impl SettingsModel {
     ) -> Self {
         let pkcs11_draft = path_text(effective.pkcs11_module_path.as_deref());
         let script_library_draft = path_text(effective.script_library_dir.as_deref());
-        let retention_draft = RetentionDays::text(effective.session_log_retention_days);
+        let retention = DraftField::new(RetentionDays::text(effective.session_log_retention_days));
         let name_format_draft = effective
             .session_log_name_format
             .clone()
             .unwrap_or_default();
-        let tooltip_draft = effective.tooltip_delay_ms.to_string();
-        let connect_confirm_draft = effective.connect_confirm_above.to_string();
-        let keepalive_draft = effective.keepalive_miss_limit.to_string();
-        let history_max_draft = effective.history_max.to_string();
+        let tooltip = DraftField::new(effective.tooltip_delay_ms.to_string());
+        let connect_confirm = DraftField::new(effective.connect_confirm_above.to_string());
+        let keepalive = DraftField::new(effective.keepalive_miss_limit.to_string());
+        let history_max = DraftField::new(effective.history_max.to_string());
         let number_drafts = NumberDrafts::of(&effective);
         let selected = SettingsSection::first(
             policy_issues.iter().any(|issue| !issue.is_user_setting()),
@@ -1799,19 +1849,14 @@ impl SettingsModel {
             send: SendDefaults::default(),
             threshold_draft: SendDefaults::default().threshold.to_string(),
             threshold_invalid: false,
-            retention_draft,
-            retention_invalid: false,
+            retention,
             name_format_draft,
             name_format_error: None,
-            tooltip_draft,
-            tooltip_invalid: false,
+            tooltip,
             graphics_in_use: None,
-            connect_confirm_draft,
-            connect_confirm_invalid: false,
-            keepalive_draft,
-            keepalive_invalid: false,
-            history_max_draft,
-            history_max_invalid: false,
+            connect_confirm,
+            keepalive,
+            history_max,
             number_drafts,
             font_families: FontFamilies::default(),
             proxy,
@@ -2266,7 +2311,8 @@ impl SettingsModel {
                 RowId::TooltipDelay,
                 strings::LABEL_TOOLTIP_DELAY,
                 strings::tooltip_delay_label(self.effective.tooltip_delay_ms),
-                self.tooltip_invalid
+                self.tooltip
+                    .invalid
                     .then_some(strings::NOTE_TOOLTIP_DELAY_INVALID),
             ),
             row(
@@ -2417,7 +2463,8 @@ impl SettingsModel {
             strings::LABEL_KEEPALIVE_MISS_LIMIT,
             strings::keepalive_miss_limit_label(self.effective.keepalive_miss_limit),
             self.row_state(RowId::KeepaliveMissLimit),
-            self.keepalive_invalid
+            self.keepalive
+                .invalid
                 .then_some(strings::NOTE_KEEPALIVE_MISS_LIMIT_INVALID),
         )))
         .chain([
@@ -2453,7 +2500,8 @@ impl SettingsModel {
             strings::LABEL_SESSION_LOG_RETENTION,
             strings::session_log_retention_label(self.effective.session_log_retention_days),
             self.row_state(RowId::SessionLogRetention),
-            self.retention_invalid
+            self.retention
+                .invalid
                 .then_some(strings::NOTE_SESSION_LOG_RETENTION_INVALID),
         )))
         .chain(std::iter::once(Row::new(
@@ -2586,7 +2634,7 @@ impl SettingsModel {
                     0 => strings::CONNECT_CONFIRM_NEVER.to_owned(),
                     sessions => sessions.to_string(),
                 },
-                if self.connect_confirm_invalid {
+                if self.connect_confirm.invalid {
                     Some(strings::NOTE_CONNECT_CONFIRM_INVALID)
                 } else if self.row_state(RowId::ConnectConfirm) == RowState::AdminLocked {
                     Some(strings::LOCKED_BY_POLICY)
@@ -2639,7 +2687,8 @@ impl SettingsModel {
                 strings::LABEL_HISTORY_MAX,
                 strings::history_max_label(self.effective.history_max),
                 self.row_state(RowId::HistoryMax),
-                self.history_max_invalid
+                self.history_max
+                    .invalid
                     .then_some(strings::NOTE_HISTORY_MAX_INVALID),
             ),
             Row::new(
@@ -3059,38 +3108,37 @@ impl SettingsModel {
             Message::TitleBarSelected(style) => Edit::TitleBar(style),
             Message::TooltipDelayEdited(draft) => {
                 if self.is_editable(RowId::TooltipDelay) {
-                    self.tooltip_draft = draft;
-                    self.tooltip_invalid = false;
+                    self.tooltip.edit(draft);
                 }
                 return;
             }
-            Message::TooltipDelaySubmitted => match TooltipDelayMs::parse(&self.tooltip_draft) {
-                Some(millis) => Edit::TooltipDelay(millis),
-                None => {
-                    self.tooltip_invalid = true;
+            Message::TooltipDelaySubmitted => {
+                if !self.is_editable(RowId::TooltipDelay) {
                     return;
                 }
-            },
+                match self.tooltip.submit(TooltipDelayMs::parse) {
+                    Some(value) => Edit::TooltipDelay(value),
+                    None => return,
+                }
+            }
             Message::KeepaliveMissLimitEdited(draft) => {
                 if self.is_editable(RowId::KeepaliveMissLimit) {
-                    self.keepalive_draft = draft;
-                    self.keepalive_invalid = false;
+                    self.keepalive.edit(draft);
                 }
                 return;
             }
             Message::KeepaliveMissLimitSubmitted => {
-                match KeepaliveMissLimit::parse(&self.keepalive_draft) {
-                    Some(probes) => Edit::KeepaliveMissLimit(probes),
-                    None => {
-                        self.keepalive_invalid = true;
-                        return;
-                    }
+                if !self.is_editable(RowId::KeepaliveMissLimit) {
+                    return;
+                }
+                match self.keepalive.submit(KeepaliveMissLimit::parse) {
+                    Some(value) => Edit::KeepaliveMissLimit(value),
+                    None => return,
                 }
             }
             Message::ConnectConfirmEdited(draft) => {
                 if self.is_editable(RowId::ConnectConfirm) {
-                    self.connect_confirm_draft = draft;
-                    self.connect_confirm_invalid = false;
+                    self.connect_confirm.edit(draft);
                 }
                 return;
             }
@@ -3098,28 +3146,26 @@ impl SettingsModel {
                 if !self.is_editable(RowId::ConnectConfirm) {
                     return;
                 }
-                match ConnectConfirmAbove::parse(&self.connect_confirm_draft) {
-                    Some(sessions) => Edit::ConnectConfirm(sessions),
-                    None => {
-                        self.connect_confirm_invalid = true;
-                        return;
-                    }
+                match self.connect_confirm.submit(ConnectConfirmAbove::parse) {
+                    Some(value) => Edit::ConnectConfirm(value),
+                    None => return,
                 }
             }
             Message::HistoryMaxEdited(draft) => {
                 if self.is_editable(RowId::HistoryMax) {
-                    self.history_max_draft = draft;
-                    self.history_max_invalid = false;
+                    self.history_max.edit(draft);
                 }
                 return;
             }
-            Message::HistoryMaxSubmitted => match HistoryMax::parse(&self.history_max_draft) {
-                Some(sessions) => Edit::HistoryMax(sessions),
-                None => {
-                    self.history_max_invalid = true;
+            Message::HistoryMaxSubmitted => {
+                if !self.is_editable(RowId::HistoryMax) {
                     return;
                 }
-            },
+                match self.history_max.submit(HistoryMax::parse) {
+                    Some(value) => Edit::HistoryMax(value),
+                    None => return,
+                }
+            }
             Message::HistoryClearOnExitToggled(on) => Edit::HistoryClearOnExit(on),
             Message::MarkDownloadsToggled(on) => Edit::MarkDownloads(on),
             Message::ConnectBarChordSelected(chord) => Edit::ConnectBarChord(chord),
@@ -3252,18 +3298,17 @@ impl SettingsModel {
             },
             Message::SessionLogRetentionEdited(draft) => {
                 if self.is_editable(RowId::SessionLogRetention) {
-                    self.retention_draft = draft;
-                    self.retention_invalid = false;
+                    self.retention.edit(draft);
                 }
                 return;
             }
             Message::SessionLogRetentionSubmitted => {
-                match RetentionDays::parse(&self.retention_draft) {
-                    Some(days) => Edit::SessionLogRetention(days),
-                    None => {
-                        self.retention_invalid = true;
-                        return;
-                    }
+                if !self.is_editable(RowId::SessionLogRetention) {
+                    return;
+                }
+                match self.retention.submit(RetentionDays::parse) {
+                    Some(value) => Edit::SessionLogRetention(value),
+                    None => return,
                 }
             }
             Message::SessionLogNameFormatEdited(draft) => {
@@ -3467,21 +3512,19 @@ impl SettingsModel {
         self.pkcs11_draft = path_text(effective.pkcs11_module_path.as_deref());
         self.pkcs11_invalid = None;
         self.script_library_draft = path_text(effective.script_library_dir.as_deref());
-        self.retention_draft = RetentionDays::text(effective.session_log_retention_days);
-        self.retention_invalid = false;
+        self.retention
+            .reset(RetentionDays::text(effective.session_log_retention_days));
         self.name_format_draft = effective
             .session_log_name_format
             .clone()
             .unwrap_or_default();
         self.name_format_error = None;
-        self.tooltip_draft = effective.tooltip_delay_ms.to_string();
-        self.tooltip_invalid = false;
-        self.connect_confirm_draft = effective.connect_confirm_above.to_string();
-        self.connect_confirm_invalid = false;
-        self.keepalive_draft = effective.keepalive_miss_limit.to_string();
-        self.keepalive_invalid = false;
-        self.history_max_draft = effective.history_max.to_string();
-        self.history_max_invalid = false;
+        self.tooltip.reset(effective.tooltip_delay_ms.to_string());
+        self.connect_confirm
+            .reset(effective.connect_confirm_above.to_string());
+        self.keepalive
+            .reset(effective.keepalive_miss_limit.to_string());
+        self.history_max.reset(effective.history_max.to_string());
         self.number_drafts = NumberDrafts::of(&effective);
         // A proxy being typed stays as typed unless the saved proxy changed.
         if effective.proxy != self.effective.proxy {
@@ -4034,53 +4077,28 @@ impl SettingsModel {
                 },
             )
             .into(),
-            (RowId::WindowMode, true) => {
-                let options = [WindowMode::Central, WindowMode::SessionList].map(|value| Choice {
-                    value,
-                    label: strings::window_mode_label(value),
-                });
-                let selected = Choice {
-                    value: self.effective.window_mode,
-                    label: strings::window_mode_label(self.effective.window_mode),
-                };
-                key_select(options, Some(selected), |c| {
-                    Message::WindowModeSelected(c.value)
-                })
-                .into()
-            }
-            (RowId::TitleBar, true) => {
-                let options = [TitleBarStyle::Custom, TitleBarStyle::Native].map(|value| Choice {
-                    value,
-                    label: strings::title_bar_label(value),
-                });
-                let selected = Choice {
-                    value: self.effective.title_bar,
-                    label: strings::title_bar_label(self.effective.title_bar),
-                };
-                key_select(options, Some(selected), |c| {
-                    Message::TitleBarSelected(c.value)
-                })
-                .into()
-            }
-            (RowId::ConnectBarChord, true) => {
-                let options = [
+            (RowId::WindowMode, true) => enum_select(
+                [WindowMode::Central, WindowMode::SessionList],
+                self.effective.window_mode,
+                strings::window_mode_label,
+                Message::WindowModeSelected,
+            ),
+            (RowId::TitleBar, true) => enum_select(
+                [TitleBarStyle::Custom, TitleBarStyle::Native],
+                self.effective.title_bar,
+                strings::title_bar_label,
+                Message::TitleBarSelected,
+            ),
+            (RowId::ConnectBarChord, true) => enum_select(
+                [
                     ConnectBarChord::AltR,
                     ConnectBarChord::CtrlShift,
                     ConnectBarChord::Off,
-                ]
-                .map(|value| Choice {
-                    value,
-                    label: strings::connect_bar_chord_label(value),
-                });
-                let selected = Choice {
-                    value: self.effective.connect_bar_chord,
-                    label: strings::connect_bar_chord_label(self.effective.connect_bar_chord),
-                };
-                key_select(options, Some(selected), |c| {
-                    Message::ConnectBarChordSelected(c.value)
-                })
-                .into()
-            }
+                ],
+                self.effective.connect_bar_chord,
+                strings::connect_bar_chord_label,
+                Message::ConnectBarChordSelected,
+            ),
             (RowId::WindowMemory, true) => {
                 let boxes = ChildKind::ALL.map(|kind| {
                     let remembered = !self
@@ -4097,33 +4115,18 @@ impl SettingsModel {
                     .spacing(style::SPACE_SM)
                     .into()
             }
-            (RowId::TooltipDelay, true) => row![
-                style::text_field(strings::TOOLTIP_DELAY_PLACEHOLDER, &self.tooltip_draft)
-                    .on_input(Message::TooltipDelayEdited)
-                    .on_submit(Message::TooltipDelaySubmitted)
-                    .width(Length::Fixed(100.0)),
-                text(strings::TOOLTIP_DELAY_UNIT),
-                ButtonKind::Secondary
-                    .button(strings::BUTTON_APPLY)
-                    .on_press(Message::TooltipDelaySubmitted),
-            ]
-            .spacing(8)
-            .align_y(iced::Alignment::Center)
-            .into(),
-            (RowId::Osc52Write, true) => {
-                let options =
-                    [Osc52Policy::Allow, Osc52Policy::Prompt, Osc52Policy::Deny].map(|value| {
-                        Choice {
-                            value,
-                            label: strings::osc52_policy_label(value),
-                        }
-                    });
-                let selected = Choice {
-                    value: self.effective.osc52_policy,
-                    label: strings::osc52_policy_label(self.effective.osc52_policy),
-                };
-                key_select(options, Some(selected), |c| Message::Osc52Selected(c.value)).into()
-            }
+            (RowId::TooltipDelay, true) => self.tooltip.view(
+                strings::TOOLTIP_DELAY_PLACEHOLDER,
+                strings::TOOLTIP_DELAY_UNIT,
+                Message::TooltipDelayEdited,
+                Message::TooltipDelaySubmitted,
+            ),
+            (RowId::Osc52Write, true) => enum_select(
+                [Osc52Policy::Allow, Osc52Policy::Prompt, Osc52Policy::Deny],
+                self.effective.osc52_policy,
+                strings::osc52_policy_label,
+                Message::Osc52Selected,
+            ),
             (RowId::Pkcs11Module, true) => row![
                 style::text_field(strings::PKCS11_PLACEHOLDER, &self.pkcs11_draft)
                     .on_input(Message::Pkcs11Edited)
@@ -4149,57 +4152,32 @@ impl SettingsModel {
             ]
             .spacing(8)
             .into(),
-            (RowId::ResultWindow, true) => {
-                let options = [
+            (RowId::ResultWindow, true) => enum_select(
+                [
                     ResultWindowSetting::ScriptDefault,
                     ResultWindowSetting::Always,
                     ResultWindowSetting::Never,
-                ]
-                .map(|value| Choice {
-                    value,
-                    label: strings::result_window_label(value),
-                });
-                let selected = Choice {
-                    value: self.effective.script_result_window,
-                    label: strings::result_window_label(self.effective.script_result_window),
-                };
-                key_select(options, Some(selected), |c| {
-                    Message::ResultWindowSelected(c.value)
-                })
-                .into()
-            }
+                ],
+                self.effective.script_result_window,
+                strings::result_window_label,
+                Message::ResultWindowSelected,
+            ),
             (RowId::BuiltinScripts, true) => key_check(self.effective.enable_builtin_scripts)
                 .label(strings::SCRIPTS_ENABLE_BUILTIN)
                 .on_toggle(Message::BuiltinScriptsToggled)
                 .into(),
-            (RowId::GraphicsBackend, true) => {
-                let options = GRAPHICS_BACKENDS.map(|value| Choice {
-                    value,
-                    label: strings::graphics_backend_label(value),
-                });
-                let selected = Choice {
-                    value: self.effective.graphics_backend,
-                    label: strings::graphics_backend_label(self.effective.graphics_backend),
-                };
-                key_select(options, Some(selected), |c| {
-                    Message::GraphicsBackendSelected(c.value)
-                })
-                .into()
-            }
-            (RowId::LogLevel, true) => {
-                let options = LOG_LEVELS.map(|value| Choice {
-                    value,
-                    label: strings::log_level_label(value),
-                });
-                let selected = Choice {
-                    value: self.effective.log_level,
-                    label: strings::log_level_label(self.effective.log_level),
-                };
-                key_select(options, Some(selected), |c| {
-                    Message::LogLevelSelected(c.value)
-                })
-                .into()
-            }
+            (RowId::GraphicsBackend, true) => enum_select(
+                GRAPHICS_BACKENDS,
+                self.effective.graphics_backend,
+                strings::graphics_backend_label,
+                Message::GraphicsBackendSelected,
+            ),
+            (RowId::LogLevel, true) => enum_select(
+                LOG_LEVELS,
+                self.effective.log_level,
+                strings::log_level_label,
+                Message::LogLevelSelected,
+            ),
             (RowId::BuiltinScriptRuns, true) => key_check(self.effective.allow_builtin_script_runs)
                 .label(strings::SCRIPTS_ALLOW_BUILTIN_RUNS)
                 .on_toggle(Message::BuiltinScriptRunsToggled)
@@ -4222,21 +4200,12 @@ impl SettingsModel {
                 .label(strings::UPDATE_CHECKS_ENABLE)
                 .on_toggle(Message::UpdateChecksToggled)
                 .into(),
-            (RowId::UpdateMode, true) => {
-                let options = UpdateModeKind::ALL.map(|value| Choice {
-                    value,
-                    label: value.label(),
-                });
-                let current = UpdateModeKind::of(&self.effective.update_mode);
-                let selected = Choice {
-                    value: current,
-                    label: current.label(),
-                };
-                key_select(options, Some(selected), |c| {
-                    Message::UpdateModeSelected(c.value)
-                })
-                .into()
-            }
+            (RowId::UpdateMode, true) => enum_select(
+                UpdateModeKind::ALL,
+                UpdateModeKind::of(&self.effective.update_mode),
+                UpdateModeKind::label,
+                Message::UpdateModeSelected,
+            ),
             (RowId::UpdateWindowStart | RowId::UpdateWindowEnd, true) => {
                 let UpdateMode::Auto { install_window } = &self.effective.update_mode else {
                     return text(row.value.clone()).into();
@@ -4308,19 +4277,12 @@ impl SettingsModel {
                     .on_toggle(Message::CloseTabOnDisconnectToggled)
                     .into()
             }
-            (RowId::HistoryMax, true) => row![
-                style::text_field(strings::HISTORY_MAX_PLACEHOLDER, &self.history_max_draft)
-                    .on_input(Message::HistoryMaxEdited)
-                    .on_submit(Message::HistoryMaxSubmitted)
-                    .width(Length::Fixed(100.0)),
-                text(strings::HISTORY_MAX_UNIT),
-                ButtonKind::Secondary
-                    .button(strings::BUTTON_APPLY)
-                    .on_press(Message::HistoryMaxSubmitted),
-            ]
-            .spacing(8)
-            .align_y(iced::Alignment::Center)
-            .into(),
+            (RowId::HistoryMax, true) => self.history_max.view(
+                strings::HISTORY_MAX_PLACEHOLDER,
+                strings::HISTORY_MAX_UNIT,
+                Message::HistoryMaxEdited,
+                Message::HistoryMaxSubmitted,
+            ),
             (RowId::HistoryClearOnExit, true) => key_check(self.effective.history_clear_on_exit)
                 .label(strings::HISTORY_CLEAR_ON_EXIT_ENABLE)
                 .on_toggle(Message::HistoryClearOnExitToggled)
@@ -4384,18 +4346,12 @@ impl SettingsModel {
                 open_on_select(self.drawer_open_on, Message::DrawerOpenOnSelected)
             }
             (RowId::FolderState, true) => folder_mode_select(self.folder_mode),
-            (RowId::SendLineEnding, true) => {
-                let choice = |value| Choice {
-                    value,
-                    label: strings::line_ending_label(value),
-                };
-                key_select(
-                    LineEnding::ALL.map(choice),
-                    Some(choice(self.send.ending)),
-                    |c| Message::SendLineEndingSelected(c.value),
-                )
-                .into()
-            }
+            (RowId::SendLineEnding, true) => enum_select(
+                LineEnding::ALL,
+                self.send.ending,
+                strings::line_ending_label,
+                Message::SendLineEndingSelected,
+            ),
             (RowId::SendConfirmThreshold, true) => row![
                 style::text_field(strings::SEND_THRESHOLD_PLACEHOLDER, &self.threshold_draft)
                     .on_input(Message::SendThresholdEdited)
@@ -4407,54 +4363,24 @@ impl SettingsModel {
             ]
             .spacing(8)
             .into(),
-            (RowId::KeepaliveMissLimit, true) => row![
-                style::text_field(
-                    strings::KEEPALIVE_MISS_LIMIT_PLACEHOLDER,
-                    &self.keepalive_draft
-                )
-                .on_input(Message::KeepaliveMissLimitEdited)
-                .on_submit(Message::KeepaliveMissLimitSubmitted)
-                .width(Length::Fixed(100.0)),
-                text(strings::KEEPALIVE_MISS_LIMIT_UNIT),
-                ButtonKind::Secondary
-                    .button(strings::BUTTON_APPLY)
-                    .on_press(Message::KeepaliveMissLimitSubmitted),
-            ]
-            .spacing(8)
-            .align_y(iced::Alignment::Center)
-            .into(),
-            (RowId::ConnectConfirm, true) => row![
-                style::text_field(
-                    strings::CONNECT_CONFIRM_PLACEHOLDER,
-                    &self.connect_confirm_draft
-                )
-                .on_input(Message::ConnectConfirmEdited)
-                .on_submit(Message::ConnectConfirmSubmitted)
-                .width(Length::Fixed(100.0)),
-                text(strings::CONNECT_CONFIRM_UNIT),
-                ButtonKind::Secondary
-                    .button(strings::BUTTON_APPLY)
-                    .on_press(Message::ConnectConfirmSubmitted),
-            ]
-            .spacing(8)
-            .align_y(iced::Alignment::Center)
-            .into(),
-            (RowId::SessionLogRetention, true) => row![
-                style::text_field(
-                    strings::SESSION_LOG_RETENTION_PLACEHOLDER,
-                    &self.retention_draft
-                )
-                .on_input(Message::SessionLogRetentionEdited)
-                .on_submit(Message::SessionLogRetentionSubmitted)
-                .width(Length::Fixed(100.0)),
-                text(strings::SESSION_LOG_RETENTION_UNIT),
-                ButtonKind::Secondary
-                    .button(strings::BUTTON_APPLY)
-                    .on_press(Message::SessionLogRetentionSubmitted),
-            ]
-            .spacing(8)
-            .align_y(iced::Alignment::Center)
-            .into(),
+            (RowId::KeepaliveMissLimit, true) => self.keepalive.view(
+                strings::KEEPALIVE_MISS_LIMIT_PLACEHOLDER,
+                strings::KEEPALIVE_MISS_LIMIT_UNIT,
+                Message::KeepaliveMissLimitEdited,
+                Message::KeepaliveMissLimitSubmitted,
+            ),
+            (RowId::ConnectConfirm, true) => self.connect_confirm.view(
+                strings::CONNECT_CONFIRM_PLACEHOLDER,
+                strings::CONNECT_CONFIRM_UNIT,
+                Message::ConnectConfirmEdited,
+                Message::ConnectConfirmSubmitted,
+            ),
+            (RowId::SessionLogRetention, true) => self.retention.view(
+                strings::SESSION_LOG_RETENTION_PLACEHOLDER,
+                strings::SESSION_LOG_RETENTION_UNIT,
+                Message::SessionLogRetentionEdited,
+                Message::SessionLogRetentionSubmitted,
+            ),
             (RowId::SessionLogNameFormat, true) => {
                 let line = row![
                     style::text_field(DEFAULT_FILENAME_TEMPLATE, &self.name_format_draft)
@@ -4497,42 +4423,24 @@ impl SettingsModel {
                 self.effective.ssh_host_key_user.allow_legacy_hostkey_algos,
                 Message::HostKeyLegacySelected,
             ),
-            (RowId::ProxyMode, true) => {
-                let choice = |value: ProxyModeChoice| Choice {
-                    value,
-                    label: value.label(),
-                };
-                key_select(
-                    ProxyModeChoice::ALL.map(choice),
-                    Some(choice(ProxyModeChoice::of(self.proxy.is_custom()))),
-                    |c| Message::ProxyModeSelected(c.value),
-                )
-                .into()
-            }
-            (RowId::ProxyKind, true) => {
-                let choice = |value| Choice {
-                    value,
-                    label: strings::proxy_kind_label(value),
-                };
-                key_select(
-                    [ProxyKind::Http, ProxyKind::Socks].map(choice),
-                    Some(choice(self.proxy.kind())),
-                    |c| Message::ProxyKindSelected(c.value),
-                )
-                .into()
-            }
-            (RowId::ProxyVersion, true) => {
-                let choice = |value| Choice {
-                    value,
-                    label: strings::socks_version_label(value),
-                };
-                key_select(
-                    [SocksVersion::V5, SocksVersion::V4a, SocksVersion::V4].map(choice),
-                    Some(choice(self.proxy.version())),
-                    |c| Message::ProxyVersionSelected(c.value),
-                )
-                .into()
-            }
+            (RowId::ProxyMode, true) => enum_select(
+                ProxyModeChoice::ALL,
+                ProxyModeChoice::of(self.proxy.is_custom()),
+                ProxyModeChoice::label,
+                Message::ProxyModeSelected,
+            ),
+            (RowId::ProxyKind, true) => enum_select(
+                [ProxyKind::Http, ProxyKind::Socks],
+                self.proxy.kind(),
+                strings::proxy_kind_label,
+                Message::ProxyKindSelected,
+            ),
+            (RowId::ProxyVersion, true) => enum_select(
+                [SocksVersion::V5, SocksVersion::V4a, SocksVersion::V4],
+                self.proxy.version(),
+                strings::socks_version_label,
+                Message::ProxyVersionSelected,
+            ),
             (RowId::ProxyHost, true) => {
                 style::text_field(strings::EDITOR_PLACEHOLDER_HOST, &self.proxy.draft().host)
                     .on_input(Message::ProxyHostEdited)
@@ -4838,34 +4746,40 @@ fn host_key_select<'a>(
 
 /// The Hover / Click list of a panel opening row.
 fn open_on_select<'a>(current: OpenOn, on_select: fn(OpenOn) -> Message) -> Element<'a, Message> {
-    let choice = |value| Choice {
-        value,
-        label: strings::open_on_label(value),
-    };
-    key_select(
-        [OpenOn::Hover, OpenOn::Click].map(choice),
-        Some(choice(current)),
-        move |c| on_select(c.value),
+    enum_select(
+        [OpenOn::Hover, OpenOn::Click],
+        current,
+        strings::open_on_label,
+        on_select,
     )
-    .into()
 }
 
 fn folder_mode_select<'a>(current: FolderMode) -> Element<'a, Message> {
-    let choice = |value| Choice {
-        value,
-        label: strings::folder_mode_label(value),
-    };
-    key_select(
+    enum_select(
         [
             FolderMode::Remember,
             FolderMode::Expanded,
             FolderMode::Collapsed,
-        ]
-        .map(choice),
-        Some(choice(current)),
-        move |c| Message::FolderModeSelected(c.value),
+        ],
+        current,
+        strings::folder_mode_label,
+        Message::FolderModeSelected,
     )
-    .into()
+}
+
+/// A drop-down of `all` showing `current`, each value labelled by `label`.
+fn enum_select<'a, T: Copy + PartialEq + 'a>(
+    all: impl IntoIterator<Item = T>,
+    current: T,
+    label: fn(T) -> &'static str,
+    on_select: impl Fn(T) -> Message + 'a,
+) -> Element<'a, Message> {
+    let choice = |value| Choice {
+        value,
+        label: label(value),
+    };
+    let options: Vec<Choice<T>> = all.into_iter().map(choice).collect();
+    key_select(options, Some(choice(current)), move |c| on_select(c.value)).into()
 }
 
 fn path_text(path: Option<&Path>) -> String {

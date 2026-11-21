@@ -1693,8 +1693,8 @@ fn the_tooltip_delay_draft_follows_the_file_on_reload() {
 
     model.update(Message::Reload);
 
-    assert_eq!(model.tooltip_draft, "400");
-    assert!(!model.tooltip_invalid);
+    assert_eq!(model.tooltip.text, "400");
+    assert!(!model.tooltip.invalid);
 }
 
 #[test]
@@ -1780,8 +1780,8 @@ fn the_connect_confirm_draft_follows_the_file_on_reload() {
 
     model.update(Message::Reload);
 
-    assert_eq!(model.connect_confirm_draft, "40");
-    assert!(!model.connect_confirm_invalid);
+    assert_eq!(model.connect_confirm.text, "40");
+    assert!(!model.connect_confirm.invalid);
 }
 
 #[test]
@@ -1808,7 +1808,7 @@ fn an_administrator_policy_locks_the_connect_confirm_row_to_its_value() {
     );
     assert!(!model.is_editable(RowId::ConnectConfirm));
     assert_eq!(
-        model.connect_confirm_draft, "3",
+        model.connect_confirm.text, "3",
         "the draft shows the policy value"
     );
 
@@ -1816,8 +1816,8 @@ fn an_administrator_policy_locks_the_connect_confirm_row_to_its_value() {
     model.update(Message::ConnectConfirmSubmitted);
     model.apply(Edit::ConnectConfirm(9));
 
-    assert_eq!(model.connect_confirm_draft, "3");
-    assert!(!model.connect_confirm_invalid);
+    assert_eq!(model.connect_confirm.text, "3");
+    assert!(!model.connect_confirm.invalid);
     assert!(!settings_file_exists(&dir), "nothing was saved");
 }
 

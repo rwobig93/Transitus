@@ -159,15 +159,17 @@ impl TrustPrompter for RejectUntrusted {
     }
 }
 
-/// Server certificate trust for every RDP connection: the OS store, the pins and the
-/// certificates accepted for this session.
+/// Server certificate trust for RDP connections: the OS store, the pins and the certificates
+/// accepted for this session. One per session ([`Self::scoped`]), so a certificate trusted for a
+/// session never reaches another.
 pub struct CertificateTrust {
     provider: Arc<CryptoProvider>,
     os: Option<Arc<rustls_platform_verifier::Verifier>>,
     pins: Arc<dyn PinStore>,
     accepted: Mutex<HashSet<(String, Fingerprint)>>,
     /// Admin policy: a changed certificate is never accepted, whatever the user answers.
-    forbid_changed_update: AtomicBool,
+    /// Shared with the [`Self::scoped`] trusts, so a policy change reaches running sessions.
+    forbid_changed_update: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for CertificateTrust {
@@ -196,7 +198,7 @@ impl CertificateTrust {
             os,
             pins,
             accepted: Mutex::default(),
-            forbid_changed_update: AtomicBool::new(false),
+            forbid_changed_update: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -207,7 +209,7 @@ impl CertificateTrust {
             os: None,
             pins,
             accepted: Mutex::default(),
-            forbid_changed_update: AtomicBool::new(false),
+            forbid_changed_update: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -220,7 +222,21 @@ impl CertificateTrust {
         self
     }
 
-    /// Changes that admin policy for the certificates decided from now on.
+    /// A trust for one session: the same OS store, pins and admin policy, and its own set of
+    /// certificates accepted for the session, empty at first. A session keeps it across its
+    /// reconnects; another session to the same endpoint asks again.
+    pub fn scoped(&self) -> Self {
+        Self {
+            provider: self.provider.clone(),
+            os: self.os.clone(),
+            pins: self.pins.clone(),
+            accepted: Mutex::default(),
+            forbid_changed_update: self.forbid_changed_update.clone(),
+        }
+    }
+
+    /// Changes that admin policy for the certificates decided from now on, by this trust and
+    /// by every trust scoped from it or from the same trust.
     pub fn set_forbid_changed_update(&self, forbid: bool) {
         self.forbid_changed_update.store(forbid, Ordering::Relaxed);
     }
@@ -598,6 +614,39 @@ mod tests {
         assert_eq!(pins.pinned(ENDPOINT).expect("pins"), None, "not remembered");
         let fresh = CertificateTrust::pins_only(pins);
         assert!(handshake(&fresh, acceptor).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn accept_once_reaches_only_the_session_it_was_given_in() {
+        let (acceptor, _) = server();
+        let pins = Arc::new(MemoryPinStore::default());
+        let shared = CertificateTrust::pins_only(pins.clone());
+        let first = shared.scoped();
+        let Err(RdpError::Untrusted(untrusted)) = handshake(&first, acceptor.clone()).await else {
+            panic!("refused first");
+        };
+        first
+            .decide(&untrusted, TrustDecision::AcceptOnce)
+            .await
+            .expect("accept");
+
+        assert!(
+            handshake(&first, acceptor.clone()).await.is_ok(),
+            "a reconnect of the same session"
+        );
+        let second = shared.scoped();
+        assert!(
+            matches!(
+                handshake(&second, acceptor.clone()).await,
+                Err(RdpError::Untrusted(_))
+            ),
+            "another session to the same endpoint asks again"
+        );
+        assert!(handshake(&shared, acceptor).await.is_err());
+        assert_eq!(pins.pinned(ENDPOINT).expect("pins"), None);
+
+        shared.set_forbid_changed_update(true);
+        assert!(first.forbid_changed_update() && second.forbid_changed_update());
     }
 
     #[tokio::test]

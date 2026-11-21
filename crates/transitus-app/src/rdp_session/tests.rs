@@ -2732,3 +2732,24 @@ fn a_quick_tab_rebound_to_a_saved_session_keeps_its_entry_and_reads_the_store_on
         "the automatic reconnect reads the saved session"
     );
 }
+
+#[test]
+fn each_tab_keeps_its_own_certificate_trust_across_its_connects() {
+    let shared = CertificateTrust::pins_only(Arc::new(transitus_rdp::MemoryPinStore::default()));
+    let (mut first, mut second) = (TabTrust::default(), TabTrust::default());
+
+    let server = first.server(&shared);
+    assert!(
+        Arc::ptr_eq(&server, &first.server(&shared)),
+        "a reconnect of the tab keeps what it trusted for the session"
+    );
+    assert!(
+        !Arc::ptr_eq(&server, &second.server(&shared)),
+        "another tab starts with nothing trusted for the session"
+    );
+
+    let gateway = first.gateway(&shared);
+    assert!(Arc::ptr_eq(&gateway, &first.gateway(&shared)));
+    assert!(!Arc::ptr_eq(&gateway, &server));
+    assert!(!Arc::ptr_eq(&gateway, &second.gateway(&shared)));
+}

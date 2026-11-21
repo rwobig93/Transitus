@@ -661,6 +661,33 @@ impl TrustPrompter for AppPrompter {
     }
 }
 
+/// The server and RD Gateway certificate trust of one tab: the app-wide trusts scoped to the
+/// tab on first use, so "Trust for this session" lasts across the tab's connects and ends with
+/// the tab.
+#[derive(Default)]
+struct TabTrust {
+    server: Option<Arc<CertificateTrust>>,
+    gateway: Option<Arc<CertificateTrust>>,
+}
+
+impl TabTrust {
+    fn server(&mut self, shared: &CertificateTrust) -> Arc<CertificateTrust> {
+        Self::scope(&mut self.server, shared)
+    }
+
+    fn gateway(&mut self, shared: &CertificateTrust) -> Arc<CertificateTrust> {
+        Self::scope(&mut self.gateway, shared)
+    }
+
+    fn scope(
+        slot: &mut Option<Arc<CertificateTrust>>,
+        shared: &CertificateTrust,
+    ) -> Arc<CertificateTrust> {
+        slot.get_or_insert_with(|| Arc::new(shared.scoped()))
+            .clone()
+    }
+}
+
 /// One RDP tab.
 struct Entry {
     target: RdpTarget,
@@ -709,6 +736,8 @@ struct Entry {
     retargeted: Retargeted,
     /// The server's auto-reconnect cookie and the account a manual reconnect resumes with.
     resume: TabResume,
+    /// The certificates trusted for this tab only.
+    trust: TabTrust,
     /// What the tab body shows ([`RdpTab`]).
     chrome: SharedSnapshot,
     _guard: Option<LiveGuard>,
@@ -1517,12 +1546,13 @@ impl RdpSessions {
         let Some(credentials) = entry.waiting.take() else {
             return Effects::none();
         };
-        let Some(trust) = self.trust.clone() else {
+        let Some(shared) = self.trust.as_deref() else {
             entry
                 .connection
                 .not_started(strings::SESSION_NOT_AVAILABLE.to_owned());
             return Effects::none();
         };
+        let trust = entry.trust.server(shared);
         let surfaces = match &entry.monitors {
             Some(setup) => match DesktopSurfaces::per_monitor(&setup.layout) {
                 Ok(surfaces) => surfaces,
@@ -1567,8 +1597,8 @@ impl RdpSessions {
         let gateway_account = entry.gateway_account.take();
         let leg = match (&target.gateway, gateway_account, &self.gateway_trust) {
             (None, _, _) => None,
-            (Some(_), Some(account), Some(gateway_trust)) => Some(Arc::new(GatewayLeg::new(
-                gateway_trust.clone(),
+            (Some(_), Some(account), Some(shared)) => Some(Arc::new(GatewayLeg::new(
+                entry.trust.gateway(shared),
                 account,
                 config.client_name.clone(),
             ))),
@@ -2569,6 +2599,7 @@ impl Entry {
             gateway_account: None,
             retargeted: Retargeted::default(),
             resume: TabResume::default(),
+            trust: TabTrust::default(),
             chrome,
             _guard: guard,
         }

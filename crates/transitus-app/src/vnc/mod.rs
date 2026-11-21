@@ -68,7 +68,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use iced::{Element, Task, window};
-use tokio::sync::mpsc;
 use transitus_core::model::{ProfileProtocol, SessionId};
 use transitus_core::settings::ProxyMode;
 use transitus_display::{ClipboardError, Monitor};
@@ -86,6 +85,7 @@ use self::prompt::{IdentityAsk, LoginAsk, LoginConsent, Outcome, PromptQueue};
 use self::tab::{TabState, VncTab};
 use crate::credential_origin::InheritedUse;
 use crate::dialogs::{self, home::DialogOwner};
+use crate::hub::HubReader;
 use crate::monitor_windows::MonitorGroup;
 use crate::monitors::MonitorSignature;
 use crate::panels::session_tree::{QuickConnect, QuickProtocol};
@@ -106,15 +106,11 @@ remote_key! {
 }
 
 /// Where every VNC connection reports: one channel for all tabs, read by one iced task.
-#[derive(Clone, Debug)]
-pub struct Hub(mpsc::UnboundedSender<Message>);
+pub type Hub = crate::hub::Hub<Message>;
 
-impl Hub {
-    /// False when the app stopped listening.
-    pub fn send(&self, message: Message) -> bool {
-        self.0.send(message).is_ok()
-    }
-}
+/// What the app has to run after a VNC call; a notice tells of a tab that could not be opened
+/// or restored.
+pub type Effects = window_modes::Effects<Message>;
 
 /// Connection events for the tabs. Routed by `App::update` to [`VncSessions::update`].
 #[derive(Clone, Debug)]
@@ -199,8 +195,8 @@ pub struct ConnectEnv<'a> {
 /// The VNC session registry. See the module docs.
 pub struct VncSessions {
     hub: Hub,
-    /// Taken by the first connect, which starts the task that reads it.
-    hub_rx: Option<mpsc::UnboundedReceiver<Message>>,
+    /// Read by the task the first connect starts.
+    hub_rx: HubReader<Message>,
     pins: HashMap<PathBuf, Arc<FilePinStore>>,
     policy: ReconnectPolicy,
     /// The splits of tabs shown on monitor windows.
@@ -222,10 +218,10 @@ pub struct VncSessions {
 
 impl Default for VncSessions {
     fn default() -> Self {
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (hub, hub_rx) = Hub::new();
         Self {
-            hub: Hub(tx),
-            hub_rx: Some(rx),
+            hub,
+            hub_rx,
             pins: HashMap::new(),
             policy: ReconnectPolicy::default(),
             monitors: VncSplits::default(),
@@ -244,23 +240,6 @@ impl fmt::Debug for VncSessions {
     }
 }
 
-/// What opening a VNC tab asks the app to run.
-#[must_use]
-pub struct Opened {
-    pub task: Task<Message>,
-    pub windows: Task<window_modes::Message>,
-    /// Shown as a notice when the session could not be opened at all.
-    pub error: Option<String>,
-}
-
-/// What restoring a saved layout's VNC tabs asks the app to run.
-#[must_use]
-pub struct Restored {
-    pub task: Task<Message>,
-    /// One line per tab that stayed a placeholder.
-    pub notices: Vec<String>,
-}
-
 impl VncSessions {
     /// Opens saved session `id` in a new tab when it is a VNC session; `None` otherwise (the
     /// terminal sessions handle it).
@@ -269,7 +248,7 @@ impl VncSessions {
         id: SessionId,
         env: &ConnectEnv<'_>,
         windows: &mut WindowModes,
-    ) -> Option<Opened> {
+    ) -> Option<Effects> {
         let target = Self::saved_target(id, env)?;
         Some(self.open(target, env, windows))
     }
@@ -286,7 +265,7 @@ impl VncSessions {
         request: &QuickConnect,
         env: &ConnectEnv<'_>,
         windows: &mut WindowModes,
-    ) -> Option<Opened> {
+    ) -> Option<Effects> {
         if request.protocol != QuickProtocol::Vnc {
             return None;
         }
@@ -323,16 +302,10 @@ impl VncSessions {
         target: Result<VncTarget, String>,
         env: &ConnectEnv<'_>,
         windows: &mut WindowModes,
-    ) -> Opened {
+    ) -> Effects {
         let target = match target {
             Ok(target) => target,
-            Err(error) => {
-                return Opened {
-                    task: Task::none(),
-                    windows: Task::none(),
-                    error: Some(error),
-                };
-            }
+            Err(error) => return Effects::none().with_notice(error),
         };
         let (title, key) = (target.title.clone(), target.key.to_string());
         let rule = target.title_rule(env.vault.as_deref());
@@ -343,11 +316,7 @@ impl VncSessions {
         vnc.bind_chains(|recipe| Self::chains(recipe, env, placement.tab));
         windows.set_tab_title_rule(placement.tab, rule);
         Self::start_tab(placement.tab, vnc, false, windows);
-        Opened {
-            task: self.listen(),
-            windows: window_task,
-            error: None,
-        }
+        Effects::new(self.hub_rx.listen(), window_task)
     }
 
     /// The tab and display connecting `target` (for `tab`, see [`recipe`](Self::recipe)); a
@@ -409,9 +378,7 @@ impl VncSessions {
         windows: &mut WindowModes,
     ) -> bool {
         let old = windows
-            .workspaces()
-            .flat_map(|(_, workspace)| workspace.tabs())
-            .find(|candidate| candidate.id() == tab)
+            .tab(tab)
             .and_then(|tab| tab.session().map(str::to_owned));
         let key = VncKey::Saved(id);
         let follow = Self::follow(&key, env);
@@ -441,11 +408,7 @@ impl VncSessions {
     /// The identity question line of the connection of `tab`, if it signs in with a login
     /// inherited from a profile.
     fn sign_in_note(&self, windows: &WindowModes, tab: TabId) -> Option<String> {
-        let key = windows
-            .workspaces()
-            .flat_map(|(_, workspace)| workspace.tabs())
-            .find(|candidate| candidate.id() == tab)?
-            .session()?;
+        let key = windows.tab(tab)?.session()?;
         self.sign_in_notes.get(key).cloned()
     }
 
@@ -467,14 +430,10 @@ impl VncSessions {
         env: &ConnectEnv<'_>,
         windows: &mut WindowModes,
     ) -> Option<String> {
-        let saved = windows
-            .workspaces()
-            .flat_map(|(_, workspace)| workspace.tabs())
-            .find(|candidate| candidate.id() == tab)
-            .and_then(|tab| match tab.session()?.parse() {
-                Ok(VncKey::Saved(id)) => Some(id),
-                _ => None,
-            });
+        let saved = match windows.session_key(tab) {
+            Some(VncKey::Saved(id)) => Some(id),
+            _ => None,
+        };
         let mut notice = None;
         let mut recipe = None;
         let mut rule = None;
@@ -570,7 +529,7 @@ impl VncSessions {
         window: window::Id,
         env: &ConnectEnv<'_>,
         windows: &mut WindowModes,
-    ) -> Restored {
+    ) -> Effects {
         let keys: Vec<(TabId, String, VncKey)> = windows
             .workspace(window)
             .map(|workspace| {
@@ -645,12 +604,14 @@ impl VncSessions {
             let wait = async { tokio::time::sleep(START_FALLBACK).await };
             Task::perform(wait, move |()| Message::StartDue { tab })
         });
-        Restored {
-            task: if restored {
-                Task::batch(std::iter::once(self.listen()).chain(due))
-            } else {
-                Task::none()
-            },
+        let task = if restored {
+            Task::batch(std::iter::once(self.hub_rx.listen()).chain(due))
+        } else {
+            Task::none()
+        };
+        Effects {
+            task,
+            windows: Task::none(),
             notices,
         }
     }
@@ -665,20 +626,6 @@ impl VncSessions {
             && vnc.start_pending()
         {
             vnc.start(tab);
-        }
-    }
-
-    /// The task reading the hub, started once (by the first connect).
-    fn listen(&mut self) -> Task<Message> {
-        match self.hub_rx.take() {
-            Some(rx) => Task::run(
-                iced::futures::stream::unfold(rx, |mut rx| async move {
-                    let message = rx.recv().await?;
-                    Some((message, rx))
-                }),
-                std::convert::identity,
-            ),
-            None => Task::none(),
         }
     }
 
@@ -906,11 +853,7 @@ impl VncSessions {
 
     /// The VNC tab `tab`, in whichever window it is.
     fn vnc_tab(windows: &WindowModes, tab: TabId) -> Option<&VncTab> {
-        windows
-            .workspaces()
-            .flat_map(|(_, workspace)| workspace.tabs())
-            .find(|candidate| candidate.id() == tab)?
-            .chrome_as::<VncTab>()
+        windows.tab(tab)?.chrome_as::<VncTab>()
     }
 
     /// Drops the questions nobody waits for (the tab closed, its connection gave up on the

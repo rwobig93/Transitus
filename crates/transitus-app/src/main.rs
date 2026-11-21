@@ -22,6 +22,7 @@ mod failure_detail;
 mod file_browser;
 mod files;
 mod gpu_relaunch;
+mod hub;
 mod import_export;
 mod key_strokes;
 mod keyboard_layout;

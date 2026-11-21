@@ -57,7 +57,7 @@ fn restored(
         monitor_source: one_monitor,
         ..VncSessions::default()
     };
-    let hub = vnc.take_hub();
+    let hub = vnc.hub_rx.take();
     let result = vnc.restore(main, &env, &mut windows);
     assert!(result.notices.is_empty(), "{:?}", result.notices);
     (windows, main, vnc, hub)

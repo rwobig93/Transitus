@@ -261,7 +261,7 @@ async fn a_reconnect_picks_up_an_edited_profile() {
     let env = data.env(&no_chains);
     let mut windows = windows();
     let mut vnc = VncSessions::default();
-    let _hub = vnc.take_hub();
+    let _hub = vnc.hub_rx.take();
     let _ = vnc
         .connect_saved(session.id, &env, &mut windows)
         .expect("VNC");
@@ -493,7 +493,7 @@ async fn a_connect_says_once_why_an_inherited_credential_was_withheld() {
     let env = data.env(&no_chains);
     let mut windows = windows();
     let mut vnc = VncSessions::default();
-    let _hub = vnc.take_hub();
+    let _hub = vnc.hub_rx.take();
 
     let _ = vnc
         .connect_saved(session.id, &env, &mut windows)
@@ -520,7 +520,7 @@ async fn the_identity_question_names_the_inherited_credential_it_will_sign_in_wi
     let env = data.env(&no_chains);
     let mut windows = windows();
     let mut vnc = VncSessions::default();
-    let _hub = vnc.take_hub();
+    let _hub = vnc.hub_rx.take();
     let _ = vnc
         .connect_saved(session.id, &env, &mut windows)
         .expect("VNC");
@@ -558,7 +558,7 @@ async fn saving_the_vnc_default_updates_the_action_bar_and_title_of_the_open_tab
     let env = data.env(&no_chains);
     let mut windows = windows();
     let mut vnc = VncSessions::default();
-    let _hub = vnc.take_hub();
+    let _hub = vnc.hub_rx.take();
     let _ = vnc
         .connect_saved(session.id, &env, &mut windows)
         .expect("VNC");

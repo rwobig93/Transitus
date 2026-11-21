@@ -80,8 +80,11 @@
 //! Focus after a close, per-window scale factors and what iced does not offer are described in
 //! `windows`.
 
+mod effects;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use iced::widget::space;
 use iced::{Element, Point, Size, Subscription, Task, Vector, window};
@@ -90,6 +93,7 @@ use transitus_core::settings::{TitleBarStyle, WindowMode};
 use transitus_display::Monitor;
 use transitus_term::security_gate::SharedEscapePolicy;
 
+pub use self::effects::Effects;
 use crate::child_window::{ChildKind, ChildWindows, Surroundings};
 use crate::dialogs::home::DialogOwner;
 use crate::dialogs::popup::{self, Popup};
@@ -549,6 +553,19 @@ impl WindowModes {
         self.workspaces()
             .find(|(_, workspace)| workspace.contains_tab(tab))
             .map(|(id, _)| id)
+    }
+
+    /// The open tab `tab`, in whichever window it is.
+    pub fn tab(&self, tab: TabId) -> Option<&Tab> {
+        self.workspaces()
+            .flat_map(|(_, workspace)| workspace.tabs())
+            .find(|candidate| candidate.id() == tab)
+    }
+
+    /// The session key of tab `tab` read as a `K`; `None` when the tab is gone, has no key, or
+    /// its key is another integration's.
+    pub fn session_key<K: FromStr>(&self, tab: TabId) -> Option<K> {
+        self.tab(tab)?.session()?.parse().ok()
     }
 
     /// The window that draws a dialog for `owner`: always a main or workspace window.

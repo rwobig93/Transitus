@@ -176,36 +176,8 @@ pub enum Message {
     },
 }
 
-/// What the app has to run after a session call: the session's own task and a task of the
-/// windows (a session opened in its own window in Session-list mode).
-#[must_use]
-pub struct Effects {
-    pub task: Task<Message>,
-    pub windows: Task<window_modes::Message>,
-}
-
-impl Effects {
-    fn none() -> Self {
-        Self {
-            task: Task::none(),
-            windows: Task::none(),
-        }
-    }
-
-    fn task(task: Task<Message>) -> Self {
-        Self {
-            task,
-            windows: Task::none(),
-        }
-    }
-
-    fn and(self, other: Self) -> Self {
-        Self {
-            task: Task::batch([self.task, other.task]),
-            windows: Task::batch([self.windows, other.windows]),
-        }
-    }
-}
+/// What the app has to run after a session call.
+pub type Effects = window_modes::Effects<Message>;
 
 /// A connection that is up (or coming up).
 struct Live {

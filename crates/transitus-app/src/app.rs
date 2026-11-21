@@ -2041,10 +2041,7 @@ impl App {
 
     /// The open tab `tab`, in whichever window it is.
     fn find_tab(&self, tab: TabId) -> Option<&workspace::Tab> {
-        self.windows
-            .workspaces()
-            .flat_map(|(_, workspace)| workspace.tabs())
-            .find(|candidate| candidate.id() == tab)
+        self.windows.tab(tab)
     }
 
     /// Whether a script run holds tab `tab`.
@@ -2389,10 +2386,7 @@ impl App {
     /// Runs what an RDP call asks for, then, when it may have opened a tab, hands on what it
     /// did to the windows.
     fn rdp_effects(&mut self, effects: rdp_session::Effects, opened: bool) -> Task<Message> {
-        let task = Task::batch([
-            effects.task.map(Message::Rdp),
-            effects.windows.map(Message::Windows),
-        ]);
+        let task = self.run_effects(effects, Message::Rdp);
         if opened {
             Task::batch([task, self.after_windows_changed()])
         } else {
@@ -2843,10 +2837,7 @@ impl App {
                     self.settings.locked(),
                     &mut self.windows,
                 );
-                tasks.push(Task::batch([
-                    rdp.task.map(Message::Rdp),
-                    rdp.windows.map(Message::Windows),
-                ]));
+                tasks.push(self.run_effects(rdp, Message::Rdp));
             }
             let effects = self.sessions.on_workspace_event(
                 window,
@@ -2855,7 +2846,7 @@ impl App {
                 self.settings.locked(),
                 &mut self.windows,
             );
-            tasks.push(Self::effects_task(effects));
+            tasks.push(self.run_effects(effects, Message::Session));
         }
         // Closed monitor windows end their RDP session and their VNC split.
         let closed = self.windows.take_closed_monitor_groups();
@@ -2884,8 +2875,7 @@ impl App {
             let opened = self
                 .files
                 .open_file_session(open, &mut self.sessions, &mut self.windows);
-            tasks.push(opened.task.map(Message::Files));
-            tasks.push(opened.windows.map(Message::Windows));
+            tasks.push(self.run_effects(opened, Message::Files));
         }
         // Like a new terminal tab: the keyboard leaves the session tree for the new tab.
         if self.windows.mode() == WindowMode::Central && !self.sessions.has_prompt() {
@@ -2975,7 +2965,7 @@ impl App {
 
     /// Runs what a session call asks for, then hands on what it did to the windows.
     fn session_effects(&mut self, effects: session::Effects) -> Task<Message> {
-        let task = Self::effects_task(effects);
+        let task = self.run_effects(effects, Message::Session);
         let windows = self.after_windows_changed();
         Task::batch([task, windows])
     }
@@ -2991,9 +2981,18 @@ impl App {
         }
     }
 
-    fn effects_task(effects: session::Effects) -> Task<Message> {
+    /// Runs what a call into a session integration asks for: its own task, its messages wrapped
+    /// by `wrap`, and the windows' task; its notices are shown.
+    fn run_effects<M: Send + 'static>(
+        &mut self,
+        effects: window_modes::Effects<M>,
+        wrap: fn(M) -> Message,
+    ) -> Task<Message> {
+        for notice in effects.notices {
+            self.sessions.notify(notice);
+        }
         Task::batch([
-            effects.task.map(Message::Session),
+            effects.task.map(wrap),
             effects.windows.map(Message::Windows),
         ])
     }
@@ -4316,7 +4315,11 @@ impl App {
                 Task::batch([focus, self.session_effects(effects)])
             }
             session_tree::Action::QuickConnect(request) => {
-                if let Some(effects) = self.rdp.connect_quick(&request, self.settings.effective()) {
+                if let Some(effects) = self.rdp.connect_quick(
+                    &request,
+                    self.settings.effective(),
+                    self.settings.locked(),
+                ) {
                     return self.rdp_opened(effects);
                 }
                 let before = self.sessions.tabs().count();
@@ -5492,19 +5495,15 @@ impl App {
             }
             _ => return None,
         };
-        // Like a new terminal tab: the keyboard leaves the session tree for the new tab.
-        let focus = match opened.error {
-            Some(error) => {
-                self.sessions.notify(error);
-                Task::none()
-            }
-            None if self.windows.mode() == WindowMode::Central => self.panels.focus_workspace(),
-            None => Task::none(),
+        // A notice means the tab could not be opened. Like a new terminal tab: the keyboard leaves
+        // the session tree for the new tab.
+        let new_tab = opened.notices.is_empty();
+        let tabs = self.run_effects(opened, Message::Vnc);
+        let focus = if new_tab && self.windows.mode() == WindowMode::Central {
+            self.panels.focus_workspace()
+        } else {
+            Task::none()
         };
-        let tabs = Task::batch([
-            opened.task.map(Message::Vnc),
-            opened.windows.map(Message::Windows),
-        ]);
         Some(Task::batch([tabs, focus, self.after_windows_changed()]))
     }
 
@@ -5534,10 +5533,7 @@ impl App {
         let chains = |username: &str, tab| sessions.chain_connector(username, tab);
         let env = Self::vnc_env(sessions, &self.session_lock, &self.settings, &chains);
         let restored = self.vnc.restore(window, &env, &mut self.windows);
-        for notice in restored.notices {
-            self.sessions.notify(notice);
-        }
-        restored.task.map(Message::Vnc)
+        self.run_effects(restored, Message::Vnc)
     }
 }
 

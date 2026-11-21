@@ -297,10 +297,10 @@ async fn vnc_through_an_ssh_jump_host_uses_the_vault_password_and_warns_for_its_
     };
     let mut windows = windows();
     let mut vnc = VncSessions::default();
-    let mut hub = vnc.take_hub();
+    let mut hub = vnc.hub_rx.take();
 
     let opened = vnc.open(resolved, &env, &mut windows);
-    assert!(opened.error.is_none());
+    assert!(opened.notices.is_empty());
     let tab = only_tab(&windows);
     pump_until(&mut vnc, &mut hub, &mut windows, |windows| {
         let Some((display, vnc)) = windows.display_tab_mut::<VncTab>(tab) else {
@@ -393,7 +393,7 @@ async fn a_missing_password_fails_closed_and_is_reported_in_the_tab() {
     };
     let mut windows = windows();
     let mut vnc = VncSessions::default();
-    let mut hub = vnc.take_hub();
+    let mut hub = vnc.hub_rx.take();
     let _opened = vnc.open(resolved, &env, &mut windows);
     let tab = only_tab(&windows);
 
@@ -453,7 +453,7 @@ async fn a_tight_server_asks_for_the_password_and_the_typed_one_connects_with_th
     };
     let mut windows = windows();
     let mut vnc = VncSessions::default();
-    let mut hub = vnc.take_hub();
+    let mut hub = vnc.hub_rx.take();
     let _opened = vnc.open(resolved, &env, &mut windows);
     let tab = only_tab(&windows);
 
@@ -604,7 +604,7 @@ async fn an_identity_question_is_a_dialog_for_its_tab_and_the_answer_reaches_the
     let closed = ClosedPort::reserve();
     let mut windows = windows();
     let mut vnc = VncSessions::default();
-    let _hub = vnc.take_hub();
+    let _hub = vnc.hub_rx.take();
     let tab = connecting_tab(&mut vnc, &mut windows, &closed, false);
 
     // A question of an older connection of the tab is dropped, which fails it closed.
@@ -637,7 +637,7 @@ async fn two_questions_queue_and_a_closed_tab_takes_its_question_with_it() {
     let closed = ClosedPort::reserve();
     let mut windows = windows();
     let mut vnc = VncSessions::default();
-    let _hub = vnc.take_hub();
+    let _hub = vnc.hub_rx.take();
     let tab = connecting_tab(&mut vnc, &mut windows, &closed, true);
 
     let (_, mut first) = ask_identity(&mut vnc, &mut windows, tab, 1, Some(Fingerprint::of(b"o")));
@@ -699,9 +699,9 @@ async fn open_focus_tab(
         chain_source: None,
     };
     let mut vnc = VncSessions::default();
-    let hub = vnc.take_hub();
+    let hub = vnc.hub_rx.take();
     let opened = vnc.open(resolved, &env, windows);
-    assert!(opened.error.is_none());
+    assert!(opened.notices.is_empty());
     let tab = only_tab(windows);
     (vnc, tab, closed, hub)
 }
@@ -913,7 +913,7 @@ pub(crate) async fn open_key_tab(
     };
     let before = open_tabs(windows);
     let mut vnc = VncSessions::default();
-    let hub = vnc.take_hub();
+    let hub = vnc.hub_rx.take();
     let _ = vnc.open(resolved, &env, windows);
     let tab = open_tabs(windows)
         .into_iter()
@@ -1039,7 +1039,7 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
         },
         ..VncSessions::default()
     };
-    let mut hub = vnc.take_hub();
+    let mut hub = vnc.hub_rx.take();
     let _opened = vnc.open(resolved, &env, &mut windows);
     let tab = only_tab(&windows);
     let painted = |windows: &mut WindowModes| {
@@ -1434,7 +1434,7 @@ async fn a_saved_layout_holds_the_keys_and_restoring_reconnects_the_tabs_in_plac
     assert_eq!(tabs.len(), 2);
     assert!(tabs.iter().all(|tab| is_placeholder(&windows, main, *tab)));
     let mut vnc = VncSessions::default();
-    let mut hub = vnc.take_hub();
+    let mut hub = vnc.hub_rx.take();
 
     let restored = vnc.restore(main, &env, &mut windows);
     assert!(restored.notices.is_empty(), "{:?}", restored.notices);
@@ -1488,7 +1488,7 @@ async fn restored_pair(
     let no_chains = |_: &str, _| None;
     let env = data.env(&no_chains);
     let mut vnc = VncSessions::default();
-    let hub = vnc.take_hub();
+    let hub = vnc.hub_rx.take();
     let restored = vnc.restore(main, &env, &mut windows);
     assert!(restored.notices.is_empty(), "{:?}", restored.notices);
     (windows, main, vnc, hub)
@@ -1735,7 +1735,7 @@ async fn a_template_titles_a_vnc_tab_when_it_opens_and_when_it_is_restored() {
         let mut windows = windows();
         windows.load_persisted(config.path());
         let mut vnc = VncSessions::default();
-        let _hub = vnc.take_hub();
+        let _hub = vnc.hub_rx.take();
         let _ = vnc
             .connect_saved(session.id, &env, &mut windows)
             .expect("VNC");
@@ -1761,7 +1761,7 @@ async fn a_template_titles_a_vnc_tab_when_it_opens_and_when_it_is_restored() {
         "a placeholder shows the name"
     );
     let mut vnc = VncSessions::default();
-    let _hub = vnc.take_hub();
+    let _hub = vnc.hub_rx.take();
     let restored = vnc.restore(main, &env, &mut windows);
     assert!(restored.notices.is_empty(), "{:?}", restored.notices);
     assert_eq!(label_of(&windows, tab), (expected, None));
@@ -1781,7 +1781,7 @@ async fn vnc_has_no_host_title_so_the_host_choices_show_the_name() {
         let env = data.env(&no_chains);
         let mut windows = windows();
         let mut vnc = VncSessions::default();
-        let _hub = vnc.take_hub();
+        let _hub = vnc.hub_rx.take();
         let _ = vnc
             .connect_saved(session.id, &env, &mut windows)
             .expect("VNC");
@@ -1805,7 +1805,7 @@ async fn a_quick_vnc_connect_and_an_inheriting_session_follow_the_default_profil
     let env = data.env(&no_chains);
     let mut windows = windows();
     let mut vnc = VncSessions::default();
-    let _hub = vnc.take_hub();
+    let _hub = vnc.hub_rx.take();
     let _ = vnc
         .connect_saved(session.id, &env, &mut windows)
         .expect("VNC");
@@ -1845,7 +1845,7 @@ async fn reconnecting_a_saved_vnc_tab_applies_the_edited_title_choice() {
     let env = data.env(&no_chains);
     let mut windows = windows();
     let mut vnc = VncSessions::default();
-    let _hub = vnc.take_hub();
+    let _hub = vnc.hub_rx.take();
     let _ = vnc
         .connect_saved(session.id, &env, &mut windows)
         .expect("VNC");
@@ -1886,7 +1886,7 @@ async fn two_restored_tabs_ask_for_their_passwords_separately() {
         chain_source: None,
     };
     let mut vnc = VncSessions::default();
-    let mut hub = vnc.take_hub();
+    let mut hub = vnc.hub_rx.take();
 
     let restored = vnc.restore(main, &env, &mut windows);
     assert!(restored.notices.is_empty(), "{:?}", restored.notices);
@@ -1941,7 +1941,7 @@ async fn closing_a_restored_tab_frees_it_and_its_connection() {
     let no_chains = |_: &str, _| None;
     let env = data.env(&no_chains);
     let mut vnc = VncSessions::default();
-    let mut hub = vnc.take_hub();
+    let mut hub = vnc.hub_rx.take();
     let restored = vnc.restore(main, &env, &mut windows);
     assert!(restored.notices.is_empty(), "{:?}", restored.notices);
     let tab = only_tab(&windows);
@@ -1986,7 +1986,7 @@ async fn text_sent_to_a_vnc_tab_reaches_the_server_as_key_events_once_it_is_conn
     };
     let mut windows = windows();
     let mut vnc = VncSessions::default();
-    let mut hub = vnc.take_hub();
+    let mut hub = vnc.hub_rx.take();
     let target = session(
         "desktop",
         ProtocolConfig::Vnc(VncSessionConfig {
@@ -2110,7 +2110,7 @@ async fn ctrl_alt_del_from_the_action_bar_or_the_tab_menu_reaches_the_server() {
     };
     let mut windows = windows();
     let mut vnc = VncSessions::default();
-    let mut hub = vnc.take_hub();
+    let mut hub = vnc.hub_rx.take();
     let target = session(
         "desktop",
         ProtocolConfig::Vnc(VncSessionConfig {
@@ -2210,7 +2210,7 @@ async fn a_vnc_tab_offers_reconnect_only_once_it_has_ended_and_reconnect_reads_t
     let env = data.env(&no_chains);
     let mut windows = windows();
     let mut vnc = VncSessions::default();
-    let mut hub = vnc.take_hub();
+    let mut hub = vnc.hub_rx.take();
     let _ = vnc
         .connect_saved(saved.id, &env, &mut windows)
         .expect("VNC");
@@ -2258,7 +2258,7 @@ async fn reconnect_keeps_the_target_of_a_quick_tab_and_of_a_deleted_session() {
     let env = data.env(&no_chains);
     let mut windows = windows();
     let mut vnc = VncSessions::default();
-    let _hub = vnc.take_hub();
+    let _hub = vnc.hub_rx.take();
     let _ = vnc
         .connect_saved(saved.id, &env, &mut windows)
         .expect("VNC");
@@ -2352,7 +2352,7 @@ fn quick_retries() -> (VncSessions, mpsc::UnboundedReceiver<Message>) {
         },
         ..VncSessions::default()
     };
-    let hub = vnc.take_hub();
+    let hub = vnc.hub_rx.take();
     (vnc, hub)
 }
 
@@ -2661,7 +2661,7 @@ async fn a_quick_tab_rebound_to_a_saved_session_keeps_its_connection_and_reconne
     let env = data.env(&no_chains);
     let mut windows = windows();
     let mut vnc = VncSessions::default();
-    let _hub = vnc.take_hub();
+    let _hub = vnc.hub_rx.take();
     let request = QuickConnect {
         protocol: QuickProtocol::Vnc,
         username: None,
@@ -2694,13 +2694,6 @@ async fn a_quick_tab_rebound_to_a_saved_session_keeps_its_connection_and_reconne
         stored.port(),
         "the reconnect reads the saved session"
     );
-}
-
-impl VncSessions {
-    /// The hub's receiver, for tests that deliver connection events without iced.
-    pub fn take_hub(&mut self) -> mpsc::UnboundedReceiver<Message> {
-        self.hub_rx.take().expect("the hub is read once")
-    }
 }
 
 impl VncTab {

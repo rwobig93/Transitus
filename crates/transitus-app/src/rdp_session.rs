@@ -553,26 +553,8 @@ struct Retype {
     gateway: bool,
 }
 
-/// What the app has to run after an RDP call: the integration's own task and a task of the
-/// windows (a tab opened in its own window in Session-list mode).
-#[must_use]
-pub struct Effects {
-    pub task: Task<Message>,
-    pub windows: Task<window_modes::Message>,
-}
-
-impl Effects {
-    fn none() -> Self {
-        Self::task(Task::none())
-    }
-
-    fn task(task: Task<Message>) -> Self {
-        Self {
-            task,
-            windows: Task::none(),
-        }
-    }
-}
+/// What the app has to run after an RDP call.
+pub type Effects = window_modes::Effects<Message>;
 
 /// Sends the certificate questions of one tab's session threads to the UI, naming the inherited
 /// credential the session signs in to the server with (`sign_in`), or to its RD Gateway with
@@ -939,14 +921,12 @@ impl RdpSessions {
         &mut self,
         request: &QuickConnect,
         effective: &EffectiveSettings,
+        locked: &LockedFields,
     ) -> Option<Effects> {
         if request.protocol != QuickProtocol::Rdp {
             return None;
         }
-        self.gate = effective.rdp_channels;
-        self.sites.clone_from(&effective.rdp_webauthn_sites);
-        self.h264_library.clone_from(&effective.rdp_h264_library);
-        self.proxy.clone_from(&effective.proxy);
+        self.remember_policy(effective, locked);
         let target = self.quick_target(request, request.port_typed, &effective.proxy)?;
         Some(self.ask_account(target, None, false))
     }
@@ -1420,10 +1400,7 @@ impl RdpSessions {
                 generation,
             }))
         };
-        Effects {
-            task: started.task,
-            windows: Task::batch([window_task, started.windows]),
-        }
+        Effects::new(started.task, Task::batch([window_task, started.windows]))
     }
 
     /// Starts the waiting session of `tab`: into the tab's display, or into one
@@ -1600,17 +1577,15 @@ impl RdpSessions {
             None => Task::none(),
         };
         let generation = entry.generation;
-        Effects {
-            task: Task::run(ended(stream(events)), move |event| match event {
-                Some(event) => Message::Event {
-                    tab,
-                    generation,
-                    event,
-                },
-                None => Message::Ended { tab, generation },
-            }),
-            windows: monitor_windows,
-        }
+        let task = Task::run(ended(stream(events)), move |event| match event {
+            Some(event) => Message::Event {
+                tab,
+                generation,
+                event,
+            },
+            None => Message::Ended { tab, generation },
+        });
+        Effects::new(task, monitor_windows)
     }
 
     /// The monitor windows of `group` closed: their session ends; the tab stays.
@@ -1878,10 +1853,7 @@ impl RdpSessions {
                 entry.webauthn.finished();
                 entry.sync_chrome(tab);
                 self.prompts.end_webauthn(tab);
-                Effects {
-                    task: Task::none(),
-                    windows: self.close_monitor_windows(tab, windows),
-                }
+                Effects::new(Task::none(), self.close_monitor_windows(tab, windows))
             }
             Message::StartDue { tab, generation } => {
                 // A tab that is not shown reports no size, so it would connect at the default
@@ -2112,10 +2084,7 @@ impl RdpSessions {
                 entry.sync_chrome(tab);
                 // An ended session takes its monitor windows with it.
                 if entry.connection.state().is_disconnected() {
-                    return Effects {
-                        task: Task::none(),
-                        windows: self.close_monitor_windows(tab, windows),
-                    };
+                    return Effects::new(Task::none(), self.close_monitor_windows(tab, windows));
                 }
             }
             RdpEvent::Error(failure) => {
@@ -2252,10 +2221,7 @@ impl RdpSessions {
             workspace::Event::TabClosed { tab, .. } => {
                 let monitors = self.close_monitor_windows(tab, windows);
                 self.close(tab);
-                Effects {
-                    task: Task::none(),
-                    windows: monitors,
-                }
+                Effects::new(Task::none(), monitors)
             }
             workspace::Event::KeyboardGained { tab } => {
                 // Coming back to the display offers what was copied elsewhere meanwhile.
@@ -2380,10 +2346,7 @@ impl RdpSessions {
             };
             if let Some(target) = target {
                 let next = self.ask_account(target, Some(tab), false);
-                effects = Effects {
-                    task: Task::batch([effects.task, next.task]),
-                    windows: effects.windows,
-                };
+                effects = Effects::new(Task::batch([effects.task, next.task]), effects.windows);
             }
         }
         effects

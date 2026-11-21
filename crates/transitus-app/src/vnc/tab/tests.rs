@@ -20,7 +20,7 @@ fn tab() -> (VncTab, tokio::sync::mpsc::UnboundedReceiver<Message>) {
 fn tab_with_policy(
     forbid_changed_identity_update: bool,
 ) -> (VncTab, tokio::sync::mpsc::UnboundedReceiver<Message>) {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (hub, mut reader) = Hub::new();
     let recipe = Recipe {
         target: VncTarget {
             key: VncKey::Quick {
@@ -48,7 +48,7 @@ fn tab_with_policy(
         policy: ReconnectPolicy::default(),
         follow: None,
     };
-    (VncTab::new(Arc::new(recipe), Hub(tx)).0, rx)
+    (VncTab::new(Arc::new(recipe), hub).0, reader.take())
 }
 
 fn connected(tab: &mut VncTab, security: NegotiatedSecurity) {
@@ -67,9 +67,9 @@ fn tab_reading(
     recipe.target.credential = Some(credential);
     recipe.vault = Some(Arc::clone(&linked.vault));
     recipe.sources = linked.sources.clone();
-    let (tx, rx2) = tokio::sync::mpsc::unbounded_channel();
+    let (hub, mut reader) = Hub::new();
     drop(rx);
-    (VncTab::new(Arc::new(recipe), Hub(tx)).0, rx2)
+    (VncTab::new(Arc::new(recipe), hub).0, reader.take())
 }
 
 #[tokio::test]

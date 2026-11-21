@@ -141,7 +141,7 @@ impl Rig {
 
     fn with(h: Harness) -> Self {
         let mut files = FileSessions::default();
-        let hub = files.take_hub();
+        let hub = files.hub_rx.take();
         let local = tempfile::tempdir().expect("local folder");
         files.start_local_panes_in(local.path());
         Self {
@@ -1171,12 +1171,5 @@ impl FileSessions {
     /// Tests: local panes start in `start`.
     pub fn start_local_panes_in(&mut self, start: &std::path::Path) {
         self.local_start = Some(start.to_owned());
-    }
-}
-
-impl FileSessions {
-    /// The hub's receiver, for tests that deliver connection reports without iced.
-    pub fn take_hub(&mut self) -> mpsc::UnboundedReceiver<Message> {
-        self.hub_rx.take().expect("the hub is read once")
     }
 }

@@ -55,7 +55,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use iced::{Subscription, Task, window};
-use tokio::sync::mpsc;
 use transitus_core::model::SessionId;
 use transitus_core::settings::{EffectiveSettings, LockedFields};
 use transitus_core::tab_title::TabTitle;
@@ -67,6 +66,7 @@ pub use self::tab::{FilesTab, Status, TabMessage};
 use crate::file_browser::{
     self, FileCache, FileSplits, HostEvent, LocalFs, OsFs, RemoteSide, pick_drop_target,
 };
+use crate::hub::{Hub, HubReader};
 use crate::session::connect::ConnectError;
 use crate::session::failure_cause::{Endpoint, FailureCause};
 use crate::session::spec::{ConnectSpec, FileProtocol};
@@ -281,21 +281,8 @@ pub struct OpenRequest {
     pub tab: Option<TabId>,
 }
 
-/// What opening a tab asks the app to run.
-#[must_use]
-pub struct Opened {
-    pub task: Task<Message>,
-    pub windows: Task<window_modes::Message>,
-}
-
-impl Opened {
-    fn none() -> Self {
-        Self {
-            task: Task::none(),
-            windows: Task::none(),
-        }
-    }
-}
+/// What the app has to run after a file-manager call.
+pub type Effects = window_modes::Effects<Message>;
 
 struct Record {
     origin: Origin,
@@ -304,9 +291,9 @@ struct Record {
 
 /// The file-manager tab registry. See the module docs.
 pub struct FileSessions {
-    hub: mpsc::UnboundedSender<Message>,
-    /// Taken by the first connect, which starts the task that reads it.
-    hub_rx: Option<mpsc::UnboundedReceiver<Message>>,
+    hub: Hub<Message>,
+    /// Read by the task the first connect starts.
+    hub_rx: HubReader<Message>,
     tabs: BTreeMap<TabId, Record>,
     /// This computer, for the local panes.
     local: Arc<dyn LocalFs>,
@@ -322,10 +309,10 @@ pub struct FileSessions {
 
 impl Default for FileSessions {
     fn default() -> Self {
-        let (hub, rx) = mpsc::unbounded_channel();
+        let (hub, hub_rx) = Hub::new();
         Self {
             hub,
-            hub_rx: Some(rx),
+            hub_rx,
             tabs: BTreeMap::new(),
             local: Arc::new(OsFs),
             local_start: None,
@@ -364,10 +351,10 @@ impl FileSessions {
         open: FileOpen,
         sessions: &mut Sessions,
         windows: &mut WindowModes,
-    ) -> Opened {
+    ) -> Effects {
         let FileOpen { spec, tab } = open;
         let Some((protocol, recipe, origin)) = self.recipe(spec, sessions) else {
-            return Opened::none();
+            return Effects::none();
         };
         let spec = origin.spec();
         let request = OpenRequest {
@@ -414,7 +401,7 @@ impl FileSessions {
 
     /// Opens a file-manager tab (or connects the tab named in the request) and starts its
     /// connection.
-    pub fn open(&mut self, request: OpenRequest, windows: &mut WindowModes) -> Opened {
+    pub fn open(&mut self, request: OpenRequest, windows: &mut WindowModes) -> Effects {
         let OpenRequest {
             title,
             key,
@@ -455,10 +442,7 @@ impl FileSessions {
             windows.set_tab_title_rule(tab, rule);
         }
         self.tabs.insert(tab, Record { origin, recipe });
-        Opened {
-            task: self.start(tab, windows),
-            windows: window_task,
-        }
+        Effects::new(self.start(tab, windows), window_task)
     }
 
     /// Starts a connection for `tab` with its recipe, replacing the one it has.
@@ -495,21 +479,7 @@ impl FileSessions {
             });
         });
         files.keep(Spawned::new(&connect));
-        self.listen()
-    }
-
-    /// The task reading the hub, started once (by the first connect).
-    fn listen(&mut self) -> Task<Message> {
-        match self.hub_rx.take() {
-            Some(rx) => Task::run(
-                iced::futures::stream::unfold(rx, |mut rx| async move {
-                    let message = rx.recv().await?;
-                    Some((message, rx))
-                }),
-                std::convert::identity,
-            ),
-            None => Task::none(),
-        }
+        self.hub_rx.listen()
     }
 
     /// Hands a connection report to its tab, wherever the tab is now; reports of a closed tab

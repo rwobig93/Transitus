@@ -285,8 +285,8 @@ impl TimeWindow {
     /// Validates and constructs a [`TimeWindow`] on every day from wall-clock components,
     /// rejecting anything outside `0-23` (hour) or `0-59` (minute) instead
     /// of truncating or wrapping. The single shared validator the registry
-    /// and TOML admin policy sources both go through (`policy::map_registry_policy`,
-    /// `policy::parse_policy_toml`) so an out-of-range value (e.g. a
+    /// and TOML admin policy sources both go through (`policy::registry::map_registry_policy`,
+    /// `policy::toml::parse_policy_toml`) so an out-of-range value (e.g. a
     /// registry DWORD hour of `300`) is rejected rather than silently cast
     /// down to a smaller integer type.
     pub fn try_new(

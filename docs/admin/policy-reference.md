@@ -2,7 +2,7 @@
 
 Audience: administrators
 
-Admin policy is a read-only settings source that always wins over what a user chose. A setting an administrator manages shows as locked in the Settings window, and scripts that use the local API cannot change the session fields it locks (the jump host or proxy, RDP clipboard, drive and smart card redirection, RDP smart card sign-in without NLA, RDP without NLA, SSH port forwarding, SSH forwards beyond loopback, SSH agent forwarding and SSH X11 forwarding). The source of truth for every name on this page is `crates/transitus-core/src/settings/policy.rs` (value names, accepted values) and `merge.rs` (which fields lock)
+Admin policy is a read-only settings source that always wins over what a user chose. A setting an administrator manages shows as locked in the Settings window, and scripts that use the local API cannot change the session fields it locks (the jump host or proxy, RDP clipboard, drive and smart card redirection, RDP smart card sign-in without NLA, RDP without NLA, SSH port forwarding, SSH forwards beyond loopback, SSH agent forwarding and SSH X11 forwarding). The source of truth for every name on this page is `crates/transitus-core/src/settings/policy/` (value names, accepted values) and `merge.rs` (which fields lock)
 
 ## Where policy lives
 

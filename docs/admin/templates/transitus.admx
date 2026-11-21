@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Group Policy template for Transitus. Every value name and range comes from
-  crates/transitus-core/src/settings/policy.rs; change this file together with it.
+  crates/transitus-core/src/settings/policy/registry.rs; change this file together with it.
   Install: copy this file to %SystemRoot%\PolicyDefinitions (or the domain Central Store)
   and en-US\transitus.adml to the en-US folder next to it.
 -->

@@ -62,7 +62,7 @@ A call succeeds only when all of these agree, checked in this order. The first o
 | --- | --- | --- |
 | 1 | The manifest's `api` key has `secrets:read` (`secrets:write` for `secrets.set`) | `permission_denied` naming the scope only, so a script without it learns nothing about which secrets exist |
 | 2 | The administrator does not forbid script secrets (`ForbidScriptSecrets`, see the [policy reference](../admin/policy-reference.md)) | `permission_denied`: `your administrator does not allow scripts to use script secrets` |
-| 3 | The call comes from a script run | `permission_denied`: `only a script run can read script secrets`, for example a program using the per-install token |
+| 3 | The call comes from a script run | `permission_denied`: `only a script run can read script secrets`, for example `transitus-cli` calling the API itself |
 | 4 | The manifest's `secrets` key lists the name, exactly (no wildcards) | `permission_denied`: ``script secret `NAME` is not listed in this script's manifest (`secrets` key)`` |
 | 5 | The vault exists and is unlocked | `unavailable`, see below |
 | 6 | A script secret has the name | `not_found`: ``no script secret `NAME` `` |
@@ -85,7 +85,7 @@ The allowed scripts of a secret name scripts by where the script file is, worked
 - Symbolic links are followed first: a link in the script folder that points outside it has the `file:` identity of its target, and a script in the folder given by its full path keeps its folder identity
 - Renaming or moving a script changes its identity, so the secret refuses it until you allow the new name. A copy of a built-in script in your folder is a new script too. Moving the whole script folder together with the **Script folder** setting keeps every identity
 - Editing a script keeps its identity. Unlike the [grants file](scripting-capabilities.md#grant-capabilities-to-a-script-without-a-manifest), no hash of the file is pinned: the manifest listing and the allowed scripts are both your explicit choice, and a hash would revoke access on every edit
-- A run that `transitus-cli` forwards to the window has to send its identity with the local API token, which any program you run can read, so the window refuses it unless **Settings - Automation - [Forwarded script secrets](settings.md)** is on (off by default). Turning it on lets any program you run read every script secret a script lists; instead, run such a script with `--headless` or from the Scripts panel
+- A run that `transitus-cli` forwards to the window has to send its identity on a connection any program you run can open by running `transitus-cli`, so the window refuses it unless **Settings - Automation - [Forwarded script secrets](settings.md)** is on (off by default). Turning it on lets any program you run read every script secret a script lists; instead, run such a script with `--headless` or from the Scripts panel
 
 ### Locked vault
 

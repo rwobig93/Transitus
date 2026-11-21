@@ -51,6 +51,14 @@ impl RpcClient {
             .map_err(|err| RpcError::Protocol(err.to_string()))
     }
 
+    /// Sends [`protocol::OWNER_HANDOFF`]: the server makes this connection an owner one if this
+    /// process may take owner rights, and refuses it otherwise.
+    pub async fn take_owner(&mut self) -> Result<(), RpcError> {
+        self.call(protocol::OWNER_HANDOFF, json!({}))
+            .await
+            .map(drop)
+    }
+
     /// Calls `method` and returns its result, or [`RpcError::Remote`] with the server's error.
     pub async fn call(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
         #[derive(Deserialize)]

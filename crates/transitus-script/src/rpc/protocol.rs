@@ -14,6 +14,10 @@ use crate::api::{ApiError, ErrorKind};
 /// Authenticates the connection: params `{"token": "..."}`, result `{"scopes": [...]}`. Must be
 /// the first request; anything else first, or a wrong token, closes the connection.
 pub const AUTHENTICATE: &str = "rpc.authenticate";
+/// Instead of [`AUTHENTICATE`]: makes the connection an owner one without a token when the
+/// connecting process may take owner rights (`RpcServer::with_owner_handoff`); no params,
+/// result `{"scopes": [...]}`. A process that may not is refused and the connection closed.
+pub const OWNER_HANDOFF: &str = "rpc.owner_handoff";
 /// Owner only: params `{"scopes": [...], "ttl_secs": n}` and optionally `"label"` (the script's
 /// name, plain text of up to 120 characters), `"attended"` (default true) and `"run"` (32 hex
 /// digits, generated when absent) that every call of the token is made as, and `"tab"` (the tab

@@ -24,23 +24,23 @@ use transitus_script::host::{ApiBackend, BackendFuture, RunSecrets};
 use transitus_script::python::{IssuedToken, TokenIssuer};
 use transitus_script::rpc::protocol::{ISSUE_TOKEN, REVOKE_TOKEN, SET_ORIGIN};
 use transitus_script::rpc::{
-    BearerToken, Endpoint, RpcClient, RpcError, RpcErrorCode, RunClaims, Scope, TokenId, TokenStore,
+    Endpoint, RpcClient, RpcError, RpcErrorCode, RunClaims, Scope, TokenId,
 };
 
 use crate::exit::Failure;
 
-/// The owner-token connections to a running Transitus, shared by the API forwarding and the
-/// token issuer of one run. Calls run on the CLI's runtime over up to [`POOL_SIZE`]
+/// The owner connections to a running Transitus, shared by the API forwarding and the token
+/// issuer of one run. Calls run on the CLI's runtime over up to [`POOL_SIZE`]
 /// connections at once, one call at a time on each; a call abandoned half-way (cancel,
 /// timeout) drops its connection, which makes the server cancel it, and a later call connects
-/// again. The token never leaves this value except to the server, after the client checked
-/// the server runs as the current user.
+/// again. Each connection gets owner rights from the server for this process
+/// (`rpc.owner_handoff`), after the client checked the server runs as the current user; the
+/// CLI never holds the owner token.
 ///
 /// Idle connections stay open for the whole run: the server forgets the secrets of the runs a
 /// connection spoke for when it closes.
 pub struct GuiConnection {
     endpoint: Endpoint,
-    token: BearerToken,
     runtime: Handle,
     pool: LinkPool<Link>,
     lost: AtomicBool,
@@ -164,10 +164,9 @@ impl Link {
 
 impl GuiConnection {
     /// The connection to the Transitus serving `endpoint`, or `None` when nothing serves it.
-    /// The owner token is read from `tokens` only once a server answered.
+    /// Owner rights are asked for only once a server of the current user answered.
     pub fn detect(
         endpoint: &Endpoint,
-        tokens: &dyn TokenStore,
         runtime: &tokio::runtime::Runtime,
     ) -> Result<Option<Arc<Self>>, Failure> {
         let mut client = match runtime.block_on(RpcClient::open(endpoint)) {
@@ -179,31 +178,19 @@ impl GuiConnection {
                 )));
             }
         };
-        let token = BearerToken::load(tokens)
-            .map_err(|err| {
-                Failure::connection(format!(
-                    "Transitus is running, but its API token cannot be read: {err}"
-                ))
-            })?
-            .ok_or_else(|| {
-                Failure::connection(
-                    "Transitus is running, but its API token is not in the OS keyring of this \
-                     user; run as the user who runs Transitus, or pass --headless",
-                )
-            })?;
         runtime
-            .block_on(client.authenticate(token.expose()))
+            .block_on(client.take_owner())
             .map_err(|err| match err.code() {
-                Some(RpcErrorCode::Unauthorized) => Failure::connection(
-                    "the running Transitus rejected the API token from the OS keyring",
-                ),
+                Some(RpcErrorCode::Unauthorized) => Failure::connection(format!(
+                    "the running Transitus does not let this program act for you ({err}); run \
+                     the transitus-cli installed with it, or pass --headless"
+                )),
                 _ => Failure::connection(format!(
                     "the running Transitus did not accept the connection: {err}"
                 )),
             })?;
         Ok(Some(Arc::new(Self {
             endpoint: endpoint.clone(),
-            token,
             runtime: runtime.handle().clone(),
             pool: LinkPool::new(POOL_SIZE, vec![Link::new(client)]),
             lost: AtomicBool::new(false),
@@ -214,9 +201,16 @@ impl GuiConnection {
         &self.endpoint
     }
 
-    /// Whether the connection failed during the run (the GUI closed, the token was rejected).
+    /// Whether the connection failed during the run (the GUI closed or stopped accepting it).
     pub fn was_lost(&self) -> bool {
         self.lost.load(Ordering::SeqCst)
+    }
+
+    /// A further owner connection, asked for the same way as the first.
+    async fn owner_client(endpoint: &Endpoint) -> Result<RpcClient, RpcError> {
+        let mut client = RpcClient::open(endpoint).await?;
+        client.take_owner().await?;
+        Ok(client)
     }
 
     async fn call(
@@ -229,7 +223,7 @@ impl GuiConnection {
         let mut link = match idle {
             Some(link) => link,
             None => Link::new(
-                RpcClient::connect(&self.endpoint, self.token.expose())
+                Self::owner_client(&self.endpoint)
                     .await
                     .map_err(|err| self.lose(&err))?,
             ),
@@ -440,7 +434,7 @@ impl Drop for Abandoning {
 
 /// The script identity a run names to the running Transitus: only for the script secrets its
 /// manifest lists, the one thing an identity gives a forwarded run there. A running Transitus
-/// refuses an identity from the owner token unless its user allowed that, so a run that lists
+/// refuses an identity from an owner connection unless its user allowed that, so a run that lists
 /// no secret never asks.
 fn claimed_script<'a>(
     script: Option<&'a ScriptIdentity>,
@@ -449,8 +443,8 @@ fn claimed_script<'a>(
     script.filter(|_| !secrets.is_empty())
 }
 
-/// Issues the scoped tokens of Python runs from the running Transitus (`rpc.issue_token` with
-/// the owner token) and revokes them when the run ends.
+/// Issues the scoped tokens of Python runs from the running Transitus (`rpc.issue_token` over
+/// an owner connection) and revokes them when the run ends.
 pub struct RemoteIssuer(pub Arc<GuiConnection>);
 
 impl TokenIssuer for RemoteIssuer {
@@ -533,18 +527,6 @@ mod tests {
         assert_eq!(current_result("tabs.disconnect", Value::Null), Value::Null);
     }
 
-    struct Owner(String);
-
-    impl TokenStore for Owner {
-        fn load(&self) -> Result<Option<Secret<String>>, transitus_script::rpc::AuthError> {
-            Ok(Some(Secret::new(self.0.clone())))
-        }
-
-        fn save(&self, _token: &str) -> Result<(), transitus_script::rpc::AuthError> {
-            unreachable!("never written")
-        }
-    }
-
     /// A local API server over a headless store, as a running Transitus serves it, and the
     /// connection of the CLI to it.
     struct Served {
@@ -559,7 +541,9 @@ mod tests {
     impl Served {
         fn start() -> Self {
             use transitus_script::api::Api;
-            use transitus_script::rpc::{Authenticator, LocalApiState, RpcServer};
+            use transitus_script::rpc::{
+                Authenticator, BearerToken, LocalApiState, OwnerHandoff, RpcServer,
+            };
 
             let dir = tempfile::tempdir().expect("tempdir");
             let api = Api::open(
@@ -568,8 +552,6 @@ mod tests {
                 Arc::new(crate::HeadlessHost::default()),
             )
             .expect("api");
-            let owner = BearerToken::generate().expect("owner");
-            let owner_text = owner.expose().to_owned();
             #[cfg(windows)]
             let endpoint = Endpoint::pipe(format!(
                 r"\\.\pipe\transitus-cli-unit-{}",
@@ -579,14 +561,15 @@ mod tests {
             let endpoint =
                 Endpoint::in_runtime_dir(Some(dir.path().as_os_str())).expect("endpoint");
             let runtime = crate::runtime().expect("runtime");
-            let auth = Arc::new(Authenticator::new(owner));
+            let auth = Arc::new(Authenticator::new(BearerToken::generate().expect("owner")));
             let server = {
                 let _entered = runtime.enter();
                 RpcServer::new(Arc::new(api), auth.clone())
+                    .with_owner_handoff(OwnerHandoff::Process(std::process::id()))
                     .start(LocalApiState::Enabled, &endpoint)
                     .expect("server")
             };
-            let gui = GuiConnection::detect(&endpoint, &Owner(owner_text), &runtime)
+            let gui = GuiConnection::detect(&endpoint, &runtime)
                 .expect("connected")
                 .expect("found");
             Self {

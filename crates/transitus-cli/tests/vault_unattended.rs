@@ -26,7 +26,6 @@ use transitus_import::{Importer, NativeImporter, Passphrase};
 use transitus_script::api::CancelToken;
 use transitus_script::host::BuiltinLibrary;
 use transitus_script::python::PythonConfig;
-use transitus_script::rpc::{AuthError, TokenStore};
 use transitus_vault::{
     EntryKind, KeyringKek, KeyringStore, MasterPasswordKek, Slot, UnattendedKeyringKek, Vault,
     VaultEntry, VaultError,
@@ -236,18 +235,6 @@ impl Console for ScriptedConsole {
     }
 }
 
-struct NoToken;
-
-impl TokenStore for NoToken {
-    fn load(&self) -> Result<Option<Secret<String>>, AuthError> {
-        Ok(None)
-    }
-
-    fn save(&self, _token: &str) -> Result<(), AuthError> {
-        panic!("never written")
-    }
-}
-
 /// One account's machine: a data folder, its keyring and its terminal.
 struct Lab {
     dir: TempDir,
@@ -338,7 +325,6 @@ impl Lab {
         Environment {
             paths: Paths::portable(&self.data()),
             endpoint: None,
-            tokens: Box::new(NoToken),
             python: PythonConfig::installed(Path::new("no-such-install")),
             builtin: if self.builtin_dir().is_dir() {
                 BuiltinLibrary::new(self.builtin_dir())

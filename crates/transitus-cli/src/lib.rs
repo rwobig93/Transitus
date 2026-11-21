@@ -9,7 +9,7 @@
 //!
 //! - A running Transitus (found at the per-user local API endpoint): in-process engines
 //!   (Lua, JavaScript) run here, but every API call is forwarded to the GUI's own API over the
-//!   authenticated local API with the owner token from the OS keyring ([`remote`]). The GUI's
+//!   local API on connections the GUI gives owner rights to this program ([`remote`]). The GUI's
 //!   store, admin policy, events and live tabs serve the run, so its changes show at once and
 //!   nothing about the API is re-implemented. Python runs get a scoped token from the GUI.
 //! - Headless (no Transitus running, `--headless` or `--data-dir`): the API over the store
@@ -42,11 +42,12 @@
 //! # Security
 //!
 //! No secret is accepted on the command line or from the environment: `--arg` refuses names
-//! that look like credentials, the owner token is read from the keyring only after the server
-//! proved it runs as the current user, and Python children get a short-lived scoped token
-//! through an owner-only file. The log file holds script output and argument names,
-//! never argument values or tokens. The passphrase of an export file is the first line of
-//! standard input only, and `import` never imports credentials.
+//! that look like credentials, owner rights are asked of a running Transitus only after it
+//! proved it runs as the current user and the CLI never holds the owner token, and Python
+//! children get a short-lived scoped token through an owner-only file. The log file holds
+//! script output and argument names, never argument values or tokens. The passphrase of an
+//! export file is the first line of standard input only, and `import` never imports
+//! credentials.
 //!
 //! Vault credentials never cross the local API: forwarded runs cannot resolve them, and the
 //! private local API of a headless Python run has no credential method, so it can list entry ids

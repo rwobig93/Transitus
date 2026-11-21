@@ -6,9 +6,11 @@
 //! - The OS: the pipe's DACL grants only the current user's SID, rejects remote clients and is
 //!   created as the first instance (a squatter makes start fail); the socket directory is 0700
 //!   and the socket 0600, and nothing falls back to `/tmp`.
-//! - A token: a connection's first request must be [`protocol::AUTHENTICATE`] with the
-//!   per-install [`BearerToken`] (kept in the OS keyring) or a [`ScopedToken`], compared in
-//!   constant time; anything else closes the connection before the API is reached.
+//! - A token: a connection's first request must be [`protocol::AUTHENTICATE`] with the owner
+//!   [`BearerToken`] (made fresh by the serving process, kept only in its memory) or a
+//!   [`ScopedToken`], compared in constant time, or [`protocol::OWNER_HANDOFF`] from a process
+//!   the server hands owner rights to ([`OwnerHandoff`]); anything else closes the connection
+//!   before the API is reached.
 //!
 //! On top: per-method scopes for scoped tokens ([`Scope::required_for`]), a per-connection rate
 //! limit, a request size limit, a connection limit, and no tokens or params in logs.
@@ -20,8 +22,9 @@
 //! an unattended run never shows a dialog and a bound run never acts on another tab.
 //!
 //! Embedding: resolve [`LocalApiState`] from the effective settings, build an [`Authenticator`]
-//! from [`BearerToken::load_or_create`] over [`KeyringTokenStore`], then
-//! [`RpcServer::start`] with [`Endpoint::for_current_user`]. Clients use [`RpcClient`].
+//! from [`BearerToken::for_this_process`] over [`KeyringTokenStore`], then [`RpcServer::start`]
+//! with [`Endpoint::for_current_user`] and the [`OwnerHandoff`] for the installed CLI. Clients
+//! use [`RpcClient`].
 
 mod auth;
 mod client;
@@ -37,8 +40,9 @@ use std::io;
 use std::path::PathBuf;
 
 pub use auth::{
-    AuthError, Authenticator, BearerToken, Clock, KeyringTokenStore, MAX_LABEL_CHARS,
-    MAX_SCOPED_TTL, RateLimit, RunClaims, Scope, ScopedToken, TokenId, TokenStore,
+    AuthError, Authenticator, BearerToken, Clock, KeyringTokenStore, LegacyTokenStore,
+    MAX_LABEL_CHARS, MAX_SCOPED_TTL, OwnerHandoff, RateLimit, RunClaims, Scope, ScopedToken,
+    TokenId,
 };
 pub use client::RpcClient;
 pub use protocol::{FaultData, RpcErrorCode, RpcFault};
@@ -46,11 +50,11 @@ pub use server::{LocalApiState, RpcConfig, RpcHandle, RpcServer};
 #[cfg(unix)]
 pub use transport_unix::Endpoint;
 #[cfg(unix)]
-use transport_unix::{Listener, connect};
+use transport_unix::{Listener, connect, peer_process, process_image};
 #[cfg(windows)]
 pub use transport_windows::Endpoint;
 #[cfg(windows)]
-use transport_windows::{Listener, connect};
+use transport_windows::{Listener, connect, peer_process, process_image};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RpcError {

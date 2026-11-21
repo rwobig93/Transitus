@@ -470,9 +470,7 @@ impl<'a> ScriptRun<'a> {
             return Ok(None);
         }
         match &self.env.endpoint {
-            Some(endpoint) => {
-                GuiConnection::detect(endpoint, self.env.tokens.as_ref(), self.runtime)
-            }
+            Some(endpoint) => GuiConnection::detect(endpoint, self.runtime),
             None => Ok(None),
         }
     }

@@ -25,7 +25,6 @@ use transitus_core::storage::SingletonStore;
 use transitus_script::api::{CallOrigin, CancelToken, ErrorKind, Host};
 use transitus_script::host::BuiltinLibrary;
 use transitus_script::python::PythonConfig;
-use transitus_script::rpc::{AuthError, TokenStore};
 use transitus_vault::{
     CredentialSource, EntryKind, ExternalKind, ExternalLink, FakeSource, KeyringKek, KeyringStore,
     LinkEntry, MasterPasswordKek, UnattendedKeyringKek, Vault, VaultEntry, VaultError,
@@ -85,18 +84,6 @@ struct FakeBackends(Arc<FakeSource>);
 impl SourceBackends for FakeBackends {
     fn build(&self, config: &SourceConfig, _: &Path) -> Option<Arc<dyn CredentialSource>> {
         (config.id == self.0.id().0).then(|| Arc::clone(&self.0) as Arc<dyn CredentialSource>)
-    }
-}
-
-struct NoToken;
-
-impl TokenStore for NoToken {
-    fn load(&self) -> Result<Option<Secret<String>>, AuthError> {
-        Ok(None)
-    }
-
-    fn save(&self, _token: &str) -> Result<(), AuthError> {
-        panic!("never written")
     }
 }
 
@@ -233,7 +220,6 @@ impl Lab {
         Environment {
             paths: self.paths(),
             endpoint: None,
-            tokens: Box::new(NoToken),
             python: PythonConfig::installed(Path::new("no-such-install")),
             builtin: BuiltinLibrary::default(),
             keys: self.keys(),

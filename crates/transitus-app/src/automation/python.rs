@@ -91,6 +91,12 @@ impl ExeDir {
         &self.0
     }
 
+    /// The `transitus-cli` installed with the running binary.
+    pub fn cli(&self) -> PathBuf {
+        self.0
+            .join(format!("transitus-cli{}", std::env::consts::EXE_SUFFIX))
+    }
+
     /// The built-in scripts installed with the running binary; none when its directory is
     /// unknown.
     pub fn builtin_library() -> BuiltinLibrary {

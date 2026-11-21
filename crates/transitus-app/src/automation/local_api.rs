@@ -11,10 +11,11 @@ use std::time::Duration;
 use transitus_core::settings::{EffectiveSettings, LockedFields};
 use transitus_script::api::Api;
 use transitus_script::rpc::{
-    AuthError, Authenticator, BearerToken, Endpoint, KeyringTokenStore, LocalApiState, RpcError,
-    RpcHandle, RpcServer,
+    AuthError, Authenticator, BearerToken, Endpoint, KeyringTokenStore, LocalApiState,
+    OwnerHandoff, RpcError, RpcHandle, RpcServer,
 };
 
+use super::python::ExeDir;
 use crate::strings;
 
 /// How long stopping the server may wait for connections to end.
@@ -27,32 +28,49 @@ type EndpointSource = Box<dyn Fn() -> Result<Endpoint, RpcError>>;
 pub struct LocalApi {
     token: TokenSource,
     endpoint: EndpointSource,
+    handoff: OwnerHandoff,
     auth: Option<Arc<Authenticator>>,
     handle: Option<RpcHandle>,
 }
 
 impl Default for LocalApi {
+    /// The app's server: a fresh owner token in memory (removing the one earlier versions kept
+    /// in the OS keyring), the current user's endpoint, and owner rights for the
+    /// `transitus-cli` installed next to the app, or for nobody when the app's folder is
+    /// unknown.
     fn default() -> Self {
+        let handoff = ExeDir::current().map_or(OwnerHandoff::Nobody, |dir| {
+            OwnerHandoff::Executable(dir.cli())
+        });
         Self::new(
-            Box::new(|| BearerToken::load_or_create(&KeyringTokenStore)),
+            Box::new(|| BearerToken::for_this_process(&KeyringTokenStore)),
             Box::new(Endpoint::for_current_user),
         )
+        .with_owner_handoff(handoff)
     }
 }
 
 impl LocalApi {
-    /// A server that takes its bearer token from `token` (the OS keyring in the app) and
-    /// listens at `endpoint` (the current user's in the app).
+    /// A server that takes its owner token from `token`, listens at `endpoint` and hands owner
+    /// rights to nobody.
     pub fn new(token: TokenSource, endpoint: EndpointSource) -> Self {
         Self {
             token,
             endpoint,
+            handoff: OwnerHandoff::Nobody,
             auth: None,
             handle: None,
         }
     }
 
-    /// The app-wide authenticator, once the first start loaded the bearer token. Scoped tokens
+    /// Which connecting processes the server makes owners without the token.
+    #[must_use]
+    pub fn with_owner_handoff(mut self, handoff: OwnerHandoff) -> Self {
+        self.handoff = handoff;
+        self
+    }
+
+    /// The app-wide authenticator, once the first start made the owner token. Scoped tokens
     /// for script runners and the CLI are issued from it.
     pub fn authenticator(&self) -> Option<Arc<Authenticator>> {
         self.auth.clone()
@@ -126,6 +144,7 @@ impl LocalApi {
         };
         let endpoint = (self.endpoint)().map_err(|err| StartError::Failed(err.to_string()))?;
         let handle = RpcServer::new(api.clone(), auth)
+            .with_owner_handoff(self.handoff.clone())
             .start(LocalApiState::Enabled, &endpoint)
             .map_err(|err| match err {
                 RpcError::AlreadyRunning(_) => StartError::Running,
@@ -191,13 +210,15 @@ pub mod test_support {
             }
         }
 
-        /// A server that listens here with a fresh token instead of the keyring.
+        /// A server that listens here with a fresh token and gives owner rights to this test
+        /// process, as the app does to the CLI installed with it.
         pub fn local_api(&self) -> LocalApi {
             let endpoint = self.endpoint.clone();
             LocalApi::new(
                 Box::new(BearerToken::generate),
                 Box::new(move || Ok(endpoint.clone())),
             )
+            .with_owner_handoff(OwnerHandoff::Process(std::process::id()))
         }
     }
 
@@ -366,17 +387,11 @@ mod tests {
         assert!(first.is_running(), "the first instance keeps serving");
     }
 
-    /// The owner token the keyring would hold.
-    struct Keyring(String);
-
-    impl transitus_script::rpc::TokenStore for Keyring {
-        fn load(&self) -> Result<Option<transitus_core::logging::Secret<String>>, AuthError> {
-            Ok(Some(transitus_core::logging::Secret::new(self.0.clone())))
-        }
-
-        fn save(&self, _token: &str) -> Result<(), AuthError> {
-            unreachable!("the token is already stored")
-        }
+    /// An owner connection the way `transitus-cli` gets one.
+    async fn owner(endpoint: &Endpoint) -> Result<RpcClient, RpcError> {
+        let mut client = RpcClient::open(endpoint).await?;
+        client.take_owner().await?;
+        Ok(client)
     }
 
     #[test]
@@ -385,21 +400,13 @@ mod tests {
         let _guard = rt.enter();
         let (dir, fixture) = (tempfile::tempdir().expect("dir"), TestEndpoint::new());
         let api = api(dir.path());
-        let owner = BearerToken::generate().expect("owner").expose().to_owned();
-        let stored = owner.clone();
-        let endpoint = fixture.endpoint.clone();
-        let mut local = LocalApi::new(
-            Box::new(move || {
-                BearerToken::load(&Keyring(stored.clone())).map(|token| token.expect("valid"))
-            }),
-            Box::new(move || Ok(endpoint.clone())),
-        );
+        let mut local = fixture.local_api();
         let (off, locked) = settings(true, false);
         let mut on = off.clone();
         on.local_api_script_identities = true;
         let claim = || {
             rt.block_on(async {
-                RpcClient::connect(&fixture.endpoint, &owner)
+                owner(&fixture.endpoint)
                     .await?
                     .call(
                         "rpc.set_origin",
@@ -421,8 +428,51 @@ mod tests {
             matches!(&refused, Err(err) if err.to_string().contains("act as a script")),
             "{refused:?}"
         );
-        allowed.expect("the switch lets the owner token act as a script");
+        allowed.expect("the switch lets an owner connection act as a script");
         assert!(refused_again.is_err(), "turned off again without a restart");
         assert!(local.is_running());
+    }
+
+    #[test]
+    fn a_restarted_server_accepts_no_token_of_the_first_and_still_serves_its_cli() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let (dir, fixture) = (tempfile::tempdir().expect("dir"), TestEndpoint::new());
+        let api = api(dir.path());
+        let (on, locked) = settings(true, false);
+        let mut first = fixture.local_api();
+        let _ = first.sync(Some(&api), &on, &locked);
+        let token = client_token(&first.authenticator().expect("authenticator"));
+        first.stop_blocking();
+        let mut second = fixture.local_api();
+
+        let _ = second.sync(Some(&api), &on, &locked);
+        let old_token = rt.block_on(sessions(&fixture.endpoint, &token));
+        let listed = rt.block_on(async {
+            owner(&fixture.endpoint)
+                .await?
+                .call("sessions.list", json!({}))
+                .await
+        });
+
+        assert!(
+            old_token.is_err(),
+            "nothing of the first process is accepted"
+        );
+        assert_eq!(listed.expect("handed off again"), json!([]));
+    }
+
+    #[test]
+    fn the_app_hands_owner_rights_to_the_cli_next_to_it() {
+        let installed = ExeDir::current().expect("the test binary's folder");
+
+        let app = LocalApi::default();
+
+        assert_eq!(app.handoff, OwnerHandoff::Executable(installed.cli()));
+        assert!(
+            installed.cli().file_stem() == Some(std::ffi::OsStr::new("transitus-cli")),
+            "{:?}",
+            installed.cli()
+        );
     }
 }

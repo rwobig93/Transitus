@@ -110,6 +110,25 @@ pub(crate) async fn connect(endpoint: &Endpoint) -> Result<UnixStream, RpcError>
         })
 }
 
+/// The id of the process that connected `stream`, where the platform reports one; a process
+/// in another PID namespace has none.
+pub(crate) fn peer_process(stream: &UnixStream) -> Option<u32> {
+    let pid = stream.peer_cred().ok()?.pid()?;
+    u32::try_from(pid).ok().filter(|pid| *pid != 0)
+}
+
+/// The executable process `pid` runs: `/proc/<pid>/exe` on Linux; elsewhere none is known.
+pub(crate) fn process_image(pid: u32) -> io::Result<PathBuf> {
+    if cfg!(target_os = "linux") {
+        fs::read_link(format!("/proc/{pid}/exe"))
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("the executable of process {pid} is not known on this platform"),
+        ))
+    }
+}
+
 /// Creates the directory 0700 (not its parent), or checks an existing one is a real directory
 /// of the current user and tightens its mode.
 fn prepare_dir(dir: &Path) -> Result<(), RpcError> {

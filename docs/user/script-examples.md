@@ -8,35 +8,21 @@ The examples are not part of the install: copy the ones you want from the reposi
 
 ## Quickstart: list your sessions from Python
 
-Prerequisites: Python 3.11 or newer, and a running Transitus with the local API on (it is on by default)
+Prerequisites: a running Transitus with the local API on (it is on by default), and Python for [Python scripts](scripting.md)
 
-1. Install the package from the repository root
+Run the example with `transitus-cli` from the repository root
 
-   ```bash
-   pip install ./examples/python
-   ```
+```bash
+transitus-cli run-script examples/python/example_list_sessions.py
+```
 
-2. Put the API token in a file only you can read. The token is the one Transitus keeps in your OS keyring (service `transitus-local-api`, account `bearer-token`)
+`transitus-cli` asks the running Transitus for a token limited to the scopes the example's manifest lists (`sessions:read`) and hands it to the script. Expected output is one line per saved session, name then id separated by a tab
 
-   ```bash
-   install -m 600 /dev/null ~/.transitus-token
-   ```
+```text
+core-sw1	0f6c1d2e-3b7a-4f0e-9c55-2b1d9e7a4c10
+```
 
-   Then paste the token into `~/.transitus-token`
-
-3. Point the client at the file and run the example
-
-   ```bash
-   TRANSITUS_API_TOKEN_FILE=~/.transitus-token python examples/python/example_list_sessions.py
-   ```
-
-   Expected output is one line per saved session, name then id separated by a tab
-
-   ```text
-   core-sw1	0f6c1d2e-3b7a-4f0e-9c55-2b1d9e7a4c10
-   ```
-
-On Windows the token file is a normal file in your profile folder; the client does not check its permissions there, so keep it out of shared folders
+A Python program you start on its own gets no token: Transitus keeps its owner token in memory only, and gives owner rights only to the `transitus-cli` installed with it. Run your programs with `transitus-cli run-script` or from the Scripts panel
 
 ## The Python client
 
@@ -67,7 +53,7 @@ The client only sends the token to a server run by you:
 
 ### Install, bundle and keep in sync
 
-- Standalone: `pip install ./examples/python` from a checkout. There is no PyPI package
+- Standalone: `pip install ./examples/python` from a checkout, for an interpreter other than the one bundled with Transitus. There is no PyPI package
 - Bundled: every package that ships the Python interpreter (`python-runtime/`) ships this package next to it as `python-client/transitus/`, and the Python runner puts it first on `sys.path`, so `import transitus` works without an install
 - Stubs: `examples/python/transitus/api.pyi` is a copy of `crates/transitus-script/typings/api.pyi`. `scripts/regenerate-api.sh` refreshes both after an API change, and a client test fails when the copy is stale
 
@@ -238,7 +224,7 @@ A headless run (`transitus-cli run-script --headless`) has nobody to confirm the
 | `RpcError` with code -32001 | The token is wrong, expired or revoked; the connection is closed | Use the current token |
 | `RpcError` with code -32002 | The token lacks the scope the call needs | Use a token with that scope; for a script run by Transitus, add the scope to its `api` list |
 | `permission_denied` naming a scope in a Lua or JavaScript script | The manifest's `api` list lacks it | Add the scope to `api` under `transitus:capabilities` |
-| `TransitusError: no token` | Neither `token=` nor `TRANSITUS_API_TOKEN_FILE` is set | Set one of them |
+| `TransitusError: no token` | Neither `token=` nor `TRANSITUS_API_TOKEN_FILE` is set: the program was not started by Transitus | Run it with `transitus-cli run-script` or from the Scripts panel |
 
 ## Next steps
 

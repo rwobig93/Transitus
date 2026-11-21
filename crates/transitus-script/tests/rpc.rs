@@ -21,8 +21,8 @@ use transitus_script::api::{
     SendResult, TabAccess, TabId, TabInfo, TextPage, UiAnswer, UiPrompt, WaitMatch, WaitPattern,
 };
 use transitus_script::rpc::{
-    Authenticator, BearerToken, Clock, Endpoint, LocalApiState, RateLimit, RpcClient, RpcConfig,
-    RpcError, RpcErrorCode, RpcHandle, RpcServer, Scope,
+    Authenticator, BearerToken, Clock, Endpoint, LocalApiState, OwnerHandoff, RateLimit, RpcClient,
+    RpcConfig, RpcError, RpcErrorCode, RpcHandle, RpcServer, Scope,
 };
 
 /// Sets its flag when dropped, to see a host operation being abandoned.
@@ -1677,4 +1677,63 @@ async fn a_script_secret_a_token_read_is_masked_in_its_runs_reports() {
     let shown = format!("{:?}", f.run_updates());
     assert!(shown.contains("token <secret>"), "{shown}");
     assert!(!shown.contains(SCRIPT_SECRET), "{shown}");
+}
+
+/// A server over an empty store that hands owner rights as `handoff` says.
+fn serve_handing_off(data: &Path, runtime: &Path, handoff: OwnerHandoff) -> (RpcHandle, Endpoint) {
+    let api = Api::open(data, LockedFields::default(), Arc::new(FakeHost::default())).expect("api");
+    let auth = Authenticator::new(BearerToken::generate().expect("token"));
+    let endpoint = endpoint_in(runtime);
+    let handle = RpcServer::new(Arc::new(api), Arc::new(auth))
+        .with_owner_handoff(handoff)
+        .start(LocalApiState::Enabled, &endpoint)
+        .expect("start");
+    (handle, endpoint)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_handoff_makes_an_owner_of_the_named_process_only() {
+    let me = std::process::id();
+    let refusing = [
+        OwnerHandoff::Nobody,
+        OwnerHandoff::Process(me + 1),
+        OwnerHandoff::Executable(Path::new("no-such-folder").join("transitus-cli")),
+    ];
+
+    for handoff in refusing {
+        let (data, runtime) = (TempDir::new().expect("data"), TempDir::new().expect("rt"));
+        let (handle, endpoint) = serve_handing_off(data.path(), runtime.path(), handoff.clone());
+        let mut client = RpcClient::open(&endpoint).await.expect("open");
+
+        let refused = client.take_owner().await.expect_err("refused");
+        let after = client.call("folders.list", Value::Null).await;
+
+        assert_eq!(
+            refused.code(),
+            Some(RpcErrorCode::Unauthorized),
+            "{handoff:?}"
+        );
+        assert!(refused.to_string().contains("transitus-cli"), "{refused}");
+        assert!(after.is_err(), "the connection is closed: {handoff:?}");
+        handle.shutdown().await;
+    }
+
+    let (data, runtime) = (TempDir::new().expect("data"), TempDir::new().expect("rt"));
+    let (handle, endpoint) =
+        serve_handing_off(data.path(), runtime.path(), OwnerHandoff::Process(me));
+    let mut owner = RpcClient::open(&endpoint).await.expect("open");
+    owner.take_owner().await.expect("owner rights");
+    let listed = owner.call("folders.list", Value::Null).await;
+    let issued = owner
+        .call(
+            "rpc.issue_token",
+            json!({ "scopes": ["sessions:read"], "ttl_secs": 60 }),
+        )
+        .await;
+    let again = owner.take_owner().await;
+
+    assert_eq!(listed.expect("owner call"), json!([]));
+    issued.expect("only an owner issues tokens");
+    assert!(again.is_err(), "already authenticated");
+    handle.shutdown().await;
 }

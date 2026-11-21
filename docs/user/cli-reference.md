@@ -281,7 +281,7 @@ A cron job usually has no Secret Service, and a Windows task needs the account's
 Never put a password, token or other secret on the command line, in a task definition or in an environment variable: other local users and processes can read them. The CLI accepts none of these:
 
 - `--arg` refuses argument names that look like credentials, such as `password`, `secret`, `token`, `api_key` or `pin`, with exit code 2
-- The local API token is read from the OS keyring of the user the run belongs to, and only after the running Transitus proved it runs as that same user
+- No API token is read or stored: once the running Transitus proved it runs as the same user, it gives owner rights to the `transitus-cli` installed next to it and to no other program
 - Python scripts get a short-lived token limited to their manifest's scopes, through a file only your user can read, revoked when the run ends
 
 A secret a job reads from a file, such as an `auth_file` API token, the passphrase file of `export --passphrase-stdin` or anything else a script reads by path, must be permission gated or otherwise protected: readable only by the account that runs the job (`chmod 600` on Linux, a Windows ACL that grants only that account read access with inheritance removed, for example `icacls FILE /inheritance:r /grant:r "ACCOUNT:R"`). Keep it outside shared, synced and world-readable folders, and out of the script folder and any repository. The inventory sync examples read their API token from a script secret or from such a file, see [Sync sessions from NetBox or Nautobot](inventory-sync.md)
@@ -290,20 +290,19 @@ Scripts reference vault entries by id instead of carrying secrets. A run against
 
 [Script secrets](scripting.md#script-secrets), such as the API token of an inventory system, are the exception: they do travel over the local API, to a script that holds `secrets:read` or `secrets:write`, lists the secret's name in its manifest and that the secret allows. That holds for Lua, JavaScript and Python run headless; a run forwarded to a running Transitus is refused unless you turned on **Forwarded script secrets**:
 
-- A forwarded run has to name its script to the window with your local API token, which any program you run can read from the OS keyring. The window refuses such a claim unless **Settings - Automation - Forwarded script secrets** is on (off by default), so a forwarded run that lists script secrets in its manifest fails with `permission_denied` ("does not let the API token act as a script") at its first call. Run it with `--headless` or from the Scripts panel, or turn the setting on, which lets any program you run read every script secret a script lists. A forwarded run that lists no script secret is not affected
+- A forwarded run has to name its script to the window with owner rights of the local API, which any program you run can obtain by running `transitus-cli`. The window refuses such a claim unless **Settings - Automation - Forwarded script secrets** is on (off by default), so a forwarded run that lists script secrets in its manifest fails with `permission_denied` ("does not let a forwarded run act as a script") at its first call. Run it with `--headless` or from the Scripts panel, or turn the setting on, which lets any program you run read every script secret a script lists. A forwarded run that lists no script secret is not affected
 - A forwarded run reads the secrets from the window's vault. It asks you to unlock it only when you can answer (from a terminal, without `--non-interactive` or `--detach`); a scheduled run gets `unavailable` while the vault is locked
 - A headless run opens the vault with [unattended unlock](#unattended-vault-unlock) and writes every script secret read, write and refusal to `vault-audit.log`, without the value. Without unattended unlock the call fails and names `transitus-cli vault unattended enable`
 - The script's identity, which the secret's allowed scripts name, is worked out by `transitus-cli` from the script file: its path in the script folder (`network/netbox_sync.py`), `builtin:<name>`, or `file:` and its full path. A forwarded run reads the settings only when the settings file exists, so it never creates the config folder, and uses `<data>/scripts` without one
 - Values a run reads or writes show as `<secret>` in its output, except what a Python script forwarded to a running Transitus prints: that goes to the terminal or `--log` directly. Never print a script secret
-- Anything that holds your local API token can use every scope on every tab, and act as any script while **Forwarded script secrets** is on, see the [security model](../dev/security-model.md#local-api-and-scripting)
+- Anything that runs `transitus-cli` as you can use every scope on every tab, and act as any script while **Forwarded script secrets** is on, see the [security model](../dev/security-model.md#local-api-and-scripting)
 
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | Exit code 4, `another headless run is using the store` | Two scheduled runs overlap | Space the schedules apart, or add `--lock-wait 300` |
-| Exit code 5, `its API token is not in the OS keyring of this user` | Transitus runs for another user, or the keyring is locked or not reachable (cron, a task without your sign-in) | Run as the user who runs Transitus, or pass `--headless` |
-| Exit code 5, `rejected the API token` | The keyring entry `transitus-local-api` does not match the running Transitus | Restart Transitus, which keeps the token it finds in the keyring |
+| Exit code 5, `does not let this program act for you` | The `transitus-cli` you ran is not the one installed next to the running Transitus (another copy, a portable folder, a development build), or Transitus cannot tell which program connected (a sandbox with its own process ids) | Run the `transitus-cli` from the folder of the running Transitus, or pass `--headless` |
 | Exit code 6 | The local API is turned off, and the script is a Python script | Turn on Settings - Automation - Automation API, or ask your administrator ([policy](../admin/local-api-policy.md)) |
 | Exit code 3 although the script is quick | The script waits for something that never comes, such as `wait_for` on a tab | Give `wait_for` a shorter `timeout_ms`, or raise `--timeout` |
 | A Python run fails with `no Python interpreter` | A build without the bundled interpreter (`python-runtime` next to the program) | Use an installed package of Transitus |

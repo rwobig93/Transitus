@@ -1,9 +1,10 @@
-//! Who may call the local API: the per-install bearer token (the owner, every scope), short-lived
-//! scoped tokens issued for script runners such as the Python runner, and the
-//! per-connection rate limit.
+//! Who may call the local API: the owner token of the serving process and the processes it hands
+//! owner rights to (the owner, every scope), short-lived scoped tokens issued for script runners
+//! such as the Python runner, and the per-connection rate limit.
 
 use std::collections::HashMap;
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -15,6 +16,8 @@ use transitus_core::model::{ScriptIdentity, ScriptSecretName};
 
 use crate::api::{CallOrigin, LocalShellAccess, Request, RunKey, TabAccess, TabId};
 use crate::host::RunSecrets;
+
+use super::process_image;
 
 /// Random bytes in the bearer token and in a scoped token's secret part.
 const SECRET_BYTES: usize = 32;
@@ -31,7 +34,7 @@ const MAX_SCOPED_TOKENS: usize = 64;
 /// The longest label a token or an owner connection may carry for its run, in characters.
 pub const MAX_LABEL_CHARS: usize = 120;
 
-/// Keyring entry the bearer token is stored under.
+/// The keyring entry earlier versions stored the owner token under.
 const KEYRING_SERVICE: &str = "transitus-local-api";
 const KEYRING_ACCOUNT: &str = "bearer-token";
 
@@ -221,8 +224,9 @@ impl fmt::Display for Scope {
     }
 }
 
-/// The long-lived per-install token: whoever presents it is the owner. It never appears in
-/// `Debug` output or logs.
+/// The owner token of one serving process: whoever presents it is the owner. It is made fresh
+/// when the process starts serving and lives only in its memory, never in the keyring or a
+/// file. It never appears in `Debug` output or logs.
 #[derive(Debug)]
 pub struct BearerToken(Secret<String>);
 
@@ -232,28 +236,19 @@ impl BearerToken {
         Ok(Self(Secret::new(random_hex(SECRET_BYTES)?)))
     }
 
-    /// The stored token, or a new one saved to `store` on first run (or when the stored value
-    /// is not a token this build issued).
-    pub fn load_or_create(store: &dyn TokenStore) -> Result<Self, AuthError> {
-        if let Some(token) = Self::load(store)? {
-            return Ok(token);
+    /// A fresh token for this process, after removing the one earlier versions kept in
+    /// `legacy`. A removal that fails is logged and does not stop the start.
+    pub fn for_this_process(legacy: &dyn LegacyTokenStore) -> Result<Self, AuthError> {
+        match legacy.remove() {
+            Ok(true) => {
+                tracing::info!("local API: removed the old stored owner token")
+            }
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!(%err, "local API: the old stored owner token could not be removed");
+            }
         }
-        let token = Self::generate()?;
-        store.save(token.expose())?;
-        Ok(token)
-    }
-
-    /// The stored token, if a valid one exists; how a client such as the CLI finds it.
-    pub fn load(store: &dyn TokenStore) -> Result<Option<Self>, AuthError> {
-        let Some(stored) = store.load()? else {
-            return Ok(None);
-        };
-        if is_hex(stored.expose_secret(), SECRET_BYTES) {
-            Ok(Some(Self(stored)))
-        } else {
-            tracing::warn!("local API: the stored bearer token is malformed and is replaced");
-            Ok(None)
-        }
+        Self::generate()
     }
 
     pub fn expose(&self) -> &str {
@@ -261,40 +256,76 @@ impl BearerToken {
     }
 }
 
-/// Where the bearer token lives between runs.
-pub trait TokenStore {
-    fn load(&self) -> Result<Option<Secret<String>>, AuthError>;
-    fn save(&self, token: &str) -> Result<(), AuthError>;
+/// Where earlier versions kept the owner token between runs; it is only removed now.
+pub trait LegacyTokenStore {
+    /// Removes the stored token; `false` when there was none.
+    fn remove(&self) -> Result<bool, AuthError>;
 }
 
-/// The OS keyring (Windows Credential Manager, the Secret Service on Linux), so the token is
-/// never in a plaintext file.
+/// The OS keyring entry (Windows Credential Manager, the Secret Service on Linux) earlier
+/// versions kept the owner token in, where any program of the user could read it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct KeyringTokenStore;
 
-impl KeyringTokenStore {
-    fn entry() -> Result<keyring::Entry, AuthError> {
-        keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT).map_err(keyring_error)
-    }
-}
-
-impl TokenStore for KeyringTokenStore {
-    fn load(&self) -> Result<Option<Secret<String>>, AuthError> {
-        match Self::entry()?.get_password() {
-            Ok(token) => Ok(Some(Secret::new(token))),
-            Err(keyring::Error::NoEntry) => Ok(None),
+impl LegacyTokenStore for KeyringTokenStore {
+    fn remove(&self) -> Result<bool, AuthError> {
+        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT).map_err(keyring_error)?;
+        match entry.delete_credential() {
+            Ok(()) => Ok(true),
+            Err(keyring::Error::NoEntry) => Ok(false),
             Err(err) => Err(keyring_error(err)),
         }
-    }
-
-    fn save(&self, token: &str) -> Result<(), AuthError> {
-        Self::entry()?.set_password(token).map_err(keyring_error)
     }
 }
 
 /// Keeps only the error text; some keyring errors carry the raw bytes that failed to decode.
 fn keyring_error(err: keyring::Error) -> AuthError {
     AuthError::Keyring(err.to_string())
+}
+
+/// Which connecting processes `rpc.owner_handoff` makes owners without the owner token. The
+/// operating system already limits connections to the user (and to high integrity for an
+/// elevated server); this narrows owner rights to one program. It is no boundary against code
+/// of the same user, which can run that program or read the memory of either process, and the
+/// process is identified by its id, which a process that exits frees for reuse.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum OwnerHandoff {
+    /// Nobody: only the owner token makes an owner.
+    #[default]
+    Nobody,
+    /// Processes running this executable file, `transitus-cli` installed with the server.
+    Executable(PathBuf),
+    /// One process (tests, and clients in the serving process).
+    Process(u32),
+}
+
+impl OwnerHandoff {
+    /// Whether the process `peer` (`None` when the platform did not say) may take owner rights.
+    pub(crate) fn admits(&self, peer: Option<u32>) -> bool {
+        let Some(peer) = peer else {
+            return false;
+        };
+        match self {
+            Self::Nobody => false,
+            Self::Process(pid) => *pid == peer,
+            Self::Executable(exe) => match process_image(peer) {
+                Ok(image) => same_file(&image, exe),
+                Err(err) => {
+                    tracing::warn!(%err, peer, "local API: the executable of a client is unknown");
+                    false
+                }
+            },
+        }
+    }
+}
+
+/// Whether both paths name the same existing file, compared after resolving links and, on
+/// Windows, case and short names.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// The public half of a scoped token, used to revoke it.
@@ -465,9 +496,10 @@ impl Authenticator {
     }
 
     /// Lets owner connections name a script identity (`rpc.set_origin`, `rpc.issue_token`), or
-    /// stops them; off until allowed. With an identity the owner token reads every script
-    /// secret that script lists and may read, and any program of the user can read the owner
-    /// token, so only the user's choice turns it on. Issuing in process is not affected.
+    /// stops them; off until allowed. With an identity an owner connection reads every script
+    /// secret that script lists and may read, and any program of the user can get one (by
+    /// running `transitus-cli`), so only the user's choice turns it on. Issuing in process is
+    /// not affected.
     pub fn allow_owner_script_claims(&self, allowed: bool) {
         self.owner_script_claims.store(allowed, Ordering::SeqCst);
     }
@@ -696,10 +728,6 @@ fn random_hex(bytes: usize) -> Result<String, AuthError> {
     Ok(raw.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn is_hex(text: &str, bytes: usize) -> bool {
-    text.len() == bytes * 2 && text.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -709,17 +737,13 @@ mod tests {
         NoParams, ProfileKind, ProfileRequest, SessionRequest, SetDefaultProfileRequest,
     };
 
-    #[derive(Default)]
-    struct MemoryStore(RefCell<Option<String>>);
+    /// The keyring entry of an earlier version: present or not, or failing.
+    struct Legacy(RefCell<Result<bool, ()>>);
 
-    impl TokenStore for MemoryStore {
-        fn load(&self) -> Result<Option<Secret<String>>, AuthError> {
-            Ok(self.0.borrow().clone().map(Secret::new))
-        }
-
-        fn save(&self, token: &str) -> Result<(), AuthError> {
-            *self.0.borrow_mut() = Some(token.to_owned());
-            Ok(())
+    impl LegacyTokenStore for Legacy {
+        fn remove(&self) -> Result<bool, AuthError> {
+            let stored = self.0.replace(Ok(false));
+            stored.map_err(|()| AuthError::Keyring("locked".into()))
         }
     }
 
@@ -728,24 +752,33 @@ mod tests {
     }
 
     #[test]
-    fn the_bearer_token_is_created_once_and_then_reused() {
-        let store = MemoryStore::default();
+    fn each_process_gets_a_fresh_token_and_the_stored_one_of_an_earlier_version_goes() {
+        let stored = Legacy(RefCell::new(Ok(true)));
 
-        let first = BearerToken::load_or_create(&store).expect("create");
-        let second = BearerToken::load_or_create(&store).expect("load");
+        let first = BearerToken::for_this_process(&stored).expect("first start");
+        let second = BearerToken::for_this_process(&stored).expect("second start");
+        let keyring_down =
+            BearerToken::for_this_process(&Legacy(RefCell::new(Err(())))).expect("still starts");
 
-        assert_eq!(first.expose(), second.expose());
+        assert_eq!(*stored.0.borrow(), Ok(false), "removed at the first start");
+        assert_ne!(first.expose(), second.expose());
+        assert_ne!(keyring_down.expose(), second.expose());
         assert_eq!(first.expose().len(), SECRET_BYTES * 2);
     }
 
     #[test]
-    fn a_malformed_stored_token_is_replaced() {
-        let store = MemoryStore(RefCell::new(Some("not-a-token".into())));
+    fn the_handoff_admits_only_the_named_process_or_executable() {
+        let me = std::process::id();
+        let exe = process_image(me).expect("own executable");
+        let elsewhere = exe.with_file_name("not-this-program.exe");
 
-        let token = BearerToken::load_or_create(&store).expect("create");
-
-        assert_ne!(token.expose(), "not-a-token");
-        assert_eq!(store.0.borrow().as_deref(), Some(token.expose()));
+        assert!(OwnerHandoff::Process(me).admits(Some(me)));
+        assert!(!OwnerHandoff::Process(me).admits(Some(me + 1)));
+        assert!(!OwnerHandoff::Process(me).admits(None));
+        assert!(OwnerHandoff::Executable(exe.clone()).admits(Some(me)));
+        assert!(!OwnerHandoff::Executable(exe).admits(None));
+        assert!(!OwnerHandoff::Executable(elsewhere).admits(Some(me)));
+        assert!(!OwnerHandoff::Nobody.admits(Some(me)));
     }
 
     #[test]

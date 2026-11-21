@@ -41,8 +41,7 @@ use transitus_script::api::{
 use transitus_script::host::BuiltinLibrary;
 use transitus_script::python::PythonConfig;
 use transitus_script::rpc::{
-    AuthError, Authenticator, BearerToken, Endpoint, LocalApiState, RpcHandle, RpcServer,
-    TokenStore,
+    Authenticator, BearerToken, Endpoint, LocalApiState, RpcHandle, RpcServer,
 };
 use transitus_vault::{EntryKind, KeyringKek, UnattendedKeyringKek, VaultEntry};
 
@@ -62,18 +61,6 @@ impl KeySources for NoKeys {
 
     fn interactive_keyring(&self, _vault_id: uuid::Uuid) -> KeyringKek {
         panic!("this test never opens the vault")
-    }
-}
-
-struct NoKeyring;
-
-impl TokenStore for NoKeyring {
-    fn load(&self) -> Result<Option<Secret<String>>, AuthError> {
-        Ok(None)
-    }
-
-    fn save(&self, _token: &str) -> Result<(), AuthError> {
-        panic!("export and import never write the token")
     }
 }
 
@@ -320,7 +307,6 @@ impl Lab {
         Environment {
             paths: Paths::portable(&self.data()),
             endpoint: self.endpoint.clone(),
-            tokens: Box::new(NoKeyring),
             python: PythonConfig::installed(Path::new("no-such-install")),
             builtin: BuiltinLibrary::default(),
             keys: Arc::new(NoKeys),

@@ -6,9 +6,11 @@
 //! token.
 #![allow(unsafe_code)]
 
+use std::ffi::OsString;
 use std::ffi::c_void;
 use std::fmt;
 use std::io;
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
@@ -29,9 +31,10 @@ use windows_sys::Win32::Security::{
     TokenElevation,
 };
 use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
-use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
 use transitus_core::storage::windows_acl::{current_user_sid, process_user_sid};
@@ -268,14 +271,47 @@ fn server_user_sid(pipe: RawHandle) -> io::Result<String> {
     if unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) } == 0 {
         return Err(io::Error::last_os_error());
     }
+    process_user_sid(open_process(pid)?.as_handle())
+}
+
+/// The id of the process at the client end of `pipe`, an instance that accepted a client.
+pub(crate) fn peer_process(pipe: &NamedPipeServer) -> Option<u32> {
+    let mut pid = 0;
+    // SAFETY: `pipe` is a live pipe handle owned by the caller.
+    let ok = unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) };
+    (ok != 0).then_some(pid)
+}
+
+/// The full path of the executable process `pid` runs.
+pub(crate) fn process_image(pid: u32) -> io::Result<PathBuf> {
+    let process = open_process(pid)?;
+    let mut path = vec![0u16; 32_768];
+    let mut len = u32::try_from(path.len()).unwrap_or(u32::MAX);
+    // SAFETY: `path` is writable for `len` UTF-16 units; on success `len` holds the length
+    // written, without the terminating NUL.
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            process.as_raw_handle(),
+            PROCESS_NAME_WIN32,
+            path.as_mut_ptr(),
+            &mut len,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    path.truncate(len as usize);
+    Ok(PathBuf::from(OsString::from_wide(&path)))
+}
+
+fn open_process(pid: u32) -> io::Result<OwnedHandle> {
     // SAFETY: plain query; a null result is handled below.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if process.is_null() {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: `process` is a fresh handle this function owns.
-    let process = unsafe { OwnedHandle::from_raw_handle(process) };
-    process_user_sid(process.as_handle())
+    Ok(unsafe { OwnedHandle::from_raw_handle(process) })
 }
 
 #[cfg(test)]

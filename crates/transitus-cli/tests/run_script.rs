@@ -33,8 +33,7 @@ use transitus_script::api::{
 use transitus_script::host::BuiltinLibrary;
 use transitus_script::python::{Interpreter, InterpreterSource, PythonConfig};
 use transitus_script::rpc::{
-    AuthError, Authenticator, BearerToken, Endpoint, LocalApiState, RpcHandle, RpcServer,
-    TokenStore,
+    Authenticator, BearerToken, Endpoint, LocalApiState, OwnerHandoff, RpcHandle, RpcServer,
 };
 use transitus_vault::{KeyringKek, UnattendedKeyringKek};
 
@@ -181,19 +180,6 @@ impl Host for GuiTabs {
     }
 }
 
-/// The OS keyring as the CLI sees it: read only.
-struct Keyring(Option<String>);
-
-impl TokenStore for Keyring {
-    fn load(&self) -> Result<Option<Secret<String>>, AuthError> {
-        Ok(self.0.clone().map(Secret::new))
-    }
-
-    fn save(&self, _token: &str) -> Result<(), AuthError> {
-        panic!("the CLI never writes the token")
-    }
-}
-
 /// A private endpoint for one test.
 fn test_endpoint(dir: &Path) -> Endpoint {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -228,7 +214,13 @@ struct Gui {
 }
 
 impl Gui {
+    /// A GUI that gives owner rights to this test process, as Transitus does to the CLI
+    /// installed with it.
     fn start() -> Self {
+        Self::handing_off(OwnerHandoff::Process(std::process::id()))
+    }
+
+    fn handing_off(handoff: OwnerHandoff) -> Self {
         let dir = tempfile::tempdir().expect("gui dir");
         let tabs = Arc::new(GuiTabs::default());
         let api = Arc::new(
@@ -247,6 +239,7 @@ impl Gui {
         let handle = {
             let _entered = runtime.enter();
             RpcServer::new(api.clone(), auth.clone())
+                .with_owner_handoff(handoff)
                 .start(LocalApiState::Enabled, &endpoint)
                 .expect("server")
         };
@@ -282,7 +275,6 @@ impl Drop for Gui {
 struct Lab {
     dir: TempDir,
     endpoint: Option<Endpoint>,
-    owner: Option<String>,
     python: PythonConfig,
     builtin: BuiltinLibrary,
 }
@@ -292,7 +284,6 @@ impl Lab {
         Self {
             dir: tempfile::tempdir().expect("lab"),
             endpoint: None,
-            owner: None,
             python: PythonConfig::installed(Path::new("no-such-install")),
             builtin: BuiltinLibrary::default(),
         }
@@ -302,7 +293,6 @@ impl Lab {
     fn next_to(gui: &Gui) -> Self {
         Self {
             endpoint: Some(gui.endpoint.clone()),
-            owner: Some(gui.owner.clone()),
             ..Self::new()
         }
     }
@@ -325,7 +315,6 @@ impl Lab {
         Environment {
             paths: Paths::portable(&self.data()),
             endpoint: self.endpoint.clone(),
-            tokens: Box::new(Keyring(self.owner.clone())),
             python: self.python.clone(),
             builtin: self.builtin.clone(),
             keys: Arc::new(NoKeys),
@@ -763,28 +752,29 @@ fn a_forwarded_run_reads_a_script_secret_as_its_library_script_and_creates_no_co
 }
 
 #[test]
-fn a_running_gui_that_rejects_or_lacks_the_token_is_a_connection_failure() {
-    let gui = Gui::start();
-    let mut wrong = Lab::next_to(&gui);
-    wrong.owner = Some(BearerToken::generate().expect("token").expose().to_owned());
-    let mut missing = Lab::next_to(&gui);
-    missing.owner = None;
-    let script = wrong.script("noop.lua", "print('never')");
-    let script = script.to_string_lossy();
+fn a_running_gui_that_hands_owner_rights_to_another_program_is_a_connection_failure() {
+    let elsewhere = PathBuf::from("no-such-folder").join("transitus-cli");
+    let others = [
+        Gui::handing_off(OwnerHandoff::Nobody),
+        Gui::handing_off(OwnerHandoff::Process(std::process::id() + 1)),
+        Gui::handing_off(OwnerHandoff::Executable(elsewhere)),
+    ];
 
-    let (rejected, rejected_log) = wrong.run(&[&script]);
-    let (absent, absent_log) = missing.run(&[&missing.script("noop.lua", "").to_string_lossy()]);
-    let (headless, _) = wrong.run(&[&script, "--headless"]);
+    for gui in &others {
+        let lab = Lab::next_to(gui);
+        let script = lab.script("noop.lua", "print('never')");
+        let script = script.to_string_lossy();
 
-    assert_eq!(rejected, Exit::Connection);
-    assert!(
-        rejected_log.contains("rejected the API token"),
-        "{rejected_log}"
-    );
-    assert_eq!(absent, Exit::Connection);
-    assert!(absent_log.contains("not in the OS keyring"), "{absent_log}");
-    assert_eq!(headless, Exit::Success, "--headless never contacts the GUI");
-    assert!(!rejected_log.contains(&gui.owner));
+        let (refused, log) = lab.run(&[&script]);
+        let (headless, _) = lab.run(&[&script, "--headless"]);
+
+        assert_eq!(refused, Exit::Connection, "{log}");
+        assert!(
+            log.contains("does not let this program act for you") && log.contains("--headless"),
+            "{log}"
+        );
+        assert_eq!(headless, Exit::Success, "--headless never contacts the GUI");
+    }
 }
 
 #[test]

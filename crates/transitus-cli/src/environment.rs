@@ -8,7 +8,7 @@ use transitus_core::paths::AppPaths;
 use transitus_core::settings::{AdminPolicy, PolicyIssue, UserSettings, resolve_settings};
 use transitus_script::host::BuiltinLibrary;
 use transitus_script::python::PythonConfig;
-use transitus_script::rpc::{Endpoint, KeyringTokenStore, TokenStore};
+use transitus_script::rpc::Endpoint;
 use transitus_vault::{KeyringKek, UnattendedKeyringKek};
 use uuid::Uuid;
 
@@ -266,15 +266,12 @@ impl Console for SystemConsole {
 
 /// What a run takes from the machine. [`Environment::system`] is the installed one, resolved
 /// like the GUI resolves its own (portable marker, OS user directories, the per-user local
-/// API endpoint, the OS keyring); tests build their own.
+/// API endpoint, the OS keyring for vault keys); tests build their own.
 pub struct Environment {
     pub paths: Paths,
     /// The local API endpoint a running Transitus serves; `None` where there can be none
     /// (Linux without `XDG_RUNTIME_DIR`).
     pub endpoint: Option<Endpoint>,
-    /// Where Transitus keeps its local API owner token: read only when a running Transitus
-    /// was found, never written.
-    pub tokens: Box<dyn TokenStore + Send + Sync>,
     /// The Python interpreter and client package for `.py` scripts.
     pub python: PythonConfig,
     /// The scripts installed with Transitus, run as `builtin:<name>`.
@@ -302,7 +299,6 @@ impl Environment {
         Ok(Self {
             paths: Paths::from_app(&paths),
             endpoint: Endpoint::for_current_user().ok(),
-            tokens: Box::new(KeyringTokenStore),
             python: PythonConfig::installed(exe_dir),
             builtin: BuiltinLibrary::installed(exe_dir),
             keys: Arc::new(OsKeySources),

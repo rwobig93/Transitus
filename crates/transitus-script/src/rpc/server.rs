@@ -18,12 +18,12 @@ use transitus_core::settings::{EffectiveSettings, LockedFields};
 use zeroize::Zeroizing;
 
 use super::auth::{
-    Authenticator, Clock, Denial, MAX_LABEL_CHARS, Principal, RateLimit, RunClaims, Scope,
-    TokenBucket, TokenId,
+    Authenticator, Clock, Denial, MAX_LABEL_CHARS, OwnerHandoff, Principal, RateLimit, RunClaims,
+    Scope, TokenBucket, TokenId,
 };
 use super::protocol::{self, Frame, Incoming, RpcErrorCode, RpcFault};
 use super::redact::TokenRedactor;
-use super::{Endpoint, Listener, RpcError};
+use super::{Endpoint, Listener, RpcError, peer_process};
 use crate::api::{
     Api, CallOrigin, CancelToken, LocalShellAccess, Request, RunKey, TabAccess, TabId,
 };
@@ -91,6 +91,7 @@ impl Default for RpcConfig {
 struct Shared {
     api: Arc<Api>,
     auth: Arc<Authenticator>,
+    handoff: OwnerHandoff,
     config: RpcConfig,
     connections: Arc<Semaphore>,
 }
@@ -100,6 +101,7 @@ struct Shared {
 pub struct RpcServer {
     api: Arc<Api>,
     auth: Arc<Authenticator>,
+    handoff: OwnerHandoff,
     config: RpcConfig,
 }
 
@@ -110,6 +112,7 @@ impl RpcServer {
         Self {
             api,
             auth,
+            handoff: OwnerHandoff::default(),
             config: RpcConfig::default(),
         }
     }
@@ -117,6 +120,13 @@ impl RpcServer {
     #[must_use]
     pub fn with_config(mut self, config: RpcConfig) -> Self {
         self.config = config;
+        self
+    }
+
+    /// Which connecting processes `rpc.owner_handoff` makes owners; nobody by default.
+    #[must_use]
+    pub fn with_owner_handoff(mut self, handoff: OwnerHandoff) -> Self {
+        self.handoff = handoff;
         self
     }
 
@@ -133,6 +143,7 @@ impl RpcServer {
             connections: Arc::new(Semaphore::new(self.config.max_connections)),
             api: self.api,
             auth: self.auth,
+            handoff: self.handoff,
             config: self.config,
         });
         let cancel = CancelToken::new();
@@ -182,7 +193,8 @@ async fn accept_loop(mut listener: Listener, shared: Arc<Shared>, cancel: Cancel
         };
         match accepted {
             Ok(stream) => {
-                connections.spawn(serve(stream, shared.clone(), cancel.child()));
+                let peer = peer_process(&stream);
+                connections.spawn(serve(stream, peer, shared.clone(), cancel.child()));
             }
             Err(err) => {
                 tracing::warn!(%err, "local API: accepting a connection failed");
@@ -197,7 +209,7 @@ async fn accept_loop(mut listener: Listener, shared: Arc<Shared>, cancel: Cancel
     tracing::info!("local API stopped");
 }
 
-async fn serve<S>(stream: S, shared: Arc<Shared>, cancel: CancelToken)
+async fn serve<S>(stream: S, peer: Option<u32>, shared: Arc<Shared>, cancel: CancelToken)
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
@@ -206,6 +218,7 @@ where
         bucket: TokenBucket::new(shared.config.rate_limit, shared.config.clock.now()),
         reader: BufReader::new(read),
         writer,
+        peer,
         principal: None,
         redactor: None,
         origin: CallOrigin::anonymous(),
@@ -232,6 +245,8 @@ struct Connection<S> {
     shared: Arc<Shared>,
     reader: BufReader<ReadHalf<S>>,
     writer: WriteHalf<S>,
+    /// The id of the connecting process, where the platform reports one.
+    peer: Option<u32>,
     principal: Option<Principal>,
     /// Masks the token this connection authenticated with in the params of `run.*` calls.
     redactor: Option<TokenRedactor>,
@@ -349,6 +364,9 @@ where
     }
 
     async fn authenticate(&mut self, incoming: Incoming) -> std::io::Result<Flow> {
+        if incoming.method == protocol::OWNER_HANDOFF {
+            return self.hand_off(incoming.id).await;
+        }
         if incoming.method != protocol::AUTHENTICATE {
             let fault = unauthorized("authenticate with rpc.authenticate first");
             self.reply(incoming.id, Err(fault)).await?;
@@ -369,6 +387,27 @@ where
         self.redactor = params.and_then(|params| TokenRedactor::new(params.token));
         self.reply(incoming.id, Ok(json!({ "scopes": scopes })))
             .await?;
+        Ok(Flow::Continue)
+    }
+
+    /// Makes the connection an owner one without a token, if the connecting process may take
+    /// owner rights ([`OwnerHandoff`]); otherwise refuses and closes.
+    async fn hand_off(&mut self, id: Option<Value>) -> std::io::Result<Flow> {
+        if !self.shared.handoff.admits(self.peer) {
+            tracing::warn!(
+                peer = ?self.peer,
+                "local API: refused owner rights to a process that may not take them"
+            );
+            let fault = unauthorized(
+                "only the transitus-cli installed with this Transitus may act as its owner",
+            );
+            self.reply(id, Err(fault)).await?;
+            return Ok(Flow::Close);
+        }
+        let principal = Principal::Owner;
+        let scopes = self.shared.auth.scopes(&principal);
+        self.principal = Some(principal);
+        self.reply(id, Ok(json!({ "scopes": scopes }))).await?;
         Ok(Flow::Continue)
     }
 
@@ -484,15 +523,15 @@ where
     }
 
     /// Refuses the script identity an owner connection names unless the user allowed such
-    /// claims ([`Authenticator::allow_owner_script_claims`]): with one, whoever holds the owner
-    /// token reads the script secrets of any script.
+    /// claims ([`Authenticator::allow_owner_script_claims`]): with one, whoever gets owner
+    /// rights reads the script secrets of any script.
     fn admit_script_claim(&self, script: Option<&ScriptIdentity>) -> Result<(), RpcFault> {
         if script.is_none() || self.shared.auth.owner_script_claims_allowed() {
             return Ok(());
         }
         Err(RpcFault::new(
             RpcErrorCode::PermissionDenied,
-            "this Transitus does not let the API token act as a script, which reading script \
+            "this Transitus does not let a forwarded run act as a script, which reading script \
              secrets needs; turn on Settings - Automation - Forwarded script secrets, or run \
              the script from the Scripts panel or with transitus-cli --headless",
         ))

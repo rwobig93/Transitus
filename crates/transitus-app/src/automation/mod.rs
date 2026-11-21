@@ -1309,19 +1309,21 @@ impl Automation {
                 return Outcome::of(self.prompt_task(outcome, windows));
             }
             Message::Event(Event::Host(HostCall::Hold(key, tabs, reply))) => {
-                if let (Some(&id), Some(panel)) = (self.run_keys.get(&key), panel.as_deref()) {
-                    if let Some(script) = panel.run(id).map(|run| run.name.clone()) {
-                        for tab in tabs.into_iter().filter(|tab| {
-                            holds::can_hold(windows, sessions, *tab)
-                                && self.holds.holder(*tab).is_none_or(|hold| hold.run == id)
-                        }) {
-                            let hold = Hold {
-                                run: id,
-                                key: key.clone(),
-                                script: script.clone(),
-                            };
-                            self.holds.hold(tab, hold);
-                        }
+                let script = self.run_keys.get(&key).copied().and_then(|id| {
+                    let run = panel.as_deref()?.run(id)?;
+                    Some((id, run.name.clone()))
+                });
+                if let Some((id, script)) = script {
+                    for tab in tabs.into_iter().filter(|tab| {
+                        holds::can_hold(windows, sessions, *tab)
+                            && self.holds.holder(*tab).is_none_or(|hold| hold.run == id)
+                    }) {
+                        let hold = Hold {
+                            run: id,
+                            key: key.clone(),
+                            script: script.clone(),
+                        };
+                        self.holds.hold(tab, hold);
                     }
                 }
                 reply.send(Ok(()));

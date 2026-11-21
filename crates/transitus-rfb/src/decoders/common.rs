@@ -18,8 +18,9 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use crate::error::RfbError;
 use crate::pixel_format::PixelFormat;
 
-/// Upper bound on one decoded rectangle's pixel buffer.
-pub const MAX_RECT_BYTES: usize = 512 * 1024 * 1024;
+/// Upper bound on one decoded rectangle's pixel buffer: the largest
+/// framebuffer the client supports at 4 bytes per pixel.
+pub const MAX_RECT_BYTES: usize = 8192 * 8192 * 4;
 
 /// A pixel in the negotiated format's byte order; only the first
 /// [`PixelCodec::bytes_per_pixel`] bytes are meaningful.

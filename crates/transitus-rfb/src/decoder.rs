@@ -8,9 +8,40 @@ use std::pin::Pin;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+use crate::decoders::common::MAX_RECT_BYTES;
 use crate::error::RfbError;
+use crate::multimonitor::{EXTENDED_DESKTOP_SIZE_ENCODING, MAX_DESKTOP_SIDE};
 use crate::pixel_format::PixelFormat;
+use crate::pseudo::desktop_size::DESKTOP_SIZE_ENCODING;
 use crate::pseudo::last_rect::LAST_RECT_ENCODING;
+
+/// The framebuffer size a `FramebufferUpdate` is checked against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FramebufferSize {
+    pub width: u16,
+    pub height: u16,
+}
+
+impl FramebufferSize {
+    /// The largest framebuffer the client supports.
+    pub const MAX: Self = Self {
+        width: MAX_DESKTOP_SIDE,
+        height: MAX_DESKTOP_SIDE,
+    };
+
+    /// A size, clamped to what the client supports.
+    pub fn clamped(width: u16, height: u16) -> Self {
+        Self {
+            width: width.min(MAX_DESKTOP_SIDE),
+            height: height.min(MAX_DESKTOP_SIDE),
+        }
+    }
+
+    fn contains(self, header: &RectangleHeader) -> bool {
+        u32::from(header.x) + u32::from(header.width) <= u32::from(self.width)
+            && u32::from(header.y) + u32::from(header.height) <= u32::from(self.height)
+    }
+}
 
 /// Wire value of the Raw encoding (RFC 6143 section 7.7.1).
 pub const RAW_ENCODING: i32 = 0;
@@ -121,9 +152,8 @@ impl RfbDecoder for RawDecoder {
             let len = usize::from(header.width)
                 .checked_mul(usize::from(header.height))
                 .and_then(|pixels| pixels.checked_mul(bytes_per_pixel))
-                .ok_or_else(|| {
-                    RfbError::Protocol("Raw rectangle size overflowed usize".to_string())
-                })?;
+                .filter(|len| *len <= MAX_RECT_BYTES)
+                .ok_or_else(|| RfbError::Protocol("Raw rectangle is too large".to_string()))?;
 
             let mut data = vec![0u8; len];
             reader.read_exact(&mut data).await?;
@@ -197,10 +227,34 @@ pub async fn read_framebuffer_update<S: AsyncRead + Unpin + Send>(
     pixel_format: &PixelFormat,
     decoders: &mut DecoderRegistry,
 ) -> Result<Vec<DecodedRectangle>, RfbError> {
+    let mut framebuffer = FramebufferSize::MAX;
+    read_framebuffer_update_within(stream, pixel_format, decoders, &mut framebuffer).await
+}
+
+/// [`read_framebuffer_update`] for a framebuffer of `framebuffer` size.
+/// Rectangles of a pixel encoding must lie inside it, and the decoded bytes of
+/// one update may not exceed twice its size, so a server cannot make the client
+/// allocate more than the framebuffer allows. DesktopSize and
+/// ExtendedDesktopSize rectangles update `framebuffer` as they are read.
+pub async fn read_framebuffer_update_within<S: AsyncRead + Unpin + Send>(
+    stream: &mut S,
+    pixel_format: &PixelFormat,
+    decoders: &mut DecoderRegistry,
+    framebuffer: &mut FramebufferSize,
+) -> Result<Vec<DecodedRectangle>, RfbError> {
     let mut padding = [0u8; 1];
     stream.read_exact(&mut padding).await?;
     let rectangle_count = stream.read_u16().await?;
 
+    let bytes_per_pixel = usize::from(pixel_format.bits_per_pixel / 8).max(1);
+    let budget = |framebuffer: FramebufferSize| {
+        usize::from(framebuffer.width)
+            .saturating_mul(usize::from(framebuffer.height))
+            .saturating_mul(bytes_per_pixel)
+            .saturating_mul(2)
+    };
+    let mut allowed = budget(*framebuffer);
+    let mut used = 0usize;
     let mut rectangles = Vec::with_capacity(usize::from(rectangle_count).min(64));
     for _ in 0..rectangle_count {
         let x = stream.read_u16().await?;
@@ -222,11 +276,33 @@ pub async fn read_framebuffer_update<S: AsyncRead + Unpin + Send>(
             break;
         }
 
+        if encoding >= 0 && !framebuffer.contains(&header) {
+            return Err(RfbError::Protocol(format!(
+                "rectangle {width}x{height} at ({x}, {y}) lies outside the {}x{} framebuffer",
+                framebuffer.width, framebuffer.height
+            )));
+        }
+
         let decoder = decoders
             .decoders
             .get_mut(&encoding)
             .ok_or(RfbError::UnregisteredEncoding(encoding))?;
         let rectangle = decoder.decode(header, pixel_format, stream).await?;
+        used = used.saturating_add(rectangle.data.len());
+        if used > allowed {
+            return Err(RfbError::Protocol(
+                "framebuffer update decodes to too much data".to_string(),
+            ));
+        }
+        if encoding == DESKTOP_SIZE_ENCODING || encoding == EXTENDED_DESKTOP_SIZE_ENCODING {
+            if width > MAX_DESKTOP_SIDE || height > MAX_DESKTOP_SIDE {
+                return Err(RfbError::Protocol(format!(
+                    "{width}x{height} desktop is larger than this client supports"
+                )));
+            }
+            *framebuffer = FramebufferSize { width, height };
+            allowed = allowed.max(budget(*framebuffer));
+        }
         rectangles.push(rectangle);
     }
 
@@ -313,5 +389,115 @@ mod tests {
         let result = read_framebuffer_update(&mut client, &pixel_format, &mut decoders).await;
 
         assert!(matches!(result, Err(RfbError::UnregisteredEncoding(99))));
+    }
+
+    async fn update_within(
+        framebuffer: FramebufferSize,
+        decoders: &mut DecoderRegistry,
+        rectangles: &[(RectangleHeader, Vec<u8>)],
+    ) -> Result<Vec<DecodedRectangle>, RfbError> {
+        let (mut server, mut client) = tokio::io::duplex(1 << 20);
+        server.write_all(&[0u8]).await.unwrap();
+        server
+            .write_u16(u16::try_from(rectangles.len()).unwrap())
+            .await
+            .unwrap();
+        for (header, payload) in rectangles {
+            let RectangleHeader {
+                x,
+                y,
+                width,
+                height,
+                encoding,
+            } = *header;
+            server
+                .write_all(&header_bytes(x, y, width, height, encoding))
+                .await
+                .unwrap();
+            server.write_all(payload).await.unwrap();
+        }
+        let mut framebuffer = framebuffer;
+        read_framebuffer_update_within(
+            &mut client,
+            &PixelFormat::rgb_888(),
+            decoders,
+            &mut framebuffer,
+        )
+        .await
+    }
+
+    fn header(x: u16, y: u16, width: u16, height: u16, encoding: i32) -> RectangleHeader {
+        RectangleHeader {
+            x,
+            y,
+            width,
+            height,
+            encoding,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_huge_raw_rectangle_is_refused_before_it_is_allocated() {
+        let mut decoders = DecoderRegistry::with_baseline();
+        let result = update_within(
+            FramebufferSize::MAX,
+            &mut decoders,
+            &[(header(0, 0, u16::MAX, u16::MAX, RAW_ENCODING), Vec::new())],
+        )
+        .await;
+        assert!(matches!(result, Err(RfbError::Protocol(_))));
+    }
+
+    #[tokio::test]
+    async fn a_rectangle_outside_the_framebuffer_is_refused() {
+        let framebuffer = FramebufferSize::clamped(100, 100);
+        let mut decoders = DecoderRegistry::with_baseline();
+        decoders.register(Box::new(crate::decoders::TightDecoder::new(
+            crate::decoders::TightVariant::Tight,
+        )));
+        let tight_fill = vec![0x80, 1, 2, 3];
+        for rectangle in [
+            (header(0, 0, 101, 1, RAW_ENCODING), Vec::new()),
+            (header(99, 99, 2, 2, COPY_RECT_ENCODING), vec![0; 4]),
+            (header(0, 0, 8192, 8192, 7), tight_fill.clone()),
+        ] {
+            let result = update_within(framebuffer, &mut decoders, &[rectangle]).await;
+            assert!(matches!(result, Err(RfbError::Protocol(_))), "{result:?}");
+        }
+        let fits = (header(98, 98, 2, 2, 7), tight_fill);
+        assert!(
+            update_within(framebuffer, &mut decoders, &[fits])
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_resize_moves_the_bounds_within_one_update() {
+        let mut decoders = DecoderRegistry::with_extended();
+        let rectangles = [
+            (header(0, 0, 200, 200, DESKTOP_SIZE_ENCODING), Vec::new()),
+            (header(150, 150, 1, 1, RAW_ENCODING), vec![0; 4]),
+        ];
+        let framebuffer = FramebufferSize::clamped(100, 100);
+        assert!(
+            update_within(framebuffer, &mut decoders, &rectangles)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_update_that_decodes_to_more_than_the_framebuffer_twice_is_refused() {
+        let mut decoders = DecoderRegistry::with_baseline();
+        let framebuffer = FramebufferSize::clamped(16, 16);
+        let full = || (header(0, 0, 16, 16, RAW_ENCODING), vec![0u8; 16 * 16 * 4]);
+        assert!(
+            update_within(framebuffer, &mut decoders, &[full(), full()])
+                .await
+                .is_ok()
+        );
+        let result = update_within(framebuffer, &mut decoders, &[full(), full(), full()]).await;
+        assert!(matches!(result, Err(RfbError::Protocol(_))));
     }
 }

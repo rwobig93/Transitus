@@ -12,7 +12,7 @@
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::decoder::{DecodedRectangle, DecoderRegistry};
+use crate::decoder::{DecodedRectangle, DecoderRegistry, FramebufferSize};
 use crate::encodings::EncodingList;
 use crate::error::RfbError;
 use crate::handshake::{Handshake, HandshakeState, SecurityOffer, expects_security_result};
@@ -69,6 +69,8 @@ pub struct RfbClient<S> {
     extended_clipboard_advertised: bool,
     /// The Tight security type was negotiated, so `ServerInit` carries capability lists.
     tight_server_init: bool,
+    /// The framebuffer size updates are checked against: `ServerInit`'s, then the latest resize.
+    framebuffer: FramebufferSize,
 }
 
 impl<S> RfbClient<S>
@@ -89,6 +91,7 @@ where
             continuous_updates_enabled: false,
             extended_clipboard_advertised: false,
             tight_server_init: false,
+            framebuffer: FramebufferSize::MAX,
         }
     }
 
@@ -199,6 +202,7 @@ where
             continuous_updates_enabled: self.continuous_updates_enabled,
             extended_clipboard_advertised: self.extended_clipboard_advertised,
             tight_server_init: self.tight_server_init,
+            framebuffer: self.framebuffer,
         }
     }
 
@@ -214,6 +218,10 @@ where
         if self.tight_server_init {
             security::skip_server_init_extension(&mut self.stream).await?;
         }
+        self.framebuffer = FramebufferSize::clamped(
+            server_init.framebuffer_width,
+            server_init.framebuffer_height,
+        );
         Ok(server_init)
     }
 
@@ -355,10 +363,11 @@ where
         let message_type = self.stream.read_u8().await?;
         match message_type {
             0 => {
-                let rectangles = crate::decoder::read_framebuffer_update(
+                let rectangles = crate::decoder::read_framebuffer_update_within(
                     &mut self.stream,
                     pixel_format,
                     &mut self.decoders,
+                    &mut self.framebuffer,
                 )
                 .await?;
                 self.features.observe_rectangles(&rectangles);

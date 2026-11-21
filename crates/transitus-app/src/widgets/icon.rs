@@ -5,11 +5,6 @@
 //! every one against the bundled font file. It is registered with iced at startup next to the
 //! UI font, but kept out of [`crate::theme::FONT_FILES`], which also feeds the terminal.
 
-#![allow(
-    dead_code,
-    reason = "the controls that draw these icons are added separately"
-)]
-
 use iced::widget::{Text, text};
 use iced::{Font, Pixels};
 
@@ -33,7 +28,6 @@ pub enum Icon {
     Folder,
     FolderOpen,
     Copy,
-    Trash,
     Close,
     Minus,
     Square,
@@ -52,7 +46,8 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, for tests that check them against the font.
-    pub const ALL: [Self; 26] = [
+    #[cfg(test)]
+    pub const ALL: [Self; 25] = [
         Self::Pin,
         Self::PinOff,
         Self::FolderPlus,
@@ -64,7 +59,6 @@ impl Icon {
         Self::Folder,
         Self::FolderOpen,
         Self::Copy,
-        Self::Trash,
         Self::Close,
         Self::Minus,
         Self::Square,
@@ -96,7 +90,6 @@ impl Icon {
             Self::Folder => '\u{e0d7}',
             Self::FolderOpen => '\u{e247}',
             Self::Copy => '\u{e09e}',
-            Self::Trash => '\u{e18e}',
             Self::Close => '\u{e1b2}',
             Self::Minus => '\u{e11c}',
             Self::Square => '\u{e167}',

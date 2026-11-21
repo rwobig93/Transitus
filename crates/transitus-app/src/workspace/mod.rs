@@ -132,13 +132,6 @@
 //! sent to the remote side (see `widgets::remote_display`); the tab's bar says so in words
 //! (`widgets::remote_display::cue`). The chord's own modifiers are not sent on a claim.
 
-// The workspace API is complete before its consumers land, so parts of it
-// are unused until then.
-#![allow(
-    dead_code,
-    reason = "host API for window handling, the session layer and the remote display"
-)]
-
 mod content;
 mod persist;
 mod tab_fit;
@@ -276,14 +269,17 @@ pub enum Event {
 pub struct DetachedTab(Tab);
 
 impl DetachedTab {
+    #[cfg(test)]
     pub fn id(&self) -> TabId {
         self.0.id()
     }
 
+    #[cfg(test)]
     pub fn title(&self) -> &str {
         self.0.title()
     }
 
+    #[cfg(test)]
     pub fn session(&self) -> Option<&str> {
         self.0.session()
     }
@@ -371,7 +367,9 @@ pub enum Message {
     CloseTab(TabId),
     CloseTile(Pane),
     CloseAll,
+    #[cfg(any(test, feature = "screenshots"))]
     Split(Pane, Axis),
+    #[cfg(test)]
     ToggleMaximize(Pane),
     Action(Action),
     DragMoved(Point),
@@ -499,6 +497,7 @@ impl Workspace {
     /// A workspace with one tile and no tabs: the tile shows its empty state with the New
     /// connection button. Debug builds with `TRANSITUS_DEV_TERMINAL_DEMO=1` start with two tiles
     /// and three tabs instead, each showing the terminal demo stream.
+    #[cfg(test)]
     pub fn new(escape_policy: SharedEscapePolicy) -> Self {
         Self::with_tracker(escape_policy, LiveTracker::default())
     }
@@ -586,6 +585,7 @@ impl Workspace {
 
     /// Opens a tab holding `terminal` in the focused tile and makes it active. `title`
     /// defaults to the session name; `session` is an opaque key stored with the tab.
+    #[cfg(any(test, feature = "screenshots"))]
     pub fn open_terminal(
         &mut self,
         title: impl Into<String>,
@@ -743,6 +743,7 @@ impl Workspace {
         self.incoming_drop = incoming;
     }
 
+    #[cfg(test)]
     pub fn incoming_drop(&self) -> bool {
         self.incoming_drop
     }
@@ -753,6 +754,7 @@ impl Workspace {
         self.outgoing_drop = label;
     }
 
+    #[cfg(test)]
     pub fn outgoing_drop(&self) -> Option<&str> {
         self.outgoing_drop.as_deref()
     }
@@ -789,11 +791,13 @@ impl Workspace {
     }
 
     /// The escape-sequence policy every terminal of this workspace is created with.
+    #[cfg(test)]
     pub fn escape_policy(&self) -> &SharedEscapePolicy {
         &self.escape_policy
     }
 
     /// The tile that has focus (it always exists).
+    #[cfg(any(test, feature = "screenshots"))]
     pub fn focused_pane(&self) -> Pane {
         self.tiling.focus()
     }
@@ -1017,11 +1021,13 @@ impl Workspace {
             .filter_map(|(_, tile)| tile.active_tab())
     }
 
+    #[cfg(test)]
     pub fn tile_count(&self) -> usize {
         self.tiling.len()
     }
 
     /// Counts live tabs; see the module docs.
+    #[cfg(any(test, feature = "screenshots"))]
     pub fn live_tracker(&self) -> &LiveTracker {
         &self.tracker
     }
@@ -1032,6 +1038,7 @@ impl Workspace {
     }
 
     /// A problem with the saved layout to show the user, if there is one.
+    #[cfg(test)]
     pub fn notice(&self) -> Option<&str> {
         self.persistence.notice.as_deref()
     }
@@ -1093,7 +1100,9 @@ impl Workspace {
             Message::CloseTab(id) => self.close_asking(CloseRequest::Tab(id)),
             Message::CloseTile(pane) => self.close_asking(CloseRequest::Tile(pane)),
             Message::CloseAll => self.close_asking(CloseRequest::All),
+            #[cfg(any(test, feature = "screenshots"))]
             Message::Split(pane, axis) => self.split(pane, axis),
+            #[cfg(test)]
             Message::ToggleMaximize(pane) => self.tiling.toggle_maximize(pane),
             Message::Action(action) => task = self.act(action),
             Message::DragMoved(point) => {
@@ -1506,6 +1515,7 @@ impl Workspace {
     }
 
     /// The tile showing the connect prompt, if one is open.
+    #[cfg(test)]
     pub fn prompt_pane(&self) -> Option<Pane> {
         self.prompt.as_ref().map(|prompt| prompt.pane)
     }

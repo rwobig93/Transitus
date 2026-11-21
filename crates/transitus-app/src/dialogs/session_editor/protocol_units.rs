@@ -5,10 +5,6 @@
 //! delegation, transfer mode and user name, the user name of VNC and FTP, the Telnet, serial,
 //! RDP, VNC and FTP groups and the remote action bar of RDP and VNC. Every other unit of the
 //! profile stays as it is.
-//!
-//! Like `profile_mode`, only tests use the items until the protocol profile editor exists.
-
-#![cfg_attr(not(test), allow(dead_code))]
 
 use transitus_core::model::{
     FtpOverrides, FtpProtocolProfile, FtpSessionConfig, LocalShellProtocolProfile, LoginOverrides,

@@ -18,11 +18,6 @@
 //!
 //! Popups always block: a click outside does not dismiss them.
 
-#![allow(
-    dead_code,
-    reason = "the builder API is complete before every question uses it"
-)]
-
 use std::rc::Rc;
 
 use iced::advanced::widget::Id;
@@ -98,12 +93,6 @@ impl<M> PopupButton<M> {
     #[must_use]
     pub fn safe(mut self) -> Self {
         self.tone = Tone::Safe;
-        self
-    }
-
-    #[must_use]
-    pub fn primary(mut self) -> Self {
-        self.tone = Tone::Primary;
         self
     }
 

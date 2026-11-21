@@ -334,7 +334,6 @@ impl RemoteDisplay {
         suspended.then(|| self.release_keyboard()).flatten()
     }
 
-    #[allow(dead_code, reason = "a per-session setting for RDP and VNC")]
     pub fn set_scale_mode(&mut self, mode: ScaleMode) {
         self.mode = mode;
     }
@@ -348,10 +347,6 @@ impl RemoteDisplay {
         &self.input
     }
 
-    #[allow(
-        dead_code,
-        reason = "keyboard layout and desktop origin hooks for 7-2/7-3/7-6/7-9"
-    )]
     pub fn input_mut(&mut self) -> &mut InputMapper {
         &mut self.input
     }

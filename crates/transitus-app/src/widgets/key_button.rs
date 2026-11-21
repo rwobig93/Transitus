@@ -37,10 +37,6 @@
 //! Give the button an [`Id`] (`.id(..)`) when a view needs to focus it, for example a dialog's
 //! default action via `iced::widget::operation::focus(id)`. Plain `focus_next`/`focus_previous`
 //! need no id.
-#![allow(
-    dead_code,
-    reason = "adopted by 12-40 (Tab traversal), 12-42 (dialogs), 12-44 (chrome) and 12-45"
-)]
 
 use std::slice;
 

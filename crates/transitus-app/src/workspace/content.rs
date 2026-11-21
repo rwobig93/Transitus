@@ -314,6 +314,7 @@ pub struct LiveTracker {
 
 impl LiveTracker {
     /// How many guards are alive.
+    #[cfg(test)]
     pub fn live(&self) -> usize {
         self.live.load(Ordering::Acquire)
     }
@@ -563,6 +564,7 @@ impl Tab {
     }
 
     /// Whether the tab showed new output in the background and has not been shown since.
+    #[cfg(test)]
     pub fn changed(&self) -> bool {
         self.changed
     }

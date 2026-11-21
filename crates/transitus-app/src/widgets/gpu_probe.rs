@@ -1,6 +1,6 @@
 //! An invisible shader widget that watches the graphics device.
 //!
-//! iced creates a shader widget's [`Pipeline`] once per device, so [`GpuProbe::snapshot`] tells
+//! iced creates a shader widget's [`Pipeline`] once per device, so the probe counts
 //! how many devices this process has used (`device_generation`) and whether frames are still being
 //! prepared. The widget is 1x1 logical pixel, takes no event, draws nothing and has no mouse
 //! interaction.
@@ -23,8 +23,8 @@ use iced::widget::shader::{self, Viewport};
 use iced::{Element, Length, Rectangle, mouse, wgpu};
 
 /// What the probe has seen in this process.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct ProbeSnapshot {
     /// Devices whose pipeline was created; a new device after a loss makes it grow.
     pub device_generation: u64,
@@ -60,6 +60,7 @@ impl ProbeCounters {
             .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     }
 
+    #[cfg(test)]
     pub fn snapshot(&self) -> ProbeSnapshot {
         ProbeSnapshot {
             device_generation: self.device_generation.load(Ordering::Relaxed),
@@ -83,12 +84,6 @@ impl GpuProbe {
             .width(Length::Fixed(1.0))
             .height(Length::Fixed(1.0))
             .into()
-    }
-
-    /// What the probe has seen so far in this process.
-    #[allow(dead_code)]
-    pub fn snapshot() -> ProbeSnapshot {
-        COUNTERS.snapshot()
     }
 }
 

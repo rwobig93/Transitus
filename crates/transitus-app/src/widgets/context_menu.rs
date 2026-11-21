@@ -63,8 +63,6 @@
 //! in a layer of the base tree, so the menu's later layer covers them; a test paints a base
 //! layer started after the menu's content and checks the menu still covers it.
 
-#![allow(dead_code, reason = "call sites adopt the menu one panel at a time")]
-
 use std::slice;
 
 use iced::advanced::layout::{self, Layout};

@@ -71,15 +71,6 @@ impl Tile {
         Self::default()
     }
 
-    /// A tile holding one tab.
-    pub fn with_tab(tab: Tab) -> Self {
-        Self {
-            tabs: vec![tab],
-            active: 0,
-            revealed: None,
-        }
-    }
-
     pub fn tabs(&self) -> &[Tab] {
         &self.tabs
     }
@@ -102,10 +93,6 @@ impl Tile {
 
     pub fn active_tab(&self) -> Option<&Tab> {
         self.tabs.get(self.active)
-    }
-
-    pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
-        self.tabs.get_mut(self.active)
     }
 
     pub fn position(&self, id: TabId) -> Option<usize> {

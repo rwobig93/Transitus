@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use iced::advanced::widget::Id;
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::pane_grid::{self, Axis, Configuration, Direction, Node, PaneGrid, Split, State};
+use iced::widget::pane_grid::{self, Axis, Configuration, Direction, PaneGrid, Split, State};
 use iced::widget::{column, container, mouse_area, responsive, space, stack, text};
 use iced::{Alignment, Border, Color, Element, Length, Size, Theme, border};
 
@@ -41,6 +41,7 @@ pub const MIN_RATIO: f32 = 0.05;
 pub const MAX_RATIO: f32 = 0.95;
 
 /// A split of the layout, for reading and tests.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SplitInfo {
     pub id: Split,
@@ -145,9 +146,10 @@ impl Tiling {
     }
 
     /// Every split with its axis and ratio.
+    #[cfg(test)]
     pub fn splits(&self) -> Vec<SplitInfo> {
-        fn walk(node: &Node, out: &mut Vec<SplitInfo>) {
-            if let Node::Split {
+        fn walk(node: &pane_grid::Node, out: &mut Vec<SplitInfo>) {
+            if let pane_grid::Node::Split {
                 id,
                 axis,
                 ratio,

@@ -246,10 +246,6 @@ pub struct Message {
     kind: Kind,
 }
 
-#[allow(
-    dead_code,
-    reason = "routing key for tiling, which hosts many terminals"
-)]
 impl Message {
     /// The terminal this message is for.
     pub fn id(&self) -> TerminalId {
@@ -454,10 +450,6 @@ impl Default for TerminalConfig {
 }
 
 /// Render bookkeeping counters (tests and diagnostics).
-#[allow(
-    dead_code,
-    reason = "diagnostics read by tests and later profiling (11-2)"
-)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RenderStats {
     /// Frame rebuilds (grid to instances).
@@ -615,12 +607,6 @@ impl std::fmt::Debug for Terminal {
     }
 }
 
-// The host API is consumed by input, tiling and sessions; until they land
-// the interim workspace terminal uses only part of it.
-#[allow(
-    dead_code,
-    reason = "host API for terminal input, tiling and the session layer"
-)]
 impl Terminal {
     /// A terminal using the shared system font context.
     pub fn new(
@@ -790,6 +776,7 @@ impl Terminal {
 
     /// Whether the session behind the terminal is disconnected
     /// ([`set_session_ended`](Self::set_session_ended)).
+    #[cfg(test)]
     pub(crate) fn is_session_ended(&self) -> bool {
         self.session_ended
     }
@@ -1492,10 +1479,6 @@ impl Terminal {
 }
 
 /// Input, IME and clipboard. See `input`, `ime` and `clipboard`.
-#[allow(
-    dead_code,
-    reason = "host API for 5-11 (sink, events) and 6-1 (send, paste)"
-)]
 impl Terminal {
     /// Where user input goes (the session's transport).
     pub fn set_input_sink(&mut self, sink: Box<dyn InputSink>) {

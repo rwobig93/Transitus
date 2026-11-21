@@ -104,7 +104,7 @@ A protocol profile has a **Tags** tab. A session of the same protocol whose **Pr
 
 | Task | How |
 | --- | --- |
-| Open | The **Protocols** tab of the **Profiles** window, or **Open protocol profiles** under **Protocol defaults** in [Settings](settings.md#protocol-defaults). Choose the protocol in the **Protocol** list; each protocol has its own list, default and profiles |
+| Open | The **Protocols** tab of the **Profiles** window, or **Open protocol profiles** under **Protocols**, **Protocol defaults** in [Settings](settings.md#protocol-defaults). Choose the protocol in the **Protocol** list; each protocol has its own list, default and profiles |
 | New | **New profile** starts with nothing set: every row shows the built-in value, and you set only the rows that should differ |
 | Duplicate | **Duplicate** copies the values the profile sets, not what it inherits, into a new profile |
 | Default | **Set as default** makes a profile the default of its protocol, **Remove default** leaves the protocol on the built-in values. The default is what sessions inherit from while they name no profile, and what a quick connect starts from |

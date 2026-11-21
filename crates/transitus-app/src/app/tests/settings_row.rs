@@ -58,7 +58,7 @@ fn open_settings_with_the_window_open_scrolls_to_the_row_and_focuses_it() {
     let (tofu, tofu_offset) = focused_at(&mut app, settings_screen::RowId::HostKeyTofu);
     assert_eq!(
         app.settings.selected_section(),
-        settings_screen::SettingsSection::SshHostKeys
+        settings_screen::SettingsSection::Protocols
     );
     let (legacy, legacy_offset) = focused_at(&mut app, settings_screen::RowId::HostKeyLegacy);
 

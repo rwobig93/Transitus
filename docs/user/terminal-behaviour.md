@@ -67,7 +67,7 @@ Programs on the remote side can send escape sequences. Transitus gates the ones 
 | Replies to terminal queries (DECRQSS, color queries) | Only validated, length-limited replies | No |
 | Open a hyperlink (OSC 8) | Asks first, shows the real target, only `http`, `https` and `mailto` | No |
 
-Clipboard write is allowed by default so remote editors can copy to your clipboard. If you work on hosts you do not trust, set **Clipboard write** to **Ask** or **Deny** under **Terminal escape sequences** in [Settings](settings.md#settings-window). An administrator can lock this setting
+Clipboard write is allowed by default so remote editors can copy to your clipboard. If you work on hosts you do not trust, set **Clipboard write** to **Ask** or **Deny** under **Protocols**, **Terminal escape sequences** in [Settings](settings.md#settings-window). An administrator can lock this setting
 
 ## Session logging
 

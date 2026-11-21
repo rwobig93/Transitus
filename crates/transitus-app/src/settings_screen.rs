@@ -1223,10 +1223,7 @@ settings_sections! {
     Logging => strings::SECTION_LOGGING,
     Network => strings::SECTION_NETWORK,
     Panels => strings::SECTION_PANELS,
-    ProtocolDefaults => strings::SECTION_PROTOCOL_DEFAULTS,
-    SmartCard => strings::SECTION_SMART_CARD,
-    SshHostKeys => strings::SECTION_SSH_HOST_KEYS,
-    Security => strings::SECTION_SECURITY,
+    Protocols => strings::SECTION_PROTOCOLS,
     Updates => strings::SECTION_UPDATES,
     About => strings::SECTION_ABOUT,
 }
@@ -1270,21 +1267,6 @@ impl SettingsSection {
                     keywords: strings::KEYWORDS_CUSTOM_THEMES,
                 },
             ],
-            Self::Security => &[CardScope {
-                rows: &[
-                    RowId::Osc52Write,
-                    RowId::Osc52Read,
-                    RowId::TitleReport,
-                    RowId::TerminalReplies,
-                    RowId::EscapeStrict,
-                    RowId::Hyperlinks,
-                ],
-                keywords: "",
-            }],
-            Self::SmartCard => &[CardScope {
-                rows: &[RowId::Pkcs11Module],
-                keywords: "",
-            }],
             Self::Automation => &[CardScope {
                 rows: &[
                     RowId::LocalApi,
@@ -1297,10 +1279,31 @@ impl SettingsSection {
                 ],
                 keywords: "",
             }],
-            Self::ProtocolDefaults => &[CardScope {
-                rows: &[],
-                keywords: strings::KEYWORDS_PROTOCOL_DEFAULTS,
-            }],
+            Self::Protocols => &[
+                CardScope {
+                    rows: &[],
+                    keywords: strings::KEYWORDS_PROTOCOL_DEFAULTS,
+                },
+                CardScope {
+                    rows: &RowId::HOST_KEYS,
+                    keywords: "",
+                },
+                CardScope {
+                    rows: &[RowId::Pkcs11Module],
+                    keywords: "",
+                },
+                CardScope {
+                    rows: &[
+                        RowId::Osc52Write,
+                        RowId::Osc52Read,
+                        RowId::TitleReport,
+                        RowId::TerminalReplies,
+                        RowId::EscapeStrict,
+                        RowId::Hyperlinks,
+                    ],
+                    keywords: "",
+                },
+            ],
             Self::Updates => &[CardScope {
                 rows: &RowId::UPDATES,
                 keywords: "",
@@ -1339,10 +1342,6 @@ impl SettingsSection {
                     keywords: strings::KEYWORDS_MOUSE_AND_SCROLLING,
                 },
             ],
-            Self::SshHostKeys => &[CardScope {
-                rows: &RowId::HOST_KEYS,
-                keywords: "",
-            }],
             Self::FileSystem => &[CardScope {
                 rows: &[],
                 keywords: strings::KEYWORDS_FILE_SYSTEM,
@@ -3828,9 +3827,7 @@ impl SettingsModel {
                     None => card,
                 }
             }
-            SettingsSection::Security
-            | SettingsSection::SmartCard
-            | SettingsSection::Updates
+            SettingsSection::Updates
             | SettingsSection::Network
             | SettingsSection::Vault
             | SettingsSection::Logging
@@ -3840,12 +3837,7 @@ impl SettingsModel {
                     .size(12)
                     .style(secondary_text),
             ),
-            SettingsSection::ProtocolDefaults => protocol_defaults_card(),
-            SettingsSection::SshHostKeys => rows_card().push(
-                text(strings::NOTE_HOST_KEYS_NEXT_SESSION)
-                    .size(12)
-                    .style(secondary_text),
-            ),
+            SettingsSection::Protocols => protocol_defaults_card(),
             SettingsSection::FileSystem => self.file_system_card(first.expect("a rows card")),
             SettingsSection::ImportExport => import_export_card(),
             SettingsSection::About => about_card(),
@@ -3887,6 +3879,18 @@ impl SettingsModel {
                 .into_iter()
                 .chain(later(2).map(|scope| self.rows_card(strings::SECTION_TYPOGRAPHY, scope)))
                 .chain(later(3).map(|_| self.custom_themes_card(themes)))
+                .collect(),
+            SettingsSection::Protocols => later(1)
+                .map(|scope| {
+                    self.rows_card(strings::SECTION_SSH_HOST_KEYS, scope).push(
+                        text(strings::NOTE_HOST_KEYS_NEXT_SESSION)
+                            .size(12)
+                            .style(secondary_text),
+                    )
+                })
+                .into_iter()
+                .chain(later(2).map(|scope| self.rows_card(strings::SECTION_SMART_CARD, scope)))
+                .chain(later(3).map(|scope| self.rows_card(strings::SECTION_SECURITY, scope)))
                 .collect(),
             _ => Vec::new(),
         }
@@ -4743,7 +4747,7 @@ fn folder_view<'a>(folder: &FolderRow) -> Element<'a, Message> {
 /// The card that says where the terminal input options, the remote action bar and the tab
 /// text went, with the button that opens them.
 fn protocol_defaults_card<'a>() -> SectionCard<'a, Message> {
-    SectionCard::new(SettingsSection::ProtocolDefaults.title())
+    SectionCard::new(strings::SECTION_PROTOCOL_DEFAULTS)
         .push(
             text(strings::PROTOCOL_DEFAULTS_INTRO)
                 .size(style::TEXT_SM)
@@ -4928,10 +4932,10 @@ mod tests {
     fn revealing_a_row_selects_its_section_and_clears_a_search_that_hides_it() {
         let (mut model, _dir) = model_with(LockedFields::default());
         model.update(Message::SearchChanged("theme".to_owned()));
-        assert!(!model.sections().contains(&SettingsSection::SshHostKeys));
+        assert!(!model.sections().contains(&SettingsSection::Protocols));
 
         model.reveal(RowId::HostKeyLegacy);
-        assert_eq!(model.selected, SettingsSection::SshHostKeys);
+        assert_eq!(model.selected, SettingsSection::Protocols);
         assert!(!model.filter.is_active());
 
         model.update(Message::SearchChanged("legacy".to_owned()));
@@ -6832,21 +6836,13 @@ mod tests {
     fn each_info_icon_is_named_by_its_rows_description() {
         let (mut model, _dir) = model_with(LockedFields::default());
 
-        model.selected = SettingsSection::ProtocolDefaults;
-        assert!(info_tips(&model).is_empty(), "the card has no rows");
-        model.selected = SettingsSection::SshHostKeys;
+        model.selected = SettingsSection::Protocols;
         assert_eq!(
             info_tips(&model),
             [
                 strings::DESC_HOST_KEY_TOFU,
                 strings::DESC_HOST_KEY_STRICT_KEX,
                 strings::DESC_HOST_KEY_LEGACY,
-            ]
-        );
-        model.selected = SettingsSection::Security;
-        assert_eq!(
-            info_tips(&model),
-            [
                 strings::DESC_OSC52_WRITE,
                 strings::DESC_OSC52_READ,
                 strings::DESC_TITLE_REPORT,
@@ -6879,10 +6875,7 @@ mod tests {
     #[test]
     fn a_row_without_a_description_has_no_info_icon() {
         let (mut model, _dir) = model_with(LockedFields::default());
-        model.selected = SettingsSection::SmartCard;
-
         assert_eq!(find(&model, RowId::Pkcs11Module).description, None);
-        assert!(info_tips(&model).is_empty());
     }
 
     #[test]
@@ -7263,7 +7256,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_panels_and_appearance_pages_have_more_than_one_card() {
+    fn only_the_panels_appearance_and_protocols_pages_have_more_than_one_card() {
         let (model, _dir) = saving_model();
 
         for section in SettingsSection::ALL.iter().copied() {
@@ -7273,7 +7266,9 @@ mod tests {
                     .is_empty(),
                 matches!(
                     section,
-                    SettingsSection::Panels | SettingsSection::Appearance
+                    SettingsSection::Panels
+                        | SettingsSection::Appearance
+                        | SettingsSection::Protocols
                 ),
                 "{section:?}"
             );
@@ -8298,7 +8293,7 @@ mod tests {
         model.sections().iter().map(|s| s.title()).collect()
     }
 
-    const LISTED_TITLES: [&str; 14] = [
+    const LISTED_TITLES: [&str; 11] = [
         strings::SECTION_APPEARANCE,
         strings::SECTION_AUTOMATION,
         strings::SECTION_VAULT,
@@ -8307,10 +8302,7 @@ mod tests {
         strings::SECTION_LOGGING,
         strings::SECTION_NETWORK,
         strings::SECTION_PANELS,
-        strings::SECTION_PROTOCOL_DEFAULTS,
-        strings::SECTION_SMART_CARD,
-        strings::SECTION_SSH_HOST_KEYS,
-        strings::SECTION_SECURITY,
+        strings::SECTION_PROTOCOLS,
         strings::SECTION_UPDATES,
         strings::SECTION_ABOUT,
     ];
@@ -8427,7 +8419,11 @@ mod tests {
 
         for section in model.sections() {
             let card = model.card(section, &themes).expect("a listed section");
-            assert_eq!(card.title(), section.title());
+            let expected = match section {
+                SettingsSection::Protocols => strings::SECTION_PROTOCOL_DEFAULTS,
+                other => other.title(),
+            };
+            assert_eq!(card.title(), expected);
         }
         let titles: std::collections::HashSet<_> =
             SettingsSection::ALL.iter().map(|s| s.title()).collect();
@@ -8600,7 +8596,7 @@ mod tests {
             ("palette", SettingsSection::Appearance),
             ("backup", SettingsSection::ImportExport),
             ("licence", SettingsSection::About),
-            ("telnet", SettingsSection::ProtocolDefaults),
+            ("telnet", SettingsSection::Protocols),
             ("portable", SettingsSection::FileSystem),
         ] {
             search(&mut model, query);
@@ -8623,6 +8619,33 @@ mod tests {
                 .is_none(),
             "the first card has no match of its own"
         );
+    }
+
+    #[test]
+    fn a_search_for_a_row_of_the_protocols_page_shows_only_its_card() {
+        let (mut model, _dir) = model_with(LockedFields::default());
+        let themes = ThemeCatalog::builtin();
+        for (query, title) in [
+            ("legacy host", strings::SECTION_SSH_HOST_KEYS),
+            ("pkcs", strings::SECTION_SMART_CARD),
+            ("hyperlinks", strings::SECTION_SECURITY),
+        ] {
+            search(&mut model, query);
+            assert!(
+                model.sections().contains(&SettingsSection::Protocols),
+                "{query}"
+            );
+            assert!(
+                model.card(SettingsSection::Protocols, &themes).is_none(),
+                "{query}: the Protocol defaults card has no match"
+            );
+            let cards = model.more_cards(SettingsSection::Protocols, &themes);
+            assert_eq!(
+                cards.iter().map(SectionCard::title).collect::<Vec<_>>(),
+                [title],
+                "{query}"
+            );
+        }
     }
 
     #[test]
@@ -9320,7 +9343,7 @@ mod tests {
 
         /// The Tab stops after the section list, per section, with every control usable and
         /// the Updates section in Notify mode.
-        const CONTROLS: [(SettingsSection, usize); 14] = [
+        const CONTROLS: [(SettingsSection, usize); 11] = [
             // Theme, window mode and title bar lists, the tooltip delay field with its Apply button,
             // the connect bar shortcut list, the graphics backend list and the switch of every kind
             // of dialog window, then the interface and terminal font lists, the four size, line
@@ -9349,14 +9372,9 @@ mod tests {
             // downloads switch, then the zoom reset switch and the minimum, maximum and percent
             // fields with their Apply buttons.
             (SettingsSection::Panels, 20),
-            // The Open protocol profiles button.
-            (SettingsSection::ProtocolDefaults, 1),
-            // The PKCS#11 field and its Apply button.
-            (SettingsSection::SmartCard, 2),
-            // The three host key lists.
-            (SettingsSection::SshHostKeys, 3),
-            // The OSC 52 list.
-            (SettingsSection::Security, 1),
+            // The Open protocol profiles button, the three host key lists, the PKCS#11 field and its
+            // Apply button, then the OSC 52 list.
+            (SettingsSection::Protocols, 7),
             // The checks switch, the mode list, the Check now button and the Release notes link.
             (SettingsSection::Updates, 4),
             // The Repository, License and Release notes buttons.
@@ -9653,26 +9671,24 @@ mod tests {
                 appearance[5]
             );
 
-            let security = down(&mut model, SettingsSection::Security);
+            let protocols = down(&mut model, SettingsSection::Protocols);
+            // The Open protocol profiles button, the PKCS#11 field and its button do nothing on
+            // Down.
+            for at in [0, 4, 5] {
+                assert!(
+                    protocols[at].is_empty(),
+                    "Protocols {at}: {:?}",
+                    protocols[at]
+                );
+            }
             assert!(
                 matches!(
-                    security[0][..],
+                    protocols[6][..],
                     [Message::Osc52Selected(Osc52Policy::Prompt)]
                 ),
                 "{:?}",
-                security[0]
+                protocols[6]
             );
-
-            // The PKCS#11 field, its button, every switch and the vault, panel and update
-            // buttons do nothing on Down.
-            for section in [
-                SettingsSection::SmartCard,
-                SettingsSection::ProtocolDefaults,
-            ] {
-                for (at, sent) in down(&mut model, section).iter().enumerate() {
-                    assert!(sent.is_empty(), "{section:?} {at}: {sent:?}");
-                }
-            }
 
             // Automation: the two switches, the script folder field with Browse and Apply do
             // nothing on Down; the result window list steps to its next choice.
@@ -9768,15 +9784,19 @@ mod tests {
                 );
             }
 
-            let keys = down(&mut model, SettingsSection::SshHostKeys);
+            let keys = down(&mut model, SettingsSection::Protocols);
             for (at, expected) in ["Tofu", "StrictKex", "Legacy"].into_iter().enumerate() {
-                let ok = match (&keys[at][..], at) {
+                let ok = match (&keys[at + 1][..], at) {
                     ([Message::HostKeyTofuSelected(c)], 0)
                     | ([Message::HostKeyStrictKexSelected(c)], 1)
                     | ([Message::HostKeyLegacySelected(c)], 2) => c.0 == Some(true),
                     _ => false,
                 };
-                assert!(ok, "Down picks Yes on the {expected} list: {:?}", keys[at]);
+                assert!(
+                    ok,
+                    "Down picks Yes on the {expected} list: {:?}",
+                    keys[at + 1]
+                );
             }
         }
 
@@ -9787,11 +9807,16 @@ mod tests {
                 tap_section(model, section, Named::Space, count(section))
             };
 
-            let card = space(&mut model, SettingsSection::SmartCard);
+            let protocols = space(&mut model, SettingsSection::Protocols);
             assert!(
-                matches!(card[1][..], [Message::Pkcs11Submitted]),
+                matches!(protocols[0][..], [Message::OpenProtocolProfiles]),
                 "{:?}",
-                card[1]
+                protocols[0]
+            );
+            assert!(
+                matches!(protocols[5][..], [Message::Pkcs11Submitted]),
+                "{:?}",
+                protocols[5]
             );
             let automation = space(&mut model, SettingsSection::Automation);
             assert!(
@@ -9822,12 +9847,6 @@ mod tests {
                 ),
                 "{:?}",
                 automation[8]
-            );
-            let defaults = space(&mut model, SettingsSection::ProtocolDefaults);
-            assert!(
-                matches!(defaults[0][..], [Message::OpenProtocolProfiles]),
-                "{:?}",
-                defaults[0]
             );
             let updates = space(&mut model, SettingsSection::Updates);
             assert!(
@@ -9997,9 +10016,9 @@ mod tests {
             let (mut model, _dir) = first_options();
             model.locked.ssh_host_key_strict_kex = true;
             model.locked.ssh_host_key_legacy = true;
-            let keys = SettingsSection::SshHostKeys;
+            let protocols = SettingsSection::Protocols;
 
-            assert_eq!(stops(&mut model, keys), count(keys) - 2);
+            assert_eq!(stops(&mut model, protocols), count(protocols) - 2);
         }
     }
 

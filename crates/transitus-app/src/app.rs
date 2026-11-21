@@ -7488,7 +7488,7 @@ mod tests {
         let _ = app.update(Message::OpenSettings);
 
         let picked = app.update(Message::Settings(
-            settings_screen::Message::SectionSelected(settings_screen::SettingsSection::Security),
+            settings_screen::Message::SectionSelected(settings_screen::SettingsSection::Protocols),
         ));
         let stepped = app.update(Message::Settings(settings_screen::Message::SectionStepped(
             crate::widgets::key_hook::ArrowKey::Down,
@@ -9513,7 +9513,7 @@ mod tests {
         drop(app.view(windows[0]));
         assert_eq!(
             app.settings.selected_section(),
-            settings_screen::SettingsSection::SshHostKeys
+            settings_screen::SettingsSection::Protocols
         );
     }
 

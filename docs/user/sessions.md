@@ -109,7 +109,7 @@ An administrator policy can lock the connect-through choice (when it manages the
 
 A session leaves most of its settings to its [protocol profile](profiles.md#protocol-profiles), so one change in a profile reaches every session that does not choose its own value. The profiles, and the order in which a value is looked up, are explained in [Protocol profiles](profiles.md#protocol-profiles)
 
-- The profiles are made and edited in the **Profiles** window, which **Open protocol profiles** under **Protocol defaults** in [Settings](settings.md#protocol-defaults) also opens
+- The profiles are made and edited in the **Profiles** window, which **Open protocol profiles** under **Protocols**, **Protocol defaults** in [Settings](settings.md#protocol-defaults) also opens
 - **Protocol profile** on the General tab chooses the profile. **Default (name)** is the default profile of the protocol, and follows it when you make another profile the default. Changing the protocol clears the choice. A profile that no longer exists shows "The protocol profile was not found, using the default"
 - A row that is not set shows the value the session will use, with a line under it that says where it comes from, for example `Inherited: 22 (from Default (Default))`. The source is the name of a profile, `Default (name)` for a default profile, **Built-in** or **Administrator policy**
 - Changing a row sets it on the session. A row that is set has a **Reset to inherited** button, which takes the value off the session again. A row that an administrator locks cannot be changed or reset

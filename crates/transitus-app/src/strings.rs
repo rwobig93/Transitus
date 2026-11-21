@@ -148,6 +148,7 @@ pub fn window_sizes_unreadable(reason: &str) -> String {
 }
 
 pub const SECTION_APPEARANCE: &str = "Appearance";
+pub const SECTION_PROTOCOLS: &str = "Protocols";
 pub const SECTION_SECURITY: &str = "Terminal escape sequences";
 pub const SECTION_SMART_CARD: &str = "Smart cards";
 pub const SECTION_CUSTOM_THEMES: &str = "Custom themes";
@@ -7148,6 +7149,8 @@ pub const fn open_on_label(open_on: crate::panels::state::OpenOn) -> &'static st
     }
 }
 pub const SECTION_SSH_HOST_KEYS: &str = "SSH host keys";
+/// The page and card that hold the host key rows, as written after `Settings > `.
+pub const SECTION_PATH_SSH_HOST_KEYS: &str = "Protocols > SSH host keys";
 pub const NOTE_HOST_KEYS_NEXT_SESSION: &str =
     "Host key settings apply to sessions opened or reconnected after you save";
 pub const LABEL_HOST_KEY_TOFU: &str = "Confirm new hosts";
@@ -8806,13 +8809,13 @@ const fn restricted_setting_section(setting: RestrictedSetting) -> Option<&'stat
     match setting {
         RestrictedSetting::LegacyHostKeys
         | RestrictedSetting::ConfirmNewHosts
-        | RestrictedSetting::StrictKex => Some(SECTION_SSH_HOST_KEYS),
+        | RestrictedSetting::StrictKex => Some(SECTION_PATH_SSH_HOST_KEYS),
         RestrictedSetting::AlgorithmProfiles | RestrictedSetting::AgentForwarding => None,
     }
 }
 
-/// Who refused, inside a sentence: `the global setting Legacy host keys (Settings > SSH host
-/// keys)`, `the administrator policy`.
+/// Who refused, inside a sentence: `the global setting Legacy host keys (Settings > Protocols > SSH
+/// host keys)`, `the administrator policy`.
 fn restriction_source(restriction: &Restriction) -> String {
     let label = restricted_setting_label(restriction.setting);
     match restriction.layer {
@@ -9106,7 +9109,7 @@ mod tests {
         assert_eq!(
             restriction_sentence(&Restriction::user(RestrictedSetting::LegacyHostKeys)),
             "The server only offers legacy host keys, which the global setting Legacy host keys \
-             (Settings > SSH host keys) blocks"
+             (Settings > Protocols > SSH host keys) blocks"
         );
     }
 

@@ -4,6 +4,8 @@ use std::time::Instant;
 use transitus_core::model::{Folder, Session};
 
 use super::test_support::{folder, session};
+use super::update::{escape_event, escape_in_rename};
+use super::view::{RowTip, folder_icon, row_style};
 use super::*;
 use crate::panels::Panels;
 

@@ -3481,6 +3481,7 @@ dependencies = [
  "bitflags",
  "chrono",
  "croner",
+ "hex",
  "semver",
  "serde",
  "sha2",

@@ -319,7 +319,7 @@ async fn gateway_certificates_are_pinned_in_their_own_file() {
     rdp.gateway_trust
         .as_ref()
         .expect("a gateway trust")
-        .decide(&untrusted, TrustDecision::AcceptAndRemember)
+        .decide(&untrusted, TrustDecision::AcceptAndStore)
         .await
         .expect("pinned");
 

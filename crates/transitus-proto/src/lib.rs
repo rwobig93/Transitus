@@ -21,6 +21,11 @@ use std::pin::Pin;
 
 pub use transitus_core::sync::MutexExt;
 
+// The server identity vocabulary, for the protocol crates that reach transitus-core only
+// through this crate.
+pub use transitus_core::storage::Fingerprint;
+pub use transitus_core::trust::{PROMPT_TIMEOUT, TrustDecision};
+
 /// A boxed, `Send` future: the object-safe return type of plug-in traits and hook closures
 /// that must be usable as trait objects. The protocol crates re-export it.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

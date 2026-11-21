@@ -1585,7 +1585,7 @@ fn answer_to_update(rdp: &mut RdpSessions, windows: &mut WindowModes, tab: TabId
     };
     let _ = rdp.update(Message::Trust(ask), windows);
     let _ = rdp.update(
-        Message::Prompt(prompt::Message::Trust(TrustDecision::AcceptAndRemember)),
+        Message::Prompt(prompt::Message::Trust(TrustDecision::AcceptAndStore)),
         windows,
     );
     rx.try_recv().expect("the question was answered")
@@ -1598,7 +1598,7 @@ fn the_changed_certificate_policy_applies_to_the_questions_asked_after_it_change
     let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
     assert_eq!(
         answer_to_update(&mut rdp, &mut windows, tab),
-        TrustDecision::AcceptAndRemember,
+        TrustDecision::AcceptAndStore,
         "allowed at first"
     );
 
@@ -1612,7 +1612,7 @@ fn the_changed_certificate_policy_applies_to_the_questions_asked_after_it_change
     rdp.set_forbid_changed_update(false);
     assert_eq!(
         answer_to_update(&mut rdp, &mut windows, tab),
-        TrustDecision::AcceptAndRemember,
+        TrustDecision::AcceptAndStore,
         "and offered again when it turns off"
     );
 }

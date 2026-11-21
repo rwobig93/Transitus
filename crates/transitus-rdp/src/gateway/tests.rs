@@ -405,7 +405,7 @@ async fn every_dial_reads_the_gateway_pins_anew() {
         role: CertificateRole::Gateway,
     };
     trust
-        .decide(&refused, TrustDecision::AcceptAndRemember)
+        .decide(&refused, TrustDecision::AcceptAndStore)
         .await
         .expect("pinned");
     let _ = dialer.dial().await;

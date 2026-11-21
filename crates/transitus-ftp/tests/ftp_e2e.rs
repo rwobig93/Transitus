@@ -175,7 +175,7 @@ impl Target {
         let trust = Arc::new(CertificateTrust::pins_only(Arc::new(
             MemoryPinStore::default(),
         )));
-        let prompter = Prompter::new(TrustDecision::AcceptAndRemember);
+        let prompter = Prompter::new(TrustDecision::AcceptAndStore);
         bounded(FtpFs::connect(config, Arc::new(TcpDialer), trust, prompter))
             .await
             .unwrap_or_else(|err| panic!("{} did not accept the sign-in: {err}", self.server))
@@ -774,7 +774,7 @@ async fn ftp_e2e_a_wrong_password_is_an_auth_error() {
         config,
         Arc::new(TcpDialer),
         trust,
-        Prompter::new(TrustDecision::AcceptAndRemember),
+        Prompter::new(TrustDecision::AcceptAndStore),
     ))
     .await;
     assert!(failed.as_ref().is_err_and(FtpError::is_auth), "{failed:?}");
@@ -790,7 +790,7 @@ async fn ftp_e2e_tls_asks_about_an_unknown_certificate_and_remembers_it() {
     };
     let pins = Arc::new(MemoryPinStore::default());
     let trust = Arc::new(CertificateTrust::pins_only(pins.clone()));
-    let prompter = Prompter::new(TrustDecision::AcceptAndRemember);
+    let prompter = Prompter::new(TrustDecision::AcceptAndStore);
     let fs = bounded(FtpFs::connect(
         target.config(FtpSecurity::ExplicitTls),
         Arc::new(TcpDialer),

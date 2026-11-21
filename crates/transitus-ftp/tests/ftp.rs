@@ -441,7 +441,7 @@ async fn an_unknown_certificate_is_asked_about_and_remembered() {
     let pins = Arc::new(MemoryPinStore::default());
     let trust = Arc::new(CertificateTrust::pins_only(pins.clone()));
 
-    let prompter = Prompter::new(TrustDecision::AcceptAndRemember);
+    let prompter = Prompter::new(TrustDecision::AcceptAndStore);
     let config = || config(&server, FtpSecurity::ExplicitTls);
     let fs = bounded(FtpFs::connect(
         config(),

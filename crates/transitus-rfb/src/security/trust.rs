@@ -24,7 +24,6 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::error::RfbError;
@@ -32,56 +31,12 @@ use crate::error::RfbError;
 /// Boxed future used by the [`IdentityPrompter`] callback.
 pub use transitus_proto::BoxFuture;
 
+/// The SHA-256 fingerprint that gets pinned.
+pub use transitus_proto::Fingerprint;
 /// Default bound on how long an identity prompt may wait for the user.
-pub const DEFAULT_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// A SHA-256 fingerprint - the value that gets pinned.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Fingerprint([u8; 32]);
-
-impl Fingerprint {
-    pub fn of(data: &[u8]) -> Self {
-        Self(Sha256::digest(data).into())
-    }
-
-    pub fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-
-    /// Parses the [`fmt::Display`] form (colon-separated hex, case-insensitive; colons optional)
-    /// so the VNC session layer can round-trip persisted pins.
-    pub fn from_hex(text: &str) -> Option<Self> {
-        let digits: Vec<u8> = text.bytes().filter(|b| *b != b':').collect();
-        if digits.len() != 64 {
-            return None;
-        }
-        let mut out = [0u8; 32];
-        hex::decode_to_slice(&digits, &mut out).ok()?;
-        Some(Self(out))
-    }
-}
-
-impl fmt::Display for Fingerprint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, byte) in self.0.iter().enumerate() {
-            if i > 0 {
-                f.write_str(":")?;
-            }
-            write!(f, "{byte:02X}")?;
-        }
-        Ok(())
-    }
-}
-
-impl fmt::Debug for Fingerprint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Fingerprint({self})")
-    }
-}
+pub use transitus_proto::PROMPT_TIMEOUT as DEFAULT_PROMPT_TIMEOUT;
+/// The user's answer to an identity prompt (the one SSH, RDP and FTPS use too).
+pub use transitus_proto::TrustDecision;
 
 /// What kind of server identity was presented.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -132,19 +87,6 @@ impl From<&PresentedIdentity> for ServerIdentity {
             fingerprint: presented.display_fingerprint.clone(),
         }
     }
-}
-
-/// The user's answer to an identity prompt (same shape as SSH's `HostKeyPromptResponse`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrustDecision {
-    /// Trust and pin the fingerprint. For a changed identity this replaces the old pin.
-    AcceptAndStore,
-    /// Trust for this connection only. Not offered for a changed identity: there it counts as
-    /// [`TrustDecision::Reject`].
-    AcceptOnce,
-    Reject,
-    /// No interactive user (headless run): refuse.
-    Unavailable,
 }
 
 /// UI callback for server identities that need the user (the VNC session layer wires it to the in-tab prompt).
@@ -467,11 +409,13 @@ impl ServerTrust {
             )
             .await
         };
+        // A changed identity is never accepted once, nor updated under the admin policy; then
+        // the old pin stays.
+        let decision = decision.map(|decision| match pinned {
+            Some(_) => decision.for_changed(self.forbid_changed_update),
+            None => decision,
+        });
         let reason = match (decision, pinned) {
-            // The policy overrides an accept for a changed identity; the old pin stays.
-            (Ok(TrustDecision::AcceptAndStore), Some(pinned)) if self.forbid_changed_update => {
-                UntrustedReason::Changed { pinned }
-            }
             (Ok(TrustDecision::AcceptAndStore), _) => {
                 // As in SSH: a failed store keeps the decision for this connection; the next
                 // connection prompts again.
@@ -486,8 +430,6 @@ impl ServerTrust {
                 return Ok(());
             }
             (Ok(TrustDecision::AcceptOnce), None) => return Ok(()),
-            // Accept-once is not offered for a changed identity (it would trust a key the
-            // store does not hold), so it counts as a rejection.
             (
                 Ok(TrustDecision::AcceptOnce | TrustDecision::Reject | TrustDecision::Unavailable),
                 Some(pinned),
@@ -954,20 +896,6 @@ mod tests {
             .with_prompt_timeout(Duration::from_millis(20));
         let result = trust.verify(identity(b"cert"), false).await;
         assert_eq!(reason(result), UntrustedReason::PromptTimedOut);
-    }
-
-    #[test]
-    fn fingerprints_round_trip_through_their_display_form() {
-        let fp = Fingerprint::of(b"abc");
-        // SHA-256("abc"), FIPS 180-2 appendix B.1.
-        assert!(fp.to_string().starts_with("BA:78:16:BF:8F:01:CF:EA"));
-        assert_eq!(Fingerprint::from_hex(&fp.to_string()), Some(fp));
-        assert_eq!(
-            Fingerprint::from_hex(&fp.to_string().to_lowercase().replace(':', "")),
-            Some(fp)
-        );
-        assert_eq!(Fingerprint::from_hex("BA:78"), None);
-        assert_eq!(Fingerprint::from_hex(&"zz".repeat(32)), None);
     }
 
     /// A store whose `pin` waits for a release, the way a file store waits for the lock

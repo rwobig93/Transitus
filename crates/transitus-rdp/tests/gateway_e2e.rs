@@ -491,7 +491,7 @@ fn states(events: &[RdpEvent]) -> Vec<TransportState> {
 #[tokio::test]
 async fn a_remembered_gateway_certificate_is_asked_once_on_the_gateway_trust() {
     let rig = Rig::start(|_| {}).await;
-    let prompter = Prompter::new(TrustDecision::AcceptAndRemember);
+    let prompter = Prompter::new(TrustDecision::AcceptAndStore);
 
     let events = run_to_the_end(&rig, rig.dialer(), &prompter).await;
 

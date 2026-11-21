@@ -16,7 +16,6 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use tokio_rustls::rustls::client::danger::{
     HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
@@ -38,7 +37,9 @@ use crate::error::FtpError;
 
 /// How long an untrusted-certificate question may wait before the connection fails closed;
 /// the same as the SSH host key, RDP and VNC prompts.
-pub const FTP_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
+pub use transitus_core::trust::PROMPT_TIMEOUT as FTP_PROMPT_TIMEOUT;
+/// The user's answer to an [`UntrustedCertificate`] (the one SSH, RDP and VNC use too).
+pub use transitus_core::trust::TrustDecision;
 
 const PIN_HEADER: &str = "# Transitus FTPS server certificates (endpoint sha256:<fingerprint>)\n";
 
@@ -97,17 +98,6 @@ impl fmt::Display for UntrustedCertificate {
 }
 
 impl std::error::Error for UntrustedCertificate {}
-
-/// The user's answer to an [`UntrustedCertificate`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrustDecision {
-    Reject,
-    /// Trust it for this session (reconnects included), not after. Not allowed for a
-    /// [`TrustProblem::Changed`] certificate: there it counts as [`TrustDecision::Reject`].
-    AcceptOnce,
-    /// Pin it for this endpoint; for a changed certificate this replaces the old pin.
-    AcceptAndRemember,
-}
 
 /// Asks the user about an untrusted certificate. Dropping the future (the session closed or
 /// [`FTP_PROMPT_TIMEOUT`] passed) counts as a rejection.
@@ -214,8 +204,9 @@ impl CertificateTrust {
     }
 
     /// Applies the user's decision about `certificate`. A changed certificate is only trusted
-    /// by [`TrustDecision::AcceptAndRemember`], which replaces the pin; if the replacement
-    /// cannot be written the decision still holds for this session.
+    /// by [`TrustDecision::AcceptAndStore`], which replaces the pin
+    /// ([`TrustDecision::for_changed`]); if the replacement cannot be written the decision still
+    /// holds for this session.
     pub async fn decide(
         &self,
         certificate: &UntrustedCertificate,
@@ -223,14 +214,21 @@ impl CertificateTrust {
     ) -> Result<(), FtpError> {
         let info = &certificate.info;
         let changed = matches!(certificate.problem, TrustProblem::Changed { .. });
+        // No admin policy forbids updating an FTPS pin.
+        let decision = if changed {
+            decision.for_changed(false)
+        } else {
+            decision
+        };
         match decision {
-            TrustDecision::Reject => Err(FtpError::CertificateRejected),
-            TrustDecision::AcceptOnce if changed => Err(FtpError::CertificateRejected),
+            TrustDecision::Reject | TrustDecision::Unavailable => {
+                Err(FtpError::CertificateRejected)
+            }
             TrustDecision::AcceptOnce => {
                 self.accept_for_session(info);
                 Ok(())
             }
-            TrustDecision::AcceptAndRemember => match self.pin(info).await {
+            TrustDecision::AcceptAndStore => match self.pin(info).await {
                 Ok(()) => Ok(()),
                 Err(error) if changed => {
                     tracing::warn!(
@@ -445,6 +443,8 @@ impl ServerCertVerifier for TrustVerifier {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use transitus_core::storage::{FileLock, PinFile};
 
     use super::*;
@@ -532,7 +532,7 @@ mod tests {
         );
 
         trust
-            .decide(&changed, TrustDecision::AcceptAndRemember)
+            .decide(&changed, TrustDecision::AcceptAndStore)
             .await
             .expect("pinned");
         assert_eq!(pins.pinned("host:21").expect("read"), Some(fingerprint));
@@ -692,7 +692,7 @@ mod tests {
         let other_instance = FileLock::acquire_timeout(&lock_dir, Duration::from_secs(1))
             .expect("lock held by another instance");
 
-        let mut deciding = std::pin::pin!(trust.decide(&unknown, TrustDecision::AcceptAndRemember));
+        let mut deciding = std::pin::pin!(trust.decide(&unknown, TrustDecision::AcceptAndStore));
         for _ in 0..5 {
             tokio::select! {
                 _ = &mut deciding => panic!("the decision finished while the lock was held"),

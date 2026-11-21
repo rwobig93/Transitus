@@ -7699,6 +7699,7 @@ dependencies = [
  "bitflags 2.13.2",
  "chrono",
  "croner",
+ "hex",
  "schemars",
  "semver",
  "serde",

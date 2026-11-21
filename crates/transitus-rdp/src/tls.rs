@@ -14,7 +14,6 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::TlsConnector;
@@ -128,20 +127,11 @@ impl KnownCertificates {
     }
 }
 
-/// The user's answer to an [`UntrustedCertificate`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrustDecision {
-    Reject,
-    /// Trust it for this session (reconnects included), not after. Not allowed for a
-    /// [`TrustProblem::Changed`] certificate: there it counts as [`TrustDecision::Reject`].
-    AcceptOnce,
-    /// Pin it for this endpoint; for a changed certificate this replaces the old pin.
-    AcceptAndRemember,
-}
-
 /// How long an untrusted-certificate question may wait for the user before the connection
 /// fails closed; the same as the SSH host key and VNC identity prompts.
-pub const RDP_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
+pub use transitus_core::trust::PROMPT_TIMEOUT as RDP_PROMPT_TIMEOUT;
+/// The user's answer to an [`UntrustedCertificate`] (the one SSH, VNC and FTPS use too).
+pub use transitus_core::trust::TrustDecision;
 
 /// Asks the user about an untrusted certificate. Dropping the future (the session closed or
 /// [`RDP_PROMPT_TIMEOUT`] passed) counts as a rejection.
@@ -247,11 +237,10 @@ impl CertificateTrust {
 
     /// Applies the user's decision about `certificate`.
     ///
-    /// A *changed* certificate is only trusted by [`TrustDecision::AcceptAndRemember`],
-    /// which replaces the pin; there is no accept-once for it (the store and the user's
-    /// decision would diverge), so [`TrustDecision::AcceptOnce`] counts as a rejection. If
-    /// the replacement cannot be written, the decision still holds for this session
-    /// (reconnects included) and the next session prompts again.
+    /// A *changed* certificate is only trusted by [`TrustDecision::AcceptAndStore`], which
+    /// replaces the pin, and not under the admin policy that forbids it
+    /// ([`TrustDecision::for_changed`]). If the replacement cannot be written, the decision
+    /// still holds for this session (reconnects included) and the next session prompts again.
     pub async fn decide(
         &self,
         certificate: &UntrustedCertificate,
@@ -259,20 +248,20 @@ impl CertificateTrust {
     ) -> Result<(), RdpError> {
         let info = &certificate.info;
         let changed = matches!(certificate.problem, TrustProblem::Changed { .. });
+        let decision = if changed {
+            decision.for_changed(self.forbid_changed_update())
+        } else {
+            decision
+        };
         match decision {
-            TrustDecision::Reject => Err(RdpError::CertificateRejected(certificate.role)),
-            TrustDecision::AcceptOnce if changed => {
-                Err(RdpError::CertificateRejected(certificate.role))
-            }
-            // The policy overrides an update; the old pin stays.
-            TrustDecision::AcceptAndRemember if changed && self.forbid_changed_update() => {
+            TrustDecision::Reject | TrustDecision::Unavailable => {
                 Err(RdpError::CertificateRejected(certificate.role))
             }
             TrustDecision::AcceptOnce => {
                 self.accept_for_session(info);
                 Ok(())
             }
-            TrustDecision::AcceptAndRemember => match self.pin(info).await {
+            TrustDecision::AcceptAndStore => match self.pin(info).await {
                 Ok(()) => Ok(()),
                 Err(error) if changed => {
                     tracing::warn!(
@@ -481,6 +470,8 @@ impl ServerCertVerifier for Verifier {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio_rustls::TlsAcceptor;
     use tokio_rustls::rustls::ServerConfig;
@@ -579,7 +570,7 @@ mod tests {
         };
 
         trust
-            .decide(&untrusted, TrustDecision::AcceptAndRemember)
+            .decide(&untrusted, TrustDecision::AcceptAndStore)
             .await
             .expect("pin");
 
@@ -675,7 +666,7 @@ mod tests {
         };
 
         trust
-            .decide(&untrusted, TrustDecision::AcceptAndRemember)
+            .decide(&untrusted, TrustDecision::AcceptAndStore)
             .await
             .expect("update");
 
@@ -707,7 +698,7 @@ mod tests {
         };
 
         for decision in [
-            TrustDecision::AcceptAndRemember,
+            TrustDecision::AcceptAndStore,
             TrustDecision::AcceptOnce,
             TrustDecision::Reject,
         ] {
@@ -740,7 +731,7 @@ mod tests {
         trust.set_forbid_changed_update(true);
         assert!(matches!(
             trust
-                .decide(&untrusted, TrustDecision::AcceptAndRemember)
+                .decide(&untrusted, TrustDecision::AcceptAndStore)
                 .await,
             Err(RdpError::CertificateRejected(CertificateRole::Server))
         ));
@@ -748,7 +739,7 @@ mod tests {
 
         trust.set_forbid_changed_update(false);
         trust
-            .decide(&untrusted, TrustDecision::AcceptAndRemember)
+            .decide(&untrusted, TrustDecision::AcceptAndStore)
             .await
             .expect("the update is allowed again");
         assert_eq!(
@@ -768,7 +759,7 @@ mod tests {
         assert!(matches!(untrusted.problem, TrustProblem::Unknown { .. }));
 
         trust
-            .decide(&untrusted, TrustDecision::AcceptAndRemember)
+            .decide(&untrusted, TrustDecision::AcceptAndStore)
             .await
             .expect("remember");
 
@@ -840,7 +831,7 @@ mod tests {
         };
 
         trust
-            .decide(&untrusted, TrustDecision::AcceptAndRemember)
+            .decide(&untrusted, TrustDecision::AcceptAndStore)
             .await
             .expect("the decision holds even though the pin could not be written");
 
@@ -869,9 +860,7 @@ mod tests {
         };
         let trust = CertificateTrust::pins_only(Arc::new(ReadOnlyPins(Fingerprint::of(b"x"))));
         assert!(matches!(
-            trust
-                .decide(&unknown, TrustDecision::AcceptAndRemember)
-                .await,
+            trust.decide(&unknown, TrustDecision::AcceptAndStore).await,
             Err(RdpError::Pins(_))
         ));
     }
@@ -893,7 +882,7 @@ mod tests {
         let other_instance = FileLock::acquire_timeout(&lock_dir, Duration::from_secs(1))
             .expect("lock held by another instance");
 
-        let mut deciding = std::pin::pin!(trust.decide(&unknown, TrustDecision::AcceptAndRemember));
+        let mut deciding = std::pin::pin!(trust.decide(&unknown, TrustDecision::AcceptAndStore));
         for _ in 0..5 {
             tokio::select! {
                 _ = &mut deciding => panic!("the decision finished while the lock was held"),

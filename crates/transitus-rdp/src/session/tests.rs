@@ -795,7 +795,7 @@ async fn a_gateway_certificate_is_decided_on_the_gateway_trust_and_an_accept_ret
     let supervisor = Supervisor {
         trust: Arc::new(CertificateTrust::pins_only(server_pins.clone())),
         gateway_trust: Some(Arc::new(CertificateTrust::pins_only(gateway_pins.clone()))),
-        prompter: Arc::new(Prompter(TrustDecision::AcceptAndRemember, asked.clone())),
+        prompter: Arc::new(Prompter(TrustDecision::AcceptAndStore, asked.clone())),
         prompt_timeout: RDP_PROMPT_TIMEOUT,
         reconnector: Reconnector::new(ConnectAttempts::limited(5, RDP_CONNECT_TIMEOUT)),
         refresh: None,
@@ -825,7 +825,7 @@ async fn a_gateway_certificate_without_a_gateway_trust_is_refused_without_asking
         vec![Err(untrusted_gateway()), Ok(())],
         vec![drawn(Ended::Closed)],
         5,
-        Arc::new(Prompter(TrustDecision::AcceptAndRemember, asked.clone())),
+        Arc::new(Prompter(TrustDecision::AcceptAndStore, asked.clone())),
     )
     .await;
     assert_eq!(*asked.lock().expect("count"), 0);
@@ -982,11 +982,6 @@ async fn the_certificate_question_pauses_the_connect_timeout_but_connect_time_ad
     );
 }
 
-#[test]
-fn the_certificate_question_waits_as_long_as_the_ssh_and_vnc_prompts() {
-    assert_eq!(RDP_PROMPT_TIMEOUT, Duration::from_secs(120));
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_changed_certificate_is_never_accepted_once_and_a_refusal_does_not_reconnect() {
     let changed = || {
@@ -1021,7 +1016,7 @@ async fn a_changed_certificate_is_never_accepted_once_and_a_refusal_does_not_rec
         vec![Err(changed()), Ok(())],
         vec![drawn(Ended::Closed)],
         5,
-        Arc::new(Prompter(TrustDecision::AcceptAndRemember, asked)),
+        Arc::new(Prompter(TrustDecision::AcceptAndStore, asked)),
     )
     .await;
     assert_eq!(attempts.len(), 2, "the update connects at once");

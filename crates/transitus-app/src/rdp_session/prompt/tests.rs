@@ -316,7 +316,7 @@ fn the_changed_certificate_prompt_shows_both_fingerprints_and_maps_its_buttons()
         "server text is cleaned"
     );
 
-    // Close first (the primary) answers Reject; only Update answers AcceptAndRemember;
+    // Close first (the primary) answers Reject; only Update answers AcceptAndStore;
     // there is no trust-once.
     assert_eq!(
         question(&changed, None, false).choices(),
@@ -324,7 +324,7 @@ fn the_changed_certificate_prompt_shows_both_fingerprints_and_maps_its_buttons()
             (strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject),
             (
                 strings::IDENTITY_CHANGED_UPDATE,
-                TrustDecision::AcceptAndRemember
+                TrustDecision::AcceptAndStore
             ),
         ]
     );
@@ -344,7 +344,7 @@ fn the_changed_certificate_prompt_shows_both_fingerprints_and_maps_its_buttons()
         [
             (strings::RDP_CERT_REJECT, TrustDecision::Reject),
             (strings::RDP_CERT_ACCEPT_ONCE, TrustDecision::AcceptOnce),
-            (strings::RDP_CERT_REMEMBER, TrustDecision::AcceptAndRemember),
+            (strings::RDP_CERT_REMEMBER, TrustDecision::AcceptAndStore),
         ]
     );
 }
@@ -382,12 +382,7 @@ fn the_policy_leaves_the_changed_certificate_prompt_with_close_and_the_policy_me
     );
     // The unknown certificate prompt is unaffected.
     let unknown = certificate(TrustProblem::Unknown { reason: "x".into() });
-    assert_eq!(
-        question(&unknown, None, true)
-            .choices::<TrustDecision>()
-            .len(),
-        3
-    );
+    assert_eq!(question(&unknown, None, true).choices().len(), 3);
 }
 
 #[test]
@@ -398,24 +393,21 @@ fn under_the_policy_a_stray_update_answer_for_a_changed_certificate_is_a_rejecti
         pinned: Fingerprint::of(b"old"),
     });
     queue.ask_trust(changed);
-    queue.update(Message::Trust(TrustDecision::AcceptAndRemember));
+    queue.update(Message::Trust(TrustDecision::AcceptAndStore));
     assert_eq!(rx.try_recv(), Ok(TrustDecision::Reject));
 
     // An unknown certificate can still be remembered.
     let (unknown, mut rx) = ask(TrustProblem::Unknown { reason: "x".into() });
     queue.ask_trust(unknown);
-    queue.update(Message::Trust(TrustDecision::AcceptAndRemember));
-    assert_eq!(rx.try_recv(), Ok(TrustDecision::AcceptAndRemember));
+    queue.update(Message::Trust(TrustDecision::AcceptAndStore));
+    assert_eq!(rx.try_recv(), Ok(TrustDecision::AcceptAndStore));
 }
 
 #[test]
 fn a_changed_certificate_is_answered_by_close_or_update_and_never_by_accept_once() {
     for (decision, expected) in [
         (TrustDecision::Reject, TrustDecision::Reject),
-        (
-            TrustDecision::AcceptAndRemember,
-            TrustDecision::AcceptAndRemember,
-        ),
+        (TrustDecision::AcceptAndStore, TrustDecision::AcceptAndStore),
         (TrustDecision::AcceptOnce, TrustDecision::Reject),
     ] {
         let mut queue = PromptQueue::default();
@@ -525,7 +517,7 @@ fn a_changed_certificate_starts_on_close_and_updating_is_only_a_deliberate_press
     assert_eq!(ui.focused_position(), Some(0), "Close comes first");
     assert_eq!(names(&ui.tap(Named::Enter)), ["Trust(Reject)"]);
     ui.tab();
-    assert_eq!(names(&ui.tap(Named::Enter)), ["Trust(AcceptAndRemember)"]);
+    assert_eq!(names(&ui.tap(Named::Enter)), ["Trust(AcceptAndStore)"]);
 
     // Under the policy there is nothing to move to.
     let (queue, _rx) = trust_queue(changed(), true);

@@ -68,7 +68,7 @@ use crate::known_hosts::{
 use crate::verifier::{HostKeyContext, HostKeyDecision, HostKeyVerifier, KexVerdict};
 
 /// Default bound on how long a TOFU prompt may wait for the user.
-pub const DEFAULT_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
+pub use transitus_core::trust::PROMPT_TIMEOUT as DEFAULT_PROMPT_TIMEOUT;
 /// RSA keys below this size count as legacy.
 pub const MIN_RSA_BITS: u32 = 2048;
 /// Longest reason text carried by a host key [`SshWarning`].
@@ -345,17 +345,9 @@ pub struct HostKeyPromptRequest {
     pub covering_cas: Vec<HostKeyFingerprint>,
 }
 
-/// The user's answer to a [`HostKeyPromptRequest`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HostKeyPromptResponse {
-    /// Trust the key and add it to the Transitus known_hosts store.
-    AcceptAndStore,
-    /// Trust the key for this connection only.
-    AcceptOnce,
-    Reject,
-    /// No interactive user (headless run): the connection is refused.
-    Unavailable,
-}
+/// The user's answer to a [`HostKeyPromptRequest`] (the one RDP, VNC and FTPS use too):
+/// [`HostKeyPromptResponse::AcceptAndStore`] adds the key to the Transitus known_hosts store.
+pub use transitus_core::trust::TrustDecision as HostKeyPromptResponse;
 
 /// UI callback for host key decisions (the session layer wires it to the status bar / dialog).
 pub trait HostKeyPrompter: Send + Sync {

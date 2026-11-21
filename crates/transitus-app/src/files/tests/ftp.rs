@@ -395,7 +395,7 @@ async fn a_changed_certificate_is_never_trusted_once_and_an_update_pins_it() {
     assert!(rig.down_reason(tab).await.detail().contains("rejected"));
     assert_eq!(rig.h.certificates_answered, 1);
 
-    rig.h.certificate_answer = Some(TrustDecision::AcceptAndRemember);
+    rig.h.certificate_answer = Some(TrustDecision::AcceptAndStore);
     rig.reconnect(tab);
     rig.until(tab, |status| *status == Status::Connected).await;
     assert_eq!(

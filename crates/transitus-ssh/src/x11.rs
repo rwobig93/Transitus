@@ -93,7 +93,7 @@ pub const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bound on the local X server handshake and SECURITY exchange.
 const LOCAL_SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the user has to answer the trusted forwarding question; no answer refuses.
-pub const TRUSTED_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
+pub use transitus_core::trust::PROMPT_TIMEOUT as TRUSTED_PROMPT_TIMEOUT;
 /// Bound on the revoke write at teardown.
 const REVOKE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long [`X11Forwarder::close`] waits for relays to end.

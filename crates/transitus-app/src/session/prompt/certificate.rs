@@ -41,12 +41,10 @@ impl CertificateRequest {
     /// The answer `decision` counts as: trusting a changed certificate once is a rejection (the
     /// TLS layer refuses it too), and so is updating it while the admin policy forbids that.
     pub fn allowed(&self, decision: TrustDecision, forbid_changed_update: bool) -> TrustDecision {
-        match decision {
-            TrustDecision::AcceptOnce if self.changed() => TrustDecision::Reject,
-            TrustDecision::AcceptAndRemember if self.changed() && forbid_changed_update => {
-                TrustDecision::Reject
-            }
-            decision => decision,
+        if self.changed() {
+            decision.for_changed(forbid_changed_update)
+        } else {
+            decision
         }
     }
 
@@ -127,13 +125,13 @@ fn buttons(request: &CertificateRequest, forbidden: bool) -> Element<'_, Message
         (false, _) => &[
             (strings::RDP_CERT_REJECT, TrustDecision::Reject),
             (strings::RDP_CERT_ACCEPT_ONCE, TrustDecision::AcceptOnce),
-            (strings::RDP_CERT_REMEMBER, TrustDecision::AcceptAndRemember),
+            (strings::RDP_CERT_REMEMBER, TrustDecision::AcceptAndStore),
         ],
         (true, false) => &[
             (strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject),
             (
                 strings::IDENTITY_CHANGED_UPDATE,
-                TrustDecision::AcceptAndRemember,
+                TrustDecision::AcceptAndStore,
             ),
         ],
         (true, true) => &[(strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject)],
@@ -218,7 +216,7 @@ mod tests {
         for decision in [
             TrustDecision::Reject,
             TrustDecision::AcceptOnce,
-            TrustDecision::AcceptAndRemember,
+            TrustDecision::AcceptAndStore,
         ] {
             let (got, queue) = answer(unknown(), false, Message::Certificate(decision)).await;
             assert_eq!(got, decision);
@@ -235,10 +233,10 @@ mod tests {
             answer(changed(), false, once).await.0,
             TrustDecision::Reject
         );
-        let update = || Message::Certificate(TrustDecision::AcceptAndRemember);
+        let update = || Message::Certificate(TrustDecision::AcceptAndStore);
         assert_eq!(
             answer(changed(), false, update()).await.0,
-            TrustDecision::AcceptAndRemember
+            TrustDecision::AcceptAndStore
         );
         assert_eq!(
             answer(changed(), true, update()).await.0,
@@ -246,7 +244,7 @@ mod tests {
         );
         assert_eq!(
             answer(unknown(), true, update()).await.0,
-            TrustDecision::AcceptAndRemember,
+            TrustDecision::AcceptAndStore,
             "the policy is about changed identities only"
         );
     }

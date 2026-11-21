@@ -206,7 +206,7 @@ struct Accept;
 
 impl TrustPrompter for Accept {
     fn ask(&self, _certificate: UntrustedCertificate) -> BoxFuture<'static, TrustDecision> {
-        Box::pin(async { TrustDecision::AcceptAndRemember })
+        Box::pin(async { TrustDecision::AcceptAndStore })
     }
 }
 

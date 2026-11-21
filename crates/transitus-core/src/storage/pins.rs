@@ -31,7 +31,8 @@ use sha2::{Digest, Sha256};
 
 use super::{AtomicWriteError, AtomicWriter, FileLock, LockError, ensure_private_dir};
 
-/// The SHA-256 fingerprint of a DER certificate.
+/// The SHA-256 fingerprint of a server identity (a DER certificate, an RA2 public key): the
+/// value that gets pinned.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Fingerprint([u8; 32]);
 
@@ -42,6 +43,10 @@ impl Fingerprint {
 
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
     }
 
     /// `sha256:<64 hex digits>`, the form [`fmt::Debug`] writes; anything else is `None`.
@@ -57,13 +62,33 @@ impl Fingerprint {
         Some(Self(bytes))
     }
 
-    /// `AB:CD:...`, the way certificate dialogs show it.
+    /// Parses the [`fmt::Display`] form (colon-separated hex, case-insensitive; colons
+    /// optional), the form VNC identity pins are stored in.
+    pub fn from_hex(text: &str) -> Option<Self> {
+        let digits: Vec<u8> = text.bytes().filter(|b| *b != b':').collect();
+        if digits.len() != 64 {
+            return None;
+        }
+        let mut out = [0u8; 32];
+        hex::decode_to_slice(&digits, &mut out).ok()?;
+        Some(Self(out))
+    }
+
+    /// `AB:CD:...`, the way certificate dialogs show it: the [`fmt::Display`] form.
     pub fn colon_hex(&self) -> String {
-        self.0
-            .iter()
-            .map(|byte| format!("{byte:02X}"))
-            .collect::<Vec<_>>()
-            .join(":")
+        self.to_string()
+    }
+}
+
+impl fmt::Display for Fingerprint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, byte) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str(":")?;
+            }
+            write!(f, "{byte:02X}")?;
+        }
+        Ok(())
     }
 }
 
@@ -405,6 +430,21 @@ mod tests {
         for bad in ["sha256:zz", "md5:00", "", "sha256:", short, &long, &wide] {
             assert_eq!(Fingerprint::parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn fingerprints_round_trip_through_their_display_form() {
+        let fp = Fingerprint::of(b"abc");
+        // SHA-256("abc"), FIPS 180-2 appendix B.1.
+        assert!(fp.to_string().starts_with("BA:78:16:BF:8F:01:CF:EA"));
+        assert_eq!(fp.colon_hex(), fp.to_string());
+        assert_eq!(Fingerprint::from_hex(&fp.to_string()), Some(fp));
+        assert_eq!(
+            Fingerprint::from_hex(&fp.to_string().to_lowercase().replace(':', "")),
+            Some(fp)
+        );
+        assert_eq!(Fingerprint::from_hex("BA:78"), None);
+        assert_eq!(Fingerprint::from_hex(&"zz".repeat(32)), None);
     }
 
     #[test]

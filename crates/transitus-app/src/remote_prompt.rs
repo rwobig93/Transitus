@@ -29,6 +29,7 @@ use iced::widget::{Column, column, container, row, text};
 use iced::{Element, Font, Length};
 use tokio::sync::oneshot;
 use transitus_core::sync::MutexExt;
+use transitus_core::trust::TrustDecision;
 
 use crate::dialogs::ModalKeys;
 use crate::strings;
@@ -71,27 +72,6 @@ impl<T> Reply<T> {
             .as_ref()
             .is_none_or(oneshot::Sender::is_closed)
     }
-}
-
-/// The answers of a server identity question, in the decision type of each protocol.
-pub trait Decision: Copy + PartialEq + fmt::Debug + Send + 'static {
-    const REJECT: Self;
-    /// Trust for this connection only; never for a changed identity.
-    const ACCEPT_ONCE: Self;
-    /// Trust and remember (pin); for a changed identity this replaces the old pin.
-    const ACCEPT_AND_REMEMBER: Self;
-}
-
-impl Decision for transitus_rdp::TrustDecision {
-    const REJECT: Self = Self::Reject;
-    const ACCEPT_ONCE: Self = Self::AcceptOnce;
-    const ACCEPT_AND_REMEMBER: Self = Self::AcceptAndRemember;
-}
-
-impl Decision for transitus_rfb::security::TrustDecision {
-    const REJECT: Self = Self::Reject;
-    const ACCEPT_ONCE: Self = Self::AcceptOnce;
-    const ACCEPT_AND_REMEMBER: Self = Self::AcceptAndStore;
 }
 
 /// The buttons of an unknown identity question, in display order.
@@ -153,11 +133,9 @@ impl IdentityQuestion {
 
     /// What `decision` counts as: trust-once is not allowed for a changed identity, and
     /// neither is an update under the admin policy, so either is a rejection there.
-    pub fn answer<D: Decision>(&self, decision: D) -> D {
-        let refused = decision == D::ACCEPT_ONCE
-            || (self.forbid_update && decision == D::ACCEPT_AND_REMEMBER);
-        if self.is_changed() && refused {
-            D::REJECT
+    pub fn answer(&self, decision: TrustDecision) -> TrustDecision {
+        if self.is_changed() {
+            decision.for_changed(self.forbid_update)
         } else {
             decision
         }
@@ -166,44 +144,47 @@ impl IdentityQuestion {
     /// The buttons in display order with what each answers. Reject (Close) comes first, is the
     /// primary button and has focus; a changed identity offers Close and Update, or Close only
     /// under the admin policy.
-    pub fn choices<D: Decision>(&self) -> Vec<(&'static str, D)> {
+    pub fn choices(&self) -> Vec<(&'static str, TrustDecision)> {
         match &self.presented {
             Presented::Unknown(shown) => vec![
-                (shown.labels.reject, D::REJECT),
-                (shown.labels.once, D::ACCEPT_ONCE),
-                (shown.labels.remember, D::ACCEPT_AND_REMEMBER),
+                (shown.labels.reject, TrustDecision::Reject),
+                (shown.labels.once, TrustDecision::AcceptOnce),
+                (shown.labels.remember, TrustDecision::AcceptAndStore),
             ],
             Presented::Changed(_) if self.forbid_update => {
-                vec![(strings::IDENTITY_CHANGED_CLOSE, D::REJECT)]
+                vec![(strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject)]
             }
             Presented::Changed(_) => vec![
-                (strings::IDENTITY_CHANGED_CLOSE, D::REJECT),
-                (strings::IDENTITY_CHANGED_UPDATE, D::ACCEPT_AND_REMEMBER),
+                (strings::IDENTITY_CHANGED_CLOSE, TrustDecision::Reject),
+                (
+                    strings::IDENTITY_CHANGED_UPDATE,
+                    TrustDecision::AcceptAndStore,
+                ),
             ],
         }
     }
 
     /// The question's keys: Escape rejects (Close on a changed identity is a rejection too) and
     /// there is no Enter default.
-    pub fn keys<M, D: Decision>(&self, answer: impl Fn(D) -> M) -> ModalKeys<M> {
+    pub fn keys<M>(&self, answer: impl Fn(TrustDecision) -> M) -> ModalKeys<M> {
         let scope = if self.is_changed() {
             "changed-identity"
         } else {
             "identity"
         };
-        ModalKeys::new(scope).cancel(answer(D::REJECT))
+        ModalKeys::new(scope).cancel(answer(TrustDecision::Reject))
     }
 
     /// The question's content; its first button has `focus_id`, and each button sends what
     /// `answer` makes of its decision.
-    pub fn view<'a, M: Clone + 'a, D: Decision>(
+    pub fn view<'a, M: Clone + 'a>(
         self,
         focus_id: &'static str,
-        answer: impl Fn(D) -> M,
+        answer: impl Fn(TrustDecision) -> M,
     ) -> Element<'a, M> {
         let changed = self.is_changed();
         let mut buttons = ButtonRow::new();
-        for (index, (label, decision)) in self.choices::<D>().into_iter().enumerate() {
+        for (index, (label, decision)) in self.choices().into_iter().enumerate() {
             let kind = match (index, changed) {
                 (0, _) => ButtonKind::Primary,
                 (_, true) => ButtonKind::Danger,
@@ -334,94 +315,51 @@ mod tests {
     }
 
     /// The keys of `question` around its content, as a queue draws it.
-    fn drawn<D: Decision>(question: &IdentityQuestion) -> Element<'static, D> {
-        let keys = question.keys(|decision: D| decision);
-        dialog(
-            question.clone().view(FOCUS, |decision: D| decision),
-            0,
-            keys,
-        )
+    fn drawn(question: &IdentityQuestion) -> Element<'static, TrustDecision> {
+        let keys = question.keys(|decision| decision);
+        dialog(question.clone().view(FOCUS, |decision| decision), 0, keys)
     }
 
-    /// Runs `check` for the decision types of both protocols.
-    fn for_both(check: impl Fn(&dyn Fn(&IdentityQuestion) -> Vec<String>, Probe)) {
-        check(
-            &|q| names(q.choices::<transitus_rdp::TrustDecision>()),
-            Probe::Rdp,
-        );
-        check(
-            &|q| names(q.choices::<transitus_rfb::security::TrustDecision>()),
-            Probe::Vnc,
-        );
-    }
-
-    #[derive(Clone, Copy, Debug)]
-    enum Probe {
-        Rdp,
-        Vnc,
-    }
-
-    fn names<D: Decision>(choices: Vec<(&'static str, D)>) -> Vec<String> {
-        choices
+    fn choices(question: &IdentityQuestion) -> Vec<String> {
+        question
+            .choices()
             .into_iter()
             .map(|(label, decision)| format!("{label}={decision:?}"))
             .collect()
     }
 
-    /// What pressing the keys of `run` on `question`'s dialog sent, for both decision types,
-    /// as the decisions' debug names with the accept one of each protocol called "Remember".
-    fn keyed(question: &IdentityQuestion, run: impl Fn(&mut dyn KeyRun)) -> [Vec<String>; 2] {
-        fn one<D: Decision>(
-            question: &IdentityQuestion,
-            run: &impl Fn(&mut dyn KeyRun),
-        ) -> Vec<String> {
-            let mut ui = Ui::new(drawn::<D>(question));
-            let mut runner = Runner::<D> {
-                ui: &mut ui,
-                sent: Vec::new(),
-            };
-            run(&mut runner);
-            runner
-                .sent
-                .iter()
-                .map(|decision| canonical(*decision))
-                .collect()
-        }
-        [
-            one::<transitus_rdp::TrustDecision>(question, &run),
-            one::<transitus_rfb::security::TrustDecision>(question, &run),
-        ]
+    /// What pressing the keys of `run` on `question`'s dialog sent, with the accept that pins
+    /// called "Remember".
+    fn keyed(question: &IdentityQuestion, run: impl Fn(&mut Runner<'_, '_>)) -> Vec<String> {
+        let mut ui = Ui::new(drawn(question));
+        let mut runner = Runner {
+            ui: &mut ui,
+            sent: Vec::new(),
+        };
+        run(&mut runner);
+        runner
+            .sent
+            .iter()
+            .map(|decision| canonical(*decision))
+            .collect()
     }
 
-    /// The decision as one name for both protocols.
-    fn canonical<D: Decision>(decision: D) -> String {
-        if decision == D::REJECT {
-            "Reject".into()
-        } else if decision == D::ACCEPT_ONCE {
-            "Once".into()
-        } else if decision == D::ACCEPT_AND_REMEMBER {
-            "Remember".into()
-        } else {
-            format!("{decision:?}")
+    fn canonical(decision: TrustDecision) -> String {
+        match decision {
+            TrustDecision::Reject => "Reject".into(),
+            TrustDecision::AcceptOnce => "Once".into(),
+            TrustDecision::AcceptAndStore => "Remember".into(),
+            TrustDecision::Unavailable => format!("{decision:?}"),
         }
     }
 
-    /// Key presses on a built dialog, whatever its decision type.
-    trait KeyRun {
-        fn focus_first(&mut self);
-        fn tab(&mut self);
-        fn tap(&mut self, key: Named);
-        fn send(&mut self, events: &[iced::Event]);
-        fn focused_position(&mut self) -> Option<usize>;
-        fn focusables(&mut self) -> usize;
+    /// Key presses on a built dialog, with what they sent.
+    struct Runner<'u, 'a> {
+        ui: &'u mut Ui<'a, TrustDecision>,
+        sent: Vec<TrustDecision>,
     }
 
-    struct Runner<'u, 'a, D> {
-        ui: &'u mut Ui<'a, D>,
-        sent: Vec<D>,
-    }
-
-    impl<D: Decision> KeyRun for Runner<'_, '_, D> {
+    impl Runner<'_, '_> {
         fn focus_first(&mut self) {
             self.ui.focus(FOCUS);
         }
@@ -449,68 +387,47 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_identity_offers_reject_first_then_both_accepts_for_both_protocols() {
-        for_both(|choices, probe| {
-            let shown = choices(&unknown(false));
-            assert_eq!(shown.len(), 3, "{probe:?}");
-            assert!(shown[0].starts_with("Reject="), "{probe:?} {shown:?}");
-            assert!(shown[0].ends_with("Reject"), "{probe:?} {shown:?}");
-            assert!(shown[1].starts_with("Once=AcceptOnce"), "{probe:?}");
-            assert!(shown[2].starts_with("Remember=Accept"), "{probe:?}");
-            // The admin policy is about changed identities only.
-            assert_eq!(choices(&unknown(true)), shown, "{probe:?}");
-        });
+    fn an_unknown_identity_offers_reject_first_then_both_accepts() {
+        let shown = choices(&unknown(false));
+        assert_eq!(shown.len(), 3);
+        assert!(shown[0].starts_with("Reject="), "{shown:?}");
+        assert!(shown[0].ends_with("Reject"), "{shown:?}");
+        assert!(shown[1].starts_with("Once=AcceptOnce"));
+        assert!(shown[2].starts_with("Remember=Accept"));
+        // The admin policy is about changed identities only.
+        assert_eq!(choices(&unknown(true)), shown);
     }
 
     #[test]
     fn a_changed_identity_offers_close_and_update_or_close_only_under_the_policy() {
         assert_eq!(strings::IDENTITY_CHANGED_UPDATE, "Update and connect");
         assert_eq!(strings::IDENTITY_CHANGED_CLOSE, "Close");
-        for_both(|choices, probe| {
-            let shown = choices(&changed(false));
-            assert_eq!(shown.len(), 2, "no trust-once: {probe:?} {shown:?}");
-            assert_eq!(shown[0], "Close=Reject", "{probe:?}");
-            assert!(
-                shown[1].starts_with("Update and connect=Accept"),
-                "{probe:?}"
-            );
-            assert_eq!(choices(&changed(true)), ["Close=Reject"], "{probe:?}");
-        });
+        let shown = choices(&changed(false));
+        assert_eq!(shown.len(), 2, "no trust-once: {shown:?}");
+        assert_eq!(shown[0], "Close=Reject");
+        assert!(shown[1].starts_with("Update and connect=Accept"));
+        assert_eq!(choices(&changed(true)), ["Close=Reject"]);
     }
 
     #[test]
     fn a_stray_trust_once_or_a_forbidden_update_of_a_changed_identity_is_a_rejection() {
-        fn check<D: Decision>() {
-            for (question, given, expected) in [
-                (changed(false), D::ACCEPT_ONCE, D::REJECT),
-                (
-                    changed(false),
-                    D::ACCEPT_AND_REMEMBER,
-                    D::ACCEPT_AND_REMEMBER,
-                ),
-                (changed(false), D::REJECT, D::REJECT),
-                (changed(true), D::ACCEPT_AND_REMEMBER, D::REJECT),
-                (changed(true), D::ACCEPT_ONCE, D::REJECT),
-                (unknown(false), D::ACCEPT_ONCE, D::ACCEPT_ONCE),
-                (
-                    unknown(true),
-                    D::ACCEPT_AND_REMEMBER,
-                    D::ACCEPT_AND_REMEMBER,
-                ),
-            ] {
-                assert_eq!(
-                    question.answer(given),
-                    expected,
-                    "{given:?} on {question:?}"
-                );
-            }
+        use TrustDecision::*;
+        for (question, given, expected) in [
+            (changed(false), AcceptOnce, Reject),
+            (changed(false), AcceptAndStore, AcceptAndStore),
+            (changed(false), Reject, Reject),
+            (changed(true), AcceptAndStore, Reject),
+            (changed(true), AcceptOnce, Reject),
+            (unknown(false), AcceptOnce, AcceptOnce),
+            (unknown(true), AcceptAndStore, AcceptAndStore),
+            (changed(false), Unavailable, Unavailable),
+        ] {
+            assert_eq!(
+                question.answer(given),
+                expected,
+                "{given:?} on {question:?}"
+            );
         }
-        check::<transitus_rdp::TrustDecision>();
-        check::<transitus_rfb::security::TrustDecision>();
-        assert_eq!(
-            changed(false).answer(transitus_rfb::security::TrustDecision::Unavailable),
-            transitus_rfb::security::TrustDecision::Unavailable
-        );
     }
 
     #[test]
@@ -518,7 +435,7 @@ mod tests {
         use crate::dialogs::keys::harness::natural_height;
 
         let height = |question: IdentityQuestion| {
-            natural_height(question.view(FOCUS, |decision: transitus_rdp::TrustDecision| decision))
+            natural_height(question.view(FOCUS, |decision: TrustDecision| decision))
         };
         assert!(height(changed(true)) > height(changed(false)));
         assert!(height(unknown(false)) > 0.0);
@@ -537,7 +454,7 @@ mod tests {
                         Named::Space
                     });
                 });
-                assert_eq!(sent, [["Reject"], ["Reject"]], "{keys} on {question:?}");
+                assert_eq!(sent, ["Reject"], "{keys} on {question:?}");
             }
             for tabs in [None, Some(0), Some(1), Some(2)] {
                 let sent = keyed(&question, |ui| {
@@ -549,7 +466,7 @@ mod tests {
                     }
                     ui.send(&[escape()]);
                 });
-                assert_eq!(sent, [["Reject"], ["Reject"]], "after {tabs:?} tabs");
+                assert_eq!(sent, ["Reject"], "after {tabs:?} tabs");
             }
         }
     }
@@ -561,13 +478,10 @@ mod tests {
                 assert_eq!(ui.focused_position(), None, "nothing focused yet");
                 ui.tap(Named::Enter);
             });
-            assert_eq!(sent, [Vec::<String>::new(), Vec::new()]);
-            let keys = question.keys(|decision: transitus_rdp::TrustDecision| decision);
+            assert_eq!(sent, Vec::<String>::new());
+            let keys = question.keys(|decision| decision);
             assert!(keys.default_message().is_none());
-            assert_eq!(
-                keys.cancel_message(),
-                Some(&transitus_rdp::TrustDecision::Reject)
-            );
+            assert_eq!(keys.cancel_message(), Some(&TrustDecision::Reject));
         }
     }
 
@@ -582,18 +496,14 @@ mod tests {
                 assert_eq!(ui.focused_position(), Some(tabs));
                 ui.tap(Named::Enter);
             });
-            assert_eq!(sent, [[expected], [expected]]);
+            assert_eq!(sent, [expected]);
         }
         let sent = keyed(&changed(false), |ui| {
             ui.focus_first();
             ui.tab();
             ui.tap(Named::Enter);
         });
-        assert_eq!(
-            sent,
-            [["Remember"], ["Remember"]],
-            "Update, pressed on purpose"
-        );
+        assert_eq!(sent, ["Remember"], "Update, pressed on purpose");
     }
 
     #[test]
@@ -606,10 +516,8 @@ mod tests {
                 ui.tap(Named::Enter);
                 ui.send(&[escape()]);
             });
-            for sent in sent {
-                assert!(!sent.is_empty());
-                assert!(sent.iter().all(|answer| answer == "Reject"), "{sent:?}");
-            }
+            assert!(!sent.is_empty());
+            assert!(sent.iter().all(|answer| answer == "Reject"), "{sent:?}");
         }
     }
 
@@ -620,7 +528,7 @@ mod tests {
             ui.focus_first();
             ui.tap(Named::Enter);
         });
-        assert_eq!(sent, [["Reject"], ["Reject"]]);
+        assert_eq!(sent, ["Reject"]);
     }
 
     #[test]
@@ -631,7 +539,7 @@ mod tests {
             events.push(release(Named::Enter));
             ui.send(&events);
         });
-        assert_eq!(sent, [Vec::<String>::new(), Vec::new()]);
+        assert_eq!(sent, Vec::<String>::new());
     }
 
     #[test]
@@ -640,7 +548,7 @@ mod tests {
 
         let question = unknown(false);
         let height = |behind| {
-            let keys = question.keys(|decision: transitus_rdp::TrustDecision| decision);
+            let keys = question.keys(|decision| decision);
             natural_height(dialog(
                 question.clone().view(FOCUS, |decision| decision),
                 behind,

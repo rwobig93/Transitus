@@ -352,7 +352,7 @@ async fn rdp_e2e_a_changed_certificate_is_reported_with_the_old_pin_and_rejectin
 async fn rdp_e2e_accepting_a_changed_certificate_replaces_the_pin() {
     let env = env();
     let stale = StalePin::seed(&env);
-    let prompter = Prompter::new(TrustDecision::AcceptAndRemember);
+    let prompter = Prompter::new(TrustDecision::AcceptAndStore);
     let mut s = stale.start(&env, stale.trust(), prompter.clone());
 
     connected(&mut s.events).await;
@@ -380,7 +380,7 @@ async fn rdp_e2e_accepting_a_changed_certificate_replaces_the_pin() {
 async fn rdp_e2e_a_policy_forbidding_certificate_updates_keeps_the_old_pin() {
     let env = env();
     let stale = StalePin::seed(&env);
-    let prompter = Prompter::new(TrustDecision::AcceptAndRemember);
+    let prompter = Prompter::new(TrustDecision::AcceptAndStore);
     let trust = stale.trust().with_forbid_changed_update(true);
     let mut s = stale.start(&env, trust, prompter.clone());
 

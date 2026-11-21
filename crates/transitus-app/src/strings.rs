@@ -4127,6 +4127,10 @@ pub const LIVE_FORWARDS_STOP: &str = "Stop";
 pub const LIVE_FORWARDS_ADD_HEADING: &str = "Add a forward";
 pub const LIVE_FORWARDS_CLOSE: &str = "Close";
 pub const SESSION_DETAILS_OPEN_FORWARDS: &str = "Forwards...";
+/// The title of the details window of the tab titled `tab`.
+pub fn session_details_window_title(tab: &str) -> String {
+    format!("Details - {tab}")
+}
 
 pub fn live_forwards_window_title(tab: &str) -> String {
     format!("Forwards - {tab}")
@@ -7169,6 +7173,7 @@ pub const WINDOW_SCRIPT_PROPERTIES: &str = "Script properties";
 pub const WINDOW_SCRIPT_RUN: &str = "Script results";
 pub const WINDOW_SCRIPT_BULK: &str = "Edit several scripts";
 pub const WINDOW_SESSION_WARNINGS: &str = "Session warnings";
+pub const WINDOW_SESSION_DETAILS: &str = "Session details";
 pub const WINDOW_LIVE_FORWARDS: &str = "Forwards";
 pub const WINDOW_LOG_FORMAT_HELP: &str = "Log file name help";
 pub const WINDOW_KEYMAPS: &str = "Keyboard shortcuts";

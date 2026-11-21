@@ -78,6 +78,9 @@ pub enum ChildKind {
     /// The standing warnings of one session; one window per tab. The OS or the title bar closes
     /// it directly.
     SessionWarnings,
+    /// What one session says about itself, in full; one window per tab. The OS or the title bar
+    /// closes it directly.
+    SessionDetails,
     /// The forwards of one connected SSH session, to add and stop; one window per tab. The OS or
     /// the title bar closes it directly.
     LiveForwards,
@@ -98,7 +101,7 @@ pub enum ChildKind {
 
 impl ChildKind {
     /// Every kind, in the order the settings list them.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Settings,
         Self::ImportExport,
         Self::SessionProperties,
@@ -113,6 +116,7 @@ impl ChildKind {
         Self::ScriptRun,
         Self::ScriptBulk,
         Self::SessionWarnings,
+        Self::SessionDetails,
         Self::LiveForwards,
         Self::LogFormatHelp,
         Self::Keymaps,
@@ -137,6 +141,7 @@ impl ChildKind {
             Self::ScriptRun => strings::WINDOW_SCRIPT_RUN,
             Self::ScriptBulk => strings::WINDOW_SCRIPT_BULK,
             Self::SessionWarnings => strings::WINDOW_SESSION_WARNINGS,
+            Self::SessionDetails => strings::WINDOW_SESSION_DETAILS,
             Self::LiveForwards => strings::WINDOW_LIVE_FORWARDS,
             Self::LogFormatHelp => strings::WINDOW_LOG_FORMAT_HELP,
             Self::Keymaps => strings::WINDOW_KEYMAPS,
@@ -161,6 +166,7 @@ impl ChildKind {
             Self::ScriptRun => WindowRole::ScriptRun,
             Self::ScriptBulk => WindowRole::ScriptBulk,
             Self::SessionWarnings => WindowRole::SessionWarnings,
+            Self::SessionDetails => WindowRole::SessionDetails,
             Self::LiveForwards => WindowRole::LiveForwards,
             Self::LogFormatHelp => WindowRole::LogFormatHelp,
             Self::Keymaps => WindowRole::Keymaps,
@@ -185,6 +191,7 @@ impl ChildKind {
             Self::ScriptRun => WindowKey::ScriptRun,
             Self::ScriptBulk => WindowKey::ScriptBulk,
             Self::SessionWarnings => WindowKey::SessionWarnings,
+            Self::SessionDetails => WindowKey::SessionDetails,
             Self::LiveForwards => WindowKey::LiveForwards,
             Self::LogFormatHelp => WindowKey::LogFormatHelp,
             Self::Keymaps => WindowKey::Keymaps,
@@ -209,6 +216,7 @@ impl ChildKind {
             Self::ScriptRun => Size::new(920.0, 680.0),
             Self::ScriptBulk => Size::new(1000.0, 780.0),
             Self::SessionWarnings => Size::new(560.0, 360.0),
+            Self::SessionDetails => Size::new(560.0, 520.0),
             Self::LiveForwards => Size::new(640.0, 640.0),
             Self::LogFormatHelp => Size::new(720.0, 620.0),
             Self::Keymaps => Size::new(640.0, 700.0),
@@ -233,6 +241,7 @@ impl ChildKind {
             Self::ScriptRun => Size::new(560.0, 400.0),
             Self::ScriptBulk => Size::new(640.0, 480.0),
             Self::SessionWarnings => Size::new(400.0, 240.0),
+            Self::SessionDetails => Size::new(400.0, 320.0),
             Self::LiveForwards => Size::new(480.0, 360.0),
             Self::LogFormatHelp => Size::new(520.0, 400.0),
             Self::Keymaps => Size::new(480.0, 360.0),
@@ -266,6 +275,7 @@ impl ChildKind {
                 | Self::ScriptProperties
                 | Self::ScriptRun
                 | Self::SessionWarnings
+                | Self::SessionDetails
                 | Self::LiveForwards
         )
     }
@@ -440,7 +450,7 @@ mod tests {
 
     use super::*;
 
-    const KINDS: [ChildKind; 17] = [
+    const KINDS: [ChildKind; 18] = [
         ChildKind::Settings,
         ChildKind::SessionProperties,
         ChildKind::Credentials,
@@ -454,6 +464,7 @@ mod tests {
         ChildKind::ScriptRun,
         ChildKind::ScriptBulk,
         ChildKind::SessionWarnings,
+        ChildKind::SessionDetails,
         ChildKind::LogFormatHelp,
         ChildKind::Keymaps,
         ChildKind::SendOptions,
@@ -553,6 +564,7 @@ mod tests {
         );
         assert_eq!(ChildKind::ScriptRun.min_size(), Size::new(560.0, 400.0));
         assert_eq!(ChildKind::SessionWarnings.key().name(), "session-warnings");
+        assert_eq!(ChildKind::SessionDetails.key().name(), "session-details");
         assert_eq!(ChildKind::LogFormatHelp.key().name(), "log-format-help");
         assert!(!ChildKind::LogFormatHelp.asks_before_close());
         assert!(!ChildKind::LogFormatHelp.allows_several());
@@ -719,6 +731,7 @@ mod tests {
         assert!(!asks(ChildKind::ScriptProperties));
         assert!(!asks(ChildKind::ScriptRun));
         assert!(!asks(ChildKind::SessionWarnings));
+        assert!(!asks(ChildKind::SessionDetails));
     }
 
     #[test]
@@ -1029,6 +1042,7 @@ mod tests {
             ChildKind::LiveForwards => 16,
             ChildKind::TriggerFailures => 17,
             ChildKind::ScriptBulk => 18,
+            ChildKind::SessionDetails => 19,
         }
     }
 

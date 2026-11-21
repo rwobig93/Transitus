@@ -1799,7 +1799,7 @@ impl Sessions {
                 self.disconnect(tab);
                 Effects::none()
             }
-            // The panel and the details popup live in the app, which handles both before they
+            // The panel and the details window live in the app, which handles both before they
             // reach the registry (see `sftp`).
             Message::Bar(_, BarAction::Sftp | BarAction::Details) => Effects::none(),
             Message::CredentialUnlocked { spec, tab, respec } => {
@@ -2174,7 +2174,7 @@ impl Sessions {
         ))
     }
 
-    /// What session tab `tab` says about itself, if it is a session tab (the details popup).
+    /// What session tab `tab` says about itself, if it is a session tab (the details window).
     pub fn details(&self, tab: TabId) -> Option<SessionDetails> {
         let entry = self.entries.get(&tab)?;
         Some(SessionDetails::of(&entry.status, entry.connection.state()))

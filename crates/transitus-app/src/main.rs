@@ -44,6 +44,7 @@ mod render_health;
 mod reserved_keys;
 mod run_script;
 mod session;
+mod session_details_window;
 mod session_lock;
 mod session_warnings;
 mod settings_screen;

@@ -34,10 +34,8 @@ use crate::widgets::named_button::{tip, tip_element};
 use crate::widgets::ui::ButtonKind;
 use crate::{strings, style};
 
-/// The id of the Details button, which the popup gives focus back to when it closes.
+/// The id of the Details button.
 pub const DETAILS_BUTTON: &str = "session-details-button";
-/// The scope of the details popup.
-pub const DETAILS_POPUP: &str = "session-details";
 /// The id of the warnings pill.
 pub const WARNINGS_PILL: &str = "session-warnings-pill";
 
@@ -298,8 +296,8 @@ pub enum BarAction {
     /// Open or close the SFTP panel of an SSH session (the app owns the panel, see
     /// `session::sftp`). Shortcut, tab menu and the SFTP launcher tab only.
     Sftp,
-    /// Open the popup with every warning, forward and the banner; the app owns it. It has no
-    /// shortcut and [`offered_actions`] does not list it.
+    /// Open the details window with everything the session says about itself; the app owns it.
+    /// It has no shortcut and [`offered_actions`] does not list it.
     Details,
 }
 
@@ -407,7 +405,7 @@ fn lines_tip<'a, M: 'a>(lines: &[String]) -> Element<'a, M> {
 
 /// What a session says about itself: the full summary, every standing warning, the running port
 /// forwards and the server banner. The segment shows a part of it on one line; the rest is in
-/// tips and the details popup.
+/// tips and the details window.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionDetails {
     summary: String,
@@ -558,11 +556,6 @@ impl SessionDetails {
         &self.warnings
     }
 
-    /// Whether there is more than the summary and the warnings to show: a forward or a banner.
-    pub fn has_more(&self) -> bool {
-        !(self.forwards.is_empty() && self.banner.is_none())
-    }
-
     /// The summary tip: the summary, then each forward, then the banner.
     fn summary_tip(&self) -> Vec<String> {
         let mut lines = vec![self.summary.clone()];
@@ -625,8 +618,9 @@ impl SessionDetails {
     }
 }
 
-/// The session's one line of the status bar: an optional leading control, the summary, a Details
-/// button when there is more to read (the warnings are the pill). Every part is one line, so the height never depends on the session.
+/// The session's one line of the status bar: an optional leading control, the summary and the
+/// Details button (the warnings are the pill). Every part is one line, so the height never
+/// depends on the session.
 pub struct SessionSegment<'a, M> {
     details: SessionDetails,
     lead: Option<Element<'a, M>>,
@@ -648,8 +642,8 @@ impl<'a, M: Clone + 'a> SessionSegment<'a, M> {
         self
     }
 
-    /// What the Details button sends; the button is drawn when there is something more to read
-    /// and cannot be pressed without a message.
+    /// What the Details button sends; the button is always drawn and cannot be pressed without a
+    /// message.
     pub fn on_details(mut self, message: M) -> Self {
         self.on_details = Some(message);
         self
@@ -683,14 +677,13 @@ impl<'a, M: Clone + 'a> SessionSegment<'a, M> {
             .width(Length::Fill)
             .clip(true),
         );
-        if details.has_more() {
-            line = line.push(details_button(self.on_details));
-        }
+        line = line.push(details_button(self.on_details));
         line.into()
     }
 }
 
-fn details_button<'a, M: Clone + 'a>(message: Option<M>) -> Element<'a, M> {
+/// The Details button; it cannot be pressed without a message.
+pub fn details_button<'a, M: Clone + 'a>(message: Option<M>) -> Element<'a, M> {
     key_button(
         row![
             Icon::Info.view(style::TEXT_SM),
@@ -1014,7 +1007,6 @@ mod tests {
 
         let details = SessionDetails::of(&status, &state);
 
-        assert!(details.has_more());
         assert_eq!(
             details.summary_tip(),
             [
@@ -1024,8 +1016,6 @@ mod tests {
                 "D 127.0.0.1:1080".to_owned(),
             ]
         );
-        status.set_forwards(Vec::new());
-        assert!(!SessionDetails::of(&status, &state).has_more());
     }
 
     /// The popup body: every warning, forward and the banner in full under their headings, and
@@ -1289,43 +1279,48 @@ mod tests {
 
         let plain = SessionDetails::of(&SessionStatus::new(Protocol::Telnet, "switch:23"), &state);
         assert_eq!(plain.warning_lines().len(), 1);
-        assert!(
-            !plain.has_more(),
-            "a warning alone is not a reason for Details"
-        );
     }
 
     #[test]
-    fn the_details_button_is_there_exactly_when_there_is_more_than_the_summary() {
+    fn the_details_button_is_there_for_every_session_and_state_and_enter_and_space_press_it() {
         use iced::keyboard::key::Named;
 
         use crate::panels::focus_probe::Probe;
 
-        let state = ConnectionState::Connected;
+        let plain = SessionStatus::new(Protocol::Ssh, "alice@h:22");
         let mut banner = SessionStatus::new(Protocol::Ssh, "alice@h:22");
         banner.on_ssh_event(&SshEvent::Banner("Welcome".into()));
-        let mut forwards = SessionStatus::new(Protocol::Ssh, "alice@h:22");
-        forwards.set_forwards(vec![ForwardKind::dynamic(1080)]);
-        let cases = [
-            (SessionStatus::new(Protocol::Ssh, "alice@h:22"), false),
-            (SessionStatus::new(Protocol::Telnet, "switch:23"), false),
-            (banner, true),
-            (forwards, true),
+        let states = [
+            ConnectionState::Connecting,
+            ConnectionState::Connected,
+            ConnectionState::Reconnecting,
+            ConnectionState::Disconnected(
+                super::super::connect::DisconnectReason::ConnectionLost { detail: None },
+            ),
         ];
-        for (status, has_details) in cases {
-            for key in [Named::Enter, Named::Space] {
-                let mut probe = Probe::new(view(&status, &state, |a| a));
-                let pressed: Vec<BarAction> = probe
-                    .activate_each(key)
-                    .into_iter()
-                    .map(|messages| messages[0])
-                    .collect();
-                let expected = if has_details {
-                    vec![BarAction::Details]
-                } else {
-                    Vec::new()
-                };
-                assert_eq!(pressed, expected, "{:?} {key:?}", status.protocol());
+        let statuses = [
+            plain,
+            SessionStatus::new(Protocol::Telnet, "switch:23"),
+            SessionStatus::new(Protocol::Serial, "COM3"),
+            banner,
+            crowded_status(),
+        ];
+        for status in &statuses {
+            for state in &states {
+                for key in [Named::Enter, Named::Space] {
+                    let mut probe = Probe::new(view(status, state, |a| a));
+                    let pressed: Vec<BarAction> = probe
+                        .activate_each(key)
+                        .into_iter()
+                        .map(|messages| messages[0])
+                        .collect();
+                    assert_eq!(
+                        pressed,
+                        [BarAction::Details],
+                        "{:?} {state:?} {key:?}",
+                        status.protocol()
+                    );
+                }
             }
         }
     }

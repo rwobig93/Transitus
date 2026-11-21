@@ -283,12 +283,14 @@ pub fn toolbar_row<'a, M: 'a>(
 /// An update pill is drawn on top of the right end of the row instead of taking a cell, so the
 /// text and the segment keep their width and the pill hides what lies under it. The warnings pill
 /// then joins it in that layer, left of it, so neither is covered by the other. The focus order
-/// is the text and segment, the failed runs pill, the warnings pill, then the update pill.
+/// is the text and segment, the Details button of a tab without a segment, the failed runs pill,
+/// the warnings pill, then the update pill.
 pub struct StatusBar<'a, M> {
     text: String,
     session: Option<Element<'a, M>>,
     failures: Option<Element<'a, M>>,
     warnings: Option<Element<'a, M>>,
+    details: Option<Element<'a, M>>,
     update: Option<Element<'a, M>>,
 }
 
@@ -299,6 +301,7 @@ impl<'a, M: 'a> StatusBar<'a, M> {
             session: None,
             failures: None,
             warnings: None,
+            details: None,
             update: None,
         }
     }
@@ -306,6 +309,13 @@ impl<'a, M: 'a> StatusBar<'a, M> {
     /// Adds the session segment after the text, behind a separator.
     pub fn session(mut self, segment: Option<Element<'a, M>>) -> Self {
         self.session = segment;
+        self
+    }
+
+    /// Adds the Details button of a tab that has no session segment, after the text. A tab with
+    /// a segment has the button in it, so the app passes only one of the two.
+    pub fn details(mut self, button: Option<Element<'a, M>>) -> Self {
+        self.details = button;
         self
     }
 
@@ -353,6 +363,13 @@ impl<'a, M: 'a> From<StatusBar<'a, M>> for Element<'a, M> {
                     None => line.into(),
                 }
             }
+        };
+        let content: Element<'a, M> = match bar.details {
+            Some(button) => row![container(content).width(Length::Fill).clip(true), button]
+                .spacing(style::SPACE_MD)
+                .align_y(Alignment::Center)
+                .into(),
+            None => content,
         };
         // Left of the update pill and in this order: the failed runs, then the warnings.
         let side: Vec<Element<'a, M>> = bar.failures.into_iter().chain(bar.warnings).collect();
@@ -840,7 +857,6 @@ mod tests {
         let mut status = SessionStatus::new(Protocol::Telnet, "switch:23");
         status.warn(Warning::Unencrypted { message: "second" });
         status.warn(Warning::Unencrypted { message: "third" });
-        // A banner keeps the Details button, which warnings alone no longer bring.
         status.on_ssh_event(&transitus_ssh::events::SshEvent::Banner("Welcome".into()));
         status
     }
@@ -1256,6 +1272,26 @@ mod tests {
                     "{theme:?}: the text painted over a pill at {bounds:?}"
                 );
             }
+        }
+    }
+
+    /// A tab without a segment has the Details button after the text and before the pills.
+    #[test]
+    fn the_details_button_of_a_tab_without_a_segment_sits_between_the_text_and_the_pills() {
+        use crate::session::status_bar::{DETAILS_BUTTON, details_button};
+
+        let ids = [DETAILS_BUTTON, BOTH_PILLS[0], BOTH_PILLS[1]];
+        for notice in ["", "Panel layout notice"] {
+            let bar = StatusBar::new(notice.to_owned())
+                .details(Some(details_button(Some(()))))
+                .failures(Some(failures_pill(2)))
+                .warnings(Some(pill(3)));
+            let (_, bounds, _) = drawn_status(bar, &Theme::Dark, &ids);
+            assert!(
+                bounds[0].x + bounds[0].width <= bounds[1].x,
+                "{notice:?}: {bounds:?}"
+            );
+            assert!(bounds[0].height <= STATUS_BAR_HEIGHT, "{bounds:?}");
         }
     }
 

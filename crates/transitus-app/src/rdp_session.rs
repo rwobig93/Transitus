@@ -2476,7 +2476,7 @@ impl RdpSessions {
         Some(segment_view(tab, entry, cue))
     }
 
-    /// What RDP tab `tab` says about itself, if it is an RDP tab (the details popup).
+    /// What RDP tab `tab` says about itself, if it is an RDP tab (the details window).
     pub fn details(&self, tab: TabId) -> Option<SessionDetails> {
         Some(entry_details(self.entries.get(&tab)?))
     }

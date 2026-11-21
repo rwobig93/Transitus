@@ -3523,7 +3523,7 @@ impl SettingsModel {
             }));
         }
         let mut cards: Vec<Element<'a, Message>> = self
-            .card(self.selected, themes)
+            .card(self.selected)
             .into_iter()
             .chain(self.more_cards(self.selected, themes))
             .map(SectionCard::into_element)
@@ -3795,11 +3795,7 @@ impl SettingsModel {
     /// The card of one section, or `None` for a section that has nothing to show now (the policy
     /// problems while there are none, a page the search does not match). A new
     /// [`SettingsSection`] adds its arm here and its cards to [`SettingsSection::scopes`].
-    fn card<'a>(
-        &'a self,
-        section: SettingsSection,
-        themes: &'a ThemeCatalog,
-    ) -> Option<SectionCard<'a, Message>> {
+    fn card<'a>(&'a self, section: SettingsSection) -> Option<SectionCard<'a, Message>> {
         if !self.is_shown(section) || !self.section_matches(section) {
             return None;
         }
@@ -6874,7 +6870,7 @@ mod tests {
 
     #[test]
     fn a_row_without_a_description_has_no_info_icon() {
-        let (mut model, _dir) = model_with(LockedFields::default());
+        let (model, _dir) = model_with(LockedFields::default());
         assert_eq!(find(&model, RowId::Pkcs11Module).description, None);
     }
 
@@ -7147,7 +7143,6 @@ mod tests {
     #[test]
     fn the_panels_section_has_a_panels_card_and_a_send_to_sessions_card() {
         let (model, _dir) = saving_model();
-        let themes = ThemeCatalog::builtin();
         let titles: Vec<&str> = SettingsSection::ALL.iter().map(|s| s.title()).collect();
 
         assert!(model.sections().contains(&SettingsSection::Panels));
@@ -7160,7 +7155,7 @@ mod tests {
                 .count(),
             1
         );
-        let first = model.card(SettingsSection::Panels, &themes).expect("card");
+        let first = model.card(SettingsSection::Panels).expect("card");
         assert_eq!(first.title(), strings::SECTION_PANELS);
         assert_eq!(strings::SECTION_PANELS, "Panels & tabs");
         assert_eq!(strings::KEYMAP_GROUP_PANELS, "Panels");
@@ -8418,7 +8413,7 @@ mod tests {
         });
 
         for section in model.sections() {
-            let card = model.card(section, &themes).expect("a listed section");
+            let card = model.card(section).expect("a listed section");
             let expected = match section {
                 SettingsSection::Protocols => strings::SECTION_PROTOCOL_DEFAULTS,
                 other => other.title(),
@@ -8433,12 +8428,11 @@ mod tests {
     #[test]
     fn the_policy_problems_card_exists_only_while_there_are_problems() {
         let (mut model, _dir) = model_with(LockedFields::default());
-        let themes = ThemeCatalog::builtin();
-        assert!(model.card(SettingsSection::PolicyIssues, &themes).is_none());
+        assert!(model.card(SettingsSection::PolicyIssues).is_none());
 
         model.policy_issues.push(issue());
 
-        assert!(model.card(SettingsSection::PolicyIssues, &themes).is_some());
+        assert!(model.card(SettingsSection::PolicyIssues).is_some());
     }
 
     #[test]
@@ -8614,9 +8608,7 @@ mod tests {
             1
         );
         assert!(
-            model
-                .card(SettingsSection::Appearance, &ThemeCatalog::builtin())
-                .is_none(),
+            model.card(SettingsSection::Appearance).is_none(),
             "the first card has no match of its own"
         );
     }
@@ -8636,7 +8628,7 @@ mod tests {
                 "{query}"
             );
             assert!(
-                model.card(SettingsSection::Protocols, &themes).is_none(),
+                model.card(SettingsSection::Protocols).is_none(),
                 "{query}: the Protocol defaults card has no match"
             );
             let cards = model.more_cards(SettingsSection::Protocols, &themes);
@@ -9287,13 +9279,8 @@ mod tests {
                 "{sections:?}"
             );
             assert_eq!(model.selected, SettingsSection::SettingsIssues);
-            let themes = ThemeCatalog::builtin();
-            assert!(
-                model
-                    .card(SettingsSection::SettingsIssues, &themes)
-                    .is_some()
-            );
-            assert!(model.card(SettingsSection::PolicyIssues, &themes).is_none());
+            assert!(model.card(SettingsSection::SettingsIssues).is_some());
+            assert!(model.card(SettingsSection::PolicyIssues).is_none());
 
             // An administrator problem gets its own, earlier entry.
             model.policy_issues.push(issue());

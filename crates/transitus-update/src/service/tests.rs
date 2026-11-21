@@ -6,20 +6,26 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
-use std::sync::Condvar;
-use std::sync::atomic::AtomicUsize;
-use std::time::{Instant, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use semver::Version;
 use serde_json::json;
-use transitus_core::settings::{TimeWindow, Weekday};
+use transitus_core::settings::{TimeWindow, UpdateMode, Weekday};
 
 use super::*;
-use crate::check::ReleaseSource;
-use crate::install::{MsiLaunch, MsiRegistration, MsiScope};
+use crate::check::{ReleaseSource, UpdateCheckError, UpdateSettings};
+use crate::install::{
+    InstallError, InstallKind, InstallPlatform, MsiInstallRecord, MsiInstallResult, MsiLaunch,
+    MsiRegistration, MsiScope,
+};
 use crate::manifest::{MANIFEST_ASSET_NAME, SIGNATURE_ASSET_NAME};
 use crate::proxy::ProxyPlan;
-use crate::state::{CheckErrorClass, UpdateStateStore};
+use crate::schedule::{InstallDecision, SessionActivity, WallClock};
+use crate::state::{CheckErrorClass, CheckSummary, Reminder, UpdateState, UpdateStateStore};
 use crate::test_server::{MockResponse, MockServer, RecordedRequest};
 use crate::test_sign::TestKey;
 use crate::verify::TrustedKeys;

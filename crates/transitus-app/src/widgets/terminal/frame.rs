@@ -11,7 +11,7 @@
 //! instances' colors and decoration flags; the grid's cells and interned attributes are only
 //! ever read.
 
-use transitus_term::cell::{AttrFlags, Attrs, Cell};
+use transitus_term::cell::{AttrFlags, Attrs, Cell, Color};
 use transitus_term::grid::{Grapheme, Row};
 use transitus_term::highlight::HighlightEngine;
 use transitus_term::osc::{ColorSlot, Hyperlink, Palette, Rgb};
@@ -19,6 +19,7 @@ use transitus_term::parser::TermParser;
 
 use super::glyph_atlas::{
     AtlasFull, AtlasSlot, CellMetrics, GlyphAtlas, GlyphStyle, GlyphUpload, Rasterizer,
+    TerminalFont,
 };
 use super::overlay;
 
@@ -183,12 +184,37 @@ pub struct SharedFrame {
     pub observed_scale: Option<f32>,
 }
 
+/// How bold text is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoldOptions {
+    /// Bold text in ANSI colors 0-7 takes the colors 8-15.
+    pub is_bright: bool,
+    /// Bold text uses the bold glyphs.
+    pub uses_weight: bool,
+}
+
+impl BoldOptions {
+    pub fn of(font: &TerminalFont) -> Self {
+        Self {
+            is_bright: font.bold_is_bright,
+            uses_weight: font.bold_uses_bold_weight,
+        }
+    }
+}
+
+impl Default for BoldOptions {
+    fn default() -> Self {
+        Self::of(&TerminalFont::default())
+    }
+}
+
 /// Read-only view of the terminal state a frame is built from.
 pub struct FrameInputs<'a> {
     pub parser: &'a TermParser,
     pub highlight: &'a HighlightEngine,
     /// Absolute history row shown at the top (the live screen or a scrolled-back viewport).
     pub top_abs: u64,
+    pub bold: BoldOptions,
 }
 
 /// Counters from one build.
@@ -205,6 +231,7 @@ struct ColorContext<'a> {
     palette: &'a Palette,
     reverse_video: bool,
     underlay: Rgb,
+    bold_is_bright: bool,
 }
 
 impl ColorContext<'_> {
@@ -214,7 +241,15 @@ impl ColorContext<'_> {
         } else {
             (ColorSlot::Foreground, ColorSlot::Background)
         };
-        let mut fg = self.palette.resolve(attrs.fg, fg_slot);
+        let fg_color = match attrs.fg {
+            Color::Indexed(n @ 0..=7)
+                if self.bold_is_bright && attrs.flags.contains(AttrFlags::BOLD) =>
+            {
+                Color::Indexed(n + 8)
+            }
+            other => other,
+        };
+        let mut fg = self.palette.resolve(fg_color, fg_slot);
         let mut bg = self.palette.resolve(attrs.bg, bg_slot);
         if attrs.flags.contains(AttrFlags::INVERSE) {
             std::mem::swap(&mut fg, &mut bg);
@@ -270,6 +305,7 @@ impl FrameBuilder {
             palette: parser.palette(),
             reverse_video,
             underlay: underlay_color(parser.palette(), reverse_video),
+            bold_is_bright: inputs.bold.is_bright,
         };
         let reshaped = frame.rows != rows || frame.cols != cols;
         if reshaped {
@@ -370,7 +406,7 @@ impl FrameBuilder {
                 let grapheme = row.and_then(|row| row.grapheme(c));
                 if let Some(g) = grapheme.filter(|g| !hidden && *g != Grapheme::Char(' ')) {
                     let style = GlyphStyle::new(
-                        attrs.flags.contains(AttrFlags::BOLD),
+                        inputs.bold.uses_weight && attrs.flags.contains(AttrFlags::BOLD),
                         attrs.flags.contains(AttrFlags::ITALIC),
                         cell.is_wide(),
                     );
@@ -458,6 +494,7 @@ pub(crate) mod tests {
                     parser,
                     highlight: &highlight,
                     top_abs,
+                    bold: BoldOptions::default(),
                 },
                 atlas,
                 &mut BoxRasterizer::default(),
@@ -676,6 +713,7 @@ pub(crate) mod tests {
             parser: &parser,
             highlight: &highlight,
             top_abs: 0,
+            bold: BoldOptions::default(),
         };
         let metrics = test_metrics(1.0);
         let mut frame = CellFrame::default();
@@ -737,6 +775,7 @@ pub(crate) mod tests {
                 parser: &parser,
                 highlight: &highlight,
                 top_abs: 0,
+                bold: BoldOptions::default(),
             };
             let stats = builder
                 .build(

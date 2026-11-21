@@ -19,8 +19,9 @@
 //!
 //! # Fonts
 //!
-//! The primary font is the bundled JetBrains Mono ([`crate::theme::FONT_FILES`]); anything it
-//! lacks (CJK, emoji) comes from cosmic-text's fallback over the system fonts.
+//! The primary font is the bundled JetBrains Mono ([`crate::theme::FONT_FILES`]) unless a
+//! [`TerminalFont`] names an installed monospaced family; anything it lacks (CJK, emoji) comes
+//! from cosmic-text's fallback over the system fonts.
 //! [`Fonts::shared`] scans the system fonts once, on first use; [`Fonts::prewarm`] runs that scan
 //! on a background thread at start-up so the UI thread does not pay for it. Tests use
 //! [`Fonts::embedded`], which loads only the bundled fonts, so their metrics are identical on
@@ -36,8 +37,8 @@
 //! new glyphs overwrite the page's texels on the GPU (nearest sampling of exact glyph
 //! rectangles never reads the stale texels around them). Only when every page holds a glyph
 //! of the current build does the atlas report [`AtlasFull`]. A bitmap larger than one page can
-//! never be stored and is reported as [`AtlasFull`] too; the fixed 14 px font at any display
-//! scale stays far below a page, so a configurable font size must revisit this.
+//! never be stored and is reported as [`AtlasFull`] too; [`CellMetrics::from_font_units`]
+//! reduces the font size so a cell and a two-cell glyph stay below a page.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
@@ -57,6 +58,53 @@ const PRIMARY_FAMILY: &str = "JetBrains Mono";
 
 /// Default terminal font size in logical pixels.
 pub const DEFAULT_FONT_SIZE: f32 = 14.0;
+
+/// Largest glyph extent a cell may need, in pixels. Below [`ATLAS_PAGE_SIZE`] so the ink that
+/// overshoots a cell and the letter spacing still fit one page.
+const MAX_GLYPH_PX: f32 = (ATLAS_PAGE_SIZE / 8 * 7) as f32;
+
+/// Largest letter spacing a cell takes, in physical pixels either way.
+const MAX_TRACKING: f32 = 64.0;
+
+/// How a terminal draws its text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerminalFont {
+    /// Family name; empty or a family that is not installed or not monospaced draws the bundled
+    /// JetBrains Mono.
+    pub family: String,
+    /// Logical pixels.
+    pub size: f32,
+    /// A multiple of the font's natural line height.
+    pub line_height: f32,
+    /// Extra logical pixels after each cell's glyph.
+    pub letter_spacing: f32,
+    /// Bold text takes the bright variant of its ANSI colour.
+    pub bold_is_bright: bool,
+    /// Bold text is drawn with the font's bold weight.
+    pub bold_uses_bold_weight: bool,
+}
+
+impl Default for TerminalFont {
+    fn default() -> Self {
+        Self {
+            family: String::new(),
+            size: DEFAULT_FONT_SIZE,
+            line_height: 1.0,
+            letter_spacing: 0.0,
+            bold_is_bright: false,
+            bold_uses_bold_weight: true,
+        }
+    }
+}
+
+/// A font family a [`FontContext`] resolved, small enough to live in [`CellMetrics`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FamilyId(u16);
+
+impl FamilyId {
+    /// The bundled JetBrains Mono.
+    pub const BUNDLED: Self = Self(0);
+}
 
 /// Tab width handed to the shaper; cells never contain tabs, so the value is irrelevant.
 const TAB_WIDTH: u16 = 8;
@@ -143,8 +191,13 @@ pub struct CellMetrics {
     /// Logical font size these metrics were derived for.
     pub font_size: f32,
     pub scale: f32,
-    /// `font_size * scale`, the size glyphs are shaped and rasterized at.
+    /// `font_size * scale` (reduced when a cell would outgrow an atlas page), the size glyphs
+    /// are shaped and rasterized at.
     pub font_px: f32,
+    /// The family glyphs are drawn in.
+    pub family: FamilyId,
+    /// Pixels added to the glyph advance by the letter spacing; negative tightens the cells.
+    pub tracking: i16,
     pub width: u16,
     pub height: u16,
     pub baseline: u16,
@@ -155,14 +208,38 @@ pub struct CellMetrics {
 }
 
 impl CellMetrics {
-    /// Derives integer cell metrics; every edge lands on a whole physical pixel.
-    pub fn from_font_units(units: FontUnits, font_size: f32, scale: f32) -> Self {
-        let font_px = font_size * scale;
-        let per_unit = font_px / units.units_per_em.max(1.0);
+    /// Derives integer cell metrics for `font` drawn in `family`; every edge lands on a whole
+    /// physical pixel.
+    pub fn from_font_units(
+        units: FontUnits,
+        font: &TerminalFont,
+        family: FamilyId,
+        scale: f32,
+    ) -> Self {
+        let upem = units.units_per_em.max(1.0);
+        let line_height = if font.line_height.is_finite() {
+            font.line_height.max(0.1)
+        } else {
+            1.0
+        };
+        let spacing = if font.letter_spacing.is_finite() {
+            font.letter_spacing
+        } else {
+            0.0
+        };
+        // The widest glyph is two cells wide and the tallest as high as a cell: keep both under
+        // one atlas page.
+        let natural_em = (units.ascent + units.descent + units.leading.max(0.0)) / upem;
+        let largest_em = (natural_em * line_height).max(2.0 * units.advance / upem);
+        let font_px = (font.size * scale)
+            .min(MAX_GLYPH_PX / largest_em.max(f32::EPSILON))
+            .max(1.0);
+        let per_unit = font_px / upem;
         let px = |value: f32| value * per_unit;
 
-        let width = px(units.advance).round().max(1.0);
-        let natural = px(units.ascent + units.descent + units.leading.max(0.0));
+        let tracking = (spacing * scale).round().clamp(-MAX_TRACKING, MAX_TRACKING);
+        let width = (px(units.advance).round() + tracking).max(1.0);
+        let natural = px(units.ascent + units.descent + units.leading.max(0.0)) * line_height;
         let height = natural.ceil().max(1.0);
         // Centre the ascent+descent box vertically, splitting leading and rounding slack.
         let baseline = (px(units.ascent) + (height - px(units.ascent + units.descent)) / 2.0)
@@ -181,9 +258,11 @@ impl CellMetrics {
         let (strike_y, strike_thickness) = line(units.strikeout_offset, units.strikeout_thickness);
 
         Self {
-            font_size,
+            font_size: font.size,
             scale,
             font_px,
+            family,
+            tracking: tracking as i16,
             width: to_u16(width),
             height: to_u16(height),
             baseline: to_u16(baseline),
@@ -234,6 +313,8 @@ pub trait Rasterizer {
 pub struct FontContext {
     system: FontSystem,
     swash: SwashCache,
+    /// Family names behind the [`FamilyId`]s handed out, id `n` being entry `n - 1`.
+    families: Vec<String>,
 }
 
 impl std::fmt::Debug for FontContext {
@@ -263,12 +344,77 @@ impl FontContext {
         Self::from_system(FontSystem::new_with_locale_and_db("en-US".to_owned(), db))
     }
 
+    /// Registers a second family `name` that shares the bundled regular face's outlines, flagged
+    /// monospaced or not, so tests can switch families without extra font files.
+    #[cfg(test)]
+    pub fn add_alias_family(&mut self, name: &str, monospaced: bool) {
+        let db = self.system.db_mut();
+        let Some(mut info) = db
+            .faces()
+            .find(|face| {
+                face.families
+                    .iter()
+                    .any(|(family, _)| family == PRIMARY_FAMILY)
+            })
+            .cloned()
+        else {
+            return;
+        };
+        info.families = vec![(name.to_owned(), fontdb::Language::English_UnitedStates)];
+        info.monospaced = monospaced;
+        db.push_face_info(info);
+    }
+
     fn from_system(mut system: FontSystem) -> Self {
         system.db_mut().set_monospace_family(PRIMARY_FAMILY);
         Self {
             system,
             swash: SwashCache::new(),
+            families: Vec::new(),
         }
+    }
+
+    /// The family drawing `requested`: the installed monospaced family of that name (case
+    /// ignored), or the bundled one when `requested` is empty, names the bundled family, is not
+    /// installed or is not monospaced.
+    pub fn resolve_family(&mut self, requested: &str) -> FamilyId {
+        let requested = requested.trim();
+        if requested.is_empty() || requested.eq_ignore_ascii_case(PRIMARY_FAMILY) {
+            return FamilyId::BUNDLED;
+        }
+        let found = self
+            .system
+            .db()
+            .faces()
+            .filter(|face| face.monospaced)
+            .find(|face| {
+                face.families
+                    .iter()
+                    .any(|(family, _)| family.eq_ignore_ascii_case(requested))
+            })
+            .and_then(|face| face.families.first().map(|(family, _)| family.clone()));
+        let Some(name) = found else {
+            tracing::warn!(
+                family = requested,
+                "terminal font is not an installed monospaced family; using the bundled font"
+            );
+            return FamilyId::BUNDLED;
+        };
+        let index = match self.families.iter().position(|known| *known == name) {
+            Some(index) => index,
+            None => {
+                self.families.push(name);
+                self.families.len() - 1
+            }
+        };
+        u16::try_from(index + 1).map_or(FamilyId::BUNDLED, FamilyId)
+    }
+
+    fn family_name(&self, family: FamilyId) -> String {
+        usize::from(family.0)
+            .checked_sub(1)
+            .and_then(|index| self.families.get(index))
+            .map_or_else(|| PRIMARY_FAMILY.to_owned(), Clone::clone)
     }
 
     /// Whether a face of family `name` is installed or bundled; the case of the name does not
@@ -294,30 +440,29 @@ impl FontContext {
         names.into_iter().collect()
     }
 
-    fn attrs(style: GlyphStyle) -> Attrs<'static> {
+    fn attrs(family: &str, style: GlyphStyle) -> Attrs<'_> {
         let weight = if style.bold() {
             Weight::BOLD
         } else {
             Weight::NORMAL
         };
-        Attrs::new()
-            .family(Family::Name(PRIMARY_FAMILY))
-            .weight(weight)
+        Attrs::new().family(Family::Name(family)).weight(weight)
     }
 
-    fn shape(&mut self, text: &str, style: GlyphStyle) -> ShapeLine {
+    fn shape(&mut self, text: &str, style: GlyphStyle, family: FamilyId) -> ShapeLine {
+        let name = self.family_name(family);
         ShapeLine::new(
             &mut self.system,
             text,
-            &AttrsList::new(&Self::attrs(style)),
+            &AttrsList::new(&Self::attrs(&name, style)),
             Shaping::Advanced,
             TAB_WIDTH,
         )
     }
 
-    /// Font-unit measurements of the primary font (regular weight).
-    pub fn font_units(&mut self) -> FontUnits {
-        let line = self.shape("0", GlyphStyle::default());
+    /// Font-unit measurements of `family` (regular weight).
+    pub fn font_units(&mut self, family: FamilyId) -> FontUnits {
+        let line = self.shape("0", GlyphStyle::default(), family);
         let first = line
             .spans
             .iter()
@@ -365,9 +510,10 @@ impl FontContext {
         }
     }
 
-    /// Cell metrics for `font_size` (logical) at `scale`.
-    pub fn metrics(&mut self, font_size: f32, scale: f32) -> CellMetrics {
-        CellMetrics::from_font_units(self.font_units(), font_size, scale)
+    /// Cell metrics for `font` at `scale`.
+    pub fn metrics(&mut self, font: &TerminalFont, scale: f32) -> CellMetrics {
+        let family = self.resolve_family(&font.family);
+        CellMetrics::from_font_units(self.font_units(family), font, family, scale)
     }
 }
 
@@ -391,7 +537,7 @@ impl Rasterizer for FontContext {
         if text.chars().all(char::is_whitespace) {
             return None;
         }
-        let line = self.shape(text, style);
+        let line = self.shape(text, style, metrics.family);
         let flags = if style.italic() {
             // The bundled family has no italic face; slant the regular one.
             CacheKeyFlags::FAKE_ITALIC
@@ -404,8 +550,15 @@ impl Rasterizer for FontContext {
                 .flat_map(|span| &span.words)
                 .flat_map(|word| &word.glyphs)
         };
-        let span = f32::from(metrics.span_width(if style.wide() { 2 } else { 1 }));
-        let font_px = fit_size(metrics.font_px, glyphs().map(|g| g.x_advance).sum(), span);
+        let cells = if style.wide() { 2 } else { 1 };
+        let span = f32::from(metrics.span_width(cells));
+        // Tighter letter spacing overlaps neighbours instead of shrinking the glyphs.
+        let natural = span + f32::from(cells) * f32::from(metrics.tracking.min(0).unsigned_abs());
+        let font_px = fit_size(
+            metrics.font_px,
+            glyphs().map(|g| g.x_advance).sum(),
+            natural,
+        );
         let mut pen = 0.0_f32;
         let mut parts = Vec::new();
         for glyph in glyphs() {
@@ -435,7 +588,7 @@ impl Rasterizer for FontContext {
                 data: image.data,
             });
         }
-        // Centre the cluster's advance in its cell span (a no-op for the monospace primary).
+        // Centre the cluster's advance in its cell span: spacing widens or narrows the cell around it.
         let shift = ((span - pen) / 2.0).round() as i32;
         compose(&parts, shift, i32::from(metrics.baseline))
     }
@@ -1119,7 +1272,8 @@ pub(crate) mod tests {
                 strikeout_offset: 300.0,
                 strikeout_thickness: 50.0,
             },
-            DEFAULT_FONT_SIZE,
+            &TerminalFont::default(),
+            FamilyId::BUNDLED,
             scale,
         )
     }
@@ -1202,17 +1356,126 @@ pub(crate) mod tests {
     #[test]
     fn bundled_font_metrics_match_jetbrains_mono() {
         let fonts = Fonts::embedded();
-        let units = fonts.with(FontContext::font_units);
+        let units = fonts.with(|f| f.font_units(FamilyId::BUNDLED));
         // JetBrains Mono v2.304: 1000 upem, 600 advance, 1020 ascent, 300 descent.
         assert_eq!(units.units_per_em, 1000.0);
         assert_eq!(units.advance, 600.0);
         assert_eq!(units.ascent, 1020.0);
         assert_eq!(units.descent, 300.0);
 
-        let at_125 = fonts.with(|f| f.metrics(DEFAULT_FONT_SIZE, 1.25));
+        let at_125 = fonts.with(|f| f.metrics(&TerminalFont::default(), 1.25));
         assert_eq!((at_125.width, at_125.height), (11, 24)); // 10.5 -> 11, 23.1 -> 24
-        let at_150 = fonts.with(|f| f.metrics(DEFAULT_FONT_SIZE, 1.5));
+        let at_150 = fonts.with(|f| f.metrics(&TerminalFont::default(), 1.5));
         assert_eq!((at_150.width, at_150.height), (13, 28)); // 12.6 -> 13, 27.72 -> 28
+    }
+
+    fn spaced(line_height: f32, letter_spacing: f32) -> TerminalFont {
+        TerminalFont {
+            line_height,
+            letter_spacing,
+            ..TerminalFont::default()
+        }
+    }
+
+    #[test]
+    fn line_height_and_letter_spacing_resize_the_cell_in_whole_pixels() {
+        let fonts = Fonts::embedded();
+        // Natural height at 14 px is 1.32 em; 1.5x that, and the width plus the spacing.
+        for (scale, width, height) in [(1.0, 10, 28), (1.25, 14, 35), (1.5, 16, 42)] {
+            let m = fonts.with(|f| f.metrics(&spaced(1.5, 2.0), scale));
+            assert_eq!((m.width, m.height), (width, height), "scale {scale}");
+            assert!(m.baseline <= m.height);
+        }
+        let plain = fonts.with(|f| f.metrics(&TerminalFont::default(), 1.0));
+        let tight = fonts.with(|f| f.metrics(&spaced(1.0, -1.0), 1.0));
+        assert_eq!(tight.width, plain.width - 1);
+        assert_eq!(tight.height, plain.height);
+    }
+
+    #[test]
+    fn a_glyph_is_centred_in_a_wider_cell() {
+        let fonts = Fonts::embedded();
+        let ink = |font: &TerminalFont| {
+            fonts.with(|f| {
+                let m = f.metrics(font, 1.0);
+                f.rasterize("H", GlyphStyle::default(), &m).expect("ink")
+            })
+        };
+        let plain = ink(&TerminalFont::default());
+        let wide = ink(&spaced(1.0, 4.0));
+        assert_eq!(wide.left, plain.left + 2);
+        assert_eq!(
+            wide.pixels, plain.pixels,
+            "spacing does not rescale the glyph"
+        );
+    }
+
+    #[test]
+    fn a_missing_or_proportional_family_draws_the_bundled_font() {
+        let fonts = Fonts::embedded();
+        let bundled = fonts.with(|f| f.metrics(&TerminalFont::default(), 1.0));
+        for family in ["No Such Family", "  ", "jetbrains mono"] {
+            let font = TerminalFont {
+                family: family.to_owned(),
+                ..TerminalFont::default()
+            };
+            assert_eq!(fonts.with(|f| f.metrics(&font, 1.0)), bundled, "{family:?}");
+        }
+        let proportional = fonts.with(|f| {
+            f.add_alias_family("Test Sans", false);
+            f.resolve_family("Test Sans")
+        });
+        assert_eq!(proportional, FamilyId::BUNDLED);
+    }
+
+    #[test]
+    fn an_installed_monospaced_family_gets_its_own_metrics_identity() {
+        let fonts = Fonts::embedded();
+        let alias = fonts.with(|f| {
+            f.add_alias_family("Test Mono", true);
+            f.resolve_family("test mono")
+        });
+        assert_ne!(alias, FamilyId::BUNDLED);
+        assert_eq!(
+            fonts.with(|f| f.resolve_family("Test Mono")),
+            alias,
+            "stable id"
+        );
+        let font = TerminalFont {
+            family: "Test Mono".to_owned(),
+            ..TerminalFont::default()
+        };
+        let metrics = fonts.with(|f| f.metrics(&font, 1.0));
+        let bundled = fonts.with(|f| f.metrics(&TerminalFont::default(), 1.0));
+        assert_eq!(metrics.family, alias);
+        assert_ne!(
+            metrics, bundled,
+            "the atlas key differs although the cell does not"
+        );
+        assert_eq!(
+            (metrics.width, metrics.height),
+            (bundled.width, bundled.height)
+        );
+        let ink = fonts.with(|f| f.rasterize("H", GlyphStyle::default(), &metrics));
+        assert!(ink.is_some_and(|bitmap| bitmap.pixels.chunks(4).any(|p| p[3] > 0)));
+    }
+
+    #[test]
+    fn an_oversized_font_is_reduced_so_a_glyph_fits_an_atlas_page() {
+        let fonts = Fonts::embedded();
+        let huge = TerminalFont {
+            size: 72.0,
+            line_height: 2.0,
+            letter_spacing: 8.0,
+            ..TerminalFont::default()
+        };
+        let m = fonts.with(|f| f.metrics(&huge, 3.0));
+        assert!(m.font_px < 72.0 * 3.0);
+        assert!(m.height < ATLAS_PAGE_SIZE && m.span_width(2) < ATLAS_PAGE_SIZE);
+        let bitmap = fonts
+            .with(|f| f.rasterize("W", GlyphStyle::new(false, false, true), &m))
+            .expect("ink");
+        assert!(bitmap.width < ATLAS_PAGE_SIZE && bitmap.height < ATLAS_PAGE_SIZE);
     }
 
     #[test]
@@ -1436,7 +1699,7 @@ pub(crate) mod tests {
     fn rasterized_ascii_sits_inside_its_cell_at_every_scale() {
         let fonts = Fonts::embedded();
         for scale in [1.0, 1.25, 1.5] {
-            let metrics = fonts.with(|f| f.metrics(DEFAULT_FONT_SIZE, scale));
+            let metrics = fonts.with(|f| f.metrics(&TerminalFont::default(), scale));
             for c in ['M', 'g', 'j', '|', '_', 'W', '@'] {
                 let bitmap = fonts
                     .with(|f| f.rasterize(&c.to_string(), GlyphStyle::default(), &metrics))
@@ -1466,11 +1729,11 @@ pub(crate) mod tests {
     fn glyphs_are_rasterized_at_the_physical_size_not_scaled() {
         let fonts = Fonts::embedded();
         let at_1 = fonts.with(|f| {
-            let m = f.metrics(DEFAULT_FONT_SIZE, 1.0);
+            let m = f.metrics(&TerminalFont::default(), 1.0);
             f.rasterize("H", GlyphStyle::default(), &m).expect("ink")
         });
         let at_15 = fonts.with(|f| {
-            let m = f.metrics(DEFAULT_FONT_SIZE, 1.5);
+            let m = f.metrics(&TerminalFont::default(), 1.5);
             f.rasterize("H", GlyphStyle::default(), &m).expect("ink")
         });
         // A 1.5x rasterization has ~1.5x the height; a scaled 1x bitmap would be identical in

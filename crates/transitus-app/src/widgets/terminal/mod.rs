@@ -110,9 +110,9 @@ use clipboard::{
 pub use clipboard::{
     PREVIEW_LINES, PreparedPaste, count_invisible, is_invisible, preview, remove_invisible,
 };
-use frame::{FrameBuilder, FrameInputs, SharedFrame, rgba, underlay_color};
+use frame::{BoldOptions, FrameBuilder, FrameInputs, SharedFrame, rgba, underlay_color};
 use glyph_atlas::{ATLAS_INITIAL_SIZE, ATLAS_MAX_SIZE, AtlasFull, CellMetrics, GlyphAtlas};
-pub use glyph_atlas::{DEFAULT_FONT_SIZE, Fonts};
+pub use glyph_atlas::{Fonts, TerminalFont};
 use ime::{ImeEvent, ImeReset, ImeState, ImeTrace, PreeditGlyph, PreeditOverlay, TraceKind};
 use input::{
     CellGeometry, Gesture, HistoryPoint, InputLayer, Key, KeyInput, KeyModes, Mods, MouseAction,
@@ -420,13 +420,13 @@ impl SyncRequest {
 }
 
 /// Size and history settings for a new terminal.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct TerminalConfig {
     pub rows: usize,
     pub cols: usize,
     pub scrollback: ScrollbackConfig,
-    /// Logical pixels.
-    pub font_size: f32,
+    /// How the text is drawn.
+    pub font: TerminalFont,
 }
 
 impl Default for TerminalConfig {
@@ -435,7 +435,7 @@ impl Default for TerminalConfig {
             rows: 24,
             cols: 80,
             scrollback: ScrollbackConfig::default(),
-            font_size: DEFAULT_FONT_SIZE,
+            font: TerminalFont::default(),
         }
     }
 }
@@ -467,7 +467,7 @@ struct RenderState {
     atlas: GlyphAtlas,
     /// Metrics the atlas and frame were built for.
     metrics: Option<CellMetrics>,
-    /// Last measurement, keyed by (font size, scale), for layout queries.
+    /// Last measurement for layout queries, valid for its scale until the font changes.
     measured: Option<CellMetrics>,
     /// Generation the shared frame reflects.
     built: Option<u64>,
@@ -529,7 +529,7 @@ pub struct Terminal {
     parser: TermParser,
     highlight: RefCell<HighlightEngine>,
     fonts: Fonts,
-    font_size: f32,
+    font: TerminalFont,
     /// Scale factor the frame is built for (updated from what the renderer reports).
     scale: f32,
     theme: Option<TerminalTheme>,
@@ -631,7 +631,7 @@ impl Terminal {
             parser,
             highlight: RefCell::new(HighlightEngine::new(ProfileSelection::new(None))),
             fonts,
-            font_size: config.font_size,
+            font: config.font,
             scale: 1.0,
             theme: None,
             theme_override: None,
@@ -1112,6 +1112,18 @@ impl Terminal {
         self.changed();
     }
 
+    /// Draws the text with `font`. A changed family, size, line height or letter spacing gives
+    /// the cells another size: the atlas is rebuilt on the next frame and the grid refits on
+    /// the next layout, which reflows the scrollback.
+    pub fn set_font(&mut self, font: TerminalFont) {
+        if self.font == font {
+            return;
+        }
+        self.font = font;
+        self.render.get_mut().measured = None;
+        self.changed();
+    }
+
     fn resize(&mut self, rows: usize, cols: usize) {
         self.parser.resize(rows, cols);
         // Resize/reflow renumbers absolute rows.
@@ -1182,13 +1194,13 @@ impl Terminal {
         self.parser.scrollback().is_reflow_pending()
     }
 
-    /// Cell metrics at `scale` (cached for the last scale asked for).
+    /// Cell metrics at `scale` (cached for the last scale asked for, until the font changes).
     fn measure(&self, scale: f32) -> CellMetrics {
         let mut render = self.render.borrow_mut();
         match render.measured {
-            Some(m) if m.scale == scale && m.font_size == self.font_size => m,
+            Some(m) if m.scale == scale => m,
             _ => {
-                let m = self.fonts.with(|f| f.metrics(self.font_size, scale));
+                let m = self.fonts.with(|f| f.metrics(&self.font, scale));
                 render.measured = Some(m);
                 m
             }
@@ -1248,6 +1260,7 @@ impl Terminal {
             parser: &self.parser,
             highlight: &highlight,
             top_abs: self.top_abs(),
+            bold: BoldOptions::of(&self.font),
         };
         let preedit = self.ime.cells();
         let stats = self.fonts.with(|fonts| {
@@ -2907,7 +2920,7 @@ mod tests {
     fn grid_fit_uses_whole_physical_cells_and_skips_minimized_widgets() {
         let fonts = Fonts::embedded();
         for scale in [1.0, 1.25, 1.5] {
-            let m = fonts.with(|f| f.metrics(DEFAULT_FONT_SIZE, scale));
+            let m = fonts.with(|f| f.metrics(&TerminalFont::default(), scale));
             let pad = padding_px(scale);
             let gutter = gutter_px(scale);
             let (rows, cols) =
@@ -2918,7 +2931,7 @@ mod tests {
             assert!(used_w <= 801.0 * scale && used_w + f32::from(m.width) > 801.0 * scale);
             assert!(used_h <= 403.0 * scale && used_h + f32::from(m.height) > 403.0 * scale);
         }
-        let m = fonts.with(|f| f.metrics(DEFAULT_FONT_SIZE, 1.0));
+        let m = fonts.with(|f| f.metrics(&TerminalFont::default(), 1.0));
         assert_eq!(fit_grid(Size::new(0.0, 0.0), 1.0, &m, 4, 10), None);
         assert_eq!(fit_grid(Size::new(800.0, 5.0), 1.0, &m, 4, 10), None);
         assert_eq!(fit_grid(Size::new(f32::NAN, 100.0), 1.0, &m, 4, 10), None);
@@ -3139,7 +3152,7 @@ mod tests {
     fn the_scrollbar_gutter_is_taken_from_the_width_before_whole_cells_are_counted() {
         let fonts = Fonts::embedded();
         for scale in [1.0, 1.25, 1.5] {
-            let m = fonts.with(|f| f.metrics(DEFAULT_FONT_SIZE, scale));
+            let m = fonts.with(|f| f.metrics(&TerminalFont::default(), scale));
             let (pad, gutter) = (padding_px(scale), gutter_px(scale));
             assert_eq!(gutter, (SCROLLBAR_GUTTER * scale).round() as u16);
             let cells = 40.0 * f32::from(m.width);
@@ -3261,6 +3274,109 @@ mod tests {
             terminal.lock_shared().atlas.epoch,
             terminal.render.borrow().atlas.epoch()
         );
+    }
+
+    #[test]
+    fn a_family_change_resets_the_atlas_and_rebuilds() {
+        let mut terminal = terminal(2, 10);
+        terminal
+            .fonts
+            .with(|f| f.add_alias_family("Test Mono", true));
+        terminal.feed(b"abc");
+        terminal.ensure_frame();
+        let epoch = terminal.render.borrow().atlas.epoch();
+        let before = terminal.lock_shared().metrics.expect("built");
+
+        terminal.set_font(TerminalFont {
+            family: "Test Mono".to_owned(),
+            ..TerminalFont::default()
+        });
+        terminal.ensure_frame();
+        let after = terminal.lock_shared().metrics.expect("rebuilt");
+        assert_ne!(after.family, before.family);
+        assert_eq!((after.width, after.height), (before.width, before.height));
+        assert!(terminal.render.borrow().atlas.epoch() > epoch);
+        assert_eq!(
+            terminal.lock_shared().atlas.epoch,
+            terminal.render.borrow().atlas.epoch()
+        );
+    }
+
+    #[test]
+    fn set_font_changes_the_cell_size_and_the_grid_refits_without_losing_scrollback() {
+        let mut terminal = terminal(10, 40);
+        for n in 0..30 {
+            terminal.feed(format!("line {n}\r\n").as_bytes());
+        }
+        let window = Size::new(400.0, 300.0);
+        let (rows, cols) = terminal.fit(window, 1.0).expect("fits");
+        terminal.resize(rows, cols);
+        let history = terminal.scroll_metrics().expect("history").history;
+        let before = terminal.measure(1.0);
+
+        terminal.set_font(TerminalFont {
+            size: 20.0,
+            line_height: 1.2,
+            letter_spacing: 1.0,
+            ..TerminalFont::default()
+        });
+        let after = terminal.measure(1.0);
+        assert!(after.width > before.width && after.height > before.height);
+        let (new_rows, new_cols) = terminal.fit(window, 1.0).expect("fits");
+        assert!(new_rows < rows && new_cols < cols, "fewer, larger cells");
+        terminal.resize(new_rows, new_cols);
+        assert_eq!(terminal.grid_size(), (new_rows, new_cols));
+        let kept = terminal.scroll_metrics().map_or(0, |m| m.history);
+        assert!(
+            kept + new_rows as u64 >= history + rows as u64,
+            "every row is still held, as history or on screen"
+        );
+    }
+
+    #[test]
+    fn a_font_equal_to_the_current_one_changes_nothing() {
+        let mut terminal = terminal(2, 10);
+        terminal.ensure_frame();
+        let generation = terminal.generation;
+        terminal.set_font(TerminalFont::default());
+        assert_eq!(terminal.generation, generation);
+    }
+
+    #[test]
+    fn bold_is_bright_maps_ansi_colors_and_the_weight_switch_drops_the_bold_glyphs() {
+        let build = |font: TerminalFont| {
+            let mut terminal = terminal(1, 10);
+            terminal.set_font(font);
+            terminal.feed(b"\x1b[1;31mA\x1b[0m\x1b[1;38;5;1mB\x1b[0m\x1b[1;91mC");
+            terminal.ensure_frame();
+            let shared = terminal.lock_shared();
+            shared.frame.cells[..3].to_vec()
+        };
+        let plain = build(TerminalFont::default());
+        let bright = build(TerminalFont {
+            bold_is_bright: true,
+            ..TerminalFont::default()
+        });
+        assert_ne!(plain[0].fg, bright[0].fg, "bold red takes bright red");
+        assert_eq!(bright[0].fg, bright[2].fg, "and equals SGR 91");
+        assert_eq!(bright[1].fg, bright[2].fg, "also through an indexed color");
+        assert_eq!(plain[2].fg, bright[2].fg, "already bright colors stay");
+
+        let glyphs = |font: TerminalFont| {
+            let mut terminal = terminal(1, 10);
+            terminal.set_font(font);
+            terminal.feed(b"A\x1b[1mA");
+            terminal.ensure_frame();
+            let shared = terminal.lock_shared();
+            (shared.frame.cells[0].glyph, shared.frame.cells[1].glyph)
+        };
+        let (regular, bold) = glyphs(TerminalFont::default());
+        assert_ne!(regular, bold, "bold text has its own glyph");
+        let (regular, bold) = glyphs(TerminalFont {
+            bold_uses_bold_weight: false,
+            ..TerminalFont::default()
+        });
+        assert_eq!(regular, bold, "bold text shares the regular glyph");
     }
 
     #[test]

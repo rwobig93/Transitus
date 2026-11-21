@@ -1557,6 +1557,12 @@ impl Selection {
         self.anchor.get_or_insert(node);
     }
 
+    /// Selects nothing and forgets the anchor.
+    pub fn clear(&mut self) {
+        self.selected.clear();
+        self.anchor = None;
+    }
+
     /// Selects exactly `nodes`; the last one is the anchor.
     pub fn select_all(&mut self, nodes: &[NodeId]) {
         self.selected = nodes.iter().copied().collect();

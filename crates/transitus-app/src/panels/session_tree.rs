@@ -121,7 +121,7 @@ use self::model::{
 use self::repo::{RepoError, RepoWatcher, SessionRepo, Snapshot};
 use super::row_cues::{self, DropEdge};
 use super::state::{FolderMode, HISTORY_SPLIT_DEFAULT, PanelLayout};
-use super::{PanelHost, PanelId, Slot};
+use super::{BlurCause, PanelHost, PanelId, Slot};
 use crate::dialogs::popup::{self, Popup, PopupButton};
 use crate::dialogs::session_editor::SessionInfo;
 use crate::style;
@@ -522,6 +522,9 @@ pub struct SessionTree {
     /// The row the keyboard acts on, apart from the selection. Falls back to the first selected
     /// row while unset; see [`SessionTree::current_index`].
     focus: Option<NodeId>,
+    /// The selection was kept through a blur while the window was away, so it is drawn quiet
+    /// until the list is used again.
+    selection_quiet: bool,
     /// The rows waiting for a paste (Ctrl+X, Ctrl+C or the menus).
     clip: Option<Clip>,
     search: String,
@@ -572,6 +575,7 @@ impl SessionTree {
             rows: Vec::new(),
             selection: Selection::default(),
             focus: None,
+            selection_quiet: false,
             clip: None,
             search: String::new(),
             rename: None,
@@ -820,6 +824,10 @@ impl SessionTree {
 
     pub fn update(&mut self, message: Message) -> Outcome {
         let mut outcome = self.handle(message);
+        // Whatever set a current row used the list, so a quiet selection is drawn as usual.
+        if self.focus.is_some() {
+            self.selection_quiet = false;
+        }
         if !self.reported.is_empty() {
             let events = std::mem::take(&mut self.reported);
             outcome.actions.push(Action::StoreChanged(events));
@@ -2125,7 +2133,9 @@ impl SessionTree {
             .into();
         }
 
-        let selected = self.selection.contains(node);
+        // A quiet selection keeps the row's own text colors on a light fill (see `quiet` below).
+        let quiet = self.selection_quiet && self.selection.contains(node);
+        let selected = self.selection.contains(node) && !quiet;
         let marker: Option<Element<'_, Message>> = match node {
             NodeId::Folder(id) => {
                 let icon = folder_icon(line.expanded).view(TEXT_SIZE);
@@ -2219,11 +2229,17 @@ impl SessionTree {
             None => label,
         };
         // A selected row also carries a bar at its left edge, not only the fill.
-        // No hover fill during a drag: the drop highlight is the only fill then.
+        // No hover fill during a drag: the drop highlight is the only fill then. A quiet
+        // selection is drawn on the hover fill with a bar in the text color.
         let hoverable = self.drag.pressed.is_none();
+        let bar = if quiet {
+            row_cues::quiet_selection_bar()
+        } else {
+            row_cues::selection_bar(selected)
+        };
         let line_box = hover_row(
             container(
-                row![row_cues::selection_bar(selected), indent]
+                row![bar, indent]
                     .extend(marker)
                     .push(label)
                     .height(Length::Fill)
@@ -2235,7 +2251,7 @@ impl SessionTree {
             .clip(true),
         )
         .style(move |theme: &Theme, hovered| {
-            row_style(theme, selected, hint, hovered && hoverable)
+            row_style(theme, selected, hint, (hovered && hoverable) || quiet)
         });
 
         let row_box = stack![line_box, row_cues::insertion_line(edge)]
@@ -2642,10 +2658,31 @@ impl PanelHost<crate::app::Message> for SessionTree {
 
     fn focus_changed(&mut self, focused: bool) -> Task<crate::app::Message> {
         if focused {
+            self.selection_quiet = false;
             widget::operation::focus(SEARCH_ID)
         } else {
             Task::none()
         }
+    }
+
+    /// Drops the current row and closes the menu; an empty click also drops the selection, a
+    /// window losing focus keeps it (drawn quiet) for when the user comes back. A drag, the
+    /// search text and a rename in progress stay.
+    fn blur(&mut self, cause: BlurCause) -> Task<crate::app::Message> {
+        if self.drag.pressed.is_some() {
+            return Task::none();
+        }
+        self.focus = None;
+        self.menu = None;
+        self.menu_at = None;
+        match cause {
+            BlurCause::EmptyClick => {
+                self.selection.clear();
+                self.selection_quiet = false;
+            }
+            BlurCause::WindowUnfocus => self.selection_quiet = self.selection.len() > 0,
+        }
+        Task::none()
     }
 
     fn keeps_open(&self) -> bool {
@@ -6980,6 +7017,153 @@ mod tests {
                 assert_ne!(other.rgb(1, y), bar, "{}: no bar at y {y}", app_theme.id);
             }
         }
+    }
+
+    // ---- blur ----
+
+    fn blur(h: &mut Harness, cause: BlurCause) {
+        let _ = PanelHost::<crate::app::Message>::blur(&mut h.tree, cause);
+    }
+
+    #[test]
+    fn a_blur_drops_the_current_row_and_the_menu_and_only_an_empty_click_the_selection() {
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = h.send(Message::Released);
+        let _ = h.send(Message::OpenMenu(node_of(&a)));
+
+        blur(&mut h, BlurCause::WindowUnfocus);
+        assert_eq!(h.tree.focus, None);
+        assert!(h.tree.menu.is_none());
+        assert_eq!(selected(&h), ["alpha"], "a window blur keeps the selection");
+
+        blur(&mut h, BlurCause::EmptyClick);
+        assert!(selected(&h).is_empty(), "an empty click drops it");
+        assert_eq!(current(&h), None);
+    }
+
+    #[test]
+    fn a_press_on_blank_list_space_is_an_empty_click_and_one_on_a_row_is_not() {
+        use crate::app::Message as AppMessage;
+        use crate::panels::{Message as PanelMessage, Panels};
+
+        let (h, ..) = move_fixture();
+        let mut panels = Panels::<AppMessage>::default();
+        panels.register(h.tree, Slot::Left).expect("register");
+        let press_at = |y: f32| {
+            let mut slots = crate::layout::Slots::default();
+            panels.fill_slots(&mut slots, AppMessage::Panels);
+            let mut probe = Probe::new(slots.left.take().expect("the docked list"));
+            let at = Point::new(60.0, y);
+            let moved = iced::Event::Mouse(mouse::Event::CursorMoved { position: at });
+            let pressed = iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+            probe.send_at(&[moved, pressed], at)
+        };
+        let empty = |messages: &[AppMessage]| {
+            messages
+                .iter()
+                .any(|m| matches!(m, AppMessage::Panels(PanelMessage::EmptyPressed(_))))
+        };
+
+        let presses: Vec<Vec<AppMessage>> =
+            (0..400).step_by(4).map(|y| press_at(y as f32)).collect();
+        let on_rows: Vec<&Vec<AppMessage>> = presses
+            .iter()
+            .filter(|messages| {
+                messages
+                    .iter()
+                    .any(|m| matches!(m, AppMessage::SessionTree(Message::Pressed(_))))
+            })
+            .collect();
+        assert!(!on_rows.is_empty(), "the sweep reaches the rows");
+        assert!(on_rows.iter().all(|messages| !empty(messages)));
+        assert!(
+            presses.iter().any(|messages| empty(messages)),
+            "the blank space below the rows is an empty click"
+        );
+    }
+
+    #[test]
+    fn a_selection_kept_through_a_window_blur_still_connects_and_deletes() {
+        let (lab, core, a, b) = lab_fixture();
+        let pick_both = |h: &mut Harness| {
+            let _ = h.send(Message::ModifiersChanged(Modifiers::COMMAND));
+            for session in [&a, &b] {
+                let _ = h.send(Message::Pressed(node_of(session)));
+                let _ = h.send(Message::Released);
+            }
+            let _ = h.send(Message::ModifiersChanged(Modifiers::empty()));
+            blur(h, BlurCause::WindowUnfocus);
+        };
+
+        let mut h = Harness::new(&[lab.clone(), core.clone()], &[a.clone(), b.clone()]);
+        pick_both(&mut h);
+        assert_eq!(
+            h.connect_through_menu(node_of(&b)),
+            vec![Action::Connect(a.id), Action::Connect(b.id)]
+        );
+
+        let mut h = Harness::new(&[lab, core], &[a.clone(), b.clone()]);
+        pick_both(&mut h);
+        let _ = key(&mut h, TreeKey::Delete);
+        let _ = h.send(Message::DeleteConfirm);
+        assert!(h.stored().sessions.is_empty(), "both selected sessions go");
+    }
+
+    #[test]
+    fn a_blur_during_a_drag_or_a_rename_keeps_them() {
+        let (mut h, _, _, _, a, b) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        assert!(h.tree.drag.pressed.is_some());
+
+        blur(&mut h, BlurCause::EmptyClick);
+        assert_eq!(h.tree.drag.pressed, Some(node_of(&a)), "the drag goes on");
+        assert_eq!(selected(&h), ["alpha"]);
+        assert_eq!(current(&h).as_deref(), Some("alpha"));
+        let _ = h.send(Message::Released);
+
+        let _ = h.send(Message::Pressed(node_of(&b)));
+        let _ = h.send(Message::Released);
+        let _ = key(&mut h, TreeKey::Rename);
+        assert!(h.tree.rename.is_some());
+        blur(&mut h, BlurCause::EmptyClick);
+        assert!(h.tree.rename.is_some(), "the rename stays");
+    }
+
+    #[test]
+    fn a_selection_kept_through_a_window_blur_is_drawn_quiet_until_the_list_is_used() {
+        use crate::panels::row_cues::paint::rgb8;
+
+        let (mut h, _, _, _, a, _) = move_fixture();
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = h.send(Message::Released);
+        blur(&mut h, BlurCause::WindowUnfocus);
+
+        for app_theme in crate::theme::ThemeCatalog::builtin().themes() {
+            let theme = app_theme.iced();
+            let row = paint_row(&h, node_of(&a), &theme);
+            assert_eq!(
+                row.rgb(290, 12),
+                rgb8(theme::Derived::hover_fill(&theme)),
+                "{}: the quiet fill",
+                app_theme.id
+            );
+            assert_eq!(
+                row.rgb(1, 12),
+                rgb8(theme.palette().text),
+                "{}: the bar in the text color",
+                app_theme.id
+            );
+        }
+
+        let _ = h.send(Message::Pressed(node_of(&a)));
+        let _ = h.send(Message::Released);
+        let theme = crate::theme::ThemeCatalog::builtin().themes()[0].iced();
+        assert_eq!(
+            paint_row(&h, node_of(&a), &theme).rgb(290, 12),
+            rgb8(theme::Derived::selected_row(&theme).color),
+            "drawn as selected again"
+        );
     }
 
     /// The first column, in logical pixels, that has ink in the row view of `node`.

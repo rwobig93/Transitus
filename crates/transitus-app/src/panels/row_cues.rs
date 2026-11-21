@@ -7,6 +7,7 @@
 //! | State | Fill | Second cue |
 //! | --- | --- | --- |
 //! | selected row | `Derived::selected_row` | [`selection_bar`]: a [`SELECTION_BAR_WIDTH`] px solid bar in the row's text color at the row's left edge |
+//! | selected row kept while the window is away | `Derived::hover_fill` | [`quiet_selection_bar`]: the same bar in the body text color |
 //! | accepted drop | `Derived::drop_fill` (`success.weak`, darkened where body text needs it) | the text [`strings::TREE_DROP_ACCEPT`] after the row's label |
 //! | refused drop | `Derived::drop_fill` (`danger.weak`) | the text [`strings::TREE_DROP_REFUSE`] after the row's label |
 //! | accepted insertion above or below a row | none | [`insertion_line`]: a [`INSERTION_LINE_HEIGHT`] px line in the text color along that edge, and the text [`strings::TREE_DROP_ABOVE`] or [`strings::TREE_DROP_BELOW`] after the label |
@@ -48,6 +49,20 @@ pub fn selection_bar<'a, Message: 'a>(selected: bool) -> Element<'a, Message> {
         .width(SELECTION_BAR_WIDTH)
         .height(Length::Fill)
         .style(move |theme: &Theme| selection_bar_style(theme, selected))
+        .into()
+}
+
+/// The bar slot of a row whose selection is kept while the list is not in use (the window went
+/// away): solid in the body text color, which contrasts with the hover fill such a row is drawn
+/// on, so the kept selection still reads by shape.
+pub fn quiet_selection_bar<'a, Message: 'a>() -> Element<'a, Message> {
+    container(space::horizontal())
+        .width(SELECTION_BAR_WIDTH)
+        .height(Length::Fill)
+        .style(|theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(theme.palette().text)),
+            ..container::Style::default()
+        })
         .into()
 }
 

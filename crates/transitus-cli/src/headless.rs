@@ -434,8 +434,7 @@ impl Host for HeadlessHost {
             access,
         };
         let denied = ScriptSecretOutcome::Denied(ScriptSecretDenial::NotListed);
-        // Nothing was read or written, so a lost audit line hides no access.
-        let _ = vault.record_script_secret(origin.label(), &call, denied);
+        vault.warn_if_lost(vault.record_script_secret(origin.label(), &call, denied));
     }
 }
 

@@ -241,6 +241,7 @@ impl PendingStart {
         })();
         let renamed = written.and_then(|()| fs::rename(&temporary, path));
         if renamed.is_err() {
+            // Best effort: the write error is the one to report.
             let _ = fs::remove_file(&temporary);
         }
         renamed

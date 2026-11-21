@@ -268,6 +268,7 @@ pub(crate) fn write_numbered(
                     .and_then(|()| file.sync_all())
                     .map(|()| path.clone())
                     .inspect_err(|_| {
+                        // Best effort: the write error is the one to report.
                         let _ = fs::remove_file(&path);
                     });
             }

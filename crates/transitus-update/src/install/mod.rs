@@ -766,16 +766,19 @@ impl UpdateInstaller {
             }
             Err(DownloadError::Interrupted(err)) => return Err(InstallError::Download(err)),
             Err(DownloadError::Failed(err)) => {
+                // Best effort: the download error is the one to report.
                 let _ = remove_file_if_present(&partial);
                 return Err(InstallError::Download(err));
             }
         }
         fs::rename(&partial, &path).map_err(|err| {
+            // Best effort: the store error is the one to report.
             let _ = remove_file_if_present(&partial);
             InstallError::io("could not store the download", &err)
         })?;
 
         VerifiedAsset::open(&path, asset).map_err(|err| {
+            // Best effort: the integrity error is the one to report.
             let _ = remove_file_if_present(&path);
             InstallError::Integrity(err)
         })

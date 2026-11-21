@@ -171,18 +171,30 @@ impl<'a> UnattendedUnlock<'a> {
             Err(VaultError::KeyringEntryExists) => false,
             Err(err) => return Err(Unavailable::of(&err, dir).failure()),
         };
-        let enrolled = match vault.enroll(&key) {
+        let mut enrolled = match vault.enroll(&key) {
             Ok(()) => match check_key(dir, self.env.keys.as_ref(), id) {
                 Ok(()) => Ok(()),
                 Err(err) => {
-                    let _ = vault.revoke(Slot::Unattended);
-                    Err(Unavailable::of(&err, dir).failure())
+                    let mut failure = Unavailable::of(&err, dir).failure();
+                    if let Err(undo) = vault.revoke(Slot::Unattended) {
+                        failure.message.push_str(&format!(
+                            "; the unattended slot could not be removed again: {}",
+                            Unavailable::of(&undo, dir)
+                        ));
+                    }
+                    Err(failure)
                 }
             },
             Err(err) => Err(Unavailable::of(&err, dir).failure()),
         };
-        if enrolled.is_err() && provisioned {
-            let _ = key.retire();
+        if let Err(failure) = &mut enrolled
+            && provisioned
+            && let Err(undo) = key.retire()
+        {
+            failure.message.push_str(&format!(
+                "; the keyring entry could not be removed again: {}",
+                Unavailable::of(&undo, dir)
+            ));
         }
         enrolled
     }

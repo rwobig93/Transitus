@@ -324,12 +324,12 @@ impl UnattendedVault {
             Ok(entry) => entry,
             Err(StaysLocked::Forbidden) => {
                 // Nothing was read, so a lost audit line hides no access.
-                let _ = self.record_external(
+                self.warn_if_lost(self.record_external(
                     AuditEvent::ExternalSourceUnlock,
                     source,
                     None,
                     AuditResult::ForbiddenByPolicy,
-                );
+                ));
                 return Err(StaysLocked::Forbidden.message());
             }
             Err(stays) => return Err(stays.message()),
@@ -444,14 +444,14 @@ impl UnattendedVault {
     fn unlock(&self, state: &mut State) -> Result<(), Unavailable> {
         if self.forbidden {
             // Nothing was opened, so a lost audit line hides no access.
-            let _ = self.record(None, AuditResult::ForbiddenByPolicy);
+            self.warn_if_lost(self.record(None, AuditResult::ForbiddenByPolicy));
             return Err(Unavailable::forbidden());
         }
         let vault = match self.opened(state) {
             Ok(vault) => vault,
             Err(reason) => {
                 // Nothing was opened, so a lost audit line hides no access.
-                let _ = self.record(None, AuditResult::Failed(reason.message()));
+                self.warn_if_lost(self.record(None, AuditResult::Failed(reason.message())));
                 return Err(reason);
             }
         };
@@ -471,6 +471,13 @@ impl UnattendedVault {
                 )))
             }
             (_, unlocked) => unlocked,
+        }
+    }
+
+    /// Reports a lost audit line of a call that read nothing; the call itself carries on.
+    pub fn warn_if_lost(&self, written: std::io::Result<()>) {
+        if let Some(audit) = &self.audit {
+            audit.log.warn_if_lost(written);
         }
     }
 

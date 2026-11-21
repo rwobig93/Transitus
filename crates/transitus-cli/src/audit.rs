@@ -140,6 +140,18 @@ impl VaultAudit {
         &self.path
     }
 
+    /// Tells the operator on stderr when `written` failed: a line that could not be recorded
+    /// is reported, never dropped.
+    pub fn warn_if_lost(&self, written: io::Result<()>) {
+        if let Err(err) = written {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "warning: the vault audit log {} cannot be written: {err}",
+                self.path.display()
+            );
+        }
+    }
+
     /// Appends `record`, creating the folder and the file (owner-only on Unix) when missing.
     pub fn record(&self, record: &AuditRecord<'_>) -> io::Result<()> {
         let line = self.line(record, OffsetDateTime::now_utc());

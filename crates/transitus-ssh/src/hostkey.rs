@@ -1535,6 +1535,54 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_trusted_ca_certificate_over_a_legacy_key_is_refused_unless_policy_allows_it() {
+        use russh::keys::ssh_key::certificate::{Builder, CertType};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(KnownHostsStore::new(dir.path().join("known_hosts")));
+        let ca = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+        let ca_line = crate::known_hosts::format_key(ca.public_key().key_data()).unwrap();
+        let cas = dir.path().join("cas");
+        std::fs::write(&cas, format!("@cert-authority * {ca_line}\n")).unwrap();
+        let now = unix_now();
+        let mut builder = Builder::new_with_random_nonce(
+            &mut rand::rng(),
+            PublicKey::from_openssh(RSA_1024)
+                .unwrap()
+                .key_data()
+                .clone(),
+            now - 60,
+            now + 3600,
+        )
+        .unwrap();
+        builder.cert_type(CertType::Host).unwrap();
+        builder.valid_principal("h").unwrap();
+        let certificate = PublicKeyOrCertificate::Certificate(builder.sign(&ca).unwrap());
+        let verifier = |allow_legacy_hostkey_algos| {
+            KnownHostsVerifier::new(store.clone(), Arc::new(NoHostKeyPrompter))
+                .with_read_only(Arc::new(ReadOnlyKnownHosts::new(&cas)))
+                .with_policy(HostKeyPolicy {
+                    allow_legacy_hostkey_algos,
+                    ..HostKeyPolicy::default()
+                })
+        };
+
+        match verifier(false).verify(&context(), &certificate).await {
+            HostKeyDecision::Reject { reason, .. } => {
+                assert!(
+                    reason.contains("certified host key is a legacy"),
+                    "{reason}"
+                )
+            }
+            HostKeyDecision::Accept => panic!("a 1024-bit RSA host key accepted through its CA"),
+        }
+        assert_eq!(
+            verifier(true).verify(&context(), &certificate).await,
+            HostKeyDecision::Accept
+        );
+    }
+
     /// Answers every TOFU prompt the same way.
     struct Answer(HostKeyPromptResponse);
 

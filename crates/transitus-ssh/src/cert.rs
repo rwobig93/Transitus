@@ -10,8 +10,10 @@
 //!   be `*`/`?` patterns, as OpenSSH accepts for host certificates). OpenSSH would accept an
 //!   empty principal list as "any host"; that is refused here;
 //! - it has no critical options (none are defined for host certificates);
-//! - unless legacy algorithms are allowed, the CA key is not DSA or RSA under 2048 bits and
-//!   the CA signature is not `ssh-rsa` (SHA-1), matching OpenSSH's `CASignatureAlgorithms`.
+//! - unless legacy algorithms are allowed, neither the CA key nor the certified host key is DSA
+//!   or RSA under 2048 bits, and the CA signature is not `ssh-rsa` (SHA-1), matching OpenSSH's
+//!   `CASignatureAlgorithms`. OpenSSH has no size check on the certified key; without one a CA
+//!   signing a weak host key would bypass the policy that refuses legacy plain keys.
 //!
 //! Revocation (`@revoked` for the certified key or the CA key) is checked by the caller,
 //! [`hostkey::KnownHostsVerifier`](crate::hostkey::KnownHostsVerifier), before this runs.
@@ -73,6 +75,9 @@ pub fn check_host_certificate<'a>(
         }
         if certificate.signature().algorithm() == (Algorithm::Rsa { hash: None }) {
             return invalid("the CA signature uses ssh-rsa (SHA-1)".into());
+        }
+        if is_legacy_key(certificate.public_key()) {
+            return invalid("the certified host key is a legacy (DSA or short RSA) key".into());
         }
     }
     // PROTOCOL.certkeys: valid when `valid_after <= now < valid_before`.

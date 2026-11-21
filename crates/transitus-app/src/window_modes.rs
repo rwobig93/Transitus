@@ -80,8 +80,6 @@
 //! Focus after a close, per-window scale factors and what iced does not offer are described in
 //! `windows`.
 
-// The session API (`open_session`, `find_tab`, `terminal_mut`) is complete before the session layer calls
-// it, and the queries serve RDP and VNC multi-monitor.
 #![allow(
     dead_code,
     reason = "host API for the session layer, RDP multi-monitor and VNC multi-monitor"
@@ -502,8 +500,6 @@ impl WindowModes {
         }
     }
 
-    // ---- Queries ----
-
     pub fn mode(&self) -> WindowMode {
         self.mode
     }
@@ -709,8 +705,6 @@ impl WindowModes {
         self.shutting_down
     }
 
-    // ---- Sessions ----
-
     /// Sends the sessions opened from now on to the focused tile of workspace window `window`
     /// (a tile's connect prompt asked for them there) until `None` is set; a window that is
     /// gone leaves the mode's own placement.
@@ -768,8 +762,6 @@ impl WindowModes {
         let tab = fill(workspace);
         (id, tab, open.discard())
     }
-
-    // ---- Monitor windows (see `monitor_windows`) ----
 
     /// Opens a borderless full-screen window per monitor of `layout` for tab `owner`, each
     /// showing the framebuffer at the same position of `framebuffers`.
@@ -854,8 +846,6 @@ impl WindowModes {
             })
     }
 
-    // ---- Windows whose state the app keeps (session properties) ----
-
     /// Opens a window of `role` whose content and state live outside the modes (the app draws
     /// it); the caller drops its state when it closes the window with [`Self::close_window`].
     pub fn open_aux_window(
@@ -938,8 +928,6 @@ impl WindowModes {
         self.registry.focus(id)
     }
 
-    // ---- Title bars (see `title_bar`) ----
-
     /// The title bar the app draws on window `id`; `None` while the OS draws it, or for a
     /// window that has none.
     pub fn title_bar(&self, id: window::Id) -> Option<TitleBar> {
@@ -952,8 +940,6 @@ impl WindowModes {
     pub fn set_title_bar(&mut self, style: TitleBarStyle) -> Task<Message> {
         self.registry.set_title_bar(style)
     }
-
-    // ---- Exit ----
 
     /// The main window was asked to close (OS close or its title bar) while `sessions` are
     /// connected or connecting and `unsaved` editor windows hold unsaved changes: closes it when
@@ -994,8 +980,6 @@ impl WindowModes {
         self.exit_hold = false;
         self.registry.close(self.main)
     }
-
-    // ---- Modes ----
 
     /// The user picked `mode` in the settings. Saves it and switches, unless that would close
     /// tabs: then it waits for [`Message::ConfirmModeSwitch`] (see the module docs). The task
@@ -1168,8 +1152,6 @@ impl WindowModes {
             "window focus synced to its displays"
         );
     }
-
-    // ---- Update ----
 
     pub fn update(&mut self, message: Message, settings: &mut SettingsModel) -> Task<Message> {
         if self.shutting_down {
@@ -1646,8 +1628,6 @@ impl WindowModes {
             .extend(workspace.take_events().into_iter().map(|event| (id, event)));
     }
 
-    // ---- View ----
-
     /// The main window's workspace, in Central mode.
     pub fn main_workspace_view(&self, theme: TerminalTheme) -> Option<Element<'_, Message>> {
         let main = self.main;
@@ -1750,8 +1730,6 @@ impl WindowModes {
         }
     }
 
-    // ---- Subscription ----
-
     /// Window lifecycle events, plus each workspace's own subscription scoped to its window.
     pub fn subscription(&self) -> Subscription<Message> {
         let mut parts = vec![WindowRegistry::subscription().map(Message::Window)];
@@ -1763,8 +1741,6 @@ impl WindowModes {
         }
         Subscription::batch(parts)
     }
-
-    // ---- Development ----
 
     /// With `TRANSITUS_DEV_TERMINAL_DEMO=1` (debug builds), moves the main window's first tab
     /// into a second window at startup, so multi-window rendering can be checked by eye.

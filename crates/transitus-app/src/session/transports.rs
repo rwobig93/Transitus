@@ -105,10 +105,6 @@ use crate::credential_origin::InheritedUse;
 use crate::session_lock::{ExternalSources, Reader, UnlockHub, VaultSlot, locked_source};
 use crate::workspace::TabId;
 
-// ---------------------------------------------------------------------------------------------
-// Error capture
-// ---------------------------------------------------------------------------------------------
-
 /// The text of the error that ended the latest connect attempt. `ConnectionLifecycle` reports
 /// only an [`ErrorKind`]; this keeps the words for the user.
 #[derive(Clone, Debug, Default)]
@@ -182,10 +178,6 @@ impl<T: Transport> Transport for ErrorCapture<T> {
         self.inner.subscribe_events()
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Launch
-// ---------------------------------------------------------------------------------------------
 
 /// The live SSH client of a session, held weakly: it never keeps a closed connection alive.
 /// (SFTP) and SCP open their channels on it; port forwards follow it
@@ -472,10 +464,6 @@ impl SshDialer {
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Auth
-// ---------------------------------------------------------------------------------------------
 
 /// Which credential sources a registry may use. Everything is on in the app; tests switch off
 /// what depends on the machine (agent, `~/.ssh`, Kerberos, cards, security keys).
@@ -941,10 +929,6 @@ fn existing_files<'a>(
         .filter(|path| path.is_file())
 }
 
-// ---------------------------------------------------------------------------------------------
-// Profiles
-// ---------------------------------------------------------------------------------------------
-
 /// What limits the algorithms an SSH connection may use: which profiles the admin allows, and
 /// whether the host key policy lets legacy host key algorithms into the offer. It also carries the
 /// Settings value of the keepalive miss limit, read when a connection starts.
@@ -1189,10 +1173,6 @@ impl Transport for Refused {
         self.events.subscribe()
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// SSH over a proxy chain
-// ---------------------------------------------------------------------------------------------
 
 /// Settings every SSH hop and the destination share.
 #[derive(Clone)]
@@ -1603,10 +1583,6 @@ impl Transport for TunneledTelnet {
         self.inner.subscribe_events()
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// The system connector
-// ---------------------------------------------------------------------------------------------
 
 /// Where serial ports come from.
 #[derive(Clone)]

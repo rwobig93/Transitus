@@ -1023,8 +1023,6 @@ fn a_manual_reconnect_of_a_quick_tab_keeps_its_target_without_a_notice() {
     assert_eq!(rdp.entries[&tab].target.endpoint(), "quick.example:3389");
 }
 
-// ---- Tab text ----
-
 fn title_choice(mode: TabTitleMode, template: &str) -> TabTitle {
     TabTitle {
         mode,
@@ -1149,8 +1147,6 @@ fn a_quick_rdp_connect_and_an_inheriting_session_follow_the_default_profile() {
     let saved_tab = connect(&mut rdp, &mut windows, target);
     assert_eq!(label_of(&windows, saved_tab).0, "rdp://win.example");
 }
-
-// ---- Smart card sign-in without NLA ----
 
 /// A saved session on a closed local port (the connection fails fast) redirecting a reader,
 /// signing in with it when `sign_in` is set.
@@ -1943,8 +1939,6 @@ fn a_paste_chord_reads_the_clipboard_and_never_holds_without_the_keyboard() {
         "sending is off"
     );
 }
-
-// ---- The tab body ----
 
 /// `target` on a closed local port, so a started session fails fast and offline.
 fn local(target: RdpTarget) -> RdpTarget {

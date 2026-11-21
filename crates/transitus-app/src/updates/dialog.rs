@@ -182,8 +182,6 @@ impl UpdateUi {
     }
 }
 
-// ---- what the dialog says ------------------------------------------------------------------------
-
 /// One button of the dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Button {
@@ -866,8 +864,6 @@ fn feedback_of(outcome: &CommandOutcome) -> Option<&'static str> {
         }),
     }
 }
-
-// ---- what the buttons do -------------------------------------------------------------------------
 
 /// Where focus is now: the kind of dialog and its focused button; a change means a new dialog
 /// that has to ask for its own initial focus.

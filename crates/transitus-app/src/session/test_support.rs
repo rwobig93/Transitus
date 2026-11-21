@@ -97,10 +97,6 @@ pub fn policy() -> SharedEscapePolicy {
     SharedEscapePolicy::new(EscapePolicy::default())
 }
 
-// ---------------------------------------------------------------------------------------------
-// Recording transport
-// ---------------------------------------------------------------------------------------------
-
 #[derive(Default)]
 struct Recording {
     resizes: Mutex<Vec<(u16, u16)>>,
@@ -273,10 +269,6 @@ impl Transport for RecordingTransport {
         self.events.subscribe()
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// In-process SSH server
-// ---------------------------------------------------------------------------------------------
 
 /// The password the test SSH server accepts.
 pub const SSH_PASSWORD: &str = "correct horse";
@@ -832,10 +824,6 @@ impl russh::server::Handler for ServerHandler {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Scripted shell
-// ---------------------------------------------------------------------------------------------
-
 /// A line shell for command capture tests behind the scripted SSH and Telnet servers. It echoes
 /// what is typed, ends each line with `\r\n`, prints [`PROMPT`](Self::PROMPT) when a command is
 /// done and knows a few commands:
@@ -950,10 +938,6 @@ impl ScriptedShell {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Fake local X server
-// ---------------------------------------------------------------------------------------------
-
 /// Major opcode the fake X server gives its SECURITY extension.
 const X_SECURITY_OPCODE: u8 = 130;
 
@@ -1049,10 +1033,6 @@ async fn serve_x(mut stream: tokio::net::TcpStream, trust_levels: Arc<Mutex<Vec<
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Fake Telnet server
-// ---------------------------------------------------------------------------------------------
-
 /// A Telnet server on 127.0.0.1 that offers `WILL ECHO` and `WILL SGA`, sends a greeting and
 /// echoes what it reads. [`kill`](Self::kill) drops every connection.
 pub struct TelnetServer {
@@ -1128,10 +1108,6 @@ impl Drop for TelnetServer {
         self.accept.abort();
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Harness
-// ---------------------------------------------------------------------------------------------
 
 /// [`Sessions`] with real Central-mode `WindowModes`, default settings, and pump events
 /// collected for [`pump`](Self::pump) instead of iced tasks.

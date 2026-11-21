@@ -1133,7 +1133,6 @@ pub const fn verdict_label(verdict: Verdict) -> &'static str {
 
 pub const REPLIES_VALIDATED: &str = "Validated replies only";
 
-// --- Panels framework ---
 pub const PANEL_COLLAPSE: &str = "Collapse";
 pub const PANEL_HIDE: &str = "Hide";
 pub const PANEL_LAYOUT_FROM_BACKUP: &str =
@@ -1174,7 +1173,6 @@ pub fn terminal_link_target(uri: &str) -> String {
     format!("Link: {uri}")
 }
 
-// --- SFTP panel ---
 pub const SFTP_ICON: &str = "F";
 pub const SFTP_LOCAL_HEADING: &str = "This computer";
 pub const SFTP_REMOTE_HEADING: &str = "Server";
@@ -1324,7 +1322,6 @@ pub fn sftp_plan_failed(reason: &str) -> String {
     format!("Cannot start the transfer: {reason}")
 }
 
-// --- File browser: open, open with and view ---
 pub const SFTP_MENU_OPEN_WITH: &str = "Open with...";
 pub const SFTP_MENU_VIEW: &str = "View";
 pub const SFTP_MENU_VIEW_KEYS: &str = "F3";
@@ -1356,7 +1353,6 @@ pub fn file_cache_failed(name: &str, reason: &str) -> String {
     format!("Cannot download {name} to open it: {reason}")
 }
 
-// --- SFTP panel: create and rename ---
 pub const SFTP_NEW_FOLDER: &str = "New folder";
 pub const SFTP_RENAME: &str = "Rename";
 pub const SFTP_NEW_FOLDER_LABEL: &str = "New folder name";
@@ -1396,7 +1392,6 @@ pub fn sftp_rename_failed(reason: &str) -> String {
     format!("Cannot rename: {reason}")
 }
 
-// --- SFTP panel: delete ---
 pub const SFTP_DELETE: &str = "Delete";
 pub const SFTP_DELETE_TITLE: &str = "Confirm delete";
 
@@ -1489,7 +1484,6 @@ pub fn sftp_menu_count_label(label: &str, selected: usize) -> String {
     }
 }
 
-// --- SFTP panel: the name already exists ---
 pub const SFTP_CONFLICT_TITLE: &str = "Name already exists";
 pub const SFTP_CONFLICT_REPLACE: &str = "Replace";
 pub const SFTP_CONFLICT_RENAME: &str = "Rename";
@@ -1530,7 +1524,6 @@ pub fn sftp_conflict_no_free_name(name: &str) -> String {
     format!("No free name for {name}, it was skipped")
 }
 
-// --- SFTP panel: servers with SCP but no SFTP, typed paths ---
 pub const SFTP_TYPED_NOTICE: &str =
     "This server has no SFTP; files are transferred over SCP with typed paths";
 pub const SFTP_TYPED_HEADING: &str = "Server (SCP, typed paths)";
@@ -1545,7 +1538,6 @@ pub const SFTP_TYPED_NOT_TEXT: &str = "the name is not valid text";
 pub const SFTP_TYPED_LINK: &str = "symbolic links are not followed";
 pub const SFTP_TYPED_NOT_REGULAR: &str = "not a regular file or folder";
 
-// --- File browser: SCP servers without SFTP browsed over their shell ---
 pub const SFTP_MENU_NOT_ON_SERVER: &str = "The server has no command for this";
 pub const SCP_BROWSE_NOT_POSIX: &str = "its shell is not a POSIX shell";
 pub const SCP_BROWSE_NO_LS: &str = "it has no ls command";
@@ -1578,7 +1570,6 @@ pub fn sftp_typed_too_deep(limit: usize) -> String {
     format!("the folder is nested deeper than {limit} levels")
 }
 
-// --- File-manager tabs: SFTP, SCP and FTP sessions ---
 pub const FILES_SFTP: &str = "SFTP";
 pub const FILES_SCP: &str = "SCP";
 pub const FILES_FTP: &str = "FTP";
@@ -1642,7 +1633,6 @@ pub fn sftp_typed_bad_name(name: &str, reason: &str) -> String {
     format!("{name} cannot be sent over SCP: {reason}")
 }
 
-// --- File browser: New folder, Rename and Delete on this computer ---
 pub const LOCAL_MENU_NO_FOLDER: &str = "No local folder yet";
 
 pub fn local_delete_stopped(name: &str, removed: usize, total: usize, reason: &str) -> String {
@@ -1651,7 +1641,6 @@ pub fn local_delete_stopped(name: &str, removed: usize, total: usize, reason: &s
     )
 }
 
-// --- Session tree panel ---
 pub const SESSION_TREE_TITLE: &str = "Sessions";
 pub const SESSION_TREE_ICON: &str = "S";
 pub const TREE_NEW_FOLDER: &str = "New folder";
@@ -1930,7 +1919,6 @@ fn count_noun(count: usize, noun: &str) -> String {
     format!("{count} {noun}{plural}")
 }
 
-// --- Terminal input, IME and clipboard ---
 pub const TERMINAL_PASTE_ACCEPT: &str = "Paste";
 pub const TERMINAL_PROMPT_CANCEL: &str = "Cancel";
 pub const TERMINAL_CLIPBOARD_TITLE: &str = "The remote host wants to change your clipboard";
@@ -1972,7 +1960,6 @@ pub const fn terminal_paste_note(bracketed: bool) -> &'static str {
     }
 }
 
-// --- File viewer window ---
 pub const VIEWER_MODE_TEXT: &str = "Text";
 pub const VIEWER_MODE_IMAGE: &str = "Image";
 pub const VIEWER_MODE_HEX: &str = "Hex";
@@ -2065,7 +2052,6 @@ pub fn viewer_image_rejected(reason: &str) -> String {
     format!("This image cannot be shown ({reason}). It is shown as hex instead.")
 }
 
-// --- Paste review popup ---
 pub const PASTE_REVIEW_ASK: &str = "Ask before pasting text with line breaks";
 pub const PASTE_REVIEW_ASK_HINT: &str = "You can change this any time in Settings > Protocols > Protocol defaults (Confirm multiline paste)";
 pub const PASTE_REVIEW_REMOVE_INVISIBLE: &str = "Remove them";
@@ -2148,7 +2134,6 @@ pub fn byte_size(bytes: usize) -> String {
     }
 }
 
-// --- Tabs and tiling workspace ---
 pub fn workspace_tab_title(number: u32) -> String {
     format!("Terminal {number}")
 }
@@ -2232,7 +2217,6 @@ pub fn workspace_layout_save_failed(reason: &str) -> String {
     format!("The tab layout could not be saved: {reason}")
 }
 
-// --- Session editor dialogs ---
 pub const EDITOR_TITLE_NEW: &str = "New session";
 pub const EDITOR_TITLE_EDIT: &str = "Edit session";
 pub const EDITOR_LOADING: &str = "Loading...";
@@ -3310,7 +3294,6 @@ pub fn tab_title_template_error(error: &transitus_core::tab_title::TemplateError
     }
 }
 
-// --- Window modes and multiple windows ---
 pub const LABEL_WINDOW_MODE: &str = "Window mode";
 
 pub const fn window_mode_label(mode: WindowMode) -> &'static str {
@@ -3332,7 +3315,6 @@ pub fn window_mode_switch_confirm(tabs: usize) -> String {
 pub const WINDOW_MODE_SWITCH_TITLE: &str = "Switch window mode";
 pub const WINDOW_MODE_SWITCH_ACCEPT: &str = "Close tabs and switch";
 
-// --- Closing the application with active sessions or unsaved editors ---
 pub const EXIT_CONFIRM_TITLE: &str = "Close Transitus";
 pub const EXIT_CONFIRM_ACCEPT: &str = "Close application";
 pub const EXIT_SCRIPTS_TITLE: &str = "Closing Transitus";
@@ -3371,7 +3353,6 @@ pub fn secondary_window_title(active_tab: Option<&str>) -> String {
     }
 }
 
-// --- Profile editors ---
 pub const PROFILES_TOOLBAR: &str = "Profiles";
 pub const PROFILES_TITLE: &str = "Profiles";
 
@@ -3491,7 +3472,6 @@ pub const KEEPALIVE_PAYLOAD: &str = "Payload";
 pub const KEEPALIVE_SEND_EVERY: &str = "Repeat every (seconds)";
 pub const KEEPALIVE_AFTER_IDLE: &str = "After idle (seconds)";
 
-// --- SSH algorithm profile editor ---
 pub const SSH_NEW_NAME: &str = "New SSH algorithm profile";
 pub const SSH_ORDER_NOTE: &str =
     "Algorithms are offered to the server in list order; the first one it supports is used";
@@ -3655,7 +3635,6 @@ pub fn profile_in_use(sessions: &[&str]) -> String {
     )
 }
 
-// --- Protocol profile editor (the Protocols tab of the profile editors) ---
 pub const PROTOCOL_PROFILE_SELECTOR: &str = "Protocol";
 pub const PROTOCOL_PROFILE_NEW_NAME: &str = "New protocol profile";
 pub const PROTOCOL_PROFILE_NEW_NOTE: &str =
@@ -4455,8 +4434,6 @@ pub fn policy_tightened(tightened: Tightened) -> String {
         "Your administrator's policy now forbids {feature}; this tab still has it. Reconnect to apply"
     )
 }
-
-// --- SSH connect notices ---
 
 pub const KNOCK_NOT_SENT: &str =
     "The port knock is not sent: only the first host this computer connects to is knocked";
@@ -5845,8 +5822,6 @@ pub const EDITOR_RDP_SMARTCARD_WARNING: &str = "The server can use the card in t
      wrong PINs can block the card. Redirect a reader only to a server you trust.";
 pub const RDP_SMARTCARD_SHARED_WARNING: &str = "A local smart card reader is redirected: the \
      server can use the card in it.";
-
-// --- RDP WebAuthn redirection ---
 
 pub const RDP_WEBAUTHN_ALLOW_TITLE: &str = "Allow a security key request?";
 pub const RDP_WEBAUTHN_ALLOW: &str = "Allow";

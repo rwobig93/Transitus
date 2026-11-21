@@ -380,8 +380,6 @@ fn the_built_in_profiles_apply_without_a_data_dir() {
     );
 }
 
-// ---- Jump hops and Kerberos delegation ----
-
 fn connector(kerberos: bool, profiles: AlgorithmPolicy) -> SystemConnector {
     SystemConnector {
         env: ConnectEnv {
@@ -754,8 +752,6 @@ async fn a_connect_started_by_automation_reads_a_locked_vault_without_asking_to_
     .expect("the read did not wait for an unlock");
     assert!(matches!(read, Err(CredentialError::Locked)));
 }
-
-// ---- The assigned credential decides the method ----
 
 /// An unlocked vault in `dir` holding `kinds`, and the ids of the entries in that order.
 fn vault_with(dir: &Path, kinds: Vec<EntryKind>) -> (Arc<Mutex<Vault>>, Vec<CredentialRef>) {
@@ -1168,8 +1164,6 @@ async fn a_public_key_session_with_a_password_credential_tries_the_password_firs
     assert_eq!(tried, [AuthMethodKind::None, AuthMethodKind::Password]);
 }
 
-// ---- Credentials inherited from a protocol profile ----
-
 /// A credential inherited from the default profile "Servers", used: the host key is checked
 /// first.
 fn inherited() -> crate::credential_origin::InheritedUse {
@@ -1361,8 +1355,6 @@ async fn an_inherited_credential_waits_for_the_host_key_and_the_question_names_i
         dial_answering(&server, vault, &session_set, HostKeyPromptResponse::Reject).await;
     assert_eq!(sign_in, None, "a session-set credential is not named");
 }
-
-// ---- Proxy hop credentials ----
 
 type RequestLog = Arc<Mutex<Vec<String>>>;
 
@@ -1587,8 +1579,6 @@ async fn a_proxy_hop_without_a_credential_resolves_to_none() {
             .is_none()
     );
 }
-// ---- Configuration errors and the keepalive miss limit ----
-
 fn shared_under(rules: AlgorithmRules) -> SshShared {
     let connector = connector(false, AlgorithmPolicy::default());
     connector.shared(

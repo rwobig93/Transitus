@@ -638,8 +638,6 @@ impl Sessions {
         }
     }
 
-    // ---- Queries ----
-
     /// Every session tab, in id order.
     pub fn tabs(&self) -> impl Iterator<Item = TabId> + '_ {
         self.entries.keys().copied()
@@ -935,8 +933,6 @@ impl Sessions {
     pub fn has_prompt(&self) -> bool {
         !self.prompts.is_empty()
     }
-
-    // ---- Connecting ----
 
     /// Connects saved session `id` in a new tab.
     pub fn connect_saved(
@@ -1807,8 +1803,6 @@ impl Sessions {
         }
     }
 
-    // ---- Updates ----
-
     pub fn update(
         &mut self,
         message: Message,
@@ -2202,8 +2196,6 @@ impl Sessions {
         }
         effects
     }
-
-    // ---- View ----
 
     /// The status bar segment of the active session tab of `window`, if its active tab is one.
     pub fn segment(

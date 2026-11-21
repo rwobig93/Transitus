@@ -448,8 +448,6 @@ fn cancelling_rejects_and_a_closed_session_withdraws_its_question() {
     assert!(queue.is_empty());
 }
 
-// ---- keyboard ----
-
 use iced::keyboard::key::Named;
 
 use crate::dialogs::keys::harness::{Ui, press, release};

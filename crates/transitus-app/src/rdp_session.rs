@@ -957,8 +957,6 @@ impl RdpSessions {
         self.entries.get(&tab).map(|entry| entry.connection.state())
     }
 
-    // ---- Connecting ----
-
     /// Connects saved session `id` when it is an RDP session; `None` for any other protocol
     /// (the terminal integration connects those).
     pub fn connect_saved(
@@ -1915,8 +1913,6 @@ impl RdpSessions {
         self.prompts.prune();
     }
 
-    // ---- Updates ----
-
     pub fn update(&mut self, message: Message, windows: &mut WindowModes) -> Effects {
         match message {
             Message::Event {
@@ -2457,7 +2453,6 @@ impl RdpSessions {
         effects
     }
 
-    // ---- View ----
     /// The status bar segment of `window's active tab when it is an RDP tab.
     pub fn segment(
         &self,

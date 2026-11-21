@@ -167,10 +167,6 @@ pub fn fit_to_monitors(
     SetDesktopSize::enclosing(fitted)
 }
 
-// ---------------------------------------------------------------------------------------------
-// Pixels
-// ---------------------------------------------------------------------------------------------
-
 /// One screen's framebuffer and where it is in the desktop.
 #[derive(Clone, Debug)]
 pub struct MonitorTarget {
@@ -314,10 +310,6 @@ fn crop(master: &Framebuffer, rect: Rect) -> Vec<u8> {
     }
     out
 }
-
-// ---------------------------------------------------------------------------------------------
-// Windows
-// ---------------------------------------------------------------------------------------------
 
 /// The monitor windows of one split tab: the group `MonitorWindows` opened and what it shows.
 #[derive(Debug)]

@@ -1161,8 +1161,6 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
     assert!(vnc.monitors.group_of(tab).is_none());
 }
 
-// ---- Restored layouts: the saved tabs reconnect in place ----
-
 /// A data directory holding a vault with the VNC password and the saved sessions.
 struct Data {
     dir: tempfile::TempDir,
@@ -1675,8 +1673,6 @@ fn a_restored_tab_whose_session_cannot_be_connected_stays_a_placeholder_with_a_n
     assert_eq!(tab_ids(&windows, main), tabs);
     assert!(tabs.iter().all(|tab| is_placeholder(&windows, main, *tab)));
 }
-
-// ---- Tab text ----
 
 fn title_choice(mode: TabTitleMode, template: &str) -> TabTitle {
     TabTitle {
@@ -2298,8 +2294,6 @@ async fn reconnect_keeps_the_target_of_a_quick_tab_and_of_a_deleted_session() {
     );
     assert_eq!(host_port_of(&mut windows, saved_tab), addr.port());
 }
-
-// ---- Automatic reconnects of a saved tab read the saved session again ----
 
 /// A VNC-auth [`fake_server`] that counts the connections it took and drops the open ones on
 /// [`cut`](Self::cut), as a lost link does.

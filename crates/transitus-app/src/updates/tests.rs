@@ -186,8 +186,6 @@ fn session(link: LinkState) -> Activity {
     }
 }
 
-// ---- events ----
-
 #[test]
 fn a_service_event_becomes_a_message_and_the_status_follows_it() {
     let message = Message::from(UpdateEvent::StateChanged(UpdateStatus::Checking));
@@ -236,8 +234,6 @@ fn the_install_result_of_the_previous_run_is_kept_until_it_is_taken_once() {
     assert_eq!(rig.updates.take_msi_result(), Some(result));
     assert_eq!(rig.updates.take_msi_result(), None);
 }
-
-// ---- session activity ----
 
 #[test]
 fn the_service_hears_about_the_last_active_session_ending_and_only_then() {
@@ -314,8 +310,6 @@ fn without_a_service_nothing_is_gathered_or_sent() {
     );
 }
 
-// ---- settings ----
-
 #[test]
 fn a_changed_update_setting_reaches_the_service_and_an_unchanged_one_does_not() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -345,8 +339,6 @@ fn a_changed_update_setting_reaches_the_service_and_an_unchanged_one_does_not() 
     assert_eq!(calls.len(), 2);
     assert!(!calls[1].0.enabled, "a policy switch-off is forwarded");
 }
-
-// ---- exit and restart ----
 
 #[test]
 fn most_statuses_do_not_end_the_app() {
@@ -471,8 +463,6 @@ fn closing_the_app_normally_stops_the_service_without_a_restart() {
     assert_eq!(rig.control.shutdowns(), 1);
 }
 
-// ---- health ----
-
 #[test]
 fn the_healthy_mark_is_given_once_however_often_the_timer_fires() {
     let marks = Rc::new(Cell::new(0));
@@ -505,8 +495,6 @@ fn no_healthy_mark_is_given_before_the_timer_fires() {
 
     assert_eq!(marks.get(), 0);
 }
-
-// ---- the real service ----
 
 #[test]
 fn a_service_started_with_updates_off_reports_disabled_and_stops_cleanly() {

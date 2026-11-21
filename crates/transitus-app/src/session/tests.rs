@@ -302,8 +302,6 @@ fn is_connected(state: &ConnectionState) -> bool {
     *state == ConnectionState::Connected
 }
 
-// ---- Acceptance: each transport reaches Connected through the connect flow ----
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ssh_connects_through_the_prompt_flow_resizes_and_reports_a_killed_server() {
     let server = SshServer::start().await;
@@ -440,8 +438,6 @@ async fn serial_connects_passes_bytes_and_shows_reconnecting_after_an_unplug() {
     wait_until(|| h.windows.live_tracker().live() == 0).await;
 }
 
-// ---- Proxy chains ----
-
 fn saved(name: &str, protocol: ProtocolConfig) -> Session {
     Session {
         accent: None,
@@ -515,8 +511,6 @@ async fn ssh_goes_through_a_jump_host_and_tears_every_hop_down() {
     wait_until(|| probe.is_idle()).await;
     wait_until(|| h.windows.live_tracker().live() == 0).await;
 }
-
-// ---- Admin policy on algorithm profiles ----
 
 /// A saved SSH session on `port` that picks `profile` (`None` is the default).
 fn spec_with_profile(port: u16, profile: Option<SshConfigProfileId>) -> ConnectSpec {
@@ -689,8 +683,6 @@ async fn telnet_is_tunnelled_through_an_ssh_jump_host() {
     close_tab(&mut h, tab);
     wait_until(|| h.windows.live_tracker().live() == 0).await;
 }
-
-// ---- Registry behaviour with a test double ----
 
 /// Launches clones of one recording transport.
 struct Recording(RecordingTransport);
@@ -1971,8 +1963,6 @@ fn the_terminals_a_registry_opens_use_the_highlight_profile_of_their_spec() {
     assert!(plain.highlight_mut().active_profile().is_none());
 }
 
-// ---- Leak regression (Tabby #11718 class) ----
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn opening_and_closing_fifty_sessions_leaves_nothing_running() {
     const SESSIONS: usize = 50;
@@ -2040,8 +2030,6 @@ async fn settle(runtime: &tokio::runtime::Handle) {
         last = now;
     }
 }
-
-// ---- SFTP panel of an SSH tab (the SFTP panel wired to the session layer) ----
 
 /// The pieces `App` owns around the registry: the panel dock, the host and the bookkeeping.
 #[derive(Default)]

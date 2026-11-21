@@ -246,8 +246,6 @@ fn a_service_without_a_config_folder_leaves_the_settings_out() {
     assert_eq!(preview.count(ItemKind::Settings), 0);
 }
 
-// ---- Import ----
-
 /// A wizard over an empty data folder with its own config folder.
 fn wizard_with_config(dir: &Path) -> Wizard {
     let data = dir.join("target-data");

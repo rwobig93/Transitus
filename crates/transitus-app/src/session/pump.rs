@@ -83,10 +83,6 @@ pub enum PumpEvent {
     Ended,
 }
 
-// ---------------------------------------------------------------------------------------------
-// Input queue
-// ---------------------------------------------------------------------------------------------
-
 /// One connection's input channel and the bytes waiting in it.
 struct Channel {
     tx: mpsc::UnboundedSender<Vec<u8>>,
@@ -251,10 +247,6 @@ impl InputReceiver {
         self.channel.queued.fetch_sub(len, Ordering::AcqRel);
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Pump
-// ---------------------------------------------------------------------------------------------
 
 /// What a connection gives the pump: the running lifecycle and the protocol's side channels.
 pub struct PumpSources {

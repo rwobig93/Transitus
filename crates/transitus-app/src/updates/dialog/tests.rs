@@ -286,8 +286,6 @@ fn rejected() -> UpdateStatus {
     install_failed(InstallError::BadPackage("hash".to_owned()))
 }
 
-// ---- what each status shows ---------------------------------------------------------------------
-
 /// The headings and texts of `sections`, in order.
 fn headed(sections: &[Section]) -> Vec<(&'static str, &str)> {
     sections
@@ -800,8 +798,6 @@ fn the_dialog_exists_exactly_when_a_model_can_be_built() {
     }
 }
 
-// ---- failures -------------------------------------------------------------------------------------
-
 #[test]
 fn a_retryable_failure_offers_retry_and_a_policy_failure_only_close() {
     let mut rig = Rig::new(portable());
@@ -878,8 +874,6 @@ fn a_new_offer_gives_a_later_rejection_its_retry_back() {
     assert!(rig.model().labels().contains(&"Retry"));
 }
 
-// ---- installer result ------------------------------------------------------------------------------
-
 #[test]
 fn an_installer_result_is_a_one_time_notice_with_the_next_step() {
     let mut rig = Rig::new(msi(MsiScope::PerUser));
@@ -929,8 +923,6 @@ fn a_successful_installer_result_says_the_new_version() {
     assert_eq!(model.title, "Transitus updated to 1.2.0");
     assert_eq!(model.labels(), ["Close"]);
 }
-
-// ---- each action asks the service for one thing ----------------------------------------------------
 
 #[test]
 fn install_now_asks_to_install() {
@@ -1052,8 +1044,6 @@ fn the_log_folder_of_a_failure_is_the_app_log_folder() {
         [Opened::Folder(rig.paths.log_dir().to_path_buf())]
     );
 }
-
-// ---- confirmations ----------------------------------------------------------------------------------
 
 #[test]
 fn sessions_open_ask_to_close_them_and_declining_installs_on_next_start() {
@@ -1304,8 +1294,6 @@ fn a_busy_or_refused_command_says_why_and_keeps_the_dialog() {
     }
 }
 
-// ---- opening and closing -----------------------------------------------------------------------------
-
 #[test]
 fn the_indicator_opens_the_dialog_and_close_closes_it() {
     let mut rig = Rig::new(portable());
@@ -1412,8 +1400,6 @@ fn without_a_service_there_is_nothing_to_show() {
     let _ = updates.update(Message::Install, &windows);
     assert!(!updates.window_open());
 }
-
-// ---- keyboard ------------------------------------------------------------------------------------------
 
 /// The dialog on screen, as a headless user interface.
 fn ui(rig: &Rig) -> Ui<'static, Message> {
@@ -1628,8 +1614,6 @@ fn every_dialog_starts_on_a_button_that_does_not_install() {
         );
     }
 }
-
-// ---- where it appears -------------------------------------------------------------------------------------
 
 fn base() -> Element<'static, Message> {
     iced::widget::space().into()

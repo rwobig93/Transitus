@@ -4,7 +4,7 @@
 //!
 //! # Warnings are persistent
 //!
-//! Every phase-5 security control has a user-facing half here (unencrypted Telnet, Terrapin /
+//! Every security control has a user-facing half here (unencrypted Telnet, Terrapin /
 //! strict KEX, legacy algorithms, agent forwarding, trusted X11, non-loopback forwards, ...).
 //! [`SessionStatus`] keeps each warning for the life of the tab: a warning is never replaced
 //! by another one, never dismissed and never cleared by a reconnect (except the policy notice,

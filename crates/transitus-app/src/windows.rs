@@ -49,7 +49,6 @@
 //! already reported focus somewhere else, or the app was not focused at all, nothing is
 //! requested: the registry never steals focus from another application.
 
-// Registry queries RDP and VNC monitor windows use (roles, monitor size) have no caller yet.
 #![allow(
     dead_code,
     reason = "window primitives for RDP multi-monitor and VNC monitor windows"
@@ -596,8 +595,6 @@ impl WindowRegistry {
         }
     }
 
-    // ---- Queries ----
-
     pub fn len(&self) -> usize {
         self.windows.len()
     }
@@ -654,8 +651,6 @@ impl WindowRegistry {
     pub fn focused(&self) -> Option<window::Id> {
         self.focused
     }
-
-    // ---- State changes (plain, called by `update` and by tests) ----
 
     pub fn opened(&mut self, id: window::Id) {
         if let Some(info) = self.windows.get_mut(&id)
@@ -850,8 +845,6 @@ impl WindowRegistry {
             })
         })
     }
-
-    // ---- iced glue ----
 
     /// Applies a lifecycle message. Opening a window queries its scale factor and monitor;
     /// closing the focused window focuses the next one.

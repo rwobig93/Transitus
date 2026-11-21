@@ -98,7 +98,6 @@ pub enum Message {
     /// The user chose "Restart now" after an update that takes effect on restart.
     RestartNow,
 
-    // ---- the update window (see `dialog`) ----
     /// The status line indicator or Settings' Update now was pressed: open the update window.
     Open,
     /// Answer of `FocusRestore::capture` when the window opened.
@@ -294,8 +293,6 @@ impl Updates {
         }
     }
 
-    // ---- Seams for the UI items ----
-
     /// The service, for commands (`install`, `check_now`, `cancel`, ...) and queries (install
     /// type, last check). `None` before [`Updates::start`].
     #[allow(
@@ -323,8 +320,6 @@ impl Updates {
         self.msi_result.take()
     }
 
-    // ---- Feeding the service ----
-
     /// Recounts what is open (`open` is only called when there is a service) and tells the
     /// service when the last active session just ended.
     pub fn refresh_activity(&mut self, open: impl FnOnce() -> Vec<Activity>) {
@@ -351,8 +346,6 @@ impl Updates {
         control.settings_changed(next.0.clone(), next.1.clone());
         self.sent = Some(next);
     }
-
-    // ---- Outcomes ----
 
     fn status_changed(&mut self, status: UpdateStatus, windows: &WindowModes) -> Task<Message> {
         let launched = matches!(status, UpdateStatus::InstallerLaunched { .. });

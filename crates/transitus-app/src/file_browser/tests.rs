@@ -674,8 +674,6 @@ async fn a_drop_before_the_server_folder_is_known_is_ignored() {
     assert!(panel.step(Message::Dropped(PathBuf::from("x"))).is_empty());
 }
 
-// ---- The name already exists ----
-
 impl Rig {
     fn ticket(&self) -> u64 {
         self.browser
@@ -1328,8 +1326,6 @@ async fn replace_all_asks_the_item_that_cannot_be_replaced_alone() {
     assert_eq!(rig.local_bytes("m (2)"), b"remote m");
     assert!(rig.local_file("m").is_dir());
 }
-
-// ---- The name already exists: uploads ----
 
 impl Rig {
     /// Selects `name` in the local pane and presses Upload.
@@ -2112,8 +2108,6 @@ fn remote_paths_inside_a_shown_folder_are_recognised() {
     assert!(!within_remote("", "/a"));
 }
 
-// ---- A backend that holds jobs ----
-
 /// Holds a job in `Running` until it is cancelled, like a transfer that is still under way.
 pub(crate) struct Hold;
 
@@ -2129,8 +2123,6 @@ impl TransferBackend for Hold {
         })
     }
 }
-
-// ---- Keyboard: the browser's own view, driven by real key events ----
 
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Modifiers};
@@ -2840,8 +2832,6 @@ async fn the_queue_buttons_take_focus_and_enter_cancels_a_running_transfer() {
     );
 }
 
-// ---- Create a folder and rename ----
-
 impl Rig {
     /// Types `name` into the name row (opened by `start`) and applies it.
     async fn name_it(&mut self, start: Message, name: &str) {
@@ -3304,8 +3294,6 @@ async fn tab_reaches_the_name_row_and_the_new_buttons() {
         "{open:?}"
     );
 }
-
-// ---- Delete ----
 
 impl Rig {
     /// Selects `name` in the server pane, asks to delete it and lets the walk finish.
@@ -3819,8 +3807,6 @@ async fn the_delete_button_needs_a_selection_and_the_row_draws_in_every_phase() 
         "removing is no question"
     );
 }
-
-// ---- A server without SFTP: typed remote paths over SCP ----
 
 /// A panel without SFTP on a scratch local folder, over a queue whose SCP backend holds every
 /// job running (so the requests can be read back from the queue).
@@ -4411,8 +4397,6 @@ fn labels_come_from_the_string_catalog() {
         strings::SFTP_PERMISSIONS_UNKNOWN
     );
 }
-
-// ---- Context menu ----
 
 use crate::widgets::annotated::probe::collect;
 use crate::widgets::context_menu::MenuNode;

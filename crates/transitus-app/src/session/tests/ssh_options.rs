@@ -198,8 +198,6 @@ pub(super) async fn round_trip(port: u16) {
     assert_eq!(&answer, b"ping");
 }
 
-// ---- Port forwards ----
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn forwards_start_on_connect_carry_bytes_and_close_with_the_tab() {
     let server = SshServer::start().await;
@@ -317,8 +315,6 @@ async fn a_forward_that_cannot_start_is_a_warning_and_the_rest_carry_on() {
     wait_for_screen(&mut h, tab, "welcome").await;
     drop(taken);
 }
-
-// ---- Agent and X11 forwarding ----
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_forwarding_is_requested_only_when_the_session_asks_and_is_warned_about() {
@@ -583,8 +579,6 @@ async fn trusted_x11_questions_of_two_tabs_are_separate() {
     assert_eq!(trusted_x11_requests(&server), 1, "only the allowed tab");
 }
 
-// ---- Custom algorithms under the admin policy ----
-
 fn custom(profile: &AlgorithmProfile) -> InlineAlgorithms {
     let stored = profile.to_core();
     InlineAlgorithms {
@@ -688,8 +682,6 @@ async fn a_custom_algorithm_set_cannot_bypass_the_admin_algorithm_policy() {
         "without a policy the legacy custom set connects"
     );
 }
-
-// ---- Jump-host chains: each hop keeps to its own saved session ----
 
 /// Why the chain did not start, or `None` when it connected.
 async fn chain_refusal(
@@ -799,8 +791,6 @@ async fn a_jump_hops_own_algorithm_set_is_subject_to_the_admin_policy() {
         "without a policy the hop's legacy set connects"
     );
 }
-
-// ---- SOCKS login from the vault ----
 
 const SOCKS_USER: &str = "carol";
 const SOCKS_PASSWORD: &str = "s3cret";

@@ -982,8 +982,6 @@ fn typed_keys_go_only_to_a_connected_interactive_tab() {
     );
 }
 
-// ---- keyboard ----
-
 use iced::keyboard::key::Named;
 
 use crate::dialogs::keys::harness::Ui;

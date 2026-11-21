@@ -112,8 +112,6 @@ fn failed_install(error: InstallError) -> UpdateStatus {
     }
 }
 
-// ---- the indicator per status --------------------------------------------------------------------
-
 #[test]
 fn statuses_with_nothing_to_say_show_no_indicator() {
     for status in [
@@ -277,8 +275,6 @@ fn the_indicator_is_drawn_as_a_pill_of_its_kind_with_its_text() {
     }
 }
 
-// ---- release notes as plain text -----------------------------------------------------------------
-
 #[test]
 fn notes_lose_control_characters_and_keep_their_lines() {
     let raw = "Fixes\r\n- one\r- two\n\ttabbed\x1b[31m red\x07\x00 end";
@@ -323,8 +319,6 @@ fn notes_are_cut_at_the_size_bound_on_a_character_boundary() {
 fn notes_of_only_control_characters_are_empty() {
     assert_eq!(PlainText::clean("\x1b\x00\x07 \n\t"), "");
 }
-
-// ---- the sentence per class of failure -----------------------------------------------------------
 
 fn class_of(error: UpdateFailure) -> FailureClass {
     FailureClass::of(&error)

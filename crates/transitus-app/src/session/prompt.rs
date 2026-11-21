@@ -273,10 +273,6 @@ impl HostKeyPrompter for PromptHub {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// UI state
-// ---------------------------------------------------------------------------------------------
-
 /// One pending dialog. `tab` on the connection prompts is the tab that asked, when known.
 enum Pending {
     Auth {

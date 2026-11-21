@@ -244,8 +244,6 @@ impl VncTab {
         (tab, display)
     }
 
-    // ---- Multi-monitor (driven by `VncSessions`) ----
-
     /// The tab's framebuffer (the whole desktop).
     #[cfg(test)]
     pub fn framebuffer(&self) -> &SharedFramebuffer {
@@ -817,8 +815,6 @@ impl VncTab {
         Ok(())
     }
 
-    // ---- connection events (from the hub) ----
-
     /// Applies an event of connection `generation`, which may set the pointer shape of the tab's
     /// `display`; events of older connections are dropped.
     pub fn on_session_event(
@@ -957,8 +953,6 @@ impl VncTab {
         }
     }
 
-    // ---- UI (through the workspace) ----
-
     fn message(&self, action: Action) -> TabMessage {
         TabMessage {
             id: self.id(),
@@ -1083,8 +1077,6 @@ impl VncTab {
             action: Action::ClipboardSent(result),
         })
     }
-
-    // ---- view ----
 
     /// The tab body around `display`: the bar, then the display, the failure or the state,
     /// whichever the connection calls for. Questions are dialogs over the window, not bodies.

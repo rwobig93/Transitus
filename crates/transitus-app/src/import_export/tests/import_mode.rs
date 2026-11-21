@@ -726,8 +726,6 @@ fn a_read_answer_nobody_waits_for_is_dropped() {
     );
 }
 
-// ---- The window in Import mode ----
-
 /// Opens the Import mode over `service`, reads `source` as the mode would and shows it.
 pub(super) fn previewed(
     service: &ImportExport,

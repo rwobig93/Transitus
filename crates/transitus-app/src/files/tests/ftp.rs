@@ -467,8 +467,6 @@ async fn a_server_that_vanishes_takes_the_tab_down_with_a_reconnect() {
     );
 }
 
-// ---- Credentials inherited from a protocol profile ----
-
 /// A vault holding the test server's login as one credential (user name and password).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_ftp_connect_names_the_port_nothing_answered_on() {

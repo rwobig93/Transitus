@@ -167,8 +167,6 @@ async fn the_typed_browser_still_sends_one_local_row() {
     assert_eq!(typed.browser.notice(), Some(strings::SFTP_SELECT_ONE));
 }
 
-// ---- Drag ----
-
 #[tokio::test]
 async fn dragging_a_selected_row_to_the_other_pane_transfers_the_whole_selection() {
     let mut rig = rig_with_four_files().await;
@@ -236,8 +234,6 @@ async fn dragging_local_rows_onto_the_server_pane_uploads_them_all() {
     assert_eq!(remote_names(&rig), ["/srv/one", "/srv/three"]);
     rig.finish_transfers().await;
 }
-
-// ---- Delete on the server ----
 
 /// A server folder `/srv` with the folders `t1` (a, sub/b) and `t2` (c), the files `x.txt` and
 /// `y.txt` and a link `ln`, and `keep.txt` which no test selects.
@@ -372,8 +368,6 @@ async fn cancelling_the_question_of_several_entries_removes_nothing() {
     assert_eq!(rig.delete_phase(), None);
     assert_eq!(rig.fs.paths(), before);
 }
-
-// ---- Menu ----
 
 #[tokio::test]
 async fn the_menu_labels_show_the_count_only_above_one() {

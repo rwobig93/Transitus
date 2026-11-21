@@ -834,8 +834,6 @@ fn a_locked_window_mode_is_neither_requested_nor_saved() {
     assert!(!dir.path().join(settings::SETTINGS_FILE_NAME).exists());
 }
 
-// ---- Updates section ----
-
 fn idle_info() -> UpdateInfo {
     UpdateInfo::new(
         "1.2.3".to_owned(),

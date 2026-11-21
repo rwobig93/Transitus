@@ -307,8 +307,6 @@ fn typed_answers_are_held_in_zeroizing_buffers() {
     assert_eq!(answers[0].as_str(), "hunter2");
 }
 
-// ---- keyboard ----
-
 use iced::keyboard::key::Named;
 use transitus_ssh::verifier::HostKeyDecision;
 
@@ -774,8 +772,6 @@ fn a_notice_is_dismissed_with_enter_or_escape_and_focuses_ok() {
         ["Dismiss"]
     );
 }
-
-// ---- trusted X11 ----
 
 fn x11_request() -> TrustedX11Request {
     TrustedX11Request {

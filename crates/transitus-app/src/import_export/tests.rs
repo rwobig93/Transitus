@@ -301,8 +301,6 @@ fn preview_counts(preview: &Preview) -> Vec<(ItemKind, usize)> {
         .collect()
 }
 
-// ---- Categories and the selection ----
-
 #[test]
 fn every_category_starts_ticked_and_unticking_one_empties_only_its_part_of_the_selection() {
     let ids = |n: usize| (0..n).map(|_| uuid::Uuid::new_v4()).collect::<Vec<_>>();
@@ -397,8 +395,6 @@ fn credentials_are_selected_only_when_ticked_and_the_vault_is_unlocked() {
             .include_credentials
     );
 }
-
-// ---- The service ----
 
 #[test]
 fn unticking_categories_leaves_them_out_of_the_file_and_the_counts_match_the_preview() {
@@ -598,8 +594,6 @@ fn a_cancelled_export_writes_nothing_and_a_name_without_extension_gets_one() {
         PathBuf::from("backup.bin")
     );
 }
-
-// ---- The Export mode ----
 
 struct Mode {
     state: ExportState,
@@ -829,8 +823,6 @@ fn an_answer_to_an_older_preview_is_dropped() {
         "still waiting for the newer one"
     );
 }
-
-// ---- The window ----
 
 #[test]
 fn the_window_opens_once_and_asks_before_closing_while_an_export_runs() {

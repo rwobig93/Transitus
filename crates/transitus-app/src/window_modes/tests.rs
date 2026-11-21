@@ -141,8 +141,6 @@ fn tab_titles(workspace: &Workspace) -> Vec<&str> {
     workspace.tabs().map(Tab::title).collect()
 }
 
-// ---- Open target ----
-
 /// A Central harness whose main workspace holds "a" and whose other workspace window holds
 /// "b".
 fn central_with_other_window() -> (Harness, window::Id, window::Id) {
@@ -236,8 +234,6 @@ fn a_cleared_target_does_not_stick_to_the_next_session() {
     assert_eq!(h.open_session("plain", "s4").window, main);
 }
 
-// ---- Title bars ----
-
 #[test]
 fn the_app_draws_the_title_bars_of_custom_windows_and_follows_a_switch() {
     let mut h = Harness::new(WindowMode::SessionList);
@@ -297,8 +293,6 @@ fn the_title_bar_closes_its_window_and_arms_a_drag_per_window() {
     h.window_event(other, window::Event::Closed);
     assert_eq!(h.closed_sessions(), [Some("s1".to_owned())]);
 }
-
-// ---- Mode switching ----
 
 #[test]
 fn switching_to_session_list_and_back_keeps_the_setting_and_one_main_window() {
@@ -373,8 +367,6 @@ fn cancelling_the_switch_keeps_everything() {
         "a stale confirm does nothing"
     );
 }
-
-// ---- Closing the application ----
 
 fn main_lifecycle(h: &Harness) -> Option<windows::Lifecycle> {
     h.modes
@@ -682,8 +674,6 @@ fn the_saved_central_layout_survives_a_round_trip_through_session_list() {
     assert_eq!(sessions, [Some("s1"), Some("s2")]);
 }
 
-// ---- Central mode: dragging tabs out ----
-
 #[test]
 fn a_tab_dragged_out_opens_a_new_window_holding_that_tab() {
     let mut h = Harness::new(WindowMode::Central);
@@ -917,8 +907,6 @@ fn a_prompt_owned_by_a_moved_tab_is_drawn_by_its_new_window() {
     assert_ne!(new, main);
 }
 
-// ---- Moving a tab to an existing window ----
-
 #[test]
 fn a_tab_moves_between_windows_with_its_id_and_nothing_closes() {
     let (mut h, main, other) = central_with_other_window();
@@ -1109,8 +1097,6 @@ fn an_invalid_target_changes_nothing() {
     assert!(h.modes.move_targets(moved).is_empty());
 }
 
-// ---- Dropping a dragged tab onto a window ----
-
 #[test]
 fn a_tab_dropped_over_another_window_moves_there_and_opens_no_window() {
     let (mut h, main, other) = placed_central_with_other_window();
@@ -1260,8 +1246,6 @@ fn a_session_list_main_window_takes_no_dropped_tab() {
     );
 }
 
-// ---- Drop cues ----
-
 /// The windows whose workspace is outlined for an incoming tab.
 fn incoming(h: &Harness) -> Vec<window::Id> {
     h.modes
@@ -1374,8 +1358,6 @@ fn a_drop_that_would_be_refused_shows_no_cue() {
     assert!(incoming(&h).is_empty());
 }
 
-// ---- Session-list mode ----
-
 #[test]
 fn central_mode_opens_sessions_as_tabs_of_the_main_window() {
     let mut h = Harness::new(WindowMode::Central);
@@ -1476,8 +1458,6 @@ fn closing_the_main_window_shuts_every_window_down_and_keeps_the_saved_layout() 
     h.open_session("late", "s4");
     h.workspace(main, workspace::Message::CloseAll);
 }
-
-// ---- Remote displays follow their window's focus ----
 
 /// Hands the message `make` builds from the display of `tab` back to its workspace, as the
 /// widget would.
@@ -1595,8 +1575,6 @@ fn another_windows_focus_events_leave_a_display_alone() {
     assert!(display_holds_keyboard(&mut h, main, tab));
     assert!(h.modes.take_events().is_empty());
 }
-
-// ---- Focus, DPI, routing ----
 
 #[test]
 fn closing_the_focused_window_focuses_the_most_recently_used_window() {

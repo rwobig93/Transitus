@@ -80,9 +80,16 @@ pub(crate) struct Output {
 impl Output {
     /// Case-insensitive match on stderr, for the CLI's fixed error messages.
     pub fn stderr_says(&self, phrase: &str) -> bool {
-        let text = String::from_utf8_lossy(&self.stderr).to_lowercase();
-        text.contains(&phrase.to_lowercase())
+        contains_ignore_ascii_case(&self.stderr, phrase.as_bytes())
     }
+}
+
+/// Matches on the bytes so no plain copy of the secret-bearing stderr is allocated.
+fn contains_ignore_ascii_case(haystack: &[u8], phrase: &[u8]) -> bool {
+    phrase.is_empty()
+        || haystack
+            .windows(phrase.len())
+            .any(|window| window.eq_ignore_ascii_case(phrase))
 }
 
 #[derive(Debug)]
@@ -363,6 +370,26 @@ mod tests {
     fn stdout_past_the_cap_fails() {
         let read = read_capped(&b"abcd"[..], 3, Overflow::Fail).expect("read");
         assert!(read.is_none());
+    }
+
+    #[test]
+    fn stderr_phrases_match_regardless_of_case() {
+        assert!(contains_ignore_ascii_case(
+            b"Error: Invalid Master Password.",
+            b"invalid master password"
+        ));
+        assert!(!contains_ignore_ascii_case(b"other", b"not found"));
+        assert!(!contains_ignore_ascii_case(b"no", b"not found"));
+    }
+
+    #[test]
+    fn stderr_matching_tolerates_invalid_utf8() {
+        assert!(contains_ignore_ascii_case(
+            &[
+                0xff, 0xfe, b' ', b'N', b'O', b'T', b' ', b'F', b'O', b'U', b'N', b'D', 0x80
+            ],
+            b"not found"
+        ));
     }
 
     #[test]

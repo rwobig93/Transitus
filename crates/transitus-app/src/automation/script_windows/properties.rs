@@ -342,14 +342,19 @@ pub struct FieldChoice {
 }
 
 impl FieldChoice {
-    fn of(field: VaultField) -> Self {
-        let label = match &field {
+    /// How `field` is named in the field list.
+    pub fn label_of(field: &VaultField) -> String {
+        match field {
             VaultField::Username => strings::SCRIPT_PROPS_VAULT_FIELD_USERNAME.to_owned(),
             VaultField::Host => strings::SCRIPT_PROPS_VAULT_FIELD_HOST.to_owned(),
             VaultField::Label => strings::SCRIPT_PROPS_VAULT_FIELD_LABEL.to_owned(),
             VaultField::Tags => strings::SCRIPT_PROPS_VAULT_FIELD_TAGS.to_owned(),
             VaultField::Custom(name) => strings::script_props_vault_custom_field(name),
-        };
+        }
+    }
+
+    fn of(field: VaultField) -> Self {
+        let label = Self::label_of(&field);
         Self { field, label }
     }
 

@@ -7908,6 +7908,19 @@ pub const EDITOR_SCRIPT_PARAMS_SESSION_NOTE: &str = "Default values for the para
 pub const EDITOR_SCRIPT_PARAMS_PROFILE_NOTE: &str = "Default values for the parameters of scripts that run on sessions using this profile. A session's own value wins; Clear goes back to the script's own default";
 /// The placeholder of the list that adds a script to the section.
 pub const EDITOR_SCRIPT_PARAMS_ADD: &str = "Add script";
+/// Removes the override of one parameter.
+pub const EDITOR_SCRIPT_PARAMS_REMOVE: &str = "Remove override";
+/// The tooltip of [`EDITOR_SCRIPT_PARAMS_REMOVE`].
+pub const EDITOR_SCRIPT_PARAMS_REMOVE_TIP: &str = "Use the script's default again";
+/// Names an override of a parameter the script no longer declares.
+pub const EDITOR_SCRIPT_PARAMS_UNDECLARED: &str = "Not a parameter of this script any more";
+/// Removes every override of one script.
+pub const EDITOR_SCRIPT_PARAMS_REMOVE_SCRIPT: &str = "Remove script defaults";
+
+/// A parameter whose override reads `field` of the vault entry `entry`.
+pub fn editor_script_param_vault(entry: &str, field: &str) -> String {
+    format!("Read from vault: {entry} / {field}")
+}
 
 /// A default in the section is refused for `script`.
 pub fn editor_script_param_invalid(script: &str, error: &str) -> String {

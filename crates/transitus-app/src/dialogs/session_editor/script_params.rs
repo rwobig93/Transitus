@@ -9,6 +9,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use iced::widget::tooltip::Position;
 use iced::widget::{column, container, row, text};
 use iced::{Element, Font, Length};
 use transitus_core::model::{ScopeTarget, ScriptIdentity};
@@ -19,10 +20,13 @@ use super::fields::{framed, note};
 use crate::automation::panel::ScriptDetails;
 use crate::automation::prompt::Edit as ValueEdit;
 use crate::automation::prompt::field::{self, FocusSlot};
-use crate::automation::script_windows::draft::{ScopeDraft, ScopeStore};
+use crate::automation::script_windows::draft::{ParamSource, ScopeDraft, ScopeStore, VaultPick};
+use crate::automation::script_windows::properties::FieldChoice;
+use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
 use crate::widgets::key_select::key_select;
+use crate::widgets::named_button::with_reason;
 use crate::widgets::ui::{ButtonKind, SectionHeader};
 
 /// A script whose parameters the section can set defaults for.
@@ -73,6 +77,10 @@ pub enum ParamsEdit {
     Set(ScriptIdentity, String, ValueEdit),
     /// Drop the target's default of a parameter.
     Clear(ScriptIdentity, String),
+    /// Drop the target's choice for a parameter the script does not declare any more.
+    Remove(ScriptIdentity, String),
+    /// Drop every default of the script for the target.
+    RemoveScript(ScriptIdentity),
 }
 
 /// A script in the Add script list.
@@ -142,6 +150,17 @@ impl ScriptParams {
                     row.draft.clear_default(&name);
                 }
             }
+            ParamsEdit::Remove(identity, name) => {
+                if let Some(row) = self.row_mut(&identity) {
+                    row.draft.remove_param(&name);
+                }
+            }
+            ParamsEdit::RemoveScript(identity) => {
+                if let Some(row) = self.row_mut(&identity) {
+                    row.draft.clear_all();
+                    row.listed = false;
+                }
+            }
         }
     }
 
@@ -187,7 +206,9 @@ impl ScriptParams {
     }
 
     /// The section: a card per listed script, then the Add script list.
-    pub fn view(&self) -> Element<'_, Message> {
+    ///
+    /// `credentials` name the vault entries a parameter is bound to.
+    pub fn view<'a>(&'a self, credentials: &[CredentialName]) -> Element<'a, Message> {
         let explained = match self.target {
             ScopeTarget::Session(_) => strings::EDITOR_SCRIPT_PARAMS_SESSION_NOTE,
             ScopeTarget::Profile(_) => strings::EDITOR_SCRIPT_PARAMS_PROFILE_NOTE,
@@ -198,7 +219,7 @@ impl ScriptParams {
         ]
         .spacing(style::SPACE_SM);
         for row in self.rows.iter().filter(|row| row.listed) {
-            body = body.push(Self::card(row));
+            body = body.push(Self::card(row, credentials));
         }
         let unlisted: Vec<AddChoice> = self
             .rows
@@ -221,13 +242,47 @@ impl ScriptParams {
         body.into()
     }
 
-    fn card(row: &Row) -> Element<'_, Message> {
-        let mut card = column![
+    /// The Remove override button of a parameter, enabled while there is an override to remove.
+    fn remove_button(has_override: bool, message: ParamsEdit) -> Element<'static, Message> {
+        with_reason(
+            ButtonKind::Secondary
+                .compact(strings::EDITOR_SCRIPT_PARAMS_REMOVE)
+                .on_press_maybe(has_override.then(|| Message::ScriptParams(message))),
+            Some(strings::EDITOR_SCRIPT_PARAMS_REMOVE_TIP),
+            Position::Bottom,
+        )
+    }
+
+    /// How the vault field a parameter reads its value from is named, `credentials` naming
+    /// the entry.
+    fn vault_line(pick: &VaultPick, credentials: &[CredentialName]) -> String {
+        let (Some(entry), Some(field)) = (pick.entry, &pick.field) else {
+            return strings::SCRIPT_PROPS_VAULT_INCOMPLETE.to_owned();
+        };
+        let entry = credentials
+            .iter()
+            .find(|name| name.id == entry)
+            .map_or_else(
+                || strings::credential_unavailable_label(entry),
+                CredentialName::display,
+            );
+        strings::editor_script_param_vault(&entry, &FieldChoice::label_of(field))
+    }
+
+    fn card<'a>(row: &'a Row, credentials: &[CredentialName]) -> Element<'a, Message> {
+        let header = iced::widget::row![
             text(row.script.name.as_str())
                 .size(style::TEXT_BASE)
                 .font(Font::MONOSPACE)
+                .width(Length::Fill),
+            ButtonKind::Secondary
+                .compact(strings::EDITOR_SCRIPT_PARAMS_REMOVE_SCRIPT)
+                .on_press(Message::ScriptParams(ParamsEdit::RemoveScript(
+                    row.script.identity.clone()
+                ))),
         ]
-        .spacing(style::SPACE_XS);
+        .spacing(style::SPACE_SM);
+        let mut card = column![header].spacing(style::SPACE_XS);
         for field in &row.script.fields {
             let Some(param) = row.draft.param(&field.name) else {
                 continue;
@@ -236,6 +291,24 @@ impl ScriptParams {
                 continue;
             };
             let (identity, name) = (row.script.identity.clone(), field.name.clone());
+            if param.source() == ParamSource::Vault {
+                let label = field::labelled(field.label.as_deref(), &field.name);
+                card = card.push(
+                    row![
+                        column![
+                            text(label).size(style::TEXT_BASE),
+                            note(Self::vault_line(param.vault(), credentials)),
+                        ]
+                        .width(Length::Fill),
+                        Self::remove_button(true, ParamsEdit::Clear(identity, name)),
+                    ]
+                    .spacing(style::SPACE_SM),
+                );
+                if let Some(error) = param.error() {
+                    card = card.push(text(error).style(text::danger));
+                }
+                continue;
+            }
             let on_edit = {
                 let (identity, name) = (identity.clone(), name.clone());
                 move |edit| {
@@ -250,17 +323,27 @@ impl ScriptParams {
                 on_edit,
                 &mut FocusSlot::none(),
             );
-            let clear = ButtonKind::Secondary
-                .compact(strings::SCRIPT_PROPS_CLEAR_DEFAULT)
-                .on_press_maybe(
-                    param
-                        .has_default()
-                        .then(|| Message::ScriptParams(ParamsEdit::Clear(identity, name))),
-                );
+            let clear = Self::remove_button(param.has_default(), ParamsEdit::Clear(identity, name));
             card = card.push(row![control, clear].spacing(style::SPACE_SM));
             if let Some(error) = param.error() {
                 card = card.push(text(error).style(text::danger));
             }
+        }
+        for name in row.draft.undeclared() {
+            card = card.push(
+                row![
+                    column![
+                        text(name).font(Font::MONOSPACE),
+                        note(strings::EDITOR_SCRIPT_PARAMS_UNDECLARED),
+                    ]
+                    .width(Length::Fill),
+                    Self::remove_button(
+                        true,
+                        ParamsEdit::Remove(row.script.identity.clone(), name.to_owned()),
+                    ),
+                ]
+                .spacing(style::SPACE_SM),
+            );
         }
         framed(container(card).width(Length::Fill))
     }

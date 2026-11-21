@@ -381,6 +381,37 @@ impl ScopeDraft {
         }
     }
 
+    /// The names of the kept choices for parameters the script does not declare any more.
+    pub fn undeclared(&self) -> Vec<&str> {
+        self.params
+            .iter()
+            .filter(|param| !self.is_declared(&param.name))
+            .map(|param| param.name.as_str())
+            .collect()
+    }
+
+    fn is_declared(&self, name: &str) -> bool {
+        self.shown.iter().any(|field| field.name == name)
+    }
+
+    /// Drops the kept choices for `name`, a parameter the script does not declare any more.
+    pub fn remove_param(&mut self, name: &str) {
+        if !self.is_declared(name) {
+            self.params.retain(|param| param.name != name);
+        }
+    }
+
+    /// Drops every choice of the scope: declared parameters go back to the script's default and
+    /// the kept choices of dropped parameters are removed.
+    pub fn clear_all(&mut self) {
+        for param in &mut self.params {
+            param.clear_default();
+        }
+        let shown = &self.shown;
+        self.params
+            .retain(|param| shown.iter().any(|field| field.name == param.name));
+    }
+
     /// Why a default cannot be saved.
     pub fn error(&self) -> Option<String> {
         self.params.iter().find_map(ParamDraft::error)

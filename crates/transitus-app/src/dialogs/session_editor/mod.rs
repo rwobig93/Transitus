@@ -1235,7 +1235,7 @@ fn editor_tab<'a>(
         Tab::General => {
             let general = general::view(fields, state.context(), state.jump_filter(), ids, notes);
             match state.scripts() {
-                Some(scripts) => column![general, scripts.view()]
+                Some(scripts) => column![general, scripts.view(&state.context().credentials)]
                     .spacing(style::SPACE_MD)
                     .into(),
                 None => general,

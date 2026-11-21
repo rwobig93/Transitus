@@ -1,6 +1,6 @@
 use transitus_core::model::{
-    AskSetting, DefaultValue, ParamOverride, ProtocolProfile, ScriptSettings, SessionId,
-    SshProtocolProfile,
+    AskSetting, CredentialRef, DefaultValue, ParamOverride, ProtocolProfile, ScriptSettings,
+    SessionId, SshProtocolProfile, VaultField, VaultRef,
 };
 use transitus_script::api::FormValue;
 
@@ -286,4 +286,144 @@ fn secrets_are_never_offered() {
 
     assert!(row.draft.param("token").is_none());
     assert!(row.draft.param("count").is_some());
+}
+
+impl Lab {
+    fn scoped_param(&self, target: ScopeTarget, param: ParamOverride) {
+        self.settings
+            .update(&identity(), |entry| {
+                entry.scope_mut(target).parameters.push(param);
+            })
+            .expect("write");
+    }
+
+    fn scoped_vault(&self, target: ScopeTarget, entry: CredentialRef) {
+        self.scoped_param(
+            target,
+            ParamOverride {
+                name: "folder".into(),
+                default: None,
+                secret: None,
+                vault: Some(VaultRef {
+                    entry,
+                    field: VaultField::Host,
+                }),
+            },
+        );
+    }
+
+    fn scoped_names(&self, target: ScopeTarget) -> Option<Vec<String>> {
+        self.settings
+            .load()
+            .for_script(&identity())
+            .scope(target)
+            .map(|scope| scope.parameters.iter().map(|p| p.name.clone()).collect())
+    }
+}
+
+fn dropped(name: &str) -> ParamOverride {
+    ParamOverride {
+        name: name.into(),
+        default: Some(DefaultValue::Text("x".into())),
+        secret: None,
+        vault: None,
+    }
+}
+
+#[test]
+fn an_override_of_a_dropped_parameter_shows_a_row_and_removing_it_deletes_the_scope() {
+    let lab = lab();
+    let target = ScopeTarget::Session(lab.session.id);
+    lab.scoped_param(target, dropped("gone"));
+    let mut state = lab.editor();
+
+    let row = &state.scripts().expect("the section").rows[0];
+    assert!(row.listed);
+    assert_eq!(row.draft.undeclared(), vec!["gone"]);
+
+    state.edit_scripts(ParamsEdit::Remove(identity(), "gone".into()));
+    assert!(state.scripts_dirty());
+    assert!(
+        state.scripts().expect("the section").rows[0]
+            .draft
+            .undeclared()
+            .is_empty()
+    );
+    assert_eq!(state.save(&lab.store), SaveOutcome::Saved);
+
+    assert_eq!(lab.saved(target), None);
+}
+
+#[test]
+fn removing_a_dropped_override_keeps_the_declared_ones() {
+    let lab = lab();
+    let target = ScopeTarget::Session(lab.session.id);
+    lab.scoped_count(target, 5);
+    lab.scoped_param(target, dropped("gone"));
+    let mut state = lab.editor();
+
+    state.edit_scripts(ParamsEdit::Remove(identity(), "gone".into()));
+    state.edit_scripts(ParamsEdit::Remove(identity(), "count".into()));
+    assert_eq!(state.save(&lab.store), SaveOutcome::Saved);
+
+    assert_eq!(lab.scoped_names(target), Some(vec!["count".to_owned()]));
+}
+
+#[test]
+fn a_vault_bound_override_is_removed_on_save_even_when_the_entry_is_gone() {
+    let lab = lab();
+    let target = ScopeTarget::Session(lab.session.id);
+    lab.scoped_vault(target, CredentialRef::random());
+    let mut state = lab.editor();
+
+    let row = &state.scripts().expect("the section").rows[0];
+    let param = row.draft.param("folder").expect("the parameter");
+    assert_eq!(param.source(), ParamSource::Vault);
+    assert!(param.has_default());
+    let line = ScriptParams::vault_line(param.vault(), &[]);
+    assert!(line.contains("not in the vault"), "{line}");
+
+    state.edit_scripts(ParamsEdit::Clear(identity(), "folder".into()));
+    assert_eq!(state.save(&lab.store), SaveOutcome::Saved);
+
+    assert_eq!(lab.saved(target), None);
+}
+
+#[test]
+fn the_vault_line_names_the_entry_and_the_field() {
+    let id = CredentialRef::random();
+    let pick = VaultPick {
+        entry: Some(id),
+        field: Some(VaultField::Host),
+    };
+    let names = [CredentialName::new(id, Some("Router".into()))];
+
+    assert_eq!(
+        ScriptParams::vault_line(&pick, &names),
+        strings::editor_script_param_vault("Router", "Host")
+    );
+}
+
+#[test]
+fn removing_a_script_drops_every_override_and_offers_it_again() {
+    let lab = lab();
+    let target = ScopeTarget::Session(lab.session.id);
+    let other = ScopeTarget::Session(SessionId::random());
+    lab.scoped_count(target, 5);
+    lab.scoped_param(target, dropped("gone"));
+    lab.scoped_vault(target, CredentialRef::random());
+    lab.scoped_count(other, 2);
+    let mut state = lab.editor();
+
+    state.edit_scripts(ParamsEdit::RemoveScript(identity()));
+    assert!(!state.scripts().expect("the section").rows[0].listed);
+    assert!(state.scripts_dirty());
+    assert_eq!(state.save(&lab.store), SaveOutcome::Saved);
+
+    assert_eq!(lab.saved(target), None);
+    assert_eq!(
+        lab.saved(other),
+        Some(vec![("count".to_owned(), Some(DefaultValue::Integer(2)))])
+    );
+    assert!(!state.scripts().expect("the section").rows[0].listed);
 }

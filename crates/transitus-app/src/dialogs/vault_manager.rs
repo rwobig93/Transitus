@@ -2049,6 +2049,7 @@ impl VaultManager {
                     .padding(TAB_PADDING)
                     .style(move |theme, status| style::nav_item(theme, status, selected))
                     .on_press(Message::Select(entry.id))
+                    .on_double_click(Message::Edit)
                     .into()
             });
             content = content.push(

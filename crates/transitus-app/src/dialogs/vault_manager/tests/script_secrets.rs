@@ -711,3 +711,21 @@ fn each_page_of_the_tab_is_headed_by_a_window_title() {
         titled(strings::SCRIPT_SECRETS_RENAME_TITLE)
     );
 }
+
+#[test]
+fn a_double_click_on_a_secret_row_opens_it_for_editing_and_a_single_click_only_selects() {
+    let (_dir, vault) = vault();
+    let mut manager = on_secrets(&vault);
+    add(&mut manager, &vault, "netbox", "tok-1", &[]);
+    let row = Id::from("vault-manager-secret-0");
+
+    click_row(&mut manager, &vault, row.clone(), 1);
+    assert!(open(&manager).secrets.is_list());
+    go(&mut manager, &vault, vec![secrets::Message::Edit]);
+    assert!(open(&manager).secrets.is_editing(), "the click selected it");
+    send(&mut manager, &vault, Message::Back);
+    assert!(open(&manager).secrets.is_list());
+
+    click_row(&mut manager, &vault, row, 2);
+    assert!(open(&manager).secrets.is_editing());
+}

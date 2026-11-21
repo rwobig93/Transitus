@@ -472,6 +472,7 @@ impl ScriptSecrets {
                 .padding(TAB_PADDING)
                 .style(move |theme, status| style::nav_item(theme, status, selected))
                 .on_press(Top::Secrets(Message::Select(stored.name.clone())))
+                .on_double_click(Top::Secrets(Message::Edit))
                 .into()
             });
             content = content.push(

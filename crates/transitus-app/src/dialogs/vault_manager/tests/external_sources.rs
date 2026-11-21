@@ -494,3 +494,23 @@ fn a_form_with_changes_asks_before_the_tab_is_left() {
     assert_eq!(open(&manager).tab, Tab::Credentials);
     assert_eq!(manager.dirty_count(), 0);
 }
+
+#[test]
+fn a_double_click_on_a_source_row_opens_it_for_editing_and_a_single_click_only_selects() {
+    let (_dir, vault) = vault();
+    let config = tempfile::tempdir().expect("config dir");
+    let mut manager = on_sources(&vault, config.path(), SourcePolicy::default());
+    add_keepass(&mut manager, &vault, "Work");
+    let row = Id::from("vault-manager-source-0");
+
+    click_row(&mut manager, &vault, row.clone(), 1);
+    assert!(open(&manager).sources.is_list());
+    go(&mut manager, &vault, vec![tab::Message::Edit]);
+    assert!(open(&manager).sources.is_editing(), "the click selected it");
+    send(&mut manager, &vault, Message::Back);
+    assert!(open(&manager).sources.is_list());
+
+    click_row(&mut manager, &vault, row, 2);
+    assert!(open(&manager).sources.is_editing());
+    assert_eq!(form(&manager).fields.name, "Work");
+}

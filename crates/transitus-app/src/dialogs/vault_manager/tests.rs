@@ -140,6 +140,31 @@ fn select_and(manager: &mut VaultManager, vault: &Mutex<Vault>, action: Message)
     send_all(manager, vault, vec![Message::Select(id), action]);
 }
 
+/// Left clicks the list row `row` `times` times in a row on the dialog as drawn, and hands the
+/// manager what the clicks published.
+fn click_row(manager: &mut VaultManager, vault: &Mutex<Vault>, row: Id, times: usize) {
+    let mut ui = Ui::new(manager.view().expect("dialog"));
+    let at = ui.focusable_bounds(row).expect("row is drawn").center();
+    let published: Vec<Message> = (0..times).flat_map(|_| ui.click(at)).collect();
+    drop(ui);
+    send_all(manager, vault, published);
+}
+
+#[test]
+fn a_double_click_on_a_credential_row_opens_it_for_editing_and_a_single_click_only_selects() {
+    let (_dir, vault) = vault();
+    let mut manager = opened(&vault);
+    add_password(&mut manager, &vault, "prod db", "pw");
+    let id = only_id(&manager);
+
+    click_row(&mut manager, &vault, row_id(0), 1);
+    assert!(matches!(open(&manager).view, View::List));
+    assert_eq!(open(&manager).selected, Some(id));
+
+    click_row(&mut manager, &vault, row_id(0), 2);
+    assert_eq!(form(&manager).name.as_str(), "prod db");
+}
+
 #[test]
 fn a_password_entry_is_added_by_name_and_its_secret_is_never_put_back_in_a_field() {
     let (_dir, vault) = vault();

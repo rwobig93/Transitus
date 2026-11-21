@@ -45,6 +45,7 @@
 use std::slice;
 
 use iced::advanced::layout::{self, Layout};
+use iced::advanced::mouse::click::{self, Click};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::widget::{Id, Operation, Tree, Widget, operation, tree};
 use iced::advanced::{Clipboard, Shell, overlay};
@@ -210,10 +211,12 @@ pub enum KeyOutcome {
 
 /// The focus and activation state machine of a [`KeyButton`], free of any iced types so it can
 /// be tested directly.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone)]
 pub struct KeyState {
     focused: bool,
     armed: Option<ActivationKey>,
+    /// The last left press on the button, which tells a double click from a single one.
+    last_click: Option<Click>,
 }
 
 impl KeyState {
@@ -327,6 +330,7 @@ where
 {
     button: Button<'a, Message, Theme, Renderer>,
     on_press: Option<Message>,
+    on_double_click: Option<Message>,
     id: Option<Id>,
     focus_on_click: bool,
 }
@@ -340,6 +344,7 @@ where
         Self {
             button: Button::new(content),
             on_press: None,
+            on_double_click: None,
             id: None,
             focus_on_click: true,
         }
@@ -379,6 +384,14 @@ where
         self
     }
 
+    /// Sets the message published when the button is double clicked, after the first click's
+    /// `on_press`. A disabled button never publishes it.
+    #[must_use]
+    pub fn on_double_click(mut self, message: Message) -> Self {
+        self.on_double_click = Some(message);
+        self
+    }
+
     /// Any iced button style function, such as `style::button_primary`, `button_secondary`,
     /// `button_danger` or `button_ghost`, or a closure.
     #[must_use]
@@ -413,6 +426,7 @@ where
         Element::new(Focusable {
             inner: key_button.button.into(),
             on_press: key_button.on_press,
+            on_double_click: key_button.on_double_click,
             id: key_button.id,
             focus_on_click: key_button.focus_on_click,
         })
@@ -424,6 +438,7 @@ where
 struct Focusable<'a, Message, Renderer> {
     inner: Element<'a, Message, Theme, Renderer>,
     on_press: Option<Message>,
+    on_double_click: Option<Message>,
     id: Option<Id>,
     focus_on_click: bool,
 }
@@ -512,6 +527,22 @@ where
             }
         }
 
+        // Read before the inner button captures the press, like the focus above.
+        let double_clicked = enabled
+            && matches!(
+                event,
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+            )
+            && !shell.is_event_captured()
+            && cursor.is_over(layout.bounds())
+            && {
+                let state = tree.state.downcast_mut::<KeyState>();
+                let at = cursor.position().unwrap_or_default();
+                let pressed = Click::new(at, mouse::Button::Left, state.last_click);
+                state.last_click = Some(pressed);
+                pressed.kind() == click::Kind::Double
+            };
+
         self.inner.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -522,6 +553,10 @@ where
             shell,
             viewport,
         );
+
+        if double_clicked && let Some(message) = &self.on_double_click {
+            shell.publish(message.clone());
+        }
 
         if shell.is_event_captured() {
             return;
@@ -1493,6 +1528,57 @@ mod tests {
         assert_eq!(snapshot(&mut ui).1, Some(named("lone")));
         let messages = send(&mut ui, &test_support::tap(Named::Space), None);
         assert_eq!(messages, [Msg::First]);
+    }
+
+    // ---- double click ----
+
+    /// A button that sends `First` on a press and `Second` on a double click.
+    fn double(enabled: bool) -> Element<'static, Msg, Theme, Recorder> {
+        key_button(
+            Space::new()
+                .width(Length::Fixed(100.0))
+                .height(Length::Fixed(20.0)),
+        )
+        .on_press_maybe(enabled.then_some(Msg::First))
+        .on_double_click(Msg::Second)
+        .into()
+    }
+
+    /// Two clicks, the second at `second_at` after `pause`: what they published.
+    fn two_clicks(enabled: bool, pause: std::time::Duration, second_at: Point) -> Vec<Msg> {
+        let mut ui = build(double(enabled));
+        let click = [
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ];
+        let mut messages = send(&mut ui, &click, Some(Point::new(10.0, 10.0)));
+        std::thread::sleep(pause);
+        messages.extend(send(&mut ui, &click, Some(second_at)));
+        messages
+    }
+
+    #[test]
+    fn two_quick_clicks_publish_the_double_click_message_once() {
+        let messages = two_clicks(true, std::time::Duration::ZERO, Point::new(10.0, 10.0));
+        assert_eq!(messages, [Msg::First, Msg::Second, Msg::First]);
+    }
+
+    #[test]
+    fn a_slow_or_moved_second_click_is_only_a_single_click() {
+        let slow = two_clicks(
+            true,
+            std::time::Duration::from_millis(600),
+            Point::new(10.0, 10.0),
+        );
+        assert_eq!(slow, [Msg::First, Msg::First]);
+        let moved = two_clicks(true, std::time::Duration::ZERO, Point::new(60.0, 10.0));
+        assert_eq!(moved, [Msg::First, Msg::First]);
+    }
+
+    #[test]
+    fn a_disabled_button_never_publishes_the_double_click_message() {
+        let messages = two_clicks(false, std::time::Duration::ZERO, Point::new(10.0, 10.0));
+        assert!(messages.is_empty(), "{messages:?}");
     }
 
     // ---- drawing ----

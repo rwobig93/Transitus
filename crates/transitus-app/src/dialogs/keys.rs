@@ -556,7 +556,7 @@ pub(crate) mod harness {
         }
     }
 
-    /// Finds the laid-out bounds of the container with id `wanted`.
+    /// Finds the laid-out bounds of the container or focusable widget with id `wanted`.
     struct BoundsOf {
         wanted: Id,
         found: Option<Rectangle>,
@@ -564,6 +564,17 @@ pub(crate) mod harness {
 
     impl Operation for BoundsOf {
         fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+            if id == Some(&self.wanted) {
+                self.found = Some(bounds);
+            }
+        }
+
+        fn focusable(
+            &mut self,
+            id: Option<&Id>,
+            bounds: Rectangle,
+            _: &mut dyn focusable::Focusable,
+        ) {
             if id == Some(&self.wanted) {
                 self.found = Some(bounds);
             }
@@ -728,6 +739,19 @@ pub(crate) mod harness {
             probe.found
         }
 
+        /// Where the focusable widget with `id` was laid out (the view is built at 900x700).
+        pub fn focusable_bounds(&mut self, id: Id) -> Option<Rectangle> {
+            let mut probe = BoundsOf {
+                wanted: id,
+                found: None,
+            };
+            self.ui
+                .as_mut()
+                .expect("built")
+                .operate(&self.renderer, &mut probe);
+            probe.found
+        }
+
         /// The ids of the focusable widgets in traversal order, and which has focus.
         pub fn focusables(&mut self) -> Vec<(Option<String>, bool)> {
             let mut probe = Probe::default();
@@ -772,6 +796,17 @@ pub(crate) mod harness {
                 &mut messages,
             );
             messages
+        }
+
+        /// A left click (press and release) with the pointer at `at`.
+        pub fn click(&mut self, at: Point) -> Vec<M> {
+            self.send(
+                &[
+                    Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                ],
+                Some(at),
+            )
         }
 
         /// A key pressed and released once.

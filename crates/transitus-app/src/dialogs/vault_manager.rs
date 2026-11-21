@@ -284,6 +284,9 @@ pub enum Message {
     FilePath(String),
     PasteKey,
     KeyPasted(Option<String>),
+    /// The clipboard read again after a key was pasted from it, which is emptied when it still
+    /// holds the key.
+    KeyClipboard(Option<String>),
     ClearKey,
     Show(bool),
     /// The showing that began as this generation timed out.
@@ -366,6 +369,7 @@ impl fmt::Debug for Message {
             Self::FilePath(_) => "FilePath(<redacted>)",
             Self::PasteKey => "PasteKey",
             Self::KeyPasted(_) => "KeyPasted(<redacted>)",
+            Self::KeyClipboard(_) => "KeyClipboard(<redacted>)",
             Self::ClearKey => "ClearKey",
             Self::Save => "Save",
             Self::Back => "Back",
@@ -389,6 +393,7 @@ impl Message {
         | Self::ConfirmPassword(secret)
         | Self::RotatePassword(secret)
         | Self::KeyPasted(Some(secret))
+        | Self::KeyClipboard(Some(secret))
         | Self::Secrets(script_secrets::Message::Value(secret)) = self
         {
             #[cfg(test)]
@@ -465,6 +470,28 @@ struct EntryForm {
     inherited: ExternalDetails,
     /// The link of a linked entry and the handle of its source, to read [`Self::inherited`].
     source: Option<(SourceHandle, ExternalLink)>,
+}
+
+/// What becomes of the clipboard once a private key was pasted from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AfterPaste {
+    /// Empty it: it still holds the key, readable by every program in the session.
+    Clear,
+    /// Leave it: the paste kept no key, or the user copied something else since.
+    Keep,
+}
+
+impl AfterPaste {
+    /// Clears only when the form kept a key (`pasted`, never blank) and the clipboard still holds
+    /// exactly that text.
+    fn decide(pasted: Option<&[u8]>, clipboard: Option<&str>) -> Self {
+        match (pasted, clipboard) {
+            (Some(key), Some(now)) if !key.trim_ascii().is_empty() && key == now.as_bytes() => {
+                Self::Clear
+            }
+            _ => Self::Keep,
+        }
+    }
 }
 
 /// The two pages of the entry form.
@@ -664,6 +691,14 @@ impl EntryForm {
                 if !pasted.trim().is_empty() {
                     self.key_path.clear();
                     self.pasted = Some(Zeroizing::new(std::mem::take(&mut *pasted).into_bytes()));
+                    return iced::clipboard::read().map(Message::KeyClipboard);
+                }
+            }
+            Message::KeyClipboard(clipboard) => {
+                let clipboard = Zeroizing::new(clipboard);
+                let pasted = self.pasted.as_ref().map(|key| key.as_slice());
+                if AfterPaste::decide(pasted, clipboard.as_deref()) == AfterPaste::Clear {
+                    return iced::clipboard::write(String::new());
                 }
             }
             Message::ClearKey => self.pasted = None,

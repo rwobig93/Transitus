@@ -1402,6 +1402,7 @@ fn nothing_typed_or_named_reaches_debug_output() {
         Message::Password("SECRET-SENTINEL".to_owned()),
         Message::Passphrase("SECRET-SENTINEL".to_owned()),
         Message::KeyPasted(Some("SECRET-SENTINEL".to_owned())),
+        Message::KeyClipboard(Some("SECRET-SENTINEL".to_owned())),
         Message::KeyPath("SECRET-SENTINEL".to_owned()),
         Message::FilePath("SECRET-SENTINEL".to_owned()),
     ];
@@ -1611,4 +1612,34 @@ fn each_page_of_the_credential_manager_is_headed_by_a_window_title() {
             strings::VAULT_MANAGER_NEW_TITLE.to_owned()
         ))
     );
+}
+
+#[test]
+fn a_pasted_key_is_cleared_from_the_clipboard_only_while_it_still_holds_it() {
+    let key = KEY.as_bytes();
+
+    assert_eq!(AfterPaste::decide(Some(key), Some(KEY)), AfterPaste::Clear);
+    assert_eq!(
+        AfterPaste::decide(Some(key), Some("copied since")),
+        AfterPaste::Keep
+    );
+    assert_eq!(AfterPaste::decide(Some(key), Some("")), AfterPaste::Keep);
+    assert_eq!(AfterPaste::decide(Some(key), None), AfterPaste::Keep);
+    assert_eq!(AfterPaste::decide(None, Some(KEY)), AfterPaste::Keep);
+    for blank in ["", "  \n"] {
+        assert_eq!(
+            AfterPaste::decide(Some(blank.as_bytes()), Some(blank)),
+            AfterPaste::Keep,
+            "{blank:?}"
+        );
+    }
+}
+
+#[test]
+fn the_clipboard_read_after_a_paste_is_wiped_when_nobody_takes_it() {
+    let before = wiped_bytes();
+
+    Message::KeyClipboard(Some("SECRET".to_owned())).wipe();
+
+    assert_eq!(wiped_bytes() - before, "SECRET".len());
 }

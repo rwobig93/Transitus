@@ -7481,8 +7481,7 @@ pub const VAULT_ENTRY_TAGS_NOTE: &str = "A session that has one of these tags an
      match exactly: Core does not match core";
 pub const VAULT_ENTRY_PRIVATE_KEY: &str = "Private key";
 pub const VAULT_ENTRY_PASTE_KEY: &str = "Paste from clipboard";
-pub const VAULT_ENTRY_PASTE_KEY_HINT: &str =
-    "The pasted key stays on the clipboard, so clear the clipboard when you are done";
+pub const VAULT_ENTRY_PASTE_KEY_HINT: &str = "Reading the key from a file is safer: Transitus empties the clipboard after a paste, but a clipboard history can keep the key";
 pub const VAULT_ENTRY_CLEAR_KEY: &str = "Clear";
 pub const VAULT_ENTRY_KEY_FILE: &str = "Or read from file";
 pub const VAULT_ENTRY_PATH: &str = "Key file";
@@ -7490,7 +7489,7 @@ pub const VAULT_ENTRY_PATH_PLACEHOLDER: &str = "Full path of the file";
 pub const VAULT_ENTRY_KEY_FILE_REF_PLACEHOLDER: &str =
     "Full path of the file, ~ is your home folder";
 pub const VAULT_ENTRY_PASSPHRASE: &str = "Passphrase";
-pub const VAULT_ENTRY_KEY_NOTE: &str = "Copy the private key (OpenSSH, PuTTY or PEM) and paste it, or give its file. Leave the passphrase empty when the key has none";
+pub const VAULT_ENTRY_KEY_NOTE: &str = "Give the file of the private key (OpenSSH, PuTTY or PEM), or copy the key and paste it. Leave the passphrase empty when the key has none";
 pub const VAULT_ENTRY_KEEP_KEY: &str =
     "Leave the key empty to keep the stored one; give the key again to change it or its passphrase";
 pub const VAULT_ENTRY_PASSWORD_REQUIRED: &str = "Type the password to store";

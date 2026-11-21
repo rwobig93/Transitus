@@ -1052,6 +1052,7 @@ fn a_managed_logging_default_is_not_seeded_and_stays_the_policy_baseline() {
     assert_eq!(ssh.terminal.copy_on_select, Some(false), "the rest moves");
     let policy = PolicyBaseline {
         session_logging_default: Some(false),
+        ..PolicyBaseline::default()
     };
     let set = ProtocolProfileSet::load(&managed.data(), &policy);
     let terminal = set

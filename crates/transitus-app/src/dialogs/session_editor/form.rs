@@ -248,7 +248,7 @@ impl EditorMode {
 }
 
 /// The fields an administrator policy locks.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FieldPolicy {
     locked: Vec<FieldId>,
     /// The settings the locks come from, which judge what a unit reset to inherited resolves to.

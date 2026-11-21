@@ -293,6 +293,7 @@
 ---@field tab_title TabTitleSettings # The tab title.
 ---@field telnet? TelnetSettings
 ---@field terminal? TerminalGroupSettings # The color and highlight profiles, logging and the terminal behaviour.
+---@field typography? TypographyGroupSettings # The terminal font, spacing and bold options.
 ---@field vnc? VncSettings
 
 --- Where a network session connects (every protocol but serial).
@@ -421,6 +422,9 @@
 
 ---@class FolderRequest
 ---@field id FolderId
+
+--- A font family name. Empty means "not set here": a blank value read from a file or typed in an editor becomes empty, so it inherits and is never written.
+---@alias FontFamily string
 
 --- The answer to `ui.form`; `values` is present only when `submitted` and holds one entry per field that has a value, in the field's type. A `secret` field's value is a secret handle.
 ---@class FormAnswer
@@ -703,6 +707,7 @@
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
+---@field typography? TypographyOverrides
 
 --- Who a session signs in as.
 ---@class LoginOverrides
@@ -783,6 +788,7 @@
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
+---@field typography? TypographyOverrides
 
 ---@class NewProfileProtocolSftp
 ---@field connect? ConnectAttemptsOverrides
@@ -827,6 +833,7 @@
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field telnet? TelnetOverrides
 ---@field terminal? TerminalOverrides
+---@field typography? TypographyOverrides
 
 ---@class NewProfileProtocolSerial
 ---@field id? string
@@ -838,6 +845,7 @@
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
+---@field typography? TypographyOverrides
 
 ---@class NewProfileProtocolRdp
 ---@field connect? ConnectAttemptsOverrides
@@ -890,6 +898,7 @@
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
+---@field typography? TypographyOverrides
 
 --- A profile to create, tagged by `kind`. `id` and `schema_version` may be left out; the API sets both, and whatever a caller sends for them is ignored.
 ---@alias NewProfile NewProfileColor|NewProfileHighlight|NewProfileKeepalive|NewProfileSshConfig|NewProfileButtonBar|NewProfileProtocolSsh|NewProfileProtocolSftp|NewProfileProtocolScp|NewProfileProtocolTelnet|NewProfileProtocolSerial|NewProfileProtocolRdp|NewProfileProtocolVnc|NewProfileProtocolFtp|NewProfileProtocolLocalShell
@@ -995,6 +1004,7 @@
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
+---@field typography? TypographyOverrides
 
 ---@class ProfileProtocolSftp
 ---@field kind "protocol_sftp"
@@ -1039,6 +1049,7 @@
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field telnet? TelnetOverrides
 ---@field terminal? TerminalOverrides
+---@field typography? TypographyOverrides
 
 ---@class ProfileProtocolSerial
 ---@field kind "protocol_serial"
@@ -1050,6 +1061,7 @@
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
+---@field typography? TypographyOverrides
 
 ---@class ProfileProtocolRdp
 ---@field kind "protocol_rdp"
@@ -1102,6 +1114,7 @@
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
+---@field typography? TypographyOverrides
 
 --- A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are set by the API when a profile is written: whatever a caller sends for them is ignored.
 ---@alias Profile ProfileColor|ProfileHighlight|ProfileKeepalive|ProfileSshConfig|ProfileButtonBar|ProfileProtocolSsh|ProfileProtocolSftp|ProfileProtocolScp|ProfileProtocolTelnet|ProfileProtocolSerial|ProfileProtocolRdp|ProfileProtocolVnc|ProfileProtocolFtp|ProfileProtocolLocalShell
@@ -1613,6 +1626,7 @@
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
+---@field typography? TypographyOverrides
 
 ---@class SerialSessionConfig
 ---@field baud_rate? integer # The line settings; absent ones inherit (115200 baud, 8 data bits, no parity, 1 stop bit, no flow control).
@@ -1778,6 +1792,7 @@
 ---@field tab_title? TabTitleOverrides
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field terminal? TerminalOverrides
+---@field typography? TypographyOverrides
 
 ---@class SshSessionConfig
 ---@field algorithm_profile? string # Reference to the [`crate::model::SshConfigProfile`] governing KEX/cipher/MAC/host-key algorithm selection (the algorithm profile fills it out, resolved via [`crate::model::resolve`]). With `options.algorithm_override` one algorithms unit ([`Self::algorithms`]).
@@ -1881,6 +1896,7 @@
 ---@field tags? string[] # A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default.
 ---@field telnet? TelnetOverrides
 ---@field terminal? TerminalOverrides
+---@field typography? TypographyOverrides
 
 ---@class TelnetSessionConfig
 ---@field allow_cleartext_credential? boolean # Whether a credential inherited from a profile may be sent over Telnet, which encrypts nothing; absent inherits (off).
@@ -1937,6 +1953,24 @@
 ---| "Scp" # Legacy SCP over an exec channel only, for devices that have no SFTP subsystem.
 ---| "SftpWithScpFallback" # SFTP, and legacy SCP when (and only when) the server refuses the `sftp` subsystem.
 
+--- The resolved values of [`TypographyOverrides`].
+---@class TypographyGroupSettings
+---@field bold_is_bright boolean # Bold text takes the bright variant of its ANSI colour.
+---@field bold_uses_bold_weight boolean # Bold text is drawn with the font's bold weight.
+---@field font_family FontFamily # The terminal font family; empty is "not set here" (the bundled font when no layer sets one).
+---@field font_size number
+---@field letter_spacing number # Extra pixels after each cell's glyph.
+---@field line_height number # A multiple of the font's natural line height.
+
+--- How a terminal draws its text: the font and the spacing and weight of the glyphs.
+---@class TypographyOverrides
+---@field bold_is_bright? boolean # Bold text takes the bright variant of its ANSI colour.
+---@field bold_uses_bold_weight? boolean # Bold text is drawn with the font's bold weight.
+---@field font_family? FontFamily # The terminal font family; empty is "not set here" (the bundled font when no layer sets one).
+---@field font_size? number
+---@field letter_spacing? number # Extra pixels after each cell's glyph.
+---@field line_height? number # A multiple of the font's natural line height.
+
 ---@class UpdateProfileRequest
 ---@field id ProfileId
 ---@field kind ProfileKind
@@ -1978,12 +2012,16 @@
 ---@class ValueSourcePolicy
 ---@field source "policy"
 
+--- A value of the application settings (Settings > Appearance).
+---@class ValueSourceAppSettings
+---@field source "app_settings"
+
 --- The built-in baseline.
 ---@class ValueSourceBuiltIn
 ---@field source "built_in"
 
 --- Where one resolved value came from, naming the profile for the two profile layers.
----@alias ValueSource ValueSourceSession|ValueSourceProfile|ValueSourceTagProfile|ValueSourceDefaultProfile|ValueSourceTagCredential|ValueSourcePolicy|ValueSourceBuiltIn
+---@alias ValueSource ValueSourceSession|ValueSourceProfile|ValueSourceTagProfile|ValueSourceDefaultProfile|ValueSourceTagCredential|ValueSourcePolicy|ValueSourceAppSettings|ValueSourceBuiltIn
 
 --- One vault entry by id.
 ---@class VaultEntryRequest

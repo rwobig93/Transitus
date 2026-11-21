@@ -2,9 +2,9 @@
 //! the built-in baseline that ends every inheritance chain.
 //!
 //! A protocol uses the groups that apply to it (SSH: endpoint, SSH connection, SSH extras, login,
-//! connect through, terminal, keepalive, tab title; serial: serial line, login, terminal, tab
-//! title; and so on). Host, name, description, notes and the serial device stay per session and
-//! are not part of any group.
+//! connect through, terminal, typography, keepalive, tab title; serial: serial line, login,
+//! terminal, typography, tab title; and so on). Host, name, description, notes and the serial
+//! device stay per session and are not part of any group.
 
 use std::{ops::RangeInclusive, time::Duration};
 
@@ -19,6 +19,7 @@ use crate::model::{
     RdpShare, RdpSmartCardShare, SessionLogging, SmartCardKey, Source, SshAuthMethod, StopBits,
     TabTitle, TransferMode, VncClipboard, VncScaleMode, VncSecurityPreference, X11Settings,
 };
+use crate::settings::TypographySettings;
 
 inheritable! {
     /// How an SSH, SFTP or SCP session authenticates and negotiates.
@@ -255,6 +256,75 @@ impl TerminalGroupSettings {
     /// The history lines to keep: `scrollback_lines` capped at [`SCROLLBACK_MAX_LINES`].
     pub fn scrollback_limit(&self) -> u32 {
         self.scrollback_lines.min(SCROLLBACK_MAX_LINES)
+    }
+}
+
+inheritable! {
+    /// How a terminal draws its text: the font and the spacing and weight of the glyphs.
+    pub struct TypographyOverrides, TypographyGroupSettings, TypographySources {
+        /// The terminal font family; empty is "not set here" (the bundled font when no layer
+        /// sets one).
+        font_family: sentinel FontFamily,
+        font_size: plain f32,
+        /// A multiple of the font's natural line height.
+        line_height: plain f32,
+        /// Extra pixels after each cell's glyph.
+        letter_spacing: plain f32,
+        /// Bold text takes the bright variant of its ANSI colour.
+        bold_is_bright: plain bool,
+        /// Bold text is drawn with the font's bold weight.
+        bold_uses_bold_weight: plain bool,
+    }
+}
+
+/// A font family name. Empty means "not set here": a blank value read from a file or typed in an
+/// editor becomes empty, so it inherits and is never written.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+#[serde(transparent)]
+pub struct FontFamily(String);
+
+impl FontFamily {
+    /// `name` trimmed; a blank `name` is no family, so the unit inherits.
+    pub fn new(name: impl AsRef<str>) -> Self {
+        Self(name.as_ref().trim().to_owned())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl InheritUnit for FontFamily {
+    fn is_unset(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+// A JSON null reads as unset like a blank string.
+impl<'de> Deserialize<'de> for FontFamily {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Option::<String>::deserialize(deserializer)?.map_or_else(Self::default, Self::new))
+    }
+}
+
+impl TypographyGroupSettings {
+    /// The terminal typography the app draws without any setting: the defaults of
+    /// [`TypographySettings`].
+    pub fn builtin() -> Self {
+        Self::of(&TypographySettings::default())
+    }
+
+    /// The terminal typography of the application settings.
+    pub fn of(settings: &TypographySettings) -> Self {
+        Self {
+            font_family: FontFamily::new(&settings.terminal_font_family),
+            font_size: settings.terminal_font_size,
+            line_height: settings.terminal_line_height,
+            letter_spacing: settings.terminal_letter_spacing,
+            bold_is_bright: settings.bold_is_bright,
+            bold_uses_bold_weight: settings.bold_uses_bold_weight,
+        }
     }
 }
 
@@ -831,6 +901,17 @@ mod tests {
             text_blink: false,
             scrollback_lines: 3000,
             word_delimiters: WordDelimiters::new("|,"),
+        }
+    }
+
+    fn full_typography() -> TypographyGroupSettings {
+        TypographyGroupSettings {
+            font_family: FontFamily::new("Fira Code"),
+            font_size: 18.0,
+            line_height: 1.25,
+            letter_spacing: 0.5,
+            bold_is_bright: true,
+            bold_uses_bold_weight: false,
         }
     }
 
@@ -1436,6 +1517,11 @@ mod tests {
             TerminalGroupSettings::builtin()
         );
         check_group!(
+            TypographyOverrides,
+            full_typography(),
+            TypographyGroupSettings::builtin()
+        );
+        check_group!(
             KeepaliveOverrides,
             full_keepalive(),
             KeepaliveSettings::builtin()
@@ -1813,5 +1899,30 @@ attempts = 2
         defs::<FtpSettings>();
         defs::<ConnectAttemptsOverrides>();
         defs::<ConnectAttemptsSettings>();
+    }
+
+    #[test]
+    fn typography_units_load_unset_and_a_blank_family_is_never_written() {
+        let read: TypographyOverrides = serde_json::from_str("{}").expect("empty");
+        assert_eq!(read, TypographyOverrides::default());
+        for json in [r#"{"font_family":null}"#, r#"{"font_family":"  "}"#] {
+            let read: TypographyOverrides = serde_json::from_str(json).expect("json");
+            assert!(read.font_family.is_unset(), "{json}");
+        }
+        assert_eq!(
+            serde_json::to_string(&TypographyOverrides::default()).expect("json"),
+            "{}"
+        );
+
+        let family = TypographyOverrides {
+            font_family: FontFamily::new(" Fira Code "),
+            ..TypographyOverrides::default()
+        };
+        assert_eq!(family.font_family.as_str(), "Fira Code");
+        let (settings, sources) =
+            TypographyOverrides::fold(&[(Source::Profile, &family)], &full_typography());
+        assert_eq!(settings.font_family.as_str(), "Fira Code");
+        assert_eq!(sources.font_family, Source::Profile);
+        assert_eq!(sources.font_size, Source::BuiltIn);
     }
 }

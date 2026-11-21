@@ -1401,6 +1401,17 @@
           ],
           "description": "The color and highlight profiles, logging and the terminal behaviour."
         },
+        "typography": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TypographyGroupSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The terminal font, spacing and bold options."
+        },
         "vnc": {
           "anyOf": [
             {
@@ -1898,6 +1909,10 @@
         "id"
       ],
       "type": "object"
+    },
+    "FontFamily": {
+      "description": "A font family name. Empty means \"not set here\": a blank value read from a file or typed in an\neditor becomes empty, so it inherits and is never written.",
+      "type": "string"
     },
     "FormAnswer": {
       "description": "The answer to `ui.form`; `values` is present only when `submitted` and holds one entry per\nfield that has a value, in the field's type. A `secret` field's value is a secret handle.",
@@ -3260,6 +3275,9 @@
         },
         "terminal": {
           "$ref": "#/$defs/TerminalOverrides"
+        },
+        "typography": {
+          "$ref": "#/$defs/TypographyOverrides"
         }
       },
       "required": [
@@ -3651,6 +3669,9 @@
             },
             "terminal": {
               "$ref": "#/$defs/TerminalOverrides"
+            },
+            "typography": {
+              "$ref": "#/$defs/TypographyOverrides"
             }
           },
           "required": [
@@ -3816,6 +3837,9 @@
             },
             "terminal": {
               "$ref": "#/$defs/TerminalOverrides"
+            },
+            "typography": {
+              "$ref": "#/$defs/TypographyOverrides"
             }
           },
           "required": [
@@ -3860,6 +3884,9 @@
             },
             "terminal": {
               "$ref": "#/$defs/TerminalOverrides"
+            },
+            "typography": {
+              "$ref": "#/$defs/TypographyOverrides"
             }
           },
           "required": [
@@ -4060,6 +4087,9 @@
             },
             "terminal": {
               "$ref": "#/$defs/TerminalOverrides"
+            },
+            "typography": {
+              "$ref": "#/$defs/TypographyOverrides"
             }
           },
           "required": [
@@ -6318,6 +6348,9 @@
         },
         "terminal": {
           "$ref": "#/$defs/TerminalOverrides"
+        },
+        "typography": {
+          "$ref": "#/$defs/TypographyOverrides"
         }
       },
       "required": [
@@ -7112,6 +7145,9 @@
         },
         "terminal": {
           "$ref": "#/$defs/TerminalOverrides"
+        },
+        "typography": {
+          "$ref": "#/$defs/TypographyOverrides"
         }
       },
       "required": [
@@ -7564,6 +7600,9 @@
         },
         "terminal": {
           "$ref": "#/$defs/TerminalOverrides"
+        },
+        "typography": {
+          "$ref": "#/$defs/TypographyOverrides"
         }
       },
       "required": [
@@ -7859,6 +7898,93 @@
         }
       ]
     },
+    "TypographyGroupSettings": {
+      "description": "The resolved values of [`TypographyOverrides`].",
+      "properties": {
+        "bold_is_bright": {
+          "description": "Bold text takes the bright variant of its ANSI colour.",
+          "type": "boolean"
+        },
+        "bold_uses_bold_weight": {
+          "description": "Bold text is drawn with the font's bold weight.",
+          "type": "boolean"
+        },
+        "font_family": {
+          "$ref": "#/$defs/FontFamily",
+          "description": "The terminal font family; empty is \"not set here\" (the bundled font when no layer\nsets one)."
+        },
+        "font_size": {
+          "format": "float",
+          "type": "number"
+        },
+        "letter_spacing": {
+          "description": "Extra pixels after each cell's glyph.",
+          "format": "float",
+          "type": "number"
+        },
+        "line_height": {
+          "description": "A multiple of the font's natural line height.",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "font_family",
+        "font_size",
+        "line_height",
+        "letter_spacing",
+        "bold_is_bright",
+        "bold_uses_bold_weight"
+      ],
+      "type": "object"
+    },
+    "TypographyOverrides": {
+      "description": "How a terminal draws its text: the font and the spacing and weight of the glyphs.",
+      "properties": {
+        "bold_is_bright": {
+          "description": "Bold text takes the bright variant of its ANSI colour.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "bold_uses_bold_weight": {
+          "description": "Bold text is drawn with the font's bold weight.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "font_family": {
+          "$ref": "#/$defs/FontFamily",
+          "description": "The terminal font family; empty is \"not set here\" (the bundled font when no layer\nsets one)."
+        },
+        "font_size": {
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "letter_spacing": {
+          "description": "Extra pixels after each cell's glyph.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "line_height": {
+          "description": "A multiple of the font's natural line height.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "UpdateProfileRequest": {
       "additionalProperties": false,
       "properties": {
@@ -8002,6 +8128,19 @@
           "properties": {
             "source": {
               "const": "policy",
+              "type": "string"
+            }
+          },
+          "required": [
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A value of the application settings (Settings > Appearance).",
+          "properties": {
+            "source": {
+              "const": "app_settings",
               "type": "string"
             }
           },

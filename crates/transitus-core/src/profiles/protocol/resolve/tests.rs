@@ -747,6 +747,7 @@ fn the_policy_baseline_comes_after_the_profiles_and_before_the_built_in_one() {
     };
     let managed = PolicyBaseline {
         session_logging_default: Some(true),
+        ..PolicyBaseline::default()
     };
     for protocol in [Ssh, Telnet, Serial] {
         let profile = profile_of(protocol, "Named", &Layer::default());
@@ -1271,9 +1272,11 @@ fn the_policy_baseline_is_managed_only_when_locked() {
         ..UserSettings::default()
     };
     let (settings, locked) = resolve_settings(&AdminPolicy::default(), Some(&user), &user);
+    let unlocked = PolicyBaseline::from_settings(&settings, &locked);
+    assert_eq!(unlocked.session_logging_default, None);
     assert_eq!(
-        PolicyBaseline::from_settings(&settings, &locked),
-        PolicyBaseline::default()
+        unlocked.app_typography,
+        Some(TypographyGroupSettings::of(&settings.typography))
     );
 
     let policy = AdminPolicy {
@@ -2172,4 +2175,79 @@ fn h264_resolves_session_over_profile_over_built_in() {
     };
     config.channels.h264 = Some(false);
     assert_eq!(read(&set.resolve(&session)), (false, Source::Session));
+}
+
+#[test]
+fn terminal_typography_follows_the_application_settings_below_every_profile() {
+    use crate::model::FontFamily;
+    use crate::settings::TypographySettings;
+
+    let read = |set: &ProtocolProfileSet, session: &Session| {
+        let typography = set.resolve(session).typography.expect("typography");
+        (
+            typography.settings.font_size,
+            typography.sources.font_size,
+            typography.settings.font_family.as_str().to_owned(),
+            typography.sources.font_family,
+        )
+    };
+    let appearance = PolicyBaseline {
+        app_typography: Some(TypographyGroupSettings::of(&TypographySettings {
+            terminal_font_family: "Fira Code".into(),
+            terminal_font_size: 20.0,
+            ..TypographySettings::default()
+        })),
+        ..PolicyBaseline::default()
+    };
+    for protocol in [Ssh, Telnet, Serial, LocalShell] {
+        let plain = blank(protocol);
+        let from_settings = (20.0, Source::AppSettings, "Fira Code".to_owned());
+
+        let mut set = ProtocolProfileSet::new(&appearance);
+        let (size, size_source, family, family_source) = read(&set, &plain);
+        assert_eq!((size, size_source, family), from_settings, "{protocol:?}");
+        assert_eq!(family_source, Source::AppSettings);
+
+        set.set_default(protocol, Some(protocol.builtin_id()));
+        let (size, size_source, family, _) = read(&set, &plain);
+        assert_eq!(
+            (size, size_source, family),
+            from_settings,
+            "{protocol:?}: the built-in profile inherits instead of copying"
+        );
+
+        let unset = profile_of(protocol, "Unset", &Layer::default());
+        let mut sized = Layer::default();
+        sized.typography.font_size = Some(16.0);
+        let sized = profile_of(protocol, "Sized", &sized);
+        let (unset_id, sized_id) = (unset.id(), sized.id());
+        set.insert(unset);
+        set.insert(sized);
+        let mut named = blank(protocol);
+        named.protocol_profile = Some(unset_id);
+        let (size, size_source, _, _) = read(&set, &named);
+        assert_eq!((size, size_source), (20.0, Source::AppSettings));
+        named.protocol_profile = Some(sized_id);
+        let (size, size_source, family, family_source) = read(&set, &named);
+        assert_eq!((size, size_source), (16.0, Source::Profile));
+        assert_eq!(
+            (family.as_str(), family_source),
+            ("Fira Code", Source::AppSettings)
+        );
+
+        named.terminal.font_size = Some(9.0);
+        named.terminal.font_family = FontFamily::new("Hack");
+        let (size, size_source, family, family_source) = read(&set, &named);
+        assert_eq!((size, size_source), (9.0, Source::Session));
+        assert_eq!((family.as_str(), family_source), ("Hack", Source::Session));
+
+        let materialised = set.materialise(&plain);
+        assert_eq!(materialised.terminal.font_size, Some(20.0));
+        assert_eq!(materialised.terminal.font_family.as_str(), "Fira Code");
+
+        let none = ProtocolProfileSet::new(&PolicyBaseline::default());
+        let (size, size_source, family, family_source) = read(&none, &plain);
+        assert_eq!((size, size_source), (14.0, Source::BuiltIn));
+        assert_eq!((family.as_str(), family_source), ("", Source::BuiltIn));
+    }
 }

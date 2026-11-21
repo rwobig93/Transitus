@@ -10,7 +10,8 @@ use transitus_core::model::{
     CleartextSettings, ConnectAttemptsSettings, ConnectThroughSettings, CredentialRef,
     EndpointSettings, FtpSettings, KeepaliveSettings, LoginSettings, ProfileProtocol, RdpSettings,
     RemoteDesktopUiSettings, SerialLineSettings, Session, SessionId, Source, SshConnectionSettings,
-    SshExtrasSettings, TabTitleSettings, TelnetSettings, TerminalGroupSettings, VncSettings,
+    SshExtrasSettings, TabTitleSettings, TelnetSettings, TerminalGroupSettings,
+    TypographyGroupSettings, VncSettings,
 };
 use transitus_core::profiles::Effective;
 use transitus_core::profiles::protocol::{FieldSource, Parent, ResolveNotice};
@@ -47,6 +48,8 @@ pub enum ValueSource {
     TagCredential { id: CredentialRef, tag: String },
     /// A value the administrator policy supplies.
     Policy,
+    /// A value of the application settings (Settings > Appearance).
+    AppSettings,
     /// The built-in baseline.
     BuiltIn,
 }
@@ -64,6 +67,7 @@ impl From<FieldSource> for ValueSource {
             FieldSource::DefaultProfile { id, name } => Self::DefaultProfile { id: id.0, name },
             FieldSource::TagCredential { id, tag } => Self::TagCredential { id, tag },
             FieldSource::Policy => Self::Policy,
+            FieldSource::AppSettings => Self::AppSettings,
             FieldSource::BuiltIn => Self::BuiltIn,
         }
     }
@@ -145,6 +149,9 @@ pub struct EffectiveSettings {
     /// The color and highlight profiles, logging and the terminal behaviour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<TerminalGroupSettings>,
+    /// The terminal font, spacing and bold options.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typography: Option<TypographyGroupSettings>,
     /// The keepalive profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keepalive: Option<KeepaliveSettings>,
@@ -229,6 +236,10 @@ impl EffectiveSession {
             sources_of(e.terminal.as_ref().map(|r| &r.sources)),
         );
         add(
+            "typography",
+            sources_of(e.typography.as_ref().map(|r| &r.sources)),
+        );
+        add(
             "keepalive",
             sources_of(e.keepalive.as_ref().map(|r| &r.sources)),
         );
@@ -251,6 +262,7 @@ impl EffectiveSession {
             cleartext: e.cleartext.as_ref().map(|r| r.settings.clone()),
             connect_through: e.connect_through.as_ref().map(|r| r.settings.clone()),
             terminal: e.terminal.as_ref().map(|r| r.settings.clone()),
+            typography: e.typography.as_ref().map(|r| r.settings.clone()),
             keepalive: e.keepalive.as_ref().map(|r| r.settings.clone()),
             tab_title: e.tab_title.settings.clone(),
             telnet: e.telnet.as_ref().map(|r| r.settings.clone()),

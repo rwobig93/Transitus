@@ -333,7 +333,7 @@ mod tests {
     use iced::advanced::widget::{Id, Operation};
     use iced::{Element, Rectangle};
     use transitus_core::model::{
-        ConnectAttemptsOverrides, ConnectAttemptsSettings, FolderId, ProtocolProfileId,
+        ConnectAttemptsOverrides, ConnectAttemptsSettings, FolderId, FontFamily, ProtocolProfileId,
         RdpProtocolProfile, SerialProtocolProfile, SessionId, SshProtocolProfile, TabTitleMode,
         TelnetProtocolProfile, TerminalOverrides, TerminalSettings, WordDelimiters,
     };
@@ -502,6 +502,12 @@ mod tests {
             text_blink: Some(false),
             scrollback_lines: Some(3000),
             word_delimiters: WordDelimiters::new(" ,;"),
+            font_family: FontFamily::new("Fira Code"),
+            font_size: Some(18.0),
+            line_height: Some(1.2),
+            letter_spacing: Some(0.5),
+            bold_is_bright: Some(true),
+            bold_uses_bold_weight: Some(false),
             tab_title: TabTitle {
                 mode: TabTitleMode::Template,
                 template: "{host}".to_owned(),
@@ -621,6 +627,7 @@ mod tests {
     fn managed_logging(on: bool) -> FieldPolicy {
         FieldPolicy::default().with_baseline(PolicyBaseline {
             session_logging_default: Some(on),
+            ..PolicyBaseline::default()
         })
     }
 

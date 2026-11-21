@@ -3148,6 +3148,7 @@ pub const EDITOR_NOTE_WORD_DELIMITERS: &str = "Characters that end a word on dou
 pub const EDITOR_WORD_DELIMITERS_PLACEHOLDER: &str = "Blank inherits";
 pub const EDITOR_SOURCE_BUILTIN: &str = "Built-in";
 pub const EDITOR_SOURCE_POLICY: &str = "Administrator policy";
+pub const EDITOR_SOURCE_APP_SETTINGS: &str = "Settings";
 pub const EDITOR_SOURCE_SESSION: &str = "This session";
 
 /// The first entry of the protocol profile picker, naming the profile that is the default.
@@ -3197,6 +3198,7 @@ pub fn editor_inherited_source(source: &transitus_core::profiles::protocol::Fiel
         FieldSource::TagCredential { tag, .. } => editor_source_tag(tag),
         FieldSource::DefaultProfile { name, .. } => editor_protocol_profile_default_named(name),
         FieldSource::Policy => EDITOR_SOURCE_POLICY.to_owned(),
+        FieldSource::AppSettings => EDITOR_SOURCE_APP_SETTINGS.to_owned(),
         FieldSource::BuiltIn => EDITOR_SOURCE_BUILTIN.to_owned(),
     }
 }

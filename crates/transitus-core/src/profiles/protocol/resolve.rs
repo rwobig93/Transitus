@@ -1,5 +1,6 @@
 //! The one resolver of a session's effective settings: per unit, the session's own value, else
-//! its parent profile's, else the admin policy baseline, else the built-in baseline.
+//! its parent profile's, else the admin policy baseline, else the application settings, else the
+//! built-in baseline.
 //!
 //! The parent is the protocol profile the session names, else the profile of its protocol one of
 //! its tags applies ([`TagMatcher`]), else the protocol's default profile; exactly one profile is
@@ -25,8 +26,9 @@ use crate::model::{
     SshConnectionOverrides, SshConnectionSettings, SshConnectionSources, SshExtrasOverrides,
     SshExtrasSettings, SshExtrasSources, SshProtocolProfile, TabTitleOverrides, TabTitleSettings,
     TabTitleSources, TelnetOverrides, TelnetProtocolProfile, TelnetSettings, TelnetSources,
-    TerminalGroupSettings, TerminalOverrides, TerminalSources, VncOverrides, VncProtocolProfile,
-    VncSettings, VncSources,
+    TerminalGroupSettings, TerminalOverrides, TerminalSources, TypographyGroupSettings,
+    TypographyOverrides, TypographySources, VncOverrides, VncProtocolProfile, VncSettings,
+    VncSources,
 };
 use crate::profiles::protocol::{
     ProtocolDefaults, ProtocolDefaultsStore, ProtocolKind, TagCandidate, TagCredentialPick,
@@ -35,21 +37,27 @@ use crate::profiles::protocol::{
 use crate::settings::{EffectiveSettings, LockedFields, ProvidedProfiles};
 use crate::storage::TypedStore;
 
-/// Admin-managed values that act as defaults rather than locks.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Admin-managed values that act as defaults rather than locks, and the application settings
+/// that sit below them.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PolicyBaseline {
     /// Log terminal sessions unless a session or its profile says otherwise. A session log
     /// policy that forbids logging still wins at connect.
     pub session_logging_default: Option<bool>,
+    /// The terminal typography of Settings > Appearance, which a session inherits when neither
+    /// it, its profile nor the policy sets a unit; `None` leaves the built-in baseline.
+    pub app_typography: Option<TypographyGroupSettings>,
 }
 
 impl PolicyBaseline {
-    /// The baseline the admin policy manages: the logging default only when it is locked.
+    /// The baseline the admin policy manages: the logging default only when it is locked. The
+    /// typography is the one of `settings`.
     pub fn from_settings(settings: &EffectiveSettings, locked: &LockedFields) -> Self {
         Self {
             session_logging_default: locked
                 .session_logging_default
                 .then_some(settings.session_logging_default),
+            app_typography: Some(TypographyGroupSettings::of(&settings.typography)),
         }
     }
 
@@ -61,6 +69,17 @@ impl PolicyBaseline {
                     .map_or(SessionLogging::Inherit, logging),
                 ..TerminalOverrides::default()
             },
+            ..Layer::default()
+        }
+    }
+
+    fn app_settings_layer(&self) -> Layer {
+        Layer {
+            typography: self
+                .app_typography
+                .as_ref()
+                .map(TypographyOverrides::complete)
+                .unwrap_or_default(),
             ..Layer::default()
         }
     }
@@ -86,6 +105,7 @@ pub(super) struct Layer {
     pub(super) cleartext: CleartextOverrides,
     pub(super) connect_through: ConnectThroughOverrides,
     pub(super) terminal: TerminalOverrides,
+    pub(super) typography: TypographyOverrides,
     pub(super) keepalive: KeepaliveOverrides,
     pub(super) tab_title: TabTitleOverrides,
     pub(super) telnet: TelnetOverrides,
@@ -118,6 +138,14 @@ impl Layer {
                 text_blink: terminal.text_blink,
                 scrollback_lines: terminal.scrollback_lines,
                 word_delimiters: terminal.word_delimiters.clone(),
+            },
+            typography: TypographyOverrides {
+                font_family: terminal.font_family.clone(),
+                font_size: terminal.font_size,
+                line_height: terminal.line_height,
+                letter_spacing: terminal.letter_spacing,
+                bold_is_bright: terminal.bold_is_bright,
+                bold_uses_bold_weight: terminal.bold_uses_bold_weight,
             },
             keepalive: KeepaliveOverrides {
                 keepalive: terminal.keepalive_profile,
@@ -166,6 +194,7 @@ impl Layer {
                 ConnectThroughOverrides::complete,
             ),
             terminal: group(e.terminal.as_ref(), TerminalOverrides::complete),
+            typography: group(e.typography.as_ref(), TypographyOverrides::complete),
             keepalive: group(e.keepalive.as_ref(), KeepaliveOverrides::complete),
             tab_title: group(Some(&e.tab_title), TabTitleOverrides::complete),
             telnet: group(e.telnet.as_ref(), TelnetOverrides::complete),
@@ -202,6 +231,18 @@ impl Layer {
         if !units.word_delimiters.is_unset() {
             terminal.word_delimiters.clone_from(&units.word_delimiters);
         }
+        let typography = &self.typography;
+        if !typography.font_family.is_unset() {
+            terminal.font_family.clone_from(&typography.font_family);
+        }
+        set(&mut terminal.font_size, &typography.font_size);
+        set(&mut terminal.line_height, &typography.line_height);
+        set(&mut terminal.letter_spacing, &typography.letter_spacing);
+        set(&mut terminal.bold_is_bright, &typography.bold_is_bright);
+        set(
+            &mut terminal.bold_uses_bold_weight,
+            &typography.bold_uses_bold_weight,
+        );
         set(&mut terminal.keepalive_profile, &self.keepalive.keepalive);
         if !self.tab_title.tab_title.is_unset() {
             terminal.tab_title.clone_from(&self.tab_title.tab_title);
@@ -383,6 +424,7 @@ struct Uses {
     cleartext: bool,
     connect_through: bool,
     terminal: bool,
+    typography: bool,
     keepalive: bool,
     tab_title: bool,
     telnet: bool,
@@ -499,14 +541,16 @@ macro_rules! protocol_layers {
 
 protocol_layers! {
     SshProtocolProfile, Ssh {
-        endpoint, connect, ssh, ssh_extras, login, connect_through, terminal, keepalive, tab_title
+        endpoint, connect, ssh, ssh_extras, login, connect_through, terminal, typography, keepalive,
+        tab_title
     }
     SftpProtocolProfile, Sftp { endpoint, connect, ssh, login, connect_through, keepalive, tab_title }
     ScpProtocolProfile, Scp { endpoint, connect, ssh, login, connect_through, keepalive, tab_title }
     TelnetProtocolProfile, Telnet {
-        endpoint, connect, telnet, login, cleartext, connect_through, terminal, keepalive, tab_title
+        endpoint, connect, telnet, login, cleartext, connect_through, terminal, typography, keepalive,
+        tab_title
     }
-    SerialProtocolProfile, Serial { serial, login, terminal, tab_title }
+    SerialProtocolProfile, Serial { serial, login, terminal, typography, tab_title }
     RdpProtocolProfile, Rdp {
         endpoint, connect, rdp, login, connect_through, remote_desktop, tab_title
     }
@@ -514,7 +558,7 @@ protocol_layers! {
         endpoint, connect, vnc, login, cleartext, connect_through, remote_desktop, tab_title
     }
     FtpProtocolProfile, Ftp { endpoint, connect, ftp, login, cleartext, connect_through, tab_title }
-    LocalShellProtocolProfile, LocalShell { terminal, tab_title }
+    LocalShellProtocolProfile, LocalShell { terminal, typography, tab_title }
 }
 
 /// Reads every stored profile of kind `P`. Problems are logged and leave out what could not be
@@ -658,6 +702,7 @@ pub enum FieldSource {
         tag: String,
     },
     Policy,
+    AppSettings,
     BuiltIn,
 }
 
@@ -686,6 +731,7 @@ pub struct Effective<'a> {
     pub cleartext: Option<Resolved<CleartextSettings, CleartextSources>>,
     pub connect_through: Option<Resolved<ConnectThroughSettings, ConnectThroughSources>>,
     pub terminal: Option<Resolved<TerminalGroupSettings, TerminalSources>>,
+    pub typography: Option<Resolved<TypographyGroupSettings, TypographySources>>,
     pub keepalive: Option<Resolved<KeepaliveSettings, KeepaliveSources>>,
     pub tab_title: Resolved<TabTitleSettings, TabTitleSources>,
     pub telnet: Option<Resolved<TelnetSettings, TelnetSources>>,
@@ -702,6 +748,7 @@ impl Effective<'_> {
         match (source, &self.parent) {
             (Source::Session, _) => FieldSource::Session,
             (Source::Policy, _) => FieldSource::Policy,
+            (Source::AppSettings, _) => FieldSource::AppSettings,
             (Source::TagCredential, _) => {
                 self.tag_credential
                     .as_ref()
@@ -780,6 +827,8 @@ pub struct ProtocolProfileSet {
     profiles: HashMap<ProtocolProfileId, ProfileLayer>,
     defaults: ProtocolDefaults,
     policy: Layer,
+    /// The application settings, resolved below the policy.
+    app_settings: Layer,
     /// The tagged vault credentials a session's unset credential resolves to by its tags,
     /// ahead of any profile's credential.
     tag_credentials: TagCredentials,
@@ -799,6 +848,7 @@ impl ProtocolProfileSet {
             profiles: builtins(),
             defaults: ProtocolDefaults::default(),
             policy: policy.layer(),
+            app_settings: policy.app_settings_layer(),
             tag_credentials: TagCredentials::none(),
         };
         set.provide(provided);
@@ -836,6 +886,7 @@ impl ProtocolProfileSet {
     pub fn with_policy(self, policy: &PolicyBaseline) -> Self {
         Self {
             policy: policy.layer(),
+            app_settings: policy.app_settings_layer(),
             ..self
         }
     }
@@ -1053,6 +1104,7 @@ impl ProtocolProfileSet {
         layers.extend(tag_credential.map(|layer| (Source::TagCredential, layer)));
         layers.extend(parent.map(|pick| (pick.source, &pick.profile.layer)));
         layers.push((Source::Policy, &self.policy));
+        layers.push((Source::AppSettings, &self.app_settings));
         let stack = Stack { layers };
         let uses = Uses::of(protocol);
         // A local shell signs in as nobody: its login resolves over the lower layers only.
@@ -1130,6 +1182,13 @@ impl ProtocolProfileSet {
                     |l| &l.terminal,
                     TerminalOverrides::fold,
                     &TerminalGroupSettings::builtin(),
+                )
+            }),
+            typography: uses.typography.then(|| {
+                stack.fold(
+                    |l| &l.typography,
+                    TypographyOverrides::fold,
+                    &TypographyGroupSettings::builtin(),
                 )
             }),
             keepalive: uses.keepalive.then(|| {

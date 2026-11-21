@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    ColorProfileId, HighlightProfileId, InheritUnit, KeepaliveProfileId, ProfileChoice,
+    ColorProfileId, FontFamily, HighlightProfileId, InheritUnit, KeepaliveProfileId, ProfileChoice,
     WordDelimiters,
 };
 use crate::tab_title::TabTitle;
@@ -22,11 +22,13 @@ pub enum SessionLogging {
     On,
 }
 
-/// Per-session choices. The profiles, logging, input, blink and scrollback choices apply to SSH,
-/// Telnet and serial sessions, the word delimiters to SSH and Telnet; the tab title applies to
-/// every protocol. Every choice inherits while unset: a `None` choice, [`SessionLogging::Inherit`],
-/// empty [`WordDelimiters`] and an inheriting [`TabTitle`] take the value of the session's protocol profile (the protocol default profile when it names none),
-/// then the administrator policy default or the built-in baseline.
+/// Per-session choices. The profiles, logging, input, blink, scrollback and typography choices
+/// apply to SSH, Telnet and serial sessions, the word delimiters to SSH and Telnet; the tab title
+/// applies to every protocol. Every choice inherits while unset: a `None` choice,
+/// [`SessionLogging::Inherit`], empty [`WordDelimiters`] or [`FontFamily`] and an inheriting
+/// [`TabTitle`] take the value of the session's protocol profile (the protocol default profile
+/// when it names none), then the administrator policy default, Settings > Appearance for the
+/// typography, or the built-in baseline.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 #[serde(default)]
@@ -62,6 +64,28 @@ pub struct TerminalSettings {
     /// protocol profile, then [`DEFAULT_WORD_DELIMITERS`](crate::model::DEFAULT_WORD_DELIMITERS).
     #[serde(skip_serializing_if = "InheritUnit::is_unset")]
     pub word_delimiters: WordDelimiters,
+    /// The terminal font family; empty follows the protocol profile, then Settings > Appearance.
+    #[serde(skip_serializing_if = "InheritUnit::is_unset")]
+    pub font_family: FontFamily,
+    /// The font size in pixels; unset follows the protocol profile, then Settings > Appearance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f32>,
+    /// The line height as a multiple of the font's; unset follows the protocol profile, then
+    /// Settings > Appearance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f32>,
+    /// Extra pixels after each glyph; unset follows the protocol profile, then Settings >
+    /// Appearance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub letter_spacing: Option<f32>,
+    /// Bold text takes the bright colour; unset follows the protocol profile, then Settings >
+    /// Appearance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bold_is_bright: Option<bool>,
+    /// Bold text uses the bold weight; unset follows the protocol profile, then Settings >
+    /// Appearance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bold_uses_bold_weight: Option<bool>,
     /// What the tab shows; nothing is stored while it inherits.
     #[serde(skip_serializing_if = "TabTitle::is_default")]
     pub tab_title: TabTitle,
@@ -70,4 +94,37 @@ pub struct TerminalSettings {
     /// from a profile; nothing is stored while scripts may read.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub scripts_read_blocked: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_old_session_terminal_table_loads_with_every_typography_unit_unset() {
+        let old: TerminalSettings =
+            toml::from_str("logging = \"on\"\nscrollback_lines = 500\n").expect("old table loads");
+        assert!(old.font_family.is_unset());
+        assert_eq!(
+            (
+                old.font_size,
+                old.line_height,
+                old.letter_spacing,
+                old.bold_is_bright,
+                old.bold_uses_bold_weight
+            ),
+            (None, None, None, None, None)
+        );
+        let written = toml::to_string(&old).expect("write");
+        for key in [
+            "font_family",
+            "font_size",
+            "line_height",
+            "letter_spacing",
+            "bold_is_bright",
+            "bold_uses_bold_weight",
+        ] {
+            assert!(!written.contains(key), "{key} written: {written}");
+        }
+    }
 }

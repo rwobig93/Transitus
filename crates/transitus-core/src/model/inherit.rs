@@ -35,6 +35,8 @@ pub enum Source {
     TagCredential,
     /// An admin policy default.
     Policy,
+    /// The application settings (Settings > Appearance), below the policy.
+    AppSettings,
     /// The built-in baseline.
     BuiltIn,
 }

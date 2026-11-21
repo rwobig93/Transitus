@@ -392,6 +392,8 @@ class EffectiveSettings(TypedDict):
 	telnet: NotRequired[TelnetSettings | None]
 	terminal: NotRequired[TerminalGroupSettings | None]
 	"""The color and highlight profiles, logging and the terminal behaviour."""
+	typography: NotRequired[TypographyGroupSettings | None]
+	"""The terminal font, spacing and bold options."""
 	vnc: NotRequired[VncSettings | None]
 
 class EndpointOverrides(TypedDict):
@@ -515,6 +517,9 @@ FolderId: TypeAlias = str
 
 class FolderRequest(TypedDict):
 	id: FolderId
+
+# A font family name. Empty means "not set here": a blank value read from a file or typed in an editor becomes empty, so it inherits and is never written.
+FontFamily: TypeAlias = str
 
 class FormAnswer(TypedDict):
 	"""The answer to `ui.form`; `values` is present only when `submitted` and holds one entry per field that has a value, in the field's type. A `secret` field's value is a secret handle."""
@@ -876,6 +881,7 @@ class LocalShellProtocolProfile(TypedDict):
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
+	typography: NotRequired[TypographyOverrides]
 
 class LoginOverrides(TypedDict):
 	"""Who a session signs in as."""
@@ -966,6 +972,7 @@ class NewProfileProtocolSsh(TypedDict):
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
+	typography: NotRequired[TypographyOverrides]
 
 class NewProfileProtocolSftp(TypedDict):
 	connect: NotRequired[ConnectAttemptsOverrides]
@@ -1013,6 +1020,7 @@ class NewProfileProtocolTelnet(TypedDict):
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	telnet: NotRequired[TelnetOverrides]
 	terminal: NotRequired[TerminalOverrides]
+	typography: NotRequired[TypographyOverrides]
 
 class NewProfileProtocolSerial(TypedDict):
 	id: NotRequired[str]
@@ -1025,6 +1033,7 @@ class NewProfileProtocolSerial(TypedDict):
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
+	typography: NotRequired[TypographyOverrides]
 
 class NewProfileProtocolRdp(TypedDict):
 	connect: NotRequired[ConnectAttemptsOverrides]
@@ -1081,6 +1090,7 @@ class NewProfileProtocolLocalShell(TypedDict):
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
+	typography: NotRequired[TypographyOverrides]
 
 # A profile to create, tagged by `kind`. `id` and `schema_version` may be left out; the API sets both, and whatever a caller sends for them is ignored.
 NewProfile: TypeAlias = NewProfileColor | NewProfileHighlight | NewProfileKeepalive | NewProfileSshConfig | NewProfileButtonBar | NewProfileProtocolSsh | NewProfileProtocolSftp | NewProfileProtocolScp | NewProfileProtocolTelnet | NewProfileProtocolSerial | NewProfileProtocolRdp | NewProfileProtocolVnc | NewProfileProtocolFtp | NewProfileProtocolLocalShell
@@ -1197,6 +1207,7 @@ class ProfileProtocolSsh(TypedDict):
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
+	typography: NotRequired[TypographyOverrides]
 
 class ProfileProtocolSftp(TypedDict):
 	kind: Literal["protocol_sftp"]
@@ -1244,6 +1255,7 @@ class ProfileProtocolTelnet(TypedDict):
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	telnet: NotRequired[TelnetOverrides]
 	terminal: NotRequired[TerminalOverrides]
+	typography: NotRequired[TypographyOverrides]
 
 class ProfileProtocolSerial(TypedDict):
 	kind: Literal["protocol_serial"]
@@ -1256,6 +1268,7 @@ class ProfileProtocolSerial(TypedDict):
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
+	typography: NotRequired[TypographyOverrides]
 
 class ProfileProtocolRdp(TypedDict):
 	kind: Literal["protocol_rdp"]
@@ -1312,6 +1325,7 @@ class ProfileProtocolLocalShell(TypedDict):
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
+	typography: NotRequired[TypographyOverrides]
 
 # A whole profile exactly as it is stored, tagged by `kind`. `id` and `schema_version` are set by the API when a profile is written: whatever a caller sends for them is ignored.
 Profile: TypeAlias = ProfileColor | ProfileHighlight | ProfileKeepalive | ProfileSshConfig | ProfileButtonBar | ProfileProtocolSsh | ProfileProtocolSftp | ProfileProtocolScp | ProfileProtocolTelnet | ProfileProtocolSerial | ProfileProtocolRdp | ProfileProtocolVnc | ProfileProtocolFtp | ProfileProtocolLocalShell
@@ -1982,6 +1996,7 @@ class SerialProtocolProfile(TypedDict):
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
+	typography: NotRequired[TypographyOverrides]
 
 class SerialSessionConfig(TypedDict):
 	baud_rate: NotRequired[int | None]
@@ -2186,6 +2201,7 @@ class SshProtocolProfile(TypedDict):
 	tags: NotRequired[list[str]]
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	terminal: NotRequired[TerminalOverrides]
+	typography: NotRequired[TypographyOverrides]
 
 class SshSessionConfig(TypedDict):
 	algorithm_profile: NotRequired[str | None]
@@ -2307,6 +2323,7 @@ class TelnetProtocolProfile(TypedDict):
 	"""A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default."""
 	telnet: NotRequired[TelnetOverrides]
 	terminal: NotRequired[TerminalOverrides]
+	typography: NotRequired[TypographyOverrides]
 
 class TelnetSessionConfig(TypedDict):
 	allow_cleartext_credential: NotRequired[bool | None]
@@ -2384,6 +2401,36 @@ class TextPage(TypedDict):
 # Which protocol carries file transfers for an SSH session. An explicit per-session choice: the client never negotiates between the two on its own, so a server that has no SFTP is never quietly switched to legacy SCP.
 TransferMode: TypeAlias = Literal["Sftp", "Scp", "SftpWithScpFallback"]
 
+class TypographyGroupSettings(TypedDict):
+	"""The resolved values of [`TypographyOverrides`]."""
+
+	bold_is_bright: bool
+	"""Bold text takes the bright variant of its ANSI colour."""
+	bold_uses_bold_weight: bool
+	"""Bold text is drawn with the font's bold weight."""
+	font_family: FontFamily
+	"""The terminal font family; empty is "not set here" (the bundled font when no layer sets one)."""
+	font_size: float
+	letter_spacing: float
+	"""Extra pixels after each cell's glyph."""
+	line_height: float
+	"""A multiple of the font's natural line height."""
+
+class TypographyOverrides(TypedDict):
+	"""How a terminal draws its text: the font and the spacing and weight of the glyphs."""
+
+	bold_is_bright: NotRequired[bool | None]
+	"""Bold text takes the bright variant of its ANSI colour."""
+	bold_uses_bold_weight: NotRequired[bool | None]
+	"""Bold text is drawn with the font's bold weight."""
+	font_family: NotRequired[FontFamily]
+	"""The terminal font family; empty is "not set here" (the bundled font when no layer sets one)."""
+	font_size: NotRequired[float | None]
+	letter_spacing: NotRequired[float | None]
+	"""Extra pixels after each cell's glyph."""
+	line_height: NotRequired[float | None]
+	"""A multiple of the font's natural line height."""
+
 class UpdateProfileRequest(TypedDict):
 	id: ProfileId
 	kind: ProfileKind
@@ -2433,13 +2480,18 @@ class ValueSourcePolicy(TypedDict):
 
 	source: Literal["policy"]
 
+class ValueSourceAppSettings(TypedDict):
+	"""A value of the application settings (Settings > Appearance)."""
+
+	source: Literal["app_settings"]
+
 class ValueSourceBuiltIn(TypedDict):
 	"""The built-in baseline."""
 
 	source: Literal["built_in"]
 
 # Where one resolved value came from, naming the profile for the two profile layers.
-ValueSource: TypeAlias = ValueSourceSession | ValueSourceProfile | ValueSourceTagProfile | ValueSourceDefaultProfile | ValueSourceTagCredential | ValueSourcePolicy | ValueSourceBuiltIn
+ValueSource: TypeAlias = ValueSourceSession | ValueSourceProfile | ValueSourceTagProfile | ValueSourceDefaultProfile | ValueSourceTagCredential | ValueSourcePolicy | ValueSourceAppSettings | ValueSourceBuiltIn
 
 class VaultEntryRequest(TypedDict):
 	"""One vault entry by id."""

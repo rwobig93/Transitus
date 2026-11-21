@@ -367,6 +367,8 @@ export interface EffectiveSettings {
 	telnet?: TelnetSettings | null;
 	/** The color and highlight profiles, logging and the terminal behaviour. */
 	terminal?: TerminalGroupSettings | null;
+	/** The terminal font, spacing and bold options. */
+	typography?: TypographyGroupSettings | null;
 	vnc?: VncSettings | null;
 }
 
@@ -496,6 +498,9 @@ export type FolderId = string;
 export interface FolderRequest {
 	id: FolderId;
 }
+
+/** A font family name. Empty means "not set here": a blank value read from a file or typed in an editor becomes empty, so it inherits and is never written. */
+export type FontFamily = string;
 
 /** The answer to `ui.form`; `values` is present only when `submitted` and holds one entry per field that has a value, in the field's type. A `secret` field's value is a secret handle. */
 export interface FormAnswer {
@@ -897,6 +902,7 @@ export interface LocalShellProtocolProfile {
 	/** A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default. */
 	tags?: string[];
 	terminal?: TerminalOverrides;
+	typography?: TypographyOverrides;
 }
 
 /** Who a session signs in as. */
@@ -932,15 +938,15 @@ export type NewProfile =
 	| { custom?: CustomKeepalive | null; id?: string; kind: "keepalive"; name: string; protocol_keepalive?: Duration | null; protocol_keepalive_count_max?: number | null; schema_version?: number; tcp_keepalive?: Duration | null }
 	| { allow_legacy: boolean; ciphers: string[]; compression: string[]; host_key_algorithms: string[]; id?: string; kex: string[]; kind: "ssh_config"; macs: string[]; name: string; schema_version?: number }
 	| { buttons: Button[]; id?: string; kind: "button_bar"; name: string; schema_version?: number }
-	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_ssh"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides }
+	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_ssh"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides; typography?: TypographyOverrides }
 	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_sftp"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides; tags?: string[] }
 	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_scp"; login?: LoginOverrides; name: string; schema_version?: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides; tags?: string[] }
-	| { cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_telnet"; login?: LoginOverrides; name: string; schema_version?: number; tab_title?: TabTitleOverrides; tags?: string[]; telnet?: TelnetOverrides; terminal?: TerminalOverrides }
-	| { id?: string; kind: "protocol_serial"; login?: LoginOverrides; name: string; schema_version?: number; serial?: SerialLineOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides }
+	| { cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; keepalive?: KeepaliveOverrides; kind: "protocol_telnet"; login?: LoginOverrides; name: string; schema_version?: number; tab_title?: TabTitleOverrides; tags?: string[]; telnet?: TelnetOverrides; terminal?: TerminalOverrides; typography?: TypographyOverrides }
+	| { id?: string; kind: "protocol_serial"; login?: LoginOverrides; name: string; schema_version?: number; serial?: SerialLineOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides; typography?: TypographyOverrides }
 	| { connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; kind: "protocol_rdp"; login?: LoginOverrides; name: string; rdp?: RdpOverrides; remote_desktop?: RemoteDesktopUiOverrides; schema_version?: number; tab_title?: TabTitleOverrides; tags?: string[] }
 	| { cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id?: string; kind: "protocol_vnc"; login?: LoginOverrides; name: string; remote_desktop?: RemoteDesktopUiOverrides; schema_version?: number; tab_title?: TabTitleOverrides; tags?: string[]; vnc?: VncOverrides }
 	| { cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id?: string; kind: "protocol_ftp"; login?: LoginOverrides; name: string; schema_version?: number; tab_title?: TabTitleOverrides; tags?: string[] }
-	| { id?: string; kind: "protocol_local_shell"; name: string; schema_version?: number; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides };
+	| { id?: string; kind: "protocol_local_shell"; name: string; schema_version?: number; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides; typography?: TypographyOverrides };
 
 /** Parameters of a method that takes none. */
 export interface NoParams {
@@ -971,15 +977,15 @@ export type Profile =
 	| { kind: "keepalive"; custom?: CustomKeepalive | null; id: string; name: string; protocol_keepalive?: Duration | null; protocol_keepalive_count_max?: number | null; schema_version: number; tcp_keepalive?: Duration | null }
 	| { kind: "ssh_config"; allow_legacy: boolean; ciphers: string[]; compression: string[]; host_key_algorithms: string[]; id: string; kex: string[]; macs: string[]; name: string; schema_version: number }
 	| { kind: "button_bar"; buttons: Button[]; id: string; name: string; schema_version: number }
-	| { kind: "protocol_ssh"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides }
+	| { kind: "protocol_ssh"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; ssh_extras?: SshExtrasOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides; typography?: TypographyOverrides }
 	| { kind: "protocol_sftp"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides; tags?: string[] }
 	| { kind: "protocol_scp"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; ssh?: SshConnectionOverrides; tab_title?: TabTitleOverrides; tags?: string[] }
-	| { kind: "protocol_telnet"; cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; tab_title?: TabTitleOverrides; tags?: string[]; telnet?: TelnetOverrides; terminal?: TerminalOverrides }
-	| { kind: "protocol_serial"; id: string; login?: LoginOverrides; name: string; schema_version: number; serial?: SerialLineOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides }
+	| { kind: "protocol_telnet"; cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; keepalive?: KeepaliveOverrides; login?: LoginOverrides; name: string; schema_version: number; tab_title?: TabTitleOverrides; tags?: string[]; telnet?: TelnetOverrides; terminal?: TerminalOverrides; typography?: TypographyOverrides }
+	| { kind: "protocol_serial"; id: string; login?: LoginOverrides; name: string; schema_version: number; serial?: SerialLineOverrides; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides; typography?: TypographyOverrides }
 	| { kind: "protocol_rdp"; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; login?: LoginOverrides; name: string; rdp?: RdpOverrides; remote_desktop?: RemoteDesktopUiOverrides; schema_version: number; tab_title?: TabTitleOverrides; tags?: string[] }
 	| { kind: "protocol_vnc"; cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; id: string; login?: LoginOverrides; name: string; remote_desktop?: RemoteDesktopUiOverrides; schema_version: number; tab_title?: TabTitleOverrides; tags?: string[]; vnc?: VncOverrides }
 	| { kind: "protocol_ftp"; cleartext?: CleartextOverrides; connect?: ConnectAttemptsOverrides; connect_through?: ConnectThroughOverrides; endpoint?: EndpointOverrides; ftp?: FtpOverrides; id: string; login?: LoginOverrides; name: string; schema_version: number; tab_title?: TabTitleOverrides; tags?: string[] }
-	| { kind: "protocol_local_shell"; id: string; name: string; schema_version: number; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides };
+	| { kind: "protocol_local_shell"; id: string; name: string; schema_version: number; tab_title?: TabTitleOverrides; tags?: string[]; terminal?: TerminalOverrides; typography?: TypographyOverrides };
 
 /** What deleting a profile did to the sessions that used it. */
 export interface ProfileDeleted {
@@ -1544,6 +1550,7 @@ export interface SerialProtocolProfile {
 	/** A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default. */
 	tags?: string[];
 	terminal?: TerminalOverrides;
+	typography?: TypographyOverrides;
 }
 
 export interface SerialSessionConfig {
@@ -1777,6 +1784,7 @@ export interface SshProtocolProfile {
 	/** A session of this protocol that names no profile and carries one of these tags resolves through this profile instead of the protocol default. */
 	tags?: string[];
 	terminal?: TerminalOverrides;
+	typography?: TypographyOverrides;
 }
 
 export interface SshSessionConfig {
@@ -1907,6 +1915,7 @@ export interface TelnetProtocolProfile {
 	tags?: string[];
 	telnet?: TelnetOverrides;
 	terminal?: TerminalOverrides;
+	typography?: TypographyOverrides;
 }
 
 export interface TelnetSessionConfig {
@@ -1992,6 +2001,36 @@ export type TransferMode =
 	/** SFTP, and legacy SCP when (and only when) the server refuses the `sftp` subsystem. */
 	| "SftpWithScpFallback";
 
+/** The resolved values of [`TypographyOverrides`]. */
+export interface TypographyGroupSettings {
+	/** Bold text takes the bright variant of its ANSI colour. */
+	bold_is_bright: boolean;
+	/** Bold text is drawn with the font's bold weight. */
+	bold_uses_bold_weight: boolean;
+	/** The terminal font family; empty is "not set here" (the bundled font when no layer sets one). */
+	font_family: FontFamily;
+	font_size: number;
+	/** Extra pixels after each cell's glyph. */
+	letter_spacing: number;
+	/** A multiple of the font's natural line height. */
+	line_height: number;
+}
+
+/** How a terminal draws its text: the font and the spacing and weight of the glyphs. */
+export interface TypographyOverrides {
+	/** Bold text takes the bright variant of its ANSI colour. */
+	bold_is_bright?: boolean | null;
+	/** Bold text is drawn with the font's bold weight. */
+	bold_uses_bold_weight?: boolean | null;
+	/** The terminal font family; empty is "not set here" (the bundled font when no layer sets one). */
+	font_family?: FontFamily;
+	font_size?: number | null;
+	/** Extra pixels after each cell's glyph. */
+	letter_spacing?: number | null;
+	/** A multiple of the font's natural line height. */
+	line_height?: number | null;
+}
+
 export interface UpdateProfileRequest {
 	id: ProfileId;
 	kind: ProfileKind;
@@ -2018,6 +2057,8 @@ export type ValueSource =
 	| { id: VaultId; source: "tag_credential"; tag: string }
 	/** A value the administrator policy supplies. */
 	| { source: "policy" }
+	/** A value of the application settings (Settings > Appearance). */
+	| { source: "app_settings" }
 	/** The built-in baseline. */
 	| { source: "built_in" };
 

@@ -73,10 +73,12 @@ pub use protocol_settings::{
     SshConnectionOverrides, SshConnectionSettings, SshConnectionSources, SshExtrasOverrides,
     SshExtrasSettings, SshExtrasSources, TabTitleOverrides, TabTitleSettings, TabTitleSources,
     TelnetOverrides, TelnetSettings, TelnetSources, TerminalGroupSettings, TerminalOverrides,
-    TerminalSources, VncOverrides, VncSettings, VncSources,
+    TerminalSources, TypographyGroupSettings, TypographyOverrides, TypographySources, VncOverrides,
+    VncSettings, VncSources,
 };
 pub use protocol_settings::{
-    DEFAULT_WORD_DELIMITERS, SCROLLBACK_DEFAULT_LINES, SCROLLBACK_MAX_LINES, WordDelimiters,
+    DEFAULT_WORD_DELIMITERS, FontFamily, SCROLLBACK_DEFAULT_LINES, SCROLLBACK_MAX_LINES,
+    WordDelimiters,
 };
 pub use proxy_ref::{MAX_PROXY_USERNAME_LEN, ProxyChoice, ProxyRef, ProxyRefError, SocksVersion};
 pub use rdp_gateway::{

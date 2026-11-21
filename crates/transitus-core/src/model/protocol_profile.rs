@@ -17,7 +17,7 @@ use crate::model::{
     RemoteDesktopUiOverrides, RemoteDesktopUiSettings, SerialLineOverrides, SerialLineSettings,
     SshConnectionOverrides, SshConnectionSettings, SshExtrasOverrides, SshExtrasSettings,
     TabTitleOverrides, TabTitleSettings, TelnetOverrides, TelnetSettings, TerminalGroupSettings,
-    TerminalOverrides, VncOverrides, VncSettings, id_type,
+    TerminalOverrides, TypographyOverrides, VncOverrides, VncSettings, id_type,
 };
 
 id_type!(
@@ -252,6 +252,14 @@ builtin_overlay! {
     FtpOverrides, FtpSettings;
 }
 
+// A built-in profile sets no typography: its sessions take Settings > Appearance, and a copy of
+// those values here would stop following them.
+impl BuiltinOverlay for TypographyOverrides {
+    fn builtin_overlay(_: ProfileProtocol) -> Self {
+        Self::default()
+    }
+}
+
 impl BuiltinOverlay for EndpointOverrides {
     fn builtin_overlay(protocol: ProfileProtocol) -> Self {
         Self::complete(&match protocol {
@@ -421,6 +429,7 @@ no_credentials!(
     SshConnectionOverrides,
     CleartextOverrides,
     TerminalOverrides,
+    TypographyOverrides,
     KeepaliveOverrides,
     TabTitleOverrides,
     TelnetOverrides,
@@ -438,6 +447,7 @@ no_checks!(
     CleartextOverrides,
     KeepaliveOverrides,
     TerminalOverrides,
+    TypographyOverrides,
     TabTitleOverrides,
     SerialLineOverrides,
     VncOverrides,
@@ -686,6 +696,7 @@ protocol_profile! {
         login: LoginOverrides,
         connect_through: ConnectThroughOverrides,
         terminal: TerminalOverrides,
+        typography: TypographyOverrides,
         keepalive: KeepaliveOverrides,
         tab_title: TabTitleOverrides,
     }
@@ -727,6 +738,7 @@ protocol_profile! {
         cleartext: CleartextOverrides,
         connect_through: ConnectThroughOverrides,
         terminal: TerminalOverrides,
+        typography: TypographyOverrides,
         keepalive: KeepaliveOverrides,
         tab_title: TabTitleOverrides,
     }
@@ -738,6 +750,7 @@ protocol_profile! {
         serial: SerialLineOverrides,
         login: LoginOverrides,
         terminal: TerminalOverrides,
+        typography: TypographyOverrides,
         tab_title: TabTitleOverrides,
     }
 }
@@ -787,6 +800,7 @@ protocol_profile! {
     /// local shell runs on this computer as the signed-in user.
     LocalShellProtocolProfile, LocalShell {
         terminal: TerminalOverrides,
+        typography: TypographyOverrides,
         tab_title: TabTitleOverrides,
     }
 }
@@ -814,5 +828,39 @@ mod tests {
         let mut empty = SshProtocolProfile::empty("A".to_owned());
         empty.name = "Another name".to_owned();
         assert!(empty.sets_nothing(), "the rule is content, not name");
+    }
+
+    #[test]
+    fn a_built_in_profile_sets_no_typography_and_an_old_file_loads_without_any() {
+        assert_eq!(
+            SshProtocolProfile::builtin_profile().typography,
+            TypographyOverrides::default()
+        );
+        assert_eq!(
+            TelnetProtocolProfile::builtin_profile().typography,
+            TypographyOverrides::default()
+        );
+        assert_eq!(
+            SerialProtocolProfile::builtin_profile().typography,
+            TypographyOverrides::default()
+        );
+        assert_eq!(
+            LocalShellProtocolProfile::builtin_profile().typography,
+            TypographyOverrides::default()
+        );
+
+        let old = r#"
+            id = "5b0a1c6e-3f6e-4f4e-9a55-0d0e6d8f1a11"
+            name = "Old"
+            schema_version = 1
+
+            [terminal]
+            scrollback_lines = 500
+        "#;
+        let profile: SshProtocolProfile = toml::from_str(old).expect("an old profile loads");
+        assert_eq!(profile.typography, TypographyOverrides::default());
+        assert_eq!(profile.terminal.scrollback_lines, Some(500));
+        let written = toml::to_string(&profile).expect("write");
+        assert!(!written.contains("typography"), "{written}");
     }
 }

@@ -1184,6 +1184,7 @@ async fn get_effective_applies_the_baseline_logging_default_as_policy() {
         .expect("open")
         .with_baseline(transitus_core::profiles::PolicyBaseline {
             session_logging_default: Some(true),
+            ..Default::default()
         });
     let locked = Fixture { dir, host, api };
     let plain = fixture();

@@ -16,7 +16,7 @@ use crate::api::model::{
     VaultMatchReason,
 };
 use crate::api::prompt::UiAnswer;
-use crate::api::request::{RunCommandSpec, WaitPattern};
+use crate::api::request::{ButtonAnswers, RunCommandSpec, WaitPattern};
 use crate::api::text::{ReadTextSpec, TextPage};
 use crate::api::validators::ProfileValidators;
 use crate::api::{BroadcastCaller, LocalShellAccess, TabHolder, VaultAccess};

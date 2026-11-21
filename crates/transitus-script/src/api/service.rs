@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 use serde_json::Value;
-use transitus_core::broadcast::SendMode;
 use transitus_core::button_bar::KeyToken;
 use transitus_core::logging::Secret;
 use transitus_core::model::{
@@ -19,25 +18,25 @@ use super::error::{ApiError, ErrorKind};
 use super::events::Events;
 use super::export::{ExportJob, ExportWriteRequest, ExportWritten};
 use super::host::{
-    BroadcastCaller, CallOrigin, Host, HostFuture, RunKey, ScriptSecretAccess, SecretGrant,
-    TabAccess,
+    CallOrigin, Host, HostFuture, RunKey, ScriptSecretAccess, SecretGrant, TabAccess,
 };
 use super::import::{ImportApplyRequest, ImportJob, ImportReport};
-use super::model::{
-    BroadcastResult, CommandOutput, ScriptSecretAnswer, ScriptSecretSaved, ScriptSecretValue,
-    TabId, VaultMatches, VaultRef, VaultTags, WaitMatch,
-};
+use super::model::{CommandOutput, TabId, VaultRef, VaultTags, WaitMatch};
 use super::policy::SessionPolicy;
 use super::prompt::UiPrompt;
 use super::report::{RunProgress, RunResult, RunUpdate};
-use super::request::{
-    ButtonAnswers, MAX_SCROLLBACK_LINES, Request, RunCommandRequest, SecretTyping, TabTargets,
-    WaitForRequest,
-};
+use super::request::{Request, RunCommandRequest, SecretTyping, TabTargets, WaitForRequest};
 use super::store::ApiStore;
 use super::ui::{SecretHandle, SecretValue};
 use super::version::ApiVersion;
 use crate::host::RunSecrets;
+
+mod folder;
+mod profile;
+mod session;
+mod tab;
+mod ui;
+mod vault;
 
 /// The automation API: one entry point, [`Api::call_as`] ([`Api::call`] for an anonymous
 /// caller), that the Lua and JavaScript engines and the JSON-RPC server all
@@ -366,7 +365,6 @@ impl Api {
         origin: &CallOrigin,
         cancel: &CancelToken,
     ) -> Result<Value, ApiError> {
-        let host = self.host.as_ref();
         match request {
             Request::Version(_) => to_json(ApiVersion::CURRENT),
             Request::RunInfo(_) => to_json(origin.info()),
@@ -379,156 +377,58 @@ impl Api {
                 let update = RunResult::from_request(p, self.masker(origin.run()))?;
                 self.report(RunUpdate::Result(update), origin, cancel).await
             }
-            Request::ListSessions(p) => to_json(self.store.sessions(p.folder)?),
-            Request::GetSession(p) => to_json(self.store.session(p.id)?),
-            Request::GetEffectiveSession(p) => {
-                let tagged = host.vault_tag_credentials().await?;
-                to_json(self.store.effective_session(p.id, tagged)?)
+            request @ (Request::ListSessions(_)
+            | Request::GetSession(_)
+            | Request::GetEffectiveSession(_)
+            | Request::CreateSession(_)
+            | Request::UpdateSession(_)
+            | Request::MoveSession(_)
+            | Request::DeleteSession(_)
+            | Request::Connect(_)) => self.dispatch_session(request, origin, cancel).await,
+            request @ (Request::ListFolders(_)
+            | Request::CreateFolder(_)
+            | Request::RenameFolder(_)
+            | Request::MoveFolder(_)
+            | Request::DeleteFolder(_)) => self.dispatch_folder(request, origin, cancel).await,
+            request @ (Request::ListProfiles(_)
+            | Request::GetDefaultProfile(_)
+            | Request::GetProfile(_)
+            | Request::CreateProfile(_)
+            | Request::UpdateProfile(_)
+            | Request::DeleteProfile(_)
+            | Request::SetDefaultProfile(_)) => {
+                self.dispatch_profile(request, origin, cancel).await
             }
-            Request::CreateSession(p) => to_json(self.store.create_session(p)?),
-            Request::UpdateSession(p) => {
-                to_json(self.store.update_session(p.session, origin.attended())?)
-            }
-            Request::MoveSession(p) => to_json(self.store.move_session(p.id, p.folder)?),
-            Request::DeleteSession(p) => to_json(self.store.delete_session(p.id)?),
-            Request::Connect(p) => {
-                self.store.connectable(p.id)?;
-                to_json(live(cancel, host.connect(p.id)).await?)
-            }
-            Request::ListFolders(_) => to_json(self.store.folders()?),
-            Request::CreateFolder(p) => to_json(self.store.create_folder(p.name, p.parent)?),
-            Request::RenameFolder(p) => to_json(self.store.rename_folder(p.id, p.name)?),
-            Request::MoveFolder(p) => to_json(self.store.move_folder(p.id, p.parent)?),
-            Request::DeleteFolder(p) => to_json(self.store.delete_folder(p.id)?),
-            Request::ListProfiles(p) => to_json(self.store.profiles(p.kind)?),
-            Request::GetDefaultProfile(p) => to_json(self.store.default_profile(p.kind)?),
-            Request::GetProfile(p) => to_json(self.store.profile(p.kind, p.id)?),
-            Request::CreateProfile(p) => to_json(self.store.create_profile(p.kind, p.profile)?),
-            Request::UpdateProfile(p) => {
-                to_json(self.store.update_profile(p.kind, p.id, p.profile)?)
-            }
-            Request::DeleteProfile(p) => {
-                to_json(
-                    self.store
-                        .delete_profile(p.kind, p.id, p.replacement, p.use_default)?,
-                )
-            }
-            Request::SetDefaultProfile(p) => to_json(self.store.set_default_profile(p.kind, p.id)?),
-            Request::ListTabs(_) => to_json(live(cancel, host.tabs()).await?),
-            Request::Disconnect(p) => to_json(live(cancel, host.disconnect(p.tab)).await?),
-            Request::Forwards(p) => to_json(live(cancel, host.forwards(p.tab)).await?),
-            Request::AddForward(p) => {
-                p.forward
-                    .validate()
-                    .map_err(|err| ApiError::invalid(err.to_string()))?;
-                to_json(live(cancel, host.add_forward(p.tab, p.forward)).await?)
-            }
-            Request::RemoveForward(p) => {
-                to_json(live(cancel, host.remove_forward(p.tab, p.id)).await?)
-            }
-            Request::SendText(p) => {
-                refuse_handle(&p.text)?;
-                to_json(live(cancel, host.send(p.tab, p.text.into_bytes())).await?)
-            }
-            Request::SendKeys(p) => {
-                let bytes = encode_keys(&p.keys)?;
-                to_json(live(cancel, host.send(p.tab, bytes)).await?)
-            }
-            Request::ReadScreen(p) => to_json(live(cancel, host.read_screen(p.tab)).await?),
-            Request::ReadScrollback(p) => {
-                if !(1..=MAX_SCROLLBACK_LINES).contains(&p.lines) {
-                    return Err(ApiError::invalid(format!(
-                        "lines must be between 1 and {MAX_SCROLLBACK_LINES}"
-                    )));
-                }
-                to_json(live(cancel, host.read_scrollback(p.tab, p.lines)).await?)
-            }
-            Request::ReadText(p) => {
-                let spec = p.spec()?;
-                to_json(live(cancel, host.read_text(p.tab, spec)).await?)
-            }
-            Request::WaitFor(p) => to_json(self.wait_for(p, cancel).await?),
-            Request::RunCommand(p) => to_json(self.run_command(p, origin, cancel).await?),
-            Request::Broadcast(p) => {
-                refuse_handle(&p.text)?;
-                let bytes = match (p.keys, p.line_ending) {
-                    (true, Some(_)) => {
-                        return Err(ApiError::invalid("keys and line_ending cannot be combined"));
-                    }
-                    (true, None) => SendMode::encode_raw(&p.text)
-                        .map_err(|error| ApiError::invalid(error.to_string()))?,
-                    (false, ending) => ending
-                        .map_or(SendMode::Raw, |e| SendMode::Line(e.into()))
-                        .encode_verbatim(&p.text),
-                };
-                let target = p.target.to_send_target();
-                let caller = BroadcastCaller {
-                    local_shells: origin.local_shells(),
-                    run: origin.run().cloned(),
-                };
-                let sent = host.broadcast(target, bytes, caller);
-                let tabs = live(cancel, sent).await?;
-                to_json(BroadcastResult { tabs })
-            }
-            Request::ListButtonBars(_) => to_json(self.store.button_bars()?),
-            Request::InvokeButton(p) => {
-                let answers = ButtonAnswers::new(p.answers, p.use_defaults)?;
-                let vault = origin.vault().clone();
-                let call = host.invoke_button_with(p.tab, p.bar, p.button, answers, vault);
-                to_json(live(cancel, call).await?)
-            }
-            Request::ListVault(_) => {
-                let ids = live(cancel, host.vault_entries()).await?;
-                to_json(ids.into_iter().map(VaultRef::bare).collect::<Vec<_>>())
-            }
-            Request::FindVault(p) => {
-                let labels = p.checked()?;
-                let matches = live(cancel, host.vault_find(labels)).await?;
-                to_json(VaultMatches { matches })
-            }
-            Request::SetVaultTags(p) => {
-                let (id, tags) = p.checked()?;
-                to_json(self.set_vault_tags(id, tags, origin, cancel).await?)
-            }
-            Request::ClearVaultTags(p) => to_json(
-                self.set_vault_tags(p.id, Vec::new(), origin, cancel)
-                    .await?,
-            ),
-            Request::GetScriptSecret(p) => {
-                let caller = self.admit_script_secret(origin, &p.name, ScriptSecretAccess::Read)?;
-                let read =
-                    host.script_secret(origin.clone(), caller.script.clone(), p.name.clone());
-                let value = live(cancel, read)
-                    .await
-                    .map_err(|err| caller.refusal(err, &p.name))?;
-                let value = ScriptSecretValue::stored(value);
-                self.secrets.watch(caller.run, value.shared())?;
-                to_json(ScriptSecretAnswer { value })
-            }
-            Request::SetScriptSecret(p) => {
-                let caller =
-                    self.admit_script_secret(origin, &p.name, ScriptSecretAccess::Write)?;
-                self.secrets.watch(caller.run, p.value.shared())?;
-                let write = host.set_script_secret(
-                    origin.clone(),
-                    caller.script.clone(),
-                    p.name.clone(),
-                    p.value.to_secret(),
-                );
-                let created = live(cancel, write)
-                    .await
-                    .map_err(|err| caller.refusal(err, &p.name))?;
-                to_json(ScriptSecretSaved { created })
-            }
+            request @ (Request::ListTabs(_)
+            | Request::Disconnect(_)
+            | Request::Forwards(_)
+            | Request::AddForward(_)
+            | Request::RemoveForward(_)
+            | Request::SendText(_)
+            | Request::SendKeys(_)
+            | Request::ReadScreen(_)
+            | Request::ReadScrollback(_)
+            | Request::ReadText(_)
+            | Request::WaitFor(_)
+            | Request::RunCommand(_)
+            | Request::Broadcast(_)
+            | Request::ListButtonBars(_)
+            | Request::InvokeButton(_)) => self.dispatch_tab(request, origin, cancel).await,
+            request @ (Request::ListVault(_)
+            | Request::FindVault(_)
+            | Request::SetVaultTags(_)
+            | Request::ClearVaultTags(_)
+            | Request::GetScriptSecret(_)
+            | Request::SetScriptSecret(_)) => self.dispatch_vault(request, origin, cancel).await,
             Request::WriteExport(p) => to_json(self.write_export(p, origin, cancel).await?),
             Request::ImportApply(p) => to_json(self.apply_import(p, origin, cancel).await?),
-            Request::Confirm(p) => self.ask(UiPrompt::Confirm(p), origin, cancel).await,
-            Request::Select(p) => self.ask(UiPrompt::Select(p), origin, cancel).await,
-            Request::Choose(p) => self.ask(UiPrompt::Choose(p), origin, cancel).await,
-            Request::Checklist(p) => self.ask(UiPrompt::Checklist(p), origin, cancel).await,
-            Request::Input(p) => self.ask(UiPrompt::Input(p), origin, cancel).await,
-            Request::Form(p) => self.ask(UiPrompt::Form(p), origin, cancel).await,
-            Request::Secret(p) => self.ask(UiPrompt::Secret(p), origin, cancel).await,
+            request @ (Request::Confirm(_)
+            | Request::Select(_)
+            | Request::Choose(_)
+            | Request::Checklist(_)
+            | Request::Input(_)
+            | Request::Form(_)
+            | Request::Secret(_)) => self.dispatch_ui(request, origin, cancel).await,
         }
     }
 

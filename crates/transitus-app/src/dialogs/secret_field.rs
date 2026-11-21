@@ -6,9 +6,18 @@
 //! a copy. It is never prefilled from a stored secret, and `Debug` never prints it. The field is
 //! drawn masked unless the dialog's [`Reveal`] shows it: only holding the Show control shows it, and
 //! it hides again when the control is released, by itself after [`REVEAL_FOR`], and whenever the
-//! dialog hides it (a save, a change of view, closing). Copies iced makes while drawing an
-//! unmasked field are outside our control, which is why showing is short-lived.
+//! dialog hides it (a save, a change of view, closing).
+//!
+//! While masked, iced is only given a string of bullets, one per character, so the secret never
+//! reaches its per-grapheme copies. What iced hands back is that bullet string with the typed or
+//! pasted characters in it; [`SecretField::set`] reads the edit from it (an insertion shows where
+//! it went, a deletion only how much went) and applies it to the buffer. A deletion that leaves
+//! only bullets cannot say where it happened, so it removes from the end, where editing normally
+//! is; a bullet typed or pasted into a masked field counts as a bullet and is appended. What
+//! iced still copies is the text of the single edit (a keystroke or a paste), and the whole text
+//! while it is shown, which is why showing is short-lived.
 
+use std::cell::Cell;
 use std::fmt;
 use std::time::Duration;
 
@@ -26,7 +35,12 @@ pub const REVEAL_FOR: Duration = Duration::from_secs(20);
 #[derive(Default)]
 pub struct SecretField {
     value: Zeroizing<String>,
+    /// Whether the last view drew the text in clear, which decides how the next edit reads.
+    shown: Cell<bool>,
 }
+
+/// What a masked field shows for each character.
+const MASK: char = '\u{2022}';
 
 impl fmt::Debug for SecretField {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -35,9 +49,42 @@ impl fmt::Debug for SecretField {
 }
 
 impl SecretField {
-    /// Replaces the text with what the field now holds; the old text is wiped.
+    /// Applies what the input now holds: the whole text while shown, otherwise the bullet string
+    /// with the edit in it. The old text and `typed` are wiped.
     pub fn set(&mut self, typed: String) {
-        self.value = Zeroizing::new(typed);
+        let typed = Zeroizing::new(typed);
+        if self.shown.get() {
+            self.value = typed;
+        } else {
+            self.value = self.apply_masked_edit(&typed);
+        }
+    }
+
+    /// The text after the edit that turned the bullet string into `typed`.
+    fn apply_masked_edit(&self, typed: &str) -> Zeroizing<String> {
+        let old: Vec<(usize, char)> = self.value.char_indices().collect();
+        let kept = |count: usize| old.get(count).map_or(self.value.len(), |&(at, _)| at);
+        let chars: Vec<char> = typed.chars().collect();
+        let mut result = Zeroizing::new(String::with_capacity(self.value.len() + typed.len()));
+
+        let Some(first) = chars.iter().position(|&c| c != MASK) else {
+            let length = chars.len().min(old.len());
+            result.push_str(&self.value[..kept(length)]);
+            result.extend(std::iter::repeat_n(MASK, chars.len() - length));
+            return result;
+        };
+        let last = chars.iter().rposition(|&c| c != MASK).unwrap_or(first);
+        let prefix = first.min(old.len());
+        let suffix = (chars.len() - 1 - last).min(old.len() - prefix);
+        result.push_str(&self.value[..kept(prefix)]);
+        result.extend(&chars[first..=last]);
+        result.push_str(&self.value[kept(old.len() - suffix)..]);
+        result
+    }
+
+    /// The bullets drawn in place of the text.
+    fn mask(&self) -> Zeroizing<String> {
+        Zeroizing::new(MASK.to_string().repeat(self.chars()))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -83,12 +130,28 @@ impl SecretField {
         placeholder: &'a str,
         reveal: &Reveal,
     ) -> TextInput<'a, M> {
-        self.masked(placeholder).id(id).secure(!reveal.is_shown())
+        if reveal.is_shown() {
+            self.shown.set(true);
+            style::text_field(placeholder, &self.value).id(id)
+        } else {
+            self.masked(placeholder).id(id)
+        }
     }
 
     /// The text field, always masked: for a secret that may never be shown.
     pub fn masked<'a, M: Clone + 'a>(&'a self, placeholder: &'a str) -> TextInput<'a, M> {
-        style::text_field(placeholder, &self.value).secure(true)
+        self.shown.set(false);
+        style::text_field(placeholder, &self.mask()).secure(true)
+    }
+
+    /// The text iced is given for the field as drawn now.
+    #[cfg(test)]
+    pub fn view_text(&self) -> String {
+        if self.shown.get() {
+            self.value.to_string()
+        } else {
+            self.mask().to_string()
+        }
     }
 
     #[cfg(test)]
@@ -170,6 +233,63 @@ mod tests {
         assert_eq!(taken.expose_secret(), "second-secret");
         assert!(field.is_empty(), "nothing stays behind");
         assert!(!format!("{field:?} {taken:?}").contains("second"));
+    }
+
+    /// What the input hands back after the user typed or pasted `text` at character `at`,
+    /// replacing `removed` characters, in a field drawn masked.
+    fn edit(field: &mut SecretField, at: usize, removed: usize, text: &str) {
+        let mut shown: Vec<char> = field.view_text().chars().collect();
+        shown.splice(at..at + removed, text.chars());
+        field.set(shown.into_iter().collect());
+    }
+
+    #[test]
+    fn a_masked_field_gives_iced_only_bullets_and_keeps_the_edits() {
+        let mut field = SecretField::default();
+        let _: TextInput<'_, ()> = field.masked("");
+
+        edit(&mut field, 0, 0, "p");
+        edit(&mut field, 1, 0, "ass");
+        assert_eq!(field.as_str(), "pass");
+        assert_eq!(field.view_text(), "\u{2022}".repeat(4));
+
+        edit(&mut field, 4, 0, "w\u{e9}\u{4e2d}");
+        assert_eq!(field.as_str(), "passw\u{e9}\u{4e2d}");
+        assert_eq!(field.view_text(), "\u{2022}".repeat(7));
+
+        edit(&mut field, 2, 0, "-");
+        assert_eq!(field.as_str(), "pa-ssw\u{e9}\u{4e2d}");
+
+        edit(&mut field, 1, 2, "XY");
+        assert_eq!(
+            field.as_str(),
+            "pXYssw\u{e9}\u{4e2d}",
+            "typed over a selection"
+        );
+
+        edit(&mut field, 6, 1, "");
+        edit(&mut field, 5, 1, "");
+        assert_eq!(field.as_str(), "pXYssw", "deleted from the end");
+
+        edit(&mut field, 0, 6, "pasted");
+        assert_eq!(field.as_str(), "pasted");
+        edit(&mut field, 0, 6, "");
+        assert!(field.is_empty());
+        assert!(!field.view_text().contains('p'));
+    }
+
+    #[test]
+    fn a_shown_field_takes_the_whole_text_from_the_input() {
+        let mut field = SecretField::default();
+        field.set("a".to_owned());
+        let _: TextInput<'_, ()> = field.input("id", "", &{
+            let mut reveal = Reveal::default();
+            let _ = reveal.toggle(true, |generation| generation);
+            reveal
+        });
+        assert_eq!(field.view_text(), "a");
+        field.set("ab".to_owned());
+        assert_eq!(field.as_str(), "ab");
     }
 
     #[test]

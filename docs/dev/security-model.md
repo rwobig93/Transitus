@@ -65,6 +65,7 @@ Implemented in `crates/transitus-vault` (`source.rs`, `link.rs`), `crates/transi
 - Residual risks, accepted and documented:
   - the `keepass` crate's internal buffers and the `Command` environment (`OsString`) that carries the master password and session key to `bw` are not zeroized
   - there is no `mlock` or `VirtualLock` for backend memory, so it can reach swap
+  - a typed secret field (`SecretField`) gives iced only a string of bullets while masked, so the buffer stays `Zeroizing`; iced still copies the text of each keystroke or paste, and the whole text while Show is held (at most 20 s). Deleting inside a masked field cannot say where, so it removes from the end
   - a hibernation with the vault lock setting off keeps source state in memory like the data key
   - a malicious or replaced `bw` binary reads the master password. The absolute path, the policy pin, the version refusal and the environment allowlist reduce this and cannot prevent it
   - a vault that holds links is refused by older builds, so an older build cannot rotate the key past records it cannot read

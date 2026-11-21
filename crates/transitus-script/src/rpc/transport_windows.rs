@@ -8,6 +8,7 @@
 use std::ffi::c_void;
 use std::fmt;
 use std::io;
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -23,9 +24,10 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{
-    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-    TokenUser,
+    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY,
+    TOKEN_USER, TokenElevation, TokenUser,
 };
+use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -80,13 +82,16 @@ pub(crate) struct Listener {
 
 impl Listener {
     pub(crate) fn bind(endpoint: &Endpoint) -> Result<Self, RpcError> {
-        let security = OwnerOnly::new(&current_user_sid()?)?;
+        let security = OwnerOnly::new(&current_user_sid()?, current_process_elevated()?)?;
         let next =
             security
                 .create(&endpoint.path, true)
                 .map_err(|err| match err.raw_os_error() {
                     Some(code) if code == ERROR_ACCESS_DENIED as i32 => {
-                        RpcError::AlreadyRunning(endpoint.to_string())
+                        RpcError::AlreadyRunning(match existing_owner_sid(&endpoint.path) {
+                            Some(owner) => format!("{endpoint} (held by the user {owner})"),
+                            None => endpoint.to_string(),
+                        })
                     }
                     _ => err.into(),
                 })?;
@@ -135,8 +140,15 @@ struct OwnerOnly {
 unsafe impl Send for OwnerOnly {}
 
 impl OwnerOnly {
-    fn new(sid: &str) -> io::Result<Self> {
-        let sddl: Vec<u16> = format!("D:P(A;;GA;;;{sid})")
+    /// The descriptor text: the protected DACL for `sid`, and for an elevated process a
+    /// mandatory label that keeps lower-integrity processes from writing to the pipe.
+    fn sddl(sid: &str, elevated: bool) -> String {
+        let label = if elevated { "S:(ML;;NW;;;HI)" } else { "" };
+        format!("D:P(A;;GA;;;{sid}){label}")
+    }
+
+    fn new(sid: &str, elevated: bool) -> io::Result<Self> {
+        let sddl: Vec<u16> = Self::sddl(sid, elevated)
             .encode_utf16()
             .chain([0])
             .collect();
@@ -206,6 +218,45 @@ pub(crate) async fn connect(endpoint: &Endpoint) -> Result<NamedPipeClient, RpcE
         return Err(untrusted());
     }
     Ok(client)
+}
+
+/// The user SID of the process that holds the pipe at `path`, when it can be opened at
+/// identification level and the process queried.
+fn existing_owner_sid(path: &Path) -> Option<String> {
+    let pipe = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .security_qos_flags(SECURITY_IDENTIFICATION)
+        .open(path)
+        .ok()?;
+    server_user_sid(pipe.as_raw_handle()).ok()
+}
+
+/// Whether the current process runs with an elevated token.
+fn current_process_elevated() -> io::Result<bool> {
+    let mut token = ptr::null_mut();
+    // SAFETY: the current-process pseudo handle is valid; `token` receives a handle owned below.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `token` is a fresh handle this function owns.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut size = 0u32;
+    // SAFETY: `elevation` is a writable TOKEN_ELEVATION of the size passed.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenElevation,
+            (&raw mut elevation).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(elevation.TokenIsElevated != 0)
 }
 
 fn server_user_sid(pipe: RawHandle) -> io::Result<String> {
@@ -284,6 +335,16 @@ fn process_user_sid(process: RawHandle) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_elevated_process_labels_the_pipe_high_integrity_and_others_do_not() {
+        let elevated = OwnerOnly::sddl("S-1-5-21-1", true);
+        let plain = OwnerOnly::sddl("S-1-5-21-1", false);
+
+        assert_eq!(elevated, "D:P(A;;GA;;;S-1-5-21-1)S:(ML;;NW;;;HI)");
+        assert_eq!(plain, "D:P(A;;GA;;;S-1-5-21-1)");
+        OwnerOnly::new("S-1-5-21-1", true).expect("a labelled descriptor parses");
+    }
 
     #[test]
     fn the_endpoint_is_named_after_the_user_sid() {

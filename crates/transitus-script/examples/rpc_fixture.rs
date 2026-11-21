@@ -374,6 +374,9 @@ impl Served {
         let owner = BearerToken::generate().expect("owner token");
         let owner_text = owner.expose().to_owned();
         let auth = Arc::new(Authenticator::new(owner));
+        // The fixture issues script-bound tokens over the owner connection, as a Transitus with
+        // Forwarded script secrets turned on does.
+        auth.allow_owner_script_claims(true);
         let endpoint = endpoint_in(runtime.path());
         let handle = RpcServer::new(api, auth.clone())
             .start(LocalApiState::Enabled, &endpoint)

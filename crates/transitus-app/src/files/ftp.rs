@@ -502,10 +502,4 @@ impl FileSessions {
             })
             .clone()
     }
-
-    /// Tests: FTP tabs trust certificates with `trust`.
-    #[cfg(test)]
-    pub fn use_ftp_trust(&mut self, trust: Arc<CertificateTrust>) {
-        self.ftp_trust = Some(trust);
-    }
 }

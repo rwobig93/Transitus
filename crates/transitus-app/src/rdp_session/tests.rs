@@ -2826,3 +2826,18 @@ fn each_tab_keeps_its_own_certificate_trust_across_its_connects() {
     assert!(!Arc::ptr_eq(&gateway, &server));
     assert!(!Arc::ptr_eq(&gateway, &second.gateway(&shared)));
 }
+
+impl RdpSessions {
+    /// The status summary and standing warnings of `tab` (tests and diagnostics).
+    fn status(&self, tab: TabId) -> Option<(String, Vec<Cow<'static, str>>)> {
+        let entry = self.entries.get(&tab)?;
+        Some((entry.summary(), entry.warnings()))
+    }
+}
+
+impl RdpSessions {
+    /// Whether `tab` is an RDP tab.
+    pub fn contains(&self, tab: TabId) -> bool {
+        self.entries.contains_key(&tab)
+    }
+}

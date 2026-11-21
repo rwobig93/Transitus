@@ -499,3 +499,8 @@ fn times_are_shown_in_the_given_zone_and_unknown_times_as_a_dash() {
     }
     assert_eq!(format_mtime_in(None, &ahead), "-");
 }
+
+/// A time `secs` after the epoch, for tests.
+pub fn epoch_plus(secs: u64) -> SystemTime {
+    std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)
+}

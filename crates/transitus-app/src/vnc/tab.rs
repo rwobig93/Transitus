@@ -712,15 +712,6 @@ impl VncTab {
         }
     }
 
-    /// A message of the action bar over the display, as the workspace delivers it (tests).
-    #[cfg(test)]
-    pub fn bar_message(
-        &self,
-        message: crate::widgets::action_bar::Message<crate::widgets::action_bar::ExitFullscreen>,
-    ) -> ChromeMessage {
-        ChromeMessage::new(self.id(), message)
-    }
-
     /// Connects the way `recipe` says from the next connect on (a saved session read again, by
     /// a manual or an automatic reconnect). The tab's display follows a changed scaling, and
     /// view-only follows the saved setting only when that changed, so the bar's toggle is not

@@ -331,12 +331,6 @@ pub struct Restored {
 }
 
 impl VncSessions {
-    /// The hub's receiver, for tests that deliver connection events without iced.
-    #[cfg(test)]
-    pub fn take_hub(&mut self) -> mpsc::UnboundedReceiver<Message> {
-        self.hub_rx.take().expect("the hub is read once")
-    }
-
     /// Opens saved session `id` in a new tab when it is a VNC session; `None` otherwise (the
     /// terminal sessions handle it).
     pub fn connect_saved(

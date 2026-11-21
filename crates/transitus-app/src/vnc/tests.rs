@@ -51,7 +51,7 @@ use crate::session_lock::VaultSlot;
 use crate::strings;
 use crate::widgets::remote_display;
 use crate::window_modes::WindowModes;
-use crate::workspace::{self, Content, TabId};
+use crate::workspace::{self, ChromeMessage, Content, TabId};
 use transitus_core::model::ProfileProtocol;
 
 mod profiles;
@@ -2700,4 +2700,21 @@ async fn a_quick_tab_rebound_to_a_saved_session_keeps_its_connection_and_reconne
         stored.port(),
         "the reconnect reads the saved session"
     );
+}
+
+impl VncSessions {
+    /// The hub's receiver, for tests that deliver connection events without iced.
+    pub fn take_hub(&mut self) -> mpsc::UnboundedReceiver<Message> {
+        self.hub_rx.take().expect("the hub is read once")
+    }
+}
+
+impl VncTab {
+    /// A message of the action bar over the display, as the workspace delivers it (tests).
+    pub fn bar_message(
+        &self,
+        message: crate::widgets::action_bar::Message<crate::widgets::action_bar::ExitFullscreen>,
+    ) -> ChromeMessage {
+        ChromeMessage::new(self.id(), message)
+    }
 }

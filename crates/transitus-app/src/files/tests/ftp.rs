@@ -672,3 +672,10 @@ async fn the_certificate_question_of_a_session_set_credential_names_nothing() {
     assert_eq!(rig.h.certificates_asked.len(), 1);
     assert_eq!(rig.h.certificates_asked[0].sign_in, None);
 }
+
+impl FileSessions {
+    /// Tests: FTP tabs trust certificates with `trust`.
+    pub fn use_ftp_trust(&mut self, trust: Arc<CertificateTrust>) {
+        self.ftp_trust = Some(trust);
+    }
+}

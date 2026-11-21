@@ -382,18 +382,6 @@ impl FileSessions {
         self.splits = splits;
     }
 
-    /// The hub's receiver, for tests that deliver connection reports without iced.
-    #[cfg(test)]
-    pub fn take_hub(&mut self) -> mpsc::UnboundedReceiver<Message> {
-        self.hub_rx.take().expect("the hub is read once")
-    }
-
-    /// Tests: local panes start in `start`.
-    #[cfg(test)]
-    pub fn start_local_panes_in(&mut self, start: &std::path::Path) {
-        self.local_start = Some(start.to_owned());
-    }
-
     /// Opens the tab of a resolved file session, SFTP, SCP or FTP (see the module docs); a
     /// session that cannot be dialled shows a notice instead.
     pub fn open_file_session(

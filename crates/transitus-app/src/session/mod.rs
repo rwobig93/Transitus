@@ -2129,20 +2129,6 @@ impl Sessions {
         Effects::task(Task::done(Message::Drain { tab }))
     }
 
-    /// Tests: bytes of `tab`'s output not parsed yet.
-    #[cfg(test)]
-    pub fn pending_output(&self, tab: TabId) -> usize {
-        self.entries
-            .get(&tab)
-            .map_or(0, |entry| entry.backlog.len())
-    }
-
-    /// Tests: the number of `tab`'s current connection.
-    #[cfg(test)]
-    pub fn generation(&self, tab: TabId) -> Option<u64> {
-        self.entries.get(&tab).map(|entry| entry.generation)
-    }
-
     /// Acts on what the windows' workspaces report (drained in `App::after_windows_changed`).
     pub fn on_workspace_event(
         &mut self,

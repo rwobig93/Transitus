@@ -516,11 +516,5 @@ where
     time.map_or_else(|| "-".to_owned(), |at| LocalTime::format_in(at, zone))
 }
 
-/// A time `secs` after the epoch, for tests.
-#[cfg(test)]
-pub fn epoch_plus(secs: u64) -> SystemTime {
-    std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)
-}
-
 #[cfg(test)]
 mod tests;

@@ -947,12 +947,6 @@ impl RdpSessions {
         }
     }
 
-    /// Whether `tab` is an RDP tab.
-    #[cfg(test)]
-    pub fn contains(&self, tab: TabId) -> bool {
-        self.entries.contains_key(&tab)
-    }
-
     /// The key of RDP tab `tab`.
     pub fn key(&self, tab: TabId) -> Option<&RdpKey> {
         self.entries.get(&tab).map(|entry| &entry.target.key)
@@ -2825,13 +2819,6 @@ impl Entry {
 }
 
 impl RdpSessions {
-    /// The status summary and standing warnings of `tab` (tests and diagnostics).
-    #[cfg(test)]
-    fn status(&self, tab: TabId) -> Option<(String, Vec<Cow<'static, str>>)> {
-        let entry = self.entries.get(&tab)?;
-        Some((entry.summary(), entry.warnings()))
-    }
-
     /// Warns every connected session that holds a feature a policy change just forbade; none is
     /// disconnected. A reconnect resolves the policy again and drops the warning.
     pub fn policy_tightened(&mut self, tightened: &[Tightened]) {

@@ -2888,3 +2888,19 @@ fn the_start_up_sweep_deletes_only_old_logs_and_only_when_retention_is_on() {
     assert!(!old.exists());
     assert!(new.exists());
 }
+
+impl Sessions {
+    /// Tests: the number of `tab`'s current connection.
+    pub fn generation(&self, tab: TabId) -> Option<u64> {
+        self.entries.get(&tab).map(|entry| entry.generation)
+    }
+}
+
+impl Sessions {
+    /// Tests: bytes of `tab`'s output not parsed yet.
+    pub fn pending_output(&self, tab: TabId) -> usize {
+        self.entries
+            .get(&tab)
+            .map_or(0, |entry| entry.backlog.len())
+    }
+}

@@ -1166,3 +1166,17 @@ fn a_drop_goes_to_the_active_files_tab_of_the_window() {
         "a files tab hidden behind another tab of its tile does not take drops"
     );
 }
+
+impl FileSessions {
+    /// Tests: local panes start in `start`.
+    pub fn start_local_panes_in(&mut self, start: &std::path::Path) {
+        self.local_start = Some(start.to_owned());
+    }
+}
+
+impl FileSessions {
+    /// The hub's receiver, for tests that deliver connection reports without iced.
+    pub fn take_hub(&mut self) -> mpsc::UnboundedReceiver<Message> {
+        self.hub_rx.take().expect("the hub is read once")
+    }
+}

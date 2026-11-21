@@ -255,6 +255,27 @@ async fn a_stored_password_answers_the_keyboard_interactive_password_question_fi
 }
 
 #[tokio::test]
+async fn a_stored_password_never_answers_a_hidden_one_time_code_prompt() {
+    let server = TestServer::start(kbd_only_server(
+        &[("Verification code: ", false)],
+        &["123456"],
+    ))
+    .await;
+    let prompter = ScriptedPrompter::new(vec![ScriptedResponse::Answers(vec!["123456"])]);
+    let success = with_stored_kbd_password(&server, prompter.clone()).await;
+
+    assert_eq!(success.method, AuthMethodKind::KeyboardInteractive);
+    let seen = prompter.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "the code prompt goes to the user");
+    assert_eq!(seen[0].fields[0].text, "Verification code: ");
+    assert_eq!(
+        server.log_with("auth:keyboard-interactive-response").len(),
+        1,
+        "the stored password is never sent as the code"
+    );
+}
+
+#[tokio::test]
 async fn a_keyboard_interactive_round_asking_more_than_a_password_goes_to_the_prompt() {
     let server = TestServer::start(kbd_only_server(
         &[("Password: ", false), ("Code: ", true)],

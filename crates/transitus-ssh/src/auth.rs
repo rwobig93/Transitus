@@ -53,6 +53,19 @@ use crate::signer::{
 /// cannot keep the client prompting forever.
 pub const MAX_KEYBOARD_INTERACTIVE_ROUNDS: u32 = 16;
 
+/// Whether a keyboard-interactive prompt asks for the account password, judged from its text
+/// so that a stored password never answers a one-time-code prompt (and lands in the server's
+/// failed-2FA log). Unrecognised wording, localised prompts included, goes to the prompter.
+fn is_password_prompt(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let one_time = text.contains("one-time")
+        || text.contains("one time")
+        || text
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word == "otp");
+    (text.contains("password") || text.contains("passphrase")) && !one_time
+}
+
 /// An SSH user authentication method (RFC 4252 method name).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AuthMethodKind {
@@ -480,8 +493,8 @@ impl<'s> AuthSession<'s> {
     }
 
     /// Attempts `keyboard-interactive`, answering the first round that asks for exactly one
-    /// hidden answer (the server's password question) with `password`; every other info
-    /// request goes to the session's [`AuthPrompter`].
+    /// hidden answer whose prompt names a password or passphrase with `password`; every other
+    /// info request (one-time codes included) goes to the session's [`AuthPrompter`].
     pub async fn try_keyboard_interactive_with_password(
         &mut self,
         submethods: &str,
@@ -542,7 +555,10 @@ impl<'s> AuthSession<'s> {
                 fields,
                 attempt: round,
             };
-            let asks_password = matches!(request.fields.as_slice(), [field] if !field.echo);
+            let asks_password = matches!(
+                request.fields.as_slice(),
+                [field] if !field.echo && is_password_prompt(&field.text)
+            );
             let answers =
                 if expected == 0 && request.name.is_empty() && request.instructions.is_empty() {
                     // Empty round (servers use it to finish the exchange): nothing to show.
@@ -1245,6 +1261,28 @@ mod tests {
             AuthOrder::parse(&["hostbased"]),
             Err(AuthError::UnknownMethod(name)) if name == "hostbased"
         ));
+    }
+
+    #[test]
+    fn only_password_prompts_count_as_password_questions() {
+        for text in [
+            "Password: ",
+            "alice@host's password:",
+            "LDAP PASSWORD:",
+            "Enter passphrase:",
+        ] {
+            assert!(is_password_prompt(text), "{text}");
+        }
+        for text in [
+            "Verification code: ",
+            "One-time password (OATH) for `alice': ",
+            "OTP password:",
+            "Enter PASSCODE:",
+            "Kennwort:",
+            "",
+        ] {
+            assert!(!is_password_prompt(text), "{text}");
+        }
     }
 
     struct Named(AuthMethodKind, &'static str);

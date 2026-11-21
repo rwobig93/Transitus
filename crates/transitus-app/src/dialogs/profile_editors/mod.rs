@@ -221,6 +221,13 @@ macro_rules! profile_types {
                 }
             }
 
+            /// The profile list's share of the window once a resize finished, once.
+            fn take_list_split(&mut self) -> Option<f32> {
+                match self {
+                    $(Self::$variant(pane) => TabPane::take_list_split(pane.as_mut()),)+
+                }
+            }
+
             fn ty(&self) -> ProfileType {
                 match self {
                     $(Self::$variant(_) => ProfileType::$variant,)+
@@ -346,6 +353,11 @@ pub struct ProfileEditors {
     protocol_changes: Vec<ProtocolChange>,
     /// The send button the options window inserts into.
     options_target: Option<OptionsTarget>,
+    /// The profile list's share of the window's width, as the app last saved it; `None` until
+    /// the user resized it.
+    list_split: Option<f32>,
+    /// A share a finished resize left, until [`Self::take_list_split`].
+    list_split_done: Option<f32>,
 }
 
 /// A send button of a bar, named so a button of another bar that happens to have the same uid
@@ -394,7 +406,20 @@ impl ProfileEditors {
             policy: FieldPolicy::default(),
             protocol_changes: Vec::new(),
             options_target: None,
+            list_split: None,
+            list_split_done: None,
         }
+    }
+
+    /// Sets the profile list's share of the window's width for the tabs opened from now on.
+    pub fn set_list_split(&mut self, share: Option<f32>) {
+        self.list_split = share;
+    }
+
+    /// The share a finished resize of the profile list left since the last call; the app saves
+    /// it.
+    pub fn take_list_split(&mut self) -> Option<f32> {
+        self.list_split_done.take()
     }
 
     /// Sets the session fields the administrator locks; the protocol profile forms opened from
@@ -623,6 +648,7 @@ impl ProfileEditors {
             credentials: Arc::clone(&self.credentials),
             policy: self.policy.clone(),
             provided: transitus_core::settings::ProvidedProfiles::installed(),
+            list_split: self.list_split,
         };
         match Open::new(ty, dir, &offers) {
             Ok(open) => State::Ready(open),
@@ -797,6 +823,10 @@ impl ProfileEditors {
         if let Open::Protocols(pane) = open {
             self.protocol_changes.extend(pane.take_changes());
         }
+        if let Some(share) = open.take_list_split() {
+            self.list_split = Some(share);
+            self.list_split_done = Some(share);
+        }
         if outcome == Outcome::Leave {
             self.finish_leave(switch_to, bar);
         }
@@ -944,6 +974,33 @@ mod tests {
 
     fn send_color(editors: &mut ProfileEditors, message: MessageOf<color::ColorEditor>) {
         let _ = editors.update(Message::Color(message));
+    }
+
+    #[test]
+    fn a_finished_list_resize_is_taken_once_and_the_next_tab_opens_with_it() {
+        use crate::widgets::split::SplitChange;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut editors = dialog(&dir);
+        let _ = editors.update(Message::Open(ProfileType::Color));
+        let resize = |editors: &mut ProfileEditors, fraction, finished| {
+            send_color(
+                editors,
+                ShellMessage::ListSplit(SplitChange { fraction, finished }),
+            );
+        };
+
+        resize(&mut editors, 0.3, false);
+        assert_eq!(editors.take_list_split(), None, "a drag is not over yet");
+        resize(&mut editors, 0.31, true);
+        assert_eq!(editors.take_list_split(), Some(0.31));
+        assert_eq!(editors.take_list_split(), None, "taken once");
+
+        let _ = editors.update(Message::Switch(ProfileType::Highlight));
+        match editors.open() {
+            Some(Open::Highlight(pane)) => assert_eq!(pane.shell.list_split(), 0.31),
+            _ => panic!("the highlight tab is not open"),
+        }
     }
 
     #[test]

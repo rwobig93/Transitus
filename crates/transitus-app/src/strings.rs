@@ -3362,6 +3362,8 @@ pub fn profiles_window_title() -> String {
 pub const PROFILES_STORE_UNAVAILABLE: &str = "The profile store is not available";
 pub const PROFILES_LIST_EMPTY: &str = "No profiles yet";
 pub const PROFILES_NEW: &str = "New profile";
+pub const PROFILES_LIST_SPLIT_NAME: &str =
+    "Resize the profile list (drag, or the arrow keys while it has focus)";
 pub const PROFILES_SELECT_HINT: &str = "Choose a profile to edit, or create a new one";
 pub const PROFILES_LABEL_NAME: &str = "Name";
 pub const PROFILES_PLACEHOLDER_NAME: &str = "Name shown in profile pickers";

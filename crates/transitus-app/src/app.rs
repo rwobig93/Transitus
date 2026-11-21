@@ -5023,6 +5023,9 @@ impl App {
             .profile_editors
             .update(message)
             .map(Message::ProfileEditors);
+        if let Some(share) = self.profile_editors.take_list_split() {
+            self.panels.set_profile_list_split(share);
+        }
         if self.profile_editors.take_credential_request() {
             task = Task::batch([task, self.open_vault_manager()]);
         }
@@ -5381,6 +5384,8 @@ impl App {
             .refresh_credentials(self.session_lock.credential_names());
         self.profile_editors
             .set_field_policy(self.session_field_policy());
+        self.profile_editors
+            .set_list_split(Some(self.panels.profile_list_split()));
     }
 
     /// The scripts whose parameters the Script parameters section of a session or protocol
@@ -14062,6 +14067,49 @@ mod tests {
         let text = saved().expect("the layout file");
         assert!(text.contains("connect_width = 960.0"), "{text}");
         drop(app.view(app.windows.main_window()));
+    }
+
+    #[test]
+    fn resizing_the_profile_list_saves_its_share_in_the_panel_layout_and_the_next_open_uses_it() {
+        use crate::dialogs::profile_editors::shell::ShellMessage;
+        use crate::widgets::split::SplitChange;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        app.panels.load_persisted(dir.path());
+        app.profile_editors.set_data_dir(dir.path());
+        let saved = || std::fs::read_to_string(dir.path().join("panel-layout.toml")).ok();
+        let resize = |app: &mut App, fraction, finished| {
+            let change = SplitChange { fraction, finished };
+            let _ = app.update(Message::ProfileEditors(profile_editors::Message::Color(
+                ShellMessage::ListSplit(change),
+            )));
+        };
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Open(
+            profile_editors::ProfileType::Color,
+        )));
+
+        resize(&mut app, 0.3, false);
+        assert!(
+            saved().is_none_or(|text| !text.contains("profile_list_split")),
+            "nothing is written while the handle is held"
+        );
+        resize(&mut app, 0.3, true);
+        assert_eq!(app.panels.profile_list_split(), 0.3);
+        let text = saved().expect("the layout file");
+        assert!(text.contains("profile_list_split = 0.3"), "{text}");
+
+        let _ = app.update(Message::ProfileEditors(profile_editors::Message::Switch(
+            profile_editors::ProfileType::Highlight,
+        )));
+        let change = SplitChange {
+            fraction: 0.4,
+            finished: true,
+        };
+        let _ = app.update(Message::ProfileEditors(
+            profile_editors::Message::Highlight(ShellMessage::ListSplit(change)),
+        ));
+        assert_eq!(app.panels.profile_list_split(), 0.4);
     }
 
     #[test]

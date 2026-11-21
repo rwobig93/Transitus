@@ -950,6 +950,12 @@ macro_rules! protocol_panes {
                 }
             }
 
+            fn take_list_split(&mut self) -> Option<f32> {
+                match self {
+                    $(Self::$variant(pane) => TabPane::take_list_split(pane.as_mut()),)+
+                }
+            }
+
             fn take_credential_request(&mut self) -> bool {
                 match self {
                     $(Self::$variant(pane) => credential_request(pane),)+
@@ -1269,6 +1275,12 @@ impl TabPane for ProtocolPane {
 
     fn take_stored_change(&mut self) -> bool {
         !self.changes.is_empty()
+    }
+
+    fn take_list_split(&mut self) -> Option<f32> {
+        let share = self.pane.take_list_split()?;
+        self.offers.list_split = Some(share);
+        Some(share)
     }
 
     fn view(&self) -> Element<'_, ProtocolMessage> {

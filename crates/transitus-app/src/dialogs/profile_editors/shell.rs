@@ -29,6 +29,7 @@ use crate::automation::parameters::ScriptParams;
 use crate::dialogs::popup::{Popup, PopupButton};
 use crate::dialogs::session_editor::{FieldPolicy, ScriptOffer};
 use crate::import_export::picker::{FilePicker, FileRequest};
+use crate::panels::state::PROFILE_LIST_SPLIT_DEFAULT;
 use crate::session_lock::CredentialName;
 use crate::strings;
 use crate::style;
@@ -36,10 +37,13 @@ use crate::widgets::key_button::key_button;
 use crate::widgets::key_select::key_select;
 use crate::widgets::named_button::with_reason;
 use crate::widgets::selection_cue::{DEFAULT_TEXT_SIZE, marked};
+use crate::widgets::split::{Axis, SplitChange, SplitState, split};
 use crate::widgets::tab_strip::TAB_PADDING;
 use crate::widgets::ui::ButtonKind;
 
-const LIST_WIDTH: f32 = 210.0;
+/// The narrowest the profile list and the editor beside it can be made, in logical pixels.
+const LIST_MIN_WIDTH: f32 = 180.0;
+const EDITOR_MIN_WIDTH: f32 = 420.0;
 
 /// The kind of the discard and delete question popups: their "keep editing" button is focused
 /// when a question appears, and is Enter's answer to it (Enter never discards or deletes).
@@ -212,6 +216,8 @@ pub struct PaneOffers {
     pub policy: FieldPolicy,
     /// The protocol profiles the administrator policy provides, listed read-only.
     pub provided: Arc<ProvidedProfiles>,
+    /// The profile list's share of the window's width; `None` until the user resized it.
+    pub list_split: Option<f32>,
 }
 
 /// One tab of the dialog: the shell of one profile type ([`Pane`]), or a pane over several
@@ -243,6 +249,9 @@ pub trait TabPane: Sized {
 
     /// Whether the stores changed since the last call.
     fn take_stored_change(&mut self) -> bool;
+
+    /// The profile list's share of the window once a resize finished, once.
+    fn take_list_split(&mut self) -> Option<f32>;
 
     fn view(&self) -> Element<'_, Self::Message>;
 
@@ -285,6 +294,9 @@ where
             .set_hidden_scripts(Arc::clone(&offers.hidden_scripts));
         pane.shell
             .set_script_params(Arc::clone(&offers.script_params));
+        if let Some(share) = offers.list_split {
+            pane.shell.set_list_split(share);
+        }
         Ok(pane)
     }
 
@@ -319,6 +331,10 @@ where
 
     fn take_stored_change(&mut self) -> bool {
         self.shell.take_stored_change()
+    }
+
+    fn take_list_split(&mut self) -> Option<f32> {
+        self.shell.take_list_split()
     }
 
     fn view(&self) -> Element<'_, Self::Message> {
@@ -414,6 +430,8 @@ pub(super) fn save_new_after<E: ProfileEditor>(edits: Vec<E::Edit>) -> (Vec<Prob
 pub enum ShellMessage<Id, Edit> {
     Select(Id),
     New,
+    /// The handle between the list and the editor moved.
+    ListSplit(SplitChange),
     Name(String),
     Edit(Edit),
     Save,
@@ -554,6 +572,10 @@ pub struct Shell<E: ProfileEditor> {
     /// The saves, deletes and changes of the default that reached the stores since the last
     /// [`Self::take_changes`].
     changes: Vec<StoredChange<IdOf<E>>>,
+    /// The list's share of the window's width as last dragged.
+    list_split: f32,
+    /// The share a finished resize left, until [`Self::take_list_split`].
+    list_split_done: Option<f32>,
 }
 
 impl<E: ProfileEditor> Shell<E> {
@@ -570,6 +592,8 @@ impl<E: ProfileEditor> Shell<E> {
             script_params: Arc::default(),
             credentials: Arc::default(),
             changes: Vec::new(),
+            list_split: PROFILE_LIST_SPLIT_DEFAULT,
+            list_split_done: None,
         };
         shell.refresh(env);
         shell
@@ -584,6 +608,21 @@ impl<E: ProfileEditor> Shell<E> {
     /// What reached the stores since the last call, oldest first.
     pub fn take_changes(&mut self) -> Vec<StoredChange<IdOf<E>>> {
         std::mem::take(&mut self.changes)
+    }
+
+    /// Sets the list's share of the window's width.
+    pub fn set_list_split(&mut self, share: f32) {
+        self.list_split = share;
+    }
+
+    #[cfg(test)]
+    pub fn list_split(&self) -> f32 {
+        self.list_split
+    }
+
+    /// The list's share of the window's width once a resize finished, once.
+    pub fn take_list_split(&mut self) -> Option<f32> {
+        self.list_split_done.take()
     }
 
     /// The open editor.
@@ -773,6 +812,12 @@ impl<E: ProfileEditor> Shell<E> {
         match message {
             ShellMessage::Select(id) => return self.navigate(Nav::Select(id), env),
             ShellMessage::New => return self.navigate(Nav::New, env),
+            ShellMessage::ListSplit(change) => {
+                self.list_split = change.fraction;
+                if change.finished {
+                    self.list_split_done = Some(change.fraction);
+                }
+            }
             ShellMessage::Name(_)
             | ShellMessage::Save
             | ShellMessage::Delete
@@ -1198,9 +1243,17 @@ fn name_problems<Id: PartialEq>(name: &str, own: Id, entries: &[ProfileEntry<Id>
 impl<E: ProfileEditor> Shell<E> {
     /// The list, and beside it the open profile's editor with its actions.
     pub fn view(&self) -> Element<'_, MessageOf<E>> {
-        row![self.list_view(), self.editor_view()]
-            .spacing(12)
-            .into()
+        let state = SplitState::new(self.list_split, PROFILE_LIST_SPLIT_DEFAULT)
+            .with_minimums(LIST_MIN_WIDTH, EDITOR_MIN_WIDTH);
+        split(
+            Axis::Horizontal,
+            state,
+            self.list_view(),
+            self.editor_view(),
+            ShellMessage::ListSplit,
+        )
+        .name(strings::PROFILES_LIST_SPLIT_NAME)
+        .into()
     }
 
     fn list_view(&self) -> Element<'_, MessageOf<E>> {
@@ -1233,7 +1286,7 @@ impl<E: ProfileEditor> Shell<E> {
             container(style::scroll(list)).height(Length::Fill),
         ]
         .spacing(8)
-        .width(LIST_WIDTH)
+        .width(Length::Fill)
         .height(Length::Fill)
         .into()
     }

@@ -16,4 +16,11 @@ pub mod restriction;
 pub mod timeout;
 pub mod transport;
 
+use std::future::Future;
+use std::pin::Pin;
+
 pub use transitus_core::sync::MutexExt;
+
+/// A boxed, `Send` future: the object-safe return type of plug-in traits and hook closures
+/// that must be usable as trait objects. The protocol crates re-export it.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

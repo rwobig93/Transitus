@@ -52,7 +52,7 @@ pub mod transfer_names;
 // the parser into a self-contained file like `scp/wire/`.
 
 /// `crate::BoxFuture` as in `transitus-ssh/src/lib.rs`, which `credentials.rs` names.
-pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+pub use transitus_proto::BoxFuture;
 
 #[path = "../../crates/transitus-ssh/src/credentials.rs"]
 #[allow(dead_code)]

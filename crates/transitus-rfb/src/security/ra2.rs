@@ -649,13 +649,6 @@ mod tests {
     use super::*;
     use rsa::pkcs8::DecodePrivateKey;
 
-    fn hex(text: &str) -> Vec<u8> {
-        (0..text.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
-            .collect()
-    }
-
     // Test-only 1024-bit keys generated with
     // `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 -outform DER`.
     fn server_private() -> RsaPrivateKey {
@@ -672,11 +665,11 @@ mod tests {
     /// Appendix G (key, nonce, header, message F7FB -> 19DD + tag).
     #[test]
     fn eax_wiring_matches_the_published_eax_paper_vector() {
-        let key = hex("91945D3F4DCBEE0BF45EF52255F095A4");
-        let nonce = hex("BECAF043B0A23D843194BA972C66DEBD");
-        let header = hex("FA3BFD4806EB53FA");
+        let key = hex::decode("91945D3F4DCBEE0BF45EF52255F095A4").unwrap();
+        let nonce = hex::decode("BECAF043B0A23D843194BA972C66DEBD").unwrap();
+        let header = hex::decode("FA3BFD4806EB53FA").unwrap();
         let cipher = Eax::<Aes128>::new_from_slice(&key).unwrap();
-        let mut body = hex("F7FB");
+        let mut body = hex::decode("F7FB").unwrap();
         let tag = cipher
             .encrypt_inout_detached(
                 nonce.as_slice().try_into().unwrap(),
@@ -684,8 +677,11 @@ mod tests {
                 body.as_mut_slice().into(),
             )
             .unwrap();
-        assert_eq!(body, hex("19DD"));
-        assert_eq!(tag.to_vec(), hex("5C4C9331049D0BDAB0277408F67967E5"));
+        assert_eq!(body, hex::decode("19DD").unwrap());
+        assert_eq!(
+            tag.to_vec(),
+            hex::decode("5C4C9331049D0BDAB0277408F67967E5").unwrap()
+        );
     }
 
     /// Expected keys computed with `openssl dgst -sha1` / `-sha256` over the concatenated
@@ -693,11 +689,11 @@ mod tests {
     #[test]
     fn session_keys_follow_the_documented_derivation() {
         let (c2s, s2c) = Ra2Variant::Ra2.session_keys(&[0x22; 16], &[0x11; 16]);
-        assert_eq!(*c2s, hex(RA2_C2S));
-        assert_eq!(*s2c, hex(RA2_S2C));
+        assert_eq!(*c2s, hex::decode(RA2_C2S).unwrap());
+        assert_eq!(*s2c, hex::decode(RA2_S2C).unwrap());
         let (c2s, s2c) = Ra2Variant::Ra2_256.session_keys(&[0x22; 32], &[0x11; 32]);
-        assert_eq!(*c2s, hex(RA2_256_C2S));
-        assert_eq!(*s2c, hex(RA2_256_S2C));
+        assert_eq!(*c2s, hex::decode(RA2_256_C2S).unwrap());
+        assert_eq!(*s2c, hex::decode(RA2_256_S2C).unwrap());
     }
 
     const RA2_C2S: &str = "a37a9f4cbbb7371a9d1c346f8fc14844";

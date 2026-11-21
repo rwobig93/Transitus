@@ -12,6 +12,7 @@ workspace = true
 base64ct = { version = "1.8.3", features = ["alloc"] }
 bytes = "1.12.1"
 getrandom = "0.4.3"
+hex = "0.4.3"
 # PKCS#11 attributes and mechanisms for the smart card signer; module loading, discovery
 # and session/PIN plumbing stay in `transitus-smartcard`.
 cryptoki = "0.12.1"

@@ -73,13 +73,6 @@ fn backend(err: impl std::fmt::Display) -> FidoError {
     FidoError::Backend(format!("signature counter store: {err}"))
 }
 
-fn hex(credential: &[u8; 32]) -> String {
-    credential
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
 /// `(hex id, counter)` of a well-formed line.
 fn parse(line: &str) -> Option<(&str, u32)> {
     let mut fields = line.split_whitespace();
@@ -101,7 +94,7 @@ impl CounterStore for FileCounterStore {
         let _lock = FileLock::acquire_timeout(dir, LOCK_TIMEOUT).map_err(backend)?;
 
         let text = self.read()?;
-        let id = hex(credential);
+        let id = hex::encode(credential);
         let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
         let known = lines.iter().enumerate().find_map(|(index, line)| {
             parse(line)
@@ -160,7 +153,7 @@ mod tests {
         reopened.check_and_record(&credential(2), 2).unwrap();
 
         let text = std::fs::read_to_string(reopened.path()).unwrap();
-        assert!(text.contains(&format!("{} 6", hex(&credential(1)))));
+        assert!(text.contains(&format!("{} 6", hex::encode(credential(1)))));
         assert!(text.ends_with('\n'));
         assert_eq!(text.lines().count(), 2, "one line per credential");
         assert!(reopened.path().ends_with("ssh/fido-counters"));
@@ -197,7 +190,7 @@ mod tests {
         let store = FileCounterStore::new(dir.path());
         assert_eq!(
             std::fs::read_to_string(store.path()).unwrap(),
-            format!("{} 8\n", hex(&credential(1))),
+            format!("{} 8\n", hex::encode(credential(1))),
             "a lost update would leave a lower counter"
         );
         for counter in 1..=8 {
@@ -210,7 +203,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = FileCounterStore::new(dir.path());
         std::fs::create_dir_all(store.path().parent().unwrap()).unwrap();
-        let known = hex(&credential(3));
+        let known = hex::encode(credential(3));
         std::fs::write(
             store.path(),
             format!("# note\nnot a counter\n{known} 4\nzz 1\n"),
@@ -225,7 +218,7 @@ mod tests {
             std::fs::read_to_string(store.path()).unwrap(),
             format!(
                 "# note\nnot a counter\n{known} 9\nzz 1\n{} 1\n",
-                hex(&credential(4))
+                hex::encode(credential(4))
             )
         );
     }
@@ -241,7 +234,7 @@ mod tests {
             id
         };
         let text: String = (0..MAX_ENTRIES as u32)
-            .map(|index| format!("{} 1\n", hex(&id(index))))
+            .map(|index| format!("{} 1\n", hex::encode(id(index))))
             .collect();
         std::fs::write(store.path(), &text).unwrap();
 

@@ -21,8 +21,6 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,7 +30,7 @@ use tokio::sync::watch;
 use crate::error::RfbError;
 
 /// Boxed future used by the [`IdentityPrompter`] callback.
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub use transitus_proto::BoxFuture;
 
 /// Default bound on how long an identity prompt may wait for the user.
 pub const DEFAULT_PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -62,10 +60,7 @@ impl Fingerprint {
             return None;
         }
         let mut out = [0u8; 32];
-        for (byte, pair) in out.iter_mut().zip(digits.chunks(2)) {
-            let pair = std::str::from_utf8(pair).ok()?;
-            *byte = u8::from_str_radix(pair, 16).ok()?;
-        }
+        hex::decode_to_slice(&digits, &mut out).ok()?;
         Some(Self(out))
     }
 }

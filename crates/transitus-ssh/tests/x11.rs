@@ -197,17 +197,6 @@ where
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn from_hex(text: &str) -> Vec<u8> {
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
-        .collect()
-}
-
 /// A little-endian setup request carrying `cookie` as `MIT-MAGIC-COOKIE-1`.
 fn setup_with(cookie: &[u8]) -> Vec<u8> {
     SetupRequest {
@@ -283,7 +272,7 @@ fn requested_cookies(server: &TestServer) -> Vec<Vec<u8>> {
             assert_eq!(fields[3], "0", "screen");
             assert_eq!(fields[4], "false", "single connection");
             assert_eq!(fields[2].len(), 32, "16 bytes of hex");
-            from_hex(fields[2])
+            hex::decode(fields[2]).unwrap()
         })
         .collect()
 }
@@ -368,7 +357,7 @@ async fn assert_untrusted_relay(x: &FakeXServer) {
         server
             .log()
             .iter()
-            .all(|entry| !entry.contains(&hex(&REAL)))
+            .all(|entry| !entry.contains(&hex::encode(REAL)))
     );
     assert_eq!(forwarder.active_channels(), 1);
 }
@@ -542,7 +531,7 @@ async fn channels_with_a_wrong_or_malformed_setup_are_closed_without_reaching_th
             unreachable!()
         };
         assert!(
-            !reason.contains(&hex(&fake)) && !reason.contains(&hex(&REAL)),
+            !reason.contains(&hex::encode(&fake)) && !reason.contains(&hex::encode(REAL)),
             "{label}"
         );
     }

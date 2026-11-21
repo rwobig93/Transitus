@@ -3,8 +3,6 @@
 //! against.
 
 use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -71,7 +69,7 @@ pub struct DecodedRectangle {
     pub data: Vec<u8>,
 }
 
-pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub(crate) use transitus_proto::BoxFuture;
 
 /// Decodes one rectangle's encoding-specific payload from the wire.
 ///

@@ -888,10 +888,6 @@ fn b64_lines(bytes: &[u8]) -> Vec<String> {
         .collect()
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn ssh_string(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
     out.extend_from_slice(bytes);
@@ -988,7 +984,7 @@ pub fn ed25519_to_ppk(key: &PrivateKey, comment: &str, encryption: PpkEncryption
             kdf_lines.push(format!("Argon2-Memory: {memory}"));
             kdf_lines.push(format!("Argon2-Passes: {passes}"));
             kdf_lines.push(format!("Argon2-Parallelism: {parallelism}"));
-            kdf_lines.push(format!("Argon2-Salt: {}", hex(&salt)));
+            kdf_lines.push(format!("Argon2-Salt: {}", hex::encode(salt)));
             (
                 out[..32].to_vec(),
                 out[32..48].to_vec(),
@@ -1039,7 +1035,7 @@ pub fn ed25519_to_ppk(key: &PrivateKey, comment: &str, encryption: PpkEncryption
     out.extend(kdf_lines);
     out.push(format!("Private-Lines: {}", private_lines.len()));
     out.extend(private_lines);
-    out.push(format!("Private-MAC: {}", hex(&mac)));
+    out.push(format!("Private-MAC: {}", hex::encode(&mac)));
     out.join("\n") + "\n"
 }
 

@@ -240,11 +240,7 @@ pub(crate) mod tests {
 
     /// A 66-byte big-endian integer from hex digits, left-padded with zeros.
     fn be66(digits: &str) -> Vec<u8> {
-        let digits = format!("{digits:0>132}");
-        (0..digits.len())
-            .step_by(2)
-            .map(|at| u8::from_str_radix(&digits[at..at + 2], 16).unwrap())
-            .collect()
+        hex::decode(format!("{digits:0>132}")).unwrap()
     }
 
     /// The P-521 test key of RFC 6979 appendix A.2.7 as an uncompressed SEC1 point.

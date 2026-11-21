@@ -54,10 +54,7 @@ fn noise(len: usize, seed: u64) -> Vec<u8> {
 }
 
 fn sha256(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hex::encode(Sha256::digest(data))
 }
 
 /// Runs a command on the server and returns its stdout.

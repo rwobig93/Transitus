@@ -208,11 +208,7 @@ mod tests {
     use aes::cipher::BlockCipherDecrypt;
 
     fn hex(text: &str) -> Vec<u8> {
-        let text: String = text.split_whitespace().collect();
-        (0..text.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
-            .collect()
+        hex::decode(text.split_whitespace().collect::<String>()).unwrap()
     }
 
     /// RFC 2409 section 6.2, Oakley group 2 (1024-bit MODP), generator 2.

@@ -35,9 +35,6 @@
 //! secret values. Residual copies inside russh/ssh-key parsing buffers are outside our
 //! control (see [`keys`]).
 
-use std::future::Future;
-use std::pin::Pin;
-
 pub mod agent;
 pub mod algorithms;
 pub mod auth;
@@ -84,7 +81,7 @@ pub mod x11;
 /// use exactly the same types (`russh::keys::PublicKey`, `russh::client::Handle`, ...).
 pub use russh;
 
-/// A boxed, `Send` future: the object-safe return type of every plug-in trait in this crate
-/// (`dyn AuthMethod`, `dyn SshSigner`, `dyn HostKeyVerifier`, ...), which must be usable as
-/// trait objects so backends can be registered at runtime.
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+/// The object-safe return type of every plug-in trait in this crate (`dyn AuthMethod`,
+/// `dyn SshSigner`, `dyn HostKeyVerifier`, ...), which must be usable as trait objects so
+/// backends can be registered at runtime.
+pub use transitus_proto::BoxFuture;

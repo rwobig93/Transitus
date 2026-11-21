@@ -288,7 +288,7 @@ impl CardKeyInfo {
         Self {
             token: key.token.clone(),
             label: key.label.clone(),
-            id: hex_id(&key.id),
+            id: hex::encode(&key.id),
             fingerprint: key.public_key.fingerprint(HashAlg::Sha256).to_string(),
             algorithm: key.public_key.algorithm().to_string(),
         }
@@ -303,10 +303,6 @@ impl CardKeyInfo {
             fingerprint: Some(self.fingerprint.clone()),
         }
     }
-}
-
-fn hex_id(id: &[u8]) -> String {
-    id.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Restricts which keys a [`SmartCardSigner`] offers (a multi-token setup, or a profile that
@@ -361,7 +357,7 @@ impl KeyFilter {
     }
 
     pub fn matches(&self, key: &CardKey) -> bool {
-        self.accepts(&key.token, &key.label, &hex_id(&key.id), || {
+        self.accepts(&key.token, &key.label, &hex::encode(&key.id), || {
             key.public_key.fingerprint(HashAlg::Sha256).to_string()
         })
     }

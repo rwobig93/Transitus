@@ -7,7 +7,6 @@
 //! threshold, via the same write path used for user input.
 
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -18,12 +17,9 @@ use tokio_util::sync::CancellationToken;
 
 use transitus_core::model::{KeepaliveProfile, KeepaliveSequence};
 
+use crate::BoxFuture;
 use crate::lifecycle::TaskProbe;
 use crate::transport::{TransportError, TransportEvent};
-
-/// A boxed, `Send`, `'static` future - avoids pulling in the `futures`
-/// crate for a single type alias used by the hook closures below.
-type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// Tracks time since the last read/write activity on a connection, so the
 /// custom keepalive can wait for an idle threshold before sending.
@@ -71,7 +67,7 @@ impl Default for ActivityTracker {
 /// keepalive.
 #[derive(Clone)]
 pub struct ProtocolKeepaliveHook(
-    Arc<dyn Fn() -> BoxFuture<Result<(), TransportError>> + Send + Sync>,
+    Arc<dyn Fn() -> BoxFuture<'static, Result<(), TransportError>> + Send + Sync>,
 );
 
 impl ProtocolKeepaliveHook {
@@ -93,7 +89,7 @@ impl ProtocolKeepaliveHook {
 /// custom keepalive never bypasses e.g. SSH channel framing.
 #[derive(Clone)]
 pub struct CustomKeepaliveHook(
-    Arc<dyn Fn(KeepaliveSequence) -> BoxFuture<Result<(), TransportError>> + Send + Sync>,
+    Arc<dyn Fn(KeepaliveSequence) -> BoxFuture<'static, Result<(), TransportError>> + Send + Sync>,
 );
 
 impl CustomKeepaliveHook {
@@ -257,6 +253,7 @@ pub fn apply_tcp_keepalive(stream: &tokio::net::TcpStream, idle: Duration) -> st
 
 #[cfg(test)]
 mod tests {
+    use std::pin::Pin;
     use std::sync::atomic::Ordering;
 
     use transitus_core::model::{CustomKeepalive, KeepaliveProfileId};

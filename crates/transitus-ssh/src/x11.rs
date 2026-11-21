@@ -602,7 +602,7 @@ impl X11Forwarder {
                 true,
                 false,
                 String::from_utf8_lossy(MIT_MAGIC_COOKIE),
-                hex(&arm.fake_cookie[..]),
+                hex::encode(&arm.fake_cookie[..]),
                 self.inner.plan.config.screen,
             )
             .await;
@@ -627,14 +627,6 @@ impl X11Forwarder {
             }
         }
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::new(), |mut out, byte| {
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
 }
 
 impl InboundChannels for X11Forwarder {
@@ -798,11 +790,6 @@ mod tests {
             ..X11ForwardConfig::default()
         };
         assert!(!unconfirmed.trusted_mode());
-    }
-
-    #[test]
-    fn hex_is_lowercase_and_fixed_width() {
-        assert_eq!(hex(&[0, 1, 0xab, 0xff]), "0001abff");
     }
 
     #[test]

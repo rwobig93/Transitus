@@ -52,9 +52,6 @@
 //! ([`GatewayDialer`]) is such a route too: a redirect keeps the gateway and tunnels to the new
 //! server.
 
-use std::future::Future;
-use std::pin::Pin;
-
 pub mod channels;
 pub mod config;
 mod credssp;
@@ -96,7 +93,5 @@ pub use tls::{
     TrustDecision, TrustProblem, TrustPrompter, UntrustedCertificate,
 };
 pub use transitus_core::model::RdpSecurity;
+pub use transitus_proto::BoxFuture;
 pub use transitus_proto::attempts::ConnectAttempts;
-
-/// A boxed, `Send` future (the prompt and dial seams).
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

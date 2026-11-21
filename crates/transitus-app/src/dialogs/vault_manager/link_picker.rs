@@ -20,7 +20,8 @@ use transitus_vault::{
 };
 
 use super::sources::SourcesEnv;
-use super::{Message as Top, VaultManager, guard};
+use super::{Message as Top, guard};
+use crate::dialogs::form_rows;
 use crate::strings;
 use crate::style;
 use crate::widgets::key_button::key_button;
@@ -268,21 +269,21 @@ impl LinkPicker {
     }
 
     pub fn view(&self) -> Column<'_, Top> {
-        let mut content = column![VaultManager::note(strings::LINK_PICKER_NOTE)].spacing(10);
+        let mut content = column![form_rows::note(strings::LINK_PICKER_NOTE)].spacing(10);
         if self.sources.is_empty() {
             return content
                 .push(container(text(strings::LINK_PICKER_NO_SOURCES)).height(Length::Fill))
                 .push(Self::buttons(false));
         }
         content = content
-            .push(VaultManager::labelled(
+            .push(form_rows::labelled(
                 strings::LINK_PICKER_SOURCE,
                 key_select(self.sources.clone(), self.source.clone(), |source| {
                     Top::Picker(Message::Source(source))
                 })
                 .id(SOURCE_ID),
             ))
-            .push(VaultManager::labelled(
+            .push(form_rows::labelled(
                 strings::LINK_PICKER_QUERY,
                 row![
                     style::text_field(strings::LINK_PICKER_QUERY_PLACEHOLDER, &self.query)

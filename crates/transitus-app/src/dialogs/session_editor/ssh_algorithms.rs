@@ -402,7 +402,7 @@ fn list_view<'a>(
     for issue in issues.iter().filter(|issue| issue.kind == kind) {
         cell = cell.push(
             text(strings::ssh_problem(kind, &issue.name, &issue.problem))
-                .size(12)
+                .size(style::TEXT_SM)
                 .style(text::danger),
         );
     }

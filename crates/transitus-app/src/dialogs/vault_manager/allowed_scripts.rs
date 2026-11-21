@@ -21,6 +21,7 @@ use transitus_core::model::ScriptIdentity;
 use transitus_script::host::ScriptIdentities;
 use transitus_vault::MAX_ALLOWED_SCRIPTS;
 
+use crate::dialogs::form_rows;
 use crate::import_export::picker::{FileFilter, FilePicker, FileRequest, NativePicker, PickKind};
 use crate::strings;
 use crate::style;
@@ -307,11 +308,11 @@ impl AllowedScripts {
                 wrap,
             ));
         }
-        content = content.push(Self::labelled(
+        content = content.push(form_rows::labelled(
             strings::ALLOWED_SCRIPTS_LIBRARY_LABEL,
             self.picker(offers, wrap, save),
         ));
-        content = content.push(Self::labelled(
+        content = content.push(form_rows::labelled(
             strings::ALLOWED_SCRIPTS_PATH_LABEL,
             self.path_row(wrap, save),
         ));
@@ -321,15 +322,6 @@ impl AllowedScripts {
             content = content.push(text(note.text()).size(style::TEXT_SM).style(text::danger));
         }
         content.into()
-    }
-
-    fn labelled<'a, M: 'a>(
-        label: &'static str,
-        control: impl Into<Element<'a, M>>,
-    ) -> Element<'a, M> {
-        row![text(label).width(150), control.into()]
-            .spacing(12)
-            .into()
     }
 
     fn entry_row<'a, M: Clone + 'a>(

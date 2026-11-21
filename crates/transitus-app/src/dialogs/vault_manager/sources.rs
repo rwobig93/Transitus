@@ -31,6 +31,7 @@ use uuid::Uuid;
 
 use super::allowed_scripts::Browse;
 use super::{DELETE_POPUP, Message as Top, Request, VaultManager, focus, guard};
+use crate::dialogs::form_rows;
 use crate::dialogs::popup::{Popup, PopupButton};
 use crate::import_export::picker::{FileFilter, FileRequest, PickKind};
 use crate::session_lock::{CredentialName, ExternalSources, SourcePolicy};
@@ -1025,7 +1026,7 @@ impl SourcesTab {
             .spacing(8),
         );
         if self.kinds().len() < 2 {
-            content = content.push(VaultManager::note(if self.kinds().is_empty() {
+            content = content.push(form_rows::note(if self.kinds().is_empty() {
                 strings::SOURCES_POLICY_NO_KINDS
             } else {
                 strings::SOURCES_POLICY_KINDS
@@ -1115,13 +1116,13 @@ impl SourcesTab {
                             .size(style::TEXT_SM)
                             .style(text::warning),
                     )
-                    .push(VaultManager::note(strings::SOURCES_LOGIN_USER_DEFAULT));
+                    .push(form_rows::note(strings::SOURCES_LOGIN_USER_DEFAULT));
             }
             Some(mode) => {
                 if mode == BitwardenDataDir::Isolated {
-                    help = help.push(VaultManager::note(strings::SOURCES_ISOLATED_NOTE));
+                    help = help.push(form_rows::note(strings::SOURCES_ISOLATED_NOTE));
                 }
-                help = help.push(VaultManager::note(strings::SOURCES_LOGIN_HEADING));
+                help = help.push(form_rows::note(strings::SOURCES_LOGIN_HEADING));
                 let command = self.env.as_ref().and_then(|env| {
                     let folder = mode.resolve(&env.data_dir, id)?;
                     let executable = executable.filter(|path| path.is_absolute())?;
@@ -1141,16 +1142,12 @@ impl SourcesTab {
                         .spacing(8)
                         .align_y(Alignment::Center),
                     ),
-                    None => help.push(VaultManager::note(strings::SOURCES_LOGIN_UNAVAILABLE)),
+                    None => help.push(form_rows::note(strings::SOURCES_LOGIN_UNAVAILABLE)),
                 };
             }
             None => {}
         }
         help.into()
-    }
-
-    fn labelled<'a>(label: &'static str, control: impl Into<Element<'a, Top>>) -> Element<'a, Top> {
-        VaultManager::labelled(label, control)
     }
 
     /// A text field with a Browse button.
@@ -1177,7 +1174,7 @@ impl SourcesTab {
 
     fn form_view<'a>(&'a self, form: &'a SourceForm) -> Column<'a, Top> {
         let fields = &form.fields;
-        let mut content = column![Self::labelled(
+        let mut content = column![form_rows::labelled(
             strings::SOURCES_NAME,
             style::text_field(strings::SOURCES_NAME_PLACEHOLDER, &fields.name)
                 .id(NAME_ID)
@@ -1194,10 +1191,10 @@ impl SourcesTab {
             .id(KIND_ID)
             .into()
         };
-        content = content.push(Self::labelled(strings::SOURCES_KIND, kind));
+        content = content.push(form_rows::labelled(strings::SOURCES_KIND, kind));
         content = match fields.kind {
             KindChoice::KeePass => content
-                .push(Self::labelled(
+                .push(form_rows::labelled(
                     strings::SOURCES_DATABASE,
                     Self::path_field(
                         strings::SOURCES_DATABASE_PLACEHOLDER,
@@ -1207,7 +1204,7 @@ impl SourcesTab {
                         Field::Database,
                     ),
                 ))
-                .push(Self::labelled(
+                .push(form_rows::labelled(
                     strings::SOURCES_KEY_FILE,
                     Self::path_field(
                         strings::SOURCES_KEY_FILE_PLACEHOLDER,
@@ -1219,7 +1216,7 @@ impl SourcesTab {
                 )),
             KindChoice::Bitwarden => self.bitwarden_fields(content, form),
         };
-        content = content.push(Self::labelled(
+        content = content.push(form_rows::labelled(
             strings::SOURCES_UNLOCK_MODE,
             key_select(UnlockChoice::ALL.to_vec(), Some(fields.unlock), |mode| {
                 Top::Sources(Message::UnlockMode(mode))
@@ -1227,9 +1224,9 @@ impl SourcesTab {
             .id(UNLOCK_MODE_ID),
         ));
         content = match fields.unlock {
-            UnlockChoice::Ask => content.push(VaultManager::note(strings::SOURCES_UNLOCK_ASK_NOTE)),
+            UnlockChoice::Ask => content.push(form_rows::note(strings::SOURCES_UNLOCK_ASK_NOTE)),
             UnlockChoice::VaultEntry => content
-                .push(Self::labelled(
+                .push(form_rows::labelled(
                     strings::SOURCES_UNLOCK_ENTRY,
                     key_select(
                         form.candidates.clone(),
@@ -1238,7 +1235,7 @@ impl SourcesTab {
                     )
                     .id(UNLOCK_ENTRY_ID),
                 ))
-                .push(VaultManager::note(strings::SOURCES_UNLOCK_ENTRY_NOTE)),
+                .push(form_rows::note(strings::SOURCES_UNLOCK_ENTRY_NOTE)),
         };
         content.push(VaultManager::editing_buttons())
     }
@@ -1253,7 +1250,7 @@ impl SourcesTab {
         {
             (Some(policy), true) => column![
                 text(policy.display().to_string()),
-                VaultManager::note(strings::SOURCES_POLICY_EXECUTABLE),
+                form_rows::note(strings::SOURCES_POLICY_EXECUTABLE),
             ]
             .spacing(2)
             .into(),
@@ -1265,9 +1262,10 @@ impl SourcesTab {
                 Field::Executable,
             ),
         };
-        let mut content = content.push(Self::labelled(strings::SOURCES_EXECUTABLE, executable));
+        let mut content =
+            content.push(form_rows::labelled(strings::SOURCES_EXECUTABLE, executable));
         content = content.push(self.detection_note(form));
-        content = content.push(Self::labelled(
+        content = content.push(form_rows::labelled(
             strings::SOURCES_DATA_DIR,
             key_select(DataDirChoice::ALL.to_vec(), Some(fields.data_dir), |mode| {
                 Top::Sources(Message::DataDir(mode))
@@ -1275,7 +1273,7 @@ impl SourcesTab {
             .id(DATA_DIR_ID),
         ));
         if fields.data_dir == DataDirChoice::Custom {
-            content = content.push(Self::labelled(
+            content = content.push(form_rows::labelled(
                 strings::SOURCES_CUSTOM_DIR,
                 Self::path_field(
                     strings::SOURCES_CUSTOM_DIR_PLACEHOLDER,
@@ -1301,14 +1299,14 @@ impl SourcesTab {
             return space().height(0).into();
         }
         match &self.detected {
-            None => VaultManager::note(strings::SOURCES_BW_DETECTING),
+            None => form_rows::note(strings::SOURCES_BW_DETECTING),
             Some(Detected {
                 executable: Some(path),
                 version,
-            }) => VaultManager::note(strings::sources_bw_found(path, version.as_deref())),
+            }) => form_rows::note(strings::sources_bw_found(path, version.as_deref())),
             Some(Detected {
                 executable: None, ..
-            }) => VaultManager::note(strings::SOURCES_BW_NOT_FOUND),
+            }) => form_rows::note(strings::SOURCES_BW_NOT_FOUND),
         }
     }
 }

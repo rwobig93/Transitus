@@ -17,6 +17,7 @@ use super::fields::{Choice, FieldView, ROW_GAP, UnitState};
 use super::form::{Edit, FieldId};
 use super::protocol_tabs::ProtocolKind;
 use crate::strings;
+use crate::style;
 
 /// One edit of the tab text choice.
 #[derive(Clone, Debug, PartialEq)]
@@ -188,7 +189,7 @@ pub fn view<'a>(fields: &FieldView<'_>) -> Element<'a, Message> {
         {
             group = group.push(
                 text(strings::tab_title_template_error(&error))
-                    .size(12)
+                    .size(style::TEXT_SM)
                     .style(text::danger),
             );
         }

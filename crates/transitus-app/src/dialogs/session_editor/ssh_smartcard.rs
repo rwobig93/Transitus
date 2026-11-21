@@ -31,6 +31,7 @@ use super::protocol_tabs::{ProtocolEdit, SshEdit};
 use super::unit::Unit;
 use crate::settings_screen::RowState;
 use crate::strings;
+use crate::style;
 use crate::widgets::ui::ButtonKind;
 
 /// What the dialog knows about the keys on the cards.
@@ -253,7 +254,11 @@ pub fn view<'a>(
     if let KeyListing::Failed(reason) = listing
         && fields.row_shown()
     {
-        rows = rows.push(text(reason.clone()).size(12).style(text::danger));
+        rows = rows.push(
+            text(reason.clone())
+                .size(style::TEXT_SM)
+                .style(text::danger),
+        );
     }
     // Checked as the id is typed; once a save was tried the row shows the same error itself.
     let shown_on_row = fields
@@ -267,7 +272,7 @@ pub fn view<'a>(
     {
         rows = rows.push(
             text(strings::smartcard_key_id_error(problem))
-                .size(12)
+                .size(style::TEXT_SM)
                 .style(text::danger),
         );
     }

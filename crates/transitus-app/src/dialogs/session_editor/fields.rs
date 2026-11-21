@@ -82,13 +82,7 @@ where
     .into()
 }
 
-/// A small explanatory line under a row.
-pub fn note<'a>(content: impl IntoFragment<'a>) -> Element<'a, Message> {
-    text(content)
-        .size(12)
-        .style(crate::theme::secondary_text)
-        .into()
-}
+pub use crate::dialogs::form_rows::note;
 
 /// `content` as one separate block of the form: padded, on the raised fill with an outline.
 pub fn framed<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
@@ -632,14 +626,14 @@ impl<'f> FieldView<'f> {
         if state == RowState::AdminLocked {
             cell = cell.push(
                 text(strings::LOCKED_BY_POLICY)
-                    .size(12)
+                    .size(style::TEXT_SM)
                     .style(crate::theme::secondary_text),
             );
         }
         if let Some(error) = self.errors.iter().find(|error| error.field == field) {
             cell = cell.push(
                 text(strings::form_error(error.kind))
-                    .size(12)
+                    .size(style::TEXT_SM)
                     .style(text::danger),
             );
         }

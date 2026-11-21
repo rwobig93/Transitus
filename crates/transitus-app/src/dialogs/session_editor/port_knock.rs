@@ -483,7 +483,7 @@ fn steps_view<'a>(fields: &FieldView<'_>, form: &KnockForm) -> Element<'a, Messa
     {
         list = list.push(
             text(strings::form_error(error.kind))
-                .size(12)
+                .size(style::TEXT_SM)
                 .style(text::danger),
         );
     }
@@ -516,7 +516,7 @@ fn step_view<'a>(
             .on_press_maybe(press.map(message))
     };
     let mut block = column![
-        text(strings::knock_step_title(index + 1)).size(12),
+        text(strings::knock_step_title(index + 1)).size(style::TEXT_SM),
         row![
             style::text_field(strings::EDITOR_KNOCK_PORT_PLACEHOLDER, &draft.port)
                 .on_input(move |value| edit(RowEdit::Port(value))),
@@ -532,7 +532,7 @@ fn step_view<'a>(
     for problem in problems {
         block = block.push(
             text(strings::knock_problem(*problem))
-                .size(12)
+                .size(style::TEXT_SM)
                 .style(text::danger),
         );
     }

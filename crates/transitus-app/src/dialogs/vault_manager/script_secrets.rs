@@ -20,6 +20,7 @@ use zeroize::Zeroizing;
 
 use super::allowed_scripts::{self, AllowedScripts, Browse, ScriptOffers};
 use super::{DELETE_POPUP, Message as Top, VaultManager, focus, guard};
+use crate::dialogs::form_rows;
 use crate::dialogs::popup::{Popup, PopupButton};
 use crate::dialogs::secret_field::{Reveal, SecretField};
 use crate::strings;
@@ -570,7 +571,7 @@ impl ScriptSecrets {
             ]
             .spacing(8),
         );
-        content = content.push(VaultManager::note(strings::SCRIPT_SECRETS_NOTE));
+        content = content.push(form_rows::note(strings::SCRIPT_SECRETS_NOTE));
         if self.forbidden {
             content = content.push(text(strings::SCRIPT_SECRETS_FORBIDDEN));
         }
@@ -596,12 +597,6 @@ impl ScriptSecrets {
             .into()
     }
 
-    fn labelled<'a>(label: &'static str, control: impl Into<Element<'a, Top>>) -> Element<'a, Top> {
-        row![text(label).width(150), control.into()]
-            .spacing(12)
-            .into()
-    }
-
     fn name_problem<'a>(name: &str) -> Option<Element<'a, Top>> {
         (!name.is_empty() && ScriptSecretName::parse(name).is_err()).then(|| {
             text(strings::SCRIPT_SECRETS_NAME_RULE)
@@ -621,10 +616,13 @@ impl ScriptSecrets {
                 .on_submit(Top::Save)
                 .into(),
         };
-        let mut content =
-            column![Self::labelled(strings::SCRIPT_SECRETS_NAME_LABEL, name)].spacing(10);
+        let mut content = column![form_rows::labelled(
+            strings::SCRIPT_SECRETS_NAME_LABEL,
+            name
+        )]
+        .spacing(10);
         content = content.extend(Self::name_problem(&form.name).filter(|_| !editing));
-        content = content.push(Self::labelled(
+        content = content.push(form_rows::labelled(
             if editing {
                 strings::SCRIPT_SECRETS_NEW_VALUE_LABEL
             } else {
@@ -636,7 +634,7 @@ impl ScriptSecrets {
                 .on_submit(Top::Save),
         ));
         if editing {
-            content = content.push(VaultManager::note(strings::SCRIPT_SECRETS_KEEP_VALUE));
+            content = content.push(form_rows::note(strings::SCRIPT_SECRETS_KEEP_VALUE));
         }
         content = content.push(
             hold_reveal(form.reveal.is_shown())
@@ -661,14 +659,14 @@ impl ScriptSecrets {
 
     fn rename_view(name: &str) -> Column<'_, Top> {
         column![
-            Self::labelled(
+            form_rows::labelled(
                 strings::SCRIPT_SECRETS_NAME_LABEL,
                 style::text_field(strings::SCRIPT_SECRETS_NAME_PLACEHOLDER, name)
                     .id(NAME_ID)
                     .on_input(|typed| Top::Secrets(Message::Name(typed)))
                     .on_submit(Top::Save),
             ),
-            VaultManager::note(strings::SCRIPT_SECRETS_RENAME_NOTE),
+            form_rows::note(strings::SCRIPT_SECRETS_RENAME_NOTE),
         ]
         .extend(Self::name_problem(name))
         .push(VaultManager::editing_buttons())

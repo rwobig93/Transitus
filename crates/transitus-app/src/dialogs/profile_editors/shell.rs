@@ -27,7 +27,7 @@ use super::defaults::DefaultFor;
 use super::kind::{DeleteError, ProfileEntry, ProfileKind, Referrer};
 use crate::automation::parameters::ScriptParams;
 use crate::dialogs::popup::{Popup, PopupButton};
-use crate::dialogs::session_editor::{FieldPolicy, ScriptOffer};
+use crate::dialogs::session_editor::{Choice, FieldPolicy, ScriptOffer};
 use crate::import_export::picker::{FilePicker, FileRequest};
 use crate::panels::state::PROFILE_LIST_SPLIT_DEFAULT;
 use crate::session_lock::CredentialName;
@@ -1542,25 +1542,6 @@ impl<E: ProfileEditor> Shell<E> {
                 }),
         );
         choices
-    }
-}
-
-/// A pick-list option: a value with the label shown for it.
-#[derive(Clone, Debug)]
-struct Choice<T> {
-    value: T,
-    label: String,
-}
-
-impl<T: PartialEq> PartialEq for Choice<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.value == other.value
-    }
-}
-
-impl<T> std::fmt::Display for Choice<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.label)
     }
 }
 

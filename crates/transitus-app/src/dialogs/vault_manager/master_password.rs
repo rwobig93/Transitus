@@ -23,10 +23,12 @@ use transitus_core::logging::Secret;
 use transitus_vault::{Slot, Vault, VaultError};
 use uuid::Uuid;
 
-use super::{Message, VaultManager, guard};
+use super::{Message, guard};
+use crate::dialogs::form_rows;
 use crate::dialogs::secret_field::{Reveal, SecretField};
 use crate::dialogs::vault_setup::{Keks, PasswordProblem};
 use crate::strings;
+use crate::style;
 use crate::widgets::hold_reveal::hold_reveal;
 use crate::widgets::ui::{ButtonKind, ButtonRow};
 
@@ -213,32 +215,32 @@ impl Form {
         let save = self.can_save().then_some(Message::Save);
         let mut content = column![
             text(strings::VAULT_MANAGER_CHANGE_PASSWORD_NOTE),
-            VaultManager::labelled(
+            form_rows::labelled(
                 strings::VAULT_MANAGER_CURRENT_PASSWORD,
                 self.current
                     .input(CURRENT_ID, "", &self.reveal)
                     .on_input_maybe(ready.then_some(Message::Current))
                     .on_submit_maybe(save.clone()),
             ),
-            VaultManager::labelled(
+            form_rows::labelled(
                 strings::VAULT_MANAGER_NEW_MASTER_PASSWORD,
                 self.new
                     .input(NEW_ID, "", &self.reveal)
                     .on_input_maybe(ready.then_some(Message::NewPassword))
                     .on_submit_maybe(save.clone()),
             ),
-            VaultManager::labelled(
+            form_rows::labelled(
                 strings::VAULT_MANAGER_CONFIRM_MASTER_PASSWORD,
                 self.confirm
                     .input(CONFIRM_ID, "", &self.reveal)
                     .on_input_maybe(ready.then_some(Message::ConfirmPassword))
                     .on_submit_maybe(save.clone()),
             ),
-            VaultManager::note(self.hint()),
+            form_rows::note(self.hint()),
             hold_reveal(self.reveal.is_shown())
                 .id(SHOW_ID)
                 .on_hold_maybe(ready.then_some(Message::Show)),
-            text(strings::VAULT_SETUP_NO_RECOVERY).size(12),
+            text(strings::VAULT_SETUP_NO_RECOVERY).size(style::TEXT_SM),
         ]
         .spacing(10);
         if self.busy {

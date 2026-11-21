@@ -578,7 +578,7 @@ impl ProfileEditor for HighlightEditor {
             column![text(strings::highlight_rule_count(count, MAX_RULES))].spacing(10);
         content = content.push(
             text(strings::HIGHLIGHT_ORDER_NOTE)
-                .size(12)
+                .size(style::TEXT_SM)
                 .style(crate::theme::secondary_text),
         );
         for warning in &self.analysis.warnings {
@@ -635,18 +635,22 @@ impl HighlightEditor {
         .spacing(8)
         .align_y(iced::Alignment::Center);
         if let Some(role) = builtin.roles.get(index) {
-            top = top.push(text(strings::highlight_role_label(role.name())).size(12));
+            top = top.push(text(strings::highlight_role_label(role.name())).size(style::TEXT_SM));
         }
         top = top.push(
             text(strings::highlight_hits(
                 self.analysis.hit_counts.get(index).copied().unwrap_or(0),
             ))
-            .size(12)
+            .size(style::TEXT_SM)
             .style(crate::theme::secondary_text),
         );
         let mut cell = column![top].spacing(4);
         if let Some(note) = builtin.notes.get(index).filter(|note| !note.is_empty()) {
-            cell = cell.push(text(note).size(12).style(crate::theme::secondary_text));
+            cell = cell.push(
+                text(note)
+                    .size(style::TEXT_SM)
+                    .style(crate::theme::secondary_text),
+            );
         }
         container(cell)
             .padding(8)
@@ -741,7 +745,7 @@ impl HighlightEditor {
             text(strings::highlight_hits(
                 self.analysis.hit_counts.get(index).copied().unwrap_or(0),
             ))
-            .size(12)
+            .size(style::TEXT_SM)
             .style(crate::theme::secondary_text),
         );
         // The colors, the group and four style checks do not fit one line in the narrowest
@@ -752,21 +756,21 @@ impl HighlightEditor {
         if draft.has_invalid_color() {
             cell = cell.push(
                 text(strings::HIGHLIGHT_COLOR_INVALID)
-                    .size(12)
+                    .size(style::TEXT_SM)
                     .style(text::danger),
             );
         }
         if draft.has_invalid_group() {
             cell = cell.push(
                 text(strings::HIGHLIGHT_GROUP_INVALID)
-                    .size(12)
+                    .size(style::TEXT_SM)
                     .style(text::danger),
             );
         }
         if let Some(error) = self.analysis.error_of(index) {
             cell = cell.push(
                 text(strings::highlight_rule_error(index, error))
-                    .size(12)
+                    .size(style::TEXT_SM)
                     .style(text::danger),
             );
         }
@@ -799,7 +803,7 @@ impl HighlightEditor {
                 self.analysis.total_hits(),
                 self.analysis.lines.len()
             ))
-            .size(12)
+            .size(style::TEXT_SM)
             .style(crate::theme::secondary_text),
             container(style::scroll(lines).width(Length::Fill))
                 .padding(8)

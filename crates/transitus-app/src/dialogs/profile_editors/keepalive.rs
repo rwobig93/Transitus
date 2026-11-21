@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use iced::widget::{column, row, text};
+use iced::widget::{column, text};
 use iced::{Element, Length};
 use transitus_core::model::{CustomKeepalive, KeepaliveProfile, KeepaliveSequence};
 // The limits are the core validator's, which the automation API applies to the same profiles.
@@ -20,6 +20,7 @@ use transitus_core::profiles::{
 };
 
 use super::shell::ProfileEditor;
+use crate::dialogs::form_rows;
 use crate::strings;
 use crate::style;
 use crate::widgets::key_check::key_check;
@@ -256,9 +257,12 @@ impl Draft {
     }
 }
 
+/// Width of the label column of a [`field`] row.
+const FIELD_LABEL_WIDTH: f32 = 200.0;
+
 /// A labelled input row.
 fn field<'a>(label: &'static str, input: Element<'a, Edit>) -> Element<'a, Edit> {
-    row![text(label).width(200), input].spacing(12).into()
+    form_rows::labelled_in(FIELD_LABEL_WIDTH, label, input)
 }
 
 pub struct KeepaliveEditor {
@@ -345,7 +349,7 @@ impl ProfileEditor for KeepaliveEditor {
                 .label(strings::KEEPALIVE_PROTOCOL)
                 .on_toggle(Edit::Protocol),
             text(strings::KEEPALIVE_PROTOCOL_NOTE)
-                .size(12)
+                .size(style::TEXT_SM)
                 .style(crate::theme::secondary_text),
         ]
         .spacing(2);
@@ -370,7 +374,7 @@ impl ProfileEditor for KeepaliveEditor {
                 .label(strings::KEEPALIVE_TCP)
                 .on_toggle(Edit::Tcp),
             text(strings::KEEPALIVE_TCP_NOTE)
-                .size(12)
+                .size(style::TEXT_SM)
                 .style(crate::theme::secondary_text),
         ]
         .spacing(2);
@@ -387,7 +391,7 @@ impl ProfileEditor for KeepaliveEditor {
                 .label(strings::KEEPALIVE_CUSTOM)
                 .on_toggle(Edit::Custom),
             text(strings::KEEPALIVE_CUSTOM_NOTE)
-                .size(12)
+                .size(style::TEXT_SM)
                 .style(crate::theme::secondary_text),
         ]
         .spacing(2);
@@ -434,7 +438,7 @@ impl ProfileEditor for KeepaliveEditor {
         for problem in draft.problems() {
             content = content.push(
                 text(strings::keepalive_problem(problem))
-                    .size(12)
+                    .size(style::TEXT_SM)
                     .style(text::danger),
             );
         }

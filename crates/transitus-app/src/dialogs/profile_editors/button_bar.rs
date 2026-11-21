@@ -871,7 +871,7 @@ impl ProfileEditor for ButtonBarEditor {
         let mut list = column![
             SectionHeader::new(strings::BAR_BUTTONS_HEADING),
             text(strings::bar_button_count(count, MAX_BUTTONS))
-                .size(12)
+                .size(style::TEXT_SM)
                 .style(secondary_text),
         ]
         .spacing(8);
@@ -907,7 +907,7 @@ impl ButtonBarEditor {
         if self.credentials.is_empty() {
             return row![
                 text(strings::BAR_NO_CREDENTIALS)
-                    .size(12)
+                    .size(style::TEXT_SM)
                     .style(secondary_text),
                 self.options_button(index, draft),
             ]
@@ -1157,7 +1157,7 @@ impl ButtonBarEditor {
                 Some(_) => None,
             };
             if let Some(hint) = hint {
-                cell = cell.push(text(hint).size(12).style(secondary_text));
+                cell = cell.push(text(hint).size(style::TEXT_SM).style(secondary_text));
             }
             cell = cell.push(self.args_view(index, draft));
             cell = cell.push(tip(
@@ -1170,7 +1170,7 @@ impl ButtonBarEditor {
             ));
         }
         for problem in self.draft_problems(draft) {
-            let line = text(strings::bar_button_problem(&problem)).size(12);
+            let line = text(strings::bar_button_problem(&problem)).size(style::TEXT_SM);
             cell = cell.push(if problem.blocks() {
                 line.style(text::danger)
             } else {
@@ -1180,7 +1180,7 @@ impl ButtonBarEditor {
         if let Some(preview) = draft.preview(&self.credentials) {
             cell = cell.push(
                 text(strings::bar_preview(&preview))
-                    .size(12)
+                    .size(style::TEXT_SM)
                     .font(MONO_FONT)
                     .style(secondary_text),
             );

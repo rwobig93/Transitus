@@ -559,7 +559,7 @@ impl VaultSetup {
                         open.password.chars(),
                         !open.confirm.is_empty(),
                     ))
-                    .size(12)
+                    .size(style::TEXT_SM)
                     .style(crate::theme::secondary_text),
                 )
                 .push(
@@ -567,7 +567,7 @@ impl VaultSetup {
                         .id(SHOW_ID)
                         .on_hold_maybe(ready.then_some(Message::Show)),
                 )
-                .push(text(strings::VAULT_SETUP_NO_RECOVERY).size(12));
+                .push(text(strings::VAULT_SETUP_NO_RECOVERY).size(style::TEXT_SM));
         } else {
             content = content.push(text(strings::VAULT_SETUP_KEYRING_NOTE));
         }

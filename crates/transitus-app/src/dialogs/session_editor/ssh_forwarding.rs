@@ -673,7 +673,9 @@ fn forwards_row<'a>(
                 None => inherited_view(inherited.value),
                 Some(_) => forwards_view(fields, context, form),
             };
-            column![text(header).size(12), body].spacing(4).into()
+            column![text(header).size(style::TEXT_SM), body]
+                .spacing(4)
+                .into()
         },
     )
 }
@@ -768,7 +770,7 @@ pub fn forward_view<'a>(
 
     let mut block = column![
         choice_list(kinds, Some(&kind), move |value| edit(RowEdit::Kind(value))),
-        text(listen).size(12),
+        text(listen).size(style::TEXT_SM),
         row![
             style::text_field(
                 strings::EDITOR_FORWARD_ADDRESS_PLACEHOLDER,
@@ -786,7 +788,7 @@ pub fn forward_view<'a>(
     ]
     .spacing(4);
     if kind.has_target() {
-        block = block.push(text(target).size(12)).push(
+        block = block.push(text(target).size(style::TEXT_SM)).push(
             row![
                 style::text_field(strings::EDITOR_FORWARD_HOST_PLACEHOLDER, &draft.target_host)
                     .on_input(move |value| edit(RowEdit::TargetHost(value))),
@@ -816,7 +818,7 @@ pub fn forward_view<'a>(
         ));
         if draft.socks_auth {
             block = block
-                .push(text(strings::EDITOR_FORWARD_SOCKS_CREDENTIAL).size(12))
+                .push(text(strings::EDITOR_FORWARD_SOCKS_CREDENTIAL).size(style::TEXT_SM))
                 .push(choice_list(
                     credential_choices(credentials, draft.credential),
                     Some(&draft.credential),
@@ -828,7 +830,7 @@ pub fn forward_view<'a>(
     for problem in problems {
         block = block.push(
             text(strings::forward_problem(*problem))
-                .size(12)
+                .size(style::TEXT_SM)
                 .style(text::danger),
         );
     }

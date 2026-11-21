@@ -23,7 +23,8 @@ use transitus_core::logging::Secret;
 use transitus_vault::{KekProvider, Vault, VaultError};
 
 use super::master_password::KeyFailure;
-use super::{Message, ROTATE_POPUP, VaultManager, guard};
+use super::{Message, ROTATE_POPUP, guard};
+use crate::dialogs::form_rows;
 use crate::dialogs::popup::{Popup, PopupButton};
 use crate::dialogs::secret_field::{Reveal, SecretField};
 use crate::dialogs::vault_setup::Keks;
@@ -225,7 +226,7 @@ impl Question {
         if self.source == Source::Password {
             let start = self.can_start().then_some(Message::ConfirmRotate);
             body = body
-                .push(VaultManager::labelled(
+                .push(form_rows::labelled(
                     strings::VAULT_MANAGER_ROTATE_PASSWORD,
                     self.password
                         .input(PASSWORD_ID, "", &self.reveal)

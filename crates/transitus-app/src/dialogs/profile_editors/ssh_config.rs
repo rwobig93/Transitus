@@ -355,10 +355,10 @@ impl ProfileEditor for SshConfigEditor {
         let issues = self.issues();
         let mut content = column![
             text(strings::SSH_ORDER_NOTE)
-                .size(12)
+                .size(style::TEXT_SM)
                 .style(crate::theme::secondary_text),
             text(strings::SSH_STRICT_KEX_NOTE)
-                .size(12)
+                .size(style::TEXT_SM)
                 .style(crate::theme::secondary_text),
         ]
         .spacing(6);
@@ -381,7 +381,7 @@ impl ProfileEditor for SshConfigEditor {
         content
             .push(
                 text(strings::SSH_COMPRESSION_LIST_NOTE)
-                    .size(12)
+                    .size(style::TEXT_SM)
                     .style(crate::theme::secondary_text),
             )
             .push(
@@ -390,7 +390,7 @@ impl ProfileEditor for SshConfigEditor {
                         .label(strings::SSH_ALLOW_LEGACY)
                         .on_toggle(Edit::AllowLegacy),
                     text(strings::SSH_ALLOW_LEGACY_NOTE)
-                        .size(12)
+                        .size(style::TEXT_SM)
                         .style(crate::theme::secondary_text),
                 ]
                 .spacing(2),
@@ -432,10 +432,14 @@ impl SshConfigEditor {
             .align_y(Alignment::Center);
             let mut cell = column![line].spacing(2);
             for note in self.entry_notes(kind, name, issues) {
-                cell = cell.push(text(note.text).size(12).style(match note.severity {
-                    Severity::Warning => text::warning,
-                    Severity::Error => text::danger,
-                }));
+                cell = cell.push(
+                    text(note.text)
+                        .size(style::TEXT_SM)
+                        .style(match note.severity {
+                            Severity::Warning => text::warning,
+                            Severity::Error => text::danger,
+                        }),
+                );
             }
             entries = entries.push(
                 container(cell)
@@ -446,7 +450,11 @@ impl SshConfigEditor {
         }
         let mut section = column![text(strings::ssh_list_title(kind)), entries].spacing(6);
         if self.list_is_empty_problem(kind, issues) {
-            section = section.push(text(strings::SSH_LIST_EMPTY).size(12).style(text::danger));
+            section = section.push(
+                text(strings::SSH_LIST_EMPTY)
+                    .size(style::TEXT_SM)
+                    .style(text::danger),
+            );
         }
         let options: Vec<AddChoice> = self.available(kind).into_iter().map(AddChoice).collect();
         section

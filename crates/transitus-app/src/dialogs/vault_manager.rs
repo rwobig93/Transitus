@@ -135,6 +135,7 @@ use self::script_secrets::ScriptSecrets;
 use self::sources::SourcesTab;
 pub use self::sources::{DataDirChoice, KindChoice, SourceStateText, SourcesEnv, UnlockChoice};
 use super::ModalKeys;
+use super::form_rows;
 use super::popup::{self, Popup, PopupButton};
 use super::secret_field::{Reveal, SecretField};
 use super::session_editor::{TAG_LABELS, TagRules};
@@ -2199,28 +2200,12 @@ impl VaultManager {
             }
             Unattended::Off => column![
                 text(strings::VAULT_MANAGER_UNATTENDED_OFF),
-                Self::note(strings::VAULT_MANAGER_UNATTENDED_OFF_HINT),
+                form_rows::note(strings::VAULT_MANAGER_UNATTENDED_OFF_HINT),
             ]
             .spacing(2)
             .into(),
             Unattended::Unknown => text(strings::VAULT_MANAGER_UNATTENDED_UNKNOWN).into(),
         }
-    }
-
-    fn labelled<'a>(
-        label: &'static str,
-        control: impl Into<Element<'a, Message>>,
-    ) -> Element<'a, Message> {
-        row![text(label).width(150), control.into()]
-            .spacing(12)
-            .into()
-    }
-
-    fn note<'a>(content: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, Message> {
-        text(content)
-            .size(12)
-            .style(crate::theme::secondary_text)
-            .into()
     }
 
     /// The entry form: one of its pages, under a strip that switches between them.
@@ -2238,7 +2223,7 @@ impl VaultManager {
             FormPage::Details => Self::details_view(form).into(),
             FormPage::Fields => style::scroll(Self::fields_view(form)).into(),
             FormPage::Tags => column![
-                Self::note(strings::VAULT_ENTRY_TAGS_NOTE),
+                form_rows::note(strings::VAULT_ENTRY_TAGS_NOTE),
                 form.tags
                     .view_matching(TAG_LABELS, Message::Tags, |_| true, known),
             ]
@@ -2246,7 +2231,7 @@ impl VaultManager {
             .into(),
             FormPage::Scripts => style::scroll(
                 column![
-                    Self::note(strings::VAULT_ENTRY_SCRIPTS_NOTE),
+                    form_rows::note(strings::VAULT_ENTRY_SCRIPTS_NOTE),
                     form.scripts.view(
                         offers,
                         strings::ALLOWED_SCRIPTS_HEADING,
@@ -2264,7 +2249,7 @@ impl VaultManager {
 
     /// The custom fields as name and value rows, then what the source adds for a linked entry.
     fn fields_view(form: &EntryForm) -> iced::widget::Column<'_, Message> {
-        let mut content = column![Self::note(strings::VAULT_ENTRY_FIELDS_NOTE)].spacing(10);
+        let mut content = column![form_rows::note(strings::VAULT_ENTRY_FIELDS_NOTE)].spacing(10);
         for (index, field) in form.fields.iter().enumerate() {
             content = content.push(
                 row![
@@ -2292,7 +2277,7 @@ impl VaultManager {
                 .on_press(Message::AddField),
         );
         for field in form.inherited_fields() {
-            content = content.push(Self::note(strings::vault_entry_from_source(
+            content = content.push(form_rows::note(strings::vault_entry_from_source(
                 &field.name,
                 &field.value,
             )));
@@ -2303,21 +2288,21 @@ impl VaultManager {
     fn details_view(form: &EntryForm) -> iced::widget::Column<'_, Message> {
         let editing = form.target.is_some();
         let mut content = column![
-            Self::labelled(
+            form_rows::labelled(
                 strings::VAULT_ENTRY_NAME,
                 style::text_field(strings::VAULT_ENTRY_NAME_PLACEHOLDER, &form.name)
                     .id(NAME_ID)
                     .on_input(Message::Name)
                     .on_submit(Message::Save),
             ),
-            Self::labelled(
+            form_rows::labelled(
                 strings::VAULT_ENTRY_USERNAME,
                 style::text_field(strings::VAULT_ENTRY_USERNAME_PLACEHOLDER, &form.username)
                     .id(USERNAME_ID)
                     .on_input(Message::Username)
                     .on_submit(Message::Save),
             ),
-            Self::labelled(
+            form_rows::labelled(
                 strings::VAULT_ENTRY_HOST,
                 style::text_field(
                     form.inherited
@@ -2342,19 +2327,19 @@ impl VaultManager {
                 .id(KIND_ID)
                 .into()
         };
-        content = content.push(Self::labelled(strings::VAULT_ENTRY_KIND, kind));
+        content = content.push(form_rows::labelled(strings::VAULT_ENTRY_KIND, kind));
         match form.kind {
             EntryChoice::Linked => {
                 let badge = form.linked.unwrap_or(strings::source_badge(None));
                 content = content
-                    .push(Self::labelled(
+                    .push(form_rows::labelled(
                         strings::VAULT_ENTRY_LINKED_SECRET,
                         text(strings::vault_entry_linked_value(badge)),
                     ))
-                    .push(Self::note(strings::vault_entry_linked_note(badge)));
+                    .push(form_rows::note(strings::vault_entry_linked_note(badge)));
             }
             EntryChoice::Password => {
-                content = content.push(Self::labelled(
+                content = content.push(form_rows::labelled(
                     if editing {
                         strings::VAULT_ENTRY_NEW_PASSWORD
                     } else {
@@ -2366,7 +2351,7 @@ impl VaultManager {
                         .on_submit(Message::Save),
                 ));
                 if editing {
-                    content = content.push(Self::note(strings::VAULT_ENTRY_KEEP_PASSWORD));
+                    content = content.push(form_rows::note(strings::VAULT_ENTRY_KEEP_PASSWORD));
                 }
             }
             EntryChoice::SshKey => {
@@ -2389,30 +2374,30 @@ impl VaultManager {
                         );
                 }
                 content = content
-                    .push(Self::labelled(strings::VAULT_ENTRY_PRIVATE_KEY, key))
-                    .push(Self::note(strings::VAULT_ENTRY_PASTE_KEY_HINT))
-                    .push(Self::labelled(
+                    .push(form_rows::labelled(strings::VAULT_ENTRY_PRIVATE_KEY, key))
+                    .push(form_rows::note(strings::VAULT_ENTRY_PASTE_KEY_HINT))
+                    .push(form_rows::labelled(
                         strings::VAULT_ENTRY_KEY_FILE,
                         style::text_field(strings::VAULT_ENTRY_PATH_PLACEHOLDER, &form.key_path)
                             .id(KEY_PATH_ID)
                             .on_input(Message::KeyPath)
                             .on_submit(Message::Save),
                     ))
-                    .push(Self::labelled(
+                    .push(form_rows::labelled(
                         strings::VAULT_ENTRY_PASSPHRASE,
                         form.passphrase
                             .input(PASSPHRASE_ID, "", &form.reveal)
                             .on_input(Message::Passphrase)
                             .on_submit(Message::Save),
                     ))
-                    .push(Self::note(if editing {
+                    .push(form_rows::note(if editing {
                         strings::VAULT_ENTRY_KEEP_KEY
                     } else {
                         strings::VAULT_ENTRY_KEY_NOTE
                     }));
             }
             EntryChoice::KeyFile => {
-                content = content.push(Self::labelled(
+                content = content.push(form_rows::labelled(
                     strings::VAULT_ENTRY_PATH,
                     style::text_field(
                         strings::VAULT_ENTRY_KEY_FILE_REF_PLACEHOLDER,
@@ -2436,7 +2421,7 @@ impl VaultManager {
 
     fn rename_view(name: &str) -> iced::widget::Column<'_, Message> {
         column![
-            Self::labelled(
+            form_rows::labelled(
                 strings::VAULT_ENTRY_NAME,
                 style::text_field(strings::VAULT_ENTRY_NAME_PLACEHOLDER, name)
                     .id(NAME_ID)

@@ -466,6 +466,7 @@ class Device:
 	credential: str | None = None
 	tags: tuple[str, ...] = ()
 	kind: Literal["device", "vm"] = "device"
+	protocol: str | None = None
 
 	@property
 	def key(self) -> tuple[str, str]:
@@ -512,7 +513,7 @@ class DesiredTree:
 			return
 		role = (row.get("role") or row.get("device_role") or {}).get("name")
 		place = [part for part in self.__location_chain(self.__location(row, kind), locations) if part]
-		self.__append(row, kind, name, place, role, address, racks)
+		self.__append(row, kind, name, place, role, address, racks, self.__protocol(row))
 
 	def __location(self, row: Row, kind: Literal["device", "vm"]) -> Row | None:
 		if kind == "device":
@@ -520,7 +521,7 @@ class DesiredTree:
 		cluster = row.get("cluster") or {}
 		return cast("Row | None", self.__clusters.get(str(cluster.get("id")), cluster).get("location"))
 
-	def __append(self, row: Row, kind: Literal["device", "vm"], name: str, place: list[str], role: str | None, address: str | None, racks: Mapping[str, Row]) -> None:
+	def __append(self, row: Row, kind: Literal["device", "vm"], name: str, place: list[str], role: str | None, address: str | None, racks: Mapping[str, Row], protocol: str | None) -> None:
 		"""Adds the object below its location, or below the unknown location folder when it has none, then its role and the folder of its kind."""
 		settings = self.__settings
 		if not place and settings.unknown_location_folder:
@@ -536,8 +537,14 @@ class DesiredTree:
 				label=self.__label(row),
 				tags=self.__device_tags(row) if settings.copy_tags else (),
 				kind=kind,
+				protocol=protocol,
 			)
 		)
+
+	def __protocol(self, row: Row) -> str | None:
+		"""The protocol the rules give the row; with rules set a row that matches none is managed as SSH, with no rules the protocol is left alone."""
+		rules = self.__settings.protocol_rules
+		return (rules.choose(row) or "Ssh") if rules.rules else None
 
 	@staticmethod
 	def __device_tags(row: Row) -> tuple[str, ...]:
@@ -762,6 +769,8 @@ class Planner:
 		differences = []
 		if session["protocol"].get("host") != device.host:
 			differences.append("host")
+		if device.protocol and session["protocol"].get("protocol") != device.protocol:
+			differences.append("protocol")
 		if device.description is not None and session.get("description", "") != device.description:
 			differences.append("description")
 		if device.credential and session["protocol"].get("credential") != device.credential:
@@ -819,10 +828,18 @@ class Applier:
 			current = known
 		return current or None
 
+	@staticmethod
+	def __protocol_of(device: Device, name: str, credential: str | None) -> Row:
+		"""A fresh protocol dict; only SSH gets a port, the other protocols inherit their default."""
+		protocol: Row = {"protocol": name, "host": device.host}
+		if name == "Ssh":
+			protocol["port"] = 22
+		if credential:
+			protocol["credential"] = credential
+		return protocol
+
 	def __create(self, device: Device, path: Sequence[str]) -> None:
-		protocol: Row = {"protocol": "Ssh", "host": device.host, "port": 22}
-		if device.credential:
-			protocol["credential"] = device.credential
+		protocol = self.__protocol_of(device, device.protocol or "Ssh", device.credential)
 		request: Row = {"name": device.name, "protocol": protocol, "tags": self.__settings.session_tags(device)}
 		if (folder := self.__folder(path)) is not None:
 			request["folder"] = folder
@@ -831,9 +848,12 @@ class Applier:
 		self.__transitus.sessions.create(**request)
 
 	def __update(self, device: Device, session: Row, path: Sequence[str]) -> None:
-		protocol = {**session["protocol"], "host": device.host}
-		if device.credential:
-			protocol["credential"] = device.credential
+		if device.protocol and session["protocol"].get("protocol") != device.protocol:
+			protocol = self.__protocol_of(device, device.protocol, device.credential or session["protocol"].get("credential"))
+		else:
+			protocol = {**session["protocol"], "host": device.host}
+			if device.credential:
+				protocol["credential"] = device.credential
 		updated: Row = {**session, "name": device.name, "folder": self.__folder(path), "protocol": protocol, "tags": self.__settings.session_tags(device, session["tags"])}
 		if device.description is not None:
 			updated["description"] = device.description

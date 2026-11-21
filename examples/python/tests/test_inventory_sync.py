@@ -804,6 +804,102 @@ class SyncCases(test_client.ServerTestCase):
 
 	# endregion
 
+	# region Choosing the protocol
+
+	def protocols(self) -> dict[str, tuple[str, int | None]]:
+		"""The protocol and port of every session by path."""
+		return {path: (session["protocol"]["protocol"], session["protocol"].get("port")) for path, session in self.sessions().items()}
+
+	def ids(self) -> dict[str, str]:
+		return {path: session["id"] for path, session in self.sessions().items()}
+
+	def test_a_rule_makes_the_matching_devices_rdp_without_a_port_and_the_rest_ssh_and_a_second_run_changes_nothing(self) -> None:
+		server = self.serve()
+
+		self.sync(server, "protocol_rules=Rdp: tag => lab")
+
+		expected = {"Munich/Access Switch/lab-sw1": ("Rdp", None), "Munich/Cage B/Access Switch/lab-sw2": ("Rdp", None)}
+		self.assertEqual(self.protocols(), {path: expected.get(path, ("Ssh", 22)) for path in self.tree()})
+		self.assertEqual(self.view(), self.tree())
+		self.assertEqual(self.sync(server, "protocol_rules=Rdp: tag => lab")[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
+
+	def test_a_changed_rule_switches_the_protocol_of_the_same_sessions(self) -> None:
+		server = self.serve()
+		self.sync(server, "protocol_rules=Rdp: tag => lab")
+		before = self.ids()
+
+		lines = self.sync(server, "protocol_rules=Vnc: role => Core Switch")
+
+		self.assertEqual(self.ids(), before)
+		self.assertEqual(len(self.sessions()), 6)
+		expected = {"Berlin/Floor 1/Room 101/Core Switch/core-sw1": ("Vnc", None), "Berlin/Floor 1/Room 101/Core Switch/core-sw2": ("Vnc", None)}
+		self.assertEqual(self.protocols(), {path: expected.get(path, ("Ssh", 22)) for path in self.tree()})
+		self.assertIn("update Berlin/Floor 1/Room 101/Core Switch/core-sw1: protocol", lines)
+		self.assertIn("update Munich/Access Switch/lab-sw1: protocol", lines)
+		self.assertEqual(lines[-1], "done: 0 created, 4 updated, 0 deleted, 0 conflicts")
+
+	def test_removing_the_rules_leaves_the_protocol_as_it_is(self) -> None:
+		server = self.serve()
+		self.sync(server, "protocol_rules=Rdp: tag => lab")
+		before = self.protocols()
+
+		lines = self.sync(server)
+
+		self.assertEqual(self.protocols(), before)
+		self.assertEqual(lines[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
+
+	def test_a_protocol_switch_keeps_the_credential_the_description_and_the_host(self) -> None:
+		server = self.serve()
+		self.sync(server)
+
+		self.sync(server, "protocol_rules=Rdp: role => Core Switch")
+
+		self.assertEqual(self.view(), self.tree())
+		self.assertEqual(self.protocols()["Berlin/Floor 1/Room 101/Core Switch/core-sw1"], ("Rdp", None))
+
+	def test_a_switch_drops_the_settings_of_the_old_protocol(self) -> None:
+		server = self.serve()
+		self.sync(server)
+		session = self.sessions()["Berlin/Firewall/edge-fw1"]
+		self.amend(session, protocol={**session["protocol"], "port": 2222})
+
+		self.sync(server, "protocol_rules=Telnet: role => Firewall")
+
+		self.assertEqual(self.sessions()["Berlin/Firewall/edge-fw1"]["protocol"], {"protocol": "Telnet", "host": "2001:db8:10::1"})
+
+	def test_a_manually_changed_protocol_is_reverted_when_rules_are_set(self) -> None:
+		server = self.serve()
+		self.sync(server, "protocol_rules=Rdp: tag => lab")
+		session = self.sessions()["Berlin/Firewall/edge-fw1"]
+		self.amend(session, protocol={"protocol": "Telnet", "host": session["protocol"]["host"]})
+
+		lines = self.sync(server, "protocol_rules=Rdp: tag => lab")
+
+		self.assertEqual(self.protocols()["Berlin/Firewall/edge-fw1"], ("Ssh", 22))
+		self.assertIn("update Berlin/Firewall/edge-fw1: protocol", lines)
+
+	def test_a_manually_changed_protocol_is_kept_without_rules(self) -> None:
+		server = self.serve()
+		self.sync(server)
+		session = self.sessions()["Berlin/Firewall/edge-fw1"]
+		self.amend(session, protocol={"protocol": "Telnet", "host": session["protocol"]["host"]})
+
+		lines = self.sync(server)
+
+		self.assertEqual(self.protocols()["Berlin/Firewall/edge-fw1"], ("Telnet", None))
+		self.assertEqual(lines[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
+
+	def test_a_virtual_machine_matches_a_rule_like_a_device(self) -> None:
+		server = self.serve()
+
+		self.sync(server, "protocol_rules=Rdp: tag => lab", vms=True)
+
+		protocols = self.protocols()
+		self.assertEqual(protocols["Unknown/Web Server/orphan-vm1"], ("Rdp", None))
+		self.assertEqual(protocols[f"{self.vm_place}/Web Server/web-vm1"], ("Ssh", 22))
+
+	# endregion
+
 
 class ProgressReporterTests(unittest.TestCase):
 	"""The throttle of run.set_progress in both scripts, driven with a fake client and a fake clock."""

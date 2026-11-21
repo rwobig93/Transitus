@@ -99,6 +99,12 @@
 # description = "Send the API token over an http:// URL that is not on this machine; the token then travels in clear text"
 # default = false
 # [[parameter]]
+# name = "protocol_rules"
+# type = "string"
+# label = "Protocol rules"
+# multiline = true
+# description = "One rule per line: PROTOCOL: keys => values, for example Rdp: role,tag => windows,windows_server. A rule matches when any key (a regex over a field such as role, tag, platform, custom_fields.os) has a value matching any value (regex, whole value, any case). The first matching rule wins; no match keeps SSH. Empty keeps every session as it is"
+# [[parameter]]
 # name = "apply"
 # type = "boolean"
 # label = "Save the changes"
@@ -274,6 +280,7 @@ class Settings:
 	use_vault_field: bool = True
 	vault_field: str = "transitus_vault_entry"
 	insecure_http: bool = False
+	protocol_rules: ProtocolRules = ProtocolRules()
 	apply: bool = False
 
 	@classmethod
@@ -320,6 +327,7 @@ class Settings:
 			use_vault_field=flag("use_vault_field", cls.use_vault_field),
 			vault_field=values.get("vault_field", cls.vault_field).strip(),
 			insecure_http=insecure_http,
+			protocol_rules=ProtocolRules.parse(values.get("protocol_rules", "")),
 			apply=flag("apply", cls.apply),
 		)
 

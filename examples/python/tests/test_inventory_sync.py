@@ -792,6 +792,16 @@ class SyncCases(test_client.ServerTestCase):
 		self.assertEqual(without.returncode, 2)
 		self.assertIn("url is required", without.stderr)
 
+	def test_a_bad_protocol_rule_ends_the_run_with_exit_2_before_any_session_is_created(self) -> None:
+		server = self.serve()
+
+		for rules in ("Rdp: nonsense", "Rdp: role => ("):
+			process = self.run_script(server, "apply=true", f"protocol_rules={rules}")
+
+			self.assertEqual(process.returncode, 2, rules)
+			self.assertTrue(process.stderr.startswith("error: protocol_rules line 1: "), process.stderr)
+			self.assertEqual(self.sessions(), {}, rules)
+
 	# endregion
 
 
@@ -1034,6 +1044,8 @@ class ManifestTests(unittest.TestCase):
 			self.assertEqual(by_name["unknown_location_folder"]["default"], "Unknown", script)
 			self.assertNotIn("default", by_name["device_folder"], script)
 			self.assertNotIn("default", by_name["vm_folder"], script)
+			self.assertEqual((by_name["protocol_rules"]["type"], by_name["protocol_rules"]["multiline"]), ("string", True), script)
+			self.assertNotIn("default", by_name["protocol_rules"], script)
 
 	def test_no_script_reads_the_environment_or_names_a_credential_word_as_a_parameter(self) -> None:
 		for script in ("example_sync_netbox.py", "example_sync_nautobot.py"):

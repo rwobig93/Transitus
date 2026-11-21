@@ -17,12 +17,28 @@
 //! writes an [`MsiInstallRecord`] so its next start can report how msiexec ended. The app then
 //! exits so Windows Installer can replace the running files; the MSI transaction rolls itself
 //! back on failure.
+//!
+//! # What the elevated msiexec reads and writes
+//!
+//! The package and the verbose log sit in the user's download folder, which any program of the
+//! user can change. msiexec is therefore given the package's final path, resolved from the open,
+//! verified handle, and the log next to it, which the app creates itself; a junction anywhere
+//! above the download folder is resolved, never followed by msiexec. Both files are held open
+//! without delete sharing ([`HeldFile`]), so neither can be replaced and no folder above them can
+//! be renamed or turned into a link. The app exits right after the launch, so the relaunch
+//! helper opens both files the same way and creates [`HELPER_HOLDS_FILE`] in its folder; the app
+//! waits for that ([`MsiHandoff::wait_for_helper`]) before its own handles close, and the helper
+//! keeps them until msiexec has ended. A program of the same user that ends the helper first can
+//! still release them.
 
 mod record;
 #[cfg(test)]
 mod tests;
 
+use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use semver::Version;
 
@@ -93,11 +109,124 @@ impl MsiLaunch {
     }
 }
 
-/// Keeps the verified package open (no write or delete sharing on Windows) until the app exits,
-/// so the file `msiexec` reads is the file that was checked.
+/// The file the relaunch helper creates in its folder once it holds the package and the log.
+pub const HELPER_HOLDS_FILE: &str = "holding";
+
+/// How long the exiting app waits for the relaunch helper to hold the package and the log.
+pub const HELPER_TAKEOVER_WAIT: Duration = Duration::from_secs(10);
+
+const HELPER_TAKEOVER_POLL: Duration = Duration::from_millis(25);
+
+/// Keeps the verified package and msiexec's log open (no write or delete sharing for the package,
+/// no delete sharing for the log, on Windows) until the app exits, so the file `msiexec` reads is
+/// the file that was checked and its log cannot be swapped for a link.
 #[derive(Debug)]
 pub struct MsiHandoff {
     _package: VerifiedAsset,
+    _log: HeldFile,
+    helper_dir: Option<PathBuf>,
+}
+
+impl MsiHandoff {
+    /// The relaunch helper started in `helper_dir` takes the files over.
+    pub fn with_helper(mut self, helper_dir: PathBuf) -> Self {
+        self.helper_dir = Some(helper_dir);
+        self
+    }
+
+    /// Waits up to `timeout` until the relaunch helper holds the package and the log too;
+    /// `false` when it did not, or no helper was started.
+    pub fn wait_for_helper(&self, timeout: Duration) -> bool {
+        let Some(dir) = &self.helper_dir else {
+            return false;
+        };
+        let marker = dir.join(HELPER_HOLDS_FILE);
+        let deadline = Instant::now() + timeout;
+        loop {
+            if marker.is_file() {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            std::thread::sleep(HELPER_TAKEOVER_POLL.min(deadline - now));
+        }
+    }
+}
+
+/// A file held open so that no other process can delete, rename or replace it, which on Windows
+/// also keeps every folder above it from being renamed or made a link. Without effect on other
+/// platforms, where no msiexec runs.
+#[derive(Debug)]
+pub(crate) struct HeldFile {
+    _file: File,
+}
+
+impl HeldFile {
+    /// The package: other programs may read it, none may change it.
+    pub(crate) fn package(path: &Path) -> io::Result<Self> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        share(&mut options, SHARE_READ);
+        options.open(path).map(|file| Self { _file: file })
+    }
+
+    /// msiexec's log, created here: msiexec may write it, nobody may replace it. Fails when
+    /// anything, a link included, already has the name.
+    pub(crate) fn new_log(path: &Path) -> io::Result<Self> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        share(&mut options, SHARE_READ | SHARE_WRITE);
+        options.open(path).map(|file| Self { _file: file })
+    }
+
+    /// The log created by [`Self::new_log`], held the same way.
+    pub(crate) fn log(path: &Path) -> io::Result<Self> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        share(&mut options, SHARE_READ | SHARE_WRITE);
+        options.open(path).map(|file| Self { _file: file })
+    }
+}
+
+const SHARE_READ: u32 = 0x1;
+const SHARE_WRITE: u32 = 0x2;
+
+#[cfg(windows)]
+fn share(options: &mut std::fs::OpenOptions, mode: u32) {
+    std::os::windows::fs::OpenOptionsExt::share_mode(options, mode);
+}
+
+#[cfg(not(windows))]
+fn share(_options: &mut std::fs::OpenOptions, _mode: u32) {}
+
+/// The path `file` is open at, with every junction and link resolved; on other platforms, where
+/// no msiexec runs, `path` as given.
+#[cfg(windows)]
+pub(crate) fn final_path(file: &File, _path: &Path) -> io::Result<PathBuf> {
+    windows::final_path(file)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn final_path(_file: &File, path: &Path) -> io::Result<PathBuf> {
+    Ok(path.to_path_buf())
+}
+
+/// `path` without a Windows verbatim prefix (`\\?\C:\x` becomes `C:\x`, `\\?\UNC\host\share`
+/// becomes `\\host\share`), since msiexec is documented for plain paths only; any other path as
+/// it is.
+pub(crate) fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path,
+    }
 }
 
 /// One MSI update about to be handed to `msiexec`.
@@ -116,26 +245,31 @@ pub(crate) struct MsiInstall<'a> {
 impl MsiInstall<'_> {
     /// Starts `msiexec` on the verified package `asset` of version `to`.
     ///
-    /// Order: a stale log of an earlier attempt is removed (so it can never be read as this
-    /// run's result), the record is written - no record, no launch - then msiexec starts and
-    /// the record is rewritten with its process id. If msiexec does not start, the record is
+    /// Order: the package's final path is read from its verified handle, a stale log of an
+    /// earlier attempt is removed (so it can never be read as this run's result) and an empty
+    /// one created and held, the record is written - no record, no launch - then msiexec starts
+    /// and the record is rewritten with its process id. If msiexec does not start, the record is
     /// removed again.
     pub fn launch(
         &self,
         to: &Version,
         asset: VerifiedAsset,
     ) -> Result<(MsiInstallRecord, MsiHandoff), InstallError> {
-        let log = self
-            .download_dir
-            .join(format!("{}.log", asset.asset().name()));
+        let log_name = format!("{}.log", asset.asset().name());
+        let log = self.download_dir.join(&log_name);
+        let package = final_path(asset.file(), asset.path())
+            .map(without_verbatim_prefix)
+            .map_err(|err| InstallError::io("could not resolve the package's folder", &err))?;
         let launch = MsiLaunch {
-            msi: asset.path().to_path_buf(),
+            log: package.with_file_name(&log_name),
+            msi: package.clone(),
             scope: self.scope,
-            log: log.clone(),
         };
         launch.arguments()?;
-        remove_file_if_present(&log)
+        remove_file_if_present(&launch.log)
             .map_err(|err| InstallError::io("could not remove an earlier installer log", &err))?;
+        let held_log = HeldFile::new_log(&launch.log)
+            .map_err(|err| InstallError::io("could not create the installer log", &err))?;
 
         let mut record = MsiInstallRecord::starting(
             self.from.clone(),
@@ -143,7 +277,8 @@ impl MsiInstall<'_> {
             log,
             self.scope,
             self.installed_exe.to_path_buf(),
-        );
+        )
+        .with_package(package);
         record
             .save(self.record_path)
             .map_err(|err| InstallError::io("could not write the install record", &err))?;
@@ -168,7 +303,14 @@ impl MsiInstall<'_> {
             // msiexec is running; the record without the pid still reports the result.
             tracing::warn!(error = %err, "could not add the msiexec process id to the install record");
         }
-        Ok((record, MsiHandoff { _package: asset }))
+        Ok((
+            record,
+            MsiHandoff {
+                _package: asset,
+                _log: held_log,
+                helper_dir: None,
+            },
+        ))
     }
 }
 
@@ -353,6 +495,42 @@ mod windows {
         resolved
             .filter(|dir| dir.is_absolute())
             .map(|dir| dir.join(INSTALL_DIR_NAME))
+    }
+
+    /// The path `file` is open at as Windows resolves it (`GetFinalPathNameByHandleW`): every
+    /// junction and link followed, with a `\\?\` prefix.
+    pub(crate) fn final_path(file: &std::fs::File) -> io::Result<PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
+        };
+
+        let mut buffer = vec![0u16; 512];
+        for _ in 0..2 {
+            let capacity = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+            // SAFETY: the handle is open for the call, and `buffer` is valid for writes of
+            // `capacity` UTF-16 units.
+            let written = unsafe {
+                GetFinalPathNameByHandleW(
+                    file.as_raw_handle(),
+                    buffer.as_mut_ptr(),
+                    capacity,
+                    FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+                )
+            };
+            let written = usize::try_from(written).unwrap_or(usize::MAX);
+            if written == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // On success the length excludes the terminator; a larger value is the size needed.
+            if written < buffer.len() {
+                buffer.truncate(written);
+                return Ok(PathBuf::from(std::ffi::OsString::from_wide(&buffer)));
+            }
+            buffer = vec![0u16; written];
+        }
+        Err(io::Error::other("the package path keeps growing"))
     }
 
     /// Starts msiexec and returns its process id when Windows reports one.

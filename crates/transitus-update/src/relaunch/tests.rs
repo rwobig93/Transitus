@@ -383,6 +383,7 @@ impl MsiFixture {
             started_at: SystemTime::now(),
             installed_exe: installed.clone(),
             msiexec_pid: None,
+            package: None,
         };
         record
             .save(&MsiInstallRecord::path_in(&downloads))
@@ -475,6 +476,65 @@ fn the_helper_waits_on_the_msiexec_process_when_it_can() {
         .with_waiter(Arc::new(Ended))
         .run(&fx.helper);
     assert_eq!(outcome, HelperOutcome::Relaunched, "no log needed");
+}
+
+/// While msiexec "runs", tries to replace its package and log and checks the app was told the
+/// helper holds them.
+struct WhileInstalling {
+    package: PathBuf,
+    log: PathBuf,
+    marker: PathBuf,
+    seen: std::sync::Mutex<Option<(bool, bool, bool)>>,
+}
+
+impl InstallerWaiter for WhileInstalling {
+    fn wait_for_exit(&self, _pid: u32, _timeout: Duration) -> Option<bool> {
+        let package_replaceable = fs::write(&self.package, b"other package").is_ok()
+            || fs::remove_file(&self.package).is_ok();
+        let log_removable = fs::remove_file(&self.log).is_ok();
+        *self.seen.lock().unwrap() =
+            Some((package_replaceable, log_removable, self.marker.is_file()));
+        Some(true)
+    }
+}
+
+#[test]
+fn the_helper_holds_the_package_and_log_until_msiexec_ends() {
+    let fx = MsiFixture::new();
+    let package = fx.downloads.join("transitus-1.1.0-windows-x86_64.msi");
+    fs::write(&package, b"msi package").expect("package");
+    fs::write(&fx.record.log, b"").expect("log");
+    let mut record = fx.record.clone();
+    record.msiexec_pid = Some(4242);
+    record.package = Some(package.clone());
+    record
+        .save(&MsiInstallRecord::path_in(&fx.downloads))
+        .expect("record");
+    let marker = fx.helper.with_file_name(crate::install::HELPER_HOLDS_FILE);
+    let waiter = Arc::new(WhileInstalling {
+        package: package.clone(),
+        log: fx.record.log.clone(),
+        marker: marker.clone(),
+        seen: std::sync::Mutex::new(None),
+    });
+    let spawner = Arc::new(FakeSpawner::default());
+
+    let outcome = fx
+        .helper(&spawner)
+        .with_waiter(Arc::clone(&waiter) as Arc<dyn InstallerWaiter>)
+        .run(&fx.helper);
+
+    assert_eq!(outcome, HelperOutcome::Relaunched);
+    let (package_replaceable, log_removable, told) =
+        waiter.seen.lock().unwrap().expect("waited on msiexec");
+    assert!(told, "the app was told the files are held");
+    if cfg!(windows) {
+        assert!(!package_replaceable, "the package stays as it was");
+        assert!(!log_removable, "the log cannot be swapped");
+        assert_eq!(fs::read(&package).expect("package"), b"msi package");
+    }
+    fs::remove_file(&package).expect("released once msiexec ended");
+    fs::remove_file(&fx.record.log).expect("the log too");
 }
 
 #[test]

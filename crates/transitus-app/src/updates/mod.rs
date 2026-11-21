@@ -378,15 +378,19 @@ impl Updates {
             .and_then(|control| control.take_installer_handoff());
         match (handoff, &self.paths) {
             (Some(InstallerHandoff { record, handoff }), Some(paths)) => {
-                match relaunch::after_installer(&record, &download_dir(paths)) {
+                let handoff = match relaunch::after_installer(&record, &download_dir(paths)) {
                     Ok(helper) => {
-                        tracing::info!(?helper, "Transitus relaunches after the installer")
+                        tracing::info!(?helper, "Transitus relaunches after the installer");
+                        handoff.with_helper(helper)
                     }
-                    Err(err) => tracing::error!(
-                        error = %err,
-                        "Transitus will not start again by itself after the installer"
-                    ),
-                }
+                    Err(err) => {
+                        tracing::error!(
+                            error = %err,
+                            "Transitus will not start again by itself after the installer"
+                        );
+                        handoff
+                    }
+                };
                 self.exit.keep_installer(handoff);
             }
             _ => tracing::warn!("the installer started but its handoff is gone; closing anyway"),

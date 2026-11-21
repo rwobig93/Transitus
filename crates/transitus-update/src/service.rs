@@ -1707,7 +1707,7 @@ impl Worker {
                 let status = UpdateStatus::InstallerLaunched { version };
                 core.handoff = Some(InstallerHandoff {
                     record: *record,
-                    handoff,
+                    handoff: *handoff,
                 });
                 core.applied = Some(status.clone());
                 core.offered = None;

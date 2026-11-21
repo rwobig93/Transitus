@@ -1,12 +1,13 @@
 //! The pending MSI install record and the install result read back on the next start.
 //!
 //! Before `msiexec` starts, the app writes `{data}/updates/msi-pending.json`
-//! ([`MsiInstallRecord`]): versions, scope, the verbose log, the detected install executable and,
-//! once known, the msiexec process id. The app then exits, so it cannot see how msiexec ends. On
-//! its next start (normally the unelevated relaunch after the installer) it calls
-//! [`MsiInstallRecord::take_result`]: the install succeeded when the running version is the
-//! target version (or newer); otherwise the msiexec status is read from the tail of the verbose
-//! log, and anything not positively known is [`MsiExitStatus::Unknown`] - never a success.
+//! ([`MsiInstallRecord`]): versions, scope, the verbose log, the package at its final path, the
+//! detected install executable and, once known, the msiexec process id. The app then exits, so it
+//! cannot see how msiexec ends. On its next start (normally the unelevated relaunch after the
+//! installer) it calls [`MsiInstallRecord::take_result`]: the install succeeded when the running
+//! version is the target version (or newer); otherwise the msiexec status is read from the tail
+//! of the verbose log, and anything not positively known is [`MsiExitStatus::Unknown`] - never a
+//! success.
 //!
 //! The record and the log are same-user files and treated as untrusted input: the record is
 //! size-bounded and validated (versions, absolute paths, the log next to the record), only a
@@ -58,6 +59,10 @@ pub struct MsiInstallRecord {
     /// msiexec's process id, when it could be learned; best effort (a pid can be reused once the
     /// process has ended).
     pub msiexec_pid: Option<u32>,
+    /// The package msiexec reads, at its final path; the log msiexec writes is next to it
+    /// ([`Self::held_log`]). The relaunch helper holds both open. `None` in a record written
+    /// before it was kept.
+    pub package: Option<PathBuf>,
 }
 
 /// How a recorded `msiexec` run ended, as learned on the next start.
@@ -158,7 +163,21 @@ impl MsiInstallRecord {
             started_at: whole_seconds(SystemTime::now()),
             installed_exe,
             msiexec_pid: None,
+            package: None,
         }
+    }
+
+    /// The package msiexec reads, at its final path.
+    pub(crate) fn with_package(mut self, package: PathBuf) -> Self {
+        self.package = Some(package);
+        self
+    }
+
+    /// The log msiexec writes: [`Self::log`]'s file next to [`Self::package`], `None` without a
+    /// package.
+    pub fn held_log(&self) -> Option<PathBuf> {
+        let package = self.package.as_ref()?;
+        Some(package.with_file_name(self.log.file_name()?))
     }
 
     /// The result of this run for the running version `running`: [`MsiInstallResult::Succeeded`]
@@ -362,6 +381,8 @@ struct RecordFile {
     started_at: u64,
     installed_exe: PathBuf,
     msiexec_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    package: Option<PathBuf>,
 }
 
 const PER_USER: &str = "per-user";
@@ -386,6 +407,7 @@ impl From<&MsiInstallRecord> for RecordFile {
                 .unwrap_or(0),
             installed_exe: record.installed_exe.clone(),
             msiexec_pid: record.msiexec_pid,
+            package: record.package.clone(),
         }
     }
 }
@@ -415,6 +437,15 @@ impl RecordFile {
         if !self.installed_exe.is_absolute() {
             return Err(invalid("the install executable path is not absolute"));
         }
+        // The log is named after the package: `{package}.log`.
+        let package_is_ours = self.package.as_ref().is_none_or(|package| {
+            let mut log_name = package.file_name().unwrap_or_default().to_owned();
+            log_name.push(".log");
+            package.is_absolute() && self.log.file_name() == Some(log_name.as_os_str())
+        });
+        if !package_is_ours {
+            return Err(invalid("the package does not belong to the log"));
+        }
         let started_at = UNIX_EPOCH
             .checked_add(Duration::from_secs(self.started_at))
             .ok_or_else(|| invalid("bad start time"))?;
@@ -426,6 +457,7 @@ impl RecordFile {
             started_at,
             installed_exe: self.installed_exe,
             msiexec_pid: self.msiexec_pid,
+            package: self.package,
         })
     }
 }

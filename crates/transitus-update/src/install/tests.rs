@@ -955,9 +955,10 @@ fn a_launched_msi_install_is_recorded_before_msiexec_and_carries_its_pid() {
         "the detected install exe"
     );
     assert_eq!(record.msiexec_pid, Some(4242));
-    assert!(
-        !log.exists(),
-        "the stale log was removed before msiexec started"
+    assert_eq!(
+        fs::read(&log).unwrap(),
+        b"",
+        "the stale log was replaced by an empty one before msiexec started"
     );
 
     let at_launch = platform.record_seen.lock().unwrap().clone();
@@ -1042,13 +1043,86 @@ fn a_per_user_msi_is_handed_to_msiexec_without_elevation() {
         .path()
         .join("downloads")
         .join(format!("transitus-{NEW}-windows-x86_64.msi"));
-    assert_eq!(launched[0].msi, msi);
-    assert_eq!(launched[0].log, log);
+    assert_eq!(launched[0].msi, real(&msi));
+    assert_eq!(launched[0].log, real(&log));
     let arguments = launched[0].arguments().unwrap();
     assert!(
         arguments.contains("ALLUSERS=2 MSIINSTALLPERUSER=1"),
         "{arguments}"
     );
+}
+
+/// `path` as msiexec is given it: every link resolved on Windows, as it is elsewhere.
+fn real(path: &Path) -> PathBuf {
+    if cfg!(windows) {
+        msi::without_verbatim_prefix(fs::canonicalize(path).expect("canonical path"))
+    } else {
+        path.to_path_buf()
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn msiexec_never_goes_through_a_junction_and_its_files_stay_held() {
+    let (_server, checker, installer, platform, temp) =
+        msi_installer(MsiScope::PerMachine, FakePlatform::default());
+    let real_downloads = temp.path().join("real-downloads");
+    fs::create_dir_all(&real_downloads).unwrap();
+    // A junction needs no privilege, unlike a symbolic link.
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(temp.path().join("downloads"))
+        .arg(&real_downloads)
+        .output()
+        .expect("mklink");
+    assert!(made.status.success(), "mklink /J failed: {made:?}");
+
+    let outcome = installer
+        .install(&available(&checker), ApplyTrigger::User)
+        .expect("launched");
+
+    let launched = platform.launched.lock().unwrap().clone();
+    let name = format!("transitus-{NEW}-windows-x86_64.msi");
+    let package = real(&real_downloads.join(&name));
+    let log = real(&real_downloads.join(format!("{name}.log")));
+    assert_eq!(launched[0].msi, package, "the junction is resolved");
+    assert_eq!(launched[0].log, log);
+    let ApplyOutcome::InstallerLaunched {
+        record, handoff, ..
+    } = outcome
+    else {
+        panic!("expected msiexec, got {outcome:?}");
+    };
+    assert_eq!(record.package.as_ref(), Some(&package));
+    assert_eq!(record.held_log(), Some(log.clone()));
+    assert!(fs::remove_file(&log).is_err(), "the log cannot be swapped");
+    assert!(fs::remove_file(&package).is_err(), "nor the package");
+
+    drop(handoff);
+    fs::remove_file(&log).expect("released with the handoff");
+}
+
+#[test]
+fn the_handoff_waits_for_the_relaunch_helper_to_hold_the_files() {
+    let (_server, checker, installer, _platform, temp) =
+        msi_installer(MsiScope::PerUser, FakePlatform::default());
+    let outcome = installer
+        .install(&available(&checker), ApplyTrigger::Automatic)
+        .expect("launched");
+    let ApplyOutcome::InstallerLaunched { handoff, .. } = outcome else {
+        panic!("expected msiexec, got {outcome:?}");
+    };
+    assert!(
+        !handoff.wait_for_helper(Duration::from_millis(50)),
+        "no helper was started"
+    );
+
+    let helper_dir = temp.path().join("helper");
+    fs::create_dir_all(&helper_dir).unwrap();
+    let handoff = handoff.with_helper(helper_dir.clone());
+    assert!(!handoff.wait_for_helper(Duration::from_millis(50)));
+    fs::write(helper_dir.join(HELPER_HOLDS_FILE), b"").unwrap();
+    assert!(handoff.wait_for_helper(Duration::from_secs(5)));
 }
 
 #[test]

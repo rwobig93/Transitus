@@ -21,8 +21,8 @@
 //! version, watches it for [`HEALTHY_WAIT`], retries once after an early failure and then asks
 //! the rollback question itself (this process is the previous, working version). After an MSI
 //! install, [`after_installer`] copies the executable out of the install folder and starts it as
-//! a helper ([`INSTALLER_HELPER_FLAG`]) that waits for msiexec and then relaunches the installed
-//! program.
+//! a helper ([`INSTALLER_HELPER_FLAG`]) that holds msiexec's package and log open, waits for
+//! msiexec and then relaunches the installed program.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -38,8 +38,9 @@ use transitus_core::paths::AppPaths;
 
 use crate::health::{ROLLBACK_FLAG, Resolution, SwapLayout, UpdateHealth};
 use crate::install::{
-    ExeState, InstallKind, InstallPlatform, InstallTarget, MSI_PENDING_FILE, MsiExitStatus,
-    MsiInstallRecord, MsiLaunch, MsiRegistration, MsiScope, SystemPlatform, executable_name,
+    ExeState, HELPER_HOLDS_FILE, HeldFile, InstallKind, InstallPlatform, InstallTarget,
+    MSI_PENDING_FILE, MsiExitStatus, MsiInstallRecord, MsiLaunch, MsiRegistration, MsiScope,
+    SystemPlatform, executable_name,
 };
 use crate::rollback_prompt::{NativePrompt, RollbackPrompt};
 
@@ -833,7 +834,10 @@ impl InstallerHelper {
             );
         }
 
-        if !self.wait_for_installer(&record) {
+        let held = Self::hold_installer_files(&record, helper_exe);
+        let finished = self.wait_for_installer(&record);
+        drop(held);
+        if !finished {
             tracing::error!(version = %record.to, "msiexec did not finish in time; Transitus is not started again");
             return HelperOutcome::TimedOut;
         }
@@ -865,6 +869,29 @@ impl InstallerHelper {
             Ok(_) => HelperOutcome::Relaunched,
             Err(err) => HelperOutcome::NotRelaunched(err.to_string()),
         }
+    }
+
+    /// Opens the package and the log the way the exiting app holds them, so neither can be
+    /// swapped while msiexec runs, then creates [`HELPER_HOLDS_FILE`] next to `helper_exe` to let
+    /// the app go. Best effort: what cannot be held is logged and the helper carries on.
+    fn hold_installer_files(record: &MsiInstallRecord, helper_exe: &Path) -> Vec<HeldFile> {
+        let (Some(package), Some(log)) = (record.package.as_deref(), record.held_log()) else {
+            tracing::warn!("the install record names no package; msiexec's files are not held");
+            return Vec::new();
+        };
+        let held = match (HeldFile::package(package), HeldFile::log(&log)) {
+            (Ok(package), Ok(log)) => vec![package, log],
+            (package, log) => {
+                let error = package.err().or(log.err()).map(|err| err.to_string());
+                tracing::warn!(?error, "could not hold msiexec's package and log");
+                return Vec::new();
+            }
+        };
+        let marker = helper_exe.with_file_name(HELPER_HOLDS_FILE);
+        if let Err(err) = fs::write(&marker, b"") {
+            tracing::warn!(error = %err, "could not tell the app that msiexec's files are held");
+        }
+        held
     }
 
     /// `true` once msiexec has ended: by its process when that can be waited on, otherwise by

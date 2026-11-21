@@ -301,6 +301,11 @@ impl VerifiedAsset {
         &self.asset
     }
 
+    /// The open handle of the checked file.
+    pub(crate) fn file(&self) -> &File {
+        &self.file
+    }
+
     /// The checked bytes, read from the start.
     pub fn reader(&mut self) -> io::Result<&mut File> {
         self.file.seek(SeekFrom::Start(0))?;

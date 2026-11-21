@@ -16,14 +16,16 @@
 //!
 //! # The MSI handoff
 //!
-//! After `InstallerLaunched` the verified package must stay open until the process ends, so the
-//! file msiexec reads is the file that was checked. [`ExitSlot::keep_installer`] parks the
-//! [`MsiHandoff`] in the process-wide slot, which is never dropped.
+//! After `InstallerLaunched` the verified package and msiexec's log must stay open, so the file
+//! msiexec reads is the file that was checked and its log cannot be swapped for a link.
+//! [`ExitSlot::keep_installer`] parks the [`MsiHandoff`] in the process-wide slot, which is never
+//! dropped, and after the loop [`ExitSlot::finish`] waits until the relaunch helper holds both
+//! files too, since msiexec runs on after this process has ended.
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use transitus_core::paths::AppPaths;
-use transitus_update::install::MsiHandoff;
+use transitus_update::install::{HELPER_TAKEOVER_WAIT, MsiHandoff};
 use transitus_update::relaunch::{self, RestartOutcome};
 
 use super::control::UpdateControl;
@@ -82,6 +84,18 @@ impl ExitSlot {
         self.lock().installer = Some(handoff);
     }
 
+    /// Lets the relaunch helper hold the package and log before this process ends and its own
+    /// handles close; bounded by [`HELPER_TAKEOVER_WAIT`].
+    fn hand_installer_to_helper(&self) {
+        let state = self.lock();
+        let Some(installer) = state.installer.as_ref() else {
+            return;
+        };
+        if !installer.wait_for_helper(HELPER_TAKEOVER_WAIT) {
+            tracing::warn!("the relaunch helper did not take over the installer files");
+        }
+    }
+
     #[cfg(test)]
     pub fn restart_requested(&self) -> bool {
         self.lock().restart.is_some()
@@ -106,6 +120,7 @@ impl ExitSlot {
         if let Some(control) = control {
             control.shutdown();
         }
+        self.hand_installer_to_helper();
         if gpu_relaunch {
             after_gpu_loss();
             return;

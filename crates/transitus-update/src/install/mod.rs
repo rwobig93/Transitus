@@ -54,9 +54,10 @@ use crate::verify::{
 pub(crate) use zip_appimage::{extract_tar_gz, extract_zip, safe_relative_path};
 
 pub use deb::DEB_EXECUTABLE;
+pub(crate) use msi::HeldFile;
 pub use msi::{
-    INSTALL_DIR_NAME, MSI_PENDING_FILE, MsiExitStatus, MsiHandoff, MsiInstallRecord,
-    MsiInstallResult, MsiLaunch, MsiRegistration, UPGRADE_CODE,
+    HELPER_HOLDS_FILE, HELPER_TAKEOVER_WAIT, INSTALL_DIR_NAME, MSI_PENDING_FILE, MsiExitStatus,
+    MsiHandoff, MsiInstallRecord, MsiInstallResult, MsiLaunch, MsiRegistration, UPGRADE_CODE,
 };
 pub use zip_appimage::{APP_EXECUTABLE_STEM, SwapOnRestart, UPDATE_DIR_NAME};
 pub use zip_appimage::{
@@ -463,7 +464,7 @@ pub enum ApplyOutcome {
     InstallerLaunched {
         version: Version,
         log: PathBuf,
-        handoff: MsiHandoff,
+        handoff: Box<MsiHandoff>,
         record: Box<MsiInstallRecord>,
     },
     /// The verified package is saved at `package`; installing it needs root, so the user does
@@ -833,7 +834,7 @@ impl UpdateInstaller {
                 Ok(ApplyOutcome::InstallerLaunched {
                     version,
                     log: record.log.clone(),
-                    handoff,
+                    handoff: Box::new(handoff),
                     record: Box::new(record),
                 })
             }

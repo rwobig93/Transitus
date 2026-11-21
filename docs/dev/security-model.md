@@ -152,6 +152,7 @@ Implemented in `crates/transitus-app/src/credential_origin.rs` and the connect p
 - Sigstore keyless signing does not trust a self-managed GitLab, so a protected CI key signs instead
 - Unsigned Windows binaries trigger SmartScreen warnings; reputation is per hash and resets per version (documented for enterprise deployers in `docs/admin/smartscreen-and-signing.md`)
 - AppImage: AppImageUpdate signature verification has historically been partial, so Transitus layers its own minisign verification
+- MSI: the package and msiexec's verbose log live in the user's download folder, and a per-machine install runs msiexec elevated. msiexec gets the package's final path, read from the verified handle (a junction above the folder is resolved, never followed), and a log next to it that Transitus creates itself, so a link planted at its name fails the update. Both stay open without delete sharing (and the package without write sharing), which also keeps every folder above them from being renamed or turned into a link: by the app until it exits, then by the relaunch helper until msiexec ends, the app waiting up to 10 seconds for the helper to take them over (`crates/transitus-update/src/install/msi.rs`). A program of the same user that ends the helper can still release them
 
 ## Supply chain and CI
 

@@ -178,6 +178,7 @@ fn record(dir: &Path) -> MsiInstallRecord {
             .join("Transitus")
             .join("transitus.exe"),
         msiexec_pid: Some(31337),
+        package: Some(dir.join("real").join("transitus-1.1.0-windows-x86_64.msi")),
     }
 }
 
@@ -211,6 +212,50 @@ fn the_install_record_round_trips() {
 }
 
 #[test]
+fn msiexec_gets_plain_paths_without_the_verbatim_prefix() {
+    for (given, plain) in [
+        (
+            r"\\?\C:\Users\me\updates\x.msi",
+            r"C:\Users\me\updates\x.msi",
+        ),
+        (r"\\?\UNC\server\share\x.msi", r"\\server\share\x.msi"),
+        (r"C:\Users\me\x.msi", r"C:\Users\me\x.msi"),
+        (r"\\?\Volume{0}\x.msi", r"\\?\Volume{0}\x.msi"),
+    ] {
+        assert_eq!(
+            without_verbatim_prefix(PathBuf::from(given)),
+            PathBuf::from(plain)
+        );
+    }
+}
+
+#[test]
+fn the_held_log_is_next_to_the_package_and_a_record_without_one_still_loads() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = MsiInstallRecord::path_in(temp.path());
+    let saved = record(temp.path());
+    assert_eq!(
+        saved.held_log(),
+        Some(
+            temp.path()
+                .join("real")
+                .join("transitus-1.1.0-windows-x86_64.msi.log")
+        )
+    );
+
+    let older = MsiInstallRecord {
+        package: None,
+        ..saved
+    };
+    older.save(&path).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("package"), "{text}");
+    let loaded = MsiInstallRecord::load(&path).unwrap().expect("record");
+    assert_eq!(loaded, older);
+    assert_eq!(loaded.held_log(), None);
+}
+
+#[test]
 fn a_tampered_or_oversized_record_is_refused() {
     let temp = tempfile::tempdir().unwrap();
     let path = MsiInstallRecord::path_in(temp.path());
@@ -234,6 +279,14 @@ fn a_tampered_or_oversized_record_is_refused() {
         ),
         ("installed_exe", serde_json::json!("transitus.exe")),
         ("msiexec_pid", serde_json::json!(-1)),
+        (
+            "package",
+            serde_json::json!("transitus-1.1.0-windows-x86_64.msi"),
+        ),
+        (
+            "package",
+            serde_json::json!(temp.path().join("transitus-1.2.0-windows-x86_64.msi")),
+        ),
     ] {
         let mut tampered = valid.clone();
         tampered[field] = value.clone();

@@ -83,6 +83,7 @@ icacls "$env:USERPROFILE\netbox-token.txt" /inheritance:r /grant:r "${env:USERNA
    | Token secret | `auth_name` | The name of the script secret |
    | Root folder | `root` | A folder to put the tree under, or empty for the top level |
    | Include tags, Exclude tags | `include_tags`, `exclude_tags` | Comma-separated tags of devices and virtual machines |
+   | Protocol rules | `protocol_rules` | One rule per line, or empty to leave the protocols alone |
    | Save the changes | `apply` | Leave it off for the first run |
 
 2. Choose **Run** with **Save the changes** off. Open the run's row in **Script Run History**. **Summary** shows the counts and **Output** has one line for each change the run would make
@@ -213,6 +214,7 @@ Both scripts also sync virtual machines, one session each, in the same location 
 - `device_folder`: a folder to create below the role folder of each device. Empty, the default, puts devices directly in the role folder
 - `unknown_location_folder`: the folder for a device or virtual machine with no site or location, `Unknown` by default. Empty puts it at the top of the tree
 - `sync_devices`, `sync_vms`: turn one kind off. The next run with `apply` on deletes the sessions the script made for that kind
+- `protocol_rules`: choose the protocol of the sessions from the fields of the devices, for example `Rdp: role,tag => windows,windows_server` on one line. A device that matches no rule gets SSH. See [Protocol rules](inventory-sync-reference.md#protocol-rules)
 
 Runs before this default changed put virtual machines in a `Servers` folder. The next run with `apply` on moves those sessions once into their role folder and deletes the emptied `Servers` folders. Set `vm_folder=Servers` to keep the old layout
 
@@ -236,7 +238,7 @@ would done: 1 created, 1 updated, 1 deleted, 1 conflicts
 
 What a run owns and when it deletes is in [Ownership and safety](inventory-sync-reference.md#ownership-and-safety)
 
-A synced session can change its [protocol](sessions.md#create-and-edit-a-session) in its properties: a run owns the host, not the protocol, so the change is kept on later runs
+A synced session can change its [protocol](sessions.md#create-and-edit-a-session) in its properties: while `protocol_rules` is empty a run owns the host, not the protocol, so the change is kept on later runs. With rules set the run also owns the protocol and sets it back
 
 ## Troubleshooting
 

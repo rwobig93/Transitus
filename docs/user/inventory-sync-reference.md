@@ -29,6 +29,7 @@ The names are the same for both products. A script declares them in its `transit
 | `use_vault_field` | on | Assign a vault credential from a custom field of the device or virtual machine |
 | `vault_field` | `transitus_vault_entry` | Key of that custom field, entered exactly as defined on the server - not its label and without a `custom_fields.` prefix |
 | `insecure_http` | off | Send the API token over an `http://` URL that is not on this machine. The token then travels in clear text. Without it such a URL is refused |
+| `protocol_rules` | empty | One rule per line, `PROTOCOL: keys => values`, that picks the protocol of each session from the fields of its device or virtual machine, see [Protocol rules](#protocol-rules). Empty leaves every protocol as it is |
 | `apply` | off | Off is a dry run that only reports. On saves the changes |
 
 Runs before the `vm_folder` default became empty put virtual machines in `Servers`: the next run with `apply` on moves those sessions once and deletes the emptied `Servers` folders. Set `vm_folder=Servers` to keep that layout
@@ -100,12 +101,13 @@ The fields a run owns on a session it manages:
 | --- | --- |
 | `name`, folder | Always |
 | `protocol.host` | Always |
+| `protocol.protocol`, `protocol.port` | When `protocol_rules` is not empty |
 | The two tags above | Always |
 | Tags that start with `<source>:` | When `copy_tags` is on |
 | `description` | When `rack_info` is on |
 | `protocol.credential` | When `vault_field` resolves to a vault entry |
 
-Everything else (port, profiles, authentication method) is set when the session is created, as SSH on port 22, and kept on later runs
+Everything else (profiles, authentication method, and the protocol and port while `protocol_rules` is empty) is set when the session is created, as SSH on port 22, and kept on later runs
 
 ## Host
 
@@ -136,6 +138,51 @@ A device without a name is skipped and reported, whatever the filters say
 With `copy_tags` on, each tag of a device or virtual machine is put on its session as `<source>:<tag name>`, for example `netbox:Production` or `nautobot:lab`. The name is used, not the slug. Names are trimmed, a name that is empty or holds a comma or a control character is left out, and a tag longer than 256 characters is cut
 
 The run owns the tags that start with `<source>:`: it adds the current ones and removes the ones the device or virtual machine no longer has. It never changes any other tag, so tags you add by hand and the two ownership tags stay. A tag you type yourself as `<source>:...` is removed on the next run unless the device or virtual machine has it. A session holds at most 32 tags; the ownership tags and your own tags come first and copied tags fill the rest in server order. With `copy_tags` off the copied tags are not added, removed or compared
+
+## Protocol rules
+
+With `protocol_rules` set, each session gets the protocol the rules choose for its device or virtual machine. Without rules the scripts create SSH sessions and never touch the protocol again
+
+One rule per line, in the form
+
+```text
+PROTOCOL: keys => values
+```
+
+- `PROTOCOL` is `Ssh`, `Telnet`, `Rdp`, `Vnc`, `Sftp`, `Scp` or `Ftp`. `Serial` and `LocalShell` have no host and are refused
+- `keys` and `values` are comma-separated lists of regular expressions. Use `|` for alternatives inside one entry, because a comma always separates entries. Blank lines and lines that start with `#` are ignored
+- A rule matches when any key matches the name of a field of the device and any value matches the text in that field. Keys and values are matched against the whole name or value, in any case. Write `.*windows.*` to match a value that contains `windows`
+- The first rule that matches wins. When rules are set and none matches, the session is SSH, so the rules describe the whole result
+
+The key names are:
+
+| Key | Field |
+| --- | --- |
+| `role` | The role name or slug |
+| `platform` | The platform name or slug |
+| `status` | The status value or label |
+| `tag`, `tags` | The name or slug of any tag |
+| `custom_fields.<key>` | A custom field, for example `custom_fields.os` |
+| `device_type.model`, `cluster.name` | The model of the device type, the name of the cluster |
+| any dotted path | Any other field of the row, for example `site.name` |
+
+Comments and config contexts are not searched, nesting deeper than four levels is not read, and a field with no value matches nothing
+
+The protocol of a managed session is set on every run, so a protocol changed by hand goes back to the one the rules give, like the host. A switch drops the settings of the old protocol, such as SSH algorithms or RDP display options, and keeps the name, folder, tags, host and credential. It updates the same session and never creates a second one. SSH sessions keep port 22; the other protocols get their default port. An invalid rule ends the run with exit code 2 before anything is created
+
+Examples:
+
+```text
+Rdp: role,tag => windows,windows_server
+Vnc: platform => esxi.*
+Telnet: custom_fields\.os => ios
+```
+
+- The first sends devices whose role or a tag is exactly `windows` or `windows_server` to RDP
+- The second sends devices whose platform name or slug starts with `esxi` to VNC
+- The third sends devices whose custom field `os` is `ios` to Telnet. The key is a regular expression, so the dot is escaped
+
+A value without `.*` must equal the whole text: `Rdp: tag => windows` does not match a device tagged `windows_server`
 
 ## Server API
 

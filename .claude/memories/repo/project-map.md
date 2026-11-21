@@ -319,6 +319,7 @@ No prose, no exhaustive file listings.
 - crates/transitus-app/src/panels/button_gate.rs - ButtonGate (which bar buttons the focused tab can take, Reason texts), FocusKind, NoTextTab; used by button_bar_panel view/press/invoke
 - crates/transitus-app/src/workspace/tab_fit.rs - TabFit water-filling widths and FitRow, the tab strip row that shrinks long tabs equally
 - crates/transitus-app/src/workspace/tab_index.rs - TabIndex (duplicate session tab numbers across windows)
+- crates/transitus-app/src/workspace/{lifecycle,focus,detach,prompts,persistence_api,routing,tab_state}.rs - `impl Workspace` blocks split by responsibility (open/close tabs, keyboard focus and settle, drags and tab menu, connect prompt, layout save/restore, widget message routing, per-tab setters); mod.rs keeps the type, Message/Event, update/dispatch, view
 - crates/transitus-app/src/automation/drops.rs - Scripts panel file drops: ScriptDrops (subscription, takes_drop), ScriptImport job, ImportReport notice
 - crates/transitus-app/src/automation/profile_changes.rs - API profile_changed/default_changed events as one-per-burst stream; App::reapply_profiles is the shared reapply
 - crates/transitus-app/src/automation/tab_needs.rs - ScriptTabNeeds/TabNeedsCache (script tab scopes from manifests or grants, mtime-keyed); Automation::script_tab_needs, pushed by App::sync_button_bar

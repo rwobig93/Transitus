@@ -133,11 +133,18 @@
 //! (`widgets::remote_display::cue`). The chord's own modifiers are not sent on a claim.
 
 mod content;
+mod detach;
+mod focus;
+mod lifecycle;
 mod persist;
+mod persistence_api;
+mod prompts;
+mod routing;
 mod tab_fit;
 mod tab_index;
 mod tab_menu;
 mod tab_scroll;
+mod tab_state;
 mod tabs;
 mod tiling;
 
@@ -438,6 +445,33 @@ impl Message {
     pub fn is_tab_strip_entry(&self) -> bool {
         matches!(self, Self::TabStripEntered)
     }
+
+    /// Whether handling this can change the layout. Terminal traffic (hover, sync) and drag
+    /// tracking never do.
+    fn changes_layout(&self) -> bool {
+        !matches!(
+            self,
+            Self::Terminal(_)
+                | Self::RemoteDisplay(_)
+                | Self::PersistTick
+                | Self::DragMoved(_)
+                | Self::DragOver(_)
+                | Self::DragLeave(_)
+                | Self::TabBarWheel(..)
+                | Self::TabBarScrolled(..)
+                | Self::DragCursorEntered
+                | Self::DragCursorLeft(_)
+                | Self::Resized(_)
+                | Self::Chrome(_)
+                | Self::ConnectBar(_)
+                | Self::TabMenu(..)
+                | Self::TabMenuKey(_)
+                | Self::TabMenuClose
+                | Self::TabStripEntered
+                | Self::Files(_)
+                | Self::CancelHold(_)
+        )
+    }
 }
 
 /// The widget id of the connect prompt's input.
@@ -544,252 +578,6 @@ impl Workspace {
         }
     }
 
-    /// Starts saving the layout to `config_dir` and loads what an earlier run saved, offering
-    /// to restore it. Never fails: see the module docs.
-    pub fn load_persisted(&mut self, config_dir: &Path) {
-        match WorkspaceStore::open(config_dir) {
-            Ok(store) => {
-                let outcome = store.load();
-                self.persistence.notice = outcome.notice;
-                if let Some(layout) = outcome.layout {
-                    self.persistence.saved = Some(layout.clone());
-                    if layout.is_worth_restoring() {
-                        self.persistence.offer = Some(layout);
-                    }
-                }
-                self.persistence.store = Some(store);
-            }
-            Err(err) => {
-                tracing::warn!(error = %err, "workspace layout cannot be stored");
-                self.persistence.notice =
-                    Some(strings::workspace_layout_unavailable(&err.to_string()));
-            }
-        }
-    }
-
-    /// The layout as it would be saved now.
-    pub fn snapshot(&self) -> SavedLayout {
-        SavedLayout::capture(&self.tiling)
-    }
-
-    /// Offers `layout` for restore like a layout loaded from disk, without saving this
-    /// workspace: the host keeps it with the other windows.
-    pub fn offer_restore(&mut self, layout: SavedLayout) {
-        self.persistence.offer = Some(layout);
-    }
-
-    /// Whether a restore offer is waiting for the user's answer.
-    pub fn has_restore_offer(&self) -> bool {
-        self.persistence.offer.is_some()
-    }
-
-    /// Opens a tab holding `terminal` in the focused tile and makes it active. `title`
-    /// defaults to the session name; `session` is an opaque key stored with the tab.
-    #[cfg(any(test, feature = "screenshots"))]
-    pub fn open_terminal(
-        &mut self,
-        title: impl Into<String>,
-        session: Option<String>,
-        terminal: Terminal,
-    ) -> TabId {
-        self.open_content(title, session, Content::Terminal(Box::new(terminal)))
-    }
-
-    /// Opens a tab with any [`Content`] in the focused tile.
-    pub fn open_content(
-        &mut self,
-        title: impl Into<String>,
-        session: Option<String>,
-        content: Content,
-    ) -> TabId {
-        let pane = self.tiling.focus();
-        let id = self.add_tab(pane, Tab::new(&self.tracker, title, session, content));
-        self.persist();
-        id
-    }
-
-    /// Closes a tab and drops its content. False if there is no such tab.
-    pub fn close_tab(&mut self, id: TabId) -> bool {
-        match self.tiling.remove_tab(id) {
-            Some(tab) => {
-                self.retire(tab);
-                self.changed();
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Does what `request` asks, held tabs included.
-    pub fn perform_close(&mut self, request: CloseRequest) {
-        match request {
-            CloseRequest::Tab(id) => {
-                self.close_tab(id);
-            }
-            CloseRequest::Tabs(ids) => {
-                for id in ids {
-                    self.close_tab(id);
-                }
-            }
-            CloseRequest::Tile(pane) => self.close_tile(pane),
-            CloseRequest::All => self.close_all(),
-        }
-    }
-
-    /// A close the user asked for: done at once, unless it takes tabs a script's run holds, in
-    /// which case nothing closes and [`Event::CloseHeldRequested`] asks the host.
-    fn close_asking(&mut self, request: CloseRequest) {
-        let tabs: Vec<&Tab> = match &request {
-            CloseRequest::Tab(id) => self.tiling.tabs().filter(|tab| tab.id() == *id).collect(),
-            CloseRequest::Tabs(ids) => self
-                .tiling
-                .tabs()
-                .filter(|tab| ids.contains(&tab.id()))
-                .collect(),
-            CloseRequest::Tile(pane) => self
-                .tiling
-                .tile(*pane)
-                .map_or_else(Vec::new, |tile| tile.tabs().iter().collect()),
-            CloseRequest::All => self.tiling.tabs().collect(),
-        };
-        let held: Vec<(TabId, String)> = tabs
-            .into_iter()
-            .filter_map(|tab| Some((tab.id(), tab.hold()?.script.clone())))
-            .collect();
-        if held.is_empty() {
-            self.perform_close(request);
-        } else {
-            self.events
-                .push(Event::CloseHeldRequested { request, held });
-        }
-    }
-
-    /// Closes a tile and all its tabs. The last tile stays, emptied.
-    pub fn close_tile(&mut self, pane: Pane) {
-        let tabs = match self.tiling.close_pane(pane) {
-            Some(mut tile) => tile.take_all(),
-            None if self.tiling.len() == 1 => self
-                .tiling
-                .tile_mut(pane)
-                .map(Tile::take_all)
-                .unwrap_or_default(),
-            None => Vec::new(),
-        };
-        for tab in tabs {
-            self.retire(tab);
-        }
-        self.changed();
-    }
-
-    /// Closes every tab and leaves one empty tile.
-    pub fn close_all(&mut self) {
-        for tab in self.tiling.close_all() {
-            self.retire(tab);
-        }
-        self.changed();
-    }
-
-    /// Closes every tab for good because the window is going away (app exit, mode switch),
-    /// reporting [`Event::TabClosed`] for each. Unlike [`close_all`](Self::close_all) the saved
-    /// layout is left as it was and saving stops, so the next launch can still offer it.
-    pub fn shut_down(&mut self) {
-        self.persistence.store = None;
-        self.persistence.offer = None;
-        for tab in self.tiling.close_all() {
-            self.retire(tab);
-        }
-        self.drag = None;
-    }
-
-    /// Whether the window's keyboard input belongs to this workspace. False while a panel has
-    /// focus (F6): the active terminal is unfocused, so keys typed into the panel never reach
-    /// it. True gives focus back to the focused tile's active terminal.
-    pub fn set_keyboard_focus(&mut self, keyboard: bool) {
-        if self.keyboard != keyboard {
-            self.keyboard = keyboard;
-            self.settle();
-        }
-    }
-
-    /// Whether keys typed in the window reach this workspace: no panel has focus and no modal
-    /// dialog is open.
-    pub fn has_keyboard_focus(&self) -> bool {
-        self.keyboard && !self.modal
-    }
-
-    /// A modal dialog opened (`true`) or the last one closed (see the module docs, "Under a
-    /// modal dialog"). Opening unfocuses every terminal and releases a remote display's
-    /// keyboard; closing gives the focused tile's terminal the keyboard back unless a panel has
-    /// it ([`set_keyboard_focus`](Self::set_keyboard_focus)). The tile focus is kept throughout.
-    pub fn set_modal(&mut self, modal: bool) {
-        if self.modal != modal {
-            self.modal = modal;
-            self.settle();
-        }
-    }
-
-    /// The tab being dragged once it moved past the deadband, whether the pointer is outside the
-    /// window, and where it was last reported (window coordinates).
-    pub fn drag_state(&self) -> Option<(TabId, bool, Option<Point>)> {
-        self.drag
-            .as_ref()
-            .filter(|drag| drag.is_active())
-            .map(|drag| (drag.tab(), drag.is_outside(), drag.last_point()))
-    }
-
-    /// Outlines the workspace and says so in words while a tab dragged out of another window
-    /// would move into this one. The host sets and clears it; the workspace cannot see that drag.
-    pub fn set_incoming_drop(&mut self, incoming: bool) {
-        self.incoming_drop = incoming;
-    }
-
-    #[cfg(test)]
-    pub fn incoming_drop(&self) -> bool {
-        self.incoming_drop
-    }
-
-    /// Shows `label` while the tab dragged out of this window would land somewhere if released
-    /// now, the words saying where; `None` shows nothing. Cleared when the drag ends.
-    pub fn set_outgoing_drop(&mut self, label: Option<String>) {
-        self.outgoing_drop = label;
-    }
-
-    #[cfg(test)]
-    pub fn outgoing_drop(&self) -> Option<&str> {
-        self.outgoing_drop.as_deref()
-    }
-
-    /// Tells every remote display of this window, drawn or not, whether the window has focus (the
-    /// host reads it from the window registry). A display that was hidden while the window's
-    /// focus came back (an inactive tab, a reconnect panel) would otherwise miss it. The
-    /// releases of what the displays hold go out as events. Returns how many displays it told.
-    pub fn set_window_active(&mut self, active: bool) -> usize {
-        let mut told = 0;
-        for tab in self.tiling.tabs_mut() {
-            let id = tab.id();
-            let Some(display) = tab.content_mut().display_mut() else {
-                continue;
-            };
-            told += 1;
-            if let Some(event) = display.set_window_active(active) {
-                self.events.push(Event::RemoteDisplay { tab: id, event });
-            }
-        }
-        told
-    }
-
-    /// Whether `message` must not act while a modal is open: a shortcut, or what the user
-    /// typed for a terminal (keys, an IME commit or preedit, a paste) that was published before
-    /// the terminal lost focus. A key that races the dialog's appearance is dropped rather
-    /// than sent to a session.
-    fn blocked_by_modal(message: &Message) -> bool {
-        match message {
-            Message::Action(_) | Message::TabMenuKey(_) => true,
-            Message::Terminal(message) => message.carries_user_input(),
-            _ => false,
-        }
-    }
-
     /// The escape-sequence policy every terminal of this workspace is created with.
     #[cfg(test)]
     pub fn escape_policy(&self) -> &SharedEscapePolicy {
@@ -800,208 +588,6 @@ impl Workspace {
     #[cfg(any(test, feature = "screenshots"))]
     pub fn focused_pane(&self) -> Pane {
         self.tiling.focus()
-    }
-
-    /// Whether the tab `id` is in this workspace.
-    pub fn contains_tab(&self, id: TabId) -> bool {
-        self.tiling.find_tab(id).is_some()
-    }
-
-    /// Takes a tab out without closing it, for opening it in another window. No
-    /// [`Event::TabClosed`] is reported: the session lives on.
-    pub fn detach_tab(&mut self, id: TabId) -> Option<DetachedTab> {
-        let tab = self.tiling.remove_tab(id)?;
-        self.changed();
-        Some(DetachedTab(tab))
-    }
-
-    /// Puts a detached tab into the focused tile.
-    pub fn attach_tab(&mut self, detached: DetachedTab) -> TabId {
-        let pane = self.tiling.focus();
-        let id = self.add_tab(pane, detached.0);
-        self.persist();
-        id
-    }
-
-    /// The terminal of tab `id`, for feeding output.
-    pub fn terminal_mut(&mut self, id: TabId) -> Option<&mut Terminal> {
-        self.tiling.tab_mut(id)?.content_mut().terminal_mut()
-    }
-
-    /// Shows the window title the host of tab `id` set beside the tab's own title (`None` or
-    /// empty clears it). It is cleaned on the way in and never saved with the layout.
-    pub fn set_tab_host_title(&mut self, id: TabId, title: Option<String>) {
-        if let Some(tab) = self.tiling.tab_mut(id) {
-            tab.set_host_title(title.as_deref());
-        }
-    }
-
-    /// Records the local monitors tab `id` is split over (empty: not split) and saves the
-    /// layout when that changed.
-    pub fn set_tab_split_monitors(&mut self, id: TabId, monitors: Vec<[i32; 4]>) {
-        if let Some(tab) = self.tiling.tab_mut(id)
-            && tab.split_monitors() != monitors
-        {
-            tab.set_split_monitors(monitors);
-            self.persist();
-        }
-    }
-
-    /// Sets what tab `id` shows as its text from now on (a session just connected). The tab's
-    /// own title, the saved layout and every other use of the session name are unchanged.
-    pub fn set_tab_title_rule(&mut self, id: TabId, rule: TitleRule) {
-        if let Some(tab) = self.tiling.tab_mut(id) {
-            tab.set_title_rule(rule);
-        }
-    }
-
-    /// Binds tab `id` to the session key `session` and shows `title` as its name, keeping its
-    /// content, then saves the layout with the new key. Returns whether the tab exists.
-    pub fn rebind_tab_session(&mut self, id: TabId, session: String, title: &str) -> bool {
-        let Some(tab) = self.tiling.tab_mut(id) else {
-            return false;
-        };
-        tab.rebind(&self.tracker, session, title);
-        self.persist();
-        true
-    }
-
-    /// Marks tab `id` with the color of its session (`None` clears it). Returns whether the
-    /// tab's color changed.
-    pub fn set_tab_accent(&mut self, id: TabId, accent: Option<SessionAccent>) -> bool {
-        match self.tiling.tab_mut(id) {
-            Some(tab) if tab.accent() != accent => {
-                tab.set_accent(accent);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Marks tab `id` as having rung the bell, unless it is the active tab of its tile.
-    pub fn ring_bell(&mut self, id: TabId) {
-        for (_, tile) in self.tiling.tiles_mut() {
-            if tile.ring_bell(id) {
-                break;
-            }
-        }
-    }
-
-    /// Marks tab `id` as having shown new output, unless it is the active tab of its tile.
-    pub fn mark_changed(&mut self, id: TabId) {
-        for (_, tile) in self.tiling.tiles_mut() {
-            if tile.mark_changed(id) {
-                break;
-            }
-        }
-    }
-
-    /// Gives every tab what `signal` reports about its session, for its status mark.
-    pub fn set_tab_signals(&mut self, signal: impl Fn(TabId) -> TabSignal) {
-        for tab in self.tiling.tabs_mut() {
-            tab.set_signal(signal(tab.id()));
-        }
-    }
-
-    /// The tab whose menu is open; the host answers with [`set_open_tab_menu`](Self::set_open_tab_menu).
-    pub fn open_tab_menu(&self) -> Option<TabId> {
-        self.tab_menu.tab()
-    }
-
-    /// Sets the windows the open tab menu can move its tab to (none open: nothing changes).
-    pub fn set_open_tab_menu_move_targets(&mut self, targets: Vec<(window::Id, String)>) {
-        self.tab_menu.set_move_targets(targets);
-    }
-
-    /// Sets which actions the open tab menu allows (none open: nothing changes). The bulk closes
-    /// are the workspace's to decide: each is on when the tab's tile has a tab for it to close.
-    pub fn set_open_tab_menu(&mut self, allowed: TabMenuState) {
-        let Some(tab) = self.tab_menu.tab() else {
-            return;
-        };
-        let order = self.tile_order(tab);
-        let allowed = TabAction::BULK_CLOSE
-            .into_iter()
-            .fold(allowed, |state, action| {
-                state.allowing(action, !action.bulk_close(&order, tab).is_empty())
-            });
-        self.tab_menu.set_allowed(allowed);
-    }
-
-    /// The tabs of the tile that holds `tab`, left to right; none if there is no such tab.
-    pub(crate) fn tile_order(&self, tab: TabId) -> Vec<TabId> {
-        self.tiling
-            .find_tab(tab)
-            .and_then(|(pane, _)| self.tiling.tile(pane))
-            .map(|tile| tile.tabs().iter().map(Tab::id).collect())
-            .unwrap_or_default()
-    }
-
-    /// Marks exactly the tabs in `members` as receiving lines from the send panel.
-    pub fn set_broadcast_members(&mut self, members: &HashSet<TabId>) {
-        for tab in self.tiling.tabs_mut() {
-            tab.set_broadcast_member(members.contains(&tab.id()));
-        }
-    }
-
-    /// The remote display of tab `id`.
-    pub fn display_mut(&mut self, id: TabId) -> Option<&mut RemoteDisplay> {
-        self.tiling.tab_mut(id)?.content_mut().display_mut()
-    }
-
-    /// Swaps the placeholder of restored tab `id` for `content`, keeping its tile, position and
-    /// session key; false (and `content` is dropped) when there is no such tab or it is not a
-    /// placeholder.
-    pub fn replace_placeholder(&mut self, id: TabId, content: Content) -> bool {
-        let replaced = self
-            .tiling
-            .tab_mut(id)
-            .is_some_and(|tab| tab.replace_placeholder(content));
-        self.changed();
-        replaced
-    }
-
-    /// Puts a protocol's [`Chrome`] on remote display tab `id`; false (and the chrome is
-    /// dropped) when there is no such tab or it shows no remote display.
-    pub fn attach_chrome(&mut self, id: TabId, chrome: Box<dyn Chrome>) -> bool {
-        let attached = self
-            .tiling
-            .tab_mut(id)
-            .is_some_and(|tab| tab.set_chrome(chrome));
-        self.changed();
-        attached
-    }
-
-    /// The display and the chrome of remote display tab `id`, when its chrome is a `T`.
-    pub fn display_tab_mut<T: Chrome>(
-        &mut self,
-        id: TabId,
-    ) -> Option<(&mut RemoteDisplay, &mut T)> {
-        self.tiling.tab_mut(id)?.display_tab_mut()
-    }
-
-    /// Gives every tab what `overlay` says to draw over its content.
-    pub fn set_tab_overlays(&mut self, overlay: impl Fn(TabId) -> Option<SessionOverlay>) {
-        for tab in self.tiling.tabs_mut() {
-            tab.set_overlay(overlay(tab.id()));
-        }
-    }
-
-    /// Gives every tab the script run that holds it, if any. A held tab takes no user input
-    /// and never has keyboard focus; when the set of held tabs changed the lock follows at once,
-    /// and a remote display's release of what it held joins [`Self::take_events`]. Returns
-    /// whether that set changed.
-    pub fn set_tab_holds(&mut self, hold: impl Fn(TabId) -> Option<ScriptHold>) -> bool {
-        let mut changed = false;
-        for tab in self.tiling.tabs_mut() {
-            let next = hold(tab.id());
-            changed |= next.is_some() != tab.hold().is_some();
-            tab.set_hold(next);
-        }
-        if changed {
-            self.settle();
-        }
-        changed
     }
 
     /// Every open tab.
@@ -1048,33 +634,24 @@ impl Workspace {
             tracing::debug!("workspace input dropped: a modal dialog owns the keyboard");
             return Task::none();
         }
-        // Terminal traffic (hover, sync) and drag tracking never change the layout.
-        let layout_changed = !matches!(
-            message,
-            Message::Terminal(_)
-                | Message::RemoteDisplay(_)
-                | Message::PersistTick
-                | Message::DragMoved(_)
-                | Message::DragOver(_)
-                | Message::DragLeave(_)
-                | Message::TabBarWheel(..)
-                | Message::TabBarScrolled(..)
-                | Message::DragCursorEntered
-                | Message::DragCursorLeft(_)
-                | Message::Resized(_)
-                | Message::Chrome(_)
-                | Message::ConnectBar(_)
-                | Message::TabMenu(..)
-                | Message::TabMenuKey(_)
-                | Message::TabMenuClose
-                | Message::TabStripEntered
-                | Message::Files(_)
-                | Message::CancelHold(_)
-        );
+        let layout_changed = message.changes_layout();
         // The debounce timer saves a divider move that is still unsaved.
         let debounce_elapsed = matches!(message, Message::PersistTick);
         let was_maximized = self.tiling.maximized().is_some();
-        let mut task = Task::none();
+        let task = self.dispatch(message);
+        self.settle();
+        if layout_changed || debounce_elapsed {
+            self.persist();
+        }
+        let restored = if was_maximized && self.tiling.maximized().is_none() {
+            self.restore_tab_offsets()
+        } else {
+            Task::none()
+        };
+        Task::batch([task, restored, self.reveal_active()])
+    }
+
+    fn dispatch(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Terminal(message) => self.route_terminal(message),
             Message::Focus(pane) => {
@@ -1088,15 +665,8 @@ impl Workspace {
                 self.tiling.drop_pane(pane, target);
             }
             Message::PaneDragged(_) => {}
-            Message::NewTab(pane) => task = self.open_prompt(pane),
-            Message::TabPressed(pane, id) => {
-                self.prompt = None;
-                self.tiling.set_focus(pane);
-                if let Some(tile) = self.tiling.tile_mut(pane) {
-                    tile.activate(id);
-                }
-                self.drag = Some(TabDrag::new(id));
-            }
+            Message::NewTab(pane) => return self.open_prompt(pane),
+            Message::TabPressed(pane, id) => self.press_tab(pane, id),
             Message::CloseTab(id) => self.close_asking(CloseRequest::Tab(id)),
             Message::CloseTile(pane) => self.close_asking(CloseRequest::Tile(pane)),
             Message::CloseAll => self.close_asking(CloseRequest::All),
@@ -1104,638 +674,40 @@ impl Workspace {
             Message::Split(pane, axis) => self.split(pane, axis),
             #[cfg(test)]
             Message::ToggleMaximize(pane) => self.tiling.toggle_maximize(pane),
-            Message::Action(action) => task = self.act(action),
-            Message::DragMoved(point) => {
-                if let Some(drag) = &mut self.drag {
-                    drag.moved(point);
-                }
-            }
-            Message::DragOver(target) => {
-                let entered = self.drag.as_mut().is_some_and(|drag| {
-                    let before = drag.hover();
-                    drag.hover_over(target);
-                    drag.hover() != before
-                });
-                if entered {
-                    task = self.reveal_slot(target);
-                }
-            }
-            Message::TabBarWheel(pane, step) => task = TabScroll::nudge(pane, step),
+            Message::Action(action) => return self.act(action),
+            Message::DragMoved(point) => self.with_drag(|drag| drag.moved(point)),
+            Message::DragOver(target) => return self.drag_over(target),
+            Message::TabBarWheel(pane, step) => return TabScroll::nudge(pane, step),
             Message::TabBarScrolled(pane, offset) => {
                 self.tab_offsets.insert(pane, offset);
             }
-            Message::DragLeave(target) => {
-                if let Some(drag) = &mut self.drag {
-                    drag.hover_left(target);
-                }
-            }
-            Message::DragCursorLeft(window) => {
-                if let Some(drag) = &mut self.drag {
-                    drag.cursor_left(window);
-                }
-            }
-            Message::DragCursorEntered => {
-                if let Some(drag) = &mut self.drag {
-                    drag.cursor_entered();
-                }
-            }
+            Message::DragLeave(target) => self.with_drag(|drag| drag.hover_left(target)),
+            Message::DragCursorLeft(window) => self.with_drag(|drag| drag.cursor_left(window)),
+            Message::DragCursorEntered => self.with_drag(TabDrag::cursor_entered),
             Message::DragReleased => self.finish_drag(),
-            Message::DragCancelled => {
-                self.drag = None;
-                self.outgoing_drop = None;
-            }
+            Message::DragCancelled => self.cancel_drag(),
             Message::RestoreAccepted => self.restore(),
             Message::RestoreDismissed => self.persistence.offer = None,
             Message::PersistTick => self.persistence.resize_dirty = false,
-            Message::RemoteDisplay(message) => task = self.route_display(message),
-            Message::Chrome(message) => task = self.route_chrome(&message),
+            Message::RemoteDisplay(message) => return self.route_display(message),
+            Message::Chrome(message) => return self.route_chrome(&message),
             Message::ConnectBar(message) => self.route_prompt(message),
             Message::TabMenu(tab, at) if self.contains_tab(tab) => self.tab_menu.open_at(tab, at),
             Message::TabMenuKey(tab) if self.contains_tab(tab) => {
                 self.tab_menu.open_on_content(tab);
             }
             Message::TabMenu(..) | Message::TabMenuKey(_) => {}
-            Message::TabMenuClose => task = self.tab_menu.close(),
+            Message::TabMenuClose => return self.tab_menu.close(),
             Message::TabStripEntered => {}
-            Message::TabAction(tab, TabAction::Close) => {
-                self.close_asking(CloseRequest::Tab(tab));
-            }
-            Message::TabAction(
-                tab,
-                action @ (TabAction::CloseRight | TabAction::CloseLeft | TabAction::CloseOthers),
-            ) => {
-                let ids = action.bulk_close(&self.tile_order(tab), tab);
-                self.close_asking(CloseRequest::Tabs(ids));
-            }
-            Message::TabAction(tab, action) => self.events.push(Event::TabAction { tab, action }),
-            Message::Files(message) => task = self.route_files(message),
+            Message::TabAction(tab, action) => self.tab_action(tab, action),
+            Message::Files(message) => return self.route_files(message),
             Message::CancelHold(tab) => self.events.push(Event::CancelHold { tab }),
             Message::FailureDetail(tab, report) => {
                 self.events.push(Event::FailureDetail { tab, report });
             }
             Message::OpenSettings(row) => self.events.push(Event::OpenSettings(row)),
         }
-        self.settle();
-        if layout_changed || debounce_elapsed {
-            self.persist();
-        }
-        let restored = if was_maximized && self.tiling.maximized().is_none() {
-            self.restore_tab_offsets()
-        } else {
-            Task::none()
-        };
-        Task::batch([task, restored, self.reveal_active()])
-    }
-
-    /// Scrolls the tab bar of every tile that was scrolled before it was hidden by a maximized
-    /// tile back to where it was, as a bar shown again starts at its left end.
-    fn restore_tab_offsets(&self) -> Task<Message> {
-        Task::batch(
-            self.tab_offsets
-                .iter()
-                .filter(|(_, offset)| **offset > 0.0)
-                .map(|(pane, offset)| TabScroll::restore(*pane, *offset)),
-        )
-    }
-
-    /// Scrolls the tab bar of every tile whose active tab changed (by a click, a shortcut, a
-    /// drop, a host opening or closing a tab) to show that tab.
-    fn reveal_active(&mut self) -> Task<Message> {
-        let reveals: Vec<_> = self
-            .tiling
-            .tiles_mut()
-            .filter_map(|(pane, tile)| {
-                tile.take_unrevealed()
-                    .map(|tab| TabScroll::reveal(pane, tab))
-            })
-            .collect();
-        Task::batch(reveals)
-    }
-
-    /// Scrolls the tab bar so the tab slot a dragged tab entered is whole in view, which
-    /// uncovers the next slot to move on to.
-    fn reveal_slot(&self, target: DropTarget) -> Task<Message> {
-        let DropTarget::Tab { tile, index } = target else {
-            return Task::none();
-        };
-        self.tiling
-            .tile(tile)
-            .and_then(|tile| tile.tabs().get(index))
-            .map_or_else(Task::none, |tab| TabScroll::reveal(tile, tab.id()))
-    }
-
-    /// [`settle`](Self::settle), then save the layout: for changes made through the host API.
-    fn changed(&mut self) {
-        self.settle();
-        self.persist();
-    }
-
-    /// Keeps derived state valid after any change: a drag that refers to something that
-    /// no longer exists ends, and terminals learn whether they have focus.
-    fn settle(&mut self) {
-        self.tab_offsets
-            .retain(|pane, _| self.tiling.tile(*pane).is_some());
-        if self
-            .drag
-            .as_ref()
-            .is_some_and(|drag| self.tiling.find_tab(drag.tab()).is_none())
-        {
-            self.drag = None;
-        }
-        if self
-            .tab_menu
-            .tab()
-            .is_some_and(|tab| self.tiling.find_tab(tab).is_none())
-        {
-            self.tab_menu.forget();
-        }
-        let focus = self.tiling.focus();
-        // The prompt belongs to the focused tile; a tile that lost focus (or is gone) drops it.
-        if self
-            .prompt
-            .as_ref()
-            .is_some_and(|prompt| prompt.pane != focus)
-        {
-            self.prompt = None;
-        }
-        let prompting = self.prompt.is_some();
-        let keyboard = self.has_keyboard_focus();
-        let mut released = Vec::new();
-        for (pane, tile) in self.tiling.tiles_mut() {
-            let active = tile.active_index();
-            for (index, tab) in tile.tabs_mut().iter_mut().enumerate() {
-                // The prompt covers the focused tile's tab, which must not take keys under it;
-                // a tab a script's run holds takes none at all.
-                let held = tab.hold().is_some();
-                let focused = keyboard && !prompting && !held && pane == focus && index == active;
-                let id = tab.id();
-                // Locked before focus moves, so a held terminal reports no focus change.
-                if let Some(event) = tab.sync_hold_lock() {
-                    tracing::debug!(tab = ?id, "remote display suspended: a script holds the tab");
-                    released.push(Event::RemoteDisplay { tab: id, event });
-                }
-                match tab.content_mut() {
-                    Content::Terminal(terminal) => {
-                        terminal.set_focused(focused);
-                        terminal.set_modal(self.modal);
-                    }
-                    // A display only takes the keyboard by a click or its claim chord; it
-                    // loses it with its tile (so a terminal never types along with it).
-                    Content::RemoteDisplay(display) if !focused => {
-                        if display.keyboard_state().focused {
-                            let reason = if self.modal {
-                                "modal"
-                            } else if !self.keyboard {
-                                "panel"
-                            } else if prompting && pane == focus && index == active {
-                                "prompt"
-                            } else if pane != focus {
-                                "other tile"
-                            } else {
-                                "inactive tab"
-                            };
-                            tracing::debug!(tab = ?id, reason, "remote display keyboard released");
-                        }
-                        if let Some(event) = display.release_keyboard() {
-                            released.push(Event::RemoteDisplay { tab: id, event });
-                        }
-                    }
-                    Content::RemoteDisplay(_) | Content::Placeholder { .. } | Content::Files(_) => {
-                    }
-                }
-            }
-        }
-        self.events.extend(released);
-        Terminal::hand_over_ime(
-            self.tiling
-                .tabs_mut()
-                .filter_map(|tab| tab.content_mut().terminal_mut()),
-        );
-    }
-
-    /// Hands a display widget message to its display. A click into a display focuses its
-    /// tile first (the widget captures the click, so the tile would not see it). The task is
-    /// the tab chrome's reaction to the display taking the keyboard.
-    fn route_display(&mut self, message: remote_display::Message) -> Task<Message> {
-        let id = message.id();
-        let Some(tab) = self
-            .tiling
-            .tabs()
-            .find(|tab| tab.content().display().is_some_and(|d| d.id() == id))
-            .map(Tab::id)
-        else {
-            return Task::none();
-        };
-        if message.claims_keyboard()
-            && let Some((pane, _)) = self.tiling.find_tab(tab)
-        {
-            // The host takes the keyboard from a focused panel for this click
-            // (`Message::claims_keyboard`); taking it here keeps `settle` from undoing it.
-            self.keyboard = true;
-            self.tiling.set_focus(pane);
-            if let Some(tile) = self.tiling.tile_mut(pane) {
-                tile.activate(tab);
-            }
-        }
-        let Some(target) = self.tiling.tab_mut(tab) else {
-            return Task::none();
-        };
-        let (event, gained) = match target.content_mut().display_mut() {
-            Some(display) => {
-                let had_keyboard = display.has_keyboard();
-                let event = display.update(message);
-                (event, !had_keyboard && display.has_keyboard())
-            }
-            None => (None, false),
-        };
-        let task = match target.chrome_mut() {
-            Some(chrome) if gained => chrome.keyboard_gained(),
-            _ => Task::none(),
-        };
-        if let Some(event) = event {
-            self.events.push(Event::RemoteDisplay { tab, event });
-        }
-        if gained {
-            self.events.push(Event::KeyboardGained { tab });
-        }
-        task
-    }
-
-    /// Hands a file-manager tab's message to that tab. Working in it focuses its tile; the
-    /// status line's Reconnect goes to the host like the tab menu's.
-    fn route_files(&mut self, message: TabMessage) -> Task<Message> {
-        let id = message.tab();
-        let Some(tab) = self
-            .tiling
-            .tabs()
-            .find(|tab| tab.content().files().is_some_and(|files| files.id() == id))
-            .map(Tab::id)
-        else {
-            return Task::none();
-        };
-        if message.is_reconnect() {
-            self.events.push(Event::TabAction {
-                tab,
-                action: TabAction::Reconnect,
-            });
-            return Task::none();
-        }
-        if let Some(report) = message.failure_report() {
-            self.events.push(Event::FailureDetail {
-                tab,
-                report: report.clone(),
-            });
-            return Task::none();
-        }
-        if let Some(request) = message.view_request() {
-            self.events.push(Event::ViewFile(request));
-            return Task::none();
-        }
-        if message.claims_keyboard()
-            && let Some((pane, _)) = self.tiling.find_tab(tab)
-        {
-            // The host takes the keyboard from a focused panel for this (`claims_keyboard`).
-            self.keyboard = true;
-            self.tiling.set_focus(pane);
-        }
-        let resized = message.resize_finished();
-        let task = self
-            .files_mut(tab)
-            .map_or_else(Task::none, |files| files.update(message))
-            .map(Message::Files);
-        if resized && let Some(files) = self.files(tab) {
-            self.events.push(Event::FilesResized(files.splits().get()));
-        }
-        task
-    }
-
-    /// The file-manager tab `id`.
-    pub fn files_mut(&mut self, id: TabId) -> Option<&mut FilesTab> {
-        self.tiling.tab_mut(id)?.content_mut().files_mut()
-    }
-
-    /// The file-manager tab `id`.
-    pub fn files(&self, id: TabId) -> Option<&FilesTab> {
-        self.tiling
-            .tabs()
-            .find(|tab| tab.id() == id)?
-            .content()
-            .files()
-    }
-
-    /// Hands a message of a tab's chrome to that chrome.
-    fn route_chrome(&mut self, message: &ChromeMessage) -> Task<Message> {
-        let id = message.display();
-        self.tiling
-            .tabs_mut()
-            .find(|tab| tab.content().display().is_some_and(|d| d.id() == id))
-            .and_then(Tab::chrome_mut)
-            .map_or_else(Task::none, |chrome| chrome.update(message))
-    }
-
-    fn add_tab(&mut self, pane: Pane, tab: Tab) -> TabId {
-        let id = tab.id();
-        match self.tiling.tile_mut(pane) {
-            Some(tile) => tile.push(tab),
-            None => {
-                // The tile vanished: use the focused one, which always exists.
-                let focus = self.tiling.focus();
-                if let Some(tile) = self.tiling.tile_mut(focus) {
-                    tile.push(tab);
-                }
-            }
-        }
-        self.settle();
-        id
-    }
-
-    /// Shows the connect prompt in tile `pane`, which takes focus, and focuses its input. A
-    /// prompt already open there keeps what was typed.
-    fn open_prompt<T: Send + 'static>(&mut self, pane: Pane) -> Task<T> {
-        self.tiling.set_focus(pane);
-        let pane = self.tiling.focus();
-        let prompt = match self.prompt.take() {
-            Some(prompt) if prompt.pane == pane => prompt,
-            _ => Prompt {
-                pane,
-                bar: ConnectBar::new(PROMPT_INPUT_ID),
-            },
-        };
-        let prompt = self.prompt.insert(prompt);
-        prompt.bar.set_local_shells(self.local_shells);
-        let task = prompt.bar.focus();
-        self.settle();
-        task
-    }
-
-    /// Hands a message to the connect prompt; a pick or an entered host closes it and asks the
-    /// host for the connection, with the prompt's tile focused.
-    fn route_prompt(&mut self, message: connect_bar::Message) {
-        let Some(prompt) = &mut self.prompt else {
-            return;
-        };
-        let event = match prompt.bar.update(message) {
-            // The tile's bar has no resize handle.
-            connect_bar::Outcome::None | connect_bar::Outcome::Resized => return,
-            connect_bar::Outcome::Closed => None,
-            connect_bar::Outcome::OpenSession(id) => Some(Event::OpenSession(id)),
-            connect_bar::Outcome::Connect(request) => Some(Event::ConnectRequested(request)),
-        };
-        let pane = prompt.pane;
-        self.prompt = None;
-        self.tiling.set_focus(pane);
-        self.events.extend(event);
-    }
-
-    /// Opens the connect prompt in the focused tile (Ctrl+Shift+T, or the connect bar chord in
-    /// a window without a toolbar) and returns the task that focuses its input.
-    pub fn open_connect_prompt<T: Send + 'static>(&mut self) -> Task<T> {
-        self.open_prompt(self.tiling.focus())
-    }
-
-    /// Whether the connect prompt opens a local shell for bare `localhost` (the administrator
-    /// allows local shells); an open prompt follows.
-    pub fn set_local_shells(&mut self, allowed: bool) {
-        self.local_shells = allowed;
-        if let Some(prompt) = &mut self.prompt {
-            prompt.bar.set_local_shells(allowed);
-        }
-    }
-
-    /// The search typed into the connect prompt that the host has not answered yet.
-    pub fn take_prompt_query(&mut self) -> Option<String> {
-        self.prompt.as_mut()?.bar.take_query()
-    }
-
-    /// The host's answer to [`take_prompt_query`](Self::take_prompt_query).
-    pub fn set_prompt_matches(&mut self, matches: Vec<ConnectMatch>) {
-        if let Some(prompt) = &mut self.prompt {
-            prompt.bar.set_matches(matches);
-        }
-    }
-
-    /// The tile showing the connect prompt, if one is open.
-    #[cfg(test)]
-    pub fn prompt_pane(&self) -> Option<Pane> {
-        self.prompt.as_ref().map(|prompt| prompt.pane)
-    }
-
-    /// Whether keyboard focus is in the connect prompt.
-    pub fn prompt_has_focus(&self) -> bool {
-        self.prompt
-            .as_ref()
-            .is_some_and(|prompt| prompt.bar.is_focused())
-    }
-
-    #[cfg(any(test, debug_assertions))]
-    fn open_new_terminal(&mut self, pane: Pane) -> TabId {
-        self.tabs_opened += 1;
-        let title = strings::workspace_tab_title(self.tabs_opened);
-        let terminal = Terminal::interim(self.escape_policy.clone());
-        let tab = Tab::new(
-            &self.tracker,
-            title,
-            None,
-            Content::Terminal(Box::new(terminal)),
-        );
-        self.add_tab(pane, tab)
-    }
-
-    /// Reports a tab as closed and drops it.
-    fn retire(&mut self, tab: Tab) {
-        self.events.push(Event::TabClosed {
-            tab: tab.id(),
-            session: tab.session().map(str::to_owned),
-        });
-        drop(tab);
-    }
-
-    fn split(&mut self, pane: Pane, axis: Axis) {
-        self.tiling.split(pane, axis);
-    }
-
-    fn route_terminal(&mut self, message: terminal::Message) {
-        let id = message.id();
-        let Some(tab) = self
-            .tiling
-            .tabs_mut()
-            .find(|tab| tab.content().terminal().is_some_and(|t| t.id() == id))
-        else {
-            return;
-        };
-        let tab_id = tab.id();
-        // A held tab's terminal drops the key instead: the run decides about its session.
-        if message.is_plain_enter() && tab.connection() == ConnState::Down && tab.hold().is_none() {
-            self.events.push(Event::ReconnectRequested { tab: tab_id });
-            return;
-        }
-        let event = tab
-            .content_mut()
-            .terminal_mut()
-            .and_then(|terminal| terminal.update(message));
-        match event {
-            Some(terminal::Event::Resized { rows, cols }) => {
-                self.events.push(Event::TerminalResized {
-                    tab: tab_id,
-                    rows,
-                    cols,
-                });
-            }
-            Some(terminal::Event::Zoomed(size)) => {
-                self.events
-                    .push(Event::TerminalZoomed { tab: tab_id, size });
-            }
-            None => {}
-        }
-    }
-
-    fn act(&mut self, action: Action) -> Task<Message> {
-        let focus = self.tiling.focus();
-        match action {
-            Action::NewTab => return self.open_prompt(focus),
-            Action::CloseTab => {
-                if let Some(id) = self
-                    .tiling
-                    .focused_tile()
-                    .and_then(Tile::active_tab)
-                    .map(Tab::id)
-                {
-                    self.close_asking(CloseRequest::Tab(id));
-                }
-            }
-            Action::NextTab | Action::PreviousTab => {
-                let delta = if action == Action::NextTab { 1 } else { -1 };
-                if let Some(tile) = self.tiling.focused_tile_mut() {
-                    tile.cycle(delta);
-                }
-            }
-            Action::Focus(direction) => {
-                self.tiling.focus_direction(direction);
-            }
-            Action::Split(axis) => self.split(focus, axis),
-            Action::ToggleMaximize => self.tiling.toggle_maximize(focus),
-            Action::DisplayKeyboard => return self.toggle_display_keyboard(),
-        }
         Task::none()
-    }
-
-    /// The claim path of [`Action::DisplayKeyboard`]: the focused tile's display takes the
-    /// keyboard through the same routing as a click (so the tab's chrome is told), or releases
-    /// it, reporting the keys it lets go of like a tile change does.
-    fn toggle_display_keyboard(&mut self) -> Task<Message> {
-        let Some((tab, display)) = self
-            .tiling
-            .focused_tile()
-            .and_then(Tile::active_tab)
-            .and_then(|tab| Some((tab.id(), tab.content().display()?)))
-        else {
-            tracing::debug!("display keyboard chord: the focused tile has no remote display");
-            return Task::none();
-        };
-        if display.has_keyboard() {
-            let event = self
-                .tiling
-                .tab_mut(tab)
-                .and_then(|tab| tab.content_mut().display_mut())
-                .and_then(RemoteDisplay::release_keyboard);
-            if let Some(event) = event {
-                self.events.push(Event::RemoteDisplay { tab, event });
-            }
-            return Task::none();
-        }
-        // The chord's modifiers (Ctrl+Shift) stay local: Windows reads a Ctrl+Shift press and
-        // release as its input language switch. The first modifier report re-syncs the rest.
-        let claim = display.chord_claim_message(transitus_display::Modifiers::default());
-        let task = self.route_display(claim);
-        if let Some(state) = self
-            .tiling
-            .tabs()
-            .find(|candidate| candidate.id() == tab)
-            .and_then(|tab| tab.content().display())
-            .filter(|display| !display.has_keyboard())
-            .map(RemoteDisplay::keyboard_state)
-        {
-            tracing::info!(
-                ?tab,
-                ?state,
-                modal = self.modal,
-                keyboard = self.keyboard,
-                "display keyboard claim refused"
-            );
-        }
-        task
-    }
-
-    fn finish_drag(&mut self) {
-        self.outgoing_drop = None;
-        let Some(drag) = self.drag.take() else {
-            return;
-        };
-        let tab = drag.tab();
-        match drag.finish() {
-            DragOutcome::Click | DragOutcome::Cancelled => {}
-            DragOutcome::Dropped(target) => {
-                self.tiling.place_tab(tab, target);
-            }
-            DragOutcome::DraggedOut(window, at) => {
-                self.events.push(Event::TabDraggedOut { tab, window, at });
-            }
-        }
-    }
-
-    /// Replaces the open tabs with the offered saved layout.
-    fn restore(&mut self) {
-        let Some(layout) = self.persistence.offer.take() else {
-            return;
-        };
-        for tab in self.tiling.close_all() {
-            self.retire(tab);
-        }
-        let (tracker, policy) = (self.tracker.clone(), self.escape_policy.clone());
-        let mut opened = self.tabs_opened;
-        self.tiling = layout.into_tiling(&mut |saved: &SavedTab| {
-            opened += 1;
-            restored_tab(&tracker, &policy, saved, opened)
-        });
-        self.tabs_opened = opened;
-        self.drag = None;
-        self.events.push(Event::LayoutRestored);
-    }
-
-    /// Writes the layout if it changed. Paused while a restore offer is open or a tab is being
-    /// dragged. A failed save is reported and retried on the next change.
-    fn persist(&mut self) {
-        self.persist_layout(false);
-    }
-
-    /// Writes the layout now even if it looks unchanged, for a close that cannot wait for the
-    /// usual save. The pause of a restore offer or a drag still holds.
-    pub fn persist_now(&mut self) {
-        self.persist_layout(true);
-    }
-
-    fn persist_layout(&mut self, force: bool) {
-        if self.persistence.offer.is_some() || self.drag.as_ref().is_some_and(TabDrag::is_active) {
-            return;
-        }
-        let Some(store) = &self.persistence.store else {
-            return;
-        };
-        let snapshot = SavedLayout::capture(&self.tiling);
-        if !force && self.persistence.saved.as_ref() == Some(&snapshot) {
-            return;
-        }
-        match store.save(&snapshot) {
-            Ok(()) => {
-                self.persistence.saved = Some(snapshot);
-                self.persistence.notice = None;
-            }
-            Err(err) => {
-                tracing::error!(error = %err, "workspace layout could not be saved");
-                self.persistence.notice =
-                    Some(strings::workspace_layout_save_failed(&err.to_string()));
-            }
-        }
     }
 
     /// The tiles, under an optional banner for a restore offer or a layout problem.

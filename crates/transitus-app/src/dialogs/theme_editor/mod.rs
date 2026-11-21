@@ -12,7 +12,7 @@
 //!
 //! # How the app uses it
 //!
-//! The Custom themes card in the settings asks the app to open the editor
+//! The Custom themes card on the Appearance page in the settings asks the app to open the editor
 //! ([`ThemeEditors::show`]); the app opens the window or, when it is already open, focuses it.
 //! Asking for a different theme while edits are unsaved asks first. The editor's messages come back
 //! through `Message::ThemeEditor`; [`ThemeEditors::update`] saves through the app's `ThemeStore`

@@ -1218,7 +1218,6 @@ settings_sections! {
     Appearance => strings::SECTION_APPEARANCE,
     Automation => strings::SECTION_AUTOMATION,
     Vault => strings::SECTION_VAULT,
-    CustomThemes => strings::SECTION_CUSTOM_THEMES,
     FileSystem => strings::SECTION_FILE_SYSTEM,
     ImportExport => strings::SECTION_IMPORT_EXPORT,
     Logging => strings::SECTION_LOGGING,
@@ -1265,6 +1264,10 @@ impl SettingsSection {
                 CardScope {
                     rows: &RowId::TYPOGRAPHY,
                     keywords: strings::KEYWORDS_TYPOGRAPHY,
+                },
+                CardScope {
+                    rows: &[],
+                    keywords: strings::KEYWORDS_CUSTOM_THEMES,
                 },
             ],
             Self::Security => &[CardScope {
@@ -1339,10 +1342,6 @@ impl SettingsSection {
             Self::SshHostKeys => &[CardScope {
                 rows: &RowId::HOST_KEYS,
                 keywords: "",
-            }],
-            Self::CustomThemes => &[CardScope {
-                rows: &[],
-                keywords: strings::KEYWORDS_CUSTOM_THEMES,
             }],
             Self::FileSystem => &[CardScope {
                 rows: &[],
@@ -3527,7 +3526,7 @@ impl SettingsModel {
         let mut cards: Vec<Element<'a, Message>> = self
             .card(self.selected, themes)
             .into_iter()
-            .chain(self.more_cards(self.selected))
+            .chain(self.more_cards(self.selected, themes))
             .map(SectionCard::into_element)
             .collect();
         if self.sections().is_empty() {
@@ -3847,7 +3846,6 @@ impl SettingsModel {
                     .size(12)
                     .style(secondary_text),
             ),
-            SettingsSection::CustomThemes => self.custom_themes_card(themes),
             SettingsSection::FileSystem => self.file_system_card(first.expect("a rows card")),
             SettingsSection::ImportExport => import_export_card(),
             SettingsSection::About => about_card(),
@@ -3855,7 +3853,11 @@ impl SettingsModel {
     }
 
     /// The cards a page shows below its first card, in order.
-    fn more_cards<'a>(&'a self, section: SettingsSection) -> Vec<SectionCard<'a, Message>> {
+    fn more_cards<'a>(
+        &'a self,
+        section: SettingsSection,
+        themes: &'a ThemeCatalog,
+    ) -> Vec<SectionCard<'a, Message>> {
         if !self.is_shown(section) || !self.section_matches(section) {
             return Vec::new();
         }
@@ -3884,6 +3886,7 @@ impl SettingsModel {
                 .map(|scope| self.windows_card(scope))
                 .into_iter()
                 .chain(later(2).map(|scope| self.rows_card(strings::SECTION_TYPOGRAPHY, scope)))
+                .chain(later(3).map(|_| self.custom_themes_card(themes)))
                 .collect(),
             _ => Vec::new(),
         }
@@ -3968,7 +3971,7 @@ impl SettingsModel {
     }
 
     fn custom_themes_card<'a>(&'a self, themes: &'a ThemeCatalog) -> SectionCard<'a, Message> {
-        let mut card = SectionCard::new(SettingsSection::CustomThemes.title()).push(
+        let mut card = SectionCard::new(strings::SECTION_CUSTOM_THEMES).push(
             ButtonKind::Primary
                 .button(strings::BUTTON_NEW_CUSTOM_THEME)
                 .on_press(Message::NewCustomTheme),
@@ -5462,7 +5465,7 @@ mod tests {
             error: crate::theme::ThemeError::EmptyName,
         });
         model.set_broken_themes(catalog.error_paths());
-        model.selected = SettingsSection::CustomThemes;
+        model.selected = SettingsSection::Appearance;
         (model, catalog, dir)
     }
 
@@ -5542,7 +5545,7 @@ mod tests {
         use crate::panels::focus_probe::Probe;
 
         let (mut model, catalog, _dir) = model_and_catalog_with_two_themes(LockedFields::default());
-        model.selected = SettingsSection::CustomThemes;
+        model.selected = SettingsSection::Appearance;
         let none = ThemeCatalog::builtin();
         // Everything up to the New custom theme button, which is last without custom themes.
         let before_card = Probe::new(model.view(&none)).focusable_count() - 1;
@@ -5575,7 +5578,8 @@ mod tests {
         }
         assert!(
             model
-                .card(SettingsSection::CustomThemes, &catalog)
+                .more_cards(SettingsSection::Appearance, &catalog)
+                .last()
                 .is_some_and(|card| card.title() == strings::SECTION_CUSTOM_THEMES),
             "the card is there"
         );
@@ -5586,7 +5590,7 @@ mod tests {
         use crate::panels::focus_probe::Probe;
 
         let (mut model, catalog, _dir) = model_and_catalog_with_two_themes(LockedFields::default());
-        model.selected = SettingsSection::CustomThemes;
+        model.selected = SettingsSection::Appearance;
         let all_enabled = Probe::new(model.view(&catalog)).focusable_count();
 
         model.update(Message::CustomThemeSelected("sunset".to_owned()));
@@ -5600,11 +5604,11 @@ mod tests {
             theme: true,
             ..LockedFields::default()
         });
-        locked.selected = SettingsSection::CustomThemes;
+        locked.selected = SettingsSection::Appearance;
         assert_eq!(
             Probe::new(locked.view(&catalog)).focusable_count(),
-            all_enabled - 2,
-            "a locked theme leaves no Use button"
+            all_enabled - 3,
+            "a locked theme leaves no Use button and no Theme list on the page"
         );
     }
 
@@ -7167,7 +7171,8 @@ mod tests {
         assert_eq!(first.title(), strings::SECTION_PANELS);
         assert_eq!(strings::SECTION_PANELS, "Panels & tabs");
         assert_eq!(strings::KEYMAP_GROUP_PANELS, "Panels");
-        let more = model.more_cards(SettingsSection::Panels);
+        let themes = ThemeCatalog::builtin();
+        let more = model.more_cards(SettingsSection::Panels, &themes);
         assert_eq!(
             more.iter().map(SectionCard::title).collect::<Vec<_>>(),
             [
@@ -7263,7 +7268,9 @@ mod tests {
 
         for section in SettingsSection::ALL.iter().copied() {
             assert_eq!(
-                !model.more_cards(section).is_empty(),
+                !model
+                    .more_cards(section, &ThemeCatalog::builtin())
+                    .is_empty(),
                 matches!(
                     section,
                     SettingsSection::Panels | SettingsSection::Appearance
@@ -7327,10 +7334,15 @@ mod tests {
     fn the_appearance_page_renders_a_windows_card_with_one_switch_per_kind() {
         let (mut model, _dir) = saving_model();
         model.selected = SettingsSection::Appearance;
-        let more = model.more_cards(SettingsSection::Appearance);
+        let themes = ThemeCatalog::builtin();
+        let more = model.more_cards(SettingsSection::Appearance, &themes);
         assert_eq!(
             more.iter().map(SectionCard::title).collect::<Vec<_>>(),
-            [strings::SECTION_WINDOWS, strings::SECTION_TYPOGRAPHY]
+            [
+                strings::SECTION_WINDOWS,
+                strings::SECTION_TYPOGRAPHY,
+                strings::SECTION_CUSTOM_THEMES
+            ]
         );
         assert_eq!(strings::SECTION_WINDOWS, "Windows");
 
@@ -8286,11 +8298,10 @@ mod tests {
         model.sections().iter().map(|s| s.title()).collect()
     }
 
-    const LISTED_TITLES: [&str; 15] = [
+    const LISTED_TITLES: [&str; 14] = [
         strings::SECTION_APPEARANCE,
         strings::SECTION_AUTOMATION,
         strings::SECTION_VAULT,
-        strings::SECTION_CUSTOM_THEMES,
         strings::SECTION_FILE_SYSTEM,
         strings::SECTION_IMPORT_EXPORT,
         strings::SECTION_LOGGING,
@@ -8586,7 +8597,7 @@ mod tests {
     fn cards_without_rows_match_their_keywords() {
         let (mut model, _dir) = model_with(LockedFields::default());
         for (query, section) in [
-            ("palette", SettingsSection::CustomThemes),
+            ("palette", SettingsSection::Appearance),
             ("backup", SettingsSection::ImportExport),
             ("licence", SettingsSection::About),
             ("telnet", SettingsSection::ProtocolDefaults),
@@ -8600,7 +8611,12 @@ mod tests {
         }
         search(&mut model, "reopen");
         assert!(model.sections().contains(&SettingsSection::Appearance));
-        assert_eq!(model.more_cards(SettingsSection::Appearance).len(), 1);
+        assert_eq!(
+            model
+                .more_cards(SettingsSection::Appearance, &ThemeCatalog::builtin())
+                .len(),
+            1
+        );
         assert!(
             model
                 .card(SettingsSection::Appearance, &ThemeCatalog::builtin())
@@ -9304,20 +9320,18 @@ mod tests {
 
         /// The Tab stops after the section list, per section, with every control usable and
         /// the Updates section in Notify mode.
-        const CONTROLS: [(SettingsSection, usize); 15] = [
+        const CONTROLS: [(SettingsSection, usize); 14] = [
             // Theme, window mode and title bar lists, the tooltip delay field with its Apply button,
             // the connect bar shortcut list, the graphics backend list and the switch of every kind
             // of dialog window, then the interface and terminal font lists, the four size, line
-            // height and spacing fields with their Apply buttons and the two bold switches.
-            (SettingsSection::Appearance, 19 + ChildKind::ALL.len()),
+            // height and spacing fields with their Apply buttons and the two bold switches, then the New custom theme button.
+            (SettingsSection::Appearance, 20 + ChildKind::ALL.len()),
             // The local API and forwarded script secrets switches, the script folder field with its
             // Browse and Apply buttons, the result window list and the built-in scripts, built-in
             // script runs and pause switches.
             (SettingsSection::Automation, 9),
             // The idle lock list and the screen lock switch.
             (SettingsSection::Vault, 2),
-            // The New custom theme button.
-            (SettingsSection::CustomThemes, 1),
             // No folders are listed until the app hands them over, so no Open buttons.
             (SettingsSection::FileSystem, 0),
             // The Export and Import buttons.
@@ -9654,7 +9668,6 @@ mod tests {
             for section in [
                 SettingsSection::SmartCard,
                 SettingsSection::ProtocolDefaults,
-                SettingsSection::CustomThemes,
             ] {
                 for (at, sent) in down(&mut model, section).iter().enumerate() {
                     assert!(sent.is_empty(), "{section:?} {at}: {sent:?}");
@@ -9838,11 +9851,11 @@ mod tests {
                 "{:?}",
                 panels[5]
             );
-            let themes = space(&mut model, SettingsSection::CustomThemes);
+            let appearance = space(&mut model, SettingsSection::Appearance);
+            let new_theme = appearance.last().expect("the New custom theme button");
             assert!(
-                matches!(themes[0][..], [Message::NewCustomTheme]),
-                "{:?}",
-                themes[0]
+                matches!(new_theme[..], [Message::NewCustomTheme]),
+                "{new_theme:?}"
             );
         }
 

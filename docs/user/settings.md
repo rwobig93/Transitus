@@ -19,10 +19,9 @@ Close the settings window when you are done. Ctrl+Shift+B brings the main window
 | Section | Holds |
 | --- | --- |
 | Administrator policy problems, Settings problems | Values that were not used, see below the table |
-| Appearance | Theme, window mode, title bar, tooltip delay, connect bar shortcut, graphics backend, and a **Windows** card with the remember size and position ticks |
+| Appearance | Theme, window mode, title bar, tooltip delay, connect bar shortcut, graphics backend, and a **Windows** card with the remember size and position ticks, and a **Custom themes** card, see [Create, edit and delete a custom theme](#create-edit-and-delete-a-custom-theme) |
 | Automation | Automation API, script folder |
 | Credential vault | Vault idle lock, screen lock and sleep |
-| Custom themes | See [Create, edit and delete a custom theme](#create-edit-and-delete-a-custom-theme) |
 | File system | See [File system](#file-system) |
 | Import and export | See [Import and export](#import-and-export) |
 | Logging | See [Logging](#logging) |
@@ -94,7 +93,7 @@ Transitus ships a dark theme (neutral near-black with grey text and one blue acc
 
 #### Create, edit and delete a custom theme
 
-The **Custom themes** section lists every custom theme with **Use**, **Edit** and **Delete** buttons, and has a **New custom theme** button. Both **New custom theme** and **Edit** open the theme editor in a window of its own over the settings; only one editor is open at a time, and pressing a button again brings that window forward
+The **Custom themes** card on the **Appearance** page lists every custom theme with **Use**, **Edit** and **Delete** buttons, and has a **New custom theme** button. Both **New custom theme** and **Edit** open the theme editor in a window of its own over the settings; only one editor is open at a time, and pressing a button again brings that window forward
 
 - **Theme** holds the name, which is also what the **Theme** list shows. A theme you edit shows its id (the name its selection is remembered by); the id never changes, so renaming a theme keeps it selected
 - **Colors** are the eight palette colors, each a `#rrggbb` text field with a swatch of the color in force. Text that is not a color is marked **Not a color** and keeps the last good color in the preview until fixed. Every other color of the interface is derived from these eight
@@ -124,7 +123,7 @@ inactive = "#3f3f46"
 running = "#6b46c1"
 ```
 
-Colors are `#rrggbb`. Every palette key is required except `inactive` (the fill of inactive pills such as drawer tabs) and `running` (the fill of Running pills such as an active script run), which are derived from the other colors when missing. The `success` and `danger` colors are labelled **Success** and **Failure** in the theme editor, and the remote desktop status bar uses them for its input capture pill. A theme can also set the terminal's 16 ANSI colors, black to bright white, with a `[terminal]` table holding `ansi = [...]` of exactly 16 colors; without it the terminal keeps the usual xterm colors. Unknown keys are rejected so a typo cannot silently fall back. A theme with a problem is not applied and is listed under **Custom themes** with the reason. A custom theme whose `id` is `dark`, `light`, `high-contrast-dark` or `high-contrast-light` replaces that built-in theme. A theme with another id is added to the **Theme** list as `name (custom)`, after the built-in choices. Picking it uses that theme in place of the built-in choice, and it is remembered across restarts as `custom_theme = "id"` in `settings.toml`; picking a built-in choice clears it. If the theme file is removed or fails to load, Transitus quietly uses the built-in choice again. When an administrator locks the theme by [policy](../admin/policy-reference.md), the locked theme is used and a custom theme is ignored. Files are read at startup, so a hand-edited theme file needs a restart. The font is the bundled JetBrains Mono
+Colors are `#rrggbb`. Every palette key is required except `inactive` (the fill of inactive pills such as drawer tabs) and `running` (the fill of Running pills such as an active script run), which are derived from the other colors when missing. The `success` and `danger` colors are labelled **Success** and **Failure** in the theme editor, and the remote desktop status bar uses them for its input capture pill. A theme can also set the terminal's 16 ANSI colors, black to bright white, with a `[terminal]` table holding `ansi = [...]` of exactly 16 colors; without it the terminal keeps the usual xterm colors. Unknown keys are rejected so a typo cannot silently fall back. A theme with a problem is not applied and is listed in the **Custom themes** card with the reason. A custom theme whose `id` is `dark`, `light`, `high-contrast-dark` or `high-contrast-light` replaces that built-in theme. A theme with another id is added to the **Theme** list as `name (custom)`, after the built-in choices. Picking it uses that theme in place of the built-in choice, and it is remembered across restarts as `custom_theme = "id"` in `settings.toml`; picking a built-in choice clears it. If the theme file is removed or fails to load, Transitus quietly uses the built-in choice again. When an administrator locks the theme by [policy](../admin/policy-reference.md), the locked theme is used and a custom theme is ignored. Files are read at startup, so a hand-edited theme file needs a restart. The font is the bundled JetBrains Mono
 
 ### Protocol defaults
 

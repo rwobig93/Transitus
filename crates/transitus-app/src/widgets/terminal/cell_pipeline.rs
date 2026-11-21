@@ -566,9 +566,58 @@ pub struct Pipeline {
     terminals: HashMap<u64, GpuTerminal>,
 }
 
-impl shader::Pipeline for Pipeline {
-    fn new(device: &wgpu::Device, _queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+/// Builds the render pipelines of one shader module, which differ in entry points and
+/// vertex layout only.
+struct PipelineBuilder<'a> {
+    device: &'a wgpu::Device,
+    layout: wgpu::PipelineLayout,
+    module: wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+}
+
+impl PipelineBuilder<'_> {
+    fn build(
+        &self,
+        label: &str,
+        vertex: &str,
+        fragment: &str,
+        buffers: &wgpu::VertexBufferLayout<'_>,
+    ) -> wgpu::RenderPipeline {
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&self.layout),
+                vertex: wgpu::VertexState {
+                    module: &self.module,
+                    entry_point: Some(vertex),
+                    buffers: std::slice::from_ref(buffers),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.module,
+                    entry_point: Some(fragment),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: self.format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    ..wgpu::PrimitiveState::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
+    }
+}
+
+impl Pipeline {
+    fn create_bind_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("transitus.terminal.bind_layout"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
@@ -598,22 +647,36 @@ impl shader::Pipeline for Pipeline {
                     count: None,
                 },
             ],
-        });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        })
+    }
+
+    fn create_sampler(device: &wgpu::Device) -> wgpu::Sampler {
+        device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("transitus.terminal.sampler"),
             mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Nearest,
             ..wgpu::SamplerDescriptor::default()
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("transitus.terminal.layout"),
-            bind_group_layouts: &[&bind_layout],
-            push_constant_ranges: &[],
-        });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("transitus.terminal.shader"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(SHADER)),
-        });
+        })
+    }
+}
+
+impl shader::Pipeline for Pipeline {
+    fn new(device: &wgpu::Device, _queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let bind_layout = Self::create_bind_layout(device);
+        let sampler = Self::create_sampler(device);
+        let builder = PipelineBuilder {
+            device,
+            layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("transitus.terminal.layout"),
+                bind_group_layouts: &[&bind_layout],
+                push_constant_ranges: &[],
+            }),
+            module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("transitus.terminal.shader"),
+                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(SHADER)),
+            }),
+            format,
+        };
         let cell_attributes = wgpu::vertex_attr_array![
             0 => Uint16x2,
             1 => Uint16x2,
@@ -639,57 +702,26 @@ impl shader::Pipeline for Pipeline {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &overlay_attributes,
         };
-        let make =
-            |label: &str, vertex: &str, fragment: &str, buffers: &wgpu::VertexBufferLayout<'_>| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&layout),
-                    vertex: wgpu::VertexState {
-                        module: &module,
-                        entry_point: Some(vertex),
-                        buffers: std::slice::from_ref(buffers),
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &module,
-                        entry_point: Some(fragment),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format,
-                            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        ..wgpu::PrimitiveState::default()
-                    },
-                    depth_stencil: None,
-                    multisample: wgpu::MultisampleState::default(),
-                    multiview: None,
-                    cache: None,
-                })
-            };
         Self {
-            backgrounds: make(
+            backgrounds: builder.build(
                 "transitus.terminal.backgrounds",
                 "vs_background",
                 "fs_solid",
                 &cell_layout,
             ),
-            glyphs: make(
+            glyphs: builder.build(
                 "transitus.terminal.glyphs",
                 "vs_glyph",
                 "fs_glyph",
                 &cell_layout,
             ),
-            decorations: make(
+            decorations: builder.build(
                 "transitus.terminal.decorations",
                 "vs_decoration",
                 "fs_decoration",
                 &cell_layout,
             ),
-            overlay: make(
+            overlay: builder.build(
                 "transitus.terminal.overlay",
                 "vs_overlay",
                 "fs_overlay",

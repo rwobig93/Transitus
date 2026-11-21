@@ -324,10 +324,7 @@ impl FrameBuilder {
             self.build_row(
                 inputs,
                 &colors,
-                row,
-                abs,
-                r,
-                cols,
+                RowSource { row, abs, r, cols },
                 RowTargets {
                     atlas,
                     rasterizer,
@@ -353,19 +350,16 @@ impl FrameBuilder {
         Ok(stats)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn build_row(
         &mut self,
         inputs: &FrameInputs<'_>,
         colors: &ColorContext<'_>,
-        row: Option<&Row>,
-        abs: u64,
-        r: usize,
-        cols: usize,
+        source: RowSource<'_>,
         targets: RowTargets<'_>,
         allow_overflow: bool,
         stats: &mut BuildStats,
     ) -> Result<(), AtlasFull> {
+        let RowSource { row, abs, r, cols } = source;
         let RowTargets {
             atlas,
             rasterizer,
@@ -437,6 +431,14 @@ impl FrameBuilder {
         }
         Ok(())
     }
+}
+
+/// The grid row one build reads: its content, absolute line, screen row and width.
+struct RowSource<'a> {
+    row: Option<&'a Row>,
+    abs: u64,
+    r: usize,
+    cols: usize,
 }
 
 /// Mutable targets of one row build, bundled to keep the argument list readable.

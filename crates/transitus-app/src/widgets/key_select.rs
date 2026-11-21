@@ -34,6 +34,7 @@
 //! - Escape closes an open drop-down; Tab closes it and moves focus on. iced's menu is
 //!   mouse-only, so while it is open the arrow keys are swallowed and do not change the value
 //!   (pick an option with the mouse, or close it and use the arrows)
+//! - the window losing focus closes an open drop-down
 //!
 //! Ctrl, Alt and Logo chords are never handled (they belong to shortcuts). Opening and closing
 //! the drop-down is done by replaying a left click on the inner `pick_list` (its only entry
@@ -514,7 +515,12 @@ where
             }
             Event::Window(window::Event::Unfocused) => {
                 tree.state.downcast_mut::<KeyState>().disarm();
-                SelectAction::Ignored
+                // A drop-down does not stay open behind the window the user went to.
+                if self.is_open(tree, layout, renderer, viewport) {
+                    SelectAction::Dismiss
+                } else {
+                    SelectAction::Ignored
+                }
             }
             _ => SelectAction::Ignored,
         };
@@ -1102,6 +1108,16 @@ mod tests {
             statuses(&mut ui, key_event(true, Named::Escape, false)),
             Status::Captured
         );
+    }
+
+    #[test]
+    fn the_window_losing_focus_closes_the_open_drop_down() {
+        let unfocused = Event::Window(window::Event::Unfocused);
+        let mut events = tap(Named::Enter).to_vec();
+        assert!(!menu_after(&events).is_empty(), "baseline: open");
+
+        events.push(unfocused);
+        assert!(menu_after(&events).is_empty());
     }
 
     #[test]

@@ -4713,6 +4713,34 @@ mod tests {
     }
 
     #[test]
+    fn the_window_losing_focus_unfocuses_the_bar_picker() {
+        use crate::panels::focus_probe::{Probe, named};
+        use crate::panels::{BlurCause, Message as PanelMessage, Panels, Slot};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let panel = panel_with(
+            &dir,
+            vec![bar(
+                "Ops",
+                &[("Up", ButtonAction::RunScriptHook(ScriptHookId("up".into())))],
+            )],
+        );
+        let id = PanelHost::id(&panel);
+        let mut panels = Panels::<crate::app::Message>::default();
+        panels.register(panel, Slot::Bottom).expect("register");
+        let _ = panels.open_drawer(&id);
+        let gained = panels.update(PanelMessage::FocusNext);
+        let lost = panels.blur(BlurCause::WindowUnfocus, None);
+
+        let panel = panels.host::<ButtonBarPanel>(&id).expect("the panel");
+        let mut probe = Probe::new(header_and_body(panel));
+        probe.apply(gained);
+        assert_eq!(probe.focused(), Some(named("button-bars-picker")));
+        probe.apply(lost);
+        assert_eq!(probe.focused(), None);
+    }
+
+    #[test]
     fn focusing_the_panel_without_bars_lands_on_import() {
         use crate::panels::focus_probe::named;
 

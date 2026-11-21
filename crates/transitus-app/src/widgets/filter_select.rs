@@ -19,7 +19,8 @@
 //! - Enter picks the highlighted option, the first when none is highlighted; with no options it
 //!   does nothing. With [`FilterSelect::on_submit`], Enter with no highlighted option (list open
 //!   or closed) publishes that message instead, so the typed text is used as it is
-//! - Escape closes the list; Tab closes it and moves focus on; a press outside closes it
+//! - Escape closes the list; Tab closes it and moves focus on; a press outside or the window
+//!   losing focus closes it
 //!
 //! Ctrl, Alt and Logo chords are never handled. The list is as wide as the field and shows each
 //! option on one line, clipped. With [`FilterSelect::menu_height`] below the height of all
@@ -47,7 +48,7 @@ use iced::widget::overlay::menu;
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::{
     Element, Event, Length, Padding, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector,
-    alignment, border, keyboard, mouse, touch,
+    alignment, border, keyboard, mouse, touch, window,
 };
 
 use super::key_hook::has_focus;
@@ -384,6 +385,11 @@ where
         ) {
             let state = tree.state.downcast_mut::<State>();
             state.open = cursor.is_over(layout.bounds());
+            shell.request_redraw();
+        }
+        // The list does not stay open behind the window the user went to.
+        if matches!(event, Event::Window(window::Event::Unfocused)) {
+            tree.state.downcast_mut::<State>().open = false;
             shell.request_redraw();
         }
 
@@ -1019,6 +1025,27 @@ mod tests {
             probe.send(&[named_key(Named::Enter)]).is_empty(),
             "closed by a press"
         );
+    }
+
+    #[test]
+    fn the_window_losing_focus_closes_the_list_and_publishes_nothing() {
+        let mut probe = Probe::new(select(&["one", "two"], ""));
+        probe.apply(iced::widget::operation::focus::<()>("pick"));
+        probe.send(&[named_key(Named::ArrowDown)]);
+        assert_eq!(
+            click(&mut probe, at_row(1)),
+            [pick("two")],
+            "baseline: open"
+        );
+
+        probe.send(&[named_key(Named::ArrowDown)]);
+        assert!(
+            probe
+                .send(&[Event::Window(window::Event::Unfocused)])
+                .is_empty()
+        );
+
+        assert!(click(&mut probe, at_row(1)).is_empty(), "closed");
     }
 
     #[test]

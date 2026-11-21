@@ -848,6 +848,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_window_losing_focus_unfocuses_the_path_input() {
+        use crate::panels::focus_probe::{blur_round_trip, named};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (held, after) = blur_round_trip(panel("one", dir.path()), Slot::Bottom);
+
+        assert_eq!(
+            held,
+            Some(named(format!(
+                "sftp-path-local-{}",
+                SftpKey::new("one").panel_id()
+            )))
+        );
+        assert_eq!(after, None);
+    }
+
+    #[tokio::test]
     async fn moving_focus_to_the_workspace_unfocuses_the_path_input() {
         use crate::panels::focus_probe::{focus_round_trip, named};
 

@@ -2949,6 +2949,17 @@ mod tests {
         assert_eq!(after, None);
     }
 
+    #[test]
+    fn the_window_losing_focus_unfocuses_the_command_input() {
+        use crate::panels::focus_probe::{blur_round_trip, named};
+
+        let (panel, ..) = fake_tabs(1);
+        let (held, after) = blur_round_trip(panel, Slot::Bottom);
+
+        assert_eq!(held, Some(named("command-panel-input")));
+        assert_eq!(after, None);
+    }
+
     /// The messages tapping Down on each control of `view` produces, flattened and printed.
     fn down_taps(view: Element<'_, crate::app::Message>) -> Vec<String> {
         Probe::new(view)

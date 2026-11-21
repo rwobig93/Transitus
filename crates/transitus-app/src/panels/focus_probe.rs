@@ -15,7 +15,7 @@ use iced_runtime::Action;
 use iced_runtime::task::into_stream;
 use iced_runtime::user_interface::{Cache, UserInterface};
 
-use super::{Message, PanelHost, Panels, Slot};
+use super::{BlurCause, Message, PanelHost, Panels, Slot};
 
 const WINDOW: Size = Size::new(900.0, 700.0);
 
@@ -290,12 +290,36 @@ where
     M: Send + 'static,
     H: PanelHost<M> + 'static,
 {
+    round_trip(panel, slot, Panels::focus_workspace)
+}
+
+/// Like [`focus_round_trip`], with the main window losing focus to another application
+/// ([`Panels::blur`]) instead of focus moving to the workspace.
+pub fn blur_round_trip<M, H>(panel: H, slot: Slot) -> (Option<String>, Option<String>)
+where
+    M: Send + 'static,
+    H: PanelHost<M> + 'static,
+{
+    round_trip(panel, slot, |panels| {
+        panels.blur(BlurCause::WindowUnfocus, None)
+    })
+}
+
+fn round_trip<M, H>(
+    panel: H,
+    slot: Slot,
+    leave: impl FnOnce(&mut Panels<M>) -> Task<M>,
+) -> (Option<String>, Option<String>)
+where
+    M: Send + 'static,
+    H: PanelHost<M> + 'static,
+{
     let id = panel.id();
     let mut panels = Panels::<M>::default();
     panels.register(panel, slot).expect("register");
     let _ = panels.open_drawer(&id);
     let gained = panels.update(Message::FocusNext);
-    let lost = panels.focus_workspace();
+    let lost = leave(&mut panels);
     let mut probe = Probe::new(panels.host::<H>(&id).expect("the panel").view());
     probe.apply(gained);
     let held = probe.focused();

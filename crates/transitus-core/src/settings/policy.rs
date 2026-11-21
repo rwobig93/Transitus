@@ -324,11 +324,11 @@ pub struct AdminPolicy {
     /// next to the user's and the system-wide OpenSSH files: host CAs (`@cert-authority`),
     /// revocations (`@revoked`) and pinned keys. Empty when unmanaged; policy files add to the
     /// list, each path once.
+    pub ssh_known_hosts_files: Vec<PathBuf>,
     /// SSH hosts a trusted host CA (`@cert-authority`) covers: `Some(true)` refuses such a host
     /// when it presents a plain key or a certificate from another CA, instead of asking with the
     /// danger prompt; `Some(false)` or absent keeps the prompt.
     pub ssh_ca_hosts_require_certificate: Option<bool>,
-    pub ssh_known_hosts_files: Vec<PathBuf>,
 
     /// Protocol profiles the administrator provides, read-only for users; each was admitted by
     /// [`ProvidedProfiles::admit`]. Empty when unmanaged. Policy files add to the list instead of

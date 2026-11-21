@@ -775,14 +775,20 @@ impl<M: Send + 'static> Panels<M> {
     }
 
     /// Moves keyboard focus from a panel or a quick action field back to the workspace, as when
-    /// the user clicks into it; does nothing when neither has focus.
+    /// the user clicks into it. A side panel that slid in without taking focus (opened by
+    /// pointing at it) slides away again; does nothing when no panel, field or such overlay is open.
     pub fn focus_workspace(&mut self) -> Task<M> {
         let quick = std::mem::take(&mut self.quick_focused);
-        if self.dock.focus().is_none() {
+        let unfocused = self.dock.focus().is_none();
+        if unfocused && (self.dock.overlay().is_none() || self.dock.drawer().is_some()) {
             return if quick { unfocus_all() } else { Task::none() };
         }
-        self.dock.set_focus(None);
-        self.persist();
+        if unfocused {
+            self.dock.dismiss_overlay();
+        } else {
+            self.dock.set_focus(None);
+            self.persist();
+        }
         let synced = self.sync();
         if quick {
             unfocus_all().chain(synced)
@@ -1881,6 +1887,33 @@ mod tests {
         let _ = panels.update(Message::OverlayLeft);
         assert_eq!(panels.dock().overlay(), None);
         assert_eq!(panels.dock().focus(), None);
+    }
+
+    #[test]
+    fn moving_the_keys_to_the_workspace_closes_a_hover_opened_overlay_and_a_click_opened_one() {
+        let mut panels = auto_hide_panels();
+        let _ = panels.update(Message::TabHovered(id("tree")));
+        assert_eq!(panels.dock().focus(), None);
+
+        let _ = panels.focus_workspace();
+        assert_eq!(panels.dock().overlay(), None, "hover");
+
+        let _ = panels.update(Message::TabClicked(id("tree")));
+        assert_eq!(panels.dock().overlay(), Some(&id("tree")));
+
+        let _ = panels.focus_workspace();
+        assert_eq!(panels.dock().overlay(), None, "click");
+    }
+
+    #[test]
+    fn moving_the_keys_to_the_workspace_leaves_a_pinned_panel_and_an_open_drawer() {
+        let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        let _ = panels.open_drawer(&id("cmd"));
+
+        let _ = panels.focus_workspace();
+
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")));
+        assert_eq!(panels.dock().overlay(), Some(&id("cmd")));
     }
 
     #[test]

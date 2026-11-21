@@ -2365,6 +2365,17 @@ impl App {
         }
     }
 
+    /// A remote display tab opened from the session list: like a new terminal tab, the keyboard
+    /// and the list's overlay leave for it.
+    fn rdp_opened(&mut self, effects: rdp_session::Effects) -> Task<Message> {
+        let focus = if self.windows.mode() == WindowMode::Central {
+            self.panels.focus_workspace()
+        } else {
+            Task::none()
+        };
+        Task::batch([focus, self.rdp_effects(effects, true)])
+    }
+
     /// Runs what an RDP call asks for, then, when it may have opened a tab, hands on what it
     /// did to the windows.
     fn rdp_effects(&mut self, effects: rdp_session::Effects, opened: bool) -> Task<Message> {
@@ -4285,7 +4296,7 @@ impl App {
                     self.rdp
                         .connect_saved(id, self.settings.effective(), self.settings.locked())
                 {
-                    return self.rdp_effects(effects, true);
+                    return self.rdp_opened(effects);
                 }
                 let before = self.sessions.tabs().count();
                 let connect = match initiator {
@@ -4304,7 +4315,7 @@ impl App {
             }
             session_tree::Action::QuickConnect(request) => {
                 if let Some(effects) = self.rdp.connect_quick(&request, self.settings.effective()) {
-                    return self.rdp_effects(effects, true);
+                    return self.rdp_opened(effects);
                 }
                 let before = self.sessions.tabs().count();
                 let effects = self.sessions.connect_quick(
@@ -11337,6 +11348,29 @@ mod tests {
         let _ = app.update(Message::Panels(panels::Message::TabHovered(tree.clone())));
         assert_eq!(app.panels.dock().overlay(), Some(&tree), "opened by hover");
         app
+    }
+
+    #[test]
+    fn opening_a_session_from_a_hover_opened_session_list_slides_the_list_away() {
+        use session_tree::QuickProtocol::{Rdp, Telnet, Vnc};
+
+        for protocol in [Telnet, Rdp, Vnc] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut app = app_with_hover_opened_session_list(&dir);
+            let closed = crate::session::test_support::ClosedPort::reserve();
+
+            let _ = app.session_tree_action(session_tree::Action::QuickConnect(
+                session_tree::QuickConnect {
+                    protocol,
+                    username: None,
+                    host: "127.0.0.1".into(),
+                    port: closed.port(),
+                    port_typed: true,
+                },
+            ));
+
+            assert_eq!(app.panels.dock().overlay(), None, "{protocol:?}");
+        }
     }
 
     #[test]

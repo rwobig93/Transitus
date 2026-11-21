@@ -57,6 +57,11 @@ use crate::widgets::named_button::with_reason;
 use crate::widgets::readonly_text::CopyMark;
 use crate::widgets::ui::ButtonKind;
 
+/// How many bytes of a remote file the viewer can use; fetching more is wasted disk.
+pub fn download_limit() -> u64 {
+    load::Caps::default().download_limit()
+}
+
 /// What the rest of the app can ask of the viewer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ViewerRequest {
@@ -187,17 +192,11 @@ const MIN_CHARS: usize = 40;
 
 impl Ready {
     fn new(mut document: Document) -> Self {
-        let widest = document.text.as_deref().map_or(0, |text| {
-            text.lines()
-                .map(|line| line.chars().count())
-                .max()
-                .unwrap_or(0)
-        });
         Self {
             modes: document.modes(),
             mode: document.mode,
             text: document.text.take().map(|text| Content::with_text(&text)),
-            widest,
+            widest: document.widest,
             image: document.image.take().map(ImagePane::new),
             size: document.size,
             truncated: document.hex_truncated(),
@@ -320,6 +319,7 @@ impl Ready {
     fn notice_text(&self) -> Option<String> {
         Some(match self.notice.as_ref()? {
             Notice::TextTooLarge { limit } => strings::viewer_text_too_large(*limit),
+            Notice::LineTooLong { limit } => strings::viewer_line_too_long(*limit),
             Notice::ImageTooLarge { limit } => strings::viewer_image_too_large(*limit),
             Notice::ImageRejected(reason) => strings::viewer_image_rejected(reason),
         })

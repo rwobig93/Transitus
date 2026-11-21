@@ -2046,6 +2046,13 @@ pub fn viewer_text_too_large(limit: u64) -> String {
     )
 }
 
+pub fn viewer_line_too_long(limit: usize) -> String {
+    format!(
+        "This file has a line longer than {limit} characters, which is too long to show as text. \
+         It is shown as hex instead."
+    )
+}
+
 pub fn viewer_image_too_large(limit: u64) -> String {
     format!(
         "This image is larger than {}, the most that is decoded. It is shown as hex instead.",

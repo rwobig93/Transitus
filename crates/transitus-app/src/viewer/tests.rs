@@ -12,6 +12,7 @@ fn document(mode: Mode) -> Document {
         size: 40,
         mode,
         text: Some("alpha beta\nBeta gamma beta\n".to_owned()),
+        widest: 15,
         image: Some(Picture {
             width: 2,
             height: 2,
@@ -260,6 +261,11 @@ fn shown_at(viewer: &FileViewer) -> Vec<(iced::Rectangle, String)> {
 
 fn lines_document(text: String) -> Document {
     let mut document = document(Mode::Text);
+    document.widest = text
+        .lines()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0);
     document.text = Some(text);
     document
 }

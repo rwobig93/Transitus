@@ -280,6 +280,12 @@ impl FileBrowser {
         let mut request =
             TransferRequest::download(self.protocol, self.server.child(&entry.name), &path);
         request.bytes_total = entry.size;
+        if action == FileAction::View {
+            // The viewer reads a bounded head, so a huge file is not fetched whole into the cache.
+            let limit = crate::viewer::download_limit();
+            request.options = request.options.with_max_bytes(limit);
+            request.bytes_total = entry.size.map(|size| size.min(limit));
+        }
         match self.queue.enqueue(request) {
             Ok(job) => {
                 self.notice = Some(strings::file_downloading(&title));

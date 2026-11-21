@@ -438,6 +438,34 @@ async fn f3_in_a_focused_list_views_the_selected_file() {
 }
 
 #[tokio::test]
+async fn viewing_a_huge_server_file_fetches_only_what_the_viewer_can_use() {
+    let limit = crate::viewer::download_limit();
+    let fs = MemoryFs::new();
+    fs.add_dir("/srv");
+    let huge = vec![b'x'; usize::try_from(limit).unwrap() + 4096];
+    fs.add_file("/srv/huge.log", &huge);
+    fs.add_file("/srv/zed.txt", b"remote bytes");
+    let mut rig = OpenRig::on(fs.clone(), sftp_queue(&fs), RecordingOpener::default()).await;
+
+    rig.select(Side::Remote, "huge.log").await;
+    rig.deliver(Message::File(Side::Remote, FileAction::View));
+    rig.select(Side::Remote, "huge.log").await;
+    rig.deliver(Message::File(Side::Remote, FileAction::Open));
+    let all = jobs(&rig.rig);
+    assert_eq!(all[0].options.max_bytes, Some(limit));
+    assert_eq!(
+        all[1].options.max_bytes, None,
+        "Open fetches the whole file"
+    );
+
+    rig.downloaded().await;
+    let viewed = std::fs::metadata(&all[0].local_path).unwrap().len();
+    let opened = std::fs::metadata(&all[1].local_path).unwrap().len();
+    assert_eq!(viewed, limit);
+    assert_eq!(opened, huge.len() as u64);
+}
+
+#[tokio::test]
 async fn a_server_file_of_an_unknown_type_waits_for_the_answer_before_it_opens() {
     let mut rig = OpenRig::new(RecordingOpener::default()).await;
     rig.select(Side::Remote, "tool.sh").await;

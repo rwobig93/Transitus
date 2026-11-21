@@ -33,6 +33,9 @@ pub struct Caps {
     pub hex: usize,
     /// Largest image width or height decoded.
     pub dimension: u32,
+    /// Longest line, in characters, of a file shown as text. A longer one is shown as hex: laying
+    /// out a single huge line would hold up the window.
+    pub line: usize,
 }
 
 impl Default for Caps {
@@ -43,7 +46,16 @@ impl Default for Caps {
             decoded: 256 * MIB,
             hex: usize::try_from(MIB).unwrap_or(usize::MAX),
             dimension: 16_384,
+            line: 64 * KIB,
         }
+    }
+}
+
+impl Caps {
+    /// How many bytes of a file are worth fetching to view it: one more than the largest view
+    /// takes, so a longer file still shows as too large for its view.
+    pub fn download_limit(&self) -> u64 {
+        self.text.max(self.image).max(self.hex as u64) + 1
     }
 }
 
@@ -198,6 +210,8 @@ pub enum Notice {
     TextTooLarge { limit: u64 },
     /// An image over the image cap.
     ImageTooLarge { limit: u64 },
+    /// A text file with a line longer than the line cap.
+    LineTooLong { limit: usize },
     /// An image the decoder refused (too many pixels, or damaged); the reason is its message.
     ImageRejected(String),
 }
@@ -210,6 +224,8 @@ pub struct Document {
     /// The view to open first.
     pub mode: Mode,
     pub text: Option<String>,
+    /// Characters in the longest line of `text`.
+    pub widest: usize,
     pub image: Option<Picture>,
     /// The first bytes of the file, for the hex view.
     pub head: Vec<u8>,
@@ -241,6 +257,7 @@ impl Document {
             size,
             mode: Mode::Hex,
             text: None,
+            widest: 0,
             image: None,
             head: Vec::new(),
             notice,
@@ -293,7 +310,7 @@ impl Loader {
             }
             Sniffed::Text(encoding) => {
                 let all = Self::all(file, &head, self.caps.text)?;
-                Self::text_document(size, encoding, &all)
+                self.text_document(size, encoding, &all)
             }
             Sniffed::Binary => Document::hex(size, None),
         };
@@ -311,14 +328,28 @@ impl Loader {
         Ok(all)
     }
 
-    fn text_document(size: u64, encoding: TextEncoding, bytes: &[u8]) -> Document {
-        match encoding.decode(bytes) {
-            Some(text) => Document {
-                mode: Mode::Text,
-                text: Some(text),
-                ..Document::hex(size, None)
-            },
-            None => Document::hex(size, None),
+    fn text_document(&self, size: u64, encoding: TextEncoding, bytes: &[u8]) -> Document {
+        let Some(text) = encoding.decode(bytes) else {
+            return Document::hex(size, None);
+        };
+        let widest = text
+            .lines()
+            .map(|line| line.chars().count())
+            .max()
+            .unwrap_or(0);
+        if widest > self.caps.line {
+            return Document::hex(
+                size,
+                Some(Notice::LineTooLong {
+                    limit: self.caps.line,
+                }),
+            );
+        }
+        Document {
+            mode: Mode::Text,
+            text: Some(text),
+            widest,
+            ..Document::hex(size, None)
         }
     }
 
@@ -518,6 +549,46 @@ mod tests {
         assert_eq!(document.head, b"one\ntwo\n");
         assert_eq!(document.modes(), [Mode::Text, Mode::Hex]);
         assert!(!document.hex_truncated());
+    }
+
+    #[test]
+    fn the_download_limit_is_one_byte_past_the_largest_view() {
+        let caps = Caps::default();
+        assert_eq!(caps.download_limit(), 50 * MIB + 1);
+        let small = Caps {
+            text: 10,
+            image: 20,
+            hex: 30,
+            ..caps
+        };
+        assert_eq!(small.download_limit(), 31);
+    }
+
+    #[test]
+    fn a_text_file_with_one_very_long_line_opens_as_hex_with_a_notice() {
+        let caps = Caps::default();
+        let long = vec![b'a'; 100 * KIB];
+        let document = load(&long, caps);
+        assert_eq!(document.mode, Mode::Hex);
+        assert!(document.text.is_none());
+        assert_eq!(
+            document.notice,
+            Some(Notice::LineTooLong { limit: caps.line })
+        );
+        assert_eq!(document.modes(), [Mode::Hex]);
+
+        let mut at_the_cap = vec![b'a'; caps.line];
+        at_the_cap.extend_from_slice(b"\nshort\n");
+        let document = load(&at_the_cap, caps);
+        assert_eq!(document.mode, Mode::Text);
+        assert_eq!(document.widest, caps.line);
+    }
+
+    #[test]
+    fn the_widest_line_is_measured_while_loading() {
+        let document = load("ab\nabcdef\nabc\n".as_bytes(), Caps::default());
+        assert_eq!(document.widest, 6);
+        assert_eq!(load(b"", Caps::default()).widest, 0);
     }
 
     #[test]

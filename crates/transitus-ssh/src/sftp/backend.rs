@@ -124,7 +124,10 @@ impl FsTransferBackend {
                 display_safe(&job.remote_path)
             )));
         }
-        let total = source.size;
+        let total = match (source.size, job.options.max_bytes) {
+            (Some(size), Some(cap)) => Some(size.min(cap)),
+            (size, _) => size,
+        };
         if let Some(total) = total {
             ctx.progress.set_total(total);
         }
@@ -225,8 +228,14 @@ impl FsTransferBackend {
         ctx.progress.set_done(offset);
 
         let mut reader = self.fs.open_read(&job.remote_path, offset).await?;
+        // A server that sends more than it said, or than the job may fetch, is cut at the cap.
+        let mut bounded = (&mut reader).take(
+            job.options
+                .max_bytes
+                .map_or(u64::MAX, |cap| cap.saturating_sub(offset)),
+        );
         let moved = pump_to_file(
-            &mut reader,
+            &mut bounded,
             &mut file,
             offset,
             ctx,
@@ -660,6 +669,67 @@ mod tests {
         assert_eq!((job.bytes_done, job.bytes_total), (500_001, Some(500_001)));
         assert_eq!(h.read_local("down.bin"), data);
         assert!(!h.part("down.bin").exists());
+    }
+
+    #[tokio::test]
+    async fn a_download_with_a_cap_fetches_only_the_head_of_a_larger_file() {
+        let h = Harness::new();
+        let data = pattern(300_000);
+        h.fs.inner.add_file("/srv/big.bin", &data);
+        h.fs.lie_about_size(1 << 30);
+
+        let job = h
+            .finish(
+                TransferRequest::download(TransferProtocol::Sftp, "/srv/big.bin", h.local("big"))
+                    .with_options(TransferOptions::default().with_max_bytes(100_000)),
+            )
+            .await;
+
+        assert_eq!(job.state, TransferState::Completed);
+        assert_eq!((job.bytes_done, job.bytes_total), (100_000, Some(100_000)));
+        assert_eq!(h.read_local("big"), data[..100_000]);
+        assert!(!h.part("big").exists());
+    }
+
+    #[tokio::test]
+    async fn a_server_that_streams_past_its_reported_size_is_cut_at_the_cap() {
+        let h = Harness::new();
+        h.fs.inner.add_file("/srv/endless.bin", &pattern(300_000));
+        h.fs.lie_about_size(10);
+
+        let job = h
+            .finish(
+                TransferRequest::download(
+                    TransferProtocol::Sftp,
+                    "/srv/endless.bin",
+                    h.local("endless"),
+                )
+                .with_options(TransferOptions::default().with_max_bytes(100_000)),
+            )
+            .await;
+
+        assert!(
+            matches!(job.state, TransferState::Failed(_)),
+            "{:?}",
+            job.state
+        );
+        assert!(job.bytes_done <= 100_000, "{}", job.bytes_done);
+        assert!(!h.part("endless").exists(), "nothing past the cap is kept");
+        assert!(!h.local("endless").exists());
+    }
+
+    #[tokio::test]
+    async fn a_download_without_a_cap_still_fetches_the_whole_file() {
+        let h = Harness::new();
+        let data = pattern(300_000);
+        h.fs.inner.add_file("/srv/all.bin", &data);
+
+        let job = h
+            .download("/srv/all.bin", "all", ConflictPolicy::Fail)
+            .await;
+
+        assert_eq!(job.state, TransferState::Completed);
+        assert_eq!(h.read_local("all"), data);
     }
 
     #[tokio::test]

@@ -113,9 +113,17 @@ pub struct TransferOptions {
     /// Keep the temporary file when the job fails, so a later [`ConflictPolicy::Resume`] can
     /// continue from it. A user cancel still removes it.
     pub keep_partial_on_failure: bool,
+    /// For a download: the most bytes to fetch. A longer remote file is cut at this many bytes
+    /// and the job completes with the head of it.
+    pub max_bytes: Option<u64>,
 }
 
 impl TransferOptions {
+    pub fn with_max_bytes(mut self, bytes: u64) -> Self {
+        self.max_bytes = Some(bytes);
+        self
+    }
+
     pub fn with_conflict(mut self, conflict: ConflictPolicy) -> Self {
         self.conflict = conflict;
         self

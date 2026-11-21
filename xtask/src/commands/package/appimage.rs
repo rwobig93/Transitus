@@ -9,11 +9,11 @@
 use super::hooks_guard::BuildFlavor;
 use super::layout::{PackageLayout, TargetOs};
 use super::naming::{artifact_name, host_arch};
-use anyhow::{Context, Result, bail};
+use crate::commands::Tool;
+use anyhow::{Context, Result};
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Command as Process;
 use walkdir::WalkDir;
 
 pub struct AppImagePackager;
@@ -89,8 +89,8 @@ impl AppImagePackager {
             .join("appimage")
             .join("transitus.png");
 
-        let status = Process::new("linuxdeploy")
-            .current_dir(&layout.workspace_root)
+        Tool::new("linuxdeploy")
+            .dir(&layout.workspace_root)
             .env("APPIMAGE_EXTRACT_AND_RUN", "1")
             .arg("--appdir")
             .arg(&appdir)
@@ -102,11 +102,8 @@ impl AppImagePackager {
             .arg(&desktop_src)
             .arg("--icon-file")
             .arg(&icon_src)
-            .status()
-            .context("failed to spawn `linuxdeploy`; is it installed and on PATH?")?;
-        if !status.success() {
-            bail!("`linuxdeploy` exited with {status}");
-        }
+            .hint("is it installed and on PATH?")
+            .stream()?;
 
         let dist_dir = layout
             .workspace_root
@@ -117,16 +114,13 @@ impl AppImagePackager {
             .with_context(|| format!("failed to create `{}`", dist_dir.display()))?;
         let out_path = dist_dir.join(artifact_name(version, "linux", host_arch(), "AppImage"));
 
-        let status = Process::new("appimagetool")
-            .current_dir(&layout.workspace_root)
+        Tool::new("appimagetool")
+            .dir(&layout.workspace_root)
             .env("APPIMAGE_EXTRACT_AND_RUN", "1")
             .arg(&appdir)
             .arg(&out_path)
-            .status()
-            .context("failed to spawn `appimagetool`; is it installed and on PATH?")?;
-        if !status.success() {
-            bail!("`appimagetool` exited with {status}");
-        }
+            .hint("is it installed and on PATH?")
+            .stream()?;
 
         Ok(out_path)
     }

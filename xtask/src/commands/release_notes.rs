@@ -23,7 +23,7 @@
 //! The tag defaults to `CI_COMMIT_TAG`, so the tag pipeline can run
 //! `xtask release-notes --output target/release/release-notes.md` unchanged.
 
-use super::{XtaskCommand, workspace_root};
+use super::{Tool, XtaskCommand, workspace_root};
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -145,26 +145,15 @@ impl ReleaseNotesRenderer {
         };
         let range = cliff_range(previous_sha.as_deref(), &tag_sha);
 
-        let output = Process::new("git-cliff")
+        let raw = Tool::new("git-cliff")
             .arg("--config")
             .arg(&self.config)
             .arg("--repository")
             .arg(&self.repo)
             .args(["--strip", "header", &range])
             .env("NO_COLOR", "1")
-            .output()
-            .context(
-                "failed to spawn `git-cliff`; is it installed? \
-                 (`cargo install --locked git-cliff@2.14.2`)",
-            )?;
-        if !output.status.success() {
-            bail!(
-                "`git-cliff {range}` exited with {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-        let raw = String::from_utf8(output.stdout).context("git-cliff output was not UTF-8")?;
+            .hint("is it installed? (`cargo install --locked git-cliff@2.14.2`)")
+            .capture()?;
         Ok(normalize_notes(&raw, tag))
     }
 }

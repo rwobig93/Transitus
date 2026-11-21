@@ -5,12 +5,11 @@
 //! `--tools` adds the Dockerfile and Python tool pins. It needs network access, fails loudly
 //! when a lookup fails and is never part of `ci`.
 
-use super::{XtaskCommand, workspace_root};
+use super::{Tool, XtaskCommand, workspace_root};
 use anyhow::{Context, Result, bail};
 use regex::Regex;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::process::Command as Process;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -39,26 +38,19 @@ trait Fetch {
 }
 
 /// The error for a lookup that did not complete; every failed request reports it.
-fn request_failed(url: &str, status: &str, detail: &str) -> anyhow::Error {
-    anyhow::anyhow!("request to {url} failed ({status}); deps-audit needs network access: {detail}")
+fn request_failed(url: &str, detail: &str) -> anyhow::Error {
+    anyhow::anyhow!("request to {url} failed; deps-audit needs network access: {detail}")
 }
 
 struct CurlFetch;
 
 impl Fetch for CurlFetch {
     fn get(&self, url: &str) -> Result<String> {
-        let output = Process::new("curl")
+        Tool::new("curl")
             .args(["-fsSL", "--max-time", "30", "-A", USER_AGENT, url])
-            .output()
-            .context("failed to spawn `curl`; is it on PATH?")?;
-        if !output.status.success() {
-            return Err(request_failed(
-                url,
-                &output.status.to_string(),
-                String::from_utf8_lossy(&output.stderr).trim(),
-            ));
-        }
-        String::from_utf8(output.stdout).with_context(|| format!("{url} returned non-UTF-8"))
+            .hint("is it on PATH?")
+            .capture()
+            .map_err(|err| request_failed(url, &format!("{err:#}")))
     }
 }
 
@@ -349,7 +341,7 @@ pub struct DepsAuditCommand {
 
 impl DepsAuditCommand {
     fn metadata(manifest: &str) -> Result<String> {
-        let output = Process::new("cargo")
+        Tool::new("cargo")
             .args([
                 "metadata",
                 "--format-version",
@@ -358,30 +350,16 @@ impl DepsAuditCommand {
                 "--manifest-path",
                 manifest,
             ])
-            .output()
-            .context("failed to spawn `cargo metadata`")?;
-        if !output.status.success() {
-            bail!(
-                "`cargo metadata` failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-        String::from_utf8(output.stdout).context("cargo metadata output is not UTF-8")
+            .capture()
     }
 
     fn dry_run_update() -> Result<Vec<String>> {
-        let output = Process::new("cargo")
+        let stderr = Tool::new("cargo")
             .args(["update", "--dry-run"])
-            .current_dir(workspace_root())
-            .output()
-            .context("failed to spawn `cargo update --dry-run`")?;
-        if !output.status.success() {
-            bail!(
-                "`cargo update --dry-run` failed (it needs the registry index, so network access): {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-        Ok(update_delta(&String::from_utf8_lossy(&output.stderr)))
+            .dir(workspace_root())
+            .capture_stderr()
+            .context("`cargo update --dry-run` needs the registry index, so network access")?;
+        Ok(update_delta(&stderr))
     }
 }
 
@@ -601,8 +579,7 @@ version = "0.21.7"
         fn get(&self, url: &str) -> Result<String> {
             Err(request_failed(
                 url,
-                "exit status: 6",
-                "Could not resolve host",
+                "`curl` exited with exit status: 6: Could not resolve host",
             ))
         }
     }

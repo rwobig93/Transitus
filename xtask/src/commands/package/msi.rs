@@ -9,10 +9,10 @@
 use super::hooks_guard::BuildFlavor;
 use super::layout::{PackageLayout, TargetOs};
 use super::naming::artifact_name;
+use crate::commands::Tool;
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command as Process;
 
 pub struct MsiPackager;
 
@@ -67,14 +67,13 @@ impl MsiPackager {
 
         let wix_dir = layout.workspace_root.join("packaging").join("wix");
 
-        let mut build = Process::new("wix");
-        build
-            .current_dir(&layout.workspace_root)
+        let mut build = Tool::new("wix")
+            .dir(&layout.workspace_root)
             .arg("build")
             .arg("-arch")
             .arg("x64");
         for extension in EXTENSIONS {
-            build.arg("-ext").arg(extension);
+            build = build.arg("-ext").arg(extension);
         }
         build
             .arg("-d")
@@ -83,17 +82,15 @@ impl MsiPackager {
             .arg(format!("StageDir={}", layout.dir.display()))
             .arg("-out")
             .arg(&out_path)
-            .args(SOURCES.iter().map(|source| wix_dir.join(source)));
-        let status = build
-            .status()
-            .context("failed to spawn `wix`; is the WiX v5 dotnet tool installed and on PATH?")?;
-        if !status.success() {
-            bail!(
-                "`wix build` exited with {status}; a missing extension is added with \
-                 `wix extension add -g {}`",
-                EXTENSIONS.join(" ")
-            );
-        }
+            .args(SOURCES.iter().map(|source| wix_dir.join(source)))
+            .hint("is the WiX v5 dotnet tool installed and on PATH?")
+            .stream()
+            .with_context(|| {
+                format!(
+                    "a missing extension is added with `wix extension add -g {}`",
+                    EXTENSIONS.join(" ")
+                )
+            })?;
         if !out_path.exists() {
             bail!(
                 "`wix build` reported success but `{}` was not produced",
@@ -102,15 +99,11 @@ impl MsiPackager {
         }
 
         // ICE validation; -wx makes any ICE warning fail the build too.
-        let status = Process::new("wix")
-            .current_dir(&layout.workspace_root)
+        Tool::new("wix")
+            .dir(&layout.workspace_root)
             .args(["msi", "validate", "-wx"])
             .arg(&out_path)
-            .status()
-            .context("failed to spawn `wix msi validate`")?;
-        if !status.success() {
-            bail!("`wix msi validate` exited with {status}");
-        }
+            .stream()?;
 
         Ok(out_path)
     }

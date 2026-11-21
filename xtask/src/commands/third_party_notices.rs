@@ -13,12 +13,11 @@
 //! release manifest can both produce the same file without duplicating the
 //! `cargo about` invocation or the rendering logic.
 
-use super::{XtaskCommand, workspace_root};
+use super::{Tool, XtaskCommand, workspace_root};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command as Process;
 
 /// The pinned python-build-standalone interpreter's license. CPython itself,
 /// and python-build-standalone's own build scripts, are licensed under the
@@ -115,8 +114,8 @@ impl ThirdPartyNoticesCommand {
                 .with_context(|| format!("failed to create `{}`", parent.display()))?;
         }
 
-        let status = Process::new("cargo")
-            .current_dir(workspace_root)
+        Tool::new("cargo")
+            .dir(workspace_root)
             .args([
                 "about",
                 "generate",
@@ -128,11 +127,8 @@ impl ThirdPartyNoticesCommand {
                 "-o",
             ])
             .arg(&json_path)
-            .status()
-            .context("failed to spawn `cargo about generate`; is cargo-about installed?")?;
-        if !status.success() {
-            bail!("`cargo about generate` exited with {status}");
-        }
+            .hint("is cargo-about installed?")
+            .stream()?;
 
         let json = fs::read_to_string(&json_path)
             .with_context(|| format!("failed to read `{}`", json_path.display()))?;

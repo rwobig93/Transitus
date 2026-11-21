@@ -10,10 +10,10 @@
 use super::hooks_guard::BuildFlavor;
 use super::{builtin_scripts, python_client, python_runtime, sha256sums::hash_file};
 use crate::commands::ThirdPartyNoticesCommand;
+use crate::commands::Tool;
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command as Process;
 
 /// The variable transitus-core's `build.rs` reads the release version from.
 const RELEASE_VERSION_ENV: &str = "TRANSITUS_RELEASE_VERSION";
@@ -78,9 +78,8 @@ impl PackageLayout {
     /// The release build of both binaries, stamped with `version` (the string used for artifact
     /// names, the WiX `Version` and the deb version) so the binaries report what they ship as.
     /// An e2e hooks package adds the hooks feature and nothing else.
-    fn build_command(version: &str, flavor: BuildFlavor) -> Process {
-        let mut command = Process::new("cargo");
-        command
+    fn build_command(version: &str, flavor: BuildFlavor) -> Tool {
+        let mut command = Tool::new("cargo")
             .args([
                 "build",
                 "--release",
@@ -91,7 +90,7 @@ impl PackageLayout {
             ])
             .env(RELEASE_VERSION_ENV, version);
         if let Some(features) = flavor.cargo_features() {
-            command.args(["--features", features]);
+            command = command.args(["--features", features]);
         }
         command
     }
@@ -126,12 +125,7 @@ impl PackageLayout {
         fs::create_dir_all(&dir)
             .with_context(|| format!("failed to create `{}`", dir.display()))?;
 
-        let status = Self::build_command(version, flavor)
-            .status()
-            .context("failed to spawn `cargo build` for transitus-app/transitus-cli")?;
-        if !status.success() {
-            bail!("building transitus-app/transitus-cli in release mode exited with {status}");
-        }
+        Self::build_command(version, flavor).stream()?;
 
         let target_release_dir = std::env::var("CARGO_TARGET_DIR")
             .map(PathBuf::from)
@@ -247,7 +241,8 @@ mod tests {
 
     #[test]
     fn the_release_build_is_stamped_with_the_package_version() {
-        let command = PackageLayout::build_command("0.42.0", BuildFlavor::Release);
+        let tool = PackageLayout::build_command("0.42.0", BuildFlavor::Release);
+        let command = tool.as_command();
 
         assert_eq!(command.get_program(), "cargo");
         let args: Vec<_> = command.get_args().collect();
@@ -272,7 +267,8 @@ mod tests {
 
     #[test]
     fn an_e2e_hooks_build_only_adds_the_hooks_feature() {
-        let command = PackageLayout::build_command("0.90.0", BuildFlavor::E2eUpdateHooks);
+        let tool = PackageLayout::build_command("0.90.0", BuildFlavor::E2eUpdateHooks);
+        let command = tool.as_command();
 
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(

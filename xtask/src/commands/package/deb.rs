@@ -11,10 +11,10 @@
 use super::hooks_guard::BuildFlavor;
 use super::layout::{PackageLayout, TargetOs};
 use super::naming::{artifact_name, host_arch};
+use crate::commands::Tool;
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command as Process;
 
 pub struct DebPackager;
 
@@ -43,15 +43,12 @@ impl DebContents {
     }
 
     fn read(deb: &Path) -> Result<Self> {
-        let output = Process::new("dpkg-deb")
+        let listing = Tool::new("dpkg-deb")
             .arg("-c")
             .arg(deb)
-            .output()
-            .context("failed to spawn `dpkg-deb`; is dpkg installed?")?;
-        if !output.status.success() {
-            bail!("`dpkg-deb -c` exited with {}", output.status);
-        }
-        Ok(Self::parse(&String::from_utf8_lossy(&output.stdout)))
+            .hint("is dpkg installed?")
+            .capture()?;
+        Ok(Self::parse(&listing))
     }
 
     fn missing(&self) -> Vec<&'static str> {
@@ -89,8 +86,8 @@ impl DebPackager {
             .with_context(|| format!("failed to create `{}`", dist_dir.display()))?;
         let out_path = dist_dir.join(artifact_name(version, "linux", host_arch(), "deb"));
 
-        let status = Process::new("cargo")
-            .current_dir(&layout.workspace_root)
+        Tool::new("cargo")
+            .dir(&layout.workspace_root)
             .args([
                 "deb",
                 "-p",
@@ -101,11 +98,8 @@ impl DebPackager {
                 "-o",
             ])
             .arg(&out_path)
-            .status()
-            .context("failed to spawn `cargo deb`; is cargo-deb installed?")?;
-        if !status.success() {
-            bail!("`cargo deb` exited with {status}");
-        }
+            .hint("is cargo-deb installed?")
+            .stream()?;
         if !out_path.exists() {
             bail!(
                 "`cargo deb` reported success but `{}` was not produced",

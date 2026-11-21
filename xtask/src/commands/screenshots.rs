@@ -7,13 +7,12 @@
 //! `crates/transitus-app/src/app/dev_screenshots/fixture.rs`). `oxipng` shrinks the files; a
 //! missing `oxipng` fails the command before anything is built unless `no_optimize` is set.
 
-use super::{XtaskCommand, workspace_root};
+use super::{Tool, XtaskCommand, workspace_root};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// The environment variables the app reads (`dev_screenshots/scenario.rs`).
@@ -65,7 +64,7 @@ impl XtaskCommand for ScreenshotsCommand {
 impl ScreenshotsCommand {
     /// Builds the app with the screenshot feature and returns the executable cargo reports.
     fn build() -> Result<PathBuf> {
-        let output = Command::new("cargo")
+        let messages = Tool::new("cargo")
             .args([
                 "build",
                 "--locked",
@@ -75,16 +74,10 @@ impl ScreenshotsCommand {
                 "screenshots",
                 "--message-format=json-render-diagnostics",
             ])
-            .current_dir(workspace_root())
-            .stderr(Stdio::inherit())
-            .output()
-            .context("failed to spawn cargo build")?;
-        ensure!(
-            output.status.success(),
-            "cargo build exited with {}",
-            output.status
-        );
-        BuiltExecutable::find(&String::from_utf8_lossy(&output.stdout), "transitus")
+            .dir(workspace_root())
+            .inherit_stderr()
+            .capture()?;
+        BuiltExecutable::find(&messages, "transitus")
             .context("cargo reported no `transitus` executable")
     }
 
@@ -112,12 +105,11 @@ impl ScreenshotsCommand {
             self.scale,
             output.display()
         );
-        let mut child = Command::new(stage.executable())
+        let mut child = Tool::new(stage.executable())
             .env(REQUEST_VAR, format!("{},{scenario}", output.display()))
             .env(SCALE_VAR, self.scale.to_string())
-            .current_dir(stage.dir())
-            .spawn()
-            .with_context(|| format!("failed to start {}", stage.executable().display()))?;
+            .dir(stage.dir())
+            .spawn()?;
         let started = Instant::now();
         loop {
             if let Some(status) = child.try_wait()? {
@@ -342,12 +334,7 @@ impl Optimizer {
 
     /// Whether `oxipng` runs on this machine.
     fn installed() -> bool {
-        Command::new("oxipng")
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+        Tool::new("oxipng").arg("--version").succeeds()
     }
 
     /// The optimizer for a run: [`Optimizer::Skip`] when `no_optimize`, otherwise `oxipng`, which
@@ -365,13 +352,10 @@ impl Optimizer {
         if *self == Self::Skip || files.is_empty() {
             return Ok(());
         }
-        let status = Command::new("oxipng")
+        Tool::new("oxipng")
             .args(["--opt", "4", "--strip", "safe", "--quiet"])
             .args(files)
-            .status()
-            .context("failed to spawn oxipng")?;
-        ensure!(status.success(), "oxipng exited with {status}");
-        Ok(())
+            .stream()
     }
 }
 

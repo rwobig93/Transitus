@@ -23,6 +23,7 @@ mod release_notes;
 mod screenshots;
 mod test;
 mod third_party_notices;
+mod tool;
 mod version;
 
 pub use changelog::ChangelogCommand;
@@ -44,12 +45,12 @@ pub use release_notes::ReleaseNotesCommand;
 pub use screenshots::ScreenshotsCommand;
 pub use test::TestCommand;
 pub use third_party_notices::ThirdPartyNoticesCommand;
+pub(crate) use tool::Tool;
 pub use version::VersionCommand;
 
 use crate::cli::Command;
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use std::path::{Path, PathBuf};
-use std::process::{Command as Process, Stdio};
 
 /// A single, independently runnable and testable `xtask` subcommand.
 pub trait XtaskCommand {
@@ -163,20 +164,11 @@ pub(crate) fn run_streaming(program: &str, args: &[&str]) -> Result<()> {
 
 /// [`run_streaming`] with an explicit working directory (`None` inherits this process's).
 pub(crate) fn run_streaming_in(dir: Option<&Path>, program: &str, args: &[&str]) -> Result<()> {
-    let mut process = Process::new(program);
-    process.args(args);
+    let mut tool = Tool::new(program).args(args);
     if let Some(dir) = dir {
-        process.current_dir(dir);
+        tool = tool.dir(dir);
     }
-    let status = process
-        .status()
-        .with_context(|| format!("failed to spawn `{program} {}`", args.join(" ")))?;
-
-    if !status.success() {
-        bail!("`{program} {}` exited with {status}", args.join(" "));
-    }
-
-    Ok(())
+    tool.stream()
 }
 
 /// Returns the workspace root (the directory containing the root
@@ -240,11 +232,5 @@ impl FeaturePass {
 
 /// Returns `true` if `cargo nextest` is installed and runnable.
 pub(crate) fn nextest_available() -> bool {
-    Process::new("cargo")
-        .args(["nextest", "--version"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+    Tool::new("cargo").args(["nextest", "--version"]).succeeds()
 }

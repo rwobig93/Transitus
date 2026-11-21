@@ -6,12 +6,12 @@
 //! binaries' own files - see [`super::layout::PackageLayout`].
 
 use super::sha256sums::hash_file;
+use crate::commands::Tool;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
-use std::process::Command as Process;
 
 /// `packaging/python-runtime/manifest.toml`: which python-build-standalone
 /// release, and which per-platform asset (with its sha256), to bundle.
@@ -109,19 +109,12 @@ fn download(release: &str, asset: &str, dest: &Path) -> Result<()> {
     let url = format!(
         "https://github.com/astral-sh/python-build-standalone/releases/download/{release}/{asset}"
     );
-    let status = Process::new("curl")
+    Tool::new("curl")
         .args(["-fL", "--retry", "3", "-o"])
         .arg(dest)
         .arg(&url)
-        .status()
-        .context("failed to spawn `curl`; is it on PATH? (bundled with Windows 10 1803+ and this workspace's Linux CI image)")?;
-    if !status.success() {
-        bail!(
-            "`curl -fL -o {} {url}` exited with {status}",
-            dest.display()
-        );
-    }
-    Ok(())
+        .hint("is it on PATH? (bundled with Windows 10 1803+ and this workspace's Linux CI image)")
+        .stream()
 }
 
 /// Extracts a python-build-standalone `install_only` tarball, stripping its

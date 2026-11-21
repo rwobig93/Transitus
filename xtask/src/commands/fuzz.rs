@@ -24,11 +24,10 @@
 //! `-max_len` caps generated input size (default 128 KiB, above the parser's 64 KiB
 //! `MAX_SEQUENCE_BYTES` so its oversize paths are reachable).
 
-use super::{XtaskCommand, workspace_root};
+use super::{Tool, XtaskCommand, workspace_root};
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command as Process, Stdio};
 
 /// Targets run when none are named: the terminal targets owned by the terminal fuzz targets. All other targets
 /// are selected with `--target` (ci/fuzz.yml names every one).
@@ -123,14 +122,10 @@ impl FuzzCommand {
     }
 
     fn ensure_cargo_fuzz(&self, root: &Path) -> Result<()> {
-        let available = Process::new("cargo")
+        let available = Tool::new("cargo")
             .args([&format!("+{}", self.toolchain), "fuzz", "--version"])
-            .current_dir(root)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
+            .dir(root)
+            .succeeds();
         if !available {
             bail!(
                 "`cargo +{tc} fuzz` is not available; install it with `rustup toolchain install {tc} \
@@ -153,16 +148,11 @@ impl XtaskCommand for FuzzCommand {
         self.ensure_cargo_fuzz(&root)?;
 
         if self.build_only {
-            let status = Process::new("cargo")
+            return Tool::new("cargo")
                 .args([&format!("+{}", self.toolchain), "fuzz", "build"])
                 .args(["--fuzz-dir", "fuzz"])
-                .current_dir(&root)
-                .status()
-                .context("failed to spawn `cargo fuzz build`")?;
-            if !status.success() {
-                bail!("`cargo fuzz build` exited with {status}");
-            }
-            return Ok(());
+                .dir(&root)
+                .stream();
         }
 
         let mut failed = Vec::new();
@@ -172,13 +162,12 @@ impl XtaskCommand for FuzzCommand {
                 self.seconds, self.timeout, self.rss_limit_mb, self.max_len
             );
             let dirs = Self::corpus_dirs(&root, target)?;
-            let status = Process::new("cargo")
+            let ran = Tool::new("cargo")
                 .args(self.run_args(target, &dirs))
-                .current_dir(&root)
-                .status()
-                .with_context(|| format!("failed to spawn `cargo fuzz run {target}`"))?;
-            if !status.success() {
-                eprintln!("==> xtask fuzz: `{target}` failed ({status})");
+                .dir(&root)
+                .stream();
+            if let Err(err) = ran {
+                eprintln!("==> xtask fuzz: `{target}` failed ({err:#})");
                 failed.push(target.as_str());
             }
         }

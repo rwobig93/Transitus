@@ -5,9 +5,8 @@
 //! (`git-cliff`'s own bump computation is not used here or anywhere else in `xtask`;
 //! see the `KNOWN LIMITATION` note in `cliff.toml` and `xtask/src/commands/version.rs`).
 
-use super::XtaskCommand;
-use anyhow::{Context, Result, bail};
-use std::process::Command as Process;
+use super::{Tool, XtaskCommand};
+use anyhow::Result;
 
 /// Generates `CHANGELOG.md` from Conventional Commits.
 pub struct ChangelogCommand;
@@ -18,19 +17,10 @@ impl XtaskCommand for ChangelogCommand {
     }
 
     fn run(&self) -> Result<()> {
-        let status = Process::new("git-cliff")
+        Tool::new("git-cliff")
             .args(["--config", "cliff.toml", "--output", "CHANGELOG.md"])
-            .status()
-            .context(
-                "failed to spawn `git-cliff`; is it installed? \
-                 (`cargo install --locked git-cliff@2.14.2`)",
-            )?;
-
-        if !status.success() {
-            bail!("`git-cliff --config cliff.toml --output CHANGELOG.md` exited with {status}");
-        }
-
-        Ok(())
+            .hint("is it installed? (`cargo install --locked git-cliff@2.14.2`)")
+            .stream()
     }
 }
 

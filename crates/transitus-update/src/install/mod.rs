@@ -50,6 +50,9 @@ use crate::verify::{
     VerifyError,
 };
 
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) use zip_appimage::{extract_tar_gz, extract_zip, safe_relative_path};
+
 pub use deb::DEB_EXECUTABLE;
 pub use msi::{
     INSTALL_DIR_NAME, MSI_PENDING_FILE, MsiExitStatus, MsiHandoff, MsiInstallRecord,

@@ -1404,7 +1404,7 @@ impl Worker {
             core.emit(UpdateStatus::Disabled);
             return None;
         }
-        let summary = CheckSummary::of(&result);
+        let summary = CheckSummary::of(&result, now);
         self.state.last_check_at = Some(now);
         self.state.last_result.clone_from(&summary);
         core.last_check = Some(LastCheck {

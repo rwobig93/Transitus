@@ -98,7 +98,7 @@ impl CheckReport {
         install_kind: InstallKind,
     ) -> Self {
         let (status, latest_version, error_class, detail) = match result {
-            UpdateCheckResult::UpToDate { latest } => {
+            UpdateCheckResult::UpToDate { latest, .. } => {
                 (CheckStatus::UpToDate, Some(latest.clone()), None, None)
             }
             UpdateCheckResult::NoRelease => (CheckStatus::UpToDate, None, None, None),

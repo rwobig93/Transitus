@@ -57,6 +57,7 @@ transitus-core = { path = "../crates/transitus-core" }
 transitus-proto = { path = "../crates/transitus-proto" }
 # transitus-telnet is light (tokio, tokio-util, core, proto) and has a public `fuzz_session`.
 transitus-telnet = { path = "../crates/transitus-telnet" }
+transitus-update = { path = "../crates/transitus-update", features = ["fuzzing"] }
 transitus-vault = { path = "../crates/transitus-vault" }
 zeroize = "1.9.0"
 
@@ -241,6 +242,16 @@ bench = false
 [[bin]]
 name = "ftp_listing"
 path = "fuzz_targets/ftp_listing.rs"
+test = false
+doc = false
+bench = false
+
+# --- update parsers: Content-Range, release JSON, manifest, archive paths and extraction
+# (`transitus-update` with its `fuzzing` feature; scheduled by ci/fuzz.yml)
+
+[[bin]]
+name = "update_parsers"
+path = "fuzz_targets/update_parsers.rs"
 test = false
 doc = false
 bench = false

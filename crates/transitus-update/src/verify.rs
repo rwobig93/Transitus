@@ -16,6 +16,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use minisign_verify::{PublicKey, Signature};
 use semver::Version;
@@ -192,6 +193,19 @@ impl VerifiedManifest {
     /// The signed comment `scripts/release/sign-manifest.sh` writes (timestamp, file, tag).
     pub fn trusted_comment(&self) -> &str {
         &self.trusted_comment
+    }
+
+    /// When the release was signed, from the `timestamp:` field of the signed comment; `None`
+    /// when the comment has none or it is not a plain number of seconds.
+    pub fn signed_at(&self) -> Option<SystemTime> {
+        let seconds = self
+            .trusted_comment
+            .split_whitespace()
+            .find_map(|field| field.strip_prefix("timestamp:"))?;
+        if seconds.is_empty() || !seconds.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds.parse().ok()?))
     }
 
     /// The single asset for this package kind and platform, or `None` when the release has no
@@ -402,6 +416,39 @@ mod tests {
             verified
                 .trusted_comment()
                 .contains("file:release-manifest.json")
+        );
+    }
+
+    #[test]
+    fn the_signing_time_is_read_from_the_signed_comment() {
+        let (primary, _, trusted) = keys();
+        let bytes = manifest_bytes(&sha_of(b"x"), 1);
+        let verified = trusted
+            .verify_manifest(&bytes, primary.sign(&bytes).as_bytes())
+            .expect("valid signature");
+        assert_eq!(
+            verified.signed_at(),
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+        );
+
+        let with_comment = |comment: &str| VerifiedManifest {
+            trusted_comment: comment.to_owned(),
+            ..verified.clone()
+        };
+        assert_eq!(with_comment("file:m.json tag:v1.2.0").signed_at(), None);
+        for malformed in [
+            "timestamp: file:m.json",
+            "timestamp:-5 file:m.json",
+            "timestamp:12x file:m.json",
+            "timestamp:1.5 file:m.json",
+            "timestamp:99999999999999999999999 file:m.json",
+            "timestamp:18446744073709551615 file:m.json",
+        ] {
+            assert_eq!(with_comment(malformed).signed_at(), None, "{malformed}");
+        }
+        assert_eq!(
+            with_comment("file:m.json timestamp:60 tag:v1").signed_at(),
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(60))
         );
     }
 

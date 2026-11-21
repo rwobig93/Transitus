@@ -263,7 +263,7 @@ fn prune_old_rollbacks(work: &Path, keep: &Path) {
 /// Turns an archive path into a safe relative path under the staging directory: only plain
 /// components (a leading `./` is dropped), never a reserved top-level name. `None` for the
 /// archive root itself.
-fn safe_relative_path(path: &Path) -> Result<Option<PathBuf>, InstallError> {
+pub(crate) fn safe_relative_path(path: &Path) -> Result<Option<PathBuf>, InstallError> {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {

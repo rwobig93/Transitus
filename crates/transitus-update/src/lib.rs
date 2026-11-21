@@ -28,6 +28,8 @@ pub use manifest::{
 pub use proxy::{ProxyAuth, ProxyAuthSource, ProxyError, ProxyPlan, ProxySource};
 pub use schedule::UpdateScheduler;
 
+#[cfg(any(test, feature = "fuzzing"))]
+pub mod fuzzing;
 pub mod install;
 mod rollback;
 #[cfg(any(test, feature = "e2e-test-hooks"))]

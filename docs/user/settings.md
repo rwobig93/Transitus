@@ -151,7 +151,7 @@ The **Updates** section shows how Transitus keeps itself up to date. What the no
 | Install window starts, ends | Times in 30 minute steps | 02:00 and 04:00 | Shown only in Automatic mode |
 | Install window days | Seven boxes, Mon to Sun | Every day | Shown only in Automatic mode. At least one day must stay ticked. A window that runs past midnight belongs to the day it starts on |
 | Check interval | Every N hours | Every 24 hours | Set by an administrator only, shown for information |
-| Last check | The time (your local time) and the result, or **Never checked** | | Shown for information |
+| Last check | The time (your local time) and the result, or **Never checked** | | Shown for information. When the build is up to date but the newest release was signed more than 12 months ago, the result says so: that can mean the project stopped publishing, or that the release server only keeps answering with an old release. The signing time comes from the signed release manifest and cannot be forged; if the server does not deliver the manifest the result stays a plain **up to date** |
 | Check for updates | **Check now** | | Runs one check now and records the result under Last check. Disabled while a check or update is already in progress |
 | Update available | The version on offer and **Update now** | | Shown only while an update is available. **Update now** opens the update window ([Updates](updates.md#install-an-update)) |
 | Previous changelogs | **Release notes** | | Opens the list of releases and their changelogs on the project's releases page in your web browser. It is a link, not an update check, so it also shows while updates are turned off |

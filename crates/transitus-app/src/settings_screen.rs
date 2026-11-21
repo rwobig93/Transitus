@@ -7541,6 +7541,10 @@ mod tests {
         let cases = [
             (Some(CheckSummary::UpToDate), "up to date"),
             (
+                Some(CheckSummary::UpToDateStale),
+                "up to date, but the newest signed release is more than 12 months old",
+            ),
+            (
                 Some(CheckSummary::Available {
                     version: semver::Version::new(1, 3, 0),
                 }),

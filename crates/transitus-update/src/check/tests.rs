@@ -415,7 +415,7 @@ fn a_range_answer_is_appended_only_when_it_continues_the_signed_file() {
 }
 
 #[test]
-fn an_equal_or_lower_release_makes_no_manifest_request() {
+fn an_equal_or_lower_release_reports_when_its_manifest_was_signed() {
     for (running, latest) in [("1.2.3", "1.2.3"), ("2.0.0", "1.2.3")] {
         let server = release_server(FakeRelease::new(latest));
 
@@ -424,15 +424,47 @@ fn an_equal_or_lower_release_makes_no_manifest_request() {
         assert_eq!(
             result,
             UpdateCheckResult::UpToDate {
-                latest: version(latest)
+                latest: version(latest),
+                signed_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
             }
         );
-        assert_eq!(server.request_count(), 1, "{running} vs {latest}");
+        assert_eq!(server.request_count(), 3, "{running} vs {latest}");
     }
 }
 
 #[test]
-fn a_pre_release_latest_is_up_to_date_and_makes_no_manifest_request() {
+fn an_up_to_date_answer_survives_a_manifest_that_cannot_be_fetched() {
+    let mut release = FakeRelease::new("1.2.3");
+    release.with_signature = false;
+    let server = release_server(release);
+
+    let result = checker(&server, "1.2.3").check_now();
+
+    assert_eq!(
+        result,
+        UpdateCheckResult::UpToDate {
+            latest: version("1.2.3"),
+            signed_at: None,
+        }
+    );
+}
+
+#[test]
+fn an_up_to_date_answer_with_a_manifest_that_fails_its_signature_is_an_error() {
+    let mut release = FakeRelease::new("1.2.3");
+    release.signature = Some(TestKey::new(7).sign(&release.manifest_bytes()));
+    let server = release_server(release);
+
+    let result = checker(&server, "1.2.3").check_now();
+
+    assert_eq!(
+        result,
+        UpdateCheckResult::Error(UpdateCheckError::Untrusted(VerifyError::UnknownKey))
+    );
+}
+
+#[test]
+fn a_pre_release_latest_is_up_to_date() {
     let server = release_server(FakeRelease::new("2.0.0-rc.1"));
 
     let result = checker(&server, "1.0.0").check_now();
@@ -441,7 +473,6 @@ fn a_pre_release_latest_is_up_to_date_and_makes_no_manifest_request() {
         matches!(result, UpdateCheckResult::UpToDate { .. }),
         "{result:?}"
     );
-    assert_eq!(server.request_count(), 1);
 }
 
 #[test]
@@ -774,7 +805,8 @@ fn rate_limiting_is_retried_with_retry_after_then_succeeds() {
         matches!(result, UpdateCheckResult::UpToDate { .. }),
         "{result:?}"
     );
-    assert_eq!(server.request_count(), 3);
+    // Two throttled answers, the release, then its manifest and signature.
+    assert_eq!(server.request_count(), 5);
 }
 
 #[test]

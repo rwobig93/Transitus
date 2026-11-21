@@ -1081,6 +1081,9 @@ pub fn update_check_summary(summary: &transitus_update::CheckSummary) -> String 
     use transitus_update::{CheckErrorClass, CheckSummary};
     match summary {
         CheckSummary::UpToDate => "up to date".to_owned(),
+        CheckSummary::UpToDateStale => {
+            "up to date, but the newest signed release is more than 12 months old".to_owned()
+        }
         CheckSummary::Available { version } => format!("version {version} is available"),
         CheckSummary::NoRelease => "no release published yet".to_owned(),
         CheckSummary::Failed { error } => format!(

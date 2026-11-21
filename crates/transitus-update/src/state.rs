@@ -28,6 +28,8 @@ use crate::check::{UpdateCheckError, UpdateCheckResult};
 pub const STATE_FILE: &str = "state.toml";
 /// At most this many failed versions are kept (the newest ones).
 pub const MAX_FAILED_VERSIONS: usize = 16;
+/// How old the newest signed release may be before an "up to date" check says so (365 days).
+pub const STALE_RELEASE_AFTER: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 /// A valid state file is well under a kilobyte; anything larger is not read.
 const MAX_STATE_BYTES: u64 = 64 * 1024;
 /// Longer version strings are not versions this project publishes.
@@ -70,6 +72,8 @@ pub struct Reminder {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CheckSummary {
     UpToDate,
+    /// Up to date, but the newest signed release is older than [`STALE_RELEASE_AFTER`].
+    UpToDateStale,
     Available {
         version: Version,
     },
@@ -147,10 +151,22 @@ impl CheckErrorClass {
 }
 
 impl CheckSummary {
-    /// The summary of `result`; `None` for [`UpdateCheckResult::Disabled`] (no check ran).
-    pub fn of(result: &UpdateCheckResult) -> Option<Self> {
+    /// The summary of `result` at `now`; `None` for [`UpdateCheckResult::Disabled`] (no check
+    /// ran).
+    pub fn of(result: &UpdateCheckResult, now: SystemTime) -> Option<Self> {
         Some(match result {
-            UpdateCheckResult::UpToDate { .. } => Self::UpToDate,
+            UpdateCheckResult::UpToDate { signed_at, .. } => {
+                // A signing time in the future (a skewed clock) is not stale.
+                let stale = signed_at.is_some_and(|signed| {
+                    now.duration_since(signed)
+                        .is_ok_and(|age| age > STALE_RELEASE_AFTER)
+                });
+                if stale {
+                    Self::UpToDateStale
+                } else {
+                    Self::UpToDate
+                }
+            }
             UpdateCheckResult::Available(update) => Self::Available {
                 version: update.version.clone(),
             },
@@ -342,6 +358,7 @@ impl StateFile {
         let (last_result, last_result_version, last_result_error) = match &state.last_result {
             None => (None, None, None),
             Some(CheckSummary::UpToDate) => (Some("up_to_date"), None, None),
+            Some(CheckSummary::UpToDateStale) => (Some("up_to_date_stale"), None, None),
             Some(CheckSummary::NoRelease) => (Some("no_release"), None, None),
             Some(CheckSummary::Available { version }) => {
                 (Some("available"), Some(version.to_string()), None)
@@ -381,6 +398,7 @@ impl StateFile {
         let last_result = match self.last_result.as_deref() {
             None => None,
             Some("up_to_date") => Some(CheckSummary::UpToDate),
+            Some("up_to_date_stale") => Some(CheckSummary::UpToDateStale),
             Some("no_release") => Some(CheckSummary::NoRelease),
             Some("available") => stable(self.last_result_version.as_deref(), "last_result_version")
                 .map(|version| CheckSummary::Available { version }),
@@ -517,6 +535,7 @@ mod tests {
 
         for summary in [
             CheckSummary::UpToDate,
+            CheckSummary::UpToDateStale,
             CheckSummary::NoRelease,
             CheckSummary::Failed {
                 error: CheckErrorClass::RateLimited,
@@ -533,6 +552,41 @@ mod tests {
         let text = fs::read_to_string(store.path()).expect("read");
         assert!(text.contains("schema_version = 1"), "{text}");
         assert!(!text.contains("http"), "{text}");
+    }
+
+    #[test]
+    fn an_up_to_date_check_is_stale_once_the_signed_release_is_over_a_year_old() {
+        let now = at(1_800_000_000);
+        let year = STALE_RELEASE_AFTER.as_secs();
+        let result = |signed_at| UpdateCheckResult::UpToDate {
+            latest: v("1.2.0"),
+            signed_at,
+        };
+        let summary = |signed_at| CheckSummary::of(&result(signed_at), now);
+
+        assert_eq!(
+            summary(Some(at(1_800_000_000 - year + 1))),
+            Some(CheckSummary::UpToDate)
+        );
+        assert_eq!(
+            summary(Some(at(1_800_000_000 - year))),
+            Some(CheckSummary::UpToDate),
+            "exactly a year is not over it"
+        );
+        assert_eq!(
+            summary(Some(at(1_800_000_000 - year - 1))),
+            Some(CheckSummary::UpToDateStale)
+        );
+        assert_eq!(
+            summary(None),
+            Some(CheckSummary::UpToDate),
+            "unknown is not stale"
+        );
+        assert_eq!(
+            summary(Some(at(1_900_000_000))),
+            Some(CheckSummary::UpToDate),
+            "a signing time after now is not stale"
+        );
     }
 
     #[test]

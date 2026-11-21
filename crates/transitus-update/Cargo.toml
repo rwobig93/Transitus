@@ -17,6 +17,10 @@ workspace = true
 [features]
 e2e-test-hooks = ["dep:base64", "dep:blake2", "dep:ed25519-dalek"]
 
+# The entry point of the `update_parsers` fuzz target (`fuzzing::run`), which reaches parsers
+# this crate keeps private. Only fuzz/ enables it; never in a release package.
+fuzzing = ["dep:tempfile"]
+
 # The loopback GitLab release server of the end-to-end update test (scripts/update-e2e/).
 # A test tool: it only builds with the feature above and is never part of a package.
 [[bin]]
@@ -44,6 +48,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 sha2 = "0.11.0"
 tar = "0.4.46"
+# Optional, for the `fuzzing` feature only (the scratch folder of the archive extraction).
+tempfile = { version = "3.27.0", optional = true }
 thiserror = "2.0.21"
 tracing = "0.1.44"
 transitus-core = { version = "0.1.0", path = "../transitus-core" }

@@ -18,7 +18,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use semver::{BuildMetadata, Version};
 use serde::Deserialize;
@@ -230,6 +230,9 @@ pub enum UpdateCheckResult {
     /// The newest stable release is not newer than the running build.
     UpToDate {
         latest: Version,
+        /// When that release's manifest was signed. `None` when the manifest could not be
+        /// fetched or its signed comment carries no time.
+        signed_at: Option<SystemTime>,
     },
     /// A newer stable release exists; its manifest is unverified.
     Available(Box<AvailableUpdate>),
@@ -466,7 +469,7 @@ impl BodyPlan {
 
 /// `bytes FIRST-LAST/SIZE` (RFC 9110 14.4) as numbers; `None` for anything else, including an
 /// unknown (`*`) size.
-fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
     let range = value.trim().strip_prefix("bytes ")?;
     let (span, size) = range.split_once('/')?;
     let (first, last) = span.split_once('-')?;
@@ -504,8 +507,16 @@ pub fn is_newer_stable(current: &Version, candidate: &Version) -> bool {
     candidate.pre.is_empty() && without_build(candidate) > without_build(current)
 }
 
+/// A release manifest that passed its signature check, with where it came from.
+struct SignedManifest {
+    manifest: VerifiedManifest,
+    manifest_bytes: Vec<u8>,
+    manifest_url: Url,
+    signature_url: Url,
+}
+
 #[derive(Deserialize)]
-struct Release {
+pub(crate) struct Release {
     tag_name: String,
     #[serde(default)]
     upcoming_release: bool,
@@ -635,31 +646,32 @@ impl UpdateChecker {
         let version = Version::parse(tag.strip_prefix('v').unwrap_or(&tag))
             .map_err(|_| UpdateCheckError::InvalidTag(tag.chars().take(64).collect()))?;
         if !is_newer_stable(&self.current, &version) {
-            return Ok(UpdateCheckResult::UpToDate { latest: version });
-        }
-
-        let manifest_url = self.asset_url(&release.assets, MANIFEST_ASSET_NAME)?;
-        let signature_url = self.asset_url(&release.assets, SIGNATURE_ASSET_NAME)?;
-
-        let response = self.get(&agent, manifest_url.as_str(), MAX_MANIFEST_BYTES)?;
-        if response.status != 200 {
-            return Err(UpdateCheckError::HttpStatus(response.status));
-        }
-        let manifest_bytes = response.body;
-        let signature = self.get(&agent, signature_url.as_str(), MAX_SIGNATURE_BYTES)?;
-        if signature.status != 200 {
-            return Err(UpdateCheckError::HttpStatus(signature.status));
-        }
-        // The signature is checked before any manifest field is read.
-        let manifest = self
-            .keys
-            .verify_manifest(&manifest_bytes, &signature.body)?;
-        if manifest.version() != &version {
-            return Err(UpdateCheckError::ManifestVersionMismatch {
-                release: version,
-                manifest: manifest.version().clone(),
+            // The signing time shows whether "up to date" is only a release server that stopped
+            // publishing. A server that cannot deliver the manifest does not turn the answer
+            // into an error, but a manifest that fails its signature does.
+            let signed_at = match self.signed_manifest(&agent, &release, &version) {
+                Ok(signed) => signed.manifest.signed_at(),
+                Err(
+                    err @ (UpdateCheckError::Untrusted(_)
+                    | UpdateCheckError::ManifestVersionMismatch { .. }),
+                ) => return Err(err),
+                Err(err) => {
+                    tracing::debug!(error = %err, "the signing time of the latest release is unknown");
+                    None
+                }
+            };
+            return Ok(UpdateCheckResult::UpToDate {
+                latest: version,
+                signed_at,
             });
         }
+
+        let SignedManifest {
+            manifest,
+            manifest_bytes,
+            manifest_url,
+            signature_url,
+        } = self.signed_manifest(&agent, &release, &version)?;
         let release_page = release
             .self_link()
             .and_then(|link| self.source.accept_asset_url(link));
@@ -684,6 +696,44 @@ impl UpdateChecker {
             asset_urls,
             release_page,
         })))
+    }
+
+    /// Fetches the release manifest and its signature and verifies them against the release keys;
+    /// the manifest must be for `version`, the release's tag.
+    fn signed_manifest(
+        &self,
+        agent: &ureq::Agent,
+        release: &Release,
+        version: &Version,
+    ) -> Result<SignedManifest, UpdateCheckError> {
+        let manifest_url = self.asset_url(&release.assets, MANIFEST_ASSET_NAME)?;
+        let signature_url = self.asset_url(&release.assets, SIGNATURE_ASSET_NAME)?;
+
+        let response = self.get(agent, manifest_url.as_str(), MAX_MANIFEST_BYTES)?;
+        if response.status != 200 {
+            return Err(UpdateCheckError::HttpStatus(response.status));
+        }
+        let manifest_bytes = response.body;
+        let signature = self.get(agent, signature_url.as_str(), MAX_SIGNATURE_BYTES)?;
+        if signature.status != 200 {
+            return Err(UpdateCheckError::HttpStatus(signature.status));
+        }
+        // The signature is checked before any manifest field is read.
+        let manifest = self
+            .keys
+            .verify_manifest(&manifest_bytes, &signature.body)?;
+        if manifest.version() != version {
+            return Err(UpdateCheckError::ManifestVersionMismatch {
+                release: version.clone(),
+                manifest: manifest.version().clone(),
+            });
+        }
+        Ok(SignedManifest {
+            manifest,
+            manifest_bytes,
+            manifest_url,
+            signature_url,
+        })
     }
 
     fn asset_url(

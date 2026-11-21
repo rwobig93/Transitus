@@ -67,7 +67,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use iced::theme::Mode;
@@ -80,6 +80,7 @@ use transitus_core::paths::AppPaths;
 use transitus_core::profiles::PolicyBaseline;
 use transitus_core::seed::ExampleSeed;
 use transitus_core::settings::{TypographySettings, WindowMode};
+use transitus_core::sync::MutexExt;
 use transitus_script::api::Event as StoreEvent;
 use transitus_ssh::jump::ChainConnector;
 use transitus_term::security_gate::SharedEscapePolicy;
@@ -5560,11 +5561,7 @@ pub fn run(
     let vault = Mutex::new(Some(vault));
     let daemon = iced::daemon(
         move || {
-            let vault = vault
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take()
-                .unwrap_or_default();
+            let vault = vault.lock_recover().take().unwrap_or_default();
             App::boot(&paths, vault, graphics.clone(), log.clone())
         },
         App::update,

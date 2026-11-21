@@ -5,12 +5,13 @@
 //! Names are read only while the vault is unlocked; a locked vault is never asked for them.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use iced::futures::FutureExt;
 use iced::futures::future::BoxFuture;
 use transitus_core::model::{CredentialRef, ScriptIdentity, ScriptSecretName};
+use transitus_core::sync::MutexExt;
 use transitus_vault::Vault;
 
 use crate::automation::{GrantError, GuiHost};
@@ -187,7 +188,7 @@ impl HostVault {
             .vault_slot()
             .get()
             .ok_or_else(|| GrantError::NoVault.to_string())?;
-        read(&guard(&vault))
+        read(&vault.lock_recover())
     }
 }
 
@@ -195,7 +196,7 @@ impl SecretVault for HostVault {
     fn state(&self) -> VaultState {
         match self.host.vault_slot().get() {
             None => VaultState::Missing,
-            Some(vault) if guard(&vault).is_unlocked() => VaultState::Unlocked,
+            Some(vault) if vault.lock_recover().is_unlocked() => VaultState::Unlocked,
             Some(_) => VaultState::Locked,
         }
     }
@@ -249,8 +250,4 @@ impl SecretVault for HostVault {
             Ok(entries)
         })
     }
-}
-
-fn guard(vault: &Mutex<Vault>) -> MutexGuard<'_, Vault> {
-    vault.lock().unwrap_or_else(PoisonError::into_inner)
 }

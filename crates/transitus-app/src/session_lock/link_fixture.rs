@@ -3,12 +3,13 @@
 //! that a fetch never runs on the thread that started it (the UI thread in the app).
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, ThreadId};
 
 use tempfile::TempDir;
 use transitus_core::logging::Secret;
 use transitus_core::model::CredentialRef;
+use transitus_core::sync::MutexExt;
 use transitus_vault::{
     CredentialSource, EntryKind, ExternalKind, ExternalLink, FakeSource, LinkEntry,
     MasterPasswordKek, SourceId, SourceUnlock, Vault, VaultEntry,
@@ -60,10 +61,6 @@ impl LinkedVault {
         }
     }
 
-    fn guard(&self) -> std::sync::MutexGuard<'_, Vault> {
-        self.vault.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// The vault slot the app hands its readers, sharing these sources.
     pub fn slot(&self) -> VaultSlot {
         VaultSlot::with_sources(Some(Arc::clone(&self.vault)), self.sources.clone())
@@ -74,7 +71,7 @@ impl LinkedVault {
         let entry = VaultEntry::new(EntryKind::Password(Secret::new(password.to_owned())))
             .with_username(username)
             .expect("a valid username");
-        self.guard().put_entry(&entry).expect("put");
+        self.vault.lock_recover().put_entry(&entry).expect("put");
         entry.id
     }
 
@@ -86,7 +83,7 @@ impl LinkedVault {
             item: Uuid::new_v4(),
             expects: ExternalKind::Password,
         });
-        self.guard().put_link(&link).expect("link");
+        self.vault.lock_recover().put_link(&link).expect("link");
         self.sources.block_for_tests(source);
         link.id
     }

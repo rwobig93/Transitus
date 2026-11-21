@@ -6,8 +6,9 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
+use transitus_core::sync::MutexExt;
 use transitus_script::api::{EngineId, ErrorKind, ScriptError};
 use transitus_script::host::{BuiltinLibrary, ExternalRun, ExternalRunner};
 use transitus_script::python::{PythonConfig, PythonRunner};
@@ -24,14 +25,11 @@ pub struct ServedApi(Arc<Mutex<Option<Served>>>);
 
 impl ServedApi {
     pub fn set(&self, served: Option<Served>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = served;
+        *self.0.lock_recover() = served;
     }
 
     pub fn get(&self) -> Option<Served> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.0.lock_recover().clone()
     }
 }
 

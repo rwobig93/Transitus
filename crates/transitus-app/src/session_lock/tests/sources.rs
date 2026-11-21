@@ -33,7 +33,8 @@ impl Rig {
         let mut lock = locked_at_start(&vault_dir);
         let requests = lock.source_rx.take().expect("source requests");
         let vault = lock.vault().expect("vault");
-        guard(&vault)
+        vault
+            .lock_recover()
             .unlock(&password_kek(PASSWORD))
             .expect("unlock");
         lock.refresh_state();
@@ -45,7 +46,7 @@ impl Rig {
             expects: ExternalKind::Password,
         });
         {
-            let mut vault = guard(&vault);
+            let mut vault = vault.lock_recover();
             vault.attach_source(fake.clone());
             vault.put_link(&link).expect("link");
         }
@@ -67,7 +68,8 @@ impl Rig {
     }
 
     fn unlock_source(&self) {
-        guard(&self.vault())
+        self.vault()
+            .lock_recover()
             .sources()
             .unlock(
                 self.fake.id(),
@@ -102,7 +104,7 @@ impl Rig {
 
     fn put_password(&self, password: &str) -> CredentialRef {
         let entry = VaultEntry::new(EntryKind::Password(Secret::new(password.to_owned())));
-        guard(&self.vault()).put_entry(&entry).expect("put");
+        self.vault().lock_recover().put_entry(&entry).expect("put");
         entry.id
     }
 }
@@ -295,7 +297,8 @@ fn a_vault_lock_without_a_source_dialog_releases_nothing() {
 fn a_link_is_refused_as_a_source_unlock_entry() {
     let rig = Rig::new();
     let vault = rig.vault();
-    let handle = guard(&vault)
+    let handle = vault
+        .lock_recover()
         .sources()
         .get(rig.fake.id())
         .expect("attached");
@@ -349,7 +352,7 @@ async fn a_source_of_a_forbidden_kind_is_not_attached_and_its_links_say_blocked_
         item: Uuid::new_v4(),
         expects: ExternalKind::Password,
     });
-    guard(&vault).put_link(&link).expect("link");
+    vault.lock_recover().put_link(&link).expect("link");
     let forbid = SourcePolicy {
         forbid_keepass: true,
         ..SourcePolicy::default()
@@ -357,7 +360,7 @@ async fn a_source_of_a_forbidden_kind_is_not_attached_and_its_links_say_blocked_
 
     lock.configure_sources(&config_dir, &data_dir, forbid);
 
-    assert!(guard(&vault).sources().get(source).is_none());
+    assert!(vault.lock_recover().sources().get(source).is_none());
     assert!(lock.sources().is_blocked(source));
     let provider = UnlockingCredentials::new(Arc::clone(&vault), lock.unlock_hub())
         .with_sources(lock.sources().clone());
@@ -367,7 +370,7 @@ async fn a_source_of_a_forbidden_kind_is_not_attached_and_its_links_say_blocked_
 
     // Lifting the policy attaches the source.
     lock.set_source_policy(SourcePolicy::default());
-    assert!(guard(&vault).sources().get(source).is_some());
+    assert!(vault.lock_recover().sources().get(source).is_some());
     assert!(!lock.sources().is_blocked(source));
 }
 

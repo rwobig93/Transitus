@@ -53,6 +53,7 @@ mod settings_screen;
 mod snap_layouts;
 mod strings;
 mod style;
+mod sync;
 mod theme;
 mod theme_store;
 mod title_bar;

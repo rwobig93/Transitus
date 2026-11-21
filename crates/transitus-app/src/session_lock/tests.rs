@@ -9,6 +9,7 @@ use transitus_core::model::{
 };
 use transitus_core::profiles::Profiles;
 use transitus_core::profiles::protocol::ProtocolKind;
+use transitus_core::sync::MutexExt;
 use transitus_ssh::credentials::{CredentialError, CredentialProvider};
 use transitus_ssh::jump::{JumpHop, ProxyChain};
 use transitus_ssh::prompt::AuthPause;
@@ -240,7 +241,7 @@ fn locking_drops_the_vault_key_wipes_reads_and_is_idempotent() {
     assert_eq!(lock.state(), VaultState::Locked);
     let vault = lock.vault().expect("vault");
     assert!(matches!(
-        guard(&vault).get_entry(entry.id),
+        vault.lock_recover().get_entry(entry.id),
         Err(VaultError::Locked)
     ));
     lock.lock();
@@ -507,10 +508,10 @@ fn reading_credentials_is_not_activity() {
     let (mut lock, start, _dir) = idle_lock();
     let vault = lock.vault().expect("vault");
     let entry = VaultEntry::new(EntryKind::Password(Secret::new("hunter2".to_owned())));
-    guard(&vault).put_entry(&entry).expect("put");
+    vault.lock_recover().put_entry(&entry).expect("put");
 
     for _ in 0..3 {
-        guard(&vault).get_entry(entry.id).expect("read");
+        vault.lock_recover().get_entry(entry.id).expect("read");
         let _ = lock.credential_names();
     }
 
@@ -901,7 +902,9 @@ async fn a_request_that_finds_the_vault_unlocked_or_nobody_waiting_opens_no_dial
     assert!(!lock.is_dialog_open());
 
     // Unlocked meanwhile: answered at once.
-    guard(&lock.vault().expect("vault"))
+    lock.vault()
+        .expect("vault")
+        .lock_recover()
         .unlock(&password_kek(PASSWORD))
         .expect("unlock");
     lock.refresh_state();
@@ -1141,7 +1144,7 @@ fn the_idle_check_and_input_wait_for_nothing_while_an_unlock_attempt_holds_the_v
     let vault = lock.vault().expect("vault");
     let (done, finished) = std::sync::mpsc::channel();
 
-    let held = guard(&vault);
+    let held = vault.lock_recover();
     let checking = std::thread::spawn(move || {
         let locked = lock.check_idle_at(start + 60 * MINUTE);
         lock.touch_at(start + 61 * MINUTE);
@@ -1262,10 +1265,10 @@ fn a_vault_created_while_running_reaches_slots_handed_out_before_it() {
 
     let vault = handed_out.get().expect("the created vault");
     assert!(Arc::ptr_eq(&vault, &lock.vault().expect("vault")));
-    assert!(guard(&vault).is_unlocked());
+    assert!(vault.lock_recover().is_unlocked());
     lock.lock();
     assert!(
-        !guard(&vault).is_unlocked(),
+        !vault.lock_recover().is_unlocked(),
         "one vault, locked for every holder"
     );
 }

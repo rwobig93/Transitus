@@ -69,7 +69,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use iced::{Element, Task, window};
@@ -83,6 +83,7 @@ use transitus_core::model::{
 use transitus_core::settings::{
     EffectiveSettings, LockedFields, ProxyMode, SiteAllowlist, Tightened,
 };
+use transitus_core::sync::MutexExt;
 use transitus_core::tab_title::{TabTitle, TitleContext};
 use transitus_display::{
     ClipboardError, DesktopSurfaces, DisplayRequest, KeyCombo, KeyboardLayout, Monitor,
@@ -102,7 +103,7 @@ use self::gateway::{GatewayAccount, GatewayLeg, GatewayTarget};
 use self::monitor_picker::{MonitorPicker, MonitorSetup};
 use self::prompt::{AccountRequest, GatewayAsk, Outcome, PromptQueue, TrustAsk, TrustReply};
 use self::resume::TabResume;
-use self::retry::{Retargeted, SavedRetry};
+use self::retry::SavedRetry;
 use self::tab::{RdpTab, SharedSnapshot, Snapshot, TabAction};
 use self::vault_read::{Reading, VaultPasswords};
 use self::webauthn::{
@@ -128,6 +129,7 @@ use crate::session::status_bar::{
 };
 use crate::session_lock::VaultSlot;
 use crate::strings;
+use crate::sync::Slot;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::window_modes::{self, WindowModes};
 use crate::workspace::{self, Content, LiveGuard, LiveTracker, TabId, TitleRule};
@@ -735,7 +737,7 @@ struct Entry {
     /// The gateway account of a session that waits for its display size.
     gateway_account: Option<GatewayAccount>,
     /// Where an automatic reconnect of a saved session went ([`retry`]).
-    retargeted: Retargeted,
+    retargeted: Slot<RdpTarget>,
     /// The server's auto-reconnect cookie and the account a manual reconnect resumes with.
     resume: TabResume,
     /// The certificates trusted for this tab only.
@@ -1043,7 +1045,7 @@ impl RdpSessions {
         let entry = self.entries.get_mut(&tab)?;
         let saved =
             SavedResolver::for_key(self.data_dir.as_deref(), &entry.target.key.to_string())?;
-        entry.retargeted = Retargeted::default();
+        entry.retargeted = Slot::default();
         Some(SavedRetry {
             saved,
             tab,
@@ -1275,12 +1277,9 @@ impl RdpSessions {
     /// Whether the vault is there and unlocked: what was read from it before the account
     /// dialog serves the connect only then.
     fn vault_unlocked(&self) -> bool {
-        self.vault.get().is_some_and(|vault| {
-            vault
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_unlocked()
-        })
+        self.vault
+            .get()
+            .is_some_and(|vault| vault.lock_recover().is_unlocked())
     }
 
     /// The RD Gateway account vault entry `id` gave this connect (`passwords`), when it has a
@@ -2591,7 +2590,7 @@ impl Entry {
             auth_failed: false,
             gateway_refused: false,
             gateway_account: None,
-            retargeted: Retargeted::default(),
+            retargeted: Slot::default(),
             resume: TabResume::default(),
             trust: TabTrust::default(),
             chrome,
@@ -2664,7 +2663,7 @@ impl Entry {
 
     fn sync_chrome(&self, tab: TabId) {
         let snapshot = self.snapshot();
-        let mut shown = self.chrome.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut shown = self.chrome.lock_recover();
         if shown.body() != snapshot.body() {
             tracing::debug!(?tab, from = ?shown.body(), to = ?snapshot.body(), "rdp tab body changed");
         }

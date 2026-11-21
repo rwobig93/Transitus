@@ -2,9 +2,10 @@
 //! is empty without a vault and is filled once when a vault is created while the app runs.
 
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use transitus_core::profiles::protocol::TagCredentials;
+use transitus_core::sync::{MutexExt, RwLockExt};
 use transitus_vault::Vault;
 
 use super::sources::ExternalSources;
@@ -40,16 +41,13 @@ impl VaultSlot {
 
     /// The vault, when there is one (locked or not).
     pub fn get(&self) -> Option<Arc<Mutex<Vault>>> {
-        self.vault
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.vault.read_recover().clone()
     }
 
     /// Puts `vault` in the slot when it is empty; `false` when it already held one (which
     /// stays).
     pub fn fill(&self, vault: Arc<Mutex<Vault>>) -> bool {
-        let mut slot = self.vault.write().unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self.vault.write_recover();
         if slot.is_some() {
             return false;
         }
@@ -64,7 +62,7 @@ impl VaultSlot {
         let Some(vault) = self.get() else {
             return TagCredentials::none();
         };
-        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = vault.lock_recover();
         vault.tag_credentials().unwrap_or_else(|err| {
             tracing::warn!(error = %err, "the vault's tags could not be read");
             TagCredentials::unknown()
@@ -72,10 +70,7 @@ impl VaultSlot {
     }
 
     pub fn is_filled(&self) -> bool {
-        self.vault
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
+        self.vault.read_recover().is_some()
     }
 }
 

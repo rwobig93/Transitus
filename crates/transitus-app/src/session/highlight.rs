@@ -12,13 +12,14 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use transitus_core::model::{
     HighlightProfile, HighlightProfileId, ProfileChoice, TerminalSettings,
 };
 use transitus_core::profiles::{Profiles, builtin};
 use transitus_core::storage::LoadError;
+use transitus_core::sync::MutexExt;
 use transitus_term::highlight::CompiledProfile;
 
 use super::default_choices::fallback_id;
@@ -107,7 +108,7 @@ impl BuiltinCompileCache {
         if !is_builtin {
             return Self::compile(profile).0;
         }
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut entries = self.entries.lock_recover();
         if let Some(cached) = entries.get(&profile.id) {
             return Some(Arc::clone(cached));
         }

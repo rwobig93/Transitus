@@ -48,13 +48,14 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use iced::theme::{Mode, Palette, palette};
 use iced::{Color, Font};
 use serde::{Deserialize, Serialize};
 use transitus_core::model::{ColorProfile, Rgb as ProfileRgb, SessionAccent};
 use transitus_core::settings::{DEFAULT_UI_FONT_SIZE, ThemeChoice};
+use transitus_core::sync::MutexExt;
 use transitus_term::osc::Rgb;
 
 use crate::os_contrast::SystemContrast;
@@ -115,7 +116,7 @@ impl FontNames {
     /// The one copy of `name`; a name given again returns the same string.
     fn intern(name: &str) -> &'static str {
         static NAMES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
-        let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut names = NAMES.lock_recover();
         if let Some(known) = names.get(name) {
             return known;
         }

@@ -39,7 +39,7 @@ use std::borrow::Cow;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
 use tokio::sync::{broadcast, watch};
@@ -51,6 +51,7 @@ use transitus_core::model::{
 use transitus_core::profiles::{PolicyBaseline, Profiles, ProtocolProfileSet};
 use transitus_core::settings::UserSettings;
 use transitus_core::storage::LoadError;
+use transitus_core::sync::{MutexExt, RwLockExt};
 use transitus_local::{
     LocalShellTransport, PtyBackend, ShellExit, ShellLaunch, SystemEnv, local_policy,
 };
@@ -103,23 +104,12 @@ use super::spec::{ConnectSpec, CredentialUsername, SavedResolver, SessionKey, Ss
 use super::status_bar::Warning;
 use crate::credential_origin::InheritedUse;
 use crate::session_lock::{ExternalSources, Reader, UnlockHub, VaultSlot, locked_source};
+use crate::sync::Slot;
 use crate::workspace::TabId;
 
 /// The text of the error that ended the latest connect attempt. `ConnectionLifecycle` reports
 /// only an [`ErrorKind`]; this keeps the words for the user.
-#[derive(Clone, Debug, Default)]
-pub struct ErrorSlot(Arc<Mutex<Option<ConnectError>>>);
-
-impl ErrorSlot {
-    fn set(&self, error: Option<ConnectError>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = error;
-    }
-
-    /// Takes the recorded error, if any.
-    pub fn take(&self) -> Option<ConnectError> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
-    }
-}
+pub type ErrorSlot = Slot<ConnectError>;
 
 /// A transport that records the text of every failed connect in an [`ErrorSlot`] and is
 /// otherwise its inner transport.
@@ -566,17 +556,14 @@ impl<T> Shared<T> {
 
 impl<T: Clone> Shared<T> {
     pub fn get(&self) -> T {
-        self.0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.0.read_recover().clone()
     }
 }
 
 impl<T: PartialEq> Shared<T> {
     /// Stores `value`; false, with nothing written, when it is what the cell holds already.
     pub fn set(&self, value: T) -> bool {
-        let mut held = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.0.write_recover();
         if *held == value {
             return false;
         }
@@ -1364,12 +1351,6 @@ impl ChainEnvironment for AppChainEnv {
 
 type ClientSlot = Arc<Mutex<Option<(Arc<SshClient>, SessionControl)>>>;
 
-fn slot_lock(
-    slot: &Mutex<Option<(Arc<SshClient>, SessionControl)>>,
-) -> std::sync::MutexGuard<'_, Option<(Arc<SshClient>, SessionControl)>> {
-    slot.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// SSH to the destination through a proxy chain: `ChainConnector::open_ssh` gives an
 /// authenticated client that owns every hop; its session channel is the byte stream. Closing
 /// disconnects the destination, which tears the hops down last-first.
@@ -1412,7 +1393,7 @@ impl ChainSshTransport {
                 protocol: Some(hook),
                 custom_write: Some(CustomKeepaliveHook::new(move |payload| {
                     let control = live.upgrade().and_then(|slot| {
-                        slot_lock(&slot)
+                        slot.lock_recover()
                             .as_ref()
                             .map(|(_, control)| control.clone())
                     });
@@ -1447,7 +1428,7 @@ async fn close_live(live: Option<(Arc<SshClient>, SessionControl)>) {
 impl Transport for ChainSshTransport {
     async fn connect(&mut self, _target: ConnectTarget) -> Result<(), TransportError> {
         self.tap.set(None);
-        let previous = slot_lock(&self.live).take();
+        let previous = self.live.lock_recover().take();
         close_live(previous).await;
         self.io = None;
         self.set_state(TransportState::Connecting);
@@ -1483,7 +1464,7 @@ impl Transport for ChainSshTransport {
                 self.io = io;
                 let client = Arc::new(client);
                 self.tap.set(Some(&client));
-                *slot_lock(&self.live) = Some((client, control));
+                *self.live.lock_recover() = Some((client, control));
                 self.set_state(TransportState::Connected);
                 Ok(())
             }
@@ -1506,7 +1487,9 @@ impl Transport for ChainSshTransport {
     }
 
     async fn resize(&mut self, cols: u16, rows: u16) -> Result<(), TransportError> {
-        let control = slot_lock(&self.live)
+        let control = self
+            .live
+            .lock_recover()
             .as_ref()
             .map(|(_, control)| control.clone())
             .ok_or(TransportError::Closed)?;
@@ -1518,7 +1501,7 @@ impl Transport for ChainSshTransport {
 
     async fn close(&mut self) -> Result<(), TransportError> {
         self.tap.set(None);
-        let live = slot_lock(&self.live).take();
+        let live = self.live.lock_recover().take();
         self.io = None;
         close_live(live).await;
         self.set_state(TransportState::Closed);
@@ -1536,7 +1519,7 @@ impl Transport for ChainSshTransport {
 
 impl Drop for ChainSshTransport {
     fn drop(&mut self) {
-        let live = slot_lock(&self.live).take();
+        let live = self.live.lock_recover().take();
         if live.is_some()
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {

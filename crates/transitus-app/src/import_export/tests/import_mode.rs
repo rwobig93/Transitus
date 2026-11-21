@@ -17,14 +17,13 @@ use super::super::import_wizard::{
 };
 use super::super::picker::PickKind;
 use super::super::picker::test_support::RecordingPicker;
-use super::super::service::{
-    Categories, Category, Handoff, ImportExport, ImportFailure, ImportSource,
-};
+use super::super::service::{Categories, Category, ImportExport, ImportFailure, ImportSource};
 use super::super::window::{Direction, ImportExportWindow, Message};
 use super::{Data, PASSPHRASE, passphrase};
 use crate::dialogs::keys::harness::Ui;
 use crate::session_lock::{STORE_BACKUPS, VaultState};
 use crate::strings;
+use crate::sync::Slot;
 
 const FIXTURES: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -146,8 +145,8 @@ fn read(
         .and_then(|loaded| service.prepare(loaded))
 }
 
-fn handoff<T>(result: Result<T, ImportFailure>) -> Result<Handoff<T>, String> {
-    result.map(Handoff::new).map_err(|error| error.to_string())
+fn handoff<T>(result: Result<T, ImportFailure>) -> Result<Slot<T>, String> {
+    result.map(Slot::new).map_err(|error| error.to_string())
 }
 
 /// A vault in `dir`, created unlocked, and the key that unlocks it again.

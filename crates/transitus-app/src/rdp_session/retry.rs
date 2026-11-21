@@ -11,7 +11,7 @@
 //! and the tab title are fixed when the session starts (the resize negotiator, the channels and
 //! the tab are wired then), so an edit of them takes effect on the next manual Reconnect.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use transitus_core::model::{RdpChannelGate, RdpChannelSettings};
 use transitus_core::settings::ProxyMode;
@@ -23,22 +23,8 @@ use crate::remote_profiles::ProfileInputs;
 use crate::session::ChainSource;
 use crate::session::spec::{SavedResolver, SavedStop};
 use crate::strings;
+use crate::sync::Slot;
 use crate::workspace::TabId;
-
-/// The target an automatic reconnect switched the session to, for the tab to show (endpoint,
-/// route, security); taken by the tab with the next state event.
-#[derive(Clone, Debug, Default)]
-pub struct Retargeted(Arc<Mutex<Option<RdpTarget>>>);
-
-impl Retargeted {
-    fn set(&self, target: RdpTarget) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(target);
-    }
-
-    pub fn take(&self) -> Option<RdpTarget> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
-    }
-}
 
 /// What a saved tab's session started with, which a reconnect compares the saved session to.
 pub struct SavedRetry {
@@ -54,7 +40,9 @@ pub struct SavedRetry {
     pub locked_proxy: bool,
     pub profiles: ProfileInputs,
     pub chains: Option<ChainSource>,
-    pub retargeted: Retargeted,
+    /// The target an automatic reconnect switched the session to, for the tab to show
+    /// (endpoint, route, security); taken by the tab with the next state event.
+    pub retargeted: Slot<RdpTarget>,
     /// How the session dials through its RD Gateway, when it has one.
     pub gateway: Option<Arc<GatewayLeg>>,
 }
@@ -107,7 +95,7 @@ impl SavedRetry {
             .dialer(self.chains.as_ref(), self.tab, self.gateway.as_deref())
             .map_err(|reason| strings::rdp_retry_stop_route(&reason))?;
         self.running.follow(&target);
-        self.retargeted.set(self.running.clone());
+        self.retargeted.set(Some(self.running.clone()));
         Ok(Some(RetryTarget {
             host: target.host,
             port: target.port,

@@ -32,10 +32,11 @@ use zeroize::Zeroize;
 
 use super::export_view::{Env, Request};
 use super::picker::{FileFilter, FileRequest, PickKind};
-use super::service::{ApplyJob, Cancel, Handoff, ImportOutcome, ImportSource, Loaded, Prepared};
+use super::service::{ApplyJob, Cancel, ImportOutcome, ImportSource, Loaded, Prepared};
 use crate::dialogs::secret_field::{Reveal, SecretField};
 use crate::session_lock::VaultState;
 use crate::strings;
+use crate::sync::Slot;
 
 /// The widget id of the source list, focused when the mode opens.
 pub const FIRST_ID: &str = "import-first";
@@ -277,7 +278,7 @@ pub enum Message {
     /// Reads and checks the source.
     Preview,
     /// The source asked for as this generation was read and checked.
-    Prepared(u64, Result<Handoff<Prepared>, String>),
+    Prepared(u64, Result<Slot<Prepared>, String>),
     GroupToggled(Group),
     /// The Apply to all list.
     ResolveAll(Choice),
@@ -878,7 +879,7 @@ impl ImportWizard {
     fn prepared(
         &mut self,
         generation: u64,
-        result: Result<Handoff<Prepared>, String>,
+        result: Result<Slot<Prepared>, String>,
     ) -> Option<Effect> {
         if generation != self.generation || !matches!(self.step, Step::Reading) {
             return None;

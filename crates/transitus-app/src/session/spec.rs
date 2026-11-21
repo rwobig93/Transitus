@@ -49,7 +49,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use transitus_core::model::{
     ConnectAttemptsSettings, CredentialChoice, CredentialRef, Folder, ForwardingFeature,
@@ -65,6 +65,7 @@ use transitus_core::settings::{
     EffectiveSettings, LockedFields, ProxyConfig, ProxyMode, SystemProxy,
 };
 use transitus_core::storage::{LoadError, TypedStore};
+use transitus_core::sync::MutexExt;
 use transitus_core::tab_title::{Placeholder, TabTitle, TitleContext};
 use transitus_proto::restriction::{RestrictedSetting, Restriction};
 use transitus_ssh::forward::ForwardPolicy;
@@ -1108,7 +1109,7 @@ impl CredentialUsername {
         let (Some(vault), Some(credential)) = (vault, credential) else {
             return Self::Absent;
         };
-        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = vault.lock_recover();
         match vault.username(credential) {
             Ok(Some(name)) if !name.trim().is_empty() => Self::Found(name),
             Ok(_) | Err(VaultError::EntryNotFound(_)) => Self::Absent,

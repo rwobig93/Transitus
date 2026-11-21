@@ -52,7 +52,7 @@ use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use iced::{Subscription, Task, window};
 use tokio::sync::mpsc;
@@ -72,6 +72,7 @@ use crate::session::failure_cause::{Endpoint, FailureCause};
 use crate::session::spec::{ConnectSpec, FileProtocol};
 use crate::session::{FileOpen, Sessions};
 use crate::strings;
+use crate::sync::Slot;
 use crate::widgets::failure_panel::{FailureReason, FailureReport};
 use crate::window_modes::{self, WindowModes};
 use crate::windows::FromWindow;
@@ -217,32 +218,6 @@ impl Drop for Spawned {
     }
 }
 
-/// A value handed over once inside a (cloneable) message; what nobody takes is dropped with
-/// the last clone.
-pub struct Handoff<T>(Arc<Mutex<Option<T>>>);
-
-impl<T> Handoff<T> {
-    pub fn new(value: T) -> Self {
-        Self(Arc::new(Mutex::new(Some(value))))
-    }
-
-    pub fn take(&self) -> Option<T> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
-    }
-}
-
-impl<T> Clone for Handoff<T> {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
-
-impl<T> fmt::Debug for Handoff<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Handoff")
-    }
-}
-
 /// What the connection tasks report. Routed by `App::update` to [`FileSessions::update`].
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -257,7 +232,7 @@ pub enum Message {
     Connected {
         tab: TabId,
         generation: u64,
-        link: Handoff<Result<Link, ConnectError>>,
+        link: Slot<Result<Link, ConnectError>>,
     },
     /// That connection ended by itself.
     Ended {
@@ -516,7 +491,7 @@ impl FileSessions {
             let _ = hub.send(Message::Connected {
                 tab,
                 generation,
-                link: Handoff::new(result),
+                link: Slot::new(result),
             });
         });
         files.keep(Spawned::new(&connect));

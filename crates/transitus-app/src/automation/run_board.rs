@@ -3,8 +3,9 @@
 //! costs one slot and one wake-up per burst.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
+use transitus_core::sync::MutexExt;
 use transitus_script::api::{RunKey, RunProgress, RunResult, RunUpdate};
 
 /// What a run reported since the board was last emptied.
@@ -33,7 +34,7 @@ pub struct RunBoard(Arc<Mutex<Inner>>);
 
 impl RunBoard {
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.lock_recover()
     }
 
     /// Accepts updates for `key` from now on.

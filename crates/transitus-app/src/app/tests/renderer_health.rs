@@ -389,16 +389,13 @@ pub(super) struct Received(std::sync::Arc<Mutex<Vec<u8>>>);
 
 impl Received {
     pub(super) fn take(&self) -> Vec<u8> {
-        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        std::mem::take(&mut *self.0.lock_recover())
     }
 }
 
 impl crate::widgets::terminal::InputSink for Received {
     fn send(&mut self, bytes: &[u8]) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(bytes);
+        self.0.lock_recover().extend_from_slice(bytes);
     }
 }
 

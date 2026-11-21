@@ -8,8 +8,10 @@
 //! On other platforms the binary is a console program and nothing here changes.
 
 use std::ffi::OsString;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+
+use transitus_core::sync::MutexExt;
 
 use crate::gpu_relaunch::GpuRelaunch;
 use crate::strings;
@@ -143,8 +145,7 @@ impl PanicReport {
         }
         tracing::error!("panic: {text}");
         pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_recover()
             .get_or_insert_with(|| text.to_owned());
     }
 
@@ -155,10 +156,7 @@ impl PanicReport {
     }
 
     fn show_recorded(pending: &Mutex<Option<String>>, show: fn(&str)) {
-        let text = pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let text = pending.lock_recover().take();
         if let Some(text) = text {
             show(&strings::startup_panic(&text));
         }

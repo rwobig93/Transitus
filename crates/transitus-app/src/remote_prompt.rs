@@ -23,11 +23,12 @@
 //! is no Enter default, so accepting means moving focus to an accept button and pressing it.
 
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use iced::widget::{Column, column, container, row, text};
 use iced::{Element, Font, Length};
 use tokio::sync::oneshot;
+use transitus_core::sync::MutexExt;
 
 use crate::dialogs::ModalKeys;
 use crate::strings;
@@ -59,15 +60,14 @@ impl<T> Reply<T> {
 
     /// Answers; false when already answered or nobody waits any more.
     pub fn send(&self, value: T) -> bool {
-        let sender = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let sender = self.0.lock_recover().take();
         sender.is_some_and(|sender| sender.send(value).is_ok())
     }
 
     /// Whether nobody waits for the answer any more (answered, or the session gave up).
     pub fn is_closed(&self) -> bool {
         self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_recover()
             .as_ref()
             .is_none_or(oneshot::Sender::is_closed)
     }

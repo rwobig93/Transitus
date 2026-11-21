@@ -33,10 +33,11 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
+use transitus_core::sync::MutexExt;
 use transitus_proto::attempts::Attempt;
 use transitus_proto::lifecycle::{ConnectionLifecycle, TaskProbe};
 use transitus_proto::transport::{TransportEvent, TransportState};
@@ -125,11 +126,7 @@ impl InputQueue {
     }
 
     fn current(&self) -> Option<Arc<Channel>> {
-        self.0
-            .current
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.0.current.lock_recover().clone()
     }
 
     /// Starts a new connection's channel (replacing the previous one) and returns its
@@ -140,21 +137,13 @@ impl InputQueue {
             tx,
             queued: AtomicUsize::new(0),
         });
-        *self
-            .0
-            .current
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(channel.clone());
+        *self.0.current.lock_recover() = Some(channel.clone());
         InputReceiver { rx, channel }
     }
 
     /// No connection: input is dropped until the next [`attach`](Self::attach).
     pub fn detach(&self) {
-        self.0
-            .current
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        self.0.current.lock_recover().take();
     }
 
     /// Queues `bytes` for the transport. Never blocks: returns false (and drops them) when no

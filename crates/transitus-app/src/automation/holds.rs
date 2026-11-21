@@ -4,8 +4,9 @@
 //! the UI thread and read by the API's host threads.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, RwLock};
 
+use transitus_core::sync::RwLockExt;
 use transitus_script::api::{RunKey, TabId};
 
 use super::panel::RunId;
@@ -29,15 +30,12 @@ pub struct TabHolds(Arc<RwLock<BTreeMap<TabId, Hold>>>);
 impl TabHolds {
     /// Makes `hold` the holder of `tab`.
     pub fn hold(&self, tab: TabId, hold: Hold) {
-        self.0
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(tab, hold);
+        self.0.write_recover().insert(tab, hold);
     }
 
     /// Ends every hold of run `run`; the tabs it held.
     pub fn release_run(&self, run: RunId) -> Vec<TabId> {
-        let mut holds = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        let mut holds = self.0.write_recover();
         let tabs: Vec<TabId> = holds
             .iter()
             .filter_map(|(tab, hold)| (hold.run == run).then_some(*tab))
@@ -50,34 +48,23 @@ impl TabHolds {
 
     /// Ends the hold on `tab`; its holder.
     pub fn release_tab(&self, tab: TabId) -> Option<Hold> {
-        self.0
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&tab)
+        self.0.write_recover().remove(&tab)
     }
 
     /// The run that holds `tab`.
     pub fn holder(&self, tab: TabId) -> Option<Hold> {
-        self.0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&tab)
-            .cloned()
+        self.0.read_recover().get(&tab).cloned()
     }
 
     /// Whether a run holds `tab`.
     pub fn is_held(&self, tab: TabId) -> bool {
-        self.0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains_key(&tab)
+        self.0.read_recover().contains_key(&tab)
     }
 
     /// Every held tab with its holder.
     pub fn held(&self) -> Vec<(TabId, Hold)> {
         self.0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+            .read_recover()
             .iter()
             .map(|(tab, hold)| (*tab, hold.clone()))
             .collect()

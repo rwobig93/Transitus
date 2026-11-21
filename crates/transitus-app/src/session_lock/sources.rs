@@ -27,7 +27,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 use std::time::Instant;
 
 use tokio::sync::{mpsc, oneshot};
@@ -38,6 +38,7 @@ use transitus_core::model::{
 };
 use transitus_core::settings::EffectiveSettings;
 use transitus_core::storage::{LoadError, Loaded, SingletonStore};
+use transitus_core::sync::{MutexExt, RwLockExt};
 use transitus_vault::{
     CredentialSource, EntryKind, EntryOrigin, Opened, PendingFetch, SourceError, SourceHandle,
     SourceId, SourceState, SourceUnlock, Vault, VaultEntry, VaultError,
@@ -143,7 +144,7 @@ impl ExternalSources {
     }
 
     fn rules(&self) -> RwLockReadGuard<'_, Rules> {
-        self.rules.read().unwrap_or_else(PoisonError::into_inner)
+        self.rules.read_recover()
     }
 
     /// Where the user is asked to unlock a source.
@@ -195,7 +196,7 @@ impl ExternalSources {
         policy: &SourcePolicy,
         data_dir: &Path,
     ) {
-        let mut rules = self.rules.write().unwrap_or_else(PoisonError::into_inner);
+        let mut rules = self.rules.write_recover();
         let mut wanted = HashMap::new();
         let mut blocked = HashSet::new();
         for source in &config.sources {
@@ -281,7 +282,7 @@ impl ExternalSources {
     /// policy, without building anything.
     #[cfg(test)]
     pub(crate) fn set_rule_for_tests(&self, config: SourceConfig, forbid_unattended: bool) {
-        let mut rules = self.rules.write().unwrap_or_else(PoisonError::into_inner);
+        let mut rules = self.rules.write_recover();
         rules.configs.insert(SourceId(config.id), config);
         rules.forbid_unattended = forbid_unattended;
     }
@@ -289,7 +290,7 @@ impl ExternalSources {
     /// Tests: counts source `id` as one the policy blocks, without a configuration file.
     #[cfg(test)]
     pub(crate) fn block_for_tests(&self, id: SourceId) {
-        let mut rules = self.rules.write().unwrap_or_else(PoisonError::into_inner);
+        let mut rules = self.rules.write_recover();
         rules.blocked.insert(id);
     }
 
@@ -309,7 +310,7 @@ impl ExternalSources {
     /// Opens `id` in `vault`, released again before this returns. A link whose source the
     /// policy blocks fails with [`SourceError::Forbidden`].
     pub fn open(&self, vault: &Mutex<Vault>, id: CredentialRef) -> transitus_vault::Result<Opened> {
-        let opened = guard(vault).open_entry(id);
+        let opened = vault.lock_recover().open_entry(id);
         opened.map_err(|err| self.blocked_error(err))
     }
 
@@ -372,7 +373,7 @@ impl ExternalSources {
         source: &SourceHandle,
         entry: CredentialRef,
     ) -> transitus_vault::Result<()> {
-        let password = Self::unlock_password(&guard(vault), entry)?;
+        let password = Self::unlock_password(&vault.lock_recover(), entry)?;
         source.unlock(SourceUnlock::Password(password))
     }
 
@@ -501,7 +502,7 @@ impl ExternalSources {
     }
 
     fn ready(&self, vault: &Mutex<Vault>, id: CredentialRef, password_only: bool) -> bool {
-        let vault = guard(vault);
+        let vault = vault.lock_recover();
         match vault.entry_origin(id) {
             Ok(EntryOrigin::Local) => vault.get_entry(id).is_ok_and(|loaded| {
                 !password_only || matches!(loaded.value().kind, EntryKind::Password(_))
@@ -527,10 +528,6 @@ impl ExternalSources {
             && !self.hub.cooling_down(link.source, Instant::now());
         waits.then_some(link.source)
     }
-}
-
-fn guard(vault: &Mutex<Vault>) -> MutexGuard<'_, Vault> {
-    vault.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Whether a read failed only because the link's source is locked.
@@ -594,11 +591,11 @@ impl SourceUnlockHub {
     }
 
     fn waiting(&self) -> MutexGuard<'_, BTreeMap<SourceId, Vec<oneshot::Sender<bool>>>> {
-        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+        self.waiting.lock_recover()
     }
 
     fn skipped(&self) -> MutexGuard<'_, HashMap<SourceId, Instant>> {
-        self.skipped.lock().unwrap_or_else(PoisonError::into_inner)
+        self.skipped.lock_recover()
     }
 
     /// Asks the user to unlock `source` and waits: `true` once it is unlocked, `false` when

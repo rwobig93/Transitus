@@ -18,13 +18,14 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length, Task};
 use tokio::sync::oneshot;
 use transitus_core::model::VncScaleMode;
+use transitus_core::sync::MutexExt;
 use transitus_display::{
     ClipboardBridge, ClipboardContent, ClipboardError, CursorImage, Framebuffer, ScaleMode,
     SharedFramebuffer,
@@ -1454,15 +1455,15 @@ struct UnverifiedLogins(Arc<Mutex<HashSet<(String, u16)>>>);
 
 impl UnverifiedLogins {
     fn allows(&self, login: &UnverifiedLogin) -> bool {
-        self.lock().contains(&(login.host.clone(), login.port))
+        self.0
+            .lock_recover()
+            .contains(&(login.host.clone(), login.port))
     }
 
     fn allow(&self, login: &UnverifiedLogin) {
-        self.lock().insert((login.host.clone(), login.port));
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashSet<(String, u16)>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0
+            .lock_recover()
+            .insert((login.host.clone(), login.port));
     }
 }
 

@@ -38,9 +38,10 @@
 //! anything is sent.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use iced::Task;
+use transitus_core::sync::MutexExt;
 use transitus_display::{Framebuffer, Monitor, MonitorLayout, Rect, ScaleMode, SharedFramebuffer};
 use transitus_rfb::multimonitor::{
     LayoutError, MAX_DESKTOP_SIDE, Screen, ScreenLayout, SetDesktopSize,
@@ -205,7 +206,7 @@ pub struct MonitorSplit(Arc<Mutex<Vec<MonitorTarget>>>);
 
 impl MonitorSplit {
     fn lock(&self) -> MutexGuard<'_, Vec<MonitorTarget>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.lock_recover()
     }
 
     /// Replaces the targets, sizing each to its screen and filling it from `master` (lock

@@ -8,13 +8,14 @@
 //! the [`Snapshot`] it shares with the tab whenever it changes; the buttons reach it as
 //! `Message::Tab` through the channel the tab holds.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use iced::widget::row;
 use iced::{Element, Task};
 use tokio::sync::mpsc;
 use transitus_core::model::RdpBarPosition;
+use transitus_core::sync::MutexExt;
 use transitus_rdp::RdpInput;
 
 use super::keys::RdpKeyStrokes;
@@ -296,10 +297,7 @@ impl RdpTab {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        self.snapshot
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.snapshot.lock_recover().clone()
     }
 
     /// Why typed text and keys cannot go to the desktop now: only a connected session that shows

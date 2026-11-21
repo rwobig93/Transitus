@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
@@ -26,6 +26,7 @@ use transitus_core::model::{
 };
 use transitus_core::profiles::protocol::TagCredentials;
 use transitus_core::storage::{Loaded, TypedStore};
+use transitus_core::sync::MutexExt;
 use transitus_script::api::{
     self, ApiError, BroadcastCaller, ButtonAnswers, CallOrigin, CommandOutput, ErrorKind,
     ExportJob, ExportWritten, Host, HostFuture, ImportJob, ImportReport, ProfileValidators,
@@ -698,7 +699,7 @@ impl GuiHost {
     pub fn vault_unlocked(&self) -> bool {
         self.vault
             .get()
-            .is_some_and(|vault| guard(&vault).is_unlocked())
+            .is_some_and(|vault| vault.lock_recover().is_unlocked())
     }
 
     /// Where the unlock dialog is asked for, when anyone can answer.
@@ -734,7 +735,7 @@ impl GuiHost {
             .vault
             .get()
             .ok_or_else(|| ApiError::new(ErrorKind::Unavailable, "the vault is not open"))?;
-        read(&guard(&vault))
+        read(&vault.lock_recover())
     }
 
     /// The app's vault once it is unlocked. While it is locked an attended run asks the user to
@@ -742,7 +743,7 @@ impl GuiHost {
     /// wait); an unattended one, or a Skip, gets [`VaultError::Locked`] at once.
     async fn unlocked_vault(&self, origin: &CallOrigin) -> Result<Arc<Mutex<Vault>>, VaultError> {
         let vault = self.vault.get().ok_or(VaultError::NotInitialized)?;
-        if guard(&vault).is_unlocked() {
+        if vault.lock_recover().is_unlocked() {
             return Ok(vault);
         }
         match &self.unlock {
@@ -760,7 +761,7 @@ impl GuiHost {
         use_vault: impl FnOnce(&mut Vault) -> Result<T, VaultError>,
     ) -> Result<T, ApiError> {
         let result = match self.unlocked_vault(origin).await {
-            Ok(vault) => use_vault(&mut guard(&vault)),
+            Ok(vault) => use_vault(&mut vault.lock_recover()),
             Err(err) => Err(err),
         };
         log_script_secret(origin, call, call.outcome(&result));
@@ -799,7 +800,7 @@ impl GuiHost {
         let Some(vault) = self.vault.get() else {
             return Ok(());
         };
-        let allowed = guard(&vault).allowed_scripts(id);
+        let allowed = vault.lock_recover().allowed_scripts(id);
         match allowed {
             Ok(scripts) if scripts.is_empty() => Ok(()),
             Ok(scripts)
@@ -895,7 +896,7 @@ impl GuiHost {
             }
             Err(err) => return Err(err),
         };
-        let summaries = guard(&vault).list_summaries()?;
+        let summaries = vault.lock_recover().list_summaries()?;
         let (mut values, links) = VaultFieldRead::new(requests).listed(&summaries);
         let reader = if origin.attended() {
             Reader::Attended
@@ -932,7 +933,7 @@ impl GuiHost {
             let user = CallOrigin::new(script.as_str(), true);
             match self.unlocked_vault(&user).await {
                 Ok(vault) => AllowedScriptGrant { script, name }
-                    .apply(&mut guard(&vault))
+                    .apply(&mut vault.lock_recover())
                     .map_err(GrantError::from),
                 Err(err) => Err(GrantError::from(err)),
             }
@@ -997,10 +998,6 @@ impl From<VaultError> for GrantError {
             other => Self::Vault(other.to_string()),
         }
     }
-}
-
-fn guard(vault: &Mutex<Vault>) -> MutexGuard<'_, Vault> {
-    vault.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The log line of a script secret call that ended as `outcome`; nothing for `None`. Names the
@@ -1336,7 +1333,7 @@ impl Host for GuiHost {
         Box::pin(async move {
             let write = VaultTagWrite { id, tags: &tags };
             let result = match self.unlocked_vault(&origin).await {
-                Ok(vault) => write.apply(&mut guard(&vault)),
+                Ok(vault) => write.apply(&mut vault.lock_recover()),
                 Err(err) => Err(err),
             };
             log_vault_tags(&origin, id, &tags, &result);

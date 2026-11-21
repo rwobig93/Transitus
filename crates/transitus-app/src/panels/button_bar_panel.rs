@@ -71,7 +71,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::iter;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use iced::futures::future::BoxFuture;
@@ -90,6 +90,7 @@ use transitus_core::model::{
 use transitus_core::storage::{
     LoadError, Loaded, SingletonStore, StoreChange, StoreWatcher, TypedStore,
 };
+use transitus_core::sync::MutexExt;
 use transitus_core::variables::{
     DateTime, PromptAnswers, PromptSpec, ResolveError, SecretError, SecretSource, SessionContext,
     Variable, VariableResolver,
@@ -168,7 +169,7 @@ impl VaultSecrets {
                 source,
                 error: SourceError::Locked,
             } => {
-                *self.locked.lock().unwrap_or_else(PoisonError::into_inner) = Some(*source);
+                *self.locked.lock_recover() = Some(*source);
                 SecretError::Locked
             }
             _ => {
@@ -204,7 +205,7 @@ impl SecretSource for VaultSecrets {
 
     fn username(&self, credential: CredentialRef) -> Result<Secret<String>, SecretError> {
         let vault = self.vault.get().ok_or(SecretError::Unavailable)?;
-        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = vault.lock_recover();
         vault
             .username(credential)
             .map_err(|err| self.read_error(&err))?
@@ -214,7 +215,7 @@ impl SecretSource for VaultSecrets {
 
     fn exists(&self, credential: CredentialRef) -> Option<bool> {
         let vault = self.vault.get()?;
-        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = vault.lock_recover();
         vault
             .list_entries()
             .ok()
@@ -353,7 +354,7 @@ impl SecretSource for ChunkSecrets<'_> {
             Some(LinkRead::Failed(err)) => Err(*err),
             Some(LinkRead::Locked(source)) => {
                 if let Some(locked) = self.locked {
-                    *locked.lock().unwrap_or_else(PoisonError::into_inner) = Some(*source);
+                    *locked.lock_recover() = Some(*source);
                 }
                 Err(SecretError::Locked)
             }
@@ -397,11 +398,7 @@ struct BarUnlock {
 
 impl UnlockAsk for BarUnlock {
     fn ask(&self) -> BoxFuture<'static, bool> {
-        let locked = self
-            .locked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let locked = self.locked.lock_recover().take();
         match locked {
             Some(source) => {
                 let hub = self.sources.hub().clone();

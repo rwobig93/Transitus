@@ -73,7 +73,7 @@
 use std::cell::OnceCell;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
 use iced::widget::row;
@@ -84,6 +84,7 @@ use transitus_core::model::{CredentialRef, ProtocolConfig, Session, SessionId};
 use transitus_core::profiles::protocol::{TagCredentials, TaggedCredential};
 use transitus_core::settings::EffectiveSettings;
 use transitus_core::storage::TypedStore;
+use transitus_core::sync::MutexExt;
 use transitus_script::host::ScriptIdentities;
 use transitus_vault::{KeyringKek, MasterPasswordKek, SourceId, SourceUnlock, VAULT_FILE, Vault};
 use uuid::Uuid;
@@ -477,11 +478,11 @@ impl UnlockHub {
     }
 
     fn waiting(&self) -> MutexGuard<'_, Vec<oneshot::Sender<bool>>> {
-        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+        self.waiting.lock_recover()
     }
 
     fn skipped(&self) -> MutexGuard<'_, Option<Instant>> {
-        self.skipped.lock().unwrap_or_else(PoisonError::into_inner)
+        self.skipped.lock_recover()
     }
 
     /// Asks the user to unlock the vault and waits: `true` once it is unlocked, `false` when
@@ -559,7 +560,7 @@ impl UnlockAttempt {
         } = self;
         let typed = password.is_some();
         let result = {
-            let mut vault = guard(&vault);
+            let mut vault = vault.lock_recover();
             match password {
                 Some(password) => {
                     MasterPasswordKek::new(password).and_then(|kek| vault.unlock(&kek))
@@ -592,7 +593,7 @@ impl InputThrottle {
     }
 
     fn admit(&self, now: Instant) -> bool {
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut last = self.last.lock_recover();
         let due = last.is_none_or(|last| now.saturating_duration_since(last) >= INPUT_INTERVAL);
         if due {
             *last = Some(now);
@@ -634,15 +635,11 @@ impl CredentialReader {
         let Some(vault) = &self.0 else {
             return Vec::new();
         };
-        CredentialName::list(&guard(vault)).unwrap_or_else(|err| {
+        CredentialName::list(&vault.lock_recover()).unwrap_or_else(|err| {
             tracing::warn!(error = %err, "the vault's credentials could not be listed");
             Vec::new()
         })
     }
-}
-
-fn guard(vault: &Mutex<Vault>) -> MutexGuard<'_, Vault> {
-    vault.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The vault unless an unlock attempt holds it right now.
@@ -789,7 +786,7 @@ impl SessionLock {
     /// Reads the sources' states again for the credential manager's Sources tab.
     fn refresh_manager_sources(&mut self) {
         if let Some(vault) = self.vault.get() {
-            self.manager.refresh_sources(&guard(&vault));
+            self.manager.refresh_sources(&vault.lock_recover());
         }
     }
 
@@ -801,8 +798,12 @@ impl SessionLock {
             return;
         };
         let config = ExternalSources::load_config(config_dir);
-        self.sources
-            .sync(&mut guard(&vault), &config, &self.source_policy, data_dir);
+        self.sources.sync(
+            &mut vault.lock_recover(),
+            &config,
+            &self.source_policy,
+            data_dir,
+        );
     }
 
     /// The app's external credential sources (configuration, hub), shared with the vault slot.
@@ -881,7 +882,7 @@ impl SessionLock {
 
     /// Takes a vault created while the app runs. Only when there was none.
     fn adopt(&mut self, vault: Arc<Mutex<Vault>>) {
-        let method = UnlockMethod::of(&guard(&vault));
+        let method = UnlockMethod::of(&vault.lock_recover());
         if !self.vault.fill(vault) {
             return;
         }
@@ -1001,7 +1002,7 @@ impl SessionLock {
                 return Task::none();
             }
         };
-        let Some(handle) = guard(&vault).sources().get(source) else {
+        let Some(handle) = vault.lock_recover().sources().get(source) else {
             return Task::none();
         };
         Task::perform(
@@ -1291,7 +1292,7 @@ impl SessionLock {
             return None;
         }
         let vault = self.vault.get()?;
-        guard(&vault).sources().get(source)?;
+        vault.lock_recover().sources().get(source)?;
         let config = self.sources.config(source);
         let name = config
             .as_ref()
@@ -1352,7 +1353,8 @@ impl SessionLock {
 
     fn source_unlocked(&self, source: SourceId) -> bool {
         self.vault.get().is_some_and(|vault| {
-            guard(&vault)
+            vault
+                .lock_recover()
                 .sources()
                 .get(source)
                 .is_some_and(|handle| handle.state() == transitus_vault::SourceState::Unlocked)
@@ -1370,7 +1372,7 @@ impl SessionLock {
         let handle = self
             .vault
             .get()
-            .and_then(|vault| guard(&vault).sources().get(source));
+            .and_then(|vault| vault.lock_recover().sources().get(source));
         let Some(handle) = handle else {
             return Task::done(source_unlock::Message::Finished(Err(
                 source_unlock::Failure::Other(strings::SOURCE_UNLOCK_GONE.to_owned()),
@@ -1439,7 +1441,7 @@ impl SessionLock {
                     .and_then(|gateway| gateway.credential.id()),
                 _ => None,
             };
-            let vault = guard(&vault);
+            let vault = vault.lock_recover();
             own.into_iter()
                 .chain(gateway)
                 .find_map(|credential| self.sources.awaits_unlock(&vault, credential))
@@ -1573,7 +1575,7 @@ impl SessionLock {
     /// Locks the vault if one is attached; locking an already locked vault is a no-op.
     pub fn lock(&mut self) {
         if let Some(vault) = self.vault.get() {
-            guard(&vault).lock();
+            vault.lock_recover().lock();
         }
         self.refresh_state();
     }
@@ -1584,7 +1586,7 @@ impl SessionLock {
         let was = self.state;
         self.state = match self.vault.get().as_deref() {
             None => VaultState::Missing,
-            Some(vault) if guard(vault).is_unlocked() => VaultState::Unlocked,
+            Some(vault) if vault.lock_recover().is_unlocked() => VaultState::Unlocked,
             Some(_) => VaultState::Locked,
         };
         if self.state != VaultState::Unlocked {
@@ -1710,7 +1712,7 @@ impl SessionLock {
     pub fn vault_is_unlocked(&self) -> bool {
         self.vault
             .get()
-            .is_some_and(|vault| guard(&vault).is_unlocked())
+            .is_some_and(|vault| vault.lock_recover().is_unlocked())
     }
 }
 

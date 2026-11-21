@@ -18,12 +18,13 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use iced::Task;
 use transitus_core::model::ScriptIdentity;
 use transitus_core::settings;
 use transitus_core::storage::{AtomicWriteError, AtomicWriter};
+use transitus_core::sync::MutexExt;
 use transitus_import::{
     Exporter, ImportBundle, ImportError, ImportPreview, ImportReport, ImportTarget, Importer,
     ItemKind, MAX_REG_EXPORT_BYTES, NativeImporter, Passphrase, PortableScripts, PreviewItem,
@@ -39,6 +40,7 @@ use zeroize::Zeroizing;
 
 use crate::session_lock::STORE_BACKUPS;
 use crate::strings;
+use crate::sync::Slot;
 
 /// The extension of native export files, without the dot.
 pub const EXPORT_EXTENSION: &str = "txexport";
@@ -537,17 +539,14 @@ impl ImportExport {
         };
         if !selection.include_credentials {
             // An unlocked vault only names the entries vault-bound parameter defaults read.
-            let vault = self
-                .vault
-                .as_deref()
-                .map(|vault| vault.lock().unwrap_or_else(PoisonError::into_inner));
+            let vault = self.vault.as_deref().map(|vault| vault.lock_recover());
             return match vault.as_deref().filter(|vault| vault.is_unlocked()) {
                 Some(vault) => work(&exporter.with_vault(vault), &selection),
                 None => work(&exporter, &selection),
             };
         }
         let vault = self.vault.as_deref().ok_or(ImportError::VaultRequired)?;
-        let vault = vault.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = vault.lock_recover();
         work(&exporter.with_vault(&vault), &selection)
     }
 
@@ -808,9 +807,7 @@ impl ImportExport {
 
     /// The shared vault, held until the guard drops; `None` without one.
     fn lock_vault(&self) -> Option<MutexGuard<'_, Vault>> {
-        self.vault
-            .as_deref()
-            .map(|vault| vault.lock().unwrap_or_else(PoisonError::into_inner))
+        self.vault.as_deref().map(|vault| vault.lock_recover())
     }
 
     fn target<'a>(
@@ -840,22 +837,22 @@ impl ImportExport {
 
     /// [`Self::read`] then [`Self::prepare`] off the UI thread; the error is the text the
     /// window shows.
-    pub fn read_task(&self, source: ImportSource) -> Task<Result<Handoff<Prepared>, String>> {
+    pub fn read_task(&self, source: ImportSource) -> Task<Result<Slot<Prepared>, String>> {
         let service = self.clone();
         Self::background(
             move || {
                 let loaded = service.read(source)?;
-                service.prepare(loaded).map(Handoff::new)
+                service.prepare(loaded).map(Slot::new)
             },
             strings::IMPORT_INTERRUPTED,
         )
     }
 
     /// [`Self::prepare`] off the UI thread.
-    pub fn prepare_task(&self, loaded: Loaded) -> Task<Result<Handoff<Prepared>, String>> {
+    pub fn prepare_task(&self, loaded: Loaded) -> Task<Result<Slot<Prepared>, String>> {
         let service = self.clone();
         Self::background(
-            move || service.prepare(loaded).map(Handoff::new),
+            move || service.prepare(loaded).map(Slot::new),
             strings::IMPORT_INTERRUPTED,
         )
     }
@@ -1082,33 +1079,6 @@ impl fmt::Display for ImportFailure {
             Self::Apply(error) => f.write_str(&strings::import_failed(&error.to_string())),
             Self::Cancelled => f.write_str(strings::IMPORT_CANCELLED),
         }
-    }
-}
-
-/// Carries a value that cannot be cloned through a message, which must be: the first taker
-/// gets it. Clones share it.
-pub struct Handoff<T>(Arc<Mutex<Option<T>>>);
-
-impl<T> Handoff<T> {
-    pub fn new(value: T) -> Self {
-        Self(Arc::new(Mutex::new(Some(value))))
-    }
-
-    /// The value, unless a clone took it already.
-    pub fn take(&self) -> Option<T> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
-    }
-}
-
-impl<T> Clone for Handoff<T> {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
-
-impl<T> fmt::Debug for Handoff<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Handoff(..)")
     }
 }
 

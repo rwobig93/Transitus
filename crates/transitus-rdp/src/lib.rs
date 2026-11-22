@@ -4,8 +4,9 @@
 //!
 //! # Security (security.md section 4)
 //!
-//! - **Server certificate.** Validated against the OS trust store, then the user's pins
-//!   ([`FilePinStore`]); an unknown or changed certificate fails the handshake and goes to the
+//! - **Server certificate.** Validated against the user's pins ([`FilePinStore`]), then the OS
+//!   trust store for a server without a pin; an unknown or changed certificate (one that differs
+//!   from the pin, even when the OS store vouches for it) fails the handshake and goes to the
 //!   [`TrustPrompter`]. Nothing is accepted silently ([`tls`]).
 //! - **RD Gateway certificate.** The OS's native roots, then the gateway's own pins; anything
 //!   else goes to the [`TrustPrompter`] as a gateway certificate ([`gateway`]).

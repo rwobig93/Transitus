@@ -1,6 +1,8 @@
-//! The TLS upgrade with server certificate validation (security.md section 4): the OS trust
-//! store first, then the user's pins ([`PinStore`]). Anything else fails the handshake and is
-//! reported as an [`UntrustedCertificate`] for the prompt path; nothing is ever accepted
+//! The TLS upgrade with server certificate validation (security.md section 4): the user's pins
+//! ([`PinStore`]) and the certificates accepted for this session, then the OS trust store for an
+//! endpoint without a pin. A pinned endpoint is trusted only with its pinned certificate: another
+//! one is a change even when the OS store vouches for it. Anything else fails the handshake and
+//! is reported as an [`UntrustedCertificate`] for the prompt path; nothing is ever accepted
 //! silently. IronRDP's own `ironrdp-tls` validates only against the OS's native roots
 //! (webpki: no revocation checks or intermediate fetching) and always writes TLS secrets to
 //! `SSLKEYLOGFILE`, so the RDP leg uses this module. The RD Gateway leg cannot: `ironrdp-mstsgu`
@@ -103,6 +105,10 @@ pub(crate) struct KnownCertificates {
 }
 
 impl KnownCertificates {
+    pub(crate) fn is_pinned(&self) -> bool {
+        self.pinned.is_some()
+    }
+
     pub(crate) fn vouch_for(&self, fingerprint: Fingerprint) -> bool {
         self.pinned == Some(fingerprint) || self.accepted.contains(&fingerprint)
     }
@@ -154,7 +160,7 @@ impl TrustPrompter for RejectUntrusted {
 /// session never reaches another.
 pub struct CertificateTrust {
     provider: Arc<CryptoProvider>,
-    os: Option<Arc<rustls_platform_verifier::Verifier>>,
+    os: Option<Arc<dyn ServerCertVerifier>>,
     pins: Arc<dyn PinStore>,
     accepted: Mutex<HashSet<(String, Fingerprint)>>,
     /// Admin policy: a changed certificate is never accepted, whatever the user answers.
@@ -176,7 +182,8 @@ impl CertificateTrust {
     /// pin or a prompt (fails closed, never open).
     pub fn new(pins: Arc<dyn PinStore>) -> Self {
         let provider = Arc::new(crypto::ring::default_provider());
-        let os = match rustls_platform_verifier::Verifier::new(provider.clone()) {
+        let verifier = rustls_platform_verifier::Verifier::new(provider.clone());
+        let os: Option<Arc<dyn ServerCertVerifier>> = match verifier {
             Ok(verifier) => Some(Arc::new(verifier)),
             Err(err) => {
                 tracing::warn!(error = %err, "the OS certificate store is unavailable for RDP");
@@ -200,6 +207,15 @@ impl CertificateTrust {
             pins,
             accepted: Mutex::default(),
             forbid_changed_update: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// `os` in place of the OS trust store.
+    #[cfg(test)]
+    fn with_os_store(pins: Arc<dyn PinStore>, os: Arc<dyn ServerCertVerifier>) -> Self {
+        Self {
+            os: Some(os),
+            ..Self::pins_only(pins)
         }
     }
 
@@ -389,7 +405,7 @@ pub(crate) fn public_key(der: &[u8]) -> Result<Vec<u8>, RdpError> {
 #[derive(Debug)]
 struct Verifier {
     endpoint: String,
-    os: Option<Arc<rustls_platform_verifier::Verifier>>,
+    os: Option<Arc<dyn ServerCertVerifier>>,
     known: KnownCertificates,
     provider: Arc<CryptoProvider>,
     outcome: Arc<Mutex<Option<UntrustedCertificate>>>,
@@ -408,6 +424,9 @@ impl ServerCertVerifier for Verifier {
             return Ok(ServerCertVerified::assertion());
         }
         let reason = match &self.os {
+            // A pin is the only certificate the endpoint may present: another one is a change
+            // even when the OS store vouches for it, and a change carries no reason.
+            _ if self.known.is_pinned() => String::new(),
             Some(os) => {
                 match os.verify_server_cert(
                     end_entity,
@@ -802,6 +821,104 @@ mod tests {
                 "{decision:?}: still refused"
             );
         }
+    }
+
+    /// Stands in for the OS trust store: vouches for every certificate.
+    #[derive(Debug)]
+    struct VouchingOsStore;
+
+    impl ServerCertVerifier for VouchingOsStore {
+        fn verify_server_cert(
+            &self,
+            _: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            Ok(ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Err(rustls::Error::General("not used".into()))
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Err(rustls::Error::General("not used".into()))
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            Vec::new()
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_pin_a_certificate_the_os_store_vouches_for_is_trusted() {
+        let (acceptor, der) = server();
+        let pins = Arc::new(MemoryPinStore::default());
+        let trust = CertificateTrust::with_os_store(pins.clone(), Arc::new(VouchingOsStore));
+
+        assert_eq!(handshake(&trust, acceptor).await.expect("trusted"), der);
+        assert_eq!(pins.pinned(ENDPOINT).expect("pins"), None, "nothing pinned");
+    }
+
+    #[tokio::test]
+    async fn a_certificate_the_os_store_vouches_for_that_differs_from_the_pin_is_asked_about() {
+        let (acceptor, der) = server();
+        let pins = Arc::new(MemoryPinStore::default());
+        let old = Fingerprint::of(b"the certificate seen before");
+        pins.pin(ENDPOINT, old).expect("pin");
+        let trust = CertificateTrust::with_os_store(pins.clone(), Arc::new(VouchingOsStore));
+
+        let Err(RdpError::Untrusted(untrusted)) = handshake(&trust, acceptor.clone()).await else {
+            panic!("a changed certificate must not be accepted silently");
+        };
+        assert_eq!(untrusted.problem, TrustProblem::Changed { pinned: old });
+        assert_eq!(untrusted.info.fingerprint, Fingerprint::of(&der));
+
+        for decision in [TrustDecision::Reject, TrustDecision::AcceptOnce] {
+            assert!(
+                matches!(
+                    trust.decide(&untrusted, decision).await,
+                    Err(RdpError::CertificateRejected(CertificateRole::Server))
+                ),
+                "{decision:?}"
+            );
+            assert_eq!(
+                pins.pinned(ENDPOINT).expect("pins"),
+                Some(old),
+                "{decision:?}"
+            );
+            assert!(
+                matches!(
+                    handshake(&trust, acceptor.clone()).await,
+                    Err(RdpError::Untrusted(_))
+                ),
+                "{decision:?}: still asked about"
+            );
+        }
+
+        trust
+            .decide(&untrusted, TrustDecision::AcceptAndStore)
+            .await
+            .expect("update");
+        assert_eq!(
+            pins.pinned(ENDPOINT).expect("pins"),
+            Some(Fingerprint::of(&der)),
+            "the pin is replaced"
+        );
+        let next_session = CertificateTrust::with_os_store(pins, Arc::new(VouchingOsStore));
+        assert!(handshake(&next_session, acceptor).await.is_ok());
     }
 
     /// Reads fine, cannot write.

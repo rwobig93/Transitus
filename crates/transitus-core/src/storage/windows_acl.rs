@@ -432,6 +432,9 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         let target = root.path().join("nested").join("store");
         let me = current_user_sid().expect("sid");
+        // A process running as SYSTEM, as CI runners do, gets a single entry.
+        let mut expected = vec![me.as_str(), "S-1-5-18"];
+        expected.dedup();
 
         ProtectedDescriptor::current_user_and_system()
             .expect("descriptor")
@@ -448,7 +451,7 @@ mod tests {
                 .iter()
                 .map(|entry| entry.sid.as_str())
                 .collect();
-            assert_eq!(sids, [me.as_str(), "S-1-5-18"]);
+            assert_eq!(sids, expected);
             assert!(!access.writable_by_others(&me));
         }
     }

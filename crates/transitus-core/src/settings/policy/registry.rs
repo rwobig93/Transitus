@@ -13,7 +13,7 @@ use super::validate::{
 use super::{AdminPolicy, PolicyIssue, admit_provided, with_new_paths};
 use crate::model::{SocksVersion, SshConfigProfileId};
 use crate::settings::provided_profiles::{ProvidedProfile, ProvidedProfiles};
-use crate::settings::user_settings::{
+use crate::settings::types::{
     GraphicsBackend, LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode, SshHostKeySettings,
     ThemeChoice, TimeWindow, UpdateMode, Weekdays, WindowMode,
 };

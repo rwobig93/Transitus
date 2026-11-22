@@ -12,7 +12,7 @@ use super::validate::{
 use super::{AdminPolicy, PolicyIssue, admit_provided, merge_admin_policy};
 use crate::model::SshConfigProfileId;
 use crate::settings::provided_profiles::{ProvidedProfile, ProvidedProfiles};
-use crate::settings::user_settings::{
+use crate::settings::types::{
     GraphicsBackend, LogLevel, Osc52Policy, ProxyConfig, ProxyMode, SshHostKeySettings,
     ThemeChoice, TimeWindow, UpdateMode, WindowMode,
 };

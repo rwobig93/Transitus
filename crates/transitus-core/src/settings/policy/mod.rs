@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use super::provided_profiles::{ParsedProfile, ProvidedProfiles};
-use super::user_settings::{
+use super::types::{
     GraphicsBackend, LogLevel, Osc52Policy, ProxyMode, SshHostKeySettings, ThemeChoice, UpdateMode,
     WindowMode,
 };

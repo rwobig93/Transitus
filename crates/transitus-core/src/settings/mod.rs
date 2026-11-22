@@ -23,6 +23,7 @@ mod script_library;
 mod site_allowlist;
 mod system_proxy;
 mod tightening;
+mod types;
 mod typography;
 mod user_settings;
 
@@ -50,16 +51,17 @@ pub use script_library::{ScriptLibraryProblem, ScriptLibrarySetting};
 pub use site_allowlist::{MAX_SITE_ENTRIES, RejectedSite, SiteAllowlist, SiteRule};
 pub use system_proxy::{BypassList, BypassRule, ProxyUrlError, SystemProxy};
 pub use tightening::{PolicyTightening, Tightened};
+pub use types::{
+    ConnectBarChord, GraphicsBackend, LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode,
+    ResultWindowSetting, SshHostKeySettings, TerminalInputSettings, ThemeChoice, TimeWindow,
+    TimeWindowError, TitleBarStyle, UpdateMode, Weekday, Weekdays, WindowMode,
+};
 pub use typography::{
     DEFAULT_LETTER_SPACING, DEFAULT_LINE_HEIGHT, DEFAULT_TERMINAL_FONT_SIZE, DEFAULT_UI_FONT_SIZE,
     MAX_FONT_SIZE, MAX_LETTER_SPACING, MAX_LINE_HEIGHT, MIN_FONT_SIZE, MIN_LETTER_SPACING,
     MIN_LINE_HEIGHT, TypographySettings,
 };
-pub use user_settings::{
-    ConnectBarChord, GraphicsBackend, LogLevel, Osc52Policy, ProxyConfig, ProxyKind, ProxyMode,
-    ResultWindowSetting, SshHostKeySettings, TerminalInputSettings, ThemeChoice, TimeWindow,
-    TimeWindowError, TitleBarStyle, UpdateMode, UserSettings, Weekday, Weekdays, WindowMode,
-};
+pub use user_settings::UserSettings;
 
 use std::io;
 use std::path::Path;

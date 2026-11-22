@@ -14,11 +14,12 @@ use super::policy::AdminPolicy;
 use super::provided_profiles::ProvidedProfiles;
 use super::script_library::ScriptLibrarySetting;
 use super::site_allowlist::SiteAllowlist;
-use super::typography::TypographySettings;
-use super::user_settings::{
+use super::types::{
     ConnectBarChord, GraphicsBackend, LogLevel, Osc52Policy, ProxyMode, ResultWindowSetting,
-    SshHostKeySettings, ThemeChoice, TitleBarStyle, UpdateMode, UserSettings, WindowMode,
+    SshHostKeySettings, ThemeChoice, TitleBarStyle, UpdateMode, WindowMode,
 };
+use super::typography::TypographySettings;
+use super::user_settings::UserSettings;
 
 /// Update check interval used when no admin policy sets one.
 pub const DEFAULT_UPDATE_CHECK_INTERVAL_HOURS: u32 = 24;
@@ -636,7 +637,7 @@ mod tests {
     use super::*;
     use crate::model::SocksVersion;
     use crate::settings::TerminalInputSettings;
-    use crate::settings::user_settings::{ProxyConfig, ProxyKind};
+    use crate::settings::types::{ProxyConfig, ProxyKind};
     use crate::tab_title::{TabTitle, TabTitleMode};
 
     fn conflicting_user_settings() -> UserSettings {

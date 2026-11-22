@@ -12,7 +12,7 @@ use super::toml::{KNOWN_TOML_KEYS, merge_policy_files_checked, parse_policy_toml
 use super::*;
 use crate::model::{ProfileProtocol, ProtocolProfileId, SCROLLBACK_MAX_LINES, SocksVersion};
 use crate::settings::provided_profiles::ProvidedProfile;
-use crate::settings::user_settings::{ProxyConfig, ProxyKind, TimeWindow, Weekday, Weekdays};
+use crate::settings::types::{ProxyConfig, ProxyKind, TimeWindow, Weekday, Weekdays};
 
 mod provided;
 mod registry_values;

@@ -1,16 +1,12 @@
 use std::io;
 
-#[cfg(any(windows, test))]
 const QUOTE: u16 = b'"' as u16;
-#[cfg(any(windows, test))]
 const BACKSLASH: u16 = b'\\' as u16;
-#[cfg(any(windows, test))]
 const SPACE: u16 = b' ' as u16;
 
 /// Appends `arg` to a Windows command line so `CommandLineToArgvW` and the MSVC runtime read it
 /// back unchanged: quoted when empty or holding whitespace or quotes, backslashes doubled before
 /// a quote.
-#[cfg(any(windows, test))]
 pub(crate) fn push_windows_arg(line: &mut Vec<u16>, arg: &[u16]) {
     let plain = !arg.is_empty()
         && !arg
@@ -41,7 +37,6 @@ pub(crate) fn push_windows_arg(line: &mut Vec<u16>, arg: &[u16]) {
 }
 
 /// The arguments as one Windows parameter string (no program name).
-#[cfg(any(windows, test))]
 pub(crate) fn windows_arguments(args: &[Vec<u16>]) -> io::Result<Vec<u16>> {
     let mut line = Vec::new();
     for (index, arg) in args.iter().enumerate() {
@@ -60,7 +55,6 @@ pub(crate) fn windows_arguments(args: &[Vec<u16>]) -> io::Result<Vec<u16>> {
 }
 
 /// A full Windows command line: the quoted program, then the arguments.
-#[cfg(any(windows, test))]
 pub(crate) fn windows_command_line(program: &[u16], args: &[Vec<u16>]) -> io::Result<Vec<u16>> {
     if program.contains(&QUOTE) || program.contains(&0) {
         return Err(io::Error::new(

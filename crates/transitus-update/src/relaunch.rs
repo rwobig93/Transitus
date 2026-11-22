@@ -61,6 +61,7 @@ const SUPERVISE_POLL: Duration = Duration::from_millis(250);
 
 mod command;
 mod spawn;
+#[cfg(any(windows, test))]
 mod windows_cmdline;
 
 pub use command::{LaunchSpec, original_args, without_internal_flags};

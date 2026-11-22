@@ -75,18 +75,12 @@ pub struct ToolchainPinCheck {
 }
 
 impl ToolchainPinCheck {
-    /// Workspace-relative paths of the pins; the first is the reference.
-    const SOURCES: [(&'static str, PinKind); 10] = [
+    /// Workspace-relative paths of the pins; the first is the reference. The Docker helper
+    /// scripts take their image from `scripts/lib/docker.sh`.
+    const SOURCES: [(&'static str, PinKind); 3] = [
         ("rust-toolchain.toml", PinKind::Channel),
         ("ci/linux/Dockerfile", PinKind::DockerArg),
-        ("scripts/linux-check.sh", PinKind::ImageTag),
-        ("scripts/fuzz-docker.sh", PinKind::ImageTag),
-        ("scripts/kerberos-e2e.sh", PinKind::ImageTag),
-        ("scripts/scp-e2e.sh", PinKind::ImageTag),
-        ("scripts/ftp-e2e.sh", PinKind::ImageTag),
-        ("scripts/sftp-e2e.sh", PinKind::ImageTag),
-        ("scripts/rdp-smartcard-e2e.sh", PinKind::ImageTag),
-        ("scripts/python-client-tests.sh", PinKind::ImageTag),
+        ("scripts/lib/docker.sh", PinKind::ImageTag),
     ];
 
     /// Reads the pinned files below `workspace_root`.
@@ -143,36 +137,17 @@ mod tests {
     const TOOLCHAIN: &str = "[toolchain]\nchannel = \"1.98.1\"\ncomponents = [\"clippy\"]\n";
     const DOCKERFILE: &str =
         "FROM debian\nARG RUST_VERSION=1.98.1\nRUN rustup toolchain install \"${RUST_VERSION}\"\n";
-    const SCRIPT: &str =
-        "# image (default rust:1.98.1-bookworm)\nimage=\"${IMAGE:-rust:1.98.1-bookworm}\"\n";
+    const DOCKER_LIB: &str =
+        "# the Rust image\nRUST_IMAGE=\"${RUST_IMAGE:-rust:1.98.1-bookworm}\"\n";
 
-    /// Checks every pinned source, each with matching contents unless `overrides` replaces its text.
-    fn check_files(overrides: &[(&str, &str)]) -> Result<()> {
+    fn check(toolchain: &str, dockerfile: &str, docker_lib: &str) -> Result<()> {
+        let texts = [toolchain, dockerfile, docker_lib];
         let files = ToolchainPinCheck::SOURCES
             .iter()
-            .map(|&(path, kind)| {
-                let default = match kind {
-                    PinKind::Channel => TOOLCHAIN,
-                    PinKind::DockerArg => DOCKERFILE,
-                    PinKind::ImageTag => SCRIPT,
-                };
-                let text = overrides
-                    .iter()
-                    .find(|(overridden, _)| *overridden == path)
-                    .map_or(default, |&(_, text)| text);
-                PinnedFile::new(path, kind, text)
-            })
+            .zip(texts)
+            .map(|(&(path, kind), text)| PinnedFile::new(path, kind, text))
             .collect();
         ToolchainPinCheck { files }.check()
-    }
-
-    fn check(toolchain: &str, dockerfile: &str, linux_check: &str, fuzz: &str) -> Result<()> {
-        check_files(&[
-            ("rust-toolchain.toml", toolchain),
-            ("ci/linux/Dockerfile", dockerfile),
-            ("scripts/linux-check.sh", linux_check),
-            ("scripts/fuzz-docker.sh", fuzz),
-        ])
     }
 
     fn message(result: Result<()>) -> String {
@@ -181,13 +156,13 @@ mod tests {
 
     #[test]
     fn matching_pins_pass() {
-        check(TOOLCHAIN, DOCKERFILE, SCRIPT, SCRIPT).unwrap();
+        check(TOOLCHAIN, DOCKERFILE, DOCKER_LIB).unwrap();
     }
 
     #[test]
     fn a_dockerfile_drift_names_both_files_and_versions() {
         let drifted = DOCKERFILE.replace("1.98.1", "1.98.2");
-        let text = message(check(TOOLCHAIN, &drifted, SCRIPT, SCRIPT));
+        let text = message(check(TOOLCHAIN, &drifted, DOCKER_LIB));
         assert!(
             text.contains(
                 "`ci/linux/Dockerfile` pins Rust 1.98.2 but `rust-toolchain.toml` pins 1.98.1"
@@ -197,46 +172,31 @@ mod tests {
     }
 
     #[test]
-    fn each_script_drift_is_reported() {
-        let drifted = SCRIPT.replace("1.98.1", "1.97.0");
-        let text = message(check(TOOLCHAIN, DOCKERFILE, &drifted, &drifted));
-        assert!(
-            text.contains("`scripts/linux-check.sh` pins Rust 1.97.0"),
-            "{text}"
-        );
-        assert!(
-            text.contains("`scripts/fuzz-docker.sh` pins Rust 1.97.0"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn an_e2e_script_drift_is_reported() {
-        let drifted = SCRIPT.replace("1.98.1", "1.97.0");
-        let text = message(check_files(&[("scripts/scp-e2e.sh", &drifted)]));
+    fn a_docker_script_drift_is_reported() {
+        let drifted = DOCKER_LIB.replace("1.98.1", "1.97.0");
+        let text = message(check(TOOLCHAIN, DOCKERFILE, &drifted));
         assert!(
             text.contains(
-                "`scripts/scp-e2e.sh` pins Rust 1.97.0 but `rust-toolchain.toml` pins 1.98.1"
+                "`scripts/lib/docker.sh` pins Rust 1.97.0 but `rust-toolchain.toml` pins 1.98.1"
             ),
             "{text}"
         );
-        assert!(!text.contains("sftp-e2e"), "{text}");
     }
 
     #[test]
     fn a_stale_second_tag_in_a_script_is_reported() {
-        let mixed = "# default rust:1.98.1-bookworm\nimage=rust:1.90.0-bookworm\n";
-        let text = message(check(TOOLCHAIN, DOCKERFILE, mixed, SCRIPT));
+        let mixed = "# default rust:1.98.1-bookworm\nRUST_IMAGE=rust:1.90.0-bookworm\n";
+        let text = message(check(TOOLCHAIN, DOCKERFILE, mixed));
         assert!(
-            text.contains("`scripts/linux-check.sh` pins Rust 1.90.0"),
+            text.contains("`scripts/lib/docker.sh` pins Rust 1.90.0"),
             "{text}"
         );
-        assert!(!text.contains("fuzz-docker"), "{text}");
+        assert!(!text.contains("pins Rust 1.98.1"), "{text}");
     }
 
     #[test]
     fn a_missing_arg_is_reported() {
-        let text = message(check(TOOLCHAIN, "FROM debian\n", SCRIPT, SCRIPT));
+        let text = message(check(TOOLCHAIN, "FROM debian\n", DOCKER_LIB));
         assert!(
             text.contains("`ci/linux/Dockerfile` pins no Rust version"),
             "{text}"
@@ -245,16 +205,16 @@ mod tests {
 
     #[test]
     fn a_script_without_an_image_tag_is_reported() {
-        let text = message(check(TOOLCHAIN, DOCKERFILE, SCRIPT, "echo hi\n"));
+        let text = message(check(TOOLCHAIN, DOCKERFILE, "echo hi\n"));
         assert!(
-            text.contains("`scripts/fuzz-docker.sh` pins no Rust version"),
+            text.contains("`scripts/lib/docker.sh` pins no Rust version"),
             "{text}"
         );
     }
 
     #[test]
     fn a_toolchain_file_without_a_channel_is_an_error() {
-        let text = message(check("[toolchain]\n", DOCKERFILE, SCRIPT, SCRIPT));
+        let text = message(check("[toolchain]\n", DOCKERFILE, DOCKER_LIB));
         assert!(
             text.contains("`rust-toolchain.toml` must pin exactly one"),
             "{text}"
@@ -270,22 +230,26 @@ mod tests {
             .unwrap();
     }
 
+    /// A script that names its own image tag instead of the shared `RUST_IMAGE` would drift
+    /// unchecked, so every tagged script must be a pin source.
     #[test]
     fn every_script_with_an_image_tag_is_checked() {
         let tag = Regex::new(r"\brust:\d+\.\d+\.\d+").unwrap();
         let root = crate::commands::workspace_root();
         let mut unchecked = Vec::new();
-        for entry in fs::read_dir(root.join("scripts")).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_none_or(|extension| extension != "sh") {
-                continue;
-            }
-            let name = format!("scripts/{}", path.file_name().unwrap().to_string_lossy());
-            let listed = ToolchainPinCheck::SOURCES
-                .iter()
-                .any(|&(source, _)| source == name);
-            if !listed && tag.is_match(&fs::read_to_string(&path).unwrap()) {
-                unchecked.push(name);
+        for dir in ["scripts", "scripts/lib"] {
+            for entry in fs::read_dir(root.join(dir)).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_none_or(|extension| extension != "sh") {
+                    continue;
+                }
+                let name = format!("{dir}/{}", path.file_name().unwrap().to_string_lossy());
+                let listed = ToolchainPinCheck::SOURCES
+                    .iter()
+                    .any(|&(source, _)| source == name);
+                if !listed && tag.is_match(&fs::read_to_string(&path).unwrap()) {
+                    unchecked.push(name);
+                }
             }
         }
         assert!(

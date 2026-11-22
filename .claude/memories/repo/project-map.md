@@ -422,6 +422,7 @@ No prose, no exhaustive file listings.
 - crates/transitus-app/src/os_motion.rs (+ os_motion/{windows,linux}.rs) - OS reduced-motion probe (SystemMotion; Windows SPI_GETCLIENTAREAANIMATION, Linux portal reduced-motion else GNOME enable-animations); App::read_system_motion, Message::SystemMotion, Sessions::set_reduced_motion
 - crates/transitus-app/src/os_portal.rs - Linux settings-portal and gsettings readers shared by os_motion and os_contrast
 - crates/transitus-app/src/app/tests.rs + app/tests/ - app.rs unit tests, one file per feature section; support.rs holds app_in
+- crates/transitus-app/src/app/route.rs - App::route dispatcher (one arm per Message family) and the route_* family handlers; route_close_request routes a window's close by its role
 - crates/transitus-cli - transitus-cli run-script (lib + bin): live-GUI forwarding (remote.rs), headless API + run lock + temporary Python local API (headless.rs), exit codes (exit.rs), run.rs, --detach (detach.rs)
 - crates/transitus-cli/src/sources.rs - HeadlessSources/SourcePolicy/SourceBackends: external credential sources of headless runs (UnattendedVault::read_entry, unlock only from a vault entry, external-* audit lines)
 - crates/transitus-cli/build.rs - Windows version resource; tests/windows_version.rs reads it via crates/transitus-app/tests/support/pe_resources.rs

@@ -32,7 +32,7 @@
 //! 4. the tab's view gets one [`UnitRows`] line (or `FieldView::row` for a field that is no
 //!    unit).
 //!
-//! Text for the row and its errors goes to `strings.rs`. Nothing outside this module changes.
+//! Text for the row and its errors goes to `strings/`. Nothing outside this module changes.
 //! A protocol whose config grows a field the tab does not edit yet keeps that field untouched
 //! on save, because saving edits the *stored* config in place.
 

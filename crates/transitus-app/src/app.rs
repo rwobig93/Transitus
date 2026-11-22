@@ -17,7 +17,7 @@
 //! 5. Render it by setting the region you own in [`App::view`]'s [`layout::Slots`], for example
 //!    `left: Some(self.panels.view().map(Message::Panels))`; a region left unset shows a
 //!    placeholder.
-//! 6. Put every user-facing string in `strings.rs`, never inline.
+//! 6. Put every user-facing string in `strings/`, never inline.
 //!
 //! Do not restructure existing arms, and keep logic in your module: `app.rs` and `app/` only route.
 //!

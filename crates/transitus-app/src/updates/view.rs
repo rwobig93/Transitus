@@ -3,7 +3,7 @@
 //!
 //! Everything here is derived from the service's [`UpdateStatus`] and holds no state, so each
 //! rendering is tested without a window. The dialogs built from these values are in
-//! `dialog.rs`; the words are in `strings.rs`.
+//! `dialog.rs`; the words are in `strings/`.
 //!
 //! # The indicator
 //!

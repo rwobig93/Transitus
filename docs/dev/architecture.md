@@ -139,9 +139,9 @@ The local API's own frame buffer is not on this list: `FrameBuf` (`transitus-scr
 
 ## User-facing text and i18n
 
-Transitus is English only. Every user-facing string of the GUI lives in one module, [`crates/transitus-app/src/strings.rs`](../../crates/transitus-app/src/strings.rs): a `const`, or a `fn` when it takes arguments or depends on an enum. This is the seam a future i18n framework would replace without touching call sites. No translation is shipped, and nothing here implies one. The rules:
+Transitus is English only. Every user-facing string of the GUI lives in one module, [`crates/transitus-app/src/strings/`](../../crates/transitus-app/src/strings/): a `const`, or a `fn` when it takes arguments or depends on an enum. This is the seam a future i18n framework would replace without touching call sites. No translation is shipped, and nothing here implies one. The rules:
 
-- Widget code never passes a string literal to `text(...)`, `button(...)`, `checkbox(...)`, `toggler(...)`, `text_input(...)`, `Text::new(...)` or `tooltip(...)`. A test in `strings.rs` scans the crate and fails if one does
+- Widget code never passes a string literal to `text(...)`, `button(...)`, `checkbox(...)`, `toggler(...)`, `text_input(...)`, `Text::new(...)` or `tooltip(...)`. A test in `strings/tests.rs` scans the crate and fails if one does
 - A label that depends on an enum is a `match` without a wildcard arm, so a new variant does not compile until it has a string
 - Log messages, TOML keys and other developer-facing text are not user text and stay where they are used
 

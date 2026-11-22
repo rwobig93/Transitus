@@ -248,7 +248,7 @@ impl RowId {
     ];
 
     /// What the setting does, shown by the info icon after the label. A row without one has no
-    /// icon; add the row here and its text to `strings.rs`.
+    /// icon; add the row here and its text to `strings/`.
     pub(super) fn description(self) -> Option<&'static str> {
         Some(match self {
             Self::WindowMode => strings::DESC_WINDOW_MODE,

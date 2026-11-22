@@ -12,7 +12,7 @@
 //! - a [`ControlName`] reported to widget operations (see [`super::annotated`]), the one place a
 //!   future AccessKit integration reads names from and the one tests read them from
 //!
-//! The name text itself lives in `strings.rs` (the `*_HINT` constants); a call site passes it
+//! The name text itself lives in `strings/` (the `*_HINT` constants); a call site passes it
 //! in, never a literal.
 
 use std::sync::atomic::{AtomicU32, Ordering};

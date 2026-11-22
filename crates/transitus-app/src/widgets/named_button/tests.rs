@@ -431,10 +431,18 @@ fn a_named_icon_reports_the_icon_codepoint_as_its_glyph() {
     }
 }
 
-/// Source of `strings.rs`, to check the glyph and hint pairs.
+/// Source of the `strings` module (every file under `strings/`), to check the glyph and hint pairs.
 fn strings_source() -> String {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/strings.rs");
-    std::fs::read_to_string(path).expect("read strings.rs")
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/strings");
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .expect("read the strings directory")
+        .map(|entry| entry.expect("directory entry").path())
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .map(|file| std::fs::read_to_string(file).expect("read a strings file"))
+        .collect()
 }
 
 /// Every glyph-only control has a hint (its name) next to its glyph: `X_GLYPH` needs

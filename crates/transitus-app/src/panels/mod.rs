@@ -13,7 +13,7 @@
 //! 2. Implement [`PanelHost<crate::app::Message>`](PanelHost) for it:
 //!    [`id`](PanelHost::id) (stable and unique; for a per-session panel derive it from the
 //!    session), [`title`](PanelHost::title) and [`icon`](PanelHost::icon) (both from
-//!    `strings.rs`), [`slots`](PanelHost::slots) (the slots the panel may live in) and
+//!    `strings/`), [`slots`](PanelHost::slots) (the slots the panel may live in) and
 //!    [`view`](PanelHost::view). `view` returns the panel's own content already mapped to the
 //!    app message, for example `column![...].map(Message::SessionTree)`, so panel messages take
 //!    the normal route through `App::update`.
@@ -261,10 +261,10 @@ pub trait PanelHost<M: 'static>: Any {
         self.id().as_str().to_owned()
     }
 
-    /// The name shown in the panel header and in tab tooltips. Comes from `strings.rs`.
+    /// The name shown in the panel header and in tab tooltips. Comes from `strings/`.
     fn title(&self) -> &str;
 
-    /// A one or two character label for the panel's edge tab. Comes from `strings.rs`.
+    /// A one or two character label for the panel's edge tab. Comes from `strings/`.
     fn icon(&self) -> &str;
 
     /// The slots this panel may be registered in.

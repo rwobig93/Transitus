@@ -760,8 +760,6 @@ fn reader_lists_follow_the_character_set_of_the_call() {
     assert!(names(&encoded(ScardIoCtlCode::ListReadersW)).starts_with(b"A\0B\0\0\0\0\0"));
 }
 
-// ---- Smart card sign-in without NLA ----
-
 /// Every tracing event of this test process, at every level and on every thread (card workers
 /// run on threads of their own).
 static CAPTURED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
@@ -1106,8 +1104,6 @@ async fn the_cache_is_cleared_with_the_session() {
         ReturnCode::CacheItemNotFound
     );
 }
-
-// ---- Reader control (PIN pad readers) ----
 
 impl Harness {
     async fn connected(&mut self) -> (u32, u32) {

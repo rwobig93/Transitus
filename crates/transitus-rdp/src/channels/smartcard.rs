@@ -1346,8 +1346,6 @@ fn io(card: &dyn CardIo, op: CardOp, control: &mut ReaderControl) -> Answer {
     }
 }
 
-// ---- Smart card sign-in without NLA (the smart card NLA fallback) ----
-
 impl SmartCardShare {
     /// This share with the session's NLA turned off, so the card signs in at the server's
     /// sign-in screen (see the module docs). Only the session holding this share is affected.

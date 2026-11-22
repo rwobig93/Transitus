@@ -21,8 +21,6 @@ use sha2::{Digest as _, Sha256};
 use super::*;
 use crate::channels::ChannelConfig;
 
-// ---- fixtures ----
-
 pub(super) const RP_ID: &str = "login.example.com";
 const ORIGIN: &str = "https://login.example.com";
 const REMOTE_HOST: &str = "desk.corp.example";
@@ -232,8 +230,6 @@ pub(super) fn assertion_payload() -> WebAuthnResponsePayload {
     }
 }
 
-// ---- fakes ----
-
 /// Records every call; answers a ceremony at once unless told to hold it.
 #[derive(Default)]
 pub(super) struct FakeBackend {
@@ -438,8 +434,6 @@ impl SiteFilter for FakeSites {
     }
 }
 
-// ---- harness ----
-
 /// The session side of one session over `B`, driven like the session loop drives it.
 pub(super) struct Harness<B = FakeBackend> {
     pub(super) hub: WebAuthnHub,
@@ -611,8 +605,6 @@ fn guard_source_is_self_contained() {
     }
 }
 
-// ---- registration ----
-
 /// An encoded DRDYNVC PDU from the server.
 fn from_server(pdu: DrdynvcServerPdu) -> Vec<u8> {
     encode_vec(&pdu).expect("server PDU")
@@ -736,8 +728,6 @@ async fn an_unknown_command_is_not_implemented() {
     assert_eq!(hresult(&h.answer(1, &request).await), Hresult::E_NOTIMPL);
     assert_eq!(h.backend.calls(), 0);
 }
-
-// ---- the request guard ----
 
 #[tokio::test]
 async fn valid_requests_reach_the_backend_with_the_validated_fields() {
@@ -904,8 +894,6 @@ async fn the_backend_gets_only_the_keys_the_guard_knows() {
     );
 }
 
-// ---- the site filter ----
-
 #[tokio::test]
 async fn a_refused_site_gets_access_denied_before_any_prompt_or_backend_call() {
     for prompt in [Some(Answer::Allow), None] {
@@ -971,8 +959,6 @@ async fn a_structurally_refused_request_reaches_neither_the_filter_nor_the_promp
     assert!(h.sites.asked().is_empty());
     assert!(h.prompter.asked().is_empty());
 }
-
-// ---- the Allow question ----
 
 #[tokio::test]
 async fn with_the_prompt_on_only_an_allow_lets_a_ceremony_reach_the_backend() {
@@ -1056,8 +1042,6 @@ async fn with_the_prompt_off_ceremonies_go_straight_to_the_backend() {
         assert!(h.prompter.asked().is_empty());
     }
 }
-
-// ---- cancel and the session ----
 
 #[tokio::test]
 async fn a_cancel_on_a_new_channel_reaches_the_backend() {
@@ -1174,8 +1158,6 @@ async fn a_reply_dropped_unanswered_frees_the_slot() {
         "not busy"
     );
 }
-
-// ---- logging ----
 
 /// Every tracing event of this thread, formatted.
 #[derive(Clone, Default)]

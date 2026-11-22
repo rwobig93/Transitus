@@ -37,8 +37,6 @@ use transitus_script::rpc::{
 };
 use transitus_vault::{KeyringKek, UnattendedKeyringKek};
 
-// ---- fixtures ----------------------------------------------------------------------------
-
 /// These tests never open a vault, so they never reach a keyring.
 struct NoKeys;
 
@@ -405,8 +403,6 @@ fn output_lines(log: &str) -> Vec<&str> {
     log.lines().filter(|line| !line.starts_with('[')).collect()
 }
 
-// ---- headless ----------------------------------------------------------------------------
-
 #[test]
 fn headless_lua_and_javascript_runs_change_the_store_in_the_gui_format() {
     let lab = Lab::new();
@@ -548,8 +544,6 @@ fn a_grant_in_the_config_folder_lets_a_library_script_run_and_not_a_copy_outside
         ["Granted"]
     );
 }
-
-// ---- against a running GUI ---------------------------------------------------------------
 
 #[test]
 fn against_a_running_gui_every_call_goes_to_its_api_and_shows_up_at_once() {
@@ -800,8 +794,6 @@ fn the_run_timeout_abandons_a_call_the_gui_is_still_waiting_on() {
     assert_eq!(next, Exit::Success, "the GUI still serves: {next_log}");
 }
 
-// ---- store lock, policy, exit codes ------------------------------------------------------
-
 #[test]
 fn two_headless_runs_on_one_store_serialize_on_the_store_lock() {
     let lab = Lab::new();
@@ -984,8 +976,6 @@ fn an_interrupt_ends_the_run_with_its_own_code() {
     assert_eq!(exit.code(), 130);
 }
 
-// ---- Python, out of process --------------------------------------------------------------
-
 fn test_python(test: &str) -> Option<PathBuf> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
     let found = FOUND.get_or_init(find_python).clone();
@@ -1089,8 +1079,6 @@ fn a_python_run_against_a_running_gui_uses_a_token_the_gui_issued() {
     assert!(!log.contains(&gui.owner));
 }
 
-// ---- attendance --------------------------------------------------------------------------
-
 const ASK_SCRIPT: &str = "-- transitus:capabilities\n-- api = [\"ui:prompt\"]\n\
                           print(transitus.ui.confirm{ title = 'Go?' }.confirmed)";
 const ASK_WITH_DEFAULT: &str = "-- transitus:capabilities\n-- api = [\"ui:prompt\"]\n\
@@ -1138,8 +1126,6 @@ fn only_a_run_from_a_terminal_against_a_running_gui_may_ask_the_user() {
     assert!(prompts[0].attended());
     assert!(prompts[0].run().is_some());
 }
-
-// ---- parameters and --ask ----------------------------------------------------------------
 
 const PARAMETER_BLOCK: &str = "{c} transitus:parameters\n\
 {c} [[parameter]]\n{c} name = \"retries\"\n{c} type = \"integer\"\n{c} default = 2\n\
@@ -1480,8 +1466,6 @@ fn a_python_script_gets_the_declared_defaults() {
     assert_eq!(output_lines(&log), ["folder=Lab retries=2"]);
 }
 
-// ---- built-in scripts --------------------------------------------------------------------
-
 impl Lab {
     /// Installs `files` (path below the folder, source) as this lab's `builtin-scripts` folder
     /// and returns the folder.
@@ -1644,8 +1628,6 @@ fn a_relative_path_that_looks_like_a_name_is_a_file() {
     assert!(log.contains("could not be read"), "{log}");
     assert!(!log.contains("built-in"), "{log}");
 }
-
-// ---- the built-in run gate -----------------------------------------------------------------
 
 impl Lab {
     /// Saves settings with built-in script runs allowed or not, into this lab's config folder.

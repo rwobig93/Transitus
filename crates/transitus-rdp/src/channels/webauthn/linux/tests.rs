@@ -39,8 +39,6 @@ const RESPONSE: &[u8] = &[
     0x00, 0xa2, 0x01, 0x43, 0xc0, 0xff, 0xee, 0x02, 0x44, 0xde, 0xad, 0xbe, 0xef,
 ];
 
-// ---- a virtual key ----
-
 /// A discoverable credential of [`RP_ID`] on a virtual key.
 #[derive(Clone)]
 struct Stored {
@@ -680,8 +678,6 @@ impl SecurityKeys for Keys {
     }
 }
 
-// ---- harness ----
-
 fn session_with(keys: Keys, prompter: FakePrompter, prompt: bool) -> Harness<HidBackend<Keys>> {
     Harness::with_prompter(
         HidBackend::with_keys(keys),
@@ -737,8 +733,6 @@ fn listed(response: &ironrdp_rdpewa::pdu::RdpewaResponse) -> Vec<BTreeMap<CborKe
 fn get_credentials(rp_id: Option<&str>) -> Vec<u8> {
     command(RpcCommand::GetCredentials, None, rp_id)
 }
-
-// ---- tests ----
 
 #[tokio::test]
 async fn a_denied_ceremony_never_reaches_the_security_key() {
@@ -1019,8 +1013,6 @@ async fn a_key_that_refuses_to_register_without_its_pin_gets_it() {
     assert_eq!(h.prompter.pin_asked.lock().expect("pin").len(), 1);
 }
 
-// ---- GET_CREDENTIALS ----
-
 fn alice() -> Stored {
     Stored::new(b"credential-alice", b"user-alice", "alice@example.com")
 }
@@ -1186,8 +1178,6 @@ async fn the_credentials_and_pin_stay_out_of_the_log() {
     }
 }
 
-// ---- NFC ----
-
 #[tokio::test]
 async fn without_a_usb_key_the_nfc_key_on_the_reader_signs() {
     let card = Key::new();
@@ -1284,8 +1274,6 @@ async fn nfc_credentials_are_listed_with_the_nfc_transport() {
         "one PIN per key"
     );
 }
-
-// ---- BLE ----
 
 #[tokio::test]
 async fn without_usb_or_nfc_keys_the_paired_ble_key_signs() {

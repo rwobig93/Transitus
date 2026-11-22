@@ -64,8 +64,6 @@ fn reg_with(body: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-// --- mapping -------------------------------------------------------------------------
-
 #[test]
 fn a_registry_export_maps_ssh_telnet_and_serial_sessions() {
     let import = reg_import();
@@ -438,8 +436,6 @@ fn utf16_exports_are_read_like_utf8_ones() {
 
     assert_eq!(from_utf16.bundle.entities, reg_import().bundle.entities);
 }
-
-// --- port forwards -------------------------------------------------------------------
 
 #[test]
 fn port_forwards_cover_local_remote_and_dynamic() {
@@ -864,8 +860,6 @@ fn an_invalid_proxy_user_name_is_reported_and_keeps_the_proxy() {
     }
 }
 
-// --- hostile and malformed input -----------------------------------------------------
-
 #[test]
 fn malformed_registry_exports_fail_closed() {
     let cases: Vec<(&str, Vec<u8>)> = vec![
@@ -1027,8 +1021,6 @@ fn garbage_and_cut_down_exports_never_panic() {
         let _ = PortForward::parse_list(&String::from_utf8_lossy(&noise));
     }
 }
-
-// --- host keys -----------------------------------------------------------------------
 
 /// The SSH wire strings of a `.pub` file's key blob.
 fn pub_blob(file: &str) -> (String, Vec<Vec<u8>>, String) {
@@ -1209,8 +1201,6 @@ fn host_keys_are_a_separate_list_and_never_part_of_the_bundle() {
     );
 }
 
-// --- sources -------------------------------------------------------------------------
-
 fn putty_dir() -> TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     let sessions = dir.path().join("sessions");
@@ -1319,8 +1309,6 @@ fn the_registry_source_reads_the_same_fields_as_a_reg_export() {
             .expect("an absent key is an empty store")
     );
 }
-
-// --- the shared pipeline -------------------------------------------------------------
 
 #[derive(Default)]
 struct MemoryKeyring(Mutex<HashMap<(String, String), Vec<u8>>>);
@@ -1508,8 +1496,6 @@ fn a_registry_export_and_a_directory_import_user_names_on_request() {
         session(&from_reg, "web server")
     );
 }
-
-// --- inherited behaviour -------------------------------------------------------------
 
 fn import_session(text: &str) -> Session {
     let bundle = PuttyImporter::session_file("s")

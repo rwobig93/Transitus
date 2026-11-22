@@ -388,8 +388,6 @@ mod tests {
         );
     }
 
-    // --- malformed-input regressions ---------------------------------
-
     #[test]
     fn regression_sb_interrupted_by_command_recovers_on_that_command() {
         // `IAC SB 24 1 IAC NOP` is not a valid end for the subnegotiation:
@@ -454,8 +452,6 @@ mod tests {
         }
     }
 
-    // --- property tests ----------------------------------------------
-
     #[test]
     fn property_escaped_payload_round_trips_under_random_chunking() {
         let mut rng = Xorshift(0x9E37_79B9_7F4A_7C15);
@@ -509,8 +505,6 @@ mod tests {
             assert!(whole.2.buffered_len() <= MAX_SUBNEGOTIATION_LEN);
         }
     }
-
-    // --- encoder -------------------------------------------------------
 
     #[test]
     fn escape_doubles_iac() {

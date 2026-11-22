@@ -537,8 +537,6 @@ fn a_repeater_and_a_legacy_tunnel_flag_skip_the_profile() {
     }
 }
 
-// --- RD Gateway ---------------------------------------------------------------------------
-
 fn rdp_profile(lines: &str) -> String {
     profile("RDP", &format!("server=h.test\n{lines}"))
 }
@@ -1405,8 +1403,6 @@ fn the_option_leaves_rdp_and_vnc_names_alone() {
     };
     assert_eq!(vnc.display.username.as_deref(), Some("bob"));
 }
-
-// --- inherited behaviour -------------------------------------------------------------
 
 fn only_session(protocol: &str, lines: &str) -> Session {
     RemminaImporter::new()

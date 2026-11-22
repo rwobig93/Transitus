@@ -120,8 +120,6 @@ async fn sign_and_verify(
     signature
 }
 
-// --- PKCS#11 / SoftHSM2 -----------------------------------------------------------------
-
 #[tokio::test]
 async fn softhsm_rsa_key_authenticates_after_one_pin_prompt() {
     let (hsm, _serial) = hsm!();
@@ -1019,8 +1017,6 @@ async fn softhsm_pins_never_reach_the_logs() {
     }
 }
 
-// --- Windows CNG through a fake provider ------------------------------------------------
-
 /// What the fake certificate store and key handle observed.
 #[derive(Default)]
 struct CngLog {
@@ -1299,8 +1295,6 @@ async fn cng_rsa_schemes_hash_on_the_host_and_reach_the_provider() {
         ]
     );
 }
-
-// --- Real hardware (manual) -------------------------------------------------------------
 
 /// Signs with every key of a real token and verifies the signatures locally.
 async fn sign_with_real_token(signer: SmartCardSigner, pin: &'static str) {

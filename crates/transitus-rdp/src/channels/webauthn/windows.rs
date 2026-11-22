@@ -163,8 +163,6 @@ impl WebAuthnBackend for WindowsBackend {
     }
 }
 
-// ---- the plugin ----
-
 /// webauthn.dll's plugin as the plugin thread drives it: one instance per session, a channel
 /// instance opened and closed per request (as Windows hosts do).
 pub(crate) trait Plugin {
@@ -610,8 +608,6 @@ fn written_bytes(messages: &[SvcMessage]) -> Result<Vec<u8>, String> {
     }
     Ok(response)
 }
-
-// ---- the public API ----
 
 /// The public webauthn.dll API through `ironrdp-rdpewa-native`: requests with clientDataJSON
 /// only (the API hashes it itself). The crate gets the guard's validated rp id and CTAP map, not

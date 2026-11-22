@@ -418,8 +418,6 @@ pub fn clamp_timeout(timeout_ms: u32) -> Duration {
     Duration::from_millis(u64::from(timeout_ms)).clamp(MIN_TIMEOUT, MAX_TIMEOUT)
 }
 
-// ---- CBOR structure scan ----
-
 /// A map key as far as duplicates go: the same integer is the same key however it is encoded.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum KeyId<'a> {
@@ -550,8 +548,6 @@ fn head(data: &[u8], pos: &mut usize) -> Result<(u8, u64), Refusal> {
         .fold(0u64, |value, byte| (value << 8) | u64::from(*byte));
     Ok((major, argument))
 }
-
-// ---- CTAP map ----
 
 /// The validated CTAP map of one request.
 struct Ctap {
@@ -784,8 +780,6 @@ fn options_map(value: &CborValue, names: &[&str]) -> Result<CborValue, Refusal> 
     .map(CborValue::Map)
 }
 
-// ---- CTAP2 canonical CBOR (CTAP 2.1, 8. Message Encoding) ----
-
 fn encode_head(out: &mut Vec<u8>, major: u8, argument: u64) {
     let major = major << 5;
     match argument {
@@ -883,8 +877,6 @@ fn encode_canonical(value: &CborValue, out: &mut Vec<u8>) {
         CborValue::Raw(bytes) => out.extend_from_slice(bytes),
     }
 }
-
-// ---- clientDataJSON ----
 
 fn check_client_data(
     kind: OperationKind,

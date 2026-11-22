@@ -39,8 +39,6 @@ const LABEL: &str = "deploy-key";
 const ACCOUNT: &str = "svc-transitus";
 const PASSPHRASE: &str = "export file passphrase";
 
-// ---- fixtures ----------------------------------------------------------------------------
-
 type Entries = HashMap<(String, String), Vec<u8>>;
 
 /// The OS keyring of the test account, in memory; clones share it. `broken` makes every call
@@ -477,8 +475,6 @@ fn assert_no_secret(text: &str) {
     }
 }
 
-// ---- arguments ---------------------------------------------------------------------------
-
 #[test]
 fn the_vault_commands_parse_and_a_bad_vault_id_is_a_usage_error() {
     let id = Uuid::new_v4().to_string();
@@ -504,8 +500,6 @@ fn the_vault_commands_parse_and_a_bad_vault_id_is_a_usage_error() {
         assert_eq!(err.exit_code(), 2, "{bad:?}");
     }
 }
-
-// ---- enable ------------------------------------------------------------------------------
 
 #[test]
 fn enable_refuses_a_non_terminal_and_root_before_printing_or_changing_anything() {
@@ -681,8 +675,6 @@ fn enable_without_a_vault_exits_8_and_creates_nothing() {
     );
 }
 
-// ---- disable -----------------------------------------------------------------------------
-
 #[test]
 fn disable_revokes_the_slot_and_removes_the_key_without_asking() {
     let (lab, id) = Lab::enabled();
@@ -761,8 +753,6 @@ fn disable_with_a_vault_id_and_no_vault_only_removes_that_key() {
     assert_eq!(lab.slots(), [Slot::Interactive, Slot::Unattended]);
 }
 
-// ---- status ------------------------------------------------------------------------------
-
 #[test]
 fn status_exits_0_only_when_on_and_usable_and_says_why_not() {
     let lab = Lab::new();
@@ -810,8 +800,6 @@ fn status_exits_0_only_when_on_and_usable_and_says_why_not() {
         );
     }
 }
-
-// ---- headless runs -----------------------------------------------------------------------
 
 fn vault_script(id: CredentialRef) -> String {
     format!(
@@ -966,8 +954,6 @@ fn an_unlock_that_cannot_be_audited_does_not_happen() {
     assert!(!vault.lock(), "the vault was never left unlocked");
 }
 
-// ---- export ------------------------------------------------------------------------------
-
 #[test]
 fn export_with_credentials_needs_unattended_unlock_and_then_includes_them() {
     let (lab, id) = Lab::with_vault();
@@ -1001,8 +987,6 @@ fn export_with_credentials_needs_unattended_unlock_and_then_includes_them() {
     assert!(audit.contains(" export-with-credentials vault="), "{audit}");
     assert_no_secret(&audit);
 }
-
-// ---- admin policy ------------------------------------------------------------------------
 
 const FORBIDDEN: &str = "your administrator does not allow unattended vault unlock";
 
@@ -1158,8 +1142,6 @@ fn without_the_policy_the_unattended_use_is_unchanged() {
     assert!(!lab.audit().contains("forbidden-by-policy"));
 }
 
-// ---- admin policy problems ---------------------------------------------------------------
-
 const PROBLEM: &str = "administrator policy: ForbidUnattendedVaultUnlock = 2 (from registry): \
                        expected 0 or 1";
 
@@ -1213,8 +1195,6 @@ fn enable_status_and_export_consult_the_policy_problems() {
     .expect("export");
     assert_eq!(lab.policy.unreported(), 0, "export reports them");
 }
-
-// ---- script secrets ----------------------------------------------------------------------
 
 const NETBOX_TOKEN: &str = "nbt_headless-netbox-token";
 const OTHER_TOKEN: &str = "other-headless-token";
@@ -1426,8 +1406,6 @@ fn the_admin_policy_refuses_script_secrets_before_the_vault_is_opened() {
     assert!(!log.contains("vault opened"), "{log}");
     assert!(lab.secret_audit().is_empty(), "{}", lab.audit());
 }
-
-// ---- script secrets bound to parameters --------------------------------------------------
 
 /// A script whose required secret parameter `token` is printed, which shows its handle.
 const BOUND_SCRIPT: &str = "-- transitus:parameters\n\

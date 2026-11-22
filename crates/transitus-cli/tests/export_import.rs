@@ -49,8 +49,6 @@ const CLI: &str = env!("CARGO_BIN_EXE_transitus-cli");
 const PASSPHRASE: &str = "correct horse battery staple";
 const BACKUPS: usize = 5;
 
-// ---- fixtures ----------------------------------------------------------------------------
-
 /// These tests never open a vault, so they never reach a keyring.
 struct NoKeys;
 
@@ -421,8 +419,6 @@ fn passphrase(text: &str) -> Passphrase {
     Passphrase::new(Secret::new(text.to_owned())).expect("passphrase")
 }
 
-// ---- export ------------------------------------------------------------------------------
-
 #[test]
 fn export_writes_an_encrypted_file_and_says_what_it_holds() {
     let sample = sample();
@@ -661,8 +657,6 @@ fn export_refuses_an_existing_file_unless_forced_and_a_failed_export_keeps_it() 
     assert_eq!(folder.expect_err("a folder").exit, Exit::Usage);
 }
 
-// ---- export from a script ----------------------------------------------------------------
-
 fn script_job(path: &Path, categories: Vec<ApiExportCategory>, force: bool) -> ExportJob {
     ExportJob {
         categories,
@@ -778,8 +772,6 @@ fn a_script_export_of_a_missing_data_folder_or_an_empty_passphrase_writes_nothin
     assert_eq!(blank.kind, ErrorKind::InvalidRequest);
     assert!(!target.exists());
 }
-
-// ---- import from a script ----------------------------------------------------------------
 
 fn import_job(file: &Path, mode: ImportMode) -> ImportJob {
     ImportJob {
@@ -1117,8 +1109,6 @@ fn a_script_import_of_a_wrong_passphrase_or_a_missing_file_writes_nothing() {
     assert_eq!(nowhere.kind, ErrorKind::NotFound);
     assert_eq!(snapshot(&target.data()), before);
 }
-
-// ---- import ------------------------------------------------------------------------------
 
 #[test]
 fn the_round_trip_brings_everything_and_a_second_import_changes_nothing() {
@@ -1523,8 +1513,6 @@ fn a_wrong_passphrase_a_foreign_file_and_a_missing_file_are_usage_errors_without
     assert!(Inventory::of(&target.data()).is_empty());
 }
 
-// ---- the real binary ---------------------------------------------------------------------
-
 fn binary(args: &[&str], stdin: &str, envs: &[(&str, &str)]) -> ProcessOutput {
     let mut child = Process::new(CLI)
         .args(args)
@@ -1701,8 +1689,6 @@ fn a_command_waits_for_the_store_lock_and_exits_4_when_it_stays_busy() {
     assert!(!Path::new(&file).exists());
     drop(held);
 }
-
-// ---- beside a running Transitus ----------------------------------------------------------
 
 /// A private endpoint for one test.
 fn test_endpoint(dir: &Path) -> Endpoint {

@@ -125,8 +125,6 @@ fn from_handshake_rejects_a_non_authenticated_state_without_panicking() {
     assert!(matches!(err, RfbError::InvalidTransition(_)));
 }
 
-// ---- a scripted server ----
-
 const PASSWORD: &[u8] = b"hunter2";
 const CHALLENGE: [u8; 16] = [7; 16];
 

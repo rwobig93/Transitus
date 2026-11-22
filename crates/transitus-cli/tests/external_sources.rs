@@ -36,8 +36,6 @@ const SOURCE_PASSWORD: &str = "kdbx-SENTINEL-unlock";
 const ITEM_SECRET: &str = "db-SENTINEL-secret";
 const ACCOUNT: &str = "svc-transitus";
 
-// ---- fixtures ----------------------------------------------------------------------------
-
 /// Keyring entries by service and account.
 type Entries = HashMap<(String, String), Vec<u8>>;
 
@@ -315,8 +313,6 @@ fn script_output(log: &str) -> Vec<&str> {
     log.lines().filter(|line| !line.starts_with('[')).collect()
 }
 
-// ---- reads ---------------------------------------------------------------------------------
-
 #[test]
 fn a_headless_lua_run_resolves_a_link_after_unlocking_its_source_from_the_vault_entry() {
     let lab = Lab::new(Unlock::PasswordEntry);
@@ -387,8 +383,6 @@ fn the_headless_host_reads_the_password_with_the_vault_released_and_unlocks_once
         "locking the vault locks the source"
     );
 }
-
-// ---- refusals ------------------------------------------------------------------------------
 
 #[test]
 fn a_forbidding_policy_leaves_the_source_locked_and_the_read_says_so() {
@@ -469,8 +463,6 @@ fn a_kind_the_policy_forbids_is_not_attached_and_its_links_say_policy() {
     assert!(lab.line("external-read").contains(" result=failed "));
 }
 
-// ---- audit ---------------------------------------------------------------------------------
-
 #[test]
 fn a_source_unlock_that_cannot_be_audited_is_undone() {
     let lab = Lab::new(Unlock::PasswordEntry);
@@ -504,8 +496,6 @@ fn a_link_read_that_cannot_be_audited_returns_no_value() {
     assert!(!message.contains(ITEM_SECRET));
     assert_eq!(lab.fake.fetches(), fetches + 1, "the source was read");
 }
-
-// ---- export --------------------------------------------------------------------------------
 
 #[test]
 fn export_with_credentials_carries_the_link_and_its_source_but_no_secret() {

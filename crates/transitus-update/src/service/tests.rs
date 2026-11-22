@@ -63,8 +63,6 @@ fn eventually(what: &str, condition: impl Fn() -> bool) {
     }
 }
 
-// ---- settings and modes ------------------------------------------------------------------------
-
 /// Enabled, no background checks (each test turns them on when it is about them), daily.
 fn settings() -> UpdateSettings {
     UpdateSettings {
@@ -100,8 +98,6 @@ fn auto(start: (u32, u32), end: (u32, u32)) -> UpdateMode {
 fn auto_all_day() -> UpdateMode {
     auto((0, 0), (0, 0))
 }
-
-// ---- release server ----------------------------------------------------------------------------
 
 /// The kind of install under test and the package the release offers for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -309,8 +305,6 @@ impl Release {
     }
 }
 
-// ---- fake platform, clock and observer ---------------------------------------------------------
-
 #[derive(Default)]
 struct FakePlatform {
     exe: PathBuf,
@@ -482,8 +476,6 @@ fn decision_of(status: &UpdateStatus) -> InstallDecision {
     }
 }
 
-// ---- the fixture -------------------------------------------------------------------------------
-
 /// An install of the running version, its download directory, the release server, a clock and
 /// the open sessions.
 struct Fixture {
@@ -611,8 +603,6 @@ fn ssh(link: LinkState) -> Activity {
     }
 }
 
-// ---- policy ------------------------------------------------------------------------------------
-
 #[test]
 fn policy_disabled_makes_no_request_and_clears_planned_installs() {
     let fx = Fixture::new(Kind::Portable);
@@ -685,8 +675,6 @@ fn disabling_updates_by_policy_mid_download_stops_everything() {
     assert_eq!(service.status(), UpdateStatus::Disabled);
     service.shutdown();
 }
-
-// ---- checks ------------------------------------------------------------------------------------
 
 #[test]
 fn a_manual_check_reports_up_to_date_and_persists_the_check() {
@@ -1027,8 +1015,6 @@ fn a_corrupt_state_file_starts_from_defaults() {
     assert_eq!(state.written_by, Some(v(RUNNING)));
 }
 
-// ---- user installs -----------------------------------------------------------------------------
-
 #[test]
 fn a_user_install_downloads_applies_and_then_checks_only_report() {
     let fx = Fixture::new(Kind::Portable);
@@ -1348,8 +1334,6 @@ fn a_deb_update_ends_in_a_manual_install() {
     service.shutdown();
 }
 
-// ---- automatic installs ------------------------------------------------------------------------
-
 #[test]
 fn auto_mode_installs_inside_the_window_without_sessions() {
     let fx = Fixture::new(Kind::Portable);
@@ -1526,8 +1510,6 @@ fn a_failed_version_is_offered_but_never_installed_by_itself() {
     service.shutdown();
 }
 
-// ---- skip and remind later ---------------------------------------------------------------------
-
 #[test]
 fn a_skipped_version_stays_hidden_until_a_newer_one_appears() {
     let fx = Fixture::new(Kind::Portable);
@@ -1599,8 +1581,6 @@ fn remind_later_hides_the_version_until_the_reminder_passes() {
     service.shutdown();
     assert_eq!(fx.state().remind, None);
 }
-
-// ---- start, shutdown and sessions --------------------------------------------------------------
 
 #[test]
 fn the_msi_result_of_the_previous_run_is_reported_once_at_start() {

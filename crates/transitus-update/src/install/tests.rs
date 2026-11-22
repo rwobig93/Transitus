@@ -31,8 +31,6 @@ fn cli_name() -> String {
     format!("transitus-cli{}", std::env::consts::EXE_SUFFIX)
 }
 
-// ---- release server -------------------------------------------------------------------------
-
 struct ReleaseAsset {
     name: String,
     kind: &'static str,
@@ -189,8 +187,6 @@ fn asset_requests(server: &MockServer) -> Vec<String> {
         .collect()
 }
 
-// ---- fake platform --------------------------------------------------------------------------
-
 #[derive(Default)]
 struct FakePlatform {
     exe: PathBuf,
@@ -305,8 +301,6 @@ fn installer(
     )
 }
 
-// ---- packages and install directories -------------------------------------------------------
-
 fn zip_package(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default();
@@ -412,8 +406,6 @@ fn platform_for(exe: &Path) -> FakePlatform {
         ..FakePlatform::default()
     }
 }
-
-// ---- the pipeline ---------------------------------------------------------------------------
 
 #[test]
 fn a_portable_zip_update_is_verified_downloaded_and_swapped_keeping_the_previous_version() {
@@ -1276,8 +1268,6 @@ fn a_matching_earlier_download_is_reused() {
     assert_eq!(asset_requests(&server).len(), 1);
 }
 
-// ---- detection ------------------------------------------------------------------------------
-
 #[test]
 fn the_portable_marker_makes_a_portable_install_and_wins_over_an_msi_registration() {
     let fixture = portable_fixture();
@@ -1709,8 +1699,6 @@ fn the_deb_executable_matches_the_package_metadata() {
     assert_eq!(DEB_EXECUTABLE, "/usr/bin/transitus");
 }
 
-// ---- archive extraction -----------------------------------------------------------------------
-
 fn extract_err(format: &str, bytes: Vec<u8>) -> InstallError {
     let temp = tempfile::tempdir().unwrap();
     let archive = temp.path().join("archive");
@@ -1759,8 +1747,6 @@ fn archives_with_escaping_paths_links_or_reserved_names_are_refused() {
         InstallError::BadPackage(_)
     ));
 }
-
-// ---- resumable download, progress, cancel, pre-flight and cleanup --------------------
 
 /// Incompressible bytes (a fixed LCG), so packages stay large inside a zip.
 fn noise(len: usize) -> Vec<u8> {

@@ -811,8 +811,6 @@ fn the_option_leaves_ftp_names_and_other_sessions_alone() {
     assert!(unmapped(&telnet, "t.test").contains(&"Username".to_owned()));
 }
 
-// --- inherited behaviour -------------------------------------------------------------
-
 fn only_session(text: &str) -> Session {
     SecureCrtImporter::new()
         .with_usernames(true)

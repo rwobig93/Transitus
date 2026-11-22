@@ -24,8 +24,6 @@ fn start(
         .on_startup(&v(running), prompt, &unelevated(spawner), args())
 }
 
-// ---- the decision ------------------------------------------------------------------------------
-
 #[test]
 fn the_decision_asks_from_the_third_start_since_the_last_answer() {
     let pending = |attempts, declined| PendingStart {
@@ -53,8 +51,6 @@ fn the_decision_asks_from_the_third_start_since_the_last_answer() {
         );
     }
 }
-
-// ---- the marker --------------------------------------------------------------------------------
 
 #[test]
 fn the_marker_round_trips_and_lives_where_the_install_keeps_its_update_files() {
@@ -290,8 +286,6 @@ fn a_corrupt_or_backwards_marker_is_deleted() {
     assert_eq!(prompt.asked(), 0);
 }
 
-// ---- failed reverts ----------------------------------------------------------------------------
-
 #[test]
 fn an_unusable_rollback_copy_is_refused_and_reported_with_the_manual_steps() {
     let install = PortableInstall::new();
@@ -371,8 +365,6 @@ fn restore_refuses_a_rollback_copy_outside_the_update_directory_or_with_user_dat
     );
     assert_eq!(install.read(&executable_name()), b"new gui");
 }
-
-// ---- AppImage ----------------------------------------------------------------------------------
 
 struct AppImageInstall {
     _temp: tempfile::TempDir,
@@ -461,8 +453,6 @@ fn an_appimage_marker_not_pointing_at_the_kept_previous_file_is_refused() {
         ))
     );
 }
-
-// ---- healthy mark, manual command, relaunch rights ---------------------------------------------
 
 #[test]
 fn a_healthy_start_deletes_the_marker_and_the_copies_of_failed_versions() {

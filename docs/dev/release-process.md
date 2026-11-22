@@ -11,7 +11,7 @@ This page describes how releases are cut, signed and published, how to set the p
 3. `tag-release` reads that answer:
    - `<version> (no release)` - logs `no releasable commits since v<version> ... - not tagging` and exits 0 without contacting the remote
    - `<version>` - pushes one annotated tag `v<version>` on the pipeline's commit using `RELEASE_TOKEN`
-4. The tag push starts a tag pipeline: `package:windows:release` and `package:linux:release` (the same scripts the MR ran, on the release runners), then `merge-sha256sums`, `release-notes`, `sign-manifest` and `publish-release`
+4. The tag push starts a tag pipeline: `package:windows:release` and `package:linux:release` (the same scripts the MR ran, on the same runners), then `merge-sha256sums`, `release-notes`, `sign-manifest` and `publish-release`
 
 Which commits are releasable, and the pre-1.0 bump rule, is defined in [`xtask/src/commands/version.rs`](../../xtask/src/commands/version.rs)
 
@@ -31,8 +31,7 @@ Workflow rules and job rules live in [`.gitlab-ci.yml`](../../.gitlab-ci.yml) an
 | `deny:policy` | yes | - | - | - |
 | `deny:advisories` | yes | - | - | yes |
 | `package:windows` (MSI and zip), `package:linux` (deb, AppImage and tarball) | yes | - | - | - |
-| `package:windows:release`, `package:linux:release` (the same packages, on the release runners) | - | - | protected `v*` | - |
-| `package:windows:crosscheck` | - | - | protected `vX.Y.Z` with `RELEASE_CROSSCHECK=true` | - |
+| `package:windows:release`, `package:linux:release` (the same packages) | - | - | protected `v*` | - |
 | `vnc-image:*`, `rdp-image:xrdp` | when its Dockerfile changes | - | - | - |
 | `plan-release`, `tag-release` | - | yes | - | - |
 | `release-notes`, `merge-sha256sums`, `sign-manifest`, `publish-release` | - | - | protected `vX.Y.Z` only | - |
@@ -65,8 +64,7 @@ Defined in [`ci/release.yml`](../../ci/release.yml); the shell steps live in [`s
 |---|---|---|---|
 | `plan-release` | `main` push | none | `xtask version next` -> `target/release/next-version.txt` |
 | `tag-release` | `main` push | `RELEASE_TOKEN` | [`tag-release.sh`](../../scripts/release/tag-release.sh): tag and push, or log a no-op |
-| `package:windows:release`, `package:linux:release` | tag | none | on the `windows-release` and `linux-release` runners, builds MSI and zip, and deb, AppImage and tarball, each from one release build; the MR runs the same script as `package:windows` and `package:linux` ([`ci/package.yml`](../../ci/package.yml)); both start with the secret canary `xtask release-guard --secrets-only` ([ci-security.md](ci-security.md#secret-reachability)) and end with `xtask release-guard` |
-| `package:windows:crosscheck` | tag, opt-in | none | rebuilds the zip on a second Windows release runner and fails when its SHA-256 differs; `sign-manifest` waits for it when it runs ([ci-security.md](ci-security.md#release-cross-check)) |
+| `package:windows:release`, `package:linux:release` | tag | none | builds MSI and zip, and deb, AppImage and tarball, each from one release build; the MR runs the same script as `package:windows` and `package:linux` ([`ci/package.yml`](../../ci/package.yml)); both start with the secret canary `xtask release-guard --secrets-only` ([ci-security.md](ci-security.md#secret-reachability)) and end with `xtask release-guard` |
 | `merge-sha256sums` | tag | none | `xtask release-manifest --notes-file target/release/release-notes.md` -> canonical `SHA256SUMS` + `release-manifest.json` with the notes embedded (needs `release-notes`) |
 | `release-notes` | tag | none | `xtask release-notes` -> `release-notes.md` for this tag only |
 | `sign-manifest` | tag | `MINISIGN_SECRET_KEY_B64`, `MINISIGN_KEY_PASSWORD` | [`sign-manifest.sh`](../../scripts/release/sign-manifest.sh) -> `release-manifest.json.minisig`. Refuses a manifest without `release_notes` before it touches a secret |
@@ -112,14 +110,14 @@ Both secret keys are held offline by the maintainer. `sign-manifest` refuses to 
 - **Tag creation** uses `RELEASE_TOKEN`, a project access token, because `CI_JOB_TOKEN` cannot push tags. The token is passed to git through a credential helper that reads it from the environment, so it never appears in a URL, argument or config file
 - **No secret during compilation** - protected variables reach every job on a protected ref, including the package jobs of a tag pipeline, which compile third-party crates. Each secret is therefore also limited to a GitLab environment scope, and only the job that needs it declares that environment with `action: prepare` (grants the environment's variables without recording a deployment). Those jobs build nothing: the version and manifest are computed by secret-free jobs first
 - **Signing key handling** - `sign-manifest.sh` forces `set +x`, fails closed if either variable is missing or empty, decodes the key into a `0700` directory on `/dev/shm` (tmpfs, never inside the project directory), pipes the password to minisign on stdin, runs minisign with both variables removed from its environment, and deletes the key in an `EXIT` trap that also fires on `INT`/`TERM`/`HUP`. The job's `after_script` removes the same temp pattern again if the shell was killed outright
-- **Publish gates** - `publish-release.sh` refuses to upload anything unless every asset matches `SHA256SUMS`, the manifest signature verifies against the committed public key, the manifest version matches the tag, and the signed release notes match `release-notes.md`. `glab release create --no-update` makes a re-run fail instead of rewriting a published release. It also fails before the first upload when the package already holds a file with the name of an asset, so a failed publish is re-run after deleting that package version, and the registry settings 15 and 16 keep anyone else from replacing a file. An option that avoids the registry as the trust anchor is to attach the assets from the artifacts of the protected-tag jobs instead of uploading copies
+- **Publish gates** - `publish-release.sh` refuses to upload anything unless every asset matches `SHA256SUMS`, the manifest signature verifies against the committed public key, the manifest version matches the tag, and the signed release notes match `release-notes.md`. `glab release create --no-update` makes a re-run fail instead of rewriting a published release. It also fails before the first upload when the package already holds a file with the name of an asset, so a failed publish is re-run after deleting that package version, and the registry settings 14 and 15 keep anyone else from replacing a file. An option that avoids the registry as the trust anchor is to attach the assets from the artifacts of the protected-tag jobs instead of uploading copies
 - **No re-tag loop** - `tag-release` only matches branch push pipelines, `tag-release.sh` refuses to run when `CI_COMMIT_TAG` is set, and a tag push adds no commit to `main`
 - **Races** - `tag-release` uses `resource_group: release-tagging`, skips when the tag already exists on the remote, and skips when its commit is no longer the tip of `main` (the newer pipeline tags instead)
 - Do not enable `CI_DEBUG_TRACE` on release pipelines: it dumps job variables into the log
 
 ## One-time setup
 
-Settings 1 to 8 were completed by the maintainer on 2026-09-28. Settings 9, 11, 12, 14, 15 and 16 (environment scopes, merge settings, release runners and package protection) are open, and the pipeline design relies on them. Confirm each setting with [Verify the setup](#verify-the-setup) before a release
+Settings 1 to 8 were completed by the maintainer on 2026-09-28. Settings 9, 11, 12, 14 and 15 (environment scopes, merge settings and package protection) are open, and the pipeline design relies on them. Confirm each setting with [Verify the setup](#verify-the-setup) before a release
 
 | # | Setting | Expected state | Status |
 |---|---|---|---|
@@ -129,16 +127,15 @@ Settings 1 to 8 were completed by the maintainer on 2026-09-28. Settings 9, 11, 
 | 4 | `RELEASE_TOKEN` | Project access token `release-tagger`, role Maintainer, scope `write_repository`, with an expiry date; stored protected + masked | Completed 2026-09-28 |
 | 5 | Protected tags | `v*`, allowed to create: Maintainers | Completed 2026-09-28 |
 | 6 | Protected branch | `main` | Completed 2026-09-28 |
-| 7 | Runners | The `general` and `windows` runners may run jobs on protected refs. Since setting 14 they run merge request and schedule jobs only | Completed 2026-09-28 |
+| 7 | Runners | The `general` and `windows` runners may run jobs on protected refs | Completed 2026-09-28 |
 | 8 | `CI_JOB_TOKEN` allowlist | Enabled, limited to this project | Completed 2026-09-28 |
 | 9 | Environment scopes | `RELEASE_TOKEN` scope `release-tagging`; `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD` scope `release-signing` | **Open** |
 | 10 | CI image | `ci/linux/Dockerfile` rebuilt with minisign and glab, pushed, and its digest set as `CI_LINUX_IMAGE` in `.gitlab-ci.yml` ([build-image.md](../../ci/linux/build-image.md)) | Completed - v0.1.0 to v0.3.0 were signed and published with it |
 | 11 | Merge method | **Settings > Merge requests > Merge method**: Fast-forward merge, so `main` only ever receives the tree its MR pipeline tested | **Open** (merge commit when last checked, 2026-10-14) |
 | 12 | Merge checks | **Pipelines must succeed** on, **Skipped pipelines are considered successful** off, so a `[ci skip]` push cannot merge untested | Pipelines must succeed: on. Skipped pipelines: **allowed** when last checked, 2026-10-14 |
 | 13 | Maximum artifacts size | At least 250 MB (an administrator setting, in MB, on the project, group or instance), because `package:linux` uploads deb, AppImage and tarball together (about 170 MB) | Raised by the owner on 2026-10-15; the project and group API values were `null` (inherited from the instance, which a project token cannot read), so the first `package:linux` upload is the confirmation |
-| 14 | Release runners | A `windows-release` runner ([windows-runner.md](windows-runner.md#release-runner)) and a `linux-release` runner ([linux-runner.md](linux-runner.md#release-runner)), each a project runner on its own host with only that tag, **Protected** (`ref_protected`), **Run untagged jobs** off and locked to this project. Every job of a protected tag or a `main` push waits for them | **Open** (decided, not yet applied) |
-| 15 | Generic package protection | **Settings > Packages and registries > Package registry > Protected packages**: a rule for package name `transitus`, type generic, minimum access level to push **Maintainer**, to delete **Maintainer** or higher, so a Developer or a merge request pipeline `CI_JOB_TOKEN` cannot add or remove release files | **Open** (decided, not yet applied) |
-| 16 | Duplicate generic packages | Top-level group **Settings > Packages and registries > Package registry > Allow duplicates** off, and no exception regex that matches `transitus`, so a second upload under a release asset name is refused | **Open** (decided, not yet applied) |
+| 14 | Generic package protection | **Settings > Packages and registries > Package registry > Protected packages**: a rule for package name `transitus`, type generic, minimum access level to push **Maintainer**, to delete **Maintainer** or higher, so a Developer or a merge request pipeline `CI_JOB_TOKEN` cannot add or remove release files | **Open** (decided, not yet applied) |
+| 15 | Duplicate generic packages | Top-level group **Settings > Packages and registries > Package registry > Allow duplicates** off, and no exception regex that matches `transitus`, so a second upload under a release asset name is refused | **Open** (decided, not yet applied) |
 
 The `release-tagger` token's expiry date is the maintainer's to track; rotate it before it lapses or `tag-release` fails with an authentication error
 
@@ -163,8 +160,7 @@ glab auth login --hostname gitlab.wobig.tech
 | 10 | `grep CI_LINUX_IMAGE: .gitlab-ci.yml` | The digest is not the all-zero placeholder |
 | 11, 12 | `glab api projects/:id \| jq '{merge_method, only_allow_merge_if_pipeline_succeeds, allow_merge_on_skipped_pipeline}'` | `"ff"`, `true`, `false` |
 | 13 | `glab api projects/:id \| jq .max_artifacts_size`; with `null`, ask an administrator for **Admin > Settings > CI/CD > Maximum artifacts size** | At least `250`, or the latest MR pipeline's `package:linux` uploaded its artifacts |
-| 14 | `glab api projects/:id/runners` then `glab api runners/<id>` per release runner | Online, `access_level: "ref_protected"`, `run_untagged: false`, `locked: true`, `tag_list` is `["windows-release"]` or `["linux-release"]`, and no other runner carries either tag |
-| 15, 16 | `bash scripts/ci/check-package-protection.sh` (reads the protection rules and the group package settings with `glab`, needs `jq`) | Exits 0 and prints `package-protection: ... is protected`; otherwise it names each missing setting |
+| 14, 15 | `bash scripts/ci/check-package-protection.sh` (reads the protection rules and the group package settings with `glab`, needs `jq`) | Exits 0 and prints `package-protection: ... is protected`; otherwise it names each missing setting |
 
 If API access is not available, ask the maintainer for screenshots of **Settings > CI/CD > Variables**, **Settings > Access tokens**, **Settings > Repository > Protected branches / Protected tags**, **Settings > CI/CD > Runners** and **Settings > CI/CD > Job token permissions** showing the same values
 

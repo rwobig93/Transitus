@@ -17,7 +17,7 @@ enum PrePushStep {
     ToolchainPins,
     DevOnlyFeatures,
     DocsLinks,
-    RunnerIsolation,
+    ProtectedCache,
     CommitLint,
     Deny,
     Check,
@@ -31,7 +31,7 @@ impl PrePushStep {
         Self::ToolchainPins,
         Self::DevOnlyFeatures,
         Self::DocsLinks,
-        Self::RunnerIsolation,
+        Self::ProtectedCache,
         Self::CommitLint,
         Self::Deny,
         Self::Check,
@@ -56,7 +56,7 @@ impl PrePushStep {
             Self::ToolchainPins => "toolchain-pins",
             Self::DevOnlyFeatures => "dev-only-features",
             Self::DocsLinks => "docs-links",
-            Self::RunnerIsolation => "runner-isolation",
+            Self::ProtectedCache => "protected-cache",
             Self::CommitLint => "commit-lint",
             Self::Deny => "deny",
             Self::Check => "cargo check",
@@ -70,7 +70,7 @@ impl PrePushStep {
             Self::ToolchainPins => StaticChecks::toolchain_pins(),
             Self::DevOnlyFeatures => StaticChecks::dev_only_features(),
             Self::DocsLinks => StaticChecks::docs_links(),
-            Self::RunnerIsolation => StaticChecks::runner_isolation(),
+            Self::ProtectedCache => StaticChecks::protected_cache(),
             Self::CommitLint => {
                 base.verify()?;
                 CommitLintCommand {
@@ -249,7 +249,7 @@ mod tests {
                 "toolchain-pins",
                 "dev-only-features",
                 "docs-links",
-                "runner-isolation",
+                "protected-cache",
                 "commit-lint",
                 "deny",
                 "cargo check",
@@ -330,7 +330,7 @@ mod tests {
                 PrePushStep::ToolchainPins,
                 PrePushStep::DevOnlyFeatures,
                 PrePushStep::DocsLinks,
-                PrePushStep::RunnerIsolation,
+                PrePushStep::ProtectedCache,
                 PrePushStep::CommitLint
             ]
         );

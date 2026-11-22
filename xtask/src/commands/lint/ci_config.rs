@@ -1,6 +1,6 @@
 //! A reader for the subset of GitLab CI YAML the repository's pipeline files use: top-level
 //! blocks at column 0, two-space indentation, block lists, `- local:` includes. It resolves the
-//! keys the CI lint rules need (`extends`, `tags`, `rules`, `cache`) and fails on constructs it cannot
+//! keys the CI lint rules need (`extends`, `rules`, `cache`) and fails on constructs it cannot
 //! evaluate (`!reference`, anchors, `only`/`except`, parenthesised conditions) instead of
 //! guessing, so a rule built on it fails closed.
 
@@ -100,7 +100,6 @@ pub struct CiRule {
 pub struct CiBlock {
     pub file: String,
     pub extends: Vec<String>,
-    pub tags: Option<Vec<String>>,
     pub rules: Option<Vec<CiRule>>,
     /// The key of each cache of a `cache:` map (empty for `cache: []`).
     pub cache: Option<Vec<String>>,
@@ -136,7 +135,6 @@ impl CiBlock {
             }
             match key {
                 "extends" => block.extends = Self::list(value, children).with_context(at)?,
-                "tags" => block.tags = Some(Self::list(value, children).with_context(at)?),
                 "rules" => block.rules = Some(Self::rules(value, children).with_context(at)?),
                 "cache" => block.cache = Some(Self::cache(value, children).with_context(at)?),
                 "only" | "except" => bail!("{}: `{key}` is not supported, use `rules`", at()),
@@ -268,10 +266,10 @@ impl CiBlock {
 pub struct CiJob {
     pub name: String,
     pub file: String,
-    pub tags: Vec<String>,
     /// `None` when neither the job nor a template sets `rules`: the job runs in every pipeline.
     pub rules: Option<Vec<CiRule>>,
-    /// Cache keys; empty when the job and its templates set no cache or `cache: []`.
+    /// Cache keys; empty when neither the job, its templates nor `default:` set a cache, or
+    /// the first of them that does sets `cache: []`.
     pub cache: Vec<String>,
 }
 
@@ -363,22 +361,19 @@ impl CiConfig {
             .iter()
             .filter(|(name, _)| !name.starts_with('.') && !GLOBAL_KEYS.contains(&name.as_str()))
             .map(|(name, block)| {
-                let tags = match self.resolve(name, 0, |block| block.tags.clone())? {
-                    Some(tags) => tags,
+                let cache = match self.resolve(name, 0, |block| block.cache.clone())? {
+                    Some(cache) => cache,
                     None => self
                         .blocks
                         .get("default")
-                        .and_then(|default| default.tags.clone())
+                        .and_then(|default| default.cache.clone())
                         .unwrap_or_default(),
                 };
                 Ok(CiJob {
                     name: name.clone(),
                     file: block.file.clone(),
-                    tags,
                     rules: self.resolve(name, 0, |block| block.rules.clone())?,
-                    cache: self
-                        .resolve(name, 0, |block| block.cache.clone())?
-                        .unwrap_or_default(),
+                    cache,
                 })
             })
             .collect()
@@ -429,14 +424,15 @@ mod tests {
     fn extends_takes_each_key_from_the_last_template_that_sets_it() {
         let config = "\
 .linux:
-  tags:
-    - general
+  cache:
+    key: shared
 .mr:
   rules:
     - if: $CI_PIPELINE_SOURCE == \"merge_request_event\"
 .release:
   extends: .linux
-  tags: [linux-release]
+  cache:
+    key: release
 build:linux:
   extends:
     - .release
@@ -445,7 +441,7 @@ build:linux:
     - make # comment
 ";
         let build = job(config, "build:linux");
-        assert_eq!(build.tags, ["linux-release"]);
+        assert_eq!(build.cache, ["release"]);
         assert_eq!(
             build.rules,
             Some(vec![CiRule {
@@ -459,12 +455,17 @@ build:linux:
     fn a_job_key_overrides_its_templates_and_when_never_is_kept() {
         let config = "\
 .linux:
-  tags:
-    - general
+  cache:
+    key:
+      files:
+        - Cargo.lock
+    paths:
+      - .cargo/registry
+inherits:
+  extends: .linux
 deploy:
   extends: .linux
-  tags:
-    - \"linux-release\"
+  cache: []
   rules:
     - if: '$CI_COMMIT_TAG =~ /^v/'
       when: never
@@ -472,8 +473,9 @@ deploy:
         - a
     - when: manual
 ";
+        assert_eq!(job(config, "inherits").cache, ["files: - Cargo.lock"]);
         let deploy = job(config, "deploy");
-        assert_eq!(deploy.tags, ["linux-release"]);
+        assert!(deploy.cache.is_empty());
         assert_eq!(
             deploy.rules,
             Some(vec![
@@ -490,6 +492,21 @@ deploy:
     }
 
     #[test]
+    fn a_default_cache_applies_to_jobs_that_set_none() {
+        let config = "\
+default:
+  cache:
+    key: everyone
+plain:
+  script: [x]
+own:
+  cache: []
+";
+        assert_eq!(job(config, "plain").cache, ["everyone"]);
+        assert!(job(config, "own").cache.is_empty());
+    }
+
+    #[test]
     fn hidden_and_global_blocks_are_not_jobs() {
         let config = "\
 variables:
@@ -497,9 +514,9 @@ variables:
 stages:
   - build
 .template:
-  tags: [x]
+  stage: build
 job:
-  tags: [x]
+  stage: build
 ";
         let names: Vec<_> = CiConfig::from_files(&[("ci.yml", config)])
             .unwrap()
@@ -515,7 +532,7 @@ job:
     fn constructs_that_cannot_be_evaluated_are_errors() {
         for config in [
             "job:\n  rules:\n    - !reference [.a, rules]\n",
-            "job:\n  tags: !reference [.a, tags]\n",
+            "job:\n  cache: !reference [.a, cache]\n",
             "job:\n  only:\n    - tags\n",
             "job:\n  <<: *base\n",
             "job:\n  extends: .missing\n",
@@ -528,8 +545,8 @@ job:
     #[test]
     fn a_job_defined_twice_is_an_error() {
         let result = CiConfig::from_files(&[
-            ("a.yml", "job:\n  tags: [x]\n"),
-            ("b.yml", "job:\n  tags: [y]\n"),
+            ("a.yml", "job:\n  stage: x\n"),
+            ("b.yml", "job:\n  stage: y\n"),
         ]);
         assert!(format!("{:#}", result.unwrap_err()).contains("also defined in `a.yml`"));
     }

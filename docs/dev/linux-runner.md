@@ -2,7 +2,7 @@
 
 Audience: maintainers
 
-This page covers the maintenance of the Linux GitLab Runner (`general-runner-01`, host `atmos-utility`) that runs the docker-executor merge request jobs, and the setup of the separate [release runner](#release-runner). The runner is a shared instance runner: other projects use it too, so maintenance must only touch this project's resources. It creates per-slot volumes named `runner-<token>-project-108-concurrent-<n>-...` for build directories and caches, and they grow without bound unless pruned
+This page covers the maintenance of the Linux GitLab Runner (`general-runner-01`, host `atmos-utility`) that runs the docker-executor CI jobs. The runner is a shared instance runner: other projects use it too, so maintenance must only touch this project's resources. It creates per-slot volumes named `runner-<token>-project-108-concurrent-<n>-...` for build directories and caches, and they grow without bound unless pruned
 
 ## Weekly volume prune
 
@@ -35,14 +35,3 @@ Copy the script to the host (any path root can execute), then add a weekly root 
 ```
 
 The script sets its own `PATH`, logs to stdout and exits non-zero if a volume could not be inspected or removed
-
-## Release runner
-
-The Linux jobs of protected refs, `package:linux:release` and every job of [`ci/release.yml`](../../ci/release.yml) (`plan-release`, `tag-release`, `release-notes`, `merge-sha256sums`, `sign-manifest`, `publish-release`), run on a runner tagged `linux-release` instead of `general`. `general` runs every merge request job and is shared with other projects, and its cache and build volumes outlive a job, so a merge request could leave an implant there for the next release build. [Release runner isolation](ci-security.md#release-runner-isolation) explains the threat and what `xtask lint` checks
-
-Set it up as a project runner on a host that does not run `general-runner-01`:
-
-1. Use a Docker executor on a dedicated host or VM, ideally one restored from a clean snapshot before each release. It must be able to pull `$CI_LINUX_IMAGE` from this project's container registry
-2. In GitLab, **Settings > CI/CD > Runners > New project runner**: tag `linux-release` and no other tag, **Run untagged jobs** off, **Protected** on (`access_level` `ref_protected`, so it takes jobs of protected branches and tags only), and locked to this project. Copy the runner authentication token
-3. Register it with that token and `--executor docker`. Tags, protection and untagged jobs come from step 2, not from the command line
-4. Confirm the settings with `glab api runners/<id>`: `access_level` is `ref_protected`, `run_untagged` is `false`, `locked` is `true` and `tag_list` is `["linux-release"]`

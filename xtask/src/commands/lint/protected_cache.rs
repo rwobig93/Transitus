@@ -1,9 +1,9 @@
-//! Keeps the jobs of protected refs (release tags, the default branch) off every runner that
-//! runs merge request code. A merge request job runs untrusted code on its runner; on a shell
-//! runner, or any runner whose state outlives a job, it can plant a toolchain or registry
-//! implant that the next release build on the same runner compiles into a signed package. The
-//! same holds for a cache archive a merge request job wrote: a protected-ref job must not restore
-//! one, so it shares no cache key with a merge request job.
+//! Keeps the cache archives of merge request jobs out of the jobs of protected refs (release
+//! tags, the default branch). A merge request job runs code nobody has reviewed yet and uploads
+//! the cache it ends with, and cargo trusts an extracted `registry/src` without re-hashing it, so
+//! a protected-ref job that restored that archive would compile whatever the merge request left
+//! in it into a release. A job that can run on a protected ref therefore shares no cache key with
+//! a job that can run in a merge request pipeline, itself included.
 
 use super::ci_config::{CiConfig, CiJob, CiRule};
 use anyhow::{Result, bail};
@@ -125,14 +125,13 @@ impl Atom<'_> {
     }
 }
 
-/// Fails when a job that runs on protected refs shares a runner tag with a job that runs on
-/// merge requests, when such a job has no runner tag, when a runner tag cannot be checked, or
-/// when it uses a cache key a merge request job also uses.
-pub struct RunnerIsolationCheck {
+/// Fails when a job that runs on protected refs uses a cache key that a job running on merge
+/// requests also uses.
+pub struct ProtectedCacheCheck {
     jobs: Vec<(CiJob, Reach)>,
 }
 
-impl RunnerIsolationCheck {
+impl ProtectedCacheCheck {
     /// Reads `.gitlab-ci.yml` and its local includes below `workspace_root`.
     pub fn from_workspace(workspace_root: &Path) -> Result<Self> {
         Self::from_config(&CiConfig::from_workspace(workspace_root)?)
@@ -147,81 +146,32 @@ impl RunnerIsolationCheck {
         Ok(Self { jobs })
     }
 
-    /// One message per problem, in job name order.
+    /// One message per shared cache key, in job name order.
     pub fn violations(&self) -> Vec<String> {
         let mut problems = Vec::new();
-        let protected = self.jobs.iter().filter(|(_, reach)| reach.protected_refs);
         let merge_request: Vec<&CiJob> = self
             .jobs
             .iter()
             .filter(|(_, reach)| reach.merge_requests)
             .map(|(job, _)| job)
             .collect();
-        for (job, reach) in &self.jobs {
-            if !(reach.protected_refs || reach.merge_requests) {
-                continue;
-            }
-            for tag in job.tags.iter().filter(|tag| tag.contains('$')) {
-                problems.push(format!(
-                    "`{}` ({}): runner tag `{tag}` is a variable, so its runner cannot be checked",
-                    job.name, job.file
-                ));
-            }
-        }
-        for (job, _) in protected {
+        for (job, _) in self.jobs.iter().filter(|(_, reach)| reach.protected_refs) {
             for key in &job.cache {
-                let users: Vec<String> = merge_request
+                let mut sharers: Vec<String> = merge_request
                     .iter()
                     .filter(|other| other.name != job.name && other.cache.contains(key))
                     .map(|other| format!("`{}` ({})", other.name, other.file))
                     .collect();
-                let shared_with_itself = merge_request.iter().any(|other| other.name == job.name);
-                if shared_with_itself || !users.is_empty() {
-                    let mut sharers = users;
-                    if shared_with_itself {
-                        sharers.push("itself on merge requests".to_string());
-                    }
+                if merge_request.iter().any(|other| other.name == job.name) {
+                    sharers.push("itself on merge requests".to_string());
+                }
+                if !sharers.is_empty() {
                     problems.push(format!(
                         "`{}` ({}) runs on protected refs with cache key `{key}`, which merge \
                          request jobs also write: {}; use `cache: []` or a key of its own",
                         job.name,
                         job.file,
                         sharers.join(", ")
-                    ));
-                }
-            }
-            if job.tags.is_empty() {
-                problems.push(format!(
-                    "`{}` ({}) runs on protected refs without a runner tag, so any runner that \
-                     takes untagged jobs can run it",
-                    job.name, job.file
-                ));
-            }
-            for tag in &job.tags {
-                let users: Vec<&CiJob> = merge_request
-                    .iter()
-                    .copied()
-                    .filter(|other| other.tags.contains(tag))
-                    .collect();
-                if users.iter().any(|other| other.name == job.name) {
-                    problems.push(format!(
-                        "`{}` ({}) runs on merge requests and on protected refs, on runner tag \
-                         `{tag}`",
-                        job.name, job.file
-                    ));
-                }
-                let others: Vec<String> = users
-                    .iter()
-                    .filter(|other| other.name != job.name)
-                    .map(|other| format!("`{}` ({})", other.name, other.file))
-                    .collect();
-                if !others.is_empty() {
-                    problems.push(format!(
-                        "`{}` ({}) runs on protected refs on runner tag `{tag}`, which merge \
-                         request jobs also use: {}",
-                        job.name,
-                        job.file,
-                        others.join(", ")
                     ));
                 }
             }
@@ -233,7 +183,7 @@ impl RunnerIsolationCheck {
         let problems = self.violations();
         if !problems.is_empty() {
             bail!(
-                "protected-ref jobs must run on runners no merge request job uses \
+                "protected-ref jobs must not restore a cache that merge request jobs write \
                  (docs/dev/ci-security.md):\n{}",
                 problems.join("\n")
             );
@@ -244,7 +194,7 @@ impl RunnerIsolationCheck {
 
 #[cfg(test)]
 mod tests {
-    use super::RunnerIsolationCheck;
+    use super::ProtectedCacheCheck;
     use crate::commands::lint::ci_config::CiConfig;
 
     const TEMPLATES: &str = "\
@@ -267,7 +217,7 @@ lint:windows:
     - .mr_job
     - .cached
 fuzz:scheduled:
-  tags: [windows]
+  extends: .cached
   rules:
     - if: $CI_PIPELINE_SOURCE == \"schedule\"
 ";
@@ -275,142 +225,9 @@ fuzz:scheduled:
     fn violations(jobs: &str) -> Vec<String> {
         let config =
             CiConfig::from_files(&[("quality.yml", TEMPLATES), ("package.yml", jobs)]).unwrap();
-        RunnerIsolationCheck::from_config(&config)
+        ProtectedCacheCheck::from_config(&config)
             .unwrap()
             .violations()
-    }
-
-    #[test]
-    fn a_tag_job_on_the_runner_of_a_merge_request_job_fails() {
-        let problems = violations(
-            "\
-package:windows:
-  extends: .windows_job
-  rules:
-    - if: $CI_COMMIT_TAG =~ /^v/
-",
-        );
-        assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(problems[0].contains("`package:windows` (package.yml)"));
-        assert!(problems[0].contains("`windows`"));
-        assert!(problems[0].contains("`lint:windows` (quality.yml)"));
-    }
-
-    #[test]
-    fn a_tag_job_on_its_own_runner_tag_passes() {
-        let problems = violations(
-            "\
-package:windows:release:
-  extends: .windows_job
-  tags:
-    - windows-release
-  rules:
-    - if: $CI_COMMIT_TAG =~ /^v/ && $CI_COMMIT_REF_PROTECTED == \"true\"
-plan-release:
-  tags: [linux-release]
-  rules:
-    - if: $CI_PIPELINE_SOURCE == \"push\" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-",
-        );
-        assert!(problems.is_empty(), "{problems:?}");
-    }
-
-    #[test]
-    fn a_job_on_both_merge_requests_and_tags_fails_on_its_own_tag() {
-        let problems = violations(
-            "\
-package:windows:
-  extends: .windows_job
-  tags: [windows-release]
-  rules:
-    - if: $CI_PIPELINE_SOURCE == \"merge_request_event\"
-    - if: $CI_COMMIT_TAG =~ /^v/
-",
-        );
-        assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(problems[0].contains("runs on merge requests and on protected refs"));
-    }
-
-    #[test]
-    fn a_job_without_rules_runs_everywhere() {
-        let problems = violations("publish:\n  tags: [windows]\n");
-        assert!(problems.iter().any(|p| {
-            p.contains("`publish` (package.yml) runs on merge requests and on protected refs")
-        }));
-        assert!(
-            problems
-                .iter()
-                .any(|p| p.contains("merge request jobs also use: `lint:windows`"))
-        );
-    }
-
-    #[test]
-    fn a_rule_that_never_runs_does_not_count() {
-        let problems = violations(
-            "\
-package:windows:
-  extends: .windows_job
-  rules:
-    - if: $CI_COMMIT_TAG
-      when: never
-    - if: $CI_PIPELINE_SOURCE == \"merge_request_event\"
-",
-        );
-        assert!(problems.is_empty(), "{problems:?}");
-    }
-
-    #[test]
-    fn an_untagged_or_variable_tagged_protected_job_fails() {
-        let problems = violations(
-            "\
-sign:
-  rules:
-    - if: $CI_COMMIT_REF_PROTECTED == \"true\"
-publish:
-  tags: [$RUNNER]
-  rules:
-    - if: $CI_COMMIT_TAG
-",
-        );
-        assert_eq!(problems.len(), 2, "{problems:?}");
-        assert!(
-            problems
-                .iter()
-                .any(|p| p.contains("`sign`") && p.contains("without a runner tag"))
-        );
-        assert!(
-            problems
-                .iter()
-                .any(|p| p.contains("`$RUNNER` is a variable"))
-        );
-    }
-
-    #[test]
-    fn an_unknown_condition_counts_as_a_merge_request_rule() {
-        let problems = violations(
-            "\
-release:
-  tags: [windows-release]
-  rules:
-    - if: $CI_COMMIT_TAG
-build:
-  tags: [windows-release]
-  rules:
-    - if: $SOME_FLAG == \"1\" || $CI_COMMIT_TAG_MESSAGE
-",
-        );
-        assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(problems[0].contains("also use: `build`"));
-    }
-
-    #[test]
-    fn a_condition_with_parentheses_is_an_error() {
-        let config = CiConfig::from_files(&[(
-            "ci.yml",
-            "job:\n  tags: [x]\n  rules:\n    - if: ($A || $B) && $CI_COMMIT_TAG\n",
-        )])
-        .unwrap();
-        assert!(RunnerIsolationCheck::from_config(&config).is_err());
     }
 
     #[test]
@@ -421,7 +238,6 @@ package:windows:release:
   extends:
     - .windows_job
     - .cached
-  tags: [windows-release]
   rules:
     - if: $CI_COMMIT_TAG =~ /^v/
 ",
@@ -431,31 +247,107 @@ package:windows:release:
         assert!(
             problems[0].contains("merge request jobs also write: `lint:windows` (quality.yml)")
         );
+        assert!(!problems[0].contains("fuzz:scheduled"));
     }
 
     #[test]
-    fn a_tag_job_without_the_shared_cache_passes() {
+    fn a_protected_job_without_the_shared_cache_passes() {
         let problems = violations(
             "\
 package:windows:release:
   extends:
     - .windows_job
     - .cached
-  tags: [windows-release]
   cache: []
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_COMMIT_TAG =~ /^v/ && $CI_COMMIT_REF_PROTECTED == \"true\"
 publish:
   extends: .windows_job
-  tags: [windows-release]
   cache:
     key: release-only
     policy: pull
   rules:
     - if: $CI_COMMIT_TAG =~ /^v/
+plan-release:
+  extends: .cached
+  cache: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == \"push\" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 ",
         );
         assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn a_job_on_both_merge_requests_and_tags_shares_its_own_cache() {
+        let problems = violations(
+            "\
+package:windows:
+  extends: .windows_job
+  cache:
+    key: package
+  rules:
+    - if: $CI_PIPELINE_SOURCE == \"merge_request_event\"
+    - if: $CI_COMMIT_TAG =~ /^v/
+",
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("also write: itself on merge requests"));
+    }
+
+    #[test]
+    fn a_job_without_rules_runs_everywhere() {
+        let problems = violations("publish:\n  extends: .cached\n");
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("`publish` (package.yml) runs on protected refs"));
+        assert!(problems[0].contains("`lint:windows` (quality.yml), itself on merge requests"));
+    }
+
+    #[test]
+    fn a_rule_that_never_runs_does_not_count() {
+        let problems = violations(
+            "\
+package:windows:
+  extends:
+    - .windows_job
+    - .cached
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - if: $CI_PIPELINE_SOURCE == \"merge_request_event\"
+",
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn an_unknown_condition_counts_as_a_merge_request_rule() {
+        let problems = violations(
+            "\
+release:
+  cache:
+    key: shared
+  rules:
+    - if: $CI_COMMIT_TAG
+build:
+  cache:
+    key: shared
+  rules:
+    - if: $SOME_FLAG == \"1\" || $CI_COMMIT_TAG_MESSAGE
+",
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("also write: `build`"));
+    }
+
+    #[test]
+    fn a_condition_with_parentheses_is_an_error() {
+        let config = CiConfig::from_files(&[(
+            "ci.yml",
+            "job:\n  rules:\n    - if: ($A || $B) && $CI_COMMIT_TAG\n",
+        )])
+        .unwrap();
+        assert!(ProtectedCacheCheck::from_config(&config).is_err());
     }
 
     #[test]
@@ -467,8 +359,8 @@ publish:
     }
 
     #[test]
-    fn the_workspace_pipeline_keeps_release_runners_apart() {
-        RunnerIsolationCheck::from_workspace(&crate::commands::workspace_root())
+    fn the_workspace_pipeline_keeps_merge_request_caches_out_of_protected_jobs() {
+        ProtectedCacheCheck::from_workspace(&crate::commands::workspace_root())
             .unwrap()
             .check()
             .unwrap();

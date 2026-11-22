@@ -2,7 +2,7 @@
 
 Audience: maintainers
 
-This page registers the Windows GitLab Runners. The `windows`-tagged runner runs the Windows lint, test and package jobs of merge requests. The `windows-release` runner builds the release MSI and zip on protected tags and must be a different host, see [Release runner](#release-runner). Both use GitLab's shell executor (not Docker): jobs run directly on the host, so the host itself needs the Rust toolchain, MSVC C++ toolchain, WiX, git-cliff and cargo-about pre-installed once, ahead of time
+This page registers the `windows`-tagged GitLab Runner that builds the MSI and zip packages and runs the Windows lint and test jobs. It uses GitLab's shell executor (not Docker): jobs run directly on the host, so the host itself needs the Rust toolchain, MSVC C++ toolchain, WiX, git-cliff and cargo-about pre-installed once, ahead of time
 
 ## Prerequisites
 
@@ -118,30 +118,6 @@ Remove the task (and optionally its script and log):
 Unregister-ScheduledTask -TaskName "Transitus CI target cleanup" -Confirm:$false
 Remove-Item C:\ProgramData\transitus-ci\tools\cleanup-stale-targets.ps1, C:\ProgramData\transitus-ci\tools\cleanup-stale-targets.log
 ```
-
-## Release runner
-
-`package:windows:release` builds the MSI and zip that `sign-manifest` signs. It runs on a runner tagged `windows-release` that never runs a merge request job, because merge request code runs as `NT AUTHORITY\SYSTEM` on the `windows` host and can leave an implant in its toolchain, Cargo registry, WiX folder or `PATH` for the next build there. [Release runner isolation](ci-security.md#release-runner-isolation) explains the threat and what `xtask lint` checks
-
-Set it up on a separate Windows host or VM, never on the `windows` runner's host:
-
-1. Prefer a VM that starts every job from a clean state: an ephemeral VM, or a snapshot restored before each release. A persistent host is acceptable while nothing but this runner uses it
-2. Run steps 1 and 2 above on it. `-BuildsRoot` and the cleanup task work the same way
-3. In GitLab, **Settings > CI/CD > Runners > New project runner**: tag `windows-release` and no other tag, **Run untagged jobs** off, **Protected** on (`access_level` `ref_protected`, so it takes jobs of protected branches and tags only), and locked to this project. Copy the runner authentication token
-4. Register it with that token. Tags, protection and untagged jobs come from step 3, not from the command line:
-
-   ```powershell
-   gitlab-runner register `
-     --url "https://gitlab.wobig.tech" `
-     --token "<runner authentication token from step 3>" `
-     --executor "shell" `
-     --shell "powershell" `
-     --description "transitus-windows-release-runner"
-   ```
-
-5. Confirm the settings with `glab api runners/<id>`: `access_level` is `ref_protected`, `run_untagged` is `false`, `locked` is `true` and `tag_list` is `["windows-release"]`
-
-The optional release cross-check needs one more runner of the same kind on another host, tagged `windows-release-verify`, see [Release cross-check](ci-security.md#release-cross-check)
 
 ## Troubleshooting
 

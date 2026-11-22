@@ -650,6 +650,54 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_certificate_the_os_store_vouches_for_that_differs_from_the_pin_is_asked_about() {
+        let (pinned, presented) = (b"pinned".as_slice(), b"ca issued".as_slice());
+        let pins = Arc::new(MemoryPinStore::default());
+        pins.pin("host:21", Fingerprint::of(pinned)).expect("pin");
+        let trust =
+            CertificateTrust::with_os_store(pins.clone(), Arc::new(OsStore { vouches: true }));
+        let changed = TrustProblem::Changed {
+            pinned: Fingerprint::of(pinned),
+        };
+        assert_eq!(verdict(&trust, presented), Some(changed.clone()));
+        let certificate = UntrustedCertificate {
+            info: CertificateInfo::from_der("host:21", presented),
+            problem: changed.clone(),
+        };
+
+        for decision in [TrustDecision::Reject, TrustDecision::AcceptOnce] {
+            assert!(
+                matches!(
+                    trust.decide(&certificate, decision).await,
+                    Err(FtpError::CertificateRejected)
+                ),
+                "{decision:?}"
+            );
+            assert_eq!(
+                pins.pinned("host:21").expect("read"),
+                Some(Fingerprint::of(pinned)),
+                "{decision:?}"
+            );
+            assert_eq!(
+                verdict(&trust, presented),
+                Some(changed.clone()),
+                "{decision:?}: still asked about"
+            );
+        }
+
+        trust
+            .decide(&certificate, TrustDecision::AcceptAndStore)
+            .await
+            .expect("update");
+        assert_eq!(
+            pins.pinned("host:21").expect("read"),
+            Some(Fingerprint::of(presented)),
+            "the pin is replaced"
+        );
+        assert_eq!(verdict(&trust, presented), None);
+    }
+
     #[test]
     fn without_a_pin_the_os_store_decides() {
         let pins: Arc<dyn PinStore> = Arc::new(MemoryPinStore::default());

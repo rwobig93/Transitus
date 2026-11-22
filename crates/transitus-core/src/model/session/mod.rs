@@ -1,0 +1,1666 @@
+use serde::{Deserialize, Serialize};
+
+use crate::model::{
+    CleartextOverrides, CleartextSettings, ConnectAttemptsOverrides, ConnectAttemptsSettings,
+    ConnectThroughOverrides, ConnectThroughSettings, CredentialChoice, EndpointOverrides,
+    FtpSettings, LoginOverrides, LoginSettings, ProfileProtocol, ProtocolProfileId, ProxyChoice,
+    RDP_PORT, RdpGateway, RdpGatewayChoice, RdpSettings, SSH_PORT, SerialLineSettings,
+    SessionAccent, SshConnectionSettings, SshExtrasSettings, TELNET_PORT, TelnetSettings, VNC_PORT,
+    VncSettings, credential_ref::CredentialRef, id_type, proxy_ref::ProxyRef,
+    terminal_settings::TerminalSettings,
+};
+
+id_type!(SessionId, "Unique id of a [`Session`].");
+id_type!(FolderId, "Unique id of a [`Folder`].");
+
+mod ftp;
+mod rdp;
+mod rdp_channels;
+mod serial;
+mod ssh;
+mod telnet;
+mod vnc;
+
+pub use ftp::{FtpConfigError, FtpSecurity, FtpSessionConfig, MAX_FTP_USERNAME_LEN};
+pub use rdp::{
+    RdpBarPosition, RdpDisplayOverrides, RdpMonitorChoice, RdpMonitorChoiceError, RdpSecurity,
+    RdpSessionConfig,
+};
+pub use rdp_channels::{
+    ClipboardSharing, RdpChannelGate, RdpChannelOverrides, RdpChannelSettings, RdpDriveShare,
+    RdpSmartCardShare,
+};
+pub use serial::{DataBits, FlowControl, LocalShellConfig, Parity, SerialSessionConfig, StopBits};
+pub use ssh::{SshAuthMethod, SshSessionConfig, TransferMode};
+pub use telnet::TelnetSessionConfig;
+pub use vnc::{
+    VncClipboard, VncDisplayOverrides, VncDisplaySettings, VncScaleMode, VncSecurityPreference,
+    VncSessionConfig,
+};
+
+/// A folder in the session tree. Membership is by [`Folder::parent`]
+/// reference rather than nested structs, so folders stay flat and
+/// per-file-diffable when stored one file per entity.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Folder {
+    pub id: FolderId,
+    pub name: String,
+    pub parent: Option<FolderId>,
+    pub schema_version: u32,
+    /// Position among the siblings of one parent: lower first. `None` sorts after every ordered
+    /// sibling, then by the usual name rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
+}
+
+impl Folder {
+    /// Current schema version for [`Folder`], consumed by storage
+    /// migrations.
+    pub const SCHEMA_VERSION: u32 = 1;
+}
+
+/// A saved connection.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+    pub id: SessionId,
+    pub name: String,
+    /// The folder holding the session; `None` puts it at the top level of the session tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<FolderId>,
+    pub tags: Vec<String>,
+    pub protocol: ProtocolConfig,
+    pub schema_version: u32,
+    /// Terminal profile and logging choices; applies to SSH, Telnet and serial sessions.
+    #[serde(default)]
+    pub terminal: TerminalSettings,
+    /// Position among the siblings of one parent: lower first. `None` sorts after every ordered
+    /// sibling, then by the usual name rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
+    /// A one-line summary shown in the session panel tooltip; never contains a line break.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Free-form notes; may span several lines.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    /// The protocol profile this session inherits from; `None` is the protocol default profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_profile: Option<ProtocolProfileId>,
+    /// The color marking the session's tabs and tree row; `None` marks nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<SessionAccent>,
+}
+
+/// The units [`Session::clear_baseline_equal`] may unset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Units {
+    /// How the session negotiates and behaves; the port, credential, connect-through hop and
+    /// port forwards stay as stored.
+    Behaviour,
+    /// [`Self::Behaviour`] and the port, credential, connect-through hop and port forwards.
+    All,
+}
+
+impl Session {
+    /// Current schema version for [`Session`], consumed by storage migrations. Schema 2
+    /// writes a unit only while the session sets it; schema 1 wrote the built-in value of every
+    /// unit it required.
+    pub const SCHEMA_VERSION: u32 = 2;
+
+    /// Brings a session read from an older schema to [`Self::SCHEMA_VERSION`], keeping every
+    /// value it stores: schema 1 has no "inherit" form, so what a v1 file holds stays set on the
+    /// session and resolves as before whatever the protocol profiles set. Returns whether the
+    /// version changed; any other older version is left for the caller to refuse.
+    pub fn upgrade(&mut self) -> bool {
+        let older = self.schema_version == 1;
+        if older {
+            self.schema_version = 2;
+        }
+        older
+    }
+
+    /// Unsets every unit of `units` that holds the built-in baseline of the session's protocol
+    /// (FTP: the port of the session's security), so it inherits; any other value stays set.
+    ///
+    /// Never unset: the user names (an empty one is a choice), and the units an app setting or
+    /// an older per-kind default profile also decides (terminal profiles, logging and input, tab
+    /// title, keepalive, SSH algorithms, the remote action bar). For those a value equal to the
+    /// built-in baseline may differ from the user's own default.
+    pub fn clear_baseline_equal(&mut self, units: Units) {
+        let connection = units == Units::All;
+        if connection {
+            if let Some(credential) = self.protocol.credential_mut() {
+                clear_if(credential, &LoginSettings::builtin().credential);
+            }
+            if let Some(proxy) = self.protocol.proxy_mut() {
+                clear_if(proxy, &ConnectThroughSettings::builtin().connect_through);
+            }
+        }
+        let connect = ConnectAttemptsSettings::for_protocol(ProfileProtocol::of(&self.protocol));
+        if let (Some((timeout_secs, attempts)), Some(baseline)) =
+            (self.protocol.connect_units_mut(), connect)
+        {
+            clear_if(timeout_secs, &baseline.timeout_secs);
+            clear_if(attempts, &baseline.attempts);
+        }
+        match &mut self.protocol {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                let ssh = SshConnectionSettings::builtin();
+                let extras = SshExtrasSettings::builtin();
+                let options = &mut c.options;
+                if connection {
+                    clear_if(&mut c.port, &SSH_PORT);
+                    clear_if(&mut options.forwards, &extras.forwards);
+                }
+                clear_if(&mut c.auth_method, &ssh.auth_method);
+                clear_if(&mut options.delegate_credentials, &ssh.delegate_credentials);
+                clear_if(&mut options.smartcard_key, &ssh.smartcard_key);
+                clear_if(&mut options.knock, &ssh.knock);
+                clear_if(&mut c.transfer_mode, &extras.transfer_mode);
+                clear_if(&mut options.agent_forwarding, &extras.agent_forwarding);
+                clear_if(&mut options.x11, &extras.x11);
+            }
+            ProtocolConfig::Telnet(c) => {
+                if connection {
+                    clear_if(&mut c.port, &TELNET_PORT);
+                }
+                clear_if(
+                    &mut c.terminal_type,
+                    &TelnetSettings::builtin().terminal_type,
+                );
+                clear_if(
+                    &mut c.allow_cleartext_credential,
+                    &CleartextSettings::builtin().allow_cleartext_credential,
+                );
+            }
+            ProtocolConfig::Serial(c) => {
+                let line = SerialLineSettings::builtin();
+                clear_if(&mut c.baud_rate, &line.baud_rate);
+                clear_if(&mut c.data_bits, &line.data_bits);
+                clear_if(&mut c.parity, &line.parity);
+                clear_if(&mut c.stop_bits, &line.stop_bits);
+                clear_if(&mut c.flow_control, &line.flow_control);
+            }
+            ProtocolConfig::Rdp(c) => {
+                let rdp = RdpSettings::builtin();
+                if connection {
+                    clear_if(&mut c.port, &RDP_PORT);
+                }
+                clear_if(&mut c.security, &rdp.security);
+                clear_if(&mut c.display.scale_percent, &rdp.scale);
+                clear_if(&mut c.display.monitors, &rdp.monitors);
+                clear_if(&mut c.channels.clipboard, &rdp.clipboard);
+                clear_if(&mut c.channels.drive, &rdp.drive);
+                clear_if(&mut c.channels.smartcard, &rdp.smartcard);
+                clear_if(&mut c.channels.webauthn, &rdp.webauthn);
+                clear_if(&mut c.channels.webauthn_prompt, &rdp.webauthn_prompt);
+                clear_if(&mut c.channels.audio_output, &rdp.audio_output);
+                clear_if(&mut c.channels.h264, &rdp.h264);
+            }
+            ProtocolConfig::Vnc(c) => {
+                let vnc = VncSettings::builtin();
+                let display = &mut c.display;
+                if connection {
+                    clear_if(&mut c.port, &VNC_PORT);
+                }
+                clear_if(&mut display.security, &vnc.security);
+                clear_if(
+                    &mut display.allow_plaintext_credentials,
+                    &vnc.allow_plaintext_credentials,
+                );
+                clear_if(&mut display.view_only, &vnc.view_only);
+                clear_if(&mut display.scale, &vnc.scale);
+                clear_if(&mut display.clipboard, &vnc.clipboard);
+                clear_if(
+                    &mut c.allow_cleartext_credential,
+                    &CleartextSettings::builtin().allow_cleartext_credential,
+                );
+            }
+            ProtocolConfig::Ftp(c) => {
+                let ftp = FtpSettings::builtin();
+                if connection {
+                    // The security still holds its value here, so this is the port it dials.
+                    let port = c.settings().security.default_port();
+                    clear_if(&mut c.port, &port);
+                }
+                clear_if(&mut c.security, &ftp.security);
+                clear_if(&mut c.passive, &ftp.passive);
+                clear_if(
+                    &mut c.allow_cleartext_credential,
+                    &CleartextSettings::builtin().allow_cleartext_credential,
+                );
+            }
+            ProtocolConfig::LocalShell(_) => {}
+        }
+    }
+
+    /// Sets the one-line description: line breaks become single spaces and the ends are trimmed.
+    pub fn set_description(&mut self, text: &str) {
+        let lines: Vec<&str> = text
+            .split(['\r', '\n'])
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        self.description = lines.join(" ");
+    }
+}
+
+/// `unit` becomes unset when it holds `baseline`.
+fn clear_if<T: PartialEq>(unit: &mut Option<T>, baseline: &T) {
+    if unit.as_ref() == Some(baseline) {
+        *unit = None;
+    }
+}
+
+/// Whether `value` is its type's default: a table whose units are all unset is not written.
+pub(super) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// Per-protocol session configuration. Every variant but [`Self::LocalShell`] carries a
+/// [`CredentialChoice`] unit; network protocols also carry a port and a [`ProxyChoice`] unit (not
+/// applicable to [`SerialSessionConfig`], a local port). Only the host and the serial device are
+/// per session; an absent unit inherits.
+///
+/// [`Self::LocalShell`] has no port, proxy or credential, and its target is always
+/// [`Self::LOCAL_SHELL_TARGET`]. Nothing converts a session by its host: a network session to
+/// `localhost` stays the protocol it was saved, loaded or imported as.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+#[serde(tag = "protocol")]
+pub enum ProtocolConfig {
+    Ssh(SshSessionConfig),
+    Telnet(TelnetSessionConfig),
+    Serial(SerialSessionConfig),
+    Rdp(RdpSessionConfig),
+    Vnc(VncSessionConfig),
+    /// A file session over SFTP. It connects like [`Self::Ssh`] (same settings, jump hosts and
+    /// admin locks); the terminal-only settings and `transfer_mode` are not used.
+    Sftp(SshSessionConfig),
+    /// A file session over legacy SCP, otherwise like [`Self::Sftp`].
+    Scp(SshSessionConfig),
+    /// A file session over FTP or FTPS.
+    Ftp(FtpSessionConfig),
+    /// A shell on this computer.
+    // Older builds do not know this variant, so a local shell session file does not load there.
+    LocalShell(LocalShellConfig),
+}
+
+impl ProtocolConfig {
+    /// The target a local shell session shows wherever a host is shown.
+    pub const LOCAL_SHELL_TARGET: &str = "localhost";
+
+    /// Whether `text` names the local shell target: bare `localhost`, trimmed, in any letter
+    /// case. `user@localhost`, `localhost:22` and `127.0.0.1` keep their network meaning.
+    pub fn is_local_shell_target(text: &str) -> bool {
+        text.trim().eq_ignore_ascii_case(Self::LOCAL_SHELL_TARGET)
+    }
+
+    /// The vault entry the session itself names, if any. Stored-or-baseline, not
+    /// profile-resolved: an unset unit (inherit) and "no stored credential" both give `None`.
+    pub fn credential(&self) -> Option<CredentialRef> {
+        (*self.credential_unit()).and_then(CredentialChoice::id)
+    }
+
+    /// The stored credential unit; `None` inherits. Always `None` for a local shell, which has
+    /// no credential.
+    pub fn credential_unit(&self) -> &Option<CredentialChoice> {
+        const NO_CREDENTIAL: &Option<CredentialChoice> = &None;
+        match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                &c.credential
+            }
+            ProtocolConfig::Telnet(c) => &c.credential,
+            ProtocolConfig::Serial(c) => &c.credential,
+            ProtocolConfig::Rdp(c) => &c.credential,
+            ProtocolConfig::Vnc(c) => &c.credential,
+            ProtocolConfig::Ftp(c) => &c.credential,
+            ProtocolConfig::LocalShell(_) => NO_CREDENTIAL,
+        }
+    }
+
+    /// The credential unit of this protocol config; `None` for a local shell.
+    pub fn credential_mut(&mut self) -> Option<&mut Option<CredentialChoice>> {
+        match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                Some(&mut c.credential)
+            }
+            ProtocolConfig::Telnet(c) => Some(&mut c.credential),
+            ProtocolConfig::Serial(c) => Some(&mut c.credential),
+            ProtocolConfig::Rdp(c) => Some(&mut c.credential),
+            ProtocolConfig::Vnc(c) => Some(&mut c.credential),
+            ProtocolConfig::Ftp(c) => Some(&mut c.credential),
+            ProtocolConfig::LocalShell(_) => None,
+        }
+    }
+
+    /// The jump host or proxy the session itself connects through, if any. Stored-or-baseline,
+    /// not profile-resolved: an unset unit (inherit) and "direct" both give `None`. Always `None`
+    /// for [`ProtocolConfig::Serial`] and [`ProtocolConfig::LocalShell`], which have no proxy
+    /// concept.
+    pub fn proxy(&self) -> Option<&ProxyRef> {
+        self.proxy_unit()?.as_ref()?.via()
+    }
+
+    /// The stored connect-through unit (`None` inherits); `None` for serial and local shells.
+    pub fn proxy_unit(&self) -> Option<&Option<ProxyChoice>> {
+        match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                Some(&c.proxy)
+            }
+            ProtocolConfig::Telnet(c) => Some(&c.proxy),
+            ProtocolConfig::Serial(_) | ProtocolConfig::LocalShell(_) => None,
+            ProtocolConfig::Rdp(c) => Some(&c.proxy),
+            ProtocolConfig::Vnc(c) => Some(&c.proxy),
+            ProtocolConfig::Ftp(c) => Some(&c.proxy),
+        }
+    }
+
+    /// The connect-through unit of this protocol config; `None` for serial and local shells.
+    pub fn proxy_mut(&mut self) -> Option<&mut Option<ProxyChoice>> {
+        match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                Some(&mut c.proxy)
+            }
+            ProtocolConfig::Telnet(c) => Some(&mut c.proxy),
+            ProtocolConfig::Serial(_) | ProtocolConfig::LocalShell(_) => None,
+            ProtocolConfig::Rdp(c) => Some(&mut c.proxy),
+            ProtocolConfig::Vnc(c) => Some(&mut c.proxy),
+            ProtocolConfig::Ftp(c) => Some(&mut c.proxy),
+        }
+    }
+
+    /// The RD Gateway an RDP session itself connects through: its stored unit, not what a protocol
+    /// profile gives it.
+    pub fn rdp_gateway(&self) -> Option<&RdpGateway> {
+        match self {
+            ProtocolConfig::Rdp(c) => c.gateway.as_ref()?.via(),
+            _ => None,
+        }
+    }
+
+    /// [`Self::rdp_gateway`] for changing it.
+    pub fn rdp_gateway_mut(&mut self) -> Option<&mut RdpGateway> {
+        match self {
+            ProtocolConfig::Rdp(c) => match c.gateway.as_mut()? {
+                RdpGatewayChoice::Via(gateway) => Some(gateway),
+                RdpGatewayChoice::None => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The SSH connection settings of an SSH, SFTP or SCP session. They connect the same way,
+    /// so the connection, jump host and admin lock rules read them through this.
+    pub fn ssh(&self) -> Option<&SshSessionConfig> {
+        match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// Mutable [`Self::ssh`].
+    pub fn ssh_mut(&mut self) -> Option<&mut SshSessionConfig> {
+        match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// The host name or address and the port of a network session; `None` for serial and local
+    /// shells. The port is stored-or-baseline, not profile-resolved: the session's own, else the
+    /// standard port of the protocol (FTP: of its security).
+    pub fn endpoint(&self) -> Option<(&str, u16)> {
+        match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                Some((&c.host, c.dial_port()))
+            }
+            ProtocolConfig::Telnet(c) => Some((&c.host, c.dial_port())),
+            ProtocolConfig::Serial(_) | ProtocolConfig::LocalShell(_) => None,
+            ProtocolConfig::Rdp(c) => Some((&c.host, c.dial_port())),
+            ProtocolConfig::Vnc(c) => Some((&c.host, c.dial_port())),
+            ProtocolConfig::Ftp(c) => Some((&c.host, c.dial_port())),
+        }
+    }
+
+    /// The session's own port unit; `None` for serial, whose `port` is a device, and for local
+    /// shells.
+    pub fn endpoint_overrides(&self) -> Option<EndpointOverrides> {
+        let port = match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => c.port,
+            ProtocolConfig::Telnet(c) => c.port,
+            ProtocolConfig::Serial(_) | ProtocolConfig::LocalShell(_) => return None,
+            ProtocolConfig::Rdp(c) => c.port,
+            ProtocolConfig::Vnc(c) => c.port,
+            ProtocolConfig::Ftp(c) => c.port,
+        };
+        Some(EndpointOverrides { port })
+    }
+
+    /// The session's own user name and credential units. Telnet, RDP, serial and local shell
+    /// sessions store no user name.
+    pub fn login_overrides(&self) -> LoginOverrides {
+        let user_name = match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                c.username.clone()
+            }
+            ProtocolConfig::Vnc(c) => c.display.username.clone(),
+            ProtocolConfig::Ftp(c) => c.username.clone(),
+            ProtocolConfig::Telnet(_)
+            | ProtocolConfig::Serial(_)
+            | ProtocolConfig::Rdp(_)
+            | ProtocolConfig::LocalShell(_) => None,
+        };
+        LoginOverrides {
+            user_name,
+            credential: *self.credential_unit(),
+        }
+    }
+
+    /// The session's own connect-through unit; `None` for serial.
+    pub fn connect_through_overrides(&self) -> Option<ConnectThroughOverrides> {
+        self.proxy_unit().map(|proxy| ConnectThroughOverrides {
+            connect_through: proxy.clone(),
+        })
+    }
+
+    /// The session's own cleartext opt-in; only Telnet, FTP and VNC sessions carry it.
+    pub fn cleartext_overrides(&self) -> Option<CleartextOverrides> {
+        let allow_cleartext_credential = match self {
+            ProtocolConfig::Telnet(c) => c.allow_cleartext_credential,
+            ProtocolConfig::Ftp(c) => c.allow_cleartext_credential,
+            ProtocolConfig::Vnc(c) => c.allow_cleartext_credential,
+            _ => return None,
+        };
+        Some(CleartextOverrides {
+            allow_cleartext_credential,
+        })
+    }
+
+    /// The session's own connect timeout and attempts units; `None` for serial and local shells,
+    /// which never dial out.
+    pub fn connect_overrides(&self) -> Option<ConnectAttemptsOverrides> {
+        Some(match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                c.connect_overrides()
+            }
+            ProtocolConfig::Telnet(c) => c.connect_overrides(),
+            ProtocolConfig::Rdp(c) => c.connect_overrides(),
+            ProtocolConfig::Vnc(c) => c.connect_overrides(),
+            ProtocolConfig::Ftp(c) => c.connect_overrides(),
+            ProtocolConfig::Serial(_) | ProtocolConfig::LocalShell(_) => return None,
+        })
+    }
+
+    /// The stored connect timeout and attempts units of this protocol config; `None` for serial
+    /// and local shells.
+    pub fn connect_units_mut(&mut self) -> Option<(&mut Option<u16>, &mut Option<u8>)> {
+        match self {
+            ProtocolConfig::Ssh(c) | ProtocolConfig::Sftp(c) | ProtocolConfig::Scp(c) => {
+                Some((&mut c.connect_timeout_secs, &mut c.connect_attempts))
+            }
+            ProtocolConfig::Telnet(c) => {
+                Some((&mut c.connect_timeout_secs, &mut c.connect_attempts))
+            }
+            ProtocolConfig::Rdp(c) => Some((&mut c.connect_timeout_secs, &mut c.connect_attempts)),
+            ProtocolConfig::Vnc(c) => Some((&mut c.connect_timeout_secs, &mut c.connect_attempts)),
+            ProtocolConfig::Ftp(c) => Some((&mut c.connect_timeout_secs, &mut c.connect_attempts)),
+            ProtocolConfig::Serial(_) | ProtocolConfig::LocalShell(_) => None,
+        }
+    }
+
+    /// How long a connect attempt may take and how many are made: the session's own units over
+    /// the built-in baseline of its protocol, not profile-resolved (read a session resolved by
+    /// the protocol profiles for the effective value). `None` for serial and local shells.
+    pub fn connect_attempts(&self) -> Option<ConnectAttemptsSettings> {
+        let baseline = ConnectAttemptsSettings::for_protocol(ProfileProtocol::of(self))?;
+        Some(self.connect_overrides()?.effective(&baseline))
+    }
+
+    /// The connection units resolved over the built-in baseline only (no protocol profile is
+    /// read). The port forwards are [`Self::ssh_extras`]'s.
+    pub fn effective_connection(&self) -> ConnectionSettings {
+        ConnectionSettings {
+            port: self.endpoint().map(|(_, port)| port),
+            login: self.login_overrides().effective(),
+            connect_through: self
+                .connect_through_overrides()
+                .unwrap_or_default()
+                .effective()
+                .connect_through,
+            allow_cleartext_credential: self
+                .cleartext_overrides()
+                .unwrap_or_default()
+                .effective()
+                .allow_cleartext_credential,
+        }
+    }
+
+    /// Whether this is a file session (SFTP, SCP, FTP) rather than a terminal or remote desktop.
+    pub const fn is_file_session(&self) -> bool {
+        matches!(
+            self,
+            ProtocolConfig::Sftp(_) | ProtocolConfig::Scp(_) | ProtocolConfig::Ftp(_)
+        )
+    }
+
+    /// The short name of the session type shown to users (`SSH`, `SFTP`, ...); an FTP session
+    /// that uses TLS is `FTPS`.
+    pub fn kind_label(&self) -> &'static str {
+        match self {
+            ProtocolConfig::Ssh(_) => "SSH",
+            ProtocolConfig::Telnet(_) => "Telnet",
+            ProtocolConfig::Serial(_) => "Serial",
+            ProtocolConfig::Rdp(_) => "RDP",
+            ProtocolConfig::Vnc(_) => "VNC",
+            ProtocolConfig::Sftp(_) => "SFTP",
+            ProtocolConfig::Scp(_) => "SCP",
+            ProtocolConfig::Ftp(c) if c.settings().security.is_tls() => "FTPS",
+            ProtocolConfig::Ftp(_) => "FTP",
+            ProtocolConfig::LocalShell(_) => "Local shell",
+        }
+    }
+
+    /// The resolved SSH connection settings of an SSH, SFTP or SCP session.
+    pub fn ssh_connection(&self) -> Option<SshConnectionSettings> {
+        self.ssh().map(SshSessionConfig::connection_settings)
+    }
+
+    /// The resolved SSH extras (transfer mode, forwarding) of an SSH, SFTP or SCP session.
+    pub fn ssh_extras(&self) -> Option<SshExtrasSettings> {
+        self.ssh().map(SshSessionConfig::extras_settings)
+    }
+
+    /// The resolved Telnet settings of a Telnet session.
+    pub fn telnet(&self) -> Option<TelnetSettings> {
+        match self {
+            ProtocolConfig::Telnet(c) => Some(c.settings()),
+            _ => None,
+        }
+    }
+
+    /// The resolved line settings of a serial session.
+    pub fn serial_line(&self) -> Option<SerialLineSettings> {
+        match self {
+            ProtocolConfig::Serial(c) => Some(c.line()),
+            _ => None,
+        }
+    }
+
+    /// The resolved FTP settings of an FTP session.
+    pub fn ftp(&self) -> Option<FtpSettings> {
+        match self {
+            ProtocolConfig::Ftp(c) => Some(c.settings()),
+            _ => None,
+        }
+    }
+
+    /// The resolved RDP settings of an RDP session.
+    pub fn rdp(&self) -> Option<RdpSettings> {
+        match self {
+            ProtocolConfig::Rdp(c) => Some(c.settings()),
+            _ => None,
+        }
+    }
+}
+
+/// The connection units of a session, resolved: what [`ProtocolConfig::effective_connection`]
+/// gives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConnectionSettings {
+    /// The port a connection dials; `None` for serial.
+    pub port: Option<u16>,
+    /// Who the session signs in as; [`LoginSettings::name`] is `None` for "explicitly no user
+    /// name".
+    pub login: LoginSettings,
+    /// Direct, or the hop the session connects through; always direct for serial.
+    pub connect_through: ProxyChoice,
+    /// Telnet, FTP and VNC: an inherited credential may cross an unencrypted connection; always
+    /// off for the other protocols.
+    pub allow_cleartext_credential: bool,
+}
+
+/// `connect_overrides()` and `connect_settings()` for a session config that stores the connect
+/// timeout and attempts units, over the built-in baseline `$baseline`.
+macro_rules! connect_units {
+    ($($config:ident => $baseline:ident),* $(,)?) => {
+        $(
+            impl $config {
+                /// The session's own connect timeout and attempts units.
+                pub fn connect_overrides(&self) -> ConnectAttemptsOverrides {
+                    ConnectAttemptsOverrides {
+                        timeout_secs: self.connect_timeout_secs,
+                        attempts: self.connect_attempts,
+                    }
+                }
+
+                /// The connect timeout and attempts: the session's own units over the built-in
+                /// baseline.
+                pub fn connect_settings(&self) -> ConnectAttemptsSettings {
+                    self.connect_overrides().effective(&ConnectAttemptsSettings::$baseline)
+                }
+            }
+        )*
+    };
+}
+
+connect_units!(
+    SshSessionConfig => SSH,
+    TelnetSessionConfig => TELNET,
+    RdpSessionConfig => RDP,
+    VncSessionConfig => VNC,
+    FtpSessionConfig => FTP,
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{
+        ColorProfileId, HighlightProfileId, InlineAlgorithms, InlineCompression,
+        KeepaliveProfileId, PortForwardSpec, ProfileChoice, SessionLogging, SmartCardKeyChoice,
+        TabTitle, TabTitleMode, X11Mode, X11Settings, ssh_options::SshSessionOptions,
+    };
+
+    fn sample_session() -> Session {
+        Session {
+            accent: None,
+            id: SessionId::random(),
+            name: "core-sw-1".into(),
+            folder: Some(FolderId::random()),
+            tags: vec!["core".into(), "datacenter-a".into()],
+            protocol: ProtocolConfig::Ssh(SshSessionConfig {
+                host: "10.0.0.1".into(),
+                port: Some(22),
+                auth_method: Some(SshAuthMethod::PublicKey),
+                algorithm_profile: None,
+                credential: Some(CredentialRef::random().into()),
+                proxy: None,
+                transfer_mode: Some(TransferMode::default()),
+                ..Default::default()
+            }),
+            schema_version: Session::SCHEMA_VERSION,
+            description: String::new(),
+            notes: String::new(),
+            protocol_profile: None,
+            terminal: TerminalSettings::default(),
+            order: None,
+        }
+    }
+
+    fn populated_session() -> Session {
+        Session {
+            terminal: TerminalSettings {
+                color_profile: Some(ProfileChoice::Use(ColorProfileId::random())),
+                highlight_profile: Some(ProfileChoice::Use(HighlightProfileId::random())),
+                keepalive_profile: Some(ProfileChoice::Use(KeepaliveProfileId::random())),
+                logging: SessionLogging::On,
+                tab_title: TabTitle {
+                    mode: TabTitleMode::Template,
+                    template: "{user}@{host}:{port}".into(),
+                },
+                ..TerminalSettings::default()
+            },
+            order: Some(3),
+            ..sample_session()
+        }
+    }
+
+    #[test]
+    fn a_session_saved_before_terminal_settings_and_order_loads_with_defaults() {
+        let mut value = serde_json::to_value(sample_session()).expect("serialize");
+        let object = value.as_object_mut().expect("session object");
+        assert!(object.remove("terminal").is_some(), "the field is written");
+        assert!(
+            !object.contains_key("order"),
+            "an unset order is not written"
+        );
+        let session: Session = serde_json::from_value(value).expect("an older session loads");
+
+        assert_eq!(session.terminal, TerminalSettings::default());
+        assert_eq!(session.terminal.logging, SessionLogging::Inherit);
+        assert_eq!(session.order, None);
+
+        let toml = toml::to_string(&session).expect("serialize");
+        assert!(
+            !toml.contains("order"),
+            "an unset order stays out of the file"
+        );
+        assert!(
+            !toml.contains("tab_title"),
+            "an unchosen tab title stays out of the file: {toml}"
+        );
+    }
+
+    #[test]
+    fn a_session_saved_before_description_and_notes_loads_empty_and_stays_without_them() {
+        let text = toml::to_string(&sample_session()).expect("serialize");
+        assert!(
+            !text.contains("description") && !text.contains("notes"),
+            "empty text is not written: {text}"
+        );
+        let older: Session = toml::from_str(&text).expect("an older file loads");
+
+        assert_eq!((older.description.as_str(), older.notes.as_str()), ("", ""));
+        assert_eq!(toml::to_string(&older).expect("serialize"), text);
+    }
+
+    #[test]
+    fn a_description_and_notes_round_trip_through_toml_and_json() {
+        let original = Session {
+            description: "Core switch".into(),
+            notes: "Rack 4\nvia the lab jump\n".into(),
+            ..sample_session()
+        };
+
+        let text = toml::to_string(&original).expect("serialize");
+        assert_eq!(original, toml::from_str::<Session>(&text).expect("toml"));
+        let json = serde_json::to_string(&original).expect("serialize");
+        assert_eq!(
+            original,
+            serde_json::from_str::<Session>(&json).expect("json")
+        );
+    }
+
+    #[test]
+    fn the_description_is_set_as_one_trimmed_line() {
+        let mut session = sample_session();
+
+        session.set_description("  Core switch \r\n\n rack 4 \rspare ");
+        assert_eq!(session.description, "Core switch rack 4 spare");
+
+        session.set_description("\n \r\n");
+        assert_eq!(session.description, "");
+    }
+
+    fn ssh_mut(session: &mut Session) -> &mut SshSessionConfig {
+        match &mut session.protocol {
+            ProtocolConfig::Ssh(ssh) => ssh,
+            other => panic!("not an ssh session: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_ssh_session_saved_before_options_loads_with_defaults_and_stays_without_them() {
+        let text = toml::to_string(&sample_session()).expect("serialize");
+        assert!(
+            !text.contains("options"),
+            "untouched options are not written: {text}"
+        );
+        let mut older: Session = toml::from_str(&text).expect("an older file loads");
+        assert!(ssh_mut(&mut older).options.is_default());
+
+        let resaved = toml::to_string(&older).expect("serialize");
+        assert_eq!(resaved, text);
+
+        ssh_mut(&mut older).options.agent_forwarding = Some(true);
+        assert!(
+            toml::to_string(&older)
+                .expect("serialize")
+                .contains("agent_forwarding")
+        );
+    }
+
+    #[test]
+    fn fully_populated_ssh_options_round_trip_through_toml_and_json() {
+        let mut original = sample_session();
+        ssh_mut(&mut original).options = SshSessionOptions {
+            forwards: Some(vec![
+                PortForwardSpec::Local {
+                    bind_addr: "0.0.0.0".into(),
+                    bind_port: 8080,
+                    remote_host: "db".into(),
+                    remote_port: 5432,
+                    allow_non_loopback_bind: true,
+                },
+                PortForwardSpec::Remote {
+                    remote_bind_addr: String::new(),
+                    remote_bind_port: 9000,
+                    local_host: "web".into(),
+                    local_port: 80,
+                    allow_non_loopback_bind: false,
+                },
+                PortForwardSpec::Dynamic {
+                    bind_addr: "::1".into(),
+                    bind_port: 1080,
+                    allow_non_loopback_bind: false,
+                    socks_auth_required: true,
+                    credential: Some(CredentialRef::random()),
+                },
+            ]),
+            agent_forwarding: Some(true),
+            x11: Some(X11Settings {
+                mode: X11Mode::Trusted,
+                screen: 1,
+                display_override: Some("localhost:0".into()),
+            }),
+            algorithm_override: Some(InlineAlgorithms {
+                kex: vec!["curve25519-sha256".into()],
+                host_key_algorithms: vec!["ssh-ed25519".into()],
+                ciphers: vec!["aes256-gcm@openssh.com".into()],
+                macs: vec!["hmac-sha2-256-etm@openssh.com".into()],
+                compression: InlineCompression::Both,
+                allow_legacy: false,
+            }),
+            delegate_credentials: Some(true),
+            smartcard_key: Some(
+                SmartCardKeyChoice {
+                    token_label: Some("token".into()),
+                    key_label: None,
+                    key_id: None,
+                    fingerprint: Some("SHA256:abc".into()),
+                }
+                .into(),
+            ),
+            knock: Some(crate::model::KnockSequence(vec![crate::model::KnockStep {
+                port: 7000,
+                protocol: crate::model::KnockProtocol::Udp,
+                delay_ms: 50,
+            }])),
+        };
+
+        let text = toml::to_string(&original).expect("serialize");
+        assert!(text.contains("kind = \"dynamic\""), "{text}");
+        assert!(text.contains("mode = \"trusted\""), "{text}");
+        assert_eq!(original, toml::from_str::<Session>(&text).expect("toml"));
+
+        let json = serde_json::to_string(&original).expect("serialize");
+        assert_eq!(
+            original,
+            serde_json::from_str::<Session>(&json).expect("json")
+        );
+    }
+
+    #[test]
+    fn a_folder_saved_before_order_loads_unordered_and_stays_without_it() {
+        let id = serde_json::to_value(FolderId::random()).expect("id");
+        let older =
+            serde_json::json!({ "id": id, "name": "Lab", "parent": null, "schema_version": 1 });
+        let folder: Folder = serde_json::from_value(older).expect("an older folder loads");
+
+        assert_eq!(folder.order, None);
+        let toml = toml::to_string(&folder).expect("serialize");
+        assert!(!toml.contains("order"), "{toml}");
+    }
+
+    #[test]
+    fn a_populated_session_round_trips_through_toml_and_json() {
+        let original = populated_session();
+
+        let toml = toml::to_string(&original).expect("serialize");
+        assert!(toml.contains("logging = \"on\""), "{toml}");
+        assert!(toml.contains("mode = \"template\""), "{toml}");
+        assert!(
+            toml.contains("template = \"{user}@{host}:{port}\""),
+            "{toml}"
+        );
+        assert!(toml.contains("order = 3"), "{toml}");
+        assert_eq!(original, toml::from_str::<Session>(&toml).expect("toml"));
+
+        let json = serde_json::to_string(&original).expect("serialize");
+        assert_eq!(
+            original,
+            serde_json::from_str::<Session>(&json).expect("json")
+        );
+    }
+
+    #[test]
+    fn session_logging_names_are_a_stable_file_format() {
+        for (logging, name) in [
+            (SessionLogging::Inherit, "inherit"),
+            (SessionLogging::Off, "off"),
+            (SessionLogging::On, "on"),
+        ] {
+            let settings = TerminalSettings {
+                logging,
+                ..TerminalSettings::default()
+            };
+            let toml = toml::to_string(&settings).expect("serialize");
+            assert!(toml.contains(&format!("logging = \"{name}\"")), "{toml}");
+        }
+    }
+
+    #[test]
+    fn the_script_read_block_is_stored_only_while_set() {
+        let open = toml::to_string(&TerminalSettings::default()).expect("serialize");
+        let blocked = TerminalSettings {
+            scripts_read_blocked: true,
+            ..TerminalSettings::default()
+        };
+        let toml = toml::to_string(&blocked).expect("serialize");
+
+        assert!(!open.contains("scripts_read_blocked"), "{open}");
+        assert!(toml.contains("scripts_read_blocked = true"), "{toml}");
+        assert_eq!(
+            toml::from_str::<TerminalSettings>(&toml).expect("parse"),
+            blocked
+        );
+    }
+
+    #[test]
+    fn session_round_trips_through_json() {
+        let original = sample_session();
+
+        let json = serde_json::to_string(&original).expect("serialize");
+        let reconstructed: Session = serde_json::from_str(&json).expect("deserialize");
+
+        assert_eq!(original, reconstructed);
+    }
+
+    fn local_shell_session() -> Session {
+        Session {
+            protocol: ProtocolConfig::LocalShell(LocalShellConfig::default()),
+            ..populated_session()
+        }
+    }
+
+    #[test]
+    fn a_local_shell_session_round_trips_through_toml_and_json() {
+        let original = local_shell_session();
+
+        let toml = toml::to_string(&original).expect("serialize");
+        let table = toml.split("[protocol]").nth(1).expect("a protocol table");
+        assert_eq!(
+            table.trim().lines().next(),
+            Some("protocol = \"LocalShell\""),
+            "{toml}"
+        );
+        assert_eq!(original, toml::from_str::<Session>(&toml).expect("toml"));
+
+        let json = serde_json::to_value(&original).expect("serialize");
+        assert_eq!(
+            json["protocol"],
+            serde_json::json!({"protocol": "LocalShell"})
+        );
+        assert_eq!(
+            original,
+            serde_json::from_value::<Session>(json).expect("json")
+        );
+
+        let newer = toml.replace(
+            "protocol = \"LocalShell\"",
+            "protocol = \"LocalShell\"\nshell = \"later\"",
+        );
+        assert_eq!(
+            toml::from_str::<Session>(&newer).expect("a later setting is ignored"),
+            original
+        );
+    }
+
+    #[test]
+    fn a_local_shell_has_no_endpoint_proxy_credential_or_user_name() {
+        let mut protocol = local_shell_session().protocol;
+
+        assert_eq!(protocol.kind_label(), "Local shell");
+        assert!(!protocol.is_file_session());
+        assert_eq!(protocol.endpoint(), None);
+        assert_eq!(protocol.endpoint_overrides(), None);
+        assert_eq!(protocol.proxy_unit(), None);
+        assert_eq!(protocol.proxy(), None);
+        assert_eq!(protocol.connect_through_overrides(), None);
+        assert_eq!(protocol.cleartext_overrides(), None);
+        assert_eq!(protocol.credential_unit(), &None);
+        assert_eq!(protocol.credential(), None);
+        assert_eq!(protocol.login_overrides(), LoginOverrides::default());
+        assert!(protocol.ssh().is_none());
+        assert!(protocol.credential_mut().is_none());
+        assert!(protocol.proxy_mut().is_none());
+        let connection = protocol.effective_connection();
+        assert_eq!(connection.port, None);
+        assert_eq!(connection.connect_through, ProxyChoice::Direct);
+        assert!(!connection.allow_cleartext_credential);
+    }
+
+    #[test]
+    fn clearing_baseline_units_leaves_a_local_shell_as_it_was() {
+        let original = local_shell_session();
+        for units in [Units::Behaviour, Units::All] {
+            let mut cleared = original.clone();
+            cleared.clear_baseline_equal(units);
+            assert_eq!(cleared, original, "{units:?}");
+        }
+    }
+
+    #[test]
+    fn an_ssh_session_to_localhost_stays_an_ssh_session() {
+        let mut original = sample_session();
+        if let ProtocolConfig::Ssh(c) = &mut original.protocol {
+            c.host = "localhost".into();
+        }
+
+        let toml = toml::to_string(&original).expect("serialize");
+        assert!(toml.contains("protocol = \"Ssh\""), "{toml}");
+        let back: Session = toml::from_str(&toml).expect("toml");
+        assert_eq!(back, original);
+        assert_eq!(back.protocol.kind_label(), "SSH");
+        assert_eq!(back.protocol.endpoint(), Some(("localhost", 22)));
+        let json = serde_json::to_string(&original).expect("serialize");
+        assert_eq!(
+            serde_json::from_str::<Session>(&json).expect("json"),
+            original
+        );
+        let mut cleared = back.clone();
+        cleared.clear_baseline_equal(Units::All);
+        assert!(matches!(cleared.protocol, ProtocolConfig::Ssh(_)));
+    }
+
+    #[test]
+    fn only_bare_localhost_is_the_local_shell_target() {
+        assert_eq!(ProtocolConfig::LOCAL_SHELL_TARGET, "localhost");
+        for text in ["localhost", " LocalHost ", "LOCALHOST\t"] {
+            assert!(ProtocolConfig::is_local_shell_target(text), "{text:?}");
+        }
+        for text in [
+            "user@localhost",
+            "localhost:22",
+            "127.0.0.1",
+            "::1",
+            "localhost.",
+            "local host",
+            "",
+            "  ",
+        ] {
+            assert!(!ProtocolConfig::is_local_shell_target(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn folder_round_trips_through_toml() {
+        let original = Folder {
+            id: FolderId::random(),
+            name: "Datacenter A".into(),
+            parent: Some(FolderId::random()),
+            schema_version: Folder::SCHEMA_VERSION,
+            order: Some(2),
+        };
+
+        let toml = toml::to_string(&original).expect("serialize");
+        let reconstructed: Folder = toml::from_str(&toml).expect("deserialize");
+
+        assert_eq!(original, reconstructed);
+    }
+
+    #[test]
+    fn the_transfer_mode_defaults_to_sftp_and_sessions_saved_without_it_still_load() {
+        assert_eq!(TransferMode::default(), TransferMode::Sftp);
+
+        let mut value = serde_json::to_value(sample_session()).expect("serialize");
+        let ssh = value
+            .get_mut("protocol")
+            .and_then(|protocol| protocol.as_object_mut())
+            .expect("protocol");
+        assert!(
+            ssh.remove("transfer_mode").is_some(),
+            "the field is written"
+        );
+        let session: Session = serde_json::from_value(value).expect("an older session loads");
+
+        let ProtocolConfig::Ssh(config) = session.protocol else {
+            panic!("ssh session");
+        };
+        assert_eq!(config.transfer_mode, None, "unset");
+    }
+
+    #[test]
+    fn every_transfer_mode_round_trips_through_toml() {
+        for mode in [
+            TransferMode::Sftp,
+            TransferMode::Scp,
+            TransferMode::SftpWithScpFallback,
+        ] {
+            let mut session = sample_session();
+            let ProtocolConfig::Ssh(config) = &mut session.protocol else {
+                panic!("ssh session");
+            };
+            config.transfer_mode = Some(mode);
+
+            let text = toml::to_string(&session).expect("serialize");
+            let back: Session = toml::from_str(&text).expect("deserialize");
+
+            assert_eq!(back, session, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_without_a_folder_loads_at_the_top_level_and_stays_without_the_key() {
+        let text = r#"
+            id = "6f1f0c4e-2b6a-4a57-9a0e-8d8f0f6f1a11"
+            name = "top"
+            tags = []
+            schema_version = 1
+            [protocol]
+            protocol = "Telnet"
+            host = "switch.example"
+            port = 23
+            terminal_type = "xterm"
+        "#;
+        let session: Session = toml::from_str(text).expect("a top-level session loads");
+        assert_eq!(session.folder, None);
+
+        let resaved = toml::to_string(&session).expect("serialize");
+        assert!(!resaved.contains("folder"), "{resaved}");
+        assert_eq!(session, toml::from_str::<Session>(&resaved).expect("toml"));
+    }
+
+    /// Constructs one of every [`ProtocolConfig`] variant and checks that
+    /// `credential` (all variants) and `proxy` (all but serial) round-trip
+    /// through the accessor methods, proving every variant actually carries
+    /// those fields rather than just compiling by accident.
+    #[test]
+    fn every_protocol_variant_carries_credential_and_applicable_proxy() {
+        let credential = CredentialRef::random();
+        let proxy = ProxyRef::http("proxy.example", 3128, None);
+
+        let variants = [
+            ProtocolConfig::Ssh(SshSessionConfig {
+                host: "host".into(),
+                port: Some(22),
+                auth_method: Some(SshAuthMethod::Password),
+                algorithm_profile: None,
+                credential: Some(credential.into()),
+                proxy: Some(proxy.clone().into()),
+                transfer_mode: Some(TransferMode::default()),
+                ..Default::default()
+            }),
+            ProtocolConfig::Telnet(TelnetSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
+                host: "host".into(),
+                port: Some(23),
+                terminal_type: Some("vt100".into()),
+                credential: Some(credential.into()),
+                proxy: Some(proxy.clone().into()),
+                allow_cleartext_credential: None,
+            }),
+            ProtocolConfig::Serial(SerialSessionConfig {
+                port: "COM1".into(),
+                baud_rate: Some(9600),
+                data_bits: Some(DataBits::Eight),
+                parity: Some(Parity::None),
+                stop_bits: Some(StopBits::One),
+                flow_control: Some(FlowControl::None),
+                credential: Some(credential.into()),
+            }),
+            ProtocolConfig::Rdp(RdpSessionConfig {
+                host: "host".into(),
+                port: Some(3389),
+                display: RdpDisplayOverrides::default(),
+                credential: Some(credential.into()),
+                proxy: Some(proxy.clone().into()),
+                security: Some(RdpSecurity::default()),
+                connect_timeout_secs: None,
+                connect_attempts: Some(ConnectAttemptsSettings::RDP.attempts),
+                channels: RdpChannelSettings::default().into(),
+                action_bar: None,
+                action_bar_position: None,
+                gateway: None,
+            }),
+            ProtocolConfig::Vnc(VncSessionConfig {
+                connect_timeout_secs: None,
+                connect_attempts: None,
+                host: "host".into(),
+                port: Some(5900),
+                display: VncDisplaySettings::default().into(),
+                credential: Some(credential.into()),
+                proxy: Some(proxy.clone().into()),
+                action_bar: None,
+                allow_cleartext_credential: None,
+            }),
+            ProtocolConfig::Sftp(SshSessionConfig {
+                host: "host".into(),
+                credential: Some(credential.into()),
+                proxy: Some(proxy.clone().into()),
+                ..Default::default()
+            }),
+            ProtocolConfig::Scp(SshSessionConfig {
+                host: "host".into(),
+                credential: Some(credential.into()),
+                proxy: Some(proxy.clone().into()),
+                ..Default::default()
+            }),
+            ProtocolConfig::Ftp(FtpSessionConfig {
+                host: "host".into(),
+                credential: Some(credential.into()),
+                proxy: Some(proxy.clone().into()),
+                ..Default::default()
+            }),
+        ];
+
+        for mut variant in variants {
+            assert_eq!(variant.credential(), Some(credential));
+            if matches!(variant, ProtocolConfig::Serial(_)) {
+                assert_eq!(variant.proxy(), None);
+                assert_eq!(variant.endpoint(), None);
+                assert!(variant.proxy_mut().is_none());
+            } else {
+                assert_eq!(variant.proxy(), Some(&proxy));
+                assert_eq!(variant.endpoint().map(|(host, _)| host), Some("host"));
+                *variant.proxy_mut().expect("a proxy slot") = None;
+                assert_eq!(variant.proxy(), None);
+            }
+        }
+    }
+
+    fn file_sessions() -> [ProtocolConfig; 3] {
+        let ssh = SshSessionConfig {
+            host: "files.example".into(),
+            port: Some(2222),
+            algorithm_profile: Some(crate::model::SshConfigProfileId::random()),
+            ..Default::default()
+        };
+        [
+            ProtocolConfig::Sftp(ssh.clone()),
+            ProtocolConfig::Scp(ssh),
+            ProtocolConfig::Ftp(FtpSessionConfig {
+                host: "ftp.example".into(),
+                username: Some("ops".into()),
+                ..Default::default()
+            }),
+        ]
+    }
+
+    #[test]
+    fn file_sessions_round_trip_through_toml_and_json_under_their_own_tag() {
+        for (protocol, tag) in file_sessions().into_iter().zip(["Sftp", "Scp", "Ftp"]) {
+            let original = Session {
+                protocol,
+                ..sample_session()
+            };
+
+            let text = toml::to_string(&original).expect("serialize");
+            assert!(text.contains(&format!("protocol = \"{tag}\"")), "{text}");
+            assert_eq!(original, toml::from_str::<Session>(&text).expect("toml"));
+            let json = serde_json::to_string(&original).expect("serialize");
+            assert_eq!(
+                original,
+                serde_json::from_str::<Session>(&json).expect("json")
+            );
+        }
+    }
+
+    #[test]
+    fn an_ftp_config_without_a_port_gets_the_default_of_its_security() {
+        let read = |text: &str| toml::from_str::<FtpSessionConfig>(text).expect("loads");
+
+        let plain = read("host = \"f\"\nsecurity = \"Plain\"\n");
+        assert_eq!(
+            (plain.port, plain.passive, plain.username.clone()),
+            (None, None, None)
+        );
+        assert_eq!(plain.dial_port(), 21);
+        assert!(plain.settings().passive);
+        assert_eq!(read("host = \"f\"\n").security, None, "unset");
+        assert_eq!(
+            read("host = \"f\"\n").settings().security,
+            FtpSecurity::ExplicitTls
+        );
+        assert_eq!(read("host = \"f\"\n").dial_port(), 21);
+        assert_eq!(
+            read("host = \"f\"\nsecurity = \"ImplicitTls\"\n").dial_port(),
+            990
+        );
+        assert_eq!(
+            read("host = \"f\"\nsecurity = \"ImplicitTls\"\nport = 2990\n").port,
+            Some(2990)
+        );
+        assert_eq!(FtpSessionConfig::default().port, Some(21));
+    }
+
+    #[test]
+    fn the_effective_connection_is_the_session_over_the_built_in_baseline() {
+        let blank_ssh = ProtocolConfig::Ssh(SshSessionConfig {
+            port: None,
+            ..Default::default()
+        });
+        assert_eq!(
+            blank_ssh.effective_connection(),
+            ConnectionSettings {
+                port: Some(22),
+                login: LoginSettings::builtin(),
+                connect_through: ProxyChoice::Direct,
+                allow_cleartext_credential: false,
+            }
+        );
+        assert_eq!(blank_ssh.endpoint(), Some(("", 22)));
+
+        let credential = CredentialRef::random();
+        let jump = ProxyRef::Session(SessionId::random());
+        let implicit = ProtocolConfig::Ftp(FtpSessionConfig {
+            host: "files".into(),
+            port: None,
+            security: Some(FtpSecurity::ImplicitTls),
+            username: Some("ops".into()),
+            credential: Some(credential.into()),
+            proxy: Some(jump.clone().into()),
+            allow_cleartext_credential: Some(true),
+            ..Default::default()
+        });
+        let connection = implicit.effective_connection();
+        assert_eq!(connection.port, Some(990));
+        assert_eq!(connection.login.name(), Some("ops"));
+        assert_eq!(
+            connection.login.credential,
+            CredentialChoice::Use(credential)
+        );
+        assert_eq!(connection.connect_through, ProxyChoice::Via(jump.clone()));
+        assert!(connection.allow_cleartext_credential);
+        assert_eq!(implicit.credential(), Some(credential));
+        assert_eq!(implicit.proxy(), Some(&jump));
+
+        let mut explicit_none = implicit.clone();
+        *explicit_none.credential_mut().expect("ftp") = Some(CredentialChoice::None);
+        *explicit_none.proxy_mut().expect("ftp") = Some(ProxyChoice::Direct);
+        assert_eq!(explicit_none.credential(), None);
+        assert_eq!(explicit_none.proxy(), None);
+        assert_eq!(
+            explicit_none.effective_connection().connect_through,
+            ProxyChoice::Direct
+        );
+
+        let serial = ProtocolConfig::Serial(SerialSessionConfig {
+            port: "COM1".into(),
+            baud_rate: None,
+            data_bits: None,
+            parity: None,
+            stop_bits: None,
+            flow_control: None,
+            credential: None,
+        });
+        let connection = serial.effective_connection();
+        assert_eq!(connection.port, None);
+        assert_eq!(connection.connect_through, ProxyChoice::Direct);
+        assert!(serial.endpoint_overrides().is_none() && serial.cleartext_overrides().is_none());
+    }
+
+    /// An SSH session that sets every unit to its built-in baseline.
+    fn baseline_ssh() -> Session {
+        let mut session = sample_session();
+        let ssh = ssh_mut(&mut session);
+        ssh.port = Some(SSH_PORT);
+        ssh.credential = Some(CredentialChoice::None);
+        ssh.proxy = Some(ProxyChoice::Direct);
+        ssh.username = Some(String::new());
+        ssh.options = SshSessionOptions {
+            forwards: Some(Vec::new()),
+            agent_forwarding: Some(false),
+            x11: Some(X11Settings::default()),
+            delegate_credentials: Some(false),
+            smartcard_key: Some(crate::model::SmartCardKey::Auto),
+            knock: Some(crate::model::KnockSequence::default()),
+            ..SshSessionOptions::default()
+        };
+        session.terminal = TerminalSettings {
+            color_profile: Some(ProfileChoice::Off),
+            logging: SessionLogging::Off,
+            copy_on_select: Some(false),
+            tab_title: TabTitle::app_default(),
+            ..TerminalSettings::default()
+        };
+        session
+    }
+
+    #[test]
+    fn behaviour_units_holding_the_baseline_inherit_and_connection_units_stay() {
+        let mut session = baseline_ssh();
+        session.clear_baseline_equal(Units::Behaviour);
+
+        let ssh = session.protocol.ssh().expect("ssh");
+        assert_eq!((ssh.auth_method.clone(), ssh.transfer_mode), (None, None));
+        let options = &ssh.options;
+        assert_eq!(
+            (
+                options.agent_forwarding,
+                options.delegate_credentials,
+                options.x11.clone()
+            ),
+            (None, None, None)
+        );
+        assert_eq!(
+            (options.smartcard_key.clone(), options.knock.clone()),
+            (None, None)
+        );
+        assert_eq!(ssh.port, Some(SSH_PORT));
+        assert_eq!(ssh.credential, Some(CredentialChoice::None));
+        assert_eq!(ssh.proxy, Some(ProxyChoice::Direct));
+        assert_eq!(options.forwards, Some(Vec::new()));
+        assert_eq!(ssh.username.as_deref(), Some(""), "a user name is a choice");
+        assert_eq!(
+            session.terminal,
+            baseline_ssh().terminal,
+            "units an app setting also decides stay"
+        );
+    }
+
+    #[test]
+    fn all_units_holding_the_baseline_inherit_and_any_other_value_stays() {
+        let mut session = baseline_ssh();
+        session.clear_baseline_equal(Units::All);
+        let ssh = session.protocol.ssh().expect("ssh");
+        assert_eq!(
+            (ssh.port, ssh.credential, ssh.proxy.clone()),
+            (None, None, None)
+        );
+        assert_eq!(ssh.options.forwards, None);
+        assert_eq!(ssh.username.as_deref(), Some(""));
+
+        let mut custom = sample_session();
+        let ssh = ssh_mut(&mut custom);
+        ssh.port = Some(2222);
+        ssh.auth_method = Some(SshAuthMethod::Password);
+        let before = custom.clone();
+        custom.clear_baseline_equal(Units::All);
+        let ssh = custom.protocol.ssh().expect("ssh");
+        assert_eq!(ssh.port, Some(2222));
+        assert_eq!(ssh.auth_method, Some(SshAuthMethod::Password));
+        assert_eq!(
+            ssh.credential,
+            before.protocol.ssh().expect("ssh").credential
+        );
+
+        for (security, port, kept) in [
+            (FtpSecurity::Plain, 21, None),
+            (FtpSecurity::ImplicitTls, 990, None),
+            (FtpSecurity::ImplicitTls, 21, Some(21)),
+        ] {
+            let mut ftp = Session {
+                protocol: ProtocolConfig::Ftp(FtpSessionConfig {
+                    port: Some(port),
+                    security: Some(security),
+                    ..Default::default()
+                }),
+                ..sample_session()
+            };
+            ftp.clear_baseline_equal(Units::All);
+            let ProtocolConfig::Ftp(c) = ftp.protocol else {
+                panic!("ftp");
+            };
+            assert_eq!((c.port, c.passive), (kept, None), "{security:?} {port}");
+        }
+    }
+
+    #[test]
+    fn connect_units_holding_the_baseline_of_their_protocol_inherit_and_other_values_stay() {
+        let with = |protocol: ProtocolConfig, timeout: u16, attempts: u8| {
+            let mut session = Session {
+                protocol,
+                ..sample_session()
+            };
+            let (t, a) = session.protocol.connect_units_mut().expect("dials out");
+            (*t, *a) = (Some(timeout), Some(attempts));
+            session.clear_baseline_equal(Units::Behaviour);
+            session.protocol.connect_overrides().expect("dials out")
+        };
+        let rdp = || {
+            toml::from_str::<ProtocolConfig>("protocol = \"Rdp\"\nhost = \"desk\"\n").expect("rdp")
+        };
+        let ssh = || ProtocolConfig::Ssh(SshSessionConfig::default());
+
+        let baseline = with(ssh(), 5, 3);
+        assert_eq!((baseline.timeout_secs, baseline.attempts), (None, None));
+        let other = with(ssh(), 11, 4);
+        assert_eq!((other.timeout_secs, other.attempts), (Some(11), Some(4)));
+        // 5 x 3 is the baseline of SSH, not of RDP (30 x 5).
+        let rdp_other = with(rdp(), 5, 3);
+        assert_eq!(
+            (rdp_other.timeout_secs, rdp_other.attempts),
+            (Some(5), Some(3))
+        );
+        let rdp_baseline = with(rdp(), 30, 5);
+        assert_eq!(
+            (rdp_baseline.timeout_secs, rdp_baseline.attempts),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn upgrade_takes_a_v1_session_to_schema_2_and_keeps_every_value() {
+        let mut session = Session {
+            schema_version: 1,
+            ..baseline_ssh()
+        };
+        let before = session.clone();
+        assert!(session.upgrade());
+        assert_eq!(session.schema_version, 2);
+        assert_eq!(
+            Session {
+                schema_version: 1,
+                ..session.clone()
+            },
+            before
+        );
+        assert!(!session.upgrade(), "a schema 2 session stays as it is");
+        let mut unknown = Session {
+            schema_version: 0,
+            ..baseline_ssh()
+        };
+        assert!(!unknown.upgrade());
+        assert_eq!(unknown.schema_version, 0);
+    }
+
+    #[test]
+    fn ssh_settings_are_shared_by_ssh_sftp_and_scp_only() {
+        let ssh = sample_session().protocol;
+        let shared = ssh.ssh().cloned().expect("ssh settings");
+        for mut protocol in [
+            ssh,
+            ProtocolConfig::Sftp(shared.clone()),
+            ProtocolConfig::Scp(shared.clone()),
+        ] {
+            assert_eq!(protocol.ssh(), Some(&shared));
+            protocol.ssh_mut().expect("ssh settings").port = Some(2200);
+            assert_eq!(protocol.endpoint(), Some(("10.0.0.1", 2200)));
+        }
+        let [_, _, ftp] = file_sessions();
+        assert!(ftp.ssh().is_none());
+        assert!(!ProtocolConfig::Ssh(shared.clone()).is_file_session());
+        assert!(file_sessions().iter().all(ProtocolConfig::is_file_session));
+    }
+
+    #[test]
+    fn each_session_type_has_its_label_and_tls_makes_ftp_ftps() {
+        let [sftp, scp, ftp] = file_sessions();
+        let labels =
+            [&sample_session().protocol, &sftp, &scp, &ftp].map(ProtocolConfig::kind_label);
+        assert_eq!(labels, ["SSH", "SFTP", "SCP", "FTPS"]);
+
+        let plain = ProtocolConfig::Ftp(FtpSessionConfig {
+            security: Some(FtpSecurity::Plain),
+            ..Default::default()
+        });
+        assert_eq!(plain.kind_label(), "FTP");
+        let implicit = ProtocolConfig::Ftp(FtpSessionConfig {
+            security: Some(FtpSecurity::ImplicitTls),
+            ..Default::default()
+        });
+        assert_eq!(implicit.kind_label(), "FTPS");
+    }
+
+    #[test]
+    fn an_ftp_config_needs_a_host_a_port_and_a_user_name_without_control_characters() {
+        let valid = FtpSessionConfig {
+            host: "f".into(),
+            username: Some("ops@example".into()),
+            ..Default::default()
+        };
+        assert_eq!(valid.validate(), Ok(()));
+        let with = |change: fn(&mut FtpSessionConfig)| {
+            let mut config = valid.clone();
+            change(&mut config);
+            config.validate()
+        };
+        assert_eq!(
+            with(|c| c.host = " ".into()),
+            Err(FtpConfigError::EmptyHost)
+        );
+        assert_eq!(with(|c| c.port = Some(0)), Err(FtpConfigError::ZeroPort));
+        assert_eq!(
+            with(|c| c.username = Some("ops\r\nDELE x".into())),
+            Err(FtpConfigError::UsernameControl)
+        );
+        assert_eq!(
+            with(|c| c.username = Some("u".repeat(MAX_FTP_USERNAME_LEN + 1))),
+            Err(FtpConfigError::UsernameTooLong)
+        );
+        assert_eq!(
+            with(|c| c.username = Some("u".repeat(MAX_FTP_USERNAME_LEN))),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn an_ssh_login_name_round_trips_and_an_older_file_loads_without_it() {
+        for protocol in file_sessions()
+            .into_iter()
+            .take(2)
+            .chain([ProtocolConfig::Ssh(SshSessionConfig::default())])
+        {
+            let mut original = Session {
+                protocol,
+                ..sample_session()
+            };
+            let plain = toml::to_string(&original).expect("serialize");
+            assert!(!plain.contains("username"), "none is not written: {plain}");
+            let older: Session = toml::from_str(&plain).expect("an older file loads");
+            assert_eq!(older.protocol.ssh().expect("ssh").username, None);
+            assert_eq!(toml::to_string(&older).expect("serialize"), plain);
+
+            original.protocol.ssh_mut().expect("ssh").username = Some("ops".into());
+            let text = toml::to_string(&original).expect("serialize");
+            assert!(text.contains("username = \"ops\""), "{text}");
+            assert_eq!(original, toml::from_str::<Session>(&text).expect("toml"));
+            let json = serde_json::to_string(&original).expect("serialize");
+            assert_eq!(
+                original,
+                serde_json::from_str::<Session>(&json).expect("json")
+            );
+        }
+    }
+
+    #[test]
+    fn an_ssh_login_name_is_at_most_255_bytes_without_control_characters() {
+        assert_eq!(SshSessionConfig::validate_username("ops@example"), Ok(()));
+        assert_eq!(
+            SshSessionConfig::validate_username(&"u".repeat(MAX_FTP_USERNAME_LEN)),
+            Ok(())
+        );
+        assert_eq!(
+            SshSessionConfig::validate_username(&"u".repeat(MAX_FTP_USERNAME_LEN + 1)),
+            Err(FtpConfigError::UsernameTooLong)
+        );
+        assert_eq!(
+            SshSessionConfig::validate_username("ops\nroot"),
+            Err(FtpConfigError::UsernameControl)
+        );
+    }
+
+    #[test]
+    fn the_ms_logon_ii_pin_serialises_by_name_and_reads_back() {
+        let overrides = VncDisplayOverrides {
+            security: Some(VncSecurityPreference::MsLogonIi),
+            ..VncDisplayOverrides::default()
+        };
+        let json = serde_json::to_string(&overrides).unwrap();
+        assert_eq!(json, r#"{"security":"MsLogonIi","username":null}"#);
+        let back: VncDisplayOverrides = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, overrides);
+    }
+}

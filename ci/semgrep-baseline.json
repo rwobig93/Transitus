@@ -21,7 +21,7 @@
       "disposition": "false positive",
       "reason": "command-line parsing of the program's own arguments; the rule is about trusting argv for security decisions. The updater routes its internal first-argument flags (--rollback-update, the MSI relaunch helper) and passes the arguments on to a relaunch without its flags; the helper re-validates every value it is given (record location, record contents, Windows Installer registration). --check-for-updates only accepts --json and only checks; the e2e flags (--e2e-update, --e2e-crash-on-start) exist only in test builds with the e2e-update-hooks feature, which xtask package keeps out of release packages; the relaunch after an unrecoverable graphics device loss starts the running binary again with its own arguments (internal flags stripped, --after-gpu-reset=<n> set once) and reads that number back, which only reopens the saved tabs without asking and arms the relaunch loop guard",
       "files": {
-        "crates/transitus-app/src/app.rs": 1,
+        "crates/transitus-app/src/app/boot.rs": 1,
         "crates/transitus-app/src/gpu_relaunch.rs": 1,
         "crates/transitus-app/src/main.rs": 2,
         "crates/transitus-app/src/run_script.rs": 1,

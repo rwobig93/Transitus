@@ -1,20 +1,29 @@
+use std::borrow::Cow;
 use std::sync::Mutex;
 
+use iced::window;
+use transitus_core::logging::Secret;
 use transitus_core::model::{
-    Folder, FolderId, ProxyRef, RdpDisplayOverrides, RdpScale, RdpSessionConfig, RdpShare,
-    SocksVersion, SshAuthMethod, SshSessionConfig, TerminalSettings,
+    ConnectAttemptsSettings, CredentialRef, Folder, FolderId, ProtocolConfig, ProxyRef,
+    RdpDisplayOverrides, RdpScale, RdpSecurity, RdpSessionConfig, RdpShare, Session, SocksVersion,
+    SshAuthMethod, SshSessionConfig, TerminalSettings,
 };
 use transitus_core::settings::{ProxyConfig, ProxyKind, WindowMode};
 use transitus_core::storage::TypedStore;
 use transitus_core::tab_title::TabTitleMode;
 use transitus_display::Monitor;
 use transitus_proto::transport::{ErrorKind, TransportState};
+use transitus_rdp::{Dialer, SessionEnv};
 use transitus_vault::{EntryKind, Vault};
 
+use super::status::segment_view;
 use super::tab::Body;
 use super::*;
+use crate::session::connect::DisconnectReason;
 use crate::session::spec::SessionKey;
 use crate::session::test_support::policy;
+use crate::widgets::remote_display;
+use crate::workspace::{self, Content};
 
 mod attempts;
 mod gateway;

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import tomllib
 import unittest
 from collections.abc import Callable
 from pathlib import Path
@@ -33,7 +34,10 @@ from transitus import (
 	NotRunningError,
 	Option,
 	Outcome,
+	Progress,
+	ResultStatus,
 	RpcError,
+	Run,
 	SecretHandle,
 	Sessions,
 	Tabs,
@@ -886,6 +890,117 @@ class DialogHelperTests(DefaultEnvironmentTestCase):
 		assert match is not None
 
 		self.assertEqual({field_type.value for field_type in FieldType}, set(re.findall(r'"([a-z]+)"', match.group(1))))
+
+
+class RunHelperTests(DefaultEnvironmentTestCase):
+	def test_progress_clamps_the_fraction_and_sends_only_what_is_given(self) -> None:
+		with mock.patch.object(DefaultClient, "call") as call:
+			Run.progress(1.7, "Checking")
+			Run.progress(-0.2)
+			Run.progress(message="Working")
+
+		self.assertEqual([item.args for item in call.call_args_list], [("run.set_progress", {"fraction": 1.0, "message": "Checking"}), ("run.set_progress", {"fraction": 0.0}), ("run.set_progress", {"message": "Working"})])
+
+	def test_progress_and_result_reach_the_host_without_a_scope(self) -> None:
+		self.use_environment("bound_token")
+
+		self.assertIsNone(Run.progress(0.5, "x"))
+		self.assertIsNone(Run.result(status=ResultStatus.WARNING, summary="done", rows=[{"label": "a", "value": "1"}], sections=[{"title": "Log", "text": "ok", "monospace": True}]))
+		self.assertEqual(Run.info()["label"], "bound.py")
+
+	def test_result_forwards_the_status_as_its_text_and_leaves_out_what_is_empty(self) -> None:
+		with mock.patch.object(DefaultClient, "call") as call:
+			Run.result(status=ResultStatus.SUCCESS, summary="done")
+			Run.result(status="info", rows=[{"label": "a", "value": "1"}])
+
+		self.assertEqual([item.args for item in call.call_args_list], [("run.set_result", {"status": "success", "summary": "done"}), ("run.set_result", {"status": "info", "rows": [{"label": "a", "value": "1"}]})])
+
+	def test_over_limit_progress_and_results_fail_before_any_call(self) -> None:
+		row = {"label": "a", "value": "1"}
+		cases: list[tuple[str, Callable[[], object]]] = [
+			("message is 201 characters long; at most 200", lambda: Run.progress(0.5, "m" * 201)),
+			("summary is 4001 characters long; at most 4000", lambda: Run.result(summary="s" * 4001)),
+			("a label in rows is 81 characters long; at most 80", lambda: Run.result(rows=[{"label": "l" * 81, "value": "v"}])),
+			("the value of `a` in rows is 1001 characters long; at most 1000", lambda: Run.result(rows=[{"label": "a", "value": "v" * 1001}])),
+			("rows has 41 entries; at most 40", lambda: Run.result(rows=[row] * 41)),
+			("sections has 17 entries; at most 16", lambda: Run.result(sections=[{"title": "t"}] * 17)),
+			("a section title is 121 characters long; at most 120", lambda: Run.result(sections=[{"title": "t" * 121}])),
+			("the text of section `t` is 65537 characters long; at most 65536", lambda: Run.result(sections=[{"title": "t", "text": "x" * 65537}])),
+			("the rows of section `t` has 41 entries; at most 40", lambda: Run.result(sections=[{"title": "t", "rows": [row] * 41}])),
+		]
+
+		with mock.patch.object(DefaultClient, "call") as call:
+			for expected, action in cases:
+				with self.subTest(expected=expected), self.assertRaises(ValueError) as raised:
+					action()
+				self.assertIn(expected, str(raised.exception))
+
+		call.assert_not_called()
+
+	def test_an_unknown_status_is_refused(self) -> None:
+		with self.assertRaises(ValueError):
+			Run.result(status="fine")
+
+
+class ProgressTests(unittest.TestCase):
+	class Recorder:
+		def __init__(self) -> None:
+			self.now = 0.0
+			self.sent: list[tuple[float | None, str | None]] = []
+
+		def clock(self) -> float:
+			return self.now
+
+		def send(self, fraction: float | None, message: str | None) -> None:
+			self.sent.append((fraction, message))
+
+	def progress(self, recorder: "ProgressTests.Recorder") -> Progress:
+		return Progress("Syncing", min_interval=1.0, clock=recorder.clock, send=recorder.send)
+
+	def test_the_first_and_the_final_update_are_always_sent_and_the_ones_between_are_throttled(self) -> None:
+		recorder = self.Recorder()
+
+		with self.progress(recorder) as progress:
+			progress.update(0.1)
+			recorder.now = 0.4
+			progress.update(0.2)
+			recorder.now = 1.1
+			progress.update(0.5, "Half")
+			recorder.now = 1.5
+			progress.update(0.6)
+
+		self.assertEqual(recorder.sent, [(0.1, "Syncing"), (0.5, "Half"), (1.0, "Half")])
+
+	def test_a_clean_exit_without_any_update_still_sends_the_final_one(self) -> None:
+		recorder = self.Recorder()
+
+		with self.progress(recorder):
+			pass
+
+		self.assertEqual(recorder.sent, [(1.0, "Syncing")])
+
+	def test_an_exception_sends_no_final_update_and_is_not_swallowed(self) -> None:
+		recorder = self.Recorder()
+
+		with self.assertRaises(KeyError), self.progress(recorder) as progress:
+			progress.update(0.3)
+			raise KeyError("boom")
+
+		self.assertEqual(recorder.sent, [(0.3, "Syncing")])
+
+
+class VersionTests(unittest.TestCase):
+	def test_the_version_equals_the_one_in_pyproject(self) -> None:
+		project = tomllib.loads((PYTHON_DIR / "pyproject.toml").read_text(encoding="utf-8"))
+
+		self.assertEqual(transitus.__version__, project["project"]["version"])
+
+	def test_the_api_version_matches_the_header_of_the_bundled_stubs(self) -> None:
+		header = (PYTHON_DIR / "transitus" / "api.pyi").read_text(encoding="utf-8").splitlines()[0]
+		match = re.match(r"# Transitus automation API (\d+)\.(\d+) ", header)
+		assert match is not None
+
+		self.assertEqual(transitus.API_VERSION, (int(match.group(1)), int(match.group(2))))
 
 
 class TypedErrorTests(unittest.TestCase):

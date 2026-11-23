@@ -95,12 +95,6 @@ class DefaultNamespace(metaclass=NamespaceMeta):
 	_api_name = ""
 
 
-class Run(DefaultNamespace):
-	"""The `run` namespace: the run's own binding, progress and result."""
-
-	_api_name = "run"
-
-
 # The typed view is the stub class of each namespace, so `Sessions.list()` checks like `client.sessions.list()`.
 if TYPE_CHECKING:
 	Api: TransitusApi

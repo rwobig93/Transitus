@@ -3,7 +3,8 @@
 # region Imports
 
 # Local packages
-from ._default import Api, Broadcast, ButtonBars, Export, Folders, Import, Profiles, Run, Secrets, Sessions, Tabs, Vault
+from ._default import Api, Broadcast, ButtonBars, Export, Folders, Import, Profiles, Secrets, Sessions, Tabs, Vault
+from ._version import API_VERSION, __version__
 from .client import ENDPOINT_ENV, TOKEN_FILE_ENV, TransitusClient
 from .dialogs import ChecklistResult, ChoiceResult, ConfirmResult, DialogResult, Field, FieldType, FormResult, Option, Outcome, TextResult, Ui
 from .errors import (
@@ -24,10 +25,12 @@ from .errors import (
 	UntrustedServerError,
 )
 from .handles import SecretHandle
+from .run import Progress, ResultStatus, Run
 
 # endregion
 
 __all__ = [
+	"API_VERSION",
 	"ENDPOINT_ENV",
 	"TOKEN_FILE_ENV",
 	"Api",
@@ -52,6 +55,8 @@ __all__ = [
 	"Outcome",
 	"PermissionDeniedError",
 	"Profiles",
+	"Progress",
+	"ResultStatus",
 	"RpcError",
 	"RpcTimeoutError",
 	"Run",
@@ -70,4 +75,5 @@ __all__ = [
 	"UnknownMethodError",
 	"UntrustedServerError",
 	"Vault",
+	"__version__",
 ]

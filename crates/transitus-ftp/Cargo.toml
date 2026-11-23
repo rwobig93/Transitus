@@ -12,17 +12,15 @@ workspace = true
 # control and data connections, so a session proxy or jump chain (`TunnelStream`) cannot carry
 # them, and it collects listings without a size bound.
 [dependencies]
-# `ring` only: aws-lc-sys carries the OpenSSL license, which `deny.toml` does not allow.
-rustls-platform-verifier = "0.7.1"
 thiserror = "2.0.21"
 tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+# `ring` only: aws-lc-sys carries the OpenSSL license, which `deny.toml` does not allow.
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 tracing = "0.1.44"
 transitus-core = { version = "0.1.0", path = "../transitus-core" }
 transitus-proto = { version = "0.1.0", path = "../transitus-proto" }
 # `RemoteFs`, the transfer queue and `FsTransferBackend`, and the proxy/jump `ChainConnector`.
 transitus-ssh = { version = "0.1.0", path = "../transitus-ssh" }
-x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 rcgen = "0.14.10"

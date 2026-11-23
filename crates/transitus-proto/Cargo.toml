@@ -10,13 +10,20 @@ workspace = true
 
 [dependencies]
 rand = "0.10.3"
+# The OS trust store of `certificate_trust`. `ring` only, here and in tokio-rustls: aws-lc-sys
+# carries the OpenSSL license, which `deny.toml` does not allow.
+rustls-platform-verifier = "0.7.1"
 socket2 = { version = "0.6.5", features = ["all"] }
 thiserror = "2.0.21"
 tokio = { version = "1.53.1", features = ["sync", "time", "io-util", "rt", "net", "macros"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 tokio-util = "0.7.19"
 tracing = "0.1.44"
 transitus-core = { version = "0.1.0", path = "../transitus-core" }
+# The certificate names of the trust prompt; the version the IronRDP crates already pull in.
+x509-cert = { version = "0.3.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "test-util"] }
 tracing-subscriber = "0.3.23"

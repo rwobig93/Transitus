@@ -1,9 +1,9 @@
-//! FTPS server certificate trust: the user's pins ([`PinStore`]) and the certificates accepted
-//! for this session, then the OS trust store ([`rustls_platform_verifier`]) for an endpoint
-//! without a pin. A pinned endpoint is trusted only with its pinned certificate: another one is
-//! a change even when the OS store vouches for it. Anything else fails the handshake as an
-//! [`UntrustedCertificate`] for the [`TrustPrompter`] the app implements; nothing is ever
-//! accepted silently.
+//! FTPS server certificate trust on the shared [`certificate_trust`] ladder: the user's pins
+//! ([`PinStore`]) and the certificates accepted for this session, then the OS trust store for
+//! an endpoint without a pin. A pinned endpoint is trusted only with its pinned certificate:
+//! another one is a change even when the OS store vouches for it. Anything else fails the
+//! handshake as an [`UntrustedCertificate`] for the [`TrustPrompter`] the app implements;
+//! nothing is ever accepted silently.
 //!
 //! One rustls client configuration ([`CertificateTrust::client_config`]) serves the control
 //! connection and every data connection of a server, so data connections resume the control
@@ -11,8 +11,6 @@
 //! same trust. The handshake signature is always verified against the presented certificate,
 //! so a pin also proves the server holds the pinned certificate's private key.
 
-use std::collections::HashSet;
-use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -20,7 +18,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio_rustls::rustls::client::danger::{
     HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
 };
-use tokio_rustls::rustls::crypto::{self, CryptoProvider};
 use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use tokio_rustls::rustls::{
     self, CertificateError, ClientConfig, DigitallySignedStruct, OtherError, SignatureScheme,
@@ -30,8 +27,9 @@ pub use transitus_core::storage::{
     EndpointPinStore as PinStore, Fingerprint, MemoryEndpointPins as MemoryPinStore,
     PinFileError as PinError,
 };
+use transitus_proto::certificate_trust::{self, DecisionError};
+pub use transitus_proto::certificate_trust::{CertificateInfo, TrustProblem};
 use transitus_ssh::BoxFuture;
-use x509_cert::der::Decode as _;
 
 use crate::error::FtpError;
 
@@ -43,61 +41,9 @@ pub use transitus_core::trust::TrustDecision;
 
 const PIN_HEADER: &str = "# Transitus FTPS server certificates (endpoint sha256:<fingerprint>)\n";
 
-/// What the trust prompt shows about a server certificate.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CertificateInfo {
-    /// `host:port` the certificate was presented for.
-    pub endpoint: String,
-    pub fingerprint: Fingerprint,
-    pub subject: String,
-    pub issuer: String,
-    pub not_after: String,
-}
-
-impl CertificateInfo {
-    fn from_der(endpoint: &str, der: &[u8]) -> Self {
-        let parsed = x509_cert::Certificate::from_der(der).ok();
-        let tbs = parsed.as_ref().map(|cert| &cert.tbs_certificate);
-        let unknown = || "?".to_owned();
-        Self {
-            endpoint: endpoint.to_owned(),
-            fingerprint: Fingerprint::of(der),
-            subject: tbs.map_or_else(unknown, |tbs| tbs.subject.to_string()),
-            issuer: tbs.map_or_else(unknown, |tbs| tbs.issuer.to_string()),
-            not_after: tbs.map_or_else(unknown, |tbs| tbs.validity.not_after.to_string()),
-        }
-    }
-}
-
-/// Why a certificate is not trusted.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TrustProblem {
-    /// Never seen, and the OS trust store does not vouch for it (`reason` says why; a
-    /// self-signed certificate is the usual case).
-    Unknown { reason: String },
-    /// Differs from the certificate pinned for this endpoint: a reinstalled server, or an
-    /// attack.
-    Changed { pinned: Fingerprint },
-}
-
-/// A certificate the handshake refused, for the prompt.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UntrustedCertificate {
-    pub info: CertificateInfo,
-    pub problem: TrustProblem,
-}
-
-impl fmt::Display for UntrustedCertificate {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "the certificate of {} is not trusted",
-            self.info.endpoint
-        )
-    }
-}
-
-impl std::error::Error for UntrustedCertificate {}
+/// A certificate the handshake refused, for the prompt. FTPS has one kind of certificate, so
+/// its role is `()`.
+pub type UntrustedCertificate = certificate_trust::UntrustedCertificate;
 
 /// Asks the user about an untrusted certificate. Dropping the future (the session closed or
 /// [`FTP_PROMPT_TIMEOUT`] passed) counts as a rejection.
@@ -147,60 +93,27 @@ impl PinStore for FilePinStore {
 }
 
 /// Server certificate trust for FTPS connections: the OS store, the pins and the certificates
-/// accepted for this session. Share one per app (or per session) behind an `Arc`.
-pub struct CertificateTrust {
-    provider: Arc<CryptoProvider>,
-    os: Option<Arc<dyn ServerCertVerifier>>,
-    pins: Arc<dyn PinStore>,
-    accepted: Mutex<HashSet<(String, Fingerprint)>>,
-}
-
-impl fmt::Debug for CertificateTrust {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CertificateTrust")
-            .field("os_store", &self.os.is_some())
-            .finish_non_exhaustive()
-    }
-}
+/// accepted for this session. Share one per app (or per session) behind an `Arc`. No admin
+/// policy forbids updating an FTPS pin.
+#[derive(Debug)]
+pub struct CertificateTrust(certificate_trust::CertificateTrust);
 
 impl CertificateTrust {
     /// The OS trust store plus `pins`. Without a usable OS store every certificate needs a pin
     /// or a prompt (fails closed, never open).
     pub fn new(pins: Arc<dyn PinStore>) -> Self {
-        let provider = Arc::new(crypto::ring::default_provider());
-        let verifier = rustls_platform_verifier::Verifier::new(provider.clone());
-        let os: Option<Arc<dyn ServerCertVerifier>> = match verifier {
-            Ok(verifier) => Some(Arc::new(verifier)),
-            Err(err) => {
-                tracing::warn!(error = %err, "the OS certificate store is unavailable for FTPS");
-                None
-            }
-        };
-        Self {
-            provider,
-            os,
-            pins,
-            accepted: Mutex::default(),
-        }
+        Self(certificate_trust::CertificateTrust::new(pins, "FTPS"))
     }
 
     /// Pins only, no OS store (tests: a certificate the test did not pin is never trusted).
     pub fn pins_only(pins: Arc<dyn PinStore>) -> Self {
-        Self {
-            provider: Arc::new(crypto::ring::default_provider()),
-            os: None,
-            pins,
-            accepted: Mutex::default(),
-        }
+        Self(certificate_trust::CertificateTrust::pins_only(pins))
     }
 
     /// `os` in place of the OS trust store.
     #[cfg(test)]
     fn with_os_store(pins: Arc<dyn PinStore>, os: Arc<dyn ServerCertVerifier>) -> Self {
-        Self {
-            os: Some(os),
-            ..Self::pins_only(pins)
-        }
+        Self(certificate_trust::CertificateTrust::with_os_store(pins, os))
     }
 
     /// Applies the user's decision about `certificate`. A changed certificate is only trusted
@@ -212,66 +125,13 @@ impl CertificateTrust {
         certificate: &UntrustedCertificate,
         decision: TrustDecision,
     ) -> Result<(), FtpError> {
-        let info = &certificate.info;
-        let changed = matches!(certificate.problem, TrustProblem::Changed { .. });
-        // No admin policy forbids updating an FTPS pin.
-        let decision = if changed {
-            decision.for_changed(false)
-        } else {
-            decision
-        };
-        match decision {
-            TrustDecision::Reject | TrustDecision::Unavailable => {
-                Err(FtpError::CertificateRejected)
-            }
-            TrustDecision::AcceptOnce => {
-                self.accept_for_session(info);
-                Ok(())
-            }
-            TrustDecision::AcceptAndStore => match self.pin(info).await {
-                Ok(()) => Ok(()),
-                Err(error) if changed => {
-                    tracing::warn!(
-                        endpoint = %info.endpoint,
-                        %error,
-                        "the updated FTPS server certificate could not be pinned"
-                    );
-                    self.accept_for_session(info);
-                    Ok(())
-                }
-                Err(error) => Err(FtpError::Pins(error.to_string())),
-            },
-        }
-    }
-
-    /// Writes the pin on the blocking pool: a file store waits for a lock another process may
-    /// hold, which must not stall the async worker.
-    async fn pin(&self, info: &CertificateInfo) -> Result<(), PinError> {
-        let pins = self.pins.clone();
-        let endpoint = info.endpoint.clone();
-        let fingerprint = info.fingerprint;
-        tokio::task::spawn_blocking(move || pins.pin(&endpoint, fingerprint))
+        self.0
+            .decide(certificate, decision)
             .await
-            .unwrap_or_else(|err| {
-                Err(PinError::Io {
-                    path: "certificates".into(),
-                    source: io::Error::other(err),
-                })
+            .map_err(|error| match error {
+                DecisionError::Rejected(()) => FtpError::CertificateRejected,
+                DecisionError::Pins(error) => FtpError::Pins(error.to_string()),
             })
-    }
-
-    fn accept_for_session(&self, info: &CertificateInfo) {
-        self.accepted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert((EndpointPinFile::key(&info.endpoint), info.fingerprint));
-    }
-
-    fn accepted_once(&self, endpoint: &str, fingerprint: Fingerprint) -> bool {
-        self.accepted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&(EndpointPinFile::key(endpoint), fingerprint))
     }
 
     /// The rustls configuration for every connection to `endpoint` (`host:port`): control and
@@ -292,15 +152,16 @@ impl CertificateTrust {
             endpoint: endpoint.to_owned(),
             seen: seen.clone(),
         };
-        let config = ClientConfig::builder_with_provider(self.provider.clone())
-            .with_safe_default_protocol_versions()
-            .map_err(|err| FtpError::Tls(err.to_string()))?
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(verifier))
-            .with_no_client_auth();
+        let config = self
+            .0
+            .check()
+            .client_config(Arc::new(verifier))
+            .map_err(|err| FtpError::Tls(err.to_string()))?;
         Ok((Arc::new(config), seen))
     }
 
+    /// Reads the pins anew for every handshake, so a pin written meanwhile (by another
+    /// connection or instance) applies at once.
     fn verify(
         &self,
         endpoint: &str,
@@ -310,44 +171,27 @@ impl CertificateTrust {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        let fingerprint = Fingerprint::of(end_entity.as_ref());
-        let pinned = self
-            .pins
-            .pinned(endpoint)
+        let known = self
+            .0
+            .known(endpoint)
             .map_err(|err| rustls::Error::General(format!("certificate pins: {err}")))?;
-        if pinned == Some(fingerprint) || self.accepted_once(endpoint, fingerprint) {
-            return Ok(ServerCertVerified::assertion());
-        }
-        let problem = match pinned {
-            // A pin is the only certificate the endpoint may present: another one is a
-            // change, even one the OS store vouches for.
-            Some(pinned) => TrustProblem::Changed { pinned },
-            None => {
-                let reason = match &self.os {
-                    Some(os) => {
-                        match os.verify_server_cert(
-                            end_entity,
-                            intermediates,
-                            server_name,
-                            ocsp_response,
-                            now,
-                        ) {
-                            Ok(verified) => return Ok(verified),
-                            Err(err) => err.to_string(),
-                        }
-                    }
-                    None => "no trusted certificate store is in use".to_owned(),
-                };
-                TrustProblem::Unknown { reason }
-            }
-        };
-        let untrusted = UntrustedCertificate {
-            info: CertificateInfo::from_der(endpoint, end_entity.as_ref()),
-            problem,
-        };
-        Err(rustls::Error::InvalidCertificate(CertificateError::Other(
-            OtherError(Arc::new(untrusted)),
-        )))
+        self.0
+            .check()
+            .verify(
+                &known,
+                end_entity,
+                intermediates,
+                server_name,
+                ocsp_response,
+                now,
+            )
+            .map_err(|problem| {
+                let untrusted =
+                    UntrustedCertificate::new(endpoint, end_entity.as_ref(), problem, ());
+                rustls::Error::InvalidCertificate(CertificateError::Other(OtherError(Arc::new(
+                    untrusted,
+                ))))
+            })
     }
 }
 
@@ -411,12 +255,10 @@ impl ServerCertVerifier for TrustVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.trust.provider.signature_verification_algorithms,
-        )
+        self.trust
+            .0
+            .check()
+            .verify_tls12_signature(message, cert, dss)
     }
 
     fn verify_tls13_signature(
@@ -425,35 +267,25 @@ impl ServerCertVerifier for TrustVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.trust.provider.signature_verification_algorithms,
-        )
+        self.trust
+            .0
+            .check()
+            .verify_tls13_signature(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.trust
-            .provider
-            .signature_verification_algorithms
-            .supported_schemes()
+        self.trust.0.check().supported_verify_schemes()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use transitus_core::storage::{FileLock, PinFile};
+    use transitus_core::storage::PinFile;
 
     use super::*;
 
     fn untrusted(problem: TrustProblem) -> UntrustedCertificate {
-        UntrustedCertificate {
-            info: CertificateInfo::from_der("Host:21", b"not a certificate"),
-            problem,
-        }
+        UntrustedCertificate::new("Host:21", b"not a certificate", problem, ())
     }
 
     #[test]
@@ -498,8 +330,25 @@ mod tests {
         assert_eq!(store.pinned("other:990").expect("read"), Some(cd));
     }
 
+    /// Reads no pin, cannot write one.
+    struct ReadOnlyPins;
+
+    impl PinStore for ReadOnlyPins {
+        fn pinned(&self, _: &str) -> Result<Option<Fingerprint>, PinError> {
+            Ok(None)
+        }
+
+        fn pin(&self, _: &str, _: Fingerprint) -> Result<(), PinError> {
+            Err(PinError::Io {
+                path: "certificates".into(),
+                source: io::Error::from(io::ErrorKind::PermissionDenied),
+            })
+        }
+    }
+
+    /// The FTPS errors of the shared decisions (tested themselves with the shared trust).
     #[tokio::test]
-    async fn decisions_follow_the_problem() {
+    async fn decisions_map_to_ftp_errors() {
         let pins = Arc::new(MemoryPinStore::default());
         let trust = CertificateTrust::pins_only(pins.clone());
         let unknown = untrusted(TrustProblem::Unknown {
@@ -508,7 +357,6 @@ mod tests {
         let changed = untrusted(TrustProblem::Changed {
             pinned: Fingerprint::of(b"old"),
         });
-        let fingerprint = unknown.info.fingerprint;
 
         assert!(matches!(
             trust.decide(&unknown, TrustDecision::Reject).await,
@@ -518,33 +366,29 @@ mod tests {
             trust.decide(&changed, TrustDecision::AcceptOnce).await,
             Err(FtpError::CertificateRejected)
         ));
-        assert!(!trust.accepted_once("host:21", fingerprint));
-
-        trust
-            .decide(&unknown, TrustDecision::AcceptOnce)
-            .await
-            .expect("accepted");
-        assert!(trust.accepted_once("HOST:21", fingerprint));
-        assert_eq!(
-            pins.pinned("host:21").expect("read"),
-            None,
-            "once is not a pin"
-        );
-
         trust
             .decide(&changed, TrustDecision::AcceptAndStore)
             .await
             .expect("pinned");
-        assert_eq!(pins.pinned("host:21").expect("read"), Some(fingerprint));
+        assert_eq!(
+            pins.pinned("host:21").expect("read"),
+            Some(unknown.info.fingerprint)
+        );
+
+        let read_only = CertificateTrust::pins_only(Arc::new(ReadOnlyPins));
+        assert!(matches!(
+            read_only
+                .decide(&unknown, TrustDecision::AcceptAndStore)
+                .await,
+            Err(FtpError::Pins(_))
+        ));
     }
 
-    /// Stands in for the OS trust store: vouches for every certificate, or for none.
+    /// Stands in for the OS trust store: vouches for every certificate.
     #[derive(Debug)]
-    struct OsStore {
-        vouches: bool,
-    }
+    struct VouchingOsStore;
 
-    impl ServerCertVerifier for OsStore {
+    impl ServerCertVerifier for VouchingOsStore {
         fn verify_server_cert(
             &self,
             _: &CertificateDer<'_>,
@@ -553,13 +397,7 @@ mod tests {
             _: &[u8],
             _: UnixTime,
         ) -> Result<ServerCertVerified, rustls::Error> {
-            if self.vouches {
-                Ok(ServerCertVerified::assertion())
-            } else {
-                Err(rustls::Error::InvalidCertificate(
-                    CertificateError::UnknownIssuer,
-                ))
-            }
+            Ok(ServerCertVerified::assertion())
         }
 
         fn verify_tls12_signature(
@@ -585,22 +423,33 @@ mod tests {
         }
     }
 
-    /// What `trust` makes of `der` presented by `host:21`: `None` when trusted.
-    fn verdict(trust: &CertificateTrust, der: &[u8]) -> Option<TrustProblem> {
+    /// The verifier of `trust` for `host:21`, and what it records.
+    fn verifier(trust: CertificateTrust) -> (TrustVerifier, ServerCertificate) {
+        let trust = Arc::new(trust);
+        let (_, seen) = trust.observed_config("host:21").expect("config");
+        let verifier = TrustVerifier {
+            trust,
+            endpoint: "host:21".to_owned(),
+            seen: seen.clone(),
+        };
+        (verifier, seen)
+    }
+
+    /// What `verifier` makes of `der`: `None` when trusted, else the certificate it refused.
+    fn refused(verifier: &TrustVerifier, der: &[u8]) -> Option<UntrustedCertificate> {
         let name = ServerName::try_from("host").expect("name");
-        let presented = CertificateDer::from(der.to_vec());
-        match trust.verify("host:21", &presented, &[], &name, &[], UnixTime::now()) {
-            Ok(_) => None,
-            Err(rustls::Error::InvalidCertificate(CertificateError::Other(other))) => Some(
-                other
-                    .0
-                    .downcast_ref::<UntrustedCertificate>()
-                    .expect("an untrusted certificate")
-                    .problem
-                    .clone(),
-            ),
-            Err(other) => panic!("{other}"),
-        }
+        let err = verifier
+            .verify_server_cert(
+                &CertificateDer::from(der.to_vec()),
+                &[],
+                &name,
+                &[],
+                UnixTime::now(),
+            )
+            .err()?;
+        let refused = untrusted_in(&io::Error::new(io::ErrorKind::InvalidData, err));
+        assert!(refused.is_some(), "refused as an untrusted certificate");
+        refused
     }
 
     #[test]
@@ -608,109 +457,40 @@ mod tests {
         let pins = Arc::new(MemoryPinStore::default());
         pins.pin("host:21", Fingerprint::of(b"pinned"))
             .expect("pin");
-        let trust = Arc::new(CertificateTrust::pins_only(pins));
-        let (_, seen) = trust.observed_config("host:21").expect("config");
-        let verifier = TrustVerifier {
-            trust,
-            endpoint: "host:21".to_owned(),
-            seen: seen.clone(),
-        };
-        let name = ServerName::try_from("host").expect("name");
-        let verify = |der: &[u8]| {
-            verifier.verify_server_cert(
-                &CertificateDer::from(der.to_vec()),
-                &[],
-                &name,
-                &[],
-                UnixTime::now(),
-            )
-        };
+        let (verifier, seen) = verifier(CertificateTrust::pins_only(pins));
         assert_eq!(seen.get(), None);
-        assert!(verify(b"other").is_err());
+        assert!(refused(&verifier, b"other").is_some());
         assert_eq!(seen.get(), None, "a refused certificate is not recorded");
-        assert!(verify(b"pinned").is_ok());
+        assert!(refused(&verifier, b"pinned").is_none());
         assert_eq!(seen.get(), Some(Fingerprint::of(b"pinned")));
     }
 
     #[test]
-    fn a_pin_restricts_the_endpoint_to_its_certificate() {
-        let (pinned, other) = (b"pinned".as_slice(), b"ca issued".as_slice());
-        for vouches in [true, false] {
-            let pins = Arc::new(MemoryPinStore::default());
-            pins.pin("host:21", Fingerprint::of(pinned)).expect("pin");
-            let trust = CertificateTrust::with_os_store(pins, Arc::new(OsStore { vouches }));
-            assert_eq!(verdict(&trust, pinned), None, "os store vouches: {vouches}");
-            assert_eq!(
-                verdict(&trust, other),
-                Some(TrustProblem::Changed {
-                    pinned: Fingerprint::of(pinned)
-                }),
-                "os store vouches: {vouches}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn a_certificate_the_os_store_vouches_for_that_differs_from_the_pin_is_asked_about() {
-        let (pinned, presented) = (b"pinned".as_slice(), b"ca issued".as_slice());
+    fn the_verifier_refuses_a_certificate_the_os_store_vouches_for_that_differs_from_the_pin() {
         let pins = Arc::new(MemoryPinStore::default());
-        pins.pin("host:21", Fingerprint::of(pinned)).expect("pin");
-        let trust =
-            CertificateTrust::with_os_store(pins.clone(), Arc::new(OsStore { vouches: true }));
-        let changed = TrustProblem::Changed {
-            pinned: Fingerprint::of(pinned),
-        };
-        assert_eq!(verdict(&trust, presented), Some(changed.clone()));
-        let certificate = UntrustedCertificate {
-            info: CertificateInfo::from_der("host:21", presented),
-            problem: changed.clone(),
-        };
-
-        for decision in [TrustDecision::Reject, TrustDecision::AcceptOnce] {
-            assert!(
-                matches!(
-                    trust.decide(&certificate, decision).await,
-                    Err(FtpError::CertificateRejected)
-                ),
-                "{decision:?}"
-            );
-            assert_eq!(
-                pins.pinned("host:21").expect("read"),
-                Some(Fingerprint::of(pinned)),
-                "{decision:?}"
-            );
-            assert_eq!(
-                verdict(&trust, presented),
-                Some(changed.clone()),
-                "{decision:?}: still asked about"
-            );
-        }
-
-        trust
-            .decide(&certificate, TrustDecision::AcceptAndStore)
-            .await
-            .expect("update");
+        pins.pin("host:21", Fingerprint::of(b"pinned"))
+            .expect("pin");
+        let (pinned, _) = verifier(CertificateTrust::with_os_store(
+            pins,
+            Arc::new(VouchingOsStore),
+        ));
+        let refused_one = refused(&pinned, b"ca issued").expect("refused");
         assert_eq!(
-            pins.pinned("host:21").expect("read"),
-            Some(Fingerprint::of(presented)),
-            "the pin is replaced"
+            refused_one.problem,
+            TrustProblem::Changed {
+                pinned: Fingerprint::of(b"pinned")
+            }
         );
-        assert_eq!(verdict(&trust, presented), None);
-    }
+        assert_eq!(refused_one.info.fingerprint, Fingerprint::of(b"ca issued"));
+        assert_eq!(refused_one.info.endpoint, "host:21");
 
-    #[test]
-    fn without_a_pin_the_os_store_decides() {
-        let pins: Arc<dyn PinStore> = Arc::new(MemoryPinStore::default());
-        let vouching =
-            CertificateTrust::with_os_store(pins.clone(), Arc::new(OsStore { vouches: true }));
-        assert_eq!(verdict(&vouching, b"ca issued"), None);
-        let refusing = CertificateTrust::with_os_store(pins, Arc::new(OsStore { vouches: false }));
-        let reason = CertificateError::UnknownIssuer;
-        assert_eq!(
-            verdict(&refusing, b"self-signed"),
-            Some(TrustProblem::Unknown {
-                reason: rustls::Error::InvalidCertificate(reason).to_string()
-            })
+        let (unpinned, _) = verifier(CertificateTrust::with_os_store(
+            Arc::new(MemoryPinStore::default()),
+            Arc::new(VouchingOsStore),
+        ));
+        assert!(
+            refused(&unpinned, b"ca issued").is_none(),
+            "without a pin the OS store decides"
         );
     }
 
@@ -725,34 +505,5 @@ mod tests {
         );
         assert_eq!(untrusted_in(&err), Some(certificate));
         assert_eq!(untrusted_in(&io::Error::other("plain")), None);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_held_pin_lock_delays_only_the_decision_not_the_runtime() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = FilePinStore::default_path(dir.path());
-        let lock_dir = path.parent().expect("pin directory").to_path_buf();
-        std::fs::create_dir_all(&lock_dir).expect("pin directory");
-        let trust = CertificateTrust::pins_only(Arc::new(FilePinStore::new(&path)));
-        let unknown = untrusted(TrustProblem::Unknown {
-            reason: "self-signed".into(),
-        });
-        let other_instance = FileLock::acquire_timeout(&lock_dir, Duration::from_secs(1))
-            .expect("lock held by another instance");
-
-        let mut deciding = std::pin::pin!(trust.decide(&unknown, TrustDecision::AcceptAndStore));
-        for _ in 0..5 {
-            tokio::select! {
-                _ = &mut deciding => panic!("the decision finished while the lock was held"),
-                () = tokio::time::sleep(Duration::from_millis(10)) => {}
-            }
-        }
-        drop(other_instance);
-
-        deciding.await.expect("pinned once the lock is free");
-        assert_eq!(
-            FilePinStore::new(&path).pinned("host:21").expect("pins"),
-            Some(unknown.info.fingerprint)
-        );
     }
 }

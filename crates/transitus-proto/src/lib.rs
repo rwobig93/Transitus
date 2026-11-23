@@ -3,11 +3,13 @@
 //! `transitus-display`) implements against, a
 //! [`lifecycle::ConnectionLifecycle`] driving connect/reconnect
 //! transitions, a [`keepalive::KeepaliveScheduler`], and a
-//! [`mock::MockTransport`] for tests. See `transport`'s module doc for why
+//! [`mock::MockTransport`] for tests, and the [`certificate_trust`] of the
+//! rustls-based TLS legs (FTPS, RDP). See `transport`'s module doc for why
 //! this crate uses native return-position `impl Future` instead of the
 //! `async-trait` crate.
 
 pub mod attempts;
+pub mod certificate_trust;
 pub mod keepalive;
 pub mod knock;
 pub mod lifecycle;

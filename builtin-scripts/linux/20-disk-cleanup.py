@@ -107,6 +107,11 @@ DEFAULT_JOURNAL_TIME = "2weeks"
 VAR_TMP_FACTOR = 3
 MAX_OTHER_HOMES = 30
 LIST_LIMIT = 15
+# The host rejects a checklist value, label or description longer than 200 characters.
+ROW_LIMIT = 200
+ROW_NAMES = 3
+# The names listed in a row stay within this many characters so the rest of the row text fits the limit.
+ROW_NAMES_CHARS = 90
 MIN_USER_UID = 1000
 MAX_USER_UID = 60000
 JOURNAL_TIME = re.compile(r"[0-9]{1,6}(?:s|m|h|days|weeks|months|years)")
@@ -303,6 +308,28 @@ class CleanSet:
 	dirs: FindExpression | None = None
 
 
+class RowText:
+	"""Text for a checklist row, bounded so the host accepts it however long the package names or paths are."""
+
+	@staticmethod
+	def clip(text: str) -> str:
+		return text if len(text) <= ROW_LIMIT else text[: ROW_LIMIT - 3] + "..."
+
+	@staticmethod
+	def names(items: Sequence[str], unit: str = "packages") -> str:
+		"""A count and the first few names: `5 packages: a, b, c and 2 more`."""
+		if not items:
+			return "none"
+		shown_items = [items[0]]
+		for item in items[1:ROW_NAMES]:
+			if len(", ".join([*shown_items, item])) > ROW_NAMES_CHARS:
+				break
+			shown_items.append(item)
+		shown = ", ".join(shown_items)
+		more = f" and {len(items) - len(shown_items)} more" if len(items) > len(shown_items) else ""
+		return f"{len(items)} {unit}: {shown}{more}"
+
+
 class Area(ABC):
 	"""One thing that can be cleaned. `prepare` measures it (read-only) and sets `size`, or `reason` when it is not offered; `preview`
 	and `apply` give the commands; `remeasure` reads the size again after the change."""
@@ -343,8 +370,8 @@ class Area(ABC):
 	def choice(self) -> Choice:
 		"""The checklist row: an area that is not offered shows greyed out with its reason."""
 		if self.reason is not None:
-			return Choice(self.key, self.title, self.reason, disabled=True)
-		return Choice(self.key, self.label(), self.description(), self.default_on and not self.empty())
+			return Choice(self.key, self.title, RowText.clip(self.reason), disabled=True)
+		return Choice(self.key, RowText.clip(self.label()), RowText.clip(self.description()), self.default_on and not self.empty())
 
 	def expected(self) -> str:
 		return f"frees up to {SizeFormatter.format(self.size)}" if self.size is not None else "removes the packages listed"
@@ -613,9 +640,7 @@ class OldKernels(RemovalArea):
 			return
 		self.packages = removal.packages
 		self.names = removal.names
-		self.detail = f"Keeps the running kernel and at least {env.keep_kernels} kernels: " + (", ".join(removal.packages[:6]) or "nothing to remove")
-		if env.ctx.facts.family is DistroFamily.DEBIAN:
-			self.detail += "; apt-get autoremove --purge removes every unused package it lists, not only kernels"
+		self.detail = f"Keeps the running kernel and at least {env.keep_kernels} kernels; removes " + (RowText.names(removal.packages) if removal.packages else "nothing")
 
 	def __rhel(self) -> "Removal | None":
 		env = self.env
@@ -711,7 +736,7 @@ class OrphanPackages(RemovalArea):
 			self.skip(f"refused: {problem}")
 			return
 		self.packages = removal.packages
-		self.detail = "Packages installed as dependencies that nothing needs any more: " + (", ".join(removal.packages[:6]) or "none")
+		self.detail = "Dependencies that nothing needs any more: " + RowText.names(removal.packages)
 
 	def apply(self) -> list[Command]:
 		facts = self.env.ctx.facts
@@ -775,7 +800,7 @@ class UserCaches(FindArea):
 
 	def make_sets(self, roots: list[str]) -> list[CleanSet]:
 		days = self.env.log_days
-		self.detail = f"Files in {', '.join(roots)} not changed for {days} days; they are rebuilt when needed"
+		self.detail = f"Files in {RowText.names(roots, 'folders')} not changed for {days} days; they are rebuilt when needed"
 		return [UserCacheSets.build(roots, days)]
 
 
@@ -1118,6 +1143,8 @@ class DiskCleanupTask(SysadminTask):
 		for area in chosen:
 			for command in area.apply():
 				plan.note(f"{area.title}: {command.display()}")
+			if isinstance(area, OldKernels) and ctx.facts.family is DistroFamily.DEBIAN:
+				plan.note("apt-get autoremove --purge removes every unused package it lists, not only kernels")
 			for listed in (area, area.absorbed):
 				if isinstance(listed, RemovalArea) and listed.packages:
 					more = f" and {len(listed.packages) - LIST_LIMIT} more" if len(listed.packages) > LIST_LIMIT else ""

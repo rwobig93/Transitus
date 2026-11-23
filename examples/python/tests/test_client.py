@@ -16,13 +16,31 @@ import sys
 import tempfile
 import threading
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
 # Local packages
 import transitus
-from transitus import Api, ConnectionClosedError, ErrorKind, Folders, NotRunningError, RpcError, SecretHandle, Sessions, Tabs, TransitusClient, UntrustedServerError
+from transitus import (
+	Api,
+	ConnectionClosedError,
+	ErrorKind,
+	Field,
+	FieldType,
+	Folders,
+	NotRunningError,
+	Option,
+	Outcome,
+	RpcError,
+	SecretHandle,
+	Sessions,
+	Tabs,
+	TransitusClient,
+	Ui,
+	UntrustedServerError,
+)
 from transitus._default import DefaultClient
 from transitus._transport import Channel, open_channel
 
@@ -672,7 +690,7 @@ class SecretHandleTests(unittest.TestCase):
 		self.assertNotIsInstance(tabs[0]["title"], SecretHandle)
 
 
-class DefaultClientTests(ServerTestCase):
+class DefaultEnvironmentTestCase(ServerTestCase):
 	def use_environment(self, token_key: str = "owner_token") -> None:
 		"""Points the environment at the fixture the way the script runner does, and closes the shared client when the test ends."""
 		directory = tempfile.TemporaryDirectory()
@@ -687,6 +705,8 @@ class DefaultClientTests(ServerTestCase):
 		self.addCleanup(DefaultClient.close)
 		DefaultClient.close()
 
+
+class DefaultClientTests(DefaultEnvironmentTestCase):
 	def test_importing_the_namespace_classes_connects_to_nothing(self) -> None:
 		environment = {**os.environ, transitus.ENDPOINT_ENV: str(Path(tempfile.gettempdir()) / "transitus-absent-endpoint"), transitus.TOKEN_FILE_ENV: ""}
 		installed_in = str(Path(transitus.__file__).resolve().parent.parent)
@@ -769,6 +789,103 @@ class DefaultClientTests(ServerTestCase):
 			Sessions._private  # noqa: B018
 
 		self.assertIn("did you mean `sessions.list`?", raised.exception.message)
+
+
+class DialogHelperTests(DefaultEnvironmentTestCase):
+	def test_a_submitted_dialog_is_truthy_and_carries_its_value(self) -> None:
+		self.use_environment()
+
+		confirmed = Ui.confirm("ok?")
+		chosen = Ui.choose([Option("off", "Off", disabled=True), Option("lab", "Lab"), Option("prod")])
+		checked = Ui.checklist([Option("a", checked=True), Option("b")])
+		form = Ui.form([Field("dry_run", FieldType.BOOLEAN, default=True), Field("note", default="x")])
+
+		self.assertEqual((confirmed.outcome, bool(confirmed), confirmed.confirmed), (Outcome.SUBMITTED, True, True))
+		self.assertEqual((chosen.outcome, chosen.value, bool(chosen)), (Outcome.SUBMITTED, "lab", True))
+		self.assertEqual((checked.outcome, checked.values, bool(checked)), (Outcome.SUBMITTED, ("a",), True))
+		self.assertEqual((form.outcome, dict(form.values), bool(form)), (Outcome.SUBMITTED, {"dry_run": True, "note": "x"}, True))
+
+	def test_a_cancelled_dialog_is_falsy_and_does_not_raise(self) -> None:
+		self.use_environment()
+		answers = {"ui.confirm": {"confirmed": False}, "ui.input": {"submitted": False}, "ui.select": {"submitted": False}, "ui.checklist": {"submitted": False}, "ui.form": {"submitted": False}}
+
+		with mock.patch.object(DefaultClient, "call", side_effect=lambda method, _params=None: answers[method]):
+			results: list[Any] = [Ui.confirm("ok?"), Ui.ask("name?"), Ui.choose([Option("a")]), Ui.checklist([Option("a")]), Ui.form([Field("x")])]
+
+		for result in results:
+			with self.subTest(result=type(result).__name__):
+				self.assertEqual(result.outcome, Outcome.CANCELLED)
+				self.assertFalse(result)
+		text, choice, checklist, form = results[1:]
+		self.assertEqual((text.value, choice.value, checklist.values, form.values), (None, None, (), {}))
+
+	def test_an_unattended_run_gets_the_default_or_the_host_error_propagates(self) -> None:
+		self.use_environment("unattended_token")
+
+		defaulted = Ui.confirm("ok?", default=True)
+		selected = Ui.choose([Option("a"), Option("b")], default="b")
+		with self.assertRaises(RpcError) as without_default:
+			Ui.confirm("ok?")
+
+		self.assertTrue(defaulted)
+		self.assertEqual(selected.value, "b")
+		self.assertEqual(without_default.exception.kind, "unavailable")
+
+	def test_ask_sends_the_text_options_and_reads_the_value(self) -> None:
+		self.use_environment()
+
+		with mock.patch.object(DefaultClient, "call", return_value={"submitted": True, "value": "edge1"}) as call:
+			answer = Ui.ask("Host?", label="Name", default="x", multiline=True)
+
+		self.assertEqual(answer.value, "edge1")
+		call.assert_called_once_with("ui.input", {"message": "Host?", "label": "Name", "default": "x", "multiline": True})
+
+	def test_raw_dict_input_and_raw_calls_still_work(self) -> None:
+		self.use_environment("any_tab_token")
+
+		checked = Ui.checklist([{"value": "a", "checked": True}, {"value": "b"}])
+		form = Ui.form([{"name": "pw", "type": "secret"}])
+
+		self.assertEqual(checked.values, ("a",))
+		self.assertIsInstance(form.values["pw"], SecretHandle)
+		self.assertTrue(Ui.secret(label="password")["submitted"])
+
+	def test_builders_check_the_host_limits_before_any_call(self) -> None:
+		self.use_environment()
+		cases: list[tuple[str, Callable[[], object]]] = [
+			("title is 121 characters long; at most 120", lambda: Ui.confirm("ok?", title="t" * 121)),
+			("message is 4001 characters long; at most 4000", lambda: Ui.confirm("m" * 4001)),
+			("label of option `a` is 201 characters long; at most 200", lambda: Option("a", "l" * 201)),
+			("field name is 65 characters long; at most 64", lambda: Field("n" * 65)),
+			("label of field `x` is 201 characters long; at most 200", lambda: Field("x", label="l" * 201)),
+			("options has 0 entries; 1 to 200", lambda: Ui.choose([])),
+			("options has 201 entries; 1 to 200", lambda: Ui.checklist([Option(str(index)) for index in range(201)])),
+			("fields has 33 entries; 1 to 32", lambda: Ui.form([Field(f"f{index}") for index in range(33)])),
+		]
+
+		with mock.patch.object(DefaultClient, "call") as call:
+			for expected, action in cases:
+				with self.subTest(expected=expected), self.assertRaises(ValueError) as raised:
+					action()
+				self.assertIn(expected, str(raised.exception))
+
+		call.assert_not_called()
+
+	def test_builders_serialize_only_what_is_set(self) -> None:
+		self.assertEqual(Option("a").to_dict(), {"value": "a"})
+		self.assertEqual(Option("a", "A", "d", disabled=True, checked=True).to_dict(), {"value": "a", "label": "A", "description": "d", "disabled": True})
+		self.assertEqual(Option("a", checked=True).to_dict(checkable=True), {"value": "a", "checked": True})
+		self.assertEqual(
+			Field("mode", FieldType.CHOICE, "Mode", default="a", choices=[Option("a", "A"), Option("b")]).to_dict(),
+			{"name": "mode", "type": "choice", "label": "Mode", "default": "a", "choices": [{"value": "a", "label": "A"}, {"value": "b"}]},
+		)
+
+	def test_the_field_types_match_the_stub_literal(self) -> None:
+		stub = (PYTHON_DIR / "transitus" / "api.pyi").read_text(encoding="utf-8")
+		match = re.search(r"^FormFieldType: TypeAlias = Literal\[(.*)\]$", stub, re.MULTILINE)
+		assert match is not None
+
+		self.assertEqual({field_type.value for field_type in FieldType}, set(re.findall(r'"([a-z]+)"', match.group(1))))
 
 
 class TypedErrorTests(unittest.TestCase):

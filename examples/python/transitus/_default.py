@@ -101,12 +101,6 @@ class Run(DefaultNamespace):
 	_api_name = "run"
 
 
-class Ui(DefaultNamespace):
-	"""The `ui` namespace: dialogs shown to the user."""
-
-	_api_name = "ui"
-
-
 # The typed view is the stub class of each namespace, so `Sessions.list()` checks like `client.sessions.list()`.
 if TYPE_CHECKING:
 	Api: TransitusApi

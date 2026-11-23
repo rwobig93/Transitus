@@ -59,8 +59,7 @@ class ApiNames:
 				if match:
 					functions[current].append(match.group(1))
 		return {
-			(name[:-1] if name.endswith("_") and keyword.iskeyword(name[:-1]) else name): tuple(functions.get(class_name, ()))
-			for name, class_name in namespace_classes.items()
+			(name[:-1] if name.endswith("_") and keyword.iskeyword(name[:-1]) else name): tuple(functions.get(class_name, ())) for name, class_name in namespace_classes.items()
 		}
 
 

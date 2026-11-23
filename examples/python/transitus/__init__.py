@@ -3,8 +3,9 @@
 # region Imports
 
 # Local packages
-from ._default import Api, Broadcast, ButtonBars, Export, Folders, Import, Profiles, Run, Secrets, Sessions, Tabs, Ui, Vault
+from ._default import Api, Broadcast, ButtonBars, Export, Folders, Import, Profiles, Run, Secrets, Sessions, Tabs, Vault
 from .client import ENDPOINT_ENV, TOKEN_FILE_ENV, TransitusClient
+from .dialogs import ChecklistResult, ChoiceResult, ConfirmResult, DialogResult, Field, FieldType, FormResult, Option, Outcome, TextResult, Ui
 from .errors import (
 	CancelledError,
 	ConnectionClosedError,
@@ -33,13 +34,22 @@ __all__ = [
 	"Broadcast",
 	"ButtonBars",
 	"CancelledError",
+	"ChecklistResult",
+	"ChoiceResult",
+	"ConfirmResult",
 	"ConnectionClosedError",
+	"DialogResult",
 	"ErrorKind",
 	"Export",
+	"Field",
+	"FieldType",
 	"Folders",
+	"FormResult",
 	"Import",
 	"NotFoundError",
 	"NotRunningError",
+	"Option",
+	"Outcome",
 	"PermissionDeniedError",
 	"Profiles",
 	"RpcError",
@@ -53,6 +63,7 @@ __all__ = [
 	"TabNotBoundError",
 	"TabOutOfScopeError",
 	"Tabs",
+	"TextResult",
 	"TransitusClient",
 	"TransitusError",
 	"Ui",

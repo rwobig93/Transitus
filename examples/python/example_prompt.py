@@ -14,7 +14,7 @@ The last line printed is `folder=<folder> dry_run=<True or False>`, or `cancelle
 # region Imports
 
 # Local packages
-from transitus import Ui
+from transitus import Field, FieldType, Option, Ui
 
 # endregion
 
@@ -24,32 +24,24 @@ from transitus import Ui
 
 def main() -> None:
 	checks = Ui.checklist(
+		[Option("disk", "Disk space", checked=True), Option("load", "Load average", checked=True), Option("updates", "Pending updates")],
 		title="Maintenance",
 		message="Which checks should run?",
-		options=[
-			{"value": "disk", "label": "Disk space", "checked": True},
-			{"value": "load", "label": "Load average", "checked": True},
-			{"value": "updates", "label": "Pending updates"},
-		],
 		min=1,
 	)
-	if not checks["submitted"]:
+	if not checks:
 		print("cancelled")
 		return
-	print("checks: " + ", ".join(checks["values"]))
+	print("checks: " + ", ".join(checks.values))
 
 	settings = Ui.form(
+		[Field("folder", FieldType.STRING, "Folder", default="Lab", required=True), Field("dry_run", FieldType.BOOLEAN, "Dry run", default=True)],
 		title="Maintenance",
-		fields=[
-			{"name": "folder", "type": "string", "label": "Folder", "default": "Lab", "required": True},
-			{"name": "dry_run", "type": "boolean", "label": "Dry run", "default": True},
-		],
 	)
-	if not settings["submitted"]:
+	if not settings:
 		print("cancelled")
 		return
-	values = settings["values"]
-	print(f"folder={values['folder']} dry_run={values['dry_run']}")
+	print(f"folder={settings.values['folder']} dry_run={settings.values['dry_run']}")
 
 
 # endregion

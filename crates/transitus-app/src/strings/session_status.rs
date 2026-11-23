@@ -1015,6 +1015,11 @@ pub fn failure_cause(cause: &crate::session::failure_cause::FailureCause) -> Str
              account may lack permission"
                 .to_owned()
         }
+        FailureCause::SerialPermission => {
+            "Your account may not use the serial port. Add your user to the `dialout` group \
+             (`uucp` on Arch and Fedora), then log out and back in"
+                .to_owned()
+        }
         FailureCause::SerialMissing => {
             "The serial port was not found. Check the port name and that the device is plugged \
              in"

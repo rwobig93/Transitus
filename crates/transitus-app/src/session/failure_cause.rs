@@ -51,6 +51,9 @@ const SERIAL_BUSY_WORDS: [&str; 3] = [
     "access denied opening",
 ];
 
+/// Wording of a serial port the account may not open (Linux).
+const SERIAL_PERMISSION_WORDS: [&str; 1] = ["permission denied opening"];
+
 /// Start of the text of a local shell that did not start.
 const SHELL_START_TEXTS: [&str; 2] = [
     "could not start ",
@@ -114,6 +117,8 @@ pub enum FailureCause {
     TlsFailed,
     /// The serial port is in use by another program or refused access.
     SerialBusy,
+    /// The account may not open the serial port (Linux group membership).
+    SerialPermission,
     /// The serial port does not exist, for instance because the device is unplugged.
     SerialMissing,
     /// The local shell program did not start.
@@ -151,6 +156,8 @@ impl FailureCause {
             Some(Self::TlsFailed)
         } else if lower.contains("serial port") && lower.contains("not found") {
             Some(Self::SerialMissing)
+        } else if has(&SERIAL_PERMISSION_WORDS) {
+            Some(Self::SerialPermission)
         } else if has(&SERIAL_BUSY_WORDS) {
             Some(Self::SerialBusy)
         } else if SHELL_START_TEXTS
@@ -343,6 +350,11 @@ mod tests {
                 FailureCause::SerialBusy,
             ),
             (
+                "permission denied opening /dev/ttyUSB0 - add your user to the `dialout` group"
+                    .into(),
+                FailureCause::SerialPermission,
+            ),
+            (
                 "failed to open serial port /dev/ttyUSB0: Device or resource busy".into(),
                 FailureCause::SerialBusy,
             ),
@@ -493,6 +505,7 @@ mod tests {
             FailureCause::NotStarted,
             FailureCause::TlsFailed,
             FailureCause::SerialBusy,
+            FailureCause::SerialPermission,
             FailureCause::SerialMissing,
             FailureCause::ShellFailedToStart,
         ];

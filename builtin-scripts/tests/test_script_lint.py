@@ -12,6 +12,11 @@ import unittest
 from collections.abc import Callable
 from pathlib import Path
 
+# Local packages
+from transitus_sysadmin import ParamSpec, ParamType, SysadminTask
+from transitus_sysadmin.params import DRY_RUN_ONLY
+from transitus_sysadmin.testing import ScriptLoader
+
 # endregion
 
 # region Globals
@@ -26,6 +31,23 @@ FORBIDDEN_CALLS = frozenset({"eval", "exec"})
 CAPABILITIES_MARKER = "transitus:capabilities"
 PARAMETERS_MARKER = "transitus:parameters"
 SCRIPT_NAME = re.compile(r"^[0-9]{2}-[a-z0-9]+(?:-[a-z0-9]+)*\.py$")
+# What each SDK call needs (`required_for` in crates/transitus-script/src/rpc/auth.rs). `run.*` needs none. A new call in `_binding.py` must be added here.
+CALL_SCOPES = {
+	"tabs.run_command": "tabs:exec",
+	"tabs.send_keys": "tabs:write",
+	"tabs.list": "tabs:read",
+	"sessions.get": "sessions:read",
+	"ui.confirm": "ui:prompt",
+	"ui.select": "ui:prompt",
+	"ui.checklist": "ui:prompt",
+	"ui.input": "ui:prompt",
+	"ui.secret": "ui:prompt",
+	"run.set_progress": None,
+	"run.set_result": None,
+}
+# The runner reads the tab (`tabs.list`, `sessions.get`) and runs the probe commands (`tabs.run_command`) for every script.
+RUNNER_SCOPES = ("sessions:read", "tabs:read", "tabs:exec")
+BINDING_PATH = SCRIPT_ROOT.parent / "lib" / "transitus_sysadmin" / "_binding.py"
 
 Reporter = Callable[[ast.AST | None, str], None]
 
@@ -97,9 +119,49 @@ class ScriptLint:
 				report(None, f"scope `{scope}` is not one a built-in script may ask for ({', '.join(sorted(ALLOWED_API))})")
 		if "tabs:write" in api and not any(self.__mutating(node) for node in ast.walk(tree)):
 			report(None, "`tabs:write` is only for tasks with `mutating = True` (Ctrl-C recovery)")
+		self.__scopes(tree, api, report)
 		extra = sorted(set(manifest) - {"api"})
 		if extra:
 			report(None, f"Python scripts declare `api` scopes only, not {', '.join(extra)}")
+
+	def __scopes(self, tree: ast.Module, api: list[str], report: "Reporter") -> None:
+		"""Declared scopes must match what the script makes the SDK call: the runner always needs the tab and exec scopes, a mutating task
+		interrupts with `tabs:write`, and a dialog opens for a `ctx.ui` call, a plan confirmation or the sudo password of a root command."""
+		needed = {scope: "the runner reads the bound tab and runs commands on it" for scope in RUNNER_SCOPES}
+		if any(self.__mutating(node) for node in ast.walk(tree)):
+			needed["tabs:write"] = "a mutating task interrupts a running command with `tabs.send_keys`"
+		prompt = self.__prompts(tree)
+		if prompt is not None:
+			needed["ui:prompt"] = prompt
+		for scope, reason in needed.items():
+			if scope not in api:
+				report(None, f"scope `{scope}` is needed but not declared ({reason})")
+		for scope in api:
+			if scope in ALLOWED_API and scope not in needed:
+				report(None, f"scope `{scope}` is declared but the script never needs it")
+
+	@staticmethod
+	def __prompts(tree: ast.Module) -> str | None:
+		"""Why the script opens dialogs, or None. A mutating task confirms its plan; `ctx.ui` is a direct call; a command that needs root
+		asks for the sudo password."""
+		if any(ScriptLint.__mutating(node) for node in ast.walk(tree)):
+			return "a mutating task asks to confirm its plan"
+		for node in ast.walk(tree):
+			if isinstance(node, ast.Attribute) and node.attr == "ui":
+				return "it calls `ctx.ui`"
+			if isinstance(node, ast.keyword) and node.arg == "needs_root" and not ScriptLint.__is_false(node.value):
+				return "a command needs root, which may ask for the sudo password"
+			if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None and not ScriptLint.__is_false(node.value):
+				targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+				if any(isinstance(target, ast.Name) and target.id == "needs_root" for target in targets):
+					return "a step needs root, which may ask for the sudo password"
+			if isinstance(node, ast.Call) and ScriptLint.__is_call(node, "write_file") and not any(keyword.arg == "needs_root" for keyword in node.keywords):
+				return "`write_file` needs root by default"
+		return None
+
+	@staticmethod
+	def __is_false(node: ast.expr) -> bool:
+		return isinstance(node, ast.Constant) and node.value is False
 
 	@staticmethod
 	def __mutating(node: ast.AST) -> bool:
@@ -230,6 +292,65 @@ class ScriptLint:
 		return problems
 
 
+class ParameterLint:
+	"""Compares the `transitus:parameters` block of a script with the `parameter_spec()` of its task: names, types, defaults, choices, bounds and
+	`required`. `dry_run_only` is built into every task (`ParamSet` adds it), so the spec side never has to list it and the manifest side
+	may declare it, as a boolean only; this is the one place that knows."""
+
+	IMPLICIT = DRY_RUN_ONLY
+
+	def compare(self, source: str, specs: list[ParamSpec], name: str = "script.py") -> list[str]:
+		text = ScriptLint.block(source, PARAMETERS_MARKER)
+		if text is None:
+			return [f"{name}: no `transitus:parameters` block"]
+		try:
+			declared = tomllib.loads(text).get("parameter", [])
+		except tomllib.TOMLDecodeError:
+			return [f"{name}: the parameters block is not TOML"]
+		manifest = {str(entry.get("name")): entry for entry in declared if isinstance(entry, dict)}
+		coded = {spec.name: spec for spec in specs if spec.name != self.IMPLICIT}
+		problems = [f"{name}: parameter `{key}` is in the manifest but not in parameter_spec()" for key in manifest if key not in coded and key != self.IMPLICIT]
+		problems += [f"{name}: parameter `{key}` is in parameter_spec() but not in the manifest" for key in coded if key not in manifest]
+		if self.IMPLICIT in manifest and manifest[self.IMPLICIT].get("type") != "boolean":
+			problems.append(f"{name}: parameter `{self.IMPLICIT}` must be a boolean")
+		for key, spec in coded.items():
+			if key in manifest:
+				problems += [f"{name}: parameter `{key}` {difference}" for difference in self.__differences(manifest[key], spec)]
+		return problems
+
+	@classmethod
+	def __differences(cls, entry: dict[str, object], spec: ParamSpec) -> list[str]:
+		found: list[str] = []
+		if entry.get("type") != spec.type.value:
+			found.append(f"is `{entry.get('type')}` in the manifest and `{spec.type.value}` in parameter_spec()")
+		default = entry.get("default")
+		if (None if default is None else cls.__text(default)) != spec.default:
+			found.append(f"has the default {default!r} in the manifest and {spec.default!r} in parameter_spec()")
+		choices = entry.get("choices")
+		if tuple(choices if isinstance(choices, list) else ()) != spec.choices:
+			found.append(f"has the choices {choices!r} in the manifest and {list(spec.choices)!r} in parameter_spec()")
+		for key, limit in (("min", spec.minimum), ("max", spec.maximum)):
+			value = entry.get(key)
+			if (None if not isinstance(value, int | float) else float(value)) != (None if limit is None else float(limit)):
+				found.append(f"has {key} {value!r} in the manifest and {limit!r} in parameter_spec()")
+		if bool(entry.get("required", False)) != spec.required:
+			found.append(f"has required {entry.get('required', False)!r} in the manifest and {spec.required!r} in parameter_spec()")
+		return found
+
+	@staticmethod
+	def __text(value: object) -> str:
+		"""The text form of a manifest default, as the runner would pass it (a multichoice list is comma separated)."""
+		if isinstance(value, list):
+			return ",".join(str(item) for item in value)
+		return str(value).lower() if isinstance(value, bool) else str(value)
+
+	@staticmethod
+	def specs_of(path: Path) -> list[ParamSpec]:
+		module = ScriptLoader.load(path.stem[3:])
+		tasks = [value for value in vars(module).values() if isinstance(value, type) and issubclass(value, SysadminTask) and value.__module__ == module.__name__]
+		return tasks[0]().parameter_spec() if tasks else []
+
+
 # endregion
 
 # region Samples
@@ -306,8 +427,55 @@ class ScriptLintTests(unittest.TestCase):
 
 	def test_tabs_write_needs_a_mutating_task(self) -> None:
 		self.assertProblem(self.broken("mutating = True", "mutating = False"), "tabs:write")
-		read_only = CLEAN.replace("mutating = True", "mutating = False").replace(', "tabs:write"', "")
+		read_only = CLEAN.replace("mutating = True", "mutating = False").replace(', "ui:prompt", "tabs:write"', "")
 		self.assertEqual(self.problems(read_only), [])
+
+	def test_a_scope_the_script_needs_must_be_declared(self) -> None:
+		self.assertProblem(self.broken('"tabs:exec", ', ""), "`tabs:exec` is needed but not declared")
+		self.assertProblem(self.broken('"tabs:read", ', ""), "`tabs:read` is needed but not declared")
+		self.assertProblem(self.broken('"sessions:read", ', ""), "`sessions:read` is needed but not declared")
+		self.assertProblem(self.broken(', "tabs:write"]', "]"), "`tabs:write` is needed but not declared")
+		self.assertProblem(self.broken(', "ui:prompt"', ""), "`ui:prompt` is needed but not declared")
+
+	def test_a_declared_scope_the_script_never_needs_is_reported(self) -> None:
+		read_only = CLEAN.replace("mutating = True", "mutating = False")
+		self.assertProblem(self.problems(read_only), "`tabs:write` is declared but the script never needs it")
+		self.assertProblem(self.problems(read_only), "`ui:prompt` is declared but the script never needs it")
+
+	def test_a_dialog_call_or_a_root_command_needs_the_prompt_scope(self) -> None:
+		read_only = CLEAN.replace("mutating = True", "mutating = False").replace(', "tabs:write"', "")
+		for statement in ('ctx.ui.confirm("go?")', 'Command.argv("id", mutates=False, needs_root=True)', 'Command.write_file("/etc/x", ["a"])'):
+			with self.subTest(statement=statement):
+				self.assertEqual(self.problems(read_only.replace("\t\treturn Plan([])", f"\t\t{statement}\n\t\treturn Plan([])")), [])
+		prompting = read_only.replace(', "ui:prompt"', "").replace("\t\treturn Plan([])", '\t\tctx.ui.confirm("go?")\n\t\treturn Plan([])')
+		self.assertProblem(self.problems(prompting), "`ui:prompt` is needed")
+
+	def test_every_sdk_call_has_a_known_scope(self) -> None:
+		calls = set(re.findall(r"self\.__client\.([a-z_]+\.[a-z_]+)\(", BINDING_PATH.read_text(encoding="utf-8")))
+		self.assertEqual(sorted(calls - CALL_SCOPES.keys()), [], "add the scope of a new SDK call to CALL_SCOPES and the lint rules")
+
+	def test_the_manifest_must_match_parameter_spec(self) -> None:
+		def compare(source: str, specs: list[ParamSpec]) -> list[str]:
+			return ParameterLint().compare(source, specs)
+
+		clean_specs = [ParamSpec("mode", ParamType.CHOICE, default="a", choices=("a", "b"))]
+		manifest = CLEAN.replace('# type = "choice"', '# type = "choice"\n# default = "a"\n# choices = ["a", "b"]')
+		self.assertEqual(compare(manifest, clean_specs), [])
+		self.assertEqual(compare(manifest, clean_specs + [ParamSpec("dry_run_only", ParamType.BOOLEAN, default="false")]), [])
+		self.assertProblem(compare(manifest, []), "`mode` is in the manifest but not in parameter_spec()")
+		self.assertProblem(compare(manifest, clean_specs + [ParamSpec("extra", ParamType.STRING)]), "`extra` is in parameter_spec() but not in the manifest")
+		self.assertProblem(compare(manifest, [ParamSpec("mode", ParamType.STRING, default="a", choices=("a", "b"))]), "is `choice` in the manifest and `string`")
+		self.assertProblem(compare(manifest, [ParamSpec("mode", ParamType.CHOICE, default="b", choices=("a", "b"))]), "default 'a' in the manifest and 'b'")
+		self.assertProblem(compare(manifest, [ParamSpec("mode", ParamType.CHOICE, default="a", choices=("a",))]), "the choices")
+		self.assertProblem(compare(manifest, [ParamSpec("mode", ParamType.CHOICE, default="a", choices=("a", "b"), minimum=1)]), "min None in the manifest and 1")
+		self.assertProblem(compare(manifest, [ParamSpec("mode", ParamType.CHOICE, default="a", choices=("a", "b"), required=True)]), "required")
+		self.assertProblem(compare(manifest.replace('# name = "dry_run_only"\n# type = "boolean"', '# name = "dry_run_only"\n# type = "string"'), clean_specs), "must be a boolean")
+
+	def test_every_script_manifest_matches_its_parameter_spec(self) -> None:
+		for path in sorted(SCRIPT_ROOT.glob("*.py")):
+			with self.subTest(script=path.name):
+				source = path.read_text(encoding="utf-8")
+				self.assertEqual(ParameterLint().compare(source, ParameterLint.specs_of(path), path.name), [])
 
 	def test_a_script_without_a_manifest_fails(self) -> None:
 		self.assertProblem(self.broken("# transitus:capabilities", "# nothing"), "no `transitus:capabilities` block")

@@ -93,7 +93,8 @@ class PrivilegeTests(unittest.TestCase):
 
 	def test_an_expired_cache_asks_once_and_is_then_this_runs_to_drop(self) -> None:
 		clock = Clock()
-		remote = StubRemote([(r"^sudo -n true$", OK), (r"^sudo -n -v$", DENIED), (r"^sudo -v -p", OK), (r"^sudo -k$", OK)])
+		answers = iter([OK, DENIED])
+		remote = StubRemote([(r"^sudo -n true$", lambda call: next(answers)), (r"^sudo -n -v$", DENIED), (r"^sudo -v -p", OK), (r"^sudo -k$", OK)])
 		ui = StubUi(secrets=[True])
 		privilege = Privilege(self.facts(), clock)
 		privilege.ensure(remote, ui)
@@ -101,6 +102,22 @@ class PrivilegeTests(unittest.TestCase):
 		privilege.before_root_command(remote, ui)
 		self.assertIs(privilege.mode, PrivilegeMode.SUDO_PASSWORD)
 		self.assertTrue(privilege.created_cache)
+		self.assertEqual(privilege.prompts, 1)
+
+	def test_a_host_that_denies_sudo_v_but_allows_nopasswd_is_never_asked(self) -> None:
+		clock = Clock()
+		remote = StubRemote([(r"^sudo -n true$", OK), (r"^sudo -n -v$", DENIED)])
+		ui = StubUi()
+		privilege = Privilege(self.facts(), clock)
+		privilege.ensure(remote, ui)
+		clock.now += REVALIDATE_AFTER_S + 1
+		privilege.before_root_command(remote, ui)
+		self.assertIs(privilege.mode, PrivilegeMode.SUDO_CACHED)
+		self.assertEqual(ui.prompts, [])
+		self.assertEqual([call.command.display() for call in remote.calls], ["sudo -n true", "sudo -n -v", "sudo -n true"])
+		clock.now += 1
+		privilege.before_root_command(remote, ui)
+		self.assertEqual(len(remote.calls), 3)
 
 	def test_declined_password_is_refused(self) -> None:
 		remote = StubRemote([(r"^sudo -n true$", DENIED)])

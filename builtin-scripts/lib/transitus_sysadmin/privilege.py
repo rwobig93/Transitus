@@ -92,6 +92,11 @@ class Privilege:
 		if self.__run(remote, Command.argv("sudo", "-n", "-v", mutates=False, timeout_s=SUDO_TIMEOUT_S)):
 			self.__last_ok = self.__clock()
 			return
+		# `sudo -v` wants a password unless every sudoers entry is NOPASSWD (verifypw=all), so a host with a NOPASSWD drop-in next to a
+		# password rule fails it while `sudo -n true` still works.
+		if self.__run(remote, Command.argv("sudo", "-n", "true", mutates=False, timeout_s=SUDO_TIMEOUT_S)):
+			self.__last_ok = self.__clock()
+			return
 		self.__authenticate(remote, ui)
 
 	def release(self, remote: "Remote") -> bool:

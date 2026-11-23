@@ -160,8 +160,11 @@ impl Attempt for RdpDriver {
             &self.config.client_name,
             gateway_limits.unwrap_or_default(),
         );
-        let h264_unavailable =
-            GraphicsOffer::open(self.config.channels.h264.as_ref()).attach(&mut connector);
+        let h264_unavailable = GraphicsOffer::open(
+            self.config.channels.h264.as_ref(),
+            self.config.graphics_pipeline,
+        )
+        .attach(&mut connector);
         let connector_error = |e: ironrdp_connector::ConnectorError| RdpError::from_connector(&e);
 
         let mut framed = TokioFramed::new(connection.stream);

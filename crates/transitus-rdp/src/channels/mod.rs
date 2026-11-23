@@ -96,7 +96,8 @@ pub struct ChannelConfig {
     pub audio_output: bool,
     /// The graphics pipeline with H.264 through Cisco's OpenH264 library at this place
     /// ([`crate::graphics`]); without it, or when the library cannot be used, the server draws
-    /// with the classic codecs.
+    /// with the classic codecs unless [`crate::RdpConfig::graphics_pipeline`] keeps the pipeline
+    /// without H.264.
     pub h264: Option<crate::graphics::H264Library>,
 }
 

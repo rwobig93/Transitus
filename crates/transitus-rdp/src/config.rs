@@ -163,6 +163,10 @@ pub struct RdpConfig {
     pub monitors: Option<MultiMonitor>,
     /// Clipboard and drive redirection; nothing is shared by default.
     pub channels: ChannelConfig,
+    /// Offer the graphics pipeline (MS-RDPEGFX) even without H.264: the server may then draw
+    /// with RemoteFX Progressive, ClearCodec and planar through it ([`crate::graphics`]). Off by
+    /// default; H.264 brings the pipeline either way ([`ChannelConfig::h264`]).
+    pub graphics_pipeline: bool,
     /// What the routing cookie sent before the TLS handshake carries.
     pub routing_cookie: RoutingCookie,
     /// The server's auto-reconnect cookie the connect sends, kept current by the session for
@@ -182,6 +186,7 @@ impl RdpConfig {
             client_name: default_client_name(),
             monitors: None,
             channels: ChannelConfig::default(),
+            graphics_pipeline: false,
             routing_cookie: RoutingCookie::default(),
             resume: ResumeCookie::default(),
         }

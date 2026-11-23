@@ -413,20 +413,19 @@ impl FsTransferBackend {
         finish_writer(&mut writer, ctx).await?;
         drop(writer);
 
-        // SFTP v3 renames do not replace, so the old file goes first; the new one is complete
-        // and safe under the temporary name by then.
-        if replace {
-            self.fs.remove_file(&job.remote_path).await?;
-        }
-        self.fs
-            .rename(part, &job.remote_path)
-            .await
-            .map_err(|err| {
-                TransferError::Remote(format!(
-                    "{err}; the complete upload is at `{}`",
-                    display_safe(part)
-                ))
-            })?;
+        // SFTP v3 renames do not replace, so without an atomic replace the old file goes first;
+        // the new one is complete and safe under the temporary name by then.
+        let moved = if replace {
+            self.fs.replace(part, &job.remote_path).await.map(drop)
+        } else {
+            self.fs.rename(part, &job.remote_path).await
+        };
+        moved.map_err(|err| {
+            TransferError::Remote(format!(
+                "{err}; the complete upload is at `{}`",
+                display_safe(part)
+            ))
+        })?;
         Ok(())
     }
 }

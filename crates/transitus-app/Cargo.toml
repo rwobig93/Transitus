@@ -220,7 +220,7 @@ rcgen = "0.14.10"
 # Widget-tree tests (widgets/key_button.rs) drive iced's `UserInterface` directly; same version as iced.
 iced_runtime = "0.14.0"
 # The in-memory SFTP server the tests share with transitus-ssh (`test_support::SftpFiles`).
-russh-sftp = "3.0.1"
+russh-sftp = "4.0.0"
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "test-util", "time"] }
 # The TLS side of the same FTPS test server (`ring` only, like transitus-ftp).

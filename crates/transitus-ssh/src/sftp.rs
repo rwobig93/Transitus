@@ -1,4 +1,4 @@
-//! SFTP over an existing SSH connection: [`SftpSession`] (a [`russh_sftp`] 3.x client on a
+//! SFTP over an existing SSH connection: [`SftpSession`] (a [`russh_sftp`] 4.x client on a
 //! `sftp` subsystem channel of the authenticated [`SshClient`] - no second TCP connection and no
 //! credential prompt), the [`RemoteFs`] trait the browser and the transfer engine work against,
 //! and the SFTP [`TransferBackend`](crate::transfer::TransferBackend) ([`FsTransferBackend`]).
@@ -192,6 +192,15 @@ impl FsAbilities {
     };
 }
 
+/// How [`RemoteFs::replace`] got the new file in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Replaced {
+    /// One server-side rename that swapped the files; the target never went missing.
+    Atomic,
+    /// The target was removed and then the file renamed into its place.
+    RemoveThenRename,
+}
+
 /// The file operations of a (remote) file system. Paths are POSIX paths as text; relative paths
 /// are relative to the session's start directory.
 pub trait RemoteFs: Send + Sync {
@@ -233,6 +242,21 @@ pub trait RemoteFs: Send + Sync {
 
     /// Renames `from` to `to`. Like SFTP v3 this fails when `to` exists.
     fn rename<'a>(&'a self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<(), SftpError>>;
+
+    /// Renames the file `from` to `to`, replacing the file already there. The default removes
+    /// `to` first, so a failure in between loses it; file systems with an atomic replace override
+    /// this and report [`Replaced::Atomic`].
+    fn replace<'a>(
+        &'a self,
+        from: &'a str,
+        to: &'a str,
+    ) -> BoxFuture<'a, Result<Replaced, SftpError>> {
+        Box::pin(async move {
+            self.remove_file(to).await?;
+            self.rename(from, to).await?;
+            Ok(Replaced::RemoveThenRename)
+        })
+    }
 
     /// `chmod`: sets the permission bits (only `0o7777` of `bits` is used).
     fn set_permissions<'a>(
@@ -425,6 +449,27 @@ impl RemoteFs for SftpSession {
                 .rename(from, to)
                 .await
                 .map_err(|err| SftpError::from_client(from, &err))
+        })
+    }
+
+    fn replace<'a>(
+        &'a self,
+        from: &'a str,
+        to: &'a str,
+    ) -> BoxFuture<'a, Result<Replaced, SftpError>> {
+        Box::pin(async move {
+            // `Ok(false)` means the server lacks `posix-rename@openssh.com`.
+            if self
+                .inner
+                .posix_rename(from, to)
+                .await
+                .map_err(|err| SftpError::from_client(from, &err))?
+            {
+                return Ok(Replaced::Atomic);
+            }
+            self.remove_file(to).await?;
+            self.rename(from, to).await?;
+            Ok(Replaced::RemoveThenRename)
         })
     }
 

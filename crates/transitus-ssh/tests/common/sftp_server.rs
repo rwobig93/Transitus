@@ -4,11 +4,13 @@
 //! `rename` does not replace, `readdir` ends with EOF, `setstat` applies `mode & 0o7777`.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use russh_sftp::protocol::{
-    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Status, StatusCode,
+    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Packet, SftpHandle, Status,
+    StatusCode, Version,
 };
 
 #[derive(Clone, Debug)]
@@ -29,6 +31,8 @@ pub struct SftpFiles(
     Arc<Mutex<BTreeMap<String, Node>>>,
     /// Slows reads and writes at file offsets from `.0` on by `.1` each.
     Arc<Mutex<Option<(u64, Duration)>>>,
+    /// Whether the server advertises and serves `posix-rename@openssh.com`.
+    Arc<AtomicBool>,
 );
 
 fn normalize(path: &str) -> String {
@@ -43,6 +47,16 @@ fn normalize(path: &str) -> String {
         }
     }
     format!("/{}", parts.join("/"))
+}
+
+const POSIX_RENAME: &str = "posix-rename@openssh.com";
+
+/// Splits one length-prefixed SSH string off the front of `data`.
+fn ssh_string(data: &[u8]) -> Option<(&str, &[u8])> {
+    let (len, rest) = data.split_first_chunk::<4>()?;
+    let len = usize::try_from(u32::from_be_bytes(*len)).ok()?;
+    let (text, rest) = rest.split_at_checked(len)?;
+    Some((std::str::from_utf8(text).ok()?, rest))
 }
 
 fn parent(path: &str) -> &str {
@@ -65,6 +79,12 @@ impl SftpFiles {
     /// test can cancel a transfer while it is provably still running.
     pub fn slow_after(&self, bytes: u64, delay: Duration) {
         *self.1.lock().unwrap_or_else(PoisonError::into_inner) = Some((bytes, delay));
+    }
+
+    /// Makes the server advertise `posix-rename@openssh.com`, which replaces an existing
+    /// target; without it a client has to remove the target before renaming.
+    pub fn offer_posix_rename(&self) {
+        self.2.store(true, Ordering::SeqCst);
     }
 
     async fn throttle(&self, offset: u64) {
@@ -165,7 +185,7 @@ enum Open {
 /// One SFTP session's handler.
 pub struct SftpHandler {
     files: SftpFiles,
-    handles: HashMap<String, Open>,
+    handles: HashMap<Vec<u8>, Open>,
     next: u64,
 }
 
@@ -181,11 +201,11 @@ impl SftpHandler {
     fn open_handle(&mut self, open: Open) -> String {
         self.next += 1;
         let handle = format!("h{}", self.next);
-        self.handles.insert(handle.clone(), open);
+        self.handles.insert(handle.clone().into_bytes(), open);
         handle
     }
 
-    fn file_path(&self, handle: &str) -> Result<String, StatusCode> {
+    fn file_path(&self, handle: &[u8]) -> Result<String, StatusCode> {
         match self.handles.get(handle) {
             Some(Open::File(path)) => Ok(path.clone()),
             _ => Err(StatusCode::Failure),
@@ -220,6 +240,38 @@ impl russh_sftp::server::Handler for SftpHandler {
 
     fn unimplemented(&self) -> Self::Error {
         StatusCode::OpUnsupported
+    }
+
+    async fn init(
+        &mut self,
+        _version: u32,
+        _extensions: HashMap<String, String>,
+    ) -> Result<Version, Self::Error> {
+        let mut version = Version::new();
+        if self.files.2.load(Ordering::SeqCst) {
+            version
+                .extensions
+                .insert(POSIX_RENAME.to_owned(), "1".to_owned());
+        }
+        Ok(version)
+    }
+
+    async fn extended(
+        &mut self,
+        id: u32,
+        request: String,
+        data: Vec<u8>,
+    ) -> Result<Packet, Self::Error> {
+        if request != POSIX_RENAME || !self.files.2.load(Ordering::SeqCst) {
+            return Err(self.unimplemented());
+        }
+        let (old, rest) = ssh_string(&data).ok_or(StatusCode::BadMessage)?;
+        let (new, _) = ssh_string(rest).ok_or(StatusCode::BadMessage)?;
+        let (old, new) = (normalize(old), normalize(new));
+        let mut nodes = self.files.lock();
+        let node = nodes.remove(&old).ok_or(StatusCode::NoSuchFile)?;
+        nodes.insert(new, node);
+        Ok(Packet::Status(status(id)))
     }
 
     async fn open(
@@ -268,12 +320,15 @@ impl russh_sftp::server::Handler for SftpHandler {
             }
         }
         let handle = self.open_handle(Open::File(path));
-        Ok(Handle { id, handle })
+        Ok(Handle {
+            id,
+            handle: handle.into(),
+        })
     }
 
-    async fn close(&mut self, id: u32, handle: String) -> Result<Status, Self::Error> {
+    async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, Self::Error> {
         self.handles
-            .remove(&handle)
+            .remove(handle.as_bytes())
             .map(|_| status(id))
             .ok_or(StatusCode::Failure)
     }
@@ -281,11 +336,11 @@ impl russh_sftp::server::Handler for SftpHandler {
     async fn read(
         &mut self,
         id: u32,
-        handle: String,
+        handle: SftpHandle,
         offset: u64,
         len: u32,
     ) -> Result<Data, Self::Error> {
-        let path = self.file_path(&handle)?;
+        let path = self.file_path(handle.as_bytes())?;
         self.files.throttle(offset).await;
         let nodes = self.files.lock();
         let Some(Node::File { data, .. }) = nodes.get(&path) else {
@@ -305,11 +360,11 @@ impl russh_sftp::server::Handler for SftpHandler {
     async fn write(
         &mut self,
         id: u32,
-        handle: String,
+        handle: SftpHandle,
         offset: u64,
         chunk: Vec<u8>,
     ) -> Result<Status, Self::Error> {
-        let path = self.file_path(&handle)?;
+        let path = self.file_path(handle.as_bytes())?;
         self.files.throttle(offset).await;
         let mut nodes = self.files.lock();
         let Some(Node::File { data, .. }) = nodes.get_mut(&path) else {
@@ -345,8 +400,8 @@ impl russh_sftp::server::Handler for SftpHandler {
         self.stat(id, path).await
     }
 
-    async fn fstat(&mut self, id: u32, handle: String) -> Result<Attrs, Self::Error> {
-        let path = self.file_path(&handle)?;
+    async fn fstat(&mut self, id: u32, handle: SftpHandle) -> Result<Attrs, Self::Error> {
+        let path = self.file_path(handle.as_bytes())?;
         self.stat(id, path).await
     }
 
@@ -363,10 +418,10 @@ impl russh_sftp::server::Handler for SftpHandler {
     async fn fsetstat(
         &mut self,
         id: u32,
-        handle: String,
+        handle: SftpHandle,
         attrs: FileAttributes,
     ) -> Result<Status, Self::Error> {
-        let path = self.file_path(&handle)?;
+        let path = self.file_path(handle.as_bytes())?;
         self.set_attrs(&path, &attrs)?;
         Ok(status(id))
     }
@@ -380,11 +435,14 @@ impl russh_sftp::server::Handler for SftpHandler {
             path,
             listed: false,
         });
-        Ok(Handle { id, handle })
+        Ok(Handle {
+            id,
+            handle: handle.into(),
+        })
     }
 
-    async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, Self::Error> {
-        let Some(Open::Dir { path, listed }) = self.handles.get_mut(&handle) else {
+    async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, Self::Error> {
+        let Some(Open::Dir { path, listed }) = self.handles.get_mut(handle.as_bytes()) else {
             return Err(StatusCode::Failure);
         };
         if *listed {

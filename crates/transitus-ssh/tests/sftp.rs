@@ -15,7 +15,8 @@ use sha2::{Digest, Sha256};
 use transitus_ssh::client::SshClient;
 use transitus_ssh::error::SshError;
 use transitus_ssh::sftp::{
-    DeleteLimits, EntryKind, RemoteFs, SftpError, SftpSession, mode, plan_delete, plan_download,
+    DeleteLimits, EntryKind, RemoteFs, Replaced, SftpError, SftpSession, mode, plan_delete,
+    plan_download,
 };
 use transitus_ssh::transfer::{
     CancelToken, ConflictPolicy, TransferOptions, TransferProtocol, TransferQueue, TransferRequest,
@@ -517,4 +518,42 @@ async fn a_server_without_the_sftp_subsystem_refuses_and_an_unauthenticated_clie
         ),
         "{unauthenticated:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replace_swaps_atomically_when_the_server_offers_posix_rename() {
+    let files = SftpFiles::new();
+    files.offer_posix_rename();
+    files.add_file("/srv/new.part", b"new");
+    files.add_file("/srv/x.txt", b"old");
+    let server = TestServer::start(Behavior {
+        sftp: Some(files.clone()),
+        ..password_behavior()
+    })
+    .await;
+    let client = connect_with_password(&server, server.config("alice")).await;
+    let session = bounded(SftpSession::open(&client)).await.expect("sftp");
+
+    let how = bounded(session.replace("/srv/new.part", "/srv/x.txt"))
+        .await
+        .unwrap();
+
+    assert_eq!(how, Replaced::Atomic);
+    assert_eq!(files.contents("/srv/x.txt").unwrap(), b"new");
+    assert!(!files.exists("/srv/new.part"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replace_falls_back_to_remove_and_rename_without_posix_rename() {
+    let f = Fixture::start().await;
+    f.files.add_file("/srv/new.part", b"new");
+    f.files.add_file("/srv/x.txt", b"old");
+
+    let how = bounded(f.session.replace("/srv/new.part", "/srv/x.txt"))
+        .await
+        .unwrap();
+
+    assert_eq!(how, Replaced::RemoveThenRename);
+    assert_eq!(f.files.contents("/srv/x.txt").unwrap(), b"new");
+    assert!(!f.files.exists("/srv/new.part"));
 }

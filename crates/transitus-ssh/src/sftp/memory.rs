@@ -15,7 +15,9 @@ use std::time::SystemTime;
 use tokio::io::{AsyncWrite, ReadBuf};
 
 use super::mode::MODE_MASK;
-use super::{EntryKind, FileEntry, RemoteFs, RemoteRead, RemoteWrite, SftpError, WriteMode};
+use super::{
+    EntryKind, FileEntry, RemoteFs, RemoteRead, RemoteWrite, Replaced, SftpError, WriteMode,
+};
 use crate::BoxFuture;
 
 #[derive(Clone, Debug)]
@@ -81,6 +83,43 @@ fn name_of(path: &str) -> &str {
 impl Tree {
     fn dir_exists(&self, path: &str) -> bool {
         path == "/" || matches!(self.nodes.get(path), Some(Node::Dir { .. }))
+    }
+
+    /// Moves `from` (with everything below it) to `to`. An existing `to` is an error unless
+    /// `replace` is set and it is a file or link, which then goes in the same step.
+    fn move_node(&mut self, from: &str, to: &str, replace: bool) -> Result<(), SftpError> {
+        let (from, to) = (normalize(from), normalize(to));
+        match self.nodes.get(&to) {
+            None => {}
+            Some(Node::File { .. } | Node::Symlink { .. }) if replace => {}
+            Some(_) => return Err(SftpError::Exists(to)),
+        }
+        if !parent_of(&to).is_some_and(|parent| self.dir_exists(parent)) {
+            return Err(SftpError::NotFound(to));
+        }
+        if !self.nodes.contains_key(&from) {
+            return Err(SftpError::NotFound(from));
+        }
+        let below = format!("{from}/");
+        if to.starts_with(&below) {
+            return Err(SftpError::Protocol(format!(
+                "cannot move `{from}` into itself"
+            )));
+        }
+        self.nodes.remove(&to);
+        let keys: Vec<String> = self
+            .nodes
+            .keys()
+            .filter(|key| **key == from || key.starts_with(&below))
+            .cloned()
+            .collect();
+        for key in keys {
+            if let Some(node) = self.nodes.remove(&key) {
+                self.nodes
+                    .insert(format!("{to}{}", &key[from.len()..]), node);
+            }
+        }
+        Ok(())
     }
 
     /// Follows one level of symbolic link, like a shallow `stat`.
@@ -432,37 +471,17 @@ impl RemoteFs for MemoryFs {
     }
 
     fn rename<'a>(&'a self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<(), SftpError>> {
+        Box::pin(async move { self.lock().move_node(from, to, false) })
+    }
+
+    fn replace<'a>(
+        &'a self,
+        from: &'a str,
+        to: &'a str,
+    ) -> BoxFuture<'a, Result<Replaced, SftpError>> {
         Box::pin(async move {
-            let (from, to) = (normalize(from), normalize(to));
-            let mut tree = self.lock();
-            if tree.nodes.contains_key(&to) {
-                return Err(SftpError::Exists(to));
-            }
-            if !parent_of(&to).is_some_and(|parent| tree.dir_exists(parent)) {
-                return Err(SftpError::NotFound(to));
-            }
-            if !tree.nodes.contains_key(&from) {
-                return Err(SftpError::NotFound(from));
-            }
-            let below = format!("{from}/");
-            if to.starts_with(&below) {
-                return Err(SftpError::Protocol(format!(
-                    "cannot move `{from}` into itself"
-                )));
-            }
-            let keys: Vec<String> = tree
-                .nodes
-                .keys()
-                .filter(|key| **key == from || key.starts_with(&below))
-                .cloned()
-                .collect();
-            for key in keys {
-                if let Some(node) = tree.nodes.remove(&key) {
-                    tree.nodes
-                        .insert(format!("{to}{}", &key[from.len()..]), node);
-                }
-            }
-            Ok(())
+            self.lock().move_node(from, to, true)?;
+            Ok(Replaced::Atomic)
         })
     }
 
@@ -564,6 +583,25 @@ mod tests {
 
         assert_eq!(fs.contents("/b").unwrap(), b"1");
         assert!(!fs.exists("/a"));
+    }
+
+    #[tokio::test]
+    async fn replace_swaps_a_file_in_one_step_and_still_refuses_a_folder() {
+        let fs = MemoryFs::new();
+        fs.add_file("/a", b"1");
+        fs.add_file("/b", b"2");
+        fs.add_dir("/d");
+
+        assert_eq!(fs.replace("/a", "/b").await.unwrap(), Replaced::Atomic);
+        assert_eq!(fs.contents("/b").unwrap(), b"1");
+        assert!(!fs.exists("/a"));
+
+        fs.add_file("/c", b"3");
+        assert!(matches!(
+            fs.replace("/c", "/d").await,
+            Err(SftpError::Exists(_))
+        ));
+        assert!(fs.exists("/c"));
     }
 
     #[tokio::test]

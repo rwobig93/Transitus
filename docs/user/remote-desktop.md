@@ -208,7 +208,7 @@ A server behind a Remote Desktop Connection Broker can answer the connection by 
 - Kerberos during NLA needs a domain controller (KDC) that Transitus can reach directly; a KDC proxy (HTTPS) is not supported
 - H.264 graphics work only with Cisco's OpenH264 2.7.0 library; with H.264 off the server draws with RemoteFX or plain bitmaps
 - Sound plays on the default output device only, in PCM, ADPCM or G.711; a server that offers only Opus or AAC plays nothing, and the remote microphone is not redirected
-- Smart card readers with a PIN pad cannot verify a PIN on the reader
+- A smart card reader with a PIN pad takes the PIN on the pad only when its driver offers the PC/SC PIN pad features; otherwise type the PIN into the remote sign-in screen
 - Security keys on Linux are USB only: no NFC or Bluetooth keys, no keys that speak only the older U2F protocol, and no Windows Hello
 - Servers that send only a hash of the request to sign depend on Windows' own component on Windows; if it cannot answer, the tab warns that this Windows version cannot answer the request
 - Files cannot be copied through the clipboard (see [Clipboard](#clipboard-shared-folder-smart-card-and-security-keys))

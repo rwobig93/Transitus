@@ -1182,6 +1182,45 @@ async fn the_feature_request_and_offered_pin_features_reach_the_reader() {
     assert_eq!(h.host.controls(VERIFY), 1);
 }
 
+/// The payload of a PIN pad control call (the verify structure may hold a PIN) never reaches
+/// the log, at TRACE, in any form.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pin_pad_control_payload_never_reaches_the_log() {
+    assert!(capture_logs(), "this test owns the global subscriber");
+    const PAYLOAD: &[u8] = b"pad-secret-471100";
+    let mut h = Harness::new();
+    let card = h.connected().await;
+    h.control(card, GET_FEATURE, &[], 1024).await;
+    assert_eq!(
+        h.control(card, VERIFY, PAYLOAD, 1024).await,
+        echoed(PAYLOAD)
+    );
+    h.control(card, VENDOR_COMMAND, PAYLOAD, 64).await;
+
+    let log = String::from_utf8_lossy(
+        &CAPTURED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+    .into_owned();
+    let hex = PAYLOAD
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>();
+    for form in [
+        String::from_utf8_lossy(PAYLOAD).into_owned(),
+        PAYLOAD
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(", "),
+        hex.join(""),
+        hex.join(" "),
+    ] {
+        assert!(!log.contains(&form), "the payload ({form}) leaked:\n{log}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn codes_the_reader_does_not_offer_for_pin_entry_never_reach_it() {
     let mut h = Harness::new();

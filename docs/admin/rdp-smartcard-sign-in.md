@@ -51,5 +51,5 @@ Smart card redirection as a whole is controlled separately by `RdpSmartCardRedir
 ## Limitations
 
 - Smart card sign-in through NLA (PKINIT) is not available: IronRDP needs the card's private key in software, which a real card never releases
-- PIN pad readers cannot take the PIN on the pad; type it into the remote sign-in screen
+- PIN pad readers take the PIN on the pad when the reader's PC/SC driver offers the PIN pad features (verify and modify PIN, PC/SC part 10); other reader control codes are refused, and a reader without those features needs the PIN typed into the remote sign-in screen
 - Smart card sign-in through the redirected reader is untested against a Windows Server; xrdp servers have no Windows smart card sign-in

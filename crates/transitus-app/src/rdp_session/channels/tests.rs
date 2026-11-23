@@ -457,3 +457,26 @@ fn a_paste_holds_only_with_sending_on_and_counts_as_the_read_of_a_refocus() {
     assert_eq!(admitted.send, ctrl_v());
     assert!(admitted.hold.is_none() && !channels.holds_input());
 }
+
+#[test]
+fn consecutive_pointer_moves_keep_only_the_last_and_other_events_keep_their_order() {
+    let mv = |x, y| RemoteInputEvent::PointerMove { x, y };
+    let press = click();
+    let [ctrl, v] = ctrl_v();
+    let input = vec![
+        mv(1, 1),
+        mv(2, 2),
+        mv(3, 3),
+        press,
+        mv(4, 4),
+        ctrl,
+        mv(5, 5),
+        mv(6, 6),
+        v,
+    ];
+    assert_eq!(
+        PointerCoalescer::coalesce(input),
+        [mv(3, 3), press, mv(4, 4), ctrl, mv(6, 6), v]
+    );
+    assert!(PointerCoalescer::coalesce(Vec::new()).is_empty());
+}

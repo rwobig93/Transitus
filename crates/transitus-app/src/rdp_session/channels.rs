@@ -235,6 +235,27 @@ impl PasteBarrier {
     }
 }
 
+/// Drops pointer moves a later move of the same batch makes pointless, so a display that
+/// is busy (or ignoring input) does not queue one server round trip per mouse sample.
+struct PointerCoalescer;
+
+impl PointerCoalescer {
+    /// `input` with each run of consecutive pointer moves cut to its last one; every other
+    /// event keeps its place.
+    fn coalesce(input: Vec<RemoteInputEvent>) -> Vec<RemoteInputEvent> {
+        let mut kept: Vec<RemoteInputEvent> = Vec::with_capacity(input.len());
+        for event in input {
+            let replaces = matches!(event, RemoteInputEvent::PointerMove { .. })
+                && matches!(kept.last(), Some(RemoteInputEvent::PointerMove { .. }));
+            if replaces {
+                kept.pop();
+            }
+            kept.push(event);
+        }
+        kept
+    }
+}
+
 impl TabChannels {
     /// What a session shares: `settings` less what `gate` forbids. The text says why a folder
     /// was left out.
@@ -513,10 +534,19 @@ impl TabChannels {
     /// started (read the clipboard for it, schedule its fallback). A paste reads at once
     /// whatever the debounce says.
     pub fn admit(&mut self, input: Vec<RemoteInputEvent>) -> Admitted {
+        let started = Instant::now();
+        let received = input.len();
+        let input = PointerCoalescer::coalesce(input);
         let admitted = self.paste.admit(input, self.clipboard.to_remote());
         if admitted.hold.is_some() {
             self.read_at = Some(Instant::now());
         }
+        tracing::debug!(
+            received,
+            sent = admitted.send.len(),
+            micros = started.elapsed().as_micros(),
+            "RDP input admitted"
+        );
         admitted
     }
 

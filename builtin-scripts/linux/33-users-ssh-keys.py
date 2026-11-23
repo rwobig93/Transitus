@@ -75,6 +75,7 @@ from transitus_sysadmin import (
 	ValidatorKind,
 	Validators,
 	require_api,
+	tail,
 )
 from transitus_sysadmin.validators import TerminalText
 
@@ -129,15 +130,6 @@ SHOWN_KEYS = 40
 
 
 # region Classes
-
-
-class Output:
-	"""Small readers of command output."""
-
-	@staticmethod
-	def tail(output: str, lines: int = 2) -> str:
-		kept = [line for line in output.splitlines() if line.strip()][-lines:]
-		return TerminalText.clean(" | ".join(kept), 300) or "no output"
 
 
 class PublicKeyLine:
@@ -324,7 +316,7 @@ class HostReader:
 		"""Human accounts: root and uid 1000 or more (not nobody) with a login shell."""
 		result = self.__ctx.run(Command.argv("getent", "passwd", mutates=False, timeout_s=READ_TIMEOUT_S))
 		if not result.ok:
-			raise StepFailedError(f"`getent passwd` failed (exit {result.exit_code}): {Output.tail(result.output)}")
+			raise StepFailedError(f"`getent passwd` failed (exit {result.exit_code}): {tail(result.output, 2, 300)}")
 		return [account for account in Account.parse_all(result.output) if account.human and account.interactive]
 
 	def target(self, user: str) -> Account:
@@ -366,13 +358,13 @@ class HostReader:
 		result = self.__ctx.run(Command.argv("ssh-keygen", "-lf", path, mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S))
 		if result.ok:
 			return Fingerprint.parse_all(result.output), ""
-		return [], f"ssh-keygen could not read the file: {Output.tail(result.output, 1)}"
+		return [], f"ssh-keygen could not read the file: {tail(result.output, 1, 300)}"
 
 	def key_lines(self, account: Account, state: AccountState) -> list[KeyLine]:
 		"""The key lines of the account's file paired with their fingerprints; refused when the two cannot be paired one to one."""
 		result = self.__ctx.run(Command.argv("cat", account.key_file, mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S))
 		if not result.ok:
-			raise StepFailedError(f"reading {account.key_file} failed (exit {result.exit_code}): {Output.tail(result.output)}")
+			raise StepFailedError(f"reading {account.key_file} failed (exit {result.exit_code}): {tail(result.output, 2, 300)}")
 		numbered = [(number, line) for number, line in enumerate(result.output.splitlines(), 1) if line.strip() and not line.lstrip().startswith("#")]
 		if len(numbered) != len(state.fingerprints):
 			raise RefusedError(f"{account.key_file} holds {len(numbered)} key line(s) but ssh-keygen read {len(state.fingerprints)}; edit the file by hand")
@@ -383,7 +375,7 @@ class HostReader:
 		result = self.__ctx.run(Command.sh('printf "%s\\n" "$1" | ssh-keygen -lf -', key.text, mutates=False, timeout_s=READ_TIMEOUT_S))
 		found = Fingerprint.parse_all(result.output)
 		if not result.ok or len(found) != 1:
-			raise RefusedError("ssh-keygen on the host does not accept the public key: " + Output.tail(result.output.replace(key.text, "<key>"), 1))
+			raise RefusedError("ssh-keygen on the host does not accept the public key: " + tail(result.output.replace(key.text, "<key>"), 1, 300))
 		return found[0]
 
 	def group_exists(self, name: str) -> bool:
@@ -395,7 +387,7 @@ class HostReader:
 		mode = self.__ctx.run(Command.argv("getenforce", mutates=False, timeout_s=READ_TIMEOUT_S))
 		if not (mode.ok and mode.output.strip() == "Enforcing"):
 			return False
-		return self.__ctx.run(Command.sh('command -v "$1"', "restorecon", mutates=False, timeout_s=READ_TIMEOUT_S)).ok
+		return self.__ctx.run(Command.tool_probe("restorecon", timeout_s=READ_TIMEOUT_S)).ok
 
 	def stamp(self) -> str:
 		result = self.__ctx.run(Command.argv("date", "+%Y%m%d-%H%M%S", mutates=False, timeout_s=READ_TIMEOUT_S))
@@ -430,7 +422,7 @@ class HostReader:
 			return True
 		if result.exit_code == 1:
 			return False
-		raise StepFailedError(f"`test {flag}` on {path} failed (exit {result.exit_code}): {Output.tail(result.output)}")
+		raise StepFailedError(f"`test {flag}` on {path} failed (exit {result.exit_code}): {tail(result.output, 2, 300)}")
 
 
 class AddKeyStep(Step):
@@ -454,7 +446,7 @@ class AddKeyStep(Step):
 		if result.exit_code == 1:
 			return False
 		if not result.ok:
-			raise StepFailedError(f"`grep` on {self.state.account.key_file} failed (exit {result.exit_code}): {Output.tail(result.output)}")
+			raise StepFailedError(f"`grep` on {self.state.account.key_file} failed (exit {result.exit_code}): {tail(result.output, 2, 300)}")
 		return True
 
 	def commands(self) -> list[Command]:

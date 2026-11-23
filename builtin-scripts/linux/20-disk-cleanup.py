@@ -1016,7 +1016,7 @@ class OpenFiles:
 
 	def scan(self) -> None:
 		ctx = self.env.ctx
-		if not ctx.run(Command.sh('command -v "$1"', "lsof", mutates=False)).ok:
+		if not ctx.run(Command.tool_probe("lsof")).ok:
 			self.available = False
 			self.holders = []
 			return

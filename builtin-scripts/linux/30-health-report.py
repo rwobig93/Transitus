@@ -80,6 +80,7 @@ from transitus_sysadmin import (
 	ValidatorKind,
 	Validators,
 	require_api,
+	tail,
 )
 from transitus_sysadmin.validators import TerminalText
 
@@ -197,11 +198,6 @@ class SectionReport:
 class Probe:
 	"""Runs the commands of a section; a tool that is missing or fails degrades to a note instead of ending the run."""
 
-	@staticmethod
-	def tail(output: str) -> str:
-		lines = [line.strip() for line in output.splitlines() if line.strip()][-2:]
-		return TerminalText.clean(" | ".join(lines), 200) or "no output"
-
 	@classmethod
 	def optional(cls, ctx: TaskContext, report: SectionReport, command: Command, what: str) -> CommandResult | None:
 		"""The result of a command that worked; a note and None when the tool is missing or failed."""
@@ -210,7 +206,7 @@ class Probe:
 			report.note(f"{what} is not available on this host ({command.head} is not installed)")
 			return None
 		if not result.ok:
-			report.note(f"{what} failed (exit {result.exit_code}): {cls.tail(result.output)}")
+			report.note(f"{what} failed (exit {result.exit_code}): {tail(result.output, 2, 200, strip=True)}")
 			return None
 		if result.truncated:
 			report.note(f"{what}: the output was cut at {command.max_output_bytes} bytes")
@@ -541,7 +537,7 @@ class RebootSection(Section):
 		if result.exit_code == NOT_FOUND:
 			return RebootState.UNKNOWN, f"{command.head} is not installed (package dnf-utils or yum-utils)"
 		if result.exit_code == 1:
-			return RebootState.REQUIRED, Probe.tail(result.output)
+			return RebootState.REQUIRED, tail(result.output, 2, 200, strip=True)
 		if result.exit_code == 0:
 			return RebootState.NOT_NEEDED, ""
 		return RebootState.UNKNOWN, f"`{command.display()}` ended with exit {result.exit_code}"
@@ -561,7 +557,7 @@ class RebootSection(Section):
 		# the list of services that use deleted files, and the answer stays `unknown` there.
 		result = ctx.run(self.SUSE_REBOOT)
 		if result.exit_code == ZYPPER_REBOOT_NEEDED:
-			return RebootState.REQUIRED, Probe.tail(result.output)
+			return RebootState.REQUIRED, tail(result.output, 2, 200, strip=True)
 		if result.exit_code == 0:
 			return RebootState.NOT_NEEDED, ""
 		deleted = ctx.run(self.SUSE_DELETED)

@@ -47,6 +47,7 @@ from transitus_sysadmin import (
 	Table,
 	TaskContext,
 	require_api,
+	tail,
 )
 from transitus_sysadmin.validators import TerminalText
 
@@ -142,11 +143,6 @@ class Listener:
 class Probe:
 	"""Runs a command of a section; a tool that is missing or fails degrades to a note instead of ending the run."""
 
-	@staticmethod
-	def tail(output: str) -> str:
-		lines = [line.strip() for line in output.splitlines() if line.strip()][-2:]
-		return TerminalText.clean(" | ".join(lines), 200) or "no output"
-
 	@classmethod
 	def optional(cls, ctx: TaskContext, report: "SectionReport", command: Command, what: str) -> CommandResult | None:
 		"""The result of a command that worked; a note and None when the tool is missing or failed."""
@@ -155,7 +151,7 @@ class Probe:
 			report.note(f"{what} is not available on this host ({command.head} is not installed)")
 			return None
 		if not result.ok:
-			report.note(f"{what} failed (exit {result.exit_code}): {cls.tail(result.output)}")
+			report.note(f"{what} failed (exit {result.exit_code}): {tail(result.output, 2, 200, strip=True)}")
 			return None
 		if result.truncated:
 			report.note(f"{what}: the output was cut at {command.max_output_bytes} bytes")
@@ -237,7 +233,7 @@ class UfwSection(Section):
 			return report
 		status = ctx.run(Command.argv("ufw", "status", mutates=False, needs_root=survey.use_root))
 		if not status.ok or "Status:" not in status.output:
-			report.note(f"the state of ufw is unknown: {Probe.tail(status.output)}")
+			report.note(f"the state of ufw is unknown: {tail(status.output, 2, 200, strip=True)}")
 			report.detail = "state unknown"
 			return report
 		if re.search(r"^Status: inactive", status.output, re.MULTILINE):
@@ -393,7 +389,7 @@ class IptablesSection(Section):
 		elif v6.ok:
 			families.append(("IPv6", IptablesRules.parse(v6.output)))
 		else:
-			report.note(f"the ip6tables rules failed (exit {v6.exit_code}): {Probe.tail(v6.output)}")
+			report.note(f"the ip6tables rules failed (exit {v6.exit_code}): {tail(v6.output, 2, 200, strip=True)}")
 		table = Table(["Family", "Chain", "Policy", "Rules"])
 		for family, rules in families:
 			for chain in rules.chain_names():
@@ -499,7 +495,7 @@ class FirewallStatusTask(SysadminTask):
 	def probe(self, ctx: TaskContext) -> None:
 		show_ports = ctx.params.flag("show_ports")
 		with_process = show_ports and ctx.params.flag("with_process")
-		present = frozenset(tool for tool in PROBED_TOOLS if ctx.run(Command.sh('command -v "$1"', tool, mutates=False)).ok)
+		present = frozenset(tool for tool in PROBED_TOOLS if ctx.run(Command.tool_probe(tool)).ok)
 		firewalld = ctx.run(Command.argv("systemctl", "is-active", "firewalld", mutates=False)).ok
 		if "SuSEfirewall2" in present:
 			self.__notes.append("SuSEfirewall2 is installed: not supported, legacy (SUSE 12)")

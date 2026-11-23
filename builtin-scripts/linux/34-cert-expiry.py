@@ -67,6 +67,7 @@ from transitus_sysadmin import (
 	ValidationError,
 	Validators,
 	require_api,
+	tail,
 )
 from transitus_sysadmin.validators import TerminalText
 
@@ -217,11 +218,6 @@ class CertText:
 
 class Probe:
 	"""Output helpers for the sections."""
-
-	@staticmethod
-	def tail(output: str) -> str:
-		lines = [line.strip() for line in output.splitlines() if line.strip()][-2:]
-		return TerminalText.clean(" | ".join(lines), 200) or "no output"
 
 
 class Targets:
@@ -378,7 +374,7 @@ class FilesSection(Section):
 			paths = Discovery.paths(result.output)
 			if not result.ok:
 				what = "some entries could not be read" if paths else "could not be listed"
-				report.note(f"{folder} {what} (exit {result.exit_code}): {Probe.tail(result.output)}")
+				report.note(f"{folder} {what} (exit {result.exit_code}): {tail(result.output, 2, 200, strip=True)}")
 			for path in paths:
 				if path not in found:
 					found.append(path)
@@ -404,7 +400,7 @@ class FilesSection(Section):
 		not_after = CertText.not_after(result.output) if result.ok else None
 		if not_after is None:
 			report.unreadable.append(path)
-			report.note(f"{shown} is not readable (exit {result.exit_code}): {Probe.tail(result.output)}")
+			report.note(f"{shown} is not readable (exit {result.exit_code}): {tail(result.output, 2, 200, strip=True)}")
 			return True
 		status = settings.status_of(not_after)
 		within = ctx.run(Command.argv("openssl", "x509", "-noout", "-checkend", str(settings.warn_days * SECONDS_PER_DAY), "-in", path, mutates=False, needs_root=True))
@@ -440,7 +436,7 @@ class EndpointsSection(Section):
 			not_after = CertText.not_after(result.output) if result.ok else None
 			if not_after is None:
 				report.unreadable.append(endpoint)
-				report.note(f"no certificate could be read from {TerminalText.clean(endpoint, 300)} (exit {result.exit_code}): {Probe.tail(result.output)}")
+				report.note(f"no certificate could be read from {TerminalText.clean(endpoint, 300)} (exit {result.exit_code}): {tail(result.output, 2, 200, strip=True)}")
 				report.findings.append(Finding("WARN", self.key, f"{endpoint} presented no readable certificate"))
 				continue
 			report.add(Certificate(endpoint, CertText.subject(result.output), not_after, Expiry.days_left(not_after, settings.now), settings.status_of(not_after)))

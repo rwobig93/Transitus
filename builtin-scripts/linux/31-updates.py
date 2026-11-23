@@ -69,6 +69,7 @@ from transitus_sysadmin import (
 	TaskContext,
 	Validators,
 	require_api,
+	tail,
 )
 from transitus_sysadmin.command import PACKAGE_TIMEOUT_S
 from transitus_sysadmin.protocols import CommandResult
@@ -237,11 +238,6 @@ class PackageOutput:
 	"""Readers of package manager output."""
 
 	@staticmethod
-	def tail(output: str, lines: int = 3) -> str:
-		kept = [line for line in output.splitlines() if line.strip()][-lines:]
-		return TerminalText.clean(" | ".join(kept), 400) or "no output"
-
-	@staticmethod
 	def lock_line(output: str) -> str | None:
 		"""The lines that name the process holding the package manager's lock (at most three), or None."""
 		lines = [line.strip() for line in output.splitlines() if LOCK_TEXT.search(line)]
@@ -253,7 +249,7 @@ class PackageOutput:
 		holder = cls.lock_line(result.output)
 		if holder is not None:
 			return StepFailedError(f"`{what}` could not run because the package manager is locked by another process (not retried): {holder}")
-		return StepFailedError(f"`{what}` failed (exit {result.exit_code}): {cls.tail(result.output)}")
+		return StepFailedError(f"`{what}` failed (exit {result.exit_code}): {tail(result.output)}")
 
 
 class Batches:
@@ -376,7 +372,7 @@ class DnfSource(PackageSource):
 			holder = PackageOutput.lock_line(result.output)
 			if holder is not None:
 				raise PackageOutput.failure(" ".join(words), result)
-			ctx.out(f"Note: `{' '.join(words)}` failed (exit {result.exit_code}), so security updates cannot be told apart: {PackageOutput.tail(result.output)}")
+			ctx.out(f"Note: `{' '.join(words)}` failed (exit {result.exit_code}), so security updates cannot be told apart: {tail(result.output)}")
 			return None
 		return self.parse_security(result.output)
 
@@ -403,7 +399,7 @@ class DnfSource(PackageSource):
 		words = ["dnf", "needs-restarting", "-r"] if self.dnf5 else ["needs-restarting", "-r"]
 		result = ctx.run(Command.argv(*words, mutates=False, needs_root=True))
 		if result.exit_code == NEEDS_RESTARTING_REBOOT:
-			return RebootState(True, PackageOutput.tail(result.output, 2))
+			return RebootState(True, tail(result.output, 2))
 		if result.exit_code == 0:
 			return RebootState(False)
 		hint = "install dnf-utils for `needs-restarting`" if result.exit_code == NOT_FOUND else f"`{' '.join(words)}` exited {result.exit_code}"
@@ -421,7 +417,7 @@ class AptSource(PackageSource):
 			if not update.ok:
 				if PackageOutput.lock_line(update.output) is not None:
 					raise PackageOutput.failure("apt-get update", update)
-				ctx.out(f"Note: `apt-get update` failed (exit {update.exit_code}), so the list may be out of date: {PackageOutput.tail(update.output)}")
+				ctx.out(f"Note: `apt-get update` failed (exit {update.exit_code}), so the list may be out of date: {tail(update.output)}")
 		listed = ctx.run(Command.argv("apt", "list", "--upgradable", mutates=False))
 		if not listed.ok:
 			raise PackageOutput.failure("apt list --upgradable", listed)
@@ -432,7 +428,7 @@ class AptSource(PackageSource):
 		if not simulation.ok:
 			if PackageOutput.lock_line(simulation.output) is not None:
 				raise PackageOutput.failure("apt-get -s upgrade", simulation)
-			ctx.out(f"Note: `apt-get -s upgrade` failed (exit {simulation.exit_code}), so held back packages are not told apart: {PackageOutput.tail(simulation.output)}")
+			ctx.out(f"Note: `apt-get -s upgrade` failed (exit {simulation.exit_code}), so held back packages are not told apart: {tail(simulation.output)}")
 			return UpdateList(tuple(parsed))
 		installable = self.parse_simulation(simulation.output)
 		return UpdateList(tuple(update if update.name in installable else dataclasses.replace(update, held=True) for update in parsed))
@@ -544,7 +540,7 @@ class ZypperSource(PackageSource):
 		if result.exit_code == ZYPPER_REBOOT_NEEDED:
 			return RebootState(True, "zypper needs-rebooting")
 		processes = ctx.run(Command.argv("zypper", "-n", "ps", "-s", mutates=False, needs_root=True))
-		detail = "`zypper needs-rebooting` is not available" + (f"; `zypper ps -s`: {PackageOutput.tail(processes.output, 2)}" if processes.ok else "")
+		detail = "`zypper needs-rebooting` is not available" + (f"; `zypper ps -s`: {tail(processes.output, 2)}" if processes.ok else "")
 		return RebootState(None, detail)
 
 	def explain_apply_failure(self, result: CommandResult) -> StepFailedError | None:

@@ -84,6 +84,7 @@ from transitus_sysadmin import (
 	ValidatorKind,
 	Validators,
 	require_api,
+	tail,
 )
 from transitus_sysadmin.validators import TerminalText
 
@@ -357,7 +358,7 @@ class EngineProbe:
 	def __choose(self) -> str:
 		names = ENGINES if self.__preference == "auto" else (self.__preference,)
 		for name in names:
-			result = self.__ctx.run(Command.sh('command -v "$1"', name, mutates=False))
+			result = self.__ctx.run(Command.tool_probe(name))
 			if result.ok and result.output.strip():
 				return name
 		raise RefusedError(f"{' or '.join(names)} is not installed on this host")
@@ -368,11 +369,11 @@ class EngineProbe:
 		use_sudo = False
 		if not result.ok:
 			if "permission denied" not in result.output.lower():
-				raise RefusedError(f"the docker daemon is not reachable: {self.__tail(result.output)}")
+				raise RefusedError(f"the docker daemon is not reachable: {tail(result.output, 2, 300)}")
 			use_sudo = True
 			result = self.__ctx.run(dataclasses.replace(version, needs_root=True))
 			if not result.ok:
-				raise RefusedError(f"the docker daemon is not reachable through sudo either: {self.__tail(result.output)}")
+				raise RefusedError(f"the docker daemon is not reachable through sudo either: {tail(result.output, 2, 300)}")
 		security = self.__ctx.run(Command.argv("docker", "info", "--format", "{{.SecurityOptions}}", mutates=False, needs_root=use_sudo, timeout_s=READ_TIMEOUT_S))
 		rootless = security.ok and "rootless" in security.output.lower()
 		return EngineAccess("docker", use_sudo and not rootless, rootless, self.__version(result.output))
@@ -380,7 +381,7 @@ class EngineProbe:
 	def __podman(self) -> EngineAccess:
 		result = self.__ctx.run(Command.argv("podman", "info", "--format", "{{.Host.Security.Rootless}}", mutates=False, timeout_s=READ_TIMEOUT_S))
 		if not result.ok:
-			raise RefusedError(f"podman is not usable by this user: {self.__tail(result.output)}")
+			raise RefusedError(f"podman is not usable by this user: {tail(result.output, 2, 300)}")
 		return EngineAccess("podman", False, "true" in result.output.lower(), "")
 
 	@staticmethod
@@ -389,11 +390,6 @@ class EngineProbe:
 			if VERSION_LINE.fullmatch(line.strip()):
 				return line.strip()
 		return ""
-
-	@staticmethod
-	def __tail(output: str) -> str:
-		lines = [line for line in output.splitlines() if line.strip()][-2:]
-		return TerminalText.clean(" | ".join(lines), 300) or "no output"
 
 
 @dataclass(frozen=True)

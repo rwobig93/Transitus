@@ -164,6 +164,11 @@ class Command:
 			timeout_s=timeout_s,
 		)
 
+	@classmethod
+	def tool_probe(cls, name: str, *, needs_root: bool = False, timeout_s: int = DEFAULT_TIMEOUT_S) -> "Command":
+		"""Looks up a program with `command -v`; the command succeeds when `name` is found."""
+		return cls.sh('command -v "$1"', name, mutates=False, needs_root=needs_root, timeout_s=timeout_s)
+
 	def with_secret(self, secret: "SecretRef", prompt: str) -> "Command":
 		"""A copy that has the host type `secret` once when the last output line matches the regex `prompt`; `render` and `display` never show it."""
 		return replace(self, secret=secret, secret_prompt=prompt)

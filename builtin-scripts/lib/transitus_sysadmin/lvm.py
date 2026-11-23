@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 from .command import PACKAGE_TIMEOUT_S, Command
 from .errors import RefusedError, StepFailedError, ValidationError
 from .formatting import SizeFormatter, SizeParser
+from .output import tail
 from .plan import Step
 from .protocols import CommandResult
 from .validators import TerminalText, ValidatorKind, Validators
@@ -108,7 +109,7 @@ class LvmCommands:
 
 	@staticmethod
 	def tool(name: str) -> Command:
-		return Command.sh('command -v "$1"', name, mutates=False, needs_root=True)
+		return Command.tool_probe(name, needs_root=True)
 
 	@staticmethod
 	def df(target: str) -> Command:
@@ -960,8 +961,7 @@ class StepIo:
 		"""Runs a command inside a step and fails the step like the runner does when it exits non-zero."""
 		result = ctx.run(command)
 		if not result.ok:
-			lines = [line for line in result.output.splitlines() if line.strip()][-3:]
-			raise StepFailedError(f"`{command.head}` failed (exit {result.exit_code}): {TerminalText.clean(' | '.join(lines), 400) or 'no output'}")
+			raise StepFailedError(f"`{command.head}` failed (exit {result.exit_code}): {tail(result.output)}")
 		return result
 
 

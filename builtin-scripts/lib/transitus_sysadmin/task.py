@@ -17,6 +17,7 @@ from .command import Command, PrivilegeMode
 from .errors import ApiVersionError, CancelledError, RefusedError, StepFailedError, SysadminError, TimeLimitError
 from .facts import DistroFamily, HostFacts, HostProbe, TabFacts
 from .formatting import Redactor, Table
+from .output import tail
 from .params import Params, ParamSet, ParamSpec
 from .plan import Plan, PlannedStep, StepResult, StepStatus
 from .privilege import Privilege
@@ -533,7 +534,7 @@ class SysadminRunner:
 						raise RefusedError(f"step `{step.title}`: its preview `{command.head}` needs a secret, but a dry run is unattended; nothing was changed")
 					result = ctx.run(command)
 					if not result.ok:
-						raise StepFailedError(f"dry run of `{step.title}`: `{command.head}` failed (exit {result.exit_code}): {self.__tail(result.output)}")
+						raise StepFailedError(f"dry run of `{step.title}`: `{command.head}` failed (exit {result.exit_code}): {tail(result.output)}")
 					preview += result.output.splitlines()[-OUTPUT_TAIL_LINES:]
 			plan.record(PlannedStep(step, satisfied, step.expected(ctx), tuple(preview)))
 		if plan.steps:
@@ -579,7 +580,7 @@ class SysadminRunner:
 				for command in step.apply(ctx):
 					result = ctx.run(command)
 					if not result.ok:
-						raise StepFailedError(f"`{command.head}` failed (exit {result.exit_code}): {self.__tail(result.output)}")
+						raise StepFailedError(f"`{command.head}` failed (exit {result.exit_code}): {tail(result.output)}")
 				if not step.verify(ctx):
 					raise StepFailedError("the check after the change did not pass")
 			except Exception as error:
@@ -636,11 +637,6 @@ class SysadminRunner:
 
 	def __text(self, error: BaseException) -> str:
 		return TerminalText.clean(self.__redactor.redact(str(error)), 1000)
-
-	@staticmethod
-	def __tail(output: str) -> str:
-		lines = [line for line in output.splitlines() if line.strip()][-3:]
-		return TerminalText.clean(" | ".join(lines), 400) or "no output"
 
 	@staticmethod
 	def __escape(text: str) -> str:

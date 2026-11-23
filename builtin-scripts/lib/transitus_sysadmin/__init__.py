@@ -8,6 +8,7 @@ from .command import Command, PrivilegeMode
 from .errors import ApiVersionError, CancelledError, RefusedError, StepFailedError, SysadminError, TimeLimitError, ValidationError
 from .facts import DistroFamily, HostFacts, HostProbe, PackageManager, TabFacts
 from .formatting import Redactor, SizeFormatter, SizeParser, Table
+from .output import tail
 from .params import Params, ParamSet, ParamSpec, ParamType
 from .plan import Plan, Step, StepResult, StepStatus
 from .privilege import Privilege
@@ -89,4 +90,5 @@ __all__ = [
 	"ValidatorKind",
 	"Validators",
 	"require_api",
+	"tail",
 ]

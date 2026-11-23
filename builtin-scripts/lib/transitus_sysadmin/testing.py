@@ -25,7 +25,7 @@ from typing import Any, ClassVar, Self
 from transitus import RpcError, SecretHandle
 
 # Local packages
-from .command import ENV_PREFIX, Command, PrivilegeMode
+from .command import ENV_PREFIX, SBIN_PATH_WORD, Command, PrivilegeMode
 from .errors import RefusedError
 from .facts import HostProbe, TabFacts
 from .formatting import Redactor, SizeParser
@@ -357,7 +357,10 @@ class LineParser:
 			words, mode = words[2:], PrivilegeMode.SUDO_CACHED
 		if tuple(words[: len(ENV_PREFIX)]) != ENV_PREFIX:
 			raise HarnessError(f"the typed line does not start with the standard environment prefix: {line[:80]}")
-		return shlex.join(words[len(ENV_PREFIX) :]), mode
+		words = words[len(ENV_PREFIX) :]
+		if mode is None and words[:1] == [SBIN_PATH_WORD]:
+			words = words[1:]
+		return shlex.join(words), mode
 
 
 # endregion

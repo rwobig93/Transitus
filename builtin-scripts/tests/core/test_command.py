@@ -13,7 +13,7 @@ from pathlib import Path
 
 # Local packages
 from transitus_sysadmin import Command, PrivilegeMode, SecretRef, ValidationError
-from transitus_sysadmin.command import ENV_PREFIX, MAX_LINE_BYTES
+from transitus_sysadmin.command import ENV_PREFIX, MAX_LINE_BYTES, SBIN_PATH_WORD
 
 # endregion
 
@@ -81,7 +81,7 @@ class CommandTests(unittest.TestCase):
 	def test_argv_keeps_each_metacharacter_value_one_argument(self) -> None:
 		command = Command.argv("printf", "%s\\n", *HOSTILE_ARGS, mutates=False)
 		self.assertEqual(shlex.split(command.display()), ["printf", "%s\\n", *HOSTILE_ARGS])
-		self.assertEqual(shlex.split(command.render(PrivilegeMode.NONE)), ["command", *ENV_PREFIX, "printf", "%s\\n", *HOSTILE_ARGS])
+		self.assertEqual(shlex.split(command.render(PrivilegeMode.NONE)), ["command", *ENV_PREFIX, SBIN_PATH_WORD, "printf", "%s\\n", *HOSTILE_ARGS])
 
 	def test_every_rendered_line_passes_the_marker_rule(self) -> None:
 		commands = [
@@ -106,6 +106,24 @@ class CommandTests(unittest.TestCase):
 	def test_the_environment_prefix_is_fixed(self) -> None:
 		line = Command.argv("dnf", "check-update", mutates=False, refresh=True).render(PrivilegeMode.ROOT)
 		self.assertTrue(line.startswith("command env LC_ALL=C PAGER=cat SYSTEMD_PAGER= DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a dnf "))
+
+	def test_a_non_root_command_gets_the_sbin_folders_appended_to_the_shells_path(self) -> None:
+		line = Command.argv("realm", "list", mutates=False).render(PrivilegeMode.NONE)
+		self.assertIn(f' {" ".join(ENV_PREFIX)} "{SBIN_PATH_WORD}" realm list', line)
+		self.assertEqual(SBIN_PATH_WORD, "PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin")
+
+	def test_root_and_sudo_lines_carry_no_path_word(self) -> None:
+		root = Command.argv("realm", "list", mutates=False, needs_root=True)
+		plain = Command.argv("realm", "list", mutates=False)
+		self.assertEqual(root.render(PrivilegeMode.SUDO_CACHED), f"command sudo -n {' '.join(ENV_PREFIX)} realm list")
+		self.assertEqual(root.render(PrivilegeMode.ROOT), f"command {' '.join(ENV_PREFIX)} realm list")
+		self.assertEqual(plain.render(PrivilegeMode.ROOT), f"command {' '.join(ENV_PREFIX)} realm list")
+
+	def test_the_line_length_check_counts_the_path_word(self) -> None:
+		base = len(Command.argv("echo", mutates=False).render(PrivilegeMode.NONE).encode()) + 1
+		Command.argv("echo", "x" * (MAX_LINE_BYTES - base), mutates=False)
+		with self.assertRaises(ValidationError):
+			Command.argv("echo", "x" * (MAX_LINE_BYTES - base + 1), mutates=False)
 
 	def test_lines_over_two_kib_are_refused(self) -> None:
 		Command.argv("echo", "x" * 1800, mutates=False)
@@ -199,6 +217,13 @@ class RealShellTests(unittest.TestCase):
 				output = self.run_line(shell, command.render(PrivilegeMode.ROOT))
 				self.assertEqual(output, "".join(f"<{arg}>\n" for arg in HOSTILE_ARGS))
 				self.assertFalse((self.work / "PWNED").exists())
+
+	def test_the_shell_expands_its_own_path_in_front_of_the_sbin_folders(self) -> None:
+		command = Command.argv("printenv", "PATH", mutates=False)
+		for shell in SHELLS:
+			with self.subTest(shell=shell):
+				self.assertEqual(self.run_line(shell, command.render(PrivilegeMode.NONE)).strip(), os.environ["PATH"] + ":/usr/local/sbin:/usr/sbin:/sbin")
+				self.assertEqual(self.run_line(shell, command.render(PrivilegeMode.ROOT)).strip(), os.environ["PATH"])
 
 	def test_sh_script_receives_hostile_values_as_data(self) -> None:
 		command = Command.sh('for a in "$@"; do printf "<%s>\\n" "$a"; done', *HOSTILE_ARGS, mutates=False)

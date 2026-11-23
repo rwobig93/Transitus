@@ -33,6 +33,8 @@ SH_NAME = "transitus-sh"
 # Every command starts with `command` (skips the user's aliases and shell functions) and this environment: plain C
 # output, no pagers, no interactive package-manager questions.
 ENV_PREFIX = ("env", "LC_ALL=C", "PAGER=cat", "SYSTEMD_PAGER=", "DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_MODE=a")
+# Debian and SUSE leave the sbin folders out of a user's PATH, so a command that is not run through sudo gets them appended (the tab's own shell expands `$PATH`).
+SBIN_PATH_WORD = "PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin"
 _FILE_MODE = re.compile(r"[0-7]{3,4}")
 
 # endregion
@@ -99,7 +101,7 @@ class Command:
 			raise ValidationError(f"command `{self.head}`: max_output_bytes must be 1 to {MAX_OUTPUT_BYTES}")
 		if (self.secret is None) != (self.secret_prompt is None):
 			raise ValidationError(f"command `{self.head}`: a secret and the prompt that asks for it go together")
-		if len(self.render(PrivilegeMode.SUDO_CACHED).encode()) > MAX_LINE_BYTES:
+		if max(len(self.render(mode).encode()) for mode in (PrivilegeMode.SUDO_CACHED, PrivilegeMode.NONE)) > MAX_LINE_BYTES:
 			raise ValidationError(f"command `{self.head}`: the command line is longer than {MAX_LINE_BYTES} bytes")
 
 	@classmethod
@@ -190,7 +192,10 @@ class Command:
 		prefix = ["command"]
 		if self.needs_root and mode is not PrivilegeMode.ROOT:
 			prefix += ["sudo", "-n"]
-		return shlex.join([*prefix, *ENV_PREFIX, *self.words])
+		head = shlex.join([*prefix, *ENV_PREFIX])
+		if not self.needs_root and mode is not PrivilegeMode.ROOT:
+			head += f' "{SBIN_PATH_WORD}"'
+		return f"{head} {shlex.join(self.words)}"
 
 
 # endregion

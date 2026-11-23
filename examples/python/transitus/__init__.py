@@ -3,6 +3,7 @@
 # region Imports
 
 # Local packages
+from ._default import Api, Broadcast, ButtonBars, Export, Folders, Import, Profiles, Run, Secrets, Sessions, Tabs, Ui, Vault
 from .client import ENDPOINT_ENV, TOKEN_FILE_ENV, TransitusClient
 from .errors import (
 	CancelledError,
@@ -28,21 +29,34 @@ from .handles import SecretHandle
 __all__ = [
 	"ENDPOINT_ENV",
 	"TOKEN_FILE_ENV",
+	"Api",
+	"Broadcast",
+	"ButtonBars",
 	"CancelledError",
 	"ConnectionClosedError",
 	"ErrorKind",
+	"Export",
+	"Folders",
+	"Import",
 	"NotFoundError",
 	"NotRunningError",
 	"PermissionDeniedError",
+	"Profiles",
 	"RpcError",
 	"RpcTimeoutError",
+	"Run",
 	"SecretHandle",
+	"Secrets",
+	"Sessions",
 	"TabBusyError",
 	"TabGoneError",
 	"TabNotBoundError",
 	"TabOutOfScopeError",
+	"Tabs",
 	"TransitusClient",
 	"TransitusError",
+	"Ui",
 	"UnknownMethodError",
 	"UntrustedServerError",
+	"Vault",
 ]

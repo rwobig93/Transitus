@@ -11,7 +11,7 @@ never belongs in this file.
 # region Imports
 
 # Local packages
-from transitus import TransitusClient
+from transitus import Sessions
 
 # endregion
 
@@ -20,9 +20,8 @@ from transitus import TransitusClient
 
 
 def main() -> None:
-	with TransitusClient.connect() as transitus:
-		for session in transitus.sessions.list():
-			print(f"{session['name']}\t{session['id']}")
+	for session in Sessions.list():
+		print(f"{session['name']}\t{session['id']}")
 
 
 # endregion

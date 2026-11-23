@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,8 @@ from unittest import mock
 
 # Local packages
 import transitus
-from transitus import ConnectionClosedError, ErrorKind, NotRunningError, RpcError, SecretHandle, TransitusClient, UntrustedServerError
+from transitus import Api, ConnectionClosedError, ErrorKind, Folders, NotRunningError, RpcError, SecretHandle, Sessions, Tabs, TransitusClient, UntrustedServerError
+from transitus._default import DefaultClient
 from transitus._transport import Channel, open_channel
 
 # endregion
@@ -669,6 +671,104 @@ class SecretHandleTests(unittest.TestCase):
 		self.assertNotIsInstance(values["user"], SecretHandle)
 		self.assertNotIsInstance(tabs[0]["title"], SecretHandle)
 
+
+class DefaultClientTests(ServerTestCase):
+	def use_environment(self, token_key: str = "owner_token") -> None:
+		"""Points the environment at the fixture the way the script runner does, and closes the shared client when the test ends."""
+		directory = tempfile.TemporaryDirectory()
+		self.addCleanup(directory.cleanup)
+		token_file = Path(directory.name) / "token"
+		token_file.write_text(self.server.info[token_key], encoding="utf-8")
+		if sys.platform != "win32":
+			token_file.chmod(0o600)
+		patcher = mock.patch.dict(os.environ, {transitus.ENDPOINT_ENV: self.server.info["endpoint"], transitus.TOKEN_FILE_ENV: str(token_file)})
+		patcher.start()
+		self.addCleanup(patcher.stop)
+		self.addCleanup(DefaultClient.close)
+		DefaultClient.close()
+
+	def test_importing_the_namespace_classes_connects_to_nothing(self) -> None:
+		environment = {**os.environ, transitus.ENDPOINT_ENV: str(Path(tempfile.gettempdir()) / "transitus-absent-endpoint"), transitus.TOKEN_FILE_ENV: ""}
+		installed_in = str(Path(transitus.__file__).resolve().parent.parent)
+		environment["PYTHONPATH"] = os.pathsep.join(filter(None, [installed_in, environment.get("PYTHONPATH")]))
+
+		result = subprocess.run([sys.executable, "-c", "import transitus; from transitus import Sessions, Tabs, Ui, Run; print('imported')"], env=environment, capture_output=True, text=True, timeout=60, check=False)
+
+		self.assertEqual((result.returncode, result.stdout.strip()), (0, "imported"), result.stderr)
+
+	def test_the_first_call_connects_and_every_namespace_shares_that_one_connection(self) -> None:
+		self.use_environment()
+
+		with mock.patch.object(TransitusClient, "connect", wraps=TransitusClient.connect) as connect:
+			self.assertFalse(DefaultClient.is_connected())
+			sessions = Sessions.list()
+			folders = Folders.list()
+			version = Api.version()
+
+		self.assertEqual(sorted(session["name"] for session in sessions), ["core-sw1", "core-sw2"])
+		self.assertEqual([folder["name"] for folder in folders], ["Lab"])
+		self.assertEqual(version, {"major": 1, "minor": 7})
+		self.assertEqual(connect.call_count, 1)
+		self.assertTrue(DefaultClient.is_connected())
+
+	def test_the_connection_is_closed_by_the_function_registered_for_exit(self) -> None:
+		self.use_environment()
+
+		with mock.patch("transitus._default.atexit.register") as register, mock.patch.object(DefaultClient, "_DefaultClient__registered", False):
+			Sessions.list()
+			Tabs.list()
+			registered = register.call_args.args[0]
+			register.assert_called_once()
+			self.assertTrue(DefaultClient.is_connected())
+
+			registered()
+
+		self.assertFalse(DefaultClient.is_connected())
+
+	def test_an_explicit_client_is_independent_of_the_shared_one(self) -> None:
+		self.use_environment()
+		explicit = self.connect()
+
+		Sessions.list()
+		explicit.close()
+		DefaultClient.close()
+
+		self.assertEqual(len(Sessions.list()), 2, "the shared client connects again after it was closed")
+		self.assertEqual(self.connect().api.version(), {"major": 1, "minor": 7})
+
+	def test_threads_share_one_connection_on_first_use(self) -> None:
+		self.use_environment()
+		results: list[int] = []
+
+		def work() -> None:
+			results.append(len(Sessions.list()))
+
+		with mock.patch.object(TransitusClient, "connect", wraps=TransitusClient.connect) as connect:
+			threads = [threading.Thread(target=work) for _ in range(8)]
+			for thread in threads:
+				thread.start()
+			for thread in threads:
+				thread.join()
+
+		self.assertEqual(results, [2] * 8)
+		self.assertEqual(connect.call_count, 1)
+
+	def test_a_child_process_does_not_reuse_the_parent_connection(self) -> None:
+		self.use_environment()
+		Sessions.list()
+
+		with mock.patch("transitus._default.os.getpid", return_value=os.getpid() + 1), self.assertRaises(ConnectionClosedError):
+			Sessions.list()
+
+	def test_a_mistyped_function_is_an_unknown_method_error_and_a_private_name_is_not_a_function(self) -> None:
+		self.use_environment()
+
+		with self.assertRaises(transitus.UnknownMethodError) as raised:
+			Sessions.lst()
+		with self.assertRaises(AttributeError):
+			Sessions._private  # noqa: B018
+
+		self.assertIn("did you mean `sessions.list`?", raised.exception.message)
 
 
 class TypedErrorTests(unittest.TestCase):

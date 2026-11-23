@@ -717,6 +717,31 @@ class KernelTests(DiskCleanupCase):
 		self.assertNotIn("orphans", result.options())
 		self.assertIn("it would remove the running kernel", result.log)
 
+	def test_long_package_names_keep_every_checklist_row_within_the_host_limit(self) -> None:
+		ids = [f"6.1.0-{number}-" + "long" * 8 + "-amd64" for number in range(10, 16)]
+		installed = "".join(f"ii  linux-image-{kernel}\n" for kernel in [*ids, "6.1.0-18-amd64", "6.1.0-17-amd64"])
+		kernel_names = [f"linux-image-{kernel}" for kernel in ids]
+		orphan_names = ["lib" + "orphan" * 6 + f"-{number}" for number in range(8)]
+		world = World("debian12")
+		world.overrides.append((r"^dpkg-query -W", CommandResult(0, installed), False))
+		world.overrides.append((r"^apt-get -s autoremove --purge$", CommandResult(0, "".join(f"Purg {name} [1.0-1]\n" for name in kernel_names)), False))
+		world.overrides.append((r"^apt-get -s autoremove$", CommandResult(0, "".join(f"Remv {name} [1.0-1]\n" for name in orphan_names)), False))
+		result = self.run_task("debian12", ["kernels"], world=world)
+		self.assertEqual(result.code, ExitCode.OK, result.log)
+		by_key = {row.value: row for row in result.rows()}
+		self.assertIn("kernels", result.options())
+		self.assertIn("orphans", result.options())
+		self.assertIn("6 packages: ", by_key["kernels"].description)
+		self.assertIn(" more", by_key["kernels"].description)
+		self.assertIn("8 packages: ", by_key["orphans"].description)
+		for row in result.rows():
+			for text in (row.value, row.label, row.description):
+				self.assertLessEqual(len(text or ""), 200, row.value)
+		dialog = "\n".join(prompt.text for prompt in result.harness.ui.prompts if prompt.dialog == "confirm")
+		for name in kernel_names:
+			self.assertIn(name, dialog)
+		self.assertIn("apt-get autoremove --purge removes every unused package", dialog)
+
 	def test_the_kernel_guard_rules(self) -> None:
 		guard = self.module.KernelGuard("6.1-c", ["6.1-a", "6.1-b", "6.1-c"], 2)
 		self.assertIsNone(guard.problem([]))

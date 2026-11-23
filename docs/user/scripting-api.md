@@ -109,6 +109,23 @@ with TransitusClient.connect() as transitus:
 
 [Bulk-create sessions from a CSV file](script-examples.md#bulk-create-sessions-from-a-csv-file) shows both calls in a loop. The [built-in scripts](builtin-scripts.md) report their steps this way
 
+## Dialog limits
+
+The dialogs of `ui` check their text before they open, and a dialog over a limit fails with `invalid_request` naming it (the host never shortens text for you)
+
+| Part | Limit |
+| --- | --- |
+| Title | 120 characters |
+| Message | 4000 characters |
+| Options of a select or checklist | 1 to 200, each with a unique value |
+| Option value, label and description | 200 characters each |
+| Buttons of a choose dialog | 2 to 6 |
+| Fields of a form | 1 to 32 |
+| Form field name | 64 characters |
+| Typed answer | 4096 bytes (1024 bytes for a secret) |
+
+The Python helper of the [built-in scripts](builtin-scripts.md) clips an option label and description to 200 characters with a trailing `...` and refuses an option value over the limit, because the value comes back as the answer
+
 ## Run a command on a tab
 
 `tabs.run_command` runs a command on an open terminal tab and returns what it printed. It needs the `tabs:exec` scope, which `tabs:write` does not include

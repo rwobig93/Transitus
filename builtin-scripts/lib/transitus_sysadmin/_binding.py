@@ -11,10 +11,10 @@ from transitus import RpcError, SecretHandle, TransitusClient, TransitusError
 
 # Local packages
 from .command import Command, PrivilegeMode
-from .errors import CancelledError, RefusedError, StepFailedError
+from .errors import CancelledError, RefusedError, StepFailedError, ValidationError
 from .facts import TabFacts
 from .formatting import Redactor
-from .protocols import RESULT_LIMITS, Choice, CommandResult, RunResult, SecretRef
+from .protocols import DIALOG_LIMITS, RESULT_LIMITS, Choice, CommandResult, RunResult, SecretRef
 
 if TYPE_CHECKING:
 	from collections.abc import Sequence
@@ -170,11 +170,11 @@ class SdkUi:
 	def select(self, text: str, options: "Sequence[Choice]", *, title: str | None = None, default: str | None = None) -> str | None:
 		entries: list[ChoiceOption] = []
 		for choice in options:
-			entry: ChoiceOption = {"value": choice.value}
+			entry: ChoiceOption = {"value": self.__value(choice)}
 			if choice.label is not None:
-				entry["label"] = choice.label
+				entry["label"] = DIALOG_LIMITS.clip(choice.label)
 			if choice.description is not None:
-				entry["description"] = choice.description
+				entry["description"] = DIALOG_LIMITS.clip(choice.description)
 			if choice.disabled:
 				entry["disabled"] = True
 			entries.append(entry)
@@ -187,11 +187,11 @@ class SdkUi:
 	def checklist(self, text: str, options: "Sequence[Choice]", *, title: str | None = None, minimum: int | None = None, maximum: int | None = None) -> list[str] | None:
 		entries: list[CheckOption] = []
 		for choice in options:
-			entry: CheckOption = {"value": choice.value, "checked": choice.checked}
+			entry: CheckOption = {"value": self.__value(choice), "checked": choice.checked}
 			if choice.label is not None:
-				entry["label"] = choice.label
+				entry["label"] = DIALOG_LIMITS.clip(choice.label)
 			if choice.description is not None:
-				entry["description"] = choice.description
+				entry["description"] = DIALOG_LIMITS.clip(choice.description)
 			if choice.disabled:
 				entry["disabled"] = True
 			entries.append(entry)
@@ -224,6 +224,13 @@ class SdkUi:
 		if isinstance(error, RpcError) and error.kind == "unavailable":
 			return RefusedError(f"no one can answer a dialog in this run: {error.message}")
 		return _Errors.mapped(error, "dialog")
+
+	@staticmethod
+	def __value(choice: Choice) -> str:
+		"""An option value comes back as the answer, so it is never cut."""
+		if len(choice.value) > DIALOG_LIMITS.option_text:
+			raise ValidationError(f"the dialog option value is longer than {DIALOG_LIMITS.option_text} characters: {choice.value[:40]!r}")
+		return choice.value
 
 
 class SdkReporter:

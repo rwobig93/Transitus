@@ -48,7 +48,7 @@ class CommandResult:
 
 @dataclass(frozen=True)
 class Choice:
-	"""One entry of `Ui.select` or `Ui.checklist`. A `disabled` entry is shown, greyed out and never pickable; give its reason as the description."""
+	"""One entry of `Ui.select` or `Ui.checklist`. A label or description over 200 characters is clipped with a trailing `...` before it is sent; a value over 200 characters is refused, because it comes back as the answer. A `disabled` entry is shown, greyed out and never pickable; give its reason as the description."""
 
 	value: str
 	label: str | None = None
@@ -123,6 +123,26 @@ class ResultLimits:
 
 
 RESULT_LIMITS = ResultLimits()
+
+
+@dataclass(frozen=True)
+class DialogLimits:
+	"""What Transitus accepts in a select, checklist, confirm or input dialog (`MAX_TITLE`, `MAX_MESSAGE`, `MAX_OPTIONS` and `MAX_LABEL` in
+	crates/transitus-script/src/api/ui.rs); a dialog over a limit is refused with `invalid_request`."""
+
+	title: int = 120
+	message: int = 4000
+	min_options: int = 1
+	max_options: int = 200
+	# The longest option value, label and description.
+	option_text: int = 200
+
+	def clip(self, text: str) -> str:
+		"""An option label or description cut to the limit with a trailing `...`."""
+		return text if len(text) <= self.option_text else text[: self.option_text - 3] + "..."
+
+
+DIALOG_LIMITS = DialogLimits()
 
 
 class ResultStatus(StrEnum):

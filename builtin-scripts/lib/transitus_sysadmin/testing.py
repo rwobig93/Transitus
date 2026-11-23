@@ -29,7 +29,7 @@ from .command import ENV_PREFIX, Command, PrivilegeMode
 from .errors import RefusedError
 from .facts import HostProbe, TabFacts
 from .formatting import Redactor, SizeParser
-from .protocols import RESULT_LIMITS, Choice, CommandResult, ResultLimits, RunResult, SecretRef
+from .protocols import DIALOG_LIMITS, RESULT_LIMITS, Choice, CommandResult, DialogLimits, ResultLimits, RunResult, SecretRef
 from .task import ExitCode, SysadminRunner, SysadminTask
 
 # endregion
@@ -102,6 +102,10 @@ class UnscriptedPrompt(HarnessError):
 
 class InvalidAnswer(HarnessError):
 	"""A scripted answer is one the real dialog would not accept."""
+
+
+class DialogLimitError(HarnessError):
+	"""A dialog broke a limit the host enforces (see `DialogLimits`); Transitus would refuse it with `invalid_request`."""
 
 
 class SecretLeak(HarnessError):
@@ -568,6 +572,8 @@ class FakeUi:
 	with `matching` only serves a prompt whose text it matches. A dialog nobody scripted raises `UnscriptedPrompt`. `None`
 	(`False` for a confirm) is a dismissed dialog. A `text` answer must satisfy the prompt's `pattern`, like the real field."""
 
+	limits: ClassVar[DialogLimits] = DIALOG_LIMITS
+
 	def __init__(self, *, log: EventLog | None = None, vault: SecretVault | None = None) -> None:
 		self.log = log or EventLog()
 		self.vault = vault or SecretVault()
@@ -627,7 +633,24 @@ class FakeUi:
 		self.log.add_prompt("secret", text, reference is not None)
 		return reference
 
+	def __check(self, prompt: Prompt) -> None:
+		"""Refuses what the host would: text over a limit and a number of options outside 1 to 200."""
+		limits = self.limits
+		if prompt.title is not None and len(prompt.title) > limits.title:
+			raise DialogLimitError(f"the title is longer than {limits.title} characters")
+		if len(prompt.text) > limits.message:
+			raise DialogLimitError(f"the message is longer than {limits.message} characters")
+		if prompt.dialog not in ("select", "checklist"):
+			return
+		if not limits.min_options <= len(prompt.options) <= limits.max_options:
+			raise DialogLimitError(f"expected {limits.min_options} to {limits.max_options} options, got {len(prompt.options)}")
+		for option in prompt.options:
+			for what, text in (("an option value", option.value), ("an option label", option.label), ("an option description", option.description)):
+				if text is not None and len(text) > limits.option_text:
+					raise DialogLimitError(f"{what} is longer than {limits.option_text} characters ({option.value[:40]!r})")
+
 	def __next(self, prompt: Prompt) -> Any:
+		self.__check(prompt)
 		self.prompts.append(prompt)
 		self.vault.assert_absent(prompt.text, "a dialog text")
 		for index, scripted in enumerate(self.__scripted):

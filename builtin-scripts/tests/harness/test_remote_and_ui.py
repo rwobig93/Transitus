@@ -12,6 +12,7 @@ from transitus_sysadmin.testing import (
 	SSH_TAB,
 	SUDO_PROMPT_TEXT,
 	CommandTable,
+	DialogLimitError,
 	FakeRemote,
 	FakeUi,
 	Harness,
@@ -193,6 +194,28 @@ class FakeUiTests(unittest.TestCase):
 		self.assertTrue(ui.vault.knows(reference))
 		self.assertEqual(ui.vault.sentinels, frozenset({SENTINEL}))
 		self.assertIsNone(ui.secret("again"))
+
+	def test_text_over_a_host_limit_is_refused(self) -> None:
+		ui = FakeUi().answer("confirm", True).answer("select", "a")
+		self.assertTrue(ui.confirm("m" * 4000, title="t" * 120))
+		with self.assertRaises(DialogLimitError):
+			ui.confirm("m" * 4001)
+		with self.assertRaises(DialogLimitError):
+			ui.confirm("go?", title="t" * 121)
+		self.assertEqual(ui.select("pick", [Choice("a", "l" * 200, "d" * 200)]), "a")
+		for choice in (Choice("v" * 201), Choice("a", "l" * 201), Choice("a", description="d" * 201)):
+			with self.assertRaises(DialogLimitError):
+				ui.select("pick", [choice])
+			with self.assertRaises(DialogLimitError):
+				ui.checklist("pick", [choice])
+
+	def test_the_number_of_options_must_be_1_to_200(self) -> None:
+		ui = FakeUi().answer("select", "o0").answer("checklist", [])
+		with self.assertRaises(DialogLimitError):
+			ui.select("pick", [])
+		with self.assertRaises(DialogLimitError):
+			ui.checklist("pick", [Choice(f"o{number}") for number in range(201)])
+		self.assertEqual(ui.select("pick", [Choice(f"o{number}") for number in range(200)]), "o0")
 
 
 # endregion

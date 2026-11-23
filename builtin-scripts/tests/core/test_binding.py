@@ -162,6 +162,22 @@ class BindingTests(unittest.TestCase):
 			client.calls[1][1]["options"], [{"value": "a", "checked": True}, {"value": "b", "checked": False, "label": "B", "description": "not on this host", "disabled": True}]
 		)
 
+	def test_a_long_label_and_description_are_clipped_to_200_characters_and_a_long_value_is_refused(self) -> None:
+		binding, client = self.binding({"ui.select": {"submitted": True, "value": "a"}, "ui.checklist": {"submitted": True, "values": ["a"]}})
+		long = Choice("a", "l" * 250, "d" * 250)
+		binding.ui.select("pick", [long])
+		binding.ui.checklist("check", [long])
+		for call in client.calls:
+			option = call[1]["options"][0]
+			self.assertEqual((option["label"], option["description"]), ("l" * 197 + "...", "d" * 197 + "..."))
+			self.assertEqual(len(option["label"]), 200)
+		fits = Choice("a", "l" * 200, "d" * 200)
+		binding.ui.select("pick", [fits])
+		self.assertEqual(client.calls[-1][1]["options"][0]["label"], "l" * 200)
+		for dialog in (binding.ui.select, binding.ui.checklist):
+			with self.assertRaises(RefusedError):
+				dialog("pick", [Choice("v" * 201)])
+
 	def test_an_unanswerable_dialog_is_a_refusal_and_a_cancel_is_a_cancel(self) -> None:
 		binding, _ = self.binding({"ui.confirm": rpc_error("unavailable", "no window")})
 		with self.assertRaises(RefusedError):

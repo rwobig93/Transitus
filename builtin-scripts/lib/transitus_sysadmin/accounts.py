@@ -155,6 +155,13 @@ class Fingerprint:
 	def describe(self) -> str:
 		return f"{self.digest} {self.kind} {self.bits} bits {self.comment}".strip()
 
+	@staticmethod
+	def list_text(title: str, fingerprints: list["Fingerprint"]) -> str:
+		"""A heading with the count and one indented line per fingerprint, at most `SHOWN_KEYS` of them."""
+		shown = [TerminalText.clean(fingerprint.describe(), 200) for fingerprint in fingerprints[:SHOWN_KEYS]]
+		more = [f"... and {len(fingerprints) - SHOWN_KEYS} more"] if len(fingerprints) > SHOWN_KEYS else []
+		return "\n".join([f"{title}: {len(fingerprints)}", *("  " + line for line in [*shown, *more])])
+
 
 @dataclass(frozen=True)
 class Account:
@@ -222,6 +229,11 @@ class AccountState:
 	@property
 	def lock_text(self) -> str:
 		return "unknown" if self.locked is None else ("locked" if self.locked else "open")
+
+	@property
+	def summary(self) -> str:
+		account = self.account
+		return f"Account {account.name}: uid {account.uid}, home {account.home}, shell {account.shell}, password {self.lock_text}, groups {', '.join(self.groups) or 'none'}"
 
 
 @dataclass(frozen=True)

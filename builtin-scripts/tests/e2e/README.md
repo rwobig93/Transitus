@@ -36,7 +36,7 @@ Without Python 3.11 on the host (Windows) the driver runs inside the CI Python i
 | --- | --- | --- |
 | `readonly` | `30-health-report`, `31-updates` (report), `35-firewall-status` | exit 0, no mutating command, the sections that need no systemd |
 | `cleanup` | `20-disk-cleanup` | old files in `/tmp`, `/var/tmp` and `/var/log` deleted, fresh files and roots outside the allowlist kept, package cache cleaned, second run does nothing |
-| `users` | `33-users-ssh-keys` | key added (modes 700/600, second run skipped), removed, `lock`/`unlock` change `passwd -S` |
+| `users` | `12-users-list`, `13-user-ssh-keys`, `14-user-account` | key added (modes 700/600, second run skipped), removed, `lock`/`unlock` change `passwd -S` |
 | `certs` | `34-cert-expiry` | a 3-day certificate is critical, a 400-day one is ok |
 | `lvm` (privileged) | `01-lvm-expand`, `02-lvm-add-disk` | a loop disk is grown with `truncate` and `losetup -c`; the partition, PV, LV and filesystem (ext4 and xfs) follow and the data survives; the add-disk script refuses a loop device |
 | `docker` (privileged) | `21-docker-cleanup` | a nested Docker daemon: stopped containers, dangling images, unused networks and anonymous volumes are pruned; the running and the `transitus.keep` containers and named volumes stay |

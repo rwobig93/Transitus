@@ -103,10 +103,10 @@ class CleanupLane(Lane):
 
 
 class UsersLane(Lane):
-	"""`33-users-ssh-keys`: a key is added once (second run changes nothing), removed again, and lock and unlock change `passwd -S`."""
+	"""`12-users-list`, `13-user-ssh-keys` and `14-user-account`: a key is added once (second run changes nothing), removed again, and lock and unlock change `passwd -S`."""
 
 	name = "users"
-	scripts = ("users-ssh-keys",)
+	scripts = ("users-list", "user-ssh-keys", "user-account")
 	packages = ("core", "ssh")
 
 	USER = "alice"
@@ -115,28 +115,28 @@ class UsersLane(Lane):
 		ctx.sh(f"useradd -m -s /bin/sh {self.USER} && echo '{self.USER}:E2e-pass-1' | chpasswd && ssh-keygen -q -t ed25519 -N '' -C e2e-key -f /tmp/e2e_key")
 		key = ctx.sh("cat /tmp/e2e_key.pub").strip()
 		home = f"/home/{self.USER}"
-		add = ["action=add_key", f"user={self.USER}", f"public_key={key}"]
-		first = ctx.run_script("users-ssh-keys", add)
-		ctx.expect_run(first, "users-ssh-keys add_key", outcome="applied")
+		add = ["action=add", f"user={self.USER}", f"public_key={key}"]
+		first = ctx.run_script("user-ssh-keys", add)
+		ctx.expect_run(first, "user-ssh-keys add", outcome="applied")
 		ctx.expect(self.__mode(ctx, f"{home}/.ssh") == "700", "the .ssh folder is not mode 700")
 		ctx.expect(self.__mode(ctx, f"{home}/.ssh/authorized_keys") == "600", "authorized_keys is not mode 600")
 		ctx.expect(ctx.sh(f"stat -c %U:%G {home}/.ssh/authorized_keys").strip().startswith(f"{self.USER}:"), "authorized_keys is not owned by the user")
 		ctx.expect(ctx.sh(f"grep -cxF '{key}' {home}/.ssh/authorized_keys").strip() == "1", "the key is not in authorized_keys exactly once")
-		second = ctx.run_script("users-ssh-keys", add)
-		ctx.expect_run(second, "users-ssh-keys add_key (second run)", outcome="nothing to do")
-		ctx.expect(not second.mutated, "the second add_key ran a mutating command")
-		listed = ctx.run_script("users-ssh-keys", ["action=list"])
+		second = ctx.run_script("user-ssh-keys", add)
+		ctx.expect_run(second, "user-ssh-keys add (second run)", outcome="nothing to do")
+		ctx.expect(not second.mutated, "the second add ran a mutating command")
+		listed = ctx.run_script("users-list", [])
 		ctx.expect(listed.code is ExitCode.OK and self.USER in listed.output and "SHA256:" in listed.output, "list does not show the user with a key fingerprint")
-		removed = ctx.run_script("users-ssh-keys", ["action=remove_key", f"user={self.USER}"])
-		ctx.expect_run(removed, "users-ssh-keys remove_key", outcome="applied")
+		removed = ctx.run_script("user-ssh-keys", ["action=remove", f"user={self.USER}"])
+		ctx.expect_run(removed, "user-ssh-keys remove", outcome="applied")
 		ctx.expect(ctx.sh(f"grep -cxF '{key}' {home}/.ssh/authorized_keys || true").strip() == "0", "the key is still in authorized_keys")
 		ctx.expect(self.__mode(ctx, f"{home}/.ssh/authorized_keys") == "600", "authorized_keys lost mode 600 on removal")
 		ctx.expect(self.__status(ctx) == "P", f"the account is not usable before locking ({self.__status(ctx)})")
-		locked = ctx.run_script("users-ssh-keys", ["action=lock", f"user={self.USER}"])
-		ctx.expect_run(locked, "users-ssh-keys lock", outcome="applied")
+		locked = ctx.run_script("user-account", ["action=lock", f"user={self.USER}"])
+		ctx.expect_run(locked, "user-account lock", outcome="applied")
 		ctx.expect(self.__status(ctx) == "L", f"passwd -S does not show the account locked ({self.__status(ctx)})")
-		unlocked = ctx.run_script("users-ssh-keys", ["action=unlock", f"user={self.USER}"])
-		ctx.expect_run(unlocked, "users-ssh-keys unlock", outcome="applied")
+		unlocked = ctx.run_script("user-account", ["action=unlock", f"user={self.USER}"])
+		ctx.expect_run(unlocked, "user-account unlock", outcome="applied")
 		ctx.expect(self.__status(ctx) == "P", f"passwd -S does not show the account unlocked ({self.__status(ctx)})")
 
 	@staticmethod

@@ -153,8 +153,8 @@ class ScriptLint:
 				return "a command needs root, which may ask for the sudo password"
 			if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None and not ScriptLint.__is_false(node.value):
 				targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-				if any(isinstance(target, ast.Name) and target.id == "needs_root" for target in targets):
-					return "a step needs root, which may ask for the sudo password"
+				if any(isinstance(target, ast.Name) and target.id in ("needs_root", "probe_needs_root") for target in targets):
+					return "a step or the probe needs root, which may ask for the sudo password"
 			if isinstance(node, ast.Call) and ScriptLint.__is_call(node, "write_file") and not any(keyword.arg == "needs_root" for keyword in node.keywords):
 				return "`write_file` needs root by default"
 		return None
@@ -444,7 +444,7 @@ class ScriptLintTests(unittest.TestCase):
 
 	def test_a_dialog_call_or_a_root_command_needs_the_prompt_scope(self) -> None:
 		read_only = CLEAN.replace("mutating = True", "mutating = False").replace(', "tabs:write"', "")
-		for statement in ('ctx.ui.confirm("go?")', 'Command.argv("id", mutates=False, needs_root=True)', 'Command.write_file("/etc/x", ["a"])'):
+		for statement in ('ctx.ui.confirm("go?")', 'Command.argv("id", mutates=False, needs_root=True)', 'Command.write_file("/etc/x", ["a"])', "probe_needs_root = True"):
 			with self.subTest(statement=statement):
 				self.assertEqual(self.problems(read_only.replace("\t\treturn Plan([])", f"\t\t{statement}\n\t\treturn Plan([])")), [])
 		prompting = read_only.replace(', "ui:prompt"', "").replace("\t\treturn Plan([])", '\t\tctx.ui.confirm("go?")\n\t\treturn Plan([])')

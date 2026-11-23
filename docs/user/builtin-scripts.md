@@ -2,7 +2,7 @@
 
 Audience: administrators and users
 
-Transitus ships twelve Python scripts that grow disks, join a domain, clean up space, report on health, install updates, restart services, manage SSH keys and audit certificates and firewalls. They work through the tab you start them from: they type their commands into that tab, so you see everything they do. Every script that changes something shows a plan, runs a dry run and asks before it touches the host
+Transitus ships fourteen Python scripts that grow disks, join a domain, clean up space, report on health, install updates, restart services, manage SSH keys and audit certificates and firewalls. They work through the tab you start them from: they type their commands into that tab, so you see everything they do. Every script that changes something shows a plan, runs a dry run and asks before it touches the host
 
 For the scripting basics (the Scripts panel, parameters, capabilities) see [Scripting](scripting.md)
 
@@ -67,7 +67,7 @@ Phrases you type to confirm a destructive step:
 | `01-lvm-expand`, `02-lvm-add-disk` | The first step that grows or writes a disk | The disk path, such as `/dev/sdb` |
 | `11-ad-leave` | Leaving the domain | The domain name |
 | `21-docker-cleanup` | `volumes_scope=all_unused` (named volumes) | `DELETE <n> VOLUMES` |
-| `33-users-ssh-keys` | Removing your own login key | `REMOVE MY OWN KEY <user>` |
+| `13-user-ssh-keys` | Removing your own login key | `REMOVE MY OWN KEY <user>` |
 
 ## Passwords
 
@@ -94,7 +94,7 @@ The scripts read `/etc/os-release` and handle three families
 | SUSE | `sles`, `sled`, `suse`, `opensuse*` | SLES and Leap 15 SP4 and newer |
 
 - A script that can change something refuses any other distribution. `21-docker-cleanup` is the exception: it runs on any Linux host that has Docker or Podman
-- A read-only script (`30-health-report`, `34-cert-expiry`, `35-firewall-status`) runs on an unknown distribution with a note that results may be incomplete
+- A read-only script (`12-users-list`, `30-health-report`, `34-cert-expiry`, `35-firewall-status`) runs on an unknown distribution with a note that results may be incomplete
 - The family is checked, not the version. A release older than the ones above is tried and can fail on a missing tool; the plan or the failing step says which
 - The login shell of the tab must be `sh`, `bash`, `dash`, `zsh`, `ksh` or another POSIX shell. `fish`, `csh`, `tcsh`, PowerShell and network device command lines are refused
 - The Docker e2e lane checks the real command lines against Rocky 9, Fedora, Debian 12, Ubuntu 24.04 and Leap 15.6, see [Built-in scripts: Docker e2e lanes](../../builtin-scripts/tests/e2e/README.md)
@@ -107,18 +107,24 @@ The scripts read `/etc/os-release` and handle three families
 | `02-lvm-add-disk` | Adds one blank whole disk to a volume group and grows a mounted logical volume into it | Yes | Yes | `vg`, `lv`, `grow_by`, `dry_run_only` | RHEL, Debian, SUSE |
 | `10-ad-join` | Joins the host to an Active Directory domain with `realmd` and SSSD | Yes | Yes | `domain`, `join_user`, `computer_ou`, `login_policy`, `permit_groups`, `permit_users`, `sudo_group`, `dry_run_only` | RHEL, Debian, SUSE |
 | `11-ad-leave` | Leaves the domain and removes what the join script wrote | Yes | Yes | `domain`, `remove_account`, `join_user`, `dry_run_only` | RHEL, Debian, SUSE |
+| `12-users-list` | Lists the human accounts with lock state, groups and key fingerprints | No | Yes, to read key files | `user` | RHEL, Debian, SUSE |
+| `13-user-ssh-keys` | Adds or removes one public key of an existing user | Yes | Yes | `action`, `user`, `public_key`, `dry_run_only` | RHEL, Debian, SUSE |
+| `14-user-account` | Locks or unlocks an existing user, or adds the user to a group | Yes | Yes | `action`, `user`, `group`, `dry_run_only` | RHEL, Debian, SUSE |
 | `20-disk-cleanup` | Frees space from temp files, package caches, the journal, rotated logs, old kernels, core dumps, caches and orphan packages | Yes | Yes (user cache area: no) | `tmp_age_days`, `journal_keep`, `journal_time`, `log_age_days`, `kernels_keep`, `dry_run_only` | RHEL, Debian, SUSE |
 | `21-docker-cleanup` | Prunes stopped containers, images, networks, volumes and build cache of Docker or Podman, and can empty big container logs | Yes | Only when the login user cannot use Docker, and for logs | `engine`, `until`, `volumes_scope`, `log_threshold`, `truncate_logs`, `dry_run_only` | Any Linux with Docker or Podman |
 | `30-health-report` | Reports load, memory, disks and inodes, failed units, sockets, journal errors, logins, reboot-needed, time sync and the biggest disk consumers | No | Optional, asked once | `sections`, `top_n`, `scan_root`, `big_file_mb`, `save_dir` | RHEL, Debian, SUSE, others with a note |
 | `31-updates` | Lists pending and security updates; in `apply` mode installs them | `apply` mode only | Yes | `mode`, `scope`, `refresh`, `dry_run_only` | RHEL, Debian, SUSE |
 | `32-services` | Lists systemd services, shows the status and journal of one, and can restart or reload it | `restart` and `reload` only | Only to change | `scope`, `action`, `log_lines`, `dry_run_only` | RHEL, Debian, SUSE |
-| `33-users-ssh-keys` | Lists local users with their key fingerprints; adds or removes one public key, locks or unlocks an account, adds a user to a group | All actions except `list` | Yes | `action`, `user`, `public_key`, `group`, `dry_run_only` | RHEL, Debian, SUSE |
 | `34-cert-expiry` | Lists certificates in folders and on TLS endpoints, sorted by expiry, with warnings | No | Yes, to read the folders | `dirs`, `endpoints`, `warn_days`, `critical_days` | RHEL, Debian, SUSE, others with a note |
 | `35-firewall-status` | Shows the active firewall (firewalld, ufw, nftables or iptables) and the listening ports, flagging those open to all addresses | No | Optional, asked once | `show_ports`, `with_process` | RHEL, Debian, SUSE, others with a note |
 
 The full parameter list of each script, with defaults, is in its Scripts panel form and in the `transitus:parameters` block at the top of the file
 
 The commands each script types into the tab, per script, are in [Commands the built-in scripts run](builtin-scripts-commands.md)
+
+## Changed in this release
+
+`33-users-ssh-keys` was replaced by three scripts: `12-users-list` (list), `13-user-ssh-keys` (`add`, `remove`) and `14-user-account` (`lock`, `unlock`, `add_to_group`). The behaviour, the safety rules and the typed phrase are unchanged, but nothing is migrated. Vault allowed-script lists, script secrets, schedules, triggers, button bars and command-line calls that name `33-users-ssh-keys` must be pointed at the new scripts by hand, and `action=add_key` and `action=remove_key` are now `action=add` and `action=remove`
 
 ## Limits
 

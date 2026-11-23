@@ -1,0 +1,349 @@
+# Adds or removes one public key in the authorized_keys file of an existing local user.
+# It never creates or deletes users, never sets or reads passwords and never touches private keys; authorized_keys gets an exact-line idempotent append only.
+# transitus:capabilities
+# api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt", "tabs:write"]
+# transitus:parameters
+# description = "Adds or removes one SSH public key of an existing local user"
+# ask = "missing"
+# result_window = "auto"
+# [[parameter]]
+# name = "action"
+# type = "choice"
+# label = "Action"
+# description = "add appends the public key to the user's authorized_keys; remove asks which key of the user to delete"
+# choices = ["add", "remove"]
+# default = "add"
+# [[parameter]]
+# name = "user"
+# type = "string"
+# label = "User"
+# description = "An existing local login name"
+# required = true
+# pattern = "^[A-Za-z_][A-Za-z0-9_.-]{0,31}$"
+# [[parameter]]
+# name = "public_key"
+# type = "string"
+# label = "Public key (one line)"
+# description = "For add: the content of a .pub file, one line starting with the key type (ssh-ed25519, ssh-rsa, ecdsa-sha2-*, sk-*). Never paste a private key"
+# [[parameter]]
+# name = "dry_run_only"
+# type = "boolean"
+# label = "Dry run only"
+# description = "Show the plan and stop before anything is changed"
+# default = false
+
+"""User SSH keys (13-user-ssh-keys). Built on `transitus_sysadmin`: every value that reaches a command is validated, every command is an argument
+vector, and nothing that changes the host runs before the plan is confirmed.
+
+Safety rules: a key is one well-formed line that starts with its key type (no options, no line breaks, never a private key); the login user of
+the tab never loses the last key; removing a key of the login user needs a typed confirmation because it may be the key in use; an existing `.ssh`
+folder and `authorized_keys` keep their owner, mode and SELinux context (only missing ones are created); a `.ssh` folder or key file that leaves
+the home directory (a symlink) is refused, because root writes there."""
+
+# region Imports
+
+# Python native packages
+import sys
+
+# Local packages
+from transitus_sysadmin import (
+	CancelledError,
+	Choice,
+	Command,
+	ParamSpec,
+	ParamType,
+	Plan,
+	RefusedError,
+	RunReport,
+	Step,
+	StepFailedError,
+	SysadminRunner,
+	SysadminTask,
+	Table,
+	TaskContext,
+	ValidationError,
+	ValidatorKind,
+	Validators,
+	require_api,
+	tail,
+)
+from transitus_sysadmin.accounts import KEY_FILE, READ_TIMEOUT_S, SSH_DIR, Account, AccountState, Fingerprint, HostReader, KeyFileSetting, KeyLine, KeysPlan, PublicKeyLine
+
+# endregion
+
+# region Globals
+
+SLUG = "user-ssh-keys"
+ADD = "add"
+REMOVE = "remove"
+ACTIONS = (ADD, REMOVE)
+BACKUP_INFIX = ".transitus-bak-"
+NEW_SUFFIX = ".transitus-new"
+
+# endregion
+
+
+# region Classes
+
+
+class AddKeyStep(Step):
+	"""Appends one public key line. A missing `.ssh` folder (700) and key file (600) are created for the user; existing ones are only appended to,
+	so their owner, mode and SELinux context stay."""
+
+	title = "Add the public key to authorized_keys"
+	undo_hint = "run this script with action remove"
+
+	def __init__(self, state: AccountState, key: PublicKeyLine, fingerprint: Fingerprint, reader: HostReader, *, selinux: bool) -> None:
+		self.state = state
+		self.key = key
+		self.fingerprint = fingerprint
+		self.selinux = selinux
+		self.__reader = reader
+
+	def check(self, ctx: TaskContext) -> bool:
+		if not self.state.key_file:
+			return False
+		result = ctx.run(Command.argv("grep", "-qxF", "--", self.key.text, self.state.account.key_file, mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S))
+		if result.exit_code == 1:
+			return False
+		if not result.ok:
+			raise StepFailedError(f"`grep` on {self.state.account.key_file} failed (exit {result.exit_code}): {tail(result.output, 2, 300)}")
+		return True
+
+	def commands(self) -> list[Command]:
+		account = self.state.account
+		owner = ("-o", account.name, "-g", self.state.primary_group)
+		commands: list[Command] = []
+		if not self.state.ssh_dir:
+			commands.append(Command.argv("install", "-d", "-m", "700", *owner, account.ssh_dir, mutates=True, needs_root=True))
+		if not self.state.key_file:
+			commands.append(Command.argv("install", "-m", "600", *owner, "/dev/null", account.key_file, mutates=True, needs_root=True))
+		# Appends one line; a last line without a line break first gets one, so two keys never end up on one line.
+		commands.append(
+			Command.sh(
+				'if [ -s "$2" ] && [ -n "$(tail -c 1 "$2")" ]; then printf "\\n" >> "$2"; fi; printf "%s\\n" "$1" >> "$2"',
+				self.key.text,
+				account.key_file,
+				mutates=True,
+				needs_root=True,
+			)
+		)
+		if not self.state.key_file:
+			commands.append(Command.argv("chmod", "600", account.key_file, mutates=True, needs_root=True))
+		if self.selinux:
+			commands.append(Command.argv("restorecon", "-R", account.ssh_dir, mutates=True, needs_root=True))
+		return commands
+
+	def apply(self, ctx: TaskContext) -> list[Command]:
+		return self.commands()
+
+	def verify(self, ctx: TaskContext) -> bool:
+		found, _ = self.__reader.fingerprints(self.state.account.key_file)
+		return any(fingerprint.digest == self.fingerprint.digest for fingerprint in found)
+
+	def expected(self, ctx: TaskContext) -> str:
+		return f"{self.state.account.name} accepts {self.fingerprint.digest}"
+
+
+class RemoveKeyStep(Step):
+	"""Removes the exact chosen line (and any identical duplicate) after a backup. The login user's own keys need a typed confirmation, because the
+	key in use may be among them."""
+
+	title = "Remove the public key from authorized_keys"
+
+	def __init__(self, state: AccountState, chosen: KeyLine, stamp: str, reader: HostReader, *, own: bool) -> None:
+		self.state = state
+		self.chosen = chosen
+		self.stamp = stamp
+		self.own = own
+		self.destructive = own
+		self.backup = f"{state.account.key_file}{BACKUP_INFIX}{stamp}"
+		self.undo_hint = f"copy {self.backup} back over {state.account.key_file}"
+		self.__reader = reader
+
+	def commands(self) -> list[Command]:
+		file = self.state.account.key_file
+		# Removes every line equal to "$1" from "$2": the new file starts as a full copy (owner, mode, SELinux context), is rewritten in place and renamed over.
+		replace = Command.sh(
+			'umask 077; cp --preserve=all "$2" "$3" || { rm -f "$3"; exit 1; }; grep -vxF -- "$1" "$2" > "$3"; s=$?; if [ "$s" -gt 1 ] || ! mv -f "$3" "$2"; then rm -f "$3"; exit 1; fi',
+			self.chosen.text,
+			file,
+			file + NEW_SUFFIX,
+			mutates=True,
+			needs_root=True,
+		)
+		return [Command.argv("cp", "-p", file, self.backup, mutates=True, needs_root=True), replace]
+
+	def apply(self, ctx: TaskContext) -> list[Command]:
+		return self.commands()
+
+	def verify(self, ctx: TaskContext) -> bool:
+		found, _ = self.__reader.fingerprints(self.state.account.key_file)
+		return all(fingerprint.digest != self.chosen.fingerprint.digest for fingerprint in found)
+
+	def expected(self, ctx: TaskContext) -> str:
+		return f"{self.state.account.name} no longer accepts {self.chosen.fingerprint.digest} (backup {self.backup})"
+
+	def confirm_phrase(self, ctx: TaskContext) -> str:
+		return f"REMOVE MY OWN KEY {self.state.account.name}" if self.own else ""
+
+
+class UserSshKeysTask(SysadminTask):
+	"""Add one public key to, or remove one from, the `authorized_keys` of an existing user."""
+
+	slug = SLUG
+	title = "User: add or remove an SSH key"
+	mutating = True
+	probe_needs_root = True
+
+	def __init__(self) -> None:
+		self.__action = ADD
+		self.__reader: HostReader | None = None
+		self.__states: list[AccountState] = []
+		self.__key: PublicKeyLine | None = None
+		self.__fingerprint: Fingerprint | None = None
+		self.__selinux = False
+		self.__lines: list[KeyLine] = []
+		self.__stamp = ""
+		self.__key_setting: KeyFileSetting | None = None
+
+	def parameter_spec(self) -> list[ParamSpec]:
+		return [
+			ParamSpec("action", ParamType.CHOICE, default=ADD, choices=ACTIONS),
+			ParamSpec("user", required=True, kind=ValidatorKind.USERNAME),
+			ParamSpec("public_key"),
+		]
+
+	def probe(self, ctx: TaskContext) -> None:
+		params = ctx.params
+		self.__action = params.require_text("action")
+		user = params.require_text("user")
+		if self.__action == ADD:
+			text = params.text("public_key")
+			if text is None:
+				raise ValidationError("parameter `public_key` is required for `add`")
+			self.__key = PublicKeyLine.parse(text)
+		reader = HostReader(ctx)
+		self.__reader = reader
+		self.__probe_account(ctx, reader, reader.target(user), ctx.facts.user)
+
+	def build_plan(self, ctx: TaskContext) -> Plan:
+		reader = self.__require_reader()
+		state = self.__states[0]
+		ctx.out(state.summary)
+		if self.__action == ADD:
+			return self.__plan_add(ctx, reader, state)
+		return self.__plan_remove(ctx, reader, state)
+
+	def post_summary(self, ctx: TaskContext, report: RunReport) -> None:
+		if report.outcome != "applied" or self.__reader is None or not self.__states:
+			return
+		ctx.progress(None, "Reading the account after the change")
+		table = Table(["User", "Password", "Groups", "Keys"])
+		for before in self.__states:
+			after = self.__reader.state(before.account, files=True)
+			table.add(after.account.name, after.lock_text, " ".join(after.groups), len(after.fingerprints))
+		report.add_row("Action", self.__action)
+		report.add_row("Users", len(self.__states))
+		report.add_section("After the change", table.render(), monospace=True)
+		report.notes.append(f"After the change:\n{table.render()}")
+		if self.__action == REMOVE:
+			report.next_actions.append("log in as the user in a second SSH session to check that the remaining keys work")
+		else:
+			unread = "" if self.__key_setting is not None else "; sshd_config (AuthorizedKeysFile) was not read, the standard ~/.ssh/authorized_keys was used"
+			report.next_actions.append(f"check the login with the new key{unread}")
+
+	def __probe_account(self, ctx: TaskContext, reader: HostReader, account: Account, login: str) -> None:
+		problem = account.home_problem
+		if problem is not None:
+			raise RefusedError(f"cannot manage keys of `{account.name}`: {problem}")
+		state = reader.state(account, files=True, key_actions=True)
+		if not state.home_exists:
+			raise RefusedError(f"the home directory {account.home} of `{account.name}` does not exist")
+		problem = reader.stays_inside_home(account, state)
+		if problem is not None:
+			raise RefusedError(f"refused: {problem}; root would write through it")
+		setting = reader.key_file_setting(account.name)
+		if setting is not None and not setting.uses_default_files:
+			raise RefusedError(f"sshd reads {setting.shown()} for `{account.name}`, not ~/{SSH_DIR}/{KEY_FILE}; edit that file by hand")
+		self.__key_setting = setting
+		if not account.interactive:
+			ctx.out(f"Note: `{account.name}` has the shell {account.shell}, so it cannot log in with a key")
+		self.__states = [state]
+		if self.__action == ADD:
+			assert self.__key is not None
+			self.__fingerprint = reader.fingerprint_of(self.__key)
+			self.__selinux = reader.selinux_enforcing()
+			if not state.primary_group or not Validators.is_valid(ValidatorKind.GROUP, state.primary_group):
+				raise RefusedError(f"the primary group of `{account.name}` could not be read")
+			return
+		if not state.key_file:
+			raise RefusedError(f"`{account.name}` has no {account.key_file}; there is no key to remove")
+		if not state.fingerprints:
+			raise RefusedError(f"{account.key_file} holds no key that ssh-keygen can read ({state.key_note or 'no keys'}); there is no key to remove")
+		if account.name == login and len(state.fingerprints) <= 1:
+			raise RefusedError(f"refused: this is the last key of `{login}`, the account this tab is logged in with; removing it could lock you out")
+		self.__lines = reader.key_lines(account, state)
+		self.__stamp = reader.stamp()
+
+	def __plan_add(self, ctx: TaskContext, reader: HostReader, state: AccountState) -> Plan:
+		assert self.__key is not None and self.__fingerprint is not None
+		fingerprint = self.__fingerprint
+		ctx.out(f"Key to add: {fingerprint.describe()}")
+		ctx.out(Fingerprint.list_text("Keys now in " + state.account.key_file, state.fingerprints))
+		step = AddKeyStep(state, self.__key, fingerprint, reader, selinux=self.__selinux)
+		notes: list[str] = []
+		# The exact line being there already is "done", not a second copy under another comment.
+		if any(known.digest == fingerprint.digest for known in state.fingerprints) and not step.check(ctx):
+			notes.append("the same key is already in the file as another line (another comment or options); adding this exact line puts it there again")
+		if state.key_note:
+			notes.append(state.key_note)
+		if not state.ssh_dir:
+			notes.append(f"{state.account.ssh_dir} does not exist and is created (700, owner {state.account.name})")
+		if self.__selinux:
+			notes.append("SELinux enforces: restorecon -R relabels the .ssh folder afterwards")
+		notes += ["Command: " + self.__shown(command, self.__key.text, fingerprint) for command in step.commands()]
+		return KeysPlan([step], notes=notes, danger=False)
+
+	def __plan_remove(self, ctx: TaskContext, reader: HostReader, state: AccountState) -> Plan:
+		account = state.account
+		ctx.out(Fingerprint.list_text("Keys now in " + account.key_file, state.fingerprints))
+		options = [Choice(str(index), f"line {line.number}: {line.fingerprint.describe()}") for index, line in enumerate(self.__lines)]
+		answer = ctx.ui.select(f"Remove which key of {account.name}?", options, title=self.title)
+		if answer is None:
+			raise CancelledError("no key was chosen")
+		chosen = self.__lines[int(answer)]
+		ctx.out(f"Key to remove: line {chosen.number}, {chosen.fingerprint.describe()}")
+		step = RemoveKeyStep(state, chosen, self.__stamp, reader, own=account.name == ctx.facts.user)
+		notes = ["Command: " + self.__shown(command, chosen.text, chosen.fingerprint) for command in step.commands()]
+		notes.append("Every line equal to the chosen one is removed; the backup next to the file restores it")
+		if step.own:
+			notes.append(f"{account.name} is the login user of this tab: the key in use may be the one removed, so a typed confirmation follows")
+		return KeysPlan([step], notes=notes, danger=True)
+
+	@staticmethod
+	def __shown(command: Command, line: str, fingerprint: Fingerprint) -> str:
+		"""The command as text with the key line replaced by its fingerprint."""
+		return command.display().replace(line, f"<key {fingerprint.digest}>")
+
+	def __require_reader(self) -> HostReader:
+		if self.__reader is None:
+			raise StepFailedError("the plan was built before the probe")
+		return self.__reader
+
+
+# endregion
+
+
+# region Functions
+
+
+def main() -> None:
+	require_api(1)
+	sys.exit(SysadminRunner().run(UserSshKeysTask()))
+
+
+# endregion
+
+if __name__ == "__main__":
+	main()

@@ -1,0 +1,116 @@
+"""Tests of `linux/12-users-list.py` against a simulated host: the human accounts with fingerprints and lock state on every distribution, never a key
+body, files and passwords read as root, a non-default sshd key file named, and nothing changed."""
+
+# region Imports
+
+# Python native packages
+from types import ModuleType
+from typing import cast
+
+# Local packages
+from transitus_sysadmin import ExitCode
+from transitus_sysadmin.testing import ScriptLoader
+
+from ._users_host import DISTROS, ED1, ED1_DIGEST, ED2_DIGEST, ROOT_MODES, RSA1, RSA1_DIGEST, HostCase, HostRun, KeyMath
+
+# endregion
+
+# region Globals
+
+SCRIPT: ModuleType = ScriptLoader.load("users-list")
+
+# endregion
+
+
+# region Classes
+
+
+class UsersRun(HostRun):
+	factory = SCRIPT.UsersListTask
+
+
+class UsersCase(HostCase):
+	run_class = UsersRun
+
+
+class ListTests(UsersCase):
+	def test_the_list_shows_human_accounts_with_fingerprints_and_never_a_key_body(self) -> None:
+		for distro in DISTROS:
+			with self.subTest(distro=distro):
+				host = self.host(distro)
+				run = self.run_with(host)
+				self.assertEqual(run.code, ExitCode.OK, run.text)
+				for name in ("root", "alice", "bob", "carol", "svc-backup"):
+					self.assertRegex(run.text, rf"(?m)^{name} ")
+				for left_out in ("olduser", "daemon", "nobody", "bin "):
+					self.assertNotRegex(run.text, rf"(?m)^{left_out}")
+				self.assertRegex(run.text, r"(?m)^bob +1001 .* locked ")
+				self.assertRegex(run.text, r"(?m)^alice +1000 .* open +.*(wheel|sudo).* 2$")
+				for digest in (ED1_DIGEST, ED2_DIGEST, RSA1_DIGEST):
+					self.assertIn(digest, run.text)
+				for body in (ED1.split(" ")[1], RSA1.split(" ")[1][:40]):
+					self.assertNotIn(body, run.text)
+				self.assertEqual(run.changes(), [])
+				self.assertEqual(run.ui.prompts, [])
+				self.assertIn("nothing to do", run.text)
+				run.assert_clean()
+
+	def test_list_of_one_user(self) -> None:
+		run = self.run_with(self.host(), "user=bob")
+		self.assertEqual(run.code, ExitCode.OK, run.text)
+		self.assertIn(RSA1_DIGEST, run.text)
+		self.assertIn("Human accounts (1)", run.text)
+
+	def test_files_and_passwords_are_read_as_root(self) -> None:
+		run = self.run_with(self.host())
+		for call in run.remote.calls:
+			if call.display.startswith(("passwd -S", "test -", "ssh-keygen -lf /home")):
+				self.assertIn(call.mode, ROOT_MODES, call.display)
+
+	def test_the_fixture_output_of_ssh_keygen_equals_what_the_simulator_computes(self) -> None:
+		for distro in DISTROS:
+			host = self.host(distro)
+			for user in ("alice", "bob"):
+				with self.subTest(distro=distro, user=user):
+					expected = host.fixtures[f"ssh-keygen-{user}"].output
+					computed = "".join(cast(str, KeyMath.fingerprint(line)) + "\n" for line in host.keys_of(user).splitlines())
+					self.assertEqual(computed, expected)
+
+	def test_the_lock_flags_of_every_distribution_are_read(self) -> None:
+		for distro in DISTROS:
+			with self.subTest(distro=distro):
+				run = self.run_with(self.host(distro), "user=bob")
+				self.assertRegex(run.text, r"(?m)^bob +1001 .* locked ")
+
+	def test_the_list_names_a_non_default_authorizedkeysfile(self) -> None:
+		host = self.host()
+		host.key_files = "/etc/ssh/authorized_keys/%u"
+		run = self.run_with(host, "user=bob")
+		self.assertEqual(run.code, ExitCode.OK, run.text)
+		self.assertIn("Note: bob: sshd reads /etc/ssh/authorized_keys/%u, not ~/.ssh/authorized_keys", run.text)
+		default = self.run_with(self.host(), "user=bob")
+		self.assertNotIn("sshd reads", default.text)
+
+	def test_hostile_and_unknown_users_are_refused_before_anything_is_read_from_a_home(self) -> None:
+		for argument in ("user=bob;reboot", "user=$(id)", "user=../etc", "user=-r", "user=" + "a" * 33):
+			with self.subTest(argument=argument):
+				run = self.run_with(self.host(), argument)
+				self.assertEqual(run.code, ExitCode.REFUSED, run.text)
+				self.assertFalse([display for display in run.displays() if display.startswith(("getent", "passwd"))])
+		for user in ("nosuchuser", "daemon", "nobody"):
+			with self.subTest(user=user):
+				self.assertEqual(self.run_with(self.host(), f"user={user}").code, ExitCode.REFUSED)
+
+	def test_the_script_never_changes_the_host_and_asks_nothing(self) -> None:
+		run = self.run_with(self.host())
+		self.assertEqual(run.changes(), [])
+		self.assertEqual(run.ui.prompts, [])
+		run.assert_no_forbidden()
+
+	def test_the_old_action_parameter_is_unknown(self) -> None:
+		run = self.run_with(self.host(), "action=list")
+		self.assertEqual(run.code, ExitCode.REFUSED, run.text)
+		self.assertIn("unknown parameter `action`", run.text)
+
+
+# endregion

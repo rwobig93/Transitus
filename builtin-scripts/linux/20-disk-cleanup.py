@@ -92,6 +92,7 @@ from transitus_sysadmin import (
 	Validators,
 	require_api,
 )
+from transitus_sysadmin.accounts import FIRST_HUMAN_UID
 from transitus_sysadmin.command import PACKAGE_TIMEOUT_S
 
 # endregion
@@ -112,7 +113,6 @@ ROW_LIMIT = 200
 ROW_NAMES = 3
 # The names listed in a row stay within this many characters so the rest of the row text fits the limit.
 ROW_NAMES_CHARS = 90
-MIN_USER_UID = 1000
 MAX_USER_UID = 60000
 JOURNAL_TIME = re.compile(r"[0-9]{1,6}(?:s|m|h|days|weeks|months|years)")
 KERNEL_ID = re.compile(r"[0-9][A-Za-z0-9._+~-]*")
@@ -821,7 +821,7 @@ class OtherUserCaches(FindArea):
 		candidates: dict[str, str] = {}
 		for line in passwd.output.splitlines():
 			fields = line.strip().split(":")
-			if len(fields) < 6 or not fields[2].isdigit() or not MIN_USER_UID <= int(fields[2]) < MAX_USER_UID:
+			if len(fields) < 6 or not fields[2].isdigit() or not FIRST_HUMAN_UID <= int(fields[2]) < MAX_USER_UID:
 				continue
 			name, home = fields[0], fields[5]
 			if name == env.ctx.facts.user or not Validators.is_valid(ValidatorKind.USERNAME, name) or RootPolicy.home_problem(home, name) is not None or home == "/root":

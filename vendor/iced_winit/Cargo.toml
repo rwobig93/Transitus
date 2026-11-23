@@ -13,7 +13,11 @@
 # from the iced 0.14.0 package, which iced_winit does not ship):
 #   - src/recovery.rs (new): `Recovery` feeds `transitus_gpu_recovery::RebuildPolicy` with the
 #     loss generation, rebuild requests, retry timers and present results, wakes the loop for
-#     retries and reports every outcome; logs on target `iced_winit::recovery`
+#     retries and reports every outcome; logs on target `iced_winit::recovery`; a software
+#     adapter behind wgpu (WARP, llvmpipe, told by name) counts as degraded: the hardware is
+#     probed every 60 s with a hardware-only backend plan, a probe that fails or lands on a
+#     software adapter again keeps the working renderer, and probes never count towards the
+#     rebuild storm limit
 #   - src/lib.rs: `create_compositor` (shared by the first window and the rebuild);
 #     `rebuild_renderer` (new compositor from the first window, then per window a new surface
 #     and renderer, the old compositor dropped last), run at the top of every loop iteration

@@ -7,6 +7,9 @@ use crate::futures::futures::channel::oneshot;
 use crate::graphics::compositor;
 use crate::runtime::{self, Action};
 
+use transitus_gpu_recovery::backend::{
+    BackendPlan, HardwareProbe, is_software_adapter,
+};
 use transitus_gpu_recovery::policy::{
     STORM_REBUILDS, STORM_WINDOW, SURFACE_RECOVERY_INTERVAL,
 };
@@ -48,6 +51,12 @@ pub(crate) struct Recovery {
     paused: bool,
     /// The software renderer draws; retries ask for the GPU only.
     degraded: bool,
+    /// A software adapter (WARP, llvmpipe) draws through wgpu; the hardware is probed.
+    software: bool,
+    /// The retry that is due is a hardware probe.
+    probe_due: bool,
+    /// Alive while a probe rebuilds, so the rebuild asks for hardware adapters only.
+    probe: Option<HardwareProbe>,
     attempt: u32,
 }
 
@@ -58,6 +67,9 @@ impl Recovery {
             due: None,
             paused: false,
             degraded: false,
+            software: false,
+            probe_due: false,
+            probe: None,
             attempt: 0,
         }
     }
@@ -85,7 +97,11 @@ impl Recovery {
         }
 
         let action = self.policy.retry_due();
+        let probe = self.software
+            && action == policy::Action::Rebuild
+            && self.due.is_none();
         self.apply(action, || "retrying".to_owned(), proxy);
+        self.probe_due = probe;
 
         self.due.take()
     }
@@ -152,12 +168,63 @@ impl Recovery {
 
     pub(crate) fn begin(&mut self, reason: &str) {
         self.attempt += 1;
+        if std::mem::take(&mut self.probe_due) {
+            self.probe = Some(HardwareProbe::begin());
+        }
         log::warn!(
             target: LOG_TARGET,
             "rebuilding renderer (attempt {}, backend {}): {reason}",
             self.attempt,
             self.backend().unwrap_or("any"),
         );
+    }
+
+    /// The first compositor of the event loop: a software adapter is probed for hardware.
+    pub(crate) fn started<M: Send + 'static>(
+        &mut self,
+        information: &compositor::Information,
+        proxy: &Proxy<M>,
+    ) {
+        if self.drawing_in_software(information) {
+            log::warn!(
+                target: LOG_TARGET,
+                "drawing on the software adapter {}; the hardware is probed",
+                information.adapter,
+            );
+            self.software = true;
+            let action = self.policy.rebuild_done(RebuildResult::Software);
+            self.apply(action, || "retrying".to_owned(), proxy);
+        }
+    }
+
+    /// Whether a probe's new renderer is worth the switch; a probe that landed on a software
+    /// adapter again is dropped and the working renderer stays.
+    pub(crate) fn accepts<M: Send + 'static>(
+        &mut self,
+        information: &compositor::Information,
+        proxy: &Proxy<M>,
+    ) -> bool {
+        if self.probe.is_none() || !is_software_adapter(&information.adapter) {
+            return true;
+        }
+        self.probe = None;
+        log::info!(
+            target: LOG_TARGET,
+            "no hardware adapter yet ({}); keeping the current renderer",
+            information.adapter,
+        );
+        let action = self.policy.rebuild_done(RebuildResult::Software);
+        self.apply(action, || "retrying".to_owned(), proxy);
+        false
+    }
+
+    fn drawing_in_software(
+        &self,
+        information: &compositor::Information,
+    ) -> bool {
+        information.backend != SOFTWARE_BACKEND
+            && is_software_adapter(&information.adapter)
+            && BackendPlan::global().has_hardware()
     }
 
     /// No window is open: the next window creates a new compositor.
@@ -175,10 +242,13 @@ impl Recovery {
         information: compositor::Information,
         proxy: &Proxy<M>,
     ) {
+        self.probe = None;
+        let software = self.drawing_in_software(&information);
         let compositor::Information { adapter, backend } = information;
         self.paused = false;
 
         if backend == SOFTWARE_BACKEND {
+            self.software = false;
             self.degraded = true;
             log::warn!(
                 target: LOG_TARGET,
@@ -188,8 +258,20 @@ impl Recovery {
             let _ = Rebuild::report_outcome(Outcome::Degraded { backend });
             let action = self.policy.rebuild_done(RebuildResult::Degraded);
             self.apply(action, || "retrying".to_owned(), proxy);
+        } else if software {
+            self.degraded = false;
+            self.software = true;
+            log::warn!(
+                target: LOG_TARGET,
+                "renderer rebuilt on the software adapter {adapter} ({backend}, attempt {}); the hardware is probed",
+                self.attempt,
+            );
+            let _ = Rebuild::report_outcome(Outcome::Degraded { backend });
+            let action = self.policy.rebuild_done(RebuildResult::Software);
+            self.apply(action, || "retrying".to_owned(), proxy);
         } else {
             self.degraded = false;
+            self.software = false;
             log::info!(
                 target: LOG_TARGET,
                 "Rebuilt renderer on {adapter} ({backend}, attempt {})",
@@ -212,6 +294,13 @@ impl Recovery {
             "rebuilding renderer failed (attempt {}): {error:?}",
             self.attempt,
         );
+
+        // A failed probe leaves the working software renderer in place.
+        if self.probe.take().is_some() {
+            let action = self.policy.rebuild_done(RebuildResult::Software);
+            self.apply(action, || "retrying".to_owned(), proxy);
+            return;
+        }
 
         // While the software renderer draws, a failed GPU retry changes nothing visible.
         if !self.degraded {

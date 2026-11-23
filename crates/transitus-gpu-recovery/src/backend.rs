@@ -7,6 +7,7 @@
 //! it for the first window and for every renderer rebuild.
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use wgpu::Backends;
 
@@ -78,6 +79,37 @@ pub struct BackendPlan {
 
 static GLOBAL: OnceLock<BackendPlan> = OnceLock::new();
 
+/// Set while a [`HardwareProbe`] is alive.
+static PROBING: AtomicBool = AtomicBool::new(false);
+
+/// While alive, [`BackendPlan::global`] lists the hardware attempts only, so a rebuild that
+/// tries to leave a software adapter never lands on one again. One event loop rebuilds at a
+/// time.
+#[derive(Debug)]
+pub struct HardwareProbe(());
+
+impl HardwareProbe {
+    pub fn begin() -> Self {
+        PROBING.store(true, Ordering::Release);
+        Self(())
+    }
+}
+
+impl Drop for HardwareProbe {
+    fn drop(&mut self) {
+        PROBING.store(false, Ordering::Release);
+    }
+}
+
+/// Whether the adapter called `name` renders in software (WARP, llvmpipe and the like), which
+/// wgpu may list as a regular adapter.
+pub fn is_software_adapter(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["basic render driver", "llvmpipe", "lavapipe", "swiftshader"]
+        .iter()
+        .any(|software| name.contains(software))
+}
+
 impl BackendPlan {
     /// The attempts for `choice` on `platform`; `env` is the value of [`BACKEND_ENV`], which
     /// wins over `choice` when it names at least one backend.
@@ -135,18 +167,41 @@ impl BackendPlan {
         &self.attempts
     }
 
+    /// Whether any attempt asks for a hardware adapter.
+    pub fn has_hardware(&self) -> bool {
+        self.attempts.iter().any(|a| !a.force_fallback_adapter)
+    }
+
+    /// This plan less its software attempts.
+    pub fn hardware_only(&self) -> Self {
+        Self {
+            attempts: self
+                .attempts
+                .iter()
+                .copied()
+                .filter(|a| !a.force_fallback_adapter)
+                .collect(),
+        }
+    }
+
     /// Stores the plan the renderer uses. Only the first call counts; returns whether this one
     /// was stored.
     pub fn set_global(plan: Self) -> bool {
         GLOBAL.set(plan).is_ok()
     }
 
-    /// The stored plan, else the automatic one.
+    /// The stored plan, else the automatic one; hardware attempts only during a
+    /// [`HardwareProbe`].
     pub fn global() -> Self {
-        GLOBAL
+        let plan = GLOBAL
             .get()
             .cloned()
-            .unwrap_or_else(|| Self::for_this_process(BackendChoice::Auto))
+            .unwrap_or_else(|| Self::for_this_process(BackendChoice::Auto));
+        if PROBING.load(Ordering::Acquire) {
+            plan.hardware_only()
+        } else {
+            plan
+        }
     }
 }
 
@@ -216,6 +271,52 @@ mod tests {
         let linux = plan(BackendChoice::Software, Platform::Linux, None);
         assert_eq!(linux.len(), 1);
         assert!(linux[0].force_fallback_adapter);
+    }
+
+    #[test]
+    fn a_hardware_only_plan_drops_the_software_attempts() {
+        let auto = BackendPlan::for_choice(BackendChoice::Auto, Platform::Windows, None);
+        assert!(auto.has_hardware());
+        let hardware = auto.hardware_only();
+        assert_eq!(hardware.attempts().len(), 3);
+        assert!(
+            hardware
+                .attempts()
+                .iter()
+                .all(|a| !a.force_fallback_adapter)
+        );
+        let software = BackendPlan::for_choice(BackendChoice::Software, Platform::Linux, None);
+        assert!(!software.has_hardware() && software.hardware_only().attempts().is_empty());
+    }
+
+    #[test]
+    fn software_adapters_are_told_by_name() {
+        for name in [
+            "Microsoft Basic Render Driver",
+            "llvmpipe (LLVM 17.0.6, 256 bits)",
+        ] {
+            assert!(is_software_adapter(name), "{name}");
+        }
+        for name in [
+            "NVIDIA GeForce RTX 4070",
+            "Intel(R) UHD Graphics",
+            "AMD Radeon RX 7800",
+        ] {
+            assert!(!is_software_adapter(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_probe_limits_the_global_plan_until_it_is_dropped() {
+        let probe = HardwareProbe::begin();
+        assert!(
+            BackendPlan::global()
+                .attempts()
+                .iter()
+                .all(|a| !a.force_fallback_adapter)
+        );
+        drop(probe);
+        assert!(!PROBING.load(Ordering::Acquire));
     }
 
     #[test]

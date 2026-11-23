@@ -8,6 +8,9 @@
 //! - A failed or software-only rebuild is retried after [`RETRY_DELAYS`] (the last one repeats).
 //!   Retries do not count towards the storm limit, so waiting for a disabled adapter never gives
 //!   up on its own.
+//! - A rebuild that ended on a software adapter ([`RebuildResult::Software`]) probes the hardware
+//!   every [`PROBE_INTERVAL`]; a failed probe is reported as `Software` again, so the interval
+//!   stays. Probes are retries and never count towards the storm limit.
 //! - More than [`STORM_REBUILDS`] triggered rebuilds within [`STORM_WINDOW`] give up for good.
 
 use std::collections::{HashMap, VecDeque};
@@ -26,6 +29,8 @@ pub const RETRY_DELAYS: [Duration; 6] = [
     Duration::from_secs(16),
     Duration::from_secs(30),
 ];
+/// How often a software renderer tries to return to the hardware.
+pub const PROBE_INTERVAL: Duration = Duration::from_secs(60);
 pub const STORM_WINDOW: Duration = Duration::from_secs(120);
 pub const STORM_REBUILDS: usize = 5;
 
@@ -45,6 +50,8 @@ pub enum RebuildResult {
     Rebuilt,
     /// Only the software renderer could be created.
     Degraded,
+    /// A software adapter (WARP, llvmpipe) is drawing; the hardware is probed on a fixed interval.
+    Software,
     /// No renderer could be created.
     Failed,
 }
@@ -156,6 +163,11 @@ impl<W: Copy + Eq + Hash, C: Clock> RebuildPolicy<W, C> {
         }
         if self.gave_up {
             return Action::None;
+        }
+        if result == RebuildResult::Software {
+            self.failed_rebuilds = 0;
+            self.retry_at = Some(self.clock.now() + PROBE_INTERVAL);
+            return Action::ScheduleRetry(PROBE_INTERVAL);
         }
         let delay = RETRY_DELAYS[self.failed_rebuilds.min(RETRY_DELAYS.len() - 1)];
         self.failed_rebuilds += 1;
@@ -361,6 +373,32 @@ mod tests {
             policy.rebuild_done(RebuildResult::Failed),
             Action::ScheduleRetry(Duration::from_secs(1))
         );
+    }
+
+    #[test]
+    fn a_software_renderer_probes_the_hardware_every_minute_without_a_storm() {
+        let (mut policy, clock) = policy();
+        let _ = policy.device_lost(1);
+
+        for _ in 0..(STORM_REBUILDS * 3) {
+            assert_eq!(
+                policy.rebuild_done(RebuildResult::Software),
+                Action::ScheduleRetry(PROBE_INTERVAL)
+            );
+            clock.advance(PROBE_INTERVAL - Duration::from_millis(1));
+            assert_eq!(policy.retry_due(), Action::None, "not due yet");
+            clock.advance(Duration::from_millis(1));
+            assert_eq!(policy.retry_due(), Action::Rebuild, "probe due");
+        }
+        assert!(!policy.has_given_up(), "probes are not a storm");
+        assert_eq!(
+            policy.rebuild_done(RebuildResult::Failed),
+            Action::ScheduleRetry(Duration::from_secs(1)),
+            "the backoff of failures starts over"
+        );
+        assert_eq!(policy.rebuild_done(RebuildResult::Rebuilt), Action::None);
+        clock.advance(PROBE_INTERVAL);
+        assert_eq!(policy.retry_due(), Action::None, "the hardware is back");
     }
 
     #[test]

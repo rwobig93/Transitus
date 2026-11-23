@@ -663,6 +663,10 @@ async fn run_instance<P>(
                         .expect("Wait for compositor")
                     {
                         Ok(new_compositor) => {
+                            recovery.started(
+                                &new_compositor.information(),
+                                &proxy,
+                            );
                             compositor = Some(new_compositor);
                         }
                         Err(error) => {
@@ -1414,11 +1418,15 @@ where
 
     match created {
         Ok(mut new_compositor) => {
+            let information = new_compositor.information();
+
+            if !recovery.accepts(&information, proxy) {
+                return false;
+            }
+
             for (_id, window) in window_manager.iter_mut() {
                 window.rebuild_graphics(&mut new_compositor);
             }
-
-            let information = new_compositor.information();
 
             // The old surfaces and renderers are gone; the old device goes last.
             drop(compositor.replace(new_compositor));

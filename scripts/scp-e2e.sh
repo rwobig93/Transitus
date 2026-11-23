@@ -34,45 +34,15 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/docker.sh"
 RUST_IMAGE="${SCP_E2E_IMAGE:-$RUST_IMAGE}"
 
-TEST_USER="tuser"
-# The test logs in with the password the fixtures use everywhere (`hunter2`); the account only
-# exists inside the throwaway container. The real scp client uses a key.
-TEST_PASSWORD="hunter2"
-SSHD_PORT=2222
+# shellcheck source=scripts/lib/sshd.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/sshd.sh"
 
-install_packages() {
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    # openssh-server brings sshd and (through openssh-client) the legacy `scp` binary; the -dev
-    # packages are what building transitus-ssh needs on Linux (FIDO over hidapi, and pcsc-sys
-    # through transitus-smartcard, which pkg-config must find).
-    apt-get install -y -qq --no-install-recommends \
-        openssh-server openssh-client libudev-dev libpcsclite-dev pkg-config >/dev/null
-}
-
-start_sshd() {
-    id "${TEST_USER}" >/dev/null 2>&1 || useradd -m -s /bin/bash "${TEST_USER}"
-    echo "${TEST_USER}:${TEST_PASSWORD}" | chpasswd
-
-    # A key for the real scp client, so it needs no password prompt.
+# A key for the real scp client, so it needs no password prompt.
+create_client_key() {
     ssh-keygen -q -t ed25519 -N '' -f /tmp/e2e_client_key
     install -d -m 700 -o "${TEST_USER}" -g "${TEST_USER}" "/home/${TEST_USER}/.ssh"
     install -m 600 -o "${TEST_USER}" -g "${TEST_USER}" /tmp/e2e_client_key.pub \
         "/home/${TEST_USER}/.ssh/authorized_keys"
-
-    mkdir -p /run/sshd
-    ssh-keygen -q -t ed25519 -N '' -f /tmp/e2e_host_key
-    cat >/tmp/e2e_sshd_config <<EOF
-Port ${SSHD_PORT}
-ListenAddress 127.0.0.1
-HostKey /tmp/e2e_host_key
-PidFile /tmp/e2e_sshd.pid
-UsePAM no
-PasswordAuthentication yes
-PubkeyAuthentication yes
-KbdInteractiveAuthentication no
-EOF
-    /usr/sbin/sshd -f /tmp/e2e_sshd_config -E /tmp/e2e_sshd.log
 }
 
 # The real scp client, forced to the legacy protocol (`-O`), as the user.
@@ -93,8 +63,11 @@ fi
 
 SRC="${SRC:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
-install_packages
-start_sshd
+# openssh-client brings the legacy `scp` binary.
+sshd_install_packages openssh-client
+sshd_create_user
+create_client_key
+sshd_start "PubkeyAuthentication yes"
 
 home="/home/${TEST_USER}"
 work="$(mktemp -d)"

@@ -20,40 +20,8 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/docker.sh"
 RUST_IMAGE="${SFTP_E2E_IMAGE:-$RUST_IMAGE}"
 
-TEST_USER="tuser"
-# The test logs in with the password the fixtures use everywhere (`hunter2`); the account only
-# exists inside the throwaway container.
-TEST_PASSWORD="hunter2"
-SSHD_PORT=2222
-
-install_packages() {
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    # openssh-server brings sshd and sftp-server; the -dev packages are what building
-    # transitus-ssh needs on Linux (FIDO over hidapi, and pcsc-sys through transitus-smartcard).
-    apt-get install -y -qq --no-install-recommends \
-        openssh-server libudev-dev libpcsclite-dev pkg-config >/dev/null
-}
-
-start_sshd() {
-    id "${TEST_USER}" >/dev/null 2>&1 || useradd -m -s /bin/bash "${TEST_USER}"
-    echo "${TEST_USER}:${TEST_PASSWORD}" | chpasswd
-
-    mkdir -p /run/sshd
-    ssh-keygen -q -t ed25519 -N '' -f /tmp/e2e_host_key
-    cat >/tmp/e2e_sshd_config <<EOF
-Port ${SSHD_PORT}
-ListenAddress 127.0.0.1
-HostKey /tmp/e2e_host_key
-PidFile /tmp/e2e_sshd.pid
-UsePAM no
-PasswordAuthentication yes
-PubkeyAuthentication no
-KbdInteractiveAuthentication no
-Subsystem sftp /usr/lib/openssh/sftp-server
-EOF
-    /usr/sbin/sshd -f /tmp/e2e_sshd_config -E /tmp/e2e_sshd.log
-}
+# shellcheck source=scripts/lib/sshd.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/sshd.sh"
 
 if [[ "${1:-}" != "--inside" ]]; then
     docker_rust_run "${SFTP_E2E_TARGET:-transitus-sftp-target}" sftp-e2e.sh
@@ -61,8 +29,10 @@ fi
 
 SRC="${SRC:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 
-install_packages
-start_sshd
+sshd_install_packages
+sshd_create_user
+# openssh-server brings the stock sftp-server.
+sshd_start "PubkeyAuthentication no" "Subsystem sftp /usr/lib/openssh/sftp-server"
 
 export TRANSITUS_SFTP_E2E=1 \
     TRANSITUS_SFTP_E2E_HOST=localhost \

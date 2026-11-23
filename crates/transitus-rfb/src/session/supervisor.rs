@@ -10,6 +10,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use transitus_proto::attempts::ConnectAttempts;
+use transitus_proto::lifecycle::{LadderStep, ReconnectLadder};
 use transitus_proto::timeout::pausable_timeout;
 
 use super::established::{Ended, RfbSession};
@@ -142,12 +143,13 @@ impl RfbConnection {
             tx,
             redraw: redraw.clone(),
         };
+        let ladder = ReconnectLadder::new(policy, &options.connect);
         let supervisor = Supervisor {
             connect,
             respec,
             negotiator,
             options,
-            policy,
+            ladder,
             sink,
             commands: rx,
             events: Events {
@@ -177,7 +179,7 @@ struct Supervisor<S> {
     respec: Option<RespecHook<S>>,
     negotiator: SecurityNegotiator,
     options: SessionOptions,
-    policy: ReconnectPolicy,
+    ladder: ReconnectLadder,
     sink: Box<dyn FramebufferSink>,
     commands: mpsc::Receiver<Command>,
     events: Events,
@@ -185,10 +187,7 @@ struct Supervisor<S> {
 
 impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
     async fn run(mut self) {
-        let mut attempt = 0u32;
-        let mut was_up = false;
         let of = self.options.connect.attempts();
-        let mut connects = 1u32;
         if !self.events.send(SessionEvent::Link(LinkState::Connecting {
             attempt: 1,
             of,
@@ -204,8 +203,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
                 .unwrap_or(Err(RfbError::TimedOut(timeout)));
             let error = match outcome {
                 Ok(session) => {
-                    attempt = 0;
-                    was_up = true;
+                    self.ladder.up();
                     if !self
                         .events
                         .send(SessionEvent::Connected(session.info().clone()))
@@ -223,36 +221,38 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
                 }
                 Err(error) => error,
             };
-            if !is_transient(&error) || (!was_up && connects >= of) {
-                return self.failed(&error, RfbFailure::of(&error, was_up));
-            }
-            if !was_up {
-                connects += 1;
-                if !self.wait(self.options.connect.pause()).await {
-                    return;
+            let was_up = self.ladder.was_up();
+            let transient = is_transient(&error);
+            let (attempt, delay) = match self.ladder.failed(transient) {
+                LadderStep::GiveUp if was_up && transient => {
+                    let detail = format!(
+                        "{error} (gave up after {} reconnect attempts)",
+                        self.ladder.policy().max_attempts
+                    );
+                    return self.failed(&error, RfbFailure::of(&error, true).with_detail(detail));
                 }
-                let state = LinkState::Connecting {
-                    attempt: connects,
-                    of,
-                    last_error: Some(RfbFailure::of(&error, was_up)),
-                };
-                if !self.events.send(SessionEvent::Link(state)) {
-                    return;
+                LadderStep::GiveUp => {
+                    return self.failed(&error, RfbFailure::of(&error, was_up));
                 }
-                continue;
-            }
-            attempt += 1;
-            if attempt > self.policy.max_attempts {
-                let detail = format!(
-                    "{error} (gave up after {} reconnect attempts)",
-                    self.policy.max_attempts
-                );
-                return self.failed(&error, RfbFailure::of(&error, true).with_detail(detail));
-            }
-            let delay = self.policy.backoff_random(attempt);
+                LadderStep::Connect { attempt, delay } => {
+                    if !self.wait(delay).await {
+                        return;
+                    }
+                    let state = LinkState::Connecting {
+                        attempt,
+                        of,
+                        last_error: Some(RfbFailure::of(&error, false)),
+                    };
+                    if !self.events.send(SessionEvent::Link(state)) {
+                        return;
+                    }
+                    continue;
+                }
+                LadderStep::Reconnect { attempt, delay } => (attempt, delay),
+            };
             let state = LinkState::Reconnecting {
                 attempt,
-                max_attempts: self.policy.max_attempts,
+                max_attempts: self.ladder.policy().max_attempts,
                 delay,
                 reason: RfbFailure::of(&error, true),
             };
@@ -299,7 +299,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
             Some(timeout),
             self.options.connect.pause(),
         );
-        self.policy.max_attempts = attempts.reconnect_tries();
+        let policy = ReconnectPolicy {
+            max_attempts: attempts.reconnect_tries(),
+            ..*self.ladder.policy()
+        };
+        self.ladder.set_policy(policy);
     }
 
     /// Sleeps before a reconnect attempt, still honouring commands: input is dropped (nothing

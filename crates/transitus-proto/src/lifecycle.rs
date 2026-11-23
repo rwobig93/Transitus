@@ -131,6 +131,110 @@ impl ReconnectPolicy {
     }
 }
 
+/// What a [`ReconnectLadder`] decided after a failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LadderStep {
+    GiveUp,
+    /// The first connect failed: wait `delay`, then make connect attempt number `attempt`
+    /// (from 2).
+    Connect {
+        attempt: u32,
+        delay: Duration,
+    },
+    /// An established connection was lost: wait `delay`, then make reconnect attempt number
+    /// `attempt` (from 1).
+    Reconnect {
+        attempt: u32,
+        delay: Duration,
+    },
+}
+
+/// The attempt bookkeeping of a connection that connects up to [`ConnectAttempts::attempts`]
+/// times before it first comes up and reconnects with backoff after it has been up. Pure
+/// decisions: the caller sleeps, emits events and decides which errors are `transient`.
+#[derive(Clone, Debug)]
+pub struct ReconnectLadder {
+    policy: ReconnectPolicy,
+    connect_attempts: u32,
+    pause: Duration,
+    /// Reconnects made since the connection was last up.
+    attempt: u32,
+    /// First-connect attempts made, the one in flight included.
+    connects: u32,
+    was_up: bool,
+}
+
+impl ReconnectLadder {
+    pub fn new(policy: ReconnectPolicy, attempts: &ConnectAttempts) -> Self {
+        Self {
+            policy,
+            connect_attempts: attempts.attempts(),
+            pause: attempts.pause(),
+            attempt: 0,
+            connects: 1,
+            was_up: false,
+        }
+    }
+
+    pub fn policy(&self) -> &ReconnectPolicy {
+        &self.policy
+    }
+
+    /// Replaces the policy; the attempts made so far still count.
+    pub fn set_policy(&mut self, policy: ReconnectPolicy) {
+        self.policy = policy;
+    }
+
+    /// Replaces the first-connect attempts and their pause; the attempts made so far still
+    /// count.
+    pub fn set_attempts(&mut self, attempts: &ConnectAttempts) {
+        self.connect_attempts = attempts.attempts();
+        self.pause = attempts.pause();
+    }
+
+    /// The connection came up: the reconnect count starts over.
+    pub fn up(&mut self) {
+        self.attempt = 0;
+        self.was_up = true;
+    }
+
+    /// Whether a connection has come up.
+    pub fn was_up(&self) -> bool {
+        self.was_up
+    }
+
+    /// Whether the next attempt is a reconnect after a lost connection.
+    pub fn is_reconnecting(&self) -> bool {
+        self.attempt > 0
+    }
+
+    /// A connect attempt failed or the connection was lost. Only a `transient` failure is
+    /// attempted again.
+    pub fn failed(&mut self, transient: bool) -> LadderStep {
+        if !transient {
+            return LadderStep::GiveUp;
+        }
+        if !self.was_up {
+            if self.connects >= self.connect_attempts {
+                return LadderStep::GiveUp;
+            }
+            self.connects += 1;
+            return LadderStep::Connect {
+                attempt: self.connects,
+                delay: self.pause,
+            };
+        }
+        if self.attempt >= self.policy.max_attempts {
+            return LadderStep::GiveUp;
+        }
+        self.attempt += 1;
+        LadderStep::Reconnect {
+            attempt: self.attempt,
+            delay: self.policy.backoff_random(self.attempt),
+        }
+    }
+}
+
 enum Command {
     Write(Vec<u8>),
     Resize(u16, u16),
@@ -629,6 +733,114 @@ mod tests {
         for _ in 0..50 {
             tokio::task::yield_now().await;
         }
+    }
+
+    fn ladder(connects: u32, reconnects: u32) -> ReconnectLadder {
+        let policy = ReconnectPolicy {
+            max_attempts: reconnects,
+            ..ReconnectPolicy::default()
+        };
+        let attempts = ConnectAttempts::new(
+            connects,
+            Some(Duration::from_secs(5)),
+            Duration::from_secs(3),
+        );
+        ReconnectLadder::new(policy, &attempts)
+    }
+
+    #[test]
+    fn a_failed_first_connect_is_attempted_again_after_the_pause_up_to_the_total() {
+        let mut l = ladder(3, 5);
+        for attempt in 2..=3 {
+            assert_eq!(
+                l.failed(true),
+                LadderStep::Connect {
+                    attempt,
+                    delay: Duration::from_secs(3)
+                }
+            );
+        }
+        assert_eq!(l.failed(true), LadderStep::GiveUp, "three made of three");
+    }
+
+    #[test]
+    fn a_fatal_failure_is_never_attempted_again() {
+        let mut first = ladder(3, 5);
+        assert_eq!(first.failed(false), LadderStep::GiveUp);
+        let mut up = ladder(3, 5);
+        up.up();
+        assert_eq!(up.failed(false), LadderStep::GiveUp);
+    }
+
+    #[test]
+    fn a_lost_connection_backs_off_up_to_the_limit_within_the_jitter_band() {
+        let mut l = ladder(1, 3);
+        l.up();
+        for (expected, base) in [(1, 500), (2, 1000), (3, 2000)] {
+            let LadderStep::Reconnect { attempt, delay } = l.failed(true) else {
+                panic!("attempt {expected} must reconnect");
+            };
+            let base = Duration::from_millis(base);
+            assert_eq!(attempt, expected);
+            assert!(delay >= base / 2 && delay <= base, "{delay:?} vs {base:?}");
+        }
+        assert_eq!(l.failed(true), LadderStep::GiveUp, "capped at 3");
+    }
+
+    #[test]
+    fn the_backoff_stops_growing_at_the_maximum() {
+        let mut l = ladder(1, 40);
+        l.up();
+        let max = ReconnectPolicy::default().max_backoff;
+        for _ in 0..30 {
+            let LadderStep::Reconnect { delay, .. } = l.failed(true) else {
+                panic!("must reconnect");
+            };
+            assert!(delay <= max);
+        }
+    }
+
+    #[test]
+    fn coming_up_starts_the_reconnect_count_over() {
+        let mut l = ladder(1, 1);
+        l.up();
+        assert!(matches!(
+            l.failed(true),
+            LadderStep::Reconnect { attempt: 1, .. }
+        ));
+        assert!(l.is_reconnecting());
+        l.up();
+        assert!(!l.is_reconnecting());
+        assert!(matches!(
+            l.failed(true),
+            LadderStep::Reconnect { attempt: 1, .. }
+        ));
+    }
+
+    #[test]
+    fn a_connection_that_never_came_up_does_not_reconnect() {
+        let mut l = ladder(1, 5);
+        assert!(!l.was_up());
+        assert_eq!(l.failed(true), LadderStep::GiveUp);
+    }
+
+    #[test]
+    fn new_limits_keep_the_attempts_already_made() {
+        let mut l = ladder(5, 5);
+        l.up();
+        assert!(matches!(
+            l.failed(true),
+            LadderStep::Reconnect { attempt: 1, .. }
+        ));
+        l.set_policy(ReconnectPolicy {
+            max_attempts: 2,
+            ..ReconnectPolicy::default()
+        });
+        assert!(matches!(
+            l.failed(true),
+            LadderStep::Reconnect { attempt: 2, .. }
+        ));
+        assert_eq!(l.failed(true), LadderStep::GiveUp, "two made of two");
     }
 
     #[tokio::test(start_paused = true)]

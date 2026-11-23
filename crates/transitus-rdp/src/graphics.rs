@@ -1,5 +1,6 @@
-//! The graphics pipeline extension (MS-RDPEGFX) with H.264 AVC420, offered only when a session
-//! turns H.264 on ([`crate::ChannelConfig::h264`]) and Cisco's OpenH264 library loads.
+//! The graphics pipeline extension (MS-RDPEGFX) with H.264 (AVC420 and AVC444), offered only
+//! when a session turns H.264 on ([`crate::ChannelConfig::h264`]) and Cisco's OpenH264 library
+//! loads.
 //!
 //! - **The library.** Cisco's prebuilt binary, downloaded by the user or administrator (Cisco's
 //!   patent licence covers only its own binary, downloaded by the user, so it is never shipped
@@ -7,8 +8,9 @@
 //!   [`cisco`] and it reports the pinned version ([`load`]).
 //! - **Negotiation.** With a decoder, the connection announces the pipeline
 //!   (`SUPPORT_DYN_VC_GFX_PROTOCOL` in the client core data) and registers its dynamic channel,
-//!   which advertises capability versions 8.1 (AVC420) and 8 only. The version 10 sets all
-//!   imply AVC444, which this client does not decode, so it is never advertised.
+//!   which advertises capability versions 10.7 down to 10 (AVC444, which the decoder serves by
+//!   returning the 4:2:0 planes `ironrdp-egfx` combines), then 8.1 (AVC420) and 8. The server
+//!   picks the set it prefers; Windows sends AVC444 only when its policy prioritises it.
 //! - **Fallback.** Without the library (missing, refused, not loadable) the connection offers
 //!   no graphics pipeline at all and the server draws with RemoteFX, planar or plain bitmaps as
 //!   before; the reason reaches the tab ([`crate::session::ConnectionInfo::h264_unavailable`]).
@@ -28,7 +30,10 @@ use ironrdp_connector::ClientConnector;
 use ironrdp_dvc::DrdynvcClient;
 use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
 use ironrdp_egfx::decode::H264Decoder;
-use ironrdp_egfx::pdu::{CapabilitiesV8Flags, CapabilitiesV81Flags, CapabilitySet};
+use ironrdp_egfx::pdu::{
+    CapabilitiesV8Flags, CapabilitiesV10Flags, CapabilitiesV81Flags, CapabilitiesV103Flags,
+    CapabilitiesV104Flags, CapabilitiesV107Flags, CapabilitySet,
+};
 
 pub use self::cisco::{CISCO_BINARIES, CiscoBinary, OPENH264_VERSION};
 
@@ -159,7 +164,7 @@ impl GraphicsOffer {
             return None;
         };
         drdynvc.attach_dynamic_channel(GraphicsPipelineClient::new(
-            Box::new(Avc420Pipeline),
+            Box::new(PipelineCapabilities),
             Some(decoder),
         ));
         connector.config.support_dyn_vc_gfx_protocol = true;
@@ -167,13 +172,42 @@ impl GraphicsOffer {
     }
 }
 
-/// The pipeline's handler: AVC420 capability sets only. Decoded output is composited by
-/// `ironrdp-session`, so no callback is needed.
-struct Avc420Pipeline;
+/// The pipeline's handler: the capability sets it advertises, newest first, and what the
+/// server confirmed. Decoded output is composited by `ironrdp-session`, so no other callback
+/// is needed.
+///
+/// Every set keeps the small bitmap cache (16 MB, MS-RDPEGFX 3.3.1.4): the cache bound is the
+/// memory limit against a hostile server. The pipeline drops the sets its decoder cannot honour
+/// before it sends them (a decoder without planes keeps only 8.1 and 8).
+struct PipelineCapabilities;
 
-impl GraphicsPipelineHandler for Avc420Pipeline {
-    fn capabilities(&self) -> Vec<CapabilitySet> {
+impl PipelineCapabilities {
+    /// The version 10 sets with H.264 (each implies AVC444), then 8.1 with AVC420 and 8.
+    fn with_h264() -> Vec<CapabilitySet> {
         vec![
+            CapabilitySet::V10_7 {
+                flags: CapabilitiesV107Flags::SMALL_CACHE,
+            },
+            CapabilitySet::V10_6 {
+                flags: CapabilitiesV104Flags::SMALL_CACHE,
+            },
+            CapabilitySet::V10_5 {
+                flags: CapabilitiesV104Flags::SMALL_CACHE,
+            },
+            CapabilitySet::V10_4 {
+                flags: CapabilitiesV104Flags::SMALL_CACHE,
+            },
+            // Version 10.3 always has the small cache and no flag for it.
+            CapabilitySet::V10_3 {
+                flags: CapabilitiesV103Flags::empty(),
+            },
+            CapabilitySet::V10_2 {
+                flags: CapabilitiesV10Flags::SMALL_CACHE,
+            },
+            CapabilitySet::V10_1,
+            CapabilitySet::V10 {
+                flags: CapabilitiesV10Flags::SMALL_CACHE,
+            },
             CapabilitySet::V8_1 {
                 flags: CapabilitiesV81Flags::AVC420_ENABLED | CapabilitiesV81Flags::SMALL_CACHE,
             },
@@ -181,6 +215,19 @@ impl GraphicsPipelineHandler for Avc420Pipeline {
                 flags: CapabilitiesV8Flags::SMALL_CACHE,
             },
         ]
+    }
+}
+
+impl GraphicsPipelineHandler for PipelineCapabilities {
+    fn capabilities(&self) -> Vec<CapabilitySet> {
+        Self::with_h264()
+    }
+
+    fn on_capabilities_confirmed(&mut self, caps: &CapabilitySet) {
+        tracing::debug!(
+            version = caps.version().0,
+            "graphics pipeline capabilities confirmed"
+        );
     }
 
     fn on_reset_graphics_rejected(&mut self, width: u32, height: u32) {
@@ -197,7 +244,7 @@ mod tests {
     use ironrdp_core::{Decode as _, ReadCursor, encode_vec};
     use ironrdp_dvc::DvcProcessor as _;
     use ironrdp_egfx::decode::{DecodedFrame, DecoderResult};
-    use ironrdp_egfx::pdu::{CapabilitiesAdvertisePdu, GfxPdu};
+    use ironrdp_egfx::pdu::{CapabilitiesAdvertisePdu, CapabilityVersion, GfxPdu};
     use ironrdp_pdu::gcc::ClientEarlyCapabilityFlags;
     use transitus_core::logging::Secret;
 
@@ -205,12 +252,25 @@ mod tests {
     use crate::config::{Credentials, RdpConfig, Target};
     use crate::display::DesktopLayout;
 
-    /// A decoder that is never asked to decode: negotiation only.
+    /// A decoder that is never asked to decode and returns no planes: negotiation only.
     struct Idle;
 
     impl H264Decoder for Idle {
         fn decode(&mut self, _data: &[u8]) -> DecoderResult<DecodedFrame> {
             unreachable!("negotiation only")
+        }
+    }
+
+    /// Like [`Idle`], with the planes AVC444 needs.
+    struct IdleWithPlanes;
+
+    impl H264Decoder for IdleWithPlanes {
+        fn decode(&mut self, _data: &[u8]) -> DecoderResult<DecodedFrame> {
+            unreachable!("negotiation only")
+        }
+
+        fn supports_yuv420(&self) -> bool {
+            true
         }
     }
 
@@ -250,9 +310,25 @@ mod tests {
             .has_registered_dvc::<GraphicsPipelineClient>()
     }
 
-    /// The capability sets the channel sends when the server opens it.
-    fn advertised() -> Vec<CapabilitySet> {
-        vec![
+    /// The capability sets the channel of `client` sends when the server opens it.
+    fn advertised(mut client: GraphicsPipelineClient) -> Vec<CapabilitySet> {
+        let messages = client.start(7).expect("start");
+        let [message] = messages.as_slice() else {
+            panic!("one capabilities advertise, got {}", messages.len());
+        };
+        let bytes = encode_vec(message.as_ref()).expect("encode");
+        let GfxPdu::CapabilitiesAdvertise(CapabilitiesAdvertisePdu(sets)) =
+            GfxPdu::decode(&mut ReadCursor::new(&bytes)).expect("decode")
+        else {
+            panic!("a capabilities advertise");
+        };
+        sets.iter()
+            .map(|set| set.parsed().expect("parsed").expect("a known version"))
+            .collect()
+    }
+
+    fn v8_tail() -> [CapabilitySet; 2] {
+        [
             CapabilitySet::V8_1 {
                 flags: CapabilitiesV81Flags::AVC420_ENABLED | CapabilitiesV81Flags::SMALL_CACHE,
             },
@@ -262,10 +338,10 @@ mod tests {
         ]
     }
 
-    /// Opt-in on with a decoder: the core data announces the pipeline, its channel is
-    /// registered, and it advertises AVC420 without any AVC444 set.
+    /// Opt-in on with a decoder: the core data announces the pipeline and its channel is
+    /// registered.
     #[test]
-    fn with_a_decoder_the_connection_announces_the_pipeline_with_avc420_only() {
+    fn with_a_decoder_the_connection_announces_the_pipeline() {
         let mut connector = connector();
         let unavailable = GraphicsOffer::with_decoder(Box::new(Idle)).attach(&mut connector);
 
@@ -276,26 +352,45 @@ mod tests {
             early_flags(connector)
                 .contains(ClientEarlyCapabilityFlags::SUPPORT_DYN_VC_GFX_PROTOCOL)
         );
+    }
 
-        let mut client =
-            GraphicsPipelineClient::new(Box::new(Avc420Pipeline), Some(Box::new(Idle)));
-        let messages = client.start(7).expect("start");
-        let [message] = messages.as_slice() else {
-            panic!("one capabilities advertise, got {}", messages.len());
-        };
-        let bytes = encode_vec(message.as_ref()).expect("encode");
-        let pdu = GfxPdu::decode(&mut ReadCursor::new(&bytes)).expect("decode");
+    /// A decoder with planes gets every version 10 set (AVC444) ahead of 8.1 and 8, all with
+    /// the small cache.
+    #[test]
+    fn a_decoder_with_planes_advertises_the_version_10_sets_first() {
+        let sets = advertised(GraphicsPipelineClient::new(
+            Box::new(PipelineCapabilities),
+            Some(Box::new(IdleWithPlanes)),
+        ));
+
+        assert_eq!(sets, PipelineCapabilities::with_h264());
+        let versions: Vec<_> = sets.iter().map(|set| set.version()).collect();
         assert_eq!(
-            pdu,
-            GfxPdu::CapabilitiesAdvertise(CapabilitiesAdvertisePdu::from_typed(&advertised()))
+            versions,
+            [
+                CapabilityVersion::V10_7,
+                CapabilityVersion::V10_6,
+                CapabilityVersion::V10_5,
+                CapabilityVersion::V10_4,
+                CapabilityVersion::V10_3,
+                CapabilityVersion::V10_2,
+                CapabilityVersion::V10_1,
+                CapabilityVersion::V10,
+                CapabilityVersion::V8_1,
+                CapabilityVersion::V8,
+            ]
         );
-        assert!(
-            Avc420Pipeline
-                .capabilities()
-                .iter()
-                .all(|set| matches!(set, CapabilitySet::V8 { .. } | CapabilitySet::V8_1 { .. })),
-            "every version 10 set implies AVC444"
-        );
+    }
+
+    /// The pipeline drops every AVC444 set for a decoder without planes: 8.1 and 8 remain.
+    #[test]
+    fn a_decoder_without_planes_still_advertises_avc420_only() {
+        let sets = advertised(GraphicsPipelineClient::new(
+            Box::new(PipelineCapabilities),
+            Some(Box::new(Idle)),
+        ));
+
+        assert_eq!(sets, v8_tail());
     }
 
     /// Opt-in off: nothing about the pipeline reaches the server.

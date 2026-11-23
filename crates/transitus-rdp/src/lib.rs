@@ -33,9 +33,9 @@
 //! - Codecs: RemoteFX, planar, interleaved RLE and uncompressed bitmaps through
 //!   `ironrdp-session`. The graphics pipeline (`ironrdp-egfx` 0.5, [`graphics`]) is offered only
 //!   when a session turns H.264 on and Cisco's OpenH264 library passes its pinned hash; it then
-//!   advertises AVC420 (capability sets 8.1 and 8), never AVC444, and `ironrdp-session`
-//!   composites its surfaces into the session image. Bulk compression is off: the connector
-//!   cannot decompress the Share Data PDUs of a Deactivate-Reactivate sequence.
+//!   advertises AVC444 (capability sets 10.7 to 10) and AVC420 (8.1 and 8), and
+//!   `ironrdp-session` composites its surfaces into the session image. Bulk compression is off:
+//!   the connector cannot decompress the Share Data PDUs of a Deactivate-Reactivate sequence.
 //! - Resize and desktop scale: `ironrdp-displaycontrol` monitor layouts ([`display`]);
 //!   multi-monitor layouts and what IronRDP lacks for them in [`multimonitor`].
 //! - Virtual channels ([`channels`]): clipboard text (`ironrdp-cliprdr`) and one shared

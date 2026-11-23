@@ -206,7 +206,7 @@ A server behind a Remote Desktop Connection Broker can answer the connection by 
 - Smart card and pluggable (PAA) sign-in to an RD Gateway are not supported
 - A consent message the gateway sends is accepted without being shown, and the gateway's idle timeout is left to the gateway
 - Kerberos during NLA needs a domain controller (KDC) that Transitus can reach directly; a KDC proxy (HTTPS) is not supported
-- H.264 graphics use AVC420 only (no AVC444 full colour), and only with Cisco's OpenH264 2.7.0 library; with H.264 off the server draws with RemoteFX or plain bitmaps
+- H.264 graphics work only with Cisco's OpenH264 2.7.0 library; with H.264 off the server draws with RemoteFX or plain bitmaps
 - Sound plays on the default output device only, in PCM, ADPCM or G.711; a server that offers only Opus or AAC plays nothing, and the remote microphone is not redirected
 - Smart card readers with a PIN pad cannot verify a PIN on the reader
 - Security keys on Linux are USB only: no NFC or Bluetooth keys, no keys that speak only the older U2F protocol, and no Windows Hello

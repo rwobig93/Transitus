@@ -4,12 +4,14 @@ Audience: administrators
 
 ## What it does
 
-An RDP session can let the server draw through the graphics pipeline (MS-RDPEGFX) with H.264 video (AVC420), which is smoother for video and fast-moving content and uses less bandwidth than RemoteFX. Transitus decodes H.264 with Cisco's OpenH264 library, which it does not ship: Cisco's H.264 patent licence covers only Cisco's own binary when each user or administrator downloads it from Cisco. So H.264 needs two things:
+An RDP session can let the server draw through the graphics pipeline (MS-RDPEGFX) with H.264 video, which is smoother for video and fast-moving content and uses less bandwidth than RemoteFX. Transitus decodes H.264 with Cisco's OpenH264 library, which it does not ship: Cisco's H.264 patent licence covers only Cisco's own binary when each user or administrator downloads it from Cisco. So H.264 needs two things:
 
 - The **Use H.264 graphics** option of the session (RDP tab of the session editor, or the RDP protocol profile), off by default
 - Cisco's OpenH264 library file on the computer, in one of the places below
 
-When the option is on but the library is missing or is not Cisco's exact file, the session connects without the graphics pipeline and the server draws with RemoteFX or plain bitmaps, as with the option off. The tab shows a warning with the reason. AVC444 (full colour H.264) is not offered
+When the option is on but the library is missing or is not Cisco's exact file, the session connects without the graphics pipeline and the server draws with RemoteFX or plain bitmaps, as with the option off. The tab shows a warning with the reason
+
+With the library, Transitus offers both H.264 modes: AVC420 and AVC444 (full colour H.264, sharper text and coloured edges). The server chooses; Windows sends AVC444 only when its group policy **Prioritize H.264/AVC 444 graphics mode for Remote Desktop Connections** is enabled
 
 ## Get Cisco's library
 

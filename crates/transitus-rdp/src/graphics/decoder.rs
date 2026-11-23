@@ -1,5 +1,7 @@
-//! The H.264 decoder the graphics pipeline paints AVC420 frames with: Cisco's OpenH264, loaded
-//! by [`super::load`], and the colour conversion MS-RDPEGFX specifies for AVC420.
+//! The H.264 decoder the graphics pipeline paints AVC420 and AVC444 frames with: Cisco's
+//! OpenH264, loaded by [`super::load`]. It hands the pipeline the 4:2:0 planes of each picture,
+//! which `ironrdp-egfx` converts with the colour transform MS-RDPEGFX specifies and, for AVC444,
+//! first combines in pairs.
 
 use ironrdp_egfx::decode::{DecodedFrame, DecoderError, DecoderResult, H264Decoder, Yuv420Frame};
 use ironrdp_egfx::pdu::{avc_to_annex_b_into, is_avc_format};
@@ -19,14 +21,13 @@ pub(crate) struct Planes<'a> {
 }
 
 impl Planes<'_> {
-    /// The picture in RGBA, through the full-range BT.709 transform of MS-RDPEGFX 3.3.8.3.1
-    /// that `ironrdp-egfx` implements.
-    pub(crate) fn to_rgba(&self) -> DecoderResult<DecodedFrame> {
+    /// The picture as an owned 4:2:0 frame, as the pipeline takes it for AVC420 and AVC444.
+    pub(crate) fn to_yuv420(&self) -> DecoderResult<Yuv420Frame> {
         let (Ok(width), Ok(height)) = (u16::try_from(self.width), u16::try_from(self.height))
         else {
             return Err(DecoderError::msg("picture larger than 65535 pixels"));
         };
-        Ok(Yuv420Frame::new(
+        Yuv420Frame::new(
             width,
             height,
             self.y.to_vec(),
@@ -34,13 +35,18 @@ impl Planes<'_> {
             self.u.to_vec(),
             self.v.to_vec(),
             self.chroma_stride,
-        )?
-        .to_rgba())
+        )
+    }
+
+    /// The picture in RGBA, through the full-range BT.709 transform of MS-RDPEGFX 3.3.8.3.1
+    /// that `ironrdp-egfx` implements.
+    pub(crate) fn to_rgba(&self) -> DecoderResult<DecodedFrame> {
+        Ok(self.to_yuv420()?.to_rgba())
     }
 }
 
-/// OpenH264 behind the pipeline's decoder interface. It returns RGBA only (no YUV planes),
-/// so the pipeline never treats it as able to decode AVC444.
+/// OpenH264 behind the pipeline's decoder interface. It returns the YUV planes as well, so
+/// the pipeline also decodes AVC444 with it.
 pub(crate) struct OpenH264Decoder {
     decoder: Decoder,
     annex_b: Vec<u8>,
@@ -55,10 +61,15 @@ impl OpenH264Decoder {
             annex_b: Vec::new(),
         })
     }
-}
 
-impl H264Decoder for OpenH264Decoder {
-    fn decode(&mut self, data: &[u8]) -> DecoderResult<DecodedFrame> {
+    /// Decodes `data` and passes the planes of its picture to `convert`. OpenH264 returns the
+    /// picture of the data it was given (RDP streams carry no B-frames), which AVC444 relies on
+    /// to pair its two views.
+    fn decode_planes<T>(
+        &mut self,
+        data: &[u8],
+        convert: impl FnOnce(&Planes<'_>) -> DecoderResult<T>,
+    ) -> DecoderResult<T> {
         // MS-RDPEGFX streams are Annex B; some servers send length-prefixed NAL units, which
         // OpenH264 does not read.
         let stream = if is_avc_format(data) {
@@ -77,7 +88,7 @@ impl H264Decoder for OpenH264Decoder {
         if u_stride != v_stride {
             return Err(DecoderError::msg("chroma planes with different strides"));
         }
-        Planes {
+        convert(&Planes {
             width,
             height,
             y: picture.y(),
@@ -85,8 +96,21 @@ impl H264Decoder for OpenH264Decoder {
             u: picture.u(),
             v: picture.v(),
             chroma_stride: u_stride,
-        }
-        .to_rgba()
+        })
+    }
+}
+
+impl H264Decoder for OpenH264Decoder {
+    fn decode(&mut self, data: &[u8]) -> DecoderResult<DecodedFrame> {
+        self.decode_planes(data, |planes| planes.to_rgba())
+    }
+
+    fn decode_yuv420(&mut self, data: &[u8]) -> DecoderResult<Yuv420Frame> {
+        self.decode_planes(data, |planes| planes.to_yuv420())
+    }
+
+    fn supports_yuv420(&self) -> bool {
+        true
     }
 
     // `reset` keeps the decoder: a new stream starts with its own SPS and PPS, which OpenH264
@@ -152,6 +176,38 @@ mod tests {
         assert_eq!(pixel(&frame, 2, 2), [255, 255, 255, 255]);
     }
 
+    /// The frame the pipeline gets for AVC420 and AVC444 carries the decoded planes row for row
+    /// and paints the same as the RGBA path.
+    #[test]
+    fn the_yuv420_frame_carries_the_planes_and_paints_like_the_rgba_path() {
+        #[rustfmt::skip]
+        let y = [
+            10, 20, 30, 99,
+            40, 50, 60, 99,
+            70, 80, 90, 99,
+        ];
+        let u = [128, 200, 99, 30, 128, 99];
+        let v = [255, 128, 99, 128, 0, 99];
+        let planes = Planes {
+            width: 3,
+            height: 3,
+            y: &y,
+            y_stride: 4,
+            u: &u,
+            v: &v,
+            chroma_stride: 3,
+        };
+
+        let frame = planes.to_yuv420().expect("planes");
+        assert_eq!((frame.width(), frame.height()), (3, 3));
+        assert_eq!(frame.luma_row(1), Some(&[40, 50, 60][..]));
+        assert_eq!(frame.luma_row(3), None);
+        assert_eq!(frame.u_row(1), Some(&[30, 128][..]));
+        assert_eq!(frame.v_row(0), Some(&[255, 128][..]));
+        let rgba = planes.to_rgba().expect("rgba");
+        assert_eq!(frame.to_rgba().data(), rgba.data());
+    }
+
     #[test]
     fn planes_shorter_than_their_rows_are_an_error_not_a_panic() {
         let short = Planes {
@@ -164,5 +220,6 @@ mod tests {
             chroma_stride: 2,
         };
         assert!(short.to_rgba().is_err());
+        assert!(short.to_yuv420().is_err());
     }
 }

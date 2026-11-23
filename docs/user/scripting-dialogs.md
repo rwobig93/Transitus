@@ -65,16 +65,17 @@ Python:
 ```python
 # transitus:capabilities
 # api = ["ui:prompt"]
-from transitus import TransitusClient
+from transitus import Field, FieldType, Ui
 
-with TransitusClient.connect() as transitus:
-    answer = transitus.ui.form(fields=[
-        {"name": "folder", "type": "string", "required": True},
-        {"name": "dry_run", "type": "boolean", "default": True},
-    ])
-    if answer["submitted"]:
-        print(answer["values"]["folder"])
+answer = Ui.form([
+    Field("folder", FieldType.STRING, "Folder", required=True),
+    Field("dry_run", FieldType.BOOLEAN, "Dry run", default=True),
+])
+if answer:
+    print(answer.values["folder"])
 ```
+
+The `Ui` helpers are `confirm`, `ask`, `choose` (the `select` dialog), `checklist` and `form`. Each returns a result that is truthy when the user submitted it and has `outcome` set to `Outcome.SUBMITTED` or `Outcome.CANCELLED`, with `value` or `values` for the answer; closing a dialog is not an error. `Option` and `Field` build the entries. The helpers check the [dialog limits](scripting-api.md#dialog-limits) before the call, so a title over 120 characters raises `ValueError` first. The other calls, such as `Ui.secret(label=...)`, are raw: they take keyword parameters and return the dictionary of the table above. Over an explicit client the same calls are `client.ui.form(fields=[...])` and return that dictionary, see [the Python client](script-examples.md#advanced-explicit-client)
 
 ## Next steps
 

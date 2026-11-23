@@ -419,6 +419,18 @@ const SHIPPED: &[Shipped] = &[
         parameters: &["jump", "match", "apply"],
     },
     Shipped {
+        file: "python/example_errors.py",
+        comment: "#",
+        scopes: &["sessions:read"],
+        parameters: &[],
+    },
+    Shipped {
+        file: "python/example_tab_command.py",
+        comment: "#",
+        scopes: &["tabs:exec"],
+        parameters: &[],
+    },
+    Shipped {
         file: "python/example_prompt.py",
         comment: "#",
         scopes: &["ui:prompt"],

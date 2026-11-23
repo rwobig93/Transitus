@@ -100,12 +100,13 @@ await transitus.run.set_result({
 Python:
 
 ```python
-from transitus import TransitusClient
+from transitus import ResultStatus, Run
 
-with TransitusClient.connect() as transitus:
-    transitus.run.set_progress(fraction=0.5, message="half way")
-    transitus.run.set_result(status="success", rows=[{"label": "Hosts", "value": "12"}])
+Run.progress(0.5, "half way")
+Run.result(status=ResultStatus.SUCCESS, rows=[{"label": "Hosts", "value": "12"}])
 ```
+
+`Run.progress` and `Run.result` check the limits above before the call and clamp a `fraction` to 0 to 1. In a loop, `with Progress("Syncing") as progress: progress.update(done / total)` sends at most four updates a second and a final 100 percent when the block ends cleanly. Over an explicit client the calls are `client.run.set_progress(...)` and `client.run.set_result(...)`, see [the Python client](script-examples.md#advanced-explicit-client)
 
 [Bulk-create sessions from a CSV file](script-examples.md#bulk-create-sessions-from-a-csv-file) shows both calls in a loop. The [built-in scripts](builtin-scripts.md) report their steps this way
 

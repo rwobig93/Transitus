@@ -27,6 +27,8 @@ RATE_LIMIT_KIND = ErrorKind.RESOURCE_LIMIT
 RETRY_ATTEMPTS = 8
 RETRY_FIRST_DELAY = 0.05
 RETRY_MAX_DELAY = 1.0
+# `connect` sends the authenticate request as id 1; later requests count on from it.
+AUTHENTICATE_ID = 1
 
 if TYPE_CHECKING:
 	# Gives `client.sessions.create(...)` and the rest their types from the generated stubs (api.pyi).
@@ -71,7 +73,7 @@ class TransitusClient(_Namespaces):
 	def __init__(self, channel: Channel, scopes: list[str]) -> None:
 		self.__channel = channel
 		self.__scopes = scopes
-		self.__next_id = 0
+		self.__next_id = AUTHENTICATE_ID
 
 	@property
 	def scopes(self) -> list[str]:
@@ -89,13 +91,11 @@ class TransitusClient(_Namespaces):
 		token = token or cls.__token_from_file()
 		channel = open_channel(endpoint)
 		try:
-			result = cls.__exchange(channel, 1, "rpc.authenticate", {"token": token})
+			result = cls.__exchange(channel, AUTHENTICATE_ID, "rpc.authenticate", {"token": token})
 		except BaseException:
 			channel.close()
 			raise
-		client = cls(channel, list(result["scopes"]))
-		client.__next_id = 1
-		return client
+		return cls(channel, list(result["scopes"]))
 
 	def call(self, method: str, params: dict[str, Any] | None = None) -> Any:
 		"""Calls `method` (such as `sessions.list`) and returns its result; raises `RpcError` on a server error.
@@ -106,16 +106,15 @@ class TransitusClient(_Namespaces):
 		"""
 		params = params or {}
 		delay = RETRY_FIRST_DELAY
-		for attempt in range(1, RETRY_ATTEMPTS + 1):
-			self.__next_id += 1
+		for _ in range(RETRY_ATTEMPTS - 1):
 			try:
-				return HandleSlots.wrap(method, params, self.__exchange(self.__channel, self.__next_id, method, params))
+				return self.__request(method, params)
 			except RpcError as error:
-				if error.code != RATE_LIMIT_CODE or error.kind != RATE_LIMIT_KIND or attempt == RETRY_ATTEMPTS:
+				if error.code != RATE_LIMIT_CODE or error.kind != RATE_LIMIT_KIND:
 					raise
 			time.sleep(delay)
 			delay = min(delay * 2, RETRY_MAX_DELAY)
-		raise AssertionError("unreachable")
+		return self.__request(method, params)
 
 	def close(self) -> None:
 		self.__channel.close()
@@ -134,6 +133,10 @@ class TransitusClient(_Namespaces):
 			name = name[:-1]
 		return _Namespace(self, name)
 
+	def __request(self, method: str, params: dict[str, Any]) -> Any:
+		self.__next_id += 1
+		return HandleSlots.wrap(method, params, self.__exchange(self.__channel, self.__next_id, method, params))
+
 	@staticmethod
 	def __exchange(channel: Channel, request_id: int, method: str, params: dict[str, Any]) -> Any:
 		request = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
@@ -150,7 +153,9 @@ class TransitusClient(_Namespaces):
 	def __token_from_file() -> str:
 		path = os.environ.get(TOKEN_FILE_ENV)
 		if not path:
-			raise NotRunningError(f"no token: pass token= or set {TOKEN_FILE_ENV} to a file holding it; a script gets both from the runner, so start it with `transitus-cli run-script` or from the scripts panel")
+			raise NotRunningError(
+				f"no token: pass token= or set {TOKEN_FILE_ENV} to a file holding it; a script gets both from the runner, so start it with `transitus-cli run-script` or from the scripts panel"
+			)
 		if sys.platform != "win32" and os.stat(path).st_mode & (stat.S_IRWXG | stat.S_IRWXO):
 			raise TransitusError(f"{path} is readable by other users; make it owner-only (mode 0600)")
 		with open(path, encoding="utf-8") as token_file:

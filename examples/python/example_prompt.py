@@ -3,10 +3,9 @@
 
 """Asks which checks to run and for a few settings, then prints the answers.
 
-Run through the Python runner (the scripts panel or transitus-cli) it shows the questions as dialogs in the Transitus window.
-It is granted nothing but asking questions. Where nobody can answer (a scheduled run) the checked options and the field
-defaults are used. Started on its own it gets no token (see docs/user/script-examples.md); a token never belongs in
-this file.
+Run through the Python runner (the scripts panel or transitus-cli) it shows the questions as dialogs in the Transitus window; it is granted
+nothing else. Where nobody can answer (a scheduled run) the checked options and the field defaults are used. Started on its own it gets no
+token; see docs/user/script-examples.md#the-python-client.
 
 The last line printed is `folder=<folder> dry_run=<True or False>`, or `cancelled` when a dialog was closed.
 """

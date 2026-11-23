@@ -26,6 +26,25 @@ A Python program you start on its own gets no token: Transitus keeps its owner t
 
 ## The Python client
 
+A script run by Transitus imports the namespace classes and calls the API like a function
+
+```python
+from transitus import Folders, Sessions, Ui
+
+for session in Sessions.list():
+    print(session["name"])
+if Ui.confirm("Create the folder Lab?"):
+    Folders.create(name="Lab")
+```
+
+`Sessions`, `Tabs`, `Folders`, `Profiles`, `Secrets`, `Vault` and the other namespace classes share one connection that opens on first use and closes when the script ends. `Ui` asks questions and returns a result that is truthy once the user submitted it (`Ui.confirm`, `Ui.ask`, `Ui.choose`, `Ui.checklist`, `Ui.form`; `Outcome` and `FieldType` name the answers and field types). `Run.progress(0.5, "Checking")` and `Run.result(status=ResultStatus.SUCCESS, summary="Done")` report progress and a result. A server error raises a typed `RpcError` such as `NotFoundError` or `PermissionDeniedError`, and `error.kind` is an `ErrorKind`, see `example_errors.py`
+
+A program you start on its own gets no token and cannot connect; run it with `transitus-cli run-script` or from the Scripts panel. A token never belongs in a script file
+
+### Advanced: explicit client
+
+The namespace classes use `TransitusClient.connect()` for you. Use the client directly to pick the endpoint or token, to read the `scopes` the token holds, or to keep one connection per thread or process
+
 ```python
 from transitus import TransitusClient
 
@@ -35,7 +54,7 @@ with TransitusClient.connect() as transitus:
     print(transitus.sessions.list(folder=folder["id"]))
 ```
 
-Every API function is `transitus.<namespace>.<function>(**params)` with keyword parameters, for example `transitus.tabs.wait_for(tab=1, pattern="$ ", timeout_ms=30000)`. A namespace named after a Python keyword takes a trailing underscore: `import` is `transitus.import_`. A server error raises `RpcError` with `code` and `kind`. The names, parameters and result types come from the generated stubs in `examples/python/transitus/api.pyi`, so editors and type checkers know them
+Every API function is `transitus.<namespace>.<function>(**params)` with keyword parameters, for example `transitus.tabs.wait_for(tab=1, pattern="$ ", timeout_ms=30000)`; the run helpers are `transitus.run.set_progress` and `transitus.run.set_result` (`transitus.run` is the client's namespace, while `from transitus import Run` is the helper class). A namespace named after a Python keyword takes a trailing underscore: `import` is `transitus.import_`. A request the server refuses for its rate limit (`resource_limit`, code -32010) is sent again after a growing pause before the error is raised. The names, parameters and result types come from the generated stubs in `examples/python/transitus/api.pyi`, so editors and type checkers know them
 
 | Setting | Source |
 | --- | --- |
@@ -120,6 +139,8 @@ Python scripts are not sandboxed. A Python script can do anything your user can 
 | `examples/lua/ensure-keepalive-profile.lua` | Lua | Creates a keepalive profile unless one with that name exists | `api = ["sessions:read", "profiles:write"]` | Yes, through `transitus-cli` and in the example test |
 | `examples/js/ensure-keepalive-profile.js` | JavaScript | The same in JavaScript | `api = ["sessions:read", "profiles:write"]` | Yes, through `transitus-cli` and in the example test |
 | `examples/python/example_list_sessions.py` | Python | Prints the saved sessions | `api = ["sessions:read"]` | Yes, standalone against the test server |
+| `examples/python/example_tab_command.py` | Python | Runs `uname -a` on the tab the run is bound to (`Tabs.run_command`) and prints the exit status and output | `api = ["tabs:exec"]` | Parameters are parsed in the example test; running it needs a live tab |
+| `examples/python/example_errors.py` | Python | Asks for a session that does not exist and handles the `NotFoundError`; shows `RpcError` and `ErrorKind` | `api = ["sessions:read"]` | Yes, standalone against the test server |
 | `examples/python/example_prompt.py` | Python | Asks which checks to run (`ui.checklist`) and for a few settings (`ui.form`), then prints the answers | `api = ["ui:prompt"]` | Yes, standalone against the test server |
 | `examples/python/example_sync_netbox.py` | Python | Keeps a folder tree of SSH sessions in step with the devices of a NetBox server; lists the changes unless `apply=true`. See [Sync sessions from NetBox or Nautobot](inventory-sync.md) to run it and [Inventory sync conventions](inventory-sync-reference.md) for its rules | `api = ["sessions:read", "sessions:write", "vault:list", "secrets:read"]`, `secrets = ["netbox"]` | Yes, standalone against the inventory stub server |
 | `examples/python/example_sync_nautobot.py` | Python | The same for a Nautobot server | `api = ["sessions:read", "sessions:write", "vault:list", "secrets:read"]`, `secrets = ["nautobot"]` | Yes, standalone against the inventory stub server |
@@ -140,19 +161,18 @@ The script connects each session that has no connected tab, waits for the shell 
 
 ### Report progress and a result
 
-The two Lua examples above call `transitus.run.set_progress` and `transitus.run.set_result`. From Python the same calls take keyword arguments. The progress and result calls need no API scope of their own (the manifest above is for the session list); see [Show progress and a result](scripting-api.md#show-progress-and-a-result) for the limits
+The two Lua examples above call `transitus.run.set_progress` and `transitus.run.set_result`. From Python, `Run.progress` and `Run.result` take the same values, and `Progress` sends at most a few updates a second from a loop. The progress and result calls need no API scope of their own (the manifest above is for the session list); see [Show progress and a result](scripting-api.md#show-progress-and-a-result) for the limits
 
 ```python
 # transitus:capabilities
 # api = ["sessions:read"]
-from transitus import TransitusClient
+from transitus import Progress, ResultStatus, Run, Sessions
 
-with TransitusClient.connect() as client:
-    sessions = client.sessions.list()
+sessions = Sessions.list()
+with Progress("Counting") as progress:
     for i, session in enumerate(sessions, start=1):
-        if i % 10 == 0 or i == len(sessions):
-            client.run.set_progress(fraction=i / len(sessions), message=session["name"])
-    client.run.set_result(status="success", summary=f"{len(sessions)} sessions", rows=[{"label": "Sessions", "value": str(len(sessions))}])
+        progress.update(i / len(sessions), session["name"])
+Run.result(status=ResultStatus.SUCCESS, summary=f"{len(sessions)} sessions", rows=[{"label": "Sessions", "value": str(len(sessions))}])
 ```
 
 ### Run a command on one tab

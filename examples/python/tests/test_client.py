@@ -19,7 +19,7 @@ import tomllib
 import unittest
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest import mock
 
 # Local packages
@@ -125,7 +125,27 @@ class ApiRoundTripTests(ServerTestCase):
 	def test_the_owner_token_reports_every_scope_and_the_version_matches(self) -> None:
 		client = self.connect()
 
-		self.assertEqual(client.scopes, ["sessions:read", "sessions:write", "profiles:write", "tabs:read", "tabs:write", "tabs:exec", "vault:list", "credentials:write", "secrets:read", "secrets:write", "export:write", "import:write", "tabs:forward", "ui:prompt", "tabs:any", "tabs:local"])
+		self.assertEqual(
+			client.scopes,
+			[
+				"sessions:read",
+				"sessions:write",
+				"profiles:write",
+				"tabs:read",
+				"tabs:write",
+				"tabs:exec",
+				"vault:list",
+				"credentials:write",
+				"secrets:read",
+				"secrets:write",
+				"export:write",
+				"import:write",
+				"tabs:forward",
+				"ui:prompt",
+				"tabs:any",
+				"tabs:local",
+			],
+		)
 		self.assertEqual(client.api.version(), {"major": 1, "minor": 7})
 
 	def test_vault_find_maps_labels_to_ids_or_a_reason(self) -> None:
@@ -133,11 +153,16 @@ class ApiRoundTripTests(ServerTestCase):
 
 		found = client.vault.find(labels=["netops-ro", "shared", "nothing"])
 
-		self.assertEqual(found, {"matches": [
-			{"label": "netops-ro", "id": "00000000-0000-0000-0000-6e65746f7073"},
-			{"label": "shared", "id": None, "reason": "ambiguous"},
-			{"label": "nothing", "id": None, "reason": "missing"},
-		]})
+		self.assertEqual(
+			found,
+			{
+				"matches": [
+					{"label": "netops-ro", "id": "00000000-0000-0000-0000-6e65746f7073"},
+					{"label": "shared", "id": None, "reason": "ambiguous"},
+					{"label": "nothing", "id": None, "reason": "missing"},
+				]
+			},
+		)
 
 	def test_list_sessions_returns_the_fixture_sessions(self) -> None:
 		client = self.connect()
@@ -409,6 +434,18 @@ class ScopeAndAuthTests(ServerTestCase):
 		self.assertEqual(result.returncode, 0, result.stderr)
 		self.assertEqual(result.stdout.splitlines(), ["checks: disk, load", "folder=Lab dry_run=True"])
 
+	def test_the_errors_example_reports_a_missing_session_as_not_found(self) -> None:
+		result = self.run_example("example_errors.py", "read_only_token")
+
+		self.assertEqual(result.returncode, 0, result.stderr)
+		self.assertTrue(result.stdout.startswith("no such session: "), result.stdout)
+
+	def test_the_tab_command_example_asks_to_start_from_a_tab_when_the_run_has_none(self) -> None:
+		result = self.run_example("example_tab_command.py", "owner_token")
+
+		self.assertEqual(result.returncode, 0, result.stderr)
+		self.assertEqual(result.stdout.strip(), "start this script from a terminal tab")
+
 
 class PromptTests(ServerTestCase):
 	def test_a_confirm_and_a_select_round_trip_to_the_host_that_answers(self) -> None:
@@ -662,7 +699,7 @@ class SecretHandleTests(unittest.TestCase):
 	def test_a_handle_never_prints_and_cannot_be_pickled_or_joined(self) -> None:
 		handle = SecretHandle(self.HANDLE)
 
-		for shown in [str(handle), repr(handle), f"{handle}", f"{handle!r}", "%s" % handle, format(handle, ">10")]:
+		for shown in [str(handle), repr(handle), f"{handle}", f"{handle!r}", "%s" % handle, format(handle, ">10")]:  # noqa: UP031 - %-formatting is one of the paths under test
 			self.assertNotIn(self.HANDLE, shown)
 			self.assertIn("<secret>", shown)
 		self.assertNotIn(self.HANDLE, repr({"handle": handle}))
@@ -716,7 +753,14 @@ class DefaultClientTests(DefaultEnvironmentTestCase):
 		installed_in = str(Path(transitus.__file__).resolve().parent.parent)
 		environment["PYTHONPATH"] = os.pathsep.join(filter(None, [installed_in, environment.get("PYTHONPATH")]))
 
-		result = subprocess.run([sys.executable, "-c", "import transitus; from transitus import Sessions, Tabs, Ui, Run; print('imported')"], env=environment, capture_output=True, text=True, timeout=60, check=False)
+		result = subprocess.run(
+			[sys.executable, "-c", "import transitus; from transitus import Sessions, Tabs, Ui, Run; print('imported')"],
+			env=environment,
+			capture_output=True,
+			text=True,
+			timeout=60,
+			check=False,
+		)
 
 		self.assertEqual((result.returncode, result.stdout.strip()), (0, "imported"), result.stderr)
 
@@ -811,7 +855,13 @@ class DialogHelperTests(DefaultEnvironmentTestCase):
 
 	def test_a_cancelled_dialog_is_falsy_and_does_not_raise(self) -> None:
 		self.use_environment()
-		answers = {"ui.confirm": {"confirmed": False}, "ui.input": {"submitted": False}, "ui.select": {"submitted": False}, "ui.checklist": {"submitted": False}, "ui.form": {"submitted": False}}
+		answers = {
+			"ui.confirm": {"confirmed": False},
+			"ui.input": {"submitted": False},
+			"ui.select": {"submitted": False},
+			"ui.checklist": {"submitted": False},
+			"ui.form": {"submitted": False},
+		}
 
 		with mock.patch.object(DefaultClient, "call", side_effect=lambda method, _params=None: answers[method]):
 			results: list[Any] = [Ui.confirm("ok?"), Ui.ask("name?"), Ui.choose([Option("a")]), Ui.checklist([Option("a")]), Ui.form([Field("x")])]
@@ -899,13 +949,18 @@ class RunHelperTests(DefaultEnvironmentTestCase):
 			Run.progress(-0.2)
 			Run.progress(message="Working")
 
-		self.assertEqual([item.args for item in call.call_args_list], [("run.set_progress", {"fraction": 1.0, "message": "Checking"}), ("run.set_progress", {"fraction": 0.0}), ("run.set_progress", {"message": "Working"})])
+		self.assertEqual(
+			[item.args for item in call.call_args_list],
+			[("run.set_progress", {"fraction": 1.0, "message": "Checking"}), ("run.set_progress", {"fraction": 0.0}), ("run.set_progress", {"message": "Working"})],
+		)
 
 	def test_progress_and_result_reach_the_host_without_a_scope(self) -> None:
 		self.use_environment("bound_token")
 
 		self.assertIsNone(Run.progress(0.5, "x"))
-		self.assertIsNone(Run.result(status=ResultStatus.WARNING, summary="done", rows=[{"label": "a", "value": "1"}], sections=[{"title": "Log", "text": "ok", "monospace": True}]))
+		self.assertIsNone(
+			Run.result(status=ResultStatus.WARNING, summary="done", rows=[{"label": "a", "value": "1"}], sections=[{"title": "Log", "text": "ok", "monospace": True}])
+		)
 		self.assertEqual(Run.info()["label"], "bound.py")
 
 	def test_result_forwards_the_status_as_its_text_and_leaves_out_what_is_empty(self) -> None:
@@ -913,7 +968,10 @@ class RunHelperTests(DefaultEnvironmentTestCase):
 			Run.result(status=ResultStatus.SUCCESS, summary="done")
 			Run.result(status="info", rows=[{"label": "a", "value": "1"}])
 
-		self.assertEqual([item.args for item in call.call_args_list], [("run.set_result", {"status": "success", "summary": "done"}), ("run.set_result", {"status": "info", "rows": [{"label": "a", "value": "1"}]})])
+		self.assertEqual(
+			[item.args for item in call.call_args_list],
+			[("run.set_result", {"status": "success", "summary": "done"}), ("run.set_result", {"status": "info", "rows": [{"label": "a", "value": "1"}]})],
+		)
 
 	def test_over_limit_progress_and_results_fail_before_any_call(self) -> None:
 		row = {"label": "a", "value": "1"}
@@ -1004,7 +1062,7 @@ class VersionTests(unittest.TestCase):
 
 
 class TypedErrorTests(unittest.TestCase):
-	MAPPED: dict[str, type[RpcError]] = {
+	MAPPED: ClassVar[dict[str, type[RpcError]]] = {
 		"not_found": transitus.NotFoundError,
 		"permission_denied": transitus.PermissionDeniedError,
 		"cancelled": transitus.CancelledError,

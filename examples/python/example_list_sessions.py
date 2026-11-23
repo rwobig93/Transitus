@@ -3,9 +3,8 @@
 
 """Prints every saved session of a running Transitus instance.
 
-Run through the Python runner (the scripts panel or transitus-cli), the endpoint and a token limited to the scopes above come
-from the environment the runner sets up. Started on its own it gets no token (see docs/user/script-examples.md); a token
-never belongs in this file.
+Run through the Python runner (the scripts panel or transitus-cli), which sets up the endpoint and a token limited to the scopes above.
+Started on its own it gets no token; see docs/user/script-examples.md#the-python-client.
 """
 
 # region Imports

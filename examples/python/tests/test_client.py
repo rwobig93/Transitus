@@ -10,6 +10,7 @@ binary, or run scripts/python-client-tests.sh, which builds it. Run from the exa
 import json
 import os
 import pickle
+import re
 import subprocess
 import sys
 import tempfile
@@ -20,7 +21,7 @@ from unittest import mock
 
 # Local packages
 import transitus
-from transitus import ConnectionClosedError, NotRunningError, RpcError, SecretHandle, TransitusClient, UntrustedServerError
+from transitus import ConnectionClosedError, ErrorKind, NotRunningError, RpcError, SecretHandle, TransitusClient, UntrustedServerError
 from transitus._transport import Channel, open_channel
 
 # endregion
@@ -667,6 +668,103 @@ class SecretHandleTests(unittest.TestCase):
 		self.assertIsInstance(values["pw"], SecretHandle)
 		self.assertNotIsInstance(values["user"], SecretHandle)
 		self.assertNotIsInstance(tabs[0]["title"], SecretHandle)
+
+
+
+class TypedErrorTests(unittest.TestCase):
+	MAPPED: dict[str, type[RpcError]] = {
+		"not_found": transitus.NotFoundError,
+		"permission_denied": transitus.PermissionDeniedError,
+		"cancelled": transitus.CancelledError,
+		"timeout": transitus.RpcTimeoutError,
+		"unknown_method": transitus.UnknownMethodError,
+		"tab_out_of_scope": transitus.TabOutOfScopeError,
+		"tab_not_bound": transitus.TabNotBoundError,
+		"tab_gone": transitus.TabGoneError,
+		"tab_busy": transitus.TabBusyError,
+	}
+
+	def test_each_mapped_kind_raises_its_subclass_that_is_still_an_rpc_error(self) -> None:
+		for kind, error_class in self.MAPPED.items():
+			with self.subTest(kind=kind):
+				error = RpcError.make(-32000, "failed", kind)
+
+				self.assertIs(type(error), error_class)
+				self.assertIsInstance(error, RpcError)
+				self.assertIs(error.kind, ErrorKind(kind))
+				self.assertEqual(error.kind, kind)
+
+	def test_a_kind_without_a_class_is_a_plain_rpc_error(self) -> None:
+		for kind in ["invalid_request", "storage", "script", "unavailable", "resource_limit"]:
+			with self.subTest(kind=kind):
+				error = RpcError.make(-32000, "failed", kind)
+
+				self.assertIs(type(error), RpcError)
+				self.assertEqual(error.kind, kind)
+
+	def test_an_unknown_kind_is_the_unknown_member_and_keeps_the_raw_text(self) -> None:
+		error = RpcError.make(-32000, "failed", "from_the_future")
+
+		self.assertIs(type(error), RpcError)
+		self.assertIs(error.kind, ErrorKind.UNKNOWN)
+		self.assertEqual(error.raw_kind, "from_the_future")
+
+	def test_a_missing_kind_stays_none(self) -> None:
+		error = RpcError.make(-32000, "failed", None)
+
+		self.assertIsNone(error.kind)
+		self.assertIsNone(error.raw_kind)
+
+	def test_the_enum_lists_exactly_the_kinds_of_the_stub_literal(self) -> None:
+		stub = (PYTHON_DIR / "transitus" / "api.pyi").read_text(encoding="utf-8")
+		match = re.search(r"^ErrorKind: TypeAlias = Literal\[(.*)\]$", stub, re.MULTILINE)
+		assert match is not None
+		literal = set(re.findall(r'"([a-z_]+)"', match.group(1)))
+
+		self.assertEqual({kind.value for kind in ErrorKind} - {"unknown"}, literal)
+
+	def test_a_mistyped_namespace_or_function_names_the_closest_valid_one(self) -> None:
+		client = TransitusClient(ScriptedChannel([(-32601, "unknown_method")] * 3), [])
+
+		with self.assertRaises(transitus.UnknownMethodError) as namespace:
+			client.call("session.list")
+		with self.assertRaises(RpcError) as function:
+			client.call("sessions.lst")
+		with self.assertRaises(RpcError) as unrelated:
+			client.call("zzzzzz.qqqqqq")
+
+		self.assertIn("did you mean `sessions.list`?", namespace.exception.message)
+		self.assertIn("did you mean `sessions.list`?", function.exception.message)
+		self.assertNotIn("did you mean", unrelated.exception.message)
+
+	def test_a_closed_connection_says_what_to_do(self) -> None:
+		class EmptyChannel(Channel):
+			def _recv(self, size: int) -> bytes:
+				return b""
+
+		with self.assertRaises(ConnectionClosedError) as raised:
+			EmptyChannel().read_line()
+
+		self.assertIn("run the script again", str(raised.exception))
+
+	@unittest.skipIf(sys.platform == "win32", "the directory check is a POSIX one")
+	def test_an_untrusted_server_says_that_no_token_was_sent(self) -> None:
+		with tempfile.TemporaryDirectory() as directory:
+			os.chmod(directory, 0o755)
+
+			with self.assertRaises(UntrustedServerError) as raised:
+				TransitusClient.connect(os.path.join(directory, "api.sock"), "token")
+
+		self.assertIn("no token was sent", str(raised.exception))
+
+	def test_a_run_without_a_token_points_at_the_script_runner(self) -> None:
+		with mock.patch.dict(os.environ, clear=False) as environment:
+			environment.pop(transitus.TOKEN_FILE_ENV, None)
+
+			with self.assertRaises(NotRunningError) as raised:
+				TransitusClient.connect("unused")
+
+		self.assertIn("transitus-cli run-script", str(raised.exception))
 
 
 class StubSyncTests(unittest.TestCase):

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Self
 
 # Local packages
 from ._transport import Channel, default_endpoint, open_channel
-from .errors import RpcError, TransitusError
+from .errors import ErrorKind, NotRunningError, RpcError, TransitusError
 from .handles import HandleSlots
 
 # endregion
@@ -23,7 +23,7 @@ TOKEN_FILE_ENV = "TRANSITUS_API_TOKEN_FILE"
 
 # The server refuses a request over its per-connection rate with this code and error kind; the client waits and sends the request again.
 RATE_LIMIT_CODE = -32010
-RATE_LIMIT_KIND = "resource_limit"
+RATE_LIMIT_KIND = ErrorKind.RESOURCE_LIMIT
 RETRY_ATTEMPTS = 8
 RETRY_FIRST_DELAY = 0.05
 RETRY_MAX_DELAY = 1.0
@@ -141,7 +141,7 @@ class TransitusClient(_Namespaces):
 		response = json.loads(channel.read_line())
 		error = response.get("error")
 		if error is not None:
-			raise RpcError(error["code"], error["message"], (error.get("data") or {}).get("kind"))
+			raise RpcError.make(error["code"], error["message"], (error.get("data") or {}).get("kind"), method)
 		if response.get("id") != request_id:
 			raise TransitusError("the server sent a response for another request")
 		return response.get("result")
@@ -150,7 +150,7 @@ class TransitusClient(_Namespaces):
 	def __token_from_file() -> str:
 		path = os.environ.get(TOKEN_FILE_ENV)
 		if not path:
-			raise TransitusError(f"no token: pass token= or set {TOKEN_FILE_ENV} to a file holding it")
+			raise NotRunningError(f"no token: pass token= or set {TOKEN_FILE_ENV} to a file holding it; a script gets both from the runner, so start it with `transitus-cli run-script` or from the scripts panel")
 		if sys.platform != "win32" and os.stat(path).st_mode & (stat.S_IRWXG | stat.S_IRWXO):
 			raise TransitusError(f"{path} is readable by other users; make it owner-only (mode 0600)")
 		with open(path, encoding="utf-8") as token_file:

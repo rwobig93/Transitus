@@ -12,6 +12,7 @@ from types import ModuleType
 
 # Local packages
 from transitus_sysadmin import Command, CommandResult, ExitCode, PrivilegeMode, ResultSection, RunResult, SecretRef, SysadminRunner, SysadminTask
+from transitus_sysadmin.active_directory import ABSENT
 from transitus_sysadmin.testing import (
 	Answer,
 	CommandTable,
@@ -384,7 +385,7 @@ class SimulatedAdHost:
 		script, args = words[2], words[4:]
 		if script == READ_SCRIPT and len(args) == 1:
 			found = self.files.get(args[0])
-			return self.__done(0, (found.content if found else JOIN.ABSENT) + "\n", False)
+			return self.__done(0, (found.content if found else ABSENT) + "\n", False)
 		if script.startswith(WRITE_FILE_PREFIX):
 			path, mode, lines = args[0], args[1], args[2:]
 			old = self.files.get(path)

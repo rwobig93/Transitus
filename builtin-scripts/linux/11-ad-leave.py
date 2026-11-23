@@ -58,22 +58,17 @@ from transitus_sysadmin import (
 	ValidatorKind,
 	Validators,
 	require_api,
+	tail,
 )
+from transitus_sysadmin.active_directory import DROP_IN, REALM_PASSWORD_PROMPT_REGEX, SUDOERS, AuthselectState, ManagedFiles, RealmList
 from transitus_sysadmin.validators import TerminalText
 
 # endregion
 
 # region Globals
 
-MANAGED_HEADER = "# managed by transitus"
-DROP_IN = "/etc/sssd/conf.d/50-transitus.conf"
-SUDOERS = "/etc/sudoers.d/transitus-ad"
-AUTHSELECT_RECORD = "authselect-before-join.txt"
-# realm(8) asks `Password for <user>: ` on its own line; anchored so the echo of the command line never matches.
-LEAVE_PROMPT_REGEX = r"^Password for [^\s:]+: ?$"
 LEAVE_TIMEOUT_S = 300
 NOT_FOUND = 127
-ABSENT = "@@absent"
 MANUAL_PAM: dict[DistroFamily, str] = {
 	DistroFamily.DEBIAN: "pam-auth-update --disable mkhomedir",
 	DistroFamily.SUSE: "pam-config -d --mkhomedir",
@@ -84,90 +79,6 @@ MANUAL_PAM: dict[DistroFamily, str] = {
 
 
 # region Classes
-
-
-class Output:
-	"""Small readers of command output."""
-
-	@staticmethod
-	def tail(output: str, lines: int = 3) -> str:
-		kept = [line for line in output.splitlines() if line.strip()][-lines:]
-		return TerminalText.clean(" | ".join(kept), 400) or "no output"
-
-
-@dataclass(frozen=True)
-class RealmEntry:
-	"""One realm of `realm list`: its name line and the `key: value` lines under it."""
-
-	name: str
-	fields: dict[str, str] = field(default_factory=dict)
-
-	@property
-	def domain(self) -> str:
-		return self.fields.get("domain-name", self.name).lower()
-
-	@property
-	def joined(self) -> bool:
-		return self.fields.get("configured", "") == "kerberos-member"
-
-
-class RealmList:
-	"""The realms `realm list` printed."""
-
-	def __init__(self, entries: list[RealmEntry]) -> None:
-		self.__entries = list(entries)
-
-	@classmethod
-	def parse(cls, text: str) -> "RealmList":
-		entries: list[RealmEntry] = []
-		for raw in text.splitlines():
-			line = raw.rstrip()
-			if not line.strip():
-				continue
-			if not line[0].isspace():
-				entries.append(RealmEntry(line.strip()))
-				continue
-			key, separator, value = line.strip().partition(":")
-			if separator and entries:
-				entries[-1].fields[key] = value.strip()
-		return cls(entries)
-
-	def joined_to(self, domain: str) -> bool:
-		return any(entry.joined and entry.domain == domain.lower() for entry in self.__entries)
-
-	def joined_domains(self) -> list[str]:
-		return [entry.domain for entry in self.__entries if entry.joined]
-
-
-@dataclass(frozen=True)
-class AuthselectState:
-	"""What `authselect current` printed (or a transitus backup recorded): the profile and its features."""
-
-	profile: str | None
-	features: tuple[str, ...] = ()
-
-	@classmethod
-	def parse(cls, text: str) -> "AuthselectState":
-		profile: str | None = None
-		features: list[str] = []
-		for raw in text.splitlines():
-			line = raw.strip()
-			if line.startswith("Profile ID:"):
-				profile = line.partition(":")[2].strip() or None
-			elif line.startswith("- ") and profile is not None:
-				features.append(line[2:].strip())
-		return cls(profile, tuple(features))
-
-	@property
-	def restorable(self) -> bool:
-		"""Whether every name is plain enough to pass to `authselect select` (custom profiles are left to the admin)."""
-		return self.profile is not None and all(Validators.is_valid(ValidatorKind.PACKAGE, name) for name in (self.profile, *self.features))
-
-	def same_as(self, other: "AuthselectState") -> bool:
-		return self.profile == other.profile and set(self.features) == set(other.features)
-
-	def describe(self) -> str:
-		return " ".join((self.profile or "none", *self.features))
 
 
 @dataclass
@@ -182,22 +93,6 @@ class LeaveState:
 	record: AuthselectState | None = None
 	current: AuthselectState | None = None
 	notes: list[str] = field(default_factory=list)
-
-
-class Files:
-	"""Reading root-only files and recognising the transitus-managed ones."""
-
-	@staticmethod
-	def read(ctx: TaskContext, path: str) -> str | None:
-		result = ctx.run(Command.sh('if [ -e "$1" ]; then cat "$1"; else echo @@absent; fi', path, mutates=False, needs_root=True))
-		if not result.ok:
-			raise StepFailedError(f"reading {path} as root failed (exit {result.exit_code}): {Output.tail(result.output)}")
-		text = result.output.rstrip("\n")
-		return None if text == ABSENT else text
-
-	@staticmethod
-	def managed(text: str | None) -> bool:
-		return text is not None and text.splitlines()[:1] == [MANAGED_HEADER]
 
 
 class LeaveStep(Step):
@@ -223,9 +118,9 @@ class LeaveStep(Step):
 		secret = ctx.ui.secret(f"Password of the domain account {self.join_user} that deletes this host's computer account in {self.domain}", title="Leave the domain")
 		if secret is None:
 			raise CancelledError("no password was given, so the host did not leave the domain")
-		result = ctx.remote.run(command, secret=secret, secret_prompt=LEAVE_PROMPT_REGEX)
+		result = ctx.remote.run(command, secret=secret, secret_prompt=REALM_PASSWORD_PROMPT_REGEX)
 		if not result.ok:
-			raise StepFailedError(f"`realm leave` failed (exit {result.exit_code}): {Output.tail(result.output)}")
+			raise StepFailedError(f"`realm leave` failed (exit {result.exit_code}): {tail(result.output)}")
 		return []
 
 	def verify(self, ctx: TaskContext) -> bool:
@@ -313,10 +208,10 @@ class AdLeaveTask(SysadminTask):
 			state.joined = parsed.joined_to(domain)
 			state.other_domains = [name for name in parsed.joined_domains() if name != domain.lower()]
 		elif realms.exit_code != NOT_FOUND:
-			raise StepFailedError(f"`realm list` failed (exit {realms.exit_code}): {Output.tail(realms.output)}")
+			raise StepFailedError(f"`realm list` failed (exit {realms.exit_code}): {tail(realms.output)}")
 		ctx.progress(None, "Reading the files the join manages")
-		state.drop_in = Files.read(ctx, DROP_IN)
-		state.sudoers = Files.read(ctx, SUDOERS)
+		state.drop_in = ManagedFiles.read(ctx, DROP_IN)
+		state.sudoers = ManagedFiles.read(ctx, SUDOERS)
 		if ctx.facts.family is DistroFamily.RHEL:
 			self.__authselect(ctx, state)
 		self.__state = state
@@ -331,12 +226,12 @@ class AdLeaveTask(SysadminTask):
 		notes = list(state.notes)
 		self.__left_alone = []
 		section = f"[domain/{domain.lower()}]"
-		if Files.managed(state.drop_in) and section in (state.drop_in or "").splitlines():
+		if ManagedFiles.is_managed(state.drop_in) and section in (state.drop_in or "").splitlines():
 			steps.append(RemoveManagedFileStep(DROP_IN, "Remove the SSSD drop-in", [Command.argv("systemctl", "try-restart", "sssd.service", mutates=True, needs_root=True)]))
 		elif state.drop_in is not None:
 			self.__left_alone.append(f"{DROP_IN} is left alone: it is not the transitus drop-in of {domain}")
 			notes.append(self.__left_alone[-1])
-		if Files.managed(state.sudoers):
+		if ManagedFiles.is_managed(state.sudoers):
 			steps.append(RemoveManagedFileStep(SUDOERS, "Remove the sudoers drop-in", []))
 		elif state.sudoers is not None:
 			self.__left_alone.append(f"{SUDOERS} is left alone: it is not managed by transitus")
@@ -384,7 +279,7 @@ class AdLeaveTask(SysadminTask):
 			state.notes.append("no transitus backup records the authselect profile from before the join, so it is not restored")
 			return
 		state.record_path = paths[-1]
-		text = Files.read(ctx, paths[-1])
+		text = ManagedFiles.read(ctx, paths[-1])
 		state.record = AuthselectState.parse(text or "")
 		if state.record.profile is None:
 			state.notes.append(f"authselect managed no profile before the join ({state.record_path}), so none is restored")

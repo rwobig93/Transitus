@@ -121,7 +121,7 @@ class LeaveFlowTests(LeaveCase):
 		self.assertEqual(run.changes()[0], "realm leave -U svc-join --remove corp.example.com")
 		secret, prompt = run.secret_of("realm leave")
 		self.assertIs(secret, run.issued("Password of the domain account svc-join"))
-		self.assertEqual(prompt, LEAVE.LEAVE_PROMPT_REGEX)
+		self.assertEqual(prompt, LEAVE.REALM_PASSWORD_PROMPT_REGEX)
 		self.assertEqual([call.display.split()[0] for call in run.remote.calls if call.secret_fed], ["sudo", "realm"])
 		confirm = next(event.position for event in run.log.prompts("text"))
 		asked = next(event.position for event in run.log.prompts("secret") if event.text.startswith("Password of"))
@@ -269,7 +269,7 @@ class FakeSdkTests(unittest.TestCase):
 		self.assertEqual(code, ExitCode.OK, "\n".join(lines))
 		client.log.assert_pure_before_confirm()
 		prompts = [params["secret_input"]["prompt"] for method, params in client.calls if method == "tabs.run_command" and params.get("secret_input")]
-		self.assertEqual(prompts[-1], LEAVE.LEAVE_PROMPT_REGEX)
+		self.assertEqual(prompts[-1], LEAVE.REALM_PASSWORD_PROMPT_REGEX)
 		self.assertFalse(host.joined)
 		client.vault.assert_absent("\n".join(lines) + repr(client.calls), "the run log or the SDK calls")
 

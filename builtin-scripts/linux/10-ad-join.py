@@ -120,7 +120,9 @@ from transitus_sysadmin import (
 	ValidatorKind,
 	Validators,
 	require_api,
+	tail,
 )
+from transitus_sysadmin.active_directory import AUTHSELECT_RECORD, DROP_IN, MANAGED_HEADER, REALM_PASSWORD_PROMPT_REGEX, SUDOERS, AuthselectState, ManagedFiles, RealmList
 from transitus_sysadmin.command import PACKAGE_TIMEOUT_S
 from transitus_sysadmin.validators import TerminalText
 
@@ -128,16 +130,10 @@ from transitus_sysadmin.validators import TerminalText
 
 # region Globals
 
-MANAGED_HEADER = "# managed by transitus"
 DROP_IN_DIR = "/etc/sssd/conf.d"
-DROP_IN = "/etc/sssd/conf.d/50-transitus.conf"
-SUDOERS = "/etc/sudoers.d/transitus-ad"
 BACKUP_PREFIX = "/root/transitus-backup-"
-AUTHSELECT_RECORD = "authselect-before-join.txt"
 BACKUP_FILES = ("/etc/sssd/sssd.conf", "/etc/krb5.conf", "/etc/nsswitch.conf")
 PAM_SESSION = "/etc/pam.d/common-session"
-# realm(8) asks `Password for <user>: ` on its own line; anchored so the echo of the command line never matches.
-JOIN_PROMPT_REGEX = r"^Password for [^\s:]+: ?$"
 DC_PORTS = ("53", "88", "389", "445", "464", "3268")
 # Kerberos refuses tickets beyond a 300 s clock skew by default.
 MAX_SKEW_S = 300.0
@@ -147,7 +143,6 @@ JOIN_TIMEOUT_S = 300
 DISCOVER_TIMEOUT_S = 60
 PORT_TIMEOUT_S = 10
 NOT_FOUND = 127
-ABSENT = "@@absent"
 STAMP = re.compile(r"[0-9]{8}-[0-9]{6}")
 UNMANAGED_PAM = "PAM is not managed by authselect, so home directories are not created: review authselect-migration(7) and select the sssd profile with with-mkhomedir"
 
@@ -205,111 +200,9 @@ class Output:
 	"""Small readers of command output."""
 
 	@staticmethod
-	def tail(output: str, lines: int = 3) -> str:
-		"""The last non-empty lines, cleaned for a message."""
-		kept = [line for line in output.splitlines() if line.strip()][-lines:]
-		return TerminalText.clean(" | ".join(kept), 400) or "no output"
-
-	@staticmethod
 	def missing_tool(result: CommandResult) -> bool:
 		"""Whether the program was not found (`env` exits 127)."""
 		return result.exit_code == NOT_FOUND
-
-
-@dataclass(frozen=True)
-class RealmEntry:
-	"""One realm of `realm list` or `realm discover`: its name line and the `key: value` lines under it."""
-
-	name: str
-	fields: dict[str, str] = field(default_factory=dict)
-
-	@property
-	def domain(self) -> str:
-		return self.fields.get("domain-name", self.name).lower()
-
-	@property
-	def joined(self) -> bool:
-		return self.fields.get("configured", "") == "kerberos-member"
-
-	@property
-	def server_software(self) -> str:
-		return self.fields.get("server-software", "")
-
-	@property
-	def login_policy(self) -> str:
-		return self.fields.get("login-policy", "")
-
-	def names(self, key: str) -> frozenset[str]:
-		"""A comma list such as `permitted-groups`, lower case."""
-		return frozenset(name.strip().lower() for name in self.fields.get(key, "").split(",") if name.strip())
-
-
-class RealmList:
-	"""The realms `realm list` or `realm discover` printed."""
-
-	def __init__(self, entries: list[RealmEntry]) -> None:
-		self.__entries = list(entries)
-
-	@property
-	def entries(self) -> list[RealmEntry]:
-		return list(self.__entries)
-
-	@classmethod
-	def parse(cls, text: str) -> "RealmList":
-		entries: list[RealmEntry] = []
-		for raw in text.splitlines():
-			line = raw.rstrip()
-			if not line.strip():
-				continue
-			if not line[0].isspace():
-				entries.append(RealmEntry(line.strip()))
-				continue
-			key, separator, value = line.strip().partition(":")
-			if not separator or not entries:
-				continue
-			fields = entries[-1].fields
-			value = value.strip()
-			fields[key] = f"{fields[key]}, {value}" if key in fields and value else value
-		return cls(entries)
-
-	def find(self, domain: str) -> RealmEntry | None:
-		return next((entry for entry in self.__entries if entry.domain == domain.lower()), None)
-
-	def joined_to(self, domain: str) -> bool:
-		entry = self.find(domain)
-		return entry is not None and entry.joined
-
-	def other_joined(self, domain: str) -> str | None:
-		"""Another domain this host is a member of, or None."""
-		return next((entry.domain for entry in self.__entries if entry.joined and entry.domain != domain.lower()), None)
-
-
-@dataclass(frozen=True)
-class AuthselectState:
-	"""What `authselect current` printed: the profile and its features, or no profile when authselect does not manage PAM."""
-
-	profile: str | None
-	features: tuple[str, ...] = ()
-
-	@classmethod
-	def parse(cls, text: str) -> "AuthselectState":
-		profile: str | None = None
-		features: list[str] = []
-		for raw in text.splitlines():
-			line = raw.strip()
-			if line.startswith("Profile ID:"):
-				profile = line.partition(":")[2].strip() or None
-			elif line.startswith("- ") and profile is not None:
-				features.append(line[2:].strip())
-		return cls(profile, tuple(features))
-
-	@property
-	def managed(self) -> bool:
-		return self.profile is not None
-
-	@property
-	def mkhomedir(self) -> bool:
-		return self.profile == "sssd" and "with-mkhomedir" in self.features
 
 
 class NameList:
@@ -488,31 +381,15 @@ class HostCommands:
 		return Command.argv("realm", "discover", domain, mutates=False, timeout_s=DISCOVER_TIMEOUT_S)
 
 	@staticmethod
-	def read_root_file(path: str) -> Command:
-		return Command.sh('if [ -e "$1" ]; then cat "$1"; else echo @@absent; fi', path, mutates=False, needs_root=True)
-
-	@staticmethod
 	def authselect_current() -> Command:
 		return Command.argv("authselect", "current", mutates=False)
-
-	@staticmethod
-	def file_text(result: CommandResult) -> str | None:
-		"""The content `read_root_file` printed, or None for a missing file."""
-		if not result.ok:
-			raise StepFailedError(f"reading a file as root failed (exit {result.exit_code}): {Output.tail(result.output)}")
-		text = result.output.rstrip("\n")
-		return None if text == ABSENT else text
-
-	@staticmethod
-	def managed(text: str | None) -> bool:
-		return text is None or text.splitlines()[:1] == [MANAGED_HEADER]
 
 	@classmethod
 	def discovery(cls, ctx: TaskContext, domain: str) -> RealmList:
 		"""`realm discover`; refused when the domain does not answer as Active Directory."""
 		result = ctx.run(cls.discover(domain))
 		if not result.ok:
-			raise StepFailedError(f"`realm discover` found no domain {domain}: {Output.tail(result.output)}")
+			raise StepFailedError(f"`realm discover` found no domain {domain}: {tail(result.output)}")
 		found = RealmList.parse(result.output)
 		if not any(entry.server_software == "active-directory" for entry in found.entries):
 			kinds = ", ".join(sorted({entry.server_software or "unknown" for entry in found.entries})) or "nothing"
@@ -679,7 +556,7 @@ class JoinPreflight:
 			self.__table.add("Discovery", Verdict.WARN, "realmd is not installed yet; the domain is discovered after the package step")
 			return
 		if not result.ok:
-			self.__table.add("Membership", Verdict.FAIL, f"`realm list` failed: {Output.tail(result.output)}")
+			self.__table.add("Membership", Verdict.FAIL, f"`realm list` failed: {tail(result.output)}")
 			return
 		state.realm_available = True
 		state.realms = RealmList.parse(result.output)
@@ -722,8 +599,8 @@ class JoinPreflight:
 		state.pam_mkhomedir = self.__run(Command.argv("grep", "-qs", "pam_mkhomedir", PAM_SESSION, mutates=False)).ok
 
 	def __managed_file(self, path: str, label: str) -> str | None:
-		text = HostCommands.file_text(self.__run(HostCommands.read_root_file(path)))
-		if not HostCommands.managed(text):
+		text = ManagedFiles.text(self.__run(ManagedFiles.read_command(path)))
+		if not ManagedFiles.may_write(text):
 			self.__table.add(label, Verdict.FAIL, f"{path} exists and is not managed by transitus; move it away first")
 		return text
 
@@ -744,7 +621,7 @@ class PackageQuery:
 		result = ctx.run(Command.argv("rpm", "-q", *wanted, mutates=False))
 		absent = set(re.findall(r"^package (\S+) is not installed$", result.output, re.MULTILINE))
 		if not result.ok and not absent:
-			raise StepFailedError(f"`rpm -q` failed (exit {result.exit_code}): {Output.tail(result.output)}")
+			raise StepFailedError(f"`rpm -q` failed (exit {result.exit_code}): {tail(result.output)}")
 		return tuple(name for name in wanted if name in absent)
 
 	@staticmethod
@@ -771,7 +648,7 @@ class JoinStep(Step):
 		"""Runs `command` (inside `apply`) and fails the step when it fails."""
 		result = ctx.run(command)
 		if not result.ok:
-			raise StepFailedError(f"`{command.head}` failed (exit {result.exit_code}): {Output.tail(result.output)}")
+			raise StepFailedError(f"`{command.head}` failed (exit {result.exit_code}): {tail(result.output)}")
 		return result
 
 
@@ -880,7 +757,7 @@ class RealmJoinStep(JoinStep):
 		secret = ctx.ui.secret(f"Password of the domain account {self.settings.join_user} that joins this host to {self.settings.domain}", title="Join the domain")
 		if secret is None:
 			raise CancelledError("no join password was given, so the host was not joined")
-		return [command.with_secret(secret, JOIN_PROMPT_REGEX)]
+		return [command.with_secret(secret, REALM_PASSWORD_PROMPT_REGEX)]
 
 	def verify(self, ctx: TaskContext) -> bool:
 		result = ctx.run(HostCommands.realm_list())
@@ -997,7 +874,7 @@ class SssdDropInStep(JoinStep):
 		if not checked.ok:
 			self.run_checked(ctx, Command.argv("rm", "-f", DROP_IN, mutates=True, needs_root=True))
 			self.state.drop_in = None
-			raise StepFailedError(f"`sssctl config-check` refused the configuration, so {DROP_IN} was removed again: {Output.tail(checked.output)}")
+			raise StepFailedError(f"`sssctl config-check` refused the configuration, so {DROP_IN} was removed again: {tail(checked.output)}")
 		self.state.drop_in = "\n".join(self.settings.drop_in_lines())
 		return [
 			Command.argv("systemctl", "restart", "sssd.service", mutates=True, needs_root=True),
@@ -1026,7 +903,7 @@ class SudoersStep(JoinStep):
 		checked = ctx.run(Command.argv("visudo", "-cf", temporary, mutates=False, needs_root=True))
 		if not checked.ok:
 			self.run_checked(ctx, remove)
-			raise StepFailedError(f"`visudo -cf` refused the sudoers line, so nothing was installed: {Output.tail(checked.output)}")
+			raise StepFailedError(f"`visudo -cf` refused the sudoers line, so nothing was installed: {tail(checked.output)}")
 		return [Command.argv("install", "-m", "0440", "-o", "root", "-g", "root", temporary, SUDOERS, mutates=True, needs_root=True), remove]
 
 	def expected(self, ctx: TaskContext) -> str:

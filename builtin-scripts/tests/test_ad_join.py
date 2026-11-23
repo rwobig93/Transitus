@@ -113,7 +113,7 @@ class JoinFlowTests(JoinCase):
 		self.assertIsNotNone(secret)
 		self.assertIs(secret, run.issued("Password of the domain account"))
 		self.assertIsNot(secret, run.issued("sudo password"))
-		self.assertEqual(prompt, JOIN.JOIN_PROMPT_REGEX)
+		self.assertEqual(prompt, JOIN.REALM_PASSWORD_PROMPT_REGEX)
 		join_call = next(call for call in run.remote.calls if call.display.startswith("realm join"))
 		self.assertTrue(join_call.secret_fed)
 		self.assertNotIn("-p", join_call.display.split())
@@ -125,10 +125,10 @@ class JoinFlowTests(JoinCase):
 		run.assert_no_secret_leaks()
 
 	def test_the_prompt_regex_matches_realms_prompt_and_not_the_echoed_command(self) -> None:
-		self.assertIsNotNone(re.search(JOIN.JOIN_PROMPT_REGEX, "Password for Administrator: "))
-		self.assertIsNotNone(re.search(JOIN.JOIN_PROMPT_REGEX, "Password for admin@CORP.EXAMPLE.COM:"))
+		self.assertIsNotNone(re.search(JOIN.REALM_PASSWORD_PROMPT_REGEX, "Password for Administrator: "))
+		self.assertIsNotNone(re.search(JOIN.REALM_PASSWORD_PROMPT_REGEX, "Password for admin@CORP.EXAMPLE.COM:"))
 		echoed = "command sudo -n env LC_ALL=C realm join --verbose -U Administrator corp.example.com"
-		self.assertIsNone(re.search(JOIN.JOIN_PROMPT_REGEX, echoed))
+		self.assertIsNone(re.search(JOIN.REALM_PASSWORD_PROMPT_REGEX, echoed))
 
 	def test_a_dismissed_join_password_joins_nothing(self) -> None:
 		host = SimulatedAdHost("rhel9")
@@ -564,7 +564,7 @@ class FakeSdkTests(unittest.TestCase):
 		self.assertEqual(code, ExitCode.OK, "\n".join(lines))
 		client.log.assert_pure_before_confirm()
 		inputs = self.__secret_inputs(client.calls)
-		self.assertEqual([prompt for _, prompt, _ in inputs], [SUDO_PROMPT_REGEX, JOIN.JOIN_PROMPT_REGEX])
+		self.assertEqual([prompt for _, prompt, _ in inputs], [SUDO_PROMPT_REGEX, JOIN.REALM_PASSWORD_PROMPT_REGEX])
 		self.assertTrue(inputs[1][2].startswith("command sudo -n env ") and " realm join --verbose -U Administrator corp.example.com" in inputs[1][2])
 		self.assertNotEqual(str.__str__(inputs[0][0]), str.__str__(inputs[1][0]))
 		self.assertTrue(str.__str__(inputs[1][0]).startswith("sec_"))

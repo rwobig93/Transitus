@@ -8,9 +8,11 @@
 # Usage: scripts/python-client-tests.sh            run on this host (needs Python 3.11+ with venv)
 #        scripts/python-client-tests.sh --docker   run in the CI Rust image with Debian's Python,
 #                                                  for hosts without Python (Windows)
-#        scripts/python-client-tests.sh --typecheck   only type-check the package: mypy (pinned in scripts/python-pins.sh, in a
-#                                                  throwaway venv) for --platform linux and --platform win32;
-#                                                  combines with --docker (--docker --typecheck)
+#        scripts/python-client-tests.sh --typecheck   only type-check the package and the example scripts: mypy (pinned in
+#                                                  scripts/python-pins.sh, in a throwaway venv) for --platform linux and --platform win32
+#        scripts/python-client-tests.sh --lint        only lint examples/python: ruff check and ruff format --check (pinned in
+#                                                  scripts/python-pins.sh, in a throwaway venv)
+#                                                  --typecheck and --lint combine with each other and with --docker (--docker --lint)
 #   TRANSITUS_PYTHON              interpreter to use on this host (default: python3, then python)
 #   TRANSITUS_RPC_FIXTURE          prebuilt rpc_fixture binary (CI builds it in a separate job);
 #                                  without it the script builds the example with cargo
@@ -45,14 +47,17 @@ if [ "${1:-}" = "--docker" ]; then
 fi
 
 typecheck=0
-case "${1:-}" in
-    "") ;;
-    --typecheck) typecheck=1 ;;
-    *)
-        echo "$0: unknown argument: $1" >&2
-        exit 2
-        ;;
-esac
+lint=0
+for argument in "$@"; do
+    case "$argument" in
+        --typecheck) typecheck=1 ;;
+        --lint) lint=1 ;;
+        *)
+            echo "$0: unknown argument: $argument" >&2
+            exit 2
+            ;;
+    esac
+done
 
 python="${TRANSITUS_PYTHON:-}"
 if [ -z "$python" ]; then
@@ -80,17 +85,28 @@ make_venv() {
     fi
 }
 
-if [ "$typecheck" = 1 ]; then
+if [ "$typecheck" = 1 ] || [ "$lint" = 1 ]; then
     make_venv
-    "$venv_python" -m pip install --quiet "mypy==$MYPY_VERSION"
-    # The package branches on sys.platform, so each platform sees different code.
-    (
-        cd examples/python
-        for platform in linux win32; do
-            echo "--- mypy --platform $platform"
-            "$venv_python" -m mypy --cache-dir "$work/mypy-cache" --platform "$platform" transitus
-        done
-    )
+    if [ "$typecheck" = 1 ]; then
+        "$venv_python" -m pip install --quiet "mypy==$MYPY_VERSION"
+        # The package branches on sys.platform, so each platform sees different code. The examples import the package from this folder.
+        (
+            cd examples/python
+            for platform in linux win32; do
+                echo "--- mypy --platform $platform"
+                "$venv_python" -m mypy --cache-dir "$work/mypy-cache" --platform "$platform" transitus example_*.py
+            done
+        )
+    fi
+    if [ "$lint" = 1 ]; then
+        "$venv_python" -m pip install --quiet "ruff==$RUFF_VERSION"
+        echo "--- ruff $RUFF_VERSION (check and format --check)"
+        (
+            cd examples/python
+            "$venv_python" -m ruff check --no-cache .
+            "$venv_python" -m ruff format --check --no-cache .
+        )
+    fi
     exit 0
 fi
 

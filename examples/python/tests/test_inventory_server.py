@@ -175,7 +175,10 @@ class FixtureShapeTests(unittest.TestCase):
 			self.assertIn("", labels, f"{product.name}: an empty field")
 
 	def test_each_product_serves_the_tables_the_scripts_read(self) -> None:
-		for product, tables in ((NETBOX, {"devices", "locations", "racks", "sites", "virtual-machines"}), (NAUTOBOT, {"devices", "locations", "racks", "virtual-machines", "clusters"})):
+		for product, tables in (
+			(NETBOX, {"devices", "locations", "racks", "sites", "virtual-machines"}),
+			(NAUTOBOT, {"devices", "locations", "racks", "virtual-machines", "clusters"}),
+		):
 			self.assertEqual({path.stem for path in (FIXTURES / product.name).glob("*.json")}, tables, product.name)
 
 

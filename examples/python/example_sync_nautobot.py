@@ -519,9 +519,11 @@ class DesiredTree:
 		if kind == "device":
 			return cast("Row | None", row.get("location"))
 		cluster = row.get("cluster") or {}
-		return cast("Row | None", self.__clusters.get(str(cluster.get("id")), cluster).get("location"))
+		return cast("Row | None", (self.__clusters.get(str(cluster.get("id"))) or cluster).get("location"))
 
-	def __append(self, row: Row, kind: Literal["device", "vm"], name: str, place: list[str], role: str | None, address: str | None, racks: Mapping[str, Row], protocol: str | None) -> None:
+	def __append(
+		self, row: Row, kind: Literal["device", "vm"], name: str, place: list[str], role: str | None, address: str | None, racks: Mapping[str, Row], protocol: str | None
+	) -> None:
 		"""Adds the object below its location, or below the unknown location folder when it has none, then its role and the folder of its kind."""
 		settings = self.__settings
 		if not place and settings.unknown_location_folder:

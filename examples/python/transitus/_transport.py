@@ -57,7 +57,9 @@ class Channel:
 			scanned = len(self.__buffer)
 			chunk = self._recv(65536)
 			if not chunk:
-				raise ConnectionClosedError("the server closed the connection, for example after rejecting the token or when Transitus exited; restart Transitus if needed and run the script again")
+				raise ConnectionClosedError(
+					"the server closed the connection, for example after rejecting the token or when Transitus exited; restart Transitus if needed and run the script again"
+				)
 			self.__buffer += chunk
 
 
@@ -128,7 +130,6 @@ if sys.platform == "win32":
 		def close(self) -> None:
 			self.__file.close()
 
-
 	class WindowsPipe:
 		"""Opens a named pipe at identification level, so the server cannot impersonate this process."""
 
@@ -173,7 +174,6 @@ if sys.platform == "win32":
 				raise
 			return cast(BinaryIO, os.fdopen(descriptor, "r+b", buffering=0))
 
-
 	class WindowsIdentity:
 		"""The Win32 calls behind the same-user check of a pipe server, through ctypes."""
 
@@ -207,7 +207,9 @@ if sys.platform == "win32":
 			except OSError:
 				trusted = False
 			if not trusted:
-				raise UntrustedServerError(f"the local API at {path} is not served by the current user, so no token was sent; make sure only your own Transitus instance owns that pipe")
+				raise UntrustedServerError(
+					f"the local API at {path} is not served by the current user, so no token was sent; make sure only your own Transitus instance owns that pipe"
+				)
 
 		@classmethod
 		def __process_sid(cls, process: int) -> str:
@@ -264,7 +266,9 @@ if sys.platform != "win32":
 		except FileNotFoundError as ex:
 			raise NotRunningError(f"no Transitus instance serves the local API (no directory {directory})") from ex
 		if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
-			raise UntrustedServerError(f"{directory} is not a private directory of the current user; the local API there is not trusted, so no token was sent; fix its owner and mode (0700) or point TRANSITUS_API_ENDPOINT at your own instance")
+			raise UntrustedServerError(
+				f"{directory} is not a private directory of the current user; the local API there is not trusted, so no token was sent; fix its owner and mode (0700) or point TRANSITUS_API_ENDPOINT at your own instance"
+			)
 
 
 def default_endpoint() -> str:

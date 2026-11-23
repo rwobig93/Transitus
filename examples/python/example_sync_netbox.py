@@ -515,7 +515,9 @@ class DesiredTree:
 		place = [part for part in (site, *self.__location_chain(row.get("location"), locations)) if part]
 		self.__append(row, kind, name, place, role, address, racks, self.__protocol(row))
 
-	def __append(self, row: Row, kind: Literal["device", "vm"], name: str, place: list[str], role: str | None, address: str | None, racks: Mapping[str, Row], protocol: str | None) -> None:
+	def __append(
+		self, row: Row, kind: Literal["device", "vm"], name: str, place: list[str], role: str | None, address: str | None, racks: Mapping[str, Row], protocol: str | None
+	) -> None:
 		"""Adds the object below its site and location, or below the unknown location folder when it has none, then its role and the folder of its kind."""
 		settings = self.__settings
 		if not place and settings.unknown_location_folder:

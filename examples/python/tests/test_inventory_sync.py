@@ -19,7 +19,7 @@ import tomllib
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 from unittest import mock
 
 # Local packages
@@ -126,7 +126,12 @@ class SyncCases(test_client.ServerTestCase):
 			installed_in = str(Path(transitus.__file__).resolve().parent.parent)
 			child["PYTHONPATH"] = os.pathsep.join(filter(None, [installed_in, child.get("PYTHONPATH")]))
 			process = subprocess.run(
-				[sys.executable, str(test_client.PYTHON_DIR / self.script), f"url={server.url}", *arguments], env=child, capture_output=True, text=True, timeout=timeout, check=False
+				[sys.executable, str(test_client.PYTHON_DIR / self.script), f"url={server.url}", *arguments],
+				env=child,
+				capture_output=True,
+				text=True,
+				timeout=timeout,
+				check=False,
 			)
 		for token in (NETBOX_TOKEN, NAUTOBOT_TOKEN):
 			self.assertNotIn(token, process.stdout)
@@ -170,7 +175,11 @@ class SyncCases(test_client.ServerTestCase):
 		return str(number)
 
 	def vm_tags(self, number: int, *names: str) -> set[str]:
-		return {f"inventory:{self.product.name}:127.0.0.1", f"inventory:{self.product.name}:127.0.0.1:vm:{self.vm_id(number)}", *(f"{self.product.name}:{self.tag_name(name)}" for name in names)}
+		return {
+			f"inventory:{self.product.name}:127.0.0.1",
+			f"inventory:{self.product.name}:127.0.0.1:vm:{self.vm_id(number)}",
+			*(f"{self.product.name}:{self.tag_name(name)}" for name in names),
+		}
 
 	def tags_of(self, number: int) -> set[str]:
 		"""The ownership tags and the copied device tags of a fixture device."""
@@ -380,7 +389,10 @@ class SyncCases(test_client.ServerTestCase):
 		self.assertEqual(set(self.sessions()["Berlin/Firewall/edge-fw1"]["tags"]), {"mine", *self.tags_of(3)})
 		server.tag_device("edge-fw1", "Core", "Edge")
 		self.sync(server)
-		self.assertEqual(set(self.sessions()["Berlin/Firewall/edge-fw1"]["tags"]), {"mine", *self.tags_of(3) - {f"{self.product.name}:{self.tag_name('production')}"}, f"{self.product.name}:Core", f"{self.product.name}:Edge"})
+		self.assertEqual(
+			set(self.sessions()["Berlin/Firewall/edge-fw1"]["tags"]),
+			{"mine", *self.tags_of(3) - {f"{self.product.name}:{self.tag_name('production')}"}, f"{self.product.name}:Core", f"{self.product.name}:Edge"},
+		)
 		self.assertEqual(self.sync(server)[-1], "done: 0 created, 0 updated, 0 deleted, 0 conflicts")
 
 	def test_a_missing_device_tag_is_a_difference(self) -> None:
@@ -1088,7 +1100,7 @@ class ProtocolRulesTests(unittest.TestCase):
 	"""Parsing and matching of the protocol rules both scripts carry."""
 
 	SCRIPTS = ("example_sync_netbox.py", "example_sync_nautobot.py")
-	ROW = {
+	ROW: ClassVar[dict[str, Any]] = {
 		"name": "srv1",
 		"role": {"name": "Windows Server", "slug": "windows_server"},
 		"platform": {"name": "Windows 2022"},

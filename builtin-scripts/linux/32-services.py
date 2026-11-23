@@ -70,6 +70,7 @@ from transitus_sysadmin import (
 	Validators,
 	require_api,
 )
+from transitus_sysadmin.protocols import DIALOG_LIMITS
 from transitus_sysadmin.validators import TerminalText
 
 # endregion
@@ -97,7 +98,8 @@ NETWORK_UNITS = (
 	"netfilter-persistent.service",
 	"susefirewall2*.service",
 )
-MAX_UNITS = 500
+# What the name filter accepts: unit-name characters, at most 64 of them.
+FILTER_PATTERN = r"^[A-Za-z0-9:_.@\-]{1,64}$"
 STATUS_LINES = 20
 FAILURE_JOURNAL_LINES = 30
 DEPENDENT_LINES = 20
@@ -406,13 +408,10 @@ class ServicesTask(SysadminTask):
 		result = ctx.run(ServiceCommands.list_units(scope))
 		if not result.ok:
 			raise StepFailedError(f"`systemctl list-units` failed (exit {result.exit_code}): {' | '.join(Text.lines(result.output)[-3:]) or 'no output'}")
-		rows = UnitList.parse(result.output)
-		if len(rows) > MAX_UNITS:
-			ctx.out(f"Note: {len(rows)} services found; only the first {MAX_UNITS} are offered")
-			rows = rows[:MAX_UNITS]
-		return rows
+		return UnitList.parse(result.output)
 
 	def __pick(self, ctx: TaskContext, rows: list[UnitRow], scope: str) -> str:
+		rows = self.__fit_one_dialog(ctx, rows)
 		options = [Choice(row.unit, row.unit, TerminalText.clean(f"{row.active}/{row.sub} {row.description}".strip(), 120)) for row in rows]
 		unit = ctx.ui.select(f"Which service do you want to {self.__state.action}? ({len(rows)} services, scope {scope})", options, title=self.title)
 		if unit is None:
@@ -421,6 +420,21 @@ class ServicesTask(SysadminTask):
 		if unit not in {row.unit for row in rows}:
 			raise RefusedError("the picked unit is not one of the listed services")
 		return Validators.unit(unit)
+
+	def __fit_one_dialog(self, ctx: TaskContext, rows: list[UnitRow]) -> list[UnitRow]:
+		"""The rows one select dialog can carry: a unit name over the option value limit is left out, and while more rows than options remain the
+		user narrows the list by part of the service name."""
+		offered = [row for row in rows if len(row.unit) <= DIALOG_LIMITS.option_text]
+		if len(offered) < len(rows):
+			ctx.out(f"Note: {len(rows) - len(offered)} service(s) with a unit name over {DIALOG_LIMITS.option_text} characters are not offered")
+		while len(offered) > DIALOG_LIMITS.max_options:
+			part = ctx.ui.text(f"{len(offered)} services match; type part of the service name to narrow the list", title=self.title, pattern=FILTER_PATTERN)
+			if part is None:
+				raise CancelledError("no service name filter was given")
+			offered = [row for row in offered if part.casefold() in row.unit.casefold()]
+			if not offered:
+				raise RefusedError(f"no service name contains `{part}`")
+		return offered
 
 	def __inspect(self, ctx: TaskContext, unit: str) -> None:
 		shown = ctx.run(ServiceCommands.show(unit))

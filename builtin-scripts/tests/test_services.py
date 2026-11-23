@@ -27,6 +27,7 @@ from transitus_sysadmin.testing import (
 	FakeUi,
 	FixtureSet,
 	Harness,
+	InvalidAnswer,
 	Invocation,
 	ProbeOutput,
 	ResultReview,
@@ -266,6 +267,78 @@ class InspectTests(ServicesCase):
 		self.assertEqual(self.run_task(harness, "action=restart"), ExitCode.OK, harness.output)
 		self.assertIn("no service was picked", self.text(harness))
 		self.assertEqual(self.changes(harness), [])
+
+
+class LargeListTests(ServicesCase):
+	"""A list over the 200 options of one dialog is narrowed by part of the service name first."""
+
+	@staticmethod
+	def rows(count: int, *extra: str) -> list[str]:
+		return [f"svc{index:03d}.service loaded active running Service {index}" for index in range(count)] + [f"{name} loaded active running Special" for name in extra]
+
+	def prepare_large(self, rows: list[str], *units: str) -> Harness:
+		overrides = {**UnitAnswers.listing("--all", rows), **{key: value for unit in units for key, value in UnitAnswers.of(unit).items()}}
+		return self.prepare("debian12", sudo=None, overrides=overrides)
+
+	def test_a_filter_narrows_250_services_below_the_option_limit(self) -> None:
+		harness = self.prepare_large(self.rows(250, "special-a.service", "special-b.service"), "special-a.service")
+		harness.ui.answer("text", "SPECIAL").answer("select", "special-a.service")
+		self.assertEqual(self.run_task(harness, "scope=all"), ExitCode.OK, harness.output)
+		(filter_prompt,) = [prompt for prompt in harness.ui.prompts if prompt.dialog == "text"]
+		self.assertIn("252 services match", filter_prompt.text)
+		(select,) = [prompt for prompt in harness.ui.prompts if prompt.dialog == "select"]
+		self.assertEqual([option.value for option in select.options], ["special-a.service", "special-b.service"])
+		self.assertIn("2 services, scope all", select.text)
+
+	def test_a_filter_that_still_matches_too_many_is_asked_again(self) -> None:
+		harness = self.prepare_large(self.rows(250), "svc249.service")
+		harness.ui.answer("text", "svc", "svc2").answer("select", "svc249.service")
+		self.assertEqual(self.run_task(harness, "scope=all"), ExitCode.OK, harness.output)
+		self.assertEqual(len([prompt for prompt in harness.ui.prompts if prompt.dialog == "text"]), 2)
+		(select,) = [prompt for prompt in harness.ui.prompts if prompt.dialog == "select"]
+		self.assertEqual(len(select.options), 50)
+
+	def test_the_select_never_carries_more_than_the_option_limit(self) -> None:
+		harness = self.prepare_large(self.rows(250), "svc000.service")
+		harness.ui.answer("text", "svc0").answer("select", "svc000.service")
+		self.assertEqual(self.run_task(harness, "scope=all"), ExitCode.OK, harness.output)
+		(select,) = [prompt for prompt in harness.ui.prompts if prompt.dialog == "select"]
+		self.assertEqual(len(select.options), 100)
+
+	def test_a_filter_that_matches_nothing_refuses_and_names_the_filter(self) -> None:
+		harness = self.prepare_large(self.rows(250))
+		harness.ui.answer("text", "nosuchname")
+		self.assertEqual(self.run_task(harness, "scope=all"), ExitCode.REFUSED, harness.output)
+		self.assertIn("no service name contains `nosuchname`", self.text(harness))
+		self.assertEqual([prompt.dialog for prompt in harness.ui.prompts], ["text"])
+
+	def test_a_closed_filter_dialog_cancels_without_changes(self) -> None:
+		harness = self.prepare_large(self.rows(250))
+		harness.ui.answer("text", None)
+		self.assertEqual(self.run_task(harness, "scope=all", "action=restart"), ExitCode.OK, harness.output)
+		self.assertIn("no service name filter was given", self.text(harness))
+		self.assertEqual(self.changes(harness), [])
+
+	def test_the_filter_pattern_accepts_unit_name_characters_only(self) -> None:
+		harness = self.prepare_large(self.rows(250))
+		harness.ui.answer("text", "svc;id")
+		with self.assertRaises(InvalidAnswer):
+			self.run_task(harness, "scope=all")
+
+	def test_a_unit_name_over_the_option_value_limit_is_not_offered(self) -> None:
+		long_name = "a" * 195 + ".service"
+		harness = self.prepare_large([*self.rows(3), f"{long_name} loaded active running Long"], "svc001.service")
+		harness.ui.answer("select", "svc001.service")
+		self.assertEqual(self.run_task(harness, "scope=all"), ExitCode.OK, harness.output)
+		(select,) = harness.ui.prompts
+		self.assertEqual([option.value for option in select.options], ["svc000.service", "svc001.service", "svc002.service"])
+		self.assertIn("1 service(s) with a unit name over 200 characters are not offered", self.text(harness))
+
+	def test_a_list_within_the_limit_asks_no_filter(self) -> None:
+		harness = self.prepare_large(self.rows(200), "svc007.service")
+		harness.ui.answer("select", "svc007.service")
+		self.assertEqual(self.run_task(harness, "scope=all"), ExitCode.OK, harness.output)
+		self.assertEqual([prompt.dialog for prompt in harness.ui.prompts], ["select"])
 
 
 class SystemdTests(ServicesCase):

@@ -58,10 +58,11 @@ impl Supervisor {
                 Ok(()) => {
                     ran = true;
                     cx.emit(RdpEvent::State(TransportState::Connected)).await;
+                    let up_since = Instant::now();
                     let ended = driver.run(cx).await;
                     // Established only once drawn: a dropped bad sign-in is never retried.
                     if cx.shown {
-                        self.reconnector.connected();
+                        self.reconnector.connected(up_since.elapsed());
                     }
                     match ended {
                         Ended::Closed => {
@@ -174,6 +175,7 @@ impl Supervisor {
                     cx.emit(RdpEvent::ConnectAttempt { attempt, of }).await;
                 }
                 Next::GiveUp => {
+                    let failure = self.reconnector.give_up_reason(failure);
                     tracing::info!(error = %failure, "RDP session failed");
                     if matches!(failure, RdpError::GatewayAuthentication(_)) {
                         cx.emit(RdpEvent::GatewaySignInRefused).await;

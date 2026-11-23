@@ -1173,3 +1173,31 @@ async fn dropping_the_session_ends_its_task() {
         "the task ends and drops its event sender"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_short_session_that_sent_the_password_is_not_reconnected() {
+    let supervisor = Supervisor {
+        trust: Arc::new(CertificateTrust::pins_only(Arc::new(
+            MemoryPinStore::default(),
+        ))),
+        gateway_trust: None,
+        prompter: Arc::new(RejectUntrusted),
+        prompt_timeout: RDP_PROMPT_TIMEOUT,
+        reconnector: Reconnector::new(ConnectAttempts::limited(5, RDP_CONNECT_TIMEOUT))
+            .guarding_password(true),
+        refresh: None,
+    };
+    let driver = FakeDriver::new(
+        vec![Ok(()), Ok(())],
+        Vec::new(),
+        vec![drawn(Ended::Lost(lost())), drawn(Ended::Closed)],
+    );
+
+    let (events, attempts) = run_supervised(driver, supervisor).await;
+
+    assert_eq!(attempts.len(), 1, "the password is not sent again");
+    assert_eq!(
+        states(&events).last(),
+        Some(&TransportState::Failed(ErrorKind::Auth))
+    );
+}

@@ -18,7 +18,7 @@ use ironrdp_session::ActiveStageOutput;
 use transitus_core::logging::Secret;
 use transitus_core::model::RdpSecurity;
 use transitus_proto::attempts::ConnectAttempts;
-use transitus_proto::lifecycle::ReconnectPolicy;
+use transitus_proto::lifecycle::{LadderStep, ReconnectLadder, ReconnectPolicy};
 use zeroize::Zeroize;
 
 use crate::error::RdpError;
@@ -163,40 +163,55 @@ impl fmt::Debug for ResumeCookie {
     }
 }
 
+/// How long a session that sent the password on connect must stay up before its sign-in counts
+/// as accepted: a server may keep a wrong sign-in on its own login screen, which draws like a
+/// desktop, and resending the password on every drop could lock the account.
+const SIGN_IN_PROOF: Duration = Duration::from_secs(60);
+
 #[derive(Clone, Debug)]
 pub struct Reconnector {
     connect: ConnectAttempts,
-    policy: ReconnectPolicy,
-    attempt: u32,
-    /// First-connect attempts made, the one in flight included.
-    connects: u32,
+    ladder: ReconnectLadder,
     /// The one extra attempt after a licence exchange error has been used.
     licensing_retried: bool,
     established: bool,
+    /// The password goes out with every connect, so a wrong one is sent again on a reconnect.
+    sends_password: bool,
+    /// A session stayed up long enough to show the sign-in was accepted.
+    signed_in: bool,
 }
 
 impl Reconnector {
     pub fn new(connect: ConnectAttempts) -> Self {
         Self {
-            policy: Self::policy(&connect),
+            ladder: ReconnectLadder::new(Self::policy(&connect), &connect),
             connect,
-            attempt: 0,
-            connects: 1,
             licensing_retried: false,
             established: false,
+            sends_password: false,
+            signed_in: false,
         }
     }
 
-    /// The policy for a session that reconnects as often as `connect` allows.
+    /// Sets whether the password is sent on connect: such a session is reconnected only once it
+    /// has stayed up for [`SIGN_IN_PROOF`].
+    #[must_use]
+    pub fn guarding_password(mut self, sends_password: bool) -> Self {
+        self.sends_password = sends_password;
+        self
+    }
+
+    /// The policy for a session that reconnects as often as `connect` allows: the first
+    /// reconnect waits up to 2 s.
     fn policy(connect: &ConnectAttempts) -> ReconnectPolicy {
         ReconnectPolicy {
-            initial_backoff: Duration::from_secs(1),
+            initial_backoff: Duration::from_secs(2),
             ..ReconnectPolicy::from_attempts(connect)
         }
     }
 
     pub fn max_attempts(&self) -> u32 {
-        self.policy.max_attempts
+        self.ladder.policy().max_attempts
     }
 
     /// The bound on one attempt.
@@ -211,19 +226,22 @@ impl Reconnector {
 
     /// Replaces the attempts and keeps the count of attempts made.
     pub fn set_connect(&mut self, connect: ConnectAttempts) {
-        self.policy = Self::policy(&connect);
+        self.ladder.set_policy(Self::policy(&connect));
+        self.ladder.set_attempts(&connect);
         self.connect = connect;
     }
 
-    /// A connection came up and showed the desktop: the attempt count starts over.
-    pub fn connected(&mut self) {
-        self.attempt = 0;
+    /// A connection came up, showed the desktop and `lasted` this long: the attempt count starts
+    /// over.
+    pub fn connected(&mut self, lasted: Duration) {
+        self.ladder.up();
         self.established = true;
+        self.signed_in |= !self.sends_password || lasted >= SIGN_IN_PROOF;
     }
 
     /// Whether the next attempt is a reconnect after a lost connection.
     pub fn is_reconnecting(&self) -> bool {
-        self.attempt > 0
+        self.ladder.is_reconnecting()
     }
 
     /// A connect attempt failed before the connection came up. A session that never showed
@@ -233,37 +251,43 @@ impl Reconnector {
         if self.established {
             return self.on_failure(error);
         }
-        if !error.is_connect_retryable() || self.connects >= self.connect_attempts() {
+        let licensing = matches!(error, RdpError::Licensing(_));
+        if licensing && self.licensing_retried {
             return Next::GiveUp;
         }
-        if matches!(error, RdpError::Licensing(_)) {
-            if self.licensing_retried {
-                return Next::GiveUp;
+        match self.ladder.failed(error.is_connect_retryable()) {
+            LadderStep::Connect { attempt, delay } => {
+                self.licensing_retried |= licensing;
+                Next::Again {
+                    attempt,
+                    of: self.connect_attempts(),
+                    delay,
+                }
             }
-            self.licensing_retried = true;
-        }
-        self.connects += 1;
-        Next::Again {
-            attempt: self.connects,
-            of: self.connect_attempts(),
-            delay: self.connect.pause(),
+            _ => Next::GiveUp,
         }
     }
 
     /// A connection that came up failed or was lost: reconnected only once it has shown the
-    /// desktop (a dropped bad sign-in is never retried).
+    /// desktop (a dropped bad sign-in is never retried) and, when the password goes out on
+    /// connect, the sign-in has been accepted.
     pub fn on_failure(&mut self, error: &RdpError) -> Next {
-        let retry =
-            self.established && error.is_transient() && self.attempt < self.policy.max_attempts;
-        if !retry {
+        if !self.established || !self.signed_in {
             return Next::GiveUp;
         }
-        self.attempt += 1;
-        Next::Retry {
-            attempt: self.attempt,
-            // One step ahead of the attempt count: the first reconnect waits up to twice
-            // `initial_backoff`.
-            delay: self.policy.backoff_random(self.attempt.saturating_add(1)),
+        match self.ladder.failed(error.is_transient()) {
+            LadderStep::Reconnect { attempt, delay } => Next::Retry { attempt, delay },
+            _ => Next::GiveUp,
+        }
+    }
+
+    /// `failure` as the reason the session ends: a drop of a session whose sign-in was never
+    /// confirmed says so instead of reporting the network error.
+    pub fn give_up_reason(&self, failure: RdpError) -> RdpError {
+        if self.established && !self.signed_in && failure.is_transient() {
+            RdpError::Authentication("sign-in not confirmed, not retried".to_owned())
+        } else {
+            failure
         }
     }
 }
@@ -294,7 +318,7 @@ mod tests {
     #[test]
     fn a_lost_session_is_retried_with_growing_backoff_up_to_the_limit() {
         let mut r = attempts(3);
-        r.connected();
+        r.connected(Duration::ZERO);
 
         let delays: Vec<Duration> = (1..=3)
             .map(|expected| match r.on_failure(&lost()) {
@@ -320,13 +344,13 @@ mod tests {
     #[test]
     fn a_successful_reconnect_starts_the_count_over() {
         let mut r = attempts(1);
-        r.connected();
+        r.connected(Duration::ZERO);
         assert!(matches!(
             r.on_failure(&lost()),
             Next::Retry { attempt: 1, .. }
         ));
         assert!(r.is_reconnecting());
-        r.connected();
+        r.connected(Duration::ZERO);
         assert!(!r.is_reconnecting());
         assert!(matches!(
             r.on_failure(&lost()),
@@ -498,7 +522,7 @@ mod tests {
         );
 
         let mut up = attempts(5);
-        up.connected();
+        up.connected(Duration::ZERO);
         assert_eq!(up.on_failure(&licensing()), Next::GiveUp);
     }
 
@@ -528,14 +552,14 @@ mod tests {
     fn a_session_set_to_off_connects_once_and_never_reconnects() {
         let mut off = Reconnector::new(ConnectAttempts::off(TIMEOUT));
         assert_eq!(off.on_connect_failure(&refused()), Next::GiveUp);
-        off.connected();
+        off.connected(Duration::ZERO);
         assert_eq!(off.on_failure(&lost()), Next::GiveUp);
     }
 
     #[test]
     fn reconnect_failures_that_cannot_succeed_are_not_retried() {
         let mut r = attempts(5);
-        r.connected();
+        r.connected(Duration::ZERO);
         assert_eq!(
             r.on_failure(&RdpError::Authentication("denied".into())),
             Next::GiveUp
@@ -551,7 +575,7 @@ mod tests {
     #[test]
     fn new_attempts_keep_the_tries_already_made() {
         let mut r = attempts(5);
-        r.connected();
+        r.connected(Duration::ZERO);
         assert!(matches!(
             r.on_failure(&lost()),
             Next::Retry { attempt: 1, .. }
@@ -566,5 +590,57 @@ mod tests {
             Next::Retry { attempt: 2, .. }
         ));
         assert_eq!(r.on_failure(&lost()), Next::GiveUp, "two made of two");
+    }
+
+    fn password_sender() -> Reconnector {
+        attempts(5).guarding_password(true)
+    }
+
+    #[test]
+    fn a_short_session_that_sent_the_password_is_not_retried() {
+        let mut r = password_sender();
+        r.connected(SIGN_IN_PROOF - Duration::from_secs(1));
+        assert_eq!(r.on_failure(&lost()), Next::GiveUp);
+        assert_eq!(r.on_connect_failure(&refused()), Next::GiveUp);
+        assert!(
+            matches!(
+                r.give_up_reason(lost()),
+                RdpError::Authentication(text) if text.contains("not confirmed")
+            ),
+            "the end says the sign-in was not confirmed"
+        );
+    }
+
+    #[test]
+    fn a_long_session_that_sent_the_password_is_retried() {
+        let mut r = password_sender();
+        r.connected(SIGN_IN_PROOF);
+        assert!(matches!(
+            r.on_failure(&lost()),
+            Next::Retry { attempt: 1, .. }
+        ));
+        assert!(matches!(r.give_up_reason(lost()), RdpError::Io(_)));
+    }
+
+    #[test]
+    fn a_confirmed_sign_in_stays_confirmed_for_later_short_sessions() {
+        let mut r = password_sender();
+        r.connected(SIGN_IN_PROOF);
+        assert!(matches!(r.on_failure(&lost()), Next::Retry { .. }));
+        r.connected(Duration::from_secs(1));
+        assert!(matches!(
+            r.on_failure(&lost()),
+            Next::Retry { attempt: 1, .. }
+        ));
+    }
+
+    #[test]
+    fn a_short_session_that_sent_no_password_is_retried() {
+        let mut r = attempts(5).guarding_password(false);
+        r.connected(Duration::from_secs(1));
+        assert!(matches!(
+            r.on_failure(&lost()),
+            Next::Retry { attempt: 1, .. }
+        ));
     }
 }

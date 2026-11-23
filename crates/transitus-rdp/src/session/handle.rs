@@ -130,13 +130,15 @@ impl RdpSession {
             shown: false,
         };
         let name = format!("rdp {}", config.endpoint());
+        let reconnector =
+            Reconnector::new(env.connect).guarding_password(config.sends_password_on_connect());
         let driver = RdpDriver::new(config, env.dialer, env.trust.clone(), surfaces);
         let supervisor = Supervisor {
             trust: env.trust,
             gateway_trust: env.gateway_trust,
             prompter: env.prompter,
             prompt_timeout: RDP_PROMPT_TIMEOUT,
-            reconnector: Reconnector::new(env.connect),
+            reconnector,
             refresh,
         };
         let stop = cancel.clone();

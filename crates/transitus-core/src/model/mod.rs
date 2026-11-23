@@ -90,9 +90,10 @@ pub use script_secret::{
     ScriptIdentity, ScriptSecretError, ScriptSecretName, ScriptSecretValueRule,
 };
 pub use script_settings::{
-    AskSetting, DefaultValue, EffectiveDefault, LoadedSettings, ParamOverride, RunScope,
-    ScopeTarget, ScriptEntry, ScriptResultWindow, ScriptScope, ScriptSettings, ScriptSettingsError,
-    SettingsStamp, VaultField, VaultRef,
+    AskSetting, ChangeRefused, DefaultValue, EffectiveDefault, EntryProblem, LoadedSettings,
+    ParamOverride, RunScope, ScopeTarget, ScriptEntry, ScriptResultWindow, ScriptScope,
+    ScriptSettings, ScriptSettingsError, ScriptTableProblem, SettingsProblem, SettingsStamp,
+    VaultField, VaultRef,
 };
 pub use script_triggers::{
     CronError, CronSchedule, ScriptTriggers, SessionScope, TriggerKind, TriggerKindId, TriggerSpec,

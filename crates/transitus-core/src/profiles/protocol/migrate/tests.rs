@@ -299,7 +299,8 @@ fn a_failed_default_pointer_write_leaves_no_orphan_profile() {
     let err = ensure_default::<SshProtocolProfile>(&install.data()).expect_err("fails");
 
     assert!(
-        err.starts_with("the SSH default profile could not be made: "),
+        err.to_string()
+            .starts_with("the SSH default profile could not be made: "),
         "{err}"
     );
     assert!(
@@ -1496,4 +1497,69 @@ fn a_session_of_a_migrated_rdp_profile_resolves_its_connect_attempts() {
         (7, Source::Profile)
     );
     assert_eq!(connect.settings.timeout_secs, 30);
+}
+
+#[test]
+fn step_errors_read_as_their_messages() {
+    let cases = [
+        (
+            StepError::SessionsOpen("denied".to_owned()),
+            "the sessions could not be opened: denied",
+        ),
+        (
+            StepError::SessionsList("denied".to_owned()),
+            "the sessions could not be listed: denied",
+        ),
+        (
+            StepError::SessionSave {
+                id: "abc".to_owned(),
+                detail: "full".to_owned(),
+            },
+            "session abc could not be saved: full",
+        ),
+        (
+            StepError::DefaultsRead("bad".to_owned()),
+            "the default profiles could not be read: bad",
+        ),
+        (
+            StepError::SettingsOpen("denied".to_owned()),
+            "the settings could not be opened: denied",
+        ),
+        (
+            StepError::SettingsRead("bad".to_owned()),
+            "the settings could not be read: bad",
+        ),
+        (
+            StepError::RdpUpdate("bad".to_owned()),
+            "the RDP profiles could not be updated: bad",
+        ),
+        (
+            StepError::DefaultProfileUpdate {
+                protocol: "SSH",
+                detail: "bad".to_owned(),
+            },
+            "the SSH default profile could not be updated: bad",
+        ),
+        (
+            StepError::ProfilesUpdate {
+                protocol: "SSH",
+                detail: "bad".to_owned(),
+            },
+            "the SSH profiles could not be updated: bad",
+        ),
+        (
+            StepError::SshProfilesOpen("denied".to_owned()),
+            "the SSH profiles could not be opened: denied",
+        ),
+        (
+            StepError::DefaultProfileMake {
+                protocol: "SSH",
+                detail: "bad".to_owned(),
+            },
+            "the SSH default profile could not be made: bad",
+        ),
+    ];
+    for (error, text) in cases {
+        assert_eq!(error.to_string(), text);
+    }
 }

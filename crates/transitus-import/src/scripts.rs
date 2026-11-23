@@ -450,7 +450,7 @@ impl PortableScripts {
             if let Some(problem) = params.filter_map(PortableParameter::problem).next() {
                 return Err(invalid(problem));
             }
-            script.as_entry().check().map_err(invalid)?;
+            script.as_entry().check().map_err(|problem| invalid(problem.to_string()))?;
         }
         Ok(())
     }

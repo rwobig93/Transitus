@@ -235,13 +235,13 @@ struct SavedScope {
 }
 
 impl TryFrom<SavedScope> for ScriptScope {
-    type Error = String;
+    type Error = EntryProblem;
 
-    fn try_from(saved: SavedScope) -> Result<Self, String> {
+    fn try_from(saved: SavedScope) -> Result<Self, EntryProblem> {
         let target = match (saved.session, saved.profile) {
             (Some(id), None) => ScopeTarget::Session(id),
             (None, Some(id)) => ScopeTarget::Profile(id),
-            _ => return Err("a scope names either a `session` or a `profile`".to_owned()),
+            _ => return Err(EntryProblem::ScopeTarget),
         };
         Ok(Self {
             target,
@@ -414,12 +414,11 @@ impl ScriptEntry {
 
     /// Checks the limits a saved entry keeps: parameter count, names and default values, the
     /// same per scope, one scope per target, and no secret binding in a scope.
-    pub fn check(&self) -> Result<(), String> {
+    pub fn check(&self) -> Result<(), EntryProblem> {
         Self::check_parameters(&self.parameters)?;
         if self.scopes.len() > ScriptSettings::MAX_SCOPES_PER_SCRIPT {
-            return Err(format!(
-                "it has more than {} scopes",
-                ScriptSettings::MAX_SCOPES_PER_SCRIPT
+            return Err(EntryProblem::TooManyScopes(
+                ScriptSettings::MAX_SCOPES_PER_SCRIPT,
             ));
         }
         for (index, scope) in self.scopes.iter().enumerate() {
@@ -428,37 +427,37 @@ impl ScriptEntry {
                 .iter()
                 .any(|seen| seen.target == target)
             {
-                return Err(format!("the {target} has more than one scope"));
+                return Err(EntryProblem::DuplicateScope { target });
             }
-            Self::check_parameters(&scope.parameters)
-                .map_err(|problem| format!("the scope of the {target}: {problem}"))?;
+            Self::check_parameters(&scope.parameters).map_err(|problem| EntryProblem::InScope {
+                target,
+                source: Box::new(problem),
+            })?;
             if let Some(param) = scope.parameters.iter().find(|param| param.secret.is_some()) {
-                return Err(format!(
-                    "the scope of the {target} binds `{}` to a secret; a secret binding is set \
-                     for the whole script, not per session or profile",
-                    param.name
-                ));
+                return Err(EntryProblem::ScopeSecret {
+                    target,
+                    name: param.name.clone(),
+                });
             }
         }
         Ok(())
     }
 
-    fn check_parameters(parameters: &[ParamOverride]) -> Result<(), String> {
+    fn check_parameters(parameters: &[ParamOverride]) -> Result<(), EntryProblem> {
         if parameters.len() > ScriptSettings::MAX_PARAMS_PER_SCRIPT {
-            return Err(format!(
-                "it has more than {} parameters",
-                ScriptSettings::MAX_PARAMS_PER_SCRIPT
+            return Err(EntryProblem::TooManyParameters(
+                ScriptSettings::MAX_PARAMS_PER_SCRIPT,
             ));
         }
         for (index, param) in parameters.iter().enumerate() {
             if !Self::name_ok(&param.name) {
-                return Err("a parameter name is not [A-Za-z_][A-Za-z0-9_-]{0,63}".to_owned());
+                return Err(EntryProblem::ParameterName);
             }
             if parameters[..index]
                 .iter()
                 .any(|seen| seen.name == param.name)
             {
-                return Err(format!("`{}` is listed more than once", param.name));
+                return Err(EntryProblem::DuplicateParameter(param.name.clone()));
             }
             let problem = match &param.default {
                 Some(DefaultValue::Float(value)) if !value.is_finite() => {
@@ -470,18 +469,20 @@ impl ScriptEntry {
                 _ => None,
             };
             if let Some(problem) = problem {
-                return Err(format!("the default of `{}` {problem}", param.name));
+                return Err(EntryProblem::DefaultValue {
+                    name: param.name.clone(),
+                    problem,
+                });
             }
             if let Some(vault) = &param.vault {
                 if param.default.is_some() || param.secret.is_some() {
-                    return Err(format!(
-                        "`{}` takes a vault field together with a default or a secret binding; \
-                         it takes one of them",
-                        param.name
-                    ));
+                    return Err(EntryProblem::VaultWithDefault(param.name.clone()));
                 }
                 if let Some(problem) = vault.field.problem() {
-                    return Err(format!("the vault field of `{}` {problem}", param.name));
+                    return Err(EntryProblem::VaultField {
+                        name: param.name.clone(),
+                        problem,
+                    });
                 }
             }
         }
@@ -497,6 +498,86 @@ impl ScriptEntry {
             && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     }
 }
+
+/// Which limit a [`ScriptEntry`] or saved scope breaks.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum EntryProblem {
+    #[error("a scope names either a `session` or a `profile`")]
+    ScopeTarget,
+    #[error("it has more than {0} scopes")]
+    TooManyScopes(usize),
+    #[error("the {target} has more than one scope")]
+    DuplicateScope { target: ScopeTarget },
+    #[error("the scope of the {target}: {source}")]
+    InScope {
+        target: ScopeTarget,
+        source: Box<EntryProblem>,
+    },
+    #[error(
+        "the scope of the {target} binds `{name}` to a secret; a secret binding is set for the \
+         whole script, not per session or profile"
+    )]
+    ScopeSecret { target: ScopeTarget, name: String },
+    #[error("it has more than {0} parameters")]
+    TooManyParameters(usize),
+    #[error("a parameter name is not [A-Za-z_][A-Za-z0-9_-]{{0,63}}")]
+    ParameterName,
+    #[error("`{0}` is listed more than once")]
+    DuplicateParameter(String),
+    #[error("the default of `{name}` {problem}")]
+    DefaultValue { name: String, problem: &'static str },
+    #[error(
+        "`{0}` takes a vault field together with a default or a secret binding; it takes one of \
+         them"
+    )]
+    VaultWithDefault(String),
+    #[error("the vault field of `{name}` {problem}")]
+    VaultField { name: String, problem: &'static str },
+}
+
+/// Why one `[[script]]` table of the settings file is refused.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ScriptTableProblem {
+    #[error("{0}")]
+    Identity(String),
+    #[error("`id` is not a string")]
+    IdNotString,
+    #[error("it has no `id`")]
+    NoId,
+    #[error("{0}")]
+    Toml(String),
+    #[error("{0}")]
+    Entry(#[from] EntryProblem),
+    #[error("`{0}` is listed more than once")]
+    Duplicate(ScriptIdentity),
+}
+
+/// Why the settings file cannot be used.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SettingsProblem {
+    #[error("it cannot be read: {0}")]
+    Read(String),
+    #[error("it is larger than {0} KiB")]
+    TooLarge(u64),
+    #[error("it is not UTF-8 text")]
+    NotUtf8,
+    #[error("{0}")]
+    Toml(String),
+    #[error("`version = {found}` is not supported (expected {expected})")]
+    Version { found: u32, expected: u32 },
+    #[error("it has more than {0} scripts")]
+    TooManyScripts(usize),
+    #[error("script {index}: {problem}")]
+    Script {
+        index: usize,
+        problem: ScriptTableProblem,
+    },
+}
+
+/// Why a caller's change to a script's entry is refused: the text the caller gives.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct ChangeRefused(pub String);
 
 /// Why the settings could not be saved.
 #[derive(Debug, thiserror::Error)]
@@ -559,7 +640,7 @@ impl ScriptSettings {
     /// Reads the file now. A missing file has no entries and is no problem.
     pub fn load(&self) -> LoadedSettings {
         LoadedSettings {
-            entries: self.read(),
+            entries: self.read().map_err(LoadFailure::from),
         }
     }
 
@@ -600,7 +681,7 @@ impl ScriptSettings {
     pub fn update_many(
         &self,
         identities: &[ScriptIdentity],
-        mut change: impl FnMut(&ScriptIdentity, &mut ScriptEntry) -> Result<(), String>,
+        mut change: impl FnMut(&ScriptIdentity, &mut ScriptEntry) -> Result<(), ChangeRefused>,
     ) -> Result<(), ScriptSettingsError> {
         let invalid = |problem: String| ScriptSettingsError::Invalid {
             path: self.file.clone(),
@@ -613,10 +694,10 @@ impl ScriptSettings {
         })?;
         let _lock = FileLock::acquire_timeout(dir, Self::LOCK_TIMEOUT)?;
 
-        let mut entries = self.read().map_err(invalid)?;
+        let mut entries = self.read().map_err(|err| invalid(err.to_string()))?;
         for identity in identities {
             let mut entry = entries.remove(identity).unwrap_or_default();
-            change(identity, &mut entry).map_err(invalid)?;
+            change(identity, &mut entry).map_err(|err| invalid(err.to_string()))?;
             entry.compact();
             entry
                 .check()
@@ -646,7 +727,7 @@ impl ScriptSettings {
                 }),
             };
         }
-        let text = Self::render(&entries).map_err(invalid)?;
+        let text = Self::render(&entries).map_err(|err| invalid(err.to_string()))?;
         if text.len() as u64 > Self::MAX_FILE_BYTES {
             return Err(invalid(format!(
                 "it would be larger than {} KiB",
@@ -673,7 +754,7 @@ impl ScriptSettings {
         self.update(identity, |entry| entry.triggers = triggers)
     }
 
-    fn render(entries: &BTreeMap<ScriptIdentity, ScriptEntry>) -> Result<String, String> {
+    fn render(entries: &BTreeMap<ScriptIdentity, ScriptEntry>) -> Result<String, toml::ser::Error> {
         #[derive(Serialize)]
         struct Saved<'a> {
             version: u32,
@@ -692,33 +773,30 @@ impl ScriptSettings {
                 .map(|(id, entry)| SavedScript { id, entry })
                 .collect(),
         };
-        toml::to_string(&saved).map_err(|err| err.to_string())
+        toml::to_string(&saved)
     }
 
-    fn read(&self) -> Result<BTreeMap<ScriptIdentity, ScriptEntry>, String> {
+    fn read(&self) -> Result<BTreeMap<ScriptIdentity, ScriptEntry>, SettingsProblem> {
         let file = match fs::File::open(&self.file) {
             Ok(file) => file,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-            Err(err) => return Err(format!("it cannot be read: {err}")),
+            Err(err) => return Err(SettingsProblem::Read(err.to_string())),
         };
         let mut text = String::new();
         match file
             .take(Self::MAX_FILE_BYTES + 1)
             .read_to_string(&mut text)
         {
-            Ok(len) if len as u64 > Self::MAX_FILE_BYTES => Err(format!(
-                "it is larger than {} KiB",
-                Self::MAX_FILE_BYTES / 1024
-            )),
-            Ok(_) => Self::parse(&text),
-            Err(err) if err.kind() == io::ErrorKind::InvalidData => {
-                Err("it is not UTF-8 text".to_owned())
+            Ok(len) if len as u64 > Self::MAX_FILE_BYTES => {
+                Err(SettingsProblem::TooLarge(Self::MAX_FILE_BYTES / 1024))
             }
-            Err(err) => Err(format!("it cannot be read: {err}")),
+            Ok(_) => Self::parse(&text),
+            Err(err) if err.kind() == io::ErrorKind::InvalidData => Err(SettingsProblem::NotUtf8),
+            Err(err) => Err(SettingsProblem::Read(err.to_string())),
         }
     }
 
-    fn parse(text: &str) -> Result<BTreeMap<ScriptIdentity, ScriptEntry>, String> {
+    fn parse(text: &str) -> Result<BTreeMap<ScriptIdentity, ScriptEntry>, SettingsProblem> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct File {
@@ -727,43 +805,68 @@ impl ScriptSettings {
             script: Vec<toml::Table>,
         }
 
-        let file: File = toml::from_str(text).map_err(|err| err.message().to_owned())?;
+        let file: File =
+            toml::from_str(text).map_err(|err| SettingsProblem::Toml(err.message().to_owned()))?;
         if file.version != Self::VERSION {
-            return Err(format!(
-                "`version = {}` is not supported (expected {})",
-                file.version,
-                Self::VERSION
-            ));
+            return Err(SettingsProblem::Version {
+                found: file.version,
+                expected: Self::VERSION,
+            });
         }
         if file.script.len() > Self::MAX_SCRIPTS {
-            return Err(format!("it has more than {} scripts", Self::MAX_SCRIPTS));
+            return Err(SettingsProblem::TooManyScripts(Self::MAX_SCRIPTS));
         }
         let mut entries = BTreeMap::new();
-        for (index, mut table) in file.script.into_iter().enumerate() {
-            let at = |problem: String| format!("script {}: {problem}", index + 1);
-            let id = match table.remove("id") {
-                Some(toml::Value::String(id)) => {
-                    ScriptIdentity::parse(&id).map_err(|err| at(err.to_string()))?
-                }
-                Some(_) => return Err(at("`id` is not a string".to_owned())),
-                None => return Err(at("it has no `id`".to_owned())),
+        for (index, table) in file.script.into_iter().enumerate() {
+            let at = |problem: ScriptTableProblem| SettingsProblem::Script {
+                index: index + 1,
+                problem,
             };
-            let entry: ScriptEntry = toml::Value::Table(table)
-                .try_into()
-                .map_err(|err: toml::de::Error| at(err.message().to_owned()))?;
-            entry.check().map_err(at)?;
+            let (id, entry) = Self::parse_script(table).map_err(at)?;
             if entries.insert(id.clone(), entry).is_some() {
-                return Err(at(format!("`{id}` is listed more than once")));
+                return Err(at(ScriptTableProblem::Duplicate(id)));
             }
         }
         Ok(entries)
+    }
+
+    fn parse_script(
+        mut table: toml::Table,
+    ) -> Result<(ScriptIdentity, ScriptEntry), ScriptTableProblem> {
+        let id = match table.remove("id") {
+            Some(toml::Value::String(id)) => ScriptIdentity::parse(&id)
+                .map_err(|err| ScriptTableProblem::Identity(err.to_string()))?,
+            Some(_) => return Err(ScriptTableProblem::IdNotString),
+            None => return Err(ScriptTableProblem::NoId),
+        };
+        let entry: ScriptEntry = toml::Value::Table(table)
+            .try_into()
+            .map_err(|err: toml::de::Error| ScriptTableProblem::Toml(err.message().to_owned()))?;
+        entry.check()?;
+        Ok((id, entry))
     }
 }
 
 /// The settings file as read once, to look up any number of scripts.
 #[derive(Clone, Debug)]
 pub struct LoadedSettings {
-    entries: Result<BTreeMap<ScriptIdentity, ScriptEntry>, String>,
+    entries: Result<BTreeMap<ScriptIdentity, ScriptEntry>, LoadFailure>,
+}
+
+/// A settings problem with its text, which [`LoadedSettings`] lends out as `&str`.
+#[derive(Clone, Debug)]
+struct LoadFailure {
+    problem: SettingsProblem,
+    text: String,
+}
+
+impl From<SettingsProblem> for LoadFailure {
+    fn from(problem: SettingsProblem) -> Self {
+        Self {
+            text: problem.to_string(),
+            problem,
+        }
+    }
 }
 
 impl Default for LoadedSettings {
@@ -778,12 +881,22 @@ impl Default for LoadedSettings {
 impl LoadedSettings {
     /// Why the file is ignored, when it is invalid.
     pub fn problem(&self) -> Option<&str> {
-        self.entries.as_ref().err().map(String::as_str)
+        self.entries
+            .as_ref()
+            .err()
+            .map(|failure| failure.text.as_str())
+    }
+
+    /// The typed form of [`Self::problem`].
+    pub fn settings_problem(&self) -> Option<&SettingsProblem> {
+        self.entries.as_ref().err().map(|failure| &failure.problem)
     }
 
     /// Every script with choices, or why the file is ignored.
     pub fn entries(&self) -> Result<&BTreeMap<ScriptIdentity, ScriptEntry>, &str> {
-        self.entries.as_ref().map_err(String::as_str)
+        self.entries
+            .as_ref()
+            .map_err(|failure| failure.text.as_str())
     }
 
     /// The triggers of `identity`; none when there are none or the file is invalid.
@@ -1069,7 +1182,7 @@ mod tests {
             .settings()
             .update_many(&[a.clone(), b.clone()], |identity, entry| {
                 if *identity == b {
-                    return Err("b refuses".to_owned());
+                    return Err(ChangeRefused("b refuses".to_owned()));
                 }
                 entry.ask = Some(AskSetting::Never);
                 Ok(())
@@ -1780,5 +1893,71 @@ mod tests {
 
         assert!(!lab.text().contains("vault"), "{}", lab.text());
         assert_eq!(lab.settings().load().for_script(&script), entry);
+    }
+
+    #[test]
+    fn problems_read_as_their_messages() {
+        let target = ScopeTarget::Session(SessionId::random());
+        let cases = [
+            (
+                EntryProblem::ScopeTarget.to_string(),
+                "a scope names either a `session` or a `profile`".to_owned(),
+            ),
+            (
+                EntryProblem::TooManyScopes(3).to_string(),
+                "it has more than 3 scopes".to_owned(),
+            ),
+            (
+                EntryProblem::ParameterName.to_string(),
+                "a parameter name is not [A-Za-z_][A-Za-z0-9_-]{0,63}".to_owned(),
+            ),
+            (
+                EntryProblem::DuplicateParameter("a".to_owned()).to_string(),
+                "`a` is listed more than once".to_owned(),
+            ),
+            (
+                EntryProblem::DefaultValue {
+                    name: "a".to_owned(),
+                    problem: "is not a finite number",
+                }
+                .to_string(),
+                "the default of `a` is not a finite number".to_owned(),
+            ),
+            (
+                EntryProblem::InScope {
+                    target,
+                    source: Box::new(EntryProblem::TooManyParameters(2)),
+                }
+                .to_string(),
+                format!("the scope of the {target}: it has more than 2 parameters"),
+            ),
+            (
+                SettingsProblem::NotUtf8.to_string(),
+                "it is not UTF-8 text".to_owned(),
+            ),
+            (
+                SettingsProblem::TooLarge(256).to_string(),
+                "it is larger than 256 KiB".to_owned(),
+            ),
+            (
+                SettingsProblem::Version {
+                    found: 2,
+                    expected: 1,
+                }
+                .to_string(),
+                "`version = 2` is not supported (expected 1)".to_owned(),
+            ),
+            (
+                SettingsProblem::Script {
+                    index: 2,
+                    problem: ScriptTableProblem::NoId,
+                }
+                .to_string(),
+                "script 2: it has no `id`".to_owned(),
+            ),
+        ];
+        for (actual, expected) in cases {
+            assert_eq!(actual, expected);
+        }
     }
 }

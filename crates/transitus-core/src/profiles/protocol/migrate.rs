@@ -139,6 +139,42 @@ impl Versioned for Record {
     }
 }
 
+/// Why a step could not complete.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum StepError {
+    #[error("the sessions could not be opened: {0}")]
+    SessionsOpen(String),
+    #[error("the sessions could not be listed: {0}")]
+    SessionsList(String),
+    #[error("session {id} could not be saved: {detail}")]
+    SessionSave { id: String, detail: String },
+    #[error("the default profiles could not be read: {0}")]
+    DefaultsRead(String),
+    #[error("the settings could not be opened: {0}")]
+    SettingsOpen(String),
+    #[error("the settings could not be read: {0}")]
+    SettingsRead(String),
+    #[error("the RDP profiles could not be updated: {0}")]
+    RdpUpdate(String),
+    #[error("the {protocol} default profile could not be updated: {detail}")]
+    DefaultProfileUpdate {
+        protocol: &'static str,
+        detail: String,
+    },
+    #[error("the {protocol} profiles could not be updated: {detail}")]
+    ProfilesUpdate {
+        protocol: &'static str,
+        detail: String,
+    },
+    #[error("the SSH profiles could not be opened: {0}")]
+    SshProfilesOpen(String),
+    #[error("the {protocol} default profile could not be made: {detail}")]
+    DefaultProfileMake {
+        protocol: &'static str,
+        detail: String,
+    },
+}
+
 /// A step that did not complete; it runs again at the next start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepFailure {
@@ -230,7 +266,8 @@ impl MigrationRunner {
                 copied = true;
             }
             if let Err(err) = self.apply(step, &mut outcome) {
-                outcome.failure = Some(self.failed(step, err, outcome.snapshot.clone()));
+                outcome.failure =
+                    Some(self.failed(step, err.to_string(), outcome.snapshot.clone()));
                 return outcome;
             }
             applied.applied.push(step);
@@ -244,7 +281,7 @@ impl MigrationRunner {
     }
 
     /// Applies `step` and notes what it did in `outcome`.
-    fn apply(&self, step: u32, outcome: &mut MigrationOutcome) -> Result<(), String> {
+    fn apply(&self, step: u32, outcome: &mut MigrationOutcome) -> Result<(), StepError> {
         if step == SESSIONS_TO_SCHEMA_2 {
             self.ensure_default_profiles()?;
             outcome.sessions_rewritten = self.rewrite_sessions()?;
@@ -381,7 +418,7 @@ impl MigrationRunner {
     }
 
     /// Gives each protocol whose default is missing an empty "Default" profile as its default.
-    fn ensure_default_profiles(&self) -> Result<(), String> {
+    fn ensure_default_profiles(&self) -> Result<(), StepError> {
         let root = self.data_dir.as_path();
         ensure_default::<SshProtocolProfile>(root)?;
         ensure_default::<SftpProtocolProfile>(root)?;
@@ -395,7 +432,7 @@ impl MigrationRunner {
 
     /// Makes a "Default" Local shell profile with the SSH default's terminal group the default
     /// of local shells, when they have none that still exists; returns its id.
-    fn ensure_local_shell_default(&self) -> Result<Option<ProtocolProfileId>, String> {
+    fn ensure_local_shell_default(&self) -> Result<Option<ProtocolProfileId>, StepError> {
         let root = self.data_dir.as_path();
         let terminal = ssh_default_terminal(root)?;
         ensure_default_with::<LocalShellProtocolProfile>(root, |profile| {
@@ -406,9 +443,8 @@ impl MigrationRunner {
     /// Saves every stored RDP profile whose file still holds a `reconnect_attempts` with the
     /// value as its connect attempts; returns how many it saved. A file that cannot be read is
     /// left as it is.
-    fn adopt_rdp_reconnect_attempts(&self) -> Result<usize, String> {
-        let failed =
-            |err: &dyn std::fmt::Display| format!("the RDP profiles could not be updated: {err}");
+    fn adopt_rdp_reconnect_attempts(&self) -> Result<usize, StepError> {
+        let failed = |err: &dyn std::fmt::Display| StepError::RdpUpdate(err.to_string());
         let store = TypedStore::<RdpProtocolProfile>::open(&self.data_dir, MAX_BACKUPS)
             .map_err(|err| failed(&err))?;
         let mut adopted = 0;
@@ -438,13 +474,13 @@ impl MigrationRunner {
 
     /// Rewrites every schema 1 session file as schema 2; returns how many it rewrote. A file
     /// that cannot be read is left as it is (it loads, or falls back to a backup, as before).
-    fn rewrite_sessions(&self) -> Result<usize, String> {
+    fn rewrite_sessions(&self) -> Result<usize, StepError> {
         let store = TypedStore::<Session>::open(&self.data_dir, MAX_BACKUPS)
-            .map_err(|err| format!("the sessions could not be opened: {err}"))?;
+            .map_err(|err| StepError::SessionsOpen(err.to_string()))?;
         let profiles = ProtocolProfileSet::load(&self.data_dir, &PolicyBaseline::default());
         let ids = store
             .list()
-            .map_err(|err| format!("the sessions could not be listed: {err}"))?;
+            .map_err(|err| StepError::SessionsList(err.to_string()))?;
         let mut rewritten = 0;
         for id in ids {
             let path = store.dir().join(format!("{}.toml", id.0));
@@ -454,7 +490,10 @@ impl MigrationRunner {
             let upgraded = upgraded(older, &profiles);
             store
                 .save(&upgraded)
-                .map_err(|err| format!("session {} could not be saved: {err}", id.0))?;
+                .map_err(|err| StepError::SessionSave {
+                    id: id.0.to_string(),
+                    detail: err.to_string(),
+                })?;
             rewritten += 1;
         }
         Ok(rewritten)
@@ -464,10 +503,10 @@ impl MigrationRunner {
     /// `defaults.toml` into the unset units of every stored profile of the protocols that have
     /// them; returns how many profiles it rewrote. An id whose profile is gone is left out, and
     /// a profile file that cannot be read is left as it is.
-    fn fold_kind_defaults(&self) -> Result<usize, String> {
+    fn fold_kind_defaults(&self) -> Result<usize, StepError> {
         let root = self.data_dir.as_path();
-        let read = ProfileDefaults::read(root)
-            .map_err(|err| format!("the default profiles could not be read: {err}"))?;
+        let read =
+            ProfileDefaults::read(root).map_err(|err| StepError::DefaultsRead(err.to_string()))?;
         let defaults = KindDefaults {
             color: existing::<ColorProfile>(root, read.color),
             highlight: existing::<HighlightProfile>(root, read.highlight),
@@ -489,13 +528,13 @@ impl MigrationRunner {
     /// Writes the Settings values that differ from the built-in baseline into the unset units of
     /// the default profiles; returns how many default profiles it rewrote. Without a settings
     /// file there is nothing to move.
-    fn seed_settings(&self) -> Result<usize, String> {
+    fn seed_settings(&self) -> Result<usize, StepError> {
         let store = crate::settings::open_store(&self.config_dir)
-            .map_err(|err| format!("the settings could not be opened: {err}"))?;
+            .map_err(|err| StepError::SettingsOpen(err.to_string()))?;
         let user = match store.load() {
             Ok(loaded) => loaded.into_value(),
             Err(LoadError::NotFound(_)) => return Ok(0),
-            Err(err) => return Err(format!("the settings could not be read: {err}")),
+            Err(err) => return Err(StepError::SettingsRead(err.to_string())),
         };
         let seeds = SettingsSeeds::of(&user, self.logging_managed);
         if seeds == SettingsSeeds::default() {
@@ -589,12 +628,10 @@ impl SettingsSeeds {
     fn fill_default<P: ProtocolKind + ProtocolProfile>(
         &self,
         data_root: &Path,
-    ) -> Result<usize, String> {
-        let failed = |err: &dyn std::fmt::Display| {
-            format!(
-                "the {} default profile could not be updated: {err}",
-                P::PROTOCOL.label()
-            )
+    ) -> Result<usize, StepError> {
+        let failed = |err: &dyn std::fmt::Display| StepError::DefaultProfileUpdate {
+            protocol: P::PROTOCOL.label(),
+            detail: err.to_string(),
         };
         let profiles = Profiles::<P>::open(data_root).map_err(|err| failed(&err))?;
         let Some(id) = profiles.default_id() else {
@@ -675,12 +712,10 @@ impl KindDefaults {
     fn fill_stored<P: ProtocolKind + ProtocolProfile>(
         &self,
         data_root: &Path,
-    ) -> Result<usize, String> {
-        let failed = |err: &dyn std::fmt::Display| {
-            format!(
-                "the {} profiles could not be updated: {err}",
-                P::PROTOCOL.label()
-            )
+    ) -> Result<usize, StepError> {
+        let failed = |err: &dyn std::fmt::Display| StepError::ProfilesUpdate {
+            protocol: P::PROTOCOL.label(),
+            detail: err.to_string(),
         };
         let store = TypedStore::<P>::open(data_root, MAX_BACKUPS).map_err(|err| failed(&err))?;
         let mut filled = 0;
@@ -812,9 +847,9 @@ fn resolves_alike(profiles: &ProtocolProfileSet, a: &Session, b: &Session) -> bo
 /// The terminal group of the stored SSH default profile. Unset when there is none, when it is the
 /// built-in profile (whose units are the baseline the Local shell inherits anyway) or when it
 /// does not load.
-fn ssh_default_terminal(data_root: &Path) -> Result<TerminalOverrides, String> {
+fn ssh_default_terminal(data_root: &Path) -> Result<TerminalOverrides, StepError> {
     let profiles = Profiles::<SshProtocolProfile>::open(data_root)
-        .map_err(|err| format!("the SSH profiles could not be opened: {err}"))?;
+        .map_err(|err| StepError::SshProfilesOpen(err.to_string()))?;
     let Some(id) = profiles
         .default_id()
         .filter(|id| !SshProtocolProfile::is_builtin(*id))
@@ -832,7 +867,7 @@ fn ssh_default_terminal(data_root: &Path) -> Result<TerminalOverrides, String> {
 
 /// Makes an empty profile named "Default" (or "Default 2", ... when the name is taken) the
 /// default of `P`'s protocol when it has none that still exists.
-fn ensure_default<P: ProtocolKind>(data_root: &Path) -> Result<(), String> {
+fn ensure_default<P: ProtocolKind>(data_root: &Path) -> Result<(), StepError> {
     ensure_default_with::<P>(data_root, |_| {}).map(drop)
 }
 
@@ -841,12 +876,10 @@ fn ensure_default<P: ProtocolKind>(data_root: &Path) -> Result<(), String> {
 fn ensure_default_with<P: ProtocolKind>(
     data_root: &Path,
     seed: impl FnOnce(&mut P),
-) -> Result<Option<ProtocolProfileId>, String> {
-    let failed = |err: &dyn std::fmt::Display| {
-        format!(
-            "the {} default profile could not be made: {err}",
-            P::PROTOCOL.label()
-        )
+) -> Result<Option<ProtocolProfileId>, StepError> {
+    let failed = |err: &dyn std::fmt::Display| StepError::DefaultProfileMake {
+        protocol: P::PROTOCOL.label(),
+        detail: err.to_string(),
     };
     let mut profiles = Profiles::<P>::open(data_root).map_err(|err| failed(&err))?;
     if profiles

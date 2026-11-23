@@ -36,7 +36,7 @@ pub use chain::{
 };
 pub use defaults::{ProtocolDefaults, ProtocolDefaultsStore};
 pub use kinds::ProtocolKind;
-pub use migrate::{MigrationOutcome, MigrationRunner, StepFailure};
+pub use migrate::{MigrationOutcome, MigrationRunner, StepError, StepFailure};
 pub use references::{ProfileHolder, ProtocolProfileUses};
 pub use resolve::{
     Effective, FieldSource, Parent, PolicyBaseline, ProfileLayer, ProtocolProfileSet,

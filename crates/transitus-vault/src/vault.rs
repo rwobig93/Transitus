@@ -977,6 +977,13 @@ impl Vault {
         self.last_activity = now;
     }
 
+    /// Counts `by` more idle time, for time the monotonic clock did not see (a suspend).
+    pub fn age_idle_by(&mut self, by: Duration) {
+        if let Some(earlier) = self.last_activity.checked_sub(by) {
+            self.last_activity = earlier;
+        }
+    }
+
     /// Locks the vault if it has been idle for at least `threshold`; returns whether it
     /// locked.
     pub fn check_idle(&mut self, threshold: Duration) -> bool {

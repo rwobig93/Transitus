@@ -365,6 +365,23 @@ fn idle_timeout_locks_the_vault_without_real_sleeps() {
     );
 }
 
+#[test]
+fn aging_the_idle_time_brings_the_idle_lock_closer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    vault_with_entries(dir.path(), 1);
+    let mut vault = Vault::open(dir.path()).expect("open");
+    vault.unlock(&password_kek("master")).expect("unlock");
+    let threshold = Duration::from_secs(15 * 60);
+    let start = Instant::now();
+    vault.touch_at(start);
+
+    vault.age_idle_by(Duration::from_secs(5 * 60));
+    assert!(!vault.check_idle_at(start + Duration::from_secs(9 * 60), threshold));
+    assert!(vault.check_idle_at(start + Duration::from_secs(10 * 60), threshold));
+    // A span longer than the clock's own history is skipped, not a panic.
+    vault.age_idle_by(Duration::MAX);
+}
+
 /// Only explicit user activity (`touch`) resets the idle timer: automated fetches and
 /// writes must not keep an unattended vault unlocked.
 #[test]

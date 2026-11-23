@@ -143,17 +143,18 @@ impl ResumeDetector {
         }
     }
 
-    /// Records a tick and returns whether a resume happened since the previous one. Uses the
-    /// larger of the two clock deltas: the monotonic clock misses suspend time on Linux, the
-    /// wall clock misses nothing but can be stepped, and a backwards step counts as no time.
-    pub fn observe(&mut self, monotonic: Instant, wall: SystemTime) -> bool {
+    /// Records a tick and returns, when a resume happened since the previous one, the time the
+    /// monotonic clock missed (zero where it counts suspend time). Uses the larger of the two
+    /// clock deltas: the monotonic clock misses suspend time on Linux, the wall clock misses
+    /// nothing but can be stepped, and a backwards step counts as no time.
+    pub fn observe(&mut self, monotonic: Instant, wall: SystemTime) -> Option<Duration> {
         let monotonic_gap = monotonic.saturating_duration_since(self.last_monotonic);
         let wall_gap = wall
             .duration_since(self.last_wall)
             .unwrap_or(Duration::ZERO);
         self.last_monotonic = monotonic;
         self.last_wall = wall;
-        monotonic_gap.max(wall_gap) > RESUME_GAP
+        (monotonic_gap.max(wall_gap) > RESUME_GAP).then(|| wall_gap.saturating_sub(monotonic_gap))
     }
 }
 
@@ -1509,14 +1510,21 @@ impl SessionLock {
     }
 
     /// One periodic check at the given times: locks on a resume while the lock on screen lock
-    /// setting is on, and after the idle time. Returns whether it locked.
+    /// setting is on, and after the idle time, which counts the time the machine was suspended.
+    /// Returns whether it locked.
     pub fn tick_at(&mut self, monotonic: Instant, wall: SystemTime) -> bool {
-        let resumed = self.detector.observe(monotonic, wall);
-        self.resumed |= resumed;
-        if resumed && self.lock_on_screen_lock {
+        let suspended = self.detector.observe(monotonic, wall);
+        self.resumed |= suspended.is_some();
+        if suspended.is_some() && self.lock_on_screen_lock {
             tracing::info!("resume detected, locking the vault");
             self.lock();
             return true;
+        }
+        if let Some(missed) = suspended
+            && let Some(vault) = self.vault.get()
+            && let Some(mut vault) = try_guard(&vault)
+        {
+            vault.age_idle_by(missed);
         }
         self.check_idle_at(monotonic)
     }

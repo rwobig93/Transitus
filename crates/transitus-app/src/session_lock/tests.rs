@@ -121,7 +121,7 @@ fn regular_ticks_are_not_a_resume() {
 
     for i in 1..=10u32 {
         let step = TICK_INTERVAL * i;
-        assert!(!detector.observe(mono + step, wall + step));
+        assert!(detector.observe(mono + step, wall + step).is_none());
     }
 }
 
@@ -130,30 +130,45 @@ fn a_stalled_monotonic_clock_with_a_wall_clock_jump_is_a_resume() {
     // Linux suspend: CLOCK_MONOTONIC barely moves, the wall clock jumps.
     let (mut detector, mono, wall) = detector();
 
-    assert!(detector.observe(mono + TICK_INTERVAL, wall + Duration::from_secs(3600)));
+    assert_eq!(
+        detector.observe(mono + TICK_INTERVAL, wall + Duration::from_secs(3600)),
+        Some(Duration::from_secs(3600) - TICK_INTERVAL),
+        "the time the monotonic clock missed"
+    );
 }
 
 #[test]
 fn a_long_gap_on_the_monotonic_clock_alone_is_a_resume() {
     let (mut detector, mono, wall) = detector();
 
-    assert!(detector.observe(mono + Duration::from_secs(3600), wall + TICK_INTERVAL));
+    assert_eq!(
+        detector.observe(mono + Duration::from_secs(3600), wall + TICK_INTERVAL),
+        Some(Duration::ZERO)
+    );
 }
 
 #[test]
 fn a_backwards_wall_clock_step_is_not_a_resume() {
     let (mut detector, mono, wall) = detector();
 
-    assert!(!detector.observe(mono + TICK_INTERVAL, wall - Duration::from_secs(3600)));
+    assert!(
+        detector
+            .observe(mono + TICK_INTERVAL, wall - Duration::from_secs(3600))
+            .is_none()
+    );
 }
 
 #[test]
 fn detection_resets_after_reporting() {
     let (mut detector, mono, wall) = detector();
     let after = Duration::from_secs(3600);
-    assert!(detector.observe(mono + after, wall + after));
+    assert!(detector.observe(mono + after, wall + after).is_some());
 
-    assert!(!detector.observe(mono + after + TICK_INTERVAL, wall + after + TICK_INTERVAL));
+    assert!(
+        detector
+            .observe(mono + after + TICK_INTERVAL, wall + after + TICK_INTERVAL)
+            .is_none()
+    );
 }
 
 #[test]
@@ -501,6 +516,29 @@ fn the_vault_locks_after_the_idle_time_and_user_input_postpones_it() {
     assert!(lock.check_idle_at(start + 29 * MINUTE));
     assert_eq!(lock.state(), VaultState::Locked);
     assert!(!lock.vault_is_unlocked());
+}
+
+#[test]
+fn a_suspend_counts_towards_the_idle_time_even_with_the_screen_lock_setting_off() {
+    let (mut lock, start, _dir) = idle_lock();
+    lock.set_lock_on_screen_lock(false);
+    let wall = SystemTime::now();
+    // Linux suspend: the monotonic clock barely moves, the wall clock jumps.
+    let mono = start + TICK_INTERVAL;
+
+    assert!(!lock.tick_at(mono, wall + TICK_INTERVAL));
+    assert!(lock.tick_at(mono, wall + 20 * MINUTE), "20 minutes asleep");
+    assert_eq!(lock.state(), VaultState::Locked);
+}
+
+#[test]
+fn a_short_suspend_does_not_lock_on_idle() {
+    let (mut lock, start, _dir) = idle_lock();
+    lock.set_lock_on_screen_lock(false);
+    let wall = SystemTime::now();
+
+    assert!(!lock.tick_at(start + TICK_INTERVAL, wall + 5 * MINUTE));
+    assert_eq!(lock.state(), VaultState::Unlocked);
 }
 
 #[test]

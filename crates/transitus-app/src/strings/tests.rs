@@ -515,11 +515,11 @@ fn keyboard_hints_name_their_keys_and_chord() {
     );
     assert_eq!(
         remote_display_input_captured_tip("Ctrl+Shift+K"),
-        "Your keys go to the remote desktop. App shortcuts still work and are not sent to it. Ctrl+Shift+K releases the keyboard"
+        "Your keys go to the remote desktop. App shortcuts still work and are not sent to it. Click here or press Ctrl+Shift+K to release the keyboard"
     );
     assert_eq!(
         remote_display_input_ignored_tip("Ctrl+Shift+K"),
-        "Your keys stay on this computer until you click the display. Ctrl+Shift+K takes or releases the keyboard"
+        "Your keys stay on this computer until you click the display. Click here or press Ctrl+Shift+K to take the keyboard"
     );
 }
 

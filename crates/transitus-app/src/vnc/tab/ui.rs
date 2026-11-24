@@ -44,6 +44,11 @@ impl VncTab {
                     self.hub.send(Message::Monitors { tab, request });
                 }
             }
+            Action::ToggleKeyboard => {
+                if let Some(tab) = self.tab {
+                    self.hub.send(Message::ToggleKeyboard { tab });
+                }
+            }
         }
         Task::none()
     }
@@ -358,7 +363,7 @@ impl VncTab {
             .on_press(self.message(Action::ForgetIdentity));
         let mut summary = row![].spacing(8).align_y(Alignment::Center);
         if let Some(captured) = keyboard {
-            summary = summary.push(cue::view(captured));
+            summary = summary.push(cue::view(captured, self.message(Action::ToggleKeyboard)));
         }
         summary = summary.push(ClippedLine::new(self.summary(), 13).view());
         for (label, request) in self.monitor_buttons() {

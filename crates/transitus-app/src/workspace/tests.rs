@@ -3135,3 +3135,24 @@ fn cancel_on_the_card_is_reached_by_tab_never_focused_alone_and_reports_the_tab(
     }
     assert_eq!(workspace.take_events(), [Event::CancelHold { tab }]);
 }
+
+/// The status bar's capture pill reaches a display in a tile that is not the focused one:
+/// it focuses the tile and takes the keyboard, and a second press gives it back.
+#[test]
+fn the_capture_pill_toggles_the_keyboard_of_a_display_in_another_tile() {
+    let (mut workspace, tab, display_pane, terminal_pane, gained) = display_beside_terminal();
+    assert_eq!(workspace.focused_pane(), terminal_pane);
+
+    assert!(Message::ToggleKeyboard(tab).claims_keyboard());
+    send(&mut workspace, Message::ToggleKeyboard(tab));
+    assert!(display_holds_keyboard(&mut workspace, tab));
+    assert_eq!(workspace.focused_pane(), display_pane);
+    assert_eq!(gained.get(), 1, "the chrome hears of it like of a click");
+
+    send(&mut workspace, Message::ToggleKeyboard(tab));
+    assert!(!display_holds_keyboard(&mut workspace, tab));
+    assert_eq!(gained.get(), 1);
+
+    send(&mut workspace, Message::ToggleKeyboard(tab));
+    assert!(display_holds_keyboard(&mut workspace, tab));
+}

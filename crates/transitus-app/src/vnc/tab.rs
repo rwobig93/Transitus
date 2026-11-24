@@ -89,6 +89,8 @@ enum Action {
     ClipboardSent(Result<(), ClipboardError>),
     /// Split, span or fit the monitor windows; handled by the app through the hub.
     Monitors(Request),
+    /// Take or release the display's keyboard; handled by the app through the hub.
+    ToggleKeyboard,
 }
 
 /// Where the connection stands.

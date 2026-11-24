@@ -221,13 +221,28 @@ impl Workspace {
     /// keyboard through the same routing as a click (so the tab's chrome is told), or releases
     /// it, reporting the keys it lets go of like a tile change does.
     pub(super) fn toggle_display_keyboard(&mut self) -> Task<Message> {
-        let Some((tab, display)) = self
+        let Some(tab) = self
             .tiling
             .focused_tile()
             .and_then(Tile::active_tab)
-            .and_then(|tab| Some((tab.id(), tab.content().display()?)))
+            .filter(|tab| tab.content().display().is_some())
+            .map(Tab::id)
         else {
             tracing::debug!("display keyboard chord: the focused tile has no remote display");
+            return Task::none();
+        };
+        self.toggle_keyboard_of(tab)
+    }
+
+    /// Takes the keyboard for the display of `tab` (focusing its tile) or, when it holds it,
+    /// releases it: what the status bar's capture pill does for a tab in any tile.
+    pub(super) fn toggle_keyboard_of(&mut self, tab: TabId) -> Task<Message> {
+        let Some(display) = self
+            .tiling
+            .tabs()
+            .find(|candidate| candidate.id() == tab)
+            .and_then(|tab| tab.content().display())
+        else {
             return Task::none();
         };
         if display.has_keyboard() {

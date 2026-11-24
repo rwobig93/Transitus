@@ -17,14 +17,14 @@ pub const REMOTE_DISPLAY_INPUT_IGNORED: &str = "Input Ignored";
 /// The explanation of a display that holds the keyboard; `chord` releases it.
 pub fn remote_display_input_captured_tip(chord: &str) -> String {
     format!(
-        "Your keys go to the remote desktop. App shortcuts still work and are not sent to it. {chord} releases the keyboard"
+        "Your keys go to the remote desktop. App shortcuts still work and are not sent to it. Click here or press {chord} to release the keyboard"
     )
 }
 
 /// The explanation of a display that does not hold the keyboard; `chord` takes it.
 pub fn remote_display_input_ignored_tip(chord: &str) -> String {
     format!(
-        "Your keys stay on this computer until you click the display. {chord} takes or releases the keyboard"
+        "Your keys stay on this computer until you click the display. Click here or press {chord} to take the keyboard"
     )
 }
 

@@ -149,6 +149,9 @@ pub enum Message {
     /// The tab's bar or failure panel asked to connect again; the app reads the saved session
     /// and asks to unlock the vault first when it needs a stored credential.
     Reconnect { tab: TabId },
+    /// The tab's capture pill asked to take or release the display's keyboard; the app answers
+    /// it, as the workspace is its to route.
+    ToggleKeyboard { tab: TabId },
     /// The wait of a restored tab behind another is over: it connects now if it is shown, else
     /// at its first showing.
     StartDue { tab: TabId },
@@ -994,7 +997,7 @@ impl VncSessions {
                 return Task::none();
             }
             // The app answers it before the sessions see it.
-            Message::Reconnect { .. } => return Task::none(),
+            Message::Reconnect { .. } | Message::ToggleKeyboard { .. } => return Task::none(),
             Message::Session { tab, .. }
             | Message::ClipboardReceived { tab, .. }
             | Message::Retargeted { tab, .. }
@@ -1087,6 +1090,7 @@ impl VncSessions {
             | Message::UnverifiedLogin { .. }
             | Message::Monitors { .. }
             | Message::Reconnect { .. }
+            | Message::ToggleKeyboard { .. }
             | Message::StartDue { .. } => Task::none(),
         }
     }

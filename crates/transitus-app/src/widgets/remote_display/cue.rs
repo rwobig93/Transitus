@@ -7,8 +7,8 @@
 //! the focused tile holds a display and gives it back when the display has it.
 
 use iced::widget::tooltip::Position;
-use iced::widget::{container, row, text};
-use iced::{Alignment, Element};
+use iced::widget::{container, mouse_area, row, text};
+use iced::{Alignment, Element, mouse};
 
 use crate::strings;
 use crate::style::{self, PillKind};
@@ -65,14 +65,18 @@ impl Cue {
         Pill::new(self.kind(), self.label()).view()
     }
 
-    /// The pill and the chord, as the first item of a status bar's summary row.
-    pub fn view<'a, M: Clone + 'a>(self) -> Element<'a, M> {
+    /// The pill and the chord, as the first item of a status bar's summary row. Pressing it
+    /// sends `on_press`, which takes or releases the keyboard like the chord.
+    pub fn view<'a, M: Clone + 'a>(self, on_press: M) -> Element<'a, M> {
         let cue = row![
             self.pill(),
             text(CHORD).size(style::TEXT_SM).style(secondary_text)
         ]
         .spacing(style::SPACE_XS)
         .align_y(Alignment::Center);
+        let cue = mouse_area(cue)
+            .on_press(on_press)
+            .interaction(mouse::Interaction::Pointer);
         tip(
             cue,
             container(tip_element(&self.explanation())).max_width(TIP_WIDTH),
@@ -82,8 +86,8 @@ impl Cue {
 }
 
 /// The cue as the first item of a status bar's summary row.
-pub fn view<'a, M: Clone + 'a>(captured: bool) -> Element<'a, M> {
-    Cue::new(captured).view()
+pub fn view<'a, M: Clone + 'a>(captured: bool, on_press: M) -> Element<'a, M> {
+    Cue::new(captured).view(on_press)
 }
 
 #[cfg(test)]
@@ -115,7 +119,7 @@ mod tests {
     fn shown(captured: bool) -> Vec<String> {
         TipDelay::instant_on_this_thread();
         let mut texts = Texts(Vec::new());
-        Probe::new(view::<()>(captured)).operate(&mut texts);
+        Probe::new(view(captured, ())).operate(&mut texts);
         texts.0
     }
 

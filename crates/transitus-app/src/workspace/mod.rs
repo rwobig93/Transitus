@@ -379,6 +379,9 @@ pub enum Message {
     #[cfg(test)]
     ToggleMaximize(Pane),
     Action(Action),
+    /// The capture pill of this tab's status bar was pressed: its display takes the keyboard,
+    /// or gives it back when it holds it.
+    ToggleKeyboard(TabId),
     DragMoved(Point),
     DragOver(DropTarget),
     DragLeave(DropTarget),
@@ -431,7 +434,7 @@ impl Message {
             Self::RemoteDisplay(message) => message.claims_keyboard(),
             Self::Files(message) => message.claims_keyboard(),
             // It may hand a display the keyboard a focused panel held.
-            Self::Action(Action::DisplayKeyboard) => true,
+            Self::Action(Action::DisplayKeyboard) | Self::ToggleKeyboard(_) => true,
             _ => false,
         }
     }
@@ -675,6 +678,7 @@ impl Workspace {
             #[cfg(test)]
             Message::ToggleMaximize(pane) => self.tiling.toggle_maximize(pane),
             Message::Action(action) => return self.act(action),
+            Message::ToggleKeyboard(tab) => return self.toggle_keyboard_of(tab),
             Message::DragMoved(point) => self.with_drag(|drag| drag.moved(point)),
             Message::DragOver(target) => return self.drag_over(target),
             Message::TabBarWheel(pane, step) => return TabScroll::nudge(pane, step),

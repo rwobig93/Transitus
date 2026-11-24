@@ -508,6 +508,18 @@ impl App {
         Task::batch([claimed, left, blur, task.map(Message::Windows), sessions])
     }
 
+    /// The capture pill of `tab`'s status bar: its display takes the keyboard or gives it back,
+    /// through the workspace message the chord and a click use, so the panels let go of it.
+    fn toggle_display_keyboard(&mut self, tab: TabId) -> Task<Message> {
+        let Some(window) = self.windows.find_tab(tab) else {
+            return Task::none();
+        };
+        self.route_windows(window_modes::Message::Workspace(
+            window,
+            workspace::Message::ToggleKeyboard(tab),
+        ))
+    }
+
     fn route_viewer(&mut self, window: window::Id, message: viewer::Message) -> Task<Message> {
         let updated = self.viewers.update(window, message);
         let task = updated
@@ -700,6 +712,9 @@ impl App {
         if let crate::vnc::Message::Reconnect { tab } = message {
             return self.vnc_connection_action(tab, TabAction::Reconnect);
         }
+        if let crate::vnc::Message::ToggleKeyboard { tab } = message {
+            return self.toggle_display_keyboard(tab);
+        }
         self.vnc
             .update(message, &mut self.windows)
             .map(Message::Vnc)
@@ -728,6 +743,9 @@ impl App {
         let waiting = match &message {
             rdp_session::Message::Bar(tab, BarAction::Details) => {
                 return self.open_session_details(*tab);
+            }
+            rdp_session::Message::Bar(tab, BarAction::ToggleKeyboard) => {
+                return self.toggle_display_keyboard(*tab);
             }
             rdp_session::Message::Bar(tab, BarAction::Reconnect) => {
                 self.defer_tab(*tab, Deferred::RdpReconnect(*tab))

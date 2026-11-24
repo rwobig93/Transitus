@@ -70,7 +70,9 @@ impl Sessions {
             }
             // The panel and the details window live in the app, which handles both before they
             // reach the registry (see `sftp`).
-            Message::Bar(_, BarAction::Sftp | BarAction::Details) => Effects::none(),
+            Message::Bar(_, BarAction::Sftp | BarAction::Details | BarAction::ToggleKeyboard) => {
+                Effects::none()
+            }
             Message::CredentialUnlocked { spec, tab, respec } => {
                 let spec = match (respec, &spec.key) {
                     (true, SessionKey::Saved(id)) => {

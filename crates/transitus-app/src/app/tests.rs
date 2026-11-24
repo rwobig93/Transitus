@@ -56,6 +56,7 @@ mod chrome_shortcuts;
 mod connect_bar_actions;
 mod credential_manager;
 mod dialogs_in_one_window;
+mod display_claim;
 mod editor_loads;
 mod failure_details;
 mod file_viewer;

@@ -239,7 +239,10 @@ pub(super) fn segment_view(
     let mut segment =
         SessionSegment::new(details).on_details(Message::Bar(tab, BarAction::Details));
     if let Some(captured) = keyboard {
-        segment = segment.lead(remote_display::cue::view(captured));
+        segment = segment.lead(remote_display::cue::view(
+            captured,
+            Message::Bar(tab, BarAction::ToggleKeyboard),
+        ));
     }
     segment.view()
 }

@@ -1092,6 +1092,7 @@ impl Entry {
             io_sentence: self.connection.io_sentence(),
             clock: self.connection.clock().cloned(),
             input: self.session.as_ref().map(RdpSession::input),
+            barrier: self.channels.typing(),
         }
     }
 

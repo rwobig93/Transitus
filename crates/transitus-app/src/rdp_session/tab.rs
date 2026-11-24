@@ -18,6 +18,7 @@ use transitus_core::model::RdpBarPosition;
 use transitus_core::sync::MutexExt;
 use transitus_rdp::RdpInput;
 
+use super::channels::SharedBarrier;
 use super::keys::RdpKeyStrokes;
 use crate::dialogs::ModalKeys;
 use crate::session::connect::{ConnectionState, DisconnectReason};
@@ -108,6 +109,8 @@ pub struct Snapshot {
     pub io_sentence: Option<String>,
     /// Where input for the server goes while a session exists.
     pub input: Option<RdpInput>,
+    /// What a paste holds back, which typed text queues behind.
+    pub barrier: SharedBarrier,
 }
 
 impl Default for Snapshot {
@@ -122,6 +125,7 @@ impl Default for Snapshot {
             gateway_refused: false,
             io_sentence: None,
             input: None,
+            barrier: SharedBarrier::default(),
         }
     }
 }
@@ -314,11 +318,12 @@ impl RdpTab {
         if let Some(refusal) = self.refusal() {
             return Err(refusal);
         }
-        let input = self.snapshot().input.ok_or(Refusal::NotConnected)?;
+        let snapshot = self.snapshot();
+        let input = snapshot.input.ok_or(Refusal::NotConnected)?;
         if strokes.events().len() > MAX_EVENTS {
             return Err(Refusal::QueueFull);
         }
-        if strokes.events().is_empty() || input.send(strokes.events().to_vec()) {
+        if strokes.events().is_empty() || snapshot.barrier.send(&input, strokes.events().to_vec()) {
             Ok(())
         } else {
             Err(Refusal::QueueFull)
@@ -464,6 +469,56 @@ mod tests {
         assert_eq!(ready.refusal(), None);
         assert_eq!(ready.type_keys(&strokes), Ok(()));
         assert_eq!(probe.sent(), [strokes.events().to_vec()]);
+    }
+
+    #[test]
+    fn typed_text_waits_behind_a_paste_hold_and_goes_out_after_it_in_order() {
+        use transitus_core::button_bar::Piece;
+        use transitus_display::{KeyEvent, RemoteInputEvent, Scancode};
+
+        let key = |scancode, text, pressed| {
+            RemoteInputEvent::Key(KeyEvent {
+                scancode: Some(scancode),
+                text,
+                altgraph: false,
+                pressed,
+            })
+        };
+        let (input, mut probe) = RdpInput::detached();
+        let barrier = SharedBarrier::default();
+        let tab = tab_with(Snapshot {
+            barrier: barrier.clone(),
+            ..connected_with(Some(input))
+        });
+        let paste_key = key(Scancode::new(0x2F), Some('v'), true);
+        let admitted = barrier.barrier().admit(
+            vec![key(Scancode::CONTROL_LEFT, None, true), paste_key],
+            true,
+        );
+        let hold = admitted.hold.expect("a paste chord holds input");
+
+        let strokes = RdpKeyStrokes::from_pieces(&[Piece::Text("x".into())]);
+        assert_eq!(tab.type_keys(&strokes), Ok(()));
+        assert!(
+            probe.sent().is_empty(),
+            "typed text does not overtake the paste"
+        );
+
+        let mut paste = barrier.barrier();
+        paste.offered();
+        assert!(paste.read(hold).is_empty(), "the offer is still pending");
+        let released = paste.answered();
+        drop(paste);
+        let mut expected = vec![paste_key];
+        expected.extend(strokes.events().iter().cloned());
+        assert_eq!(released, expected, "the paste first, then the text");
+
+        assert_eq!(tab.type_keys(&strokes), Ok(()));
+        assert_eq!(
+            probe.sent(),
+            [strokes.events().to_vec()],
+            "nothing is held any more"
+        );
     }
 
     #[test]

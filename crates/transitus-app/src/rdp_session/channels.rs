@@ -37,16 +37,18 @@
 //! logged.
 
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use iced::Task;
 use transitus_core::model::{ClipboardSharing, RdpChannelGate, RdpChannelSettings};
 use transitus_core::settings::Tightened;
+use transitus_core::sync::MutexExt;
 use transitus_display::{
     ClipboardBridge, ClipboardContent, ClipboardError, KeyEvent, RemoteInputEvent, Scancode,
 };
 use transitus_rdp::{
-    ChannelConfig, DriveShare, GatewayLimits, H264Library, H264Unavailable, RdpSession,
+    ChannelConfig, DriveShare, GatewayLimits, H264Library, H264Unavailable, RdpInput, RdpSession,
     SmartCardShare, WebAuthnRedirect,
 };
 
@@ -93,7 +95,7 @@ pub struct TabChannels {
     last: Option<String>,
     /// When the local clipboard was last read for an offer.
     read_at: Option<Instant>,
-    paste: PasteBarrier,
+    paste: SharedBarrier,
 }
 
 /// Holds the input from a paste chord (Ctrl+V, Ctrl+Shift+V, Shift+Insert) on until the local
@@ -157,6 +159,18 @@ impl PasteBarrier {
             }
         }
         admitted
+    }
+
+    /// Passes typed `events` on unless a hold is waiting, which they join in order. Typed input
+    /// never starts a hold, so no paste chord is looked for in it.
+    pub fn queue(&mut self, events: Vec<RemoteInputEvent>) -> Option<Vec<RemoteInputEvent>> {
+        match &mut self.hold {
+            Some(hold) => {
+                hold.events.extend(events);
+                None
+            }
+            None => Some(events),
+        }
     }
 
     /// Follows the modifiers; whether `event` presses the key of a paste chord.
@@ -236,6 +250,34 @@ impl PasteBarrier {
         }
     }
 }
+
+/// A [`PasteBarrier`] that the tab's body shares with its channels, so text a send types goes
+/// out in order with the input of the display instead of past what a paste holds.
+#[derive(Clone, Debug, Default)]
+pub struct SharedBarrier(Arc<Mutex<PasteBarrier>>);
+
+impl SharedBarrier {
+    pub fn barrier(&self) -> MutexGuard<'_, PasteBarrier> {
+        self.0.lock_recover()
+    }
+
+    /// Queues `events` for the session behind `input`: behind what a paste holds, else at once.
+    /// False when the session's queue is full.
+    pub fn send(&self, input: &RdpInput, events: Vec<RemoteInputEvent>) -> bool {
+        match self.barrier().queue(events) {
+            Some(events) => input.send(events),
+            None => true,
+        }
+    }
+}
+
+impl PartialEq for SharedBarrier {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedBarrier {}
 
 /// Drops pointer moves a later move of the same batch makes pointless, so a display that
 /// is busy (or ignoring input) does not queue one server round trip per mouse sample.
@@ -513,7 +555,7 @@ impl TabChannels {
     ) -> Task<Result<(), ClipboardError>> {
         let task = self.offer(session, text);
         if let Some(hold) = paste {
-            Self::forward(Some(session), self.paste.read(hold));
+            Self::forward(Some(session), self.paste.barrier().read(hold));
         }
         task
     }
@@ -535,7 +577,7 @@ impl TabChannels {
             session.send_clipboard(text)
         };
         let sent = self.bridge.send(ClipboardContent::Text(text), offer);
-        self.paste.offered();
+        self.paste.barrier().offered();
         Task::perform(sent, std::convert::identity)
     }
 
@@ -546,7 +588,10 @@ impl TabChannels {
         let started = Instant::now();
         let received = input.len();
         let input = PointerCoalescer::coalesce(input);
-        let admitted = self.paste.admit(input, self.clipboard.to_remote());
+        let admitted = self
+            .paste
+            .barrier()
+            .admit(input, self.clipboard.to_remote());
         if admitted.hold.is_some() {
             self.read_at = Some(Instant::now());
         }
@@ -559,24 +604,29 @@ impl TabChannels {
         admitted
     }
 
+    /// The barrier typed text queues behind, shared with the tab's body.
+    pub fn typing(&self) -> SharedBarrier {
+        self.paste.clone()
+    }
+
     /// Whether a paste chord holds input now.
     pub fn holds_input(&self) -> bool {
-        self.paste.is_holding()
+        self.paste.barrier().is_holding()
     }
 
     /// The server answered an offer of local text (or it failed).
     pub fn answered(&mut self, session: Option<&RdpSession>) {
-        Self::forward(session, self.paste.answered());
+        Self::forward(session, self.paste.barrier().answered());
     }
 
     /// The fallback of paste hold `hold` is due.
     pub fn expired(&mut self, session: Option<&RdpSession>, hold: u64) {
-        Self::forward(session, self.paste.expired(hold));
+        Self::forward(session, self.paste.barrier().expired(hold));
     }
 
     /// Sends whatever a paste chord holds now.
     pub fn release(&mut self, session: Option<&RdpSession>) {
-        Self::forward(session, self.paste.release());
+        Self::forward(session, self.paste.barrier().release());
     }
 
     fn forward(session: Option<&RdpSession>, input: Vec<RemoteInputEvent>) {

@@ -3555,12 +3555,15 @@ name = "transitus-proto"
 version = "0.1.0"
 dependencies = [
  "rand",
+ "rustls-platform-verifier",
  "socket2",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tracing",
  "transitus-core",
+ "x509-cert",
 ]
 
 [[package]]

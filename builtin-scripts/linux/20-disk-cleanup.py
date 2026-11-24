@@ -564,9 +564,12 @@ class RotatedLogs(FindArea):
 
 	@staticmethod
 	def cleaning(root: str, days: int) -> CleanSet:
-		"""Rotated log files older than `days`. Archived journal files are named like `system@...-0000...journal` and
-		`user-1000.journal` and match the date pattern, so journalctl keeps them."""
-		names = ("(", "-name", "*.gz", "-o", "-name", "*.[0-9]", "-o", "-name", "*.old", "-o", "-name", "*-[0-9]*", ")")
+		"""Rotated log files older than `days`: names ending in `.gz`, `.old` or a single digit (`syslog.1`), and dated names that do not end in
+		`.log` (`messages-20240101`, `dnf.log-20240101`). Active `*.log` files are never selected, even with a dash and a digit in the name
+		(`postgresql-16-main.log`). Archived journal files are named like `system@...-0000...journal` and `user-1000.journal` and match the
+		date pattern, so the `journal` folder is excluded and journalctl keeps them."""
+		# A dash and a digit alone would also match an active log such as `postgresql-16-main.log`, so names ending in `.log` are left out of that alternative.
+		names = ("(", "-name", "*.gz", "-o", "-name", "*.[0-9]", "-o", "-name", "*.old", "-o", "(", "-name", "*-[0-9]*", "!", "-name", "*.log", ")", ")")
 		journal = ("!", "-path", f"{root}/journal", "!", "-path", f"{root}/journal/*")
 		return CleanSet(FindExpression((root,), ("-type", "f", *names, "-mtime", f"+{days}", *journal)))
 

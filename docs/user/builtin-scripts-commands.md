@@ -81,7 +81,7 @@ Offers a checklist of areas with their sizes. An area that does not apply on thi
 | | `apt-get clean`, `apt-get autoclean` | Debian |
 | | `zypper -n clean --all` | SUSE |
 | Journal | `journalctl --disk-usage`, then `journalctl --vacuum-size=<journal_keep> --vacuum-time=<journal_time>` | All with systemd |
-| Rotated logs | `find -P /var/log -xdev ... -delete` for `*.gz`, `*.[0-9]`, `*.old` and dated files older than `log_age_days`; active logs and `/var/log/journal` stay | All |
+| Rotated logs | `find -P /var/log -xdev ... -delete` for `*.gz`, `*.[0-9]`, `*.old` and dated files that do not end in `.log` older than `log_age_days`; active logs and `/var/log/journal` stay | All |
 | Old kernels | `dnf5 remove -y --oldinstallonly --limit=<kernels_keep>`, or `dnf remove -y <names>` from `dnf repoquery --installonly` | RHEL |
 | | `apt-get -y autoremove --purge` (removes every unused package it lists, not only kernels) | Debian |
 | | `zypper -n purge-kernels`, only when `multiversion.kernels` is set in `/etc/zypp/zypp.conf` | SUSE |

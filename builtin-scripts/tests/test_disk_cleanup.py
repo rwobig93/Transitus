@@ -911,15 +911,61 @@ class FindShellTests(unittest.TestCase):
 		self.assertEqual(self.run_command(cleaning.files.sum_bytes(as_root=True)).strip(), "0")
 
 	def test_the_log_expression_matches_rotated_files_only(self) -> None:
-		for name in ("syslog.1.gz", "messages-20240101", "dnf.log.old", "boot.log.2", "plain.gz"):
+		for name in ("syslog.1.gz", "messages-20240101", "dnf.log.old", "boot.log.2", "plain.gz", "dnf.log-20240101", "btmp-20240101", "syslog.1", "wtmp.1"):
 			self.make(f"log/{name}", age=40, size=2)
-		for name in ("syslog", "app.log", "journal/system@abc-0000000000000001-0005.journal", "journal/user-1000.journal", "fresh.log.1"):
+		for name in ("syslog", "app.log", "postgresql/postgresql-16-main.log", "journal/system@abc-0000000000000001-0005.journal", "journal/user-1000.journal", "fresh.log.1"):
 			self.make(f"log/{name}", age=40 if name != "fresh.log.1" else 1, size=2)
 		cleaning = self.module.RotatedLogs.cleaning(str(self.work / "log"), 30)
 		self.run_command(cleaning.files.delete(as_root=True))
 		self.assertEqual(
 			{name for name in self.remaining() if (self.work / name).is_file()},
-			{"log/syslog", "log/app.log", "log/journal/system@abc-0000000000000001-0005.journal", "log/journal/user-1000.journal", "log/fresh.log.1"},
+			{
+				"log/syslog",
+				"log/app.log",
+				"log/postgresql/postgresql-16-main.log",
+				"log/journal/system@abc-0000000000000001-0005.journal",
+				"log/journal/user-1000.journal",
+				"log/fresh.log.1",
+			},
+		)
+
+
+class RotatedLogWordsTests(unittest.TestCase):
+	def test_the_dated_name_alternative_leaves_out_names_ending_in_log(self) -> None:
+		words = ScriptLoader.load(SLUG).RotatedLogs.cleaning("/var/log", 30).files.words
+		self.assertEqual(
+			words[3:],
+			(
+				"-xdev",
+				"-type",
+				"f",
+				"(",
+				"-name",
+				"*.gz",
+				"-o",
+				"-name",
+				"*.[0-9]",
+				"-o",
+				"-name",
+				"*.old",
+				"-o",
+				"(",
+				"-name",
+				"*-[0-9]*",
+				"!",
+				"-name",
+				"*.log",
+				")",
+				")",
+				"-mtime",
+				"+30",
+				"!",
+				"-path",
+				"/var/log/journal",
+				"!",
+				"-path",
+				"/var/log/journal/*",
+			),
 		)
 
 

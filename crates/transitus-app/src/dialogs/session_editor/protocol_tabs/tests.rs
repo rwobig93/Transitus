@@ -2078,6 +2078,7 @@ fn unit_edits() -> Vec<(ProtocolKind, ProtocolEdit)> {
         (Rdp, rdp(RdpEdit::WebAuthnPrompt(true))),
         (Rdp, rdp(RdpEdit::AudioOutput(false))),
         (Rdp, rdp(RdpEdit::H264(false))),
+        (Rdp, rdp(RdpEdit::GraphicsPipeline(false))),
         (Rdp, rdp(RdpEdit::ActionBar(true))),
         (Rdp, rdp(RdpEdit::ActionBarPosition(RdpBarPosition::Left))),
         (Rdp, rdp(RdpEdit::GatewayMode(GatewayMode::None))),
@@ -2213,6 +2214,38 @@ fn a_field_the_tab_hides_keeps_its_stored_units() {
     let mut config = ProtocolConfig::Sftp(stored.clone());
     forms.apply(&mut config, &none());
     assert_eq!(config, ProtocolConfig::Sftp(stored));
+}
+
+/// Cisco's binary licence asks for its sentence, verbatim, where the user turns H.264 on.
+#[test]
+fn the_h264_row_carries_ciscos_attribution_locked_or_not() {
+    for locked in [false, true] {
+        assert!(
+            rdp_h264_notes(locked)
+                .contains(&"OpenH264 Video Codec provided by Cisco Systems, Inc."),
+            "locked: {locked}"
+        );
+    }
+}
+
+#[test]
+fn the_graphics_pipeline_is_set_stored_and_reset_independently_of_h264() {
+    let mut forms = ProtocolForms::from_config(&blank_config(ProtocolKind::Rdp));
+    forms.edit(ProtocolEdit::Rdp(RdpEdit::GraphicsPipeline(true)));
+    let mut config = blank_config(ProtocolKind::Rdp);
+    forms.apply(&mut config, &none());
+    let ProtocolConfig::Rdp(stored) = &config else {
+        unreachable!("an RDP config")
+    };
+    assert_eq!(stored.channels.graphics_pipeline, Some(true));
+    assert_eq!(stored.channels.h264, None);
+
+    forms.edit(ProtocolEdit::Reset(FieldId::RdpGraphicsPipeline));
+    forms.apply(&mut config, &none());
+    let ProtocolConfig::Rdp(stored) = &config else {
+        unreachable!("an RDP config")
+    };
+    assert_eq!(stored.channels.graphics_pipeline, None);
 }
 
 /// The rows as the user sees them.

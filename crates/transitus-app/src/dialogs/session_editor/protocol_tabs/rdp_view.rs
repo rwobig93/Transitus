@@ -89,6 +89,7 @@ pub(super) fn rdp_view<'a>(
         .push(rdp_webauthn_rows(fields, form))
         .push(rdp_audio_row(fields, form))
         .push(rdp_h264_row(fields, form))
+        .push(rdp_graphics_pipeline_row(fields, form))
         .push(action_bar_row(
             fields,
             FieldId::RdpActionBar,
@@ -799,6 +800,53 @@ pub(super) fn rdp_audio_row<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Eleme
     )
 }
 
+/// The notes under the H.264 row; the Cisco attribution always shows, for it is owed where the
+/// user controls the library's use.
+pub(super) fn rdp_h264_notes(locked: bool) -> Vec<&'static str> {
+    let mut notes = vec![
+        strings::EDITOR_RDP_H264_HELP,
+        strings::EDITOR_RDP_H264_ATTRIBUTION,
+    ];
+    if locked {
+        notes.push(strings::EDITOR_RDP_H264_LOCKED);
+    }
+    notes
+}
+
+/// The graphics pipeline row of the RDP tab: off unless the session turns it on.
+pub(super) fn rdp_graphics_pipeline_row<'a>(
+    fields: &FieldView<'_>,
+    form: &RdpForm,
+) -> Element<'a, Message> {
+    let rows = UnitRows::new(fields);
+    let group = fields.form.resolution().effective().rdp.as_ref();
+    let inherited = rows.inherited(
+        group,
+        RdpSettings::builtin,
+        |s| &s.graphics_pipeline,
+        |r| r.graphics_pipeline,
+    );
+    let on = *form.graphics_pipeline.shown(&inherited.value);
+    let unit_state = state(
+        form.graphics_pipeline.is_set(),
+        strings::vnc_yes_no(inherited.value),
+        &inherited.source,
+    );
+    fields.noted_unit_toggle_row(
+        FieldId::RdpGraphicsPipeline,
+        strings::EDITOR_RDP_GRAPHICS_PIPELINE,
+        &[strings::EDITOR_RDP_GRAPHICS_PIPELINE_HELP],
+        &unit_state,
+        strings::vnc_yes_no(on).to_owned(),
+        on,
+        |on| {
+            Message::Edit(Edit::Protocol(ProtocolEdit::Rdp(
+                RdpEdit::GraphicsPipeline(on),
+            )))
+        },
+    )
+}
+
 /// The H.264 graphics row of the RDP tab: off unless the session turns it on, and locked off by
 /// an administrator who forbids it.
 pub(super) fn rdp_h264_row<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Element<'a, Message> {
@@ -807,10 +855,7 @@ pub(super) fn rdp_h264_row<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Elemen
     let inherited = rows.inherited(group, RdpSettings::builtin, |s| &s.h264, |r| r.h264);
     let locked = fields.form.field_state(FieldId::RdpH264) == RowState::AdminLocked;
     let on = !locked && *form.h264.shown(&inherited.value);
-    let mut notes = vec![strings::EDITOR_RDP_H264_HELP];
-    if locked {
-        notes.push(strings::EDITOR_RDP_H264_LOCKED);
-    }
+    let notes = rdp_h264_notes(locked);
     let unit_state = state(
         form.h264.is_set(),
         strings::vnc_yes_no(inherited.value),

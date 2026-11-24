@@ -196,6 +196,7 @@ impl Session {
                 clear_if(&mut c.channels.webauthn_prompt, &rdp.webauthn_prompt);
                 clear_if(&mut c.channels.audio_output, &rdp.audio_output);
                 clear_if(&mut c.channels.h264, &rdp.h264);
+                clear_if(&mut c.channels.graphics_pipeline, &rdp.graphics_pipeline);
             }
             ProtocolConfig::Vnc(c) => {
                 let vnc = VncSettings::builtin();

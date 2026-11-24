@@ -184,6 +184,7 @@ impl RdpSessionConfig {
             webauthn_prompt: self.channels.webauthn_prompt,
             audio_output: self.channels.audio_output,
             h264: self.channels.h264,
+            graphics_pipeline: self.channels.graphics_pipeline,
             action_bar_position: self.action_bar_position,
             gateway: self.gateway.clone(),
         }

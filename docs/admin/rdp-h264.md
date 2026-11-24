@@ -11,6 +11,8 @@ An RDP session can let the server draw through the graphics pipeline (MS-RDPEGFX
 
 When the option is on but the library is missing or is not Cisco's exact file, the session connects without the graphics pipeline and the server draws with RemoteFX or plain bitmaps, as with the option off. The tab shows a warning with the reason
 
+The separate **Use the graphics pipeline** option (same tabs, off by default, no policy key) draws through the pipeline with the codecs Windows prefers, progressive and ClearCodec, without H.264; with H.264 also on and working, the pipeline carries H.264 too. The H.264 policy does not affect it
+
 With the library, Transitus offers both H.264 modes: AVC420 and AVC444 (full colour H.264, sharper text and coloured edges). The server chooses; Windows sends AVC444 only when its group policy **Prioritize H.264/AVC 444 graphics mode for Remote Desktop Connections** is enabled
 
 ## Get Cisco's library

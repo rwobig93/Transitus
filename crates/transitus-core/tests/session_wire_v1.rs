@@ -946,6 +946,7 @@ mod from_v1 {
                     webauthn_prompt: None,
                     audio_output: None,
                     h264: None,
+                    graphics_pipeline: None,
                 },
                 action_bar: None,
                 action_bar_position: None,
@@ -1400,6 +1401,7 @@ mod written {
                 webauthn_prompt: Some(false),
                 audio_output: Some(true),
                 h264: Some(true),
+                graphics_pipeline: Some(true),
             };
             config.action_bar = Some(false);
         }

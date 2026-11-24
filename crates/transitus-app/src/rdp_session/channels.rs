@@ -84,6 +84,8 @@ pub struct TabChannels {
     h264: bool,
     /// Why the connection draws without H.264 although the session asked for it.
     h264_unavailable: Option<H264Unavailable>,
+    /// The server may draw through the graphics pipeline even without H.264.
+    graphics_pipeline: bool,
     /// What an RD Gateway turned off that the session would have shared.
     gateway_off: GatewayLimits,
     bridge: ClipboardBridge,
@@ -292,6 +294,7 @@ impl TabChannels {
             webauthn_prompt: allowed.webauthn_prompt,
             audio_output: allowed.audio_output,
             h264: allowed.h264,
+            graphics_pipeline: allowed.graphics_pipeline,
             ..Self::default()
         };
         let config = ChannelConfig {
@@ -320,6 +323,12 @@ impl TabChannels {
                 self.h264_unavailable = Some(H264Unavailable::UnsupportedPlatform);
             }
         }
+    }
+
+    /// Whether the session asks the server to draw through the graphics pipeline even without
+    /// H.264 (the pipeline then also carries H.264 when that works).
+    pub fn graphics_pipeline(&self) -> bool {
+        self.graphics_pipeline
     }
 
     /// The connection drew without H.264 for this reason, or with it (`None`).

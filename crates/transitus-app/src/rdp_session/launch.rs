@@ -328,6 +328,7 @@ impl Entry {
     ) {
         channels.redirect_webauthn(&mut config.channels, webauthn);
         channels.offer_h264(&mut config.channels, h264_library);
+        config.graphics_pipeline = channels.graphics_pipeline();
         self.channels = channels;
         self.webauthn = WebAuthnStatus::default();
         self.tightened.clear();

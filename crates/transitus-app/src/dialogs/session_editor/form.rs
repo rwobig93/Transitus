@@ -142,6 +142,8 @@ pub enum FieldId {
     RdpAudioOutput,
     // RDP graphics pipeline with H.264
     RdpH264,
+    // RDP graphics pipeline without H.264
+    RdpGraphicsPipeline,
     /// The remote action bar over the display.
     RdpActionBar,
     /// The edge of the display the remote action bar sits on.

@@ -143,6 +143,7 @@ impl ProtocolUnits for RdpProtocolProfile {
                 webauthn_prompt,
                 audio_output,
                 h264,
+                graphics_pipeline,
                 action_bar_position,
                 gateway,
             } = self.rdp.clone();
@@ -159,6 +160,7 @@ impl ProtocolUnits for RdpProtocolProfile {
                 webauthn_prompt,
                 audio_output,
                 h264,
+                graphics_pipeline,
             };
             config.action_bar = self.remote_desktop.action_bar;
         }

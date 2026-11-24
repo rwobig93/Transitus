@@ -183,7 +183,7 @@ impl fmt::Display for ProtocolKind {
 /// takes back to the inherited value through [`ProtocolEdit::Reset`]. The other SSH tab units
 /// (the forwards, X11, the smart card key and the algorithms) keep drafts of their own shape and
 /// reset through `SshForm::reset` too.
-const UNIT_FIELDS: [FieldId; 36] = [
+const UNIT_FIELDS: [FieldId; 37] = [
     FieldId::SshUsername,
     FieldId::SshAuthMethod,
     FieldId::SshDelegation,
@@ -214,6 +214,7 @@ const UNIT_FIELDS: [FieldId; 36] = [
     FieldId::RdpWebAuthnPrompt,
     FieldId::RdpAudioOutput,
     FieldId::RdpH264,
+    FieldId::RdpGraphicsPipeline,
     FieldId::RdpActionBar,
     FieldId::RdpActionBarPosition,
     FieldId::RdpGateway,

@@ -4910,6 +4910,13 @@
           ],
           "description": "The one local folder the server may use as a drive; absent inherits (none)."
         },
+        "graphics_pipeline": {
+          "description": "Draw through the graphics pipeline even without H.264; absent inherits (off).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "h264": {
           "description": "Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present;\nabsent inherits (off). The admin policy can forbid it.",
           "type": [
@@ -5158,6 +5165,13 @@
             }
           ],
           "description": "The RD Gateway the session reaches the server through; none connects directly."
+        },
+        "graphics_pipeline": {
+          "description": "Draw through the graphics pipeline (progressive, ClearCodec, and H.264 when it is on\nand works) even without H.264. Off by default.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "h264": {
           "description": "Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is\npresent. Off by default; the admin policy can forbid it.",
@@ -5434,6 +5448,10 @@
           "$ref": "#/$defs/RdpGatewayChoice",
           "description": "The RD Gateway the session reaches the server through; none connects directly."
         },
+        "graphics_pipeline": {
+          "description": "Draw through the graphics pipeline (progressive, ClearCodec, and H.264 when it is on\nand works) even without H.264. Off by default.",
+          "type": "boolean"
+        },
         "h264": {
           "description": "Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is\npresent. Off by default; the admin policy can forbid it.",
           "type": "boolean"
@@ -5470,6 +5488,7 @@
         "webauthn_prompt",
         "audio_output",
         "h264",
+        "graphics_pipeline",
         "action_bar_position",
         "gateway"
       ],

@@ -313,6 +313,7 @@ impl Layer {
                 set(&mut c.channels.webauthn_prompt, &rdp.webauthn_prompt);
                 set(&mut c.channels.audio_output, &rdp.audio_output);
                 set(&mut c.channels.h264, &rdp.h264);
+                set(&mut c.channels.graphics_pipeline, &rdp.graphics_pipeline);
                 set(&mut c.action_bar_position, &rdp.action_bar_position);
                 set(&mut c.gateway, &rdp.gateway);
                 set(&mut c.action_bar, &self.remote_desktop.action_bar);

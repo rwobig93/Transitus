@@ -32,6 +32,9 @@ pub struct RdpChannelOverrides {
     /// absent inherits (off). The admin policy can forbid it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub h264: Option<bool>,
+    /// Draw through the graphics pipeline even without H.264; absent inherits (off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphics_pipeline: Option<bool>,
 }
 
 /// The units a file that stores `settings` loads as (every value set, a missing share unset),
@@ -46,6 +49,7 @@ impl From<RdpChannelSettings> for RdpChannelOverrides {
             webauthn_prompt: Some(settings.webauthn_prompt),
             audio_output: Some(settings.audio_output),
             h264: Some(settings.h264),
+            graphics_pipeline: Some(settings.graphics_pipeline),
         }
     }
 }
@@ -82,6 +86,9 @@ pub struct RdpChannelSettings {
     /// Whether the server may draw through the graphics pipeline with H.264, decoded by Cisco's
     /// OpenH264 library when it is present. Off by default; the admin policy wins.
     pub h264: bool,
+    /// Whether the server may draw through the graphics pipeline (progressive, ClearCodec)
+    /// even without H.264. Off by default; no admin policy.
+    pub graphics_pipeline: bool,
 }
 
 impl Default for RdpChannelSettings {
@@ -94,6 +101,7 @@ impl Default for RdpChannelSettings {
             webauthn_prompt: true,
             audio_output: false,
             h264: false,
+            graphics_pipeline: false,
         }
     }
 }
@@ -198,6 +206,7 @@ impl RdpChannelGate {
             webauthn_prompt: settings.webauthn_prompt || self.webauthn_prompt_forced,
             audio_output: settings.audio_output && self.audio_output,
             h264: settings.h264 && self.h264,
+            graphics_pipeline: settings.graphics_pipeline,
         }
     }
 

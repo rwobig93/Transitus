@@ -1589,6 +1589,8 @@ class RdpChannelOverrides(TypedDict):
 	"""Clipboard text directions; absent inherits (both)."""
 	drive: NotRequired[RdpDriveShareChoice | None]
 	"""The one local folder the server may use as a drive; absent inherits (none)."""
+	graphics_pipeline: NotRequired[bool | None]
+	"""Draw through the graphics pipeline even without H.264; absent inherits (off)."""
 	h264: NotRequired[bool | None]
 	"""Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present; absent inherits (off). The admin policy can forbid it."""
 	smartcard: NotRequired[RdpSmartCardShareChoice | None]
@@ -1658,6 +1660,8 @@ class RdpOverrides(TypedDict):
 	drive: NotRequired[RdpDriveShareChoice | None]
 	gateway: NotRequired[RdpGatewayChoice | None]
 	"""The RD Gateway the session reaches the server through; none connects directly."""
+	graphics_pipeline: NotRequired[bool | None]
+	"""Draw through the graphics pipeline (progressive, ClearCodec, and H.264 when it is on and works) even without H.264. Off by default."""
 	h264: NotRequired[bool | None]
 	"""Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present. Off by default; the admin policy can forbid it."""
 	monitors: NotRequired[RdpMonitorChoice | None]
@@ -1726,6 +1730,8 @@ class RdpSettings(TypedDict):
 	drive: RdpDriveShareChoice
 	gateway: RdpGatewayChoice
 	"""The RD Gateway the session reaches the server through; none connects directly."""
+	graphics_pipeline: bool
+	"""Draw through the graphics pipeline (progressive, ClearCodec, and H.264 when it is on and works) even without H.264. Off by default."""
 	h264: bool
 	"""Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present. Off by default; the admin policy can forbid it."""
 	monitors: RdpMonitorChoice

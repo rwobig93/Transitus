@@ -30,6 +30,8 @@ pub enum RdpEdit {
     AudioOutput(bool),
     /// Let the server draw with H.264.
     H264(bool),
+    /// Let the server draw through the graphics pipeline.
+    GraphicsPipeline(bool),
     /// Show the action bar over the remote desktop.
     ActionBar(bool),
     /// The edge of the remote desktop the action bar sits on.
@@ -63,6 +65,7 @@ impl RdpEdit {
             Self::WebAuthnPrompt(_) => FieldId::RdpWebAuthnPrompt,
             Self::AudioOutput(_) => FieldId::RdpAudioOutput,
             Self::H264(_) => FieldId::RdpH264,
+            Self::GraphicsPipeline(_) => FieldId::RdpGraphicsPipeline,
             Self::ActionBar(_) => FieldId::RdpActionBar,
             Self::ActionBarPosition(_) => FieldId::RdpActionBarPosition,
             Self::GatewayMode(_) => FieldId::RdpGateway,
@@ -401,6 +404,8 @@ pub struct RdpForm {
     pub audio_output: Unit<bool>,
     /// The graphics pipeline with H.264 (off by default).
     pub h264: Unit<bool>,
+    /// The graphics pipeline without H.264 (off by default).
+    pub graphics_pipeline: Unit<bool>,
     /// The action bar over the remote desktop.
     pub action_bar: Unit<bool>,
     /// The edge of the remote desktop the action bar sits on; the left one by default.
@@ -435,6 +440,7 @@ impl RdpForm {
             FieldId::RdpWebAuthnPrompt => self.webauthn_prompt = from.webauthn_prompt,
             FieldId::RdpAudioOutput => self.audio_output = from.audio_output,
             FieldId::RdpH264 => self.h264 = from.h264,
+            FieldId::RdpGraphicsPipeline => self.graphics_pipeline = from.graphics_pipeline,
             FieldId::RdpSmartCardSignIn => self.smartcard_sign_in = from.smartcard_sign_in,
             _ => return false,
         }
@@ -467,6 +473,7 @@ impl RdpForm {
             webauthn_prompt: Unit::new(channels.webauthn_prompt),
             audio_output: Unit::new(channels.audio_output),
             h264: Unit::new(channels.h264),
+            graphics_pipeline: Unit::new(channels.graphics_pipeline),
             action_bar: Unit::new(config.action_bar),
             action_bar_position: Unit::new(config.action_bar_position),
             gateway: GatewayForm::from_config(config.gateway.as_ref()),
@@ -504,6 +511,7 @@ impl RdpForm {
             RdpEdit::WebAuthnPrompt(on) => self.webauthn_prompt.set(on),
             RdpEdit::AudioOutput(on) => self.audio_output.set(on),
             RdpEdit::H264(on) => self.h264.set(on),
+            RdpEdit::GraphicsPipeline(on) => self.graphics_pipeline.set(on),
             RdpEdit::ActionBar(on) => self.action_bar.set(on),
             RdpEdit::ActionBarPosition(position) => self.action_bar_position.set(position),
             edit => self.gateway.edit(edit),
@@ -525,6 +533,7 @@ impl RdpForm {
             FieldId::RdpWebAuthnPrompt => self.webauthn_prompt.reset(),
             FieldId::RdpAudioOutput => self.audio_output.reset(),
             FieldId::RdpH264 => self.h264.reset(),
+            FieldId::RdpGraphicsPipeline => self.graphics_pipeline.reset(),
             FieldId::RdpActionBar => self.action_bar.reset(),
             FieldId::RdpActionBarPosition => self.action_bar_position.reset(),
             FieldId::RdpGateway => self.gateway.mode.reset(),
@@ -615,6 +624,9 @@ impl RdpForm {
         }
         if policy.allows(FieldId::RdpH264) {
             channels.h264 = self.h264.stored();
+        }
+        if policy.allows(FieldId::RdpGraphicsPipeline) {
+            channels.graphics_pipeline = self.graphics_pipeline.stored();
         }
         if policy.allows(FieldId::RdpActionBar) {
             config.action_bar = self.action_bar.stored();

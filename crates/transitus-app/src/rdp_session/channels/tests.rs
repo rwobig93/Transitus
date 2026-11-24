@@ -204,6 +204,40 @@ fn h264_follows_the_session_and_the_admin_lock_forces_it_off() {
     ));
 }
 
+/// The pipeline option is independent of H.264 and of the H.264 admin lock.
+#[test]
+fn the_graphics_pipeline_follows_the_session_whatever_happens_to_h264() {
+    let (_, channels, _) =
+        TabChannels::plan(&RdpChannelSettings::default(), RdpChannelGate::default());
+    assert!(!channels.graphics_pipeline(), "off by default");
+
+    let drawing = RdpChannelSettings {
+        graphics_pipeline: true,
+        ..RdpChannelSettings::default()
+    };
+    let (_, channels, _) = TabChannels::plan(&drawing, RdpChannelGate::default());
+    assert!(channels.graphics_pipeline());
+
+    let both = RdpChannelSettings {
+        h264: true,
+        ..drawing
+    };
+    let locked = RdpChannelGate {
+        h264: false,
+        ..RdpChannelGate::default()
+    };
+    let (_, channels, _) = TabChannels::plan(&both, locked);
+    assert!(channels.graphics_pipeline(), "the H.264 lock leaves it on");
+
+    let (mut config, mut channels, _) = TabChannels::plan(&both, RdpChannelGate::default());
+    channels.offer_h264(&mut config, None);
+    assert!(!channels.uses(Tightened::RdpH264));
+    assert!(
+        channels.graphics_pipeline(),
+        "no library keeps the pipeline"
+    );
+}
+
 #[test]
 fn a_read_only_folder_is_shared_read_only_and_the_admin_gate_still_applies() {
     let dir = tempfile::tempdir().expect("tempdir");

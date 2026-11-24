@@ -310,6 +310,7 @@ impl BulkForm {
             | FieldId::RdpWebAuthnPrompt
             | FieldId::RdpAudioOutput
             | FieldId::RdpH264
+            | FieldId::RdpGraphicsPipeline
             | FieldId::RdpActionBar
             | FieldId::RdpActionBarPosition
             | FieldId::RdpGateway

@@ -948,6 +948,7 @@ mod tests {
                 webauthn_prompt: Some(true),
                 audio_output: Some(false),
                 h264: Some(false),
+                graphics_pipeline: Some(false),
             },
             Some(RdpSecurity::Nla),
         );

@@ -532,6 +532,15 @@ pub const EDITOR_RDP_H264_HELP: &str = "Lets the server draw with H.264 video th
      OpenH264 library, which you download from Cisco; without the library the session draws as \
      before. See the remote desktop guide for where to put it";
 pub const EDITOR_RDP_H264_LOCKED: &str = "Your administrator does not allow H.264 graphics";
+/// Cisco's binary licence asks for this exact text where the user controls the library's use.
+pub const EDITOR_RDP_H264_ATTRIBUTION: &str =
+    "OpenH264 Video Codec provided by Cisco Systems, Inc.";
+
+// RDP graphics pipeline
+pub const EDITOR_RDP_GRAPHICS_PIPELINE: &str = "Use the graphics pipeline";
+pub const EDITOR_RDP_GRAPHICS_PIPELINE_HELP: &str = "Draws with the codecs Windows prefers \
+     (progressive and ClearCodec) even without H.264; servers without the graphics pipeline keep \
+     drawing as before";
 
 /// The standing warning of a session that asked for H.264 and draws without it.
 pub fn rdp_h264_unavailable(reason: &transitus_rdp::H264Unavailable) -> String {

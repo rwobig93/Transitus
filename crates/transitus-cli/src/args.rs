@@ -52,6 +52,52 @@ pub enum Command {
     /// Read docs/user/vault.md (Unattended unlock) first: while it is on, any program running
     /// as this account can open every credential in the vault without the master password.
     Vault(VaultArgs),
+
+    /// Give a script the consent it needs to run unattended
+    ///
+    /// A script whose manifest asks for risky grants (programs, files outside its folder, the
+    /// network, vault entries, tab or secret scopes) runs only with your consent to that exact
+    /// manifest. Approve it here before the first run from cron or Task Scheduler.
+    Script(ScriptArgs),
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct ScriptArgs {
+    #[command(subcommand)]
+    pub command: ScriptAction,
+}
+
+#[derive(Clone, Debug, Subcommand)]
+pub enum ScriptAction {
+    /// Show what the script asks for and record your consent to its manifest as it is now
+    ///
+    /// Asks for confirmation on a terminal. Any change to the manifest needs approval again.
+    Approve(ApproveArgs),
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct ApproveArgs {
+    /// The script file, or builtin:<name>, as given to run-script
+    pub script: PathBuf,
+
+    /// Use DIR as the data directory, with settings in DIR/config, like run-script --data-dir
+    #[arg(long, value_name = "DIR")]
+    pub data_dir: Option<PathBuf>,
+}
+
+impl ApproveArgs {
+    /// The script argument when it names a built-in script (`builtin:<name>`, prefix included).
+    pub fn builtin_name(&self) -> Option<&str> {
+        self.script
+            .to_str()
+            .filter(|name| BuiltinLibrary::owns(name))
+    }
+
+    /// The script as the user named it, for messages.
+    pub fn label(&self) -> String {
+        self.builtin_name()
+            .map_or_else(|| self.script.display().to_string(), str::to_owned)
+    }
 }
 
 #[derive(Clone, Debug, Args)]

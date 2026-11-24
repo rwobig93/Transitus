@@ -14,8 +14,9 @@ use clap::Parser;
 use serde_json::Value;
 use tempfile::TempDir;
 use transitus_cli::{
-    Command, CommandLine, Environment, Exit, FixedPolicy, HeadlessHost, InstalledBackends,
-    KeySources, Output, Paths, RunScriptArgs, ScriptRun, SourcePolicy, StoreLock, SystemConsole,
+    Command, CommandLine, Console, Environment, Exit, Failure, FixedPolicy, HeadlessHost,
+    InstalledBackends, KeySources, Output, Paths, RunScriptArgs, ScriptAction, ScriptApproval,
+    ScriptRun, SourcePolicy, StoreLock, SystemConsole,
 };
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
@@ -36,6 +37,8 @@ use transitus_script::rpc::{
     Authenticator, BearerToken, Endpoint, LocalApiState, OwnerHandoff, RpcHandle, RpcServer,
 };
 use transitus_vault::{KeyringKek, UnattendedKeyringKek};
+
+mod support;
 
 /// These tests never open a vault, so they never reach a keyring.
 struct NoKeys;
@@ -473,6 +476,7 @@ fn a_headless_run_has_no_tabs_and_no_vault() {
         print(ok, string.find(tostring(err), "there is no vault in", 1, true) ~= nil)
         "#,
     );
+    support::approve(&lab.data(), None, &script);
     let data = lab.data().to_string_lossy().into_owned();
 
     let (exit, log) = lab.run(&[&script.to_string_lossy(), "--data-dir", &data]);
@@ -711,7 +715,7 @@ fn a_forwarded_run_honours_the_grants_file_too() {
 }
 
 #[test]
-fn a_forwarded_run_reads_a_script_secret_as_its_library_script_and_creates_no_config_folder() {
+fn a_forwarded_run_reads_a_script_secret_as_its_library_script_and_creates_no_settings() {
     let gui = Gui::start();
     let lab = Lab::next_to(&gui);
     let script = lab.data().join("scripts").join("network").join("sync.lua");
@@ -726,6 +730,7 @@ fn a_forwarded_run_reads_a_script_secret_as_its_library_script_and_creates_no_co
     )
     .expect("script");
 
+    support::approve(&lab.data(), None, &script);
     let (refused, refused_log) = lab.run(&[&script.to_string_lossy()]);
     gui.auth.allow_owner_script_claims(true);
     let (exit, log) = lab.run(&[&script.to_string_lossy()]);
@@ -740,7 +745,7 @@ fn a_forwarded_run_reads_a_script_secret_as_its_library_script_and_creates_no_co
         [("network/sync.lua".to_owned(), "netbox".to_owned())]
     );
     assert!(
-        !lab.data().join("config").exists(),
+        !lab.data().join("config").join("settings.toml").exists(),
         "a forwarded run reads no settings it does not have"
     );
 }
@@ -780,6 +785,7 @@ fn the_run_timeout_abandons_a_call_the_gui_is_still_waiting_on() {
         "-- transitus:capabilities\n-- api = [\"tabs:read\", \"tabs:any\"]\n\
          transitus.tabs.wait_for{ tab = 1, pattern = 'never', timeout_ms = 600000 }",
     );
+    support::approve(&lab.data(), None, &script);
     let started = Instant::now();
 
     let (exit, log) = lab.run(&[&script.to_string_lossy(), "--timeout", "1"]);
@@ -1803,4 +1809,240 @@ fn a_value_given_for_a_vault_bound_parameter_leaves_the_vault_unread() {
 
     assert_eq!(exit, Exit::Success, "{log}");
     assert!(output_lines(&log).contains(&"ran"), "{log}");
+}
+
+/// A person at the terminal (or none) who gives the answers in order and whose screen is kept.
+#[derive(Clone)]
+struct Answering {
+    terminal: bool,
+    answers: Arc<Mutex<std::collections::VecDeque<String>>>,
+    said: Arc<Mutex<Vec<String>>>,
+}
+
+impl Answering {
+    fn new(terminal: bool, answers: &[&str]) -> Self {
+        Self {
+            terminal,
+            answers: Arc::new(Mutex::new(
+                answers.iter().map(ToString::to_string).collect(),
+            )),
+            said: Arc::default(),
+        }
+    }
+
+    fn said(&self) -> String {
+        self.said.lock().expect("lock").join("\n")
+    }
+}
+
+impl Console for Answering {
+    fn is_terminal(&self) -> bool {
+        self.terminal
+    }
+
+    fn is_superuser(&self) -> bool {
+        false
+    }
+
+    fn say(&self, line: &str) {
+        self.said.lock().expect("lock").push(line.to_owned());
+    }
+
+    fn read_line(&self) -> std::io::Result<Secret<String>> {
+        self.answers
+            .lock()
+            .expect("lock")
+            .pop_front()
+            .map(Secret::new)
+            .ok_or_else(|| std::io::Error::other("no answer"))
+    }
+
+    fn read_password(&self, _prompt: &str) -> std::io::Result<Secret<String>> {
+        Err(std::io::Error::other("no password"))
+    }
+}
+
+const PING_SCRIPT: &str = "-- transitus:capabilities\n-- exec = [\"ping\"]\nprint('ran')";
+
+impl Lab {
+    /// `script approve <script>` as `console` answers it.
+    fn approve(&self, script: &Path, console: &Answering) -> Result<Exit, Failure> {
+        let data = self.data().to_string_lossy().into_owned();
+        let script = script.to_string_lossy();
+        let line = [
+            "transitus-cli",
+            "script",
+            "approve",
+            &script,
+            "--data-dir",
+            &data,
+        ];
+        let Command::Script(args) = CommandLine::try_parse_from(line)
+            .expect("arguments")
+            .command
+        else {
+            unreachable!("script was given")
+        };
+        let ScriptAction::Approve(approve) = args.command;
+        let mut env = self.environment();
+        env.console = Box::new(console.clone());
+        ScriptApproval::new(&approve, &env).run()
+    }
+
+    /// As [`Lab::run_from`] on a terminal that `console` answers.
+    fn run_asked(&self, line: &[&str], console: &Answering) -> (Exit, String) {
+        let args = parse(line);
+        let mut env = self.environment();
+        env.console = Box::new(console.clone());
+        let output = Arc::new(Output::new(Some(&self.log())).expect("log"));
+        let runtime = transitus_cli::runtime().expect("runtime");
+        let exit = ScriptRun::new(&args, &env, output, &runtime, CancelToken::new())
+            .with_terminal(true)
+            .execute();
+        let log = std::fs::read_to_string(self.log()).unwrap_or_default();
+        std::fs::remove_file(self.log()).ok();
+        (exit, log)
+    }
+
+    /// The arguments that run `script` headless on this lab's data directory.
+    fn headless_line(&self, script: &Path) -> Vec<String> {
+        vec![
+            script.to_string_lossy().into_owned(),
+            "--data-dir".to_owned(),
+            self.data().to_string_lossy().into_owned(),
+        ]
+    }
+}
+
+fn borrowed(line: &[String]) -> Vec<&str> {
+    line.iter().map(String::as_str).collect()
+}
+
+#[test]
+fn an_unattended_headless_run_without_consent_fails_closed_and_names_the_approve_command() {
+    let lab = Lab::new();
+    let script = lab.script("ping.lua", PING_SCRIPT);
+
+    let (exit, log) = lab.run(&borrowed(&lab.headless_line(&script)));
+
+    assert_ne!(exit, Exit::Success, "{log}");
+    assert!(!log.contains("\nran"), "{log}");
+    assert!(
+        log.contains(&format!(
+            "transitus-cli script approve {}",
+            script.display()
+        )),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_forwarded_unattended_run_without_consent_fails_closed_too() {
+    let gui = Gui::start();
+    let lab = Lab::next_to(&gui);
+    let script = lab.script("ping.lua", PING_SCRIPT);
+
+    let (exit, log) = lab.run(&[&script.to_string_lossy()]);
+
+    assert_ne!(exit, Exit::Success, "{log}");
+    assert!(log.contains("against the running Transitus"), "{log}");
+    assert!(log.contains("transitus-cli script approve"), "{log}");
+    assert!(!log.contains("\nran"), "{log}");
+    assert!(
+        gui.tabs.prompts.lock().expect("lock").is_empty(),
+        "nobody attends the run, so the window is not asked"
+    );
+}
+
+#[test]
+fn a_forwarded_run_from_a_terminal_asks_the_window_and_remembers_a_yes() {
+    let gui = Gui::start();
+    let lab = Lab::next_to(&gui);
+    let script = lab.script("ping.lua", PING_SCRIPT);
+
+    let (first, first_log) = lab.run_from(&[&script.to_string_lossy()], true);
+    let asked = gui.tabs.prompts.lock().expect("lock").len();
+    let (unattended, unattended_log) = lab.run(&[&script.to_string_lossy()]);
+
+    assert_eq!(first, Exit::Success, "{first_log}");
+    assert_eq!(asked, 1);
+    assert_eq!(unattended, Exit::Success, "{unattended_log}");
+    assert_eq!(gui.tabs.prompts.lock().expect("lock").len(), 1);
+}
+
+#[test]
+fn approving_records_a_consent_a_later_unattended_run_honours_until_the_manifest_changes() {
+    let lab = Lab::new();
+    let script = lab.script("ping.lua", PING_SCRIPT);
+    let line = lab.headless_line(&script);
+    let console = Answering::new(true, &["y"]);
+
+    let approved = lab.approve(&script, &console);
+    let (exit, log) = lab.run(&borrowed(&line));
+
+    assert_eq!(approved.expect("approved"), Exit::Success);
+    assert!(console.said().contains("ping"), "{}", console.said());
+    assert_eq!(exit, Exit::Success, "{log}");
+    assert_eq!(output_lines(&log), ["ran"]);
+
+    lab.script(
+        "ping.lua",
+        &PING_SCRIPT.replace("\"ping\"", "\"ping\", \"sh\""),
+    );
+    let (changed, changed_log) = lab.run(&borrowed(&line));
+    assert_ne!(changed, Exit::Success, "{changed_log}");
+    assert!(changed_log.contains("script approve"), "{changed_log}");
+}
+
+#[test]
+fn declining_or_having_no_terminal_records_nothing() {
+    let lab = Lab::new();
+    let script = lab.script("ping.lua", PING_SCRIPT);
+
+    let declined = lab.approve(&script, &Answering::new(true, &["n"]));
+    let silent = lab.approve(&script, &Answering::new(true, &[""]));
+    let piped = lab.approve(&script, &Answering::new(false, &["y"]));
+    let (exit, log) = lab.run(&borrowed(&lab.headless_line(&script)));
+
+    assert_eq!(declined.expect_err("declined").exit, Exit::Refused);
+    assert_eq!(silent.expect_err("no answer").exit, Exit::Refused);
+    assert_eq!(piped.expect_err("no terminal").exit, Exit::Usage);
+    assert_ne!(exit, Exit::Success, "{log}");
+    assert!(
+        !lab.data()
+            .join("config")
+            .join("script-consent.toml")
+            .exists()
+    );
+}
+
+#[test]
+fn a_terminal_run_asks_before_a_headless_script_and_a_no_stops_it() {
+    let lab = Lab::new();
+    let script = lab.script("ping.lua", PING_SCRIPT);
+    let line = lab.headless_line(&script);
+    let no = Answering::new(true, &["n"]);
+    let yes = Answering::new(true, &["yes"]);
+
+    let (declined, declined_log) = lab.run_asked(&borrowed(&line), &no);
+    let (allowed, allowed_log) = lab.run_asked(&borrowed(&line), &yes);
+    let (again, again_log) = lab.run_asked(&borrowed(&line), &Answering::new(true, &[]));
+
+    assert_eq!(declined, Exit::Refused, "{declined_log}");
+    assert!(!declined_log.contains("\nran"), "{declined_log}");
+    assert!(no.said().contains("ping"), "{}", no.said());
+    assert_eq!(allowed, Exit::Success, "{allowed_log}");
+    assert_eq!(again, Exit::Success, "asked once: {again_log}");
+}
+
+#[test]
+fn a_script_without_risky_grants_needs_no_approval() {
+    let lab = Lab::new();
+    let script = lab.script("plain.lua", "print('ran')");
+
+    let approved = lab.approve(&script, &Answering::new(true, &[]));
+    let (exit, log) = lab.run(&borrowed(&lab.headless_line(&script)));
+
+    assert_eq!(approved.expect("nothing to approve"), Exit::Success);
+    assert_eq!(exit, Exit::Success, "{log}");
 }

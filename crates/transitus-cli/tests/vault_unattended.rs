@@ -32,6 +32,8 @@ use transitus_vault::{
 };
 use uuid::Uuid;
 
+mod support;
+
 const MASTER: &str = "correct master password";
 const SECRET: &str = "hunter2-unattended-secret";
 const USERNAME: &str = "deploy";
@@ -378,6 +380,11 @@ impl Lab {
 
     /// Runs the script `script` (a path or `builtin:<name>`) headless from no terminal.
     fn run_script(&self, script: &str) -> (Exit, String) {
+        let path = match script.strip_prefix("builtin:") {
+            Some(name) => self.builtin_dir().join(name),
+            None => PathBuf::from(script),
+        };
+        support::approve(&self.data(), Some(&self.builtin_dir()), &path);
         let line = [
             "transitus-cli",
             "run-script",

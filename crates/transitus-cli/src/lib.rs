@@ -68,6 +68,7 @@
 mod args;
 mod audit;
 mod builtin;
+mod consent;
 mod detach;
 mod environment;
 mod exit;
@@ -97,11 +98,12 @@ use transitus_script::api::CancelToken;
 use transitus_script::host::{LogSink, LogStream};
 
 pub use args::{
-    Command, CommandLine, DisableArgs, EnableArgs, ExportArgs, ExportCategory, ForgetHostArgs,
-    ImportArgs, OnConflict, Protocol, RunScriptArgs, ScriptArg, StatusArgs, UnattendedAction,
-    VaultAction, VaultArgs,
+    ApproveArgs, Command, CommandLine, DisableArgs, EnableArgs, ExportArgs, ExportCategory,
+    ForgetHostArgs, ImportArgs, OnConflict, Protocol, RunScriptArgs, ScriptAction, ScriptArg,
+    ScriptArgs, StatusArgs, UnattendedAction, VaultAction, VaultArgs,
 };
 pub use audit::{AuditEvent, AuditResult, AuditedExternal, AuditedSecret, VaultAudit};
+pub use consent::{ConsentPrompt, ConsentScope, ScriptApproval};
 pub use detach::Invocation;
 pub use environment::{
     Console, Environment, FixedPolicy, KeySources, OsKeySources, Paths, SystemConsole,
@@ -170,6 +172,7 @@ impl Cli {
             Command::Export(args) => return export(&args).unwrap_or_else(failed),
             Command::Import(args) => return import(&args).unwrap_or_else(failed),
             Command::Vault(args) => return vault(&args).unwrap_or_else(failed),
+            Command::Script(args) => return script(&args).unwrap_or_else(failed),
         };
         let env = match Environment::system() {
             Ok(env) => env,
@@ -236,6 +239,14 @@ fn vault(args: &VaultArgs) -> Result<Exit, Failure> {
     let env = Environment::system()?;
     match &args.command {
         VaultAction::Unattended { action } => UnattendedUnlock::new(&env).run(action),
+    }
+}
+
+/// `script approve`: asks on the terminal and records the consent.
+fn script(args: &ScriptArgs) -> Result<Exit, Failure> {
+    let env = Environment::system()?;
+    match &args.command {
+        ScriptAction::Approve(approve) => ScriptApproval::new(approve, &env).run(),
     }
 }
 

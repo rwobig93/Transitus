@@ -11,6 +11,8 @@ use transitus_core::storage::{AtomicWriter, FileLock, ensure_private_dir};
 use super::backend::ApiBackend;
 use super::capabilities::{Capabilities, Manifest};
 use super::engine_trait::Script;
+use super::grants::{GrantLookup, ScriptGrants};
+use super::identity::ScriptIdentities;
 use crate::api::{ApiError, CallOrigin, CancelToken, ConfirmRequest, ErrorKind, Request};
 use crate::api::{MAX_MESSAGE, MAX_TITLE};
 use crate::rpc::Scope;
@@ -195,6 +197,7 @@ impl ManifestDigest {
 #[derive(Clone, Debug)]
 pub struct ScriptConsents {
     file: PathBuf,
+    approval_hint: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -221,7 +224,24 @@ impl ScriptConsents {
     const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
     pub fn new(file: PathBuf) -> Self {
-        Self { file }
+        Self {
+            file,
+            approval_hint: None,
+        }
+    }
+
+    /// What an unattended run's refusal tells the user to do to give the consent, in place of
+    /// the default advice to run the script once from the Scripts panel. Starts with a verb.
+    #[must_use]
+    pub fn with_approval_hint(mut self, hint: impl Into<String>) -> Self {
+        self.approval_hint = Some(hint.into());
+        self
+    }
+
+    fn approval_hint(&self) -> &str {
+        self.approval_hint
+            .as_deref()
+            .unwrap_or("run the script once from the Scripts panel to allow them")
     }
 
     /// The consent file of the config folder `config_dir`.
@@ -295,6 +315,91 @@ impl ScriptConsents {
     }
 }
 
+/// The consent one script file needs, worked out the way a run does it: from its manifest, or
+/// without one from its grants-file grant. For a front end that gives the consent ahead of a
+/// run (the CLI's `script approve` and its terminal question).
+#[derive(Debug)]
+pub struct ConsentSubject {
+    name: String,
+    identity: Option<ScriptIdentity>,
+    digest: ManifestDigest,
+    risky: RiskyGrants,
+}
+
+impl ConsentSubject {
+    /// The subject of `script`, whose comment lines start with `comment`. `grants` and
+    /// `identities` are the host's, as [`super::ScriptHost`] holds them.
+    pub fn of(
+        script: &Script,
+        comment: &str,
+        grants: Option<&ScriptGrants>,
+        identities: Option<&ScriptIdentities>,
+    ) -> Result<Self, ApiError> {
+        let manifest = match Manifest::parse_if_present(script.source(), comment)? {
+            Some(manifest) => manifest,
+            None => grants
+                .map(|grants| grants.for_script(script))
+                .unwrap_or(GrantLookup::NoEntry)
+                .into_manifest(),
+        };
+        let capabilities = Capabilities::grant(&manifest, script.folder())?;
+        Ok(Self {
+            name: script.name(),
+            identity: identities.and_then(|identities| identities.identify(script.path())),
+            digest: ManifestDigest::of(&manifest),
+            risky: RiskyGrants::of(&manifest, &capabilities, script.folder()),
+        })
+    }
+
+    /// Whether the script's manifest holds grants that need consent at all.
+    pub fn is_required(&self) -> bool {
+        !self.risky.is_empty()
+    }
+
+    /// Whether the script has an identity a consent can be recorded for.
+    pub fn is_identified(&self) -> bool {
+        self.identity.is_some()
+    }
+
+    /// Whether `consents` hold the consent for the manifest as it is now.
+    pub fn is_given(&self, consents: &ScriptConsents) -> bool {
+        self.identity
+            .as_ref()
+            .is_some_and(|identity| consents.allows(identity, &self.digest))
+    }
+
+    /// What the user is asked to allow: the script, then one line per kind of grant.
+    pub fn question(&self) -> Vec<String> {
+        let mut lines = vec![format!(
+            "{} asks for permissions a script cannot give itself:",
+            self.name
+        )];
+        lines.extend(self.risky.lines());
+        lines
+    }
+
+    /// Records the user's consent. A script without an identity (outside the script library and
+    /// the built-in scripts) cannot be given it.
+    pub fn approve(&self, consents: &ScriptConsents) -> Result<(), ApiError> {
+        let Some(identity) = &self.identity else {
+            return Err(ApiError::denied(format!(
+                "{} is outside the script library and the built-in scripts, so it cannot be \
+                 given consent",
+                self.name
+            )));
+        };
+        consents.allow(identity, &self.digest).map_err(|err| {
+            ApiError::new(
+                ErrorKind::Storage,
+                format!(
+                    "the consent could not be saved to {}: {err}",
+                    consents.file().display()
+                ),
+            )
+        })
+    }
+}
+
 /// What a run of one script needs consent for, checked before it starts
 /// ([`super::ScriptHost::with_consents`]).
 pub(crate) struct ConsentCheck<'a> {
@@ -336,8 +441,8 @@ impl ConsentCheck<'_> {
         if !origin.attended() {
             return Err(ApiError::denied(format!(
                 "the script's manifest asks for grants that need your consent ({kinds}), which \
-                 you have not given for this manifest, and nobody attends this run; run the \
-                 script once from the Scripts panel to allow them"
+                 you have not given for this manifest, and nobody attends this run; {}",
+                self.consents.approval_hint()
             )));
         }
         let question = Request::Confirm(self.question(identity, &risky));

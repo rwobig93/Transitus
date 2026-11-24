@@ -4,7 +4,7 @@ Audience: users
 
 Every option, parameter, exit code and log format of `transitus-cli`, the program that runs Transitus scripts without the window. When Transitus is running, a script drives it and its changes show up at once; otherwise the script runs headless against your saved sessions. For a first run and the cron and Task Scheduler setups, start with [Run scripts from the command line and on a schedule](cli-and-scheduler.md)
 
-`transitus-cli forget-host` clears a server's stored identity, see [Forget a server's stored identity](#forget-a-servers-stored-identity). `transitus-cli export` and `transitus-cli import` write and read the encrypted export file, see [Export and import from the command line](#export-and-import-from-the-command-line). `transitus-cli vault unattended` turns the opt-in unattended vault unlock of headless runs on and off, see [Unattended vault unlock](#unattended-vault-unlock)
+`transitus-cli forget-host` clears a server's stored identity, see [Forget a server's stored identity](#forget-a-servers-stored-identity). `transitus-cli export` and `transitus-cli import` write and read the encrypted export file, see [Export and import from the command line](#export-and-import-from-the-command-line). `transitus-cli vault unattended` turns the opt-in unattended vault unlock of headless runs on and off, see [Unattended vault unlock](#unattended-vault-unlock). `transitus-cli script approve` gives a script the consent it needs to run unattended, see [Approve a script for unattended runs](#approve-a-script-for-unattended-runs)
 
 The scripts themselves are described in [Scripting](scripting.md), with worked examples in [Script examples and the Python client](script-examples.md)
 
@@ -131,6 +131,18 @@ transitus-cli run-script backup.lua --ask --arg retries=5
 | `--allow-import` | off | Lets a headless run apply the script's `import.apply` calls; without it an apply fails with `permission_denied` and only previews work. A run in the running Transitus asks you to confirm each import instead, see [Import an export file](scripting-api.md#import-an-export-file) |
 
 Run `transitus-cli run-script --help` for the same list
+
+## Approve a script for unattended runs
+
+A Lua or JavaScript script whose manifest asks for grants that reach beyond its folder and tab (`exec`, `network`, `vault`, files outside its folder and the API scopes `tabs:exec`, `tabs:any`, `tabs:local`, `secrets:read`, `secrets:write` and `import:write`) runs only with your consent to that exact manifest, see [Grants that need your consent](scripting-capabilities.md#grants-that-need-your-consent). Python scripts are not held to it
+
+| Run | Without your consent to the manifest |
+| --- | --- |
+| Against the running Transitus, from a terminal | The window asks you, and remembers a yes |
+| Headless, from a terminal | The terminal asks `Allow it? [y/N]` and remembers a yes |
+| From cron, Task Scheduler, `--detach`, `--non-interactive` or a pipe | Fails before the script starts, with an error that names `transitus-cli script approve` |
+
+`transitus-cli script approve SCRIPT` shows what the script asks for and asks for confirmation on a terminal. It takes the script as `run-script` does, a file or `builtin:<name>`, and `--data-dir DIR` for a run on `DIR`. Run it once for each script before its first scheduled run, and again after you change the script's manifest. The answers are the ones the window keeps in `script-consent.toml`, so a script you allowed there is allowed here. A script that asks for no such grant needs no approval
 
 ## Exit codes
 

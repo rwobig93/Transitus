@@ -55,6 +55,7 @@ The [command line reference](cli-reference.md) holds the full text for each of t
 | Keep a log of each run | [Logs](cli-reference.md#logs) |
 | Schedule a backup | [Export and import from the command line](cli-reference.md#export-and-import-from-the-command-line) |
 | Let a scheduled job use the vault | [Unattended vault unlock](cli-reference.md#unattended-vault-unlock) |
+| Let a scheduled job run a script that asks for exec, network or vault grants | [Approve a script for unattended runs](cli-reference.md#approve-a-script-for-unattended-runs) |
 | Forget a changed server identity | [Forget a server's stored identity](cli-reference.md#forget-a-servers-stored-identity) |
 
 ## Schedule a run with cron (Linux)
@@ -81,6 +82,14 @@ The [command line reference](cli-reference.md) holds the full text for each of t
 
 The job runs as your user, with your saved sessions. Use the full path of `transitus-cli`; cron's `PATH` is short
 
+A script whose manifest asks for `exec`, `network`, `vault` or another [grant that needs your consent](scripting-capabilities.md#grants-that-need-your-consent) fails when cron starts it until you approve it once from a terminal
+
+```bash
+transitus-cli script approve "$HOME/scripts/nightly-import.lua"
+```
+
+Approve it again after you change its manifest
+
 ## Schedule a run with Windows Task Scheduler
 
 1. Open PowerShell as the user whose sessions the script uses
@@ -106,6 +115,8 @@ The job runs as your user, with your saved sessions. Use the full path of `trans
    ```
 
    `0` is success; any other value is one of the [exit codes](cli-reference.md#exit-codes). `267009` means the task is still running
+
+The same applies to a Task Scheduler task: run `transitus-cli.exe script approve C:\Scripts\nightly-import.lua` in a terminal as the task's user before its first run, or the run fails
 
 A task that runs while you are not signed in (`S4U`) only has access to local resources and cannot rely on the Windows Credential Manager, so it passes `--headless` rather than trying to reach a Transitus window it may not be able to authenticate to. Keep `--timeout` below the task's execution time limit: Task Scheduler ends a task that runs too long without letting the CLI clean up. Such a task also cannot use [unattended vault unlock](cli-reference.md#unattended-vault-unlock): a task that needs the vault stores the account's password (**Run whether user is logged on or not** without **Do not store password**)
 

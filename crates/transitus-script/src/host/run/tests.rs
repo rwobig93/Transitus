@@ -748,3 +748,95 @@ fn a_grant_may_list_script_secrets_for_a_script_without_a_manifest() {
     assert_eq!(log.lines(), [(LogStream::Output, "<secret>".to_owned())]);
     assert_eq!(lab.fixture.script_secret_calls()[0].0, "net/list.lua");
 }
+
+#[test]
+fn the_refusal_of_an_unattended_run_names_the_hint_of_the_consents() {
+    let fixture = Fixture::new();
+    let script = write_script(fixture.dir.path(), "ping.lua", EXEC_PING);
+    let host = ScriptHost::with_backend(Consenting::new(true), EngineRegistry::builtin())
+        .with_identities(ScriptIdentities::new(fixture.dir.path()))
+        .with_consents(
+            ScriptConsents::in_config_dir(&fixture.dir.path().join("config"))
+                .with_approval_hint("run `transitus-cli script approve ping.lua` to allow them"),
+        );
+    let log = Arc::new(MemoryLog::default());
+    let mut request = fixture.request(&script, log.clone());
+    request.origin = RunOrigin::unattended();
+
+    let err = host.run(request).expect_err("no consent");
+
+    assert_eq!(err.kind, ErrorKind::PermissionDenied);
+    assert!(
+        err.message
+            .contains("transitus-cli script approve ping.lua"),
+        "{err}"
+    );
+    assert!(!ran(&log));
+}
+
+#[test]
+fn an_approved_subject_lets_an_unattended_run_start_and_a_changed_manifest_needs_it_again() {
+    use crate::host::ConsentSubject;
+
+    let fixture = Fixture::new();
+    let script = write_script(fixture.dir.path(), "ping.lua", EXEC_PING);
+    let identities = ScriptIdentities::new(fixture.dir.path());
+    let consents = ScriptConsents::in_config_dir(&fixture.dir.path().join("config"));
+    let subject = |path: &Path| {
+        let loaded = crate::host::Script::load(path).expect("script");
+        ConsentSubject::of(&loaded, "--", None, Some(&identities)).expect("subject")
+    };
+
+    let before = subject(&script);
+    assert!(before.is_required());
+    assert!(!before.is_given(&consents));
+    before.approve(&consents).expect("approve");
+    assert!(before.is_given(&consents));
+    let (approved, log) = consented_run(
+        &fixture,
+        Consenting::new(false),
+        &script,
+        RunOrigin::unattended(),
+    );
+    approved.expect("approved");
+    assert!(ran(&log));
+
+    std::fs::write(
+        &script,
+        EXEC_PING.replace("\"ping\"", "\"ping\", \"powershell\""),
+    )
+    .expect("edit");
+    assert!(!subject(&script).is_given(&consents));
+    let (changed, _) = consented_run(
+        &fixture,
+        Consenting::new(false),
+        &script,
+        RunOrigin::unattended(),
+    );
+    assert_eq!(
+        changed.expect_err("changed").kind,
+        ErrorKind::PermissionDenied
+    );
+}
+
+#[test]
+fn a_subject_without_risky_grants_needs_no_consent_and_one_without_identity_cannot_be_approved() {
+    use crate::host::ConsentSubject;
+
+    let fixture = Fixture::new();
+    let safe = write_script(fixture.dir.path(), "safe.lua", "print('ran')");
+    let ping = write_script(fixture.dir.path(), "ping.lua", EXEC_PING);
+    let consents = ScriptConsents::in_config_dir(&fixture.dir.path().join("config"));
+    let loaded = |path: &Path| crate::host::Script::load(path).expect("script");
+
+    let plain = ConsentSubject::of(&loaded(&safe), "--", None, None).expect("subject");
+    let anonymous = ConsentSubject::of(&loaded(&ping), "--", None, None).expect("subject");
+
+    assert!(!plain.is_required());
+    assert!(anonymous.is_required());
+    assert!(!anonymous.is_given(&consents));
+    assert_eq!(
+        anonymous.approve(&consents).expect_err("no identity").kind,
+        ErrorKind::PermissionDenied
+    );
+}

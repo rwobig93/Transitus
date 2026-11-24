@@ -24,6 +24,7 @@ use transitus_vault::Vault;
 use crate::args::RunScriptArgs;
 use crate::audit::{AuditEvent, VaultAudit};
 use crate::builtin::BuiltinScripts;
+use crate::consent::{ConsentPrompt, ConsentScope};
 use crate::environment::{Environment, Paths};
 use crate::exit::{Exit, Failure};
 use crate::export::ScriptExport;
@@ -71,6 +72,9 @@ struct Prepared {
     /// What reads the script secrets bound to the parameters of a headless run; a forwarded
     /// run has none.
     binder: Option<HeadlessBinder>,
+    /// Where a headless run checks consent; a forwarded run is asked about it by the running
+    /// Transitus.
+    scope: Option<ConsentScope>,
     _lock: Option<StoreLock>,
 }
 
@@ -180,6 +184,9 @@ impl<'a> ScriptRun<'a> {
             parameters.require_values()?;
         }
         self.output.mark(&prepared.mode);
+        if let Some(scope) = prepared.scope.as_ref().filter(|_| !python) {
+            self.ask_consent(scope, &script, comment)?;
+        }
         if let Some(tab) = tab {
             self.output.mark(&format!("bound to tab {}", tab.0));
         }
@@ -494,7 +501,8 @@ impl<'a> ScriptRun<'a> {
             Ok(None)
         };
         let mut host = ScriptHost::with_backend(Arc::new(RemoteApi::new(gui.clone())), registry)
-            .with_limits(self.limits());
+            .with_limits(self.limits())
+            .with_consents(ConsentScope::consents_in(&paths, &self.args.script_label()));
         match effective {
             Ok(effective) => {
                 let library = library_root(&paths, effective.as_ref());
@@ -517,6 +525,7 @@ impl<'a> ScriptRun<'a> {
             server: None,
             vault: None,
             binder: None,
+            scope: None,
             _lock: None,
         }
     }
@@ -584,11 +593,13 @@ impl<'a> ScriptRun<'a> {
             None
         };
         let library = library_root(&paths, Some(&effective));
+        let scope = ConsentScope::new(self.env, &paths, library, &self.args.script_label());
         Ok(Prepared {
             host: ScriptHost::new(api.clone(), registry)
                 .with_limits(self.limits())
-                .with_grants(ScriptGrants::in_config_dir(&paths.config, &library))
-                .with_identities(self.identities(library)),
+                .with_grants(scope.grants())
+                .with_identities(scope.identities())
+                .with_consents(scope.consents()),
             mode: format!("headless on {}", paths.data.display()),
             gui: None,
             server,
@@ -598,18 +609,46 @@ impl<'a> ScriptRun<'a> {
                 api,
                 forbidden: self.env.policy.forbids_script_secrets(),
             }),
+            scope: Some(scope),
             _lock: Some(lock),
         })
+    }
+
+    /// Asks the person at the terminal of a headless run for the consent its script lacks and
+    /// records a yes. Any other run without consent is refused by the host before the script
+    /// starts, with the `script approve` command named.
+    fn ask_consent(
+        &self,
+        scope: &ConsentScope,
+        script: &Script,
+        comment: &str,
+    ) -> Result<(), Failure> {
+        if !self.args.attended(self.terminal, true) {
+            return Ok(());
+        }
+        // A script that cannot be examined is reported by the run itself.
+        let Ok(subject) = scope.subject(script, comment) else {
+            return Ok(());
+        };
+        let consents = scope.consents();
+        if !subject.is_required() || !subject.is_identified() || subject.is_given(&consents) {
+            return Ok(());
+        }
+        if !ConsentPrompt::new(self.env).ask(&subject)? {
+            return Err(Failure::new(
+                Exit::Refused,
+                "the script's grants were not allowed",
+            ));
+        }
+        subject
+            .approve(&consents)
+            .map_err(|err| Failure::new(Exit::Refused, err.message))
     }
 
     /// What tells this run's script apart for script secrets: the library folder `library` and
     /// the installed built-in scripts, as the window has them.
     fn identities(&self, library: PathBuf) -> ScriptIdentities {
-        let identities = ScriptIdentities::new(library);
-        match self.env.builtin.root() {
-            Some(root) => identities.with_builtin_root(root),
-            None => identities,
-        }
+        ConsentScope::identities_of(self.env, library)
     }
 
     fn limits(&self) -> Limits {
@@ -670,7 +709,7 @@ fn malformed(err: &serde_json::Error) -> Failure {
 
 /// The library folder the settings name (as the GUI resolves it), `<data>/scripts` without
 /// settings, so a library script run here has the grants and the identity it has in the GUI.
-fn library_root(paths: &Paths, effective: Option<&EffectiveSettings>) -> PathBuf {
+pub(crate) fn library_root(paths: &Paths, effective: Option<&EffectiveSettings>) -> PathBuf {
     let configured = effective.and_then(|effective| effective.script_library_dir.as_deref());
     ScriptLibrarySetting::new(configured).root_or(paths.data.join(SCRIPTS_DIR_NAME))
 }

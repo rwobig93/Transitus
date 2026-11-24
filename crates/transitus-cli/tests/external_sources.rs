@@ -31,6 +31,8 @@ use transitus_vault::{
 };
 use uuid::Uuid;
 
+mod support;
+
 const MASTER: &str = "master password of the vault";
 const SOURCE_PASSWORD: &str = "kdbx-SENTINEL-unlock";
 const ITEM_SECRET: &str = "db-SENTINEL-secret";
@@ -236,6 +238,7 @@ impl Lab {
     fn run_lua(&self, policy: SourcePolicy, source: &str) -> (Exit, String) {
         let script = self.dir.path().join("job.lua");
         std::fs::write(&script, source).expect("script");
+        support::approve(&self.paths().data, None, &script);
         let (script, data) = (
             script.display().to_string(),
             self.paths().data.display().to_string(),

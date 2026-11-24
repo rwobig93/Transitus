@@ -123,13 +123,14 @@ from transitus_sysadmin import (
 	tail,
 )
 from transitus_sysadmin.active_directory import AUTHSELECT_RECORD, DROP_IN, MANAGED_HEADER, REALM_PASSWORD_PROMPT_REGEX, SUDOERS, AuthselectState, ManagedFiles, RealmList
-from transitus_sysadmin.command import PACKAGE_TIMEOUT_S
+from transitus_sysadmin.command import LONG_TIMEOUT_S, NOT_FOUND, PACKAGE_TIMEOUT_S, READ_TIMEOUT_S
 from transitus_sysadmin.validators import TerminalText
 
 # endregion
 
 # region Globals
 
+SLUG = "ad-join"
 DROP_IN_DIR = "/etc/sssd/conf.d"
 BACKUP_PREFIX = "/root/transitus-backup-"
 BACKUP_FILES = ("/etc/sssd/sssd.conf", "/etc/krb5.conf", "/etc/nsswitch.conf")
@@ -139,10 +140,8 @@ DC_PORTS = ("53", "88", "389", "445", "464", "3268")
 MAX_SKEW_S = 300.0
 WARN_SKEW_S = 60.0
 NETBIOS_MAX = 15
-JOIN_TIMEOUT_S = 300
-DISCOVER_TIMEOUT_S = 60
+# A port probe connects at once or not at all (`timeout 3` inside), so it gets far less than a read.
 PORT_TIMEOUT_S = 10
-NOT_FOUND = 127
 STAMP = re.compile(r"[0-9]{8}-[0-9]{6}")
 UNMANAGED_PAM = "PAM is not managed by authselect, so home directories are not created: review authselect-migration(7) and select the sssd profile with with-mkhomedir"
 
@@ -378,7 +377,7 @@ class HostCommands:
 
 	@staticmethod
 	def discover(domain: str) -> Command:
-		return Command.argv("realm", "discover", domain, mutates=False, timeout_s=DISCOVER_TIMEOUT_S)
+		return Command.argv("realm", "discover", domain, mutates=False, timeout_s=READ_TIMEOUT_S)
 
 	@staticmethod
 	def authselect_current() -> Command:
@@ -748,7 +747,7 @@ class RealmJoinStep(JoinStep):
 		if discovered is not None and len({entry.server_software for entry in discovered.entries}) > 1:
 			words.append("--server-software=active-directory")
 		words.append(settings.domain)
-		return Command.argv(*words, mutates=True, needs_root=True, timeout_s=JOIN_TIMEOUT_S)
+		return Command.argv(*words, mutates=True, needs_root=True, timeout_s=LONG_TIMEOUT_S)
 
 	def apply(self, ctx: TaskContext) -> list[Command]:
 		if self.state.discovered is None:
@@ -913,7 +912,7 @@ class SudoersStep(JoinStep):
 class AdJoinTask(SysadminTask):
 	"""Joins the host to an Active Directory domain."""
 
-	slug = "ad-join"
+	slug = SLUG
 	title = "Join an Active Directory domain"
 	mutating = True
 	# The settings are checked first, then sudo is asked for once, before the preflight reads root-only files.

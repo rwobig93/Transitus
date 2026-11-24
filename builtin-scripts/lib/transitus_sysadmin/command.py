@@ -24,6 +24,11 @@ if TYPE_CHECKING:
 MAX_LINE_BYTES = 2048
 MAX_FILE_BYTES = 2048
 DEFAULT_TIMEOUT_S = 120
+# Timeouts by kind of command: a quick read of local state, a read or a service action that can touch slow storage or many objects, and a
+# long scan or a directory operation. A script that needs another value names it next to its own constant, with the reason.
+READ_TIMEOUT_S = 60
+SLOW_TIMEOUT_S = 180
+LONG_TIMEOUT_S = 300
 PACKAGE_TIMEOUT_S = 1800
 MAX_TIMEOUT_S = 3600
 # The shell's "command not found" exit status.

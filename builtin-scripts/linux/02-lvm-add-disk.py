@@ -91,6 +91,7 @@ from transitus_sysadmin.lvm import (
 
 # region Globals
 
+SLUG = "lvm-add-disk"
 BACKUP_FOLDER = "/root"
 LVM2_TOOLS = ("pvcreate", "vgextend", "lvextend")
 PROBE_TOOLS = ("wipefs", "blkid")
@@ -123,7 +124,7 @@ class LvChoice:
 
 
 class LvmAddDiskTask(SysadminTask):
-	slug = "lvm-add-disk"
+	slug = SLUG
 	title = "Add a disk to an LVM volume group and grow a logical volume"
 	mutating = True
 	probe_needs_root = True

@@ -11,7 +11,7 @@ import struct
 from dataclasses import dataclass, field
 
 # Local packages
-from .command import Command
+from .command import READ_TIMEOUT_S, Command
 from .errors import RefusedError, StepFailedError, ValidationError
 from .output import tail
 from .plan import Plan, Step
@@ -51,7 +51,6 @@ SSH_DIR = ".ssh"
 KEY_FILE = "authorized_keys"
 # What `sshd -T` prints for `authorizedkeysfile` when nothing was changed: the file this script edits, with or without the old `authorized_keys2`.
 DEFAULT_KEY_FILES = (frozenset({f"{SSH_DIR}/{KEY_FILE}"}), frozenset({f"{SSH_DIR}/{KEY_FILE}", f"{SSH_DIR}/{KEY_FILE}2"}))
-READ_TIMEOUT_S = 60
 SHOWN_KEYS = 40
 
 # endregion
@@ -63,7 +62,6 @@ __all__ = [
 	"KEY_FILE",
 	"KEY_TYPES",
 	"NOBODY_UID",
-	"READ_TIMEOUT_S",
 	"ROOT",
 	"ROOT_HOME",
 	"SSH_DIR",

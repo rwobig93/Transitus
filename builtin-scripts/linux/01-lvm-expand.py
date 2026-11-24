@@ -95,6 +95,7 @@ from transitus_sysadmin.lvm import (
 
 # region Globals
 
+SLUG = "lvm-expand"
 # Packages that provide growpart. SUSE grows with `parted resizepart` instead, which needs no install (the SUSE package is named `growpart`).
 GROWPART_PACKAGES = {DistroFamily.RHEL: "cloud-utils-growpart", DistroFamily.DEBIAN: "cloud-guest-utils"}
 RPM_MANAGERS = frozenset({PackageManager.DNF5, PackageManager.DNF, PackageManager.YUM})
@@ -107,7 +108,7 @@ BACKUP_FOLDER = "/root"
 
 
 class LvmExpandTask(SysadminTask):
-	slug = "lvm-expand"
+	slug = SLUG
 	title = "Grow disk, partition, LVM volume and filesystem"
 	mutating = True
 	probe_needs_root = True

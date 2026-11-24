@@ -81,6 +81,7 @@ from transitus_sysadmin.validators import TerminalText
 
 # region Globals
 
+SLUG = "updates"
 TABLE_LIMIT = 200
 BATCH_BYTES = 1500
 QUERY_OUTPUT_BYTES = 1024 * 1024
@@ -89,7 +90,6 @@ CRITICAL = re.compile(r"^(kernel|linux-image|openssh|glibc|libc6)")
 DNF_UPDATES_AVAILABLE = 100
 ZYPPER_RESTART_NEEDED = 103
 ZYPPER_REPOS_SKIPPED = 106
-NOT_FOUND = 127
 ARCHES = frozenset({"x86_64", "noarch", "i686", "i386", "aarch64", "ppc64le", "s390x", "armv7hl", "src"})
 # One line of `dnf check-update` (`name.arch version repo`) and the table form of dnf5 (`name arch version repo ...`).
 DNF_LINE = re.compile(r"^(?P<name>[A-Za-z0-9_.+-]+)\.(?P<arch>[A-Za-z0-9_]+)\s+(?P<new>\S+)\s+(?P<repo>\S+)\s*$")
@@ -561,7 +561,7 @@ class ApplyUpdatesStep(Step):
 class UpdatesTask(SysadminTask):
 	"""Reports pending updates and, in apply mode, installs them after the confirmation."""
 
-	slug = "updates"
+	slug = SLUG
 	title = "Pending and security updates"
 	mutating = True
 	probe_needs_root = True

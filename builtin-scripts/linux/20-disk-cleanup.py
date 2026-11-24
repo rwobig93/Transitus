@@ -99,6 +99,7 @@ from transitus_sysadmin.command import PACKAGE_TIMEOUT_S
 
 # region Globals
 
+SLUG = "disk-cleanup"
 DEFAULT_TMP_DAYS = 10
 DEFAULT_LOG_DAYS = 30
 DEFAULT_KEEP_KERNELS = 2
@@ -1083,7 +1084,7 @@ AREAS: tuple[type[Area], ...] = (TempFiles, PackageCaches, Journal, RotatedLogs,
 
 
 class DiskCleanupTask(SysadminTask):
-	slug = "disk-cleanup"
+	slug = SLUG
 	title = "Disk cleanup"
 	mutating = True
 	probe_needs_root = True

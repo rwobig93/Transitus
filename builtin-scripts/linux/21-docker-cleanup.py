@@ -86,6 +86,7 @@ from transitus_sysadmin import (
 	require_api,
 	tail,
 )
+from transitus_sysadmin.command import SLOW_TIMEOUT_S
 from transitus_sysadmin.validators import TerminalText
 
 # endregion
@@ -104,7 +105,7 @@ UNTIL_PATTERN = r"[0-9]{1,5}h"
 RECLAIMED_LINE = re.compile(r"^(?:Total reclaimed space|Total):[ \t]*(?P<size>[0-9]+(?:\.[0-9]+)?[ ]?[A-Za-z]*)[ \t\r]*$", re.MULTILINE)
 VERSION_LINE = re.compile(r"^[0-9]+\.[0-9]+[^\s]*$")
 STAT_LINE = re.compile(r"^(?P<size>[0-9]+) (?P<path>/\S+)$")
-READ_TIMEOUT_S = 180
+# Pruning a large image or build cache store can take minutes, more than any read.
 PRUNE_TIMEOUT_S = 900
 INSPECT_BATCH = 20
 # A `stat` line stays well under the 2 KiB command line limit of `Command`.
@@ -340,7 +341,7 @@ class EngineAccess:
 		mode = "rootless" if self.rootless else ("rootful, through sudo" if self.use_sudo else "rootful")
 		return f"{self.engine} {self.version} ({mode})".replace("  ", " ")
 
-	def command(self, *words: str, mutates: bool = False, timeout_s: int = READ_TIMEOUT_S) -> Command:
+	def command(self, *words: str, mutates: bool = False, timeout_s: int = SLOW_TIMEOUT_S) -> Command:
 		return Command.argv(self.engine, *words, mutates=mutates, needs_root=self.use_sudo, timeout_s=timeout_s)
 
 
@@ -364,7 +365,7 @@ class EngineProbe:
 		raise RefusedError(f"{' or '.join(names)} is not installed on this host")
 
 	def __docker(self) -> EngineAccess:
-		version = Command.argv("docker", "version", "--format", "{{.Server.Version}}", mutates=False, timeout_s=READ_TIMEOUT_S)
+		version = Command.argv("docker", "version", "--format", "{{.Server.Version}}", mutates=False, timeout_s=SLOW_TIMEOUT_S)
 		result = self.__ctx.run(version)
 		use_sudo = False
 		if not result.ok:
@@ -374,12 +375,12 @@ class EngineProbe:
 			result = self.__ctx.run(dataclasses.replace(version, needs_root=True))
 			if not result.ok:
 				raise RefusedError(f"the docker daemon is not reachable through sudo either: {tail(result.output, 2, 300)}")
-		security = self.__ctx.run(Command.argv("docker", "info", "--format", "{{.SecurityOptions}}", mutates=False, needs_root=use_sudo, timeout_s=READ_TIMEOUT_S))
+		security = self.__ctx.run(Command.argv("docker", "info", "--format", "{{.SecurityOptions}}", mutates=False, needs_root=use_sudo, timeout_s=SLOW_TIMEOUT_S))
 		rootless = security.ok and "rootless" in security.output.lower()
 		return EngineAccess("docker", use_sudo and not rootless, rootless, self.__version(result.output))
 
 	def __podman(self) -> EngineAccess:
-		result = self.__ctx.run(Command.argv("podman", "info", "--format", "{{.Host.Security.Rootless}}", mutates=False, timeout_s=READ_TIMEOUT_S))
+		result = self.__ctx.run(Command.argv("podman", "info", "--format", "{{.Host.Security.Rootless}}", mutates=False, timeout_s=SLOW_TIMEOUT_S))
 		if not result.ok:
 			raise RefusedError(f"podman is not usable by this user: {tail(result.output, 2, 300)}")
 		return EngineAccess("podman", False, "true" in result.output.lower(), "")
@@ -528,7 +529,7 @@ class LogScanner:
 				batch.append(path)
 				continue
 			if batch:
-				result = self.__ctx.run(Command.argv("stat", "-c", "%s %n", *batch, mutates=False, needs_root=True, timeout_s=READ_TIMEOUT_S))
+				result = self.__ctx.run(Command.argv("stat", "-c", "%s %n", *batch, mutates=False, needs_root=True, timeout_s=SLOW_TIMEOUT_S))
 				for line in result.output.splitlines():
 					match = STAT_LINE.fullmatch(line.strip())
 					if match is not None:

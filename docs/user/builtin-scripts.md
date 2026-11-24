@@ -105,7 +105,7 @@ The scripts read `/etc/os-release` and handle three families
 | --- | --- | --- | --- | --- | --- |
 | `01-lvm-expand` | Rescans the disk and grows the partition, LVM physical volume, logical volume and filesystem behind a mount point after the disk was enlarged | Yes | Yes | `target`, `grow_by`, `rescan`, `force_rescan`, `dry_run_only` | RHEL, Debian, SUSE |
 | `02-lvm-add-disk` | Adds one blank whole disk to a volume group and grows a mounted logical volume into it | Yes | Yes | `vg`, `lv`, `grow_by`, `dry_run_only` | RHEL, Debian, SUSE |
-| `10-ad-join` | Joins the host to an Active Directory domain with `realmd` and SSSD | Yes | Yes | `domain`, `join_user`, `computer_ou`, `login_policy`, `permit_groups`, `permit_users`, `sudo_group`, `dry_run_only` | RHEL, Debian, SUSE |
+| `10-ad-join` | Joins the host to an Active Directory domain with `realmd` and SSSD | Yes | Yes | `domain`, `join_user`, `computer_ou`, `computer_name`, `login_policy`, `permit_groups`, `permit_users`, `fqdn_usernames`, `home_pattern`, `mkhomedir`, `sudo_group`, `ad_gpo_permissive`, `probe_user`, `dry_run_only` | RHEL, Debian, SUSE |
 | `11-ad-leave` | Leaves the domain and removes what the join script wrote | Yes | Yes | `domain`, `remove_account`, `join_user`, `dry_run_only` | RHEL, Debian, SUSE |
 | `12-users-list` | Lists the human accounts with lock state, groups and key fingerprints | No | Yes, to read key files | `user` | RHEL, Debian, SUSE |
 | `13-user-ssh-keys` | Adds or removes one public key of an existing user | Yes | Yes | `action`, `user`, `public_key`, `dry_run_only` | RHEL, Debian, SUSE |

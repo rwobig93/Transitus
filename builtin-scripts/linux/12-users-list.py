@@ -1,4 +1,5 @@
-# Lists the human accounts of the host with their lock state, groups and SSH key fingerprints. Read-only: nothing is changed, key bodies are never printed and passwords are never read.
+# Lists the human accounts of the host with their lock state, groups and SSH key fingerprints.
+# Read-only: nothing is changed, key bodies are never printed and passwords are never read.
 # transitus:capabilities
 # api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt"]
 # transitus:parameters

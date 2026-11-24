@@ -61,14 +61,14 @@ from transitus_sysadmin import (
 	tail,
 )
 from transitus_sysadmin.active_directory import DROP_IN, REALM_PASSWORD_PROMPT_REGEX, SUDOERS, AuthselectState, ManagedFiles, RealmList
+from transitus_sysadmin.command import LONG_TIMEOUT_S, NOT_FOUND
 from transitus_sysadmin.validators import TerminalText
 
 # endregion
 
 # region Globals
 
-LEAVE_TIMEOUT_S = 300
-NOT_FOUND = 127
+SLUG = "ad-leave"
 MANUAL_PAM: dict[DistroFamily, str] = {
 	DistroFamily.DEBIAN: "pam-auth-update --disable mkhomedir",
 	DistroFamily.SUSE: "pam-config -d --mkhomedir",
@@ -113,8 +113,8 @@ class LeaveStep(Step):
 
 	def apply(self, ctx: TaskContext) -> list[Command]:
 		if not self.remove_account:
-			return [Command.argv("realm", "leave", self.domain, mutates=True, needs_root=True, timeout_s=LEAVE_TIMEOUT_S)]
-		command = Command.argv("realm", "leave", "-U", self.join_user, "--remove", self.domain, mutates=True, needs_root=True, timeout_s=LEAVE_TIMEOUT_S)
+			return [Command.argv("realm", "leave", self.domain, mutates=True, needs_root=True, timeout_s=LONG_TIMEOUT_S)]
+		command = Command.argv("realm", "leave", "-U", self.join_user, "--remove", self.domain, mutates=True, needs_root=True, timeout_s=LONG_TIMEOUT_S)
 		secret = ctx.ui.secret(f"Password of the domain account {self.join_user} that deletes this host's computer account in {self.domain}", title="Leave the domain")
 		if secret is None:
 			raise CancelledError("no password was given, so the host did not leave the domain")
@@ -179,7 +179,7 @@ class RestoreAuthselectStep(Step):
 class AdLeaveTask(SysadminTask):
 	"""Leaves an Active Directory domain and removes what 10-ad-join.py added."""
 
-	slug = "ad-leave"
+	slug = SLUG
 	title = "Leave an Active Directory domain"
 	mutating = True
 	probe_needs_root = True

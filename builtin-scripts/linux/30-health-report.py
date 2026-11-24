@@ -77,7 +77,7 @@ from transitus_sysadmin import (
 	Validators,
 	require_api,
 )
-from transitus_sysadmin.command import NOT_FOUND
+from transitus_sysadmin.command import LONG_TIMEOUT_S, NOT_FOUND
 from transitus_sysadmin.reboot import RebootProbe, RebootState
 from transitus_sysadmin.sections import Finding, Probe, RootQuestion, Section, SectionReport, Severity
 from transitus_sysadmin.validators import TerminalText
@@ -86,6 +86,7 @@ from transitus_sysadmin.validators import TerminalText
 
 # region Globals
 
+SLUG = "health-report"
 SECTION_KEYS = ("load", "memory", "disks", "services", "network", "logs", "logins", "reboot", "time", "top_usage")
 # `df` rows over these percentages are reported (over, not at).
 WARN_PERCENT = 85
@@ -94,7 +95,6 @@ FAIL_PERCENT = 95
 IMAGE_FILESYSTEMS = frozenset({"squashfs", "iso9660", "erofs", "udf"})
 MAX_LISTENING_ROWS = 40
 MAX_LOG_LINE_CHARS = 200
-SCAN_TIMEOUT_S = 300
 SCAN_OUTPUT_BYTES = 1024 * 1024
 UNKNOWN_HOST = "host"
 
@@ -441,7 +441,7 @@ class TopUsageSection(Section[Scan, SectionReport]):
 
 	def collect(self, ctx: TaskContext, scan: Scan) -> SectionReport:
 		report = self.start()
-		folders = Command.argv("du", "-xh", "--max-depth=1", scan.scan_root, mutates=False, needs_root=scan.use_root, timeout_s=SCAN_TIMEOUT_S, max_output_bytes=SCAN_OUTPUT_BYTES)
+		folders = Command.argv("du", "-xh", "--max-depth=1", scan.scan_root, mutates=False, needs_root=scan.use_root, timeout_s=LONG_TIMEOUT_S, max_output_bytes=SCAN_OUTPUT_BYTES)
 		result = ctx.run(folders)
 		if result.exit_code == NOT_FOUND:
 			report.note("the folder scan is not available on this host (du is not installed)")
@@ -459,7 +459,7 @@ class TopUsageSection(Section[Scan, SectionReport]):
 			"%s %p\\n",
 			mutates=False,
 			needs_root=scan.use_root,
-			timeout_s=SCAN_TIMEOUT_S,
+			timeout_s=LONG_TIMEOUT_S,
 			max_output_bytes=SCAN_OUTPUT_BYTES,
 		)
 		found = ctx.run(files)
@@ -576,7 +576,7 @@ class SaveTarget:
 class HealthReportTask(SysadminTask):
 	"""Collects the selected sections in order, prints each as it completes, and lists warnings and failures in the summary."""
 
-	slug = "health-report"
+	slug = SLUG
 	title = "Host health report"
 	mutating = False
 	probe_needs_root = False

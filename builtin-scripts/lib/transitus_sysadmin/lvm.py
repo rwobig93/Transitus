@@ -65,7 +65,8 @@ LVM_SIGNATURE = "LVM2_member"
 # What pvcreate keeps at the start of a disk and the extent size of a default volume group, to predict a new PV's usable size.
 PV_LABEL_SPACE = MIB
 DEFAULT_EXTENT = 4 * MIB
-# How far the free space after pvresize can differ from the prediction (PV metadata and extent rounding), and the shortfall of a grown volume that still counts as the requested size.
+# How far the free space after pvresize can differ from the prediction (PV metadata and extent rounding), and the shortfall of a grown volume
+# that still counts as the requested size.
 EXTENT_TOLERANCE = 2 * DEFAULT_EXTENT
 # Mount points whose disk is never offered as a new physical volume.
 SYSTEM_MOUNTS = ("/", "/boot", "/boot/efi")

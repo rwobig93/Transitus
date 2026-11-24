@@ -76,6 +76,7 @@ from transitus_sysadmin.validators import TerminalText
 
 # region Globals
 
+SLUG = "cert-expiry"
 DEFAULT_DIRS = "/etc/letsencrypt/live,/etc/pki/tls/certs"
 LETSENCRYPT_LIVE = "/etc/letsencrypt/live"
 # Private keys are never read: this folder is refused, and files with `key` in their name are left out of the scan.
@@ -406,7 +407,7 @@ class EndpointsSection(Section[Settings, CertificateReport]):
 class CertExpiryTask(SysadminTask):
 	"""Reads the folders and endpoints, prints each section as it completes, and lists the warnings and failures in the summary."""
 
-	slug = "cert-expiry"
+	slug = SLUG
 	title = "Certificate expiry audit"
 	mutating = False
 	probe_needs_root = True

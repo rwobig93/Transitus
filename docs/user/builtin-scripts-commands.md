@@ -159,6 +159,7 @@ A locked package manager fails the step and shows who holds the lock. A host tha
 - Restarting an `ssh` or `sshd` unit (service or socket, or an alias of one) is refused: use `action=reload`, which first runs `sshd -t` and stops when it fails
 - Restarting a network or firewall unit (NetworkManager, `systemd-networkd`, `networking`, `wicked`, `firewalld`, `ufw`, `nftables`, `iptables` and similar) asks for a second confirmation, because the SSH connection you work over may drop
 - `reload` is refused for a unit that cannot reload or is not active
+- A list of more than 200 services (`scope=all` on many hosts) first asks for part of the service name and narrows the list with it, again if it is still too long; a name that matches nothing ends the run
 - A host where systemd is not the init system, such as a container, is refused
 
 The commands are the same on every family: `systemctl list-units --type=service`, `systemctl show <unit> --property=Names,ActiveState,SubState,CanReload,UnitFileState`, `systemctl status <unit> --no-pager`, `journalctl -u <unit> -n <log_lines> --no-pager`, `systemctl list-dependencies --reverse <unit>`, `systemctl is-active <unit>`, and for the change `systemctl restart <unit>` or `systemctl reload <unit>`. On a failure it also reads the status and the last 30 journal lines
@@ -211,7 +212,7 @@ The commands are the same on every family
 
 ## 35-firewall-status
 
-Read-only. Finds which firewall is active, lists its rules and lists the listening ports. A port that listens on every address is flagged, and the port of your own SSH connection is marked. `with_process` adds the owning process of each port and needs root. One question asks whether to use `sudo` for a fuller view; declining runs without it and says what is missing
+Read-only. Finds which firewall is active, lists its rules and lists the listening ports. A port that listens on every address is flagged, and the port of your own SSH connection is marked. `with_process` adds the owning process of each port and needs root. One question asks whether to use `sudo` for a fuller view; declining runs without it and says what is missing. When the rules of ufw, nftables or iptables could not be read without root and no other firewall is active, the result says the active firewall is unknown instead of none
 
 | Firewall | Commands |
 | --- | --- |

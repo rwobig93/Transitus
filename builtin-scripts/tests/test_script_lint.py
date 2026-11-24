@@ -48,6 +48,7 @@ CALL_SCOPES = {
 # The runner reads the tab (`tabs.list`, `sessions.get`) and runs the probe commands (`tabs.run_command`) for every script.
 RUNNER_SCOPES = ("sessions:read", "tabs:read", "tabs:exec")
 BINDING_PATH = SCRIPT_ROOT.parent / "lib" / "transitus_sysadmin" / "_binding.py"
+DOCS_TABLE = SCRIPT_ROOT.parents[1] / "docs" / "user" / "builtin-scripts.md"
 
 Reporter = Callable[[ast.AST | None, str], None]
 
@@ -291,6 +292,31 @@ class ScriptLint:
 			problems.append(f"{path.name}:1: the file name must be `NN-slug.py` (two digits, lowercase words with hyphens)")
 		return problems
 
+	@staticmethod
+	def slug_problems(source: str, name: str) -> list[str]:
+		"""A script holds one module-level `SLUG` equal to the slug of its file name (`NN-<slug>.py`), and its task takes `slug = SLUG`."""
+		tree = ast.parse(source, filename=name)
+		expected = name[3:].removesuffix(".py")
+		constants = [
+			statement.value.value
+			for statement in tree.body
+			if isinstance(statement, ast.Assign)
+			and any(isinstance(target, ast.Name) and target.id == "SLUG" for target in statement.targets)
+			and isinstance(statement.value, ast.Constant)
+			and isinstance(statement.value.value, str)
+		]
+		if constants != [expected]:
+			return [f'{name}:1: the script needs one module-level `SLUG = "{expected}"`, the slug of its file name (found {constants})']
+		uses = [
+			node
+			for node in ast.walk(tree)
+			if isinstance(node, ast.Assign)
+			and any(isinstance(target, ast.Name) and target.id == "slug" for target in node.targets)
+			and isinstance(node.value, ast.Name)
+			and node.value.id == "SLUG"
+		]
+		return [] if uses else [f"{name}:1: the task needs `slug = SLUG`"]
+
 
 class ParameterLint:
 	"""Compares the `transitus:parameters` block of a script with the `parameter_spec()` of its task: names, types, defaults, choices, bounds and
@@ -349,6 +375,44 @@ class ParameterLint:
 		module = ScriptLoader.load(path.stem[3:])
 		tasks = [value for value in vars(module).values() if isinstance(value, type) and issubclass(value, SysadminTask) and value.__module__ == module.__name__]
 		return tasks[0]().parameter_spec() if tasks else []
+
+
+class DocsLint:
+	"""Compares the parameter names of each script's `transitus:parameters` block with the `Main parameters` column of the scripts table of
+	the user documentation, so the two cannot drift. The table has one row per script: script, what it does, changes things, needs root,
+	main parameters, systems."""
+
+	ROW = re.compile(r"^\| `(?P<script>[0-9]{2}-[a-z0-9-]+)` \|(?P<cells>.*)\|\s*$")
+	CELLS = 5
+	PARAMETERS_CELL = 3
+
+	def documented(self, table: str) -> dict[str, set[str]]:
+		"""The parameter names of each script row of the scripts table (rows with another number of columns are other tables)."""
+		found: dict[str, set[str]] = {}
+		for line in table.splitlines():
+			match = self.ROW.match(line)
+			if match is None:
+				continue
+			cells = match.group("cells").split("|")
+			if len(cells) == self.CELLS:
+				found[match.group("script")] = set(re.findall(r"`([a-z_]+)`", cells[self.PARAMETERS_CELL]))
+		return found
+
+	def declared(self, source: str) -> set[str]:
+		text = ScriptLint.block(source, PARAMETERS_MARKER) or ""
+		return {str(entry.get("name")) for entry in tomllib.loads(text).get("parameter", []) if isinstance(entry, dict)}
+
+	def compare(self, table: str, sources: dict[str, str]) -> list[str]:
+		documented = self.documented(table)
+		problems = [f"{script}: the scripts table has no row" for script in sources if script not in documented]
+		problems += [f"{script}: the scripts table has a row but there is no script" for script in documented if script not in sources]
+		for script, source in sources.items():
+			if script not in documented:
+				continue
+			declared = self.declared(source)
+			problems += [f"{script}: parameter `{name}` is in the manifest but not in the docs row" for name in sorted(declared - documented[script])]
+			problems += [f"{script}: parameter `{name}` is in the docs row but not in the manifest" for name in sorted(documented[script] - declared)]
+		return problems
 
 
 # endregion
@@ -416,6 +480,18 @@ class ScriptLintTests(unittest.TestCase):
 			with self.subTest(script=path.name):
 				self.assertEqual(ScriptLint().check_path(path), [])
 
+	def test_every_script_declares_its_slug_once_and_its_task_uses_it(self) -> None:
+		for path in sorted(SCRIPT_ROOT.glob("*.py")):
+			with self.subTest(script=path.name):
+				self.assertEqual(ScriptLint.slug_problems(path.read_text(encoding="utf-8"), path.name), [])
+
+	def test_a_slug_that_differs_from_the_file_name_or_is_not_used_is_reported(self) -> None:
+		source = 'SLUG = "sample"\n\n\nclass Task:\n\tslug = SLUG\n'
+		self.assertEqual(ScriptLint.slug_problems(source, "10-sample.py"), [])
+		self.assertProblem(ScriptLint.slug_problems(source, "10-other.py"), 'SLUG = "other"')
+		self.assertProblem(ScriptLint.slug_problems(source.replace('SLUG = "sample"\n', ""), "10-sample.py"), "found []")
+		self.assertProblem(ScriptLint.slug_problems(source.replace("slug = SLUG", 'slug = "sample"'), "10-sample.py"), "slug = SLUG")
+
 	def test_a_file_name_must_be_numbered_and_hyphenated(self) -> None:
 		self.assertEqual(ScriptLint().check_path(self.__written("01-lvm-expand.py")), [])
 		self.assertProblem(ScriptLint().check_path(self.__written("lvm_expand.py")), "file name")
@@ -476,6 +552,22 @@ class ScriptLintTests(unittest.TestCase):
 			with self.subTest(script=path.name):
 				source = path.read_text(encoding="utf-8")
 				self.assertEqual(ParameterLint().compare(source, ParameterLint.specs_of(path), path.name), [])
+
+	def test_the_docs_row_of_every_script_lists_exactly_its_manifest_parameters(self) -> None:
+		if not DOCS_TABLE.is_file():
+			self.skipTest("the user documentation is not part of this checkout")
+		sources = {path.stem: path.read_text(encoding="utf-8") for path in sorted(SCRIPT_ROOT.glob("*.py"))}
+		self.assertEqual(DocsLint().compare(DOCS_TABLE.read_text(encoding="utf-8"), sources), [])
+
+	def test_a_docs_row_that_drifts_from_the_manifest_is_reported(self) -> None:
+		source = CLEAN
+		row = "| `10-sample` | Does a thing | Yes | Yes | `mode`, `dry_run_only` | RHEL |"
+		table = f"| Script | What | Changes | Root | Parameters | Systems |\n| --- | --- | --- | --- | --- | --- |\n{row}\n| `10-sample` | Typed phrase | You type |\n"
+		self.assertEqual(DocsLint().compare(table, {"10-sample": source}), [])
+		self.assertProblem(DocsLint().compare(table.replace("`mode`, ", ""), {"10-sample": source}), "parameter `mode` is in the manifest but not in the docs row")
+		self.assertProblem(DocsLint().compare(table.replace("`mode`", "`mode`, `extra`"), {"10-sample": source}), "parameter `extra` is in the docs row but not in the manifest")
+		self.assertProblem(DocsLint().compare(table, {"10-sample": source, "11-other": source}), "11-other: the scripts table has no row")
+		self.assertProblem(DocsLint().compare(table, {}), "10-sample: the scripts table has a row but there is no script")
 
 	def test_a_script_without_a_manifest_fails(self) -> None:
 		self.assertProblem(self.broken("# transitus:capabilities", "# nothing"), "no `transitus:capabilities` block")

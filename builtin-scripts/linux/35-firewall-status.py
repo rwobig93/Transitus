@@ -54,6 +54,7 @@ from transitus_sysadmin.sections import Finding, Probe, RootQuestion, Section, S
 
 # region Globals
 
+SLUG = "firewall-status"
 # Tools looked up with `command -v`; their presence decides which commands run and whether root is asked for.
 PROBED_TOOLS = ("ufw", "nft", "iptables", "SuSEfirewall2")
 # The ruleset of a busy host can be large: only the rule counts and the chain policies are summarised from it.
@@ -408,7 +409,7 @@ class PortsSection(Section[Survey, FirewallReport]):
 class FirewallStatusTask(SysadminTask):
 	"""Reads the firewalls and the sockets in order, prints each part as it completes, and names the active firewall in the summary."""
 
-	slug = "firewall-status"
+	slug = SLUG
 	title = "Firewall status"
 	mutating = False
 	probe_needs_root = False

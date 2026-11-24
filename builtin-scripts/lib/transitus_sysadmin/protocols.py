@@ -48,7 +48,9 @@ class CommandResult:
 
 @dataclass(frozen=True)
 class Choice:
-	"""One entry of `Ui.select` or `Ui.checklist`. A label or description over 200 characters is clipped with a trailing `...` before it is sent; a value over 200 characters is refused, because it comes back as the answer. A `disabled` entry is shown, greyed out and never pickable; give its reason as the description."""
+	"""One entry of `Ui.select` or `Ui.checklist`. A label or description over 200 characters is clipped with a trailing `...` before it is sent;
+	a value over 200 characters is refused, because it comes back as the answer. A `disabled` entry is shown, greyed out and never pickable;
+	give its reason as the description."""
 
 	value: str
 	label: str | None = None

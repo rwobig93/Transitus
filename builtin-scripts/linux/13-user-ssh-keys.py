@@ -68,7 +68,8 @@ from transitus_sysadmin import (
 	require_api,
 	tail,
 )
-from transitus_sysadmin.accounts import KEY_FILE, READ_TIMEOUT_S, SSH_DIR, Account, AccountState, Fingerprint, HostReader, KeyFileSetting, KeyLine, KeysPlan, PublicKeyLine
+from transitus_sysadmin.accounts import KEY_FILE, SSH_DIR, Account, AccountState, Fingerprint, HostReader, KeyFileSetting, KeyLine, KeysPlan, PublicKeyLine
+from transitus_sysadmin.command import READ_TIMEOUT_S
 
 # endregion
 

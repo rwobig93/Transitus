@@ -70,6 +70,7 @@ from transitus_sysadmin import (
 	Validators,
 	require_api,
 )
+from transitus_sysadmin.command import NOT_FOUND, READ_TIMEOUT_S, SLOW_TIMEOUT_S
 from transitus_sysadmin.protocols import DIALOG_LIMITS
 from transitus_sysadmin.validators import TerminalText
 
@@ -77,6 +78,7 @@ from transitus_sysadmin.validators import TerminalText
 
 # region Globals
 
+SLUG = "services"
 SCOPES = ("failed", "running", "all")
 ACTIONS = ("inspect", "restart", "reload")
 # `systemctl is-system-running` answers one of these on a host that runs systemd as PID 1 (`degraded` and `starting` are normal).
@@ -105,7 +107,9 @@ FAILURE_JOURNAL_LINES = 30
 DEPENDENT_LINES = 20
 POLLS = 3
 POLL_PAUSE_S = 2
-ACTION_TIMEOUT_S = 180
+# `systemctl is-system-running` and `sleep` answer at once, so they get less than a read.
+STATE_TIMEOUT_S = 30
+SLEEP_TIMEOUT_S = 10
 LINE_CHARS = 300
 UNIT_NAME = re.compile(r"[A-Za-z0-9:_.@\\-]+\.(?:service|socket|timer|target|mount|path|slice|scope)")
 # `systemctl status` ends with 0 (active) or 3 (inactive or failed); 4 means the unit does not exist.
@@ -205,7 +209,7 @@ class ServiceCommands:
 
 	@staticmethod
 	def system_state() -> Command:
-		return Command.argv("systemctl", "is-system-running", mutates=False, timeout_s=30)
+		return Command.argv("systemctl", "is-system-running", mutates=False, timeout_s=STATE_TIMEOUT_S)
 
 	@staticmethod
 	def list_units(scope: str) -> Command:
@@ -216,7 +220,7 @@ class ServiceCommands:
 			words.append("--state=running")
 		else:
 			words.append("--all")
-		return Command.argv(*words, "--no-legend", "--plain", "--no-pager", mutates=False, timeout_s=60)
+		return Command.argv(*words, "--no-legend", "--plain", "--no-pager", mutates=False, timeout_s=READ_TIMEOUT_S)
 
 	@staticmethod
 	def show(unit: str) -> Command:
@@ -248,11 +252,11 @@ class ServiceCommands:
 
 	@staticmethod
 	def pause() -> Command:
-		return Command.argv("sleep", str(POLL_PAUSE_S), mutates=False, timeout_s=10)
+		return Command.argv("sleep", str(POLL_PAUSE_S), mutates=False, timeout_s=SLEEP_TIMEOUT_S)
 
 	@staticmethod
 	def change(action: str, unit: str) -> Command:
-		return Command.argv("systemctl", action, unit, mutates=True, needs_root=True, timeout_s=ACTION_TIMEOUT_S)
+		return Command.argv("systemctl", action, unit, mutates=True, needs_root=True, timeout_s=SLOW_TIMEOUT_S)
 
 
 class Text:
@@ -327,7 +331,7 @@ class ServicesTask(SysadminTask):
 	"""Probe: systemd check, list, pick, status, journal and enablement of the unit. Plan: nothing for `inspect`, one step for
 	`restart` and `reload`."""
 
-	slug = "services"
+	slug = SLUG
 	title = "Service status and restart"
 	mutating = True
 	probe_needs_root = False
@@ -466,7 +470,7 @@ class ServicesTask(SysadminTask):
 		if ssh:
 			test = ctx.run(ServiceCommands.sshd_test())
 			if not test.ok:
-				reason = "sshd was not found" if test.exit_code == 127 else f"sshd -t rejected the configuration: {' | '.join(Text.lines(test.output)[-3:]) or 'no output'}"
+				reason = "sshd was not found" if test.exit_code == NOT_FOUND else f"sshd -t rejected the configuration: {' | '.join(Text.lines(test.output)[-3:]) or 'no output'}"
 				raise RefusedError(f"{reason}; the reload of {view.unit} was blocked; nothing was changed")
 
 	def __dependents(self, ctx: TaskContext, unit: str) -> list[str]:

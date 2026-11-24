@@ -309,6 +309,9 @@ struct Entry {
     /// The gates a policy change made stricter while this session held what they forbid; shown
     /// as warnings until the next connect, which resolves the policy again.
     tightened: Vec<Tightened>,
+    /// Why the current connection draws without the graphics pipeline: it failed on an earlier
+    /// connection of this session. Shown as a warning until a session started by hand connects.
+    graphics_fallback: Option<String>,
     /// The session drew the desktop (a frame arrived).
     first_frame: bool,
     /// The latest attempt ended in a refused sign-in; cleared once connected. Every retry
@@ -1016,6 +1019,7 @@ impl Entry {
             channels: TabChannels::default(),
             webauthn: WebAuthnStatus::default(),
             tightened: Vec::new(),
+            graphics_fallback: None,
             first_frame: false,
             auth_failed: false,
             gateway_refused: false,

@@ -20,14 +20,19 @@
 //!   planar or plain bitmaps as before; the reason reaches the tab
 //!   ([`crate::session::ConnectionInfo::h264_unavailable`]). Those classic codecs stay
 //!   advertised in every case, for servers without the pipeline.
-//! - **Output.** `ironrdp-session` composites the pipeline's surfaces into the session image
-//!   after each PDU and reports the changed region like any other update; a `ResetGraphics`
-//!   resizes that image, which the session follows.
+//! - **Output.** The session composites the pipeline's surfaces into the session image after
+//!   each PDU (`ironrdp-session`'s `composite_graphics_pipeline`, through `GuardedPipeline`)
+//!   and reports the changed region like any other update; a `ResetGraphics` resizes that image,
+//!   which the session follows.
+//! - **Failure.** A message the pipeline refuses ends the connection; the session then reconnects
+//!   with the classic codecs only and says why (`GraphicsFallback`,
+//!   [`crate::session::ConnectionInfo::graphics_pipeline_failed`]).
 //!
 //! Decoding runs on the session's own thread, inside the PDU it arrived with.
 
 pub mod cisco;
 mod decoder;
+mod guard;
 mod load;
 
 use std::path::{Path, PathBuf};
@@ -42,6 +47,7 @@ use ironrdp_egfx::pdu::{
 };
 
 pub use self::cisco::{CISCO_BINARIES, CiscoBinary, OPENH264_VERSION};
+pub(crate) use self::guard::{GraphicsFallback, GuardedPipeline};
 
 /// The folder under the data folder where Transitus looks for the OpenH264 library when no
 /// administrator policy names one.
@@ -196,8 +202,10 @@ impl GraphicsOffer {
             return unavailable;
         };
         let capabilities = PipelineCapabilities::for_decoder(decoder.is_some());
-        drdynvc
-            .attach_dynamic_channel(GraphicsPipelineClient::new(Box::new(capabilities), decoder));
+        drdynvc.attach_dynamic_channel(GuardedPipeline::new(GraphicsPipelineClient::new(
+            Box::new(capabilities),
+            decoder,
+        )));
         connector.config.support_dyn_vc_gfx_protocol = true;
         unavailable
     }
@@ -423,7 +431,7 @@ mod tests {
             .get_by_type::<DrdynvcClient>()
             .and_then(|channel| channel.channel_processor_downcast_ref::<DrdynvcClient>())
             .expect("drdynvc")
-            .has_registered_dvc::<GraphicsPipelineClient>()
+            .has_registered_dvc::<GuardedPipeline>()
     }
 
     /// The capability sets the channel of `client` sends when the server opens it.

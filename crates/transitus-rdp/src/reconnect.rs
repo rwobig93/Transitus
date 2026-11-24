@@ -3,7 +3,8 @@
 //! established session that loses its network link is retried with exponential backoff
 //! (`transitus_proto`'s [`ReconnectPolicy`]), at most that many times. A user disconnect, a
 //! server that ends the session, and any trust, security or authentication failure are never
-//! retried.
+//! retried. A graphics pipeline failure earns one reconnect, even before the desktop was shown,
+//! which draws with the classic codecs (`crate::graphics::GraphicsFallback`).
 //!
 //! A session spawned with a [`RetryRefresh`] asks it before every reconnect where the retry
 //! goes ([`Refreshed`]): the owner may point it at another endpoint or stop retrying.
@@ -174,6 +175,8 @@ pub struct Reconnector {
     ladder: ReconnectLadder,
     /// The one extra attempt after a licence exchange error has been used.
     licensing_retried: bool,
+    /// The one reconnect after a graphics pipeline failure has been used.
+    pipeline_retried: bool,
     established: bool,
     /// The password goes out with every connect, so a wrong one is sent again on a reconnect.
     sends_password: bool,
@@ -187,6 +190,7 @@ impl Reconnector {
             ladder: ReconnectLadder::new(Self::policy(&connect), &connect),
             connect,
             licensing_retried: false,
+            pipeline_retried: false,
             established: false,
             sends_password: false,
             signed_in: false,
@@ -271,7 +275,27 @@ impl Reconnector {
     /// A connection that came up failed or was lost: reconnected only once it has shown the
     /// desktop (a dropped bad sign-in is never retried) and, when the password goes out on
     /// connect, the sign-in has been accepted.
+    ///
+    /// A graphics pipeline failure is the one exception to the first rule: the session reached
+    /// the active stage and the server sent pipeline output this client refused, which the
+    /// pipeline may do before anything is drawn, and the next connection goes without it. It is
+    /// retried once, and like any reconnect never resends an unconfirmed password.
     pub fn on_failure(&mut self, error: &RdpError) -> Next {
+        if matches!(error, RdpError::GraphicsPipeline(_)) && !self.pipeline_retried {
+            self.pipeline_retried = true;
+            if self.sends_password && !self.signed_in {
+                return Next::GiveUp;
+            }
+            return match self.ladder.failed(true) {
+                LadderStep::Reconnect { attempt, delay } => Next::Retry { attempt, delay },
+                LadderStep::Connect { attempt, delay } => Next::Again {
+                    attempt,
+                    of: self.connect_attempts(),
+                    delay,
+                },
+                LadderStep::GiveUp => Next::GiveUp,
+            };
+        }
         if !self.established || !self.signed_in {
             return Next::GiveUp;
         }
@@ -339,6 +363,44 @@ mod tests {
                 "{delay:?} vs {base:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_graphics_pipeline_failure_is_retried_once_even_before_the_desktop_showed() {
+        let failed = || RdpError::GraphicsPipeline("bad PDU".into());
+
+        let mut before = attempts(3);
+        assert_eq!(
+            before.on_failure(&failed()),
+            Next::Again {
+                attempt: 2,
+                of: 3,
+                delay: ConnectAttemptsSettings::PAUSE
+            }
+        );
+        assert_eq!(before.on_failure(&failed()), Next::GiveUp, "once");
+
+        let mut after = attempts(3);
+        after.connected(Duration::ZERO);
+        assert!(matches!(
+            after.on_failure(&failed()),
+            Next::Retry { attempt: 1, .. }
+        ));
+
+        let mut unconfirmed = attempts(3).guarding_password(true);
+        unconfirmed.connected(Duration::ZERO);
+        assert_eq!(
+            unconfirmed.on_failure(&failed()),
+            Next::GiveUp,
+            "an unconfirmed password is never sent again"
+        );
+
+        let mut other = attempts(3);
+        assert_eq!(
+            other.on_failure(&RdpError::Protocol("bad PDU".into())),
+            Next::GiveUp,
+            "other protocol errors are not retried"
+        );
     }
 
     #[test]

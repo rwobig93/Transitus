@@ -318,7 +318,7 @@ impl RdpSessions {
 impl Entry {
     /// Gives `config` the channels of the session starting now and keeps them for the tab:
     /// `channels` with WebAuthn redirected through `webauthn` and H.264 offered from
-    /// `h264_library`. The previous session's ceremony and policy warnings go.
+    /// `h264_library`. The previous session's ceremony, policy and graphics warnings go.
     fn wire_channels(
         &mut self,
         config: &mut RdpConfig,
@@ -331,6 +331,7 @@ impl Entry {
         self.channels = channels;
         self.webauthn = WebAuthnStatus::default();
         self.tightened.clear();
+        self.graphics_fallback = None;
     }
 
     /// Spawns the session into `surfaces` (with `retry`, a saved session is read again before

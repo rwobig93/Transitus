@@ -104,6 +104,10 @@ pub enum RdpError {
     /// text is the raw decode error, kept for the log; the message is plain.
     #[error("the server sent an unexpected response during licensing")]
     Licensing(String),
+    /// The graphics pipeline refused a message of the server. The session reconnects once with
+    /// the classic codecs only (`crate::graphics::GraphicsFallback`).
+    #[error("the graphics pipeline failed: {0}")]
+    GraphicsPipeline(String),
     /// The certificate pin could not be saved.
     #[error("the certificate decision could not be saved: {0}")]
     Pins(String),
@@ -171,6 +175,7 @@ impl RdpError {
                 "The server sent an unexpected response during licensing".to_owned()
             }
             Self::Pins(_) => "Certificate decision could not be saved".to_owned(),
+            Self::GraphicsPipeline(_) => "The graphics pipeline failed".to_owned(),
         }
     }
 
@@ -179,7 +184,9 @@ impl RdpError {
         match self {
             Self::Connect { .. } | Self::ConnectTimedOut(_) => ErrorKind::Connect,
             Self::Io(_) => ErrorKind::Io,
-            Self::Protocol(_) | Self::Licensing(_) => ErrorKind::Protocol,
+            Self::Protocol(_) | Self::Licensing(_) | Self::GraphicsPipeline(_) => {
+                ErrorKind::Protocol
+            }
             Self::Authentication(_) | Self::GatewayAuthentication(_) => ErrorKind::Auth,
             Self::Untrusted(_) | Self::CertificateRejected(_) | Self::CertificatePromptTimedOut => {
                 ErrorKind::Untrusted

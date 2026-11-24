@@ -40,7 +40,7 @@ use crate::credssp::run_credssp;
 use crate::display::{DesktopLayout, ResizeNegotiator};
 use crate::error::RdpError;
 use crate::gateway::GatewayLimits;
-use crate::graphics::{GraphicsOffer, H264Unavailable};
+use crate::graphics::{GraphicsFallback, GuardedPipeline, H264Unavailable};
 use crate::input::InputEncoder;
 use crate::kdc::KdcClient;
 use crate::multimonitor::{self, MultiMonitor};
@@ -108,6 +108,8 @@ pub(super) struct RdpDriver {
     channels: Channels,
     /// WebAuthn redirection, across the session's connections; `None` when it is off.
     webauthn: Option<WebAuthnHub>,
+    /// What the connections offer for drawing; the classic codecs once the pipeline failed.
+    graphics: GraphicsFallback,
     /// The server the live connection goes to.
     target: Target,
     route: Route,
@@ -160,11 +162,13 @@ impl Attempt for RdpDriver {
             &self.config.client_name,
             gateway_limits.unwrap_or_default(),
         );
-        let h264_unavailable = GraphicsOffer::open(
-            self.config.channels.h264.as_ref(),
-            self.config.graphics_pipeline,
-        )
-        .attach(&mut connector);
+        let h264_unavailable = self
+            .graphics
+            .offer(
+                self.config.channels.h264.as_ref(),
+                self.config.graphics_pipeline,
+            )
+            .attach(&mut connector);
         let connector_error = |e: ironrdp_connector::ConnectorError| RdpError::from_connector(&e);
 
         let mut framed = TokioFramed::new(connection.stream);
@@ -248,6 +252,7 @@ impl RdpDriver {
             origin: (0, 0),
             active: None,
             route: Route::default(),
+            graphics: GraphicsFallback::default(),
         }
     }
 
@@ -315,6 +320,7 @@ impl RdpDriver {
             endpoint,
             gateway_limits,
             h264_unavailable,
+            graphics_pipeline_failed: self.graphics.reason().map(str::to_owned),
         }))
         .await;
         cx.emit(desktop_event(size.width, size.height, &cx.negotiator))
@@ -560,8 +566,26 @@ impl RdpDriver {
                 tracing::warn!(channel = ?optional, error = %err, "RDP channel message dropped");
                 Ok(Vec::new())
             }
-            result => result.map_err(session_lost),
+            Err(err) => Err(self.stage_failed(active, err)),
+            // Pipeline data arrives over a dynamic channel, which is carried by X.224 only.
+            Ok(mut outputs) if matches!(action, Action::X224) => {
+                outputs.extend(active.composite_pipeline().map_err(session_lost)?);
+                Ok(outputs)
+            }
+            Ok(outputs) => Ok(outputs),
         }
+    }
+
+    /// How the session ends after the active stage failed on a PDU with `err`: a graphics
+    /// pipeline that refused a message is told apart, and the session's later connections go
+    /// without the pipeline.
+    fn stage_failed(&mut self, active: &Active, err: ironrdp_session::SessionError) -> Ended {
+        let Some(reason) = active.pipeline_failure() else {
+            return session_lost(err);
+        };
+        tracing::warn!(%reason, "the graphics pipeline failed; the session reconnects without it");
+        self.graphics.pipeline_failed(&reason);
+        Ended::Lost(RdpError::GraphicsPipeline(reason))
     }
 
     /// A command of the session's owner; `None` when nobody holds the session any more.
@@ -860,6 +884,22 @@ impl Active {
             Some(layout) => self.encode_layout(layout).map_err(session_lost),
             None => Ok(Vec::new()),
         }
+    }
+
+    /// Paints what the graphics pipeline decoded in the PDU just processed into the session
+    /// image, as a graphics update; nothing without a pipeline or when nothing changed.
+    fn composite_pipeline(&mut self) -> ironrdp_session::SessionResult<Option<ActiveStageOutput>> {
+        let Some(mut pipeline) = self.stage.get_dvc_mut::<GuardedPipeline>() else {
+            return Ok(None);
+        };
+        let region = pipeline.processor_mut().composite(&mut self.image)?;
+        Ok(region.map(ActiveStageOutput::GraphicsUpdate))
+    }
+
+    /// Why the graphics pipeline failed, once it did.
+    fn pipeline_failure(&self) -> Option<String> {
+        let pipeline = self.stage.get_dvc::<GuardedPipeline>()?;
+        pipeline.processor().failure().map(str::to_owned)
     }
 
     /// The new size of the session image when the graphics pipeline resized it (a

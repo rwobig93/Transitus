@@ -154,6 +154,9 @@ impl Entry {
         if let Some(reason) = self.channels.h264_unavailable() {
             warnings.push(Cow::Owned(strings::rdp_h264_unavailable(reason)));
         }
+        if let Some(reason) = &self.graphics_fallback {
+            warnings.push(Cow::Owned(strings::rdp_graphics_pipeline_failed(reason)));
+        }
         warnings.extend(
             self.webauthn
                 .blocked()

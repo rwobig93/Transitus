@@ -179,6 +179,7 @@ fn a_gateway_that_disables_all_redirection_turns_webauthn_off_with_its_warning()
             endpoint: target.endpoint(),
             gateway_limits: Some(limits),
             h264_unavailable: None,
+            graphics_pipeline_failed: None,
         })
     };
     send(

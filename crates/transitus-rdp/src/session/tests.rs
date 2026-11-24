@@ -1201,3 +1201,49 @@ async fn a_short_session_that_sent_the_password_is_not_reconnected() {
         Some(&TransportState::Failed(ErrorKind::Auth))
     );
 }
+
+/// A graphics pipeline that refused the server's output ends the connection before anything
+/// was drawn; the session connects once more (that connection draws with the classic codecs)
+/// instead of failing, and says why.
+#[tokio::test(start_paused = true)]
+async fn a_graphics_pipeline_failure_connects_once_more() {
+    let failed = || Ended::Lost(RdpError::GraphicsPipeline("bad PDU".into()));
+    let (events, attempts) = supervise(
+        vec![Ok(()), Ok(())],
+        vec![blank(failed()), drawn(Ended::Closed)],
+        3,
+        Arc::new(RejectUntrusted),
+    )
+    .await;
+
+    assert_eq!(attempts.len(), 2, "{events:?}");
+    assert_eq!(
+        states(&events)
+            .iter()
+            .filter(|state| **state == TransportState::Connected)
+            .count(),
+        2
+    );
+    assert_eq!(states(&events).last(), Some(&TransportState::Closed));
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            RdpEvent::Error(failure) if failure.detail.contains("graphics pipeline")
+        )),
+        "{events:?}"
+    );
+
+    // A second failure is not retried.
+    let (events, attempts) = supervise(
+        vec![Ok(()), Ok(()), Ok(())],
+        vec![blank(failed()), blank(failed()), drawn(Ended::Closed)],
+        3,
+        Arc::new(RejectUntrusted),
+    )
+    .await;
+    assert_eq!(attempts.len(), 2, "{events:?}");
+    assert_eq!(
+        states(&events).last(),
+        Some(&TransportState::Failed(ErrorKind::Protocol))
+    );
+}

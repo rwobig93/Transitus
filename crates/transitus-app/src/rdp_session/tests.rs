@@ -466,6 +466,7 @@ fn a_redirect_shows_where_the_session_went_until_it_connects_to_the_saved_server
             endpoint: endpoint.to_owned(),
             gateway_limits: None,
             h264_unavailable: None,
+            graphics_pipeline_failed: None,
         })
     };
     let summary = |rdp: &RdpSessions| rdp.status(tab).expect("status").0;
@@ -528,6 +529,7 @@ fn the_certificate_of_the_current_connection_is_kept_and_a_redirect_target_repla
             endpoint: endpoint.to_owned(),
             gateway_limits: None,
             h264_unavailable: None,
+            graphics_pipeline_failed: None,
         }),
     };
     let shown = |rdp: &RdpSessions| {
@@ -575,6 +577,7 @@ fn the_details_show_the_certificate_fingerprint_once_connected() {
                 endpoint,
                 gateway_limits: None,
                 h264_unavailable: None,
+                graphics_pipeline_failed: None,
             }),
         },
         &mut windows,
@@ -584,6 +587,41 @@ fn the_details_show_the_certificate_fingerprint_once_connected() {
         &format!("{:?}", transitus_rdp::Fingerprint::of(b"saved")),
     );
     assert_eq!(fingerprint_row(&rdp), Some(expected));
+}
+
+/// A connection that draws with the classic codecs because the graphics pipeline failed on an
+/// earlier connection of the session says so, for as long as that lasts.
+#[test]
+fn a_graphics_pipeline_fallback_is_a_warning_while_it_lasts() {
+    let mut rdp = RdpSessions::default();
+    let mut windows = windows();
+    let tab = connect(&mut rdp, &mut windows, target(RdpSecurity::Nla));
+    let endpoint = rdp.entries.get(&tab).expect("entry").target.endpoint();
+    let connected = |failed: Option<&str>| Message::Event {
+        tab,
+        generation: 1,
+        event: RdpEvent::Connected(transitus_rdp::ConnectionInfo {
+            security: RdpSecurity::Nla,
+            certificate: transitus_rdp::Fingerprint::of(b"saved"),
+            endpoint: endpoint.clone(),
+            gateway_limits: None,
+            h264_unavailable: None,
+            graphics_pipeline_failed: failed.map(str::to_owned),
+        }),
+    };
+    let warning = strings::rdp_graphics_pipeline_failed("bad PDU");
+    let warned = |rdp: &RdpSessions| {
+        rdp.entries[&tab]
+            .warnings()
+            .iter()
+            .any(|shown| shown.as_ref() == warning)
+    };
+
+    let _ = rdp.update(connected(Some("bad PDU")), &mut windows);
+    assert!(warned(&rdp));
+
+    let _ = rdp.update(connected(None), &mut windows);
+    assert!(!warned(&rdp));
 }
 
 #[test]

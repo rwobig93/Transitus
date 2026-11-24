@@ -66,6 +66,7 @@ A policy change reaches new tabs and reconnects once a setting is saved in Setti
 | "no OpenH264 library at ..." | The file is not where Transitus looks | Put it there under Cisco's file name, or set `RdpH264Library` |
 | "... is not Cisco's OpenH264 2.7.0 for this computer (its SHA-256 is ...)" | Another version, another platform's file, a file still packed as `.bz2`, or a modified file | Download the file for this platform from the table and check its SHA-256 |
 | "... did not load: ..." | The file is Cisco's but the system refused to load it, for example blocked by application control | Allow the file in the application control policy |
+| "The graphics pipeline failed (...); this session draws without it until you reconnect" | The server sent graphics pipeline data Transitus could not read, so the connection ended | Nothing to fix on the client: the session reconnected once and draws with RemoteFX or bitmaps. Reconnecting by hand tries the pipeline again; if it fails again, report the server version and the reason |
 | No warning, but no H.264 either | The policy problem list in Settings names `RdpH264Library` (a relative path), or the server does not use H.264 | Use an absolute path; on the server, check that the graphics pipeline and H.264 are not turned off by its own policy |
 
 ## Related

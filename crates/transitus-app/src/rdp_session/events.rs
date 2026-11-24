@@ -564,6 +564,7 @@ impl Entry {
             self.channels.limit(limits, self.session.as_ref());
         }
         self.channels.connected_h264(info.h264_unavailable);
+        self.graphics_fallback = info.graphics_pipeline_failed;
         // A reconnect after a lost link starts at the saved server again.
         self.redirected = (info.endpoint != self.target.endpoint()).then_some(info.endpoint);
         self.certificate = Some(info.certificate);

@@ -538,6 +538,15 @@ pub fn rdp_h264_unavailable(reason: &transitus_rdp::H264Unavailable) -> String {
     format!("H.264 graphics are off for this connection: {reason}")
 }
 
+/// The standing warning of a session that reconnected with the classic codecs after its
+/// graphics pipeline failed; it stays until the tab is reconnected by hand.
+pub fn rdp_graphics_pipeline_failed(reason: &str) -> String {
+    format!(
+        "The graphics pipeline failed ({reason}); this session draws without it until you \
+         reconnect"
+    )
+}
+
 // RDP smart card
 pub const EDITOR_RDP_SMARTCARD: &str = "Smart card reader";
 pub const EDITOR_RDP_SMARTCARD_NONE: &str = "None";

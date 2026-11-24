@@ -156,6 +156,10 @@ pub struct ConnectionInfo {
     /// Why the session asked for H.264 but this connection draws without the graphics
     /// pipeline; `None` when it uses it or did not ask.
     pub h264_unavailable: Option<H264Unavailable>,
+    /// Why this connection draws with the classic codecs only: the graphics pipeline of an
+    /// earlier connection of this session failed with this reason. `None` otherwise; a session
+    /// started anew offers the pipeline again.
+    pub graphics_pipeline_failed: Option<String>,
 }
 
 /// Everything a session needs besides its [`RdpConfig`].

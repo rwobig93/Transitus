@@ -512,13 +512,6 @@
         <decimal value="0" />
       </disabledValue>
     </policy>
-    <policy name="RdpH264Library" class="Machine" displayName="$(string.RdpH264Library)" explainText="$(string.RdpH264Library_Help)" presentation="$(presentation.RdpH264Library)" key="Software\Policies\Transitus">
-      <parentCategory ref="Transitus_RemoteDesktop" />
-      <supportedOn ref="SUPPORTED_Transitus" />
-      <elements>
-        <text id="RdpH264Library_Value" valueName="RdpH264Library" maxLength="260" />
-      </elements>
-    </policy>
     <policy name="RdpGatewayRequired" class="Machine" displayName="$(string.RdpGatewayRequired)" explainText="$(string.RdpGatewayRequired_Help)" key="Software\Policies\Transitus" valueName="RdpGatewayRequired">
       <parentCategory ref="Transitus_RemoteDesktop" />
       <supportedOn ref="SUPPORTED_Transitus" />

@@ -83,7 +83,6 @@ pub(super) const KNOWN_TOML_KEYS: &[&str] = &[
     "rdp_webauthn_allowed_sites",
     "rdp_audio_output",
     "rdp_h264",
-    "rdp_h264_library",
     "rdp_gateway_required",
     "rdp_gateway_host_locked",
     "rdp_allow_tls_only",
@@ -118,6 +117,14 @@ pub(super) const KNOWN_TOML_KEYS: &[&str] = &[
     "ssh_ca_hosts_require_certificate",
     "protocol_profiles",
 ];
+
+/// Keys earlier versions read that no longer do anything, each with why. A file that still sets
+/// one loads as before; the key is reported as a [`PolicyIssue`] so the administrator can drop
+/// it, without calling it a typo.
+pub(super) const RETIRED_TOML_KEYS: &[(&str, &str)] = &[(
+    "rdp_h264_library",
+    "no longer used: H.264 needs no library file any more; remove the key",
+)];
 
 fn toml_value_display(value: &toml::Value) -> String {
     value.to_string()
@@ -257,6 +264,17 @@ fn build_admin_policy_from_toml(
 ) -> (AdminPolicy, Vec<PolicyIssue>) {
     let mut issues = Vec::new();
 
+    for (key, reason) in RETIRED_TOML_KEYS {
+        if let Some(value) = table.remove(*key) {
+            PolicyIssue::record(
+                &mut issues,
+                source,
+                *key,
+                toml_value_display(&value),
+                *reason,
+            );
+        }
+    }
     let unknown_keys: Vec<String> = table
         .keys()
         .filter(|key| !KNOWN_TOML_KEYS.contains(&key.as_str()))
@@ -308,9 +326,6 @@ fn build_admin_policy_from_toml(
     }
     let rdp_audio_output = toml_field::<bool>(&mut table, &mut issues, source, "rdp_audio_output");
     let rdp_h264 = toml_field::<bool>(&mut table, &mut issues, source, "rdp_h264");
-    let rdp_h264_library =
-        toml_field::<PathBuf>(&mut table, &mut issues, source, "rdp_h264_library")
-            .and_then(|path| absolute_library(path, &mut issues, source, "rdp_h264_library"));
     let rdp_gateway_required =
         toml_field::<bool>(&mut table, &mut issues, source, "rdp_gateway_required");
     let rdp_gateway_host_locked =
@@ -508,7 +523,6 @@ fn build_admin_policy_from_toml(
             rdp_webauthn_allowed_sites,
             rdp_audio_output,
             rdp_h264,
-            rdp_h264_library,
             rdp_gateway_required,
             rdp_gateway_host_locked,
             rdp_allow_tls_only,

@@ -206,7 +206,6 @@ fn a_value_of_the_wrong_registry_type_is_reported_and_leaves_the_field_unmanaged
         "LogLevel",
         "GraphicsBackend",
         "Pkcs11ModulePath",
-        "RdpH264Library",
         "ProxyMode",
         "UpdateMode",
     ] {

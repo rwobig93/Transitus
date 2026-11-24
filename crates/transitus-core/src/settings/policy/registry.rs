@@ -535,8 +535,7 @@ fn registry_proxy(source: &dyn PolicySource, issues: &mut Vec<PolicyIssue>) -> O
 /// `RdpWebAuthnRedirection` (DWORD, 0 turns WebAuthn redirection off; likewise),
 /// `RdpWebAuthnPrompt` (DWORD, 1 forces the WebAuthn request prompt, 0 leaves it to each session; likewise),
 /// `RdpAudioOutput` (DWORD, 0 turns audio output off; likewise),
-/// `RdpH264` (DWORD, 0 turns the graphics pipeline with H.264 off; likewise), `RdpH264Library`
-/// (string, an absolute path to Cisco's OpenH264 library; empty leaves it unmanaged),
+/// `RdpH264` (DWORD, 0 turns the graphics pipeline with H.264 off; likewise),
 /// `RdpGatewayRequired` and `RdpGatewayHostLocked` (DWORDs, 1 requires an RD Gateway / locks its host, 0 leaves it to each session; likewise),
 /// `RdpAllowTlsOnly` (DWORD, 0 forbids RDP sessions without NLA; likewise),
 /// `SshPortForwarding`, `SshNonLoopbackBinds`, `SshAgentForwarding` and `SshX11Forwarding`
@@ -645,16 +644,6 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
         registry_site_list(source, &mut issues, "RdpWebAuthnAllowedSites");
     let rdp_audio_output = registry_flag(source, &mut issues, "RdpAudioOutput");
     let rdp_h264 = registry_flag(source, &mut issues, "RdpH264");
-    let rdp_h264_library = registry_string(source, &mut issues, "RdpH264Library")
-        .filter(|value| !value.is_empty())
-        .and_then(|value| {
-            absolute_library(
-                PathBuf::from(value),
-                &mut issues,
-                "registry",
-                "RdpH264Library",
-            )
-        });
     let rdp_gateway_required = registry_flag(source, &mut issues, "RdpGatewayRequired");
     let rdp_gateway_host_locked = registry_flag(source, &mut issues, "RdpGatewayHostLocked");
     let rdp_allow_tls_only = registry_flag(source, &mut issues, "RdpAllowTlsOnly");
@@ -808,7 +797,6 @@ pub(crate) fn map_registry_policy(source: &dyn PolicySource) -> (AdminPolicy, Ve
             rdp_webauthn_allowed_sites,
             rdp_audio_output,
             rdp_h264,
-            rdp_h264_library,
             rdp_gateway_required,
             rdp_gateway_host_locked,
             rdp_allow_tls_only,

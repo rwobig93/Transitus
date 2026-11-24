@@ -179,40 +179,18 @@ fn the_external_source_keys_map_from_the_registry_and_toml() {
 }
 
 #[test]
-fn rdp_h264_switch_and_library_map_from_the_registry_and_toml_and_need_an_absolute_path() {
-    let absolute = if cfg!(windows) {
-        r"C:\Program Files\OpenH264\openh264-2.7.0-win64.dll"
-    } else {
-        "/opt/openh264/libopenh264-2.7.0-linux64.8.so"
-    };
+fn rdp_h264_switch_maps_from_the_registry_and_toml_and_merges_by_file() {
     let (policy, issues) = map_registry_policy(&MockSource {
-        strings: HashMap::from([("RdpH264Library", absolute.to_string())]),
+        strings: HashMap::new(),
         dwords: HashMap::from([("RdpH264", 0)]),
     });
     assert_eq!(policy.rdp_h264, Some(false));
-    assert_eq!(policy.rdp_h264_library, Some(PathBuf::from(absolute)));
     assert_eq!(policy.rdp_audio_output, None);
     assert!(issues.is_empty(), "{issues:?}");
 
-    let (policy, issues) = map_registry_policy(&MockSource {
-        strings: HashMap::from([("RdpH264Library", "openh264.dll".to_string())]),
-        dwords: HashMap::new(),
-    });
-    assert_eq!(policy.rdp_h264_library, None, "a relative path is ignored");
-    assert_eq!(issues.len(), 1);
-    assert_eq!(issues[0].key, "RdpH264Library");
-    let (policy, issues) = map_registry_policy(&MockSource {
-        strings: HashMap::from([("RdpH264Library", String::new())]),
-        dwords: HashMap::new(),
-    });
-    assert_eq!(policy.rdp_h264_library, None, "empty is unmanaged");
-    assert!(issues.is_empty());
-
-    let text = format!("rdp_h264 = true\nrdp_h264_library = {absolute:?}\n");
-    let (policy, issues) = parse_policy_toml(&text, "test.toml").expect("toml");
+    let (policy, issues) = parse_policy_toml("rdp_h264 = true\n", "test.toml").expect("toml");
     assert_eq!(policy.rdp_h264, Some(true));
-    assert_eq!(policy.rdp_h264_library, Some(PathBuf::from(absolute)));
-    assert!(issues.is_empty(), "known keys: {issues:?}");
+    assert!(issues.is_empty(), "{issues:?}");
     let merged = merge_admin_policy(
         policy,
         AdminPolicy {
@@ -223,12 +201,28 @@ fn rdp_h264_switch_and_library_map_from_the_registry_and_toml_and_need_an_absolu
         &mut Vec::new(),
     );
     assert_eq!(merged.rdp_h264, Some(false), "the later file wins");
-    assert_eq!(merged.rdp_h264_library, Some(PathBuf::from(absolute)));
+}
 
-    let (policy, issues) =
-        parse_policy_toml("rdp_h264_library = \"lib/openh264.so\"\n", "test.toml").expect("toml");
-    assert_eq!(policy.rdp_h264_library, None);
-    assert_eq!(issues.len(), 1);
+/// A policy written for the library path earlier versions loaded H.264 from still loads: the
+/// key is reported as no longer used, not as a typo, and the rest of the file applies. The
+/// registry value is no longer read at all.
+#[test]
+fn the_retired_h264_library_key_is_reported_and_the_rest_of_the_policy_applies() {
+    let text = "rdp_h264 = false\nrdp_h264_library = \"/opt/h264/libh264.so\"\n";
+    let (policy, issues) = parse_policy_toml(text, "old.toml").expect("toml");
+
+    assert_eq!(policy.rdp_h264, Some(false));
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].key, "rdp_h264_library");
+    assert_eq!(issues[0].source, "old.toml");
+    assert!(issues[0].reason.starts_with("no longer used"), "{issues:?}");
+
+    let (policy, issues) = map_registry_policy(&MockSource {
+        strings: HashMap::from([("RdpH264Library", "/opt/h264/libh264.so".to_string())]),
+        dwords: HashMap::new(),
+    });
+    assert_eq!(policy, AdminPolicy::default());
+    assert!(issues.is_empty(), "{issues:?}");
 }
 
 #[test]

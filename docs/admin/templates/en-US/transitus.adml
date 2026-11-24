@@ -314,18 +314,11 @@ If you disable this setting, Transitus does not offer audio output to RDP server
 If you enable or do not configure this setting, each session decides. Audio output is off in a session until the user turns it on.</string>
 
       <string id="RdpH264">RDP graphics pipeline with H.264</string>
-      <string id="RdpH264_Help">Controls whether Remote Desktop sessions may use the graphics pipeline with H.264 video, decoded by Cisco's OpenH264 library.
+      <string id="RdpH264_Help">Controls whether Remote Desktop sessions may use the graphics pipeline with H.264 video.
 
 If you disable this setting, Transitus never offers the graphics pipeline to RDP servers, so servers draw with RemoteFX or plain bitmaps, and the per-session option is locked off.
 
-If you enable or do not configure this setting, each session decides. H.264 is off in a session until the user turns it on, and it is used only when Cisco's OpenH264 library is present.</string>
-
-      <string id="RdpH264Library">OpenH264 library for RDP H.264</string>
-      <string id="RdpH264Library_Help">Sets the file Transitus loads as Cisco's OpenH264 library for RDP sessions that use H.264, instead of the one in each user's data folder.
-
-If you enable this setting, enter the absolute path of the library as Cisco publishes it, for example C:\Program Files\OpenH264\openh264-2.7.0-win64.dll. Transitus loads it only when its SHA-256 matches the value Cisco publishes for that file; any other file is refused and sessions draw without H.264. A relative path is ignored.
-
-If you disable or do not configure this setting, Transitus looks for the library in the openh264 folder of each user's data folder.</string>
+If you enable or do not configure this setting, each session decides. H.264 is off in a session until the user turns it on.</string>
 
       <string id="RdpGatewayRequired">RDP sessions require an RD Gateway</string>
       <string id="RdpGatewayRequired_Help">Controls whether Remote Desktop sessions must connect through an RD Gateway.
@@ -466,11 +459,6 @@ If you disable or do not configure this setting, the default (Notify) applies.</
       <presentation id="Pkcs11ModulePath">
         <textBox refId="Pkcs11ModulePath_Value">
           <label>Module path (empty locks automatic discovery):</label>
-        </textBox>
-      </presentation>
-      <presentation id="RdpH264Library">
-        <textBox refId="RdpH264Library_Value">
-          <label>Absolute path of Cisco's OpenH264 library:</label>
         </textBox>
       </presentation>
       <presentation id="BitwardenCliPath">

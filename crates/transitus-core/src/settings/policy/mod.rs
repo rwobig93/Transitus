@@ -198,9 +198,6 @@ pub struct AdminPolicy {
     /// The RDP graphics pipeline with H.264, with the same meaning as `rdp_clipboard`. Each
     /// session has it off until the user turns it on.
     pub rdp_h264: Option<bool>,
-    /// The OpenH264 library (Cisco's binary) RDP sessions load for H.264, instead of the one in
-    /// the user's data folder; must be absolute.
-    pub rdp_h264_library: Option<PathBuf>,
     /// RDP sessions must connect through an RD Gateway: `Some(true)` refuses a session without
     /// one at connect time and uses the gateway for every connection (the usage setting is
     /// ignored); `Some(false)` or absent leaves it to each session.
@@ -421,7 +418,6 @@ fn merge_admin_policy(
         ),
         rdp_audio_output: merge_field(base.rdp_audio_output, overlay.rdp_audio_output),
         rdp_h264: merge_field(base.rdp_h264, overlay.rdp_h264),
-        rdp_h264_library: merge_field(base.rdp_h264_library, overlay.rdp_h264_library),
         rdp_gateway_required: merge_field(base.rdp_gateway_required, overlay.rdp_gateway_required),
         rdp_gateway_host_locked: merge_field(
             base.rdp_gateway_host_locked,

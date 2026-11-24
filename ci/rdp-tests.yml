@@ -5,6 +5,9 @@
 # Server image (ci/rdp-xrdp.Dockerfile, CI-internal, test-only account tester/hunter2):
 #   3389  xrdp, TLS security only (xrdp has no NLA), throwaway self-signed certificate
 #   3390  FreeRDP shadow server, NLA (CredSSP/NTLM) against a SAM file
+# Graphics pipeline image (ci/rdp-xrdp-gfx.Dockerfile, same account), for
+# crates/transitus-rdp/tests/rdp_graphics_e2e.rs:
+#   3389  xrdp 0.10 with the graphics pipeline (RemoteFX Progressive and H.264), TLS only
 #
 # --- Contract with the tests -------------------------------------------------------------------
 #   - marked `#[ignore]` and named with the substring `rdp_e2e` (RDP_TEST_FILTER); the job fails
@@ -13,6 +16,9 @@
 #       TRANSITUS_RDP_E2E=1                gate; an ignored run without it fails
 #       TRANSITUS_RDP_HOST                 the service alias
 #       TRANSITUS_RDP_TLS_PORT/_NLA_PORT   3389 / 3390
+#       TRANSITUS_RDP_GFX_HOST/_GFX_PORT   the graphics pipeline service alias, 3389
+#       TRANSITUS_RDP_OPENH264             Cisco's OpenH264 library, fetched and checked against
+#                                          its pinned SHA-256 by scripts/lib/openh264.sh
 #       TRANSITUS_RDP_USERNAME/_PASSWORD   the image's test-only account
 #   - the tests run one at a time (they share the servers' sessions)
 #
@@ -21,11 +27,15 @@
 # a floating tag. `rdp-image:xrdp` builds and pushes it on a merge request that changes the
 # Dockerfile and prints the digest; copy it into CI_RDP_XRDP_IMAGE in the same merge request, so
 # rdp-interop tests the new image before the merge (nothing builds images after a merge).
+# `rdp-image:xrdp-gfx` does the same for ci/rdp-xrdp-gfx.Dockerfile and CI_RDP_XRDP_GFX_IMAGE.
 #
-# The current pin was built locally from this Dockerfile and pushed on 2026-10-03.
+# The current pin was built locally from this Dockerfile and pushed on 2026-10-03. The graphics
+# pipeline image has no pushed digest yet: until its first `rdp-image:xrdp-gfx` run prints one
+# and it is copied below, rdp-interop cannot start that service and fails.
 
 variables:
   CI_RDP_XRDP_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/rdp-xrdp@sha256:3bad6cfd0d0acfd0bab3bf9045b05f575c1f8efb999c6d356c325ac80ae16ed0" # tag 2026-10-03
+  CI_RDP_XRDP_GFX_IMAGE: "registry.gitlab.wobig.tech/applications/transitus/rdp-xrdp-gfx@sha256:0000000000000000000000000000000000000000000000000000000000000000" # not pushed yet
 
 # Every merge request runs it (`.mr_job`, ci/quality.yml), with no `changes:` filter: `main` no
 # longer runs it after a merge, so a change elsewhere (a shared crate, the toolchain) must not be
@@ -39,37 +49,47 @@ rdp-interop:
   services:
     - name: $CI_RDP_XRDP_IMAGE
       alias: rdp
+    - name: $CI_RDP_XRDP_GFX_IMAGE
+      alias: rdp-gfx
   variables:
     RDP_TEST_FILTER: rdp_e2e
     TRANSITUS_RDP_E2E: "1"
     TRANSITUS_RDP_HOST: rdp
     TRANSITUS_RDP_TLS_PORT: "3389"
     TRANSITUS_RDP_NLA_PORT: "3390"
+    TRANSITUS_RDP_GFX_HOST: rdp-gfx
+    TRANSITUS_RDP_GFX_PORT: "3389"
     # Test-only account baked into the test-server image; it protects nothing.
     TRANSITUS_RDP_USERNAME: tester
     TRANSITUS_RDP_PASSWORD: hunter2
   script:
     - |
       set -eu
-      cargo test -p transitus-rdp --test rdp_e2e --locked --no-run
       # Guard: zero matching tests would pass silently.
-      count=$(cargo test -p transitus-rdp --test rdp_e2e --locked -- --ignored "$RDP_TEST_FILTER" --list 2>/dev/null | grep -c ': test$' || true)
-      if [ "$count" -eq 0 ]; then
-        echo "no ignored transitus-rdp test matches '$RDP_TEST_FILTER'; see the contract in ci/rdp-tests.yml" >&2
-        exit 1
-      fi
-      # Both servers are up once they accept TCP connections.
-      for port in "$TRANSITUS_RDP_TLS_PORT" "$TRANSITUS_RDP_NLA_PORT"; do
+      for suite in rdp_e2e rdp_graphics_e2e; do
+        cargo test -p transitus-rdp --test "$suite" --locked --no-run
+        count=$(cargo test -p transitus-rdp --test "$suite" --locked -- --ignored "$RDP_TEST_FILTER" --list 2>/dev/null | grep -c ': test$' || true)
+        if [ "$count" -eq 0 ]; then
+          echo "no ignored transitus-rdp test in $suite matches '$RDP_TEST_FILTER'; see the contract in ci/rdp-tests.yml" >&2
+          exit 1
+        fi
+      done
+      # The servers are up once they accept TCP connections.
+      for endpoint in "$TRANSITUS_RDP_HOST:$TRANSITUS_RDP_TLS_PORT" "$TRANSITUS_RDP_HOST:$TRANSITUS_RDP_NLA_PORT" \
+          "$TRANSITUS_RDP_GFX_HOST:$TRANSITUS_RDP_GFX_PORT"; do
         ready=0
         for _ in $(seq 1 60); do
-          if timeout 3 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$TRANSITUS_RDP_HOST" "$port" 2>/dev/null; then
+          if timeout 3 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "${endpoint%:*}" "${endpoint##*:}" 2>/dev/null; then
             ready=1; break
           fi
           sleep 2
         done
-        [ "$ready" -eq 1 ] || { echo "$TRANSITUS_RDP_HOST:$port never opened" >&2; exit 1; }
+        [ "$ready" -eq 1 ] || { echo "$endpoint never opened" >&2; exit 1; }
       done
       cargo test -p transitus-rdp --test rdp_e2e --locked -- --ignored "$RDP_TEST_FILTER" --test-threads=1
+      TRANSITUS_RDP_OPENH264="$(bash -c '. scripts/lib/openh264.sh && openh264_fetch target/openh264')"
+      export TRANSITUS_RDP_OPENH264
+      cargo test -p transitus-rdp --test rdp_graphics_e2e --locked -- --ignored "$RDP_TEST_FILTER" --test-threads=1
 
 # Builds ci/rdp-xrdp.Dockerfile with kaniko (`.image_build`, ci/linux-image.yml, as the VNC
 # images in ci/vnc-interop.yml) and pushes it as `rdp-xrdp:<short sha>`; the tag is only a label,
@@ -87,3 +107,16 @@ rdp-image:xrdp:
     IMAGE_DOCKERFILE: ci/rdp-xrdp.Dockerfile
     IMAGE_CONTEXT: ci
     IMAGE_PIN: CI_RDP_XRDP_IMAGE in ci/rdp-tests.yml
+
+# The same for the graphics pipeline server, ci/rdp-xrdp-gfx.Dockerfile.
+rdp-image:xrdp-gfx:
+  extends: .image_build
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ci/rdp-xrdp-gfx.Dockerfile
+  variables:
+    IMAGE_NAME: rdp-xrdp-gfx
+    IMAGE_DOCKERFILE: ci/rdp-xrdp-gfx.Dockerfile
+    IMAGE_CONTEXT: ci
+    IMAGE_PIN: CI_RDP_XRDP_GFX_IMAGE in ci/rdp-tests.yml

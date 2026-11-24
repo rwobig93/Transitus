@@ -26,6 +26,7 @@ use transitus_ssh::profile::AlgorithmValidator;
 use transitus_term::stored_rules::HighlightValidator;
 use transitus_vault::{EntryKind, LabelMatch, LabelOutcome, Vault, VaultError};
 
+use crate::entry_scripts::EntryScripts;
 use crate::exit::{Exit, Failure};
 use crate::export::ScriptExport;
 use crate::import::{RunningApp, ScriptImport};
@@ -378,21 +379,27 @@ impl Host for HeadlessHost {
         })
     }
 
-    /// Never asks for an unlock, whoever the caller is: a headless run has no dialog.
+    /// Never asks for an unlock, whoever the caller is: a headless run has no dialog. An entry
+    /// that lists the scripts allowed to read it is refused to every caller whose script is not
+    /// listed, before anything is read, as the window does.
     fn resolve_password(
         &self,
-        _origin: CallOrigin,
+        origin: CallOrigin,
         id: CredentialRef,
     ) -> HostFuture<'_, Secret<String>> {
         let Some(vault) = self.vault.clone() else {
             return Self::failed(Self::no_gui("the vault"));
         };
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || Self::password(&vault, id))
-                .await
-                .map_err(|_| {
-                    ApiError::new(ErrorKind::Unavailable, "the vault read was interrupted")
-                })?
+            tokio::task::spawn_blocking(move || {
+                let allowed = vault
+                    .with_unlocked(|unlocked| unlocked.allowed_scripts(id))
+                    .map_err(|reason| Self::unavailable(&reason))?;
+                EntryScripts::check(origin.script(), allowed)?;
+                Self::password(&vault, id)
+            })
+            .await
+            .map_err(|_| ApiError::new(ErrorKind::Unavailable, "the vault read was interrupted"))?
         })
     }
 
@@ -727,6 +734,73 @@ mod tests {
 
         fn interactive_keyring(&self, _: uuid::Uuid) -> transitus_vault::KeyringKek {
             panic!("only the unattended key opens the vault")
+        }
+    }
+
+    /// A vault with one password entry that lists `allowed` as its allowed scripts, opened by the
+    /// host with the unattended key.
+    fn host_with_allowed(
+        allowed: &[ScriptIdentity],
+    ) -> (HeadlessHost, CredentialRef, tempfile::TempDir) {
+        use transitus_vault::{MasterPasswordKek, UnattendedKeyringKek, Vault, VaultEntry};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data = dir.path().join("data");
+        let kek = MasterPasswordKek::for_tests(Secret::new("master".to_owned())).expect("kek");
+        let mut vault = Vault::create(&data.join("vault"), &kek).expect("create");
+        let entry = VaultEntry::new(EntryKind::Password(Secret::new("s3cret".to_owned())));
+        vault.put_entry(&entry).expect("put");
+        let id = entry.id;
+        vault.set_allowed_scripts(id, allowed).expect("allowed");
+        let store = OneEntry::default();
+        let key = UnattendedKeyringKek::with_store(Box::new(store.clone()), vault.id());
+        key.provision().expect("provision");
+        vault.enroll(&key).expect("enroll");
+        vault.lock();
+        let unattended = UnattendedVault::new(data.join("vault"), Arc::new(Provisioned(store)));
+        (HeadlessHost::with_vault(Arc::new(unattended)), id, dir)
+    }
+
+    fn password_for(
+        host: &HeadlessHost,
+        id: CredentialRef,
+        script: Option<&str>,
+    ) -> Result<Secret<String>, ApiError> {
+        let origin = CallOrigin::new("job.lua", false);
+        let origin = match script {
+            Some(script) => {
+                origin.with_script(Some(ScriptIdentity::parse(script).expect("identity")))
+            }
+            None => origin,
+        };
+        crate::runtime()
+            .expect("runtime")
+            .block_on(host.resolve_password(origin, id))
+    }
+
+    #[test]
+    fn a_headless_run_reads_an_entry_only_for_a_script_on_its_allowed_list() {
+        let listed = ScriptIdentity::parse("network/sync.lua").expect("identity");
+        let (host, id, _dir) = host_with_allowed(&[listed]);
+
+        let allowed = password_for(&host, id, Some("network/sync.lua")).expect("listed");
+        let other = password_for(&host, id, Some("network/other.lua")).expect_err("not listed");
+        let anonymous = password_for(&host, id, None).expect_err("no identity");
+
+        assert_eq!(allowed.expose_secret(), "s3cret");
+        for err in [other, anonymous] {
+            assert_eq!(err.kind, ErrorKind::PermissionDenied);
+            assert!(err.message.contains("allows only the scripts"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_headless_run_reads_an_entry_without_an_allowed_list_for_any_script() {
+        let (host, id, _dir) = host_with_allowed(&[]);
+
+        for script in [Some("network/any.lua"), None] {
+            let password = password_for(&host, id, script).expect("no list");
+            assert_eq!(password.expose_secret(), "s3cret");
         }
     }
 

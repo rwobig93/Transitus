@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 use transitus_cli::{
-    AllowedScriptGrant, ScriptExport, ScriptImport, ScriptSecretCall, ScriptSecretDenial,
-    ScriptSecretOutcome, StagedImport, VaultFieldRead, VaultTagWrite,
+    AllowedScriptGrant, EntryScripts, ScriptExport, ScriptImport, ScriptSecretCall,
+    ScriptSecretDenial, ScriptSecretOutcome, StagedImport, VaultFieldRead, VaultTagWrite,
 };
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
@@ -787,11 +787,8 @@ impl GuiHost {
         self.password_for(reader, id).await
     }
 
-    /// Fails unless the script of `origin` may read entry `id`: an entry without an allowed
-    /// list lets every caller through (its vault grant was checked before), one with a list
-    /// only a caller whose script identity it names. A list that cannot be read refuses the
-    /// read; a missing entry or a locked vault fails as the read would, and without a vault
-    /// the read itself reports it.
+    /// Fails unless the script of `origin` may read entry `id` ([`EntryScripts::check`]); without
+    /// a vault the read itself reports it.
     fn check_allowed_scripts(
         &self,
         origin: &CallOrigin,
@@ -801,36 +798,17 @@ impl GuiHost {
             return Ok(());
         };
         let allowed = vault.lock_recover().allowed_scripts(id);
-        match allowed {
-            Ok(scripts) if scripts.is_empty() => Ok(()),
-            Ok(scripts)
-                if origin
-                    .script()
-                    .is_some_and(|script| scripts.contains(script)) =>
-            {
-                Ok(())
-            }
-            Ok(_) => {
-                tracing::warn!(
-                    script = origin.label(),
-                    "a script was refused a vault entry that does not allow it"
-                );
-                Err(ApiError::denied(
-                    "the vault entry allows only the scripts it lists, and this script is not \
-                     one of them",
-                ))
-            }
-            Err(VaultError::EntryNotFound(_)) => {
-                Err(ApiError::not_found("the vault entry does not exist"))
-            }
-            Err(VaultError::Locked) => Err(ApiError::new(
-                ErrorKind::Unavailable,
-                "the vault is locked or cannot be read",
-            )),
-            Err(err) => Err(ApiError::denied(format!(
-                "the scripts allowed to read the vault entry cannot be read: {err}"
-            ))),
+        let checked = EntryScripts::check(origin.script(), allowed);
+        if checked
+            .as_ref()
+            .is_err_and(|err| err.kind == ErrorKind::PermissionDenied)
+        {
+            tracing::warn!(
+                script = origin.label(),
+                "a script was refused a vault entry that does not allow it"
+            );
         }
+        checked
     }
 
     async fn password_for(

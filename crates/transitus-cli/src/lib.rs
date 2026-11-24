@@ -70,6 +70,7 @@ mod audit;
 mod builtin;
 mod consent;
 mod detach;
+mod entry_scripts;
 mod environment;
 mod exit;
 mod export;
@@ -105,6 +106,7 @@ pub use args::{
 pub use audit::{AuditEvent, AuditResult, AuditedExternal, AuditedSecret, VaultAudit};
 pub use consent::{ConsentPrompt, ConsentScope, ScriptApproval};
 pub use detach::Invocation;
+pub use entry_scripts::EntryScripts;
 pub use environment::{
     Console, Environment, FixedPolicy, KeySources, OsKeySources, Paths, SystemConsole,
     SystemPolicy, UnlockPolicy,

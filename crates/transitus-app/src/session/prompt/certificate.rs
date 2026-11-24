@@ -174,6 +174,7 @@ mod tests {
                     not_after: "2030-01-01".into(),
                 },
                 problem,
+                role: (),
             },
             sign_in: None,
         }

@@ -10,7 +10,7 @@ use transitus_core::logging::Secret;
 use transitus_core::tab_title::TabTitle;
 use transitus_display::{DesktopSurfaces, KeyboardLayout};
 use transitus_rdp::{
-    ChannelConfig, ConnectAttempts, Credentials, H264Library, RdpConfig, RdpSession, SessionEnv,
+    ChannelConfig, ConnectAttempts, Credentials, RdpConfig, RdpSession, SessionEnv,
 };
 
 use super::channels::TabChannels;
@@ -194,7 +194,6 @@ impl RdpSessions {
         let Some(webauthn) = self.webauthn_wiring(tab) else {
             return Effects::none();
         };
-        let h264_library = self.h264_library();
         let Some(entry) = self.entries.get_mut(&tab) else {
             return Effects::none();
         };
@@ -220,7 +219,7 @@ impl RdpSessions {
         };
         let mut config = entry.session_config(credentials);
         config.channels = channel_config;
-        entry.wire_channels(&mut config, channels, webauthn, h264_library);
+        entry.wire_channels(&mut config, channels, webauthn);
         // The gateway account goes into the leg the session (and its reconnects) dials with.
         let gateway_account = entry.gateway_account.take();
         let leg = match (&entry.target.gateway, gateway_account, &self.gateway_trust) {
@@ -317,17 +316,14 @@ impl RdpSessions {
 
 impl Entry {
     /// Gives `config` the channels of the session starting now and keeps them for the tab:
-    /// `channels` with WebAuthn redirected through `webauthn` and H.264 offered from
-    /// `h264_library`. The previous session's ceremony, policy and graphics warnings go.
+    /// `channels` with WebAuthn redirected through `webauthn`. The previous session's ceremony, policy and graphics warnings go.
     fn wire_channels(
         &mut self,
         config: &mut RdpConfig,
         mut channels: TabChannels,
         webauthn: WebAuthnWiring,
-        h264_library: Option<H264Library>,
     ) {
         channels.redirect_webauthn(&mut config.channels, webauthn);
-        channels.offer_h264(&mut config.channels, h264_library);
         config.graphics_pipeline = channels.graphics_pipeline();
         self.channels = channels;
         self.webauthn = WebAuthnStatus::default();

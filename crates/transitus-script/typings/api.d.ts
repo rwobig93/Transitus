@@ -1114,7 +1114,7 @@ export interface RdpChannelOverrides {
 	drive?: RdpDriveShareChoice | null;
 	/** Draw through the graphics pipeline even without H.264; absent inherits (off). */
 	graphics_pipeline?: boolean | null;
-	/** Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present; absent inherits (off). The admin policy can forbid it. */
+	/** Draw through the graphics pipeline with H.264; absent inherits (off). The admin policy can forbid it. */
 	h264?: boolean | null;
 	/** The one local smart card reader the server may use; absent inherits (none). */
 	smartcard?: RdpSmartCardShareChoice | null;
@@ -1195,7 +1195,7 @@ export interface RdpOverrides {
 	gateway?: RdpGatewayChoice | null;
 	/** Draw through the graphics pipeline (progressive, ClearCodec, and H.264 when it is on and works) even without H.264. Off by default. */
 	graphics_pipeline?: boolean | null;
-	/** Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present. Off by default; the admin policy can forbid it. */
+	/** Draw through the graphics pipeline with H.264. Off by default; the admin policy can forbid it. */
 	h264?: boolean | null;
 	monitors?: RdpMonitorChoice | null;
 	scale?: RdpScale | null;
@@ -1270,7 +1270,7 @@ export interface RdpSettings {
 	gateway: RdpGatewayChoice;
 	/** Draw through the graphics pipeline (progressive, ClearCodec, and H.264 when it is on and works) even without H.264. Off by default. */
 	graphics_pipeline: boolean;
-	/** Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present. Off by default; the admin policy can forbid it. */
+	/** Draw through the graphics pipeline with H.264. Off by default; the admin policy can forbid it. */
 	h264: boolean;
 	monitors: RdpMonitorChoice;
 	scale: RdpScale;

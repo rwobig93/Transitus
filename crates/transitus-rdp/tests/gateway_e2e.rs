@@ -694,7 +694,7 @@ async fn gateway_e2e_a_session_connects_and_draws_through_the_gateway() {
             smartcard: None,
             webauthn: None,
             audio_output: false,
-            h264: None,
+            h264: false,
         },
     )
     .await;
@@ -727,7 +727,7 @@ async fn gateway_e2e_a_gateway_that_disables_the_clipboard_leaves_the_channel_of
             smartcard: None,
             webauthn: None,
             audio_output: false,
-            h264: None,
+            h264: false,
         },
     )
     .await;

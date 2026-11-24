@@ -40,7 +40,7 @@ use crate::credssp::run_credssp;
 use crate::display::{DesktopLayout, ResizeNegotiator};
 use crate::error::RdpError;
 use crate::gateway::GatewayLimits;
-use crate::graphics::{GraphicsFallback, GuardedPipeline, H264Unavailable};
+use crate::graphics::{GraphicsFallback, GuardedPipeline};
 use crate::input::InputEncoder;
 use crate::kdc::KdcClient;
 use crate::multimonitor::{self, MultiMonitor};
@@ -91,7 +91,6 @@ pub(super) struct Established {
     layout: DesktopLayout,
     endpoint: String,
     gateway_limits: Option<GatewayLimits>,
-    h264_unavailable: Option<H264Unavailable>,
 }
 
 /// The real [`Driver`]: IronRDP over the dialled stream.
@@ -162,12 +161,8 @@ impl Attempt for RdpDriver {
             &self.config.client_name,
             gateway_limits.unwrap_or_default(),
         );
-        let h264_unavailable = self
-            .graphics
-            .offer(
-                self.config.channels.h264.as_ref(),
-                self.config.graphics_pipeline,
-            )
+        self.graphics
+            .offer(self.config.channels.h264, self.config.graphics_pipeline)
             .attach(&mut connector);
         let connector_error = |e: ironrdp_connector::ConnectorError| RdpError::from_connector(&e);
 
@@ -229,7 +224,6 @@ impl Attempt for RdpDriver {
             layout,
             endpoint,
             gateway_limits,
-            h264_unavailable,
         }))
     }
 }
@@ -284,7 +278,6 @@ impl RdpDriver {
             layout,
             endpoint,
             gateway_limits,
-            h264_unavailable,
         } = established;
         self.channels.connected(&result);
 
@@ -319,7 +312,6 @@ impl RdpDriver {
             certificate,
             endpoint,
             gateway_limits,
-            h264_unavailable,
             graphics_pipeline_failed: self.graphics.reason().map(str::to_owned),
         }))
         .await;

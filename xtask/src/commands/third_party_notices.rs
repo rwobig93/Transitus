@@ -5,7 +5,7 @@
 //! notice for the bundled python-build-standalone runtime,
 //! which is not a Rust crate and so `cargo-about` cannot see it, and the SIL
 //! OFL text for the bundled JetBrains Mono fonts and the ISC/MIT text for the bundled Lucide
-//! icon font, and Cisco's binary licence for the OpenH264 library users download for H.264.
+//! icon font.
 //!
 //! Exposed as a standalone `xtask` subcommand *and* as a reusable
 //! [`ThirdPartyNoticesCommand::generate`] associated function, so
@@ -55,18 +55,6 @@ const LUCIDE_FONT_NOTICE: &str = concat!(
     "Source: https://github.com/lucide-icons/lucide\n",
     "License: ISC License, plus MIT License for the icons derived from Feather\n\n",
     include_str!("../../../crates/transitus-app/assets/fonts/LUCIDE-LICENSE.txt"),
-);
-
-/// Cisco's OpenH264 binary, which the RDP H.264 graphics load at run time. It is never bundled:
-/// Cisco's patent licence covers it only when it is downloaded separately to the end user's
-/// device, and condition 4 of that licence asks for its text wherever licensing information is
-/// presented, so it is embedded verbatim from Cisco's `BINARY_LICENSE.txt` (v1.0).
-const OPENH264_NOTICE: &str = concat!(
-    "OpenH264 Video Codec provided by Cisco Systems, Inc.\n",
-    "(downloaded separately by the user or administrator, not bundled; not a Rust crate)\n",
-    "Source: https://www.openh264.org/\n",
-    "License: BSD-2-Clause, and Cisco's AVC/H.264 Patent Portfolio License conditions below\n\n",
-    include_str!("../../../packaging/openh264/BINARY_LICENSE.txt"),
 );
 
 /// A single license grouping from `cargo about generate --format json`
@@ -210,11 +198,6 @@ impl ThirdPartyNoticesCommand {
         out.push_str(LUCIDE_FONT_NOTICE.trim_end());
         out.push('\n');
 
-        out.push_str(&"-".repeat(70));
-        out.push('\n');
-        out.push_str(OPENH264_NOTICE.trim_end());
-        out.push('\n');
-
         out
     }
 }
@@ -321,22 +304,6 @@ mod tests {
         assert!(rendered.contains("Lucide icon font"));
         assert!(rendered.contains("ISC License"));
         assert!(rendered.contains("Cole Bemis"));
-    }
-
-    /// Cisco's binary licence asks for its whole text, its last condition included, wherever
-    /// licensing information reaches the user.
-    #[test]
-    fn render_includes_the_cisco_openh264_binary_licence() {
-        let rendered = ThirdPartyNoticesCommand::render(&mpl_group());
-
-        assert!(rendered.contains("OpenH264 Video Codec provided by Cisco Systems, Inc."));
-        assert!(rendered.contains("About The Cisco-Provided Binary of OpenH264 Video Codec"));
-        assert!(rendered.contains("AVC/H.264 Patent Portfolio License Conditions"));
-        assert!(rendered.contains(
-            "The end user must have the ability to control (e.g., to enable, disable, or \
-             re-enable) the use of the Cisco-provided binary;"
-        ));
-        assert!(rendered.contains("4.  Any third-party software that makes use of the"));
     }
 
     #[test]

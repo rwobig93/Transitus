@@ -416,8 +416,8 @@ inheritable! {
         /// Play the server's sound on this computer's default output device. Off by default;
         /// the admin policy can forbid it.
         audio_output: plain bool,
-        /// Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is
-        /// present. Off by default; the admin policy can forbid it.
+        /// Draw through the graphics pipeline with H.264. Off by default; the admin policy can
+        /// forbid it.
         h264: plain bool,
         /// Draw through the graphics pipeline (progressive, ClearCodec, and H.264 when it is on
         /// and works) even without H.264. Off by default.

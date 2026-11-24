@@ -28,10 +28,8 @@
 //!   and no policy forces it.
 //! - **Audio output:** off by default; the server's sound plays on the default output device
 //!   (the admin policy wins). An RD Gateway does not turn it off.
-//! - **H.264 graphics ([`TabChannels::offer_h264`]):** off by default; the server may draw through
-//!   the graphics pipeline with H.264 when Cisco's OpenH264 library is found (the admin policy
-//!   wins and may name the library). Without it the session draws as before, with a standing
-//!   warning naming the reason.
+//! - **H.264 graphics:** off by default; the server may draw through the graphics pipeline with
+//!   H.264 (the admin policy wins).
 //!
 //! Directions that are off are refused again by `transitus_rdp` itself. Clipboard text is never
 //! logged.
@@ -48,8 +46,8 @@ use transitus_display::{
     ClipboardBridge, ClipboardContent, ClipboardError, KeyEvent, RemoteInputEvent, Scancode,
 };
 use transitus_rdp::{
-    ChannelConfig, DriveShare, GatewayLimits, H264Library, H264Unavailable, RdpInput, RdpSession,
-    SmartCardShare, WebAuthnRedirect,
+    ChannelConfig, DriveShare, GatewayLimits, RdpInput, RdpSession, SmartCardShare,
+    WebAuthnRedirect,
 };
 
 use super::Message;
@@ -84,8 +82,6 @@ pub struct TabChannels {
     audio_output: bool,
     /// The server may draw with H.264.
     h264: bool,
-    /// Why the connection draws without H.264 although the session asked for it.
-    h264_unavailable: Option<H264Unavailable>,
     /// The server may draw through the graphics pipeline even without H.264.
     graphics_pipeline: bool,
     /// What an RD Gateway turned off that the session would have shared.
@@ -345,42 +341,15 @@ impl TabChannels {
             smartcard,
             webauthn: None,
             audio_output: allowed.audio_output,
-            // The library is named by `offer_h264`.
-            h264: None,
+            h264: allowed.h264,
         };
         (config, channels, notice)
     }
 
-    /// Lets the server draw with H.264 through `library` when the session turned it on and the
-    /// policy allows it (as [`Self::plan`] decided). Without a library (no data folder and no
-    /// policy path, or a platform Cisco publishes none for) the session draws as before.
-    pub fn offer_h264(&mut self, config: &mut ChannelConfig, library: Option<H264Library>) {
-        if !self.h264 {
-            return;
-        }
-        match library {
-            Some(library) => config.h264 = Some(library),
-            None => {
-                self.h264 = false;
-                self.h264_unavailable = Some(H264Unavailable::UnsupportedPlatform);
-            }
-        }
-    }
-
     /// Whether the session asks the server to draw through the graphics pipeline even without
-    /// H.264 (the pipeline then also carries H.264 when that works).
+    /// H.264 (the pipeline then also carries H.264 when that is on).
     pub fn graphics_pipeline(&self) -> bool {
         self.graphics_pipeline
-    }
-
-    /// The connection drew without H.264 for this reason, or with it (`None`).
-    pub fn connected_h264(&mut self, unavailable: Option<H264Unavailable>) {
-        self.h264_unavailable = unavailable;
-    }
-
-    /// Why the session asked for H.264 and draws without it (a standing warning).
-    pub fn h264_unavailable(&self) -> Option<&H264Unavailable> {
-        self.h264_unavailable.as_ref()
     }
 
     /// Registers WebAuthn redirection in `config` when the session has it on: the platform's

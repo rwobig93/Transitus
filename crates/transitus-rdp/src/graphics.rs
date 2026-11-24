@@ -1,41 +1,33 @@
 //! The graphics pipeline extension (MS-RDPEGFX), offered when a session turns H.264 on
-//! ([`crate::ChannelConfig::h264`]) and Cisco's OpenH264 library loads, or when it turns the
-//! pipeline itself on ([`crate::RdpConfig::graphics_pipeline`]), with or without H.264.
+//! ([`crate::ChannelConfig::h264`]) or the pipeline itself ([`crate::RdpConfig::graphics_pipeline`]),
+//! with or without H.264.
 //!
-//! - **The library.** Cisco's prebuilt binary, downloaded by the user or administrator (Cisco's
-//!   patent licence covers only its own binary, downloaded by the user, so it is never shipped
-//!   or built here). It loads only when its SHA-256 is the one pinned for this platform in
-//!   [`cisco`] and it reports the pinned version ([`load`]).
-//! - **Negotiation.** With a decoder, the connection announces the pipeline
+//! - **The decoder.** H.264 decodes with `rust_h264`, written in Rust and compiled in
+//!   (`graphics::decoder`); each connection starts its own.
+//! - **Negotiation.** With H.264, the connection announces the pipeline
 //!   (`SUPPORT_DYN_VC_GFX_PROTOCOL` in the client core data) and registers its dynamic channel,
 //!   which advertises capability versions 10.7 down to 10 (AVC444, which the decoder serves by
 //!   returning the 4:2:0 planes `ironrdp-egfx` combines), then 8.1 (AVC420) and 8. The server
 //!   picks the set it prefers; Windows sends AVC444 only when its policy prioritises it.
-//!   Without a decoder but with the pipeline on, it advertises 10.7 down to 10 with AVC turned
+//!   Without H.264 but with the pipeline on, it advertises 10.7 down to 10 with AVC turned
 //!   off, then 8: the server then draws with RemoteFX Progressive, ClearCodec, planar and the
 //!   other codecs `ironrdp-egfx` decodes itself. The confirmed set is logged at INFO once per
 //!   channel open ("graphics pipeline capabilities confirmed", its `version` and `avc`).
-//! - **Fallback.** Without the library (missing, refused, not loadable) and with the pipeline
-//!   off, the connection offers no graphics pipeline at all and the server draws with RemoteFX,
-//!   planar or plain bitmaps as before; the reason reaches the tab
-//!   ([`crate::session::ConnectionInfo::h264_unavailable`]). Those classic codecs stay
-//!   advertised in every case, for servers without the pipeline.
+//! - **Without either.** The connection offers no graphics pipeline at all and the server draws
+//!   with RemoteFX, planar or plain bitmaps. Those classic codecs stay advertised in every case,
+//!   for servers without the pipeline.
 //! - **Output.** The session composites the pipeline's surfaces into the session image after
 //!   each PDU (`ironrdp-session`'s `composite_graphics_pipeline`, through `GuardedPipeline`)
 //!   and reports the changed region like any other update; a `ResetGraphics` resizes that image,
 //!   which the session follows.
-//! - **Failure.** A message the pipeline refuses ends the connection; the session then reconnects
-//!   with the classic codecs only and says why (`GraphicsFallback`,
-//!   [`crate::session::ConnectionInfo::graphics_pipeline_failed`]).
+//! - **Failure.** A message the pipeline refuses, an H.264 update the decoder cannot decode
+//!   included, ends the connection; the session then reconnects with the classic codecs only
+//!   and says why (`GraphicsFallback`, [`crate::session::ConnectionInfo::graphics_pipeline_failed`]).
 //!
 //! Decoding runs on the session's own thread, inside the PDU it arrived with.
 
-pub mod cisco;
 mod decoder;
 mod guard;
-mod load;
-
-use std::path::{Path, PathBuf};
 
 use ironrdp_connector::ClientConnector;
 use ironrdp_dvc::DrdynvcClient;
@@ -46,75 +38,7 @@ use ironrdp_egfx::pdu::{
     CapabilitiesV104Flags, CapabilitiesV107Flags, CapabilitySet,
 };
 
-pub use self::cisco::{CISCO_BINARIES, CiscoBinary, OPENH264_VERSION};
 pub(crate) use self::guard::{GraphicsFallback, GuardedPipeline};
-
-/// The folder under the data folder where Transitus looks for the OpenH264 library when no
-/// administrator policy names one.
-pub const LIBRARY_FOLDER: &str = "openh264";
-
-/// Where a session looks for Cisco's OpenH264 library.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct H264Library {
-    path: PathBuf,
-}
-
-impl H264Library {
-    /// The library at `path`.
-    pub fn at(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
-    }
-
-    /// Cisco's file for this platform, under its own name, in the [`LIBRARY_FOLDER`] of
-    /// `data_dir`; `None` on a platform Cisco publishes no library for.
-    pub fn in_data_dir(data_dir: &Path) -> Option<Self> {
-        cisco::this_platform()
-            .map(|binary| Self::at(data_dir.join(LIBRARY_FOLDER).join(binary.file_name)))
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Checks and loads the library, and starts a decoder on it. Blocks for the file read
-    /// and the load (about a millisecond for Cisco's 1 MiB file).
-    fn decoder(&self) -> Result<Box<dyn H264Decoder>, H264Unavailable> {
-        let binary = cisco::this_platform().ok_or(H264Unavailable::UnsupportedPlatform)?;
-        if !self.path.is_absolute() {
-            return Err(H264Unavailable::NotAbsolute {
-                path: self.path.clone(),
-            });
-        }
-        let api = load::verified(&self.path, binary)?;
-        let decoder =
-            decoder::OpenH264Decoder::new(api).map_err(|reason| H264Unavailable::Load {
-                path: self.path.clone(),
-                reason,
-            })?;
-        Ok(Box::new(decoder))
-    }
-}
-
-/// Why a session that turned H.264 on draws without it.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum H264Unavailable {
-    #[error("Cisco publishes no OpenH264 library for this platform")]
-    UnsupportedPlatform,
-    #[error("the OpenH264 library path {} is not absolute", .path.display())]
-    NotAbsolute { path: PathBuf },
-    #[error("no OpenH264 library at {}", .path.display())]
-    Missing { path: PathBuf },
-    #[error("the OpenH264 library at {} cannot be read: {reason}", .path.display())]
-    Unreadable { path: PathBuf, reason: String },
-    /// The file is not the pinned Cisco build; it was never loaded.
-    #[error(
-        "the file at {} is not Cisco's OpenH264 {}.{}.{} for this computer (its SHA-256 is {sha256})",
-        .path.display(), OPENH264_VERSION.0, OPENH264_VERSION.1, OPENH264_VERSION.2
-    )]
-    Refused { path: PathBuf, sha256: String },
-    #[error("the OpenH264 library at {} did not load: {reason}", .path.display())]
-    Load { path: PathBuf, reason: String },
-}
 
 /// How one connection lets the server draw.
 enum Drawing {
@@ -127,47 +51,32 @@ enum Drawing {
     },
 }
 
-/// What one connection offers the server for drawing, and why H.264 is not part of it when the
-/// session asked for it.
+/// What one connection offers the server for drawing.
 pub(crate) struct GraphicsOffer {
     drawing: Drawing,
-    unavailable: Option<H264Unavailable>,
 }
 
 impl GraphicsOffer {
-    /// The offer for a session that turned H.264 on with `library` (or off, `None`) and the
-    /// graphics pipeline on or off (`pipeline`). A usable library brings the pipeline with
-    /// H.264; otherwise the pipeline comes without H.264 when `pipeline` is on, and the session
-    /// keeps the classic codecs when it is off. A library that cannot be used leaves its reason.
-    pub(crate) fn open(library: Option<&H264Library>, pipeline: bool) -> Self {
-        let unavailable = match library.map(H264Library::decoder) {
-            Some(Ok(decoder)) => return Self::with_decoder(decoder),
-            Some(Err(reason)) => {
-                if pipeline {
-                    tracing::warn!(%reason, "H.264 is unavailable; the graphics pipeline runs without it");
-                } else {
-                    tracing::warn!(%reason, "H.264 is unavailable; the server draws without the graphics pipeline");
-                }
-                Some(reason)
-            }
-            None => None,
-        };
+    /// The offer for a session that turned H.264 on or off (`h264`) and the graphics pipeline
+    /// on or off (`pipeline`). H.264 brings the pipeline with a decoder; otherwise the pipeline
+    /// comes without H.264 when `pipeline` is on, and the session keeps the classic codecs when
+    /// it is off.
+    pub(crate) fn open(h264: bool, pipeline: bool) -> Self {
+        if h264 {
+            return Self::with_decoder(Box::new(decoder::RustH264Decoder::new()));
+        }
         let drawing = if pipeline {
             Drawing::Pipeline { decoder: None }
         } else {
             Drawing::Classic
         };
-        Self {
-            drawing,
-            unavailable,
-        }
+        Self { drawing }
     }
 
     /// Only the classic codecs, whatever the session asked for.
     pub(crate) fn classic() -> Self {
         Self {
             drawing: Drawing::Classic,
-            unavailable: None,
         }
     }
 
@@ -176,20 +85,14 @@ impl GraphicsOffer {
             drawing: Drawing::Pipeline {
                 decoder: Some(decoder),
             },
-            unavailable: None,
         }
     }
 
     /// Announces the graphics pipeline on `connector` and registers its channel on the
     /// connector's DRDYNVC channel when the offer has the pipeline; changes nothing otherwise.
-    /// Returns why H.264 was asked for but is not offered.
-    pub(crate) fn attach(self, connector: &mut ClientConnector) -> Option<H264Unavailable> {
-        let Self {
-            drawing,
-            unavailable,
-        } = self;
-        let Drawing::Pipeline { decoder } = drawing else {
-            return unavailable;
+    pub(crate) fn attach(self, connector: &mut ClientConnector) {
+        let Drawing::Pipeline { decoder } = self.drawing else {
+            return;
         };
         let Some(drdynvc) = connector
             .static_channels
@@ -199,7 +102,7 @@ impl GraphicsOffer {
             tracing::warn!(
                 "no dynamic channel support on this connection; graphics pipeline not offered"
             );
-            return unavailable;
+            return;
         };
         let capabilities = PipelineCapabilities::for_decoder(decoder.is_some());
         drdynvc.attach_dynamic_channel(GuardedPipeline::new(GraphicsPipelineClient::new(
@@ -207,7 +110,6 @@ impl GraphicsOffer {
             decoder,
         )));
         connector.config.support_dyn_vc_gfx_protocol = true;
-        unavailable
     }
 }
 
@@ -467,9 +369,8 @@ mod tests {
     #[test]
     fn with_a_decoder_the_connection_announces_the_pipeline() {
         let mut connector = connector();
-        let unavailable = GraphicsOffer::with_decoder(Box::new(Idle)).attach(&mut connector);
+        GraphicsOffer::with_decoder(Box::new(Idle)).attach(&mut connector);
 
-        assert_eq!(unavailable, None);
         assert!(connector.config.support_dyn_vc_gfx_protocol);
         assert!(registers_pipeline(&connector));
         assert!(
@@ -521,9 +422,8 @@ mod tests {
     #[test]
     fn without_the_opt_in_the_connection_offers_no_pipeline() {
         let mut connector = connector();
-        let unavailable = GraphicsOffer::open(None, false).attach(&mut connector);
+        GraphicsOffer::open(false, false).attach(&mut connector);
 
-        assert_eq!(unavailable, None);
         assert!(!connector.config.support_dyn_vc_gfx_protocol);
         assert!(!registers_pipeline(&connector));
         assert!(
@@ -532,56 +432,42 @@ mod tests {
         );
     }
 
-    /// Opt-in on without the library: no pipeline, RemoteFX still offered, and the reason.
+    /// H.264 on brings the pipeline with a decoder that returns planes (so AVC444 too), whether
+    /// the pipeline switch is on or off.
     #[test]
-    fn a_missing_library_falls_back_to_the_classic_codecs_with_the_reason() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let library = H264Library::in_data_dir(dir.path()).expect("a platform with a library");
-        assert!(library.path().starts_with(dir.path().join(LIBRARY_FOLDER)));
+    fn h264_on_offers_the_pipeline_with_a_decoder_with_planes() {
+        for pipeline in [false, true] {
+            let offer = GraphicsOffer::open(true, pipeline);
+            let Drawing::Pipeline {
+                decoder: Some(decoder),
+            } = &offer.drawing
+            else {
+                panic!("the pipeline with a decoder");
+            };
+            assert!(decoder.supports_yuv420());
 
-        let mut connector = connector();
-        let unavailable = GraphicsOffer::open(Some(&library), false).attach(&mut connector);
-
-        assert!(
-            matches!(&unavailable, Some(H264Unavailable::Missing { path }) if path == library.path()),
-            "{unavailable:?}"
-        );
-        assert!(!connector.config.support_dyn_vc_gfx_protocol);
-        assert!(!registers_pipeline(&connector));
-        let codecs = &connector.config.bitmap.as_ref().expect("bitmap").codecs;
-        assert!(!codecs.0.is_empty(), "RemoteFX is still offered");
+            let mut connector = connector();
+            offer.attach(&mut connector);
+            assert!(connector.config.support_dyn_vc_gfx_protocol);
+            assert!(registers_pipeline(&connector));
+            let codecs = &connector.config.bitmap.as_ref().expect("bitmap").codecs;
+            assert!(!codecs.0.is_empty(), "RemoteFX is still offered");
+        }
     }
 
-    /// Pipeline on, no usable library: the pipeline is announced and registered without a
-    /// decoder, advertises only sets with AVC off, and the H.264 reason still comes back.
+    /// Pipeline on, H.264 off: the pipeline is announced and registered without a decoder.
     #[test]
-    fn the_pipeline_without_a_library_offers_no_avc_and_keeps_the_reason() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let library = H264Library::in_data_dir(dir.path()).expect("a platform with a library");
+    fn the_pipeline_without_h264_has_no_decoder() {
+        let offer = GraphicsOffer::open(false, true);
+        assert!(matches!(offer.drawing, Drawing::Pipeline { decoder: None }));
 
-        let mut with_library = connector();
-        let unavailable = GraphicsOffer::open(Some(&library), true).attach(&mut with_library);
-
+        let mut connector = connector();
+        offer.attach(&mut connector);
+        assert!(registers_pipeline(&connector));
         assert!(
-            matches!(&unavailable, Some(H264Unavailable::Missing { .. })),
-            "{unavailable:?}"
-        );
-        assert!(with_library.config.support_dyn_vc_gfx_protocol);
-        assert!(registers_pipeline(&with_library));
-        let codecs = &with_library.config.bitmap.as_ref().expect("bitmap").codecs;
-        assert!(!codecs.0.is_empty(), "RemoteFX is still offered");
-        assert!(
-            early_flags(with_library)
+            early_flags(connector)
                 .contains(ClientEarlyCapabilityFlags::SUPPORT_DYN_VC_GFX_PROTOCOL)
         );
-
-        let mut without = connector();
-        assert_eq!(
-            GraphicsOffer::open(None, true).attach(&mut without),
-            None,
-            "H.264 was not asked for"
-        );
-        assert!(registers_pipeline(&without));
     }
 
     /// Without a decoder the version 10 sets go out with AVC off, then 8; none lets the server
@@ -625,27 +511,6 @@ mod tests {
             PipelineCapabilities::with_h264()
                 .iter()
                 .any(|set| PipelineCapabilities::describe(set).1)
-        );
-    }
-
-    #[test]
-    fn a_wrong_file_or_a_relative_path_falls_back_too() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let library = H264Library::in_data_dir(dir.path()).expect("a library");
-        std::fs::create_dir_all(library.path().parent().expect("folder")).expect("folder");
-        std::fs::write(library.path(), b"MZ but not OpenH264").expect("write");
-
-        let refused = GraphicsOffer::open(Some(&library), false).attach(&mut connector());
-        assert!(
-            matches!(refused, Some(H264Unavailable::Refused { .. })),
-            "{refused:?}"
-        );
-
-        let relative = GraphicsOffer::open(Some(&H264Library::at("openh264.dll")), false)
-            .attach(&mut connector());
-        assert!(
-            matches!(relative, Some(H264Unavailable::NotAbsolute { .. })),
-            "{relative:?}"
         );
     }
 }

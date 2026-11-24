@@ -381,7 +381,6 @@ impl RdpSessions {
     ) -> Effects {
         self.gate = effective.rdp_channels;
         self.sites.clone_from(&effective.rdp_webauthn_sites);
-        self.h264_library.clone_from(&effective.rdp_h264_library);
         match event {
             workspace::Event::RemoteDisplay { tab, event } => self.on_display(tab, event, windows),
             workspace::Event::TabClosed { tab, .. } => {
@@ -565,7 +564,6 @@ impl Entry {
         if let Some(limits) = info.gateway_limits {
             self.channels.limit(limits, self.session.as_ref());
         }
-        self.channels.connected_h264(info.h264_unavailable);
         self.graphics_fallback = info.graphics_pipeline_failed;
         // A reconnect after a lost link starts at the saved server again.
         self.redirected = (info.endpoint != self.target.endpoint()).then_some(info.endpoint);

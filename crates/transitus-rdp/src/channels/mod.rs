@@ -94,11 +94,10 @@ pub struct ChannelConfig {
     pub webauthn: Option<WebAuthnRedirect>,
     /// The server's sound plays on the default output device ([`audio`]).
     pub audio_output: bool,
-    /// The graphics pipeline with H.264 through Cisco's OpenH264 library at this place
-    /// ([`crate::graphics`]); without it, or when the library cannot be used, the server draws
-    /// with the classic codecs unless [`crate::RdpConfig::graphics_pipeline`] keeps the pipeline
+    /// The graphics pipeline with H.264 ([`crate::graphics`]); without it the server draws with
+    /// the classic codecs unless [`crate::RdpConfig::graphics_pipeline`] keeps the pipeline
     /// without H.264.
-    pub h264: Option<crate::graphics::H264Library>,
+    pub h264: bool,
 }
 
 /// The RDPDR backend of a connection: the shared folder and the smart card reader, whichever
@@ -538,7 +537,7 @@ mod tests {
             )),
             webauthn: None,
             audio_output: false,
-            h264: None,
+            h264: false,
         });
         let everything = (true, Some((true, true)));
         assert_eq!(offered(&mut channels, GatewayLimits::default()), everything);

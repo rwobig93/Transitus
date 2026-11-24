@@ -62,7 +62,6 @@ use crate::channels::webauthn::OperationKind;
 use crate::display::ResizeNegotiator;
 use crate::error::{RdpError, RdpFailure};
 use crate::gateway::GatewayLimits;
-use crate::graphics::H264Unavailable;
 use crate::pins::Fingerprint;
 use crate::reconnect::RetryTarget;
 use crate::redirect::RedirectHop;
@@ -153,9 +152,6 @@ pub struct ConnectionInfo {
     pub endpoint: String,
     /// What the RD Gateway the connection goes through turned off; `None` without a gateway.
     pub gateway_limits: Option<GatewayLimits>,
-    /// Why the session asked for H.264 but this connection draws without the graphics
-    /// pipeline; `None` when it uses it or did not ask.
-    pub h264_unavailable: Option<H264Unavailable>,
     /// Why this connection draws with the classic codecs only: the graphics pipeline of an
     /// earlier connection of this session failed with this reason. `None` otherwise; a session
     /// started anew offers the pipeline again.

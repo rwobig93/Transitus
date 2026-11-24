@@ -120,7 +120,7 @@
     "unsafe-usage": {
       "disposition": "accept",
       "informational": true,
-      "reason": "reviewed FFI files (Win32, WebAuthn, CNG, SSPI, GSSAPI, rlimits, msiexec, the update relaunch and rollback prompt, the RDP shared folder's handle-relative NT calls, the RDP OpenH264 library load after its pinned-hash check and its version query, the Snap Layouts window subclass, the session lock and suspend message window, the Open with dialog and the IAttachmentExecute attachment policy, the protected owner-only DACLs and token user SID of the data folders, the DLL search order hardening, the network change notification and AC power query of the automation triggers, the local shell ConPTY, the watchdog debugger check) and one bench; every block carries a SAFETY comment, enforced by review. Informational: a new file is printed as a note, not a failure",
+      "reason": "reviewed FFI files (Win32, WebAuthn, CNG, SSPI, GSSAPI, rlimits, msiexec, the update relaunch and rollback prompt, the RDP shared folder's handle-relative NT calls, the Snap Layouts window subclass, the session lock and suspend message window, the Open with dialog and the IAttachmentExecute attachment policy, the protected owner-only DACLs and token user SID of the data folders, the DLL search order hardening, the network change notification and AC power query of the automation triggers, the local shell ConPTY, the watchdog debugger check) and one bench; every block carries a SAFETY comment, enforced by review. Informational: a new file is printed as a note, not a failure",
       "files": {
         "crates/transitus-app/src/automation/triggers/network/windows.rs": 4,
         "crates/transitus-app/src/automation/triggers/power.rs": 1,
@@ -138,7 +138,6 @@
         "crates/transitus-local/src/windows.rs": 14,
         "crates/transitus-process-tree/src/windows.rs": 12,
         "crates/transitus-rdp/src/channels/drive/windows.rs": 7,
-        "crates/transitus-rdp/src/graphics/load.rs": 2,
         "crates/transitus-script/src/python/limits_unix.rs": 1,
         "crates/transitus-script/src/python/limits_windows.rs": 3,
         "crates/transitus-script/src/rpc/transport_windows.rs": 11,

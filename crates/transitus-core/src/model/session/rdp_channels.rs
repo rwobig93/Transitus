@@ -28,8 +28,8 @@ pub struct RdpChannelOverrides {
     /// The admin policy can forbid it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_output: Option<bool>,
-    /// Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present;
-    /// absent inherits (off). The admin policy can forbid it.
+    /// Draw through the graphics pipeline with H.264; absent inherits (off). The admin policy can
+    /// forbid it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub h264: Option<bool>,
     /// Draw through the graphics pipeline even without H.264; absent inherits (off).
@@ -83,8 +83,8 @@ pub struct RdpChannelSettings {
     /// Whether the server's sound plays on this computer's default output device. Off by
     /// default; the admin policy wins.
     pub audio_output: bool,
-    /// Whether the server may draw through the graphics pipeline with H.264, decoded by Cisco's
-    /// OpenH264 library when it is present. Off by default; the admin policy wins.
+    /// Whether the server may draw through the graphics pipeline with H.264. Off by default; the
+    /// admin policy wins.
     pub h264: bool,
     /// Whether the server may draw through the graphics pipeline (progressive, ClearCodec)
     /// even without H.264. Off by default; no admin policy.

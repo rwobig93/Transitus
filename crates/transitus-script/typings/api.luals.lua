@@ -1323,7 +1323,7 @@
 ---@field clipboard? VncClipboard # Clipboard text directions; absent inherits (both).
 ---@field drive? RdpDriveShareChoice # The one local folder the server may use as a drive; absent inherits (none).
 ---@field graphics_pipeline? boolean # Draw through the graphics pipeline even without H.264; absent inherits (off).
----@field h264? boolean # Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present; absent inherits (off). The admin policy can forbid it.
+---@field h264? boolean # Draw through the graphics pipeline with H.264; absent inherits (off). The admin policy can forbid it.
 ---@field smartcard? RdpSmartCardShareChoice # The one local smart card reader the server may use; absent inherits (none).
 ---@field webauthn? boolean # Redirect WebAuthn requests of the server to this computer's Windows Hello or security keys; absent inherits (off). The admin policy can forbid it.
 ---@field webauthn_prompt? boolean # Ask the user to allow or deny every redirected WebAuthn request; absent inherits (on). The admin policy can force it on.
@@ -1375,7 +1375,7 @@
 ---@field drive? RdpDriveShareChoice
 ---@field gateway? RdpGatewayChoice # The RD Gateway the session reaches the server through; none connects directly.
 ---@field graphics_pipeline? boolean # Draw through the graphics pipeline (progressive, ClearCodec, and H.264 when it is on and works) even without H.264. Off by default.
----@field h264? boolean # Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present. Off by default; the admin policy can forbid it.
+---@field h264? boolean # Draw through the graphics pipeline with H.264. Off by default; the admin policy can forbid it.
 ---@field monitors? RdpMonitorChoice
 ---@field scale? RdpScale
 ---@field security? RdpSecurity
@@ -1426,7 +1426,7 @@
 ---@field drive RdpDriveShareChoice
 ---@field gateway RdpGatewayChoice # The RD Gateway the session reaches the server through; none connects directly.
 ---@field graphics_pipeline boolean # Draw through the graphics pipeline (progressive, ClearCodec, and H.264 when it is on and works) even without H.264. Off by default.
----@field h264 boolean # Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present. Off by default; the admin policy can forbid it.
+---@field h264 boolean # Draw through the graphics pipeline with H.264. Off by default; the admin policy can forbid it.
 ---@field monitors RdpMonitorChoice
 ---@field scale RdpScale
 ---@field security RdpSecurity

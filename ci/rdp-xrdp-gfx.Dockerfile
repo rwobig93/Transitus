@@ -12,7 +12,7 @@
 #
 # xrdp gained the graphics pipeline in 0.10.0 and H.264 in 0.10.2; Ubuntu 24.04's 0.9.24 (the
 # classic-codec server in ci/rdp-xrdp.Dockerfile) has neither. Debian trixie-backports carries
-# 0.10.6.1, built with x264 and OpenH264 encoders, so this one server covers RemoteFX Progressive
+# 0.10.6.1, built with H.264 encoders (x264 by default), so this one server covers RemoteFX Progressive
 # (a client without H.264) and H.264 (a client with it). Its gfx.toml keeps the default codec
 # order, H.264 first.
 #

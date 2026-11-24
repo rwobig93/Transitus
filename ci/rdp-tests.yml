@@ -17,8 +17,6 @@
 #       TRANSITUS_RDP_HOST                 the service alias
 #       TRANSITUS_RDP_TLS_PORT/_NLA_PORT   3389 / 3390
 #       TRANSITUS_RDP_GFX_HOST/_GFX_PORT   the graphics pipeline service alias, 3389
-#       TRANSITUS_RDP_OPENH264             Cisco's OpenH264 library, fetched and checked against
-#                                          its pinned SHA-256 by scripts/lib/openh264.sh
 #       TRANSITUS_RDP_USERNAME/_PASSWORD   the image's test-only account
 #   - the tests run one at a time (they share the servers' sessions)
 #
@@ -86,8 +84,6 @@ rdp-interop:
         [ "$ready" -eq 1 ] || { echo "$endpoint never opened" >&2; exit 1; }
       done
       cargo test -p transitus-rdp --test rdp_e2e --locked -- --ignored "$RDP_TEST_FILTER" --test-threads=1
-      TRANSITUS_RDP_OPENH264="$(bash -c '. scripts/lib/openh264.sh && openh264_fetch target/openh264')"
-      export TRANSITUS_RDP_OPENH264
       cargo test -p transitus-rdp --test rdp_graphics_e2e --locked -- --ignored "$RDP_TEST_FILTER" --test-threads=1
 
 # Builds ci/rdp-xrdp.Dockerfile with kaniko (`.image_build`, ci/linux-image.yml, as the VNC

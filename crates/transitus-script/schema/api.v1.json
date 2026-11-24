@@ -4918,7 +4918,7 @@
           ]
         },
         "h264": {
-          "description": "Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present;\nabsent inherits (off). The admin policy can forbid it.",
+          "description": "Draw through the graphics pipeline with H.264; absent inherits (off). The admin policy can\nforbid it.",
           "type": [
             "boolean",
             "null"
@@ -5174,7 +5174,7 @@
           ]
         },
         "h264": {
-          "description": "Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is\npresent. Off by default; the admin policy can forbid it.",
+          "description": "Draw through the graphics pipeline with H.264. Off by default; the admin policy can\nforbid it.",
           "type": [
             "boolean",
             "null"
@@ -5453,7 +5453,7 @@
           "type": "boolean"
         },
         "h264": {
-          "description": "Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is\npresent. Off by default; the admin policy can forbid it.",
+          "description": "Draw through the graphics pipeline with H.264. Off by default; the admin policy can\nforbid it.",
           "type": "boolean"
         },
         "monitors": {

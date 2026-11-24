@@ -23,8 +23,7 @@
 #
 # Last, the graphics pipeline tests (crates/transitus-rdp/tests/rdp_graphics_e2e.rs) against a
 # second server (ci/rdp-xrdp-gfx.Dockerfile: xrdp 0.10 with the pipeline and H.264), without and
-# with Cisco's OpenH264 library, which is downloaded for this computer into target/openh264 and
-# checked against its pinned SHA-256 (scripts/lib/openh264.sh).
+# with H.264.
 #
 # Usage: scripts/rdp-e2e.sh
 #   RDP_E2E_IMAGE      image tag to build and run (default transitus-rdp-xrdp:local)
@@ -43,8 +42,6 @@ gfx_port="${RDP_E2E_GFX_PORT:-33391}"
 container="transitus-rdp-e2e-$$"
 gfx_container="transitus-rdp-gfx-e2e-$$"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# shellcheck source=scripts/lib/openh264.sh
-source "${repo_root}/scripts/lib/openh264.sh"
 fuse=(--device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined
     --security-opt seccomp=unconfined)
 drive_filter=()
@@ -117,8 +114,6 @@ cargo test --locked -p transitus-rdp --test gateway_e2e -- --ignored --test-thre
 cargo test --locked -p transitus-app --bin transitus rdp_e2e_a_session_connects_and_draws_through_a_jump_host \
     -- --ignored --test-threads=1
 
-# The graphics pipeline with RemoteFX Progressive, then with H.264 through Cisco's library.
-TRANSITUS_RDP_OPENH264="$(openh264_fetch "${repo_root}/target/openh264")"
-export TRANSITUS_RDP_OPENH264
+# The graphics pipeline with RemoteFX Progressive, then with H.264.
 cargo test --locked -p transitus-rdp --test rdp_graphics_e2e -- --ignored --test-threads=1
 echo "rdp e2e: ok"

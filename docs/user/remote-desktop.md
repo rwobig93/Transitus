@@ -73,7 +73,7 @@ A session inherits each of these from its [protocol profile](profiles.md#protoco
 | Security keys and Windows Hello (WebAuthn) | Off | Lets websites and apps in the remote session use this computer's security keys and Windows Hello. See [Security keys and Windows Hello](#security-keys-and-windows-hello) |
 | Ask me before each request | On | Shows an Allow prompt before each security key request reaches your key. Only used while the row above is on. An administrator can force it on |
 | Play remote audio | Off | Plays the remote computer's sound on this computer's default output device. Formats: PCM, ADPCM and G.711 (no Opus or AAC). An administrator can turn it off for every session |
-| Use H.264 graphics | Off | Lets the server draw through the graphics pipeline with H.264 video, smoother for video and moving content. Needs Cisco's OpenH264 library, which Transitus does not include: see [H.264 graphics](#h264-graphics). Without the library the session draws as before and the tab warns why. An administrator can turn it off for every session |
+| Use H.264 graphics | Off | Lets the server draw through the graphics pipeline with H.264 video, smoother for video and moving content: see [H.264 graphics](#h264-graphics). An administrator can turn it off for every session |
 | Use the graphics pipeline | Off | Lets the server draw through the graphics pipeline with the codecs Windows prefers (progressive and ClearCodec) even without H.264. Servers without the pipeline keep drawing as before |
 | Remote action bar | On | The key buttons on an edge of the desktop, see [above](#send-ctrlaltdel-and-other-keys-windows-keeps) |
 | Remote action bar position | Left | Which edge of the desktop the bar sits on: Left, Top, Right or Bottom. Inherited from the RDP profile until you set it |
@@ -186,16 +186,7 @@ The connect dialog shows the gateway fields below the server's account when it n
 
 ### H.264 graphics
 
-With **Use H.264 graphics** on, a Windows server can send the desktop as H.264 video (the RDP graphics pipeline), which looks smoother for video and moving content. Transitus decodes it with Cisco's OpenH264 library, which you download from Cisco yourself so that Cisco's patent licence covers it:
-
-1. Download the file for your computer from Cisco: `https://ciscobinary.openh264.org/openh264-2.7.0-win64.dll.bz2` on Windows, `https://ciscobinary.openh264.org/libopenh264-2.7.0-linux64.8.so.bz2` on Linux (other platforms are listed on the [administrator page](../admin/rdp-h264.md#get-ciscos-library))
-2. Unpack it and keep its name (7-Zip on Windows, `bzip2 -d` on Linux)
-3. Put it in a folder named `openh264` in the [data folder](settings.md#where-files-live): `%LOCALAPPDATA%\Transitus\openh264\` on Windows, `~/.local/share/Transitus/openh264/` on Linux
-4. Turn on **Use H.264 graphics** in the session and connect
-
-Transitus checks the file against the SHA-256 Cisco publishes before loading it, at each connect; any other file or version is refused. When H.264 cannot be used the session still connects and draws with RemoteFX or bitmaps, and the tab shows a warning with the reason. An administrator may provide the library in another folder or turn H.264 off, see [RDP H.264 graphics](../admin/rdp-h264.md)
-
-"OpenH264 Video Codec provided by Cisco Systems, Inc." Cisco's licence for the library is in `THIRD-PARTY-NOTICES` in the application folder
+With **Use H.264 graphics** on, a Windows server can send the desktop as H.264 video (the RDP graphics pipeline), which looks smoother for video and moving content. Transitus decodes it itself; there is nothing to install. Turn on **Use H.264 graphics** in the session and connect. When the server does not use H.264 the session draws with RemoteFX or bitmaps as before. An administrator may turn H.264 off for every session, see [RDP H.264 graphics](../admin/rdp-h264.md)
 
 ### Server redirection
 
@@ -209,7 +200,7 @@ A server behind a Remote Desktop Connection Broker can answer the connection by 
 - Smart card and pluggable (PAA) sign-in to an RD Gateway are not supported
 - A consent message the gateway sends is accepted without being shown, and the gateway's idle timeout is left to the gateway
 - Kerberos during NLA needs a domain controller (KDC) that Transitus can reach directly; a KDC proxy (HTTPS) is not supported
-- H.264 graphics work only with Cisco's OpenH264 2.7.0 library; with H.264 off the server draws with RemoteFX or plain bitmaps
+- H.264 graphics decode 8-bit 4:2:0 video, the format RDP servers send; with H.264 off the server draws with RemoteFX or plain bitmaps
 - Sound plays on the default output device only, in PCM, ADPCM or G.711; a server that offers only Opus or AAC plays nothing, and the remote microphone is not redirected
 - A smart card reader with a PIN pad takes the PIN on the pad only when its driver offers the PC/SC PIN pad features; otherwise type the PIN into the remote sign-in screen
 - Security keys on Linux are USB only: no NFC or Bluetooth keys, no keys that speak only the older U2F protocol, and no Windows Hello
@@ -283,7 +274,6 @@ For a server with several screens, **Split screens** shows one screen per window
 | No security key prompt appears in the remote session | The row is off in the session, an administrator turned it off, or the server does not allow WebAuthn redirection | Turn on **Security keys and Windows Hello (WebAuthn)** in the session, check the warnings pill, and ask the server administrator to allow redirection (the policy "Do not allow WebAuthn redirection" must not be enabled) |
 | Linux: the key is not detected | The key is not plugged in, or its `/dev/hidraw` node is not readable by you | Replug the key and check `ls -l /dev/hidraw*`; systemd 244 and later grants the signed-in user access |
 | Windows: the tab warns that this Windows version cannot answer a security key request | The server sends only a hash of the request and this Windows version cannot answer that kind | Update Windows, or use a server that sends the full request |
-| The tab warns that H.264 graphics are off for this connection | The OpenH264 library is missing, is not Cisco's 2.7.0 file for this computer, or did not load; the warning names which | Follow [H.264 graphics](#h264-graphics) and keep the file name Cisco gives it |
 | VNC says the server does not offer the security type | The session pins a type the server lacks | Set **Strongest available**, or the type the server offers |
 | VNC says the server no longer offers secure authentication | The server's certificate or RA2 key is saved, but it offered only types that do not prove its identity, which someone on the network can cause | Check the server's security settings. When it really dropped VeNCrypt and RA2, choose **Forget saved server identity** in the tab's bar and connect again |
 

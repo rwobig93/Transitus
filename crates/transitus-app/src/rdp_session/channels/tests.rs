@@ -152,56 +152,34 @@ fn audio_output_follows_the_session_and_the_admin_lock_forces_it_off() {
     );
 }
 
-/// H.264 reaches the connection only when the session turns it on and the policy allows
-/// it; the library place comes from the caller, and none leaves the classic codecs.
+/// H.264 reaches the connection only when the session turns it on and the policy allows it.
 #[test]
 fn h264_follows_the_session_and_the_admin_lock_forces_it_off() {
-    let library = || Some(H264Library::at("/data/openh264/libopenh264.so"));
-    let (mut config, mut channels, _) =
+    let (config, channels, _) =
         TabChannels::plan(&RdpChannelSettings::default(), RdpChannelGate::default());
-    channels.offer_h264(&mut config, library());
-    assert_eq!(config.h264, None, "off by default");
+    assert!(!config.h264, "off by default");
     assert!(!channels.uses(Tightened::RdpH264));
 
     let drawing = RdpChannelSettings {
         h264: true,
         ..RdpChannelSettings::default()
     };
-    let (mut config, mut channels, _) = TabChannels::plan(&drawing, RdpChannelGate::default());
-    assert_eq!(config.h264, None, "named by offer_h264 only");
-    channels.offer_h264(&mut config, library());
-    assert_eq!(config.h264, library());
+    let (config, channels, _) = TabChannels::plan(&drawing, RdpChannelGate::default());
+    assert!(config.h264);
     assert!(channels.uses(Tightened::RdpH264));
-    assert_eq!(channels.h264_unavailable(), None);
 
     let locked = RdpChannelGate {
         h264: false,
         ..RdpChannelGate::default()
     };
-    let (mut config, mut channels, _) = TabChannels::plan(&drawing, locked);
-    channels.offer_h264(&mut config, library());
-    assert_eq!(config.h264, None, "the admin lock wins");
+    let (config, channels, _) = TabChannels::plan(&drawing, locked);
+    assert!(!config.h264, "the admin lock wins");
     assert!(!channels.uses(Tightened::RdpH264));
     assert_eq!(
         config.clipboard,
         ClipboardSharing::Both,
         "only H.264 is off"
     );
-
-    let (mut config, mut channels, _) = TabChannels::plan(&drawing, RdpChannelGate::default());
-    channels.offer_h264(&mut config, None);
-    assert_eq!(config.h264, None);
-    assert_eq!(
-        channels.h264_unavailable(),
-        Some(&H264Unavailable::UnsupportedPlatform)
-    );
-    channels.connected_h264(Some(H264Unavailable::Missing {
-        path: "/data/openh264/libopenh264.so".into(),
-    }));
-    assert!(matches!(
-        channels.h264_unavailable(),
-        Some(H264Unavailable::Missing { .. })
-    ));
 }
 
 /// The pipeline option is independent of H.264 and of the H.264 admin lock.
@@ -228,14 +206,6 @@ fn the_graphics_pipeline_follows_the_session_whatever_happens_to_h264() {
     };
     let (_, channels, _) = TabChannels::plan(&both, locked);
     assert!(channels.graphics_pipeline(), "the H.264 lock leaves it on");
-
-    let (mut config, mut channels, _) = TabChannels::plan(&both, RdpChannelGate::default());
-    channels.offer_h264(&mut config, None);
-    assert!(!channels.uses(Tightened::RdpH264));
-    assert!(
-        channels.graphics_pipeline(),
-        "no library keeps the pipeline"
-    );
 }
 
 #[test]

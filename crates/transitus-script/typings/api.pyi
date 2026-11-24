@@ -1592,7 +1592,7 @@ class RdpChannelOverrides(TypedDict):
 	graphics_pipeline: NotRequired[bool | None]
 	"""Draw through the graphics pipeline even without H.264; absent inherits (off)."""
 	h264: NotRequired[bool | None]
-	"""Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present; absent inherits (off). The admin policy can forbid it."""
+	"""Draw through the graphics pipeline with H.264; absent inherits (off). The admin policy can forbid it."""
 	smartcard: NotRequired[RdpSmartCardShareChoice | None]
 	"""The one local smart card reader the server may use; absent inherits (none)."""
 	webauthn: NotRequired[bool | None]
@@ -1663,7 +1663,7 @@ class RdpOverrides(TypedDict):
 	graphics_pipeline: NotRequired[bool | None]
 	"""Draw through the graphics pipeline (progressive, ClearCodec, and H.264 when it is on and works) even without H.264. Off by default."""
 	h264: NotRequired[bool | None]
-	"""Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present. Off by default; the admin policy can forbid it."""
+	"""Draw through the graphics pipeline with H.264. Off by default; the admin policy can forbid it."""
 	monitors: NotRequired[RdpMonitorChoice | None]
 	scale: NotRequired[RdpScale | None]
 	security: NotRequired[RdpSecurity | None]
@@ -1733,7 +1733,7 @@ class RdpSettings(TypedDict):
 	graphics_pipeline: bool
 	"""Draw through the graphics pipeline (progressive, ClearCodec, and H.264 when it is on and works) even without H.264. Off by default."""
 	h264: bool
-	"""Draw through the graphics pipeline with H.264 when Cisco's OpenH264 library is present. Off by default; the admin policy can forbid it."""
+	"""Draw through the graphics pipeline with H.264. Off by default; the admin policy can forbid it."""
 	monitors: RdpMonitorChoice
 	scale: RdpScale
 	security: RdpSecurity

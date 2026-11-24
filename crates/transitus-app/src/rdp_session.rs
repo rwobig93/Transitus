@@ -88,8 +88,8 @@ use transitus_display::{ClipboardError, DisplayRequest, KeyCombo, Monitor};
 use transitus_proto::transport::{TransportEvent, TransportState};
 use transitus_rdp::{
     BoxFuture, CertificateRole, CertificateTrust, Credentials, DesktopLayout, FilePinStore,
-    Fingerprint, H264Library, MultiMonitor, RdpConfig, RdpEvent, RdpSession, RoutingCookie,
-    TrustDecision, TrustPrompter, UntrustedCertificate,
+    Fingerprint, MultiMonitor, RdpConfig, RdpEvent, RdpSession, RoutingCookie, TrustDecision,
+    TrustPrompter, UntrustedCertificate,
 };
 
 use self::channels::{PASTE_FALLBACK, TabChannels};
@@ -368,9 +368,6 @@ pub struct RdpSessions {
     tracker: Option<LiveTracker>,
     /// The channels the admin policy allows, as of the latest connect.
     gate: RdpChannelGate,
-    /// The OpenH264 library the admin policy names, as of the latest connect; `None` looks in
-    /// the data folder.
-    h264_library: Option<PathBuf>,
     /// The proxy settings as of the latest connect, to read a saved session again on reconnect.
     proxy: ProxyMode,
     locked_proxy: bool,
@@ -415,7 +412,6 @@ impl Default for RdpSessions {
             monitor_source: crate::monitors::local_monitors,
             tracker: None,
             gate: RdpChannelGate::default(),
-            h264_library: None,
             proxy: ProxyMode::default(),
             locked_proxy: false,
             profiles: ProfileInputs::default(),
@@ -562,18 +558,8 @@ impl RdpSessions {
     fn remember_policy(&mut self, effective: &EffectiveSettings, locked: &LockedFields) {
         self.gate = effective.rdp_channels;
         self.sites.clone_from(&effective.rdp_webauthn_sites);
-        self.h264_library.clone_from(&effective.rdp_h264_library);
         self.proxy.clone_from(&effective.proxy);
         self.locked_proxy = locked.proxy;
-    }
-
-    /// Where a connect looks for Cisco's OpenH264 library: the administrator's path, else the
-    /// `openh264` folder of the data folder.
-    fn h264_library(&self) -> Option<H264Library> {
-        match &self.h264_library {
-            Some(path) => Some(H264Library::at(path.clone())),
-            None => self.data_dir.as_deref().and_then(H264Library::in_data_dir),
-        }
     }
 
     /// Connects a quick connect when it is RDP; `None` otherwise.

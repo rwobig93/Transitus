@@ -32,12 +32,12 @@
 //!   `assert!`s remain on gateway packets. KDC proxy (MS-KKDCP) is not used.
 //! - Codecs: RemoteFX, planar, interleaved RLE and uncompressed bitmaps through
 //!   `ironrdp-session`. The graphics pipeline (`ironrdp-egfx` 0.5, [`graphics`]) is offered
-//!   when a session turns H.264 on and Cisco's OpenH264 library passes its pinned hash (it then
-//!   advertises AVC444, capability sets 10.7 to 10, and AVC420, 8.1 and 8), or when it turns
-//!   the pipeline on without H.264 ([`RdpConfig::graphics_pipeline`]: version 10 sets with AVC
-//!   off, then 8), and `ironrdp-session` composites its surfaces into the session image.
-//!   The classic codecs stay advertised in every case. Bulk compression is off:
-//!   the connector cannot decompress the Share Data PDUs of a Deactivate-Reactivate sequence.
+//!   when a session turns H.264 on, decoded by `rust_h264` (it then advertises AVC444,
+//!   capability sets 10.7 to 10, and AVC420, 8.1 and 8), or when it turns the pipeline on
+//!   without H.264 ([`RdpConfig::graphics_pipeline`]: version 10 sets with AVC off, then 8), and
+//!   `ironrdp-session` composites its surfaces into the session image. The classic codecs stay
+//!   advertised in every case. Bulk compression is off: the connector cannot decompress the Share
+//!   Data PDUs of a Deactivate-Reactivate sequence.
 //! - Resize and desktop scale: `ironrdp-displaycontrol` monitor layouts ([`display`]);
 //!   multi-monitor layouts and what IronRDP lacks for them in [`multimonitor`].
 //! - Virtual channels ([`channels`]): clipboard text (`ironrdp-cliprdr`) and one shared
@@ -83,7 +83,6 @@ pub use gateway::{
     GatewayCredentials, GatewayDialer, GatewayEndpoint, GatewayEndpointError, GatewayLimits,
     ensure_process_provider,
 };
-pub use graphics::{H264Library, H264Unavailable};
 pub use multimonitor::MultiMonitor;
 pub use pins::{FilePinStore, Fingerprint, MemoryPinStore, PinStore};
 pub use reconnect::{Reconnector, Refreshed, RetryRefresh, RetryTarget};

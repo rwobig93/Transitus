@@ -9,7 +9,6 @@
 //! - `TRANSITUS_RDP_HOST` (or `TRANSITUS_RDP_GFX_HOST` when the server runs elsewhere) and
 //!   `TRANSITUS_RDP_GFX_PORT`: the xrdp 0.10 server
 //! - `TRANSITUS_RDP_USERNAME`, `TRANSITUS_RDP_PASSWORD` (the image's test-only account)
-//! - `TRANSITUS_RDP_OPENH264`: Cisco's OpenH264 library for this computer, for the H.264 test
 //!
 //! What the pipeline negotiated is read from the session's log ("graphics pipeline capabilities
 //! confirmed"), captured through a process-wide tracing subscriber, so the tests run one at a
@@ -24,7 +23,7 @@ use transitus_core::logging::Secret;
 use transitus_display::{Framebuffer, SharedFramebuffer};
 use transitus_proto::transport::TransportState;
 use transitus_rdp::{
-    BoxFuture, CertificateTrust, ConnectAttempts, Credentials, Dialer, H264Library, MemoryPinStore,
+    BoxFuture, CertificateTrust, ConnectAttempts, Credentials, Dialer, MemoryPinStore,
     RDP_CONNECT_TIMEOUT, RdpConfig, RdpEvent, RdpSecurity, RdpSession, SessionEnv, TrustDecision,
     TrustPrompter, UntrustedCertificate,
 };
@@ -121,7 +120,7 @@ struct Session {
     framebuffer: SharedFramebuffer,
 }
 
-fn start(env: &Env, h264: Option<H264Library>) -> Session {
+fn start(env: &Env, h264: bool) -> Session {
     let credentials = Credentials::new(&env.username, Secret::new(env.password.clone()));
     let mut config = RdpConfig::new(env.host.clone(), env.port, credentials);
     config.security = RdpSecurity::TlsOnly;
@@ -204,7 +203,7 @@ async fn connect_and_paint(session: &mut Session) -> (String, Vec<RdpEvent>) {
 async fn rdp_e2e_the_pipeline_without_h264_paints_the_desktop() {
     let env = env();
     capture_logs();
-    let mut session = start(&env, None);
+    let mut session = start(&env, false);
 
     let (line, _) = connect_and_paint(&mut session).await;
 
@@ -212,22 +211,24 @@ async fn rdp_e2e_the_pipeline_without_h264_paints_the_desktop() {
     assert!(line.contains("avc=false"), "{line}");
 }
 
-/// With Cisco's library the server confirms a set with AVC on and paints the desktop with
-/// H.264.
+/// With H.264 on the server confirms a set with AVC on and paints the desktop with H.264, which
+/// the decoder takes without failing the pipeline (that would reconnect with the classic codecs).
 #[tokio::test]
 #[ignore = "needs the RDP test servers (scripts/rdp-e2e.sh)"]
 async fn rdp_e2e_the_pipeline_with_h264_paints_the_desktop() {
     let env = env();
-    let library = H264Library::at(var("TRANSITUS_RDP_OPENH264"));
     capture_logs();
-    let mut session = start(&env, Some(library));
+    let mut session = start(&env, true);
 
     let (line, events) = connect_and_paint(&mut session).await;
 
     assert!(line.contains("avc=true"), "{line}");
-    let h264_unavailable = events.iter().find_map(|event| match event {
-        RdpEvent::Connected(info) => info.h264_unavailable.clone(),
-        _ => None,
-    });
-    assert_eq!(h264_unavailable, None, "the library loaded");
+    let connections: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            RdpEvent::Connected(info) => Some(info.graphics_pipeline_failed.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(connections, [None], "one connection, its pipeline intact");
 }

@@ -800,13 +800,9 @@ pub(super) fn rdp_audio_row<'a>(fields: &FieldView<'_>, form: &RdpForm) -> Eleme
     )
 }
 
-/// The notes under the H.264 row; the Cisco attribution always shows, for it is owed where the
-/// user controls the library's use.
+/// The notes under the H.264 row.
 pub(super) fn rdp_h264_notes(locked: bool) -> Vec<&'static str> {
-    let mut notes = vec![
-        strings::EDITOR_RDP_H264_HELP,
-        strings::EDITOR_RDP_H264_ATTRIBUTION,
-    ];
+    let mut notes = vec![strings::EDITOR_RDP_H264_HELP];
     if locked {
         notes.push(strings::EDITOR_RDP_H264_LOCKED);
     }

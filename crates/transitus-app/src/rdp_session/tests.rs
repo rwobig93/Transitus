@@ -465,7 +465,6 @@ fn a_redirect_shows_where_the_session_went_until_it_connects_to_the_saved_server
             certificate: transitus_rdp::Fingerprint::of(b"certificate"),
             endpoint: endpoint.to_owned(),
             gateway_limits: None,
-            h264_unavailable: None,
             graphics_pipeline_failed: None,
         })
     };
@@ -528,7 +527,6 @@ fn the_certificate_of_the_current_connection_is_kept_and_a_redirect_target_repla
             certificate: transitus_rdp::Fingerprint::of(certificate),
             endpoint: endpoint.to_owned(),
             gateway_limits: None,
-            h264_unavailable: None,
             graphics_pipeline_failed: None,
         }),
     };
@@ -576,7 +574,6 @@ fn the_details_show_the_certificate_fingerprint_once_connected() {
                 certificate: transitus_rdp::Fingerprint::of(b"saved"),
                 endpoint,
                 gateway_limits: None,
-                h264_unavailable: None,
                 graphics_pipeline_failed: None,
             }),
         },
@@ -605,7 +602,6 @@ fn a_graphics_pipeline_fallback_is_a_warning_while_it_lasts() {
             certificate: transitus_rdp::Fingerprint::of(b"saved"),
             endpoint: endpoint.clone(),
             gateway_limits: None,
-            h264_unavailable: None,
             graphics_pipeline_failed: failed.map(str::to_owned),
         }),
     };

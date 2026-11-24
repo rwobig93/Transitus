@@ -159,7 +159,7 @@ fn a_refused_message_is_kept_and_passed_on() {
 fn after_a_failure_the_session_offers_the_classic_codecs_only() {
     let mut fallback = GraphicsFallback::default();
     assert!(matches!(
-        fallback.offer(None, true).drawing,
+        fallback.offer(false, true).drawing,
         crate::graphics::Drawing::Pipeline { decoder: None }
     ));
     assert_eq!(fallback.reason(), None);
@@ -168,7 +168,7 @@ fn after_a_failure_the_session_offers_the_classic_codecs_only() {
     fallback.pipeline_failed("another");
 
     assert!(matches!(
-        fallback.offer(None, true).drawing,
+        fallback.offer(false, true).drawing,
         crate::graphics::Drawing::Classic
     ));
     assert_eq!(fallback.reason(), Some("bad PDU"));

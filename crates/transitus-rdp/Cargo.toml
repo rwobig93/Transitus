@@ -21,9 +21,8 @@ ironrdp-connector = "0.12.0"
 ironrdp-core = "0.3.1"
 ironrdp-displaycontrol = "0.10.0"
 ironrdp-dvc = "0.10.0"
-# The graphics pipeline (MS-RDPEGFX, `graphics` module), offered only when a session turns H.264
-# on and Cisco's OpenH264 library loads. Its own `openh264*` features stay off: the decoder is
-# ours, so the library is checked against our pinned Cisco hashes before it loads.
+# The graphics pipeline (MS-RDPEGFX, `graphics` module), offered when a session turns H.264 or
+# the pipeline on. Its optional decoder features stay off: the H.264 decoder is `rust_h264`.
 ironrdp-egfx = "0.5.0"
 ironrdp-graphics = "0.11.0"
 # RD Gateway transport (`gateway` module): `GwClient` opens the MS-TSGU tunnel itself, securing it
@@ -51,12 +50,10 @@ ironrdp-svc = "0.10.0"
 # The gateway leg's TLS (through `ironrdp-mstsgu`) and its callback types.
 ironrdp-tls = { version = "0.3.0", default-features = false, features = ["rustls-ring"] }
 ironrdp-tokio = "0.12.0"
-# H.264 decoding for the graphics pipeline through Cisco's prebuilt OpenH264 library, loaded at
-# run time (`libloading`, BSD-2-Clause). No `source` feature: the codec is never compiled in, and
-# Cisco's patent licence covers only its own binary, which the user or administrator downloads.
-openh264 = { version = "0.9.9", default-features = false, features = ["libloading"] }
-# The `API` trait and version type of the loaded library (the version check after loading).
-openh264-sys2 = { version = "0.9.9", default-features = false, features = ["libloading"] }
+# H.264 decoding for the graphics pipeline (`graphics::decoder`): a pure Rust decoder (MIT OR
+# Apache-2.0, no dependencies of its own) for Baseline, Main and High with CAVLC and CABAC. Pinned
+# exactly: a young single-maintainer crate whose output each bump must re-check.
+rust_h264 = "=0.6.1"
 # The WebAuthn request guard compares sha256(clientDataJSON) with the CTAP clientDataHash.
 sha2 = "0.11.0"
 thiserror = "2.0.21"

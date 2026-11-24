@@ -15,7 +15,7 @@ use ironrdp_pdu::geometry::InclusiveRectangle;
 use ironrdp_session::SessionResult;
 use ironrdp_session::image::DecodedImage;
 
-use super::{GraphicsOffer, H264Library};
+use super::GraphicsOffer;
 
 /// The graphics pipeline's channel as a connection registers it: forwards everything to the
 /// pipeline and keeps the first error the pipeline returned, then returns that error unchanged.
@@ -98,11 +98,11 @@ pub(crate) struct GraphicsFallback {
 
 impl GraphicsFallback {
     /// The offer for the next connection (see [`GraphicsOffer::open`]).
-    pub(crate) fn offer(&self, library: Option<&H264Library>, pipeline: bool) -> GraphicsOffer {
+    pub(crate) fn offer(&self, h264: bool, pipeline: bool) -> GraphicsOffer {
         if self.reason.is_some() {
             return GraphicsOffer::classic();
         }
-        GraphicsOffer::open(library, pipeline)
+        GraphicsOffer::open(h264, pipeline)
     }
 
     /// The pipeline failed with `reason`; the first reason is kept.

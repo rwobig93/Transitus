@@ -2216,18 +2216,6 @@ fn a_field_the_tab_hides_keeps_its_stored_units() {
     assert_eq!(config, ProtocolConfig::Sftp(stored));
 }
 
-/// Cisco's binary licence asks for its sentence, verbatim, where the user turns H.264 on.
-#[test]
-fn the_h264_row_carries_ciscos_attribution_locked_or_not() {
-    for locked in [false, true] {
-        assert!(
-            rdp_h264_notes(locked)
-                .contains(&"OpenH264 Video Codec provided by Cisco Systems, Inc."),
-            "locked: {locked}"
-        );
-    }
-}
-
 #[test]
 fn the_graphics_pipeline_is_set_stored_and_reset_independently_of_h264() {
     let mut forms = ProtocolForms::from_config(&blank_config(ProtocolKind::Rdp));

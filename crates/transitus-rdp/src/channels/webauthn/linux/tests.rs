@@ -87,6 +87,7 @@ struct KeyState {
     /// Every CTAP2 command (command byte, then CBOR).
     commands: Vec<Vec<u8>>,
     cancels: usize,
+    /// Every PIN token asked of the key.
     pin_tokens: usize,
     /// The revision written to fidoServiceRevisionBitfield over BLE.
     ble_revision: Option<u8>,
@@ -521,6 +522,8 @@ struct Keys {
     ble_connected: bool,
     /// Every token asked for over a channel.
     channel_tokens: Mutex<Vec<String>>,
+    /// The key the last channel was opened to, which a token is asked of.
+    opened: Mutex<Option<Key>>,
 }
 
 impl Keys {
@@ -537,6 +540,7 @@ impl Keys {
             ble_connected: true,
             listed: AtomicUsize::new(0),
             channel_tokens: Mutex::default(),
+            opened: Mutex::default(),
         }
     }
 
@@ -573,6 +577,12 @@ impl Keys {
     fn channel_tokens(&self) -> Vec<String> {
         self.channel_tokens.lock().expect("tokens").clone()
     }
+
+    /// `key`, remembered as the one the next token is asked of.
+    fn opening(&self, key: &Key) -> Key {
+        *self.opened.lock().expect("opened") = Some(key.clone());
+        key.clone()
+    }
 }
 
 impl SecurityKeys for Keys {
@@ -596,19 +606,7 @@ impl SecurityKeys for Keys {
     }
 
     fn open(&self, path: &str) -> Result<KeyIo, FidoError> {
-        Ok(KeyIo(self.key(path)?.clone()))
-    }
-
-    fn pin_token(&self, path: &str, pin: &str) -> Result<PinToken, FidoError> {
-        let mut state = self.key(path)?.state();
-        state.pin_tokens += 1;
-        if pin == PIN {
-            state.retries = RETRIES;
-            Ok(PinToken::from_bytes(TOKEN.to_vec()))
-        } else {
-            state.retries -= 1;
-            Err(FidoError::PinInvalid)
-        }
+        Ok(KeyIo(self.opening(self.key(path)?)))
     }
 
     fn list_nfc(&self) -> Result<Vec<NfcDeviceInfo>, FidoError> {
@@ -626,7 +624,7 @@ impl SecurityKeys for Keys {
             .and_then(|index| self.nfc.get(index))
             .ok_or(FidoError::NoDevice)?;
         Ok(CardKey {
-            key: key.clone(),
+            key: self.opening(key),
             chained: Vec::new(),
         })
     }
@@ -655,13 +653,14 @@ impl SecurityKeys for Keys {
             .and_then(|index| self.ble.get(index))
             .ok_or(FidoError::NoDevice)?;
         Ok(BleKey {
-            key: key.clone(),
+            key: self.opening(key),
             assembler: Assembler::default(),
             outgoing: VecDeque::new(),
         })
     }
 
-    /// The real exchange is tested in `transitus-fido`; here the PIN maps to [`TOKEN`].
+    /// The real exchange is tested in `transitus-fido`; here the PIN maps to [`TOKEN`], and a
+    /// wrong one costs the key last opened a retry.
     fn channel_token(
         &self,
         _channel: &mut dyn CtapChannel,
@@ -673,9 +672,14 @@ impl SecurityKeys for Keys {
             .lock()
             .expect("tokens")
             .push(format!("{request:?}"));
+        let key = self.opened.lock().expect("opened").clone();
+        let mut state = key.as_ref().expect("an opened key").state();
+        state.pin_tokens += 1;
         if pin == PIN {
+            state.retries = RETRIES;
             Ok(PinToken::from_bytes(TOKEN.to_vec()))
         } else {
+            state.retries -= 1;
             Err(FidoError::PinInvalid)
         }
     }
@@ -811,6 +815,11 @@ async fn a_required_pin_inserts_the_auth_param_over_the_server_hash() {
         assert_eq!(
             *h.prompter.pin_purposes.lock().expect("purposes"),
             [PinPurpose::Ceremony]
+        );
+        assert_eq!(
+            h.backend.keys.channel_tokens(),
+            ["Default"],
+            "a USB key gives its token over the open channel too"
         );
     }
 }
@@ -1072,11 +1081,6 @@ async fn get_credentials_lists_the_sites_credentials_after_the_pin() {
         )],
         "a token for credential management of this site only"
     );
-    assert_eq!(
-        key.state().pin_tokens,
-        0,
-        "the token comes over the channel"
-    );
     assert_eq!(key.sent(0x0A).len(), 2, "begin, then one getNext");
     assert_eq!(h.prompter.done.load(Ordering::SeqCst), 1);
 }
@@ -1218,7 +1222,7 @@ async fn an_nfc_key_gets_its_pin_token_over_the_card() {
     let expected = PinToken::from_bytes(TOKEN.to_vec()).auth_param(&ceremony.hash);
     assert_eq!(map[&CborKey::Int(6)], CborValue::Bytes(expected));
     assert_eq!(h.backend.keys.channel_tokens(), ["Default"]);
-    assert_eq!(card.state().pin_tokens, 0, "no HID path for a card");
+    assert_eq!(card.state().pin_tokens, 1, "asked of the card");
 }
 
 #[tokio::test]
@@ -1317,7 +1321,7 @@ async fn a_ble_key_gets_its_pin_token_over_the_link() {
     let expected = PinToken::from_bytes(TOKEN.to_vec()).auth_param(&ceremony.hash);
     assert_eq!(map[&CborKey::Int(6)], CborValue::Bytes(expected));
     assert_eq!(h.backend.keys.channel_tokens(), ["Default"]);
-    assert_eq!(key.state().pin_tokens, 0, "no HID path for a BLE key");
+    assert_eq!(key.state().pin_tokens, 1, "asked of the BLE key");
 }
 
 #[tokio::test]

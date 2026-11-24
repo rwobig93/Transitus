@@ -3,8 +3,8 @@
 use crate::FidoError;
 
 /// Runs `work` on tokio's blocking pool. HID calls may block until the user touches the key,
-/// and the libraries underneath can panic (hidapi initialisation is `expect`ed); a panic or a
-/// cancelled worker surfaces as [`FidoError::Backend`] instead of unwinding into the caller.
+/// and the code underneath can panic; a panic or a cancelled worker surfaces as
+/// [`FidoError::Backend`] instead of unwinding into the caller.
 pub async fn run_blocking<T, E>(
     work: impl FnOnce() -> Result<T, E> + Send + 'static,
 ) -> Result<T, E>

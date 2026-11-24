@@ -30,9 +30,6 @@ pub trait SecurityKeys: Send + Sync + 'static {
     fn list(&self) -> Result<Vec<HidDeviceInfo>, FidoError>;
     /// Opens the USB key at `path`.
     fn open(&self, path: &str) -> Result<Self::Io, FidoError>;
-    /// Exchanges `pin` for a PIN token of the USB key at `path`; the key must not be open
-    /// elsewhere in this process meanwhile.
-    fn pin_token(&self, path: &str, pin: &str) -> Result<PinToken, FidoError>;
     /// The NFC keys lying on a reader now.
     fn list_nfc(&self) -> Result<Vec<NfcDeviceInfo>, FidoError>;
     /// Connects to the card on `reader`.
@@ -68,10 +65,6 @@ impl SecurityKeys for SystemKeys {
 
     fn open(&self, path: &str) -> Result<HidTransport, FidoError> {
         HidTransport::open(path)
-    }
-
-    fn pin_token(&self, path: &str, pin: &str) -> Result<PinToken, FidoError> {
-        PinToken::obtain(path, pin)
     }
 
     fn list_nfc(&self) -> Result<Vec<NfcDeviceInfo>, FidoError> {
@@ -395,10 +388,6 @@ mod tests {
                 answer,
                 outgoing: VecDeque::new(),
             })
-        }
-
-        fn pin_token(&self, _path: &str, _pin: &str) -> Result<PinToken, FidoError> {
-            Err(FidoError::Backend("not here".into()))
         }
 
         fn list_nfc(&self) -> Result<Vec<NfcDeviceInfo>, FidoError> {

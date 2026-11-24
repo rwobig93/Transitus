@@ -43,22 +43,6 @@ impl FidoError {
             other => Self::Ctap(other),
         }
     }
-
-    /// The error for a message of the form `0xNN ...` as ctap-hid-fido2 reports CTAP statuses;
-    /// any other message becomes [`FidoError::Backend`].
-    pub fn from_message(message: &str) -> Self {
-        let status = message
-            .split(char::is_whitespace)
-            .find_map(|word| word.strip_prefix("0x").or_else(|| word.strip_prefix("0X")))
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        match status {
-            Some(status) => match Self::from_status(status) {
-                Self::Ctap(_) => Self::Backend(message.to_owned()),
-                known => known,
-            },
-            None => Self::Backend(message.to_owned()),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -79,25 +63,5 @@ mod tests {
         ] {
             assert_eq!(FidoError::from_status(status), expected, "{status:#x}");
         }
-    }
-
-    #[test]
-    fn library_messages_carry_the_status_in_their_first_hex_word() {
-        assert_eq!(
-            FidoError::from_message("0x31 CTAP2_ERR_PIN_INVALID   PIN Invalid."),
-            FidoError::PinInvalid
-        );
-        assert_eq!(
-            FidoError::from_message("0x2F CTAP2_ERR_USER_ACTION_TIMEOUT"),
-            FidoError::Timeout
-        );
-        assert!(matches!(
-            FidoError::from_message("FIDO device not found."),
-            FidoError::Backend(_)
-        ));
-        assert!(
-            matches!(FidoError::from_message("0x7F unknown"), FidoError::Backend(m) if m == "0x7F unknown"),
-            "an unnamed status keeps the whole message"
-        );
     }
 }

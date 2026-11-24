@@ -10,16 +10,14 @@ workspace = true
 
 [dependencies]
 # PIN/UV auth protocol 1 over any transport (`pin::ClientPin`): AES-256-CBC with a zero IV and
-# ECDH P-256, the versions ctap-hid-fido2 already pulls in.
+# ECDH P-256.
 aes = "0.9.4"
 cbc = "0.2.1"
-# CTAP2 maps of the PIN, credential management and NFC code; the version ctap-hid-fido2 uses.
+# CTAP2 maps of the getAssertion, PIN, credential management and NFC code.
 ciborium = "0.2.2"
-# PIN token retrieval on a HID path (`pin::PinToken::obtain`); the CTAPHID transport below is this
-# crate's own. Same version and hidapi features as transitus-ssh, which resolves hidapi through it.
-ctap-hid-fido2 = "3.6.1"
 getrandom = "0.4.3"
-hidapi = { version = "2.6.7", default-features = false, features = ["linux-static-hidraw"] }
+# USB security keys (`hid`); `linux-static-hidraw` needs libudev (libudev-dev to build) on Linux.
+hidapi ={ version = "2.6.7", default-features = false, features = ["linux-static-hidraw"] }
 hmac = "0.13.0"
 # NFC security keys on PC/SC readers (`nfc::pcsc`); the version transitus-smartcard uses.
 pcsc = "2.9.0"

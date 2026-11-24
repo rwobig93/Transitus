@@ -669,19 +669,15 @@ impl<K: SecurityKeys> Access<K> {
         answered.blocking_recv().ok().flatten()
     }
 
-    /// A PIN token from the user's PIN, asking again after a wrong one while retries are left.
-    /// A USB key's channel is closed while the token is obtained through its path (the token
-    /// library opens the key itself) and reopened after; `token` is used over the channel
-    /// otherwise (NFC keys, and every key when `over_channel`).
+    /// A PIN token from the user's PIN over `channel`, asking again after a wrong one while
+    /// retries are left. The retries counted before the PIN that worked come with it.
     fn pin_token(
         &self,
-        key: &KeyRef,
-        mut channel: Channel<K>,
+        channel: &mut Channel<K>,
         request: TokenRequest<'_>,
-        over_channel: bool,
-    ) -> Result<(PinToken, u32, Channel<K>), PinFailure> {
+    ) -> Result<(PinToken, u32), PinFailure> {
         loop {
-            let retries = ClientPin::retries(&mut channel, self.limits()?)?;
+            let retries = ClientPin::retries(channel, self.limits()?)?;
             if retries == 0 {
                 return Err(FidoError::PinBlocked.into());
             }
@@ -696,23 +692,12 @@ impl<K: SecurityKeys> Access<K> {
             if self.stop.stopped() {
                 return Err(FidoError::Cancelled.into());
             }
-            let token = match key {
-                KeyRef::Hid(device) if !over_channel => {
-                    drop(channel);
-                    let token = self.keys.pin_token(&device.path, pin.expose_secret());
-                    channel = self.open(key)?;
-                    token
-                }
-                _ => self.keys.channel_token(
-                    &mut channel,
-                    pin.expose_secret(),
-                    request,
-                    self.limits()?,
-                ),
-            };
+            let token =
+                self.keys
+                    .channel_token(channel, pin.expose_secret(), request, self.limits()?);
             drop(pin);
             match token {
-                Ok(token) => return Ok((token, retries, channel)),
+                Ok(token) => return Ok((token, retries)),
                 Err(FidoError::PinInvalid) => {
                     tracing::debug!("wrong security key PIN");
                 }
@@ -808,10 +793,8 @@ impl<K: SecurityKeys> Ceremony<K> {
         loop {
             tracing::debug!(?verification, "security key user verification");
             let token = if verification == Verification::Pin {
-                let (token, retries, reopened) =
-                    self.access
-                        .pin_token(&key, channel, TokenRequest::Default, false)?;
-                channel = reopened;
+                let (token, retries) =
+                    self.access.pin_token(&mut channel, TokenRequest::Default)?;
                 uv_retries = retries;
                 Some(token)
             } else {
@@ -963,9 +946,9 @@ impl<K: SecurityKeys> Listing<K> {
             return Ok(Vec::new());
         };
         let rp_id = self.access.rp_id.as_str();
-        let (token, _, mut channel) =
-            self.access
-                .pin_token(key, channel, manager.token_request(Some(rp_id)), true)?;
+        let (token, _) = self
+            .access
+            .pin_token(&mut channel, manager.token_request(Some(rp_id)))?;
         Ok(manager.credentials(&mut channel, &token, rp_id, self.access.limits()?)?)
     }
 }

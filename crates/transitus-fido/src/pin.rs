@@ -1,21 +1,14 @@
 //! PIN tokens and `pinUvAuthParam` for CTAP2 requests the caller builds itself.
 //!
-//! Two ways to a token, both PIN/UV auth protocol 1 (ECDH P-256 key agreement, AES-256-CBC with
-//! a zero IV, CTAP 2.1 section 6.5.6):
-//!
-//! - [`PinToken::obtain`] through ctap-hid-fido2 (`getPinToken`), opened on the same HID path
-//!   before the caller's CTAPHID channel is opened, so the two never hold the device at once;
-//! - [`ClientPin`] over any [`CtapChannel`] (HID or NFC), which can also ask for the token
-//!   permissions CTAP 2.1 requires for credential management
-//!   (`getPinUvAuthTokenUsingPinWithPermissions`).
-//!
-//! The `pinUvAuthParam` over a message is computed here, because ctap-hid-fido2 only offers it
-//! through request builders that hash the challenge themselves.
+//! [`ClientPin`] gets a token over any [`CtapChannel`] (USB, NFC or BLE) with PIN/UV auth
+//! protocol 1 (ECDH P-256 key agreement, AES-256-CBC with a zero IV, CTAP 2.1 section 6.5.6):
+//! CTAP 2.0's `getPinToken`, or `getPinUvAuthTokenUsingPinWithPermissions` for the permissions
+//! CTAP 2.1 requires for credential management. [`PinToken::auth_param`] computes the
+//! `pinUvAuthParam` over any message, a client data hash included.
 
 use aes::cipher::block_padding::NoPadding;
 use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
 use ciborium::value::Value;
-use ctap_hid_fido2::{FidoKeyHid, HidParam, LibCfg};
 use hmac::{Hmac, KeyInit, Mac};
 use ring::agreement::{self, ECDH_P256, EphemeralPrivateKey, UnparsedPublicKey};
 use ring::rand::SystemRandom;
@@ -54,20 +47,6 @@ impl PinToken {
         Self {
             key: Zeroizing::new(key),
         }
-    }
-
-    /// Exchanges `pin` for a token with the authenticator at the HID `path`. Blocking.
-    pub fn obtain(path: &str, pin: &str) -> Result<Self, FidoError> {
-        let mut config = LibCfg::init();
-        config.enable_log = false;
-        config.enable_keep_alive_msg = false;
-        config.keep_alive_msg = String::new();
-        let device = FidoKeyHid::new(&[HidParam::Path(path.to_owned())], &config)
-            .map_err(|err| FidoError::from_message(&err.to_string()))?;
-        let mut token = device
-            .get_pin_token(pin)
-            .map_err(|err| FidoError::from_message(&err.to_string()))?;
-        Ok(Self::from_bytes(std::mem::take(&mut token.key)))
     }
 
     /// `pinUvAuthParam` over `message` (a client data hash, or a subcommand and its parameters):

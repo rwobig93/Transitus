@@ -1,6 +1,14 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use ironrdp_mstsgu::GwExtendedAuthentication;
-use tokio_rustls::rustls::ClientConfig;
+use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::rustls::client::danger::{
+    HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
+};
 use tokio_rustls::rustls::crypto::CryptoProvider;
+use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use tokio_rustls::rustls::{ClientConfig, DigitallySignedStruct, ServerConfig, SignatureScheme};
 use transitus_proto::transport::ErrorKind;
 
 use super::*;
@@ -277,6 +285,8 @@ fn recording_over(
         )),
         trust,
         client_name: "client".into(),
+        // A pinned gateway passes the probe, as `gw.example` cannot be reached for one.
+        probe: Box::new(|_| Box::pin(async { Probed::Vouched })),
         open: Box::new(move |tunnel| {
             let trusted = tunnel.check.check(GATEWAY_CERT, "UnknownIssuer");
             seen.lock().expect("seen").push(format!(
@@ -482,4 +492,266 @@ async fn dropping_the_wait_ends_the_future_on_its_own_thread() {
     ended
         .recv_timeout(std::time::Duration::from_secs(10))
         .expect("the future was dropped on its thread");
+}
+
+/// Stands in for the OS trust store: vouches for every certificate, as for a CA-issued one.
+#[derive(Debug)]
+struct CaVouches;
+
+impl ServerCertVerifier for CaVouches {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, tokio_rustls::rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, tokio_rustls::rustls::Error> {
+        Err(tokio_rustls::rustls::Error::General("not used".into()))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, tokio_rustls::rustls::Error> {
+        Err(tokio_rustls::rustls::Error::General("not used".into()))
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        Vec::new()
+    }
+}
+
+/// A TLS gateway on loopback with a fresh self-signed certificate: every connection gets a
+/// handshake and nothing more. Returns its endpoint and the certificate's DER.
+async fn tls_gateway() -> (GatewayEndpoint, Vec<u8>) {
+    let key =
+        rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).expect("certificate");
+    let der = key.cert.der().to_vec();
+    let config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(der.clone())],
+            PrivateKeyDer::Pkcs8(key.signing_key.serialize_der().into()),
+        )
+        .expect("server config");
+    let acceptor = TlsAcceptor::from(Arc::new(config));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let _ = acceptor.accept(tcp).await;
+            });
+        }
+    });
+    let endpoint = GatewayEndpoint::new("127.0.0.1", Some(port)).expect("endpoint");
+    (endpoint, der)
+}
+
+/// The gateway's trust with `pinned` for `gateway`; the OS store vouches for every
+/// certificate, so only the pin can make one untrusted.
+fn ca_vouching_trust(gateway: &GatewayEndpoint, pinned: Option<&[u8]>) -> Arc<CertificateTrust> {
+    let pins = Arc::new(MemoryPinStore::default());
+    if let Some(der) = pinned {
+        pins.pin(&gateway.authority(), Fingerprint::of(der))
+            .expect("pin");
+    }
+    Arc::new(CertificateTrust::with_os_store(pins, Arc::new(CaVouches)))
+}
+
+/// A dialer to `gateway` whose pre-flight probe is real and whose tunnels are counted instead
+/// of opened.
+fn probing(
+    gateway: GatewayEndpoint,
+    trust: Arc<CertificateTrust>,
+    tunnels: Arc<AtomicUsize>,
+) -> GatewayDialer {
+    GatewayDialer {
+        probe: PinProbe::new(gateway.clone(), trust.clone()).boxed(),
+        gateway,
+        transport: RdpGatewayTransport::Http,
+        credentials: Arc::new(GatewayCredentials::new(
+            "alice",
+            Secret::new("pw".to_owned()),
+        )),
+        trust,
+        client_name: "client".into(),
+        open: Box::new(move |_| {
+            tunnels.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(io::Error::other("recorded")) })
+        }),
+    }
+}
+
+/// What a dial of `dialer` failed with.
+async fn dial_error(dialer: &GatewayDialer) -> RdpError {
+    match dialer.dial("win1".into(), 3389).await {
+        Ok(_) => panic!("the recording dialer never connects"),
+        Err(error) => RdpError::from_dial("win1:3389".into(), error),
+    }
+}
+
+#[tokio::test]
+async fn a_pinned_gateway_that_presents_its_certificate_passes_the_probe_and_opens_the_tunnel() {
+    let (gateway, der) = tls_gateway().await;
+    let trust = ca_vouching_trust(&gateway, Some(&der));
+    let tunnels = Arc::new(AtomicUsize::new(0));
+    let dialer = probing(gateway, trust, tunnels.clone());
+
+    let error = dial_error(&dialer).await;
+
+    assert!(
+        matches!(&error, RdpError::Connect { source, .. } if source.to_string() == "recorded"),
+        "{error}"
+    );
+    assert_eq!(tunnels.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_ca_valid_gateway_certificate_that_differs_from_the_pin_is_asked_about_before_any_tunnel()
+{
+    let (gateway, der) = tls_gateway().await;
+    let old = b"the gateway certificate seen before";
+    let trust = ca_vouching_trust(&gateway, Some(old));
+    let tunnels = Arc::new(AtomicUsize::new(0));
+    let dialer = probing(gateway.clone(), trust.clone(), tunnels.clone());
+
+    let RdpError::Untrusted(untrusted) = dial_error(&dialer).await else {
+        panic!("a changed gateway certificate must be asked about");
+    };
+    assert_eq!(untrusted.role, CertificateRole::Gateway);
+    assert_eq!(
+        untrusted.problem,
+        TrustProblem::Changed {
+            pinned: Fingerprint::of(old)
+        }
+    );
+    assert_eq!(untrusted.info.fingerprint, Fingerprint::of(&der));
+    assert_eq!(untrusted.info.endpoint, gateway.authority());
+    assert_eq!(tunnels.load(Ordering::SeqCst), 0, "no tunnel was opened");
+
+    trust
+        .decide(&untrusted, TrustDecision::AcceptAndStore)
+        .await
+        .expect("update");
+    let _ = dial_error(&dialer).await;
+    assert_eq!(
+        tunnels.load(Ordering::SeqCst),
+        1,
+        "the updated pin passes the probe"
+    );
+}
+
+#[tokio::test]
+async fn without_a_gateway_pin_no_probe_runs() {
+    let probes = Arc::new(AtomicUsize::new(0));
+    let tunnels = Arc::new(AtomicUsize::new(0));
+    let counted = probes.clone();
+    let dialer = GatewayDialer {
+        probe: Box::new(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Probed::Vouched })
+        }),
+        ..probing(gateway(), trust(None), tunnels.clone())
+    };
+
+    let _ = dial_error(&dialer).await;
+
+    assert_eq!(probes.load(Ordering::SeqCst), 0);
+    assert_eq!(tunnels.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_gateway_the_probe_cannot_reach_fails_the_connect_without_a_tunnel() {
+    let closed = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = closed.local_addr().expect("address").port();
+    drop(closed);
+    let gateway = GatewayEndpoint::new("127.0.0.1", Some(port)).expect("endpoint");
+    let tunnels = Arc::new(AtomicUsize::new(0));
+    let dialer = probing(
+        gateway.clone(),
+        ca_vouching_trust(&gateway, Some(GATEWAY_CERT)),
+        tunnels.clone(),
+    );
+
+    let error = dial_error(&dialer).await;
+
+    let expected = format!("the RD Gateway {gateway} to check its certificate");
+    assert!(
+        matches!(&error, RdpError::Connect { endpoint, .. } if *endpoint == expected),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("check its certificate"),
+        "{error}"
+    );
+    assert_eq!(tunnels.load(Ordering::SeqCst), 0, "no unprobed fallback");
+}
+
+#[tokio::test]
+async fn a_probe_without_a_handshake_times_out() {
+    let silent = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = silent.local_addr().expect("address").port();
+    let held = tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((tcp, _)) = silent.accept().await {
+            open.push(tcp);
+        }
+    });
+    let gateway = GatewayEndpoint::new("127.0.0.1", Some(port)).expect("endpoint");
+    let trust = ca_vouching_trust(&gateway, Some(GATEWAY_CERT));
+    let probe = PinProbe {
+        timeout: Duration::from_millis(200),
+        ..PinProbe::new(gateway.clone(), trust.clone())
+    };
+
+    let probed = probe
+        .run(trust.known(&gateway.authority()).expect("known"))
+        .await;
+
+    assert!(
+        matches!(&probed, Probed::Failed(RdpError::Connect { source, .. })
+            if source.kind() == io::ErrorKind::TimedOut),
+        "{probed:?}"
+    );
+    held.abort();
+}
+
+#[test]
+fn the_probe_decides_from_what_it_found() {
+    let refused = UntrustedCertificate {
+        info: CertificateInfo::from_der("gw.example:443", GATEWAY_CERT),
+        problem: TrustProblem::Changed {
+            pinned: Fingerprint::of(b"old"),
+        },
+        role: CertificateRole::Gateway,
+    };
+    assert!(Probed::NotPinned.admit().is_ok(), "no pin: no probe");
+    assert!(
+        Probed::from_handshake(Ok(())).admit().is_ok(),
+        "the pin matched"
+    );
+    assert!(matches!(
+        Probed::from_handshake(Err(RdpError::Untrusted(Box::new(refused.clone())))).admit(),
+        Err(RdpError::Untrusted(asked)) if *asked == refused
+    ));
+    assert!(matches!(
+        Probed::from_handshake(Err(RdpError::Tls("handshake".into()))).admit(),
+        Err(RdpError::Tls(_))
+    ));
 }

@@ -38,6 +38,16 @@
 //! question like a server's. `ironrdp-tls` writes this leg's TLS secrets to the file
 //! `SSLKEYLOGFILE` names, when that variable is set.
 //!
+//! Because the callback never sees a certificate the OS roots accept, a gateway with a pin is
+//! first probed ([`PinProbe`]): one direct TLS handshake (no jump host or proxy, like the leg
+//! itself, within [`PROBE_TIMEOUT`]) with the pin-first verifier of [`crate::tls`], so a
+//! certificate that differs from the pin is the changed-certificate question even when the OS
+//! roots vouch for it, and a probe that fails fails the connect. Limits: the probe is a
+//! connection of its own, before the one `ironrdp-mstsgu` opens (time of check to time of use),
+//! so it catches an honest certificate rotation, not an active attacker who presents the pinned
+//! certificate to the probe and another one to the tunnel; and it costs one extra TLS handshake
+//! per connect of a pinned gateway.
+//!
 //! # Limits
 //!
 //! The gateway's device redirection flags turn the clipboard and the shared folder off for that
@@ -53,12 +63,14 @@ use std::net::{Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use ironrdp_mstsgu::{
     GwClient, GwConnectTarget, GwErrorKind, GwRpchRedirectionFlags, RpchStream, gateway_code_label,
 };
 use ironrdp_tls::{CertificateValidation, CertificateValidationCallback};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, ReadBuf};
+use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use tokio_rustls::rustls::crypto::ring;
 use transitus_core::logging::Secret;
@@ -89,6 +101,9 @@ const DATA_PACKET_OVERHEAD: usize = 8 + 2;
 const MAX_TUNNEL_WRITE: usize = PACKET_BUFFER - DATA_PACKET_OVERHEAD;
 /// The facility of an HRESULT that wraps a Win32 error code.
 const WIN32_HRESULT: u32 = 0x8007_0000;
+/// How long the pre-flight probe of a pinned gateway certificate may take to connect and finish
+/// its TLS handshake.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Installs `ring` as the process's default rustls provider unless one is installed already.
 /// `ironrdp-tls` builds its configuration from the process default, which rustls cannot choose
@@ -265,9 +280,11 @@ pub struct GatewayDialer {
     credentials: Arc<GatewayCredentials>,
     trust: Arc<CertificateTrust>,
     client_name: String,
+    probe: Box<ProbeFn>,
     open: Box<OpenFn>,
 }
 
+type ProbeFn = dyn Fn(KnownCertificates) -> BoxFuture<'static, Probed> + Send + Sync;
 type OpenFn = dyn Fn(Tunnel) -> BoxFuture<'static, io::Result<Connection>> + Send + Sync;
 
 impl GatewayDialer {
@@ -284,6 +301,7 @@ impl GatewayDialer {
         server_port: u16,
     ) -> Dialer {
         Self {
+            probe: PinProbe::new(gateway.clone(), trust.clone()).boxed(),
             gateway,
             transport,
             credentials: Arc::new(credentials),
@@ -310,6 +328,14 @@ impl GatewayDialer {
         let known = self
             .trust
             .known(&endpoint)
+            .map_err(|error| GatewayFailure(error).into_io())?;
+        let probed = if known.is_pinned() {
+            (self.probe)(known.clone()).await
+        } else {
+            Probed::NotPinned
+        };
+        probed
+            .admit()
             .map_err(|error| GatewayFailure(error).into_io())?;
         (self.open)(Tunnel {
             gateway: self.gateway.clone(),
@@ -594,6 +620,111 @@ impl GatewayCertificateCheck {
     fn callback(&self) -> CertificateValidationCallback {
         let check = self.clone();
         Arc::new(move |der, _endpoint, reason| check.check(der, reason))
+    }
+}
+
+/// The pre-flight check of a pinned gateway certificate (see the module docs): one direct TLS
+/// handshake with the gateway through [`CertificateTrust::upgrade_as`], whose verifier trusts
+/// only the pin (or a certificate accepted for this session), whatever the OS store says.
+#[derive(Clone)]
+struct PinProbe {
+    gateway: GatewayEndpoint,
+    trust: Arc<CertificateTrust>,
+    timeout: Duration,
+}
+
+impl PinProbe {
+    fn new(gateway: GatewayEndpoint, trust: Arc<CertificateTrust>) -> Self {
+        Self {
+            gateway,
+            trust,
+            timeout: PROBE_TIMEOUT,
+        }
+    }
+
+    fn boxed(self) -> Box<ProbeFn> {
+        Box::new(move |known| {
+            let probe = self.clone();
+            Box::pin(async move { probe.run(known).await })
+        })
+    }
+
+    /// Connects directly to the gateway, as the gateway leg does, and runs the handshake
+    /// against `known`.
+    async fn run(&self, known: KnownCertificates) -> Probed {
+        let gateway = &self.gateway;
+        let handshake = async {
+            let tcp = TcpStream::connect((gateway.host(), gateway.port()))
+                .await
+                .map_err(|source| self.unreachable(source))?;
+            let (mut tls, _) = self
+                .trust
+                .upgrade_as(
+                    tcp,
+                    gateway.host(),
+                    &gateway.authority(),
+                    known,
+                    CertificateRole::Gateway,
+                )
+                .await?;
+            let _ = tls.shutdown().await;
+            Ok(())
+        };
+        let result = tokio::time::timeout(self.timeout, handshake)
+            .await
+            .unwrap_or_else(|_| {
+                Err(self.unreachable(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("no TLS handshake within {} s", self.timeout.as_secs_f32()),
+                )))
+            });
+        Probed::from_handshake(result.map_err(|error| match error {
+            RdpError::Tls(text) => RdpError::Tls(format!(
+                "checking the RD Gateway {gateway} certificate: {text}"
+            )),
+            other => other,
+        }))
+    }
+
+    fn unreachable(&self, source: io::Error) -> RdpError {
+        RdpError::Connect {
+            endpoint: format!("the RD Gateway {} to check its certificate", self.gateway),
+            source,
+        }
+    }
+}
+
+/// What the pre-flight probe of the gateway certificate found.
+#[derive(Debug)]
+enum Probed {
+    /// No pin: nothing to probe; the OS roots and the callback decide alone.
+    NotPinned,
+    /// The gateway presented the pinned certificate (or one accepted for this session) and
+    /// proved it holds its key.
+    Vouched,
+    /// The gateway presented another certificate: the changed-certificate question.
+    Refused(Box<UntrustedCertificate>),
+    /// No handshake completed.
+    Failed(RdpError),
+}
+
+impl Probed {
+    fn from_handshake(result: Result<(), RdpError>) -> Self {
+        match result {
+            Ok(()) => Self::Vouched,
+            Err(RdpError::Untrusted(untrusted)) => Self::Refused(untrusted),
+            Err(error) => Self::Failed(error),
+        }
+    }
+
+    /// Whether the tunnel may open. A failed probe fails the connect: the tunnel of a pinned
+    /// gateway never opens unprobed.
+    fn admit(self) -> Result<(), RdpError> {
+        match self {
+            Self::NotPinned | Self::Vouched => Ok(()),
+            Self::Refused(untrusted) => Err(RdpError::Untrusted(untrusted)),
+            Self::Failed(error) => Err(error),
+        }
     }
 }
 

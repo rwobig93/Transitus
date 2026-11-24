@@ -202,14 +202,14 @@ impl TriggerStateStore {
         }
     }
 
-    /// Drops the records of scripts that are not in `existing`, so deleted or renamed scripts
-    /// leave nothing behind.
-    #[cfg(test)]
+    /// Drops the records of library scripts that are not in `existing`, so deleted or renamed
+    /// scripts leave nothing behind. Built-in and file scripts are not in the library listing
+    /// and keep their records.
     pub fn prune<'a>(&mut self, existing: impl IntoIterator<Item = &'a ScriptIdentity>) {
         let existing: BTreeSet<&ScriptIdentity> = existing.into_iter().collect();
         let before = self.records.len();
         self.records
-            .retain(|key, _| existing.contains(&key.identity));
+            .retain(|key, _| !key.identity.is_library() || existing.contains(&key.identity));
         if self.records.len() != before {
             self.persist();
         }
@@ -564,6 +564,16 @@ pub(crate) mod trigger_state {
         assert!(state.get(&kept).is_some() && state.get(&kept_too).is_some());
         assert!(state.get(&gone).is_none());
         assert!(store(dir.path()).get(&gone).is_none(), "pruned on disk too");
+
+        let builtin = key("builtin:backup.py", "every_unlock");
+        let external = key("file:/srv/scripts/run.py", "every_unlock");
+        state.record_start(&builtin, clock.now());
+        state.record_start(&external, clock.now());
+        state.prune([&kept.identity]);
+        assert!(
+            state.get(&builtin).is_some() && state.get(&external).is_some(),
+            "scripts outside the library are not judged by its listing"
+        );
 
         state.forget_script(&kept.identity);
         assert!(state.get(&kept).is_none() && state.get(&kept_too).is_none());

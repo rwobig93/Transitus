@@ -235,6 +235,17 @@ impl TriggerHub {
             .min()
     }
 
+    /// Drops the records of library scripts that are not among `listed`. An empty listing
+    /// prunes nothing: an unmounted or unreadable folder looks the same.
+    pub fn prune_scripts(&mut self, listed: &[ScriptIdentity]) {
+        if listed.is_empty() {
+            return;
+        }
+        if let Some(state) = &mut self.state {
+            state.prune(listed);
+        }
+    }
+
     /// Reads the triggers from the settings file again when it changed, so a run that came due
     /// for a trigger that was removed is dropped at once.
     pub fn reload(&mut self) {
@@ -429,5 +440,22 @@ mod trigger_events_hub {
         );
         let reopened = TriggerStateStore::open(&dir.path().join("automation")).expect("state");
         assert!(reopened.get(&unlock).is_none(), "and gone from the file");
+    }
+
+    #[test]
+    fn a_script_gone_from_the_listing_loses_its_records_but_an_empty_listing_prunes_nothing() {
+        let dir = tempfile::tempdir().expect("dir");
+        let kept = TriggerKey::new(id("kept.lua"), TriggerKind::EveryUnlock.id());
+        let gone = TriggerKey::new(id("gone.lua"), TriggerKind::EveryUnlock.id());
+        let mut hub = hub_with(&dir, &[]);
+        hub.record_start(&kept);
+        hub.record_start(&gone);
+
+        hub.prune_scripts(&[]);
+        assert!(hub.record(&gone).is_some(), "an empty scan is not trusted");
+
+        hub.prune_scripts(&[id("kept.lua")]);
+        assert!(hub.record(&kept).is_some());
+        assert!(hub.record(&gone).is_none(), "the missing script is dropped");
     }
 }

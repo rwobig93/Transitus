@@ -462,7 +462,10 @@ mod tests {
             let dir = tempfile::tempdir().expect("tempdir");
             let mut app = app_in(&dir, LockedFields::default());
             // These windows need the fixture vault and update state of a real run to open.
-            if matches!(scenario.target, Target::Credentials | Target::Update) {
+            if matches!(
+                scenario.target,
+                Target::Credentials | Target::ScriptSecrets | Target::Update
+            ) {
                 continue;
             }
             let (window, _) = app.screenshot_open(scenario).expect(scenario.name);

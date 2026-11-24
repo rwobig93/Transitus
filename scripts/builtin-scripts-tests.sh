@@ -5,7 +5,7 @@
 #
 # Usage: scripts/builtin-scripts-tests.sh                  run the unit tests on this host (needs Python 3.11+)
 #        scripts/builtin-scripts-tests.sh --typecheck      mypy --strict (pinned in scripts/python-pins.sh) in a throwaway venv
-#        scripts/builtin-scripts-tests.sh --lint           ruff check and ruff format --check (RUFF_VERSION below)
+#        scripts/builtin-scripts-tests.sh --lint           ruff check and ruff format --check (RUFF_VERSION, pinned in scripts/python-pins.sh)
 #        scripts/builtin-scripts-tests.sh --docker ...     run the same inside the CI Python image (read from ci/script-examples.yml),
 #                                                          for hosts without Python (Windows); combines with the other flags
 # --typecheck and --lint select those lanes only; give both to run both. Without either, the unit tests run.
@@ -14,7 +14,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=scripts/python-pins.sh
 source scripts/python-pins.sh
-RUFF_VERSION="0.17.4"
 
 typecheck=0
 lint=0

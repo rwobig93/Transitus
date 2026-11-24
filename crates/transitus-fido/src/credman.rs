@@ -3,6 +3,8 @@
 //! only that. Both need a PIN token; [`CredentialManagement::token_request`] names the one to
 //! ask for.
 
+use std::collections::BTreeMap;
+
 use ciborium::value::Value;
 use sha2::{Digest, Sha256};
 
@@ -24,6 +26,18 @@ pub struct UserEntity {
     pub id: Vec<u8>,
     pub name: Option<String>,
     pub display_name: Option<String>,
+}
+
+impl UserEntity {
+    /// The entity of a text-keyed CBOR map; `None` without an id.
+    pub(crate) fn from_map(mut user: BTreeMap<String, Value>) -> Option<Self> {
+        let text = |value: Option<Value>| value.and_then(|value| value.into_text().ok());
+        Some(Self {
+            id: user.remove("id")?.into_bytes().ok()?,
+            name: text(user.remove("name")),
+            display_name: text(user.remove("displayName")),
+        })
+    }
 }
 
 /// One discoverable credential of a site.
@@ -134,21 +148,13 @@ fn credential(answer: &mut CborMap) -> Result<Credential, FidoError> {
         .remove("id")
         .and_then(|id| id.into_bytes().ok())
         .ok_or_else(|| missing("an id"))?;
-    let mut user = answer
+    let user = answer
         .take(6)
         .and_then(text_map)
         .ok_or_else(|| missing("a user"))?;
-    let text = |value: Option<Value>| value.and_then(|value| value.into_text().ok());
     Ok(Credential {
         id,
-        user: UserEntity {
-            id: user
-                .remove("id")
-                .and_then(|id| id.into_bytes().ok())
-                .ok_or_else(|| missing("a user id"))?,
-            name: text(user.remove("name")),
-            display_name: text(user.remove("displayName")),
-        },
+        user: UserEntity::from_map(user).ok_or_else(|| missing("a user id"))?,
     })
 }
 

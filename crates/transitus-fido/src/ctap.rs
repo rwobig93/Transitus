@@ -18,6 +18,7 @@ pub mod command {
     pub const MAKE_CREDENTIAL: u8 = 0x01;
     pub const GET_ASSERTION: u8 = 0x02;
     pub const GET_INFO: u8 = 0x04;
+    pub const GET_NEXT_ASSERTION: u8 = 0x08;
     pub const CLIENT_PIN: u8 = 0x06;
     pub const CREDENTIAL_MANAGEMENT: u8 = 0x0A;
     /// The `FIDO_2_1_PRE` prototype of credential management (CTAP 2.1, section 6.13).

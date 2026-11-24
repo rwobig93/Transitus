@@ -74,6 +74,7 @@ from transitus_sysadmin import (
 )
 from transitus_sysadmin.command import PACKAGE_TIMEOUT_S
 from transitus_sysadmin.protocols import CommandResult
+from transitus_sysadmin.reboot import ZYPPER_REBOOT_NEEDED, RebootProbe, RebootState
 from transitus_sysadmin.validators import TerminalText
 
 # endregion
@@ -86,12 +87,9 @@ QUERY_OUTPUT_BYTES = 1024 * 1024
 UPDATE_NOTE_LINES = 3
 CRITICAL = re.compile(r"^(kernel|linux-image|openssh|glibc|libc6)")
 DNF_UPDATES_AVAILABLE = 100
-ZYPPER_REBOOT_NEEDED = 102
 ZYPPER_RESTART_NEEDED = 103
 ZYPPER_REPOS_SKIPPED = 106
-NEEDS_RESTARTING_REBOOT = 1
 NOT_FOUND = 127
-REBOOT_REQUIRED_FILE = "/var/run/reboot-required"
 ARCHES = frozenset({"x86_64", "noarch", "i686", "i386", "aarch64", "ppc64le", "s390x", "armv7hl", "src"})
 # One line of `dnf check-update` (`name.arch version repo`) and the table form of dnf5 (`name arch version repo ...`).
 DNF_LINE = re.compile(r"^(?P<name>[A-Za-z0-9_.+-]+)\.(?P<arch>[A-Za-z0-9_]+)\s+(?P<new>\S+)\s+(?P<repo>\S+)\s*$")
@@ -227,14 +225,6 @@ class UpdateList:
 		return text
 
 
-@dataclass(frozen=True)
-class RebootState:
-	"""Whether the host asks for a reboot; `needed` is None when the host cannot say."""
-
-	needed: bool | None
-	detail: str = ""
-
-
 class PackageOutput:
 	"""Readers of package manager output."""
 
@@ -293,9 +283,6 @@ class PackageSource(ABC):
 	@abstractmethod
 	def apply_commands(self, updates: UpdateList, scope: Scope) -> list[Command]:
 		"""The mutating commands that install the updates in `scope`."""
-
-	@abstractmethod
-	def reboot_state(self, ctx: TaskContext) -> RebootState: ...
 
 	def explain_apply_failure(self, result: CommandResult) -> StepFailedError | None:
 		"""A more specific error for an apply result that is not a success, or None for the generic one."""
@@ -396,16 +383,6 @@ class DnfSource(PackageSource):
 		words = ["dnf", "upgrade", "-y"] + (["--security"] if scope is Scope.SECURITY else [])
 		return [Command.argv(*words, mutates=True, needs_root=True, timeout_s=PACKAGE_TIMEOUT_S)]
 
-	def reboot_state(self, ctx: TaskContext) -> RebootState:
-		words = ["dnf", "needs-restarting", "-r"] if self.dnf5 else ["needs-restarting", "-r"]
-		result = ctx.run(Command.argv(*words, mutates=False, needs_root=True))
-		if result.exit_code == NEEDS_RESTARTING_REBOOT:
-			return RebootState(True, tail(result.output, 2))
-		if result.exit_code == 0:
-			return RebootState(False)
-		hint = "install dnf-utils for `needs-restarting`" if result.exit_code == NOT_FOUND else f"`{' '.join(words)}` exited {result.exit_code}"
-		return RebootState(None, hint)
-
 
 class AptSource(PackageSource):
 	"""apt on Debian and Ubuntu; security updates come from a `-security` suite or pocket."""
@@ -457,14 +434,6 @@ class AptSource(PackageSource):
 		return [
 			Command.sh('exec apt-get -y install --only-upgrade "$@" </dev/null', *batch, mutates=True, needs_root=True, timeout_s=PACKAGE_TIMEOUT_S) for batch in Batches.of(names)
 		]
-
-	def reboot_state(self, ctx: TaskContext) -> RebootState:
-		result = ctx.run(Command.argv("test", "-f", REBOOT_REQUIRED_FILE, mutates=False))
-		if result.exit_code == 0:
-			return RebootState(True, f"{REBOOT_REQUIRED_FILE} exists")
-		if result.exit_code == 1:
-			return RebootState(False)
-		return RebootState(None, f"`test -f {REBOOT_REQUIRED_FILE}` exited {result.exit_code}")
 
 	def explain_apply_failure(self, result: CommandResult) -> StepFailedError | None:
 		if CONFFILE_EOF.search(result.output):
@@ -533,16 +502,6 @@ class ZypperSource(PackageSource):
 	def apply_commands(self, updates: UpdateList, scope: Scope) -> list[Command]:
 		words = ["zypper", "-n", "patch"] + (["--category", "security"] if scope is Scope.SECURITY else [])
 		return [Command.argv(*words, mutates=True, needs_root=True, timeout_s=PACKAGE_TIMEOUT_S)]
-
-	def reboot_state(self, ctx: TaskContext) -> RebootState:
-		result = ctx.run(Command.argv("zypper", "-n", "needs-rebooting", mutates=False, needs_root=True))
-		if result.exit_code == 0 and not re.search(r"unknown command|invalid command", result.output, re.IGNORECASE):
-			return RebootState(False)
-		if result.exit_code == ZYPPER_REBOOT_NEEDED:
-			return RebootState(True, "zypper needs-rebooting")
-		processes = ctx.run(Command.argv("zypper", "-n", "ps", "-s", mutates=False, needs_root=True))
-		detail = "`zypper needs-rebooting` is not available" + (f"; `zypper ps -s`: {tail(processes.output, 2)}" if processes.ok else "")
-		return RebootState(None, detail)
 
 	def explain_apply_failure(self, result: CommandResult) -> StepFailedError | None:
 		if result.exit_code == ZYPPER_RESTART_NEEDED:
@@ -678,11 +637,11 @@ class UpdatesTask(SysadminTask):
 			return
 		if state.after is not None:
 			report.notes.append(f"Left in scope after the install: {state.after.count(state.scope)} {state.after.unit}(s); security remaining: {state.after.security_count}")
-		reboot = state.source.reboot_state(ctx)
-		if reboot.needed is True or state.reboot_from_apply:
+		reboot = RebootProbe(ctx, as_root=True).check()
+		if reboot.state is RebootState.REQUIRED or state.reboot_from_apply:
 			report.reboot_needed = True
 			report.next_actions.append("reboot the host when it suits you; this script never reboots")
-		elif reboot.needed is False:
+		elif reboot.state is RebootState.NOT_NEEDED:
 			report.notes.append("Reboot needed: no")
 		else:
 			report.result_note(f"Reboot needed: unknown ({reboot.detail})")

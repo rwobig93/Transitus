@@ -54,15 +54,12 @@ import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from enum import Enum
 from pathlib import Path
 
 # Local packages
 from transitus_sysadmin import (
 	Command,
 	CommandResult,
-	DistroFamily,
-	PackageManager,
 	ParamSpec,
 	ParamType,
 	Plan,
@@ -79,9 +76,9 @@ from transitus_sysadmin import (
 	ValidatorKind,
 	Validators,
 	require_api,
-	tail,
 )
 from transitus_sysadmin.command import NOT_FOUND
+from transitus_sysadmin.reboot import RebootProbe, RebootState
 from transitus_sysadmin.sections import Finding, Probe, RootQuestion, Section, SectionReport, Severity
 from transitus_sysadmin.validators import TerminalText
 
@@ -93,8 +90,6 @@ SECTION_KEYS = ("load", "memory", "disks", "services", "network", "logs", "login
 # `df` rows over these percentages are reported (over, not at).
 WARN_PERCENT = 85
 FAIL_PERCENT = 95
-# SUSE: `zypper needs-rebooting` ends with this status when a reboot is needed.
-ZYPPER_REBOOT_NEEDED = 102
 # Read-only images (snap, ISO, firmware) are always full and say nothing about the host's health.
 IMAGE_FILESYSTEMS = frozenset({"squashfs", "iso9660", "erofs", "udf"})
 MAX_LISTENING_ROWS = 40
@@ -102,27 +97,6 @@ MAX_LOG_LINE_CHARS = 200
 SCAN_TIMEOUT_S = 300
 SCAN_OUTPUT_BYTES = 1024 * 1024
 UNKNOWN_HOST = "host"
-
-# endregion
-
-
-# region Enums
-
-
-class RebootState(Enum):
-	"""Whether the host needs a reboot; UNKNOWN is reported instead of a guess."""
-
-	REQUIRED = "required"
-	NOT_NEEDED = "not needed"
-	UNKNOWN = "unknown"
-
-	@classmethod
-	def _missing_(cls, value: object) -> "RebootState":
-		return cls.UNKNOWN
-
-	def __str__(self) -> str:
-		return self.value
-
 
 # endregion
 
@@ -414,71 +388,20 @@ class RebootSection(Section[Scan, SectionReport]):
 
 	key = "reboot"
 	title = "Reboot needed"
-	DNF4 = Command.argv("needs-restarting", "-r", mutates=False)
-	DNF5 = Command.argv("dnf", "needs-restarting", "-r", mutates=False)
-	DEBIAN_FLAG = Command.argv("test", "-f", "/var/run/reboot-required", mutates=False)
-	DEBIAN_PACKAGES = Command.argv("cat", "/var/run/reboot-required.pkgs", mutates=False)
-	SUSE_REBOOT = Command.argv("zypper", "-n", "needs-rebooting", mutates=False)
-	SUSE_DELETED = Command.argv("zypper", "-n", "ps", "-s", mutates=False)
 
 	def __init__(self) -> None:
 		self.state = RebootState.UNKNOWN
 
 	def collect(self, ctx: TaskContext, scan: Scan) -> SectionReport:
 		report = self.start()
-		match ctx.facts.family:
-			case DistroFamily.RHEL:
-				self.state, detail = self.__rhel(ctx)
-			case DistroFamily.DEBIAN:
-				self.state, detail = self.__debian(ctx)
-			case DistroFamily.SUSE:
-				self.state, detail = self.__suse(ctx)
-			case _:
-				self.state, detail = RebootState.UNKNOWN, "this distribution family has no known reboot-needed check"
+		check = RebootProbe(ctx, as_root=scan.use_root).check()
+		self.state = check.state
 		table = Table(["Reboot needed", "Detail"])
-		table.add(self.state, detail)
+		table.add(check.state, check.detail)
 		report.table(table)
-		if self.state is RebootState.REQUIRED:
-			report.warn("a reboot is required" + (f" ({detail})" if detail else ""))
+		if check.state is RebootState.REQUIRED:
+			report.warn("a reboot is required" + (f" ({check.detail})" if check.detail else ""))
 		return report
-
-	def __rhel(self, ctx: TaskContext) -> tuple[RebootState, str]:
-		# `needs-restarting -r` (dnf-utils, yum-utils) ends with 1 when a reboot is needed; dnf5 reimplemented it as `dnf needs-restarting -r`.
-		command = self.DNF5 if ctx.facts.package_manager is PackageManager.DNF5 else self.DNF4
-		result = ctx.run(command)
-		if result.exit_code == NOT_FOUND:
-			return RebootState.UNKNOWN, f"{command.head} is not installed (package dnf-utils or yum-utils)"
-		if result.exit_code == 1:
-			return RebootState.REQUIRED, tail(result.output, 2, 200, strip=True)
-		if result.exit_code == 0:
-			return RebootState.NOT_NEEDED, ""
-		return RebootState.UNKNOWN, f"`{command.display()}` ended with exit {result.exit_code}"
-
-	def __debian(self, ctx: TaskContext) -> tuple[RebootState, str]:
-		flag = ctx.run(self.DEBIAN_FLAG)
-		if flag.exit_code == 1:
-			return RebootState.NOT_NEEDED, ""
-		if flag.exit_code != 0:
-			return RebootState.UNKNOWN, f"the check of /var/run/reboot-required ended with exit {flag.exit_code}"
-		packages = ctx.run(self.DEBIAN_PACKAGES)
-		names = sorted({line.strip() for line in packages.output.splitlines() if line.strip()}) if packages.ok else []
-		return RebootState.REQUIRED, "packages: " + ", ".join(names) if names else "/var/run/reboot-required exists"
-
-	def __suse(self, ctx: TaskContext) -> tuple[RebootState, str]:
-		# The exit codes of `zypper needs-rebooting` are not confirmed for every release, so anything but 0 and 102 falls back to
-		# the list of services that use deleted files, and the answer stays `unknown` there.
-		result = ctx.run(self.SUSE_REBOOT)
-		if result.exit_code == ZYPPER_REBOOT_NEEDED:
-			return RebootState.REQUIRED, tail(result.output, 2, 200, strip=True)
-		if result.exit_code == 0:
-			return RebootState.NOT_NEEDED, ""
-		deleted = ctx.run(self.SUSE_DELETED)
-		if deleted.ok:
-			rows = [line for line in deleted.output.splitlines() if "|" in line and not line.lstrip().startswith(("PID", "--"))]
-			return RebootState.UNKNOWN, f"zypper needs-rebooting is not available; {len(rows)} processes use deleted files (zypper ps -s)"
-		if "lsof" in deleted.output:
-			return RebootState.UNKNOWN, "zypper needs-rebooting is not available and zypper ps needs the package lsof"
-		return RebootState.UNKNOWN, "neither zypper needs-rebooting nor zypper ps is available"
 
 
 class TimeSection(Section[Scan, SectionReport]):

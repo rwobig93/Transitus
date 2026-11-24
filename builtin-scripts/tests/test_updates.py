@@ -129,6 +129,7 @@ class UpdatesHost:
 			"apt-get": self.__apt_get,
 			"sh": self.__sh,
 			"test": self.__test,
+			"cat": self.__cat,
 			"zypper": self.__zypper,
 		}
 		handler = handlers.get(words[0])
@@ -235,6 +236,11 @@ class UpdatesHost:
 		if words[2] == APT_INSTALL_SCRIPT:
 			return self.__apply(words, set(words[4:]))
 		return None
+
+	def __cat(self, words: tuple[str, ...]) -> Answer | None:
+		if words != ("cat", "/var/run/reboot-required.pkgs"):
+			return None
+		return self.__done(0, "linux-image-6.1.0-13-amd64\n", False)
 
 	def __test(self, words: tuple[str, ...]) -> Answer | None:
 		if words != ("test", "-f", "/var/run/reboot-required"):

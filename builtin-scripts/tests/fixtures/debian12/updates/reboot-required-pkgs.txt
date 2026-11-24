@@ -1,0 +1,5 @@
+command: cat /var/run/reboot-required.pkgs
+exit: 0
+source: authored
+
+linux-image-amd64

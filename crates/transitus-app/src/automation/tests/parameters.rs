@@ -428,6 +428,34 @@ async fn a_button_hook_gets_its_values_checked_but_never_a_form() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_vault_read_is_noticed_where_the_run_was_pressed() {
+    use crate::automation::parameters::{Asking, Launch};
+
+    let failed = |launch: Launch| {
+        Message::VaultRead(Box::new(VaultRead {
+            launch,
+            read: Err("the vault is locked".to_owned()),
+        }))
+    };
+    let mut rig = Rig::new(no_tab());
+
+    let _ = rig.update(failed(Launch::new(
+        "hooked.lua".to_owned(),
+        Asking::Never,
+        None,
+    )));
+    let notice = rig.bar_notice().expect("a notice in the bar");
+    assert!(notice.contains("the vault is locked"), "{notice}");
+    assert_eq!(rig.notice(), None, "the Scripts panel stays quiet");
+
+    let _ = rig.update(failed(
+        Launch::new("hooked.lua".to_owned(), Asking::ByScript, None).in_panel(),
+    ));
+    let shown = rig.notice().expect("a notice in the panel");
+    assert!(shown.contains("the vault is locked"), "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_ask_button_opens_the_form_with_its_arguments_filled_in_and_the_answer_runs_the_script()
 {
     let mut rig = Rig::new(no_tab());

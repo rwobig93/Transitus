@@ -1065,7 +1065,20 @@ impl Automation {
             }
             Message::VaultRead(read) => match scripts_panel(panels) {
                 Some(panel) => {
-                    let (task, attempted) = self.vault_read(*read, windows, sessions, panel);
+                    let from_panel = read.launch.from_panel;
+                    let (task, attempted, notice) =
+                        self.vault_read(*read, windows, sessions, panel);
+                    if let Some(notice) = notice {
+                        if from_panel {
+                            if let Some(panel) = scripts_panel(panels) {
+                                panel.set_notice(notice);
+                            }
+                        } else if let Some(bars) =
+                            panels.host_mut::<ButtonBarPanel>(&ButtonBarPanel::panel_id())
+                        {
+                            bars.set_notice(notice);
+                        }
+                    }
                     Outcome::of(task).attempted(attempted)
                 }
                 None => Outcome::of(Task::none()),
@@ -1409,6 +1422,11 @@ impl Automation {
         };
         match library.list(scripts.registry()) {
             Ok(list) => {
+                let listed: Vec<_> = list
+                    .iter()
+                    .filter_map(|script| ScriptIdentity::parse(&script.name).ok())
+                    .collect();
+                self.triggers.prune_scripts(&listed);
                 let _ = panel.set_builtin(self.list_builtin(scripts.registry()));
                 let read = panel
                     .set_library(library.root(), list)
@@ -1468,25 +1486,22 @@ impl Automation {
 
     /// The vault fields of `read.launch` were read: it settles as [`Self::launch`] does, or the
     /// notice says why it does not start. Returns whether a run pressed in the Scripts panel was
-    /// attempted.
+    /// attempted, and the notice, which the caller shows where the press happened.
     fn vault_read(
         &mut self,
         read: VaultRead,
         windows: &WindowModes,
         sessions: &Sessions,
         panel: &mut ScriptsPanel,
-    ) -> (Task<Message>, bool) {
+    ) -> (Task<Message>, bool, Option<String>) {
         let VaultRead { launch, read } = read;
         let (name, from_panel) = (launch.name.clone(), launch.from_panel);
         let settled = read
             .map_err(|reason| strings::scripts_not_started(&name, &reason))
             .and_then(|declared| self.settle(launch, declared, windows, sessions, panel));
         match settled {
-            Ok(launched) => (launched.task, from_panel && launched.attempted),
-            Err(notice) => {
-                panel.set_notice(notice);
-                (Task::none(), from_panel)
-            }
+            Ok(launched) => (launched.task, from_panel && launched.attempted, None),
+            Err(notice) => (Task::none(), from_panel, Some(notice)),
         }
     }
 

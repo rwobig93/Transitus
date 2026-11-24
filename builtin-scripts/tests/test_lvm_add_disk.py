@@ -39,6 +39,8 @@ from transitus_sysadmin.testing import (
 	SimulatedLvmHost,
 )
 
+from ._lvm_shortfall import Shortfall
+
 # endregion
 
 # region Globals
@@ -267,6 +269,31 @@ class AddDiskTests(LvmAddDiskCase):
 		harness.ui.answer("select", DISK)
 		code = harness.run(LvmAddDiskTask(lambda: FIXED_NOW), ["grow_by=20G"])
 		self.assertRefused(harness, code, "asks for more than the volume group will have free")
+
+	def test_a_size_just_above_the_predicted_capacity_of_the_new_disk_is_refused_at_the_probe(self) -> None:
+		harness = Rig().session()
+		harness.ui.answer("select", DISK)
+		code = harness.run(LvmAddDiskTask(lambda: FIXED_NOW), ["grow_by=10G"])
+		self.assertRefused(harness, code, "asks for more than the volume group will have free (10.0 GiB)")
+
+	def test_a_size_a_little_above_the_real_free_space_extends_by_all_of_it_and_says_so(self) -> None:
+		rig = Rig()
+		lv = rig.sim.lv_size("rhel", "root")
+		shortfall = Shortfall(rig.sim, "rhel", 4 * MIB, after="vgextend")
+		code, harness = rig.run("grow_by=10236M", harness=rig.confirmed(rig.session(overrides=[shortfall])))
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertTrue(shortfall.taken)
+		self.assertEqual(mutating(harness)[-1], f"lvextend -r -l +100%FREE {ROOT_LV}")
+		self.assertIn("extending by all of it", log_text(harness))
+		self.assertEqual(rig.sim.lv_size("rhel", "root"), lv + rig.sim.pv_size("sdb") - 4 * MIB)
+
+	def test_a_size_far_above_the_real_free_space_fails_before_any_lvextend(self) -> None:
+		rig = Rig()
+		shortfall = Shortfall(rig.sim, "rhel", 64 * MIB, after="vgextend")
+		code, harness = rig.run("grow_by=10236M", harness=rig.confirmed(rig.session(overrides=[shortfall])))
+		self.assertEqual(code, ExitCode.FAILED, log_text(harness))
+		self.assertFalse([line for line in mutating(harness) if line.startswith("lvextend")])
+		self.assertIn("asks for more than volume group rhel has free", log_text(harness))
 
 	def test_without_fsadm_each_filesystem_has_its_own_step(self) -> None:
 		for fstype, grow in (("xfs", "xfs_growfs /"), ("ext4", f"resize2fs {ROOT_LV}"), ("btrfs", "btrfs filesystem resize max /")):

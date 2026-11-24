@@ -62,7 +62,6 @@ from transitus_sysadmin import (
 	RefusedError,
 	RunReport,
 	SizeFormatter,
-	SizeParser,
 	Step,
 	StepFailedError,
 	StepStatus,
@@ -76,7 +75,6 @@ from transitus_sysadmin import (
 	require_api,
 )
 from transitus_sysadmin.lvm import (
-	GROW_THRESHOLD,
 	ExpandFinder,
 	FilesystemGrowStep,
 	GrowBy,
@@ -99,7 +97,6 @@ from transitus_sysadmin.lvm import (
 # Packages that provide growpart. SUSE grows with `parted resizepart` instead, which needs no install (the SUSE package is named `growpart`).
 GROWPART_PACKAGES = {DistroFamily.RHEL: "cloud-utils-growpart", DistroFamily.DEBIAN: "cloud-guest-utils"}
 RPM_MANAGERS = frozenset({PackageManager.DNF5, PackageManager.DNF, PackageManager.YUM})
-EXTENT_SLACK = 8 * 1024 * 1024
 BACKUP_FOLDER = "/root"
 
 # endregion
@@ -134,7 +131,7 @@ class LvmExpandTask(SysadminTask):
 		]
 
 	def probe(self, ctx: TaskContext) -> None:
-		self.__grow = self.__parse_grow(ctx.params.require_text("grow_by"))
+		self.__grow = GrowBy.parse(ctx.params.require_text("grow_by"))
 		self.__rescan = ctx.params.flag("rescan")
 		self.__force_rescan = ctx.params.flag("force_rescan")
 		if self.__force_rescan and not self.__rescan:
@@ -226,23 +223,12 @@ class LvmExpandTask(SysadminTask):
 			raise CancelledError("no mount point was chosen; nothing was changed")
 		return value
 
-	@staticmethod
-	def __parse_grow(text: str) -> GrowBy:
-		if text == "all":
-			return GrowBy()
-		size = SizeParser.parse(Validators.size(text))
-		if size < GROW_THRESHOLD:
-			raise ValidationError(f"grow_by `{text}` is smaller than {SizeFormatter.format(GROW_THRESHOLD)}; give at least that or `all`")
-		return GrowBy(size)
-
 	def __check_request(self, state: LvmState) -> None:
 		if not state.uses_lvm:
 			if not self.__grow.everything:
 				raise RefusedError("grow_by with a size needs a logical volume; a filesystem on a plain partition always grows to the end of the disk (use grow_by=all)")
 			return
-		free = state.vg_free_after()
-		if self.__grow.size is not None and self.__grow.size > free + EXTENT_SLACK:
-			raise RefusedError(f"grow_by {SizeFormatter.format(self.__grow.size)} asks for more than the volume group will have free ({SizeFormatter.format(free)})")
+		self.__grow.require_fit(state.vg_free_after())
 
 	def __check_tools(self, ctx: TaskContext, state: LvmState) -> None:
 		grows_fs = state.lv_grows(self.__grow) or state.fs_grows(self.__grow)

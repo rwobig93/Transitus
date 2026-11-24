@@ -335,9 +335,7 @@ class LvmAddDiskTask(SysadminTask):
 		return chosen
 
 	def __check_request(self, state: LvmState) -> None:
-		free = state.vg_free_after()
-		if self.__grow.size is not None and self.__grow.size > free:
-			raise RefusedError(f"grow_by {SizeFormatter.format(self.__grow.size)} asks for more than the volume group will have free ({SizeFormatter.format(free)})")
+		self.__grow.require_fit(state.vg_free_after())
 
 	def __check_tools(self, state: LvmState, *, adds_disk: bool) -> None:
 		grows = state.lv_grows(self.__grow) or state.fs_grows(self.__grow)

@@ -37,6 +37,8 @@ from transitus_sysadmin.testing import (
 	SimulatedLvmHost,
 )
 
+from ._lvm_shortfall import Shortfall
+
 # endregion
 
 # region Globals
@@ -209,6 +211,34 @@ class GrowTests(LvmExpandCase):
 		rig.sim.grow_disk("sda", 10 * GIB)
 		code, harness = rig.run("grow_by=20G", answers=False)
 		self.assertRefused(harness, code, "asks for more than the volume group will have free")
+
+	def test_a_size_just_above_the_predicted_free_space_is_refused_at_the_probe(self) -> None:
+		rig = Rig()
+		rig.sim.grow_disk("sda", 10 * GIB)
+		code, harness = rig.run(f"grow_by={10 * 1024 + 8}M", answers=False)
+		self.assertRefused(harness, code, "asks for more than the volume group will have free (10.0 GiB)")
+
+	def test_a_size_a_little_above_the_real_free_space_extends_by_all_of_it_and_says_so(self) -> None:
+		rig = Rig()
+		rig.sim.grow_disk("sda", 10 * GIB)
+		lv = rig.sim.lv_size("rhel", "root")
+		shortfall = Shortfall(rig.sim, "rhel", 4 * MIB, after="pvresize")
+		code, harness = rig.run("grow_by=10G", harness=Rig.confirmed(rig.session(overrides=[shortfall])))
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertTrue(shortfall.taken)
+		self.assertIn(f"lvextend -r -l +100%FREE {ROOT_LV}", mutating(harness))
+		self.assertFalse([line for line in mutating(harness) if line.startswith("lvextend") and " -L " in line])
+		self.assertIn("just under the 10.0 GiB asked for: extending by all of it", log_text(harness))
+		self.assertEqual(rig.sim.lv_size("rhel", "root"), lv + 10 * GIB - 4 * MIB)
+
+	def test_a_size_far_above_the_real_free_space_fails_before_any_lvextend(self) -> None:
+		rig = Rig()
+		rig.sim.grow_disk("sda", 10 * GIB)
+		shortfall = Shortfall(rig.sim, "rhel", 64 * MIB, after="pvresize")
+		code, harness = rig.run("grow_by=10G", harness=Rig.confirmed(rig.session(overrides=[shortfall])))
+		self.assertEqual(code, ExitCode.FAILED, log_text(harness))
+		self.assertFalse([line for line in mutating(harness) if line.startswith("lvextend")])
+		self.assertIn("asks for more than volume group rhel has free", log_text(harness))
 
 	def test_a_logical_volume_with_free_space_in_its_group_grows_without_touching_the_disk(self) -> None:
 		sim = SimulatedLvmHost().add_disk("sda", 20 * GIB)

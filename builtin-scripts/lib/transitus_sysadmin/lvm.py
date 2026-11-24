@@ -65,6 +65,8 @@ LVM_SIGNATURE = "LVM2_member"
 # What pvcreate keeps at the start of a disk and the extent size of a default volume group, to predict a new PV's usable size.
 PV_LABEL_SPACE = MIB
 DEFAULT_EXTENT = 4 * MIB
+# How far the free space after pvresize can differ from the prediction (PV metadata and extent rounding), and the shortfall of a grown volume that still counts as the requested size.
+EXTENT_TOLERANCE = 2 * DEFAULT_EXTENT
 # Mount points whose disk is never offered as a new physical volume.
 SYSTEM_MOUNTS = ("/", "/boot", "/boot/efi")
 _MD_MEMBER = re.compile(r"([A-Za-z0-9_.-]+)\[\d+\]")
@@ -227,6 +229,11 @@ class GrowBy:
 	@property
 	def everything(self) -> bool:
 		return self.size is None
+
+	def require_fit(self, free: int) -> None:
+		"""Refuses an explicit size above the free space the volume group is predicted to have."""
+		if self.size is not None and self.size > free:
+			raise RefusedError(f"grow_by {SizeFormatter.format(self.size)} asks for more than the volume group will have free ({SizeFormatter.format(free)})")
 
 	def arguments(self) -> tuple[str, str]:
 		if self.size is None:
@@ -1155,7 +1162,7 @@ class GrowLvStep(LvmStep):
 		now = next((row for row in StepIo.reader(ctx).lvs() if row.path == lv.path), None)
 		if now is None or now.size != lv.size:
 			raise StepFailedError(f"logical volume {lv.path} changed since the plan was made; nothing was changed by this step")
-		return [LvmCommands.lvextend(lv.path, self.grow, resize_fs=self.state.use_fsadm)]
+		return [LvmCommands.lvextend(lv.path, self.__request(ctx, lv), resize_fs=self.state.use_fsadm)]
 
 	def verify(self, ctx: "TaskContext") -> bool:
 		lv = self.__lv()
@@ -1163,7 +1170,7 @@ class GrowLvStep(LvmStep):
 		now = next((row for row in reader.lvs() if row.path == lv.path), None)
 		if now is None or now.size <= lv.size:
 			return False
-		if self.grow.size is not None and now.size - lv.size < self.grow.size - 2 * 4 * MIB:
+		if self.grow.size is not None and now.size - lv.size < self.grow.size - EXTENT_TOLERANCE:
 			return False
 		if self.grow.size is None:
 			group = next((row for row in reader.vgs() if row.name == lv.vg), None)
@@ -1174,6 +1181,23 @@ class GrowLvStep(LvmStep):
 	def expected(self, ctx: "TaskContext") -> str:
 		lv = self.__lv()
 		return f"{lv.path} {SizeFormatter.format(lv.size)} -> ~{SizeFormatter.format(lv.size + self.state.lv_growth(self.grow))} ({self.grow.text()})"
+
+	def __request(self, ctx: "TaskContext", lv: LvInfo) -> GrowBy:
+		"""What `lvextend` is asked for. The free space was predicted before the partition and the physical volume grew, so an explicit size is
+		measured again here: within the tolerance of what is free it becomes all of the free space, beyond it the step fails before `lvextend`."""
+		if self.grow.size is None:
+			return self.grow
+		group = next((row for row in StepIo.reader(ctx).vgs() if row.name == lv.vg), None)
+		if group is None:
+			raise StepFailedError(f"volume group {lv.vg} cannot be read; nothing was changed by this step")
+		if group.free >= self.grow.size:
+			return self.grow
+		if self.grow.size - group.free > EXTENT_TOLERANCE:
+			raise StepFailedError(
+				f"grow_by {SizeFormatter.format(self.grow.size)} asks for more than volume group {lv.vg} has free ({SizeFormatter.format(group.free)}); nothing was changed by this step"
+			)
+		ctx.out(f"Volume group {lv.vg} has {SizeFormatter.format(group.free)} free, just under the {SizeFormatter.format(self.grow.size)} asked for: extending by all of it")
+		return GrowBy()
 
 	def __lv(self) -> LvInfo:
 		if self.state.lv is None:

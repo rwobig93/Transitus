@@ -770,6 +770,12 @@ impl<M: Send + 'static> Panels<M> {
         self.sync()
     }
 
+    /// Grows the open bottom drawer by `delta` logical pixels, like the keyboard resize.
+    #[cfg(feature = "screenshots")]
+    pub fn grow_drawer(&mut self, delta: f32) {
+        self.dock.resize_by(Slot::Bottom, delta);
+    }
+
     /// The bottom panel shown as the open drawer.
     #[cfg(all(test, feature = "screenshots"))]
     pub fn open_drawer_panel(&self) -> Option<&PanelId> {

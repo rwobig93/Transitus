@@ -335,7 +335,11 @@ impl App {
             local_start,
         };
         match self.sftp.open_for_session(&mut self.panels, spec) {
-            Ok(task) => task,
+            Ok(task) => {
+                // The default drawer height leaves no room for the file lists.
+                self.panels.grow_drawer(SFTP_DRAWER_GROWTH);
+                task
+            }
             Err(err) => {
                 tracing::error!(error = %err, "the SFTP panel could not be opened");
                 Task::none()
@@ -392,6 +396,9 @@ impl App {
         }
     }
 }
+
+/// How many logical pixels the `sftp` scenario grows the drawer by so both file lists show rows.
+const SFTP_DRAWER_GROWTH: f32 = 200.0;
 
 /// The key of the one SFTP panel the `sftp` scenario opens.
 fn sftp_key() -> SftpKey {

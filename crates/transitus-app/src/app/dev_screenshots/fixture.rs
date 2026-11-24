@@ -380,7 +380,22 @@ pub fn sftp_local_folder(data_dir: &Path) -> Result<PathBuf, String> {
         file.set_modified(file_time(age))
             .map_err(|err| err.to_string())?;
     }
+    date_folder(&folder.join("releases"), file_time(9 * DAY)).map_err(|err| err.to_string())?;
     Ok(folder)
+}
+
+/// Dates the folder `path` itself, which the pane lists with its own modification time.
+fn date_folder(path: &Path, time: SystemTime) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        options.write(true);
+        use std::os::windows::fs::OpenOptionsExt;
+        // Opening a directory needs the backup-semantics flag.
+        options.custom_flags(0x0200_0000);
+    }
+    options.open(path)?.set_modified(time)
 }
 
 /// The credential labels and user names of the fake vault.
@@ -553,5 +568,7 @@ mod tests {
         assert!(folder.starts_with(dir.path()));
         let notes = std::fs::metadata(folder.join("notes.txt")).unwrap();
         assert_eq!(notes.modified().unwrap(), file_time(6 * 24 * 60));
+        let releases = std::fs::metadata(folder.join("releases")).unwrap();
+        assert_eq!(releases.modified().unwrap(), file_time(9 * 24 * 60));
     }
 }

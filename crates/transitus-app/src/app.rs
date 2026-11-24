@@ -171,6 +171,7 @@ mod boot;
 #[cfg(feature = "screenshots")]
 mod dev_screenshots;
 mod route;
+mod tab_status;
 mod trigger_failures;
 mod view;
 mod windows_open;
@@ -1320,22 +1321,36 @@ impl App {
     /// prompt, or start or end a script's hold of a tab: returns whether a tab was taken or let
     /// go, so the windows' events (a display's release) are handed on.
     fn refresh_tab_status(&mut self) -> bool {
-        // VNC questions of closed or replaced connections go; their tabs pause their clocks.
-        self.vnc.sync_prompts(&mut self.windows);
-        let mut waiting = self.sessions.tabs_waiting();
-        waiting.extend(self.rdp.tabs_waiting());
-        // A prompt for the tab, or a vault dialog any connect may wait on, pauses its clock.
+        let snapshot = self.collect_tab_status();
+        self.apply_tab_status(&snapshot)
+    }
+
+    /// Reads what the tab status derives from, changing nothing.
+    fn collect_tab_status(&self) -> tab_status::TabStatusSnapshot {
+        let mut asking = self.sessions.tabs_waiting();
+        asking.extend(self.rdp.tabs_waiting());
+        tab_status::TabStatusSnapshot::new(asking, self.session_lock.is_dialog_open())
+            .with_files_waiting(
+                self.files
+                    .connecting(&self.windows)
+                    .filter(|(_, spec)| self.sessions.waits_on(spec))
+                    .map(|(tab, _)| tab),
+            )
+    }
+
+    /// Starts or stops the connect clocks of the session and RDP tabs by `snapshot`.
+    fn sync_connect_clocks(&mut self, snapshot: &tab_status::TabStatusSnapshot) {
         let now = std::time::Instant::now();
-        let vault_dialog = self.session_lock.is_dialog_open();
-        let paused = |tab| vault_dialog || waiting.contains(&tab);
+        let paused = |tab| snapshot.clock_paused(tab);
         self.sessions.sync_connect_clocks(now, paused);
         self.rdp.sync_connect_clocks(now, paused);
-        waiting.extend(
-            self.files
-                .connecting(&self.windows)
-                .filter(|(_, spec)| self.sessions.waits_on(spec))
-                .map(|(tab, _)| tab),
-        );
+    }
+
+    /// Applies `snapshot` to the prompts, the clocks, the tab marks, the holds and the menus.
+    fn apply_tab_status(&mut self, snapshot: &tab_status::TabStatusSnapshot) -> bool {
+        // VNC questions of closed or replaced connections go; their tabs pause their clocks.
+        self.vnc.sync_prompts(&mut self.windows);
+        self.sync_connect_clocks(snapshot);
         #[cfg_attr(not(feature = "screenshots"), allow(unused_mut))]
         let mut files: HashMap<TabId, workspace::ConnState> = self
             .windows
@@ -1352,7 +1367,7 @@ impl App {
                 .map(workspace::ConnState::from)
                 .or_else(|| files.get(&tab).copied())
                 .unwrap_or_default(),
-            prompting: waiting.contains(&tab),
+            prompting: snapshot.prompting(tab),
         };
         let overlay = |tab| self.sessions.tab_overlay(tab);
         let windows: Vec<_> = self.windows.workspaces().map(|(id, _)| id).collect();

@@ -316,6 +316,8 @@ pub struct InputMapper {
     pressed: BTreeMap<Scancode, Held>,
     buttons: BTreeSet<PointerButton>,
     pointer: (u32, u32),
+    /// A pointer position was reported, so `pointer` is a real position.
+    pointer_seen: bool,
     origin: (u32, u32),
     focused: bool,
     resync_pending: bool,
@@ -329,7 +331,15 @@ impl InputMapper {
             LocalInput::FocusGained(modifiers) => {
                 self.focused = true;
                 self.resync_pending = true;
-                self.sync_modifiers(modifiers, true)
+                // Pointer input is withheld while unfocused, so the remote pointer is not yet
+                // where the local one is.
+                let mut events: Vec<_> = self
+                    .pointer_seen
+                    .then(|| self.pointer_move())
+                    .into_iter()
+                    .collect();
+                events.extend(self.sync_modifiers(modifiers, true));
+                events
             }
             LocalInput::FocusLost => {
                 self.focused = false;
@@ -362,14 +372,20 @@ impl InputMapper {
                 .map(|held| vec![held.event(scancode, false)])
                 .unwrap_or_default(),
             LocalInput::PointerMoved { x, y } => {
-                if (x, y) == self.pointer {
+                if (x, y) == self.pointer && self.pointer_seen {
                     return Vec::new();
                 }
                 self.pointer = (x, y);
-                let (x, y) = self.position();
-                vec![RemoteInputEvent::PointerMove { x, y }]
+                self.pointer_seen = true;
+                if self.focused {
+                    vec![self.pointer_move()]
+                } else {
+                    Vec::new()
+                }
             }
-            LocalInput::Button { button, pressed } => {
+            // Releases pass without focus; a button held by the remote side is only known
+            // from a press made while focused.
+            LocalInput::Button { button, pressed } if self.focused || !pressed => {
                 let known = if pressed {
                     self.buttons.insert(button);
                     true
@@ -382,8 +398,8 @@ impl InputMapper {
                     Vec::new()
                 }
             }
-            LocalInput::Wheel(delta) => self.wheel(delta),
-            // Keyboard input while unfocused, and releases of keys never pressed here.
+            LocalInput::Wheel(delta) if self.focused => self.wheel(delta),
+            // Input while unfocused, and releases of keys never pressed here.
             _ => Vec::new(),
         }
     }
@@ -431,6 +447,11 @@ impl InputMapper {
             self.pointer.0.saturating_add(self.origin.0),
             self.pointer.1.saturating_add(self.origin.1),
         )
+    }
+
+    fn pointer_move(&self) -> RemoteInputEvent {
+        let (x, y) = self.position();
+        RemoteInputEvent::PointerMove { x, y }
     }
 
     fn button(&self, button: PointerButton, pressed: bool) -> RemoteInputEvent {
@@ -795,7 +816,7 @@ mod tests {
 
     #[test]
     fn pointer_positions_include_the_desktop_origin_and_skip_repeats() {
-        let mut mapper = InputMapper::default();
+        let mut mapper = focused();
         mapper.set_desktop_origin(1920, 0);
         assert_eq!(
             mapper.map(LocalInput::PointerMoved { x: 10, y: 20 }),
@@ -818,8 +839,63 @@ mod tests {
     }
 
     #[test]
-    fn wheel_counts_notches_and_keeps_fractions() {
+    fn pointer_input_is_ignored_without_focus() {
         let mut mapper = InputMapper::default();
+        let left = |pressed| LocalInput::Button {
+            button: PointerButton::Left,
+            pressed,
+        };
+        assert!(
+            mapper
+                .map(LocalInput::PointerMoved { x: 5, y: 6 })
+                .is_empty()
+        );
+        assert!(mapper.map(left(true)).is_empty());
+        assert!(
+            mapper
+                .map(LocalInput::Wheel(WheelDelta::Lines { x: 0.0, y: 1.0 }))
+                .is_empty()
+        );
+        assert!(mapper.map(left(false)).is_empty());
+
+        // The click that focuses: the pointer goes where it hovers, then the press lands there.
+        assert_eq!(
+            mapper.map(LocalInput::FocusGained(Modifiers::default())),
+            vec![RemoteInputEvent::PointerMove { x: 5, y: 6 }]
+        );
+        assert_eq!(
+            mapper.map(left(true)),
+            vec![RemoteInputEvent::PointerButton {
+                button: PointerButton::Left,
+                pressed: true,
+                x: 5,
+                y: 6
+            }]
+        );
+    }
+
+    #[test]
+    fn a_button_pressed_while_focused_is_released_after_focus_is_lost() {
+        let mut mapper = focused();
+        mapper.map(LocalInput::Button {
+            button: PointerButton::Left,
+            pressed: true,
+        });
+        // The loss releases it; a later release has nothing left to release.
+        assert_eq!(mapper.map(LocalInput::FocusLost).len(), 1);
+        assert!(
+            mapper
+                .map(LocalInput::Button {
+                    button: PointerButton::Left,
+                    pressed: false
+                })
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn wheel_counts_notches_and_keeps_fractions() {
+        let mut mapper = focused();
         let wheel = |mapper: &mut InputMapper, delta| mapper.map(LocalInput::Wheel(delta));
         assert_eq!(
             wheel(&mut mapper, WheelDelta::Lines { x: 0.0, y: -1.0 }),

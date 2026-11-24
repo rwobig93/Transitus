@@ -1364,13 +1364,27 @@ mod tests {
         });
         assert_eq!(
             display.update(click),
-            Some(Event::Input(vec![RemoteInputEvent::PointerButton {
-                button: transitus_display::PointerButton::Left,
-                pressed: true,
-                x: 3,
-                y: 4
-            }]))
+            Some(Event::Input(vec![
+                RemoteInputEvent::PointerMove { x: 3, y: 4 },
+                RemoteInputEvent::PointerButton {
+                    button: transitus_display::PointerButton::Left,
+                    pressed: true,
+                    x: 3,
+                    y: 4
+                }
+            ]))
         );
+    }
+
+    #[test]
+    fn hovering_a_display_that_does_not_hold_the_keyboard_sends_nothing() {
+        let mut display = display(8, 8);
+        let moved = display.message(Kind::Input(LocalInput::PointerMoved { x: 3, y: 4 }));
+        assert_eq!(display.update(moved), None);
+        let wheel = display.message(Kind::Input(LocalInput::Wheel(
+            transitus_display::WheelDelta::Lines { x: 0.0, y: 1.0 },
+        )));
+        assert_eq!(display.update(wheel), None);
     }
 
     #[test]

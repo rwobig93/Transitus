@@ -535,9 +535,11 @@ mod tests {
         let origins: Vec<_> = displays
             .into_iter()
             .map(|display| {
-                display
-                    .input_mut()
-                    .map(LocalInput::PointerMoved { x: 1, y: 2 })
+                let input = display.input_mut();
+                input.map(LocalInput::FocusGained(
+                    transitus_display::Modifiers::default(),
+                ));
+                input.map(LocalInput::PointerMoved { x: 1, y: 2 })
             })
             .collect();
         assert_eq!(
@@ -919,9 +921,11 @@ mod tests {
             .displays_mut(group)
             .into_iter()
             .map(|display| {
-                display
-                    .input_mut()
-                    .map(LocalInput::PointerMoved { x: 1, y: 1 })
+                let input = display.input_mut();
+                input.map(LocalInput::FocusGained(
+                    transitus_display::Modifiers::default(),
+                ));
+                input.map(LocalInput::PointerMoved { x: 1, y: 1 })
             })
             .collect();
         assert_eq!(

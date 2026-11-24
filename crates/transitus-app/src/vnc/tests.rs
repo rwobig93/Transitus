@@ -1121,9 +1121,12 @@ async fn a_split_tab_shows_each_screen_in_its_own_window_and_routes_its_pointer(
 
     // A pointer 3,4 into the second window is 19,4 on the server; the window reports it as its
     // VNC tab's, like every monitor window.
-    let events = windows.monitor_displays_mut(group)[1]
-        .input_mut()
-        .map(LocalInput::PointerMoved { x: 3, y: 4 });
+    let mut displays = windows.monitor_displays_mut(group);
+    let input = displays[1].input_mut();
+    input.map(LocalInput::FocusGained(
+        transitus_display::Modifiers::default(),
+    ));
+    let events = input.map(LocalInput::PointerMoved { x: 3, y: 4 });
     let event = Event::RemoteDisplay {
         tab,
         event: remote_display::Event::Input(events),

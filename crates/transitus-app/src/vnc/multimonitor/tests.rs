@@ -363,9 +363,12 @@ fn split_windows_offset_the_pointer_follow_layouts_and_end_with_their_group() {
 
     // The second screen's window maps its pointer into the desktop at (16, 4).
     let point = |windows: &mut WindowModes, screen: usize, x, y| {
-        windows.monitor_displays_mut(group)[screen]
-            .input_mut()
-            .map(LocalInput::PointerMoved { x, y })
+        let mut displays = windows.monitor_displays_mut(group);
+        let input = displays[screen].input_mut();
+        input.map(LocalInput::FocusGained(
+            transitus_display::Modifiers::default(),
+        ));
+        input.map(LocalInput::PointerMoved { x, y })
     };
     assert_eq!(
         point(&mut windows, 1, 3, 5),

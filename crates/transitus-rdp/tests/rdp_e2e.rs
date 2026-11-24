@@ -26,6 +26,8 @@ use transitus_rdp::{
 };
 
 const STEP: Duration = Duration::from_secs(30);
+/// A little over the time a session that sent its password must stay up before it is reconnected.
+const SIGN_IN_PROOF: Duration = Duration::from_secs(61);
 
 struct Env {
     host: String,
@@ -701,6 +703,10 @@ async fn rdp_e2e_a_killed_link_reconnects_with_backoff_up_to_the_limit() {
         policy,
     );
     connected(&mut s.events).await;
+
+    // A TLS-only sign-in sends the password, so a dropped session is reconnected only after it
+    // stayed up long enough to show the sign-in was accepted.
+    tokio::time::sleep(SIGN_IN_PROOF).await;
 
     // The link dies and stays dead for the first reconnect attempt, then comes back.
     link.block(true);

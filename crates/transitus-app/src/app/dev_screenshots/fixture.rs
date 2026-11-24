@@ -2,7 +2,8 @@
 //! credentials and terminal text, all built from `transitus-core` and `transitus-vault` types so
 //! it follows their formats. Nothing here is a real host, user or secret.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use transitus_core::logging::{AdapterSummary, Secret};
 use transitus_core::model::{
@@ -13,6 +14,7 @@ use transitus_core::model::{
 use transitus_core::paths::AppPaths;
 use transitus_core::settings::{self, UserSettings};
 use transitus_core::storage::TypedStore;
+use transitus_ssh::sftp::MemoryFs;
 use transitus_vault::{EntryKind, MasterPasswordKek, Vault, VaultEntry};
 use uuid::Uuid;
 
@@ -321,6 +323,66 @@ pub fn seed(paths: &AppPaths) -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
+/// The tab the `sftp` scenario opens its panel for, which also names the session in the panel.
+pub const SFTP_TAB_TITLE: &str = "web-01";
+
+/// The folder of the staged profile the SFTP panel's local pane starts in.
+const LOCAL_FOLDER: &str = "sftp-local";
+
+/// 2026-10-14 09:30:00 UTC, the fictional deploy time every fixture file is dated from.
+const FILE_EPOCH: u64 = 1_791_970_200;
+
+fn file_time(minutes_before: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(FILE_EPOCH - minutes_before * 60)
+}
+
+/// The server tree of the `sftp` scenario, with fixed modification times so it reads the same
+/// whenever it is captured.
+pub fn sftp_remote() -> MemoryFs {
+    const DAY: u64 = 60 * 24;
+    let fs = MemoryFs::new();
+    fs.add_dir("/home/deploy");
+    fs.add_dir("/srv/app/releases/2026-10-14");
+    fs.add_dir("/var/www/html");
+    fs.add_dir("/var/log/nginx");
+    fs.add_file_at("/etc/hosts", b"127.0.0.1 localhost\n", file_time(40 * DAY));
+    fs.add_file_at("/etc/nginx/nginx.conf", &[b'#'; 1_532], file_time(12 * DAY));
+    fs.add_file_at("/etc/app.toml", &[b'#'; 412], file_time(12 * DAY));
+    fs.add_file_at("/var/www/html/index.html", &[b'<'; 2_048], file_time(300));
+    fs.add_file_at("/var/log/app.log", &[b'-'; 184_320], file_time(2));
+    fs.add_file_at(
+        "/var/log/nginx/access.log",
+        &[b'-'; 1_048_576],
+        file_time(1),
+    );
+    fs.add_file_at("/srv/app/restart.sh", b"#!/bin/sh\n", file_time(17 * DAY));
+    fs.add_file_at("/README.txt", b"Example server\n", file_time(90 * DAY));
+    fs.add_symlink("/www", "/var/www");
+    fs.add_symlink("/srv/app/current", "/srv/app/releases/2026-10-14");
+    fs
+}
+
+/// Creates the local folder of the `sftp` scenario in `data_dir`, which belongs to the staged
+/// profile so no real user path shows, and returns it. The files are rewritten and dated each
+/// time, so the pane reads the same whatever ran before.
+pub fn sftp_local_folder(data_dir: &Path) -> Result<PathBuf, String> {
+    const DAY: u64 = 60 * 24;
+    let folder = data_dir.join(LOCAL_FOLDER);
+    std::fs::create_dir_all(folder.join("releases")).map_err(|err| err.to_string())?;
+    let files: [(&str, u64, u64); 3] = [
+        ("app-1.4.0.tar.gz", 8_388_608, 2 * DAY),
+        ("notes.txt", 640, 6 * DAY),
+        ("releases/changelog.md", 3_072, 9 * DAY),
+    ];
+    for (name, size, age) in files {
+        let file = std::fs::File::create(folder.join(name)).map_err(|err| err.to_string())?;
+        file.set_len(size).map_err(|err| err.to_string())?;
+        file.set_modified(file_time(age))
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(folder)
+}
+
 /// The credential labels and user names of the fake vault.
 const CREDENTIALS: [(&str, &str); 3] = [
     ("Production deploy", "deploy"),
@@ -464,5 +526,32 @@ mod tests {
         assert_eq!(store.list().unwrap().len(), sessions().len());
         let (effective, _, _) = settings::load_effective(paths.config_dir()).unwrap();
         assert!(!effective.background_checks);
+    }
+
+    #[tokio::test]
+    async fn the_sftp_server_tree_is_dated_and_lists_a_symlink() {
+        use transitus_ssh::sftp::{EntryKind, RemoteFs};
+
+        let fs = sftp_remote();
+        let root = fs.list("/").await.unwrap();
+        assert!(
+            root.iter()
+                .any(|entry| entry.name == "www" && entry.kind == EntryKind::Symlink)
+        );
+        let log = fs.stat("/var/log/app.log").await.unwrap().unwrap();
+        assert_eq!(log.modified, Some(file_time(2)));
+    }
+
+    #[test]
+    fn the_sftp_local_folder_lies_in_the_given_directory_with_fixed_dates() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let folder = sftp_local_folder(dir.path()).unwrap();
+        let again = sftp_local_folder(dir.path()).unwrap();
+
+        assert_eq!(folder, again);
+        assert!(folder.starts_with(dir.path()));
+        let notes = std::fs::metadata(folder.join("notes.txt")).unwrap();
+        assert_eq!(notes.modified().unwrap(), file_time(6 * 24 * 60));
     }
 }

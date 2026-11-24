@@ -38,6 +38,8 @@ pub enum Target {
     SessionColor,
     /// The main window with the extensibility drawer open.
     ExtensibilityDrawer,
+    /// The main window with the SFTP panel of a session open.
+    Sftp,
 }
 
 /// One screenshot: a named window at a fixed logical size in a fixed theme.
@@ -130,6 +132,7 @@ pub const SCENARIOS: &[Scenario] = &[
         MAIN_SIZE,
         ThemeChoice::Dark,
     ),
+    Scenario::new("sftp", Target::Sftp, MAIN_SIZE, ThemeChoice::Dark),
 ];
 
 /// A request that cannot be carried out.
@@ -259,6 +262,7 @@ mod tests {
             ("main-tiled", Target::MainTiled),
             ("status-pills", Target::StatusPills),
             ("session-color", Target::SessionColor),
+            ("sftp", Target::Sftp),
         ] {
             let request = Request::parse(&format!("/tmp,{name}"), None).unwrap();
             assert_eq!(request.scenarios.len(), 1, "{name}");

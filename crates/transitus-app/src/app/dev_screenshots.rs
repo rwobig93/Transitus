@@ -18,6 +18,7 @@ mod update_offer;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 use iced::widget::pane_grid::Axis;
@@ -25,6 +26,7 @@ use iced::{Task, window};
 use transitus_core::model::Session;
 use transitus_core::paths::AppPaths;
 use transitus_core::storage::TypedStore;
+use transitus_ssh::transfer::{TransferProtocol, TransferQueue};
 use transitus_term::security_gate::SharedEscapePolicy;
 
 pub use self::run::Run;
@@ -36,6 +38,7 @@ use crate::automation::panel::RunId;
 use crate::automation::triggers::{TriggerFailures, TriggeredFailure};
 use crate::dialogs::vault_manager;
 use crate::panels::command_panel::CommandPanel;
+use crate::panels::sftp_panel::{OpenSpec, SftpKey};
 use crate::session::spec::SessionKey;
 use crate::session_lock::VaultAtStart;
 use crate::settings_screen;
@@ -264,6 +267,11 @@ impl App {
                 let open = self.panels.open_drawer(&CommandPanel::panel_id());
                 (Some(self.windows.main_window()), open)
             }
+            Target::Sftp => {
+                self.screenshot_open_tabs(fixture::MAIN_LAYOUT);
+                let open = self.screenshot_open_sftp();
+                (Some(self.windows.main_window()), open)
+            }
         };
         let window = window.ok_or("the window did not open")?;
         // A capture shows the window the user works in, so it has the keyboard focus.
@@ -284,11 +292,55 @@ impl App {
         self.screenshot_tabs.clear();
         self.trigger_failures = TriggerFailures::default();
         self.screenshot_save_colors(fixture::plain_sessions());
+        let panel = self
+            .sftp
+            .close_for_session(&mut self.panels, &sftp_key())
+            .unwrap_or_else(Task::none);
         let drawer = self.panels.close_drawer();
         let idle = updates::Message::Event(transitus_update::UpdateEvent::StateChanged(
             transitus_update::UpdateStatus::Idle { last_check: None },
         ));
-        Task::batch([drawer, self.route(AppMessage::Updates(idle))])
+        Task::batch([panel, drawer, self.route(AppMessage::Updates(idle))])
+    }
+
+    /// Opens the SFTP panel of the fixture's `web-01` tab over the seeded server tree, its local
+    /// pane in the seeded folder of the staged profile.
+    fn screenshot_open_sftp(&mut self) -> Task<AppMessage> {
+        let main = self.windows.main_window();
+        let Some(tab) = self.windows.workspace(main).and_then(|workspace| {
+            workspace
+                .tabs()
+                .find(|tab| tab.title() == fixture::SFTP_TAB_TITLE)
+                .map(|tab| tab.id())
+        }) else {
+            return Task::none();
+        };
+        let local_start =
+            self.sessions
+                .data_dir()
+                .and_then(|dir| match fixture::sftp_local_folder(dir) {
+                    Ok(folder) => Some(folder),
+                    Err(err) => {
+                        tracing::error!(error = %err, "the local folder could not be seeded");
+                        None
+                    }
+                });
+        let spec = OpenSpec {
+            key: sftp_key(),
+            tab,
+            session_name: fixture::SFTP_TAB_TITLE.to_owned(),
+            remote: Arc::new(fixture::sftp_remote()),
+            queue: TransferQueue::current(),
+            protocol: TransferProtocol::Sftp,
+            local_start,
+        };
+        match self.sftp.open_for_session(&mut self.panels, spec) {
+            Ok(task) => task,
+            Err(err) => {
+                tracing::error!(error = %err, "the SFTP panel could not be opened");
+                Task::none()
+            }
+        }
     }
 
     /// Opens the fixture's terminal tabs in the main window, which [`screenshot_reset`] emptied.
@@ -339,6 +391,11 @@ impl App {
             tracing::error!(error = %err, "the session colors could not be saved");
         }
     }
+}
+
+/// The key of the one SFTP panel the `sftp` scenario opens.
+fn sftp_key() -> SftpKey {
+    SftpKey::new("screenshots")
 }
 
 fn save_colors(dir: &Path, sessions: &[Session]) -> Result<(), String> {
@@ -395,11 +452,12 @@ mod tests {
     use super::super::tests::app_in;
     use super::scenario::SCENARIOS;
     use super::*;
+    use crate::panels::sftp_panel::SftpPanel;
 
     /// A capture never shows the operating system's title bar, so every scenario must open its
     /// window with the app's own bar and leave the style at custom.
-    #[test]
-    fn every_scenario_opens_with_the_custom_title_bar() {
+    #[tokio::test]
+    async fn every_scenario_opens_with_the_custom_title_bar() {
         for scenario in SCENARIOS {
             let dir = tempfile::tempdir().expect("tempdir");
             let mut app = app_in(&dir, LockedFields::default());
@@ -592,6 +650,7 @@ mod tests {
         drawer: bool,
         failures: usize,
         update_pill: bool,
+        sftp_panel: bool,
     }
 
     fn shared_state(app: &App, window: window::Id) -> SharedState {
@@ -605,6 +664,10 @@ mod tests {
             drawer: app.panels.open_drawer_panel().is_some(),
             failures: app.trigger_failures.unread(),
             update_pill: texts.iter().any(|text| text.contains("1.4.0")),
+            sftp_panel: app
+                .panels
+                .host::<SftpPanel>(&sftp_key().panel_id())
+                .is_some(),
         }
     }
 
@@ -619,8 +682,8 @@ mod tests {
 
     /// A plain run opens the scenarios one after the other in one app; each main-window
     /// scenario must come out as it does in a run of its own.
-    #[test]
-    fn each_scenario_starts_from_a_defined_state_whatever_ran_before() {
+    #[tokio::test]
+    async fn each_scenario_starts_from_a_defined_state_whatever_ran_before() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut sequence = app_with_update_fixture(&dir);
         let mut seen = Vec::new();
@@ -646,8 +709,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_scenarios_show_their_own_tiles_drawer_and_pills() {
+    #[tokio::test]
+    async fn the_scenarios_show_their_own_tiles_drawer_and_pills() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_with_update_fixture(&dir);
         let by_name = |name: &str| {
@@ -665,8 +728,15 @@ mod tests {
         let tiled = state("main-tiled");
         let pills = state("status-pills");
         let color = state("session-color");
+        let sftp = state("sftp");
+        let after = state("main-tiled");
 
         assert!(drawer.drawer && drawer.tiles == 1);
+        assert!(sftp.sftp_panel && sftp.drawer, "{sftp:?}");
+        assert!(
+            !after.sftp_panel,
+            "the panel closes for the next scenario: {after:?}"
+        );
         assert!(!tiled.drawer && tiled.tiles == 2, "{tiled:?}");
         assert!(!pills.drawer && pills.tiles == 1 && pills.failures == 2 && pills.update_pill);
         assert!(

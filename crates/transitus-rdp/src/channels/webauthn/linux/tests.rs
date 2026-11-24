@@ -9,9 +9,12 @@ use std::time::{Duration, Instant};
 
 use ironrdp_rdpewa::pdu::{CborKey, CborValue, RpcCommand, WebAuthnResponsePayload, decode_all};
 use sha2::{Digest, Sha256};
-use transitus_fido::ble::{self as ble, Assembler};
+use transitus_fido::ble::{self as ble, Assembler, BleDeviceInfo, BleIo};
 use transitus_fido::ctap::command::CLIENT_PIN;
-use transitus_fido::ctaphid::REPORT_SIZE;
+use transitus_fido::ctaphid::{HidIo, REPORT_SIZE};
+use transitus_fido::hid::HidDeviceInfo;
+use transitus_fido::nfc::CardIo;
+use transitus_fido::nfc::reader::NfcDeviceInfo;
 
 use super::super::tests::{
     Answer as Consent, CANCELLATION_ID, Ceremony, FakePrompter, FakeSites, Harness, RP_ID, cancel,

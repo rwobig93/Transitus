@@ -58,17 +58,14 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use transitus_core::logging::Secret;
 use transitus_core::sync::MutexExt;
-use transitus_fido::ble::platform::{self as ble_platform, BleLink};
-use transitus_fido::ble::{BleChannel, BleDeviceInfo, BleIo};
 use transitus_fido::credman::{Credential, CredentialManagement};
 use transitus_fido::ctap::command::GET_INFO;
 use transitus_fido::ctap::{CtapChannel, Limits};
-use transitus_fido::ctaphid::{CtapHid, CtapReply, Exchange, HidIo, KeepAlive};
-use transitus_fido::hid::{self, HidDeviceInfo, HidTransport};
-use transitus_fido::nfc::reader::{self as nfc_reader, NfcDeviceInfo, PcscCard};
-use transitus_fido::nfc::{CardIo, NfcChannel};
+use transitus_fido::ctaphid::{CtapReply, Exchange, KeepAlive};
+use transitus_fido::open::{
+    Channel, KeyOpener, KeyRef, SecurityKeys, SystemKeys, all_keys, ble_keys, nfc_keys,
+};
 use transitus_fido::pin::{ClientPin, PIN_UV_AUTH_PROTOCOL, PinToken, TokenRequest};
-use transitus_fido::select::{Selection, select_by_touch};
 use transitus_fido::{FidoError, run_blocking};
 
 use super::{
@@ -105,97 +102,15 @@ const PROVIDER_NAME: &str = "Transitus";
 /// The name of a key that names no product.
 const UNNAMED_KEY: &str = "Security key";
 
-/// The security keys a [`HidBackend`] reaches.
-pub trait SecurityKeys: Send + Sync + 'static {
-    type Io: HidIo + Send + 'static;
-    type Card: CardIo + Send + 'static;
-    type Ble: BleIo + Send + 'static;
-
-    /// The USB FIDO keys connected now.
-    fn list(&self) -> Result<Vec<HidDeviceInfo>, FidoError>;
-    /// Opens the USB key at `path`.
-    fn open(&self, path: &str) -> Result<Self::Io, FidoError>;
-    /// Exchanges `pin` for a PIN token of the USB key at `path`; the key must not be open
-    /// elsewhere in this process meanwhile.
-    fn pin_token(&self, path: &str, pin: &str) -> Result<PinToken, FidoError>;
-    /// The NFC keys lying on a reader now.
-    fn list_nfc(&self) -> Result<Vec<NfcDeviceInfo>, FidoError>;
-    /// Connects to the card on `reader`.
-    fn open_nfc(&self, reader: &str) -> Result<Self::Card, FidoError>;
-    /// The paired BLE keys known now.
-    fn list_ble(&self) -> Result<Vec<BleDeviceInfo>, FidoError>;
-    /// Opens the BLE key at `path`, connecting it first when it is not connected.
-    fn open_ble(&self, path: &str, limits: Limits<'_>) -> Result<Self::Ble, FidoError>;
-    /// Exchanges `pin` for the token `request` names, over an open channel to the key.
-    fn channel_token(
-        &self,
-        channel: &mut dyn CtapChannel,
-        pin: &str,
-        request: TokenRequest<'_>,
-        limits: Limits<'_>,
-    ) -> Result<PinToken, FidoError> {
-        ClientPin::token(channel, pin, request, limits)
-    }
+/// What MS-RDPEWA says about one key.
+trait KeyDetails {
+    fn name(&self) -> &str;
+    fn transport(&self) -> u32;
+    /// `deviceInfo` of the key before (or without) its `authenticatorGetInfo`.
+    fn device_info(&self) -> DeviceInfo;
 }
 
-/// USB keys through hidapi, NFC keys through PC/SC and BLE keys through BlueZ
-/// (`transitus-fido`).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct HidKeys;
-
-impl SecurityKeys for HidKeys {
-    type Io = HidTransport;
-    type Card = PcscCard;
-    type Ble = BleLink;
-
-    fn list(&self) -> Result<Vec<HidDeviceInfo>, FidoError> {
-        hid::list_devices()
-    }
-
-    fn open(&self, path: &str) -> Result<HidTransport, FidoError> {
-        HidTransport::open(path)
-    }
-
-    fn pin_token(&self, path: &str, pin: &str) -> Result<PinToken, FidoError> {
-        PinToken::obtain(path, pin)
-    }
-
-    fn list_nfc(&self) -> Result<Vec<NfcDeviceInfo>, FidoError> {
-        nfc_reader::list_keys()
-    }
-
-    fn open_nfc(&self, reader: &str) -> Result<PcscCard, FidoError> {
-        PcscCard::open(reader)
-    }
-
-    fn list_ble(&self) -> Result<Vec<BleDeviceInfo>, FidoError> {
-        ble_platform::list_keys()
-    }
-
-    fn open_ble(&self, path: &str, limits: Limits<'_>) -> Result<BleLink, FidoError> {
-        BleLink::open(path, limits)
-    }
-}
-
-/// One key, by the transport it is reached over.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum KeyRef {
-    Hid(HidDeviceInfo),
-    Nfc(NfcDeviceInfo),
-    Ble(BleDeviceInfo),
-}
-
-impl KeyRef {
-    /// The product the key names (a BLE key the name it has in the Bluetooth settings); NFC keys
-    /// name none.
-    fn product(&self) -> &str {
-        match self {
-            Self::Hid(device) => &device.product,
-            Self::Nfc(_) => "",
-            Self::Ble(device) => &device.name,
-        }
-    }
-
+impl KeyDetails for KeyRef {
     fn name(&self) -> &str {
         match self.product() {
             "" => UNNAMED_KEY,
@@ -211,7 +126,6 @@ impl KeyRef {
         }
     }
 
-    /// `deviceInfo` of the key before (or without) its `authenticatorGetInfo`.
     fn device_info(&self) -> DeviceInfo {
         match self {
             Self::Hid(_) => hid_device_info(),
@@ -227,55 +141,6 @@ impl KeyRef {
             },
         }
     }
-}
-
-/// An open channel to one key.
-enum Channel<K: SecurityKeys> {
-    Hid(CtapHid<K::Io>),
-    Nfc(NfcChannel<K::Card>),
-    Ble(BleChannel<K::Ble>),
-}
-
-impl<K: SecurityKeys> CtapChannel for Channel<K> {
-    fn ctap2(
-        &mut self,
-        command: u8,
-        cbor: &[u8],
-        exchange: Exchange<'_>,
-    ) -> Result<CtapReply, FidoError> {
-        match self {
-            Self::Hid(channel) => channel.ctap2(command, cbor, exchange),
-            Self::Nfc(channel) => channel.ctap2(command, cbor, exchange),
-            Self::Ble(channel) => channel.ctap2(command, cbor, exchange),
-        }
-    }
-}
-
-/// The USB keys, then the NFC keys, then the BLE keys; a failing transport lists none.
-fn all_keys<K: SecurityKeys>(keys: &K) -> Vec<KeyRef> {
-    let mut all: Vec<KeyRef> = keys
-        .list()
-        .inspect_err(|error| tracing::debug!(%error, "USB security keys could not be listed"))
-        .unwrap_or_default()
-        .into_iter()
-        .map(KeyRef::Hid)
-        .collect();
-    all.extend(nfc_keys(keys).into_iter().map(KeyRef::Nfc));
-    all.extend(ble_keys(keys).into_iter().map(KeyRef::Ble));
-    all
-}
-
-fn nfc_keys<K: SecurityKeys>(keys: &K) -> Vec<NfcDeviceInfo> {
-    keys.list_nfc()
-        .inspect_err(|error| tracing::debug!(%error, "NFC security keys could not be listed"))
-        .unwrap_or_default()
-}
-
-/// The paired BLE keys; without a system bus or bluetoothd there are none.
-fn ble_keys<K: SecurityKeys>(keys: &K) -> Vec<BleDeviceInfo> {
-    keys.list_ble()
-        .inspect_err(|error| tracing::debug!(%error, "BLE security keys could not be listed"))
-        .unwrap_or_default()
 }
 
 /// How a running ceremony or listing is stopped.
@@ -314,7 +179,7 @@ struct Shared {
 }
 
 /// WebAuthn on USB and NFC security keys (see the module docs).
-pub struct HidBackend<K = HidKeys> {
+pub struct HidBackend<K = SystemKeys> {
     keys: Arc<K>,
     running: Running,
     shared: Arc<Shared>,
@@ -322,7 +187,7 @@ pub struct HidBackend<K = HidKeys> {
 
 impl HidBackend {
     pub fn new() -> Self {
-        Self::with_keys(HidKeys)
+        Self::with_keys(SystemKeys)
     }
 }
 
@@ -762,11 +627,12 @@ struct Access<K> {
 }
 
 impl<K: SecurityKeys> Access<K> {
+    fn opener(&self) -> KeyOpener<'_, K> {
+        KeyOpener::new(&*self.keys, self.deadline, Some(&self.stop.flag))
+    }
+
     fn remaining(&self) -> Result<Duration, FidoError> {
-        match self.deadline.checked_duration_since(Instant::now()) {
-            Some(remaining) if !remaining.is_zero() => Ok(remaining),
-            _ => Err(FidoError::Timeout),
-        }
+        self.opener().remaining()
     }
 
     fn limits(&self) -> Result<Limits<'_>, FidoError> {
@@ -780,27 +646,8 @@ impl<K: SecurityKeys> Access<K> {
         Ok(self.limits()?.exchange())
     }
 
-    fn open_hid(&self, path: &str) -> Result<CtapHid<K::Io>, FidoError> {
-        CtapHid::open(self.keys.open(path)?)
-    }
-
     fn open(&self, key: &KeyRef) -> Result<Channel<K>, FidoError> {
-        Ok(match key {
-            KeyRef::Hid(device) => Channel::Hid(self.open_hid(&device.path)?),
-            KeyRef::Nfc(device) => {
-                Channel::Nfc(NfcChannel::open(self.keys.open_nfc(&device.reader)?)?)
-            }
-            KeyRef::Ble(device) => {
-                let link = self.keys.open_ble(
-                    &device.path,
-                    Limits {
-                        timeout: self.remaining()?,
-                        cancelled: Some(&self.stop.flag),
-                    },
-                )?;
-                Channel::Ble(BleChannel::open(link)?)
-            }
-        })
+        self.opener().open(key)
     }
 
     /// The prompter's answer; `None` when the user cancels, the work is stopped or its time
@@ -997,71 +844,11 @@ impl<K: SecurityKeys> Ceremony<K> {
         }
     }
 
-    /// The key to use: the only USB key or the one the user touches; without USB keys, the
-    /// first NFC key on a reader; without either, the first paired BLE key that connects. `None`
-    /// when there is no key at all.
+    /// The key to use (see [`KeyOpener::first`]), with the prompter's touch notice while
+    /// several USB keys wait for the touch.
     fn select(&self) -> Result<Option<(KeyRef, Channel<K>)>, FidoError> {
-        let devices = self.access.keys.list()?;
-        tracing::debug!(keys = devices.len(), "USB security keys connected");
-        if !devices.is_empty() {
-            let (device, channel) = self.select_hid(devices)?;
-            return Ok(Some((KeyRef::Hid(device), Channel::Hid(channel))));
-        }
-        let readers = nfc_keys(&*self.access.keys);
-        tracing::debug!(keys = readers.len(), "NFC security keys on readers");
-        for device in readers {
-            let key = KeyRef::Nfc(device);
-            match self.access.open(&key) {
-                Ok(channel) => return Ok(Some((key, channel))),
-                Err(error) => tracing::debug!(%error, "an NFC security key could not be opened"),
-            }
-        }
-        let paired = ble_keys(&*self.access.keys);
-        tracing::debug!(keys = paired.len(), "paired BLE security keys");
-        for device in paired {
-            if self.access.stop.stopped() {
-                return Err(FidoError::Cancelled);
-            }
-            let key = KeyRef::Ble(device);
-            match self.access.open(&key) {
-                Ok(channel) => return Ok(Some((key, channel))),
-                Err(error) => tracing::debug!(%error, "a BLE security key could not be opened"),
-            }
-        }
-        Ok(None)
-    }
-
-    fn select_hid(
-        &self,
-        devices: Vec<HidDeviceInfo>,
-    ) -> Result<(HidDeviceInfo, CtapHid<K::Io>), FidoError> {
-        let mut opened = Vec::new();
-        let mut last_error = FidoError::NoDevice;
-        for device in devices {
-            match self.access.open_hid(&device.path) {
-                Ok(channel) => opened.push((device, channel)),
-                Err(error) => {
-                    tracing::debug!(%error, "a security key could not be opened");
-                    last_error = error;
-                }
-            }
-        }
-        if opened.len() <= 1 {
-            return opened.pop().ok_or(last_error);
-        }
-        let (devices, mut channels): (Vec<_>, Vec<_>) = opened.into_iter().unzip();
         let mut notice = |_| self.touch();
-        let index = select_by_touch(
-            &mut channels,
-            Selection {
-                timeout: self.access.remaining()?,
-                cancelled: Some(&self.access.stop.flag),
-                on_event: Some(&mut notice),
-            },
-        )?;
-        let device = devices.into_iter().nth(index);
-        let channel = channels.into_iter().nth(index);
-        device.zip(channel).ok_or(FidoError::NoDevice)
+        self.access.opener().first(Some(&mut notice))
     }
 
     /// The CTAP map to send: the guard's, with the user verification of `verification`.

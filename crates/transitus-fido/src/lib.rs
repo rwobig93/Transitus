@@ -18,6 +18,7 @@ pub mod ctaphid;
 pub mod error;
 pub mod hid;
 pub mod nfc;
+pub mod open;
 pub mod pin;
 pub mod select;
 

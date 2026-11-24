@@ -574,10 +574,10 @@ impl GatewayCertificateCheck {
         if self.known.vouch_for(Fingerprint::of(der)) {
             return true;
         }
-        let untrusted = self.known.untrusted(
+        let untrusted = UntrustedCertificate::new(
             &self.endpoint,
             der,
-            reason.to_owned(),
+            self.known.problem(reason.to_owned()),
             CertificateRole::Gateway,
         );
         *self.refused.lock().unwrap_or_else(PoisonError::into_inner) = Some(untrusted);

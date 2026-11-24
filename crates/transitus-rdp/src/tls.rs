@@ -1,20 +1,18 @@
-//! The TLS upgrade with server certificate validation (security.md section 4): the user's pins
-//! ([`PinStore`]) and the certificates accepted for this session, then the OS trust store for an
-//! endpoint without a pin. A pinned endpoint is trusted only with its pinned certificate: another
-//! one is a change even when the OS store vouches for it. Anything else fails the handshake and
-//! is reported as an [`UntrustedCertificate`] for the prompt path; nothing is ever accepted
-//! silently. IronRDP's own `ironrdp-tls` validates only against the OS's native roots
-//! (webpki: no revocation checks or intermediate fetching) and always writes TLS secrets to
-//! `SSLKEYLOGFILE`, so the RDP leg uses this module. The RD Gateway leg cannot: `ironrdp-mstsgu`
-//! opens and secures its own connections, so [`crate::gateway`] feeds the same kind of pins into
-//! its validation callback.
+//! The TLS upgrade with server certificate validation (security.md section 4) on the shared
+//! [`certificate_trust`] ladder: the user's pins ([`PinStore`]) and the certificates accepted
+//! for this session, then the OS trust store for an endpoint without a pin. A pinned endpoint
+//! is trusted only with its pinned certificate: another one is a change even when the OS store
+//! vouches for it. Anything else fails the handshake and is reported as an
+//! [`UntrustedCertificate`] for the prompt path; nothing is ever accepted silently. IronRDP's
+//! own `ironrdp-tls` validates only against the OS's native roots (webpki: no revocation checks
+//! or intermediate fetching) and always writes TLS secrets to `SSLKEYLOGFILE`, so the RDP leg
+//! uses this module. The RD Gateway leg cannot: `ironrdp-mstsgu` opens and secures its own
+//! connections, so [`crate::gateway`] feeds the same kind of pins into its validation callback
+//! and probes a pinned gateway with this module first.
 //!
 //! The handshake signature is always verified against the presented certificate, so a pin
 //! also proves the server holds the pinned certificate's private key.
 
-use std::collections::HashSet;
-use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -24,51 +22,15 @@ use tokio_rustls::rustls::client::Resumption;
 use tokio_rustls::rustls::client::danger::{
     HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
 };
-use tokio_rustls::rustls::crypto::{self, CryptoProvider};
 use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use tokio_rustls::rustls::{self, ClientConfig, DigitallySignedStruct, SignatureScheme};
-use transitus_core::storage::EndpointPinFile;
+use tokio_rustls::rustls::{self, DigitallySignedStruct, SignatureScheme};
+pub(crate) use transitus_proto::certificate_trust::KnownCertificates;
+use transitus_proto::certificate_trust::{self, CertificateCheck, DecisionError};
+pub use transitus_proto::certificate_trust::{CertificateInfo, TrustProblem};
 use x509_cert::der::Decode as _;
 
 use crate::error::RdpError;
-use crate::pins::{Fingerprint, PinError, PinStore};
-
-/// What the trust prompt shows about a server certificate.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CertificateInfo {
-    /// `host:port` the certificate was presented for.
-    pub endpoint: String,
-    pub fingerprint: Fingerprint,
-    pub subject: String,
-    pub issuer: String,
-    pub not_after: String,
-}
-
-impl CertificateInfo {
-    pub(crate) fn from_der(endpoint: &str, der: &[u8]) -> Self {
-        let parsed = x509_cert::Certificate::from_der(der).ok();
-        let tbs = parsed.as_ref().map(x509_cert::Certificate::tbs_certificate);
-        let unknown = || "?".to_owned();
-        Self {
-            endpoint: endpoint.to_owned(),
-            fingerprint: Fingerprint::of(der),
-            subject: tbs.map_or_else(unknown, |tbs| tbs.subject().to_string()),
-            issuer: tbs.map_or_else(unknown, |tbs| tbs.issuer().to_string()),
-            not_after: tbs.map_or_else(unknown, |tbs| tbs.validity().not_after.to_string()),
-        }
-    }
-}
-
-/// Why a certificate is not trusted.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TrustProblem {
-    /// Never seen, and the OS trust store does not vouch for it (`reason` says why; a
-    /// self-signed certificate is the usual case).
-    Unknown { reason: String },
-    /// Differs from the certificate pinned for this endpoint: a reinstalled server, or an
-    /// attack.
-    Changed { pinned: Fingerprint },
-}
+use crate::pins::PinStore;
 
 /// Whose certificate it is: the RDP server's, or the RD Gateway's in front of it. Each has its
 /// own [`CertificateTrust`], so a gateway pin never stands in for a server on the same endpoint.
@@ -89,49 +51,7 @@ impl CertificateRole {
 }
 
 /// A certificate the handshake refused, for the prompt.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UntrustedCertificate {
-    pub info: CertificateInfo,
-    pub problem: TrustProblem,
-    pub role: CertificateRole,
-}
-
-/// What vouches for an endpoint's certificate besides the OS store: its pin and the
-/// certificates accepted for this session, read before a handshake.
-#[derive(Clone, Debug)]
-pub(crate) struct KnownCertificates {
-    pinned: Option<Fingerprint>,
-    accepted: Vec<Fingerprint>,
-}
-
-impl KnownCertificates {
-    pub(crate) fn is_pinned(&self) -> bool {
-        self.pinned.is_some()
-    }
-
-    pub(crate) fn vouch_for(&self, fingerprint: Fingerprint) -> bool {
-        self.pinned == Some(fingerprint) || self.accepted.contains(&fingerprint)
-    }
-
-    /// The refusal of `der`, which the OS store did not vouch for (`reason`) either.
-    pub(crate) fn untrusted(
-        &self,
-        endpoint: &str,
-        der: &[u8],
-        reason: String,
-        role: CertificateRole,
-    ) -> UntrustedCertificate {
-        let problem = match self.pinned {
-            Some(pinned) => TrustProblem::Changed { pinned },
-            None => TrustProblem::Unknown { reason },
-        };
-        UntrustedCertificate {
-            info: CertificateInfo::from_der(endpoint, der),
-            problem,
-            role,
-        }
-    }
-}
+pub type UntrustedCertificate = certificate_trust::UntrustedCertificate<CertificateRole>;
 
 /// How long an untrusted-certificate question may wait for the user before the connection
 /// fails closed; the same as the SSH host key and VNC identity prompts.
@@ -158,65 +78,25 @@ impl TrustPrompter for RejectUntrusted {
 /// Server certificate trust for RDP connections: the OS store, the pins and the certificates
 /// accepted for this session. One per session ([`Self::scoped`]), so a certificate trusted for a
 /// session never reaches another.
-pub struct CertificateTrust {
-    provider: Arc<CryptoProvider>,
-    os: Option<Arc<dyn ServerCertVerifier>>,
-    pins: Arc<dyn PinStore>,
-    accepted: Mutex<HashSet<(String, Fingerprint)>>,
-    /// Admin policy: a changed certificate is never accepted, whatever the user answers.
-    /// Shared with the [`Self::scoped`] trusts, so a policy change reaches running sessions.
-    forbid_changed_update: Arc<AtomicBool>,
-}
-
-impl fmt::Debug for CertificateTrust {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CertificateTrust")
-            .field("os_store", &self.os.is_some())
-            .field("forbid_changed_update", &self.forbid_changed_update())
-            .finish_non_exhaustive()
-    }
-}
+#[derive(Debug)]
+pub struct CertificateTrust(certificate_trust::CertificateTrust);
 
 impl CertificateTrust {
     /// The OS trust store plus `pins`. Without a usable OS store every certificate needs a
     /// pin or a prompt (fails closed, never open).
     pub fn new(pins: Arc<dyn PinStore>) -> Self {
-        let provider = Arc::new(crypto::ring::default_provider());
-        let verifier = rustls_platform_verifier::Verifier::new(provider.clone());
-        let os: Option<Arc<dyn ServerCertVerifier>> = match verifier {
-            Ok(verifier) => Some(Arc::new(verifier)),
-            Err(err) => {
-                tracing::warn!(error = %err, "the OS certificate store is unavailable for RDP");
-                None
-            }
-        };
-        Self {
-            provider,
-            os,
-            pins,
-            accepted: Mutex::default(),
-            forbid_changed_update: Arc::new(AtomicBool::new(false)),
-        }
+        Self(certificate_trust::CertificateTrust::new(pins, "RDP"))
     }
 
     /// Pins only, no OS store (tests: a certificate the test did not pin is never trusted).
     pub fn pins_only(pins: Arc<dyn PinStore>) -> Self {
-        Self {
-            provider: Arc::new(crypto::ring::default_provider()),
-            os: None,
-            pins,
-            accepted: Mutex::default(),
-            forbid_changed_update: Arc::new(AtomicBool::new(false)),
-        }
+        Self(certificate_trust::CertificateTrust::pins_only(pins))
     }
 
     /// `os` in place of the OS trust store.
     #[cfg(test)]
-    fn with_os_store(pins: Arc<dyn PinStore>, os: Arc<dyn ServerCertVerifier>) -> Self {
-        Self {
-            os: Some(os),
-            ..Self::pins_only(pins)
-        }
+    pub(crate) fn with_os_store(pins: Arc<dyn PinStore>, os: Arc<dyn ServerCertVerifier>) -> Self {
+        Self(certificate_trust::CertificateTrust::with_os_store(pins, os))
     }
 
     /// Applies the admin policy that forbids accepting a changed certificate: every
@@ -224,31 +104,20 @@ impl CertificateTrust {
     /// [`TrustProblem::Changed`] certificate, and the old pin is kept. Unknown certificates
     /// are unaffected.
     pub fn with_forbid_changed_update(self, forbid: bool) -> Self {
-        self.set_forbid_changed_update(forbid);
-        self
+        Self(self.0.with_forbid_changed_update(forbid))
     }
 
     /// A trust for one session: the same OS store, pins and admin policy, and its own set of
     /// certificates accepted for the session, empty at first. A session keeps it across its
     /// reconnects; another session to the same endpoint asks again.
     pub fn scoped(&self) -> Self {
-        Self {
-            provider: self.provider.clone(),
-            os: self.os.clone(),
-            pins: self.pins.clone(),
-            accepted: Mutex::default(),
-            forbid_changed_update: self.forbid_changed_update.clone(),
-        }
+        Self(self.0.scoped())
     }
 
     /// Changes that admin policy for the certificates decided from now on, by this trust and
     /// by every trust scoped from it or from the same trust.
     pub fn set_forbid_changed_update(&self, forbid: bool) {
-        self.forbid_changed_update.store(forbid, Ordering::Relaxed);
-    }
-
-    fn forbid_changed_update(&self) -> bool {
-        self.forbid_changed_update.load(Ordering::Relaxed)
+        self.0.set_forbid_changed_update(forbid);
     }
 
     /// Applies the user's decision about `certificate`.
@@ -262,84 +131,24 @@ impl CertificateTrust {
         certificate: &UntrustedCertificate,
         decision: TrustDecision,
     ) -> Result<(), RdpError> {
-        let info = &certificate.info;
-        let changed = matches!(certificate.problem, TrustProblem::Changed { .. });
-        let decision = if changed {
-            decision.for_changed(self.forbid_changed_update())
-        } else {
-            decision
-        };
-        match decision {
-            TrustDecision::Reject | TrustDecision::Unavailable => {
-                Err(RdpError::CertificateRejected(certificate.role))
-            }
-            TrustDecision::AcceptOnce => {
-                self.accept_for_session(info);
-                Ok(())
-            }
-            TrustDecision::AcceptAndStore => match self.pin(info).await {
-                Ok(()) => Ok(()),
-                Err(error) if changed => {
-                    tracing::warn!(
-                        endpoint = %info.endpoint,
-                        %error,
-                        "the updated server certificate could not be pinned"
-                    );
-                    self.accept_for_session(info);
-                    Ok(())
-                }
-                Err(error) => Err(RdpError::Pins(error.to_string())),
-            },
-        }
-    }
-
-    /// Writes the pin on the blocking pool: a file store waits for a lock another process may
-    /// hold, which must not stall the async worker.
-    async fn pin(&self, info: &CertificateInfo) -> Result<(), PinError> {
-        let pins = self.pins.clone();
-        let endpoint = info.endpoint.clone();
-        let fingerprint = info.fingerprint;
-        tokio::task::spawn_blocking(move || pins.pin(&endpoint, fingerprint))
+        self.0
+            .decide(certificate, decision)
             .await
-            .unwrap_or_else(|err| {
-                Err(PinError::Io {
-                    path: "certificates".into(),
-                    source: std::io::Error::other(err),
-                })
+            .map_err(|error| match error {
+                DecisionError::Rejected(role) => RdpError::CertificateRejected(role),
+                DecisionError::Pins(error) => RdpError::Pins(error.to_string()),
             })
-    }
-
-    fn accept_for_session(&self, info: &CertificateInfo) {
-        self.accepted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert((EndpointPinFile::key(&info.endpoint), info.fingerprint));
-    }
-
-    fn accepted_once(&self, endpoint: &str) -> Vec<Fingerprint> {
-        let endpoint = EndpointPinFile::key(endpoint);
-        self.accepted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .filter(|(e, _)| *e == endpoint)
-            .map(|(_, fingerprint)| *fingerprint)
-            .collect()
     }
 
     /// The pin and the accepted-once certificates of `endpoint`, as they are now.
     pub(crate) fn known(&self, endpoint: &str) -> Result<KnownCertificates, RdpError> {
-        Ok(KnownCertificates {
-            pinned: self
-                .pins
-                .pinned(endpoint)
-                .map_err(|err| RdpError::Pins(err.to_string()))?,
-            accepted: self.accepted_once(endpoint),
-        })
+        self.0
+            .known(endpoint)
+            .map_err(|err| RdpError::Pins(err.to_string()))
     }
 
-    /// Runs the TLS handshake with `host` over `stream`. Returns the stream and the server
-    /// certificate (DER) whose public key CredSSP binds to.
+    /// Runs the TLS handshake with the server `host` over `stream`. Returns the stream and the
+    /// server certificate (DER) whose public key CredSSP binds to.
     pub(crate) async fn upgrade<S>(
         &self,
         stream: S,
@@ -349,20 +158,37 @@ impl CertificateTrust {
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
+        let known = self.known(endpoint)?;
+        self.upgrade_as(stream, host, endpoint, known, CertificateRole::Server)
+            .await
+    }
+
+    /// [`Self::upgrade`] for a certificate of `role`, trusted only by `known` or, without a
+    /// pin, the OS store.
+    pub(crate) async fn upgrade_as<S>(
+        &self,
+        stream: S,
+        host: &str,
+        endpoint: &str,
+        known: KnownCertificates,
+        role: CertificateRole,
+    ) -> Result<(TlsStream<S>, Vec<u8>), RdpError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
         let outcome = Arc::new(Mutex::new(None));
         let verifier = Verifier {
             endpoint: endpoint.to_owned(),
-            os: self.os.clone(),
-            known: self.known(endpoint)?,
-            provider: self.provider.clone(),
+            check: self.0.check().clone(),
+            known,
+            role,
             outcome: outcome.clone(),
         };
-        let mut config = ClientConfig::builder_with_provider(self.provider.clone())
-            .with_safe_default_protocol_versions()
-            .map_err(|err| RdpError::Tls(err.to_string()))?
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(verifier))
-            .with_no_client_auth();
+        let mut config = self
+            .0
+            .check()
+            .client_config(Arc::new(verifier))
+            .map_err(|err| RdpError::Tls(err.to_string()))?;
         // CredSSP does not support TLS session resumption (MS-CSSP 3.1.5).
         config.resumption = Resumption::disabled();
         let name = ServerName::try_from(host.to_owned())
@@ -402,12 +228,14 @@ pub(crate) fn public_key(der: &[u8]) -> Result<Vec<u8>, RdpError> {
         .ok_or_else(|| RdpError::Tls("the server certificate has no public key".into()))
 }
 
+/// The verifier of one handshake: the pins as they were before it, so the handshake itself
+/// never reads the pin file; a refusal is left in `outcome` for the prompt.
 #[derive(Debug)]
 struct Verifier {
     endpoint: String,
-    os: Option<Arc<dyn ServerCertVerifier>>,
+    check: CertificateCheck,
     known: KnownCertificates,
-    provider: Arc<CryptoProvider>,
+    role: CertificateRole,
     outcome: Arc<Mutex<Option<UntrustedCertificate>>>,
 }
 
@@ -420,36 +248,24 @@ impl ServerCertVerifier for Verifier {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        if self.known.vouch_for(Fingerprint::of(end_entity.as_ref())) {
-            return Ok(ServerCertVerified::assertion());
-        }
-        let reason = match &self.os {
-            // A pin is the only certificate the endpoint may present: another one is a change
-            // even when the OS store vouches for it, and a change carries no reason.
-            _ if self.known.is_pinned() => String::new(),
-            Some(os) => {
-                match os.verify_server_cert(
-                    end_entity,
-                    intermediates,
-                    server_name,
-                    ocsp_response,
-                    now,
-                ) {
-                    Ok(verified) => return Ok(verified),
-                    Err(err) => err.to_string(),
-                }
-            }
-            None => "no trusted certificate store is in use".to_owned(),
+        let problem = match self.check.verify(
+            &self.known,
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        ) {
+            Ok(verified) => return Ok(verified),
+            Err(problem) => problem,
         };
-        *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(self.known.untrusted(
-            &self.endpoint,
-            end_entity.as_ref(),
-            reason,
-            CertificateRole::Server,
-        ));
-        Err(rustls::Error::General(
-            "the server certificate is not trusted".into(),
-        ))
+        *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(
+            UntrustedCertificate::new(&self.endpoint, end_entity.as_ref(), problem, self.role),
+        );
+        Err(rustls::Error::General(format!(
+            "the {} certificate is not trusted",
+            self.role.noun()
+        )))
     }
 
     fn verify_tls12_signature(
@@ -458,12 +274,7 @@ impl ServerCertVerifier for Verifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
+        self.check.verify_tls12_signature(message, cert, dss)
     }
 
     fn verify_tls13_signature(
@@ -472,34 +283,25 @@ impl ServerCertVerifier for Verifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
+        self.check.verify_tls13_signature(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.provider
-            .signature_verification_algorithms
-            .supported_schemes()
+        self.check.supported_verify_schemes()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio_rustls::TlsAcceptor;
     use tokio_rustls::rustls::ServerConfig;
+    use tokio_rustls::rustls::crypto;
     use tokio_rustls::rustls::pki_types::PrivateKeyDer;
 
     use super::*;
-    use transitus_core::storage::FileLock;
 
-    use crate::pins::{FilePinStore, MemoryPinStore};
+    use crate::pins::{Fingerprint, MemoryPinStore};
 
     const ENDPOINT: &str = "rdp.test:3389";
 
@@ -656,7 +458,7 @@ mod tests {
         assert_eq!(pins.pinned(ENDPOINT).expect("pins"), None);
 
         shared.set_forbid_changed_update(true);
-        assert!(first.forbid_changed_update() && second.forbid_changed_update());
+        assert!(first.0.forbid_changed_update() && second.0.forbid_changed_update());
     }
 
     #[tokio::test]
@@ -734,59 +536,6 @@ mod tests {
             handshake(&trust, acceptor).await.is_err(),
             "a reconnect is refused too"
         );
-    }
-
-    #[tokio::test]
-    async fn the_admin_policy_can_turn_on_after_the_trust_was_built() {
-        let (acceptor, der) = server();
-        let pins = Arc::new(MemoryPinStore::default());
-        let old = Fingerprint::of(b"the certificate seen before");
-        pins.pin(ENDPOINT, old).expect("pin");
-        let trust = CertificateTrust::pins_only(pins.clone());
-        let Err(RdpError::Untrusted(untrusted)) = handshake(&trust, acceptor.clone()).await else {
-            panic!("refused first");
-        };
-
-        trust.set_forbid_changed_update(true);
-        assert!(matches!(
-            trust
-                .decide(&untrusted, TrustDecision::AcceptAndStore)
-                .await,
-            Err(RdpError::CertificateRejected(CertificateRole::Server))
-        ));
-        assert_eq!(pins.pinned(ENDPOINT).expect("pins"), Some(old));
-
-        trust.set_forbid_changed_update(false);
-        trust
-            .decide(&untrusted, TrustDecision::AcceptAndStore)
-            .await
-            .expect("the update is allowed again");
-        assert_eq!(
-            pins.pinned(ENDPOINT).expect("pins"),
-            Some(Fingerprint::of(&der))
-        );
-    }
-
-    #[tokio::test]
-    async fn the_admin_policy_does_not_affect_an_unknown_certificate() {
-        let (acceptor, der) = server();
-        let pins = Arc::new(MemoryPinStore::default());
-        let trust = CertificateTrust::pins_only(pins.clone()).with_forbid_changed_update(true);
-        let Err(RdpError::Untrusted(untrusted)) = handshake(&trust, acceptor.clone()).await else {
-            panic!("refused first");
-        };
-        assert!(matches!(untrusted.problem, TrustProblem::Unknown { .. }));
-
-        trust
-            .decide(&untrusted, TrustDecision::AcceptAndStore)
-            .await
-            .expect("remember");
-
-        assert_eq!(
-            pins.pinned(ENDPOINT).expect("pins"),
-            Some(Fingerprint::of(&der))
-        );
-        assert!(handshake(&trust, acceptor).await.is_ok());
     }
 
     #[tokio::test]
@@ -980,38 +729,5 @@ mod tests {
             trust.decide(&unknown, TrustDecision::AcceptAndStore).await,
             Err(RdpError::Pins(_))
         ));
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_held_pin_lock_delays_only_the_decision_not_the_runtime() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = FilePinStore::default_path(dir.path());
-        let lock_dir = path.parent().expect("pin directory").to_path_buf();
-        std::fs::create_dir_all(&lock_dir).expect("pin directory");
-        let trust = CertificateTrust::pins_only(Arc::new(FilePinStore::new(&path)));
-        let unknown = UntrustedCertificate {
-            info: CertificateInfo::from_der(ENDPOINT, b"cert"),
-            problem: TrustProblem::Unknown {
-                reason: "self-signed".into(),
-            },
-            role: CertificateRole::Server,
-        };
-        let other_instance = FileLock::acquire_timeout(&lock_dir, Duration::from_secs(1))
-            .expect("lock held by another instance");
-
-        let mut deciding = std::pin::pin!(trust.decide(&unknown, TrustDecision::AcceptAndStore));
-        for _ in 0..5 {
-            tokio::select! {
-                _ = &mut deciding => panic!("the decision finished while the lock was held"),
-                () = tokio::time::sleep(Duration::from_millis(10)) => {}
-            }
-        }
-        drop(other_instance);
-
-        deciding.await.expect("pinned once the lock is free");
-        assert_eq!(
-            FilePinStore::new(&path).pinned(ENDPOINT).expect("pins"),
-            Some(Fingerprint::of(b"cert"))
-        );
     }
 }

@@ -10,7 +10,7 @@ Each setting with more to say has an **i** icon after its name. Point at it, or 
 
 Close the settings window when you are done. Ctrl+Shift+B brings the main window and its workspace forward from any window
 
-![The settings window on Appearance: the alphabetical section list on the left and, under the Appearance section header, the theme, window mode, title bar, tooltip delay and connect bar shortcut and Graphics Backend settings on the right and a Search settings box above the section list](../assets/screenshots/settings.png)
+![The settings window on Appearance: the alphabetical section list on the left and, under the Appearance section header, the theme, window mode, title bar, tooltip delay and connect bar shortcut and Graphics Backend settings on the right, the Windows section with its size and position checkboxes below them and a Search settings box above the section list](../assets/screenshots/settings.png)
 
 ## Settings window
 

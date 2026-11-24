@@ -38,7 +38,7 @@ The SFTP panel of the web-01 session, the local folder on the left and the serve
 
 The settings window on Appearance. See [Settings and data folders](settings.md)
 
-![The settings window on Appearance: the alphabetical section list on the left and, under the Appearance section header, the theme, window mode, title bar, tooltip delay and connect bar shortcut and Graphics Backend settings on the right and a Search settings box above the section list](../assets/screenshots/settings.png)
+![The settings window on Appearance: the alphabetical section list on the left and, under the Appearance section header, the theme, window mode, title bar, tooltip delay and connect bar shortcut and Graphics Backend settings on the right, the Windows section with its size and position checkboxes below them and a Search settings box above the section list](../assets/screenshots/settings.png)
 
 ## Theme editor
 
@@ -68,7 +68,7 @@ The panel that sends one line to several sessions. See [Send to several sessions
 
 The status bar with the update pill and the script failures pill. See [Updates](updates.md)
 
-![The status bar at the bottom of the main window with the red 2 script failures pill beside the Update 0.1.0 available pill](../assets/screenshots/status-pills.png)
+![The status bar at the bottom of the main window with the red 2 script failures pill beside the Update 1.4.0 available pill](../assets/screenshots/status-pills.png)
 
 ## Update window
 

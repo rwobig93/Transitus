@@ -68,6 +68,12 @@ impl ReadonlyText {
         &self.text
     }
 
+    /// The selected text, for tests.
+    #[cfg(test)]
+    pub(crate) fn selection(&self) -> Option<String> {
+        self.content.selection()
+    }
+
     /// Applies a cursor or selection action; an edit is dropped.
     pub fn perform(&mut self, action: text_editor::Action) {
         if !action.is_edit() {

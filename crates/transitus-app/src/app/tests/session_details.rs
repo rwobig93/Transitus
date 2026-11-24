@@ -42,13 +42,19 @@ async fn details_opens_one_window_per_tab_that_shows_the_details_and_is_not_a_mo
     );
     let shown = texts(app.view(window));
     let details = app.session_details_of(tab).expect("details");
+    assert!(shown.contains(&strings::SESSION_DETAILS_COPY.to_owned()));
     assert!(shown.contains(&strings::SESSION_DETAILS_CONNECTION.to_owned()));
-    for line in details
-        .lines_of(strings::SESSION_DETAILS_CONNECTION)
-        .expect("connection rows")
-    {
-        assert!(shown.contains(line), "{line}: {shown:?}");
-    }
+    assert_eq!(
+        app.session_detail_windows
+            .text_of(window, strings::SESSION_DETAILS_CONNECTION),
+        Some(
+            details
+                .lines_of(strings::SESSION_DETAILS_CONNECTION)
+                .expect("connection rows")
+                .join("\n")
+                .as_str()
+        )
+    );
     assert!(!app.modal_open(), "a window, not a modal");
 
     press_details(&mut app, tab);
@@ -86,10 +92,15 @@ async fn the_details_window_follows_the_live_state_of_the_session() {
         .files_tab_mut(tab)
         .expect("file tab")
         .set_warnings(vec!["Plain FTP sends everything unencrypted".to_owned()]);
+    let _ = app.sync_session_detail_windows();
 
     let shown = texts(app.view(window));
     assert!(shown.contains(&strings::SESSION_DETAILS_WARNINGS.to_owned()));
-    assert!(shown.contains(&"Plain FTP sends everything unencrypted".to_owned()));
+    assert_eq!(
+        app.session_detail_windows
+            .text_of(window, strings::SESSION_DETAILS_WARNINGS),
+        Some("Plain FTP sends everything unencrypted")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

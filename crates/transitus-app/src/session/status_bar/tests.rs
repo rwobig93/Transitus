@@ -279,52 +279,71 @@ fn running_forwards_are_listed_one_per_line_in_the_summary_tip() {
 /// no heading for a section with nothing in it.
 #[test]
 fn the_details_view_lists_the_sections_in_full_and_omits_the_empty_ones() {
-    use crate::credential_origin::probe::texts;
-
     let mut status = crowded_status();
     status.on_ssh_event(&SshEvent::Banner("Welcome to the box".into()));
     let state = ConnectionState::Connected;
     let details = SessionDetails::of(&status, &state);
 
-    let shown = texts(details.view::<()>());
+    let shown: Vec<(&str, String, bool)> = details
+        .texts()
+        .into_iter()
+        .map(|part| (part.heading, part.text, part.danger))
+        .collect();
 
-    let mut expected = vec![
-        strings::SESSION_DETAILS_SUMMARY.to_owned(),
-        status.summary(&state),
+    let lines = |heading| details.lines_of(heading).expect("section").join("\n");
+    let expected = [
+        (
+            strings::SESSION_DETAILS_SUMMARY,
+            status.summary(&state),
+            false,
+        ),
+        (
+            strings::SESSION_DETAILS_CONNECTION,
+            lines(strings::SESSION_DETAILS_CONNECTION),
+            false,
+        ),
+        (
+            strings::SESSION_DETAILS_SECURITY,
+            lines(strings::SESSION_DETAILS_SECURITY),
+            false,
+        ),
+        (
+            strings::SESSION_DETAILS_WARNINGS,
+            status
+                .warnings()
+                .iter()
+                .map(Warning::text)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            true,
+        ),
+        (
+            strings::SESSION_DETAILS_FORWARDS,
+            status
+                .forwards()
+                .iter()
+                .map(strings::session_forward_detail)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            false,
+        ),
+        (
+            strings::SESSION_DETAILS_BANNER,
+            "Welcome to the box".to_owned(),
+            false,
+        ),
     ];
-    for heading in [
-        strings::SESSION_DETAILS_CONNECTION,
-        strings::SESSION_DETAILS_SECURITY,
-    ] {
-        expected.push(heading.to_owned());
-        expected.extend(details.lines_of(heading).expect("section").to_vec());
-    }
-    expected.push(strings::SESSION_DETAILS_WARNINGS.to_owned());
-    expected.extend(status.warnings().iter().map(Warning::text));
-    expected.push(strings::SESSION_DETAILS_FORWARDS.to_owned());
-    expected.extend(
-        status
-            .forwards()
-            .iter()
-            .map(strings::session_forward_detail),
-    );
-    expected.push(strings::SESSION_DETAILS_BANNER.to_owned());
-    expected.push("Welcome to the box".to_owned());
     assert_eq!(shown, expected);
 
     let plain = SessionDetails::of(&SessionStatus::new(Protocol::Ssh, "h:22"), &state);
-    let mut expected = vec![
-        strings::SESSION_DETAILS_SUMMARY.to_owned(),
-        plain.summary.clone(),
-        strings::SESSION_DETAILS_CONNECTION.to_owned(),
-    ];
-    expected.extend(
-        plain
-            .lines_of(strings::SESSION_DETAILS_CONNECTION)
-            .expect("connection")
-            .to_vec(),
+    let headings: Vec<_> = plain.texts().iter().map(|part| part.heading).collect();
+    assert_eq!(
+        headings,
+        [
+            strings::SESSION_DETAILS_SUMMARY,
+            strings::SESSION_DETAILS_CONNECTION
+        ]
     );
-    assert_eq!(texts(plain.view::<()>()), expected);
 }
 
 fn row(label: &str, value: &str) -> String {

@@ -160,7 +160,20 @@ impl App {
         }
         let (window, open) = self.open_child(ChildKind::SessionDetails);
         self.session_detail_windows.open(window, tab);
+        self.sync_session_detail_texts();
         open
+    }
+
+    /// Shows the current details of each tab in its details window.
+    fn sync_session_detail_texts(&mut self) {
+        let shown: Vec<_> = self
+            .session_detail_windows
+            .windows()
+            .filter_map(|(window, tab)| Some((window, self.session_details_of(tab)?)))
+            .collect();
+        for (window, details) in shown {
+            self.session_detail_windows.sync(window, &details);
+        }
     }
 
     /// The live details window of `tab`, unless it is closing.
@@ -187,11 +200,17 @@ impl App {
                 .session_detail_windows
                 .tab(window)
                 .map_or_else(Task::none, |tab| self.open_live_forwards(tab)),
+            text_message => self
+                .session_detail_windows
+                .update(window, text_message)
+                .map(move |message| Message::SessionDetails(window, message)),
         }
     }
 
-    /// Closes the details window of a tab that is gone or has no details any more.
+    /// Shows the live details in the details windows and closes the window of a tab that is gone
+    /// or has no details any more.
     pub(super) fn sync_session_detail_windows(&mut self) -> Task<Message> {
+        self.sync_session_detail_texts();
         let gone: Vec<window::Id> = self
             .session_detail_windows
             .windows()

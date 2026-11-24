@@ -41,6 +41,8 @@ pub fn sftp_launcher_open_tab(tab: &str) -> String {
 pub const SESSION_DETAILS: &str = "Details";
 pub const SESSION_DETAILS_TITLE: &str = "Session details";
 pub const SESSION_DETAILS_CLOSE: &str = "Close";
+pub const SESSION_DETAILS_COPY: &str = "Copy";
+pub const SESSION_DETAILS_COPIED: &str = "Copied";
 pub const SESSION_DETAILS_SUMMARY: &str = "Summary";
 pub const SESSION_DETAILS_WARNINGS: &str = "Warnings";
 pub const SESSION_DETAILS_FORWARDS: &str = "Forwards";

@@ -253,13 +253,13 @@ impl App {
             .map(move |message| Message::SessionProperties(window, message))
     }
 
-    /// The content of a session details window: the details of its tab, if it is still open.
+    /// The content of a session details window: the details of its tab, if it is still open, as last
+    /// synced.
     fn session_details_window_view(&self, window: window::Id) -> Element<'_, Message> {
         let tab = self.session_detail_windows.tab(window);
-        let details = tab.and_then(|tab| self.session_details_of(tab));
         let forwards = tab.is_some_and(|tab| self.offers_live_forwards(tab));
         self.session_detail_windows
-            .view(window, details.as_ref(), forwards)
+            .view(window, forwards)
             .map(move |message| Message::SessionDetails(window, message))
     }
 

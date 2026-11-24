@@ -564,57 +564,61 @@ impl SessionDetails {
         lines
     }
 
-    /// Everything in full, in headed sections: the summary, the warnings in the danger color,
-    /// the forwards and the banner; a section with nothing in it is left out.
-    pub fn view<'a, M: 'a>(&self) -> Element<'a, M> {
-        let section = |heading: &'static str, lines: &[String], danger: bool| {
-            let mut block = column![
-                text(heading)
-                    .size(style::TEXT_SM)
-                    .style(crate::theme::secondary_text)
-            ]
-            .spacing(2);
-            for line in lines {
-                let line = text(line.clone()).size(style::TEXT_BASE);
-                block = block.push(if danger {
-                    line.style(text::danger)
-                } else {
-                    line
-                });
-            }
-            Element::from(block)
-        };
-        let mut sections = column![section(
+    /// Everything in full as headed texts: the summary, the facts, the warnings, the forwards
+    /// and the banner; a section with nothing in it is left out.
+    pub fn texts(&self) -> Vec<DetailText> {
+        let mut texts = vec![DetailText::new(
             strings::SESSION_DETAILS_SUMMARY,
             std::slice::from_ref(&self.summary),
-            false
-        )]
-        .spacing(style::SPACE_SM);
-        for group in &self.sections {
-            sections = sections.push(section(group.heading, &group.lines, false));
-        }
+            false,
+        )];
+        texts.extend(
+            self.sections
+                .iter()
+                .map(|group| DetailText::new(group.heading, &group.lines, false)),
+        );
         if !self.warnings.is_empty() {
-            sections = sections.push(section(
+            texts.push(DetailText::new(
                 strings::SESSION_DETAILS_WARNINGS,
                 &self.warnings,
                 true,
             ));
         }
         if !self.forwards.is_empty() {
-            sections = sections.push(section(
+            texts.push(DetailText::new(
                 strings::SESSION_DETAILS_FORWARDS,
                 &self.forwards,
                 false,
             ));
         }
         if let Some(banner) = &self.banner {
-            sections = sections.push(section(
+            texts.push(DetailText::new(
                 strings::SESSION_DETAILS_BANNER,
                 std::slice::from_ref(banner),
                 false,
             ));
         }
-        sections.into()
+        texts
+    }
+}
+
+/// One headed section of the details as the text the details window shows and copies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetailText {
+    pub heading: &'static str,
+    /// The lines of the section, one per line.
+    pub text: String,
+    /// Whether the section is a warning, drawn in the danger color.
+    pub danger: bool,
+}
+
+impl DetailText {
+    fn new(heading: &'static str, lines: &[String], danger: bool) -> Self {
+        Self {
+            heading,
+            text: lines.join("\n"),
+            danger,
+        }
     }
 }
 

@@ -11,11 +11,11 @@
 //! Ed25519 signature or `mpint r || mpint s` for ECDSA (CTAP returns DER, converted here).
 //!
 //! Layout:
-//! - [`FidoAuthenticator`] - the platform backend seam: [`linux_hid`] (ctap-hid-fido2 over
-//!   hidapi, Linux; also the elevated-only Windows fallback through [`windows_hid`]) and
-//!   [`windows_webauthn`] (own Win32 `webauthn.dll` bindings, the Windows default because raw
-//!   HID access to FIDO devices needs administrator rights since Windows 10 1903). Tests plug
-//!   in software authenticators through the same trait.
+//! - [`FidoAuthenticator`] - the platform backend seam: [`linux_hid`] (`transitus-fido`'s
+//!   CTAPHID over hidapi, Linux; also the elevated-only Windows fallback through
+//!   [`windows_hid`]) and [`windows_webauthn`] (own Win32 `webauthn.dll` bindings, the Windows
+//!   default because raw HID access to FIDO devices needs administrator rights since Windows 10
+//!   1903). Tests plug in software authenticators through the same trait.
 //! - [`verify_assertion`] - validates an assertion (relying party, UP/UV flags, no extension
 //!   data, signature verifies against the key) and assembles the SSH signature blob.
 //! - [`CounterStore`] - rejects signature counters that do not strictly increase (cloned or
@@ -941,8 +941,8 @@ async fn prompt_pin(
 }
 
 /// Awaits `assertion` while a [`PromptKind::Touch`] notice is open. The notice's future is
-/// dropped when the authenticator answers; a cancelled notice abandons the assertion (a HID
-/// worker still waits for the device's own timeout, but its answer is discarded).
+/// dropped when the authenticator answers; a cancelled notice drops the assertion (the HID
+/// backend then sends CTAPHID_CANCEL so the key stops waiting for the touch).
 async fn with_touch_prompt<'a>(
     context: &SignerContext<'_>,
     device_label: &str,

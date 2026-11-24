@@ -965,7 +965,7 @@ impl<K: SecurityKeys> Listing<K> {
         let rp_id = self.access.rp_id.as_str();
         let (token, _, mut channel) =
             self.access
-                .pin_token(key, channel, manager.token_request(rp_id), true)?;
+                .pin_token(key, channel, manager.token_request(Some(rp_id)), true)?;
         Ok(manager.credentials(&mut channel, &token, rp_id, self.access.limits()?)?)
     }
 }

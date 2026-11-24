@@ -421,6 +421,12 @@ impl From<LoadError> for EditorError {
     }
 }
 
+/// The SSH profiles for the picker with the algorithm preset of each.
+type SshProfiles = (
+    Vec<ProfileInfo<SshConfigProfileId>>,
+    Vec<(SshConfigProfileId, InlineAlgorithms)>,
+);
+
 /// The folder, session and SSH profile stores under one data directory.
 pub struct EditorStore {
     data_root: PathBuf,
@@ -473,57 +479,65 @@ impl EditorStore {
         edit: Option<SessionId>,
         index: Option<Vec<SessionInfo>>,
     ) -> Result<EditorData, EditorError> {
+        let started = Instant::now();
+        // The reads do not depend on each other. Each keeps its own duration for the log line,
+        // and a failure is raised in the order the reads were once made one after the other.
+        let (session, folders, sessions, ssh, protocol_profiles, terminal, shell) =
+            std::thread::scope(|scope| {
+                let session = scope.spawn(|| {
+                    Timed::run("session", || match edit {
+                        Some(id) => {
+                            Ok::<_, EditorError>(Some(self.sessions.load(id)?.into_value()))
+                        }
+                        None => Ok(None),
+                    })
+                });
+                let folders = scope.spawn(|| Timed::run("folders", || self.read_folders()));
+                let sessions = scope.spawn(|| {
+                    Timed::run("sessions", || {
+                        let mut sessions = match index {
+                            Some(index) => index,
+                            None => self.read_session_infos()?,
+                        };
+                        sessions.sort_by_cached_key(|info| info.name.to_lowercase());
+                        Ok::<_, EditorError>(sessions)
+                    })
+                });
+                let ssh = scope.spawn(|| Timed::run("ssh profiles", || self.read_ssh_profiles()));
+                let protocol_profiles = scope.spawn(|| {
+                    Timed::run("protocol profiles", || {
+                        self.protocol_profiles(&ProvidedProfiles::installed())
+                    })
+                });
+                let terminal = scope.spawn(|| {
+                    Timed::run("terminal profiles", || {
+                        Ok::<_, EditorError>((
+                            self.profile_infos::<ColorProfile>()?,
+                            self.profile_infos::<HighlightProfile>()?,
+                            self.profile_infos::<KeepaliveProfile>()?,
+                        ))
+                    })
+                });
+                let shell = Timed::run("shell", local_shell_label);
+                (
+                    Timed::join(session),
+                    Timed::join(folders),
+                    Timed::join(sessions),
+                    Timed::join(ssh),
+                    Timed::join(protocol_profiles),
+                    Timed::join(terminal),
+                    shell,
+                )
+            });
         let mut times = PhaseTimes::start();
-        let session = match edit {
-            Some(id) => Some(self.sessions.load(id)?.into_value()),
-            None => None,
-        };
-        times.lap("session");
-        let mut folders: HashMap<FolderId, Folder> = HashMap::new();
-        for id in self.folders.list()? {
-            match self.folders.load(id) {
-                Ok(loaded) => {
-                    folders.insert(id, loaded.into_value());
-                }
-                Err(err) => tracing::warn!(error = %err, "a folder file could not be read"),
-            }
-        }
-        let folders = folder_infos(&folders);
-        times.lap("folders");
-        let mut sessions = match index {
-            Some(index) => index,
-            None => self.read_session_infos()?,
-        };
-        sessions.sort_by_cached_key(|info| info.name.to_lowercase());
-        times.lap("sessions");
-        let mut ssh_profiles = Vec::new();
-        let mut ssh_algorithms = Vec::new();
-        for id in self.ssh_profiles.list()? {
-            match self.ssh_profiles.load(id) {
-                Ok(loaded) => {
-                    let profile = loaded.into_value();
-                    ssh_algorithms.push((id, AlgorithmsForm::preset(&profile)));
-                    ssh_profiles.push(ProfileInfo {
-                        id,
-                        name: profile.name,
-                        builtin: false,
-                        managed: false,
-                    });
-                }
-                Err(err) => tracing::warn!(error = %err, "an SSH profile file could not be read"),
-            }
-        }
-        ssh_profiles.sort_by_cached_key(|info| info.name.to_lowercase());
-        times.lap("ssh profiles");
-        let (protocol_profiles, profile_tags, parents) =
-            self.protocol_profiles(&ProvidedProfiles::installed());
-        times.lap("protocol profiles");
-        let color_profiles = self.profile_infos::<ColorProfile>()?;
-        let highlight_profiles = self.profile_infos::<HighlightProfile>()?;
-        let keepalive_profiles = self.profile_infos::<KeepaliveProfile>()?;
-        times.lap("terminal profiles");
-        let shell = local_shell_label();
-        times.lap("shell");
+        let session = times.take(session)?;
+        let folders = times.take(folders)?;
+        let sessions = times.take(sessions)?;
+        let (ssh_profiles, ssh_algorithms) = times.take(ssh)?;
+        let (protocol_profiles, profile_tags, parents) = times.take(protocol_profiles);
+        let (color_profiles, highlight_profiles, keepalive_profiles) = times.take(terminal)?;
+        let shell = times.take(shell);
+        times.record("total", started.elapsed());
         tracing::debug!(phases = %times, "session editor data read");
 
         let stored_tags = sessions
@@ -555,6 +569,44 @@ impl EditorStore {
         };
         context.set_stored_tags(stored_tags);
         Ok(EditorData { context, session })
+    }
+
+    /// The readable folders with their paths; a file that cannot be read is left out.
+    fn read_folders(&self) -> Result<Vec<FolderInfo>, EditorError> {
+        let mut folders: HashMap<FolderId, Folder> = HashMap::new();
+        for id in self.folders.list()? {
+            match self.folders.load(id) {
+                Ok(loaded) => {
+                    folders.insert(id, loaded.into_value());
+                }
+                Err(err) => tracing::warn!(error = %err, "a folder file could not be read"),
+            }
+        }
+        Ok(folder_infos(&folders))
+    }
+
+    /// The readable SSH profiles by name with their algorithm presets; a file that cannot be
+    /// read is left out.
+    fn read_ssh_profiles(&self) -> Result<SshProfiles, EditorError> {
+        let mut ssh_profiles = Vec::new();
+        let mut ssh_algorithms = Vec::new();
+        for id in self.ssh_profiles.list()? {
+            match self.ssh_profiles.load(id) {
+                Ok(loaded) => {
+                    let profile = loaded.into_value();
+                    ssh_algorithms.push((id, AlgorithmsForm::preset(&profile)));
+                    ssh_profiles.push(ProfileInfo {
+                        id,
+                        name: profile.name,
+                        builtin: false,
+                        managed: false,
+                    });
+                }
+                Err(err) => tracing::warn!(error = %err, "an SSH profile file could not be read"),
+            }
+        }
+        ssh_profiles.sort_by_cached_key(|info| info.name.to_lowercase());
+        Ok((ssh_profiles, ssh_algorithms))
     }
 
     /// Reads what the pickers offer and the sessions `ids` as stored now. A session that cannot
@@ -776,6 +828,42 @@ impl PhaseTimes {
         let now = Instant::now();
         self.phases.push((phase, now - self.last));
         self.last = now;
+    }
+    /// Adds a step that took `took`, measured apart from the laps.
+    pub(super) fn record(&mut self, phase: &'static str, took: Duration) {
+        self.phases.push((phase, took));
+    }
+
+    /// Records the duration of a read made by [`Timed::run`] and hands over its result.
+    fn take<T>(&mut self, timed: Timed<T>) -> T {
+        self.record(timed.phase, timed.took);
+        timed.value
+    }
+}
+
+/// The result of a read together with how long the read took.
+struct Timed<T> {
+    value: T,
+    phase: &'static str,
+    took: Duration,
+}
+
+impl<T> Timed<T> {
+    fn run(phase: &'static str, read: impl FnOnce() -> T) -> Self {
+        let start = Instant::now();
+        let value = read();
+        Self {
+            value,
+            phase,
+            took: start.elapsed(),
+        }
+    }
+
+    /// Waits for a read on another thread; a panic there goes on panicking here.
+    fn join(handle: std::thread::ScopedJoinHandle<'_, Self>) -> Self {
+        handle
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 }
 

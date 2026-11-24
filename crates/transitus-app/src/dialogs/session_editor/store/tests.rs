@@ -85,6 +85,20 @@ fn loading_an_edit_returns_the_stored_session_and_a_gone_one_is_reported() {
 }
 
 #[test]
+fn a_gone_session_is_reported_while_the_other_reads_succeed() {
+    let lab = folder("Lab", None);
+    let sw = ssh_session("sw", lab.id, "10.0.0.1");
+    let (_dir, store) = store_with(std::slice::from_ref(&lab), std::slice::from_ref(&sw));
+
+    let gone = store.load_data(Some(SessionId::random()), Some(Vec::new()));
+    assert!(matches!(gone, Err(EditorError::Gone)));
+
+    let data = store.load_data(None, None).expect("load");
+    assert_eq!(data.context.folders.len(), 1);
+    assert_eq!(data.context.sessions.len(), 1);
+}
+
+#[test]
 fn the_pickers_list_sessions_and_profiles_by_name() {
     let lab = folder("Lab", None);
     let bastion = ssh_session("bastion", lab.id, "b.example");

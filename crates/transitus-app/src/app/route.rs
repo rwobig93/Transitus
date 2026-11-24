@@ -489,7 +489,7 @@ impl App {
         }
         // A click into the main window's workspace takes the keyboard from its panels.
         let claimed = if message.claims_keyboard_of(self.windows.main_window()) {
-            self.panels.focus_workspace()
+            Task::batch([self.panels.focus_workspace(), self.release_toolbar_focus()])
         } else {
             Task::none()
         };
@@ -506,6 +506,18 @@ impl App {
         }
         let sessions = self.after_windows_changed();
         Task::batch([claimed, left, blur, task.map(Message::Windows), sessions])
+    }
+
+    /// Takes the keyboard from the toolbar, as a click into the workspace does for a panel: a
+    /// display is not a focusable widget, so the toolbar control that had focus would otherwise
+    /// keep it and `after_windows_changed` would take the keyboard back from the display.
+    fn release_toolbar_focus(&mut self) -> Task<Message> {
+        if !self.toolbar_has_focus() {
+            return Task::none();
+        }
+        self.toolbar_focused = false;
+        self.connect_bar.blur();
+        unfocus_all()
     }
 
     /// The capture pill of `tab`'s status bar: its display takes the keyboard or gives it back,

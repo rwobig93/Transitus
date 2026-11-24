@@ -168,7 +168,7 @@ impl Workspace {
                             } else {
                                 "inactive tab"
                             };
-                            tracing::debug!(tab = ?id, reason, "remote display keyboard released");
+                            tracing::info!(tab = ?id, reason, "remote display keyboard released");
                         }
                         if let Some(event) = display.release_keyboard() {
                             released.push(Event::RemoteDisplay { tab: id, event });

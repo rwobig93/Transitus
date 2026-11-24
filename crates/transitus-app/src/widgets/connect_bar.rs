@@ -350,6 +350,12 @@ impl ConnectBar {
         self.focused
     }
 
+    /// Records that focus left the bar's controls, for a host that moved it elsewhere; the
+    /// view reports the same once it has seen the change.
+    pub fn blur(&mut self) {
+        self.focused = false;
+    }
+
     /// Moves keyboard focus to the input.
     pub fn focus<M: Send + 'static>(&mut self) -> Task<M> {
         self.focused = true;

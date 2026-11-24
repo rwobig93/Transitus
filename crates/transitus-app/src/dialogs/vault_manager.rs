@@ -1286,6 +1286,16 @@ impl Open {
         if self.tab == Tab::Sources {
             return self.update_sources(message, vault);
         }
+        self.update_view(message, vault, sources)
+    }
+
+    /// Handles a message for the list and the views reached from it.
+    fn update_view(
+        &mut self,
+        message: Message,
+        vault: &Mutex<Vault>,
+        sources: Option<&Sources>,
+    ) -> Task<Message> {
         let in_list = matches!(self.view, View::List);
         match message {
             Message::Select(id) if in_list => self.selected = Some(id),

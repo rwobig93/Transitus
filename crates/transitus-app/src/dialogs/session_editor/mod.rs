@@ -509,18 +509,17 @@ impl SessionEditor {
         Task::batch([capture, load])
     }
 
-    /// Applies `message`; the task puts keyboard focus where the dialog's state calls for it
-    /// (the first field when the form appears, the safe button of a question, the widget that
-    /// had focus before when the dialog closes).
-    pub fn update(&mut self, message: Message) -> Task<Message> {
+    /// Handles the messages about the window and the hardware listings rather than the form; a
+    /// message it leaves alone comes back as `Err`.
+    fn update_lifecycle(&mut self, message: Message) -> Result<Task<Message>, Message> {
         if let Message::Remembered(id) = message {
             if self.dialog.is_some() {
                 self.restore.remember(id);
             }
-            return Task::none();
+            return Ok(Task::none());
         }
         let Some(dialog) = self.dialog.as_mut() else {
-            return Task::none();
+            return Ok(Task::none());
         };
         if matches!(message, Message::Shown) {
             tracing::debug!(
@@ -528,11 +527,11 @@ impl SessionEditor {
                 "session properties window opened"
             );
             dialog.shown = true;
-            return dialog.initial_focus(&self.ids);
+            return Ok(dialog.initial_focus(&self.ids));
         }
         if let Message::Loaded { generation, result } = message {
             if generation != dialog.generation {
-                return Task::none();
+                return Ok(Task::none());
             }
             dialog.loaded(&result);
             tracing::debug!(
@@ -545,14 +544,17 @@ impl SessionEditor {
             } else {
                 Task::none()
             };
-            return Task::batch([focus, dialog.list_rdp_readers(self.readers.clone())]);
+            return Ok(Task::batch([
+                focus,
+                dialog.list_rdp_readers(self.readers.clone()),
+            ]));
         }
         if matches!(message, Message::RefreshReaders) {
             if !matches!(dialog.state, DialogState::Ready(_)) {
-                return Task::none();
+                return Ok(Task::none());
             }
             dialog.readers_asked = true;
-            return dialog.list_readers(self.readers.clone());
+            return Ok(dialog.list_readers(self.readers.clone()));
         }
         if let Message::ReadersListed {
             generation,
@@ -564,21 +566,21 @@ impl SessionEditor {
             {
                 state.set_readers(readers);
             }
-            return Task::none();
+            return Ok(Task::none());
         }
         if matches!(message, Message::ListCardKeys) {
             let generation = dialog.generation;
             let DialogState::Ready(state) = &mut dialog.state else {
-                return Task::none();
+                return Ok(Task::none());
             };
             if state.context().smartcard_keys.is_listing() {
-                return Task::none();
+                return Ok(Task::none());
             }
             state.set_card_keys(KeyListing::Listing);
-            return Task::perform(
+            return Ok(Task::perform(
                 self.card_keys.list(self.pkcs11_module.clone()),
                 move |result| Message::CardKeysListed { generation, result },
-            );
+            ));
         }
         if let Message::CardKeysListed { generation, result } = message {
             if generation == dialog.generation
@@ -586,8 +588,22 @@ impl SessionEditor {
             {
                 state.set_card_keys(KeyListing::of(result));
             }
-            return Task::none();
+            return Ok(Task::none());
         }
+        Err(message)
+    }
+
+    /// Applies `message`; the task puts keyboard focus where the dialog's state calls for it
+    /// (the first field when the form appears, the safe button of a question, the widget that
+    /// had focus before when the dialog closes).
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        let message = match self.update_lifecycle(message) {
+            Ok(task) => return task,
+            Err(message) => message,
+        };
+        let Some(dialog) = self.dialog.as_mut() else {
+            return Task::none();
+        };
         let mut saved = None;
         let mut focus = Task::none();
         let close = match (&mut dialog.state, message) {

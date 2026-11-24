@@ -236,25 +236,25 @@ impl BulkEditor {
         }
     }
 
-    /// Applies `message`; the task puts keyboard focus where the state calls for it. The flag
-    /// is set when the editor is finished and its window should close.
-    fn update(&mut self, message: Message) -> (Task<Message>, bool) {
-        match message {
+    /// Handles the messages about loading and the hardware listings rather than the form; a
+    /// message it leaves alone comes back as `Err`.
+    fn update_lifecycle(&mut self, message: Message) -> Result<(Task<Message>, bool), Message> {
+        let handled = match message {
             Message::Remembered(id) => {
                 self.restore.remember(id);
-                return (Task::none(), false);
+                (Task::none(), false)
             }
             Message::BulkLoaded { generation, result } => {
                 if generation != self.generation {
-                    return (Task::none(), false);
+                    (Task::none(), false)
+                } else if self.loaded(&result) {
+                    (self.restore.restore(), true)
+                } else {
+                    (
+                        Task::batch([self.initial_focus(), self.list_hosts()]),
+                        false,
+                    )
                 }
-                if self.loaded(&result) {
-                    return (self.restore.restore(), true);
-                }
-                return (
-                    Task::batch([self.initial_focus(), self.list_hosts()]),
-                    false,
-                );
             }
             Message::HostListed {
                 generation,
@@ -265,11 +265,11 @@ impl BulkEditor {
                 {
                     state.set_host(&choices);
                 }
-                return (Task::none(), false);
+                (Task::none(), false)
             }
             Message::RefreshReaders => {
                 let State::Ready(_) = self.state else {
-                    return (Task::none(), false);
+                    return Ok((Task::none(), false));
                 };
                 let generation = self.generation;
                 let task = Task::perform(self.probe.readers().list(), move |readers| {
@@ -278,7 +278,7 @@ impl BulkEditor {
                         readers,
                     }
                 });
-                return (task, false);
+                (task, false)
             }
             Message::ReadersListed {
                 generation,
@@ -289,22 +289,22 @@ impl BulkEditor {
                 {
                     state.set_readers(readers);
                 }
-                return (Task::none(), false);
+                (Task::none(), false)
             }
             Message::ListCardKeys => {
                 let generation = self.generation;
                 let State::Ready(state) = &mut self.state else {
-                    return (Task::none(), false);
+                    return Ok((Task::none(), false));
                 };
                 if state.context().smartcard_keys.is_listing() {
-                    return (Task::none(), false);
+                    return Ok((Task::none(), false));
                 }
                 state.set_card_keys(KeyListing::Listing);
                 let task = Task::perform(
                     self.card_keys.list(self.pkcs11_module.clone()),
                     move |result| Message::CardKeysListed { generation, result },
                 );
-                return (task, false);
+                (task, false)
             }
             Message::CardKeysListed { generation, result } => {
                 if generation == self.generation
@@ -312,10 +312,20 @@ impl BulkEditor {
                 {
                     state.set_card_keys(KeyListing::of(result));
                 }
-                return (Task::none(), false);
+                (Task::none(), false)
             }
-            _ => {}
-        }
+            other => return Err(other),
+        };
+        Ok(handled)
+    }
+
+    /// Applies `message`; the task puts keyboard focus where the state calls for it. The flag
+    /// is set when the editor is finished and its window should close.
+    fn update(&mut self, message: Message) -> (Task<Message>, bool) {
+        let message = match self.update_lifecycle(message) {
+            Ok(done) => return done,
+            Err(message) => message,
+        };
         let mut focus = Task::none();
         let close = match (&mut self.state, message) {
             (State::Ready(state), Message::Tab(tab)) => {

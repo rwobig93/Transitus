@@ -551,19 +551,19 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let library = H264Library::in_data_dir(dir.path()).expect("a platform with a library");
 
-        let mut connector = connector();
-        let unavailable = GraphicsOffer::open(Some(&library), true).attach(&mut connector);
+        let mut with_library = connector();
+        let unavailable = GraphicsOffer::open(Some(&library), true).attach(&mut with_library);
 
         assert!(
             matches!(&unavailable, Some(H264Unavailable::Missing { .. })),
             "{unavailable:?}"
         );
-        assert!(connector.config.support_dyn_vc_gfx_protocol);
-        assert!(registers_pipeline(&connector));
-        let codecs = &connector.config.bitmap.as_ref().expect("bitmap").codecs;
+        assert!(with_library.config.support_dyn_vc_gfx_protocol);
+        assert!(registers_pipeline(&with_library));
+        let codecs = &with_library.config.bitmap.as_ref().expect("bitmap").codecs;
         assert!(!codecs.0.is_empty(), "RemoteFX is still offered");
         assert!(
-            early_flags(connector)
+            early_flags(with_library)
                 .contains(ClientEarlyCapabilityFlags::SUPPORT_DYN_VC_GFX_PROTOCOL)
         );
 

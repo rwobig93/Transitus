@@ -16,7 +16,8 @@ use tokio::io::{AsyncWrite, ReadBuf};
 
 use super::mode::MODE_MASK;
 use super::{
-    EntryKind, FileEntry, RemoteFs, RemoteRead, RemoteWrite, Replaced, SftpError, WriteMode,
+    EntryKind, FileEntry, LimitedListing, RemoteFs, RemoteRead, RemoteWrite, Replaced, SftpError,
+    WriteMode,
 };
 use crate::BoxFuture;
 
@@ -205,6 +206,12 @@ impl MemoryFs {
 
     /// Adds a file with mode `0o644`, creating its parent directories.
     pub fn add_file(&self, path: &str, data: &[u8]) {
+        self.add_file_at(path, data, SystemTime::now());
+    }
+
+    /// [`add_file`](Self::add_file) with the modification time `modified`, for listings that
+    /// must not change with the clock.
+    pub fn add_file_at(&self, path: &str, data: &[u8], modified: SystemTime) {
         let path = normalize(path);
         if let Some(parent) = parent_of(&path) {
             self.add_dir(parent);
@@ -214,7 +221,7 @@ impl MemoryFs {
             Node::File {
                 data: data.to_vec(),
                 mode: 0o644,
-                modified: SystemTime::now(),
+                modified,
             },
         );
     }
@@ -337,6 +344,30 @@ impl RemoteFs for MemoryFs {
                 .filter(|candidate| parent_of(candidate) == Some(dir.as_str()))
                 .filter_map(|candidate| tree.entry(candidate))
                 .collect())
+        })
+    }
+
+    fn list_limited<'a>(
+        &'a self,
+        path: &'a str,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<LimitedListing, SftpError>> {
+        Box::pin(async move {
+            let dir = normalize(path);
+            let tree = self.lock();
+            if !tree.dir_exists(&dir) {
+                return Err(SftpError::NotFound(dir));
+            }
+            let mut entries: Vec<FileEntry> = tree
+                .nodes
+                .keys()
+                .filter(|candidate| parent_of(candidate) == Some(dir.as_str()))
+                .filter_map(|candidate| tree.entry(candidate))
+                .take(limit.saturating_add(1))
+                .collect();
+            let truncated = entries.len() > limit;
+            entries.truncate(limit);
+            Ok(LimitedListing { entries, truncated })
         })
     }
 
@@ -583,6 +614,24 @@ mod tests {
 
         assert_eq!(fs.contents("/b").unwrap(), b"1");
         assert!(!fs.exists("/a"));
+    }
+
+    #[tokio::test]
+    async fn a_limited_listing_cuts_at_the_limit_and_says_so() {
+        let fs = MemoryFs::new();
+        for index in 0..5 {
+            fs.add_file(&format!("/d/f{index}"), b"x");
+        }
+
+        let cut = fs.list_limited("/d", 3).await.unwrap();
+        let exact = fs.list_limited("/d", 5).await.unwrap();
+
+        assert_eq!((cut.entries.len(), cut.truncated), (3, true));
+        assert_eq!((exact.entries.len(), exact.truncated), (5, false));
+        assert!(matches!(
+            fs.list_limited("/none", 3).await,
+            Err(SftpError::NotFound(_))
+        ));
     }
 
     #[tokio::test]

@@ -33,17 +33,21 @@ mod test_support;
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, SeekFrom};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use russh::ChannelStream;
+use russh::client::{Handle, Msg};
+use russh_sftp::client::RawSftpSession;
 use russh_sftp::client::error::Error as ClientError;
 use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, StatusCode};
 use tokio::io::{AsyncRead, AsyncSeekExt, AsyncWrite};
+use tokio::sync::OnceCell;
 
 use crate::BoxFuture;
-use crate::client::SshClient;
+use crate::client::{ClientHandler, SshClient};
 use crate::error::SshError;
-use crate::resources::{Resource, ResourceGuard};
+use crate::resources::{Resource, ResourceGuard, ResourceProbe};
 use crate::transfer::paths::{display_safe, remote_file_name};
 use crate::transfer::{TransferProtocol, TransferQueue};
 
@@ -192,6 +196,15 @@ impl FsAbilities {
     };
 }
 
+/// The result of [`RemoteFs::list_limited`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LimitedListing {
+    /// At most the requested number of entries.
+    pub entries: Vec<FileEntry>,
+    /// `true` when the folder holds more entries than were returned.
+    pub truncated: bool,
+}
+
 /// How [`RemoteFs::replace`] got the new file in place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Replaced {
@@ -215,6 +228,23 @@ pub trait RemoteFs: Send + Sync {
     /// The entries of a directory, without `.` and `..`, in no particular order. Symbolic links
     /// are listed as [`EntryKind::Symlink`], not followed.
     fn list<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Vec<FileEntry>, SftpError>>;
+
+    /// Like [`list`](Self::list) but reads at most `limit` entries: it stops as soon as one more
+    /// than `limit` has been seen and says so in [`LimitedListing::truncated`]. File systems that
+    /// can stop a listing early override this so a huge folder is never held in memory; the
+    /// default lists everything first and cuts it afterwards.
+    fn list_limited<'a>(
+        &'a self,
+        path: &'a str,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<LimitedListing, SftpError>> {
+        Box::pin(async move {
+            let mut entries = self.list(path).await?;
+            let truncated = entries.len() > limit;
+            entries.truncate(limit);
+            Ok(LimitedListing { entries, truncated })
+        })
+    }
 
     /// The entry at `path` with symbolic links followed, or `None` if there is none.
     fn stat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<Option<FileEntry>, SftpError>>;
@@ -269,15 +299,111 @@ pub trait RemoteFs: Send + Sync {
 /// An SFTP session on its own channel of an authenticated SSH connection.
 ///
 /// Dropping it (or [`close`](Self::close)) ends the SFTP channel; the SSH connection stays. The
-/// channel counts as a [`Resource::Channel`] on the connection's probe until then.
+/// channel counts as a [`Resource::Channel`] on the connection's probe until then. A bounded
+/// listing ([`RemoteFs::list_limited`]) opens a second `sftp` channel the first time it is
+/// used, because the high-level client cannot stop a listing part way.
 pub struct SftpSession {
     inner: russh_sftp::client::SftpSession,
     _guard: ResourceGuard,
+    opener: ChannelOpener,
+    listing: OnceCell<ListingChannel>,
 }
 
 impl fmt::Debug for SftpSession {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SftpSession").finish_non_exhaustive()
+    }
+}
+
+/// Opens further `sftp` channels on the connection a session was opened on, without keeping
+/// that connection alive.
+struct ChannelOpener {
+    handle: Weak<Handle<ClientHandler>>,
+    probe: ResourceProbe,
+    timeout: Duration,
+}
+
+impl ChannelOpener {
+    async fn open(
+        handle: &Handle<ClientHandler>,
+        probe: &ResourceProbe,
+        timeout: Duration,
+    ) -> Result<(ChannelStream<Msg>, ResourceGuard), SftpError> {
+        let mut channel = handle
+            .channel_open_session()
+            .await
+            .map_err(SshError::Protocol)?;
+        let guard = probe.track(Resource::Channel);
+        channel
+            .request_subsystem(true, "sftp")
+            .await
+            .map_err(SshError::Protocol)?;
+        crate::pty::wait_reply(&mut channel, "sftp", timeout, &mut VecDeque::new()).await?;
+        Ok((channel.into_stream(), guard))
+    }
+
+    fn config() -> russh_sftp::client::Config {
+        russh_sftp::client::Config {
+            request_timeout_secs: REQUEST_TIMEOUT_SECS,
+            ..russh_sftp::client::Config::default()
+        }
+    }
+
+    async fn open_listing(&self) -> Result<ListingChannel, SftpError> {
+        let handle = self.handle.upgrade().ok_or(SshError::Closed)?;
+        let (stream, guard) = Self::open(&handle, &self.probe, self.timeout).await?;
+        let raw = RawSftpSession::new_with_config(stream, Self::config());
+        tokio::time::timeout(self.timeout, raw.init())
+            .await
+            .map_err(|_| SshError::ChannelRequestTimeout("sftp"))?
+            .map_err(|err| SftpError::from_client("", &err))?;
+        Ok(ListingChannel { raw, _guard: guard })
+    }
+}
+
+/// The second channel behind bounded listings: a raw SFTP session whose `readdir` replies can be
+/// consumed one at a time.
+struct ListingChannel {
+    raw: RawSftpSession,
+    _guard: ResourceGuard,
+}
+
+impl ListingChannel {
+    async fn list(&self, path: &str, limit: usize) -> Result<LimitedListing, SftpError> {
+        let fail = |err: ClientError| SftpError::from_client(path, &err);
+        let handle = self.raw.opendir(path).await.map_err(fail)?.handle;
+        let mut entries = Vec::new();
+        let mut truncated = false;
+        let read = loop {
+            match self.raw.readdir(handle.clone()).await {
+                Ok(batch) => {
+                    let listed = batch
+                        .files
+                        .into_iter()
+                        .filter(|file| file.filename != "." && file.filename != "..")
+                        .map(|file| FileEntry::from_attrs(file.filename, &file.attrs));
+                    for entry in listed {
+                        if entries.len() == limit {
+                            truncated = true;
+                            break;
+                        }
+                        entries.push(entry);
+                    }
+                    if truncated {
+                        break Ok(());
+                    }
+                }
+                Err(ClientError::Status(status)) if status.status_code == StatusCode::Eof => {
+                    break Ok(());
+                }
+                Err(err) => break Err(err),
+            }
+        };
+        // The handle is closed on every path, including the early stop and a failed read.
+        let closed = self.raw.close(handle).await;
+        read.map_err(fail)?;
+        closed.map_err(fail)?;
+        Ok(LimitedListing { entries, truncated })
     }
 }
 
@@ -288,23 +414,10 @@ impl SftpSession {
             return Err(SshError::NotAuthenticated.into());
         }
         let timeout = client.config().channel_request_timeout;
-        let mut channel = client
-            .handle()
-            .channel_open_session()
-            .await
-            .map_err(SshError::Protocol)?;
-        let guard = client.config().probe.track(Resource::Channel);
-        channel
-            .request_subsystem(true, "sftp")
-            .await
-            .map_err(SshError::Protocol)?;
-        crate::pty::wait_reply(&mut channel, "sftp", timeout, &mut VecDeque::new()).await?;
-
-        let config = russh_sftp::client::Config {
-            request_timeout_secs: REQUEST_TIMEOUT_SECS,
-            ..russh_sftp::client::Config::default()
-        };
-        let start = russh_sftp::client::SftpSession::new_with_config(channel.into_stream(), config);
+        let probe = client.config().probe.clone();
+        let (stream, guard) = ChannelOpener::open(client.handle(), &probe, timeout).await?;
+        let start =
+            russh_sftp::client::SftpSession::new_with_config(stream, ChannelOpener::config());
         let inner = tokio::time::timeout(timeout, start)
             .await
             .map_err(|_| SshError::ChannelRequestTimeout("sftp"))?
@@ -312,6 +425,12 @@ impl SftpSession {
         Ok(Self {
             inner,
             _guard: guard,
+            opener: ChannelOpener {
+                handle: Arc::downgrade(&client.shared_handle()),
+                probe,
+                timeout,
+            },
+            listing: OnceCell::new(),
         })
     }
 
@@ -352,6 +471,20 @@ impl RemoteFs for SftpSession {
             Ok(dir
                 .map(|entry| FileEntry::from_attrs(entry.file_name(), &entry.metadata()))
                 .collect())
+        })
+    }
+
+    fn list_limited<'a>(
+        &'a self,
+        path: &'a str,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<LimitedListing, SftpError>> {
+        Box::pin(async move {
+            let channel = self
+                .listing
+                .get_or_try_init(|| self.opener.open_listing())
+                .await?;
+            channel.list(path, limit).await
         })
     }
 

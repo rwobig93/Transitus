@@ -557,3 +557,72 @@ async fn replace_falls_back_to_remove_and_rename_without_posix_rename() {
     assert_eq!(f.files.contents("/srv/x.txt").unwrap(), b"new");
     assert!(!f.files.exists("/srv/new.part"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bounded_listing_stops_reading_and_closes_the_folder_early() {
+    let f = Fixture::start().await;
+    for index in 0..1000 {
+        f.files.add_file(&format!("/srv/big/f{index:04}"), b"x");
+    }
+
+    let cut = bounded(f.session.list_limited("/srv/big", 150))
+        .await
+        .unwrap();
+
+    assert!(cut.truncated);
+    assert_eq!(cut.entries.len(), 150);
+    assert!(
+        f.files.readdir_calls() <= 3,
+        "{} readdir calls for a limit of 150",
+        f.files.readdir_calls()
+    );
+    assert_eq!(f.files.open_dir_handles(), 0);
+
+    let whole = bounded(f.session.list_limited("/srv/big", 1000))
+        .await
+        .unwrap();
+    assert!(!whole.truncated);
+    assert_eq!(whole.entries.len(), 1000);
+    assert!(
+        whole
+            .entries
+            .iter()
+            .all(|entry| entry.kind == EntryKind::File)
+    );
+    assert_eq!(f.files.open_dir_handles(), 0);
+
+    let missing = bounded(f.session.list_limited("/srv/none", 10)).await;
+    assert!(
+        matches!(missing, Err(SftpError::NotFound(_))),
+        "{missing:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_delete_planner_stops_reading_a_flat_folder_at_the_entry_limit() {
+    let f = Fixture::start().await;
+    for index in 0..1000 {
+        f.files.add_file(&format!("/srv/big/f{index:04}"), b"x");
+    }
+    let before = f.files.readdir_calls();
+
+    let refused = bounded(plan_delete(
+        &*f.session,
+        "/srv",
+        "big",
+        DeleteLimits {
+            max_entries: 120,
+            ..DeleteLimits::default()
+        },
+        &CancelToken::new(),
+    ))
+    .await;
+
+    assert!(
+        matches!(refused, Err(transitus_ssh::sftp::DeleteError::TooMany(120))),
+        "{refused:?}"
+    );
+    // Two requests list the parent folder; the walk itself needs two pages, not ten.
+    assert!(f.files.readdir_calls() - before <= 5);
+    assert_eq!(f.files.open_dir_handles(), 0);
+}

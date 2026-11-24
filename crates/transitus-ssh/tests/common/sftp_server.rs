@@ -4,7 +4,7 @@
 //! `rename` does not replace, `readdir` ends with EOF, `setstat` applies `mode & 0o7777`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -33,6 +33,8 @@ pub struct SftpFiles(
     Arc<Mutex<Option<(u64, Duration)>>>,
     /// Whether the server advertises and serves `posix-rename@openssh.com`.
     Arc<AtomicBool>,
+    /// Directory listing activity, for tests that stop a listing early.
+    Arc<ListingStats>,
 );
 
 fn normalize(path: &str) -> String {
@@ -50,6 +52,15 @@ fn normalize(path: &str) -> String {
 }
 
 const POSIX_RENAME: &str = "posix-rename@openssh.com";
+
+/// Entries per `readdir` reply.
+const READDIR_PAGE: usize = 100;
+
+#[derive(Default)]
+pub struct ListingStats {
+    reads: AtomicUsize,
+    open: AtomicUsize,
+}
 
 /// Splits one length-prefixed SSH string off the front of `data`.
 fn ssh_string(data: &[u8]) -> Option<(&str, &[u8])> {
@@ -140,6 +151,16 @@ impl SftpFiles {
         self.lock().contains_key(&normalize(path))
     }
 
+    /// How many `readdir` requests the server has answered.
+    pub fn readdir_calls(&self) -> usize {
+        self.3.reads.load(Ordering::SeqCst)
+    }
+
+    /// Directory handles opened and not yet closed.
+    pub fn open_dir_handles(&self) -> usize {
+        self.3.open.load(Ordering::SeqCst)
+    }
+
     pub fn paths(&self) -> Vec<String> {
         self.lock().keys().cloned().collect()
     }
@@ -179,7 +200,7 @@ fn status(id: u32) -> Status {
 
 enum Open {
     File(String),
-    Dir { path: String, listed: bool },
+    Dir { path: String, sent: usize },
 }
 
 /// One SFTP session's handler.
@@ -327,10 +348,14 @@ impl russh_sftp::server::Handler for SftpHandler {
     }
 
     async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, Self::Error> {
-        self.handles
+        let open = self
+            .handles
             .remove(handle.as_bytes())
-            .map(|_| status(id))
-            .ok_or(StatusCode::Failure)
+            .ok_or(StatusCode::Failure)?;
+        if matches!(open, Open::Dir { .. }) {
+            self.files.3.open.fetch_sub(1, Ordering::SeqCst);
+        }
+        Ok(status(id))
     }
 
     async fn read(
@@ -431,10 +456,8 @@ impl russh_sftp::server::Handler for SftpHandler {
         if path != "/" && !matches!(self.files.lock().get(&path), Some(Node::Dir { .. })) {
             return Err(StatusCode::NoSuchFile);
         }
-        let handle = self.open_handle(Open::Dir {
-            path,
-            listed: false,
-        });
+        self.files.3.open.fetch_add(1, Ordering::SeqCst);
+        let handle = self.open_handle(Open::Dir { path, sent: 0 });
         Ok(Handle {
             id,
             handle: handle.into(),
@@ -442,13 +465,10 @@ impl russh_sftp::server::Handler for SftpHandler {
     }
 
     async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, Self::Error> {
-        let Some(Open::Dir { path, listed }) = self.handles.get_mut(handle.as_bytes()) else {
+        let Some(Open::Dir { path, sent }) = self.handles.get_mut(handle.as_bytes()) else {
             return Err(StatusCode::Failure);
         };
-        if *listed {
-            return Err(StatusCode::Eof);
-        }
-        *listed = true;
+        self.files.3.reads.fetch_add(1, Ordering::SeqCst);
         let nodes = self.files.lock();
         let mut files = vec![
             File::new(".", attrs_of(&Node::Dir { mode: 0o755 })),
@@ -460,7 +480,13 @@ impl russh_sftp::server::Handler for SftpHandler {
                 files.push(File::new(name, attrs_of(node)));
             }
         }
-        Ok(Name { id, files })
+        // Replies come in pages like a real server's, and the listing ends with EOF.
+        if *sent >= files.len() {
+            return Err(StatusCode::Eof);
+        }
+        let page: Vec<File> = files.into_iter().skip(*sent).take(READDIR_PAGE).collect();
+        *sent += page.len();
+        Ok(Name { id, files: page })
     }
 
     async fn remove(&mut self, id: u32, filename: String) -> Result<Status, Self::Error> {

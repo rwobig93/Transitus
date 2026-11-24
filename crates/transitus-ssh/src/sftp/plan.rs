@@ -545,13 +545,18 @@ async fn walk_for_delete(
         if cancel.is_cancelled() {
             return Err(DeleteError::Cancelled);
         }
-        let mut entries = fs.list(&dir).await?;
+        // The listing stops at what is left of the entry limit, so a huge folder is never read
+        // in full only to be refused.
+        let listing = fs
+            .list_limited(&dir, limits.max_entries.saturating_sub(seen))
+            .await?;
+        if listing.truncated {
+            return Err(DeleteError::TooMany(limits.max_entries));
+        }
+        let mut entries = listing.entries;
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         for entry in entries {
             seen += 1;
-            if seen > limits.max_entries {
-                return Err(DeleteError::TooMany(limits.max_entries));
-            }
             if !is_plain_name(&entry.name) {
                 return Err(DeleteError::BadName(display_safe(&entry.name)));
             }

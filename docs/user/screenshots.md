@@ -10,12 +10,6 @@ The session tree on the left, a terminal tab in the middle and the panel tabs al
 
 ![The Transitus main window with the session tree on the left and a terminal tab in the middle](../assets/screenshots/main-dark.png)
 
-## Light theme
-
-The same window in the light theme and Central mode. See [Window modes](window-modes.md)
-
-![The main window in Central mode and the light theme: the Sessions panel, a tab bar and the panel tabs in one window](../assets/screenshots/main-light.png)
-
 ## Tabs and tiles
 
 Two tiles side by side, the left one holding two tabs. See [Tabs and tiles](tiling.md)
@@ -33,6 +27,12 @@ A color on a session shows as a bar along the top edge of its tab and a dot in t
 The properties window of an SSH session. See [Sessions](sessions.md)
 
 ![The properties window of an SSH session with a Search fields box above the General, SSH and Tags tabs, showing name, description, color, folder, protocol, host, port and credential](../assets/screenshots/session-properties.png)
+
+## SFTP session
+
+The SFTP panel of the web-01 session, the local folder on the left and the server on the right. See [SFTP](sftp.md)
+
+![The SFTP panel at the bottom of the web-01 window: a local folder with app-1.4.0.tar.gz, notes.txt and releases on the left and the server root with etc, home, srv, var, README.txt and the www link on the right](../assets/screenshots/sftp.png)
 
 ## Settings
 
@@ -75,3 +75,9 @@ The status bar with the update pill and the script failures pill. See [Updates](
 The update window with the changelog and the install choices. See [Updates](updates.md)
 
 ![The update window with the current and available versions, the download size, the numbered steps of what will happen, the changelog and the Install now, Remind me tomorrow, Skip this version, Release page and Close buttons](../assets/screenshots/update.png)
+
+## Light theme
+
+The same window in the light theme and Central mode. See [Window modes](window-modes.md)
+
+![The main window in Central mode and the light theme: the Sessions panel, a tab bar and the panel tabs in one window](../assets/screenshots/main-light.png)

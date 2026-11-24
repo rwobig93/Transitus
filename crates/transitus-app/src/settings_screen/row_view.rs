@@ -36,15 +36,42 @@ impl SettingsModel {
             .or_else(|| self.network_control(row, editable))
             .unwrap_or_else(|| text(row.value.clone()).into());
 
-        let mut line = row![label_view(row), control].spacing(12);
-        if row.state == RowState::AdminLocked {
-            line = line.push(text(strings::LOCKED_BADGE).style(text::warning));
-        }
-        let mut cell = column![line].spacing(2);
+        let mut cell = if row.id == RowId::WindowMemory {
+            // Three switches do not fit beside the label, so the block sits under it.
+            column![label_view(row), control].spacing(style::SPACE_SM)
+        } else {
+            let mut line = row![label_view(row), control].spacing(12);
+            if row.state == RowState::AdminLocked {
+                line = line.push(text(strings::LOCKED_BADGE).style(text::warning));
+            }
+            column![line].spacing(2)
+        };
         if let Some(status) = row.status {
             cell = cell.push(text(status).size(12).style(secondary_text));
         }
         container(cell).id(row.id.widget_id()).into()
+    }
+
+    /// One remember-window switch per window kind, wrapped at most three to a line.
+    fn window_memory_view<'a>(&'a self) -> Element<'a, Message> {
+        let boxes = ChildKind::ALL.map(|kind| {
+            let remembered = !self
+                .effective
+                .windows_not_remembered
+                .contains(kind.key().name());
+            Element::from(
+                key_check(remembered)
+                    .label(kind.label())
+                    .width(WINDOW_MEMORY_ITEM_WIDTH)
+                    .on_toggle(move |on| Message::WindowMemoryToggled(kind, on)),
+            )
+        });
+        iced::widget::Row::with_children(boxes)
+            .spacing(style::SPACE_MD)
+            .width(WINDOW_MEMORY_BLOCK_WIDTH)
+            .wrap()
+            .vertical_spacing(style::SPACE_SM)
+            .into()
     }
 
     /// The control of a theme, window or tooltip row.
@@ -81,22 +108,7 @@ impl SettingsModel {
                 strings::connect_bar_chord_label,
                 Message::ConnectBarChordSelected,
             ),
-            (RowId::WindowMemory, true) => {
-                let boxes = ChildKind::ALL.map(|kind| {
-                    let remembered = !self
-                        .effective
-                        .windows_not_remembered
-                        .contains(kind.key().name());
-                    Element::from(
-                        key_check(remembered)
-                            .label(kind.label())
-                            .on_toggle(move |on| Message::WindowMemoryToggled(kind, on)),
-                    )
-                });
-                iced::widget::Column::with_children(boxes)
-                    .spacing(style::SPACE_SM)
-                    .into()
-            }
+            (RowId::WindowMemory, true) => self.window_memory_view(),
             (RowId::TooltipDelay, true) => self.tooltip.view(
                 strings::TOOLTIP_DELAY_PLACEHOLDER,
                 strings::TOOLTIP_DELAY_UNIT,
@@ -493,6 +505,12 @@ impl SettingsModel {
         Some(control)
     }
 }
+
+/// Width of one remember-window switch, sized for the longest window label.
+const WINDOW_MEMORY_ITEM_WIDTH: f32 = 200.0;
+
+/// Three switches and the two gaps between them; the block never shows more per line.
+const WINDOW_MEMORY_BLOCK_WIDTH: f32 = 3.0 * WINDOW_MEMORY_ITEM_WIDTH + 2.0 * style::SPACE_MD;
 
 /// Width of the label column of a settings row.
 pub(super) const LABEL_WIDTH: f32 = 260.0;

@@ -138,7 +138,7 @@ if [ "$inside" = 1 ]; then
     if ! command -v docker >/dev/null 2>&1; then
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq >/dev/null
-        apt-get install -y -qq --no-install-recommends docker.io >/dev/null
+        apt-get install -y -qq --no-install-recommends docker-cli >/dev/null
     fi
     cd builtin-scripts
     python -m tests.e2e.run_lane --run-id "$run_id" ${driver_args[@]+"${driver_args[@]}"}

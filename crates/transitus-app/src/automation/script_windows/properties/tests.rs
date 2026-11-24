@@ -7,7 +7,7 @@ use transitus_core::model::{DefaultValue, ParamOverride, ScriptIdentity, VaultRe
 use transitus_script::api::{EngineId, FormField, FormFieldType};
 
 use super::*;
-use crate::automation::caps::{CapsDetails, Permission};
+use crate::automation::caps::{CapsDetails, ConsentState, Permission};
 use crate::credential_origin::probe::texts;
 use crate::dialogs::keys::harness::Ui;
 use crate::widgets::annotated::probe::collect;
@@ -30,6 +30,7 @@ fn caps() -> CapsDetails {
         entry: ScriptEntry::default(),
         settings_problem: None,
         grant: GrantStatus::Manifest,
+        consent: ConsentState::NotRequired,
         error: None,
         pending: false,
         needs_vault: false,
@@ -724,6 +725,34 @@ fn an_ungranted_script_shows_its_hash_and_copy_puts_exactly_the_hash_on_the_clip
         SHA256,
         "the hash is read-only"
     );
+}
+
+#[test]
+fn the_permissions_state_whether_consent_is_needed_allowed_or_not_required() {
+    for state in [
+        ConsentState::NotRequired,
+        ConsentState::Needed,
+        ConsentState::Allowed,
+    ] {
+        let window = window_of(CapsDetails {
+            consent: state,
+            ..caps()
+        });
+
+        let texts = shown(&window);
+
+        assert!(has(&texts, strings::scripts_consent(state)), "{state:?}");
+        for other in [
+            ConsentState::NotRequired,
+            ConsentState::Needed,
+            ConsentState::Allowed,
+        ]
+        .into_iter()
+        .filter(|other| *other != state)
+        {
+            assert!(!has(&texts, strings::scripts_consent(other)), "{state:?}");
+        }
+    }
 }
 
 #[test]

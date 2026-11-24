@@ -14,7 +14,7 @@ use super::{
     BAR_FILTER_ID, FILTER_ID, GAP, LIST_PORTION, Message, NAME_MAX_WIDTH, SMALL_TEXT_SIZE,
     ScriptsPanel, TEXT_SIZE,
 };
-use crate::automation::caps::ScriptCaps;
+use crate::automation::caps::{ConsentState, ScriptCaps};
 use crate::automation::triggers::{Suppressed, TriggerSummary};
 use crate::local_time::LocalTime;
 use crate::strings;
@@ -69,6 +69,7 @@ struct ScriptRow<'a> {
     selected: bool,
     /// The script runs by itself.
     auto: Option<AutoMarker>,
+    consent: ConsentState,
 }
 
 /// The marker of a script that runs by itself, with the tooltip that lists its triggers.
@@ -114,6 +115,31 @@ impl<'a> ScriptRow<'a> {
                     .into()
             }
             None => title.into(),
+        };
+        let marker = match self.consent {
+            ConsentState::NotRequired => None,
+            ConsentState::Needed => Some(strings::SCRIPTS_CONSENT_MARKER_NEEDED),
+            ConsentState::Allowed => Some(strings::SCRIPTS_CONSENT_MARKER_ALLOWED),
+        };
+        let title: Element<'a, Message> = match marker {
+            Some(marker) => {
+                let look: fn(&iced::Theme) -> text::Style = match self.consent {
+                    ConsentState::Needed => text::danger,
+                    _ => crate::theme::secondary_text,
+                };
+                row![
+                    title,
+                    tip(
+                        text(marker).size(SMALL_TEXT_SIZE).style(look),
+                        tip_element(strings::scripts_consent(self.consent)),
+                        Position::Bottom
+                    )
+                ]
+                .spacing(GAP)
+                .align_y(Alignment::Center)
+                .into()
+            }
+            None => title,
         };
         let mut buttons = row![
             ButtonKind::Secondary
@@ -201,6 +227,7 @@ impl ScriptsPanel {
                 prompt_all: self.can_prompt_all(&script.name),
                 selected: self.selected.as_deref() == Some(script.name.as_str()),
                 auto: self.auto_marker(&script.name, builtin, &scripts[at].1),
+                consent: scripts[at].1.consent(),
             }
             .view()
         }));
@@ -515,6 +542,41 @@ mod tests {
     }
 
     #[test]
+    fn a_row_marks_a_script_that_needs_or_has_consent_and_no_other() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut panel = ScriptsPanel::default();
+        let read = panel.set_library(
+            dir.path(),
+            ["needs.lua", "has.lua", "plain.lua"]
+                .map(|name| library_script(dir.path(), name, "print('x')\n"))
+                .to_vec(),
+        );
+        panel.update(read.load());
+        for (at, state) in [
+            (0, ConsentState::Needed),
+            (1, ConsentState::Allowed),
+            (2, ConsentState::NotRequired),
+        ] {
+            let caps = std::mem::take(&mut panel.library[at].1);
+            panel.library[at].1 = caps.with_consent(state);
+        }
+
+        let shown = texts(panel.library_view());
+        let count = |marker: &str| shown.iter().filter(|text| text.as_str() == marker).count();
+
+        assert_eq!(
+            count(strings::SCRIPTS_CONSENT_MARKER_NEEDED),
+            1,
+            "{shown:?}"
+        );
+        assert_eq!(
+            count(strings::SCRIPTS_CONSENT_MARKER_ALLOWED),
+            1,
+            "{shown:?}"
+        );
+    }
+
+    #[test]
     fn the_marker_is_muted_with_the_reason_while_triggers_are_paused_and_the_policy_wins() {
         use transitus_core::model::{ScriptTriggers, TriggerKind, TriggerSpec};
 
@@ -627,6 +689,7 @@ mod tests {
                 prompt_all: true,
                 selected: false,
                 auto: None,
+                consent: ConsentState::NotRequired,
             }
             .view()
         };

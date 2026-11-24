@@ -43,6 +43,11 @@ impl LoadedChoices {
         self.loaded.problem()
     }
 
+    /// How script files are named, when known.
+    pub fn identities(&self) -> Option<&ScriptIdentities> {
+        self.identities.as_ref()
+    }
+
     /// The identity of the script file at `path`, as the host derives it.
     pub fn identify(&self, path: &Path) -> Option<ScriptIdentity> {
         self.identities.as_ref()?.identify(path)

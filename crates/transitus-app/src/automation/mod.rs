@@ -274,6 +274,8 @@ pub struct Automation {
     builtin: BuiltinLibrary,
     /// The user's grants for library scripts without a manifest.
     grants: Option<ScriptGrants>,
+    /// The user's consents to risky manifest grants.
+    consents: Option<ScriptConsents>,
     /// What the user chose for each script (defaults, ask mode, result window), read when a
     /// run starts.
     settings: Option<ScriptSettings>,
@@ -362,6 +364,7 @@ impl Default for Automation {
             library: None,
             builtin: BuiltinLibrary::default(),
             grants: None,
+            consents: None,
             settings: None,
             data_dir: None,
             next_run: 1,
@@ -620,6 +623,7 @@ impl Automation {
         self.library = Some(library);
         self.builtin = builtin;
         self.grants = Some(grants);
+        self.consents = Some(ScriptConsents::in_config_dir(config_dir));
         self.settings = Some(ScriptSettings::in_config_dir(config_dir));
         self.data_dir = Some(data_dir.to_owned());
         if let Some(needs) = self.vault_needs() {
@@ -1431,7 +1435,8 @@ impl Automation {
                 let read = panel
                     .set_library(library.root(), list)
                     .with_grants(self.grants.clone())
-                    .with_choices(self.user_choices());
+                    .with_choices(self.user_choices())
+                    .with_consents(self.consents.clone());
                 if read.is_empty() {
                     return Task::none();
                 }

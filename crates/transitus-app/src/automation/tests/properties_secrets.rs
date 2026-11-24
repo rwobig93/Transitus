@@ -11,7 +11,7 @@ use transitus_script::host::{AskMode, ResultWindow};
 
 use super::script_secrets::{host, identity, lock, name, vault_with};
 use super::*;
-use crate::automation::caps::{CapsDetails, GrantStatus, ParamSummary};
+use crate::automation::caps::{CapsDetails, ConsentState, GrantStatus, ParamSummary};
 use crate::automation::panel::{Location, ScriptDetails};
 use crate::automation::script_windows::properties::{Message as Props, PropertiesWindow};
 use crate::automation::script_windows::secrets::{HostVault, SecretVault};
@@ -63,6 +63,7 @@ fn window(vault: Arc<dyn SecretVault>) -> PropertiesWindow {
         entry,
         settings_problem: None,
         grant: GrantStatus::Manifest,
+        consent: ConsentState::NotRequired,
         error: None,
         pending: false,
         needs_vault: false,

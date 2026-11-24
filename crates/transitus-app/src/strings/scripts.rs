@@ -743,6 +743,30 @@ pub fn trigger_failure_notice(script: &str, trigger: &str) -> String {
 /// The marker on a script of the Scripts list that runs by itself.
 pub const SCRIPTS_AUTO_MARKER: &str = "Auto";
 
+/// The marker on a script of the Scripts list whose risky permissions still need the user's
+/// consent.
+pub const SCRIPTS_CONSENT_MARKER_NEEDED: &str = "Consent needed";
+
+/// The marker on a script of the Scripts list whose risky permissions the user allowed.
+pub const SCRIPTS_CONSENT_MARKER_ALLOWED: &str = "Allowed";
+
+/// What the list's consent marker explains on hover, and the Properties window states.
+pub fn scripts_consent(state: crate::automation::caps::ConsentState) -> &'static str {
+    use crate::automation::caps::ConsentState;
+
+    match state {
+        ConsentState::NotRequired => {
+            "Consent: not required, the script asks for no risky permissions"
+        }
+        ConsentState::Needed => {
+            "Consent: needed, the script asks for risky permissions you have not allowed yet; run it once from the Scripts panel to be asked"
+        }
+        ConsentState::Allowed => {
+            "Consent: allowed, you allowed the risky permissions the script asks for now"
+        }
+    }
+}
+
 /// One line of the last-run block: `phrase` names the trigger, `when` is a local time.
 pub fn schedule_last_run(phrase: &str, when: &str, outcome: &str) -> String {
     let mut chars = phrase.chars();

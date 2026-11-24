@@ -139,7 +139,9 @@ impl PropertiesWindow {
             for &(allows, count) in &caps.extras {
                 body = body.push(Self::line(strings::script_props_extra(allows, count)));
             }
-            body = body.push(self.grant());
+            body = body.push(self.grant()).push(Self::line(
+                strings::scripts_consent(caps.consent).to_owned(),
+            ));
         }
         Self::section(strings::SCRIPT_PROPS_PERMISSIONS, body)
     }

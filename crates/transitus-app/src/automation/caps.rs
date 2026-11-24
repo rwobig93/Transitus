@@ -4,8 +4,8 @@
 use transitus_core::model::{RunScope, ScriptEntry, ScriptIdentity, ScriptTriggers};
 use transitus_script::api::{ApiError, EngineId, FormField, FormFieldType, FormValue};
 use transitus_script::host::{
-    AskMode, Capabilities, GrantLookup, LibraryScript, LoadedGrants, Manifest, Parameters,
-    ResultWindow, Script, ScriptGrants, StaleOverride,
+    AskMode, Capabilities, ConsentSubject, GrantLookup, LibraryScript, LoadedGrants, Manifest,
+    Parameters, ResultWindow, Script, ScriptConsents, ScriptGrants, StaleOverride,
 };
 use transitus_script::python::PythonManifest;
 use transitus_script::rpc::Scope;
@@ -42,6 +42,44 @@ impl GrantStatus {
         Self::Ungranted {
             problem,
             sha256: script.sha256(),
+        }
+    }
+}
+
+/// Whether a script's manifest holds grants that need the user's consent, and whether the
+/// consent is given for the manifest as it is now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConsentState {
+    /// The manifest holds nothing that needs consent.
+    #[default]
+    NotRequired,
+    /// It holds risky grants and no consent covers them.
+    Needed,
+    /// It holds risky grants and the user allowed this manifest.
+    Allowed,
+}
+
+/// Where consents are recorded and how a script is looked up in them.
+#[derive(Clone, Debug)]
+pub struct ConsentSource {
+    consents: ScriptConsents,
+    grants: Option<ScriptGrants>,
+}
+
+impl ConsentSource {
+    /// The state of `script`, read from the consent file now. A script whose manifest cannot be
+    /// worked out needs none.
+    fn state(&self, engine: EngineId, script: &Script, choices: &LoadedChoices) -> ConsentState {
+        let comment = match engine {
+            EngineId::Lua => "--",
+            EngineId::JavaScript => "//",
+            EngineId::Python => "#",
+        };
+        match ConsentSubject::of(script, comment, self.grants.as_ref(), choices.identities()) {
+            Ok(subject) if !subject.is_required() => ConsentState::NotRequired,
+            Ok(subject) if subject.is_given(&self.consents) => ConsentState::Allowed,
+            Ok(_) => ConsentState::Needed,
+            Err(_) => ConsentState::NotRequired,
         }
     }
 }
@@ -121,6 +159,7 @@ pub struct CapsDetails {
     /// Why the settings file is ignored, when it is invalid.
     pub settings_problem: Option<String>,
     pub grant: GrantStatus,
+    pub consent: ConsentState,
     pub error: Option<String>,
     /// The manifest has not been read yet.
     pub pending: bool,
@@ -153,6 +192,7 @@ pub struct ScriptCaps {
     entry: ScriptEntry,
     settings_problem: Option<String>,
     grant: GrantStatus,
+    consent: ConsentState,
     error: Option<String>,
     /// The manifest has not been read yet.
     pending: bool,
@@ -169,12 +209,26 @@ impl ScriptCaps {
 
     /// Reads the script's file (up to the size the host loads); an unreadable file is an error.
     pub fn load(script: &LibraryScript, grants: &LoadedGrants, choices: &LoadedChoices) -> Self {
+        Self::load_with_consent(script, grants, choices, None)
+    }
+
+    /// [`Self::load`], also telling whether the consent the manifest needs is given in
+    /// `consent`.
+    pub fn load_with_consent(
+        script: &LibraryScript,
+        grants: &LoadedGrants,
+        choices: &LoadedChoices,
+        consent: Option<&ConsentSource>,
+    ) -> Self {
         match Script::load(&script.path) {
             Ok(loaded) => {
                 let mut caps =
                     Self::of_with(script.engine, &loaded, grants, &choices.entry(&script.path));
                 caps.identity = choices.identify(&script.path);
                 caps.settings_problem = choices.problem().map(str::to_owned);
+                if let (Some(consent), None) = (consent, &caps.error) {
+                    caps.consent = consent.state(script.engine, &loaded, choices);
+                }
                 caps
             }
             Err(err) => Self::failed(err.message),
@@ -297,9 +351,21 @@ impl ScriptCaps {
         self.vault > 0 || self.secrets > 0 || self.bound
     }
 
+    /// Whether the script's risky grants need consent and whether it is given.
+    pub fn consent(&self) -> ConsentState {
+        self.consent
+    }
+
     /// The triggers the settings file holds for the script.
     pub fn triggers(&self) -> &ScriptTriggers {
         &self.entry.triggers
+    }
+
+    /// The same caps with the consent state `consent`.
+    #[cfg(test)]
+    pub fn with_consent(mut self, consent: ConsentState) -> Self {
+        self.consent = consent;
+        self
     }
 
     /// The same caps with `triggers` in the script's settings entry.
@@ -352,6 +418,7 @@ impl ScriptCaps {
             entry: self.entry.clone(),
             settings_problem: self.settings_problem.clone(),
             grant: self.grant.clone(),
+            consent: self.consent,
             error: self.error.clone(),
             pending: self.pending,
             needs_vault: self.needs_vault(),
@@ -366,6 +433,7 @@ pub struct CapsRead {
     scripts: Vec<LibraryScript>,
     grants: Option<ScriptGrants>,
     choices: Option<UserChoices>,
+    consents: Option<ScriptConsents>,
 }
 
 impl CapsRead {
@@ -375,7 +443,15 @@ impl CapsRead {
             scripts,
             grants: None,
             choices: None,
+            consents: None,
         }
+    }
+
+    /// Also tells whether the consent each manifest needs is given in `consents`; the grants set
+    /// with [`Self::with_grants`] give the manifest of a script without one.
+    pub fn with_consents(mut self, consents: Option<ScriptConsents>) -> Self {
+        self.consents = consents;
+        self
     }
 
     /// Also looks scripts without a manifest up in `grants`.
@@ -407,12 +483,18 @@ impl CapsRead {
             .as_ref()
             .map(UserChoices::load)
             .unwrap_or_default();
+        let consent = self.consents.map(|consents| ConsentSource {
+            consents,
+            grants: self.grants,
+        });
         panel::Message::CapsLoaded {
             generation: self.generation,
             caps: self
                 .scripts
                 .iter()
-                .map(|script| ScriptCaps::load(script, &grants, &choices))
+                .map(|script| {
+                    ScriptCaps::load_with_consent(script, &grants, &choices, consent.as_ref())
+                })
                 .collect(),
             grants_problem: grants.problem().map(str::to_owned),
         }
@@ -857,6 +939,68 @@ mod tests {
         fn details(&self, script: &LibraryScript) -> CapsDetails {
             ScriptCaps::load(script, &self.grants().load(), &LoadedChoices::default()).details()
         }
+    }
+
+    impl Granting {
+        fn identities(&self) -> transitus_script::host::ScriptIdentities {
+            transitus_script::host::ScriptIdentities::new(self.dir.path().join("library"))
+        }
+
+        fn consent_of(&self, script: &LibraryScript, consents: &ScriptConsents) -> ConsentState {
+            let choices = UserChoices::new(
+                transitus_core::model::ScriptSettings::in_config_dir(self.dir.path()),
+                self.identities(),
+            )
+            .load();
+            let source = ConsentSource {
+                consents: consents.clone(),
+                grants: Some(self.grants()),
+            };
+            ScriptCaps::load_with_consent(script, &self.grants().load(), &choices, Some(&source))
+                .details()
+                .consent
+        }
+
+        fn allow(&self, script: &LibraryScript, consents: &ScriptConsents) {
+            let loaded = Script::load(&script.path).expect("script");
+            ConsentSubject::of(&loaded, "--", None, Some(&self.identities()))
+                .expect("subject")
+                .approve(consents)
+                .expect("consent");
+        }
+    }
+
+    #[test]
+    fn consent_is_needed_only_for_risky_grants_until_the_user_allows_that_manifest() {
+        let lab = Granting::new();
+        let consents = ScriptConsents::in_config_dir(&lab.dir.path().join("config"));
+        let safe = lab.script(
+            "safe.lua",
+            EngineId::Lua,
+            "-- transitus:capabilities\n-- api = [\"tabs:read\"]\n",
+        );
+        let risky = lab.script(
+            "risky.lua",
+            EngineId::Lua,
+            "-- transitus:capabilities\n-- exec = [\"ping\"]\n",
+        );
+
+        assert_eq!(lab.consent_of(&safe, &consents), ConsentState::NotRequired);
+        assert_eq!(lab.consent_of(&risky, &consents), ConsentState::Needed);
+
+        lab.allow(&risky, &consents);
+        assert_eq!(lab.consent_of(&risky, &consents), ConsentState::Allowed);
+
+        let changed = lab.script(
+            "risky.lua",
+            EngineId::Lua,
+            "-- transitus:capabilities\n-- exec = [\"ping\", \"ssh\"]\n",
+        );
+        assert_eq!(
+            lab.consent_of(&changed, &consents),
+            ConsentState::Needed,
+            "a changed manifest asks again"
+        );
     }
 
     #[test]

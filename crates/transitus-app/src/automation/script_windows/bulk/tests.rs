@@ -6,7 +6,7 @@ use transitus_core::model::{ParamOverride, ScopeTarget, SessionId, TriggerKind};
 use transitus_script::api::EngineId;
 
 use super::*;
-use crate::automation::caps::{CapsDetails, GrantStatus, ParamSummary};
+use crate::automation::caps::{CapsDetails, ConsentState, GrantStatus, ParamSummary};
 use crate::credential_origin::probe::texts;
 
 fn identity(name: &str) -> ScriptIdentity {
@@ -71,6 +71,7 @@ fn script(name: &str, params: Vec<FormField>, entry: ScriptEntry) -> ScriptDetai
             entry,
             settings_problem: None,
             grant: GrantStatus::Manifest,
+            consent: ConsentState::NotRequired,
             error: None,
             pending: false,
             needs_vault: false,

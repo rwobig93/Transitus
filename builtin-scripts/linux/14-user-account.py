@@ -47,6 +47,7 @@ import sys
 from transitus_sysadmin import (
 	Command,
 	DistroFamily,
+	Outcome,
 	ParamSpec,
 	ParamType,
 	Plan,
@@ -180,7 +181,7 @@ class UserAccountTask(SysadminTask):
 		return KeysPlan([group], notes=[*notes, f"the group {self.__group} grants administrative rights"] if privileged else notes, danger=privileged)
 
 	def post_summary(self, ctx: TaskContext, report: RunReport) -> None:
-		if report.outcome != "applied" or self.__reader is None or self.__state is None:
+		if report.outcome != Outcome.APPLIED or self.__reader is None or self.__state is None:
 			return
 		ctx.progress(None, "Reading the account after the change")
 		after = self.__reader.state(self.__state.account, files=False)

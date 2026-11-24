@@ -991,7 +991,7 @@ class AdJoinTask(SysadminTask):
 		if backed_up:
 			report.notes.append(f"Backup of the files the join changes: {state.backup_dir}")
 		report.next_actions += list(dict.fromkeys(state.manual))
-		if report.outcome not in ("applied", "nothing to do"):
+		if not report.succeeded:
 			if backed_up:
 				report.add_row("Backup", state.backup_dir)
 			return

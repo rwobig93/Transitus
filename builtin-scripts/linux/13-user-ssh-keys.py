@@ -50,6 +50,7 @@ from transitus_sysadmin import (
 	CancelledError,
 	Choice,
 	Command,
+	Outcome,
 	ParamSpec,
 	ParamType,
 	Plan,
@@ -236,7 +237,7 @@ class UserSshKeysTask(SysadminTask):
 		return self.__plan_remove(ctx, reader, state)
 
 	def post_summary(self, ctx: TaskContext, report: RunReport) -> None:
-		if report.outcome != "applied" or self.__reader is None or not self.__states:
+		if report.outcome != Outcome.APPLIED or self.__reader is None or not self.__states:
 			return
 		ctx.progress(None, "Reading the account after the change")
 		table = Table(["User", "Password", "Groups", "Keys"])

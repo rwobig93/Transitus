@@ -246,7 +246,7 @@ class AdLeaveTask(SysadminTask):
 		return Plan(steps, notes=notes)
 
 	def post_summary(self, ctx: TaskContext, report: RunReport) -> None:
-		if self.__state is None or report.outcome not in ("applied", "nothing to do"):
+		if self.__state is None or not report.succeeded:
 			return
 		removed = [result.title for result in report.results if result.status is StepStatus.APPLIED and result.title.startswith("Remove")]
 		if removed:

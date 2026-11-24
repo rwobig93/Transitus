@@ -55,6 +55,7 @@ from transitus_sysadmin import (
 	CancelledError,
 	Choice,
 	DistroFamily,
+	Outcome,
 	PackageManager,
 	ParamSpec,
 	ParamType,
@@ -195,7 +196,7 @@ class LvmExpandTask(SysadminTask):
 			report.add_row("Metadata backup", backup.path)
 		if after is not None and self.__more_to_grow(after):
 			report.next_actions.append("run this script again: the kernel now shows more space to grow")
-		elif report.outcome == "nothing to do" and self.__rescan and not self.__force_rescan:
+		elif report.outcome == Outcome.NOTHING_TO_DO and self.__rescan and not self.__force_rescan:
 			report.next_actions.append(
 				"if the disk was enlarged just now and its size above has not changed, the kernel may not have noticed yet; run again with force_rescan=true (and then once more)"
 			)

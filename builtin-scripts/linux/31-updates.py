@@ -54,6 +54,7 @@ from enum import Enum
 from transitus_sysadmin import (
 	Command,
 	HostFacts,
+	Outcome,
 	PackageManager,
 	ParamSpec,
 	ParamType,
@@ -666,8 +667,8 @@ class UpdatesTask(SysadminTask):
 			report.add_section("Installed", ", ".join(before.names(state.scope)))
 		elif before.updates:
 			report.add_section("Pending updates", before.table(), monospace=True)
-		if state.mode != "apply" and before.updates and report.outcome == "nothing to do":
-			report.outcome = "report only, nothing was changed"
+		if state.mode != "apply" and before.updates and report.outcome == Outcome.NOTHING_TO_DO:
+			report.outcome = Outcome.REPORT_ONLY
 		if report.limit is not None:
 			applied = ", ".join(state.completed) if state.completed else "unknown"
 			report.result_note(f"Limit reached; installed before it: {applied} (the package manager's own output is not available after a time limit)")

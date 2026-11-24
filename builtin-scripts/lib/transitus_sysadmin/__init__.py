@@ -13,7 +13,7 @@ from .params import Params, ParamSet, ParamSpec, ParamType
 from .plan import Plan, Step, StepResult, StepStatus
 from .privilege import Privilege
 from .protocols import RESULT_LIMITS, Choice, CommandResult, NullReporter, Remote, Reporter, ResultLimits, ResultRow, ResultSection, ResultStatus, RunResult, SecretRef, Ui
-from .task import ExitCode, RunReport, SysadminRunner, SysadminTask, TaskContext
+from .task import ExitCode, Outcome, RunReport, SysadminRunner, SysadminTask, TaskContext
 from .validators import ValidatorKind, Validators
 
 # endregion
@@ -53,6 +53,7 @@ __all__ = [
 	"HostFacts",
 	"HostProbe",
 	"NullReporter",
+	"Outcome",
 	"PackageManager",
 	"ParamSet",
 	"ParamSpec",

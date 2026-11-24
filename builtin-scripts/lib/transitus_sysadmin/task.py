@@ -9,7 +9,7 @@ import sys
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
-from enum import IntEnum
+from enum import IntEnum, StrEnum
 from typing import TYPE_CHECKING, ClassVar, Protocol
 
 # Local packages
@@ -58,6 +58,34 @@ class ExitCode(IntEnum):
 
 	def __str__(self) -> str:
 		return str(self.value)
+
+
+class Outcome(StrEnum):
+	"""How a run ended, as the summary prints it. The text is part of the summary and the result, so a member compares equal to it. A step that
+	was declined ends the run with its own text (`RunReport.outcome` is then a plain string)."""
+
+	NOT_STARTED = "not started"
+	APPLIED = "applied"
+	NOTHING_TO_DO = "nothing to do"
+	DRY_RUN_ONLY = "dry run only, nothing was changed"
+	DECLINED = "declined, nothing was changed"
+	REPORT_ONLY = "report only, nothing was changed"
+	REFUSED = "refused"
+	REFUSED_UNCHANGED = "refused, nothing more was changed"
+	CANCELLED = "cancelled, nothing more was changed"
+	TIME_LIMIT = "stopped at a time limit"
+	FAILED = "failed"
+
+	@classmethod
+	def _missing_(cls, value: object) -> "Outcome | None":
+		if isinstance(value, str):
+			for outcome in cls:
+				if outcome.value == value.strip().lower():
+					return outcome
+		return None
+
+	def __str__(self) -> str:
+		return self.value
 
 
 # endregion
@@ -249,23 +277,23 @@ class RunReport:
 
 	# The result status of each outcome the runner sets; anything else reads as information.
 	__STATUS_BY_OUTCOME: ClassVar[dict[str, ResultStatus]] = {
-		"applied": ResultStatus.SUCCESS,
-		"nothing to do": ResultStatus.SUCCESS,
-		"dry run only, nothing was changed": ResultStatus.INFO,
-		"declined, nothing was changed": ResultStatus.INFO,
-		"report only, nothing was changed": ResultStatus.INFO,
-		"refused": ResultStatus.WARNING,
-		"refused, nothing more was changed": ResultStatus.WARNING,
-		"cancelled, nothing more was changed": ResultStatus.WARNING,
-		"stopped at a time limit": ResultStatus.WARNING,
-		"failed": ResultStatus.ERROR,
+		Outcome.APPLIED: ResultStatus.SUCCESS,
+		Outcome.NOTHING_TO_DO: ResultStatus.SUCCESS,
+		Outcome.DRY_RUN_ONLY: ResultStatus.INFO,
+		Outcome.DECLINED: ResultStatus.INFO,
+		Outcome.REPORT_ONLY: ResultStatus.INFO,
+		Outcome.REFUSED: ResultStatus.WARNING,
+		Outcome.REFUSED_UNCHANGED: ResultStatus.WARNING,
+		Outcome.CANCELLED: ResultStatus.WARNING,
+		Outcome.TIME_LIMIT: ResultStatus.WARNING,
+		Outcome.FAILED: ResultStatus.ERROR,
 	}
 
 	def __init__(self, title: str, started: float, *, mutating: bool = False) -> None:
 		self.title = title
 		self.started = started
 		self.mutating = mutating
-		self.outcome = "not started"
+		self.outcome: Outcome | str = Outcome.NOT_STARTED
 		self.host: str | None = None
 		self.notes: list[str] = []
 		self.result_notes: list[str] = []
@@ -285,6 +313,11 @@ class RunReport:
 	def results(self) -> list[StepResult]:
 		"""One result per planned step, in plan order; steps never reached are NOT_RUN."""
 		return [self.__results.get(index) or StepResult(planned.step.title, StepStatus.NOT_RUN) for index, planned in enumerate(self.__planned)]
+
+	@property
+	def succeeded(self) -> bool:
+		"""The run ended with its changes applied or with nothing to change."""
+		return self.outcome in (Outcome.APPLIED, Outcome.NOTHING_TO_DO)
 
 	@property
 	def applied(self) -> int:
@@ -440,19 +473,19 @@ class SysadminRunner:
 			state.progress = _Progress(state.binding.reporter)
 			code = self.__flow(task, report, state, started)
 		except RefusedError as error:
-			code = self.__ended(report, "refused, nothing more was changed", error, ExitCode.REFUSED)
+			code = self.__ended(report, Outcome.REFUSED_UNCHANGED, error, ExitCode.REFUSED)
 		except ApiVersionError as error:
-			code = self.__ended(report, "refused", error, ExitCode.REFUSED)
+			code = self.__ended(report, Outcome.REFUSED, error, ExitCode.REFUSED)
 		except CancelledError as error:
-			code = self.__ended(report, "cancelled, nothing more was changed", error, ExitCode.OK)
+			code = self.__ended(report, Outcome.CANCELLED, error, ExitCode.OK)
 		except TimeLimitError as error:
 			report.limit = self.__text(error)
-			code = self.__ended(report, "stopped at a time limit", None, ExitCode.FAILED)
+			code = self.__ended(report, Outcome.TIME_LIMIT, None, ExitCode.FAILED)
 		except StepFailedError as error:
-			code = self.__ended(report, "failed", error, ExitCode.FAILED)
+			code = self.__ended(report, Outcome.FAILED, error, ExitCode.FAILED)
 		except Exception as error:
 			# A bug: the summary still runs (finally), then the traceback ends the script with exit code 1.
-			self.__ended(report, "failed", f"unexpected {type(error).__name__}: {self.__text(error)}", ExitCode.FAILED)
+			self.__ended(report, Outcome.FAILED, f"unexpected {type(error).__name__}: {self.__text(error)}", ExitCode.FAILED)
 			raise
 		finally:
 			self.__finish(task, report, state)
@@ -492,17 +525,17 @@ class SysadminRunner:
 				report.set_result(planned.step, StepStatus.SKIPPED, "already done")
 		pending = plan.pending
 		if not pending:
-			report.outcome = "nothing to do"
+			report.outcome = Outcome.NOTHING_TO_DO
 			return ExitCode.OK
 		if not task.mutating:
 			raise RefusedError("a read-only task planned changes; nothing was changed")
 		if params.dry_run_only:
-			report.outcome = "dry run only, nothing was changed"
+			report.outcome = Outcome.DRY_RUN_ONLY
 			report.mark_remaining(StepStatus.NOT_RUN)
 			return ExitCode.OK
 		state.progress.report(None, "Waiting for your confirmation")
 		if not self.__confirmed(task, plan, ctx):
-			report.outcome = "declined, nothing was changed"
+			report.outcome = Outcome.DECLINED
 			report.mark_remaining(StepStatus.DECLINED)
 			return ExitCode.OK
 		guarded.allow_mutations()
@@ -589,7 +622,7 @@ class SysadminRunner:
 				raise
 			report.set_result(step, StepStatus.APPLIED, planned.expected, self.__clock() - begun)
 			ctx.progress(number / len(pending), label)
-		report.outcome = "applied"
+		report.outcome = Outcome.APPLIED
 		return ExitCode.OK
 
 	def __finish(self, task: SysadminTask, report: RunReport, state: "_RunState") -> None:
@@ -621,7 +654,7 @@ class SysadminRunner:
 			except OSError as error:
 				self.__say(f"Note: closing the connection failed: {self.__text(error)}")
 
-	def __ended(self, report: RunReport, outcome: str, error: BaseException | str | None, code: ExitCode) -> ExitCode:
+	def __ended(self, report: RunReport, outcome: Outcome, error: BaseException | str | None, code: ExitCode) -> ExitCode:
 		report.outcome = outcome
 		if error is not None:
 			report.error = error if isinstance(error, str) else self.__text(error)

@@ -11,6 +11,7 @@ from transitus_sysadmin import (
 	CommandResult,
 	DistroFamily,
 	ExitCode,
+	Outcome,
 	ParamSpec,
 	ParamType,
 	Plan,
@@ -671,6 +672,43 @@ class ReportingTests(unittest.TestCase):
 				"a note repeats the result: '1 GiB'",
 			],
 		)
+
+
+class OutcomeTests(unittest.TestCase):
+	def test_every_outcome_the_runner_sets_has_a_status_and_the_text_is_unchanged(self) -> None:
+		expected = {
+			Outcome.APPLIED: ("applied", ResultStatus.SUCCESS),
+			Outcome.NOTHING_TO_DO: ("nothing to do", ResultStatus.SUCCESS),
+			Outcome.DRY_RUN_ONLY: ("dry run only, nothing was changed", ResultStatus.INFO),
+			Outcome.DECLINED: ("declined, nothing was changed", ResultStatus.INFO),
+			Outcome.REPORT_ONLY: ("report only, nothing was changed", ResultStatus.INFO),
+			Outcome.REFUSED: ("refused", ResultStatus.WARNING),
+			Outcome.REFUSED_UNCHANGED: ("refused, nothing more was changed", ResultStatus.WARNING),
+			Outcome.CANCELLED: ("cancelled, nothing more was changed", ResultStatus.WARNING),
+			Outcome.TIME_LIMIT: ("stopped at a time limit", ResultStatus.WARNING),
+			Outcome.FAILED: ("failed", ResultStatus.ERROR),
+			Outcome.NOT_STARTED: ("not started", ResultStatus.INFO),
+		}
+		self.assertEqual(set(expected), set(Outcome))
+		for outcome, (text, status) in expected.items():
+			with self.subTest(outcome=outcome):
+				report = RunReport("T", 0.0)
+				report.outcome = outcome
+				self.assertEqual((str(outcome), outcome == text, f"Outcome: {outcome}" in report.render(0.0)), (text, True, True))
+				self.assertEqual(report.to_result().status, status)
+
+	def test_a_declined_step_keeps_its_own_text_and_reads_as_information(self) -> None:
+		report = RunReport("T", 0.0)
+		report.outcome = "stopped: `Grow` was declined"
+		self.assertFalse(report.succeeded)
+		self.assertEqual(report.to_result().status, ResultStatus.INFO)
+
+	def test_only_applied_and_nothing_to_do_succeed(self) -> None:
+		for outcome in Outcome:
+			with self.subTest(outcome=outcome):
+				report = RunReport("T", 0.0)
+				report.outcome = outcome
+				self.assertEqual(report.succeeded, outcome in (Outcome.APPLIED, Outcome.NOTHING_TO_DO))
 
 
 # endregion

@@ -27,7 +27,6 @@ this SSH session labelled. Nothing on the host is changed: every command only re
 # Python native packages
 import re
 import sys
-from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -39,7 +38,6 @@ from transitus_sysadmin import (
 	ParamSpec,
 	ParamType,
 	Plan,
-	RefusedError,
 	ResultStatus,
 	RunReport,
 	SysadminRunner,
@@ -49,14 +47,13 @@ from transitus_sysadmin import (
 	require_api,
 	tail,
 )
-from transitus_sysadmin.validators import TerminalText
+from transitus_sysadmin.command import NOT_FOUND
+from transitus_sysadmin.sections import Finding, Probe, RootQuestion, Section, SectionReport, Severity
 
 # endregion
 
 # region Globals
 
-# The shell's "command not found" status; a missing tool degrades to a note.
-NOT_FOUND = 127
 # Tools looked up with `command -v`; their presence decides which commands run and whether root is asked for.
 PROBED_TOOLS = ("ufw", "nft", "iptables", "SuSEfirewall2")
 # The ruleset of a busy host can be large: only the rule counts and the chain policies are summarised from it.
@@ -66,7 +63,6 @@ MAX_PORT_ROWS = 60
 # Local addresses that mean "every address": the port is reachable from the network unless another firewall stops it.
 WILDCARD_ADDRESSES = frozenset({"0.0.0.0", "::", "*"})
 MAX_PORT_NUMBER = 65535
-MAX_NOTE_CHARS = 400
 CHAIN_HEADER = re.compile(r"chain (\S+) \{")
 TABLE_HEADER = re.compile(r"table (\S+ \S+) \{")
 POLICY = re.compile(r"policy (accept|drop|reject|queue|continue);")
@@ -92,18 +88,6 @@ class Exposure(Enum):
 
 
 # region Classes
-
-
-@dataclass(frozen=True)
-class Finding:
-	"""One warning of the summary."""
-
-	severity: str
-	section: str
-	text: str
-
-	def line(self) -> str:
-		return f"{self.severity} [{self.section}] {self.text}"
 
 
 @dataclass(frozen=True)
@@ -140,73 +124,27 @@ class Listener:
 		return self.address.strip("[]") in WILDCARD_ADDRESSES
 
 
-class Probe:
-	"""Runs a command of a section; a tool that is missing or fails degrades to a note instead of ending the run."""
-
-	@classmethod
-	def optional(cls, ctx: TaskContext, report: "SectionReport", command: Command, what: str) -> CommandResult | None:
-		"""The result of a command that worked; a note and None when the tool is missing or failed."""
-		result = ctx.run(command)
-		if result.exit_code == NOT_FOUND:
-			report.note(f"{what} is not available on this host ({command.head} is not installed)")
-			return None
-		if not result.ok:
-			report.note(f"{what} failed (exit {result.exit_code}): {tail(result.output, 2, 200, strip=True)}")
-			return None
-		if result.truncated:
-			report.note(f"{what}: the output was cut at {command.max_output_bytes} bytes")
-		return result
-
-
-class SectionReport:
-	"""What one section found: text blocks for the run log, whether its tool is active, a one-line detail for the summary and its findings."""
+class FirewallReport(SectionReport):
+	"""What one section found, as the base report plus whether its tool is active and a one-line detail for the summary."""
 
 	def __init__(self, key: str, title: str) -> None:
-		self.key = key
-		self.title = title
-		self.blocks: list[str] = []
-		self.findings: list[Finding] = []
+		super().__init__(key, title)
 		self.active = False
 		self.detail = ""
 
-	def table(self, table: Table) -> None:
-		self.blocks.append(table.render())
-
-	def text(self, text: str) -> None:
-		self.blocks.append(TerminalText.clean(text, MAX_NOTE_CHARS))
-
-	def note(self, text: str) -> None:
-		self.blocks.append(f"Note: {TerminalText.clean(text, MAX_NOTE_CHARS)}")
-
-	def render(self) -> str:
-		return "\n".join([f"== {self.title} ==", *self.blocks])
+	def lines(self, output: str) -> None:
+		"""The first `MAX_LINES` non-empty lines of a command's output, as one block."""
+		self.text("\n".join([line.rstrip() for line in output.splitlines() if line.strip()][:MAX_LINES]))
 
 
-class Section(ABC):
-	"""One part of the status. `collect` runs its read-only commands and returns what they showed."""
-
-	key: str = ""
-	title: str = ""
-
-	@abstractmethod
-	def collect(self, ctx: TaskContext, survey: Survey) -> SectionReport: ...
-
-	def start(self) -> SectionReport:
-		return SectionReport(self.key, self.title)
-
-	@staticmethod
-	def lines_of(output: str) -> list[str]:
-		return [line.rstrip() for line in output.splitlines() if line.strip()][:MAX_LINES]
-
-
-class FirewalldSection(Section):
+class FirewalldSection(Section[Survey, FirewallReport]):
 	"""firewalld (RHEL family, SUSE 15 and later): the state, the active zones and the default zone's settings."""
 
 	key = "firewalld"
 	title = "firewalld"
 
-	def collect(self, ctx: TaskContext, survey: Survey) -> SectionReport:
-		report = self.start()
+	def collect(self, ctx: TaskContext, survey: Survey) -> FirewallReport:
+		report = FirewallReport(self.key, self.title)
 		if not survey.firewalld:
 			return report
 		report.active = True
@@ -214,21 +152,21 @@ class FirewalldSection(Section):
 		report.detail = f"state {state.output.strip() or 'unknown'}" if state.ok else "state unknown"
 		zones = Probe.optional(ctx, report, Command.argv("firewall-cmd", "--get-active-zones", mutates=False), "the active zones")
 		if zones is not None:
-			report.text("\n".join(self.lines_of(zones.output)))
+			report.lines(zones.output)
 		listing = Probe.optional(ctx, report, Command.argv("firewall-cmd", "--list-all", mutates=False), "the rules of the default zone")
 		if listing is not None:
-			report.text("\n".join(self.lines_of(listing.output)))
+			report.lines(listing.output)
 		return report
 
 
-class UfwSection(Section):
+class UfwSection(Section[Survey, FirewallReport]):
 	"""ufw (Ubuntu, Debian): active or inactive, and the rules of an active firewall."""
 
 	key = "ufw"
 	title = "ufw"
 
-	def collect(self, ctx: TaskContext, survey: Survey) -> SectionReport:
-		report = self.start()
+	def collect(self, ctx: TaskContext, survey: Survey) -> FirewallReport:
+		report = FirewallReport(self.key, self.title)
 		if "ufw" not in survey.present:
 			return report
 		status = ctx.run(Command.argv("ufw", "status", mutates=False, needs_root=survey.use_root))
@@ -247,7 +185,7 @@ class UfwSection(Section):
 			return report
 		rules = self.rule_count(verbose.output)
 		report.detail = f"active, {counted(rules, 'rule')}"
-		report.text("\n".join(self.lines_of(verbose.output)))
+		report.lines(verbose.output)
 		return report
 
 	@staticmethod
@@ -303,14 +241,14 @@ class Ruleset:
 		return cls(tables, tuple(chains))
 
 
-class NftSection(Section):
+class NftSection(Section[Survey, FirewallReport]):
 	"""nftables (`nft list ruleset`): the tables, the chains with their policies and the rule counts."""
 
 	key = "nftables"
 	title = "nftables"
 
-	def collect(self, ctx: TaskContext, survey: Survey) -> SectionReport:
-		report = self.start()
+	def collect(self, ctx: TaskContext, survey: Survey) -> FirewallReport:
+		report = FirewallReport(self.key, self.title)
 		if "nft" not in survey.present:
 			return report
 		result = Probe.optional(
@@ -368,14 +306,14 @@ class IptablesRules:
 		return self.rules > 0 or any(policy != "ACCEPT" for policy in self.policies.values())
 
 
-class IptablesSection(Section):
+class IptablesSection(Section[Survey, FirewallReport]):
 	"""iptables and ip6tables (`-S`): the policies and the rule counts; active when a table holds rules or a policy other than ACCEPT."""
 
 	key = "iptables"
 	title = "iptables"
 
-	def collect(self, ctx: TaskContext, survey: Survey) -> SectionReport:
-		report = self.start()
+	def collect(self, ctx: TaskContext, survey: Survey) -> FirewallReport:
+		report = FirewallReport(self.key, self.title)
 		if "iptables" not in survey.present:
 			return report
 		v4 = Probe.optional(ctx, report, Command.argv("iptables", "-S", mutates=False, needs_root=survey.use_root), "the iptables rules")
@@ -401,15 +339,15 @@ class IptablesSection(Section):
 		return report
 
 
-class PortsSection(Section):
+class PortsSection(Section[Survey, FirewallReport]):
 	"""The listening TCP and UDP sockets grouped by port. The port of this SSH session is labelled from SSH_CONNECTION."""
 
 	key = "ports"
 	title = "Listening ports"
 	SESSION = Command.sh("printf '%s' \"$SSH_CONNECTION\"", mutates=False)
 
-	def collect(self, ctx: TaskContext, survey: Survey) -> SectionReport:
-		report = self.start()
+	def collect(self, ctx: TaskContext, survey: Survey) -> FirewallReport:
+		report = FirewallReport(self.key, self.title)
 		session = self.session_port(ctx.run(self.SESSION))
 		with_process = survey.with_process and survey.use_root
 		if survey.with_process and not survey.use_root:
@@ -475,10 +413,14 @@ class FirewallStatusTask(SysadminTask):
 	mutating = False
 	probe_needs_root = False
 
-	def __init__(self, sections: Sequence[Section] | None = None) -> None:
-		self.__sections: list[Section] = list(sections) if sections is not None else [FirewalldSection(), UfwSection(), NftSection(), IptablesSection(), PortsSection()]
-		self.__reports: list[SectionReport] = []
+	def __init__(self, sections: Sequence[Section[Survey, FirewallReport]] | None = None) -> None:
+		self.__sections: list[Section[Survey, FirewallReport]] = (
+			list(sections) if sections is not None else [FirewalldSection(), UfwSection(), NftSection(), IptablesSection(), PortsSection()]
+		)
+		self.__reports: list[FirewallReport] = []
 		self.__notes: list[str] = []
+		# The firewalls whose rules were not read because root was not used; with no active firewall found they make it unknown, not absent.
+		self.__unread: list[str] = []
 
 	@property
 	def findings(self) -> list[Finding]:
@@ -504,6 +446,7 @@ class FirewallStatusTask(SysadminTask):
 			name for name, wanted in (("ufw", "ufw" in present), ("nftables", "nft" in present), ("iptables", "iptables" in present), ("the process names", with_process)) if wanted
 		]
 		use_root = self.__decide_root(ctx, asks)
+		self.__unread = [] if use_root else [name for name in asks if name != "the process names"]
 		survey = Survey(use_root, with_process, firewalld, present)
 		wanted = [section for section in self.__sections if show_ports or section.key != "ports"]
 		for index, section in enumerate(wanted, start=1):
@@ -519,18 +462,25 @@ class FirewallStatusTask(SysadminTask):
 
 	def post_summary(self, ctx: TaskContext, report: RunReport) -> None:
 		active = self.active
+		unread = f"unknown without root ({', '.join(self.__unread)} not read)" if self.__unread else ""
 		report.notes.append(
-			f"Active firewall: {', '.join(name + ' (primary)' if index == 0 else name for index, name in enumerate(active))}" if active else "Active firewall: none found"
+			f"Active firewall: {', '.join(name + ' (primary)' if index == 0 else name for index, name in enumerate(active))}"
+			if active
+			else f"Active firewall: {unread or 'none found'}"
 		)
 		report.notes += [f"{item.title}: {item.detail}" for item in self.__reports if item.detail]
 		for note in self.__notes:
 			report.result_note(note)
 		findings = self.findings
 		if not active:
-			findings.append(Finding("WARN", "firewall", "no active firewall was found on this host"))
+			findings.append(
+				Finding(Severity.WARN, "firewall", f"the active firewall is unknown: {', '.join(self.__unread)} could not be read without root")
+				if self.__unread
+				else Finding(Severity.WARN, "firewall", "no active firewall was found on this host")
+			)
 		report.notes += [finding.line() for finding in findings] if findings else ["Findings: none, no warnings or failures"]
-		report.add_row("Active firewall", ", ".join(active) if active else "none found")
-		warnings = sum(1 for finding in findings if finding.severity == "WARN")
+		report.add_row("Active firewall", ", ".join(active) if active else (unread or "none found"))
+		warnings = sum(1 for finding in findings if finding.severity is Severity.WARN)
 		failures = len(findings) - warnings
 		report.add_summary(f"{warnings} warning{'' if warnings == 1 else 's'}, {failures} failure{'' if failures == 1 else 's'}")
 		report.status_override = ResultStatus.ERROR if failures else ResultStatus.WARNING if warnings else ResultStatus.SUCCESS
@@ -544,19 +494,16 @@ class FirewallStatusTask(SysadminTask):
 		"""Asks once before sudo is used for the commands that show more with root; declining runs them as the login user."""
 		if not names:
 			return False
-		try:
-			if not ctx.facts.is_root and not ctx.ui.confirm(
-				f"Use sudo for a complete firewall status? It affects: {', '.join(names)}. Without root these rules and processes are not shown.",
-				title=self.title,
-			):
-				self.__notes.append("root was not used; some rules and process names are not shown")
-				return False
-			ctx.privilege.ensure(ctx.remote, ctx.ui)
-		except RefusedError as error:
-			self.__notes.append(f"root was not used: {error}")
-			ctx.out(f"Note: {self.__notes[-1]}")
-			return False
-		return True
+		question = RootQuestion(
+			self.title,
+			f"Use sudo for a complete firewall status? It affects: {', '.join(names)}. Without root these rules and processes are not shown.",
+			declined="root was not used; some rules and process names are not shown",
+			refused="root was not used",
+		)
+		choice = question.ask(ctx)
+		if choice.note is not None:
+			self.__notes.append(choice.note)
+		return choice.use_root
 
 
 # endregion

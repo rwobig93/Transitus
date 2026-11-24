@@ -51,7 +51,6 @@ is read-only, and nothing is written locally unless a folder is given in `save_d
 import os
 import re
 import sys
-from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -82,6 +81,8 @@ from transitus_sysadmin import (
 	require_api,
 	tail,
 )
+from transitus_sysadmin.command import NOT_FOUND
+from transitus_sysadmin.sections import Finding, Probe, RootQuestion, Section, SectionReport, Severity
 from transitus_sysadmin.validators import TerminalText
 
 # endregion
@@ -92,8 +93,6 @@ SECTION_KEYS = ("load", "memory", "disks", "services", "network", "logs", "login
 # `df` rows over these percentages are reported (over, not at).
 WARN_PERCENT = 85
 FAIL_PERCENT = 95
-# The shell's "command not found" status; a missing tool degrades to a note.
-NOT_FOUND = 127
 # SUSE: `zypper needs-rebooting` ends with this status when a reboot is needed.
 ZYPPER_REBOOT_NEEDED = 102
 # Read-only images (snap, ISO, firmware) are always full and say nothing about the host's health.
@@ -108,20 +107,6 @@ UNKNOWN_HOST = "host"
 
 
 # region Enums
-
-
-class Severity(Enum):
-	"""How serious a finding is: WARN is worth a look, FAIL needs action."""
-
-	WARN = "WARN"
-	FAIL = "FAIL"
-
-	@classmethod
-	def _missing_(cls, value: object) -> "Severity":
-		return cls.WARN
-
-	def __str__(self) -> str:
-		return self.value
 
 
 class RebootState(Enum):
@@ -146,18 +131,6 @@ class RebootState(Enum):
 
 
 @dataclass(frozen=True)
-class Finding:
-	"""One warning or failure of the summary."""
-
-	severity: Severity
-	section: str
-	text: str
-
-	def line(self) -> str:
-		return f"{self.severity} [{self.section}] {self.text}"
-
-
-@dataclass(frozen=True)
 class Scan:
 	"""The run's settings every section reads; `use_root` is True once root was granted for the sections that profit from it."""
 
@@ -167,68 +140,7 @@ class Scan:
 	use_root: bool
 
 
-class SectionReport:
-	"""What one section found: text blocks for the run log and the saved file, plus its findings."""
-
-	def __init__(self, key: str, title: str) -> None:
-		self.key = key
-		self.title = title
-		self.blocks: list[str] = []
-		self.findings: list[Finding] = []
-
-	def table(self, table: Table) -> None:
-		self.blocks.append(table.render())
-
-	def text(self, text: str) -> None:
-		self.blocks.append(TerminalText.clean(text, 2 * MAX_LOG_LINE_CHARS))
-
-	def note(self, text: str) -> None:
-		self.blocks.append(f"Note: {TerminalText.clean(text, 2 * MAX_LOG_LINE_CHARS)}")
-
-	def warn(self, text: str) -> None:
-		self.findings.append(Finding(Severity.WARN, self.key, text))
-
-	def fail(self, text: str) -> None:
-		self.findings.append(Finding(Severity.FAIL, self.key, text))
-
-	def render(self) -> str:
-		return "\n".join([f"== {self.title} ==", *self.blocks])
-
-
-class Probe:
-	"""Runs the commands of a section; a tool that is missing or fails degrades to a note instead of ending the run."""
-
-	@classmethod
-	def optional(cls, ctx: TaskContext, report: SectionReport, command: Command, what: str) -> CommandResult | None:
-		"""The result of a command that worked; a note and None when the tool is missing or failed."""
-		result = ctx.run(command)
-		if result.exit_code == NOT_FOUND:
-			report.note(f"{what} is not available on this host ({command.head} is not installed)")
-			return None
-		if not result.ok:
-			report.note(f"{what} failed (exit {result.exit_code}): {tail(result.output, 2, 200, strip=True)}")
-			return None
-		if result.truncated:
-			report.note(f"{what}: the output was cut at {command.max_output_bytes} bytes")
-		return result
-
-
-class Section(ABC):
-	"""One part of the report. `collect` runs the section's read-only commands and returns what they showed."""
-
-	key: str = ""
-	title: str = ""
-	# Whether root gives a fuller picture (the journal, process names of sockets, unreadable folders).
-	needs_root: bool = False
-
-	@abstractmethod
-	def collect(self, ctx: TaskContext, scan: Scan) -> SectionReport: ...
-
-	def start(self) -> SectionReport:
-		return SectionReport(self.key, self.title)
-
-
-class LoadSection(Section):
+class LoadSection(Section[Scan, SectionReport]):
 	key = "load"
 	title = "Load and uptime"
 	UPTIME = Command.argv("uptime", mutates=False)
@@ -262,7 +174,7 @@ class LoadSection(Section):
 		return int(text) if text.isdigit() and int(text) > 0 else None
 
 
-class MemorySection(Section):
+class MemorySection(Section[Scan, SectionReport]):
 	key = "memory"
 	title = "Memory"
 	FREE = Command.argv("free", "-b", mutates=False)
@@ -317,7 +229,7 @@ class UsageRow:
 		return str(Severity.WARN) if self.percent > WARN_PERCENT else "ok"
 
 
-class DisksSection(Section):
+class DisksSection(Section[Scan, SectionReport]):
 	key = "disks"
 	title = "Disks and inodes"
 	DF = Command.argv("df", "-hT", "-x", "tmpfs", "-x", "devtmpfs", mutates=False)
@@ -374,7 +286,7 @@ class DisksSection(Section):
 		return rows
 
 
-class ServicesSection(Section):
+class ServicesSection(Section[Scan, SectionReport]):
 	key = "services"
 	title = "Failed units"
 	FAILED = Command.argv("systemctl", "--failed", "--no-pager", "--plain", "--no-legend", mutates=False)
@@ -406,7 +318,7 @@ class ServicesSection(Section):
 		return units
 
 
-class NetworkSection(Section):
+class NetworkSection(Section[Scan, SectionReport]):
 	key = "network"
 	title = "Network sockets"
 	needs_root = True
@@ -445,7 +357,7 @@ class NetworkSection(Section):
 		return rows
 
 
-class LogsSection(Section):
+class LogsSection(Section[Scan, SectionReport]):
 	key = "logs"
 	title = "Recent errors in the journal"
 	needs_root = True
@@ -476,7 +388,7 @@ class LogsSection(Section):
 		return [TerminalText.clean(line, MAX_LOG_LINE_CHARS) for line in lines if line and not line.startswith(("-- ", "Hint:"))]
 
 
-class LoginsSection(Section):
+class LoginsSection(Section[Scan, SectionReport]):
 	key = "logins"
 	title = "Logins"
 	LAST = Command.argv("last", "-n", "5", mutates=False)
@@ -497,7 +409,7 @@ class LoginsSection(Section):
 		return report
 
 
-class RebootSection(Section):
+class RebootSection(Section[Scan, SectionReport]):
 	"""Reboot-needed per distribution family; a check that cannot tell says `unknown` instead of guessing."""
 
 	key = "reboot"
@@ -569,7 +481,7 @@ class RebootSection(Section):
 		return RebootState.UNKNOWN, "neither zypper needs-rebooting nor zypper ps is available"
 
 
-class TimeSection(Section):
+class TimeSection(Section[Scan, SectionReport]):
 	key = "time"
 	title = "Time and synchronisation"
 	TIMEDATECTL = Command.argv("timedatectl", "show", "-p", "NTPSynchronized", "-p", "Timezone", mutates=False)
@@ -597,7 +509,7 @@ class TimeSection(Section):
 		return report
 
 
-class TopUsageSection(Section):
+class TopUsageSection(Section[Scan, SectionReport]):
 	key = "top_usage"
 	title = "Biggest disk consumers"
 	needs_root = True
@@ -747,9 +659,9 @@ class HealthReportTask(SysadminTask):
 	probe_needs_root = False
 	HOSTNAME = Command.argv("uname", "-n", mutates=False)
 
-	def __init__(self, now: Callable[[], datetime] = datetime.now, sections: Sequence[Section] | None = None) -> None:
+	def __init__(self, now: Callable[[], datetime] = datetime.now, sections: Sequence[Section[Scan, SectionReport]] | None = None) -> None:
 		self.__now = now
-		self.__sections: list[Section] = (
+		self.__sections: list[Section[Scan, SectionReport]] = (
 			list(sections)
 			if sections is not None
 			else [
@@ -835,23 +747,21 @@ class HealthReportTask(SysadminTask):
 		for section in self.__reports:
 			report.add_section(section.title, "\n".join(section.blocks) or None, monospace=True)
 
-	def __decide_root(self, ctx: TaskContext, wanted: list[Section]) -> bool:
+	def __decide_root(self, ctx: TaskContext, wanted: list[Section[Scan, SectionReport]]) -> bool:
 		"""Asks once before sudo is used for the sections that show more with root; declining or no sudo runs them without root."""
 		names = [section.title for section in wanted if section.needs_root]
 		if not names:
 			return False
-		try:
-			if not ctx.facts.is_root and not ctx.ui.confirm(
-				f"Use sudo for a fuller report? It affects: {', '.join(names)}. Without root these sections show less.", title=self.title
-			):
-				self.__notes.append("root was not used; some sections show less")
-				return False
-			ctx.privilege.ensure(ctx.remote, ctx.ui)
-		except RefusedError as error:
-			self.__notes.append(f"root was not used, the sections ran without it: {error}")
-			ctx.out(f"Note: {self.__notes[-1]}")
-			return False
-		return True
+		question = RootQuestion(
+			self.title,
+			f"Use sudo for a fuller report? It affects: {', '.join(names)}. Without root these sections show less.",
+			declined="root was not used; some sections show less",
+			refused="root was not used, the sections ran without it",
+		)
+		choice = question.ask(ctx)
+		if choice.note is not None:
+			self.__notes.append(choice.note)
+		return choice.use_root
 
 	def __confirm_scan(self, ctx: TaskContext, scan: Scan) -> bool:
 		if ctx.ui.confirm(f"Scan {scan.scan_root} for the biggest folders and files? This can take several minutes on a large disk.", title=self.title):

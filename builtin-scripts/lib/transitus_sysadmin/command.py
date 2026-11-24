@@ -26,6 +26,8 @@ MAX_FILE_BYTES = 2048
 DEFAULT_TIMEOUT_S = 120
 PACKAGE_TIMEOUT_S = 1800
 MAX_TIMEOUT_S = 3600
+# The shell's "command not found" exit status.
+NOT_FOUND = 127
 DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024
 MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 # The `$0` of `Command.sh` scripts, so error messages of the inner shell name their origin.

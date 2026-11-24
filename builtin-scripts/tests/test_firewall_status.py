@@ -339,6 +339,40 @@ class RootTests(FirewallCase):
 		self.assertIn("root was not used; some rules and process names are not shown", harness.output[-1])
 		self.assertEqual(task.active, [])
 
+	def test_a_firewall_that_could_not_be_read_without_root_is_unknown_not_absent(self) -> None:
+		overrides = {
+			SYSTEMCTL: CommandResult(3, "inactive"),
+			command_v("ufw"): CommandResult(1, ""),
+			"nft list ruleset": CommandResult(1, "Operation not permitted"),
+			"iptables -S": CommandResult(1, "Permission denied (you must be root)"),
+		}
+		harness = self.prepare("rhel9", overrides=overrides)
+		harness.ui.answer("confirm", False, matching=USE_SUDO)
+		code, task = self.status(harness)
+		self.assertEqual(code, ExitCode.OK, harness.output)
+		self.assertEqual(task.active, [])
+		summary = harness.output[-1]
+		self.assertIn("Active firewall: unknown without root (nftables, iptables not read)", summary)
+		self.assertIn("WARN [firewall] the active firewall is unknown: nftables, iptables could not be read without root", summary)
+		self.assertNotIn("no active firewall was found", summary)
+		assert harness.result is not None
+		self.assertIn(("Active firewall", "unknown without root (nftables, iptables not read)"), [(row.label, row.value) for row in harness.result.rows])
+
+	def test_with_root_and_nothing_active_the_firewall_is_absent_not_unknown(self) -> None:
+		overrides = {
+			SYSTEMCTL: CommandResult(3, "inactive"),
+			command_v("ufw"): CommandResult(1, ""),
+			"nft list ruleset": CommandResult(0, ""),
+			"iptables -S": CommandResult(0, "-P INPUT ACCEPT\n-P FORWARD ACCEPT\n-P OUTPUT ACCEPT\n"),
+			"ip6tables -S": CommandResult(0, "-P INPUT ACCEPT\n-P FORWARD ACCEPT\n-P OUTPUT ACCEPT\n"),
+		}
+		harness = self.prepare("rhel9", uid=0, sudo="none", overrides=overrides)
+		code, task = self.status(harness)
+		self.assertEqual(code, ExitCode.OK, harness.output)
+		self.assertEqual(task.active, [])
+		self.assertIn("WARN [firewall] no active firewall was found on this host", harness.output[-1])
+		self.assertNotIn("unknown without root", harness.output[-1])
+
 	def test_a_root_login_needs_no_dialog_and_no_sudo(self) -> None:
 		harness = self.prepare("ubuntu2404", uid=0, sudo="none")
 		code, task = self.status(harness, "with_process=true")

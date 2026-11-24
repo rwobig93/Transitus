@@ -45,7 +45,6 @@ and expired ones fail. Nothing on the host is changed: every command only reads,
 # Python native packages
 import re
 import sys
-from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -69,6 +68,8 @@ from transitus_sysadmin import (
 	require_api,
 	tail,
 )
+from transitus_sysadmin.command import NOT_FOUND
+from transitus_sysadmin.sections import Finding, Section, SectionReport, Severity
 from transitus_sysadmin.validators import TerminalText
 
 # endregion
@@ -83,8 +84,6 @@ PRIVATE_DIR = "/etc/ssl/private"
 MAX_FILES = 200
 MAX_DAYS = 3650
 SECONDS_PER_DAY = 86400
-# The shell's "command not found" status; a missing tool degrades to a note.
-NOT_FOUND = 127
 # `openssl x509` says this when the file holds no certificate (a key, a text file, an empty file).
 NOT_A_CERTIFICATE = "unable to load"
 # `openssl x509 -checkend` ends with 1 when the certificate expires within the given number of seconds.
@@ -108,13 +107,13 @@ class Status(Enum):
 	EXPIRED = "expired"
 
 	@property
-	def severity(self) -> str | None:
+	def severity(self) -> Severity | None:
 		"""`FAIL` for expired and critical, `WARN` for warning, None when there is nothing to report."""
 		match self:
 			case Status.EXPIRED | Status.CRITICAL:
-				return "FAIL"
+				return Severity.FAIL
 			case Status.WARNING:
-				return "WARN"
+				return Severity.WARN
 			case _:
 				return None
 
@@ -126,21 +125,6 @@ class Status(Enum):
 
 
 # region Classes
-
-
-@dataclass(frozen=True)
-class Finding:
-	"""One warning or failure of the summary; `due` is the expiry date the summary sorts by."""
-
-	severity: str
-	section: str
-	text: str
-	due: datetime | None = None
-
-	def line(self) -> str:
-		return f"{self.severity} [{self.section}] {self.text}"
-
-
 @dataclass(frozen=True)
 class Certificate:
 	"""One certificate: `source` is the file or `host:port`, `days` the whole days left (negative once expired)."""
@@ -214,10 +198,6 @@ class CertText:
 			if line.startswith("subject="):
 				return TerminalText.clean(line[len("subject=") :].strip(), MAX_SUBJECT_CHARS) or UNKNOWN
 		return UNKNOWN
-
-
-class Probe:
-	"""Output helpers for the sections."""
 
 
 class Targets:
@@ -301,23 +281,17 @@ class CertificateTable:
 		return table.render()
 
 
-class SectionReport:
-	"""What one section found: text blocks for the run log, its certificates, the files that are not certificates and its findings."""
+class CertificateReport(SectionReport):
+	"""What one section found, as the base report plus its certificates, the files that are not certificates and the endpoints that gave none."""
 
 	def __init__(self, key: str, title: str) -> None:
-		self.key = key
-		self.title = title
-		self.blocks: list[str] = []
-		self.findings: list[Finding] = []
+		super().__init__(key, title)
 		self.certificates: list[Certificate] = []
 		self.not_certificates: list[str] = []
 		self.unreadable: list[str] = []
 
-	def table(self, certificates: Sequence[Certificate]) -> None:
+	def certificate_table(self, certificates: Sequence[Certificate]) -> None:
 		self.blocks.append(CertificateTable.render(certificates))
-
-	def note(self, text: str) -> None:
-		self.blocks.append(f"Note: {TerminalText.clean(text, MAX_NOTE_CHARS)}")
 
 	def add(self, certificate: Certificate) -> None:
 		self.certificates.append(certificate)
@@ -325,31 +299,15 @@ class SectionReport:
 		if finding is not None:
 			self.findings.append(finding)
 
-	def render(self) -> str:
-		return "\n".join([f"== {self.title} ==", *self.blocks])
 
-
-class Section(ABC):
-	"""One part of the audit. `collect` runs its read-only commands and returns what they showed."""
-
-	key: str = ""
-	title: str = ""
-
-	@abstractmethod
-	def collect(self, ctx: TaskContext, settings: Settings) -> SectionReport: ...
-
-	def start(self) -> SectionReport:
-		return SectionReport(self.key, self.title)
-
-
-class FilesSection(Section):
+class FilesSection(Section[Settings, CertificateReport]):
 	"""Certificate files of the folders. Each file is read with `openssl x509`, then checked against the warning window with `-checkend`."""
 
 	key = "files"
 	title = "Certificate files"
 
-	def collect(self, ctx: TaskContext, settings: Settings) -> SectionReport:
-		report = self.start()
+	def collect(self, ctx: TaskContext, settings: Settings) -> CertificateReport:
+		report = CertificateReport(self.key, self.title)
 		paths = self.discover(ctx, report, settings)
 		if paths is None:
 			return report
@@ -358,12 +316,12 @@ class FilesSection(Section):
 			if not self.read(ctx, report, settings, path):
 				return report
 		if report.certificates:
-			report.table(sorted(report.certificates, key=lambda item: item.not_after))
+			report.certificate_table(sorted(report.certificates, key=lambda item: item.not_after))
 		if not report.certificates and not report.not_certificates and not report.unreadable:
 			report.note("no certificate file was found in the folders that were scanned")
 		return report
 
-	def discover(self, ctx: TaskContext, report: SectionReport, settings: Settings) -> list[str] | None:
+	def discover(self, ctx: TaskContext, report: CertificateReport, settings: Settings) -> list[str] | None:
 		"""The certificate files of every folder, without duplicates and at most `MAX_FILES`; None when `find` is missing."""
 		found: list[str] = []
 		for folder in settings.folders:
@@ -382,7 +340,7 @@ class FilesSection(Section):
 			report.note(f"{len(found) - MAX_FILES} more certificate files are not checked (the limit is {MAX_FILES})")
 		return found[:MAX_FILES]
 
-	def read(self, ctx: TaskContext, report: SectionReport, settings: Settings, path: str) -> bool:
+	def read(self, ctx: TaskContext, report: CertificateReport, settings: Settings, path: str) -> bool:
 		"""Reads one file; False when openssl is missing, which would fail the same way for every other file."""
 		shown = TerminalText.clean(path, MAX_NOTE_CHARS)
 		if TerminalText.unsafe_char(path) is not None:
@@ -411,14 +369,14 @@ class FilesSection(Section):
 		return True
 
 
-class EndpointsSection(Section):
+class EndpointsSection(Section[Settings, CertificateReport]):
 	"""Certificates served by the endpoints the user listed; the connection and the check run on the host behind the tab."""
 
 	key = "endpoints"
 	title = "TLS endpoints"
 
-	def collect(self, ctx: TaskContext, settings: Settings) -> SectionReport:
-		report = self.start()
+	def collect(self, ctx: TaskContext, settings: Settings) -> CertificateReport:
+		report = CertificateReport(self.key, self.title)
 		if not settings.endpoints:
 			report.note("no endpoint was given")
 			return report
@@ -437,11 +395,11 @@ class EndpointsSection(Section):
 			if not_after is None:
 				report.unreadable.append(endpoint)
 				report.note(f"no certificate could be read from {TerminalText.clean(endpoint, 300)} (exit {result.exit_code}): {tail(result.output, 2, 200, strip=True)}")
-				report.findings.append(Finding("WARN", self.key, f"{endpoint} presented no readable certificate"))
+				report.warn(f"{endpoint} presented no readable certificate")
 				continue
 			report.add(Certificate(endpoint, CertText.subject(result.output), not_after, Expiry.days_left(not_after, settings.now), settings.status_of(not_after)))
 		if report.certificates:
-			report.table(sorted(report.certificates, key=lambda item: item.not_after))
+			report.certificate_table(sorted(report.certificates, key=lambda item: item.not_after))
 		return report
 
 
@@ -453,16 +411,16 @@ class CertExpiryTask(SysadminTask):
 	mutating = False
 	probe_needs_root = True
 
-	def __init__(self, now: Callable[[], datetime] = lambda: datetime.now(UTC), sections: Sequence[Section] | None = None) -> None:
+	def __init__(self, now: Callable[[], datetime] = lambda: datetime.now(UTC), sections: Sequence[Section[Settings, CertificateReport]] | None = None) -> None:
 		self.__now = now
-		self.__sections: list[Section] = list(sections) if sections is not None else [FilesSection(), EndpointsSection()]
-		self.__reports: list[SectionReport] = []
+		self.__sections: list[Section[Settings, CertificateReport]] = list(sections) if sections is not None else [FilesSection(), EndpointsSection()]
+		self.__reports: list[CertificateReport] = []
 
 	@property
 	def findings(self) -> list[Finding]:
 		"""Failures first, then warnings; each group by its expiry date."""
 		collected = [finding for report in self.__reports for finding in report.findings]
-		return sorted(collected, key=lambda finding: (finding.severity != "FAIL", finding.due or datetime.max.replace(tzinfo=UTC)))
+		return sorted(collected, key=lambda finding: (finding.severity is not Severity.FAIL, finding.due or datetime.max.replace(tzinfo=UTC)))
 
 	@property
 	def certificates(self) -> list[Certificate]:
@@ -524,7 +482,9 @@ class CertExpiryTask(SysadminTask):
 			report.add_row("Not certificates", len(self.not_certificates))
 		if self.unreadable:
 			report.add_row("Unreadable", len(self.unreadable))
-		report.status_override = ResultStatus.ERROR if any(finding.severity == "FAIL" for finding in findings) else ResultStatus.WARNING if findings else ResultStatus.SUCCESS
+		report.status_override = (
+			ResultStatus.ERROR if any(finding.severity is Severity.FAIL for finding in findings) else ResultStatus.WARNING if findings else ResultStatus.SUCCESS
+		)
 		attention = [item for item in certificates if item.status is not Status.OK]
 		if attention:
 			report.add_section("Expiring soon", CertificateTable.render(attention), monospace=True)

@@ -42,6 +42,17 @@ pub struct ConnectForm {
 }
 
 impl ConnectForm {
+    /// Takes the draft of `field` from `from` when this form owns it, for a bulk edit that copies
+    /// a field's draft over.
+    pub fn copy_field(&mut self, field: FieldId, from: &Self) -> bool {
+        match field {
+            FieldId::ConnectTimeout => self.timeout.clone_from(&from.timeout),
+            FieldId::ConnectAttempts => self.attempts.clone_from(&from.attempts),
+            _ => return false,
+        }
+        true
+    }
+
     /// The draft of a config that stores `timeout_secs` and `attempts`.
     pub fn from_units(timeout_secs: Option<u16>, attempts: Option<u8>) -> Self {
         Self {

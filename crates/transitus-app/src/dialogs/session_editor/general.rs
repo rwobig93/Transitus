@@ -350,11 +350,30 @@ impl GeneralForm {
         self.accent_custom && Rgb::parse_hex(&self.accent_hex).is_none()
     }
 
-    /// Takes the color choice of `from`, as typed.
-    pub fn copy_accent(&mut self, from: &Self) {
-        self.accent = from.accent;
-        self.accent_custom = from.accent_custom;
-        self.accent_hex.clone_from(&from.accent_hex);
+    /// Takes the draft of `field` from `from` when this form or a unit inside it owns the field,
+    /// for a bulk edit that copies a field's draft over. The tags are not copied here: a bulk
+    /// edit merges them.
+    pub fn copy_field(&mut self, field: FieldId, from: &Self) -> bool {
+        match field {
+            FieldId::ProtocolProfile => self.protocol_profile = from.protocol_profile,
+            FieldId::Description => self.description.clone_from(&from.description),
+            FieldId::Accent => {
+                self.accent = from.accent;
+                self.accent_custom = from.accent_custom;
+                self.accent_hex.clone_from(&from.accent_hex);
+            }
+            FieldId::Folder => self.folder = from.folder,
+            FieldId::Host => self.host.clone_from(&from.host),
+            FieldId::Port => self.port.clone_from(&from.port),
+            FieldId::Credential => self.credential = from.credential,
+            FieldId::CleartextCredential => self.cleartext = from.cleartext,
+            FieldId::Jump => self.jump.clone_from(&from.jump),
+            _ => {
+                return self.terminal.copy_field(field, &from.terminal)
+                    || self.tab_title.copy_field(field, &from.tab_title);
+            }
+        }
+        true
     }
 
     /// Changes what the session connects through. A proxy already typed carries over between
@@ -984,22 +1003,7 @@ pub fn view<'a>(
     }
 
     if general.protocol.has_credential() {
-        content = content
-            .push(credential_row(fields, context))
-            .extend(cleartext_row(fields));
-        // The hint and the button are not fields, so a search leaves them out.
-        if !fields.is_searching() {
-            if context.credentials.is_empty() {
-                content = content
-                    .push(text(strings::EDITOR_NO_CREDENTIALS).style(crate::theme::secondary_text));
-            }
-            content = content.push(
-                ButtonKind::Secondary
-                    .button(strings::EDITOR_MANAGE_CREDENTIALS)
-                    .id(ids.manage_credentials.clone())
-                    .on_press(Message::ManageCredentials),
-            );
-        }
+        content = content.extend(credential_section(fields, context, ids));
     }
 
     if is_network {
@@ -1012,25 +1016,61 @@ pub fn view<'a>(
             .push(terminal_typography::view(fields, context));
     }
     content = content.push(tab_title::view(fields));
-    content = content.extend(notes.map(|notes| {
-        let notes_id = ids.notes.clone();
-        fields.row(
-            FieldId::Notes,
-            strings::EDITOR_LABEL_NOTES,
-            general.notes.clone(),
-            move || {
-                text_editor(notes)
-                    .id(notes_id)
-                    .placeholder(strings::EDITOR_PLACEHOLDER_NOTES)
-                    .on_action(Message::NotesAction)
-                    .style(style::text_editor)
-                    .height(Length::Fixed(NOTES_HEIGHT))
-                    .into()
-            },
-        )
-    }));
+    content = content.extend(notes.map(|notes| notes_row(fields, ids, notes)));
 
     content.into()
+}
+
+/// The credential picker, the cleartext opt-in and, unless a search is narrowing the form, the
+/// hint about missing credentials and the button that manages them.
+fn credential_section<'a>(
+    fields: &FieldView<'_>,
+    context: &EditorContext,
+    ids: &EditorIds,
+) -> Vec<Element<'a, Message>> {
+    let mut section = vec![credential_row(fields, context)];
+    section.extend(cleartext_row(fields));
+    // The hint and the button are not fields, so a search leaves them out.
+    if !fields.is_searching() {
+        if context.credentials.is_empty() {
+            section.push(
+                text(strings::EDITOR_NO_CREDENTIALS)
+                    .style(crate::theme::secondary_text)
+                    .into(),
+            );
+        }
+        section.push(
+            ButtonKind::Secondary
+                .button(strings::EDITOR_MANAGE_CREDENTIALS)
+                .id(ids.manage_credentials.clone())
+                .on_press(Message::ManageCredentials)
+                .into(),
+        );
+    }
+    section
+}
+
+/// The notes box.
+fn notes_row<'a>(
+    fields: &FieldView<'_>,
+    ids: &EditorIds,
+    notes: &'a text_editor::Content,
+) -> Element<'a, Message> {
+    let notes_id = ids.notes.clone();
+    fields.row(
+        FieldId::Notes,
+        strings::EDITOR_LABEL_NOTES,
+        fields.form.general().notes.clone(),
+        move || {
+            text_editor(notes)
+                .id(notes_id)
+                .placeholder(strings::EDITOR_PLACEHOLDER_NOTES)
+                .on_action(Message::NotesAction)
+                .style(style::text_editor)
+                .height(Length::Fixed(NOTES_HEIGHT))
+                .into()
+        },
+    )
 }
 
 /// The protocol profile picker: the first entry is the protocol's default profile, then the

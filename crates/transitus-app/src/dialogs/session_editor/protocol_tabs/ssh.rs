@@ -70,6 +70,28 @@ pub struct SshForm {
 }
 
 impl SshForm {
+    /// Takes the draft of `field` from `from` when this form owns it, for a bulk edit that copies
+    /// a field's draft over.
+    pub fn copy_field(&mut self, field: FieldId, from: &Self) -> bool {
+        match field {
+            FieldId::SshUsername => self.username.clone_from(&from.username),
+            FieldId::SshAuthMethod => self.auth_method.clone_from(&from.auth_method),
+            FieldId::SshProfile => self.algorithm_profile = from.algorithm_profile,
+            FieldId::SshAlgorithms => self.algorithms.clone_from(&from.algorithms),
+            FieldId::SshDelegation => self.delegate_credentials = from.delegate_credentials,
+            FieldId::SshSmartCardKey => self.smartcard_key.clone_from(&from.smartcard_key),
+            FieldId::SshTransferMode => self.transfer_mode = from.transfer_mode,
+            // A changed sequence is the session's own, "no knock" included.
+            FieldId::SshPortKnock => self.knock = from.knock.own(),
+            // A changed list is the session's own, an empty one included.
+            FieldId::Forwarding => self.forwarding.forwards = Some(from.forwarding.rows().to_vec()),
+            FieldId::AgentForwarding => self.forwarding.agent = from.forwarding.agent,
+            FieldId::X11 => self.forwarding.x11.clone_from(&from.forwarding.x11),
+            _ => return false,
+        }
+        true
+    }
+
     pub(super) fn from_config(config: &SshSessionConfig) -> Self {
         Self {
             username: Unit::new(config.username.clone()),

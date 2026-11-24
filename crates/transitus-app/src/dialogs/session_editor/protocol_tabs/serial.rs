@@ -40,6 +40,21 @@ pub struct SerialForm {
 }
 
 impl SerialForm {
+    /// Takes the draft of `field` from `from` when this form owns it, for a bulk edit that copies
+    /// a field's draft over.
+    pub fn copy_field(&mut self, field: FieldId, from: &Self) -> bool {
+        match field {
+            FieldId::SerialDevice => self.device.clone_from(&from.device),
+            FieldId::SerialBaudRate => self.baud_rate.clone_from(&from.baud_rate),
+            FieldId::SerialDataBits => self.data_bits = from.data_bits,
+            FieldId::SerialParity => self.parity = from.parity,
+            FieldId::SerialStopBits => self.stop_bits = from.stop_bits,
+            FieldId::SerialFlowControl => self.flow_control = from.flow_control,
+            _ => return false,
+        }
+        true
+    }
+
     pub(super) fn from_config(config: &SerialSessionConfig) -> Self {
         Self {
             device: config.port.clone(),

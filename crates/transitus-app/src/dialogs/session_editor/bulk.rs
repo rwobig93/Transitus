@@ -24,10 +24,8 @@ use transitus_core::settings::LockedSessionField;
 use super::form::{Edit, ErrorKind, FieldId, FieldPolicy, FormError, Rejected, SessionForm};
 use super::protocol_tabs::{ProtocolEdit, ProtocolKind, RdpEdit};
 use super::store::{EditorError, References};
-use super::tab_title::TabTitleEdit;
 use super::tags_tab::TagRules;
-use super::terminal::{TerminalEdit, TerminalForm};
-use super::terminal_typography::TypographyNumber;
+use super::terminal::TerminalForm;
 use crate::settings_screen::RowState;
 use crate::strings;
 use crate::widgets::list_editor::ListEditor;
@@ -507,205 +505,18 @@ impl BulkForm {
             form.inherit_unit(field);
         }
         let (general, protocols) = form.drafts_mut();
-        let from = self.scratch.general();
-        let typed = self.scratch.protocols();
-        let terminal = from.terminal.settings();
-        let tab_title = from.tab_title.choice();
         for (&field, _) in self
             .changes
             .iter()
             .filter(|(_, change)| **change == BulkChange::Set)
         {
-            match field {
-                FieldId::ProtocolProfile => general.protocol_profile = from.protocol_profile,
-                FieldId::Description => general.description.clone_from(&from.description),
-                FieldId::Accent => general.copy_accent(from),
-                FieldId::Tags => {
-                    general.merge_tags(from.tags.entries(), self.tags_remove.entries())
-                }
-                FieldId::Folder => general.folder = from.folder,
-                FieldId::Host => general.host.clone_from(&from.host),
-                FieldId::Port => general.port.clone_from(&from.port),
-                FieldId::Credential => general.credential = from.credential,
-                FieldId::CleartextCredential => general.cleartext = from.cleartext,
-                FieldId::Jump => general.jump.clone_from(&from.jump),
-                FieldId::TerminalColor => general
-                    .terminal
-                    .edit(TerminalEdit::ColorProfile(terminal.color_profile)),
-                FieldId::TerminalHighlight => general
-                    .terminal
-                    .edit(TerminalEdit::HighlightProfile(terminal.highlight_profile)),
-                FieldId::TerminalKeepalive => general
-                    .terminal
-                    .edit(TerminalEdit::KeepaliveProfile(terminal.keepalive_profile)),
-                FieldId::SessionLogging => {
-                    general
-                        .terminal
-                        .edit(TerminalEdit::Logging(terminal.logging));
-                }
-                FieldId::TerminalCursorBlink => general
-                    .terminal
-                    .edit(TerminalEdit::CursorBlink(terminal.cursor_blink)),
-                FieldId::TerminalScrollback => general.terminal.copy_scrollback(&from.terminal),
-                FieldId::TerminalTextBlink => general
-                    .terminal
-                    .edit(TerminalEdit::TextBlink(terminal.text_blink)),
-                FieldId::TerminalFontFamily => general
-                    .terminal
-                    .edit(TerminalEdit::FontFamily(terminal.font_family.clone())),
-                FieldId::TerminalFontSize
-                | FieldId::TerminalLineHeight
-                | FieldId::TerminalLetterSpacing => {
-                    if let Some(number) = TypographyNumber::of(field) {
-                        general.terminal.copy_typography(number, &from.terminal);
-                    }
-                }
-                FieldId::TerminalBoldIsBright => general
-                    .terminal
-                    .edit(TerminalEdit::BoldIsBright(terminal.bold_is_bright)),
-                FieldId::TerminalBoldWeight => general
-                    .terminal
-                    .edit(TerminalEdit::BoldWeight(terminal.bold_uses_bold_weight)),
-                FieldId::TerminalScriptsRead => general
-                    .terminal
-                    .edit(TerminalEdit::ScriptsMayRead(!terminal.scripts_read_blocked)),
-                FieldId::TabTitle => general.tab_title.edit(TabTitleEdit::Mode(tab_title.mode)),
-                FieldId::TabTitleTemplate => general
-                    .tab_title
-                    .edit(TabTitleEdit::Template(tab_title.template.clone())),
-                FieldId::SshUsername => protocols.ssh.username.clone_from(&typed.ssh.username),
-                FieldId::SshAuthMethod => {
-                    protocols.ssh.auth_method.clone_from(&typed.ssh.auth_method);
-                }
-                FieldId::SshProfile => {
-                    protocols.ssh.algorithm_profile = typed.ssh.algorithm_profile;
-                }
-                FieldId::SshAlgorithms => {
-                    protocols.ssh.algorithms.clone_from(&typed.ssh.algorithms);
-                }
-                FieldId::SshDelegation => {
-                    protocols.ssh.delegate_credentials = typed.ssh.delegate_credentials;
-                }
-                FieldId::SshSmartCardKey => {
-                    protocols
-                        .ssh
-                        .smartcard_key
-                        .clone_from(&typed.ssh.smartcard_key);
-                }
-                FieldId::SshTransferMode => {
-                    protocols.ssh.transfer_mode = typed.ssh.transfer_mode;
-                }
-                // A changed sequence is the session's own, "no knock" included.
-                FieldId::SshPortKnock => protocols.ssh.knock = typed.ssh.knock.own(),
-                FieldId::Forwarding => {
-                    // A changed list is the session's own, an empty one included.
-                    protocols.ssh.forwarding.forwards = Some(typed.ssh.forwarding.rows().to_vec());
-                }
-                FieldId::AgentForwarding => {
-                    protocols.ssh.forwarding.agent = typed.ssh.forwarding.agent;
-                }
-                FieldId::X11 => {
-                    protocols
-                        .ssh
-                        .forwarding
-                        .x11
-                        .clone_from(&typed.ssh.forwarding.x11);
-                }
-                FieldId::TelnetTerminalType => {
-                    protocols
-                        .telnet
-                        .terminal_type
-                        .clone_from(&typed.telnet.terminal_type);
-                }
-                FieldId::SerialDevice => protocols.serial.device.clone_from(&typed.serial.device),
-                FieldId::SerialBaudRate => {
-                    protocols
-                        .serial
-                        .baud_rate
-                        .clone_from(&typed.serial.baud_rate);
-                }
-                FieldId::SerialDataBits => protocols.serial.data_bits = typed.serial.data_bits,
-                FieldId::SerialParity => protocols.serial.parity = typed.serial.parity,
-                FieldId::SerialStopBits => protocols.serial.stop_bits = typed.serial.stop_bits,
-                FieldId::SerialFlowControl => {
-                    protocols.serial.flow_control = typed.serial.flow_control;
-                }
-                FieldId::VncSecurity => protocols.vnc.security = typed.vnc.security,
-                FieldId::VncUsername => protocols.vnc.username.clone_from(&typed.vnc.username),
-                FieldId::VncPlaintext => {
-                    protocols.vnc.allow_plaintext_credentials =
-                        typed.vnc.allow_plaintext_credentials;
-                }
-                FieldId::VncViewOnly => protocols.vnc.view_only = typed.vnc.view_only,
-                FieldId::VncScale => protocols.vnc.scale = typed.vnc.scale,
-                FieldId::VncClipboard => protocols.vnc.clipboard = typed.vnc.clipboard,
-                FieldId::VncActionBar => protocols.vnc.action_bar = typed.vnc.action_bar,
-                FieldId::RdpNla => protocols.rdp.nla = typed.rdp.nla,
-                FieldId::RdpScale => protocols.rdp.scale.clone_from(&typed.rdp.scale),
-                FieldId::ConnectTimeout => {
-                    protocols.connect.timeout.clone_from(&typed.connect.timeout);
-                }
-                FieldId::ConnectAttempts => {
-                    protocols
-                        .connect
-                        .attempts
-                        .clone_from(&typed.connect.attempts);
-                }
-                FieldId::RdpMonitors => protocols.rdp.monitors.clone_from(&typed.rdp.monitors),
-                FieldId::RdpClipboard => protocols.rdp.clipboard = typed.rdp.clipboard,
-                FieldId::RdpActionBar => protocols.rdp.action_bar = typed.rdp.action_bar,
-                FieldId::RdpActionBarPosition => {
-                    protocols.rdp.action_bar_position = typed.rdp.action_bar_position;
-                }
-                FieldId::RdpGateway => protocols.rdp.gateway.clone_from(&typed.rdp.gateway),
-                // Each session checks the acceptance against its own stored share.
-                FieldId::RdpDrive => {
-                    protocols
-                        .rdp
-                        .drive
-                        .folder
-                        .clone_from(&typed.rdp.drive.folder);
-                    protocols.rdp.drive.accepted = typed.rdp.drive.accepted;
-                }
-                FieldId::RdpDriveReadOnly => {
-                    protocols.rdp.drive.read_only = typed.rdp.drive.read_only;
-                    protocols.rdp.drive.accepted = typed.rdp.drive.accepted;
-                }
-                FieldId::RdpSmartCard => {
-                    protocols.rdp.smartcard.clone_from(&typed.rdp.smartcard);
-                }
-                FieldId::RdpWebAuthn => protocols.rdp.webauthn = typed.rdp.webauthn,
-                FieldId::RdpWebAuthnPrompt => {
-                    protocols.rdp.webauthn_prompt = typed.rdp.webauthn_prompt;
-                }
-                FieldId::RdpAudioOutput => protocols.rdp.audio_output = typed.rdp.audio_output,
-                FieldId::RdpH264 => protocols.rdp.h264 = typed.rdp.h264,
-                FieldId::RdpSmartCardSignIn => {
-                    protocols.rdp.smartcard_sign_in = typed.rdp.smartcard_sign_in;
-                }
-                FieldId::FtpSecurity => protocols.ftp.security = typed.ftp.security,
-                FieldId::FtpUsername => protocols.ftp.username.clone_from(&typed.ftp.username),
-                FieldId::FtpPassive => protocols.ftp.passive = typed.ftp.passive,
-                FieldId::Name
-                | FieldId::Notes
-                | FieldId::Protocol
-                | FieldId::ForwardBinds
-                | FieldId::JumpSession
-                | FieldId::ProxyHost
-                | FieldId::ProxyPort
-                | FieldId::ProxyUser
-                | FieldId::ProxyCredential
-                | FieldId::ProxyVersion
-                | FieldId::RdpGatewayHost
-                | FieldId::RdpGatewayPort
-                | FieldId::RdpGatewaySignIn
-                | FieldId::RdpGatewayUsage
-                | FieldId::RdpGatewayTransport
-                | FieldId::RdpGatewayVault
-                | FieldId::TerminalCopyOnSelect
-                | FieldId::TerminalConfirmPaste
-                | FieldId::TerminalAlternateScroll
-                | FieldId::TerminalWordDelimiters => {}
+            if field == FieldId::Tags {
+                let from = self.scratch.general();
+                general.merge_tags(from.tags.entries(), self.tags_remove.entries());
+            } else {
+                // Fields no unit owns are not bulk-editable (the name, notes, the protocol).
+                let _ = general.copy_field(field, self.scratch.general())
+                    || protocols.copy_field(field, self.scratch.protocols());
             }
         }
     }

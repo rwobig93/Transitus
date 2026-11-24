@@ -32,6 +32,18 @@ pub struct FtpForm {
 }
 
 impl FtpForm {
+    /// Takes the draft of `field` from `from` when this form owns it, for a bulk edit that copies
+    /// a field's draft over.
+    pub fn copy_field(&mut self, field: FieldId, from: &Self) -> bool {
+        match field {
+            FieldId::FtpSecurity => self.security = from.security,
+            FieldId::FtpUsername => self.username.clone_from(&from.username),
+            FieldId::FtpPassive => self.passive = from.passive,
+            _ => return false,
+        }
+        true
+    }
+
     pub(super) fn from_config(config: &FtpSessionConfig) -> Self {
         Self {
             security: Unit::new(config.security),

@@ -169,11 +169,6 @@ impl TerminalForm {
         &self.typography
     }
 
-    /// Takes the typography number of `from`, for a bulk edit that copies a field's draft over.
-    pub fn copy_typography(&mut self, number: TypographyNumber, from: &Self) {
-        self.typography.copy(number, &from.typography);
-    }
-
     /// The scrollback lines as typed; `None` while the unit inherits.
     pub fn scrollback(&self) -> Option<&str> {
         self.scrollback.as_deref()
@@ -204,9 +199,43 @@ impl TerminalForm {
             && self.scrollback != self.stored_scrollback
     }
 
-    /// Takes the scrollback unit of `from`, for a bulk edit that copies a field's draft over.
-    pub fn copy_scrollback(&mut self, from: &Self) {
-        self.scrollback.clone_from(&from.scrollback);
+    /// Takes the draft of `field` from `from` when this form owns it, for a bulk edit that copies
+    /// a field's draft over.
+    pub fn copy_field(&mut self, field: FieldId, from: &Self) -> bool {
+        let settings = &from.settings;
+        let edit = match field {
+            FieldId::TerminalColor => TerminalEdit::ColorProfile(settings.color_profile),
+            FieldId::TerminalHighlight => {
+                TerminalEdit::HighlightProfile(settings.highlight_profile)
+            }
+            FieldId::TerminalKeepalive => {
+                TerminalEdit::KeepaliveProfile(settings.keepalive_profile)
+            }
+            FieldId::SessionLogging => TerminalEdit::Logging(settings.logging),
+            FieldId::TerminalCursorBlink => TerminalEdit::CursorBlink(settings.cursor_blink),
+            FieldId::TerminalTextBlink => TerminalEdit::TextBlink(settings.text_blink),
+            FieldId::TerminalFontFamily => TerminalEdit::FontFamily(settings.font_family.clone()),
+            FieldId::TerminalBoldIsBright => TerminalEdit::BoldIsBright(settings.bold_is_bright),
+            FieldId::TerminalBoldWeight => TerminalEdit::BoldWeight(settings.bold_uses_bold_weight),
+            FieldId::TerminalScriptsRead => {
+                TerminalEdit::ScriptsMayRead(!settings.scripts_read_blocked)
+            }
+            FieldId::TerminalScrollback => {
+                self.scrollback.clone_from(&from.scrollback);
+                return true;
+            }
+            FieldId::TerminalFontSize
+            | FieldId::TerminalLineHeight
+            | FieldId::TerminalLetterSpacing => {
+                if let Some(number) = TypographyNumber::of(field) {
+                    self.typography.copy(number, &from.typography);
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        self.edit(edit);
+        true
     }
 
     pub fn edit(&mut self, edit: TerminalEdit) {

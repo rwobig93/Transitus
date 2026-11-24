@@ -42,6 +42,19 @@ pub struct TabTitleForm {
 }
 
 impl TabTitleForm {
+    /// Takes the draft of `field` from `from` when this form owns it, for a bulk edit that copies
+    /// a field's draft over.
+    pub fn copy_field(&mut self, field: FieldId, from: &Self) -> bool {
+        match field {
+            FieldId::TabTitle => self.edit(TabTitleEdit::Mode(from.choice.mode)),
+            FieldId::TabTitleTemplate => {
+                self.edit(TabTitleEdit::Template(from.choice.template.clone()));
+            }
+            _ => return false,
+        }
+        true
+    }
+
     pub fn from_session(session: &Session) -> Self {
         Self {
             choice: session.terminal.tab_title.clone(),

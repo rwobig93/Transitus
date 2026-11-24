@@ -26,6 +26,16 @@ pub struct TelnetForm {
 }
 
 impl TelnetForm {
+    /// Takes the draft of `field` from `from` when this form owns it, for a bulk edit that copies
+    /// a field's draft over.
+    pub fn copy_field(&mut self, field: FieldId, from: &Self) -> bool {
+        if field != FieldId::TelnetTerminalType {
+            return false;
+        }
+        self.terminal_type.clone_from(&from.terminal_type);
+        true
+    }
+
     pub(super) fn from_config(config: &TelnetSessionConfig) -> Self {
         Self {
             terminal_type: Unit::new(config.terminal_type.clone()),

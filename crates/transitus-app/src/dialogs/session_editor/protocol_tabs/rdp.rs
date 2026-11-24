@@ -410,6 +410,37 @@ pub struct RdpForm {
 }
 
 impl RdpForm {
+    /// Takes the draft of `field` from `from` when this form owns it, for a bulk edit that copies
+    /// a field's draft over.
+    pub fn copy_field(&mut self, field: FieldId, from: &Self) -> bool {
+        match field {
+            FieldId::RdpNla => self.nla = from.nla,
+            FieldId::RdpScale => self.scale.clone_from(&from.scale),
+            FieldId::RdpMonitors => self.monitors.clone_from(&from.monitors),
+            FieldId::RdpClipboard => self.clipboard = from.clipboard,
+            FieldId::RdpActionBar => self.action_bar = from.action_bar,
+            FieldId::RdpActionBarPosition => self.action_bar_position = from.action_bar_position,
+            FieldId::RdpGateway => self.gateway.clone_from(&from.gateway),
+            // Each session checks the acceptance against its own stored share.
+            FieldId::RdpDrive => {
+                self.drive.folder.clone_from(&from.drive.folder);
+                self.drive.accepted = from.drive.accepted;
+            }
+            FieldId::RdpDriveReadOnly => {
+                self.drive.read_only = from.drive.read_only;
+                self.drive.accepted = from.drive.accepted;
+            }
+            FieldId::RdpSmartCard => self.smartcard.clone_from(&from.smartcard),
+            FieldId::RdpWebAuthn => self.webauthn = from.webauthn,
+            FieldId::RdpWebAuthnPrompt => self.webauthn_prompt = from.webauthn_prompt,
+            FieldId::RdpAudioOutput => self.audio_output = from.audio_output,
+            FieldId::RdpH264 => self.h264 = from.h264,
+            FieldId::RdpSmartCardSignIn => self.smartcard_sign_in = from.smartcard_sign_in,
+            _ => return false,
+        }
+        true
+    }
+
     pub(super) fn from_config(config: &RdpSessionConfig) -> Self {
         let channels = &config.channels;
         let (reader, sign_in) = match &channels.smartcard {

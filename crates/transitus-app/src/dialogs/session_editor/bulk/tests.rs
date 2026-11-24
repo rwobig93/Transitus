@@ -17,6 +17,8 @@ use super::super::protocol_tabs::{SshEdit, blank_config};
 use super::super::proxy_hop::{JumpKind, ProxyEdit};
 use super::super::ssh_forwarding::{ForwardingEdit, RowEdit};
 use super::super::store::test_support::*;
+use super::super::tab_title::TabTitleEdit;
+use super::super::terminal::TerminalEdit;
 use super::*;
 use crate::panels::session_tree::host_of;
 use crate::widgets::list_editor::ListEdit;
@@ -2089,4 +2091,26 @@ fn a_locked_sequence_is_refused_in_a_bulk_edit() {
         Err(Rejected(FieldId::SshPortKnock))
     );
     assert!(!bulk.offers_inherit(FieldId::SshPortKnock));
+}
+
+#[test]
+fn a_field_is_copied_by_the_unit_that_owns_it_and_by_no_other() {
+    let lab = FolderId::random();
+    let from = SessionForm::from_session(
+        &with_port(ssh_session("a", lab, "from.example"), 2222),
+        FieldPolicy::default(),
+    );
+    let mut to =
+        SessionForm::from_session(&ssh_session("b", lab, "to.example"), FieldPolicy::default());
+    let (general, protocols) = to.drafts_mut();
+
+    assert!(general.copy_field(FieldId::Host, from.general()));
+    assert_eq!(general.host, from.general().host);
+    assert!(!general.copy_field(FieldId::SshUsername, from.general()));
+    assert!(!general.copy_field(FieldId::Name, from.general()));
+    assert!(general.copy_field(FieldId::TabTitle, from.general()));
+    assert!(protocols.copy_field(FieldId::SshUsername, from.protocols()));
+    assert!(protocols.copy_field(FieldId::ConnectTimeout, from.protocols()));
+    assert!(!protocols.copy_field(FieldId::Host, from.protocols()));
+    assert!(!protocols.copy_field(FieldId::Notes, from.protocols()));
 }

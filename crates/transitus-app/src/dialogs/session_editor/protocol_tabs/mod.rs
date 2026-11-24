@@ -274,6 +274,18 @@ pub struct ProtocolForms {
 }
 
 impl ProtocolForms {
+    /// Takes the draft of `field` from `from` into the form that owns it, for a bulk edit that
+    /// copies a field's draft over; whether some form owns the field.
+    pub fn copy_field(&mut self, field: FieldId, from: &Self) -> bool {
+        self.ssh.copy_field(field, &from.ssh)
+            || self.telnet.copy_field(field, &from.telnet)
+            || self.serial.copy_field(field, &from.serial)
+            || self.rdp.copy_field(field, &from.rdp)
+            || self.vnc.copy_field(field, &from.vnc)
+            || self.ftp.copy_field(field, &from.ftp)
+            || self.connect.copy_field(field, &from.connect)
+    }
+
     /// Drafts for editing `config`: its own protocol's draft holds its values, the others start
     /// from their defaults.
     pub fn from_config(config: &ProtocolConfig) -> Self {

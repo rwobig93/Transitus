@@ -46,6 +46,24 @@ pub struct VncForm {
 }
 
 impl VncForm {
+    /// Takes the draft of `field` from `from` when this form owns it, for a bulk edit that copies
+    /// a field's draft over.
+    pub fn copy_field(&mut self, field: FieldId, from: &Self) -> bool {
+        match field {
+            FieldId::VncSecurity => self.security = from.security,
+            FieldId::VncUsername => self.username.clone_from(&from.username),
+            FieldId::VncPlaintext => {
+                self.allow_plaintext_credentials = from.allow_plaintext_credentials;
+            }
+            FieldId::VncViewOnly => self.view_only = from.view_only,
+            FieldId::VncScale => self.scale = from.scale,
+            FieldId::VncClipboard => self.clipboard = from.clipboard,
+            FieldId::VncActionBar => self.action_bar = from.action_bar,
+            _ => return false,
+        }
+        true
+    }
+
     pub(super) fn from_config(config: &VncSessionConfig) -> Self {
         let display = &config.display;
         Self {

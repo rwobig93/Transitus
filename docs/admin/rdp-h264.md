@@ -36,6 +36,8 @@ Get-FileHash .\openh264-2.7.0-win64.dll -Algorithm SHA256
 sha256sum libopenh264-2.7.0-linux64.8.so
 ```
 
+"OpenH264 Video Codec provided by Cisco Systems, Inc." Cisco's binary licence, with the conditions its patent licence sets, is reproduced in `THIRD-PARTY-NOTICES` in the application folder
+
 ## Where Transitus looks
 
 | Order | Place | Who sets it |

@@ -194,6 +194,8 @@ With **Use H.264 graphics** on, a Windows server can send the desktop as H.264 v
 
 Transitus checks the file against the SHA-256 Cisco publishes before loading it, at each connect; any other file or version is refused. When H.264 cannot be used the session still connects and draws with RemoteFX or bitmaps, and the tab shows a warning with the reason. An administrator may provide the library in another folder or turn H.264 off, see [RDP H.264 graphics](../admin/rdp-h264.md)
 
+"OpenH264 Video Codec provided by Cisco Systems, Inc." Cisco's licence for the library is in `THIRD-PARTY-NOTICES` in the application folder
+
 ### Server redirection
 
 A server behind a Remote Desktop Connection Broker can answer the connection by sending you to the session host that holds your session, while connecting or later. Transitus follows up to 3 such redirects in a row, through the same jump host, proxy or RD Gateway, and the status bar shows **redirected to host:port** next to the server you saved. The session host's certificate is checked like any server's, and the certificate question names that host, so your password goes to it only after you trust it; the certificate the broker sends along is not trusted. After a lost connection the reconnect starts at the saved server again, which sends you back to your session

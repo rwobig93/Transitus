@@ -8,14 +8,14 @@ use transitus_core::model::{
     CredentialChoice, CredentialRef, Folder, FtpProtocolProfile, GatewayCredential,
     HighlightProfile, HighlightProfileId, KeepaliveProfile, KeepaliveProfileId,
     LocalShellProtocolProfile, ProfileChoice, ProfileProtocol, ProtocolProfileId, ProxyChoice,
-    ProxyRef, RdpProtocolProfile, ScpProtocolProfile, SerialProtocolProfile, Session, SessionId,
-    SftpProtocolProfile, SshConfigProfile, SshConfigProfileId, SshProtocolProfile,
-    TelnetProtocolProfile, VncProtocolProfile,
+    ProxyRef, RdpProtocolProfile, ScpProtocolProfile, ScriptIdentity, SerialProtocolProfile,
+    Session, SessionId, SftpProtocolProfile, SshConfigProfile, SshConfigProfileId,
+    SshProtocolProfile, TelnetProtocolProfile, VncProtocolProfile,
 };
 use transitus_core::profiles::ProfileKind;
 use transitus_core::profiles::protocol::ProtocolDefaults;
 use transitus_core::storage::{StoredEntity, TypedStore};
-use transitus_vault::{EntryKind, VaultEntry};
+use transitus_vault::{EntryKind, MAX_ALLOWED_SCRIPTS, VaultEntry};
 use uuid::Uuid;
 
 use crate::error::{ImportError, Result};
@@ -159,10 +159,24 @@ pub struct Entities {
     /// a bundle without them is byte for byte what older builds write.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub credential_sources: Vec<PortableSource>,
+    /// The scripts each exported vault entry allows to use its secret, only for entries that list
+    /// some; written only when present. A build without this key refuses a bundle that has it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_scripts: Vec<PortableAllowedScripts>,
     /// Link entries; not part of the entity data (see [`PortableLink`]): the payload carries
     /// them in its credential section.
     #[serde(skip)]
     pub links: Vec<PortableLink>,
+}
+
+/// The scripts one vault entry of a bundle allows to use its secret, as the vault stores them:
+/// identities carried as they are, a library or built-in script by its path below its root and
+/// any other file by its absolute path on the computer that exported it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableAllowedScripts {
+    pub credential: CredentialRef,
+    pub scripts: Vec<ScriptIdentity>,
 }
 
 /// Everything one import brings in, produced by an [`crate::Importer`] or an export without
@@ -235,7 +249,30 @@ impl ImportBundle {
                 }));
             }
         }
+        self.validate_allowed_scripts()?;
         PortableSource::validate_all(&self.entities.credential_sources)?;
+        Ok(())
+    }
+
+    /// Each list names an entry once and at most [`MAX_ALLOWED_SCRIPTS`] scripts. An entry outside
+    /// the bundle is allowed like any reference: nothing is written for it.
+    fn validate_allowed_scripts(&self) -> Result<()> {
+        let mut seen = HashSet::new();
+        for allowed in &self.entities.allowed_scripts {
+            let item = ItemRef {
+                kind: ItemKind::Credential,
+                id: allowed.credential.0,
+            };
+            if allowed.scripts.len() > MAX_ALLOWED_SCRIPTS {
+                return Err(ImportError::TooManyAllowedScripts {
+                    item,
+                    max: MAX_ALLOWED_SCRIPTS,
+                });
+            }
+            if !seen.insert(allowed.credential) {
+                return Err(ImportError::DuplicateId(item));
+            }
+        }
         Ok(())
     }
 
@@ -250,6 +287,9 @@ impl ImportBundle {
     /// button that reads one of the credentials is listed and fails when it is sent.
     pub fn without_credential_refs(&mut self, ids: &HashSet<CredentialRef>) -> Vec<UnmappedField> {
         let mut cleared = Vec::new();
+        self.entities
+            .allowed_scripts
+            .retain(|allowed| !ids.contains(&allowed.credential));
         for session in &mut self.entities.sessions {
             let mut count = session
                 .protocol

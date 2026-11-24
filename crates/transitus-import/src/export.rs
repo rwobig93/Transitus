@@ -12,7 +12,7 @@ use transitus_core::profiles::protocol::ProtocolDefaults;
 use transitus_core::storage::{LoadError, StoredEntity, TypedStore};
 use transitus_vault::{EntryOrigin, KdfParams, LinkEntry, Vault, VaultEntry, VaultError};
 
-use crate::bundle::{DefaultPointer, Entities, ImportBundle};
+use crate::bundle::{DefaultPointer, Entities, ImportBundle, PortableAllowedScripts};
 use crate::error::{ImportError, Result};
 use crate::external::{PortableLink, PortableSource, SourcesAccess};
 use crate::format::Passphrase;
@@ -241,11 +241,12 @@ impl<'a> Exporter<'a> {
             refs.iter().filter_map(|refs| refs.algorithm),
         )?;
         entities.protocol_defaults = self.protocol_defaults(&entities)?;
-        let (credentials, links) = if selection.include_credentials {
+        let (credentials, links, allowed_scripts) = if selection.include_credentials {
             self.credentials(&sessions, &entities)?
         } else {
-            (Vec::new(), Vec::new())
+            Default::default()
         };
+        entities.allowed_scripts = allowed_scripts;
         entities.credential_sources = self.credential_sources(&links)?;
         entities.links = links;
         entities.sessions = sessions;
@@ -333,12 +334,17 @@ impl<'a> Exporter<'a> {
 
     /// The local credentials and the link entries the export refers to. A link is exported as
     /// the link it is: its source and item ids and its local label, username and tags. Its
-    /// secret is never read.
+    /// secret is never read. The scripts each entry
+    /// allows to use it travel with them.
     fn credentials(
         &self,
         sessions: &[Session],
         entities: &Entities,
-    ) -> Result<(Vec<VaultEntry>, Vec<PortableLink>)> {
+    ) -> Result<(
+        Vec<VaultEntry>,
+        Vec<PortableLink>,
+        Vec<PortableAllowedScripts>,
+    )> {
         let vault = self
             .vault
             .filter(|vault| vault.is_unlocked())
@@ -423,7 +429,22 @@ impl<'a> Exporter<'a> {
                 Err(err) => return Err(err.into()),
             }
         }
-        Ok((entries, links))
+        let mut allowed = Vec::new();
+        let exported = entries
+            .iter()
+            .map(|entry| entry.id)
+            .chain(links.iter().map(|link| link.entry.id));
+        for credential in exported {
+            // A list that cannot be read stops the export rather than dropping the restriction.
+            let scripts = vault.allowed_scripts(credential)?;
+            if !scripts.is_empty() {
+                allowed.push(PortableAllowedScripts {
+                    credential,
+                    scripts,
+                });
+            }
+        }
+        Ok((entries, links, allowed))
     }
 
     /// The configured sources the exported links use, without how they are unlocked.

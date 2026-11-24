@@ -34,6 +34,8 @@ pub enum ImportError {
     TooMany(ItemKind),
     #[error("{0} appears more than once")]
     DuplicateId(ItemRef),
+    #[error("{item} allows more than {max} scripts")]
+    TooManyAllowedScripts { item: ItemRef, max: usize },
     #[error("{item} has schema version {found}, this build expects {expected}")]
     SchemaVersion {
         item: ItemRef,

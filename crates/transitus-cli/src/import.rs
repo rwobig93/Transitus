@@ -699,9 +699,11 @@ impl ScriptImport {
             settings,
             script_settings,
             credential_sources,
+            allowed_scripts,
             links,
         } = &mut bundle.entities;
         credential_sources.clear();
+        allowed_scripts.clear();
         links.clear();
         let left_out = |category| !job.includes(category);
         if left_out(ExportCategory::FoldersAndSessions) {

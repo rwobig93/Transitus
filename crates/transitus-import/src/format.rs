@@ -39,6 +39,11 @@
 //! sources the links use are a `credential_sources` array in the entity JSON. A file with
 //! either is written with [`FORMAT_VERSION_EXTERNAL`], so builds that cannot read links refuse
 //! it by version; every other file keeps [`FORMAT_VERSION`] and its exact bytes.
+//!
+//! Allowed scripts: the scripts a vault entry allows to use its secret are an `allowed_scripts`
+//! array in the entity JSON, one item per entry that lists some, with the identities as the
+//! vault stores them. A file with the array is written with [`FORMAT_VERSION_SCRIPTS`]; a file
+//! without it imports every entry with no list.
 
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -61,6 +66,9 @@ pub const MAGIC: [u8; 8] = *b"TXEXPORT";
 pub const FORMAT_VERSION: u16 = 1;
 /// The version of a file that holds link entries or credential sources.
 pub const FORMAT_VERSION_EXTERNAL: u16 = 2;
+/// The version of a file whose entity data lists the scripts vault entries allow; builds that
+/// cannot read the lists refuse it by version instead of importing entries without their limit.
+pub const FORMAT_VERSION_SCRIPTS: u16 = 3;
 /// Largest export file accepted or produced; checked before anything else is parsed.
 pub const MAX_FILE_LEN: usize = 64 * 1024 * 1024;
 
@@ -172,7 +180,10 @@ impl<'a> Envelope<'a> {
         }
         let truncated = || ImportError::Malformed("truncated header");
         let version = r.u16().ok_or_else(truncated)?;
-        if version != FORMAT_VERSION && version != FORMAT_VERSION_EXTERNAL {
+        if !matches!(
+            version,
+            FORMAT_VERSION | FORMAT_VERSION_EXTERNAL | FORMAT_VERSION_SCRIPTS
+        ) {
             return Err(ImportError::UnsupportedVersion(version));
         }
         if r.u8().ok_or_else(truncated)? != CIPHER_XCHACHA20_POLY1305 {
@@ -263,7 +274,9 @@ impl ImportBundle {
     }
 
     pub(crate) fn seal_with(&self, passphrase: &Passphrase, kdf: KdfParams) -> Result<Vec<u8>> {
-        let version = if self.has_external_credentials() {
+        let version = if !self.entities.allowed_scripts.is_empty() {
+            FORMAT_VERSION_SCRIPTS
+        } else if self.has_external_credentials() {
             FORMAT_VERSION_EXTERNAL
         } else {
             FORMAT_VERSION

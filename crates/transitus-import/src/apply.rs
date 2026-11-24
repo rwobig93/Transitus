@@ -492,6 +492,11 @@ enum Undo {
         id: CredentialRef,
         previous: Option<VaultEntry>,
     },
+    /// The scripts a vault entry allowed before the import replaced them.
+    AllowedScripts {
+        id: CredentialRef,
+        previous: Vec<ScriptIdentity>,
+    },
     /// The default pointer of a protocol before the import moved it.
     Default {
         protocol: ProfileProtocol,
@@ -571,6 +576,7 @@ impl Journal {
                     previous,
                 },
             ));
+            self.write_allowed_scripts(item, vault, entry.id, bundle)?;
         }
         for link in &bundle.entities.links {
             let entry = &link.entry;
@@ -595,6 +601,7 @@ impl Journal {
                     previous,
                 },
             ));
+            self.write_allowed_scripts(item, vault, entry.id, bundle)?;
         }
         Entities::visit_kinds(&mut EntityWriter {
             journal: self,
@@ -614,6 +621,30 @@ impl Journal {
         }
         self.write_settings(bundle, writes, target)?;
         self.write_scripts(bundle, writes, target)
+    }
+
+    /// Gives the entry `id` the scripts the bundle lists as allowed to use it, replacing the list
+    /// it had; an entry the bundle lists none for keeps its own.
+    fn write_allowed_scripts(
+        &mut self,
+        item: ItemRef,
+        vault: &mut Vault,
+        id: CredentialRef,
+        bundle: &ImportBundle,
+    ) -> Result<()> {
+        let Some(incoming) = bundle
+            .entities
+            .allowed_scripts
+            .iter()
+            .find(|allowed| allowed.credential == id)
+        else {
+            return Ok(());
+        };
+        let previous = vault.allowed_scripts(id)?;
+        vault.set_allowed_scripts(id, &incoming.scripts)?;
+        self.done
+            .push((item, Undo::AllowedScripts { id, previous }));
+        Ok(())
     }
 
     /// Adds the imported credential sources the target does not have yet. A source id that is
@@ -757,6 +788,12 @@ impl Journal {
                         None => vault.delete_entry(id),
                     }
                     .map_err(ImportError::from),
+                    None => Err(ImportError::VaultRequired),
+                },
+                Undo::AllowedScripts { id, previous } => match target.vault.as_deref_mut() {
+                    Some(vault) => vault
+                        .set_allowed_scripts(id, &previous)
+                        .map_err(ImportError::from),
                     None => Err(ImportError::VaultRequired),
                 },
                 Undo::Default { protocol, previous } => {

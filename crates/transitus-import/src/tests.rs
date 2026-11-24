@@ -2094,6 +2094,7 @@ fn a_session_an_older_build_exported_imports_with_its_values() {
     ));
 }
 
+mod allowed_scripts;
 mod external;
 mod fuzz_seeds;
 mod local_shell;

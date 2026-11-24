@@ -7,7 +7,7 @@
 
 use std::time::SystemTime;
 
-use iced::widget::{column, row, text};
+use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length};
 use transitus_core::model::{
     FolderId, ScriptTriggers, SessionId, SessionScope, TriggerKind, TriggerSpec,
@@ -611,25 +611,69 @@ pub struct ScheduleView<'a> {
 }
 
 impl<'a> ScheduleView<'a> {
-    pub fn view(self) -> Element<'a, Message> {
-        let edit = |e: ScheduleEdit| Message::Schedule(e);
+    /// The trigger controls in two columns inside a thin border: the fixed triggers on the
+    /// left, the timed ones and the options on the right.
+    pub fn controls(&self) -> Element<'a, Message> {
         let on = self.editable && !self.context.forbidden;
         let mut body = column![].spacing(style::SPACE_SM);
         if self.context.forbidden {
             body = body.push(note(strings::SCHEDULE_LOCKED.to_owned()));
         }
-        for kind in FixedKind::ALL {
-            body = body.push(
-                key_check(self.draft.is_fixed_on(kind))
-                    .label(kind.label())
-                    .on_toggle_maybe(on.then_some(move |checked| {
-                        Message::Schedule(ScheduleEdit::Fixed(kind, checked))
-                    })),
-            );
-            if kind.has_scope() {
-                body = body.push(self.scope_list(kind, on));
-            }
+        body = body.push(
+            row![self.fixed_column(on), self.timed_column(on)]
+                .spacing(style::SPACE_MD)
+                .width(Length::Fill),
+        );
+        container(body)
+            .padding(style::SPACE_SM)
+            .width(Length::Fill)
+            .style(style::outlined_box)
+            .into()
+    }
+
+    /// The draft's error, the last and next runs and the warnings, which belong under the
+    /// section's controls wherever those are placed.
+    pub fn footer(self) -> Element<'a, Message> {
+        let mut body = column![].spacing(style::SPACE_SM);
+        if let Some(error) = self.draft.error() {
+            body = body.push(warning(error));
         }
+        body = body.push(note(self.last_runs()));
+        body = body.push(note(self.next_run()));
+        for warning_text in self.warnings {
+            body = body.push(warning(warning_text));
+        }
+        body.into()
+    }
+
+    fn fixed_column(&self, on: bool) -> Element<'a, Message> {
+        let mut body = column![]
+            .spacing(style::SPACE_SM)
+            .width(Length::FillPortion(1));
+        for kind in FixedKind::ALL {
+            let check = key_check(self.draft.is_fixed_on(kind))
+                .label(kind.label())
+                .on_toggle_maybe(on.then_some(move |checked| {
+                    Message::Schedule(ScheduleEdit::Fixed(kind, checked))
+                }));
+            body = body.push(if kind.has_scope() {
+                Element::from(
+                    row![check, self.scope_list(kind, on)]
+                        .spacing(style::SPACE_SM)
+                        .align_y(Alignment::Center),
+                )
+            } else {
+                Element::from(check)
+            });
+        }
+        body.into()
+    }
+
+    fn timed_column(&self, on: bool) -> Element<'a, Message> {
+        let edit = |e: ScheduleEdit| Message::Schedule(e);
+        let mut body = column![]
+            .spacing(style::SPACE_SM)
+            .width(Length::FillPortion(1));
         for (at, daily) in self.draft.daily().iter().enumerate() {
             let time = style::text_field(strings::SCHEDULE_TIME_HINT, daily.time())
                 .width(Length::Fixed(80.0))
@@ -654,7 +698,8 @@ impl<'a> ScheduleView<'a> {
                         .on_press_maybe(on.then_some(edit(ScheduleEdit::DailyRemove(at)))),
                 ]
                 .spacing(style::SPACE_SM)
-                .align_y(Alignment::Center),
+                .align_y(Alignment::Center)
+                .wrap(),
             );
             let days = Weekday::ALL.map(|day| {
                 Element::from(
@@ -665,7 +710,11 @@ impl<'a> ScheduleView<'a> {
                         })),
                 )
             });
-            body = body.push(iced::widget::Row::with_children(days).spacing(style::SPACE_SM));
+            body = body.push(
+                iced::widget::Row::with_children(days)
+                    .spacing(style::SPACE_SM)
+                    .wrap(),
+            );
         }
         let every = self.draft.every();
         body = body.push(
@@ -683,7 +732,8 @@ impl<'a> ScheduleView<'a> {
                 text(strings::SCHEDULE_EVERY_UNIT).size(style::TEXT_BASE),
             ]
             .spacing(style::SPACE_SM)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .wrap(),
         );
         let cron = self.draft.cron();
         body =
@@ -695,7 +745,7 @@ impl<'a> ScheduleView<'a> {
                             Message::Schedule(ScheduleEdit::CronOn(checked))
                         })),
                     style::text_field(strings::SCHEDULE_CRON_HINT, cron.expression())
-                        .width(Length::Fixed(200.0))
+                        .width(Length::Fill)
                         .on_input_maybe(on.then_some(|expression| {
                             Message::Schedule(ScheduleEdit::CronExpression(expression))
                         })),
@@ -728,16 +778,9 @@ impl<'a> ScheduleView<'a> {
                 text(strings::SCHEDULE_JITTER_UNIT).size(style::TEXT_BASE),
             ]
             .spacing(style::SPACE_SM)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .wrap(),
         );
-        if let Some(error) = self.draft.error() {
-            body = body.push(warning(error));
-        }
-        body = body.push(note(self.last_runs()));
-        body = body.push(note(self.next_run()));
-        for warning_text in self.warnings {
-            body = body.push(warning(warning_text));
-        }
         body.into()
     }
 
@@ -764,7 +807,7 @@ impl<'a> ScheduleView<'a> {
         key_select(options, Some(selected), move |choice: ScopeChoice| {
             Message::Schedule(ScheduleEdit::Scope(kind, choice.scope))
         })
-        .width(Length::Fixed(320.0))
+        .width(Length::Fill)
         .into()
     }
 

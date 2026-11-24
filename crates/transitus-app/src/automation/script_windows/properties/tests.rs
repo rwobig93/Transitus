@@ -923,7 +923,6 @@ fn a_whole_number_default_outside_its_range_is_shown_and_blocks_save() {
     };
     let mut window = declaring(&store, vec![count], ScriptEntry::default());
     let _ = window.update(Message::UseDefault("count".into(), false));
-    assert!(has(&shown(&window), strings::SCRIPT_PROPS_DEFAULT_VALUE));
 
     let _ = window.update(Message::Default("count".into(), Edit::Text("12".into())));
 
@@ -998,7 +997,10 @@ fn checking_use_default_drops_the_users_default_back_to_the_declared_one() {
     let mut saved = ScriptEntry::default();
     saved.parameter_mut("count").default = Some(DefaultValue::Integer(5));
     let mut window = declaring(&store, vec![count], saved);
-    assert!(has(&shown(&window), "Declared default: 3"));
+    assert!(
+        !has(&shown(&window), "Declared default: 3"),
+        "the typed value stands in for it"
+    );
     assert!(has(&shown(&window), strings::SCRIPT_PROPS_USE_DEFAULT));
 
     let _ = window.update(Message::UseDefault("count".into(), true));
@@ -1010,7 +1012,6 @@ fn checking_use_default_drops_the_users_default_back_to_the_declared_one() {
         has(&texts, "3"),
         "the declared default, read-only: {texts:?}"
     );
-    assert!(!has(&texts, strings::SCRIPT_PROPS_DEFAULT_VALUE));
 }
 
 #[test]
@@ -1045,18 +1046,12 @@ fn unchecking_use_default_shows_the_editable_control_seeded_with_the_default() {
     };
     let mut window = declaring(&store, vec![count], ScriptEntry::default());
     let before = shown(&window);
-    assert!(
-        !has(&before, strings::SCRIPT_PROPS_DEFAULT_VALUE),
-        "read-only while checked"
-    );
+    assert!(has(&before, "3"), "read-only while checked");
 
     let _ = window.update(Message::UseDefault("count".into(), false));
 
     let after = shown(&window);
-    assert!(
-        has(&after, strings::SCRIPT_PROPS_DEFAULT_VALUE),
-        "{after:?}"
-    );
+    assert!(!has(&after, "Declared default: 3"), "{after:?}");
     assert_eq!(entry(&window), ScriptEntry::default(), "nothing typed yet");
     let _ = window.update(Message::Default("count".into(), Edit::Text("8".into())));
     assert_eq!(
@@ -1098,11 +1093,7 @@ fn use_default_is_per_scope_and_reset_brings_back_the_saved_state() {
 
     let _ = window.update(Message::UseDefault("folder".into(), false));
     let _ = window.update(Message::Reset);
-    let texts = shown(&window);
-    assert!(
-        !has(&texts, strings::SCRIPT_PROPS_DEFAULT_VALUE),
-        "{texts:?}"
-    );
+    assert_eq!(entry(&window).scope(session), None);
 }
 
 #[test]
@@ -1136,7 +1127,6 @@ fn a_secret_parameter_has_a_vault_secret_control_and_no_default() {
     let texts = shown(&window);
     assert!(has(&texts, strings::SCRIPT_PROPS_VAULT_SECRET), "{texts:?}");
     assert!(has(&texts, strings::SCRIPT_PROPS_SECRET_HELP));
-    assert!(!has(&texts, strings::SCRIPT_PROPS_DEFAULT_VALUE));
     assert!(!has(&texts, strings::SCRIPT_PROPS_USE_DEFAULT));
     let _ = window.update(Message::Default("token".into(), Edit::Text("typed".into())));
     assert_eq!(
@@ -1752,4 +1742,23 @@ fn a_scope_of_a_deleted_session_is_listed_as_missing_and_removed_on_request() {
     let after = entry(&window);
     assert!(after.scope(gone).is_none());
     assert!(after.scope(kept).is_some(), "the other scope stays");
+}
+
+#[test]
+fn the_schedule_footer_sits_under_the_permissions_and_behaviors_row_above_the_parameters() {
+    let store = Arc::new(RecordingStore::default());
+    let count = declared("count", FormFieldType::Integer);
+    let window = declaring(&store, vec![count], ScriptEntry::default());
+
+    let texts = shown(&window);
+    let at = |expected: &str| {
+        texts
+            .iter()
+            .position(|text| text == expected)
+            .unwrap_or_else(|| panic!("{expected}: {texts:?}"))
+    };
+
+    assert!(at(strings::SCRIPT_PROPS_BEHAVIORS) > at(strings::SCRIPT_PROPS_PERMISSIONS));
+    assert!(at(strings::SCHEDULE_NO_RUN) > at(strings::SCRIPT_PROPS_BEHAVIORS));
+    assert!(at(strings::SCHEDULE_NO_RUN) < at(strings::SCRIPT_PROPS_PARAMETERS));
 }

@@ -8,10 +8,18 @@ impl PropertiesWindow {
     pub fn view(&self) -> Element<'_, Message> {
         let caps = &self.details.caps;
         let mut body = column![self.overview()].spacing(style::SPACE_MD);
-        body = body.push(self.permissions());
-        body = body.push(self.behaviors());
+        body = body.push(
+            row![
+                container(self.permissions()).width(Length::FillPortion(1)),
+                container(self.behaviors()).width(Length::FillPortion(1)),
+            ]
+            .spacing(style::SPACE_MD),
+        );
         // The parameters are unknown until the manifest reads without error.
         if !caps.pending && caps.error.is_none() {
+            if self.draft.is_some() {
+                body = body.push(self.schedule_footer());
+            }
             body = body.push(self.parameters());
             if self.draft.is_some() {
                 body = body.push(self.schedule_section());
@@ -282,22 +290,31 @@ impl PropertiesWindow {
         cell.into()
     }
 
-    /// When the script runs by itself, with the last automatic runs and why a trigger may not
-    /// work.
+    /// The schedule of the draft, when there is one.
+    fn schedule_view(&self) -> Option<ScheduleView<'_>> {
+        let draft = self.draft.as_ref()?;
+        Some(ScheduleView {
+            draft: draft.schedule(),
+            editable: self.schedule_takes_triggers(),
+            context: &self.schedule,
+            warnings: self.schedule_warnings(),
+        })
+    }
+
+    /// When the script runs by itself.
     pub(super) fn schedule_section(&self) -> Element<'_, Message> {
-        let Some(draft) = self.draft.as_ref() else {
-            return column![].into();
-        };
-        Self::section(
-            strings::SCRIPT_PROPS_SCHEDULE,
-            ScheduleView {
-                draft: draft.schedule(),
-                editable: self.schedule_takes_triggers(),
-                context: &self.schedule,
-                warnings: self.schedule_warnings(),
-            }
-            .view(),
-        )
+        match self.schedule_view() {
+            Some(schedule) => Self::section(strings::SCRIPT_PROPS_SCHEDULE, schedule.controls()),
+            None => column![].into(),
+        }
+    }
+
+    /// The last automatic runs, the next run and why a trigger may not work.
+    pub(super) fn schedule_footer(&self) -> Element<'_, Message> {
+        match self.schedule_view() {
+            Some(schedule) => schedule.footer(),
+            None => column![].into(),
+        }
     }
 
     /// Why a trigger switched on in the draft would not run, in words.
@@ -446,39 +463,45 @@ impl PropertiesWindow {
         }
     }
 
-    /// The Default value control of a parameter that is not a secret, and its error.
+    /// The control that edits the default of a parameter that is not a secret.
     pub(super) fn default_control<'a>(
-        &'a self,
-        parameter: &'a ParamSummary,
-        param: &'a ParamDraft,
+        parameter: &ParamSummary,
         input: &'a DefaultInput,
-        scoped: bool,
     ) -> Element<'a, Message> {
         let name = parameter.name.clone();
         let label = field::labelled(parameter.label.as_deref(), &parameter.name);
         let on_edit = move |edit| Message::Default(name.clone(), edit);
-        let control = field::control(
+        field::control(
             input.field(),
             input.entry(),
             label,
             on_edit,
             &mut FocusSlot::none(),
-        );
-        let mut body = column![
-            Self::note(strings::SCRIPT_PROPS_DEFAULT_VALUE.to_owned()),
-            control
-        ]
-        .spacing(style::SPACE_XS);
+        )
+    }
+
+    /// The error of a typed default and what a run does without one; empty when neither
+    /// applies.
+    pub(super) fn default_notes<'a>(
+        &self,
+        parameter: &ParamSummary,
+        param: &ParamDraft,
+        scoped: bool,
+    ) -> Option<Element<'a, Message>> {
+        let mut notes = column![].spacing(style::SPACE_XS);
+        let mut any = false;
         if let Some(error) = param.error() {
-            body = body.push(Self::warning(error));
+            notes = notes.push(Self::warning(error));
+            any = true;
         }
         let has_value = param
             .to_override()
             .is_ok_and(|chosen| chosen.default.is_some());
         if !has_value && let Some(note) = self.no_default_note(parameter, scoped) {
-            body = body.push(note);
+            notes = notes.push(note);
+            any = true;
         }
-        body.into()
+        any.then(|| notes.into())
     }
 
     /// What a run does with a required parameter that has no default of any kind.
@@ -527,14 +550,12 @@ impl PropertiesWindow {
             .is_none()
             .then(|| self.no_default_note(parameter, scoped))
             .flatten();
-        let mut body = column![Self::line(
-            shown.unwrap_or_else(|| strings::SCRIPT_PROPS_NO_DEFAULT.to_owned()),
-        )]
-        .spacing(style::SPACE_XS);
-        if let Some(note) = note {
-            body = body.push(note);
+        // The note already says there is no default.
+        match (shown, note) {
+            (Some(shown), _) => Self::line(shown),
+            (None, Some(note)) => note,
+            (None, None) => Self::line(strings::SCRIPT_PROPS_NO_DEFAULT.to_owned()),
         }
-        body.into()
     }
 
     /// The list that picks whether a parameter's default is typed here or read from a vault
@@ -554,7 +575,6 @@ impl PropertiesWindow {
         key_select(options, selected, move |choice: SourceChoice| {
             Message::Source(name.clone(), choice.source)
         })
-        .width(Length::Fixed(240.0))
         .into()
     }
 
@@ -583,21 +603,37 @@ impl PropertiesWindow {
             }
             Some(param) => {
                 if let Some(input) = param.default_input() {
-                    body = body.push(self.use_default_check(parameter, param));
+                    let check = self.use_default_check(parameter, param);
                     if param.is_overriding() {
-                        if let Some(default) = &parameter.declared_default {
-                            body = body
-                                .push(Self::note(strings::script_props_declared_default(default)));
-                        }
-                        body = body.push(self.source_control(parameter, param));
-                        body = body.push(match param.source() {
-                            ParamSource::Vault => self.vault_control(parameter, param),
-                            ParamSource::Literal => {
-                                self.default_control(parameter, param, input, scope.is_some())
+                        let mut line = row![check, self.source_control(parameter, param)]
+                            .spacing(style::SPACE_SM)
+                            .align_y(iced::Alignment::Center);
+                        match param.source() {
+                            ParamSource::Vault => {
+                                body = body.push(line).push(self.vault_control(parameter, param));
                             }
-                        });
+                            ParamSource::Literal => {
+                                let control = Self::default_control(parameter, input);
+                                // A one-line control shares the row; a tall one sits below it.
+                                if matches!(input.entry(), Entry::Text(_) | Entry::Check(_)) {
+                                    line = line.push(control);
+                                    body = body.push(line);
+                                } else {
+                                    body = body.push(line).push(control);
+                                }
+                                if let Some(notes) =
+                                    self.default_notes(parameter, param, scope.is_some())
+                                {
+                                    body = body.push(notes);
+                                }
+                            }
+                        }
                     } else {
-                        body = body.push(self.inherited_control(parameter, input, scope.is_some()));
+                        body = body.push(check).push(self.inherited_control(
+                            parameter,
+                            input,
+                            scope.is_some(),
+                        ));
                     }
                 }
             }

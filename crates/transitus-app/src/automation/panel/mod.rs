@@ -855,7 +855,7 @@ mod tests {
 
         assert_eq!(
             texts(panel.folder_line()),
-            ["- Drop script files here to add them to the library"]
+            [strings::scripts_folder_drop_hint()]
         );
         assert_eq!(
             collect::<Part, _>(panel.folder_line()),

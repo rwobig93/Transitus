@@ -229,7 +229,7 @@ pub fn scripts_builtin_copy_failed(script: &str, error: &std::io::Error) -> Stri
 
 // Scripts panel file drops
 
-pub const SCRIPTS_DROP_HINT: &str = "Drop script files here to add them to the library";
+pub const SCRIPTS_DROP_HINT: &str = "Drop script files here to add them to the library, then press Refresh after adding or updating a script";
 
 pub fn scripts_imported(destination: &Path) -> String {
     format!("Added to the library as {}", destination.display())
@@ -359,7 +359,6 @@ pub fn script_props_declared_default(value: &str) -> String {
 
 // Script properties window: a parameter's default and vault secret
 
-pub const SCRIPT_PROPS_DEFAULT_VALUE: &str = "Default value";
 pub const SCRIPT_PROPS_USE_DEFAULT: &str = "Use Default";
 /// What a parameter without a default shows while Use Default is on.
 pub const SCRIPT_PROPS_NO_DEFAULT: &str = "No default";

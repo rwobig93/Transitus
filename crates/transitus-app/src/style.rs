@@ -251,6 +251,14 @@ pub fn card(theme: &Theme) -> container::Style {
     }
 }
 
+/// A block grouped by a thin outline alone, with no fill.
+pub fn outlined_box(theme: &Theme) -> container::Style {
+    container::Style {
+        border: outline(theme, RADIUS_MD),
+        ..container::Style::default()
+    }
+}
+
 /// The light scrim over a tab a script's run holds: the page color, thin enough that the
 /// terminal stays readable behind it.
 pub fn script_hold_scrim(theme: &Theme) -> container::Style {

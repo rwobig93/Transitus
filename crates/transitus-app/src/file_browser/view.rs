@@ -1,6 +1,8 @@
 //! What the browser draws: both panes, the transfer queue, the notice and the popups.
 
-use iced::widget::{self, column, container, mouse_area, progress_bar, row, space, text};
+use iced::widget::{
+    self, column, container, mouse_area, progress_bar, responsive, row, space, text,
+};
 use iced::{Alignment, Element, Length, Task, Theme, mouse};
 use transitus_ssh::sftp::mode;
 use transitus_ssh::sftp::{EntryKind, FileEntry};
@@ -43,6 +45,80 @@ fn command_message(side: Side, command: PaneCommand) -> Message {
         PaneCommand::NewFolder => Message::NewFolderStart(side),
         PaneCommand::Delete => Message::DeleteStart(side),
         PaneCommand::Menu => Message::ContextKey(side),
+    }
+}
+
+/// The width a row keeps for its name, below which the other columns give way.
+const NAME_MIN_WIDTH: f32 = 90.0;
+
+/// Which of a row's optional columns a pane is wide enough to draw. Size goes last, then the
+/// modified time, then the permissions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Columns {
+    pub(super) size: bool,
+    pub(super) permissions: bool,
+    pub(super) modified: bool,
+}
+
+impl Columns {
+    #[cfg(test)]
+    pub(super) const ALL: Self = Self {
+        size: true,
+        permissions: true,
+        modified: true,
+    };
+
+    /// The columns that fit beside the name in a pane `width` wide.
+    pub(super) fn fit(width: f32) -> Self {
+        // The selection bar, the row's padding, and the mark and its gap before the name.
+        let frame = row_cues::SELECTION_BAR_WIDTH + 2.0 * GAP + 2.0 * GAP + TEXT_SIZE;
+        let mut left = width - frame - NAME_MIN_WIDTH;
+        let mut take = |column: f32| {
+            let fits = left >= column + GAP;
+            if fits {
+                left -= column + GAP;
+            }
+            fits
+        };
+        Self {
+            size: take(SIZE_WIDTH),
+            modified: take(MODIFIED_WIDTH),
+            permissions: take(PERMISSIONS_WIDTH),
+        }
+    }
+
+    fn header<'a>(self) -> iced::widget::Row<'a, Message> {
+        let mut header = row![
+            container(
+                text(strings::SFTP_COLUMN_NAME)
+                    .size(SMALL_TEXT_SIZE)
+                    .wrapping(text::Wrapping::None)
+            )
+            .width(Length::Fill)
+            .clip(true)
+        ];
+        if self.size {
+            header = header.push(
+                text(strings::SFTP_COLUMN_SIZE)
+                    .size(SMALL_TEXT_SIZE)
+                    .width(SIZE_WIDTH),
+            );
+        }
+        if self.permissions {
+            header = header.push(
+                text(strings::SFTP_COLUMN_PERMISSIONS)
+                    .size(SMALL_TEXT_SIZE)
+                    .width(PERMISSIONS_WIDTH),
+            );
+        }
+        if self.modified {
+            header = header.push(
+                text(strings::SFTP_COLUMN_MODIFIED)
+                    .size(SMALL_TEXT_SIZE)
+                    .width(MODIFIED_WIDTH),
+            );
+        }
+        header
     }
 }
 
@@ -340,59 +416,60 @@ impl FileBrowser {
                 .into(),
             );
 
-        let header = row![
-            text(strings::SFTP_COLUMN_NAME)
-                .size(SMALL_TEXT_SIZE)
-                .width(Length::Fill),
-            text(strings::SFTP_COLUMN_SIZE)
-                .size(SMALL_TEXT_SIZE)
-                .width(SIZE_WIDTH),
-            text(strings::SFTP_COLUMN_PERMISSIONS)
-                .size(SMALL_TEXT_SIZE)
-                .width(PERMISSIONS_WIDTH),
-            text(strings::SFTP_COLUMN_MODIFIED)
-                .size(SMALL_TEXT_SIZE)
-                .width(MODIFIED_WIDTH),
-        ]
-        .spacing(GAP)
-        // The rows start with the selection bar, so the headings start that far in too.
-        .padding(iced::Padding {
-            left: GAP + row_cues::SELECTION_BAR_WIDTH,
-            right: GAP,
-            ..iced::Padding::ZERO
-        });
-
-        let matching: Vec<&FileEntry> = pane.matching().collect();
-        let shown = matching.len().min(MAX_ROWS);
-        let rows = matching[..shown]
-            .iter()
-            .map(|entry| self.entry_row(side, entry))
-            .collect::<Vec<_>>();
-        let mut list = column(rows);
-        if matching.len() > shown {
-            list = list.push(
-                text(strings::sftp_rows_hidden(matching.len() - shown))
-                    .size(SMALL_TEXT_SIZE)
-                    .style(theme::secondary_text),
-            );
-        }
-
         // The pane a dragged entry would land in says so in words, not only in the fill.
         let target = self.is_drop_target(side);
         let status = status_line(pane, target);
 
-        let list = pane_keys(
-            style::scroll(list)
-                .id(self.scroll_id(side))
-                .on_scroll(move |viewport| {
-                    Message::Scrolled(side, viewport.absolute_offset().y, viewport.bounds().height)
-                })
+        // The columns that fit depend on the pane's width, which only layout knows.
+        let table = responsive(move |size| {
+            let columns = Columns::fit(size.width);
+            let header = columns
+                .header()
+                .spacing(GAP)
+                // The rows start with the selection bar, so the headings start that far in too.
+                .padding(iced::Padding {
+                    left: GAP + row_cues::SELECTION_BAR_WIDTH,
+                    right: GAP,
+                    ..iced::Padding::ZERO
+                });
+
+            let matching: Vec<&FileEntry> = pane.matching().collect();
+            let shown = matching.len().min(MAX_ROWS);
+            let rows = matching[..shown]
+                .iter()
+                .map(|entry| self.entry_row_in(side, entry, columns))
+                .collect::<Vec<_>>();
+            let mut list = column(rows);
+            if matching.len() > shown {
+                list = list.push(
+                    text(strings::sftp_rows_hidden(matching.len() - shown))
+                        .size(SMALL_TEXT_SIZE)
+                        .style(theme::secondary_text),
+                );
+            }
+
+            let list = pane_keys(
+                style::scroll(list)
+                    .id(self.scroll_id(side))
+                    .on_scroll(move |viewport| {
+                        Message::Scrolled(
+                            side,
+                            viewport.absolute_offset().y,
+                            viewport.bounds().height,
+                        )
+                    })
+                    .height(Length::Fill)
+                    .width(Length::Fill),
+                move |command| command_message(side, command),
+            )
+            .collapses(pane.selection_len() > 1)
+            .id(self.list_id(side));
+            column![header, list]
+                .spacing(GAP)
                 .height(Length::Fill)
-                .width(Length::Fill),
-            move |command| command_message(side, command),
-        )
-        .collapses(pane.selection_len() > 1)
-        .id(self.list_id(side));
+                .into()
+        })
+        .height(Length::Fill);
 
         let mut content = column![
             text(heading)
@@ -400,8 +477,7 @@ impl FileBrowser {
                 .style(theme::secondary_text),
             bar,
             filter,
-            header,
-            list,
+            table,
             status,
         ]
         .spacing(GAP)
@@ -429,7 +505,17 @@ impl FileBrowser {
         area.into()
     }
 
+    #[cfg(test)]
     pub(super) fn entry_row(&self, side: Side, entry: &FileEntry) -> Element<'_, Message> {
+        self.entry_row_in(side, entry, Columns::ALL)
+    }
+
+    fn entry_row_in(
+        &self,
+        side: Side,
+        entry: &FileEntry,
+        columns: Columns,
+    ) -> Element<'_, Message> {
         let mark = match entry.kind {
             EntryKind::Dir => strings::SFTP_MARK_FOLDER,
             EntryKind::Symlink => strings::SFTP_MARK_LINK,
@@ -453,22 +539,35 @@ impl FileBrowser {
         let pane = self.pane(side);
         let selected = pane.is_selected(&entry.name);
         let menu_row = selected && pane.menu_row() == Some(entry.name.as_str());
-        let line = row![
+        // The name takes the width the other cells leave and is cut at its edge.
+        let mut line = row![
             text(mark).size(TEXT_SIZE),
-            text(display_safe(&entry.name))
-                .size(TEXT_SIZE)
-                .width(Length::Fill)
-                .wrapping(text::Wrapping::None),
-            text(size).size(SMALL_TEXT_SIZE).width(SIZE_WIDTH),
-            text(permissions)
-                .size(SMALL_TEXT_SIZE)
-                .width(PERMISSIONS_WIDTH),
-            text(format_mtime(entry.modified))
-                .size(SMALL_TEXT_SIZE)
-                .width(MODIFIED_WIDTH),
-        ]
-        .spacing(GAP)
-        .align_y(Alignment::Center);
+            container(
+                text(display_safe(&entry.name))
+                    .size(TEXT_SIZE)
+                    .wrapping(text::Wrapping::None)
+            )
+            .width(Length::Fill)
+            .clip(true),
+        ];
+        if columns.size {
+            line = line.push(text(size).size(SMALL_TEXT_SIZE).width(SIZE_WIDTH));
+        }
+        if columns.permissions {
+            line = line.push(
+                text(permissions)
+                    .size(SMALL_TEXT_SIZE)
+                    .width(PERMISSIONS_WIDTH),
+            );
+        }
+        if columns.modified {
+            line = line.push(
+                text(format_mtime(entry.modified))
+                    .size(SMALL_TEXT_SIZE)
+                    .width(MODIFIED_WIDTH),
+            );
+        }
+        let line = line.spacing(GAP).align_y(Alignment::Center);
         // A selected row also carries a bar at its left edge, not only the fill.
         let line = row![
             row_cues::selection_bar(selected),
@@ -855,4 +954,42 @@ fn job_details(job: &TransferJob) -> Vec<String> {
         .chain(warnings)
         .map(|line| display_safe(line))
         .collect()
+}
+
+#[cfg(test)]
+mod column_tests {
+    use super::*;
+
+    #[test]
+    fn columns_give_way_as_the_pane_narrows_and_never_crowd_the_name() {
+        assert_eq!(Columns::fit(900.0), Columns::ALL);
+        let widest_without_all = Columns::fit(400.0);
+        assert!(widest_without_all.size && !widest_without_all.permissions);
+        let narrow = Columns::fit(220.0);
+        assert!(narrow.size && !narrow.modified && !narrow.permissions);
+        assert_eq!(
+            Columns::fit(100.0),
+            Columns {
+                size: false,
+                permissions: false,
+                modified: false
+            }
+        );
+        for width in 0..1200 {
+            let columns = Columns::fit(width as f32);
+            let used = [
+                (columns.size, SIZE_WIDTH),
+                (columns.modified, MODIFIED_WIDTH),
+                (columns.permissions, PERMISSIONS_WIDTH),
+            ]
+            .iter()
+            .filter(|(shown, _)| *shown)
+            .map(|(_, w)| w + GAP)
+            .sum::<f32>();
+            assert!(
+                used == 0.0 || width as f32 - used >= NAME_MIN_WIDTH,
+                "{width}"
+            );
+        }
+    }
 }

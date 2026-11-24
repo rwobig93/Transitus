@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use transitus_core::button_bar::{HookArg, HookArgs, Piece, ScriptHookId};
 use transitus_core::model::Button;
 use transitus_core::storage::AtomicWriter;
-use transitus_script::api::VaultAccess;
+use transitus_script::api::{ErrorKind, VaultAccess};
 use transitus_vault::Vault;
 
 use super::*;
@@ -130,6 +130,39 @@ impl SecretSource for LockableVault {
     }
 }
 
+/// The same allowed scripts for every entry, readable only while the vault is unlocked; `broken`
+/// makes the list unreadable.
+struct FixedLists {
+    allowed: Vec<ScriptIdentity>,
+    locked: Arc<AtomicBool>,
+    broken: bool,
+}
+
+impl FixedLists {
+    fn of(allowed: &[&str], locked: &Arc<AtomicBool>) -> Box<Self> {
+        Box::new(Self {
+            allowed: allowed
+                .iter()
+                .map(|script| ScriptIdentity::parse(script).expect("identity"))
+                .collect(),
+            locked: Arc::clone(locked),
+            broken: false,
+        })
+    }
+}
+
+impl EntryScriptLists for FixedLists {
+    fn allowed(&self, _credential: CredentialRef) -> Result<Vec<ScriptIdentity>, VaultError> {
+        if self.locked.load(Ordering::SeqCst) {
+            Err(VaultError::Locked)
+        } else if self.broken {
+            Err(VaultError::KeyChanged)
+        } else {
+            Ok(self.allowed.clone())
+        }
+    }
+}
+
 /// Answers every request to unlock; `unlocks` says whether the answer also opens the vault.
 struct FakeAsk {
     locked: Arc<AtomicBool>,
@@ -172,6 +205,7 @@ impl LockedRig {
             credential,
             locked: Arc::clone(&locked),
         });
+        panel.entry_scripts = FixedLists::of(&[], &locked);
         panel.unlock = Some(Arc::new(FakeAsk {
             locked: Arc::clone(&locked),
             answer,
@@ -3479,4 +3513,94 @@ fn a_link_to_a_blocked_source_names_the_policy_and_writes_nothing() {
         Some(strings::CREDENTIAL_SOURCE_BLOCKED)
     );
     assert_eq!(linked.fake.fetches(), 0);
+}
+
+/// A rig whose vault is unlocked and whose every entry allows `allowed`.
+fn unlocked_rig_allowing(allowed: &[&str]) -> LockedRig {
+    let mut rig = LockedRig::new("echo {vault:ID}\r", true, true);
+    rig.locked.store(false, Ordering::SeqCst);
+    rig.panel.entry_scripts = FixedLists::of(allowed, &rig.locked);
+    rig
+}
+
+fn invoke_as(rig: &mut LockedRig, script: Option<&str>) -> (Result<(), InvokeError>, Vec<u8>) {
+    let bar = rig.panel.bars[0].id;
+    let tab = active(None);
+    let sink = Recorder::with_sessions(vec![tab.clone()]);
+    let grant = VaultAccess::only([rig.credential])
+        .for_script(script.map(|text| ScriptIdentity::parse(text).expect("identity")));
+
+    let result = rig
+        .panel
+        .invoke(tab.tab, bar, 0, None, &grant, &sink)
+        .map(|_| ());
+    (result, sink.written())
+}
+
+#[test]
+fn invoke_refuses_an_entry_whose_allowed_scripts_do_not_name_the_script() {
+    for script in [Some("network/other.lua"), None] {
+        let mut rig = unlocked_rig_allowing(&["network/sync.lua"]);
+
+        let (result, written) = invoke_as(&mut rig, script);
+
+        let Err(InvokeError::EntryScripts(err)) = result else {
+            panic!("refused: {result:?}");
+        };
+        assert_eq!(err.kind, ErrorKind::PermissionDenied, "{script:?}");
+        assert!(written.is_empty(), "nothing typed for {script:?}");
+        assert_eq!(rig.asks(), 0);
+    }
+}
+
+#[test]
+fn invoke_types_an_entry_for_a_script_on_its_allowed_list_and_for_any_when_it_has_none() {
+    let mut listed = unlocked_rig_allowing(&["a.lua", "network/sync.lua"]);
+    let mut open = unlocked_rig_allowing(&[]);
+
+    let (allowed, written) = invoke_as(&mut listed, Some("network/sync.lua"));
+    let (unlisted_entry, open_written) = invoke_as(&mut open, None);
+
+    assert_eq!(allowed, Ok(()));
+    assert_eq!(written, format!("echo {PASSWORD}\r").into_bytes());
+    assert_eq!(unlisted_entry, Ok(()));
+    assert_eq!(open_written, format!("echo {PASSWORD}\r").into_bytes());
+}
+
+#[test]
+fn invoke_fails_closed_when_the_allowed_scripts_of_an_entry_cannot_be_read() {
+    let mut rig = unlocked_rig_allowing(&[]);
+    rig.panel.entry_scripts = Box::new(FixedLists {
+        allowed: Vec::new(),
+        locked: Arc::clone(&rig.locked),
+        broken: true,
+    });
+    let mut without_vault = unlocked_rig_allowing(&[]);
+    without_vault.panel.entry_scripts = Box::new(VaultSlot::default());
+
+    for rig in [&mut rig, &mut without_vault] {
+        let (result, written) = invoke_as(rig, Some("a.lua"));
+
+        assert!(
+            matches!(result, Err(InvokeError::EntryScripts(_))),
+            "{result:?}"
+        );
+        assert!(written.is_empty());
+    }
+}
+
+#[test]
+fn a_button_without_vault_tokens_ignores_the_allowed_scripts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ops = bar("Ops", &[("Run", send("uptime\r"))]);
+    let ops_id = ops.id;
+    let mut panel = panel_with(&dir, vec![ops]);
+    panel.entry_scripts = Box::new(VaultSlot::default());
+    let sink = Recorder::with_sessions(vec![active(None)]);
+    let grant = VaultAccess::none().for_script(None);
+
+    let result = panel.invoke(TabId::test(1), ops_id, 0, None, &grant, &sink);
+
+    assert!(result.is_ok());
+    assert_eq!(sink.written(), b"uptime\r".to_vec());
 }

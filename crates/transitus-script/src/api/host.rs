@@ -212,6 +212,8 @@ impl LocalShellAccess {
 pub struct VaultAccess {
     /// Each entry once.
     entries: Vec<CredentialRef>,
+    /// The script the grant is for, which an entry's allowed scripts are checked against.
+    script: Option<ScriptIdentity>,
 }
 
 impl VaultAccess {
@@ -228,13 +230,28 @@ impl VaultAccess {
                 unique.push(entry);
             }
         }
-        Self { entries: unique }
+        Self {
+            entries: unique,
+            script: None,
+        }
+    }
+
+    /// The same grant for the script `script`, which an entry that lists its allowed scripts
+    /// checks.
+    #[must_use]
+    pub fn for_script(mut self, script: Option<ScriptIdentity>) -> Self {
+        self.script = script;
+        self
     }
 }
 
 impl SecretGrant for VaultAccess {
     fn allows(&self, credential: CredentialRef) -> bool {
         self.entries.contains(&credential)
+    }
+
+    fn script(&self) -> Option<&ScriptIdentity> {
+        self.script.as_ref()
     }
 }
 
@@ -731,6 +748,12 @@ fn no_script_secrets() -> ApiError {
 /// manifest and the local API from an RPC token's scope; the API itself never grants anything.
 pub trait SecretGrant {
     fn allows(&self, credential: CredentialRef) -> bool;
+
+    /// The script the grant is for, when the caller is one; an entry that lists its allowed
+    /// scripts refuses a caller without it.
+    fn script(&self) -> Option<&ScriptIdentity> {
+        None
+    }
 }
 
 #[cfg(test)]

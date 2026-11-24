@@ -270,3 +270,16 @@ impl UnlockAsk for BarUnlock {
         }
     }
 }
+
+/// Reads the scripts a vault entry allows to use its secret, for the buttons a script invokes.
+pub trait EntryScriptLists {
+    /// The entry's allowed scripts; empty when it names none.
+    fn allowed(&self, credential: CredentialRef) -> Result<Vec<ScriptIdentity>, VaultError>;
+}
+
+impl EntryScriptLists for VaultSlot {
+    fn allowed(&self, credential: CredentialRef) -> Result<Vec<ScriptIdentity>, VaultError> {
+        let vault = self.get().ok_or(VaultError::NotInitialized)?;
+        vault.lock_recover().allowed_scripts(credential)
+    }
+}

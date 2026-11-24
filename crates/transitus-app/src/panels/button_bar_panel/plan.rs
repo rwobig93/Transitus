@@ -272,5 +272,8 @@ pub enum InvokeError {
     UnknownAnswer(String),
     /// The string types a vault entry the caller has no grant for.
     VaultDenied,
+    /// The string types a vault entry whose allowed scripts do not name the caller's script, or
+    /// whose list cannot be read.
+    EntryScripts(ApiError),
     Failed(String),
 }

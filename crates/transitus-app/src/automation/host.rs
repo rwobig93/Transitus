@@ -1056,6 +1056,7 @@ impl From<InvokeError> for ApiError {
             InvokeError::UnknownAnswer(label) => {
                 ApiError::invalid(format!("the button has no prompt `{label}`"))
             }
+            InvokeError::EntryScripts(err) => err,
             InvokeError::VaultDenied => ApiError::denied(
                 "the button types a vault entry that the caller's `vault` grant does not list",
             ),

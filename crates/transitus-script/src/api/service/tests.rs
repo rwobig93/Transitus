@@ -1403,6 +1403,37 @@ async fn a_button_invoke_hands_the_host_the_callers_vault_access_and_an_anonymou
 }
 
 #[tokio::test]
+async fn a_button_invoke_carries_the_script_identity_of_the_caller_to_the_host() {
+    let f = fixture();
+    let identity = ScriptIdentity::parse("network/sync.lua").expect("identity");
+    let invoke = || {
+        Request::from_json(
+            "button_bars.invoke",
+            json!({ "tab": 1, "bar": BAR, "button": 0 }),
+        )
+        .expect("request")
+    };
+    let script = CallOrigin::new("sync.lua", false).with_script(Some(identity.clone()));
+
+    f.api
+        .call_as(invoke(), &script, &CancelToken::new())
+        .await
+        .expect("script caller");
+    f.api
+        .call_as(
+            invoke(),
+            &CallOrigin::new("job.lua", false),
+            &CancelToken::new(),
+        )
+        .await
+        .expect("caller without identity");
+
+    let seen = f.host.button_vaults.lock().expect("lock");
+    assert_eq!(seen[0].script(), Some(&identity));
+    assert_eq!(seen[1].script(), None);
+}
+
+#[tokio::test]
 async fn button_answers_over_the_limits_are_refused_before_the_host_sees_them() {
     let f = fixture();
     let many: serde_json::Map<String, serde_json::Value> =

@@ -77,7 +77,7 @@ impl Api {
             Request::ListButtonBars(_) => to_json(self.store.button_bars()?),
             Request::InvokeButton(p) => {
                 let answers = ButtonAnswers::new(p.answers, p.use_defaults)?;
-                let vault = origin.vault().clone();
+                let vault = origin.vault().clone().for_script(origin.script().cloned());
                 let call = host.invoke_button_with(p.tab, p.bar, p.button, answers, vault);
                 to_json(live(cancel, call).await?)
             }

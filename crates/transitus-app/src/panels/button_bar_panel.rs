@@ -84,6 +84,7 @@ use iced::futures::future::BoxFuture;
 use iced::widget::tooltip::Position;
 use iced::widget::{self, container, row, scrollable, space, text};
 use iced::{Alignment, Element, Length, Subscription, Task, time};
+use transitus_cli::EntryScripts;
 use transitus_core::broadcast::{BroadcastPrefs, SendTarget};
 use transitus_core::button_bar::{
     BarAssignments, BarExport, ButtonAction, Chunk, EscapedString, HookTab, NoScriptEngine,
@@ -91,7 +92,8 @@ use transitus_core::button_bar::{
 };
 use transitus_core::logging::Secret;
 use transitus_core::model::{
-    BroadcastGroup, BroadcastGroupId, ButtonBar, ButtonBarId, CredentialRef, SessionId,
+    BroadcastGroup, BroadcastGroupId, ButtonBar, ButtonBarId, CredentialRef, ScriptIdentity,
+    SessionId,
 };
 use transitus_core::storage::{
     LoadError, Loaded, SingletonStore, StoreChange, StoreWatcher, TypedStore,
@@ -101,7 +103,7 @@ use transitus_core::variables::{
     DateTime, PromptAnswers, PromptSpec, ResolveError, SecretError, SecretSource, SessionContext,
     Variable, VariableResolver,
 };
-use transitus_script::api::{ButtonAnswers, SecretGrant};
+use transitus_script::api::{ApiError, ButtonAnswers, SecretGrant};
 use transitus_vault::{EntryKind, Opened, SourceError, SourceId, VaultEntry, VaultError};
 use zeroize::Zeroizing;
 
@@ -109,7 +111,7 @@ use self::external_edits::ExternalEdits;
 pub use self::plan::{ActiveSession, GroupSend, InvokeError, SendPlan};
 use self::plan::{SendError, Written};
 use self::secrets::{BarUnlock, ChunkLinks, ChunkSecrets, LinkOpening, LinkReader, LockedSource};
-pub use self::secrets::{UnlockAsk, VaultSecrets};
+pub use self::secrets::{EntryScriptLists, UnlockAsk, VaultSecrets};
 use super::button_gate::{ButtonGate, FocusKind, GroupReach, NoTextTab, Reason};
 use super::command_panel::{OpenTabs, PREFS_FILE};
 use super::send_sink::{SendSink, SendTabs, TabKind};
@@ -288,6 +290,8 @@ pub struct ButtonBarPanel {
     groups: Vec<BroadcastGroup>,
     send_to: SendChoice,
     secrets: Box<dyn SecretSource>,
+    /// Where the scripts a vault entry allows are read from, for the buttons a script invokes.
+    entry_scripts: Box<dyn EntryScriptLists>,
     /// Where a click asks to unlock a locked vault; `None` without a vault or in tests.
     unlock: Option<Arc<dyn UnlockAsk>>,
     /// The sources and locked-source cell of the vault secrets, for the unlock ask.
@@ -322,6 +326,7 @@ impl Default for ButtonBarPanel {
             groups: Vec::new(),
             send_to: SendChoice::default(),
             secrets: Box::new(VaultSecrets::default()),
+            entry_scripts: Box::new(VaultSlot::default()),
             unlock: None,
             unlock_cell: None,
             links: None,
@@ -372,6 +377,7 @@ impl ButtonBarPanel {
             vault: secrets.vault.clone(),
             locked: Arc::clone(&secrets.locked),
         });
+        self.entry_scripts = Box::new(secrets.vault.clone());
         self.secrets = Box::new(secrets);
         self.broadcast = TypedStore::open(data_dir, BROADCAST_BACKUPS)
             .and_then(|groups| {
@@ -885,8 +891,9 @@ impl ButtonBarPanel {
 
     /// Runs the button `index` of bar `bar` against `tab` for the automation API. `answers`
     /// answers the prompts of a string without asking (see [`SendPlan::scripted`]; script
-    /// buttons have none). A string that types a vault entry `vault` does not allow is refused
-    /// before anything is sent or read from the vault. The task carries the part of a string
+    /// buttons have none). A string that types a vault entry `vault` does not allow, or whose
+    /// allowed scripts do not name the script of `vault`, is refused before anything is sent or
+    /// read from the vault. The task carries the part of a string
     /// after a delay.
     pub fn invoke(
         &mut self,
@@ -926,9 +933,11 @@ impl ButtonBarPanel {
                     .map_err(|err| InvokeError::Failed(strings::button_bars_hook_error(&err)))
             }
             ButtonAction::SendString(text) => {
-                if text.credentials().into_iter().any(|id| !vault.allows(id)) {
+                let credentials = text.credentials();
+                if credentials.iter().any(|id| !vault.allows(*id)) {
                     return Err(InvokeError::VaultDenied);
                 }
+                self.check_entry_scripts(&credentials, vault.script())?;
                 let kind = session.text_kind().map_err(InvokeError::Refused)?;
                 let mut plan = SendPlan::new(&session, kind, text).scripted(answers)?;
                 plan.reader = Reader::Unattended;
@@ -939,6 +948,28 @@ impl ButtonBarPanel {
                 }
             }
         }
+    }
+
+    /// Refuses a string that types an entry whose allowed scripts do not name `script`, before
+    /// anything is read from the vault. A locked vault says so, as the send would.
+    fn check_entry_scripts(
+        &self,
+        credentials: &[CredentialRef],
+        script: Option<&ScriptIdentity>,
+    ) -> Result<(), InvokeError> {
+        for id in credentials {
+            match self.entry_scripts.allowed(*id) {
+                Err(VaultError::Locked) => {
+                    return Err(InvokeError::Failed(
+                        strings::BUTTON_BARS_VAULT_LOCKED.to_owned(),
+                    ));
+                }
+                allowed => {
+                    EntryScripts::check(script, allowed).map_err(InvokeError::EntryScripts)?
+                }
+            }
+        }
+        Ok(())
     }
 
     fn export(&mut self) -> Task<Message> {

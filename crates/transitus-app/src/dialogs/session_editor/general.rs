@@ -871,26 +871,7 @@ pub fn view<'a>(
             .is_none_or(|bulk| bulk.applies_to_all(FieldId::Host));
 
     let name = general.name.clone();
-    let top_level = Choice {
-        value: None,
-        label: strings::FOLDER_ROOT.to_owned(),
-    };
-    let folders: Vec<Choice<Option<FolderId>>> = std::iter::once(top_level)
-        .chain(context.folders.iter().map(|folder| Choice {
-            value: Some(folder.id),
-            label: folder.path.clone(),
-        }))
-        .collect();
-    let current_folder = general.folder;
-    let shown_folder = folders
-        .iter()
-        .find(|choice| choice.value == current_folder)
-        .map(|choice| choice.label.clone())
-        .unwrap_or_default();
-    let current_kind = general.protocol;
-    let kinds = protocol_choices(current_kind, form.local_shells_allowed());
-
-    // A bulk edit has neither: names are unique and the protocol of a saved session is fixed.
+    // A bulk edit has no name: names are unique.
     let name_row = fields.applies(FieldId::Name).then(|| {
         fields.row(
             FieldId::Name,
@@ -931,62 +912,17 @@ pub fn view<'a>(
         ),
         move || accent_draft.view(),
     );
-    let protocol_note = if form.local_shell_locked() {
-        Some(strings::EDITOR_LOCAL_SHELLS_OFF)
-    } else if form.switched_to_local() {
-        Some(strings::EDITOR_SWITCHED_TO_LOCAL_SHELL)
-    } else {
-        None
-    };
-    let protocol_row = fields.applies(FieldId::Protocol).then(|| {
-        fields.noted_row(
-            FieldId::Protocol,
-            strings::EDITOR_LABEL_PROTOCOL,
-            strings::protocol_kind_label(current_kind).to_owned(),
-            protocol_note.as_slice(),
-            move || {
-                fields.choice(FieldId::Protocol, kinds, Some(&current_kind), |v| {
-                    Message::Edit(Edit::Kind(v))
-                })
-            },
-        )
-    });
     let mut content = column![]
         .spacing(ROW_GAP)
         .extend(name_row)
         .push(description_row)
         .push(accent_row)
-        .push(fields.row(
-            FieldId::Folder,
-            strings::EDITOR_LABEL_FOLDER,
-            shown_folder,
-            move || {
-                fields.choice(FieldId::Folder, folders, Some(&current_folder), |v| {
-                    Message::Edit(Edit::Folder(v))
-                })
-            },
-        ))
-        .extend(protocol_row)
+        .push(folder_row(fields, context))
+        .extend(protocol_row(fields))
         .extend(protocol_profile_row(fields, context));
 
     if is_network {
-        let host = general.host.clone();
-        // Enter commits only when it switches; otherwise it saves like in every other field.
-        let commit_host = form.switches_to_local().then_some(Message::CommitHost);
-        content = content
-            .push(fields.row(
-                FieldId::Host,
-                strings::EDITOR_LABEL_HOST,
-                general.host.clone(),
-                move || {
-                    fields
-                        .input(FieldId::Host, strings::EDITOR_PLACEHOLDER_HOST, &host)
-                        .on_input(|v| Message::Edit(Edit::Host(v)))
-                        .on_submit_maybe(commit_host.clone())
-                        .into()
-                },
-            ))
-            .push(port_row(fields));
+        content = content.push(host_row(fields)).push(port_row(fields));
     }
 
     // A local shell shows where it runs and with what; it has no host and no login.
@@ -1019,6 +955,83 @@ pub fn view<'a>(
     content = content.extend(notes.map(|notes| notes_row(fields, ids, notes)));
 
     content.into()
+}
+
+/// The folder picker, with the top level first.
+fn folder_row<'a>(fields: &FieldView<'_>, context: &EditorContext) -> Element<'a, Message> {
+    let top_level = Choice {
+        value: None,
+        label: strings::FOLDER_ROOT.to_owned(),
+    };
+    let folders: Vec<Choice<Option<FolderId>>> = std::iter::once(top_level)
+        .chain(context.folders.iter().map(|folder| Choice {
+            value: Some(folder.id),
+            label: folder.path.clone(),
+        }))
+        .collect();
+    let current_folder = fields.form.general().folder;
+    let shown_folder = folders
+        .iter()
+        .find(|choice| choice.value == current_folder)
+        .map(|choice| choice.label.clone())
+        .unwrap_or_default();
+    fields.row(
+        FieldId::Folder,
+        strings::EDITOR_LABEL_FOLDER,
+        shown_folder,
+        move || {
+            fields.choice(FieldId::Folder, folders, Some(&current_folder), |v| {
+                Message::Edit(Edit::Folder(v))
+            })
+        },
+    )
+}
+
+/// The protocol picker with its note; a bulk edit has none because the protocol of a saved
+/// session is fixed.
+fn protocol_row<'a>(fields: &FieldView<'_>) -> Option<Element<'a, Message>> {
+    let form = fields.form;
+    let current_kind = form.general().protocol;
+    let kinds = protocol_choices(current_kind, form.local_shells_allowed());
+    let protocol_note = if form.local_shell_locked() {
+        Some(strings::EDITOR_LOCAL_SHELLS_OFF)
+    } else if form.switched_to_local() {
+        Some(strings::EDITOR_SWITCHED_TO_LOCAL_SHELL)
+    } else {
+        None
+    };
+    fields.applies(FieldId::Protocol).then(|| {
+        fields.noted_row(
+            FieldId::Protocol,
+            strings::EDITOR_LABEL_PROTOCOL,
+            strings::protocol_kind_label(current_kind).to_owned(),
+            protocol_note.as_slice(),
+            move || {
+                fields.choice(FieldId::Protocol, kinds, Some(&current_kind), |v| {
+                    Message::Edit(Edit::Kind(v))
+                })
+            },
+        )
+    })
+}
+
+fn host_row<'a>(fields: &FieldView<'_>) -> Element<'a, Message> {
+    let form = fields.form;
+    let host = form.general().host.clone();
+    // Enter commits only when it switches; otherwise it saves like in every other field.
+    let commit_host = form.switches_to_local().then_some(Message::CommitHost);
+    fields.row(
+        FieldId::Host,
+        strings::EDITOR_LABEL_HOST,
+        form.general().host.clone(),
+        move || {
+            fields
+                .input(FieldId::Host, strings::EDITOR_PLACEHOLDER_HOST, &host)
+                .on_input(|v| Message::Edit(Edit::Host(v)))
+                .on_submit_maybe(commit_host.clone())
+                .into()
+        },
+    )
 }
 
 /// The credential picker, the cleartext opt-in and, unless a search is narrowing the form, the

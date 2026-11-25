@@ -296,6 +296,7 @@ impl RowId {
             Self::ZoomMinPx => strings::DESC_ZOOM_MIN,
             Self::ZoomMaxPx => strings::DESC_ZOOM_MAX,
             Self::ZoomPercentPerNotch => strings::DESC_ZOOM_PERCENT,
+            Self::UpdateChecks => strings::DESC_UPDATE_CHECKS,
             Self::UpdateReleases => strings::DESC_UPDATE_RELEASES,
             Self::HostKeyTofu => strings::DESC_HOST_KEY_TOFU,
             Self::HostKeyStrictKex => strings::DESC_HOST_KEY_STRICT_KEX,
@@ -314,7 +315,6 @@ impl RowId {
             | Self::Pkcs11Module
             | Self::UpdatesOff
             | Self::UpdateVersion
-            | Self::UpdateChecks
             | Self::UpdateInstallType
             | Self::UpdateMode
             | Self::UpdateWindowStart

@@ -9,7 +9,7 @@ fn the_connect_bar_chord_row_saves_each_value_and_no_policy_locks_it() {
     assert!(
         RowId::ConnectBarChord
             .description()
-            .is_some_and(|text| text.contains("Off gives Alt+R to terminals and remote tabs")),
+            .is_some_and(|text| text.contains("Off leaves Alt+R to the terminal")),
         "the row explains what Off does"
     );
 
@@ -734,20 +734,20 @@ fn labels_are_the_short_approved_ones() {
         "Clipboard read",
         "Terminal replies",
         "Hyperlinks",
-        "Strict escapes",
+        "Strict terminal escapes",
         "Automation API",
         "Send line ending",
-        "Confirm send above",
+        "Ask before sending to more than",
         "Confirm new hosts",
-        "Strict KEX",
-        "Legacy host keys",
-        "Vault idle lock",
+        "Strict key exchange",
+        "Accept legacy host keys",
+        "Lock vault when idle",
         "Delete logs older than",
     ] {
         assert!(labels.contains(&label), "{label}");
     }
     for label in &labels {
-        assert!(label.chars().count() <= 24, "{label} is too long");
+        assert!(label.chars().count() <= 36, "{label} is too long");
         assert!(!label.contains('('), "{label}");
     }
     assert_eq!(
@@ -1127,4 +1127,69 @@ fn each_panel_opening_edit_makes_one_request_and_writes_no_settings_file() {
     assert_eq!(find(&model, RowId::DrawerOpenOn).value, "Hover");
     assert_eq!(find(&model, RowId::FolderState).value, "Collapsed");
     assert!(!settings_file_exists(&dir));
+}
+
+#[test]
+fn row_descriptions_stay_short_enough_for_a_tooltip() {
+    let (mut model, _dir) = model_with(LockedFields::default());
+    for section in SettingsSection::ALL {
+        model.selected = *section;
+        for row in model.rows() {
+            if let Some(description) = row.description {
+                assert!(
+                    description.chars().count() <= 250,
+                    "{}: {description}",
+                    row.label
+                );
+            }
+        }
+    }
+    for description in [
+        strings::DESC_PAUSE_TRIGGERS,
+        strings::DESC_LOCAL_API_SCRIPT_IDENTITIES,
+        strings::DESC_MARK_DOWNLOADS,
+        strings::DESC_GRAPHICS_BACKEND,
+        strings::DESC_KEEPALIVE_MISS_LIMIT,
+        strings::DESC_CONNECT_CONFIRM,
+        strings::DESC_CLOSE_TAB_ON_DISCONNECT,
+        strings::DESC_LOG_LEVEL,
+        strings::DESC_BUILTIN_SCRIPTS,
+        strings::DESC_PROXY_MODE,
+    ] {
+        assert!(description.chars().count() <= 150, "{description}");
+    }
+}
+
+#[test]
+fn background_checks_row_has_a_description() {
+    let (mut model, _dir) = model_with(LockedFields::default());
+    model.selected = SettingsSection::Updates;
+    let row = find(&model, RowId::UpdateChecks);
+    assert_eq!(row.description, Some(strings::DESC_UPDATE_CHECKS));
+}
+
+#[test]
+fn renamed_rows_show_their_new_labels() {
+    let (mut model, _dir) = model_with(LockedFields::default());
+    let mut labels = Vec::new();
+    for section in SettingsSection::ALL {
+        model.selected = *section;
+        labels.extend(model.rows().into_iter().map(|row| row.label));
+    }
+    for label in [
+        "Graphics backend",
+        "Sessions to keep",
+        "Clear history on exit",
+        "Allow running built-in scripts",
+        "Script secrets for forwarded runs",
+        "Disconnect after missed keepalives",
+        "Application log level",
+        "Session log file name",
+        "Terminal line height",
+        "Use bold font face",
+        "Release notes",
+        "Lock vault on screen lock or sleep",
+    ] {
+        assert!(labels.contains(&label), "{label}");
+    }
 }

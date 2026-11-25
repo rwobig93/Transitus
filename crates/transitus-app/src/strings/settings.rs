@@ -56,7 +56,7 @@ pub const PROXY_MODE_SYSTEM: &str = "System";
 pub const PROXY_MODE_CUSTOM: &str = "Custom";
 pub const PROXY_KIND_HTTP: &str = "HTTP";
 pub const PROXY_KIND_SOCKS: &str = "SOCKS";
-pub const DESC_PROXY_MODE: &str = "System follows the proxy of the operating system (the proxy environment variables, or the Internet Settings on Windows) and its bypass list. Custom sends every connection through the proxy set here. A session's own jump host or proxy is dialled after it";
+pub const DESC_PROXY_MODE: &str = "System uses the operating system's proxy and bypass list. Custom sends every connection through the proxy set here";
 pub const DESC_PROXY_VERSION: &str = "SOCKS 5 can sign in with a password. SOCKS 4 sends the user name only and reaches IPv4 addresses; SOCKS 4a also lets the proxy look up host names";
 pub const DESC_PROXY_USER: &str = "The user name sent to the proxy. Empty uses the user name of the vault entry chosen as the password";
 pub const DESC_PROXY_CREDENTIAL: &str =
@@ -75,7 +75,7 @@ pub const fn proxy_kind_label(kind: ProxyKind) -> &'static str {
 pub const LABEL_THEME: &str = "Theme";
 pub const LABEL_OSC52_WRITE: &str = "Clipboard write";
 pub const LABEL_OSC52_READ: &str = "Clipboard read";
-pub const LABEL_TITLE_REPORT: &str = "Title report";
+pub const LABEL_TITLE_REPORT: &str = "Window title report";
 pub const LABEL_TERMINAL_REPLIES: &str = "Terminal replies";
 pub const LABEL_HYPERLINKS: &str = "Hyperlinks";
 pub const LABEL_PKCS11_MODULE: &str = "PKCS#11 module path";
@@ -94,13 +94,15 @@ pub const DESC_WINDOW_MODE: &str =
     "Central keeps tabs and tiles in one window. Session list opens one window per session";
 pub const DESC_TITLE_BAR: &str =
     "Themed draws the title bar in the theme's colors. System uses the desktop's own title bar";
-pub const DESC_CONNECT_BAR_CHORD: &str = "The keys that focus the connect bar from anywhere. Off gives Alt+R to terminals and remote tabs (nano Replace, readline revert-line); Ctrl+Shift+G is never sent to a host. The toolbar's Connect button works with any choice";
+pub const DESC_CONNECT_BAR_CHORD: &str =
+    "The keys that focus the connect bar from anywhere. Off leaves Alt+R to the terminal";
 pub const DESC_TOOLTIP_DELAY: &str = "How long the pointer rests on an item before its tip shows, in milliseconds from 0 to 5000. 0 shows it at once";
 pub const TOOLTIP_DELAY_PLACEHOLDER: &str = "0-5000";
 pub const TOOLTIP_DELAY_UNIT: &str = "ms";
 pub const NOTE_TOOLTIP_DELAY_INVALID: &str = "Enter a whole number of milliseconds from 0 to 5000";
-pub const LABEL_KEEPALIVE_MISS_LIMIT: &str = "Keepalive miss limit";
-pub const DESC_KEEPALIVE_MISS_LIMIT: &str = "How many protocol keepalive probes in a row the server may leave unanswered before an SSH or Telnet session ends, from 0 to 100. 0 never ends it. A keepalive profile that sets its own limit uses that one instead. Only sessions that use a keepalive profile with a protocol keepalive send probes";
+pub const LABEL_KEEPALIVE_MISS_LIMIT: &str = "Disconnect after missed keepalives";
+pub const DESC_KEEPALIVE_MISS_LIMIT: &str =
+    "Unanswered keepalive probes in a row before an SSH or Telnet session ends. 0 never ends it";
 pub const KEEPALIVE_MISS_LIMIT_PLACEHOLDER: &str = "0-100";
 pub const KEEPALIVE_MISS_LIMIT_UNIT: &str = "probes";
 pub const NOTE_KEEPALIVE_MISS_LIMIT_INVALID: &str = "Enter a whole number of probes from 0 to 100";
@@ -114,19 +116,21 @@ pub const DESC_TERMINAL_REPLIES: &str =
 pub const DESC_HYPERLINKS: &str = "What happens when a link a program drew is activated (OSC 8)";
 pub const DESC_LOCAL_API: &str =
     "The local automation API that scripts and command-line tools use to drive this app";
-pub const DESC_LOCAL_API_SCRIPT_IDENTITIES: &str = "Off by default. On lets a transitus-cli run forwarded to this app act as its script and read the script secrets its manifest lists. Any program you run can obtain the rights of the automation API, so with this on any program you run can read every script secret a script lists. Runs from the Scripts panel, a button or transitus-cli --headless do not need it";
+pub const DESC_LOCAL_API_SCRIPT_IDENTITIES: &str = "On lets any program you run read a script's secrets through a forwarded transitus-cli run. Off by default";
 pub const DESC_ESCAPE_STRICT: &str =
     "Denies every reply and every OSC 52 clipboard action a program in a terminal can ask for";
 pub const DESC_VAULT_IDLE_LOCK: &str =
     "Locks an unlocked vault after this long without input in any Transitus window";
-pub const DESC_VAULT_SCREEN_LOCK: &str = "Locks an unlocked vault when the operating system reports that the screen locked or the machine is going to sleep";
+pub const DESC_VAULT_SCREEN_LOCK: &str =
+    "Locks an unlocked vault when the screen locks or the machine sleeps";
 pub const NO_CUSTOM_THEMES: &str = "No custom themes loaded";
 
 // Settings screen: Logging section
 pub const SECTION_LOGGING: &str = "Logging";
 pub const KEYWORDS_LOGGING: &str = "log level verbosity diagnostics debug trace session logs";
-pub const LABEL_LOG_LEVEL: &str = "Log level";
-pub const DESC_LOG_LEVEL: &str = "How much detail the application log records. Error records the least and Trace the most. Debug and Trace grow the log quickly and are meant for finding a problem. A change applies at once, without a restart. The log files are in the Logs folder listed on the File system page";
+pub const LABEL_LOG_LEVEL: &str = "Application log level";
+pub const DESC_LOG_LEVEL: &str =
+    "How much detail the application log records. Debug and Trace grow it quickly. Applies at once";
 pub fn log_level_label(level: transitus_core::settings::LogLevel) -> &'static str {
     use transitus_core::settings::LogLevel;
     match level {
@@ -152,7 +156,7 @@ pub const FOLDER_LOGS: &str = "Logs";
 pub const FOLDER_BACKUPS: &str = "Backups";
 pub const FOLDER_VAULT: &str = "Vault";
 pub const LABEL_SESSION_LOG_RETENTION: &str = "Delete logs older than";
-pub const DESC_SESSION_LOG_RETENTION: &str = "When Transitus starts it permanently deletes the .log files in the session logs folder that were last written more than this many days ago. Leave empty to keep every log. A number from 1 to 3650";
+pub const DESC_SESSION_LOG_RETENTION: &str = "At start-up, permanently deletes session logs not written for this many days, 1 to 3650. Empty keeps all";
 pub const SESSION_LOG_RETENTION_PLACEHOLDER: &str = "Off";
 pub const SESSION_LOG_RETENTION_UNIT: &str = "days";
 pub const NOTE_SESSION_LOG_RETENTION_INVALID: &str =
@@ -167,7 +171,7 @@ pub fn session_log_retention_label(days: Option<u16>) -> String {
     }
 }
 
-pub const LABEL_SESSION_LOG_NAME_FORMAT: &str = "Log file name";
+pub const LABEL_SESSION_LOG_NAME_FORMAT: &str = "Session log file name";
 pub const DESC_SESSION_LOG_NAME_FORMAT: &str = "The name new session logs get, built from tokens such as {date} and {session}. Leave empty for the default, {date}_{session}.log. The Options button lists the tokens and common formats";
 pub const NOTE_SESSION_LOG_NAME_INVALID: &str =
     "This format cannot make a file name, so it was not saved";
@@ -212,7 +216,7 @@ pub fn log_format_help_window_title() -> String {
 pub const LOCKED_BADGE: &str = "Locked";
 pub const LOCKED_BY_POLICY: &str = "Locked by administrator policy";
 pub const ENFORCED_BY_ADMINISTRATOR: &str = "Enforced by administrator";
-pub const LABEL_ESCAPE_STRICT: &str = "Strict escapes";
+pub const LABEL_ESCAPE_STRICT: &str = "Strict terminal escapes";
 pub const MANAGED_BY_ADMINISTRATOR: &str = "Managed by your administrator";
 
 // Settings screen: errors
@@ -421,14 +425,14 @@ pub const SECTION_SEND_TO_SESSIONS: &str = COMMAND_PANEL_TITLE;
 pub const LABEL_SEND_LINE_ENDING: &str = "Send line ending";
 pub const DESC_SEND_LINE_ENDING: &str =
     "The send panel starts from this choice; raw sends add no line ending";
-pub const LABEL_SEND_CONFIRM_THRESHOLD: &str = "Confirm send above";
+pub const LABEL_SEND_CONFIRM_THRESHOLD: &str = "Ask before sending to more than";
 pub const DESC_SEND_CONFIRM_THRESHOLD: &str =
-    "A send to more than this many sessions asks first. 0 never asks. A number from 0 to 1000";
+    "A send to more sessions than this asks first. 0 never asks";
 pub const SEND_THRESHOLD_PLACEHOLDER: &str = "Sessions";
 pub const NOTE_SEND_CONFIRM_THRESHOLD_INVALID: &str =
     "Enter a whole number of sessions from 0 to 1000";
-pub const LABEL_CONNECT_CONFIRM: &str = "Confirm connect above";
-pub const DESC_CONNECT_CONFIRM: &str = "Connecting to more than this many sessions at once (several selected sessions, or Connect to all sessions on a folder that has no sessions in subfolders) asks first. 0 never asks. A number from 0 to 1000. An administrator can set this for you. Scripts and the local API are not asked";
+pub const LABEL_CONNECT_CONFIRM: &str = "Ask before connecting to more than";
+pub const DESC_CONNECT_CONFIRM: &str = "Connecting to more sessions than this at once asks first. 0 never asks. Scripts are never asked";
 pub const CONNECT_CONFIRM_PLACEHOLDER: &str = "Sessions";
 pub const CONNECT_CONFIRM_UNIT: &str = "sessions";
 pub const CONNECT_CONFIRM_NEVER: &str = "Never asks";
@@ -439,25 +443,27 @@ pub const SECTION_PANELS: &str = "Panels & tabs";
 pub const LABEL_SESSION_LIST_OPEN_ON: &str = "Session list opens on";
 pub const DESC_SESSION_LIST_OPEN_ON: &str = "Hover opens the session list when the pointer reaches its tab on the left edge; Click waits for a click on the tab. It applies while the list is not pinned. F6 opens it either way";
 pub const LABEL_DRAWER_OPEN_ON: &str = "Extensibility opens on";
-pub const DESC_DRAWER_OPEN_ON: &str = "The Extensibility drawer holds Send to sessions, the button bars, scripts and SFTP. Hover opens it when the pointer reaches its tab along the bottom edge; Click waits for a click on the tab. Ctrl+Alt+Down opens it either way";
+pub const DESC_DRAWER_OPEN_ON: &str = "The bottom drawer (Send to sessions, button bars, scripts, SFTP). Hover opens it at its tab, Click waits for a click";
 pub const SECTION_TABS: &str = "Tabs";
 pub const LABEL_CLOSE_TAB_ON_DISCONNECT: &str = "Close tab on disconnect";
 pub const CLOSE_TAB_ON_DISCONNECT_ENABLE: &str = "Close a session tab when its session disconnects";
-pub const DESC_CLOSE_TAB_ON_DISCONNECT: &str = "Closes a session tab of any protocol once its session was connected and then ended, lost its connection or was disconnected by you. A tab whose connection failed stays open with the reason and Retry, and a tab a running script holds stays open. An administrator can set this for you";
+pub const DESC_CLOSE_TAB_ON_DISCONNECT: &str =
+    "Closes a session tab after its session ends. A tab whose connect failed stays open";
 pub const SECTION_SESSION_HISTORY: &str = "Session History";
-pub const LABEL_HISTORY_MAX: &str = "Keep last";
-pub const DESC_HISTORY_MAX: &str = "How many of the sessions you connected to last the session history at the bottom of the session list keeps, newest first, from 1 to 100. A lower number drops the oldest at once";
+pub const LABEL_HISTORY_MAX: &str = "Sessions to keep";
+pub const DESC_HISTORY_MAX: &str =
+    "How many recent sessions the history keeps, 1 to 100. A lower number drops the oldest at once";
 pub const HISTORY_MAX_PLACEHOLDER: &str = "1-100";
 pub const HISTORY_MAX_UNIT: &str = "sessions";
 pub const NOTE_HISTORY_MAX_INVALID: &str = "Enter a whole number of sessions from 1 to 100";
-pub const LABEL_HISTORY_CLEAR_ON_EXIT: &str = "Clear on exit";
+pub const LABEL_HISTORY_CLEAR_ON_EXIT: &str = "Clear history on exit";
 pub const HISTORY_CLEAR_ON_EXIT_ENABLE: &str = "Clear the session history when Transitus exits";
 pub const DESC_HISTORY_CLEAR_ON_EXIT: &str = "Empties the session history when Transitus exits, so the next start begins without one. Off keeps it from one start to the next";
 pub const SECTION_DOWNLOADS: &str = "Downloads";
-pub const LABEL_MARK_DOWNLOADS: &str = "Mark downloads";
+pub const LABEL_MARK_DOWNLOADS: &str = "Mark downloads as from the internet";
 pub const MARK_DOWNLOADS_ENABLE: &str =
     "Mark files downloaded from servers as coming from the internet";
-pub const DESC_MARK_DOWNLOADS: &str = "Windows only. Gives a file you download from a server into a folder the Mark of the Web, so SmartScreen, Office Protected View and macro blocking treat it like a browser download. Files Transitus caches to open or view are always marked. A volume that is not NTFS cannot hold the mark and leaves the file unmarked";
+pub const DESC_MARK_DOWNLOADS: &str = "Windows only. Marks files you download as coming from the internet (Mark of the Web), so SmartScreen and Office warn about them";
 pub const SECTION_MOUSE_AND_SCROLLING: &str = "Mouse & Scrolling";
 pub const KEYWORDS_MOUSE_AND_SCROLLING: &str =
     "mouse scroll scrolling wheel notch zoom font size reset ctrl";
@@ -476,7 +482,7 @@ pub const ZOOM_PERCENT_PLACEHOLDER: &str = "1-50";
 pub const ZOOM_PERCENT_UNIT: &str = "%";
 pub const NOTE_ZOOM_PERCENT_INVALID: &str = "Enter a percent from 1 to 50";
 
-/// The value of the Keep last row of the Session History card.
+/// The value of the Sessions to keep row of the Session History card.
 pub fn history_max_label(sessions: u16) -> String {
     match sessions {
         1 => "1 session".to_owned(),
@@ -507,13 +513,13 @@ pub const NOTE_HOST_KEYS_NEXT_SESSION: &str =
     "Host key settings apply to sessions opened or reconnected after you save";
 pub const LABEL_HOST_KEY_TOFU: &str = "Confirm new hosts";
 pub const DESC_HOST_KEY_TOFU: &str =
-    "Default: Yes. No refuses hosts that are not in the known hosts list";
-pub const LABEL_HOST_KEY_STRICT_KEX: &str = "Strict KEX";
+    "Yes asks before trusting a new host key. No refuses hosts missing from the known hosts list. Default: Yes";
+pub const LABEL_HOST_KEY_STRICT_KEX: &str = "Strict key exchange";
 pub const DESC_HOST_KEY_STRICT_KEX: &str =
-    "Default: No, which only warns. Yes refuses servers that do not support it";
-pub const LABEL_HOST_KEY_LEGACY: &str = "Legacy host keys";
+    "Yes refuses servers without strict key exchange. No only warns. Default: No";
+pub const LABEL_HOST_KEY_LEGACY: &str = "Accept legacy host keys";
 pub const DESC_HOST_KEY_LEGACY: &str =
-    "Default: No. Yes accepts DSA, short RSA and SHA-1 ssh-rsa host keys";
+    "Yes accepts DSA, short RSA and SHA-1 ssh-rsa host keys. Default: No";
 
 pub const fn host_key_choice_label(choice: Option<bool>) -> &'static str {
     match choice {

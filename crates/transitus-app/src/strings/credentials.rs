@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::dialogs::vault_manager::{EntryChoice, KeyFailure, Uses};
-use crate::dialogs::vault_setup::{MIN_PASSWORD_CHARS, PasswordProblem, SetupFailure};
+use crate::dialogs::vault_setup::{PasswordProblem, SetupFailure, MIN_PASSWORD_CHARS};
 
 use super::chrome::APP_NAME;
 
@@ -26,8 +26,8 @@ pub const VAULT_UNLOCK_BUSY: &str = "Unlocking...";
 pub const VAULT_UNLOCK_INTERRUPTED: &str = "the unlock was interrupted";
 pub const VAULT_UNLOCK_NO_VAULT: &str = "there is no vault";
 pub const SECTION_VAULT: &str = "Credential vault";
-pub const LABEL_VAULT_IDLE_LOCK: &str = "Vault idle lock";
-pub const LABEL_VAULT_SCREEN_LOCK: &str = "Screen lock and sleep";
+pub const LABEL_VAULT_IDLE_LOCK: &str = "Lock vault when idle";
+pub const LABEL_VAULT_SCREEN_LOCK: &str = "Lock vault on screen lock or sleep";
 pub const VAULT_SCREEN_LOCK_ENABLE: &str =
     "Lock the vault when the screen locks or the machine sleeps";
 
@@ -476,7 +476,8 @@ pub const VAULT_ENTRY_PASSWORD: &str = "Password";
 pub const VAULT_ENTRY_NEW_PASSWORD: &str = "New password";
 pub const VAULT_ENTRY_KEEP_PASSWORD: &str = "Leave it empty to keep the stored password";
 pub const VAULT_ENTRY_PAGE_DETAILS: &str = "Details";
-pub const VAULT_ENTRY_TAGS_NOTE: &str = "A session that has one of these tags and no credential of \
+pub const VAULT_ENTRY_TAGS_NOTE: &str =
+    "A session that has one of these tags and no credential of \
      its own signs in with this credential, ahead of a credential its protocol profile gives. Tags \
      match exactly: Core does not match core";
 pub const VAULT_ENTRY_PRIVATE_KEY: &str = "Private key";

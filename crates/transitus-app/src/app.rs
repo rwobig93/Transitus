@@ -1164,8 +1164,8 @@ impl App {
     /// A remote display tab opened from the session list: like a new terminal tab, the keyboard
     /// and the list's overlay leave for it.
     fn rdp_opened(&mut self, effects: rdp_session::Effects) -> Task<Message> {
-        let focus = if self.windows.mode() == WindowMode::Central {
-            self.panels.focus_workspace()
+        let focus = if effects.notices.is_empty() {
+            self.leave_session_list()
         } else {
             Task::none()
         };
@@ -1448,10 +1448,7 @@ impl App {
                 .open_file_session(open, &mut self.sessions, &mut self.windows);
             tasks.push(self.run_effects(opened, Message::Files));
         }
-        // Like a new terminal tab: the keyboard leaves the session tree for the new tab.
-        if self.windows.mode() == WindowMode::Central && !self.sessions.has_prompt() {
-            tasks.push(self.panels.focus_workspace());
-        }
+        tasks.push(self.leave_session_list());
         Task::batch(tasks)
     }
 
@@ -1541,14 +1538,23 @@ impl App {
         Task::batch([task, windows])
     }
 
-    /// A session tab just opened in the main window (Central mode, no prompt waiting): give
-    /// the keyboard to its terminal instead of the session tree it was opened from.
+    /// A session tab just opened: leave the session list for it.
     fn focus_new_session(&mut self, tabs_before: usize) -> Task<Message> {
-        let opened = self.sessions.tabs().count() > tabs_before;
-        if opened && self.windows.mode() == WindowMode::Central && !self.sessions.has_prompt() {
-            self.panels.focus_workspace()
+        if self.sessions.tabs().count() > tabs_before {
+            self.leave_session_list()
         } else {
             Task::none()
+        }
+    }
+
+    /// A tab opened from the session list: an unpinned list slides away in every window mode.
+    /// In Central mode, with no prompt waiting, the keyboard also moves from the panel to the
+    /// new tab; in the other modes the tab lives in a window of its own that takes the keyboard.
+    fn leave_session_list(&mut self) -> Task<Message> {
+        if self.windows.mode() == WindowMode::Central && !self.sessions.has_prompt() {
+            self.panels.focus_workspace()
+        } else {
+            self.panels.collapse_unpinned_overlay()
         }
     }
 
@@ -2440,8 +2446,8 @@ impl App {
         // the session tree for the new tab.
         let new_tab = opened.notices.is_empty();
         let tabs = self.run_effects(opened, Message::Vnc);
-        let focus = if new_tab && self.windows.mode() == WindowMode::Central {
-            self.panels.focus_workspace()
+        let focus = if new_tab {
+            self.leave_session_list()
         } else {
             Task::none()
         };

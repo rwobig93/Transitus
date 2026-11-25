@@ -770,12 +770,6 @@ impl<M: Send + 'static> Panels<M> {
         self.sync()
     }
 
-    /// Grows the open bottom drawer by `delta` logical pixels, like the keyboard resize.
-    #[cfg(feature = "screenshots")]
-    pub fn grow_drawer(&mut self, delta: f32) {
-        self.dock.resize_by(Slot::Bottom, delta);
-    }
-
     /// The bottom panel shown as the open drawer.
     #[cfg(all(test, feature = "screenshots"))]
     pub fn open_drawer_panel(&self) -> Option<&PanelId> {
@@ -827,6 +821,17 @@ impl<M: Send + 'static> Panels<M> {
         } else {
             synced
         }
+    }
+
+    /// Closes a side panel that slid in as the overlay (an unpinned panel, the session list
+    /// included) once something was opened from it. A pinned or docked panel and the bottom
+    /// drawer stay as they are, and so does the focus unless the overlay held it.
+    pub fn collapse_unpinned_overlay(&mut self) -> Task<M> {
+        if self.dock.overlay().is_none() || self.dock.drawer().is_some() {
+            return Task::none();
+        }
+        self.dock.dismiss_overlay();
+        self.sync()
     }
 
     /// Dismisses visual focus after a press on blank space inside panel `inside`
@@ -1984,6 +1989,33 @@ mod tests {
 
         let _ = panels.focus_workspace();
         assert_eq!(panels.dock().overlay(), None, "click");
+    }
+
+    #[test]
+    fn collapsing_the_unpinned_overlay_closes_a_hover_and_a_click_opened_one() {
+        let mut panels = auto_hide_panels();
+        let _ = panels.update(Message::TabHovered(id("tree")));
+        let _ = panels.collapse_unpinned_overlay();
+        assert_eq!(panels.dock().overlay(), None, "hover");
+
+        let _ = panels.update(Message::TabClicked(id("tree")));
+        assert_eq!(panels.dock().focus(), Some(&id("tree")));
+        let _ = panels.collapse_unpinned_overlay();
+        assert_eq!(panels.dock().overlay(), None, "click");
+        assert_eq!(panels.dock().focus(), None, "the overlay held the focus");
+    }
+
+    #[test]
+    fn collapsing_the_unpinned_overlay_leaves_a_pinned_panel_and_an_open_drawer() {
+        let mut panels = panels_with(&[("tree", Slot::Left), ("cmd", Slot::Bottom)]);
+        let _ = panels.update(Message::TabClicked(id("tree")));
+        let focus = panels.dock().focus().cloned();
+        let _ = panels.collapse_unpinned_overlay();
+        assert_eq!(panels.dock().focus(), focus.as_ref(), "pinned: untouched");
+
+        let _ = panels.open_drawer(&id("cmd"));
+        let _ = panels.collapse_unpinned_overlay();
+        assert_eq!(panels.dock().drawer(), Some(&id("cmd")));
     }
 
     #[test]

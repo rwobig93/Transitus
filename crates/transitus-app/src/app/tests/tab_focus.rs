@@ -367,6 +367,78 @@ fn opening_a_session_from_a_hover_opened_session_list_slides_the_list_away() {
     }
 }
 
+fn quick_telnet_request(port: u16) -> session_tree::Action {
+    session_tree::Action::QuickConnect(session_tree::QuickConnect {
+        protocol: session_tree::QuickProtocol::Telnet,
+        username: None,
+        host: "127.0.0.1".into(),
+        port,
+        port_typed: true,
+    })
+}
+
+#[test]
+fn opening_a_session_from_a_click_opened_session_list_closes_it_and_frees_the_panel_focus() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_with_hover_opened_session_list(&dir);
+    let tree = SessionTree::panel_id();
+    let _ = app.update(Message::Panels(panels::Message::TabClicked(tree.clone())));
+    assert_eq!(app.panels.dock().focus(), Some(&tree), "the list has focus");
+    let closed = crate::session::test_support::ClosedPort::reserve();
+
+    let _ = app.session_tree_action(quick_telnet_request(closed.port()));
+
+    assert_eq!(app.panels.dock().overlay(), None);
+    assert_eq!(app.panels.dock().focus(), None);
+    assert_eq!(app.keyboard_owner(), KeyboardOwner::Workspace);
+}
+
+#[test]
+fn opening_a_session_slides_the_list_away_in_every_window_mode() {
+    for mode in [WindowMode::SessionList, WindowMode::Central] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_hover_opened_session_list(&dir);
+        pick_mode(&mut app, mode);
+        let _ = app.update(Message::Windows(window_modes::Message::ConfirmModeSwitch));
+        let tree = SessionTree::panel_id();
+        let _ = app.update(Message::Panels(panels::Message::TabHovered(tree.clone())));
+        assert_eq!(app.panels.dock().overlay(), Some(&tree), "{mode:?}");
+        let closed = crate::session::test_support::ClosedPort::reserve();
+
+        let _ = app.session_tree_action(quick_telnet_request(closed.port()));
+
+        assert_eq!(app.panels.dock().overlay(), None, "{mode:?}");
+    }
+}
+
+#[test]
+fn a_connect_that_opens_no_tab_leaves_the_session_list_open() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_with_hover_opened_session_list(&dir);
+    let tree = SessionTree::panel_id();
+
+    let _ = app.session_tree_action(session_tree::Action::Connect(
+        transitus_core::model::SessionId::random(),
+    ));
+
+    assert_eq!(app.sessions.tabs().count(), 0);
+    assert_eq!(app.panels.dock().overlay(), Some(&tree));
+}
+
+#[test]
+fn a_pinned_session_list_stays_when_a_session_opens() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_in(&dir, LockedFields::default());
+    let tree = SessionTree::panel_id();
+    assert!(app.panels.dock().is_pinned(&tree));
+    let closed = crate::session::test_support::ClosedPort::reserve();
+
+    let _ = app.session_tree_action(quick_telnet_request(closed.port()));
+
+    assert!(app.panels.dock().is_pinned(&tree));
+    assert!(app.panels.dock().is_docked(&tree));
+}
+
 #[test]
 fn the_pointer_reaching_the_toolbar_closes_a_hover_opened_session_list() {
     use crate::panels::focus_probe::Probe;

@@ -29,6 +29,37 @@ const SECTION_MAX_HEIGHT: f32 = 320.0;
 /// The height of one line of the text of a section.
 const LINE_HEIGHT: f32 = style::TEXT_BASE * 1.4;
 
+/// The narrowest the window gets (`ChildKind::SessionDetails.min_size()`).
+const MIN_WINDOW_WIDTH: f32 = 400.0;
+
+/// The width the text of a section loses to the page padding, the scrollbar and the padding of
+/// the editor.
+const TEXT_INSET: f32 = 4.0 * style::SPACE_SM + 10.0;
+
+/// A glyph's width as a share of the font size, rounded up so the estimate errs high.
+const GLYPH_WIDTH_RATIO: f32 = 0.6;
+
+/// How many characters of the text of a section fit one row at the narrowest window.
+const CHARS_PER_ROW: usize =
+    ((MIN_WINDOW_WIDTH - TEXT_INSET) / (style::TEXT_BASE * GLYPH_WIDTH_RATIO)) as usize;
+
+/// The rows `text` takes when each row holds `chars_per_row` characters: every logical line
+/// takes at least one row and one more for each further `chars_per_row` characters.
+fn visual_rows(text: &str, chars_per_row: usize) -> usize {
+    let per_row = chars_per_row.max(1);
+    let rows: usize = text
+        .lines()
+        .map(|line| line.chars().count().div_ceil(per_row).max(1))
+        .sum();
+    rows.max(1)
+}
+
+/// The height of the text of a section: tall enough for its wrapped rows, up to the cap.
+fn text_height(text: &str) -> f32 {
+    let rows = visual_rows(text, CHARS_PER_ROW) as f32;
+    (rows * LINE_HEIGHT + 2.0 * style::SPACE_SM).min(SECTION_MAX_HEIGHT)
+}
+
 /// A message of one details window.
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -221,8 +252,7 @@ impl SessionDetailsWindows {
         } else {
             strings::SESSION_DETAILS_COPY
         };
-        let lines = section.shown.text().lines().count().max(1) as f32;
-        let height = (lines * LINE_HEIGHT + 2.0 * style::SPACE_SM).min(SECTION_MAX_HEIGHT);
+        let height = text_height(section.shown.text());
         column![
             row![
                 heading,
@@ -304,6 +334,36 @@ mod tests {
             .iter()
             .position(|section| section.heading == heading)
             .expect("section")
+    }
+
+    #[test]
+    fn rows_count_wrapped_lines_not_logical_lines() {
+        assert_eq!(visual_rows("short", 10), 1);
+        assert_eq!(visual_rows("", 10), 1);
+        assert_eq!(visual_rows(&"x".repeat(30), 10), 3);
+        assert_eq!(visual_rows(&"x".repeat(31), 10), 4);
+        assert_eq!(visual_rows(&format!("a\n\n{}", "x".repeat(20)), 10), 4);
+    }
+
+    #[test]
+    fn a_long_single_line_value_grows_the_section_within_the_cap() {
+        let mut windows = SessionDetailsWindows::default();
+        let window = window::Id::unique();
+        windows.open(window, TabId::test(4));
+        windows.sync(
+            window,
+            &SessionDetails::new("summary").section(
+                strings::SESSION_DETAILS_CONNECTION,
+                [(strings::SESSION_DETAIL_ENDPOINT, Some("h".repeat(500)))],
+            ),
+        );
+        let long = &windows.open[&window].sections
+            [position(&windows, window, strings::SESSION_DETAILS_CONNECTION)];
+
+        let height = text_height(long.shown.text());
+
+        assert!(height > LINE_HEIGHT + 2.0 * style::SPACE_SM);
+        assert!(height <= SECTION_MAX_HEIGHT);
     }
 
     #[test]

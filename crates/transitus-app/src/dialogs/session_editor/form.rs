@@ -771,6 +771,14 @@ impl SessionForm {
         (&mut self.general, &mut self.protocols)
     }
 
+    /// Takes the draft of `field` from `from` into the form or unit that owns it, for a bulk edit
+    /// that copies a field's draft over; whether something owns the field. Fields no unit owns
+    /// (the name, the notes, the protocol) and the tags (a bulk edit merges them) are not copied.
+    pub(super) fn copy_field(&mut self, field: FieldId, from: &Self) -> bool {
+        self.general.copy_field(field, &from.general)
+            || self.protocols.copy_field(field, &from.protocols)
+    }
+
     /// Whether anything differs from what the form was opened with.
     pub fn is_dirty(&self) -> bool {
         self.general != self.initial.0 || self.protocols != self.initial.1

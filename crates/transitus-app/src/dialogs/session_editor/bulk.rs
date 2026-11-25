@@ -505,19 +505,17 @@ impl BulkForm {
         {
             form.inherit_unit(field);
         }
-        let (general, protocols) = form.drafts_mut();
         for (&field, _) in self
             .changes
             .iter()
             .filter(|(_, change)| **change == BulkChange::Set)
         {
             if field == FieldId::Tags {
+                let (general, _) = form.drafts_mut();
                 let from = self.scratch.general();
                 general.merge_tags(from.tags.entries(), self.tags_remove.entries());
             } else {
-                // Fields no unit owns are not bulk-editable (the name, notes, the protocol).
-                let _ = general.copy_field(field, self.scratch.general())
-                    || protocols.copy_field(field, self.scratch.protocols());
+                form.copy_field(field, &self.scratch);
             }
         }
     }

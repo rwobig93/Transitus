@@ -2133,6 +2133,43 @@ fn every_unit_row_stores_an_edit_even_at_the_inherited_value_and_a_reset_unsets_
 }
 
 #[test]
+fn copying_a_unit_field_carries_its_edit_to_a_blank_form() {
+    for (kind, edit) in unit_edits() {
+        let field = edit.field();
+        let blank = ProtocolForms::from_config(&blank_config(kind));
+        let mut source = blank.clone();
+        source.edit(edit.clone());
+        assert_ne!(source, blank, "{edit:?} changes the source");
+
+        let mut target = blank.clone();
+        assert!(target.copy_field(field, &source), "{field:?} is owned");
+
+        assert_eq!(target, source, "{edit:?} is copied whole");
+    }
+}
+
+#[test]
+fn every_protocol_unit_field_is_owned_by_some_form() {
+    let source = ProtocolForms::default();
+    for field in UNIT_FIELDS.into_iter().chain([
+        FieldId::Forwarding,
+        FieldId::X11,
+        FieldId::SshAlgorithms,
+        FieldId::SshSmartCardKey,
+        FieldId::SshPortKnock,
+    ]) {
+        assert!(
+            ProtocolForms::default().copy_field(field, &source),
+            "{field:?} has no copy_field owner"
+        );
+    }
+    assert!(
+        !ProtocolForms::default().copy_field(FieldId::Name, &source),
+        "a field no unit owns is rejected"
+    );
+}
+
+#[test]
 fn an_off_drive_and_smart_card_are_stored_as_the_explicit_off_form() {
     let mut forms = ProtocolForms::default();
     forms.edit(ProtocolEdit::Rdp(RdpEdit::DriveFolder(String::new())));

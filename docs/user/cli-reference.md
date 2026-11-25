@@ -118,7 +118,7 @@ transitus-cli run-script backup.lua --ask --arg retries=5
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `--arg KEY=VALUE` | none | Passes an argument to the script (`transitus.args.KEY` in Lua and JavaScript, `sys.argv` in Python). Repeat it for more arguments. Checked against the script's [declared parameters](#script-parameters) |
+| `--arg KEY=VALUE` | none | Passes an argument to the script (`transitus.args.KEY` in Lua and JavaScript, `Run.args` or `sys.argv` in Python). Repeat it for more arguments. Checked against the script's [declared parameters](#script-parameters) |
 | `--headless` | off | Runs headless even when Transitus is running |
 | `--data-dir DIR` | your Transitus folders | Runs headless on `DIR` instead, with settings in `DIR/config` and logs in `DIR/logs`, laid out like a portable install. For tests and separate stores |
 | `--timeout SECONDS` | `3600` | Stops the run after this long, waits included (an unanswered `--ask` form counts separately from the run); at most `86400` (one day) |

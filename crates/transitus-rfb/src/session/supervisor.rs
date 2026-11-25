@@ -3,6 +3,7 @@
 use std::fmt;
 use std::future::Future;
 use std::io;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -11,6 +12,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use transitus_proto::attempts::ConnectAttempts;
 use transitus_proto::lifecycle::{LadderStep, ReconnectLadder};
+use transitus_proto::supervisor::{Cycle, Supervised, supervise};
 use transitus_proto::timeout::pausable_timeout;
 
 use super::established::{Ended, RfbSession};
@@ -187,99 +189,20 @@ struct Supervisor<S> {
 
 impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
     async fn run(mut self) {
-        let of = self.options.connect.attempts();
-        if !self.events.send(SessionEvent::Link(LinkState::Connecting {
-            attempt: 1,
-            of,
-            last_error: None,
-        })) {
-            return;
-        }
-        loop {
-            let timeout = self.connect_timeout();
-            let connecting = connect_once(&self.connect, &self.negotiator, &self.options);
-            let outcome = pausable_timeout(timeout, self.negotiator.prompting(), connecting)
-                .await
-                .unwrap_or(Err(RfbError::TimedOut(timeout)));
-            let error = match outcome {
-                Ok(session) => {
-                    self.ladder.up();
-                    if !self
-                        .events
-                        .send(SessionEvent::Connected(session.info().clone()))
-                    {
-                        return;
-                    }
-                    match session
-                        .run(self.sink.as_mut(), &mut self.commands, &self.events)
-                        .await
-                    {
-                        Ok(Ended::Closed) => return self.closed(None),
-                        Ok(Ended::OwnerGone) => return,
-                        Err(error) => error,
-                    }
-                }
-                Err(error) => error,
-            };
-            let was_up = self.ladder.was_up();
-            let transient = is_transient(&error);
-            let (attempt, delay) = match self.ladder.failed(transient) {
-                LadderStep::GiveUp if was_up && transient => {
-                    let detail = format!(
-                        "{error} (gave up after {} reconnect attempts)",
-                        self.ladder.policy().max_attempts
-                    );
-                    return self.failed(&error, RfbFailure::of(&error, true).with_detail(detail));
-                }
-                LadderStep::GiveUp => {
-                    return self.failed(&error, RfbFailure::of(&error, was_up));
-                }
-                LadderStep::Connect { attempt, delay } => {
-                    if !self.wait(delay).await {
-                        return;
-                    }
-                    let state = LinkState::Connecting {
-                        attempt,
-                        of,
-                        last_error: Some(RfbFailure::of(&error, false)),
-                    };
-                    if !self.events.send(SessionEvent::Link(state)) {
-                        return;
-                    }
-                    continue;
-                }
-                LadderStep::Reconnect { attempt, delay } => (attempt, delay),
-            };
-            let state = LinkState::Reconnecting {
-                attempt,
-                max_attempts: self.ladder.policy().max_attempts,
-                delay,
-                reason: RfbFailure::of(&error, true),
-            };
-            if !self.events.send(SessionEvent::Link(state)) || !self.wait(delay).await {
-                return;
-            }
-            if let Some(respec) = self.respec.as_mut() {
-                match respec(attempt).await {
-                    Respec::Keep => {}
-                    Respec::Replace {
-                        connect,
-                        negotiator,
-                        attempts,
-                    } => {
-                        self.connect = connect;
-                        self.negotiator = negotiator;
-                        if let Some(attempts) = attempts {
-                            self.take_attempts(&attempts);
-                        }
-                    }
-                    Respec::Attempts(attempts) => self.take_attempts(&attempts),
-                    Respec::Stop(reason) => {
-                        return self
-                            .closed(Some(RfbFailure::message(FailureKind::Stopped, reason)));
-                    }
-                }
-            }
+        supervise(&mut self).await;
+    }
+
+    /// The first-connect attempts; [`Self::take_attempts`] keeps them.
+    fn connect_attempts(&self) -> u32 {
+        self.options.connect.attempts()
+    }
+
+    /// Sends `event`; [`ControlFlow::Break`] when the owner is gone.
+    fn send(&self, event: SessionEvent) -> ControlFlow<()> {
+        if self.events.send(event) {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
         }
     }
 
@@ -347,5 +270,121 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervisor<S> {
         let _ = self
             .events
             .send(SessionEvent::Link(LinkState::Closed { error }));
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin + Send> Supervised for Supervisor<S> {
+    type Error = RfbError;
+
+    async fn begin(&mut self) -> ControlFlow<()> {
+        self.send(SessionEvent::Link(LinkState::Connecting {
+            attempt: 1,
+            of: self.connect_attempts(),
+            last_error: None,
+        }))
+    }
+
+    async fn cycle(&mut self) -> Cycle<RfbError> {
+        let timeout = self.connect_timeout();
+        let connecting = connect_once(&self.connect, &self.negotiator, &self.options);
+        let outcome = pausable_timeout(timeout, self.negotiator.prompting(), connecting)
+            .await
+            .unwrap_or(Err(RfbError::TimedOut(timeout)));
+        let session = match outcome {
+            Ok(session) => session,
+            Err(error) => return Cycle::Failed { error, ran: false },
+        };
+        self.ladder.up();
+        if self
+            .send(SessionEvent::Connected(session.info().clone()))
+            .is_break()
+        {
+            return Cycle::Done;
+        }
+        match session
+            .run(self.sink.as_mut(), &mut self.commands, &self.events)
+            .await
+        {
+            Ok(Ended::Closed) => {
+                self.closed(None);
+                Cycle::Done
+            }
+            Ok(Ended::OwnerGone) => Cycle::Done,
+            Err(error) => Cycle::Failed { error, ran: true },
+        }
+    }
+
+    fn step(&mut self, error: &RfbError, _ran: bool) -> LadderStep {
+        self.ladder.failed(is_transient(error))
+    }
+
+    async fn connect_again(
+        &mut self,
+        error: RfbError,
+        attempt: u32,
+        delay: Duration,
+    ) -> ControlFlow<()> {
+        if !self.wait(delay).await {
+            return ControlFlow::Break(());
+        }
+        self.send(SessionEvent::Link(LinkState::Connecting {
+            attempt,
+            of: self.connect_attempts(),
+            last_error: Some(RfbFailure::of(&error, false)),
+        }))
+    }
+
+    async fn reconnect(
+        &mut self,
+        error: RfbError,
+        attempt: u32,
+        delay: Duration,
+    ) -> ControlFlow<()> {
+        let state = LinkState::Reconnecting {
+            attempt,
+            max_attempts: self.ladder.policy().max_attempts,
+            delay,
+            reason: RfbFailure::of(&error, true),
+        };
+        self.send(SessionEvent::Link(state))?;
+        if !self.wait(delay).await {
+            return ControlFlow::Break(());
+        }
+        let Some(respec) = self.respec.as_mut() else {
+            return ControlFlow::Continue(());
+        };
+        match respec(attempt).await {
+            Respec::Keep => {}
+            Respec::Replace {
+                connect,
+                negotiator,
+                attempts,
+            } => {
+                self.connect = connect;
+                self.negotiator = negotiator;
+                if let Some(attempts) = attempts {
+                    self.take_attempts(&attempts);
+                }
+            }
+            Respec::Attempts(attempts) => self.take_attempts(&attempts),
+            Respec::Stop(reason) => {
+                self.closed(Some(RfbFailure::message(FailureKind::Stopped, reason)));
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    async fn give_up(&mut self, error: RfbError) {
+        // The ladder's step leaves `was_up` as it was.
+        let was_up = self.ladder.was_up();
+        if was_up && is_transient(&error) {
+            let detail = format!(
+                "{error} (gave up after {} reconnect attempts)",
+                self.ladder.policy().max_attempts
+            );
+            return self.failed(&error, RfbFailure::of(&error, true).with_detail(detail));
+        }
+        self.failed(&error, RfbFailure::of(&error, was_up));
     }
 }

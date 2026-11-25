@@ -2,7 +2,8 @@
 //! trait every protocol crate (SSH, Telnet, Serial, and RDP/VNC via
 //! `transitus-display`) implements against, a
 //! [`lifecycle::ConnectionLifecycle`] driving connect/reconnect
-//! transitions, a [`keepalive::KeepaliveScheduler`], and a
+//! transitions, the [`supervisor::supervise`] reconnect loop of the RDP
+//! and VNC sessions, a [`keepalive::KeepaliveScheduler`], and a
 //! [`mock::MockTransport`] for tests, and the [`certificate_trust`] of the
 //! rustls-based TLS legs (FTPS, RDP). See `transport`'s module doc for why
 //! this crate uses native return-position `impl Future` instead of the
@@ -15,6 +16,7 @@ pub mod knock;
 pub mod lifecycle;
 pub mod mock;
 pub mod restriction;
+pub mod supervisor;
 pub mod timeout;
 pub mod transport;
 

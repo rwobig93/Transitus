@@ -25,7 +25,7 @@ A browser stamps a downloaded file with a `Zone.Identifier` stream (the Mark of 
 Unblock-File -Path .\transitus-<version>-windows-x86_64.msi
 ```
 
-Transitus does the same for files it downloads from a server on Windows. The cached copy it makes to open or view a server file always gets the `Zone.Identifier` stream (`ZoneId=3`), so the opened file is treated as an internet download: SmartScreen applies, Office opens a document in Protected View and macros stay blocked. A file the user downloads into a folder gets the same stream while the **Mark downloads** setting is on, which is the default (see the [settings](../user/settings.md) reference). The stream carries only the zone, no host or address. On a volume that is not NTFS the stream cannot be written and the file is left unmarked without an error
+Transitus does the same for files it downloads from a server on Windows. The cached copy it makes to open or view a server file always gets the `Zone.Identifier` stream (`ZoneId=3`), so the opened file is treated as an internet download: SmartScreen applies, Office opens a document in Protected View and macros stay blocked. A file the user downloads into a folder gets the same stream while the **Mark downloads as from the internet** setting is on, which is the default (see the [settings](../user/settings.md) reference). The stream carries only the zone, no host or address. On a volume that is not NTFS the stream cannot be written and the file is left unmarked without an error
 
 Do not treat unblocking as verification. Verify the package first ([deployment.md](deployment.md#choose-and-verify-a-package)), then unblock or distribute it
 

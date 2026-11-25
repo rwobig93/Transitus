@@ -1,6 +1,6 @@
 # Built-in scripts
 
-Audience: administrators and users
+Audience: users, administrators
 
 Transitus ships fourteen Python scripts that grow disks, join a domain, clean up space, report on health, install updates, restart services, manage SSH keys and audit certificates and firewalls. They work through the tab you start them from: they type their commands into that tab, so you see everything they do. Every script that changes something shows a plan, runs a dry run and asks before it touches the host
 

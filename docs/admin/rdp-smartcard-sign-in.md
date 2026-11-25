@@ -1,6 +1,6 @@
 # Smart card sign-in to RDP servers
 
-Audience: administrators and users
+Audience: users, administrators
 
 Users: [Before you start](#before-you-start), [Set up a session](#set-up-a-session) and [Sign in](#sign-in). Administrators: [Forbid it](#forbid-it-admin-policy)
 

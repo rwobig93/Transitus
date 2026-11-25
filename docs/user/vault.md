@@ -169,7 +169,7 @@ Protected KeePass fields and Bitwarden hidden, boolean and linked fields are nev
 
 ### Locking and sources
 
-Sources lock exactly when the vault locks, by any of the ways in [Locking](#locking), and the vault's **Screen lock and sleep** setting decides for sources too. Locking drops what Transitus holds of a source: for KeePass the opened database and the key, for Bitwarden the session key, and `bw lock` runs for the source's data folder. Connections that are already open keep running. Unlocking the vault does not unlock sources; they unlock when a credential needs them
+Sources lock exactly when the vault locks, by any of the ways in [Locking](#locking), and the vault's **Lock vault on screen lock or sleep** setting decides for sources too. Locking drops what Transitus holds of a source: for KeePass the opened database and the key, for Bitwarden the session key, and `bw lock` runs for the source's data folder. Connections that are already open keep running. Unlocking the vault does not unlock sources; they unlock when a credential needs them
 
 While a KeePass source is unlocked, Transitus keeps its opened database in memory, because the file is encrypted as a whole. This is the same exposure as holding the password, which opens the file anyway. See the [security model](../dev/security-model.md#external-credential-sources) for what else is not protected
 
@@ -238,9 +238,9 @@ The vault locks in four ways:
 | When | How |
 | --- | --- |
 | You choose **Lock vault** in the toolbar or the credential manager | At once |
-| You have not used Transitus for a while | After the time set in **Settings**, **Credential vault**, **Vault idle lock**: Never, 5, 15, 30 minutes, 1 hour, 2, 4, 8, 12 hours, 1, 2, 3 or 7 days, 1 day by default ([settings](settings.md#settings-window)). Keyboard, mouse and touch input in any Transitus window counts as use |
-| The screen locks | Where the operating system reports it, while **Settings**, **Credential vault**, **Screen lock and sleep** is on (it is off by default). Where it reports nothing, locking the screen does not lock the vault; lock it yourself or rely on the idle lock |
-| The machine suspends | Where the operating system reports the suspend, before the machine sleeps, while **Screen lock and sleep** is on (it is off by default). On every platform the app also notices a suspend afterwards because its periodic check comes much later than scheduled (more than 15 seconds), and then locks the vault under the same setting |
+| You have not used Transitus for a while | After the time set in **Settings**, **Credential vault**, **Lock vault when idle**: Never, 5, 15, 30 minutes, 1 hour, 2, 4, 8, 12 hours, 1, 2, 3 or 7 days, 1 day by default ([settings](settings.md#settings-window)). Keyboard, mouse and touch input in any Transitus window counts as use |
+| The screen locks | Where the operating system reports it, while **Settings**, **Credential vault**, **Lock vault on screen lock or sleep** is on (it is off by default). Where it reports nothing, locking the screen does not lock the vault; lock it yourself or rely on the idle lock |
+| The machine suspends | Where the operating system reports the suspend, before the machine sleeps, while **Lock vault on screen lock or sleep** is on (it is off by default). On every platform the app also notices a suspend afterwards because its periodic check comes much later than scheduled (more than 15 seconds), and then locks the vault under the same setting |
 
 What the operating system reports:
 

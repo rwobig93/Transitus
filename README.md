@@ -31,6 +31,7 @@ Download a package for your system from the [releases page](https://gitlab.wobig
 | Windows, no installer | `transitus-<version>-windows-x86_64.zip` | Extract it anywhere writable and run `transitus.exe` |
 | Debian and Ubuntu | `transitus-<version>-linux-x86_64.deb` | `sudo apt install ./transitus-<version>-linux-x86_64.deb` |
 | Other Linux | `transitus-<version>-linux-x86_64.AppImage` | `chmod +x` the file and run it |
+| Linux, Flatpak | `transitus.flatpak` bundle | See [Install Transitus as a Flatpak](docs/admin/flatpak.md) |
 | Other Linux, no installer | `transitus-<version>-linux-x86_64.tar.gz` | Extract it and run `transitus` |
 
 - The Windows programs are not signed with a code-signing certificate, so Windows SmartScreen may warn on first run. See [SmartScreen and signing](docs/admin/smartscreen-and-signing.md)

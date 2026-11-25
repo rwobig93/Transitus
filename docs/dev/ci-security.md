@@ -1,6 +1,6 @@
 # CI security hardening
 
-Audience: maintainers
+Audience: developers
 
 This page records the security posture of the GitLab CI pipeline: the project settings the pipeline depends on, what the YAML enforces, and the risks that remain. It does not describe job logic. Release setup, verification commands and troubleshooting live in [release-process.md](release-process.md)
 

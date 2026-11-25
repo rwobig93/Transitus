@@ -38,7 +38,7 @@ The file tab of the saved SFTP session web-01 files, the local folder on the lef
 
 The settings window on Appearance. See [Settings and data folders](settings.md)
 
-![The settings window on Appearance: the alphabetical section list on the left and, under the Appearance section header, the theme, window mode, title bar, tooltip delay and connect bar shortcut and Graphics Backend settings on the right, the Windows section with its size and position checkboxes below them and a Search settings box above the section list](../assets/screenshots/settings.png)
+![The settings window on Appearance: the alphabetical section list on the left and, under the Appearance section header, the theme, window mode, title bar, tooltip delay and connect bar shortcut and Graphics backend settings on the right, the Windows section with its size and position checkboxes below them and a Search settings box above the section list](../assets/screenshots/settings.png)
 
 ## Theme editor
 

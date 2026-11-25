@@ -1,6 +1,6 @@
 # Commands the built-in scripts run
 
-Audience: administrators and users
+Audience: users, administrators
 
 Per-script detail for the [built-in scripts](builtin-scripts.md): what each one checks before it acts and the command lines it types into the tab, so you can review them before you run a script on a host
 

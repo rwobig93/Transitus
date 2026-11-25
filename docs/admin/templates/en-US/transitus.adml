@@ -127,7 +127,7 @@ If you disable or do not configure this setting, users may turn unattended vault
       <string id="VaultIdleLockMaxMinutes">Maximum vault idle lock</string>
       <string id="VaultIdleLockMaxMinutes_Help">Sets the longest time, from 1 to 10080 minutes (7 days), without keyboard, mouse or touch input in Transitus before the credential vault locks.
 
-If you enable this setting, a longer time a user chose, or Never, is held to this number, and a shorter one stays. The Vault idle lock row in Settings is locked and shows the time in effect. On Linux the idle time does not count while the machine is suspended, so also enable "Lock the vault on screen lock" to lock it on suspend.
+If you enable this setting, a longer time a user chose, or Never, is held to this number, and a shorter one stays. The Lock vault when idle row in Settings is locked and shows the time in effect. On Linux the idle time does not count while the machine is suspended, so also enable "Lock the vault on screen lock" to lock it on suspend.
 
 If you disable or do not configure this setting, users choose the time, including Never. It is 1 day by default.</string>
 
@@ -138,7 +138,7 @@ If you enable this setting, the vault always locks then, whatever users chose.
 
 If you disable this setting, the vault does not lock on screen lock or suspend, and users cannot turn it on.
 
-In both cases the Screen lock and sleep row in Settings is locked. If you do not configure this setting, users choose; it is off by default.</string>
+In both cases the Lock vault on screen lock or sleep row in Settings is locked. If you do not configure this setting, users choose; it is off by default.</string>
 
       <string id="ForbidScriptSecrets">Script secrets</string>
       <string id="ForbidScriptSecrets_Help">Controls whether scripts may read or write script secrets: named values, such as API tokens, that users keep in the credential vault for their scripts. A script reads one only when its manifest lists the secret and the secret allows that script.

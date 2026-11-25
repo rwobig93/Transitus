@@ -1,6 +1,6 @@
 # Script examples and the Python client
 
-Audience: users and developers
+Audience: users, developers
 
 The `examples/` folder holds worked scripts that bulk-create sessions from a CSV file, run a command on every session of a folder, and move sessions behind a jump host. It also holds the `transitus` Python package, the client Python scripts use to drive a running Transitus over its local API
 

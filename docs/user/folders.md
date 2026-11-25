@@ -16,7 +16,7 @@ The Sessions panel, docked on the left, shows your saved sessions in nested fold
 | Task | How |
 | --- | --- |
 | Open a session | Double-click it, or right-click and choose **Connect** |
-| Open several sessions | Select them (Ctrl+click toggles one, Shift+click selects a range), then press Enter, or right-click one of them and choose **Connect**. Each selected session opens, in the order of the list. Above **Confirm connect above** sessions in [Settings](settings.md) a question asks first, see [Confirmation for many sessions](#confirmation-for-many-sessions) |
+| Open several sessions | Select them (Ctrl+click toggles one, Shift+click selects a range), then press Enter, or right-click one of them and choose **Connect**. Each selected session opens, in the order of the list. Above **Ask before connecting to more than** sessions in [Settings](settings.md) a question asks first, see [Confirmation for many sessions](#confirmation-for-many-sessions) |
 | Open or close a folder | Double-click it, or click its folder icon (closed when collapsed, open when expanded). The **Expand all** and **Collapse all** icon buttons at the top act on the whole tree. Transitus remembers which folders are closed and shows them closed again the next time it starts; set **Folder state** under **Panels & tabs** in [Settings](settings.md) to **Expanded** to start with every folder open or to **Collapsed** to start with every folder closed |
 | Search | Type in **Search name, host, tag or folder**. Matching sessions are shown with the folders that hold them. A folder whose name matches is shown with everything in it. **Clear** resets it |
 | Create | The **New folder** and **New session** icon buttons at the top create inside the selected folder (or the folder of the selected session), or at the root when nothing or several items are selected. **New folder here** and **New session here...** in a folder's menu create inside that folder |
@@ -47,7 +47,7 @@ The right-click menu is a floating list of actions that opens at the pointer. Wi
 
 ### Confirmation for many sessions
 
-Connecting more sessions at once than **Confirm connect above** (default 5, set it to 0 to never ask; an administrator can fix it by policy) asks first: "Connect to 12 sessions?" with **Cancel** as the default button and **Connect**. It applies to **Connect to selected**, to Enter or **Connect** inside a selection of several sessions and to **Connect to all sessions** on a folder without sessions in subfolders. When the folder question (direct or all) is shown it is the confirmation, so picking a button connects without a second question. Scripts and the local API are not asked
+Connecting more sessions at once than **Ask before connecting to more than** (default 5, set it to 0 to never ask; an administrator can fix it by policy) asks first: "Connect to 12 sessions?" with **Cancel** as the default button and **Connect**. It applies to **Connect to selected**, to Enter or **Connect** inside a selection of several sessions and to **Connect to all sessions** on a folder without sessions in subfolders. When the folder question (direct or all) is shown it is the confirmation, so picking a button connects without a second question. Scripts and the local API are not asked
 
 ### Session history
 
@@ -60,13 +60,15 @@ The **Session history** section at the bottom of the session list shows the save
 | Empty it | Right-click a row and choose **Clear history** |
 | Hide or show it | **Session History** in the toolbar's [View menu](window-modes.md#view-menu); hidden, the tree takes the whole list. It is shown in both window modes |
 
-Every connect of a saved session you start yourself is recorded: from the tree, from the history, from the connect bar or a tile's connect prompt. A session connected again moves to the top instead of being listed twice. Connects made by scripts or the local API, reconnects and quick connects to a typed host are not recorded, and a session you delete leaves the history. Under **Session History** on the **Panels & tabs** page of [Settings](settings.md), **Keep last** sets how many sessions it keeps (default 20, 1 to 100) and **Clear on exit** (on by default) empties it when Transitus exits; turn it off to keep the history from one start to the next. The history is saved in `session-history.toml` in the config folder and holds session ids only
+Every connect of a saved session you start yourself is recorded: from the tree, from the history, from the connect bar or a tile's connect prompt. A session connected again moves to the top instead of being listed twice. Connects made by scripts or the local API, reconnects and quick connects to a typed host are not recorded, and a session you delete leaves the history. Under **Session History** on the **Panels & tabs** page of [Settings](settings.md), **Sessions to keep** sets how many sessions it keeps (default 20, 1 to 100) and **Clear history on exit** (on by default) empties it when Transitus exits; turn it off to keep the history from one start to the next. The history is saved in `session-history.toml` in the config folder and holds session ids only
 
 ### Pin or auto-hide the session list
 
 The first icon button in the row at the top of the Sessions panel is the pin. Its tooltip names what a click does: **Unpin panel (auto-hide)** while the panel is pinned (it stays open next to the sessions and takes its own space), **Pin panel** while it is auto-hidden (it takes no space and slides in over the sessions when you need it). **Collapse** in the panel header shrinks a pinned panel to its tab at the left edge
 
 An auto-hidden list leaves a blank bar at the left edge. By default, point at any part of the bar and the list opens over the sessions without taking the keyboard from the session you are typing in. Move the pointer off the list and it closes. Click inside the list, press F6 or click its tab to keep it open: it then stays until you press Escape, click outside it or move the keyboard elsewhere. Drag the list's right edge to change its width. Pointing is optional: F6 opens and focuses the list and Escape closes it. Set **Session list opens on** to **Click** under **Panels & tabs** in [Settings](settings.md) and pointing opens nothing: a click on the bar or its tab opens the list and gives it the keyboard, and a second click closes it
+
+Opening a session collapses an unpinned session list in every window mode, so the session you opened is not covered; a pinned list stays open
 
 The **View** menu in the toolbar can hide the session list altogether, rail and tab included; see [View menu](window-modes.md#view-menu). Hidden is different from auto-hidden: nothing of the list is drawn and F6 skips it
 

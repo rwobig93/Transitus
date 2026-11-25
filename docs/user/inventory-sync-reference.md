@@ -1,6 +1,6 @@
 # Inventory sync conventions
 
-Audience: users and developers
+Audience: users, developers
 
 The inventory sync scripts keep a folder tree of saved sessions in step with the devices of a NetBox or Nautobot server. This page is the reference both scripts follow: their parameters, where the API token comes from, what a run may change and how it reports. The scripts are Python only; no Lua or JavaScript version ships. Each script is self-contained, so it can be copied into the scripts folder on its own
 

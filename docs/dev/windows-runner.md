@@ -1,6 +1,6 @@
 # Windows shell-executor GitLab Runner setup
 
-Audience: maintainers
+Audience: developers
 
 This page registers the `windows`-tagged GitLab Runner that builds the MSI and zip packages and runs the Windows lint and test jobs. It uses GitLab's shell executor (not Docker): jobs run directly on the host, so the host itself needs the Rust toolchain, MSVC C++ toolchain, WiX, git-cliff and cargo-about pre-installed once, ahead of time
 

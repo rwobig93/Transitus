@@ -1,6 +1,6 @@
 # Install Transitus as a Flatpak
 
-Audience: administrators and Linux users
+Audience: users, administrators
 
 Linux users: [Quickstart](#quickstart), [What the sandbox allows](#what-the-sandbox-allows) and [Troubleshooting](#troubleshooting). Administrators and maintainers: [Differences from the other packages](#differences-from-the-other-packages) and [Build the Flatpak](#build-the-flatpak)
 

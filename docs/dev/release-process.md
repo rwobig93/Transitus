@@ -1,6 +1,6 @@
 # Release process
 
-Audience: maintainers
+Audience: developers
 
 This page describes how releases are cut, signed and published, how to set the pipeline up and how to roll a release back. Releases are fully automated: every merge request pipeline validates the change, packaging included; every push to `main` that contains a releasable Conventional Commit gets a `vX.Y.Z` tag; and every protected `vX.Y.Z` tag pipeline builds all packages, signs a release manifest with minisign and publishes a GitLab Release at <https://gitlab.wobig.tech/applications/transitus/-/releases>
 

@@ -1,11 +1,11 @@
-"""Script parameters: the `key=value` words the Python runner passes as `sys.argv[1:]`, checked against the task's spec."""
+"""Script parameters: the run's arguments (`Run.args` of the client, or the `key=value` words of `sys.argv[1:]`), checked against the task's spec."""
 
 # region Imports
 
 # Python native packages
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 
@@ -127,7 +127,7 @@ class Params:
 
 
 class ParamSet:
-	"""Parses `key=value` words against the specs plus the built-in `dry_run_only` boolean. Unknown names, malformed words,
+	"""Parses `key=value` words, or the run's argument texts, against the specs plus the built-in `dry_run_only` boolean. Unknown names, malformed words,
 	duplicates and values that fail their type, range, choice or `kind` are refused with `ValidationError`."""
 
 	def __init__(self, specs: Sequence[ParamSpec]) -> None:
@@ -141,6 +141,11 @@ class ParamSet:
 	@property
 	def specs(self) -> tuple[ParamSpec, ...]:
 		return tuple(self.__specs.values())
+
+	def parse_args(self, args: Mapping[str, str]) -> Params:
+		"""Parses the run's argument texts (`Run.args.texts`) as the `name=value` words the runner also puts in `sys.argv`, so both sources
+		pass and fail alike."""
+		return self.parse([f"{name}={value}" for name, value in args.items()])
 
 	def parse(self, argv: Sequence[str]) -> Params:
 		given: dict[str, str] = {}

@@ -672,6 +672,16 @@ impl Parameters {
         }
     }
 
+    /// `text`, the `args` value of `name`, as a value of the parameter's declared type. Text
+    /// stays text when `name` is not declared, is a secret (its value is a handle) or does not
+    /// read as its type; a number that is not finite stays text too.
+    pub fn typed_arg(&self, name: &str, text: &str) -> FormValue {
+        self.field(name)
+            .and_then(|field| Self::provided_value(field, text).ok())
+            .filter(|value| !matches!(value, FormValue::Number(number) if !number.is_finite()))
+            .unwrap_or_else(|| FormValue::Text(text.to_owned()))
+    }
+
     /// Reads a command-line value back into the field's type. A secret is never given this
     /// way: it would sit in a command line, a button or a log.
     fn provided_value(field: &FormField, text: &str) -> Result<FormValue, ParamError> {

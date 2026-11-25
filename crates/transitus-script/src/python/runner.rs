@@ -12,6 +12,7 @@ use serde_json::Value;
 use super::interpreter::{Interpreter, PythonConfig, unavailable};
 use super::manifest::PythonManifest;
 use super::output::{Lines, Redactor};
+use super::run_args::RunArgs;
 use super::run_dir::RunDir;
 use super::token::{Grant, TokenIssuer};
 use super::{Breach, ProcessTree};
@@ -28,20 +29,19 @@ const DRAIN: Duration = Duration::from_secs(2);
 /// Output lines buffered between the pipe readers and the log.
 const LINE_QUEUE: usize = 1024;
 
-const ARGS_FILE: &str = "args.json";
 const TOKEN_FILE: &str = "token";
 const RESULT_FILE: &str = "result.json";
 
 /// Runs inside the isolated interpreter: puts the client package, then the script's folder, on
-/// `sys.path`, hands the script its `key=value` arguments as `sys.argv[1:]`, and runs it as
-/// `__main__`. An uncaught `transitus.RpcError` is also written to the result file, so the run
-/// fails with the server's error kind. Arguments: client dir, run dir, script path.
+/// `sys.path`, hands the script the `key=value` words of the `text` arguments as `sys.argv[1:]`,
+/// and runs it as `__main__`. An uncaught `transitus.RpcError` is also written to the result file,
+/// so the run fails with the server's error kind. Arguments: client dir, run dir, script path.
 const BOOTSTRAP: &str = r#"
 import json, os, runpy, sys, traceback
 client, run_dir, script = sys.argv[1:4]
 sys.path[:0] = [client, os.path.dirname(script)]
 with open(os.path.join(run_dir, "args.json"), encoding="utf-8") as file:
-    sys.argv = [script] + [f"{key}={value}" for key, value in json.load(file).items()]
+    sys.argv = [script] + [f"{key}={value}" for key, value in json.load(file)["text"].items()]
 del client, file
 try:
     runpy.run_path(script, run_name="__main__")
@@ -77,6 +77,8 @@ impl PythonRunner {
     pub const ENDPOINT_ENV: &'static str = "TRANSITUS_API_ENDPOINT";
     /// The path of the owner-only file holding the run's token (the client reads it).
     pub const TOKEN_FILE_ENV: &'static str = "TRANSITUS_API_TOKEN_FILE";
+    /// The path of the run's arguments file, plain and typed (the client's `Run.args` reads it).
+    pub const ARGS_FILE_ENV: &'static str = "TRANSITUS_RUN_ARGS_FILE";
 
     pub fn new(config: PythonConfig, issuer: Arc<dyn TokenIssuer>, endpoint: Endpoint) -> Self {
         Self {
@@ -112,8 +114,10 @@ impl PythonRunner {
             .map_err(|stop| stop.to_error(EngineId::Python))?;
 
         let dir = RunDir::create().map_err(io_failure)?;
-        let args = serde_json::to_vec(run.args).map_err(|err| io_failure(err.into()))?;
-        dir.write(ARGS_FILE, &args).map_err(io_failure)?;
+        let args = RunArgs::new(run.args, run.script.source())
+            .to_json()
+            .map_err(|err| io_failure(err.into()))?;
+        let args_file = dir.write(RunArgs::FILE, &args).map_err(io_failure)?;
         let grant = if scopes.is_empty() {
             None
         } else {
@@ -139,7 +143,8 @@ impl PythonRunner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env_remove(Self::TOKEN_FILE_ENV)
-            .env(Self::ENDPOINT_ENV, self.endpoint.path());
+            .env(Self::ENDPOINT_ENV, self.endpoint.path())
+            .env(Self::ARGS_FILE_ENV, &args_file);
         if let Some(grant) = &grant {
             let file = dir
                 .write(TOKEN_FILE, grant.token().expose().as_bytes())

@@ -25,7 +25,7 @@ from .errors import (
 	UntrustedServerError,
 )
 from .handles import SecretHandle
-from .run import Progress, ResultStatus, Run
+from .run import Progress, ResultStatus, Run, RunArgs
 
 # endregion
 
@@ -60,6 +60,7 @@ __all__ = [
 	"RpcError",
 	"RpcTimeoutError",
 	"Run",
+	"RunArgs",
 	"SecretHandle",
 	"Secrets",
 	"Sessions",

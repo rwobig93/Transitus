@@ -444,7 +444,10 @@ class SysadminTask(ABC):
 
 
 class SysadminRunner:
-	"""Runs a task: `sys.exit(SysadminRunner().run(MyTask()))`. Exit codes are `ExitCode`."""
+	"""Runs a task: `sys.exit(SysadminRunner().run(MyTask()))`. Exit codes are `ExitCode`.
+
+	The parameters are the `argv` words (`name=value`) when given; else the run's arguments the runner passed (`Run.args` of the client);
+	else, for a script Transitus did not start, the words of `sys.argv[1:]`."""
 
 	def __init__(
 		self,
@@ -456,7 +459,7 @@ class SysadminRunner:
 		budget_s: float = TOTAL_BUDGET_S,
 	) -> None:
 		self.__binding = binding
-		self.__argv = list(sys.argv[1:] if argv is None else argv)
+		self.__argv = None if argv is None else list(argv)
 		self.__clock = clock
 		self.__write = out or self.__print
 		self.__budget_s = budget_s
@@ -500,7 +503,7 @@ class SysadminRunner:
 		problem = tab.problem(mutating=task.mutating)
 		if problem is not None:
 			raise RefusedError(problem)
-		params = ParamSet(task.parameter_spec()).parse(self.__argv)
+		params = self.__params(ParamSet(task.parameter_spec()))
 		guarded = GuardedRemote(remote, ui, tab, mutating_task=task.mutating, clock=self.__clock, deadline=started + self.__budget_s, say=self.__say)
 		state.guarded = guarded
 		state.progress.report(None, "Probing the host")
@@ -664,6 +667,14 @@ class SysadminRunner:
 		from ._binding import SdkBinding
 
 		return SdkBinding.connect()
+
+	def __params(self, specs: ParamSet) -> Params:
+		if self.__argv is not None:
+			return specs.parse(self.__argv)
+		from ._binding import SdkArgs
+
+		supplied = SdkArgs.texts()
+		return specs.parse(sys.argv[1:]) if supplied is None else specs.parse_args(supplied)
 
 	def __say(self, text: str) -> None:
 		self.__write(self.__redactor.redact(text))

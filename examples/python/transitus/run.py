@@ -1,14 +1,17 @@
 # region Imports
 
 # Python native packages
+import json
+import os
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from enum import StrEnum
-from types import TracebackType
+from types import MappingProxyType, TracebackType
 from typing import Any, Self
 
 # Local packages
 from ._default import DefaultClient, DefaultNamespace
+from .errors import TransitusError
 
 # endregion
 
@@ -61,10 +64,91 @@ class _Limits:
 			cls.text(f"the value of `{row['label']}` in {name}", row["value"], cls.MAX_ROW_VALUE)
 
 
+ArgValue = str | int | float | bool | tuple[str, ...]
+
+
+class RunArgs(Mapping[str, ArgValue]):
+	"""The arguments of the calling run, read-only, typed by the script's `transitus:parameters` declarations: `Run.args["retries"]` is `3`
+	for an `integer`, `True` for a `boolean`, a tuple of texts for a `multichoice`. An undeclared name, a `secret` (its handle) and a value that
+	does not read as its type stay text. `texts` holds every value as text, the form `sys.argv` carries as `name=value` words.
+
+	The runner names the arguments file in `TRANSITUS_RUN_ARGS_FILE`; it is read on first use. A script Transitus did not start has no file,
+	so the mapping is empty and `supplied` is False.
+	"""
+
+	FILE_ENV = "TRANSITUS_RUN_ARGS_FILE"
+	VERSION = 1
+
+	def __init__(self, path: str | os.PathLike[str] | None = None) -> None:
+		"""Reads `path` instead of the file the runner names."""
+		self.__path = path
+		self.__loaded: tuple[Mapping[str, str], Mapping[str, ArgValue], bool] | None = None
+
+	@property
+	def texts(self) -> Mapping[str, str]:
+		return self.__load()[0]
+
+	@property
+	def supplied(self) -> bool:
+		"""Whether the runner gave this process its run's arguments."""
+		return self.__load()[2]
+
+	def __getitem__(self, name: str) -> ArgValue:
+		return self.__load()[1][name]
+
+	def __iter__(self) -> Iterator[str]:
+		return iter(self.__load()[1])
+
+	def __len__(self) -> int:
+		return len(self.__load()[1])
+
+	def __repr__(self) -> str:
+		return f"RunArgs({dict(self)!r})"
+
+	def __load(self) -> tuple[Mapping[str, str], Mapping[str, ArgValue], bool]:
+		if self.__loaded is None:
+			path = self.__path if self.__path is not None else os.environ.get(self.FILE_ENV)
+			if not path:
+				self.__loaded = (MappingProxyType({}), MappingProxyType({}), False)
+			else:
+				text, typed = self.__read(path)
+				self.__loaded = (MappingProxyType(text), MappingProxyType(typed), True)
+		return self.__loaded
+
+	@classmethod
+	def __read(cls, path: str | os.PathLike[str]) -> tuple[dict[str, str], dict[str, ArgValue]]:
+		try:
+			with open(path, encoding="utf-8") as file:
+				data = json.load(file)
+		except (OSError, ValueError) as error:
+			raise TransitusError(f"cannot read the run's arguments from {os.fspath(path)}: {error}") from None
+		if not isinstance(data, dict) or data.get("version") != cls.VERSION:
+			found = data.get("version") if isinstance(data, dict) else None
+			raise TransitusError(f"the run's arguments file has version {found!r}; this package reads version {cls.VERSION}")
+		text = data.get("text")
+		if not isinstance(text, dict) or not all(isinstance(value, str) for value in text.values()):
+			raise TransitusError("the run's arguments file has no `text` map of strings")
+		typed_values = data.get("typed")
+		typed_values = typed_values if isinstance(typed_values, dict) else {}
+		typed = {name: cls.__typed(typed_values.get(name), value) for name, value in text.items()}
+		return dict(text), typed
+
+	@staticmethod
+	def __typed(value: object, text: str) -> ArgValue:
+		"""`value` when it is a value an argument can have, else `text`."""
+		if isinstance(value, str | int | float):
+			return value
+		if isinstance(value, list) and all(isinstance(item, str) for item in value):
+			return tuple(value)
+		return text
+
+
 class Run(DefaultNamespace):
-	"""The calling run: `Run.progress(0.5, "Checking")`, `Run.result(status=ResultStatus.SUCCESS, summary="Done")`; `Run.info()` is the raw call."""
+	"""The calling run: `Run.args["host"]`, `Run.progress(0.5, "Checking")`, `Run.result(status=ResultStatus.SUCCESS, summary="Done")`;
+	`Run.info()` is the raw call."""
 
 	_api_name = "run"
+	args: RunArgs = RunArgs()
 
 	@staticmethod
 	def progress(fraction: float | None = None, message: str | None = None) -> None:

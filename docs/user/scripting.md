@@ -82,7 +82,7 @@ A script can declare the values it takes in a `transitus:parameters` block at th
 print(transitus.args.folder, transitus.args.mode, transitus.args.retries)
 ```
 
-The same block in a Python script uses `#`, and the values arrive as `name=value` entries of `sys.argv`:
+The same block in a Python script uses `#`, and the values arrive in `Run.args`, typed by their declarations:
 
 ```python
 # transitus:capabilities
@@ -97,10 +97,9 @@ The same block in a Python script uses `#`, and the values arrive as `name=value
 # type = "boolean"
 # default = false
 
-import sys
+from transitus import Run
 
-args = dict(arg.split("=", 1) for arg in sys.argv[1:])
-print(args["folder"], args["dry_run"])
+print(Run.args["folder"], Run.args["dry_run"])  # dry_run is a bool
 ```
 
 - The comment prefix is `--` in Lua, `//` in JavaScript and `#` in Python, as for the manifest. The block ends at the first line that is not a comment, which includes a blank line, or where the manifest starts. The manifest and the parameters can come in either order, each once, and both must stand before any code. `/* */` comments are not read
@@ -109,7 +108,7 @@ print(args["folder"], args["dry_run"])
 - An `ask = "..."` line before the first `[[parameter]]` says when the form opens for **Run (Defaults)** in the Scripts panel and for `--ask`: `"missing"` (the default) when a required value has neither a value nor a default, `"always"` on every run, with the defaults filled in, or `"never"`, never. With `"missing"` and every value defaulted, **Run** starts the script at once. With `"never"` a required value that is missing fails the run; in the Scripts panel nothing starts and the notice names the parameter. A script's **Properties** window can replace the `ask` line for you
 - A `description = "..."` line before the first `[[parameter]]` is the script's own one-line description, shown under Overview in the script's **Properties** window. It is plain text on one line, up to 200 characters, and it grants nothing
 - A `result_window = "..."` line next to `ask` says whether the Scripts panel opens the run's result window by itself when the run ends: `"auto"`, or `"never"` (the default, so a script that says nothing never opens it). **Settings > Automation > Open result window** overrides it: `Use the script's setting` (the default), `Always open` or `Never open`. A script's **Properties** window can replace the script's own choice for you, which `Use the script's setting` then follows. Clicking a run in the history always opens or focuses the window. The new window may take keyboard focus for a moment before Transitus hands it back to the window that had it, so a few keystrokes can land in the result window
-- The values reach the script in `transitus.args` (`sys.argv` for Python) as text: `true` or `false` for a boolean, the digits of a number, the choices joined with `,` for a `multichoice`. A script converts them itself, for example with `tonumber(transitus.args.retries)`. A value from `--arg` or from a button's arguments wins over the form's answer, which wins over your default from **Properties** (or the one you keep for a [session or protocol profile](#defaults-for-one-session-or-protocol-profile)), which wins over the script's `default`. An argument the script does not declare passes through unchanged
+- The values reach the script in `transitus.args` as text: `true` or `false` for a boolean, the digits of a number, the choices joined with `,` for a `multichoice`. A script converts them itself, for example with `tonumber(transitus.args.retries)`. A Python script gets them typed in `Run.args` (a `bool`, an `int`, a `float`, a tuple for a `multichoice`), the text form in `Run.args.texts`, and the same text as `name=value` entries of `sys.argv`, which older scripts read A value from `--arg` or from a button's arguments wins over the form's answer, which wins over your default from **Properties** (or the one you keep for a [session or protocol profile](#defaults-for-one-session-or-protocol-profile)), which wins over the script's `default`. An argument the script does not declare passes through unchanged
 - A value that does not fit its declaration (not a number, not one of the `choices`, too long, not matching `pattern`) ends a `transitus-cli` run with exit code 2 and names the parameter, before the script starts. A mistake in the block itself, such as an unknown `type` or key, does the same
 - A name that looks like a credential (`password`, `token`, `pin` and so on) is refused for every type but `secret`. A `secret` parameter is typed into the form and reaches the script as a [secret handle](scripting-secrets.md#scrollback-and-secrets), never as text, and is never given with `--arg`
 

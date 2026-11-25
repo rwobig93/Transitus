@@ -3,11 +3,11 @@
 # region Imports
 
 # Python native packages
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 # Non-native packages
-from transitus import RpcError, SecretHandle, TransitusClient, TransitusError
+from transitus import RpcError, Run, SecretHandle, TransitusClient, TransitusError
 
 # Local packages
 from .command import Command, PrivilegeMode
@@ -316,6 +316,18 @@ class SdkBinding:
 
 	def close(self) -> None:
 		self.__client.close()
+
+
+class SdkArgs:
+	"""The run's arguments as the runner gave them (`Run.args`)."""
+
+	@staticmethod
+	def texts() -> Mapping[str, str] | None:
+		"""Every argument as text; None when the runner gave this process none (a script Transitus did not start, or an older runner)."""
+		try:
+			return Run.args.texts if Run.args.supplied else None
+		except TransitusError as error:
+			raise RefusedError(f"cannot read the run's arguments: {error}") from None
 
 
 # endregion

@@ -18,10 +18,11 @@
 //!    that lists in-process keys fails the run the same way.
 //! 2. The interpreter - the bundled python-build-standalone runtime, or a configured system
 //!    Python - must be 3.11 or newer ([`Interpreter::probe`]).
-//! 3. A private run directory receives the script arguments and, when the manifest grants any
-//!    scope, the token file. The child learns the endpoint from `TRANSITUS_API_ENDPOINT` and
-//!    the token file from `TRANSITUS_API_TOKEN_FILE`; the token itself is never in its
-//!    arguments or environment.
+//! 3. A private run directory receives the script arguments, as text and typed by the
+//!    script's parameter declarations, and, when the manifest grants any scope, the token
+//!    file. The child learns the endpoint from `TRANSITUS_API_ENDPOINT`, the arguments file
+//!    from `TRANSITUS_RUN_ARGS_FILE` and the token file from `TRANSITUS_API_TOKEN_FILE`; the
+//!    token itself is never in its arguments or environment.
 //! 4. The interpreter runs isolated (`-I`: no user site-packages, `PYTHON*` variables ignored,
 //!    no implicit current directory) under the OS limits; a small bootstrap puts the client
 //!    package and the script's folder on `sys.path` and runs the script as `__main__`.
@@ -39,6 +40,7 @@ mod limits_unix;
 mod limits_windows;
 mod manifest;
 mod output;
+mod run_args;
 mod run_dir;
 mod runner;
 #[cfg(test)]

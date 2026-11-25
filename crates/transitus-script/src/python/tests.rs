@@ -450,6 +450,65 @@ fn a_script_without_api_scopes_gets_no_token() {
     );
 }
 
+#[test]
+fn run_args_holds_the_values_the_runner_was_given_typed_and_as_text() {
+    let Some(python) =
+        test_python("run_args_holds_the_values_the_runner_was_given_typed_and_as_text")
+    else {
+        return;
+    };
+    let server = Server::start();
+    let log = Arc::new(MemoryLog::default());
+    let source = r#"# transitus:parameters
+# [[parameter]]
+# name = "retries"
+# type = "integer"
+# [[parameter]]
+# name = "dry_run"
+# type = "boolean"
+# [[parameter]]
+# name = "sections"
+# type = "multichoice"
+# choices = ["cpu", "disk"]
+import json, sys
+from transitus import Run
+print("typed", json.dumps(dict(Run.args), sort_keys=True))
+print("text", json.dumps(dict(Run.args.texts), sort_keys=True))
+print("supplied", Run.args.supplied)
+print("argv", sys.argv[1:])
+"#;
+    let path = write_script(server.fixture.dir.path(), "args.py", source);
+    let mut request = server.fixture.request(&path, log.clone());
+    for (name, value) in [
+        ("retries", "3"),
+        ("dry_run", "true"),
+        ("sections", "cpu,disk"),
+        ("target", "core-sw1"),
+    ] {
+        request.args.insert(name.into(), value.into());
+    }
+
+    server
+        .host(&python, limits(Duration::from_secs(60)))
+        .run(request)
+        .expect("run");
+
+    let lines = output(&log);
+    let typed = r#"typed {"dry_run": true, "retries": 3, "sections": ["cpu", "disk"], "target": "core-sw1"}"#;
+    let text =
+        r#"text {"dry_run": "true", "retries": "3", "sections": "cpu,disk", "target": "core-sw1"}"#;
+    assert!(lines.contains(&typed.to_owned()), "{lines:?}");
+    assert!(lines.contains(&text.to_owned()), "{lines:?}");
+    assert!(lines.contains(&"supplied True".to_owned()), "{lines:?}");
+    assert!(
+        lines.contains(
+            &"argv ['dry_run=true', 'retries=3', 'sections=cpu,disk', 'target=core-sw1']"
+                .to_owned()
+        ),
+        "{lines:?}"
+    );
+}
+
 /// Runs `source` as `granted.py` in a library folder, with a grants file entry for it that
 /// lists `keys`.
 fn run_granted(

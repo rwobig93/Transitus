@@ -41,6 +41,10 @@ const TIP_GAP: f32 = 4.0;
 const POINTER_GAP: f32 = 18.0;
 /// Gap between the pointer and a hover tip on its left.
 const POINTER_FLIP_GAP: f32 = 8.0;
+/// Gap between the pointer and a hover tip below (or above) it, clear of the cursor sprite.
+const POINTER_DROP: f32 = 20.0;
+/// Widest a tip gets before its text wraps.
+const TIP_MAX_WIDTH: f32 = 320.0;
 /// Padding inside a tip.
 const TIP_PADDING: f32 = 4.0;
 /// Text size of a tip.
@@ -103,6 +107,7 @@ where
 {
     container(text(name.to_owned()).size(TIP_TEXT_SIZE))
         .padding(TIP_PADDING)
+        .max_width(TIP_MAX_WIDTH)
         .style(style::chip)
         .into()
 }
@@ -606,7 +611,10 @@ where
         let node = self.tip.as_widget_mut().layout(
             self.tree,
             renderer,
-            &layout::Limits::new(Size::ZERO, window.size()),
+            &layout::Limits::new(
+                Size::ZERO,
+                Size::new(window.width.min(TIP_MAX_WIDTH), window.height),
+            ),
         );
         let size = node.size();
         let at = self.placement.origin(size, window);
@@ -655,7 +663,8 @@ fn tip_origin(anchor: Rectangle, size: Size, position: Position, window: Rectang
 }
 
 /// Where the top left corner of a tip of `size` goes beside the pointer at `cursor`:
-/// [`POINTER_GAP`] to its right and centered on it, or [`POINTER_FLIP_GAP`] to its left when the
+/// [`POINTER_GAP`] to its right and [`POINTER_DROP`] below it (above it when the bottom would
+/// leave `window`), or [`POINTER_FLIP_GAP`] to its left when the
 /// right side would leave `window` (or first when `prefer_left` and the left side fits), then
 /// kept inside `window`.
 fn cursor_origin(cursor: Point, size: Size, prefer_left: bool, window: Rectangle) -> Point {
@@ -674,7 +683,12 @@ fn cursor_origin(cursor: Point, size: Size, prefer_left: bool, window: Rectangle
     } else {
         left
     };
-    let y = cursor.y - size.height / 2.0;
+    let below = cursor.y + POINTER_DROP;
+    let y = if below + size.height <= window.y + window.height {
+        below
+    } else {
+        cursor.y - POINTER_DROP - size.height
+    };
     let max_x = (window.x + window.width - size.width).max(window.x);
     let max_y = (window.y + window.height - size.height).max(window.y);
     Point::new(x.clamp(window.x, max_x), y.clamp(window.y, max_y))

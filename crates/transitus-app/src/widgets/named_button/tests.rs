@@ -173,7 +173,7 @@ fn a_hover_tip_opens_beside_the_pointer_and_closes_when_it_leaves() {
     assert_eq!(open.len(), bare.len() + 1);
     let tip = open.last().expect("the tip's box is drawn last").bounds;
     assert_eq!(tip.x, at.x + POINTER_GAP, "right of the pointer");
-    assert_eq!(tip.y + tip.height / 2.0, at.y, "centered on the pointer");
+    assert_eq!(tip.y, at.y + POINTER_DROP, "below the pointer");
 
     let mut ui = build(tipped_after(disabled_control(), 0));
     let moved = |position| Event::Mouse(mouse::Event::CursorMoved { position });
@@ -309,25 +309,30 @@ fn the_pointer_tip_goes_right_flips_left_and_stays_inside_the_window() {
 
     assert_eq!(
         cursor_origin(at(50.0, 50.0), size, false, window),
-        at(68.0, 40.0)
+        at(68.0, 70.0)
     );
     assert_eq!(
         cursor_origin(at(150.0, 50.0), size, false, window),
-        at(82.0, 40.0),
+        at(82.0, 70.0),
         "flips to the left of the pointer near the right edge"
     );
     assert_eq!(
         cursor_origin(at(100.0, 50.0), size, true, window),
-        at(32.0, 40.0),
+        at(32.0, 70.0),
         "prefers the left when asked"
     );
     assert_eq!(
         cursor_origin(at(10.0, 50.0), size, true, window),
-        at(28.0, 40.0),
+        at(28.0, 70.0),
         "a preferred left side that does not fit goes right"
     );
-    assert_eq!(cursor_origin(at(50.0, 2.0), size, false, window).y, 0.0);
-    assert_eq!(cursor_origin(at(50.0, 99.0), size, false, window).y, 80.0);
+    assert_eq!(cursor_origin(at(50.0, 2.0), size, false, window).y, 22.0);
+    let flipped = cursor_origin(at(50.0, 99.0), size, false, window);
+    assert_eq!(
+        flipped.y, 59.0,
+        "flips above the pointer near the bottom edge"
+    );
+    assert!(flipped.y + size.height <= window.height);
     let tiny = Rectangle::new(Point::ORIGIN, Size::new(30.0, 10.0));
     assert_eq!(
         cursor_origin(at(20.0, 5.0), size, false, tiny),
@@ -483,4 +488,18 @@ fn a_name_is_never_the_glyph_itself() {
             "{glyph:?} is named {name:?}"
         );
     }
+}
+
+#[test]
+fn a_tip_is_never_wider_than_its_cap() {
+    let name = "word ".repeat(80);
+    let mut tip = tip_element::<(), Recorder>(&name);
+    let mut tree = Tree::new(&tip);
+    let limits = layout::Limits::new(Size::ZERO, Size::new(TIP_MAX_WIDTH, 600.0));
+
+    let node = tip
+        .as_widget_mut()
+        .layout(&mut tree, &Recorder::default(), &limits);
+
+    assert!(node.size().width <= TIP_MAX_WIDTH);
 }

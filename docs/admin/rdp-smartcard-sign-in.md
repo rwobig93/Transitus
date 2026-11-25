@@ -2,6 +2,8 @@
 
 Audience: administrators and users
 
+Users: [Before you start](#before-you-start), [Set up a session](#set-up-a-session) and [Sign in](#sign-in). Administrators: [Forbid it](#forbid-it-admin-policy)
+
 Transitus cannot sign in with a smart card through Network Level Authentication (NLA). A session can instead redirect the local reader and turn NLA off for itself, so you sign in with the card at the server's own Windows sign-in screen. Every other session keeps NLA
 
 ## Before you start

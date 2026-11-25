@@ -4,11 +4,9 @@ Audience: administrators
 
 ## What it does
 
-An RDP session can let the server draw through the graphics pipeline (MS-RDPEGFX) with H.264 video, which is smoother for video and fast-moving content and uses less bandwidth than RemoteFX. Transitus decodes H.264 itself, with a decoder built into the program: there is nothing to download or install. H.264 is used when the **Use H.264 graphics** option of the session (RDP tab of the session editor, or the RDP protocol profile) is on; it is off by default
+The policy `RdpH264` (shown as "RDP graphics pipeline with H.264" in the policy list) allows or forbids the session option **Use H.264 graphics**, which lets the server draw through the graphics pipeline (MS-RDPEGFX) with H.264 video. Transitus decodes H.264 itself, with a decoder built into the program: there is nothing to download or install. The option, the separate **Use the graphics pipeline** option (no policy key, not affected by this policy) and what users see are described in [H.264 graphics](../user/remote-desktop.md#h264-graphics)
 
-The separate **Use the graphics pipeline** option (same tabs, off by default, no policy key) draws through the pipeline with the codecs Windows prefers, progressive and ClearCodec, without H.264; with H.264 also on, the pipeline carries H.264 too. The H.264 policy does not affect it
-
-With H.264 on, Transitus offers both H.264 modes: AVC420 and AVC444 (full colour H.264, sharper text and coloured edges). The server chooses; Windows sends AVC444 only when its group policy **Prioritize H.264/AVC 444 graphics mode for Remote Desktop Connections** is enabled
+With the option on, Transitus offers both H.264 modes: AVC420 and AVC444 (full colour H.264, sharper text and coloured edges). The server chooses; Windows sends AVC444 only when its group policy **Prioritize H.264/AVC 444 graphics mode for Remote Desktop Connections** is enabled
 
 ## Policies
 

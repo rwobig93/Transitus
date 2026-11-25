@@ -2,6 +2,8 @@
 
 Audience: administrators and Linux users
 
+Linux users: [Quickstart](#quickstart), [What the sandbox allows](#what-the-sandbox-allows) and [Troubleshooting](#troubleshooting). Administrators and maintainers: [Differences from the other packages](#differences-from-the-other-packages) and [Build the Flatpak](#build-the-flatpak)
+
 Transitus can run as a Flatpak (`tech.wobig.Transitus`). The Flatpak is built from this repository and installed from a repository you host or from a single bundle file. It is not on Flathub
 
 ## Quickstart

@@ -42,6 +42,12 @@ The update state is a pill at the right end of the status bar, drawn on top of t
 
 A check that fails in the background stays quiet until the third one in a row. A check you start yourself always reports its result
 
+## Check for an update yourself
+
+While Transitus is up to date, click the application name at the left end of the title bar to check at once. Its tip reads `Transitus <version> - click to check for updates`. The click needs the pointer, and pressing and dragging the name still moves the window. The result is recorded under **Last check** in [Settings](settings.md#updates); a new version shows the usual notice, and the name starts to glow. **Check now** in Settings runs the same check
+
+To spare the update server, a manual check cannot start within 30 seconds of the start of the previous one, whichever of the two you used. A click in that time does nothing, and **Check now** in Settings is disabled with the note **Checked a moment ago - try again shortly**. With the system title bar the name is not a button while no update waits, so use **Check now**
+
 Transitus checks once about 10 seconds after each start (when **Automatically check for updates** is on and updates are not turned off), then at the configured interval. An update found earlier is shown in the status bar straight away and replaced by the result of that check. Until then the update window shows its download size and changelog as not known yet and **Install now** is unavailable. **Check now** in the window checks at once, and the window shows the result
 
 ## What each button does
@@ -143,7 +149,7 @@ For a copy Transitus cannot update itself, or when updates are turned off
 - A check asks the project's release server over https for the latest stable release and sends nothing but a `User-Agent` of `Transitus/<version>`. Pre-releases are ignored. The default interval is 24 hours
 - Before installing, Transitus verifies the release manifest's signature against keys built into it, refuses any version that is not newer than the one running, and checks the package's size and SHA-256 against the signed manifest. If anything fails, your installed version is left alone
 - Release notes come from the signed manifest and are shown as plain text
-- Updates follow your system proxy settings unless a proxy is set in Transitus, and an administrator's proxy policy wins over both
+- Updates use the same proxy as your connections; [Proxy and firewall](../admin/update-check-policy.md#proxy-and-firewall) lists what a network has to allow
 - Downloads, the update state and Windows Installer logs are in the `updates` folder of the data folder ([where files live](settings.md#where-files-live)). Transitus logs are in `logs`
 
 ## Next steps

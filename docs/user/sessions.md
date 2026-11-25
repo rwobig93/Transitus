@@ -14,6 +14,8 @@ A session is a saved connection: a name, a protocol (SSH, Telnet, serial, local 
 
 The status bar at the bottom of the window shows the active tab's session on one line, with the connection state, a **Details** button when there are port forwards or a server banner to read, and, at the far right, a warning-colored pill such as **2 Warnings for this session** when the session has warnings (see [Warnings you may see](#warnings-you-may-see)). The session is connected when it reads **Connected**
 
+**Details** opens the **Session details** window, one window per tab. Each section has a heading and its own **Copy** button that copies that section; the text can be selected. Long values wrap to the window's width, and a tall section scrolls
+
 For a one-off connection without saving anything, use the [connect bar](#connect-bar) at the top of the window
 
 ![The Sessions panel with the Lab and Production folders and saved SSH, Telnet, RDP and VNC sessions, next to an open SSH terminal tab](../assets/screenshots/main-dark.png)

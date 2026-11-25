@@ -8,6 +8,7 @@ Transitus looks for new releases by asking the release server (`gitlab.wobig.tec
 
 - Interval: a background check every 24 hours unless the policy sets another interval. Each launch also checks once, about 10 seconds after start, whatever the time since the last check
 - Proxy: the system proxy settings, unless a custom proxy is configured, unless the `proxy` policy manages it, which wins over both. See [Proxy and firewall](#proxy-and-firewall)
+- Manual checks: a user's **Check now** in Settings and a click on the application name in the title bar share one cooldown of 30 seconds from the start of the previous manual check. It is not configurable and applies even where the schedule is locked
 - Rate limits: a server answer of 429, 502, 503 or 504 is retried a few times, honoring `Retry-After`, and is then given up until the next interval
 - Signatures: the manifest is verified against the minisign keys built into Transitus at check time, and again before an install. A release that fails is never announced. There is no setting to switch the verification off or to point Transitus at another server
 

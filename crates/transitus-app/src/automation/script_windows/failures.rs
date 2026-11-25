@@ -145,14 +145,14 @@ impl FailuresWindow {
             Target::Run(run) => key_button(content)
                 .padding(style::COMPACT_PADDING)
                 .width(Length::Fill)
-                .style(ButtonKind::Ghost.style())
+                .style(ButtonKind::Secondary.style())
                 .on_press(Message::OpenRun(*run))
                 .into(),
             // A disabled button keeps the row in the keyboard order, as a hint that it was a run.
             Target::RunGone => key_button(content)
                 .padding(style::COMPACT_PADDING)
                 .width(Length::Fill)
-                .style(ButtonKind::Ghost.style())
+                .style(ButtonKind::Secondary.style())
                 .into(),
             Target::Script(script) => row![
                 container(content)

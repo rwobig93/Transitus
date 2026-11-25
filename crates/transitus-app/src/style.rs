@@ -413,20 +413,27 @@ pub fn button_ghost(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-/// A compact action in a panel header: muted text and no fill until the pointer is over it, then
-/// the hover fill with the body text color.
+/// A compact action in a panel header: muted text and a thin border with no fill until the pointer
+/// is over it, then the hover fill, the accent border and the body text color.
 pub fn button_header(theme: &Theme, status: button::Status) -> button::Style {
-    let (background, text) = match status {
-        button::Status::Active => (None, Derived::secondary_text(theme)),
-        button::Status::Hovered | button::Status::Pressed => {
-            (fill(Derived::hover_fill(theme)), theme.palette().text)
-        }
+    let (background, text, edge) = match status {
+        button::Status::Active => (None, Derived::secondary_text(theme), Derived::border(theme)),
+        button::Status::Hovered => (
+            fill(Derived::hover_fill(theme)),
+            theme.palette().text,
+            theme.extended_palette().primary.strong.color,
+        ),
+        button::Status::Pressed => (
+            fill(Derived::hover_fill(theme)),
+            theme.palette().text,
+            theme.palette().text,
+        ),
         button::Status::Disabled => return button_disabled(theme),
     };
     button::Style {
         background,
         text_color: text,
-        border: border::rounded(RADIUS_SM),
+        border: outlined(edge, RADIUS_SM),
         ..button::Style::default()
     }
 }
@@ -992,6 +999,23 @@ mod tests {
                 Derived::panel_fill(&theme),
                 "{id}: an inactive tab stands out from the strip"
             );
+        }
+    }
+
+    #[test]
+    fn a_header_button_is_edged_at_rest_and_takes_the_accent_edge_when_hovered() {
+        for (id, theme) in themes() {
+            let rest = button_header(&theme, button::Status::Active);
+            let hovered = button_header(&theme, button::Status::Hovered);
+            assert_eq!(rest.border.width, BORDER, "{id}");
+            assert_eq!(rest.border.color, Derived::border(&theme), "{id}");
+            assert_ne!(rest.border.color, Color::TRANSPARENT, "{id}");
+            assert_eq!(
+                hovered.border.color,
+                theme.extended_palette().primary.strong.color,
+                "{id}"
+            );
+            assert_eq!(hovered.border.width, BORDER, "{id}");
         }
     }
 

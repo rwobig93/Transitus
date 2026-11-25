@@ -30,9 +30,9 @@ The properties window of an SSH session. See [Sessions](sessions.md)
 
 ## SFTP session
 
-The SFTP panel of the web-01 session, the local folder on the left and the server on the right. See [SFTP](sftp.md)
+The file tab of the saved SFTP session web-01 files, the local folder on the left and the server on the right. See [SFTP](sftp.md)
 
-![The SFTP panel at the bottom of the web-01 window: a local folder with app-1.4.0.tar.gz, notes.txt and releases on the left and the server root with etc, home, srv, var, README.txt and the www link on the right](../assets/screenshots/sftp.png)
+![The SFTP session tab web-01 files: a local folder with app-1.4.0.tar.gz, notes.txt and releases on the left and the server root with etc, home, srv, var, README.txt and the www link on the right](../assets/screenshots/sftp.png)
 
 ## Settings
 

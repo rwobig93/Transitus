@@ -12,12 +12,13 @@
 //! their windows; [`run::Run`] decides when to size and capture them.
 
 mod fixture;
+mod local_view;
 mod run;
 mod scenario;
 mod update_offer;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -26,6 +27,7 @@ use iced::{Task, window};
 use transitus_core::model::Session;
 use transitus_core::paths::AppPaths;
 use transitus_core::storage::TypedStore;
+use transitus_ssh::sftp::{FsTransferBackend, RemoteFs};
 use transitus_ssh::transfer::{TransferProtocol, TransferQueue};
 use transitus_term::security_gate::SharedEscapePolicy;
 
@@ -37,15 +39,17 @@ use super::{App, Message as AppMessage};
 use crate::automation::panel::RunId;
 use crate::automation::triggers::{TriggerFailures, TriggeredFailure};
 use crate::dialogs::vault_manager;
+use crate::file_browser::{LocalFs, OsFs, RemoteSide};
+use crate::files::{FilesTab, Link};
 use crate::panels::command_panel::CommandPanel;
-use crate::panels::sftp_panel::{OpenSpec, SftpKey};
 use crate::session::spec::SessionKey;
 use crate::session_lock::VaultAtStart;
 use crate::settings_screen;
 use crate::updates;
 use crate::widgets::terminal::Terminal;
+use crate::window_modes;
 use crate::windows::WindowRole;
-use crate::workspace::{ConnState, Message as WorkspaceMessage, TabId, TabSignal, Workspace};
+use crate::workspace::{self, ConnState, Message as WorkspaceMessage, TabId, TabSignal, Workspace};
 use transitus_core::logging::GraphicsSignals;
 
 /// Embedded in every build with this feature, so a scan of a binary tells whether it has the
@@ -292,59 +296,64 @@ impl App {
         self.screenshot_tabs.clear();
         self.trigger_failures = TriggerFailures::default();
         self.screenshot_save_colors(fixture::plain_sessions());
-        let panel = self
-            .sftp
-            .close_for_session(&mut self.panels, &sftp_key())
-            .unwrap_or_else(Task::none);
         let drawer = self.panels.close_drawer();
         let idle = updates::Message::Event(transitus_update::UpdateEvent::StateChanged(
             transitus_update::UpdateStatus::Idle { last_check: None },
         ));
-        Task::batch([panel, drawer, self.route(AppMessage::Updates(idle))])
+        Task::batch([drawer, self.route(AppMessage::Updates(idle))])
     }
 
-    /// Opens the SFTP panel of the fixture's `web-01` tab over the seeded server tree, its local
-    /// pane in the seeded folder of the staged profile.
+    /// Opens a file tab for the fixture's saved SFTP session, connected to the seeded server tree
+    /// with its local pane showing the seeded folder of the staged profile under a neutral path.
     fn screenshot_open_sftp(&mut self) -> Task<AppMessage> {
-        let main = self.windows.main_window();
-        let Some(tab) = self.windows.workspace(main).and_then(|workspace| {
-            workspace
-                .tabs()
-                .find(|tab| tab.title() == fixture::SFTP_TAB_TITLE)
-                .map(|tab| tab.id())
-        }) else {
-            return Task::none();
-        };
-        let local_start =
-            self.sessions
-                .data_dir()
-                .and_then(|dir| match fixture::sftp_local_folder(dir) {
-                    Ok(folder) => Some(folder),
-                    Err(err) => {
-                        tracing::error!(error = %err, "the local folder could not be seeded");
-                        None
-                    }
-                });
-        let spec = OpenSpec {
-            key: sftp_key(),
-            tab,
-            session_name: fixture::SFTP_TAB_TITLE.to_owned(),
-            remote: Arc::new(fixture::sftp_remote()),
-            queue: TransferQueue::current(),
-            protocol: TransferProtocol::Sftp,
-            local_start,
-        };
-        match self.sftp.open_for_session(&mut self.panels, spec) {
-            Ok(task) => {
-                // The default drawer height leaves no room for the file lists.
-                self.panels.grow_drawer(SFTP_DRAWER_GROWTH);
-                task
+        let local = self
+            .sessions
+            .data_dir()
+            .and_then(|dir| match fixture::sftp_local_folder(dir) {
+                Ok(folder) => Some(local_view::NeutralFs::new(folder)),
+                Err(err) => {
+                    tracing::error!(error = %err, "the local folder could not be seeded");
+                    None
+                }
+            });
+        let (local_fs, local_start): (Arc<dyn LocalFs>, Option<PathBuf>) = match local {
+            Some(fs) => {
+                let start = fs.start();
+                (Arc::new(fs), Some(start))
             }
-            Err(err) => {
-                tracing::error!(error = %err, "the SFTP panel could not be opened");
-                Task::none()
-            }
-        }
+            None => (Arc::new(OsFs), None),
+        };
+        let remote = fixture::sftp_remote();
+        let queue = TransferQueue::current();
+        let backend: Arc<dyn RemoteFs> = Arc::new(remote.clone());
+        queue.register_backend(
+            TransferProtocol::Sftp,
+            Arc::new(FsTransferBackend::new(backend)),
+        );
+        let title = fixture::sftp_tab_title();
+        let mut files = FilesTab::new(fixture::SFTP_HOST, "SFTP", local_fs, local_start);
+        let connected = files.connected(Link {
+            queue,
+            remote: RemoteSide::Browse {
+                fs: Arc::new(remote),
+                protocol: TransferProtocol::Sftp,
+            },
+            warnings: Vec::new(),
+            identity: None,
+            ended: Box::pin(std::future::pending()),
+            connection: Box::new(()),
+        });
+        let key = SessionKey::Saved(fixture::SFTP_SESSION).to_string();
+        let (placement, opened) =
+            self.windows
+                .open_session(title, Some(key), workspace::Content::Files(Box::new(files)));
+        let connected = connected.map(move |message| {
+            AppMessage::Windows(window_modes::Message::Workspace(
+                placement.window,
+                workspace::Message::Files(message),
+            ))
+        });
+        Task::batch([opened.map(AppMessage::Windows), connected])
     }
 
     /// Opens the fixture's terminal tabs in the main window, which [`screenshot_reset`] emptied.
@@ -395,14 +404,6 @@ impl App {
             tracing::error!(error = %err, "the session colors could not be saved");
         }
     }
-}
-
-/// How many logical pixels the `sftp` scenario grows the drawer by so both file lists show rows.
-const SFTP_DRAWER_GROWTH: f32 = 200.0;
-
-/// The key of the one SFTP panel the `sftp` scenario opens.
-fn sftp_key() -> SftpKey {
-    SftpKey::new("screenshots")
 }
 
 fn save_colors(dir: &Path, sessions: &[Session]) -> Result<(), String> {
@@ -459,7 +460,6 @@ mod tests {
     use super::super::tests::app_in;
     use super::scenario::SCENARIOS;
     use super::*;
-    use crate::panels::sftp_panel::SftpPanel;
 
     /// A capture never shows the operating system's title bar, so every scenario must open its
     /// window with the app's own bar and leave the style at custom.
@@ -660,7 +660,6 @@ mod tests {
         drawer: bool,
         failures: usize,
         update_pill: bool,
-        sftp_panel: bool,
     }
 
     fn shared_state(app: &App, window: window::Id) -> SharedState {
@@ -674,10 +673,6 @@ mod tests {
             drawer: app.panels.open_drawer_panel().is_some(),
             failures: app.trigger_failures.unread(),
             update_pill: texts.iter().any(|text| text.contains("1.4.0")),
-            sftp_panel: app
-                .panels
-                .host::<SftpPanel>(&sftp_key().panel_id())
-                .is_some(),
         }
     }
 
@@ -742,10 +737,13 @@ mod tests {
         let after = state("main-tiled");
 
         assert!(drawer.drawer && drawer.tiles == 1);
-        assert!(sftp.sftp_panel && sftp.drawer, "{sftp:?}");
         assert!(
-            !after.sftp_panel,
-            "the panel closes for the next scenario: {after:?}"
+            sftp.titles.contains(&fixture::sftp_tab_title()) && !sftp.drawer,
+            "{sftp:?}"
+        );
+        assert!(
+            !after.titles.contains(&fixture::sftp_tab_title()),
+            "the file tab is gone for the next scenario: {after:?}"
         );
         assert!(!tiled.drawer && tiled.tiles == 2, "{tiled:?}");
         assert!(!pills.drawer && pills.tiles == 1 && pills.failures == 2 && pills.update_pill);
@@ -753,5 +751,33 @@ mod tests {
             !color.drawer && color.failures == 0 && !color.update_pill,
             "{color:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn the_sftp_scenario_opens_a_file_tab_of_the_saved_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(&dir, LockedFields::default());
+        let scenario = SCENARIOS
+            .iter()
+            .find(|scenario| scenario.name == "sftp")
+            .expect("sftp scenario");
+        let _ = app.screenshot_open(scenario).expect("opens");
+
+        let main = app.windows.main_window();
+        let workspace = app.windows.workspace(main).expect("main workspace");
+        let tab = workspace
+            .tabs()
+            .find(|tab| tab.title() == fixture::sftp_tab_title())
+            .expect("the file tab");
+        assert!(matches!(tab.content(), crate::workspace::Content::Files(_)));
+        assert_eq!(
+            tab.session(),
+            Some(
+                SessionKey::Saved(fixture::SFTP_SESSION)
+                    .to_string()
+                    .as_str()
+            )
+        );
+        assert!(app.panels.open_drawer_panel().is_none());
     }
 }

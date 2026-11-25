@@ -197,6 +197,8 @@ use transitus_ssh::transfer::{
 };
 
 use self::action::TransferAction;
+#[cfg(feature = "screenshots")]
+pub use self::browser::Listing;
 #[cfg(test)]
 pub use self::browser::Load;
 pub use self::browser::{Pane, Side};

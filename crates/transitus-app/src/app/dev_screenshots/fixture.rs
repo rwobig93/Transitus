@@ -197,6 +197,18 @@ fn sessions() -> Vec<Session> {
             ssh("web-01.example.test"),
         ),
         session(
+            SFTP_SESSION.0.as_u128(),
+            SFTP_SESSION_NAME,
+            Some(PRODUCTION),
+            &["web", "files"],
+            "Deploy files on the frontend web server",
+            ProtocolConfig::Sftp(SshSessionConfig {
+                host: "web-01.example.test".to_owned(),
+                auth_method: Some(SshAuthMethod::Agent),
+                ..SshSessionConfig::default()
+            }),
+        ),
+        session(
             0x2002,
             "web-02",
             Some(PRODUCTION),
@@ -323,10 +335,20 @@ pub fn seed(paths: &AppPaths) -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
-/// The tab the `sftp` scenario opens its panel for, which also names the session in the panel.
-pub const SFTP_TAB_TITLE: &str = "web-01";
+/// The saved SFTP session whose file tab the `sftp` scenario opens.
+pub const SFTP_SESSION: SessionId = SessionId(Uuid::from_u128(0x2007));
 
-/// The folder of the staged profile the SFTP panel's local pane starts in.
+const SFTP_SESSION_NAME: &str = "web-01 files";
+
+/// The host the file tab shows in its header.
+pub const SFTP_HOST: &str = "web-01.example.test";
+
+/// The title of the file tab of [`SFTP_SESSION`].
+pub fn sftp_tab_title() -> String {
+    format!("SFTP - {SFTP_SESSION_NAME}")
+}
+
+/// The folder of the staged profile the file tab's local pane starts in.
 const LOCAL_FOLDER: &str = "sftp-local";
 
 /// 2026-10-14 09:30:00 UTC, the fictional deploy time every fixture file is dated from.
@@ -469,7 +491,7 @@ mod tests {
         sessions()
             .into_iter()
             .map(|session| match session.protocol {
-                ProtocolConfig::Ssh(config) => config.host,
+                ProtocolConfig::Ssh(config) | ProtocolConfig::Sftp(config) => config.host,
                 ProtocolConfig::Rdp(config) => config.host,
                 ProtocolConfig::Vnc(config) => config.host,
                 ProtocolConfig::Telnet(config) => config.host,
@@ -570,5 +592,19 @@ mod tests {
         assert_eq!(notes.modified().unwrap(), file_time(6 * 24 * 60));
         let releases = std::fs::metadata(folder.join("releases")).unwrap();
         assert_eq!(releases.modified().unwrap(), file_time(9 * 24 * 60));
+    }
+
+    #[test]
+    fn the_sftp_session_is_a_saved_sftp_session_on_a_test_host() {
+        let saved = sessions()
+            .into_iter()
+            .find(|session| session.id == SFTP_SESSION)
+            .expect("the SFTP session is saved");
+
+        assert_eq!(saved.name, SFTP_SESSION_NAME);
+        match saved.protocol {
+            ProtocolConfig::Sftp(config) => assert!(config.host.ends_with(".example.test")),
+            other => panic!("unexpected protocol {other:?}"),
+        }
     }
 }

@@ -211,6 +211,6 @@ The scripts are tested without a server:
 | Path | Holds |
 | --- | --- |
 | `crates/transitus-script/tests/fixtures/inventory/<product>/` | Canned JSON of the lists above, in the server's page format. It covers nested locations, three roles, a device without an IP (and one with only an IPv6 address), one without a name, devices without a rack, include and exclude tags, custom fields naming a label that is unique, one that is shared by two vault entries and one that does not exist, and an empty field. The virtual machines cover one with a site or cluster location, one without, one without an IP or role, and one that has the id of a device |
-| `examples/python/tests/inventory_server.py` | A stub server on 127.0.0.1 that serves those files with `limit` and `offset`, refuses a request whose `Authorization` header does not match the product's token, caps `limit` at a page size you set, points `next` at a wrong host, and records every request |
+| `sdk/python/tests/inventory_server.py` | A stub server on 127.0.0.1 that serves those files with `limit` and `offset`, refuses a request whose `Authorization` header does not match the product's token, caps `limit` at a page size you set, points `next` at a wrong host, and records every request |
 
 The stub accepts the tokens that `crates/transitus-script/examples/rpc_fixture.rs` serves as the `netbox` and `nautobot` script secrets: a `nbt_` token with `Bearer` for NetBox and a classic token with `Token` for Nautobot

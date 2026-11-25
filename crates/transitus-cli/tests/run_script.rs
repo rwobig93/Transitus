@@ -1025,7 +1025,7 @@ fn find_python() -> Option<PathBuf> {
 fn with_python(lab: &mut Lab, interpreter: PathBuf) {
     lab.python = PythonConfig {
         interpreter: InterpreterSource::System(interpreter),
-        client_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/python"),
+        client_dir: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/python"),
     };
 }
 

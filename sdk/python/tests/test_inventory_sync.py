@@ -126,7 +126,7 @@ class SyncCases(test_client.ServerTestCase):
 			installed_in = str(Path(transitus.__file__).resolve().parent.parent)
 			child["PYTHONPATH"] = os.pathsep.join(filter(None, [installed_in, child.get("PYTHONPATH")]))
 			process = subprocess.run(
-				[sys.executable, str(test_client.PYTHON_DIR / self.script), f"url={server.url}", *arguments],
+				[sys.executable, str(test_client.EXAMPLES_DIR / self.script), f"url={server.url}", *arguments],
 				env=child,
 				capture_output=True,
 				text=True,
@@ -1010,7 +1010,7 @@ class ProgressReporterTests(unittest.TestCase):
 
 	@staticmethod
 	def reporter_class(script: str) -> Any:
-		spec = importlib.util.spec_from_file_location(Path(script).stem, test_client.PYTHON_DIR / script)
+		spec = importlib.util.spec_from_file_location(Path(script).stem, test_client.EXAMPLES_DIR / script)
 		assert spec is not None and spec.loader is not None
 		module = importlib.util.module_from_spec(spec)
 		spec.loader.exec_module(module)
@@ -1059,7 +1059,7 @@ class PlainHttpTests(unittest.TestCase):
 
 	@staticmethod
 	def settings_class(script: str) -> Any:
-		spec = importlib.util.spec_from_file_location(Path(script).stem, test_client.PYTHON_DIR / script)
+		spec = importlib.util.spec_from_file_location(Path(script).stem, test_client.EXAMPLES_DIR / script)
 		assert spec is not None and spec.loader is not None
 		module = importlib.util.module_from_spec(spec)
 		spec.loader.exec_module(module)
@@ -1113,7 +1113,7 @@ class ProtocolRulesTests(unittest.TestCase):
 
 	@staticmethod
 	def module(script: str) -> Any:
-		spec = importlib.util.spec_from_file_location(Path(script).stem, test_client.PYTHON_DIR / script)
+		spec = importlib.util.spec_from_file_location(Path(script).stem, test_client.EXAMPLES_DIR / script)
 		assert spec is not None and spec.loader is not None
 		module = importlib.util.module_from_spec(spec)
 		spec.loader.exec_module(module)
@@ -1207,7 +1207,7 @@ class VaultFieldTests(unittest.TestCase):
 	def label(self, script: str, vault_field: str, row: dict[str, Any]) -> str:
 		module = ProtocolRulesTests.module(script)
 		tree = module.DesiredTree(module.Settings(url="http://inventory.example", vault_field=vault_field))
-		return tree._DesiredTree__label(row)  # noqa: SLF001
+		return tree._DesiredTree__label(row)
 
 	def test_a_plain_name_reads_the_custom_field(self) -> None:
 		for script in self.SCRIPTS:
@@ -1249,7 +1249,7 @@ class ManifestTests(unittest.TestCase):
 	@staticmethod
 	def block(script: str, marker: str) -> dict[str, Any]:
 		"""The TOML of the comment block that starts at the `marker` line and ends at the next marker or the first line that is not a comment."""
-		lines = (test_client.PYTHON_DIR / script).read_text(encoding="utf-8").splitlines()
+		lines = (test_client.EXAMPLES_DIR / script).read_text(encoding="utf-8").splitlines()
 		body: list[str] = []
 		for line in lines[lines.index(f"# {marker}") + 1 :]:
 			if not line.startswith("#") or line.startswith("# transitus:"):
@@ -1277,7 +1277,7 @@ class ManifestTests(unittest.TestCase):
 
 	def test_no_script_reads_the_environment_or_names_a_credential_word_as_a_parameter(self) -> None:
 		for script in ("example_sync_netbox.py", "example_sync_nautobot.py"):
-			source = (test_client.PYTHON_DIR / script).read_text(encoding="utf-8")
+			source = (test_client.EXAMPLES_DIR / script).read_text(encoding="utf-8")
 			names = [parameter["name"] for parameter in self.block(script, "transitus:parameters")["parameter"]]
 
 			self.assertNotIn("environ", source, script)

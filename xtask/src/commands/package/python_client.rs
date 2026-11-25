@@ -1,7 +1,7 @@
 //! Stages the Python packages scripts import, next to the bundled interpreter as
 //! `python-client/` (`PythonConfig::installed` in crates/transitus-script: next to the
 //! binaries, or in `lib/transitus/` for the deb and the AppImage), where the Python runner
-//! puts it on `sys.path`: the `transitus` client (`examples/python/transitus/`) and the
+//! puts it on `sys.path`: the `transitus` client (`sdk/python/transitus/`) and the
 //! built-in scripts' `transitus_sysadmin` helper (`builtin-scripts/lib/transitus_sysadmin/`,
 //! without its test fakes). Pure Python and MIT like the rest of Transitus, so neither needs a
 //! THIRD-PARTY-NOTICES entry.
@@ -33,7 +33,7 @@ impl Package {
 const PACKAGES: [Package; 2] = [
     Package {
         name: "transitus",
-        source: &["examples", "python", "transitus"],
+        source: &["sdk", "python", "transitus"],
         excluded: &[],
     },
     Package {
@@ -110,10 +110,10 @@ mod tests {
     fn the_packages_are_staged_without_caches_and_test_fakes_and_replace_a_stale_copy() {
         let workspace = tempfile::tempdir().unwrap();
         for file in [
-            "examples/python/transitus/__init__.py",
-            "examples/python/transitus/client.py",
-            "examples/python/transitus/stale.pyc",
-            "examples/python/transitus/__pycache__/client.cpython-312.pyc",
+            "sdk/python/transitus/__init__.py",
+            "sdk/python/transitus/client.py",
+            "sdk/python/transitus/stale.pyc",
+            "sdk/python/transitus/__pycache__/client.cpython-312.pyc",
             "builtin-scripts/lib/transitus_sysadmin/__init__.py",
             "builtin-scripts/lib/transitus_sysadmin/task.py",
             "builtin-scripts/lib/transitus_sysadmin/testing.py",
@@ -143,7 +143,7 @@ mod tests {
         let stage_dir = tempfile::tempdir().unwrap();
         assert!(stage(workspace.path(), stage_dir.path()).is_err());
 
-        write(workspace.path(), "examples/python/transitus/__init__.py");
+        write(workspace.path(), "sdk/python/transitus/__init__.py");
         assert!(
             stage(workspace.path(), stage_dir.path()).is_err(),
             "the helper package is required too"

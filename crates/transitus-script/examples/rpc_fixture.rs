@@ -1,4 +1,4 @@
-//! A disposable local API server for the Python client tests (`examples/python/tests`): a real
+//! A disposable local API server for the Python client tests (`sdk/python/tests`): a real
 //! `RpcServer` over a fake GUI host, a throwaway store with one folder and two sessions, and a
 //! temporary endpoint. It prints one JSON line (endpoint, tokens, ids) and serves until stdin
 //! reaches end of file.

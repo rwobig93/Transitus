@@ -1,7 +1,7 @@
 """Tests of the transitus client against a real local API server.
 
 The server is the `rpc_fixture` example of the transitus-script crate (a real RpcServer over a throwaway store); set TRANSITUS_RPC_FIXTURE to its
-binary, or run scripts/python-client-tests.sh, which builds it. Run from the examples/python directory (or after `pip install ./examples/python`).
+binary, or run scripts/python-client-tests.sh, which builds it. Run from the sdk/python directory (or after `pip install ./sdk/python`).
 """
 
 # region Imports
@@ -55,6 +55,7 @@ from transitus._transport import Channel, open_channel
 NIL_UUID = "00000000-0000-0000-0000-000000000000"
 FIXTURE_ENV = "TRANSITUS_RPC_FIXTURE"
 PYTHON_DIR = Path(__file__).resolve().parent.parent
+EXAMPLES_DIR = PYTHON_DIR.parent.parent / "examples" / "python"
 STUB_SOURCE = PYTHON_DIR.parent.parent / "crates" / "transitus-script" / "typings" / "api.pyi"
 SSH_PROTOCOL: dict[str, Any] = {
 	"protocol": "Ssh",
@@ -118,7 +119,7 @@ class ServerTestCase(unittest.TestCase):
 			installed_in = str(Path(transitus.__file__).resolve().parent.parent)
 			environment["PYTHONPATH"] = os.pathsep.join(filter(None, [installed_in, environment.get("PYTHONPATH")]))
 
-			return subprocess.run([sys.executable, str(PYTHON_DIR / script)], env=environment, capture_output=True, text=True, timeout=60, check=False)
+			return subprocess.run([sys.executable, str(EXAMPLES_DIR / script)], env=environment, capture_output=True, text=True, timeout=60, check=False)
 
 
 class ApiRoundTripTests(ServerTestCase):
@@ -1165,7 +1166,7 @@ class StubSyncTests(unittest.TestCase):
 		bundled = (PYTHON_DIR / "transitus" / "api.pyi").read_text(encoding="utf-8").replace("\r\n", "\n")
 		generated = STUB_SOURCE.read_text(encoding="utf-8").replace("\r\n", "\n")
 
-		self.assertEqual(bundled, generated, "run scripts/regenerate-api.sh and commit examples/python/transitus/api.pyi")
+		self.assertEqual(bundled, generated, "run scripts/regenerate-api.sh and commit sdk/python/transitus/api.pyi")
 
 
 # endregion

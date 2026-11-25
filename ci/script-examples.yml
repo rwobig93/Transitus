@@ -1,9 +1,9 @@
 # Script examples and the Python client: runs the tests of the `transitus` Python package
-# (examples/python/tests) against a real local API server, and installs the package from its
+# (sdk/python/tests) against a real local API server, and installs the package from its
 # repo path the way developers do. `scripts/python-client-tests.sh` runs the same steps
 # locally (`--docker` on a host without Python). `script-examples:python` first runs
 # `scripts/python-client-tests.sh --typecheck --lint` (mypy over the package and the example scripts for `--platform linux`
-# and `--platform win32`, the package branches on sys.platform; ruff over examples/python) so a type or lint error fails before the tests start.
+# and `--platform win32`, the package branches on sys.platform; ruff over sdk/python and examples/python) so a type or lint error fails before the tests start.
 #
 # The server is the `rpc_fixture` example of transitus-script (a real RpcServer over a throwaway
 # store). It is built in the Rust image (by `script-examples:lua-js`) and handed to the Python

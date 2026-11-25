@@ -64,7 +64,7 @@ fn find_python() -> Option<PathBuf> {
 
 /// The client package in this repository.
 fn client_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/python")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/python")
 }
 
 /// Records what it issues and revokes, then defers to the authenticator.

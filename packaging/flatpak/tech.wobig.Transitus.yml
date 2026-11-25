@@ -90,7 +90,7 @@ modules:
       # library and the Python runner look for them (../lib/transitus from the binary).
       - mkdir -p /app/lib/transitus/builtin-scripts/linux /app/lib/transitus/python-client
       - cp builtin-scripts/linux/*.py /app/lib/transitus/builtin-scripts/linux/
-      - cp -r examples/python/transitus /app/lib/transitus/python-client/transitus
+      - cp -r sdk/python/transitus /app/lib/transitus/python-client/transitus
       - cp -r builtin-scripts/lib/transitus_sysadmin /app/lib/transitus/python-client/transitus_sysadmin
       - rm -f /app/lib/transitus/python-client/transitus_sysadmin/testing.py
       - find /app/lib/transitus -name __pycache__ -type d -prune -exec rm -rf {} +

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds the rpc_fixture example (a real local API server over a throwaway store) and runs the
-# Python client tests in examples/python/tests against it. Then installs the package from its
+# Python client tests in sdk/python/tests against it. Then installs the package from its
 # repo path into a throwaway virtual environment and runs the tests against the installed copy,
-# proving `pip install ./examples/python` works. The built-in sysadmin scripts have their own lane:
+# proving `pip install ./sdk/python` works. The built-in sysadmin scripts have their own lane:
 # scripts/builtin-scripts-tests.sh.
 #
 # Usage: scripts/python-client-tests.sh            run on this host (needs Python 3.11+ with venv)
@@ -10,7 +10,7 @@
 #                                                  for hosts without Python (Windows)
 #        scripts/python-client-tests.sh --typecheck   only type-check the package and the example scripts: mypy (pinned in
 #                                                  scripts/python-pins.sh, in a throwaway venv) for --platform linux and --platform win32
-#        scripts/python-client-tests.sh --lint        only lint examples/python: ruff check and ruff format --check (pinned in
+#        scripts/python-client-tests.sh --lint        only lint sdk/python and examples/python: ruff check and ruff format --check (pinned in
 #                                                  scripts/python-pins.sh, in a throwaway venv)
 #                                                  --typecheck and --lint combine with each other and with --docker (--docker --lint)
 #   TRANSITUS_PYTHON              interpreter to use on this host (default: python3, then python)
@@ -89,12 +89,12 @@ if [ "$typecheck" = 1 ] || [ "$lint" = 1 ]; then
     make_venv
     if [ "$typecheck" = 1 ]; then
         "$venv_python" -m pip install --quiet "mypy==$MYPY_VERSION"
-        # The package branches on sys.platform, so each platform sees different code. The examples import the package from this folder.
+        # The package branches on sys.platform, so each platform sees different code. The examples import the package from this folder (the working directory).
         (
-            cd examples/python
+            cd sdk/python
             for platform in linux win32; do
                 echo "--- mypy --platform $platform"
-                "$venv_python" -m mypy --cache-dir "$work/mypy-cache" --platform "$platform" transitus example_*.py
+                "$venv_python" -m mypy --cache-dir "$work/mypy-cache" --platform "$platform" transitus ../../examples/python/example_*.py
             done
         )
     fi
@@ -102,9 +102,9 @@ if [ "$typecheck" = 1 ] || [ "$lint" = 1 ]; then
         "$venv_python" -m pip install --quiet "ruff==$RUFF_VERSION"
         echo "--- ruff $RUFF_VERSION (check and format --check)"
         (
-            cd examples/python
-            "$venv_python" -m ruff check --no-cache .
-            "$venv_python" -m ruff format --check --no-cache .
+            cd sdk/python
+            "$venv_python" -m ruff check --no-cache --config pyproject.toml . ../../examples/python
+            "$venv_python" -m ruff format --check --no-cache --config pyproject.toml . ../../examples/python
         )
     fi
     exit 0
@@ -121,12 +121,12 @@ if [ -z "${TRANSITUS_RPC_FIXTURE:-}" ]; then
 fi
 
 echo "--- tests against the source tree"
-(cd examples/python && "$python" -m unittest discover -s tests -v)
+(cd sdk/python && "$python" -m unittest discover -s tests -v)
 
-cp -r examples/python "$work/package"
+cp -r sdk/python "$work/package"
 mkdir "$work/run"
 
 echo "--- tests against the pip-installed package"
 make_venv
 "$venv_python" -m pip install --quiet "$work/package"
-(cd "$work/run" && "$venv_python" -m unittest discover -s "$repo/examples/python/tests" -v)
+(cd "$work/run" && "$venv_python" -m unittest discover -s "$repo/sdk/python/tests" -v)

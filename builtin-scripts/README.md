@@ -117,7 +117,7 @@ The format is described for users in [Script parameters](../docs/user/scripting.
 
 ## Language and style
 
-- Python 3.11 syntax, and nothing newer: no `type` statements, no PEP 695 generics, no nested same-quote f-strings. The helper imports the `transitus` client from `examples/python`
+- Python 3.11 syntax, and nothing newer: no `type` statements, no PEP 695 generics, no nested same-quote f-strings. The helper imports the `transitus` client from `sdk/python`
 - `mypy --strict` clean. Type every function and attribute
 - Tabs for indentation, line length 180, double quotes (`pyproject.toml`, enforced by `ruff format`)
 - Group code in `# region Imports`, `# region Globals`, `# region Enums`, `# region Classes` and `# region Functions` blocks, each closed with `# endregion`, and leave two blank lines around the class and function regions. Imports are grouped under `# Python native packages`, `# Non-native packages` and `# Local packages`

@@ -54,7 +54,7 @@ with TransitusClient.connect() as transitus:
     print(transitus.sessions.list(folder=folder["id"]))
 ```
 
-Every API function is `transitus.<namespace>.<function>(**params)` with keyword parameters, for example `transitus.tabs.wait_for(tab=1, pattern="$ ", timeout_ms=30000)`; the run helpers are `transitus.run.set_progress` and `transitus.run.set_result` (`transitus.run` is the client's namespace, while `from transitus import Run` is the helper class). A namespace named after a Python keyword takes a trailing underscore: `import` is `transitus.import_`. A request the server refuses for its rate limit (`resource_limit`, code -32010) is sent again after a growing pause before the error is raised. The names, parameters and result types come from the generated stubs in `examples/python/transitus/api.pyi`, so editors and type checkers know them
+Every API function is `transitus.<namespace>.<function>(**params)` with keyword parameters, for example `transitus.tabs.wait_for(tab=1, pattern="$ ", timeout_ms=30000)`; the run helpers are `transitus.run.set_progress` and `transitus.run.set_result` (`transitus.run` is the client's namespace, while `from transitus import Run` is the helper class). A namespace named after a Python keyword takes a trailing underscore: `import` is `transitus.import_`. A request the server refuses for its rate limit (`resource_limit`, code -32010) is sent again after a growing pause before the error is raised. The names, parameters and result types come from the generated stubs in `sdk/python/transitus/api.pyi`, so editors and type checkers know them
 
 | Setting | Source |
 | --- | --- |
@@ -72,9 +72,9 @@ The client only sends the token to a server run by you:
 
 ### Install, bundle and keep in sync
 
-- Standalone: `pip install ./examples/python` from a checkout, for an interpreter other than the one bundled with Transitus. There is no PyPI package
+- Standalone: `pip install ./sdk/python` from a checkout, for an interpreter other than the one bundled with Transitus. There is no PyPI package
 - Bundled: every package that ships the Python interpreter (`python-runtime/`) ships this package next to it as `python-client/transitus/`, and the Python runner puts it first on `sys.path`, so `import transitus` works without an install
-- Stubs: `examples/python/transitus/api.pyi` is a copy of `crates/transitus-script/typings/api.pyi`. `scripts/regenerate-api.sh` refreshes both after an API change, and a client test fails when the copy is stale
+- Stubs: `sdk/python/transitus/api.pyi` is a copy of `crates/transitus-script/typings/api.pyi`. `scripts/regenerate-api.sh` refreshes both after an API change, and a client test fails when the copy is stale
 
 ## API scopes and the sandbox
 

@@ -1,6 +1,6 @@
 """Tests of the inventory stub server and of the fixtures it serves (crates/transitus-script/tests/fixtures/inventory).
 
-Run from the examples/python directory with the other client tests.
+Run from the sdk/python directory with the other client tests.
 """
 
 # region Imports

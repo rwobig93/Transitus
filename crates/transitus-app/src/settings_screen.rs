@@ -745,7 +745,8 @@ impl SettingsModel {
 
     /// Refreshes the Updates section from the live update service.
     pub fn sync_updates(&mut self, updates: &Updates) {
-        self.set_updates(UpdateInfo::read(updates.control()));
+        let cooling = updates.is_cooling_down(std::time::Instant::now());
+        self.set_updates(UpdateInfo::read(updates.control()).with_cooldown(cooling));
     }
 
     /// Takes the window mode the user picked, if any. Switching modes may close tabs, so the

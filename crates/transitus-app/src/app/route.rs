@@ -224,10 +224,8 @@ impl App {
             .settings_changed(self.settings.effective(), self.settings.locked());
         // Check now: one request per press; the result reaches the Last check row
         // through the service's events (see `App::update`).
-        if self.settings.take_check_request()
-            && let Some(control) = self.updates.control()
-        {
-            let outcome = control.check_now();
+        if self.settings.take_check_request() {
+            let outcome = self.updates.request_check(std::time::Instant::now());
             tracing::debug!(?outcome, "check now requested");
         }
         if let Some(mode) = self.settings.take_window_mode_request() {
@@ -509,6 +507,10 @@ impl App {
         };
         let blur = self.blur_after(&message);
         let task = self.windows.update(message, &mut self.settings);
+        if self.windows.take_name_click() && self.updates.is_up_to_date() {
+            let outcome = self.updates.request_check(std::time::Instant::now());
+            tracing::debug!(?outcome, "title bar check requested");
+        }
         if self.windows.is_shutting_down() {
             self.automation.stop_local_api();
         }

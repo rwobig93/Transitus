@@ -26,6 +26,9 @@ pub(super) struct FakeControl {
     shutdowns: AtomicUsize,
     handoff_requests: AtomicUsize,
     settings: Mutex<Vec<(UpdateSettings, UpdateMode)>>,
+    checks: AtomicUsize,
+    /// What `check_now` answers; Accepted when `None`.
+    check_answer: Mutex<Option<CommandOutcome>>,
 }
 
 impl FakeControl {
@@ -76,7 +79,12 @@ impl UpdateControl for FakeControl {
     }
 
     fn check_now(&self) -> CommandOutcome {
-        CommandOutcome::Accepted
+        self.checks.fetch_add(1, Ordering::SeqCst);
+        self.check_answer
+            .lock()
+            .expect("lock")
+            .clone()
+            .unwrap_or(CommandOutcome::Accepted)
     }
 
     fn install(&self) -> CommandOutcome {
@@ -183,6 +191,63 @@ fn session(link: LinkState) -> Activity {
         protocol: SessionProtocol::Ssh,
         link,
     }
+}
+
+#[test]
+fn a_manual_check_is_turned_away_for_thirty_seconds_after_the_service_took_one() {
+    let mut rig = Rig::new();
+    let start = Instant::now();
+    assert!(!rig.updates.is_cooling_down(start));
+
+    assert_eq!(rig.updates.request_check(start), CheckRequest::Started);
+    assert!(rig.updates.is_cooling_down(start));
+    let inside = start + CHECK_COOLDOWN - Duration::from_millis(1);
+    assert_eq!(rig.updates.request_check(inside), CheckRequest::Cooldown);
+    assert_eq!(rig.control.checks.load(Ordering::SeqCst), 1, "nothing sent");
+
+    let after = start + CHECK_COOLDOWN;
+    assert!(!rig.updates.is_cooling_down(after));
+    assert_eq!(rig.updates.request_check(after), CheckRequest::Started);
+    assert_eq!(rig.control.checks.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        rig.updates.request_check(after + Duration::from_secs(1)),
+        CheckRequest::Cooldown,
+        "counted from the start of the latest check"
+    );
+}
+
+#[test]
+fn a_busy_or_refusing_service_does_not_start_the_cooldown() {
+    let mut rig = Rig::new();
+    let now = Instant::now();
+    *rig.control.check_answer.lock().expect("lock") = Some(CommandOutcome::Busy);
+    assert_eq!(
+        rig.updates.request_check(now),
+        CheckRequest::Declined(CommandOutcome::Busy)
+    );
+    assert!(!rig.updates.is_cooling_down(now));
+
+    *rig.control.check_answer.lock().expect("lock") = None;
+    assert_eq!(rig.updates.request_check(now), CheckRequest::Started);
+    assert!(rig.updates.is_cooling_down(now));
+}
+
+#[test]
+fn without_a_service_a_check_request_is_unavailable() {
+    let mut updates = Updates::default();
+    let now = Instant::now();
+    assert_eq!(updates.request_check(now), CheckRequest::Unavailable);
+    assert!(!updates.is_cooling_down(now));
+}
+
+#[test]
+fn only_the_up_to_date_status_reports_up_to_date() {
+    let mut rig = Rig::new();
+    assert!(!rig.updates.is_up_to_date());
+    let _ = rig.event(UpdateStatus::UpToDate);
+    assert!(rig.updates.is_up_to_date());
+    let _ = rig.event(UpdateStatus::Checking);
+    assert!(!rig.updates.is_up_to_date());
 }
 
 #[test]

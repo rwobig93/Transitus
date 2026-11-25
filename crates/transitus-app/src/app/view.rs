@@ -553,9 +553,17 @@ impl App {
         // With the custom title bar the toolbar is the window's bar, so no row is added. The name
         // is a control of the toolbar for keyboard focus either way.
         let toolbar = match bar {
-            Some(bar) => bar.bar(name.view(open), toolbar, move |message| {
-                Message::Windows(window_modes::Message::TitleBar(main, message))
-            }),
+            Some(bar) => {
+                let title_bar_message =
+                    move |message| Message::Windows(window_modes::Message::TitleBar(main, message));
+                // Only while up to date: with an offer the name opens it, otherwise there is
+                // nothing a click could usefully do.
+                let check = self
+                    .updates
+                    .is_up_to_date()
+                    .then(|| title_bar_message(title_bar::Message::NameReleased));
+                bar.bar(name.view_checking(open, check), toolbar, title_bar_message)
+            }
             None => toolbar,
         };
         let toolbar = focus_report(toolbar, Message::ToolbarFocused);

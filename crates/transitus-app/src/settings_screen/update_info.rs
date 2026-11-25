@@ -10,6 +10,8 @@ pub enum CheckNow {
     Busy,
     /// The administrator turned updates off; the service answers `Refused(Disabled)`.
     Disabled,
+    /// A manual check began a moment ago; the app turns another one away until the cooldown ends.
+    Cooldown,
     /// There is no update service in this process.
     Unavailable,
 }
@@ -84,6 +86,15 @@ impl UpdateInfo {
         }
     }
 
+    /// This info with the Check now button held back while `cooling` (a manual check just ran).
+    #[must_use]
+    pub fn with_cooldown(mut self, cooling: bool) -> Self {
+        if cooling && self.check_now == CheckNow::Ready {
+            self.check_now = CheckNow::Cooldown;
+        }
+        self
+    }
+
     pub(super) fn last_check_text(&self) -> String {
         self.last_check_text_with(LocalTime::format)
     }
@@ -114,6 +125,7 @@ impl UpdateInfo {
             CheckNow::Ready => None,
             CheckNow::Busy => Some(strings::UPDATE_CHECK_BUSY),
             CheckNow::Disabled => Some(strings::UPDATES_OFF_BY_ADMIN),
+            CheckNow::Cooldown => Some(strings::UPDATE_CHECK_COOLDOWN),
             CheckNow::Unavailable => Some(strings::UPDATE_SERVICE_UNAVAILABLE),
         }
     }

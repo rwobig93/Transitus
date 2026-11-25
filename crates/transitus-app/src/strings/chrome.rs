@@ -365,6 +365,11 @@ pub fn title_bar_update_tip(version: impl Display, offer: &str) -> String {
 }
 
 /// The name of the title bar's application name while it opens the update window.
+/// The tip of the main title bar's name while the app is up to date and a click checks again.
+pub fn title_bar_check_tip(version: impl Display) -> String {
+    format!("{APP_NAME} {version} - click to check for updates")
+}
+
 pub fn title_bar_update_open(offer: &str) -> String {
     format!("{offer} - open the update window")
 }

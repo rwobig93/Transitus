@@ -54,6 +54,7 @@ pub const DESC_UPDATE_RELEASES: &str = "Opens the list of releases and their cha
 pub const UPDATES_OFF_BY_ADMIN: &str = "Updates are turned off by your administrator";
 pub const UPDATE_BACKGROUND_CHECKS_OFF: &str = "Background checks are off";
 pub const UPDATE_CHECK_BUSY: &str = "A check or an update is already in progress";
+pub const UPDATE_CHECK_COOLDOWN: &str = "Checked a moment ago - try again shortly";
 pub const UPDATE_SERVICE_UNAVAILABLE: &str = "Updates are not available in this session";
 pub const UPDATE_NEVER_CHECKED: &str = "Never checked";
 pub const UPDATE_CHECK_RESULT_UNKNOWN: &str = "result not recorded";

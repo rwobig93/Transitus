@@ -105,6 +105,9 @@ pub enum Message {
     Moved,
     /// The pointer went up, or left the drag area, before it moved.
     Released,
+    /// The pointer went up over the app name while it checks for updates on a click; a click
+    /// only when the press has not become a drag.
+    NameReleased,
     /// A double click on the drag area, or the maximize or restore button.
     ToggleMaximize,
     Minimize,
@@ -147,6 +150,7 @@ impl Command {
 #[derive(Debug, Default)]
 pub struct Grip {
     armed: Option<window::Id>,
+    name_clicked: bool,
 }
 
 impl Grip {
@@ -168,6 +172,11 @@ impl Grip {
                 self.armed = None;
                 None
             }
+            Message::NameReleased => {
+                self.name_clicked |= self.armed == Some(window);
+                self.armed = None;
+                None
+            }
             Message::ToggleMaximize => {
                 self.armed = None;
                 Some(Command::ToggleMaximize)
@@ -177,6 +186,12 @@ impl Grip {
             Message::Resize(direction) => Some(Command::Resize(direction)),
             Message::SystemMenu => Some(Command::SystemMenu),
         }
+    }
+
+    /// Whether the app name was clicked (pressed and released without the pointer moving) since
+    /// the last call.
+    pub fn take_name_click(&mut self) -> bool {
+        std::mem::take(&mut self.name_clicked)
     }
 
     /// Whether a press on `window`'s drag area waits for the pointer to move.
@@ -380,6 +395,18 @@ impl AppName {
 
     /// The name; while an update waits it is a button sending `open` (click, Enter or Space).
     pub fn view<'a, M: Clone + 'a>(&self, open: M) -> Element<'a, M> {
+        self.view_checking(open, None)
+    }
+
+    /// [`Self::view`], and with `check` (the title bar's [`Message::NameReleased`]) the plain name
+    /// also sends it when the pointer goes up on it, and says so in its tip. Pressing it still
+    /// belongs to the drag area, so the window can be dragged by the name.
+    pub fn view_checking<'a, M: Clone + 'a>(&self, open: M, check: Option<M>) -> Element<'a, M> {
+        let check = check.filter(|_| self.offer.is_none());
+        let tip_text = match &check {
+            Some(_) => strings::title_bar_check_tip(RELEASE_VERSION_TEXT),
+            None => self.tip_text(),
+        };
         let name = identity(strings::APP_NAME.to_owned());
         let level = self.level;
         let content: Element<'a, M> = if let Some(offer) = &self.offer {
@@ -407,14 +434,12 @@ impl AppName {
                 },
                 tooltip::Position::Bottom,
             )
+        } else if let Some(check) = check {
+            mouse_area(name).on_release(check).into()
         } else {
             name
         };
-        tip(
-            content,
-            tip_element(&self.tip_text()),
-            tooltip::Position::Bottom,
-        )
+        tip(content, tip_element(&tip_text), tooltip::Position::Bottom)
     }
 }
 
@@ -1137,6 +1162,111 @@ mod tests {
             "[Pressed]",
             "the name drags the window like the rest of the bar"
         );
+    }
+
+    /// The main window's bar whose name checks for updates on a click (`check`) or not, with the
+    /// drag area `armed` as a press leaves it.
+    fn checking_bar(check: bool, armed: bool, offer: Option<Offer>) -> Element<'static, Message> {
+        let bar = TitleBar::new(false, armed);
+        bar.frame(
+            container(bar.bar(
+                AppName::new(offer).view_checking(OPEN, check.then_some(Message::NameReleased)),
+                space().into(),
+                std::convert::identity,
+            ))
+            .height(SLIM_HEIGHT)
+            .into(),
+            SLIM_HEIGHT,
+            std::convert::identity,
+        )
+    }
+
+    fn release(probe: &mut Probe<'_, Message>, at: Point) -> String {
+        // The pointer arrives first, as it did before the press, so the release is no move.
+        let redraw = [Event::Window(window::Event::RedrawRequested(
+            std::time::Instant::now(),
+        ))];
+        let _ = probe.send_at(&redraw, at);
+        let up = [Event::Mouse(Mouse::ButtonReleased(Button::Left))];
+        described(&probe.send_at(&up, at))
+    }
+
+    #[test]
+    fn a_release_on_the_name_is_a_click_only_while_the_press_has_not_become_a_drag() {
+        let (window, other) = (window::Id::unique(), window::Id::unique());
+        let mut grip = Grip::default();
+        assert!(!grip.take_name_click(), "nothing before a press");
+
+        let _ = grip.update(window, Message::Pressed);
+        assert!(grip.update(window, Message::NameReleased).is_none());
+        assert!(grip.take_name_click());
+        assert!(!grip.take_name_click(), "taken once");
+        assert!(!grip.is_armed(window), "released");
+
+        let _ = grip.update(window, Message::Pressed);
+        assert!(matches!(
+            grip.update(window, Message::Moved),
+            Some(Command::Drag)
+        ));
+        let _ = grip.update(window, Message::NameReleased);
+        assert!(!grip.take_name_click(), "a drag is no click");
+
+        let _ = grip.update(window, Message::NameReleased);
+        assert!(!grip.take_name_click(), "a release without a press");
+
+        let _ = grip.update(other, Message::Pressed);
+        let _ = grip.update(window, Message::NameReleased);
+        assert!(!grip.take_name_click(), "the press was in another window");
+    }
+
+    #[test]
+    fn the_name_sends_a_click_only_when_it_checks_and_the_press_lands_on_it() {
+        let on_empty_bar = Point::new(400.0, SLIM_HEIGHT / 2.0);
+
+        let mut probe = Probe::new(checking_bar(true, false, None));
+        assert_eq!(
+            described(&press(&mut probe, ON_NAME)),
+            "[Pressed]",
+            "the name still starts a drag"
+        );
+        let mut probe = Probe::new(checking_bar(true, true, None));
+        assert_eq!(
+            release(&mut probe, ON_NAME),
+            "[NameReleased, Released]",
+            "armed and not moved"
+        );
+        assert_eq!(
+            release(&mut probe, on_empty_bar),
+            "[Released]",
+            "the empty bar never clicks the name"
+        );
+
+        // Moving first sends Moved and disarms, so the release finds an unarmed bar.
+        let moved = [Event::Mouse(Mouse::CursorMoved { position: ON_NAME })];
+        assert_eq!(
+            described(&probe.send_at(&moved, ON_NAME)),
+            "[Moved]",
+            "a move while pressed starts the drag"
+        );
+
+        let mut probe = Probe::new(checking_bar(false, true, None));
+        assert_eq!(release(&mut probe, ON_NAME), "[Released]", "not up to date");
+
+        let mut probe = Probe::new(checking_bar(true, false, Some(offer())));
+        let click = [Mouse::ButtonPressed, Mouse::ButtonReleased]
+            .map(|event| Event::Mouse(event(Button::Left)));
+        assert_eq!(
+            described(&probe.send_at(&click, ON_NAME)),
+            "[SystemMenu]",
+            "with an offer the name opens it"
+        );
+    }
+
+    #[test]
+    fn the_name_tip_says_a_click_checks_only_while_it_does() {
+        let tip = strings::title_bar_check_tip(RELEASE_VERSION_TEXT);
+        assert!(tip.contains("check for updates"), "{tip}");
+        assert!(tip.starts_with(&strings::title_bar_version(RELEASE_VERSION_TEXT)));
     }
 
     #[test]

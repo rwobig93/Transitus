@@ -61,7 +61,7 @@ mod view;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::advanced::widget::Id;
 use iced::{Task, window};
@@ -70,7 +70,7 @@ use transitus_core::paths::AppPaths;
 use transitus_core::settings::{EffectiveSettings, LockedFields, UpdateMode};
 use transitus_update::install::MsiInstallResult;
 use transitus_update::{
-    Activity, ActivitySnapshot, InstallerHandoff, ProxyAuthSource, UpdateEvent, UpdateService,
+    Activity, ActivitySnapshot, CommandOutcome, InstallerHandoff, ProxyAuthSource, UpdateEvent, UpdateService,
     UpdateServiceConfig, UpdateSettings, UpdateStatus, health, relaunch,
 };
 
@@ -87,6 +87,22 @@ use crate::window_modes::WindowModes;
 
 /// How long the main window must have been up before the start counts as healthy.
 const HEALTHY_AFTER: Duration = Duration::from_secs(30);
+
+/// The least time between two manual update checks, counted from the start of the previous one.
+pub const CHECK_COOLDOWN: Duration = Duration::from_secs(30);
+
+/// What became of a manual check request ([`Updates::request_check`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CheckRequest {
+    /// The service took the check.
+    Started,
+    /// The previous manual check began less than [`CHECK_COOLDOWN`] ago; nothing was sent.
+    Cooldown,
+    /// The service answered something other than Accepted (busy, refused by policy).
+    Declined(CommandOutcome),
+    /// There is no update service in this process.
+    Unavailable,
+}
 
 /// Every event the update wiring reacts to. See the module docs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,6 +190,8 @@ pub struct Updates {
     leaving: bool,
     /// What the update dialog remembers.
     ui: UpdateUi,
+    /// When the service last took a manual check.
+    last_manual_check: Option<Instant>,
 }
 
 impl Default for Updates {
@@ -189,6 +207,7 @@ impl Default for Updates {
             health: HealthGate::new(health::mark_healthy),
             leaving: false,
             ui: UpdateUi::default(),
+            last_manual_check: None,
         }
     }
 }
@@ -303,6 +322,35 @@ impl Updates {
     #[cfg(test)]
     pub fn status(&self) -> &UpdateStatus {
         &self.status
+    }
+
+    /// Whether the last check found nothing newer.
+    pub fn is_up_to_date(&self) -> bool {
+        matches!(self.status, UpdateStatus::UpToDate)
+    }
+
+    /// Whether a manual check at `now` would be turned away for coming too soon after the last.
+    pub fn is_cooling_down(&self, now: Instant) -> bool {
+        self.last_manual_check
+            .is_some_and(|started| now.saturating_duration_since(started) < CHECK_COOLDOWN)
+    }
+
+    /// A manual check from Settings or the title bar. The cooldown starts when the service takes
+    /// the check, so a busy or refusing service does not hold off the next try.
+    pub fn request_check(&mut self, now: Instant) -> CheckRequest {
+        if self.is_cooling_down(now) {
+            return CheckRequest::Cooldown;
+        }
+        let Some(control) = &self.control else {
+            return CheckRequest::Unavailable;
+        };
+        match control.check_now() {
+            CommandOutcome::Accepted => {
+                self.last_manual_check = Some(now);
+                CheckRequest::Started
+            }
+            other => CheckRequest::Declined(other),
+        }
     }
 
     /// The update that waits for the user, when there is one.

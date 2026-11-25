@@ -949,6 +949,11 @@ impl WindowModes {
             .then(|| TitleBar::new(self.registry.is_maximized(id), self.grip.is_armed(id)))
     }
 
+    /// Whether the app name in a title bar was clicked since the last call.
+    pub fn take_name_click(&mut self) -> bool {
+        self.grip.take_name_click()
+    }
+
     /// Switches who draws the title bars, for the open windows and the next ones.
     pub fn set_title_bar(&mut self, style: TitleBarStyle) -> Task<Message> {
         self.registry.set_title_bar(style)

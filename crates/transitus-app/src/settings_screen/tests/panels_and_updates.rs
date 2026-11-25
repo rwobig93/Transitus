@@ -923,6 +923,33 @@ fn check_now_is_disabled_with_a_reason_while_busy_or_refused() {
 }
 
 #[test]
+fn check_now_is_disabled_with_a_note_during_the_cooldown() {
+    let (mut model, _dir) = model_with(LockedFields::default());
+    let info = UpdateInfo::new("1.0.0".to_owned(), None, None, &UpdateStatus::UpToDate);
+    model.set_updates(info.clone().with_cooldown(true));
+
+    let row = find(&model, RowId::UpdateCheckNow);
+    assert_eq!(row.state, RowState::Disabled);
+    assert_eq!(row.status, Some(strings::UPDATE_CHECK_COOLDOWN));
+    model.update(Message::CheckForUpdates);
+    assert!(!model.take_check_request());
+
+    model.set_updates(info.with_cooldown(false));
+    assert_eq!(
+        find(&model, RowId::UpdateCheckNow).state,
+        RowState::Editable
+    );
+
+    // A busy or refusing service keeps its own reason.
+    let busy = UpdateInfo::new("1.0.0".to_owned(), None, None, &UpdateStatus::Checking);
+    model.set_updates(busy.with_cooldown(true));
+    assert_eq!(
+        find(&model, RowId::UpdateCheckNow).status,
+        Some(strings::UPDATE_CHECK_BUSY)
+    );
+}
+
+#[test]
 fn a_finished_check_leaves_the_button_usable_again() {
     for status in [
         UpdateStatus::Idle { last_check: None },

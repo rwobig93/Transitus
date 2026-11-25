@@ -182,16 +182,6 @@ impl TriggerStateStore {
         }
     }
 
-    /// Drops every record of `identity`.
-    #[cfg(test)]
-    pub fn forget_script(&mut self, identity: &ScriptIdentity) {
-        let before = self.records.len();
-        self.records.retain(|key, _| &key.identity != identity);
-        if self.records.len() != before {
-            self.persist();
-        }
-    }
-
     /// Drops the records of triggers that are not in `configured`, so a trigger removed from a
     /// script does not leave its last run behind; a switched off trigger stays configured.
     pub fn retain_triggers(&mut self, configured: &BTreeSet<TriggerKey>) {
@@ -492,11 +482,9 @@ pub(crate) mod trigger_state {
             &key("a.lua", "every_unlock"),
             FixedDayClock::at(2026, 11, 5, 9, 0).now(),
         );
-        assert!(
-            store(dir.path())
-                .get(&key("a.lua", "every_unlock"))
-                .is_some()
-        );
+        assert!(store(dir.path())
+            .get(&key("a.lua", "every_unlock"))
+            .is_some());
     }
 
     #[test]
@@ -510,11 +498,9 @@ pub(crate) mod trigger_state {
              day = \"2026-11-05\"\nattempts = 1\nstarted_at = 1\n",
         )
         .expect("write");
-        assert!(
-            store(dir.path())
-                .get(&key("a.lua", "every_unlock"))
-                .is_none()
-        );
+        assert!(store(dir.path())
+            .get(&key("a.lua", "every_unlock"))
+            .is_none());
     }
 
     #[test]
@@ -574,9 +560,24 @@ pub(crate) mod trigger_state {
             state.get(&builtin).is_some() && state.get(&external).is_some(),
             "scripts outside the library are not judged by its listing"
         );
+    }
 
-        state.forget_script(&kept.identity);
-        assert!(state.get(&kept).is_none() && state.get(&kept_too).is_none());
+    #[test]
+    fn a_renamed_script_leaves_no_records_under_its_old_identity() {
+        let dir = tempfile::tempdir().expect("dir");
+        let clock = FixedDayClock::at(2026, 11, 5, 9, 0);
+        let mut state = store(dir.path());
+        let old = key("old.lua", "every_unlock");
+        state.record_start(&old, clock.now());
+
+        let renamed = key("new.lua", "every_unlock");
+        state.prune([&renamed.identity]);
+        assert!(state.get(&old).is_none(), "the old identity is dropped");
+        assert!(
+            state.get(&renamed).is_none(),
+            "the new identity starts fresh"
+        );
+        assert!(store(dir.path()).get(&old).is_none(), "and gone on disk");
     }
 
     #[test]

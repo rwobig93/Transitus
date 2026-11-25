@@ -5,6 +5,9 @@
 //! it. Anything else is refused as an [`UntrustedCertificate`] for the protocol's prompt;
 //! nothing is ever accepted silently.
 //!
+//! VNC (VeNCrypt X509) applies the same ladder through [`KnownCertificates::check`] but keeps its
+//! own trust type, see `transitus_rfb::security::trust`.
+//!
 //! Each protocol crate builds its own rustls verifier around [`CertificateCheck::verify`] (how a
 //! refusal leaves the handshake differs) and maps [`DecisionError`] into its own error type. The
 //! handshake signature is always verified against the presented certificate
@@ -107,6 +110,33 @@ pub struct KnownCertificates {
 }
 
 impl KnownCertificates {
+    /// Only `pinned` vouches, for a protocol that remembers no certificates for the session
+    /// here (VNC asks within the handshake and keeps an accept-once to its connection).
+    pub fn from_pin(pinned: Option<Fingerprint>) -> Self {
+        Self {
+            pinned,
+            accepted: Vec::new(),
+        }
+    }
+
+    /// The pin-first ladder for the certificate with `fingerprint`: trusted when these vouch
+    /// for it; a change when another certificate is pinned, even one the OS store would vouch
+    /// for; else whatever `os_store` says, its error being the reason the certificate is
+    /// unknown. `os_store` runs only for an endpoint without a pin.
+    pub fn check(
+        &self,
+        fingerprint: Fingerprint,
+        os_store: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), TrustProblem> {
+        if self.vouch_for(fingerprint) {
+            return Ok(());
+        }
+        if let Some(pinned) = self.pinned {
+            return Err(TrustProblem::Changed { pinned });
+        }
+        os_store().map_err(|reason| TrustProblem::Unknown { reason })
+    }
+
     pub fn is_pinned(&self) -> bool {
         self.pinned.is_some()
     }
@@ -167,28 +197,15 @@ impl CertificateCheck {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, TrustProblem> {
-        if known.vouch_for(Fingerprint::of(end_entity.as_ref())) {
-            return Ok(ServerCertVerified::assertion());
-        }
-        // A pin is the only certificate the endpoint may present: another one is a change,
-        // even one the OS store vouches for.
-        if let Some(pinned) = known.pinned {
-            return Err(TrustProblem::Changed { pinned });
-        }
-        let reason = match &self.os {
-            Some(os) => match os.verify_server_cert(
-                end_entity,
-                intermediates,
-                server_name,
-                ocsp_response,
-                now,
-            ) {
-                Ok(verified) => return Ok(verified),
-                Err(err) => err.to_string(),
-            },
-            None => "no trusted certificate store is in use".to_owned(),
-        };
-        Err(TrustProblem::Unknown { reason })
+        known
+            .check(Fingerprint::of(end_entity.as_ref()), || match &self.os {
+                Some(os) => os
+                    .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+                    .map(drop)
+                    .map_err(|err| err.to_string()),
+                None => Err("no trusted certificate store is in use".to_owned()),
+            })
+            .map(|()| ServerCertVerified::assertion())
     }
 
     pub fn verify_tls12_signature(

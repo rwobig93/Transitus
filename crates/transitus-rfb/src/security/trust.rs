@@ -1,10 +1,11 @@
 //! Server identity trust for VeNCrypt TLS certificates and RA2 RSA public keys.
 //!
-//! Mirrors the SSH host-key policy (`transitus-ssh` `hostkey.rs`) so every protocol behaves
-//! the same way. Decision order for a presented identity:
-//! 1. TLS certificate that validates against the OS trust store: accept.
-//! 2. Pinned fingerprint for (host, port, kind) matches: accept.
-//! 3. A different fingerprint is pinned: the identity CHANGED. Ask the [`IdentityPrompter`]
+//! Which identity is trusted, changed or unknown is the pin-first ladder of RDP and FTPS
+//! ([`KnownCertificates::check`]); the answers follow the SSH host-key policy
+//! (`transitus-ssh` `hostkey.rs`). Decision order for a presented identity:
+//! 1. Pinned fingerprint for (host, port, kind) matches: accept.
+//! 2. A different fingerprint is pinned: the identity CHANGED, even when the OS trust store
+//!    validates the new TLS certificate. Ask the [`IdentityPrompter`]
 //!    with the previous fingerprint (bounded by [`ServerTrust::with_prompt_timeout`]). Only
 //!    [`TrustDecision::AcceptAndStore`] continues, and it replaces the pin; there is no
 //!    accept-once for a changed identity, so the store and the user's decision never diverge.
@@ -12,12 +13,29 @@
 //!    [`UntrustedReason::Changed`] and keeps the old pin. With the admin policy
 //!    ([`ServerTrust::with_forbid_changed_update`]) not even that continues: the prompter is
 //!    asked so the user is told, but every answer fails closed.
+//! 3. Nothing pinned and a TLS certificate that validates against the OS trust store: accept.
 //! 4. Unknown: ask the [`IdentityPrompter`] the same way, with no previous fingerprint;
 //!    persist the pin on [`TrustDecision::AcceptAndStore`], or trust for this connection on
 //!    [`TrustDecision::AcceptOnce`]. No prompter, a timeout or a rejection fails closed - a
 //!    self-signed certificate is never accepted silently.
 //!
 //! Every check runs before any credential or RFB byte is exchanged over the new channel.
+//!
+//! The same as `transitus_proto::certificate_trust` (RDP, FTPS): SHA-256 over the DER
+//! certificate, handshake signatures verified against the presented certificate, OS store
+//! validation (expiry included) for an unpinned endpoint only, the ladder above, and
+//! [`TrustDecision::for_changed`] for a change and the admin policy. [`ServerTrust`] stays
+//! its own type because VNC differs where the shared `CertificateTrust` cannot follow:
+//! - RA2 presents an RSA public key, not a certificate, pinned next to the TLS certificate per
+//!   (host, port, [`IdentityKind`]) with the vendor display form ([`PinStore`]); the shared
+//!   pins hold one certificate per endpoint, so moving would orphan or mix the stored pins.
+//! - The prompt is answered inside the security handshake, bounded by the prompt timeout and
+//!   left out of the connect timeout; the shared trust refuses the handshake and the app
+//!   retries after the decision.
+//! - Accept-once lasts for the one connection, where the shared trust remembers it for the
+//!   session's reconnects; VNC asks again instead, which is stricter.
+//! - An accepted unknown identity whose pin cannot be written still connects this once (as
+//!   SSH), where RDP and FTPS report the write error; the user accepted it either way.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -25,6 +43,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::watch;
+use transitus_proto::certificate_trust::{KnownCertificates, TrustProblem};
 
 use crate::error::RfbError;
 
@@ -386,21 +405,26 @@ impl ServerTrust {
     }
 
     /// Applies the decision order in the module docs. `chain_trusted` is true only for a TLS
-    /// certificate the OS trust store validated for this host name.
+    /// certificate the OS trust store validated for this host name; it counts only when
+    /// nothing is pinned.
     pub(crate) async fn verify(
         &self,
         identity: PresentedIdentity,
         chain_trusted: bool,
     ) -> Result<(), RfbError> {
-        if chain_trusted {
-            return Ok(());
-        }
-        let pinned = self
-            .store
-            .pinned(&identity.host, identity.port, identity.kind);
-        if pinned == Some(identity.fingerprint) {
-            return Ok(());
-        }
+        let known = KnownCertificates::from_pin(self.store.pinned(
+            &identity.host,
+            identity.port,
+            identity.kind,
+        ));
+        // The OS store's reason travels in `identity.chain_error`.
+        let os_store = || chain_trusted.then_some(()).ok_or_else(String::new);
+        // The previous fingerprint the prompt shows: set only for a change.
+        let pinned = match known.check(identity.fingerprint, os_store) {
+            Ok(()) => return Ok(()),
+            Err(TrustProblem::Changed { pinned }) => Some(pinned),
+            Err(TrustProblem::Unknown { .. }) => None,
+        };
         let decision = {
             let _prompting = Prompting::start(&self.prompting);
             tokio::time::timeout(
@@ -577,6 +601,46 @@ mod tests {
     async fn a_chain_trusted_certificate_needs_no_pin_or_prompt() {
         let (trust, prompter, _) = scripted(TrustDecision::Reject);
         trust.verify(identity(b"cert"), true).await.unwrap();
+        assert_eq!(prompter.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_pinned_server_presenting_another_certificate_the_os_store_trusts_has_changed() {
+        let (trust, prompter, store) = scripted(TrustDecision::Reject);
+        pin_old(&store);
+        let result = trust.verify(identity(b"ca issued"), true).await;
+        assert_eq!(
+            reason(result),
+            UntrustedReason::Changed {
+                pinned: Fingerprint::of(b"old")
+            }
+        );
+        assert_eq!(
+            *prompter.asked.lock().unwrap(),
+            vec![Some(Fingerprint::of(b"old"))],
+            "asked as a change, never accepted silently"
+        );
+        assert_eq!(pinned(&store), Some(Fingerprint::of(b"old")));
+
+        let (trust, _, store) = scripted(TrustDecision::AcceptAndStore);
+        let trust = trust.with_forbid_changed_update(true);
+        pin_old(&store);
+        assert_eq!(
+            reason(trust.verify(identity(b"ca issued"), true).await),
+            UntrustedReason::Changed {
+                pinned: Fingerprint::of(b"old")
+            },
+            "the admin policy holds even for a certificate the OS store trusts"
+        );
+        assert_eq!(pinned(&store), Some(Fingerprint::of(b"old")));
+    }
+
+    #[tokio::test]
+    async fn a_pinned_certificate_the_os_store_also_trusts_needs_no_prompt() {
+        let (trust, prompter, store) = scripted(TrustDecision::Reject);
+        pin_old(&store);
+        trust.verify(identity(b"old"), true).await.unwrap();
+        trust.verify(identity(b"old"), false).await.unwrap();
         assert_eq!(prompter.calls.load(Ordering::SeqCst), 0);
     }
 

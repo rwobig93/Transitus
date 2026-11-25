@@ -205,6 +205,34 @@ async fn a_certificate_the_os_store_vouches_for_that_differs_from_the_pin_is_ask
 }
 
 #[test]
+fn the_ladder_trusts_a_pin_match_refuses_a_mismatch_and_asks_the_os_store_only_without_a_pin() {
+    let (pinned, other) = (Fingerprint::of(b"pinned"), Fingerprint::of(b"other"));
+    let os_must_not_run = || -> Result<(), String> { panic!("a pin decides alone") };
+
+    let known = KnownCertificates::from_pin(Some(pinned));
+    assert_eq!(known.check(pinned, os_must_not_run), Ok(()), "match");
+    assert_eq!(
+        known.check(other, os_must_not_run),
+        Err(TrustProblem::Changed { pinned }),
+        "a mismatch is a change even when the OS store would vouch"
+    );
+
+    let first_sight = KnownCertificates::from_pin(None);
+    assert_eq!(
+        first_sight.check(other, || Ok(())),
+        Ok(()),
+        "OS store vouches"
+    );
+    assert_eq!(
+        first_sight.check(other, || Err("self-signed".into())),
+        Err(TrustProblem::Unknown {
+            reason: "self-signed".into()
+        }),
+        "first sight without the OS store"
+    );
+}
+
+#[test]
 fn without_a_pin_the_os_store_decides() {
     let pins: Arc<dyn EndpointPinStore> = Arc::new(MemoryEndpointPins::default());
     let vouching = CertificateTrust::with_os_store(pins.clone(), os_store(true));

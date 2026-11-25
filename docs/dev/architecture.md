@@ -11,13 +11,18 @@ Transitus is a Rust workspace: an [iced](https://iced.rs) 0.14 GUI (`transitus`)
 | `crates/transitus-core` | Domain model (sessions, folders, profiles, button bars, broadcast groups), TOML storage with atomic writes, backups, a cross-process lock and a polling watcher, settings and the admin policy overlay, redacting logging and `Secret<T>`, `AppPaths` and portable mode, the pure broadcast and variable logic |
 | `crates/transitus-vault` | Credential vault: random data key, key slots wrapped by an Argon2id master password or the OS keyring, XChaCha20-Poly1305 entries, crash-safe data key rotation. See the [vault page](../user/vault.md) |
 | `crates/transitus-smartcard` | Shared PC/SC and PKCS#11 service, module discovery, the PIN prompt trait |
+| `crates/transitus-fido` | Shared FIDO security key transport for SSH sk keys and RDP WebAuthn redirection: USB HID through hidapi, NFC over PC/SC and BLE over BlueZ, CTAPHID framing, PIN tokens, getAssertion and credential management. Application protocols stay in their own crates |
 | `crates/transitus-term` | Terminal engine: grid, scrollback, reflow, Unicode width, VT parser, the escape-sequence security gate, session logging, the regex highlight engine |
 | `crates/transitus-proto` | The `Transport` trait, connection lifecycle and reconnect, the keepalive scheduler, the port knock sender (`knock.rs`, which runs before a dial and is injected with a `KnockTransport` so tests need no sockets), a reusable `MockTransport` |
 | `crates/transitus-ssh` | russh client: pluggable authentication (agent, keys, FIDO, smart card, Kerberos), host key verification, algorithm profiles, jump and proxy chains, port and X11 forwarding, SFTP and SCP |
 | `crates/transitus-telnet`, `crates/transitus-serial` | Telnet with its own IAC handling, and serial over tokio-serial |
 | `crates/transitus-ftp` | Own FTP and FTPS client (plain, explicit and implicit TLS, passive or active, through the session proxy or jump chain) behind the SFTP `RemoteFs`, so the file browser and transfer queue work against it unchanged; FTPS certificate trust with pins and a prompt |
+| `crates/transitus-local` | Local shell sessions: the default shell on a Unix pty or Windows ConPTY, as a `Transport` |
+| `crates/transitus-process-tree` | Starts a program together with everything it starts (process group on Unix, Job Object on Windows), so ending the run ends all of it |
+| `crates/transitus-vault-keepass` | KeePass databases (KDB, KDBX3, KDBX4) as a read-only credential source |
+| `crates/transitus-vault-bitwarden` | The Bitwarden CLI (`bw`) as a read-only credential source, run as a short-lived child process |
 | `crates/transitus-display` | Protocol-neutral framebuffer, scaling, input mapping and clipboard bridge shared by RDP and VNC |
-| `crates/transitus-rdp` | RDP client on IronRDP: TLS and pinned certificates, NLA, channels (clipboard, drive, smart card), multi-monitor, server redirection, RD Gateway on `ironrdp-mstsgu` (`gateway.rs`: a `Dialer::routed` with its own certificate trust) |
+| `crates/transitus-rdp` | RDP client on IronRDP with a pure Rust H.264 decoder (`rust_h264`): TLS and pinned certificates, NLA, channels (clipboard, drive, smart card), multi-monitor, server redirection, RD Gateway on `ironrdp-mstsgu` (`gateway.rs`: a `Dialer::routed` with its own certificate trust) |
 | `crates/transitus-rfb` | Own RFB (VNC) client: handshake, security types, decoders, pseudo-encodings, screen layouts |
 | `crates/transitus-script` | Automation API model, script host with Lua (Luau) and JavaScript (QuickJS) engines, out-of-process Python runner, local JSON-RPC server |
 | `crates/transitus-import` | Native encrypted export and import, and the SecureCRT, PuTTY, Remmina and OpenSSH config importers |
@@ -119,7 +124,6 @@ Typed passwords, PINs, prompt answers and the RPC bearer token that Transitus co
 - iced `text_input` keeps its own `String` of what is typed, and iced clones messages carrying typed text
 - russh and ssh-key parse buffers, including keyboard-interactive answers handed to russh
 - the IronRDP connector `Credentials` hold the RDP password as a plain `String`, and its `Debug` prints it (not known to be reported upstream; Transitus never `Debug`-prints the connector)
-- ctap-hid-fido2 copies the FIDO PIN into unwiped buffers
 - the tokio `BufReader` that wraps each connection of the local API server keeps the `rpc.authenticate` line in its 8 KiB buffer until the connection is dropped and the buffer is freed, unwiped. The same user can read process memory, and the same bearer token sits in `BearerToken` and the keyring
 
 The local API's own frame buffer is not on this list: `FrameBuf` (`transitus-script/src/rpc/protocol.rs`, used by `read_frame`) grows by copying into a larger buffer and wiping the old one, so it never leaves an earlier copy of an `rpc.authenticate` line behind. That guarantee covers `FrameBuf` only, not the `BufReader` buffer above

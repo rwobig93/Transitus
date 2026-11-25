@@ -468,6 +468,16 @@ impl App {
         let profiles_focused = self.is_profiles_focus(&message);
         let ticked = matches!(message, Message::SessionLock(session_lock::Message::Tick));
         let task = self.route(message);
+        // A pointer move over a display only goes to its session, which routing did. It changes
+        // none of what the passes below catch up on, and the next other message runs them.
+        if pointer_move {
+            crate::update_timing::UpdateTiming::end(pass);
+            return task;
+        }
+        #[cfg(test)]
+        {
+            self.update_timing.catch_ups += 1;
+        }
         // A vault lock (idle, screen lock, manual) closed the source dialog: the connects that
         // waited for it go on and fail with the locked source instead of staying pending.
         let released: Vec<_> = self
@@ -496,21 +506,19 @@ impl App {
         if ticked {
             self.automation.trigger_event(TriggerEvent::Tick);
         }
-        if !pointer_move {
-            let tree = self.panels.host::<SessionTree>(&SessionTree::panel_id());
-            self.automation.watch_sessions(
-                &mut self.sessions,
-                &mut self.rdp,
-                &mut self.windows,
-                |id| {
-                    let folder = tree
-                        .and_then(SessionTree::session_index)
-                        .and_then(|index| index.into_iter().find(|info| info.id == id))
-                        .and_then(|info| info.folder);
-                    (folder, tree.and_then(|tree| tree.protocol_profile_of(id)))
-                },
-            );
-        }
+        let tree = self.panels.host::<SessionTree>(&SessionTree::panel_id());
+        self.automation.watch_sessions(
+            &mut self.sessions,
+            &mut self.rdp,
+            &mut self.windows,
+            |id| {
+                let folder = tree
+                    .and_then(SessionTree::session_index)
+                    .and_then(|index| index.into_iter().find(|info| info.id == id))
+                    .and_then(|info| info.folder);
+                (folder, tree.and_then(|tree| tree.protocol_profile_of(id)))
+            },
+        );
         // After every message, so a tick, an unlock and the end of a run each start what may.
         let triggered = self
             .automation
@@ -522,8 +530,7 @@ impl App {
         let disconnected = self.close_disconnected_tabs();
         self.refresh_update_activity();
         self.sync_script_runs();
-        // A pointer move over a display changes none of what Settings shows.
-        if !pointer_move && self.settings_window().is_some() {
+        if self.settings_window().is_some() {
             self.settings.sync_updates(&self.updates);
             self.settings.set_graphics_in_use(self.graphics_in_use());
             self.sync_settings_panels();

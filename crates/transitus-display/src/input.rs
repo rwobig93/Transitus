@@ -839,6 +839,29 @@ mod tests {
     }
 
     #[test]
+    fn focus_moves_the_remote_pointer_to_the_last_position_seen_without_focus() {
+        let mut mapper = focused();
+        mapper.map(LocalInput::PointerMoved { x: 1, y: 1 });
+        mapper.map(LocalInput::FocusLost);
+        for x in 2..9 {
+            assert!(mapper.map(LocalInput::PointerMoved { x, y: 3 }).is_empty());
+        }
+        assert_eq!(
+            mapper.map(LocalInput::FocusGained(Modifiers::default())),
+            vec![RemoteInputEvent::PointerMove { x: 8, y: 3 }]
+        );
+        // Back where it was when focus was lost: still a move, the remote side is elsewhere.
+        let mut mapper = focused();
+        mapper.map(LocalInput::PointerMoved { x: 4, y: 4 });
+        mapper.map(LocalInput::FocusLost);
+        mapper.map(LocalInput::PointerMoved { x: 4, y: 4 });
+        assert_eq!(
+            mapper.map(LocalInput::FocusGained(Modifiers::default())),
+            vec![RemoteInputEvent::PointerMove { x: 4, y: 4 }]
+        );
+    }
+
+    #[test]
     fn pointer_input_is_ignored_without_focus() {
         let mut mapper = InputMapper::default();
         let left = |pressed| LocalInput::Button {

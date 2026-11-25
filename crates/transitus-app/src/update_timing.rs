@@ -15,6 +15,9 @@ const WINDOW: Duration = Duration::from_secs(1);
 pub struct UpdateTiming {
     moves: u32,
     window_start: Option<Instant>,
+    /// Passes that went on past routing to the catch-up work, for tests of what skips it.
+    #[cfg(test)]
+    pub catch_ups: usize,
 }
 
 /// The start of one timed pass.
@@ -38,7 +41,7 @@ impl UpdateTiming {
                 if self.moves > 0 {
                     tracing::debug!(
                         moves = self.moves,
-                        "pointer moves over remote displays in the last second"
+                        "pointer moves sent to remote displays in the last second"
                     );
                 }
                 self.moves = 0;

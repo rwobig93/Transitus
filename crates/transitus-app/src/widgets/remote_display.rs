@@ -29,6 +29,11 @@
 //! window-active half when the display missed its window's focus return while it was not drawn. [`RemoteDisplay::has_keyboard`] is the captured
 //! state a tab's bar shows with [`cue`].
 //!
+//! Without the keyboard no pointer input reaches the remote side, so pointer moves over the
+//! display publish nothing (no app update, no rebuild or redraw of the other windows): the widget
+//! only redraws its pointer shape and keeps the last position for the next focus change, which
+//! moves the remote pointer there before a focusing click lands.
+//!
 //! While it holds the keyboard it sends every key to the remote side except the chords the app
 //! reserves for itself (`reserved_keys::Reserved`: the workspace, chrome and panel shortcuts,
 //! F6 and Ctrl+Tab among them) and Ctrl+Alt+Enter (full screen). Those act in the app exactly
@@ -97,6 +102,37 @@ pub struct RemoteDisplay {
     reserve_app_chords: bool,
     /// Input is withheld from the remote side ([`RemoteDisplay::set_suspended`]).
     suspended: bool,
+    hover: Hover,
+}
+
+/// The remote pixel the pointer last hovered while the display did not hold the keyboard.
+///
+/// The widget keeps those moves out of the app, since every published message updates the app,
+/// rebuilds the view of every window and redraws them all, while the mapper would only note the
+/// position. It leaves the position here instead, and the next focus change hands it to the
+/// mapper, so gaining the keyboard still moves the remote pointer under the local one.
+#[derive(Debug)]
+struct Hover(AtomicU64);
+
+impl Hover {
+    const NONE: u64 = u64::MAX;
+
+    fn set(&self, (x, y): (u32, u32)) {
+        self.0
+            .store((u64::from(x) << 32) | u64::from(y), Ordering::Relaxed);
+    }
+
+    fn take(&self) -> Option<(u32, u32)> {
+        let packed = self.0.swap(Self::NONE, Ordering::Relaxed);
+        // The truncating casts unpack the two halves `set` packed.
+        (packed != Self::NONE).then(|| ((packed >> 32) as u32, packed as u32))
+    }
+}
+
+impl Default for Hover {
+    fn default() -> Self {
+        Self(AtomicU64::new(Self::NONE))
+    }
 }
 
 /// A widget message for the display with [`id`](Message::id).
@@ -136,12 +172,14 @@ impl Message {
 #[derive(Clone, Debug)]
 enum Kind {
     Input(LocalInput),
-    /// Widget or window focus changed; `then` is the click that focused it.
+    /// Widget or window focus changed; `then` is the click that focused it and `pointer` the
+    /// remote pixel under the pointer when the widget saw the change.
     Focus {
         focused: bool,
         window_active: bool,
         modifiers: Modifiers,
         then: Option<LocalInput>,
+        pointer: Option<(u32, u32)>,
     },
     Sync {
         scale: f32,
@@ -195,6 +233,7 @@ impl RemoteDisplay {
             window_active: true,
             reserve_app_chords: true,
             suspended: false,
+            hover: Hover::default(),
         }
     }
 
@@ -229,6 +268,7 @@ impl RemoteDisplay {
             window_active: self.window_active,
             modifiers,
             then: None,
+            pointer: None,
         })
     }
 
@@ -242,6 +282,7 @@ impl RemoteDisplay {
             window_active: true,
             modifiers,
             then: None,
+            pointer: None,
         })
     }
 
@@ -253,6 +294,7 @@ impl RemoteDisplay {
             window_active: true,
             modifiers: Modifiers::default(),
             then: None,
+            pointer: None,
         })
     }
 
@@ -263,6 +305,7 @@ impl RemoteDisplay {
             window_active: active,
             modifiers: Modifiers::default(),
             then: None,
+            pointer: None,
         })
     }
 
@@ -310,6 +353,7 @@ impl RemoteDisplay {
             window_active: self.window_active,
             modifiers: Modifiers::default(),
             then: None,
+            pointer: None,
         }))
     }
 
@@ -385,6 +429,7 @@ impl RemoteDisplay {
                 window_active,
                 modifiers,
                 then,
+                pointer,
             } => {
                 let (focused, then) = if self.suspended {
                     (false, None)
@@ -394,6 +439,13 @@ impl RemoteDisplay {
                 let state = self.keyboard_state();
                 let click = then.is_some();
                 let before = self.has_keyboard();
+                let hovered = self.hover.take();
+                // Without the keyboard the mapper only notes the position (see `Hover`), for the
+                // focus gain below to move the remote pointer there.
+                let mut events = match pointer.or(hovered) {
+                    Some((x, y)) if !before => self.input.map(LocalInput::PointerMoved { x, y }),
+                    _ => Vec::new(),
+                };
                 self.focused = focused;
                 self.window_active = window_active;
                 if self.keyboard_state() != state {
@@ -406,11 +458,11 @@ impl RemoteDisplay {
                         "remote display keyboard state"
                     );
                 }
-                let mut events = match (before, self.has_keyboard()) {
+                events.extend(match (before, self.has_keyboard()) {
                     (false, true) => self.input.map(LocalInput::FocusGained(modifiers)),
                     (true, false) => self.input.map(LocalInput::FocusLost),
                     _ => Vec::new(),
-                };
+                });
                 if let Some(input) = then {
                     events.extend(self.input.map(input));
                 }
@@ -542,12 +594,14 @@ impl RemoteDisplayWidget<'_> {
         focused: bool,
         window_active: bool,
         then: Option<LocalInput>,
+        pointer: Option<(u32, u32)>,
     ) -> Option<shader::Action<Message>> {
         self.publish(Kind::Focus {
             focused,
             window_active,
             modifiers: state.modifiers,
             then,
+            pointer,
         })
     }
 
@@ -634,7 +688,15 @@ impl RemoteDisplayWidget<'_> {
         let remote = self.remote(bounds, cursor);
         match event {
             mouse::Event::CursorMoved { .. } => match remote {
-                Some((x, y)) => self.publish(Kind::Input(LocalInput::PointerMoved { x, y })),
+                Some((x, y)) if display.has_keyboard() => {
+                    self.publish(Kind::Input(LocalInput::PointerMoved { x, y }))
+                }
+                // Not sent without the keyboard: only this window redraws the drawn pointer
+                // shape, and the position waits for the focus change (see `Hover`).
+                Some(point) => {
+                    display.hover.set(point);
+                    Some(shader::Action::request_redraw())
+                }
                 // Off the image: redraw so the drawn pointer shape goes away.
                 None => Some(shader::Action::request_redraw()),
             },
@@ -651,12 +713,12 @@ impl RemoteDisplayWidget<'_> {
                 } else {
                     // A press is delivered to the window that has focus, so the window is active
                     // even when its focus return was missed while this display was not drawn.
-                    self.focus(state, true, true, click)
+                    self.focus(state, true, true, click, remote)
                         .map(shader::Action::and_capture)
                 }
             }
             mouse::Event::ButtonPressed(_) if display.focused => {
-                self.focus(state, false, display.window_active, None)
+                self.focus(state, false, display.window_active, None, None)
             }
             mouse::Event::ButtonReleased(button) if display.focused || remote.is_some() => {
                 let button = keys::button(*button)?;
@@ -694,11 +756,15 @@ impl shader::Program<Message> for RemoteDisplayWidget<'_> {
                 scale: *scale,
                 size: bounds.size(),
             }),
-            iced::Event::Window(window::Event::Focused) if !display.window_active => {
-                self.focus(state, display.focused, true, None)
-            }
+            iced::Event::Window(window::Event::Focused) if !display.window_active => self.focus(
+                state,
+                display.focused,
+                true,
+                None,
+                self.remote(bounds, cursor),
+            ),
             iced::Event::Window(window::Event::Unfocused) if display.window_active => {
-                self.focus(state, display.focused, false, None)
+                self.focus(state, display.focused, false, None, None)
             }
             iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 state.modifiers = keys::modifiers(*modifiers);
@@ -768,6 +834,7 @@ mod tests {
             window_active: window,
             modifiers,
             then: None,
+            pointer: None,
         })
     }
 
@@ -1361,6 +1428,7 @@ mod tests {
                 button: transitus_display::PointerButton::Left,
                 pressed: true,
             }),
+            pointer: None,
         });
         assert_eq!(
             display.update(click),
@@ -1385,6 +1453,129 @@ mod tests {
             transitus_display::WheelDelta::Lines { x: 0.0, y: 1.0 },
         )));
         assert_eq!(display.update(wheel), None);
+    }
+
+    /// Hover steps over the 8x8 image: step `n` is at remote pixel (1 + n % 6, 2).
+    fn hover_point(step: u8) -> Point {
+        Point::new(1.5 + f32::from(step % 6), 2.5)
+    }
+
+    /// Runs `moves` pointer moves over the image through the widget: how many messages it
+    /// published (each one an app update, a rebuild of every window's view and a redraw of
+    /// every window) and how many redraws it asked for without a message.
+    fn hover(display: &RemoteDisplay, moves: u8) -> (usize, usize) {
+        use iced::widget::shader::Program;
+
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(8.0, 8.0));
+        let widget = RemoteDisplayWidget { display };
+        let mut state = WidgetState::default();
+        let (mut published, mut redraws) = (0, 0);
+        for step in 0..moves {
+            let at = hover_point(step);
+            let moved = iced::Event::Mouse(mouse::Event::CursorMoved { position: at });
+            let action = widget.update(&mut state, &moved, bounds, mouse::Cursor::Available(at));
+            match action.map(shader::Action::into_inner) {
+                Some((Some(_), ..)) => published += 1,
+                Some((None, window::RedrawRequest::NextFrame, _)) => redraws += 1,
+                _ => {}
+            }
+        }
+        (published, redraws)
+    }
+
+    #[test]
+    fn pointer_moves_over_a_display_without_the_keyboard_only_redraw_it() {
+        let unfocused = display(8, 8);
+        assert_eq!(hover(&unfocused, 60), (0, 60), "no app update per move");
+
+        let mut inactive_window = display(8, 8);
+        inactive_window.update(focus(&inactive_window, true, false, Modifiers::default()));
+        assert_eq!(
+            hover(&inactive_window, 60),
+            (0, 60),
+            "another window has focus"
+        );
+
+        let mut captured = display(8, 8);
+        captured.update(focus(&captured, true, true, Modifiers::default()));
+        assert_eq!(
+            hover(&captured, 60),
+            (60, 0),
+            "every move goes to the remote side"
+        );
+    }
+
+    #[test]
+    fn a_claim_after_unsent_moves_puts_the_remote_pointer_under_the_local_one() {
+        let mut display = display(8, 8);
+        hover(&display, 5);
+
+        assert_eq!(
+            display.update(display.claim_message(Modifiers::default())),
+            Some(Event::Input(vec![RemoteInputEvent::PointerMove {
+                x: 5,
+                y: 2
+            }]))
+        );
+        // Nothing left over for the next focus change.
+        display.release_keyboard();
+        assert_eq!(
+            display.update(display.claim_message(Modifiers::default())),
+            Some(Event::Input(vec![RemoteInputEvent::PointerMove {
+                x: 5,
+                y: 2
+            }])),
+            "the mapper keeps the position it was given"
+        );
+    }
+
+    #[test]
+    fn a_window_focus_return_puts_the_remote_pointer_where_the_pointer_is() {
+        let mut display = display_that_missed_its_window_focus_return();
+        hover(&display, 3);
+        let back = published(
+            &display,
+            iced::Event::Window(window::Event::Focused),
+            Point::new(6.5, 6.5),
+        )
+        .expect("the widget reports the return");
+
+        assert_eq!(
+            display.update(back),
+            Some(Event::Input(vec![RemoteInputEvent::PointerMove {
+                x: 6,
+                y: 6
+            }]))
+        );
+        assert!(display.has_keyboard());
+    }
+
+    #[test]
+    fn a_focusing_click_lands_where_it_was_made_even_after_later_unsent_moves() {
+        let mut display = display(8, 8);
+        hover(&display, 4);
+        let click = published(&display, left_press(), Point::new(3.5, 4.5)).expect("a message");
+        // Moves the widget handled before the app applied the click.
+        hover(&display, 2);
+
+        let left = transitus_display::PointerButton::Left;
+        assert_eq!(
+            display.update(click),
+            Some(Event::Input(vec![
+                RemoteInputEvent::PointerMove { x: 3, y: 4 },
+                RemoteInputEvent::PointerButton {
+                    button: left,
+                    pressed: true,
+                    x: 3,
+                    y: 4
+                }
+            ]))
+        );
+        assert_eq!(
+            hover(&display, 1),
+            (1, 0),
+            "the display holds the keyboard now"
+        );
     }
 
     #[test]

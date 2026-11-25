@@ -68,6 +68,7 @@ mod move_all_tabs;
 mod multi_send;
 mod open_sessions;
 mod open_windows;
+mod pointer_moves;
 mod panel_settings_rows;
 mod profile_editors_window;
 mod renderer_health;

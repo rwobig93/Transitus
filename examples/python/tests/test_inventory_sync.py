@@ -1199,6 +1199,50 @@ class ProtocolRulesTests(unittest.TestCase):
 		self.assertEqual(netbox, nautobot)
 
 
+class VaultFieldTests(unittest.TestCase):
+	"""How both scripts read the vault credential label from a plain or dotted vault_field."""
+
+	SCRIPTS = ("example_sync_netbox.py", "example_sync_nautobot.py")
+
+	def label(self, script: str, vault_field: str, row: dict[str, Any]) -> str:
+		module = ProtocolRulesTests.module(script)
+		tree = module.DesiredTree(module.Settings(url="http://inventory.example", vault_field=vault_field))
+		return tree._DesiredTree__label(row)  # noqa: SLF001
+
+	def test_a_plain_name_reads_the_custom_field(self) -> None:
+		for script in self.SCRIPTS:
+			self.assertEqual(self.label(script, "transitus_vault_entry", {"custom_fields": {"transitus_vault_entry": " netops "}}), "netops", script)
+
+	def test_a_dotted_name_reads_a_nested_mapping_of_the_custom_fields(self) -> None:
+		for script in self.SCRIPTS:
+			self.assertEqual(self.label(script, "vault.entry", {"custom_fields": {"vault": {"entry": "netops"}}}), "netops", script)
+
+	def test_a_dotted_name_reads_the_top_level_of_the_row(self) -> None:
+		for script in self.SCRIPTS:
+			self.assertEqual(self.label(script, "custom_fields.vault.entry", {"custom_fields": {"vault": {"entry": "netops"}}}), "netops", script)
+			self.assertEqual(self.label(script, "local_context_data.vault", {"local_context_data": {"vault": "ctx"}}), "ctx", script)
+
+	def test_a_literal_key_with_a_dot_wins_over_walking(self) -> None:
+		row = {"custom_fields": {"vault.entry": "literal", "vault": {"entry": "nested"}}}
+		for script in self.SCRIPTS:
+			self.assertEqual(self.label(script, "vault.entry", row), "literal", script)
+
+	def test_a_miss_gives_no_label(self) -> None:
+		for script in self.SCRIPTS:
+			self.assertEqual(self.label(script, "vault.entry", {"custom_fields": {"vault": {"other": "x"}}}), "", script)
+			self.assertEqual(self.label(script, "vault.entry", {"custom_fields": None}), "", script)
+			self.assertEqual(self.label(script, "vault.entry", {"custom_fields": {"vault": "text"}}), "", script)
+
+	def test_a_value_and_label_choice_uses_its_value(self) -> None:
+		for script in self.SCRIPTS:
+			self.assertEqual(self.label(script, "vault", {"custom_fields": {"vault": {"value": "netops", "label": "NetOps"}}}), "netops", script)
+
+	def test_a_list_in_the_path_is_not_indexed(self) -> None:
+		for script in self.SCRIPTS:
+			self.assertEqual(self.label(script, "vault.0.entry", {"custom_fields": {"vault": [{"entry": "netops"}]}}), "", script)
+			self.assertEqual(self.label(script, "vault.entry", {"custom_fields": {"vault": [{"entry": "netops"}]}}), "", script)
+
+
 class ManifestTests(unittest.TestCase):
 	"""What the scripts declare in their comment block, which the host turns into the scopes and secret names of the run token."""
 

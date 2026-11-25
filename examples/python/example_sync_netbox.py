@@ -90,7 +90,7 @@
 # name = "vault_field"
 # type = "string"
 # label = "Vault custom field"
-# description = "Key of the custom field that holds the label of the vault credential, entered exactly as defined on the server (not its label, no custom_fields. prefix)"
+# description = "Key of the custom field that holds the label of the vault credential, entered exactly as defined on the server (not its label, no custom_fields. prefix); a dotted path such as vault.entry reads a nested value, and a {value, label} choice uses its value"
 # default = "transitus_vault_entry"
 # [[parameter]]
 # name = "insecure_http"
@@ -587,8 +587,26 @@ class DesiredTree:
 	def __label(self, row: Row) -> str:
 		if not self.__settings.use_vault_field:
 			return ""
-		value = (row.get("custom_fields") or {}).get(self.__settings.vault_field)
+		path = self.__settings.vault_field
+		fields = row.get("custom_fields") or {}
+		value = fields.get(path) if isinstance(fields, Mapping) else None
+		for source in (row, fields):
+			if value is None:
+				value = self.__dig(source, path)
+		if isinstance(value, Mapping):
+			value = value.get("value")
 		return value.strip() if isinstance(value, str) else ""
+
+	@staticmethod
+	def __dig(source: Any, path: str) -> Any:
+		"""The value at a dotted `path` of nested mappings, or None; lists are not indexed."""
+		if isinstance(source, Mapping) and path in source:
+			return source[path]
+		for key in path.split("."):
+			if not isinstance(source, Mapping):
+				return None
+			source = source.get(key)
+		return source
 
 
 class CredentialLookup:

@@ -27,7 +27,7 @@ The names are the same for both products. A script declares them in its `transit
 | `rack_info` | on | Keep the session description in step with the device's rack |
 | `copy_tags` | on | Put the tags of the device or virtual machine on the session as `<source>:<tag name>` and keep them in step |
 | `use_vault_field` | on | Assign a vault credential from a custom field of the device or virtual machine |
-| `vault_field` | `transitus_vault_entry` | Key of that custom field, entered exactly as defined on the server - not its label and without a `custom_fields.` prefix |
+| `vault_field` | `transitus_vault_entry` | Key of that custom field, entered exactly as defined on the server - not its label. A dotted path such as `vault.entry` reads a nested value |
 | `insecure_http` | off | Send the API token over an `http://` URL that is not on this machine. The token then travels in clear text. Without it such a URL is refused |
 | `protocol_rules` | empty | One rule per line, `PROTOCOL: keys => values`, that picks the protocol of each session from the fields of its device or virtual machine, see [Protocol rules](#protocol-rules). Empty leaves every protocol as it is |
 | `apply` | off | Off is a dry run that only reports. On saves the changes |
@@ -125,7 +125,7 @@ built from the device and the racks list, for example `Rack R01 (Room 101) U7 fr
 
 ## Credential lookup
 
-With `use_vault_field` on, the value of the custom field whose key is `vault_field` (the key as defined on the server, not its label or a `custom_fields.` path) is looked up with `vault.find` (scope `vault:list`) as a credential label. A found entry becomes `protocol.credential`. The reasons `missing`, `ambiguous` and `unavailable`, and an empty or absent field, leave the credential as it is and are counted in the result. The API does not check that a credential id exists
+With `use_vault_field` on, the value of the custom field whose key is `vault_field` (the key as defined on the server, not its label) is looked up with `vault.find` (scope `vault:list`) as a credential label. A found entry becomes `protocol.credential`. The reasons `missing`, `ambiguous` and `unavailable`, and an empty or absent field, leave the credential as it is and are counted in the result. A dotted `vault_field` such as `vault.entry` is first tried as a literal key, then walked through nested mappings of the custom fields and then of the whole record (so `custom_fields.vault.entry` also works); lists are not indexed. A value of the form `{value, label}`, as Nautobot returns for a choice field, uses its `value`. The API does not check that a credential id exists
 
 ## Filters
 

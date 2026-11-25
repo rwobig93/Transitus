@@ -8,7 +8,7 @@ Two example scripts read the devices of a NetBox or Nautobot server and keep a f
 
 - Transitus with the local automation API on (it is on by default; the scripts are Python, see [Scripting](scripting.md#languages)). A run is refused with exit code 6 when the API is off
 - An API token for the server that can read devices, virtual machines, locations and racks. Create a read-only one in NetBox or Nautobot
-- Optional: a custom field on the devices that holds the label of a vault credential, so each new session signs in with it. Its key is `transitus_vault_entry` unless you set `vault_field`. Enter the key exactly as defined on the server, not its label and without a `custom_fields.` prefix. Turn the lookup off with `use_vault_field=false`, see [Credential lookup](inventory-sync-reference.md#credential-lookup)
+- Optional: a custom field on the devices that holds the label of a vault credential, so each new session signs in with it. Its key is `transitus_vault_entry` unless you set `vault_field`. Enter the key exactly as defined on the server, not its label. A dotted path such as `vault.entry` reads a nested value. Turn the lookup off with `use_vault_field=false`, see [Credential lookup](inventory-sync-reference.md#credential-lookup)
 
 ## Get the scripts
 

@@ -4,6 +4,11 @@
 //! drawing and the overlay to the wrapped widget, reports it as focusable while enabled and
 //! draws the focus ring or the disabled outline; what each widget does with events is its
 //! [`KeyBehavior`].
+//!
+//! The wrapper is specific to focusable widgets: it owns a `KeyState` and the focus ring. Other
+//! single-child wrappers (`annotated`, `chord_guard`, `hover_row`, `connect_bar`, `context_menu`,
+//! `named_button`, `workspace::tab_scroll`) keep their own delegation because each has its own
+//! state type or tag, forwards the tree without a child slot, or overrides most methods.
 
 use std::slice;
 

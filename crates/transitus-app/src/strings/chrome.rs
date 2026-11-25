@@ -32,6 +32,9 @@ pub const VIEW_MENU_KEYMAPS: &str = "Keyboard shortcuts";
 // Keyboard shortcuts window
 pub const KEYMAPS_TITLE: &str = "Keyboard shortcuts";
 pub const KEYMAPS_CLOSE: &str = "Close";
+pub const KEYMAPS_SEARCH: &str = "Search shortcuts";
+pub const KEYMAPS_CLEAR_SEARCH: &str = "Clear";
+pub const KEYMAPS_NO_MATCH: &str = "No shortcut matches the search";
 pub const KEYMAP_GROUP_TABS: &str = "Tabs and tiles";
 pub const KEYMAP_GROUP_APPLICATION: &str = "Application";
 pub const KEYMAP_GROUP_PANELS: &str = "Panels";

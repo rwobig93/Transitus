@@ -180,8 +180,8 @@ impl App {
             }
             // The window's own keys keep Tab inside it.
             Some(WindowRole::Keymaps) => {
-                let shortcuts =
-                    KeymapsWindow::current().map(move |message| Message::Keymaps(window, message));
+                let shortcuts = KeymapsWindow::current(&self.keymaps_filter)
+                    .map(move |message| Message::Keymaps(window, message));
                 ChildWindows::frame(slim, shortcuts)
             }
             // The window's own keys keep Tab inside it; empty once its button is gone.

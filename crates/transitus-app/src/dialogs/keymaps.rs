@@ -5,33 +5,60 @@
 //! Escape, Close and the title bar close the window.
 
 use iced::widget::{column, container, row, text};
-use iced::{Element, Length};
+use iced::{Element, Length, Task};
 
 use crate::dialogs::ModalKeys;
 use crate::keymap::{Group, Keymap, KeymapEntry};
 use crate::strings;
 use crate::style;
+use crate::widgets::field_filter::{FieldFilter, search_bar};
 use crate::widgets::section_card::SectionCard;
 use crate::widgets::ui::{ButtonKind, ButtonRow, WindowHeader};
 
 /// A message of the keyboard shortcuts window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     Close,
+    SearchChanged(String),
+    SearchCleared,
 }
 
 /// The Close button.
 pub const CLOSE_ID: &str = "keymaps-close";
 
+/// The search field.
+pub const SEARCH_ID: &str = "keymaps-search";
+
+/// Focuses the search field once the window's first frame exists.
+pub fn focus_search<T: Send + 'static>() -> Task<T> {
+    Task::future(async {}).then(|()| iced::widget::operation::focus(SEARCH_ID))
+}
+
 pub struct KeymapsWindow;
 
 impl KeymapsWindow {
-    /// The window's content for `entries` ([`Keymap::entries`]).
-    pub fn view<'a>(entries: &[KeymapEntry]) -> Element<'a, Message> {
+    /// The window's content for `entries` ([`Keymap::entries`]) that pass `filter`.
+    pub fn view<'a>(entries: &[KeymapEntry], filter: &FieldFilter) -> Element<'a, Message> {
         let mut cards = column![].spacing(style::SPACE_MD);
+        cards = cards.push(search_bar(
+            strings::KEYMAPS_SEARCH,
+            filter.query(),
+            SEARCH_ID.into(),
+            strings::KEYMAPS_CLEAR_SEARCH,
+            Message::SearchChanged,
+            Message::SearchCleared,
+        ));
+        let shown = Self::filtered(entries, filter);
+        if shown.is_empty() {
+            cards = cards.push(text(strings::KEYMAPS_NO_MATCH));
+        }
         for group in Group::ALL {
+            let mut in_group = shown.iter().filter(|entry| entry.group == group).peekable();
+            if in_group.peek().is_none() {
+                continue;
+            }
             let mut card = SectionCard::new(group.title());
-            for entry in entries.iter().filter(|entry| entry.group == group) {
+            for entry in in_group {
                 card = card.push(Self::entry_row(entry));
             }
             cards = cards.push(card.into_element());
@@ -65,8 +92,16 @@ impl KeymapsWindow {
     }
 
     /// The window's content for the current shortcuts.
-    pub fn current<'a>() -> Element<'a, Message> {
-        Self::view(&Keymap::entries())
+    pub fn current<'a>(filter: &FieldFilter) -> Element<'a, Message> {
+        Self::view(&Keymap::entries(), filter)
+    }
+
+    /// The entries whose action or keys contain every word of the query.
+    fn filtered<'e>(entries: &'e [KeymapEntry], filter: &FieldFilter) -> Vec<&'e KeymapEntry> {
+        entries
+            .iter()
+            .filter(|entry| filter.admits_any(&[entry.action, entry.keys]))
+            .collect()
     }
 
     fn entry_row<'a>(entry: &KeymapEntry) -> Element<'a, Message> {
@@ -94,7 +129,7 @@ mod tests {
     #[test]
     fn the_window_shows_every_group_and_every_entry() {
         let entries = Keymap::entries_with(ConnectBarChord::CtrlShift);
-        let shown = texts(KeymapsWindow::view(&entries));
+        let shown = texts(KeymapsWindow::view(&entries, &FieldFilter::default()));
         assert_eq!(shown[0], strings::KEYMAPS_TITLE);
         for group in Group::ALL {
             assert!(shown.contains(&group.title().to_owned()), "{group:?}");
@@ -107,13 +142,68 @@ mod tests {
         assert!(!shown.contains(&"Alt+R".to_owned()));
     }
 
+    fn filter(query: &str) -> FieldFilter {
+        let mut filter = FieldFilter::default();
+        filter.set(query);
+        filter
+    }
+
+    #[test]
+    fn the_filter_matches_actions_and_keys_ignoring_case() {
+        let entries = Keymap::entries_with(ConnectBarChord::CtrlShift);
+        let action = entries[0].action;
+        let by_action = KeymapsWindow::filtered(&entries, &filter(&action.to_uppercase()));
+        assert!(by_action.iter().any(|entry| entry.action == action));
+        assert!(by_action.len() < entries.len());
+
+        let by_keys = KeymapsWindow::filtered(&entries, &filter("CTRL"));
+        assert!(!by_keys.is_empty());
+        assert!(
+            by_keys
+                .iter()
+                .all(|entry| entry.keys.to_lowercase().contains("ctrl")
+                    || entry.action.to_lowercase().contains("ctrl"))
+        );
+        assert_eq!(
+            KeymapsWindow::filtered(&entries, &FieldFilter::default()).len(),
+            entries.len()
+        );
+    }
+
+    #[test]
+    fn groups_without_matches_have_no_card_and_no_match_says_so() {
+        let entries = Keymap::entries_with(ConnectBarChord::CtrlShift);
+        let first = entries[0].group;
+        let query = filter(entries[0].action);
+        let shown = texts(KeymapsWindow::view(&entries, &query));
+        assert!(shown.contains(&first.title().to_owned()));
+        assert!(!shown.contains(&strings::KEYMAPS_NO_MATCH.to_owned()));
+        let hidden = Group::ALL
+            .into_iter()
+            .filter(|group| {
+                !KeymapsWindow::filtered(&entries, &query)
+                    .iter()
+                    .any(|entry| entry.group == *group)
+            })
+            .collect::<Vec<_>>();
+        for group in hidden {
+            assert!(!shown.contains(&group.title().to_owned()), "{group:?}");
+        }
+
+        let shown = texts(KeymapsWindow::view(&entries, &filter("zzzqqq")));
+        assert!(shown.contains(&strings::KEYMAPS_NO_MATCH.to_owned()));
+        for group in Group::ALL {
+            assert!(!shown.contains(&group.title().to_owned()), "{group:?}");
+        }
+    }
+
     #[test]
     fn escape_and_the_close_button_both_ask_to_close() {
-        let mut ui = Ui::new(KeymapsWindow::current());
+        let mut ui = Ui::new(KeymapsWindow::current(&FieldFilter::default()));
         assert_eq!(ui.tap(Named::Escape), [Message::Close]);
         drop(ui);
 
-        let mut ui = Ui::new(KeymapsWindow::current());
+        let mut ui = Ui::new(KeymapsWindow::current(&FieldFilter::default()));
         ui.focus(CLOSE_ID);
         assert_eq!(ui.tap(Named::Enter), [Message::Close]);
     }

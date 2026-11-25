@@ -386,6 +386,7 @@ impl App {
             windows,
             escape_policy,
             settings,
+            keymaps_filter: Default::default(),
             themes,
             theme_store,
             system_mode: Mode::None,

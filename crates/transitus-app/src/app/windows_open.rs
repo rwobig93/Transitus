@@ -549,7 +549,11 @@ impl App {
     pub(super) fn toggle_keymaps(&mut self) -> Task<Message> {
         match self.keymaps_window() {
             Some(window) => self.close(window),
-            None => self.open_child(ChildKind::Keymaps).1,
+            None => {
+                self.keymaps_filter.clear();
+                let open = self.open_child(ChildKind::Keymaps).1;
+                Task::batch([open, crate::dialogs::keymaps::focus_search()])
+            }
         }
     }
 

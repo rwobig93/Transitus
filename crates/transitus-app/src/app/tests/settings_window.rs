@@ -122,6 +122,35 @@ fn the_keymaps_window_toggles_from_the_view_menu_and_closes_on_its_button() {
 }
 
 #[test]
+fn the_keymaps_search_is_set_cleared_and_reset_on_open() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_in(&dir, LockedFields::default());
+    let _ = app.update(Message::ToggleKeymaps);
+    let window = app
+        .windows
+        .registry()
+        .ids_with_role(WindowRole::Keymaps)
+        .next()
+        .expect("the window opens");
+
+    let _ = app.update(Message::Keymaps(
+        window,
+        keymaps::Message::SearchChanged("ctrl".into()),
+    ));
+    assert_eq!(app.keymaps_filter.query(), "ctrl");
+    let _ = app.update(Message::Keymaps(window, keymaps::Message::SearchCleared));
+    assert!(!app.keymaps_filter.is_active());
+
+    let _ = app.update(Message::Keymaps(
+        window,
+        keymaps::Message::SearchChanged("tab".into()),
+    ));
+    let _ = app.update(Message::ToggleKeymaps);
+    let _ = app.update(Message::ToggleKeymaps);
+    assert_eq!(app.keymaps_filter.query(), "", "opening resets the search");
+}
+
+#[test]
 fn browsing_for_the_script_folder_shows_the_folder_dialog_starting_at_the_typed_one() {
     use crate::import_export::picker::{PickKind, test_support::RecordingPicker};
 

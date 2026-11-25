@@ -75,6 +75,14 @@ impl App {
             Message::Keymaps(window, keymaps::Message::Close) => {
                 self.close_if_role(window, WindowRole::Keymaps)
             }
+            Message::Keymaps(_, keymaps::Message::SearchChanged(text)) => {
+                self.keymaps_filter.set(text);
+                Task::none()
+            }
+            Message::Keymaps(_, keymaps::Message::SearchCleared) => {
+                self.keymaps_filter.clear();
+                Task::none()
+            }
             Message::SendOptions(window, message) => self.route_send_options(window, message),
             Message::TriggerFailures(window, message) => {
                 self.route_trigger_failures(window, message)

@@ -355,6 +355,8 @@ struct MovePicker {
 /// The application state.
 pub struct App {
     settings: SettingsModel,
+    /// The search of the keyboard shortcuts window; reset whenever the window opens.
+    keymaps_filter: crate::widgets::field_filter::FieldFilter,
     themes: ThemeCatalog,
     /// Writes the user theme files; the catalog is reloaded after a change ([`App::reload_themes`]).
     theme_store: ThemeStore,

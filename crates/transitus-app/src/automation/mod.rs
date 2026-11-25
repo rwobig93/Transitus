@@ -46,6 +46,7 @@
 pub mod caps;
 pub mod choices;
 pub mod command;
+pub mod consent_review;
 pub mod drops;
 pub mod history;
 pub mod holds;
@@ -597,7 +598,10 @@ impl Automation {
                         .with_module_root(library.root())
                         .with_grants(grants.clone())
                         .with_identities(identities)
-                        .with_consents(ScriptConsents::in_config_dir(config_dir)),
+                        .with_consents(
+                            ScriptConsents::in_config_dir(config_dir)
+                                .with_approval_hint(strings::SCRIPTS_CONSENT_APPROVAL_HINT),
+                        ),
                 );
                 profile_writes =
                     Task::run(profile_changes::stream(api.events().subscribe()), |()| {
@@ -1432,26 +1436,36 @@ impl Automation {
                     .collect();
                 self.triggers.prune_scripts(&listed);
                 let _ = panel.set_builtin(self.list_builtin(scripts.registry()));
-                let read = panel
-                    .set_library(library.root(), list)
-                    .with_grants(self.grants.clone())
-                    .with_choices(self.user_choices())
-                    .with_consents(self.consents.clone());
-                if read.is_empty() {
-                    return Task::none();
-                }
-                Task::future(
-                    async move { tokio::task::spawn_blocking(move || read.load()).await.ok() },
-                )
-                .then(|loaded| {
-                    loaded.map_or_else(Task::none, |message| Task::done(Message::Panel(message)))
-                })
+                let read = panel.set_library(library.root(), list);
+                self.read_caps(read)
             }
             Err(err) => {
                 panel.set_notice(strings::scripts_list_error(&err));
                 Task::none()
             }
         }
+    }
+
+    /// Reads the manifests, grants, choices and consents of the scripts the panel lists again,
+    /// off the UI thread; the rows keep what they show until the read lands.
+    fn reread_caps(&self, panel: &mut ScriptsPanel) -> Task<Message> {
+        self.read_caps(panel.reread())
+    }
+
+    /// Runs `read` off the UI thread with the grants, choices and consents of the app and
+    /// delivers it to the panel.
+    fn read_caps(&self, read: caps::CapsRead) -> Task<Message> {
+        let read = read
+            .with_grants(self.grants.clone())
+            .with_choices(self.user_choices())
+            .with_consents(self.consents.clone());
+        if read.is_empty() {
+            return Task::none();
+        }
+        Task::future(async move { tokio::task::spawn_blocking(move || read.load()).await.ok() })
+            .then(|loaded| {
+                loaded.map_or_else(Task::none, |message| Task::done(Message::Panel(message)))
+            })
     }
 
     /// Settles the parameters of the script of `launch`: it starts now, or a form asks for its

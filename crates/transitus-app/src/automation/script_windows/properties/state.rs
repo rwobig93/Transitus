@@ -33,6 +33,9 @@ impl PropertiesWindow {
             allowing: None,
             granting: false,
             grant_error: None,
+            reviewing_consent: false,
+            consenting: false,
+            consent_error: None,
             schedule: ScheduleContext::default(),
             scope_names: ScopeNames::default(),
         }
@@ -114,6 +117,13 @@ impl PropertiesWindow {
                 == Some(SecretStanding::NotListed)
     }
 
+    /// Whether the window offers Review and allow: the script's risky grants wait for a consent
+    /// it can be given, and none is being recorded.
+    pub(super) fn offers_consent(&self) -> bool {
+        let caps = &self.details.caps;
+        caps.consent == ConsentState::Needed && caps.consent_review.is_some() && !self.consenting
+    }
+
     /// The same window saving the user's choices to `store`.
     #[must_use]
     pub fn with_store(mut self, store: Option<Arc<dyn SettingsStore>>) -> Self {
@@ -137,7 +147,10 @@ impl PropertiesWindow {
         });
         let (saving, unlocking, granting) = (self.saving, self.unlocking, self.granting);
         let (allowing, grant_error) = (self.allowing.take(), self.grant_error.take());
+        // An open consent question goes: it asked about the older snapshot.
+        let consenting = self.consenting;
         *self = newer;
+        self.consenting = consenting;
         if kept.is_some() {
             self.draft = kept;
         }

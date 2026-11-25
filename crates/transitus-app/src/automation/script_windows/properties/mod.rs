@@ -39,7 +39,7 @@ use super::schedule::{ScheduleContext, ScheduleEdit, ScheduleView};
 use super::secrets::SecretEntry;
 use super::secrets::{EntryListing, SecretListing, SecretStanding, SecretVault};
 use crate::automation::GrantError;
-use crate::automation::caps::{GrantStatus, ParamSummary};
+use crate::automation::caps::{ConsentState, GrantStatus, ParamSummary};
 use crate::automation::panel::{Location, ScriptDetails};
 use crate::automation::prompt::field::{self, FocusSlot};
 use crate::automation::prompt::{Edit, Entry};
@@ -71,6 +71,10 @@ pub const REMOVE_STALE_ID: &str = "script-properties-remove-stale";
 pub const UNLOCK_ID: &str = "script-properties-unlock";
 /// The question before a script is added to a secret's allowed list.
 pub const ALLOW_POPUP: &str = "script-properties-allow";
+/// The question before the script's risky grants are allowed without running it.
+pub const CONSENT_POPUP: &str = "script-properties-consent";
+/// The Review and allow button.
+pub const REVIEW_CONSENT_ID: &str = "script-properties-review-consent";
 
 /// A message of a properties window.
 #[derive(Clone, Debug)]
@@ -113,6 +117,14 @@ pub enum Message {
     ConfirmAllow,
     /// The question's Cancel button, or Escape while it is open.
     CancelAllow,
+    /// Review and allow: asks whether to allow the script's risky grants without running it.
+    ReviewConsent,
+    /// The consent question's Allow button.
+    ConfirmConsent,
+    /// The consent question's Cancel button, or Escape while it is open.
+    CancelConsent,
+    /// The consent the question allowed was recorded, or why not.
+    ConsentRecorded(Result<(), String>),
     /// The vault answered a confirmed Allow.
     Allowed(ScriptSecretName, Result<bool, GrantError>),
     Save,
@@ -228,6 +240,12 @@ pub struct PropertiesWindow {
     granting: bool,
     /// Why the last Allow of this secret failed.
     grant_error: Option<(ScriptSecretName, String)>,
+    /// The consent question is open.
+    reviewing_consent: bool,
+    /// A confirmed consent is being recorded.
+    consenting: bool,
+    /// Why the last consent could not be recorded.
+    consent_error: Option<String>,
     /// What the Schedule section knows of the app: the policy, the pause and the last runs.
     schedule: ScheduleContext,
     /// The sessions and protocol profiles the Parameters block can set defaults for.

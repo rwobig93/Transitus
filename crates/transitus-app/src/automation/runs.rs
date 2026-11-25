@@ -67,6 +67,7 @@ impl Automation {
     ) -> Outcome {
         let finished = matches!(event, RunEvent::Finished { .. });
         let mut ended = EndedRun::of(&event);
+        let mut reread = Task::none();
         if let Some(panel) = panel {
             // What the run reported last is kept before it is marked finished.
             if finished {
@@ -75,6 +76,11 @@ impl Automation {
             panel.on_run_event(id, event);
             if finished && let Some(record) = panel.run(id) {
                 ended = EndedRun::of_record(record);
+            }
+            // A run by hand records the consent it was given before it starts, so a row that
+            // waited for one may show it now.
+            if finished && panel.awaits_consent() {
+                reread = self.reread_caps(panel);
             }
         }
         if !finished {
@@ -90,7 +96,7 @@ impl Automation {
         Outcome {
             open_run: opens.then_some(id),
             triggered_failure,
-            ..Outcome::of(Task::none())
+            ..Outcome::of(reread)
         }
     }
 }

@@ -6,6 +6,7 @@ use transitus_core::model::RunScope;
 use super::panel::{self, ScriptsPanel};
 use super::parameters::Asking;
 use super::{Automation, Message, Outcome, drops};
+use crate::dialogs::popup;
 use crate::session::Sessions;
 use crate::strings;
 use crate::window_modes::WindowModes;
@@ -60,6 +61,27 @@ impl Automation {
                     panel.update(panel::Message::Imported(report));
                     // The copies are listed at once.
                     return Outcome::of(self.refresh(panel));
+                }
+            }
+            panel::Message::ReviewConsent(name) => {
+                if let Some(panel) = panel {
+                    panel.update(panel::Message::ReviewConsent(name));
+                    if panel.is_reviewing_consent() {
+                        return Outcome::of(popup::focus(panel::CONSENT_POPUP));
+                    }
+                }
+            }
+            // Records exactly the review the question showed, off the UI thread.
+            panel::Message::AllowConsent => {
+                if let Some(review) = panel.and_then(ScriptsPanel::take_consent_review) {
+                    return Outcome::of(Task::perform(review.allow_off_thread(), |result| {
+                        Message::Panel(panel::Message::ConsentRecorded(result))
+                    }));
+                }
+            }
+            panel::Message::ConsentRecorded(Ok(())) => {
+                if let Some(panel) = panel {
+                    return Outcome::of(self.reread_caps(panel));
                 }
             }
             // The app opens these windows (`App::open_script_properties`, `App::open_script_run`).

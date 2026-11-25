@@ -51,8 +51,13 @@ impl PropertiesWindow {
             Message::ConfirmAllow => return Update::task(self.allow()),
             Message::CancelAllow => self.allowing = None,
             Message::Allowed(name, result) => self.allowed(name, result),
+            Message::ReviewConsent => return self.review_consent(),
+            Message::ConfirmConsent => return Update::task(self.confirm_consent()),
+            Message::CancelConsent => self.reviewing_consent = false,
+            Message::ConsentRecorded(result) => return self.consent_recorded(result),
             // Escape answers the Allow question while it is open, not the window.
             Message::Cancel if self.allowing.is_some() => self.allowing = None,
+            Message::Cancel if self.reviewing_consent => self.reviewing_consent = false,
             Message::Cancel | Message::Close => return Update::close(),
         }
         Update::none()
@@ -191,5 +196,46 @@ impl PropertiesWindow {
             (name, message)
         });
         self.read_secrets();
+    }
+
+    fn review_consent(&mut self) -> Update<Message> {
+        if !self.offers_consent() {
+            return Update::none();
+        }
+        self.reviewing_consent = true;
+        Update::task(popup::focus(CONSENT_POPUP))
+    }
+
+    /// Records the consent to the subject the question showed, off the UI thread; the answer
+    /// comes back as [`Message::ConsentRecorded`].
+    pub(super) fn confirm_consent(&mut self) -> Task<Message> {
+        if !std::mem::take(&mut self.reviewing_consent) || !self.offers_consent() {
+            return Task::none();
+        }
+        let Some(review) = self.details.caps.consent_review.clone() else {
+            return Task::none();
+        };
+        self.consenting = true;
+        self.consent_error = None;
+        Task::perform(review.allow_off_thread(), Message::ConsentRecorded)
+    }
+
+    /// A recorded consent shows at once, and the Scripts panel reads the consents again.
+    fn consent_recorded(&mut self, result: Result<(), String>) -> Update<Message> {
+        self.consenting = false;
+        match result {
+            Ok(()) => {
+                self.details.caps.consent = ConsentState::Allowed;
+                self.details.caps.consent_review = None;
+                Update {
+                    settings_saved: true,
+                    ..Update::none()
+                }
+            }
+            Err(err) => {
+                self.consent_error = Some(strings::script_consent_review_failed(&err));
+                Update::none()
+            }
+        }
     }
 }

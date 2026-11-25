@@ -70,6 +70,17 @@ struct ScriptRow<'a> {
     /// The script runs by itself.
     auto: Option<AutoMarker>,
     consent: ConsentState,
+    /// The consent marker opens the question that allows the risky grants without a run.
+    reviewable: bool,
+}
+
+/// The text of the consent marker of a script in `state`; none when it needs no consent.
+fn consent_marker(state: ConsentState) -> Option<&'static str> {
+    match state {
+        ConsentState::NotRequired => None,
+        ConsentState::Needed => Some(strings::SCRIPTS_CONSENT_MARKER_NEEDED),
+        ConsentState::Allowed => Some(strings::SCRIPTS_CONSENT_MARKER_ALLOWED),
+    }
 }
 
 /// The marker of a script that runs by itself, with the tooltip that lists its triggers.
@@ -116,28 +127,32 @@ impl<'a> ScriptRow<'a> {
             }
             None => title.into(),
         };
-        let marker = match self.consent {
-            ConsentState::NotRequired => None,
-            ConsentState::Needed => Some(strings::SCRIPTS_CONSENT_MARKER_NEEDED),
-            ConsentState::Allowed => Some(strings::SCRIPTS_CONSENT_MARKER_ALLOWED),
-        };
-        let title: Element<'a, Message> = match marker {
+        let title: Element<'a, Message> = match consent_marker(self.consent) {
             Some(marker) => {
-                let look: fn(&iced::Theme) -> text::Style = match self.consent {
-                    ConsentState::Needed => text::danger,
-                    _ => crate::theme::secondary_text,
-                };
-                row![
-                    title,
+                // A state, not an error: a run by hand asks first, so the marker stays quiet.
+                let label = text(marker)
+                    .size(SMALL_TEXT_SIZE)
+                    .style(crate::theme::secondary_text);
+                let marker: Element<'a, Message> = if self.reviewable {
                     tip(
-                        text(marker).size(SMALL_TEXT_SIZE).style(look),
-                        tip_element(strings::scripts_consent(self.consent)),
-                        Position::Bottom
+                        key_button(label)
+                            .padding(style::COMPACT_PADDING)
+                            .style(ButtonKind::Ghost.style())
+                            .on_press(Message::ReviewConsent(name())),
+                        tip_element(strings::SCRIPTS_CONSENT_MARKER_REVIEW_TIP),
+                        Position::Bottom,
                     )
-                ]
-                .spacing(GAP)
-                .align_y(Alignment::Center)
-                .into()
+                } else {
+                    tip(
+                        label,
+                        tip_element(strings::scripts_consent(self.consent)),
+                        Position::Bottom,
+                    )
+                };
+                row![title, marker]
+                    .spacing(GAP)
+                    .align_y(Alignment::Center)
+                    .into()
             }
             None => title,
         };
@@ -228,6 +243,7 @@ impl ScriptsPanel {
                 selected: self.selected.as_deref() == Some(script.name.as_str()),
                 auto: self.auto_marker(&script.name, builtin, &scripts[at].1),
                 consent: scripts[at].1.consent(),
+                reviewable: scripts[at].1.consent_review().is_some(),
             }
             .view()
         }));
@@ -577,6 +593,89 @@ mod tests {
     }
 
     #[test]
+    fn the_needed_marker_reads_as_a_state_and_the_others_are_unchanged() {
+        assert_eq!(
+            consent_marker(ConsentState::Needed),
+            Some("Asks on first run")
+        );
+        assert_eq!(consent_marker(ConsentState::Allowed), Some("Allowed"));
+        assert_eq!(consent_marker(ConsentState::NotRequired), None);
+        assert!(
+            strings::scripts_consent(ConsentState::Needed).contains("asks once before it runs"),
+            "the tip explains the question"
+        );
+    }
+
+    #[test]
+    fn the_needed_marker_opens_the_review_and_cancel_records_nothing() {
+        use iced::keyboard::key::Named;
+        use transitus_script::host::{ScriptConsents, ScriptIdentities};
+
+        let dir = tempfile::tempdir().expect("dir");
+        let library = dir.path().join("library");
+        std::fs::create_dir(&library).expect("library");
+        let consents = ScriptConsents::in_config_dir(&dir.path().join("config"));
+        let choices = crate::automation::choices::UserChoices::new(
+            transitus_core::model::ScriptSettings::in_config_dir(dir.path()),
+            ScriptIdentities::new(&library),
+        );
+        let mut panel = ScriptsPanel::default();
+        let read = panel
+            .set_library(
+                &library,
+                vec![library_script(
+                    &library,
+                    "risky.lua",
+                    "-- transitus:capabilities\n-- exec = [\"ping\"]\n",
+                )],
+            )
+            .with_choices(Some(choices))
+            .with_consents(Some(consents.clone()));
+        panel.update(read.load());
+        assert!(panel.awaits_consent());
+
+        let pressed: Vec<String> = Probe::new(panel.library_view())
+            .activate_each(Named::Enter)
+            .into_iter()
+            .map(|messages| format!("{messages:?}"))
+            .collect();
+        assert!(
+            pressed.contains(&"[ReviewConsent(\"risky.lua\")]".to_owned()),
+            "{pressed:?}"
+        );
+
+        assert!(panel.popup().is_none());
+        panel.update(Message::ReviewConsent("risky.lua".to_owned()));
+        assert!(panel.is_reviewing_consent());
+        let asked = texts(panel.popup().expect("the question"));
+        assert!(
+            asked
+                .iter()
+                .any(|text| text.contains("runs these programs with your rights: ping")),
+            "{asked:?}"
+        );
+
+        panel.update(Message::CancelConsent);
+        assert!(panel.popup().is_none());
+        assert!(!consents.file().exists(), "Cancel records nothing");
+        assert!(panel.awaits_consent());
+
+        panel.update(Message::ReviewConsent("risky.lua".to_owned()));
+        let review = panel.take_consent_review().expect("the review");
+        assert!(panel.popup().is_none(), "Allow closes the question");
+        review.allow().expect("allowed");
+        let read = panel
+            .reread()
+            .with_choices(Some(crate::automation::choices::UserChoices::new(
+                transitus_core::model::ScriptSettings::in_config_dir(dir.path()),
+                ScriptIdentities::new(&library),
+            )));
+        panel.update(read.with_consents(Some(consents)).load());
+        assert_eq!(panel.library[0].1.consent(), ConsentState::Allowed);
+        assert!(!panel.awaits_consent());
+    }
+
+    #[test]
     fn the_marker_is_muted_with_the_reason_while_triggers_are_paused_and_the_policy_wins() {
         use transitus_core::model::{ScriptTriggers, TriggerKind, TriggerSpec};
 
@@ -690,6 +789,7 @@ mod tests {
                 selected: false,
                 auto: None,
                 consent: ConsentState::NotRequired,
+                reviewable: false,
             }
             .view()
         };

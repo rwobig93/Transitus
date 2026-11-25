@@ -72,6 +72,7 @@ fn script(name: &str, params: Vec<FormField>, entry: ScriptEntry) -> ScriptDetai
             settings_problem: None,
             grant: GrantStatus::Manifest,
             consent: ConsentState::NotRequired,
+            consent_review: None,
             error: None,
             pending: false,
             needs_vault: false,

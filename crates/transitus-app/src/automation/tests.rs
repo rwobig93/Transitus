@@ -23,6 +23,7 @@ use transitus_core::button_bar::HookArg;
 
 mod bound_secrets;
 mod builtin_scripts;
+mod consent_review;
 mod entry_scripts;
 mod exit_triggers;
 mod export;

@@ -11,6 +11,7 @@ use transitus_script::python::PythonManifest;
 use transitus_script::rpc::Scope;
 
 use super::choices::{LoadedChoices, UserChoices};
+use super::consent_review::ConsentReview;
 use super::panel;
 use super::tab_needs::ScriptTabNeeds;
 use crate::strings;
@@ -67,19 +68,29 @@ pub struct ConsentSource {
 }
 
 impl ConsentSource {
-    /// The state of `script`, read from the consent file now. A script whose manifest cannot be
-    /// worked out needs none.
-    fn state(&self, engine: EngineId, script: &Script, choices: &LoadedChoices) -> ConsentState {
+    /// The state of `script`, read from the consent file now, with the review that allows its
+    /// grants without a run while consent is needed and can be given. A script whose manifest
+    /// cannot be worked out needs none, and so does a Python script: the host holds only Lua
+    /// and JavaScript runs to consent, so a Python run never asks and never records it.
+    fn assess(
+        &self,
+        engine: EngineId,
+        script: &Script,
+        choices: &LoadedChoices,
+    ) -> (ConsentState, Option<ConsentReview>) {
         let comment = match engine {
             EngineId::Lua => "--",
             EngineId::JavaScript => "//",
-            EngineId::Python => "#",
+            EngineId::Python => return (ConsentState::NotRequired, None),
         };
         match ConsentSubject::of(script, comment, self.grants.as_ref(), choices.identities()) {
-            Ok(subject) if !subject.is_required() => ConsentState::NotRequired,
-            Ok(subject) if subject.is_given(&self.consents) => ConsentState::Allowed,
-            Ok(_) => ConsentState::Needed,
-            Err(_) => ConsentState::NotRequired,
+            Ok(subject) if !subject.is_required() => (ConsentState::NotRequired, None),
+            Ok(subject) if subject.is_given(&self.consents) => (ConsentState::Allowed, None),
+            Ok(subject) => (
+                ConsentState::Needed,
+                ConsentReview::of(script.name(), subject, &self.consents),
+            ),
+            Err(_) => (ConsentState::NotRequired, None),
         }
     }
 }
@@ -160,6 +171,8 @@ pub struct CapsDetails {
     pub settings_problem: Option<String>,
     pub grant: GrantStatus,
     pub consent: ConsentState,
+    /// What allows the risky grants without a run, while consent is needed and can be given.
+    pub consent_review: Option<ConsentReview>,
     pub error: Option<String>,
     /// The manifest has not been read yet.
     pub pending: bool,
@@ -193,6 +206,7 @@ pub struct ScriptCaps {
     settings_problem: Option<String>,
     grant: GrantStatus,
     consent: ConsentState,
+    consent_review: Option<ConsentReview>,
     error: Option<String>,
     /// The manifest has not been read yet.
     pending: bool,
@@ -227,7 +241,8 @@ impl ScriptCaps {
                 caps.identity = choices.identify(&script.path);
                 caps.settings_problem = choices.problem().map(str::to_owned);
                 if let (Some(consent), None) = (consent, &caps.error) {
-                    caps.consent = consent.state(script.engine, &loaded, choices);
+                    (caps.consent, caps.consent_review) =
+                        consent.assess(script.engine, &loaded, choices);
                 }
                 caps
             }
@@ -356,6 +371,11 @@ impl ScriptCaps {
         self.consent
     }
 
+    /// What allows the risky grants without a run, while consent is needed and can be given.
+    pub fn consent_review(&self) -> Option<&ConsentReview> {
+        self.consent_review.as_ref()
+    }
+
     /// The triggers the settings file holds for the script.
     pub fn triggers(&self) -> &ScriptTriggers {
         &self.entry.triggers
@@ -419,6 +439,7 @@ impl ScriptCaps {
             settings_problem: self.settings_problem.clone(),
             grant: self.grant.clone(),
             consent: self.consent,
+            consent_review: self.consent_review.clone(),
             error: self.error.clone(),
             pending: self.pending,
             needs_vault: self.needs_vault(),
@@ -947,6 +968,14 @@ mod tests {
         }
 
         fn consent_of(&self, script: &LibraryScript, consents: &ScriptConsents) -> ConsentState {
+            self.consent_details(script, consents).consent
+        }
+
+        fn consent_details(
+            &self,
+            script: &LibraryScript,
+            consents: &ScriptConsents,
+        ) -> CapsDetails {
             let choices = UserChoices::new(
                 transitus_core::model::ScriptSettings::in_config_dir(self.dir.path()),
                 self.identities(),
@@ -958,7 +987,6 @@ mod tests {
             };
             ScriptCaps::load_with_consent(script, &self.grants().load(), &choices, Some(&source))
                 .details()
-                .consent
         }
 
         fn allow(&self, script: &LibraryScript, consents: &ScriptConsents) {
@@ -968,6 +996,53 @@ mod tests {
                 .approve(consents)
                 .expect("consent");
         }
+    }
+
+    #[test]
+    fn a_needed_consent_comes_with_a_review_whose_allow_holds_until_the_manifest_changes() {
+        let lab = Granting::new();
+        let consents = ScriptConsents::in_config_dir(&lab.dir.path().join("config"));
+        let risky = lab.script(
+            "risky.lua",
+            EngineId::Lua,
+            "-- transitus:capabilities\n-- exec = [\"ping\"]\n",
+        );
+
+        let needed = lab.consent_details(&risky, &consents);
+        assert_eq!(needed.consent, ConsentState::Needed);
+        let review = needed.consent_review.expect("a review");
+        assert!(!consents.file().exists(), "reviewing records nothing");
+
+        review.allow().expect("allowed");
+        let allowed = lab.consent_details(&risky, &consents);
+        assert_eq!(allowed.consent, ConsentState::Allowed);
+        assert_eq!(allowed.consent_review, None);
+
+        let changed = lab.script(
+            "risky.lua",
+            EngineId::Lua,
+            "-- transitus:capabilities\n-- exec = [\"ping\", \"ssh\"]\n",
+        );
+        let again = lab.consent_details(&changed, &consents);
+        assert_eq!(again.consent, ConsentState::Needed);
+        assert!(again.consent_review.is_some());
+    }
+
+    /// The host never holds a Python run to consent, so the list must not say it waits for it.
+    #[test]
+    fn a_python_script_with_risky_scopes_needs_no_consent() {
+        let lab = Granting::new();
+        let consents = ScriptConsents::in_config_dir(&lab.dir.path().join("config"));
+        let python = lab.script(
+            "sync.py",
+            EngineId::Python,
+            "# transitus:capabilities\n# api = [\"tabs:exec\", \"secrets:read\"]\nprint('x')\n",
+        );
+
+        let details = lab.consent_details(&python, &consents);
+
+        assert_eq!(details.consent, ConsentState::NotRequired);
+        assert_eq!(details.consent_review, None);
     }
 
     #[test]

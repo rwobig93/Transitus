@@ -31,6 +31,7 @@ fn caps() -> CapsDetails {
         settings_problem: None,
         grant: GrantStatus::Manifest,
         consent: ConsentState::NotRequired,
+        consent_review: None,
         error: None,
         pending: false,
         needs_vault: false,
@@ -752,7 +753,129 @@ fn the_permissions_state_whether_consent_is_needed_allowed_or_not_required() {
         {
             assert!(!has(&texts, strings::scripts_consent(other)), "{state:?}");
         }
+        assert!(
+            !has(&texts, strings::SCRIPT_CONSENT_REVIEW),
+            "no review without one that can be given: {state:?}"
+        );
     }
+}
+
+/// A script in a library folder whose manifest needs consent, with its review.
+struct NeedsConsent {
+    _dir: tempfile::TempDir,
+    consents: transitus_script::host::ScriptConsents,
+    subject: transitus_script::host::ConsentSubject,
+    review: crate::automation::consent_review::ConsentReview,
+}
+
+impl NeedsConsent {
+    fn new() -> Self {
+        use transitus_script::host::{ConsentSubject, Script, ScriptConsents, ScriptIdentities};
+
+        let dir = tempfile::tempdir().expect("dir");
+        let library = dir.path().join("library");
+        std::fs::create_dir(&library).expect("library");
+        let path = library.join("exec.lua");
+        std::fs::write(&path, "-- transitus:capabilities\n-- exec = [\"ping\"]\n").expect("script");
+        let script = Script::load(&path).expect("script");
+        let subject = || {
+            ConsentSubject::of(&script, "--", None, Some(&ScriptIdentities::new(&library)))
+                .expect("subject")
+        };
+        let consents = ScriptConsents::in_config_dir(&dir.path().join("config"));
+        let review = crate::automation::consent_review::ConsentReview::of(
+            script.name(),
+            subject(),
+            &consents,
+        )
+        .expect("a review");
+        Self {
+            consents,
+            subject: subject(),
+            review,
+            _dir: dir,
+        }
+    }
+
+    fn window(&self) -> PropertiesWindow {
+        window_of(CapsDetails {
+            consent: ConsentState::Needed,
+            consent_review: Some(self.review.clone()),
+            ..caps()
+        })
+    }
+}
+
+/// What `task` yields once it ran to its end.
+async fn yielded(task: iced::Task<Message>) -> Vec<Message> {
+    let Some(stream) = iced_runtime::task::into_stream(task) else {
+        return Vec::new();
+    };
+    stream
+        .filter_map(|action| async move {
+            match action {
+                iced_runtime::Action::Output(message) => Some(message),
+                _ => None,
+            }
+        })
+        .collect()
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn review_and_allow_asks_first_and_shows_allowed_once_recorded() {
+    let lab = NeedsConsent::new();
+    let mut window = lab.window();
+    assert!(has(&shown(&window), strings::SCRIPT_CONSENT_REVIEW));
+
+    let unasked = window.update(Message::ConfirmConsent);
+    assert!(
+        yielded(unasked.task).await.is_empty(),
+        "Allow only answers the question"
+    );
+    let _ = window.update(Message::ReviewConsent);
+    assert!(window.consent_question().is_some());
+    let _ = window.update(Message::Cancel);
+    assert!(
+        window.consent_question().is_none(),
+        "Escape cancels the question"
+    );
+    assert!(!lab.consents.file().exists(), "Cancel records nothing");
+
+    let _ = window.update(Message::ReviewConsent);
+    let confirmed = window.update(Message::ConfirmConsent);
+    assert!(window.consent_question().is_none());
+    let answers = yielded(confirmed.task).await;
+    let [Message::ConsentRecorded(Ok(()))] = &answers[..] else {
+        panic!("{answers:?}");
+    };
+    let done = window.update(Message::ConsentRecorded(Ok(())));
+
+    assert!(
+        done.settings_saved,
+        "the Scripts panel reads the consents again"
+    );
+    assert!(lab.subject.is_given(&lab.consents));
+    let texts = shown(&window);
+    assert!(has(&texts, strings::scripts_consent(ConsentState::Allowed)));
+    assert!(!has(&texts, strings::SCRIPT_CONSENT_REVIEW));
+}
+
+#[test]
+fn a_consent_that_cannot_be_recorded_says_why_and_stays_needed() {
+    let lab = NeedsConsent::new();
+    let mut window = lab.window();
+
+    let failed = window.update(Message::ConsentRecorded(Err("locked".to_owned())));
+
+    assert!(!failed.settings_saved);
+    let texts = shown(&window);
+    assert!(has(
+        &texts,
+        &strings::script_consent_review_failed("locked")
+    ));
+    assert!(has(&texts, strings::scripts_consent(ConsentState::Needed)));
+    assert!(has(&texts, strings::SCRIPT_CONSENT_REVIEW));
 }
 
 #[test]

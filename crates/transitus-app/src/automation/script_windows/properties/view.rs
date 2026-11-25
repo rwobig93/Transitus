@@ -58,9 +58,10 @@ impl PropertiesWindow {
             .style(style::bar),
         ]
         .height(Length::Fill);
-        let (page, cancel) = match self.allow_question() {
-            Some(question) => (popup::over(page.into(), question), Message::CancelAllow),
-            None => (page.into(), Message::Cancel),
+        let (page, cancel) = match (self.allow_question(), self.consent_question()) {
+            (Some(question), _) => (popup::over(page.into(), question), Message::CancelAllow),
+            (None, Some(question)) => (popup::over(page.into(), question), Message::CancelConsent),
+            (None, None) => (page.into(), Message::Cancel),
         };
         ModalKeys::new("script-properties")
             .with_tab_traversal()
@@ -139,11 +140,49 @@ impl PropertiesWindow {
             for &(allows, count) in &caps.extras {
                 body = body.push(Self::line(strings::script_props_extra(allows, count)));
             }
-            body = body.push(self.grant()).push(Self::line(
-                strings::scripts_consent(caps.consent).to_owned(),
-            ));
+            body = body.push(self.grant()).push(self.consent());
         }
         Self::section(strings::SCRIPT_PROPS_PERMISSIONS, body)
+    }
+
+    /// Whether the risky grants need consent and have it, with Review and allow while they wait
+    /// for one the script can be given.
+    pub(super) fn consent(&self) -> Element<'_, Message> {
+        let caps = &self.details.caps;
+        let mut body = column![Self::line(
+            strings::scripts_consent(caps.consent).to_owned()
+        )]
+        .spacing(style::SPACE_XS);
+        if caps.consent == ConsentState::Needed && caps.consent_review.is_some() {
+            body = body.push(
+                ButtonKind::Secondary
+                    .compact(strings::SCRIPT_CONSENT_REVIEW)
+                    .id(REVIEW_CONSENT_ID)
+                    .on_press_maybe(self.offers_consent().then_some(Message::ReviewConsent)),
+            );
+        }
+        if let Some(error) = &self.consent_error {
+            body = body.push(
+                text(error.as_str())
+                    .size(style::TEXT_BASE)
+                    .style(text::danger),
+            );
+        }
+        body.into()
+    }
+
+    /// The question before the script's risky grants are allowed without running it, asked
+    /// with the run-time question's words; Cancel is the safe answer and has the focus.
+    pub(super) fn consent_question(&self) -> Option<Popup<'_, Message>> {
+        if !self.reviewing_consent {
+            return None;
+        }
+        let review = self.details.caps.consent_review.as_ref()?;
+        Some(review.popup(
+            CONSENT_POPUP,
+            Message::ConfirmConsent,
+            Message::CancelConsent,
+        ))
     }
 
     /// Where the permissions come from, and for a script without a manifest the SHA-256 a

@@ -54,8 +54,9 @@ pub struct Update<M> {
     pub task: Task<M>,
     /// The window should close.
     pub closed: bool,
-    /// A properties window saved the user's choices for its script: what the Scripts panel
-    /// read of the script settings is out of date.
+    /// A properties window saved the user's choices for its script or recorded the consent to
+    /// its risky grants: what the Scripts panel read of the script settings or consents is out
+    /// of date.
     pub settings_saved: bool,
 }
 

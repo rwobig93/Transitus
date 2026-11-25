@@ -203,17 +203,18 @@ pub fn scripts_folder_title(folder: &str, scripts: usize) -> String {
 pub const SCRIPTS_COPY_BUILTIN: &str = "Copy to my library";
 /// The label of the setting and of the check box in the Scripts drawer that flips it.
 pub const SCRIPTS_ENABLE_BUILTIN: &str = "Enable built-in scripts";
-pub const DESC_BUILTIN_SCRIPTS: &str = "Whether the built-in scripts are listed in the Scripts panel, its search and the script offers of the button bar editor. Turning it off only hides them: buttons that already run a built-in script, and the command line, keep working while running them is allowed";
-/// The label of the check box; the settings list names the row by the shorter `LABEL_BUILTIN_RUNS`.
+pub const DESC_BUILTIN_SCRIPTS: &str = "Lists the built-in scripts in the Scripts panel and the button bar editor. Off only hides them";
+/// The label of the check box in the Scripts drawer; the settings list uses the same text.
 pub const SCRIPTS_ALLOW_BUILTIN_RUNS: &str = "Allow running built-in scripts";
-pub const LABEL_BUILTIN_RUNS: &str = "Built-in script runs";
-pub const DESC_BUILTIN_RUNS: &str = "Lets button bar buttons and transitus-cli run the built-in scripts. When off, those runs fail with a message; the scripts drawer is not affected";
+pub const LABEL_BUILTIN_RUNS: &str = "Allow running built-in scripts";
+pub const DESC_BUILTIN_RUNS: &str =
+    "Lets button bars and transitus-cli run the built-in scripts. Off makes those runs fail";
 
 // Pausing automatic script runs
 
 /// The label of the settings row.
 pub const LABEL_PAUSE_TRIGGERS: &str = "Pause automatic runs";
-pub const DESC_PAUSE_TRIGGERS: &str = "Stops every script from running by itself: at app start, on unlock or lock, at a set time or at an interval. Runs you start and button bar buttons are not affected, and runs already under way finish. Events that happen while paused are not made up afterwards, so a first unlock of the day that passes while paused is lost until another one qualifies. An administrator policy can turn automatic runs off for everyone";
+pub const DESC_PAUSE_TRIGGERS: &str = "Stops scripts from running by themselves (start-up, lock, schedule, interval). Runs you start are not affected";
 /// The label of the check box in the Scripts drawer that flips the same setting.
 pub const SCRIPTS_PAUSE_TRIGGERS: &str = "Pause automatic runs";
 pub const SCRIPTS_PAUSE_TRIGGERS_TIP: &str = "Stop scripts from running by themselves until this is cleared; runs you start are not affected";
@@ -576,7 +577,7 @@ pub const SCHEDULE_WAITS_FOR_VAULT: &str =
     "This script reads the vault, so its automatic runs wait until the vault is unlocked";
 pub const SCHEDULE_LOCK_SKIPS: &str = "This script reads the vault, which is already locked when On vault lock fires, so that run is skipped";
 pub const SCHEDULE_SECRETS_OFF: &str = "An administrator policy stops scripts from reading vault secrets, so this script's automatic runs cannot use its secret parameters";
-pub const SCHEDULE_BUILTIN_OFF: &str = "Running built-in scripts is turned off (Built-in script runs in Settings), so automatic runs of this script are skipped";
+pub const SCHEDULE_BUILTIN_OFF: &str = "Running built-in scripts is turned off (Allow running built-in scripts in Settings), so automatic runs of this script are skipped";
 /// The drawer tooltip prefix of a script that runs by itself.
 pub const SCHEDULE_DRAWER_RUNS: &str = "Runs";
 
@@ -679,8 +680,8 @@ pub fn trigger_spec_phrase(spec: &transitus_core::model::TriggerSpec) -> String 
 
 /// How a trigger's last run ended, in words; `None` has not reported.
 pub fn schedule_outcome(outcome: Option<&crate::automation::triggers::state::Outcome>) -> String {
-    use crate::automation::triggers::SkipReason;
     use crate::automation::triggers::state::Outcome;
+    use crate::automation::triggers::SkipReason;
     match outcome {
         None => "started, no result yet".to_owned(),
         Some(Outcome::Succeeded) => "Succeeded".to_owned(),
@@ -743,9 +744,9 @@ pub fn trigger_failure_notice(script: &str, trigger: &str) -> String {
 /// The marker on a script of the Scripts list that runs by itself.
 pub const SCRIPTS_AUTO_MARKER: &str = "Auto";
 
-/// The marker on a script of the Scripts list whose risky permissions still need the user's
-/// consent.
-pub const SCRIPTS_CONSENT_MARKER_NEEDED: &str = "Consent needed";
+/// The marker on a script of the Scripts list whose risky permissions the user has not allowed
+/// yet; a run by hand asks for them first.
+pub const SCRIPTS_CONSENT_MARKER_NEEDED: &str = "Asks on first run";
 
 /// The marker on a script of the Scripts list whose risky permissions the user allowed.
 pub const SCRIPTS_CONSENT_MARKER_ALLOWED: &str = "Allowed";
@@ -759,13 +760,44 @@ pub fn scripts_consent(state: crate::automation::caps::ConsentState) -> &'static
             "Consent: not required, the script asks for no risky permissions"
         }
         ConsentState::Needed => {
-            "Consent: needed, the script asks for risky permissions you have not allowed yet; run it once from the Scripts panel to be asked"
+            "Consent: asks on first run, the script asks once before it runs for risky permissions you have not allowed yet. A run started by a trigger cannot ask, so review and allow them first"
         }
         ConsentState::Allowed => {
             "Consent: allowed, you allowed the risky permissions the script asks for now"
         }
     }
 }
+
+/// The hover text of the list's consent marker when the permissions can be allowed from it.
+pub const SCRIPTS_CONSENT_MARKER_REVIEW_TIP: &str = "The script asks once before it runs for risky permissions you have not allowed yet. A run started by a trigger cannot ask. Click to review and allow them now";
+
+/// The button beside the consent state in the Properties window.
+pub const SCRIPT_CONSENT_REVIEW: &str = "Review and allow";
+
+/// The confirming button of the consent review, as the run-time question labels it.
+pub const SCRIPT_CONSENT_REVIEW_ALLOW: &str = "Allow";
+
+/// The title of the consent review, as the run-time question words it.
+pub fn script_consent_review_title(script: &str) -> String {
+    format!("Allow the script {script}?")
+}
+
+/// The body of the consent review: the `question` lines the run-time question lists, then its
+/// closing advice word for word.
+pub fn script_consent_review_question(question: &[String]) -> String {
+    format!(
+        "{}\n\nTransitus asks once for this manifest and again whenever it changes. Allow only a script you trust.",
+        question.join("\n")
+    )
+}
+
+/// Recording the consent of the review failed.
+pub fn script_consent_review_failed(error: &str) -> String {
+    format!("The permissions were not allowed: {error}")
+}
+
+/// What an unattended run refused for want of consent tells the user to do; starts with a verb.
+pub const SCRIPTS_CONSENT_APPROVAL_HINT: &str = "run the script once from the Scripts panel, or use Review and allow in its Properties window, to allow them";
 
 /// One line of the last-run block: `phrase` names the trigger, `when` is a local time.
 pub fn schedule_last_run(phrase: &str, when: &str, outcome: &str) -> String {
@@ -1021,7 +1053,8 @@ pub const NOTE_SCRIPT_LIBRARY_RESTART: &str =
     "A changed script folder applies after Transitus restarts";
 pub const SCRIPT_LIBRARY_DEFAULT: &str = "Default";
 pub const LABEL_RESULT_WINDOW: &str = "Open result window";
-pub const DESC_RESULT_WINDOW: &str = "Whether the result window of a script run from the Scripts panel opens when the run ends. By default each script decides: the built-in scripts open it and a script that says nothing does not. Clicking a run in the history always opens it";
+pub const DESC_RESULT_WINDOW: &str =
+    "Opens the result window when a run ends. Default lets each script decide";
 pub fn result_window_label(setting: transitus_core::settings::ResultWindowSetting) -> &'static str {
     use transitus_core::settings::ResultWindowSetting;
     match setting {
@@ -1030,8 +1063,8 @@ pub fn result_window_label(setting: transitus_core::settings::ResultWindowSettin
         ResultWindowSetting::Never => "Never open",
     }
 }
-pub const LABEL_GRAPHICS_BACKEND: &str = "Graphics Backend";
-pub const DESC_GRAPHICS_BACKEND: &str = "The graphics backend Transitus draws with. Automatic tries Direct3D 12, Vulkan and OpenGL in turn on Windows (Vulkan and OpenGL on Linux) and then a software renderer. Pick one backend or Software to work around a graphics driver problem. The WGPU_BACKEND environment variable overrides this setting";
+pub const LABEL_GRAPHICS_BACKEND: &str = "Graphics backend";
+pub const DESC_GRAPHICS_BACKEND: &str = "The renderer Transitus draws with. Pick one or Software to work around a driver problem. Applies after a restart";
 pub const NOTE_GRAPHICS_RESTART: &str = "Takes effect after a restart";
 pub const NOTE_FONT_RESTART: &str = NOTE_GRAPHICS_RESTART;
 pub const SECTION_TYPOGRAPHY: &str = "Typography";
@@ -1044,15 +1077,15 @@ pub const LABEL_TERMINAL_FONT_FAMILY: &str = "Terminal font";
 pub const DESC_TERMINAL_FONT_FAMILY: &str = "The monospace font the terminals draw with. Default is the bundled JetBrains Mono. Open terminals follow at once";
 pub const LABEL_TERMINAL_FONT_SIZE: &str = "Terminal font size";
 pub const DESC_TERMINAL_FONT_SIZE: &str = "The size of the terminal text in pixels, from 6 to 72. The default is 14. Open terminals follow at once";
-pub const LABEL_LINE_HEIGHT: &str = "Line height";
+pub const LABEL_LINE_HEIGHT: &str = "Terminal line height";
 pub const DESC_LINE_HEIGHT: &str = "The height of a terminal line as a multiple of the font's natural line height, from 0.8 to 2. The default is 1";
-pub const LABEL_LETTER_SPACING: &str = "Letter spacing";
+pub const LABEL_LETTER_SPACING: &str = "Terminal letter spacing";
 pub const DESC_LETTER_SPACING: &str =
     "Extra space after each terminal character in pixels, from -2 to 8. The default is 0";
 pub const LABEL_BOLD_IS_BRIGHT: &str = "Bold uses bright colors";
 pub const BOLD_IS_BRIGHT_ENABLE: &str = "Draw bold text in the bright variant of its color";
 pub const DESC_BOLD_IS_BRIGHT: &str = "Bold terminal text in one of the eight normal ANSI colors is drawn in the matching bright color";
-pub const LABEL_BOLD_WEIGHT: &str = "Bold weight";
+pub const LABEL_BOLD_WEIGHT: &str = "Use bold font face";
 pub const BOLD_WEIGHT_ENABLE: &str = "Draw bold text with the font's bold weight";
 pub const DESC_BOLD_WEIGHT: &str =
     "Bold terminal text uses the bold face of the font. Off draws it in the regular weight";
@@ -1099,7 +1132,7 @@ pub fn graphics_in_use(backend: &str, adapter: &str) -> String {
 }
 pub const SCRIPT_LIBRARY_PICK_TITLE: &str = "Choose the script folder";
 pub const LOCAL_API_ENABLE: &str = "Let scripts and command-line tools drive this app";
-pub const LABEL_LOCAL_API_SCRIPT_IDENTITIES: &str = "Forwarded script secrets";
+pub const LABEL_LOCAL_API_SCRIPT_IDENTITIES: &str = "Script secrets for forwarded runs";
 pub const LOCAL_API_SCRIPT_IDENTITIES_ENABLE: &str =
     "Let transitus-cli runs forwarded to this app read script secrets";
 pub const LOCAL_API_ALREADY_RUNNING: &str = "The local automation API is already served by another running Transitus instance, which scripts and command-line tools will reach instead";
@@ -1107,7 +1140,11 @@ pub const LOCAL_API_NO_API: &str =
     "The local automation API is not available: the automation API could not be opened";
 
 pub const fn on_off_label(on: bool) -> &'static str {
-    if on { "On" } else { "Off" }
+    if on {
+        "On"
+    } else {
+        "Off"
+    }
 }
 
 pub fn local_api_failed(reason: &str) -> String {

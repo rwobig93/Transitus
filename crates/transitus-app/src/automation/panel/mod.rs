@@ -13,7 +13,8 @@ use transitus_script::host::{BuiltinLibrary, LibraryScript};
 use self::library::{ScriptFilter, pending};
 use self::tree::Folds;
 use super::RunEvent;
-use super::caps::{CapsDetails, CapsRead, ScriptCaps};
+use super::caps::{CapsDetails, CapsRead, ConsentState, ScriptCaps};
+use super::consent_review::ConsentReview;
 use super::drops::ImportReport;
 use super::history::{RunHistory, RunRecord};
 use crate::opener::{Opener, SystemOpener};
@@ -33,6 +34,8 @@ pub use self::tree::FolderPath;
 const PANEL_ID: &str = "scripts";
 /// The Refresh button in the drawer header.
 const REFRESH_ID: widget::Id = widget::Id::new("scripts-refresh");
+/// The question before a script's risky grants are allowed without running it.
+pub const CONSENT_POPUP: &str = "scripts-consent-review";
 /// The name filter, the control that takes keyboard focus when the panel is focused (F6).
 const FILTER_ID: widget::Id = widget::Id::new("scripts-filter");
 /// The search box in the drawer bar; the drawer filter keeps its own id because both are on screen.
@@ -115,6 +118,15 @@ pub enum Message {
     /// The Pause automatic runs check box in the drawer header was flipped to this value; the
     /// app saves the setting.
     TriggersPausedToggled(bool),
+    /// The consent marker of script `name` was pressed: ask whether to allow its risky grants
+    /// without running it.
+    ReviewConsent(String),
+    /// The consent question's Allow button; the app records the consent.
+    AllowConsent,
+    /// The consent question's Cancel button, or Escape while it is open.
+    CancelConsent,
+    /// The consent the question allowed was recorded, or why not.
+    ConsentRecorded(Result<(), String>),
 }
 
 #[derive(Default)]
@@ -147,6 +159,9 @@ pub struct ScriptsPanel {
     triggers_locked: bool,
     /// When each script with a schedule trigger starts next, by script name.
     next_runs: std::collections::BTreeMap<String, std::time::SystemTime>,
+    /// The consent question on show: the review as it was when the question opened, which is
+    /// what Allow records.
+    reviewing: Option<ConsentReview>,
 }
 
 /// What shows the scripts folder in the file manager; the system's unless a test swaps it.
@@ -305,6 +320,30 @@ impl ScriptsPanel {
         )
     }
 
+    /// A read of every script on show again; unlike [`Self::set_library`] the rows keep what
+    /// they show until it lands.
+    pub fn reread(&mut self) -> CapsRead {
+        self.caps_read()
+    }
+
+    /// Whether a listed script's risky grants wait for the user's consent.
+    pub fn awaits_consent(&self) -> bool {
+        self.library
+            .iter()
+            .chain(&self.builtin)
+            .any(|(_, caps)| caps.consent() == ConsentState::Needed)
+    }
+
+    /// The consent question's review, which closes the question; `None` when none is open.
+    pub fn take_consent_review(&mut self) -> Option<ConsentReview> {
+        self.reviewing.take()
+    }
+
+    /// Whether the consent question is open.
+    pub fn is_reviewing_consent(&self) -> bool {
+        self.reviewing.is_some()
+    }
+
     /// The notice on show.
     #[cfg(test)]
     pub fn notice(&self) -> Option<&str> {
@@ -422,8 +461,23 @@ impl ScriptsPanel {
                 }
             }
             Message::CapsLoaded { .. } => {}
-            // The app runs, copies and refreshes; see `Automation::update`.
-            Message::Refresh
+            Message::ReviewConsent(name) => {
+                self.reviewing = self
+                    .library
+                    .iter()
+                    .chain(&self.builtin)
+                    .find(|(script, _)| script.name == name)
+                    .and_then(|(_, caps)| caps.consent_review().cloned());
+            }
+            Message::CancelConsent => self.reviewing = None,
+            Message::ConsentRecorded(Err(err)) => {
+                self.set_notice(strings::script_consent_review_failed(&err));
+            }
+            // The app reads the consents again.
+            Message::ConsentRecorded(Ok(())) => {}
+            // The app runs, copies, refreshes and records a consent; see `Automation::update`.
+            Message::AllowConsent
+            | Message::Refresh
             | Message::Run(_)
             | Message::RunAsk(_)
             | Message::CopyBuiltin(_)
@@ -508,6 +562,16 @@ impl PanelHost<crate::app::Message> for ScriptsPanel {
     fn view(&self) -> Element<'_, crate::app::Message> {
         self.content()
             .map(|message| crate::app::Message::Automation(super::Message::Panel(message)))
+    }
+
+    fn popup(&self) -> Option<Element<'_, crate::app::Message>> {
+        let review = self.reviewing.as_ref()?;
+        Some(
+            review
+                .popup(CONSENT_POPUP, Message::AllowConsent, Message::CancelConsent)
+                .map(|message| crate::app::Message::Automation(super::Message::Panel(message)))
+                .view(),
+        )
     }
 
     fn quick_actions(&self) -> Option<Element<'_, crate::app::Message>> {

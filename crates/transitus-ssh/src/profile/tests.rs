@@ -482,7 +482,7 @@ fn a_profile_with_only_legacy_host_keys_fails_early_naming_itself() {
         "{text}"
     );
     assert!(
-        text.contains("the global setting Legacy host keys"),
+        text.contains("the global setting Accept legacy host keys"),
         "{text}"
     );
 

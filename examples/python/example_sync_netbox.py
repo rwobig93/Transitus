@@ -90,7 +90,7 @@
 # name = "vault_field"
 # type = "string"
 # label = "Vault custom field"
-# description = "Key of the custom field that holds the label of the vault credential, entered exactly as defined on the server (not its label, no custom_fields. prefix); a dotted path such as vault.entry reads a nested value, and a {value, label} choice uses its value"
+# description = "Key of the custom field that holds the vault credential label, as defined on the server (no custom_fields. prefix); a dotted path such as vault.entry reads a nested value"
 # default = "transitus_vault_entry"
 # [[parameter]]
 # name = "insecure_http"

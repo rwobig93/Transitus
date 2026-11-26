@@ -1062,7 +1062,7 @@ const fn restricted_setting_section(setting: RestrictedSetting) -> Option<&'stat
     }
 }
 
-/// Who refused, inside a sentence: `the global setting Legacy host keys (Settings > Protocols > SSH
+/// Who refused, inside a sentence: `the global setting Accept legacy host keys (Settings > Protocols > SSH
 /// host keys)`, `the administrator policy`.
 fn restriction_source(restriction: &Restriction) -> String {
     let label = restricted_setting_label(restriction.setting);

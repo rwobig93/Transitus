@@ -1374,9 +1374,9 @@ mod tests {
         assert!(matches!(picked.as_slice(), [Message::Pick(id)] if *id == first.id));
     }
 
-    /// The pixels just right of the pointer, inside the input's rows, that differ between the bar
-    /// drawn with the pointer on its input and drawn with the pointer away: where a tip beside
-    /// the pointer shows up.
+    /// The pixels right of and below the pointer that differ between the bar drawn with the
+    /// pointer on its input and drawn with the pointer away: where a tip placed below the
+    /// pointer shows up.
     fn tip_pixels(bar: &ConnectBar, placement: Placement) -> usize {
         // A point in the input (the tile has a heading above).
         let input_y: f32 = match placement {
@@ -1395,7 +1395,7 @@ mod tests {
             render_with_pointer(bar.view(placement), &theme, size, 1.0, background, pointer)
         };
         let (hovered, idle) = (draw(Some(Point::new(300.0, input_y))), draw(None));
-        let rows = input_y as u32 - 3..=input_y as u32 + 3;
+        let rows = input_y as u32 + 20..=input_y as u32 + 40;
         rows.flat_map(|y| (318..=360).map(move |x| (x, y)))
             .filter(|&(x, y)| hovered.rgb(x, y) != idle.rgb(x, y))
             .count()

@@ -257,12 +257,12 @@ async fn a_server_offering_only_ssh_rsa_is_not_negotiated_unless_legacy_host_key
         (
             legacy_host_keys(false),
             user_setting,
-            "but the global setting Legacy host keys blocks it",
+            "but the global setting Accept legacy host keys blocks it",
         ),
         (
             admin_locked,
             admin_policy,
-            "but the administrator policy (Legacy host keys) blocks it",
+            "but the administrator policy (Accept legacy host keys) blocks it",
         ),
     ] {
         let err = match connect_under(

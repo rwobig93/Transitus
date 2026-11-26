@@ -82,7 +82,7 @@ fn a_restriction_names_its_setting_as_the_screen_labels_it_and_its_layer() {
     }
     assert_eq!(
         restriction_sentence(&Restriction::user(RestrictedSetting::LegacyHostKeys)),
-        "The server only offers legacy host keys, which the global setting Legacy host keys \
+        "The server only offers legacy host keys, which the global setting Accept legacy host keys \
          (Settings > Protocols > SSH host keys) blocks"
     );
 }

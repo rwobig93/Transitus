@@ -266,7 +266,7 @@ fn a_kex_refusal_names_the_setting_and_its_layer() {
     };
     assert_eq!(by, Some(Restriction::user(RestrictedSetting::StrictKex)));
     assert!(
-        reason.contains("the global setting Strict KEX requires it"),
+        reason.contains("the global setting Strict key exchange requires it"),
         "{reason}"
     );
 
@@ -280,7 +280,7 @@ fn a_kex_refusal_names_the_setting_and_its_layer() {
         Some(Restriction::user(RestrictedSetting::LegacyHostKeys))
     );
     assert!(
-        reason.contains("which the global setting Legacy host keys does not allow"),
+        reason.contains("which the global setting Accept legacy host keys does not allow"),
         "{reason}"
     );
 
@@ -351,7 +351,7 @@ async fn legacy_host_keys_are_refused_unless_policy_allows_them() {
     match strict.verify(&context, &key).await {
         HostKeyDecision::Reject { reason, by } => {
             assert!(
-                reason.contains("the global setting Legacy host keys"),
+                reason.contains("the global setting Accept legacy host keys"),
                 "{reason}"
             );
             assert_eq!(

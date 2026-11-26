@@ -125,7 +125,7 @@ impl Hover {
     fn take(&self) -> Option<(u32, u32)> {
         let packed = self.0.swap(Self::NONE, Ordering::Relaxed);
         // The truncating casts unpack the two halves `set` packed.
-        (packed != Self::NONE).then(|| ((packed >> 32) as u32, packed as u32))
+        (packed != Self::NONE).then_some(((packed >> 32) as u32, packed as u32))
     }
 }
 

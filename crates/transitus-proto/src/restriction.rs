@@ -4,7 +4,7 @@
 //! the app can say which layer to change instead of only that something was refused.
 //!
 //! The [`Display`](fmt::Display) form is the noun phrase protocol crates put in their own error
-//! text ("the global setting Legacy host keys"); the app words the user-facing sentence itself.
+//! text ("the global setting Accept legacy host keys"); the app words the user-facing sentence itself.
 
 use std::fmt;
 
@@ -40,9 +40,9 @@ impl RestrictedSetting {
     /// The setting's name as its row or field is labelled.
     pub fn name(self) -> &'static str {
         match self {
-            Self::LegacyHostKeys => "Legacy host keys",
+            Self::LegacyHostKeys => "Accept legacy host keys",
             Self::ConfirmNewHosts => "Confirm new hosts",
-            Self::StrictKex => "Strict KEX",
+            Self::StrictKex => "Strict key exchange",
             Self::AlgorithmProfiles => "SSH algorithm profiles",
             Self::AgentForwarding => "Forward the SSH agent",
         }
@@ -108,15 +108,15 @@ mod tests {
         let legacy = RestrictedSetting::LegacyHostKeys;
         assert_eq!(
             Restriction::user(legacy).to_string(),
-            "the global setting Legacy host keys"
+            "the global setting Accept legacy host keys"
         );
         assert_eq!(
             Restriction::admin(legacy).to_string(),
-            "the administrator policy (Legacy host keys)"
+            "the administrator policy (Accept legacy host keys)"
         );
         assert_eq!(
             Restriction::session(RestrictedSetting::StrictKex).to_string(),
-            "the session setting Strict KEX"
+            "the session setting Strict key exchange"
         );
     }
 

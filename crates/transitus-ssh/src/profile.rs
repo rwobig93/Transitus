@@ -241,7 +241,7 @@ impl AlgorithmProfile {
                     "the administrator policy does not allow legacy host key algorithms"
                 }
                 _ => {
-                    "the global setting Legacy host keys does not allow legacy host key algorithms"
+                    "the global setting Accept legacy host keys does not allow legacy host key algorithms"
                 }
             };
             return Err(ProfileError {

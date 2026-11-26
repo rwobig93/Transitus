@@ -266,7 +266,7 @@ fn a_failure_a_setting_is_behind_leads_with_who_refused_and_keeps_the_raw_error(
 
     let raw = "no common host key algorithm: the server offers ssh-rsa; the \
                    SSH algorithm profile \"Legacy network gear\" allows ssh-rsa, but the global \
-                   setting Legacy host keys blocks it";
+                   setting Accept legacy host keys blocks it";
     let failed = |kind: ErrorKind, by: Restriction| {
         let mut c = SessionConnection::new();
         c.set_connect_error(Some(ConnectError::of(&TransportError::Restricted {
@@ -281,7 +281,11 @@ fn a_failure_a_setting_is_behind_leads_with_who_refused_and_keeps_the_raw_error(
     let report = failed(ErrorKind::Connect, user);
     assert_eq!(report.reason, FailureReason::ConnectFailed);
     assert_eq!(report.short, strings::restriction_sentence(&user));
-    assert!(report.short.contains("the global setting Legacy host keys"));
+    assert!(
+        report
+            .short
+            .contains("the global setting Accept legacy host keys")
+    );
     assert_eq!(report.blocked_by, Some(user));
     assert_eq!(
         report.settings_row(),

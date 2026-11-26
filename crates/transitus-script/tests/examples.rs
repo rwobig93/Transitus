@@ -831,8 +831,8 @@ fn fixture_device_tags(product: &str) -> BTreeMap<usize, Vec<String>> {
 
 /// `DEVICE_TAGS` of the Python sync tests, which assert the sessions' tags against it.
 fn expected_device_tags() -> BTreeMap<usize, Vec<String>> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../sdk/python/tests/test_inventory_sync.py");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/python/tests/test_inventory_sync.py");
     let source = std::fs::read_to_string(path).expect("read the sync tests");
     let table = source
         .lines()

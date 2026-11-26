@@ -70,8 +70,8 @@ use transitus_core::paths::AppPaths;
 use transitus_core::settings::{EffectiveSettings, LockedFields, UpdateMode};
 use transitus_update::install::MsiInstallResult;
 use transitus_update::{
-    Activity, ActivitySnapshot, CommandOutcome, InstallerHandoff, ProxyAuthSource, UpdateEvent, UpdateService,
-    UpdateServiceConfig, UpdateSettings, UpdateStatus, health, relaunch,
+    Activity, ActivitySnapshot, CommandOutcome, InstallerHandoff, ProxyAuthSource, UpdateEvent,
+    UpdateService, UpdateServiceConfig, UpdateSettings, UpdateStatus, health, relaunch,
 };
 
 pub use activity::OpenWork;

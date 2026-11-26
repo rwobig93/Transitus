@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::dialogs::vault_manager::{EntryChoice, KeyFailure, Uses};
-use crate::dialogs::vault_setup::{PasswordProblem, SetupFailure, MIN_PASSWORD_CHARS};
+use crate::dialogs::vault_setup::{MIN_PASSWORD_CHARS, PasswordProblem, SetupFailure};
 
 use super::chrome::APP_NAME;
 
@@ -476,8 +476,7 @@ pub const VAULT_ENTRY_PASSWORD: &str = "Password";
 pub const VAULT_ENTRY_NEW_PASSWORD: &str = "New password";
 pub const VAULT_ENTRY_KEEP_PASSWORD: &str = "Leave it empty to keep the stored password";
 pub const VAULT_ENTRY_PAGE_DETAILS: &str = "Details";
-pub const VAULT_ENTRY_TAGS_NOTE: &str =
-    "A session that has one of these tags and no credential of \
+pub const VAULT_ENTRY_TAGS_NOTE: &str = "A session that has one of these tags and no credential of \
      its own signs in with this credential, ahead of a credential its protocol profile gives. Tags \
      match exactly: Core does not match core";
 pub const VAULT_ENTRY_PRIVATE_KEY: &str = "Private key";

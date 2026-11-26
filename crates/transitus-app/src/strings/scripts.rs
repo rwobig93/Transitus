@@ -680,8 +680,8 @@ pub fn trigger_spec_phrase(spec: &transitus_core::model::TriggerSpec) -> String 
 
 /// How a trigger's last run ended, in words; `None` has not reported.
 pub fn schedule_outcome(outcome: Option<&crate::automation::triggers::state::Outcome>) -> String {
-    use crate::automation::triggers::state::Outcome;
     use crate::automation::triggers::SkipReason;
+    use crate::automation::triggers::state::Outcome;
     match outcome {
         None => "started, no result yet".to_owned(),
         Some(Outcome::Succeeded) => "Succeeded".to_owned(),
@@ -1140,11 +1140,7 @@ pub const LOCAL_API_NO_API: &str =
     "The local automation API is not available: the automation API could not be opened";
 
 pub const fn on_off_label(on: bool) -> &'static str {
-    if on {
-        "On"
-    } else {
-        "Off"
-    }
+    if on { "On" } else { "Off" }
 }
 
 pub fn local_api_failed(reason: &str) -> String {

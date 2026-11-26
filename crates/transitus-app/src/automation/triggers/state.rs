@@ -482,9 +482,11 @@ pub(crate) mod trigger_state {
             &key("a.lua", "every_unlock"),
             FixedDayClock::at(2026, 11, 5, 9, 0).now(),
         );
-        assert!(store(dir.path())
-            .get(&key("a.lua", "every_unlock"))
-            .is_some());
+        assert!(
+            store(dir.path())
+                .get(&key("a.lua", "every_unlock"))
+                .is_some()
+        );
     }
 
     #[test]
@@ -498,9 +500,11 @@ pub(crate) mod trigger_state {
              day = \"2026-11-05\"\nattempts = 1\nstarted_at = 1\n",
         )
         .expect("write");
-        assert!(store(dir.path())
-            .get(&key("a.lua", "every_unlock"))
-            .is_none());
+        assert!(
+            store(dir.path())
+                .get(&key("a.lua", "every_unlock"))
+                .is_none()
+        );
     }
 
     #[test]

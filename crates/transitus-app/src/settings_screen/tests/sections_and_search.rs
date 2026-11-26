@@ -58,9 +58,11 @@ fn the_policy_problems_entry_leads_with_the_warning_icon_and_not_the_text_charac
 
     let quiet = list_texts(&model);
     assert!(!quiet.contains(&glyph));
-    assert!(!quiet
-        .iter()
-        .any(|t| t.contains(strings::SECTION_POLICY_ISSUES)));
+    assert!(
+        !quiet
+            .iter()
+            .any(|t| t.contains(strings::SECTION_POLICY_ISSUES))
+    );
 
     model.policy_issues.push(issue());
 
@@ -365,7 +367,7 @@ fn the_view_builds_for_every_section_with_errors_and_problems() {
 
 #[test]
 fn the_selected_entry_alone_carries_the_marker_and_the_list_has_one_entry_per_section() {
-    use crate::widgets::selection_cue::{probe::flags, Shape};
+    use crate::widgets::selection_cue::{Shape, probe::flags};
 
     let (mut model, _dir) = model_with(LockedFields::default());
     model.policy_issues.push(issue());

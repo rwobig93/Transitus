@@ -306,16 +306,16 @@ impl App {
     /// Opens a file tab for the fixture's saved SFTP session, connected to the seeded server tree
     /// with its local pane showing the seeded folder of the staged profile under a neutral path.
     fn screenshot_open_sftp(&mut self) -> Task<AppMessage> {
-        let local = self
-            .sessions
-            .data_dir()
-            .and_then(|dir| match fixture::sftp_local_folder(dir) {
-                Ok(folder) => Some(local_view::NeutralFs::new(folder)),
-                Err(err) => {
-                    tracing::error!(error = %err, "the local folder could not be seeded");
-                    None
-                }
-            });
+        let local =
+            self.sessions
+                .data_dir()
+                .and_then(|dir| match fixture::sftp_local_folder(dir) {
+                    Ok(folder) => Some(local_view::NeutralFs::new(folder)),
+                    Err(err) => {
+                        tracing::error!(error = %err, "the local folder could not be seeded");
+                        None
+                    }
+                });
         let (local_fs, local_start): (Arc<dyn LocalFs>, Option<PathBuf>) = match local {
             Some(fs) => {
                 let start = fs.start();

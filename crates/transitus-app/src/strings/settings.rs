@@ -512,8 +512,7 @@ pub const SECTION_PATH_SSH_HOST_KEYS: &str = "Protocols > SSH host keys";
 pub const NOTE_HOST_KEYS_NEXT_SESSION: &str =
     "Host key settings apply to sessions opened or reconnected after you save";
 pub const LABEL_HOST_KEY_TOFU: &str = "Confirm new hosts";
-pub const DESC_HOST_KEY_TOFU: &str =
-    "Yes asks before trusting a new host key. No refuses hosts missing from the known hosts list. Default: Yes";
+pub const DESC_HOST_KEY_TOFU: &str = "Yes asks before trusting a new host key. No refuses hosts missing from the known hosts list. Default: Yes";
 pub const LABEL_HOST_KEY_STRICT_KEX: &str = "Strict key exchange";
 pub const DESC_HOST_KEY_STRICT_KEX: &str =
     "Yes refuses servers without strict key exchange. No only warns. Default: No";

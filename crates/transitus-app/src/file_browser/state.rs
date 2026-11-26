@@ -697,7 +697,7 @@ impl FileBrowser {
                 self.queue.retry_with(id, ConflictPolicy::Resume);
                 Vec::new()
             }
-            Message::PartsDiscarded => Vec::new(),
+            Message::PartsDiscarded | Message::DownloadsMarked => Vec::new(),
             Message::Remove(id) => {
                 let job = self.queue.job(id);
                 match job.filter(|_| self.queue.remove(id)) {
@@ -1059,6 +1059,7 @@ impl FileBrowser {
         self.settle_files();
         let jobs = self.queue.snapshot();
         let mut refresh = Vec::new();
+        let mut marks = Vec::new();
         for job in &jobs {
             if !(job.state.is_finished() && self.seen.insert(job.id) && job.state.is_completed()) {
                 continue;
@@ -1069,7 +1070,7 @@ impl FileBrowser {
                 && MarkOfTheWeb::user_downloads()
                 && !self.opens.holds(&job.local_path)
             {
-                MarkOfTheWeb::mark_in_background(job.local_path.clone());
+                marks.push(job.local_path.clone());
             }
             if let Some(side) = self.touches(job)
                 && !refresh.contains(&side)
@@ -1080,7 +1081,11 @@ impl FileBrowser {
         // A retried job is unfinished again and must be noticed when it ends again.
         self.seen
             .retain(|id| jobs.iter().any(|j| j.id == *id && j.state.is_finished()));
-        refresh.into_iter().map(|side| self.reload(side)).collect()
+        let mut effects: Vec<Effect> = refresh.into_iter().map(|side| self.reload(side)).collect();
+        if !marks.is_empty() {
+            effects.push(Effect::MarkDownloads { paths: marks });
+        }
+        effects
     }
 
     /// Whether the shared timer must keep running for this browser.

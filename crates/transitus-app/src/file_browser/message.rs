@@ -162,6 +162,8 @@ pub enum Message {
     Resume(TransferId),
     /// The temporary files of removed transfers were cleaned up (best effort).
     PartsDiscarded,
+    /// The Mark of the Web was written on finished downloads (best effort).
+    DownloadsMarked,
     Remove(TransferId),
     ClearFinished,
     DismissNotice,
@@ -320,5 +322,9 @@ pub enum Effect {
     DiscardParts {
         local: Vec<PathBuf>,
         remote: Vec<String>,
+    },
+    /// Writes the Mark of the Web on finished downloads into the user's folders.
+    MarkDownloads {
+        paths: Vec<PathBuf>,
     },
 }

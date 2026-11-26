@@ -14,6 +14,7 @@ use transitus_ssh::transfer::paths::{display_safe, remote_join, remote_parent};
 use super::browser::{Listing, Side};
 use super::complete::MAX_NAMES;
 use super::local_fs::{LocalDeletePlan, LocalFs, io_message};
+use super::mark::MarkOfTheWeb;
 use super::message::{Effect, Message, Planned};
 use super::{DROP_BATCH_DELAY, PlannedDelete, valid_name};
 use crate::strings;
@@ -126,6 +127,10 @@ impl Filesystems {
                 plan: PlannedDelete::Local(plan),
                 cancel,
             } => Message::Deleted(plan.execute(&*self.local, &cancel).await),
+            Effect::MarkDownloads { paths } => {
+                MarkOfTheWeb::mark_all(paths).await;
+                Message::DownloadsMarked
+            }
             effect => match self.remote {
                 Some(remote) => run_remote_effect(effect, remote).await,
                 None => Message::Planned(Err(strings::SFTP_TYPED_DISABLED.to_owned())),
@@ -187,6 +192,7 @@ async fn run_remote_effect(effect: Effect, remote: Arc<dyn RemoteFs>) -> Message
         | Effect::CheckDestinations { .. }
         | Effect::ResolveRenames { .. }
         | Effect::CollectDrops
+        | Effect::MarkDownloads { .. }
         | Effect::CreateDir {
             side: Side::Local, ..
         }

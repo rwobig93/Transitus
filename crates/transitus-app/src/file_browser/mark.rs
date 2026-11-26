@@ -37,8 +37,16 @@ impl MarkOfTheWeb {
     pub fn mark(file: &Path) -> io::Result<()> {
         #[cfg(windows)]
         {
-            // Writing a stream to a missing file would create that file.
-            std::fs::metadata(file)?;
+            use std::os::windows::fs::OpenOptionsExt as _;
+
+            use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+            // Writing a stream to a missing file creates that file, empty. Held open without
+            // delete sharing, the file cannot be removed or renamed until its stream is written.
+            let _held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(file)?;
             let mut stream = file.as_os_str().to_owned();
             stream.push(":Zone.Identifier");
             std::fs::write(stream, Self::CONTENT)
@@ -50,12 +58,15 @@ impl MarkOfTheWeb {
         }
     }
 
-    /// Marks `path`, or every file below it when it is a folder, on a thread of its own so a
-    /// large folder does not hold up the window. A link is never followed and a failure leaves
+    /// Marks each of `paths`, or every file below it when it is a folder, on a blocking thread so
+    /// a large folder does not hold up the window. A link is never followed and a failure leaves
     /// that file unmarked.
-    pub fn mark_in_background(path: PathBuf) {
-        if cfg!(windows) {
-            std::thread::spawn(move || Self::mark_tree(&path));
+    pub async fn mark_all(paths: Vec<PathBuf>) {
+        if cfg!(windows) && !paths.is_empty() {
+            let _ = tokio::task::spawn_blocking(move || {
+                paths.iter().for_each(|path| Self::mark_tree(path))
+            })
+            .await;
         }
     }
 

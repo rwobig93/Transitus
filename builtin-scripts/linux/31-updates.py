@@ -8,7 +8,7 @@
 # name = "mode"
 # type = "choice"
 # label = "What to do"
-# description = "report lists the pending updates and changes nothing; apply installs them after you confirm the plan"
+# description = "report lists the pending updates, changes nothing and ignores dry_run_only; apply installs them after you confirm the plan"
 # choices = ["report", "apply"]
 # default = "report"
 # [[parameter]]
@@ -28,6 +28,7 @@
 # name = "dry_run_only"
 # type = "boolean"
 # label = "Dry run only"
+# description = "Show the plan and stop before anything is changed"
 # default = false
 
 """Lists the pending updates (security ones flagged) of the host of the bound SSH tab, optionally installs them after a
@@ -574,7 +575,7 @@ class UpdatesTask(SysadminTask):
 			ParamSpec("mode", ParamType.CHOICE, default="report", choices=("report", "apply")),
 			ParamSpec("scope", ParamType.CHOICE, default="all", choices=("all", "security")),
 			ParamSpec("refresh", ParamType.BOOLEAN, default="true"),
-			ParamSpec("dry_run_only", ParamType.BOOLEAN, default="false"),
+			ParamSpec("dry_run_only", ParamType.BOOLEAN, default="false", ignored_unless=("mode", "apply")),
 		]
 
 	def probe(self, ctx: TaskContext) -> None:

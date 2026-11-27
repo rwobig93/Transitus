@@ -17,14 +17,14 @@
 # name = "action"
 # type = "choice"
 # label = "What to do with the picked service"
-# description = "inspect only shows status and log; restart and reload ask for confirmation first (SSH units can only be reloaded)"
+# description = "Empty: you are asked after the pick; inspect only shows status and log, restart and reload ask for confirmation first (SSH units reload only)"
 # choices = ["inspect", "restart", "reload"]
-# default = "inspect"
 #
 # [[parameter]]
 # name = "log_lines"
 # type = "integer"
 # label = "Journal lines to show"
+# description = "How many of the latest journal lines of the picked service are shown"
 # default = 30
 # min = 5
 # max = 200
@@ -33,6 +33,7 @@
 # name = "dry_run_only"
 # type = "boolean"
 # label = "Dry run only"
+# description = "Show the plan and stop before anything is changed"
 # default = false
 
 """Lists the systemd services of the host behind the open SSH tab (failed, running or all), lets you pick one, shows its status
@@ -71,6 +72,7 @@ from transitus_sysadmin import (
 	require_api,
 )
 from transitus_sysadmin.command import NOT_FOUND, READ_TIMEOUT_S, SLOW_TIMEOUT_S
+from transitus_sysadmin.pick import ListPicker
 from transitus_sysadmin.protocols import DIALOG_LIMITS
 from transitus_sysadmin.validators import TerminalText
 
@@ -347,14 +349,13 @@ class ServicesTask(SysadminTask):
 	def parameter_spec(self) -> list[ParamSpec]:
 		return [
 			ParamSpec("scope", ParamType.CHOICE, default="failed", choices=SCOPES),
-			ParamSpec("action", ParamType.CHOICE, default="inspect", choices=ACTIONS),
+			ParamSpec("action", ParamType.CHOICE, choices=ACTIONS),
 			ParamSpec("log_lines", ParamType.INTEGER, default="30", minimum=5, maximum=200),
 		]
 
 	def probe(self, ctx: TaskContext) -> None:
 		self.__require_systemd(ctx)
 		scope = ctx.params.text("scope") or "failed"
-		self.__state.action = ctx.params.text("action") or "inspect"
 		self.__log_lines = ctx.params.integer("log_lines") or 30
 		rows = self.__list(ctx, scope)
 		if not rows:
@@ -362,6 +363,7 @@ class ServicesTask(SysadminTask):
 			return
 		unit = self.__pick(ctx, rows, scope)
 		self.__inspect(ctx, unit)
+		self.__choose_action(ctx, ctx.params.text("action"))
 
 	def build_plan(self, ctx: TaskContext) -> Plan:
 		view = self.__state.view
@@ -417,7 +419,7 @@ class ServicesTask(SysadminTask):
 	def __pick(self, ctx: TaskContext, rows: list[UnitRow], scope: str) -> str:
 		rows = self.__fit_one_dialog(ctx, rows)
 		options = [Choice(row.unit, row.unit, TerminalText.clean(f"{row.active}/{row.sub} {row.description}".strip(), 120)) for row in rows]
-		unit = ctx.ui.select(f"Which service do you want to {self.__state.action}? ({len(rows)} services, scope {scope})", options, title=self.title)
+		unit = ctx.ui.select(f"Which service? ({len(rows)} services, scope {scope})", options, title=self.title)
 		if unit is None:
 			raise CancelledError("no service was picked")
 		# The picked value came from the validated list; check it once more before it reaches any command.
@@ -456,6 +458,17 @@ class ServicesTask(SysadminTask):
 		ctx.out("\n".join(Text.lines(status.output)))
 		ctx.out(f"== journal of {unit} (last {self.__log_lines} lines) ==")
 		ctx.out("\n".join(Text.lines(journal.output)) or "(no journal lines; the login user may not read the journal)")
+
+	def __choose_action(self, ctx: TaskContext, preset: str | None) -> None:
+		"""Keeps the `action` parameter when it was given, else asks once the status is shown; an SSH unit is only offered the reload."""
+		view = self.__state.view
+		assert view is not None
+		options = [Choice("inspect", "Inspect only", "Nothing more; the status and the journal are shown above")]
+		if not UnitGuard.is_ssh(view.names):
+			options.append(Choice("restart", "Restart", "Stop and start the service, then check that it is active"))
+		options.append(Choice("reload", "Reload", "Re-read the configuration without stopping the service"))
+		question = f"What do you want to do with {view.unit}? It is {view.state}, {self.__state.enabled or 'enablement unknown'}."
+		self.__state.action = ListPicker.one(ctx, "action", preset, options, question=question, title=self.title, default="inspect")
 
 	def __guard(self, ctx: TaskContext, view: UnitView, action: str) -> None:
 		ssh = UnitGuard.is_ssh(view.names)

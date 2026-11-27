@@ -119,7 +119,10 @@ class ServicesCase(unittest.TestCase):
 			harness.table.with_sudo_password()
 		return harness
 
-	def run_task(self, harness: Harness, *arguments: str) -> ExitCode:
+	def run_task(self, harness: Harness, *arguments: str, action_dialog: str | None = "inspect") -> ExitCode:
+		"""Runs the task; without an `action` argument the action dialog follows the pick and is answered with `action_dialog`."""
+		if action_dialog is not None and not any(argument.startswith("action=") for argument in arguments):
+			harness.ui.answer("select", action_dialog)
 		return harness.run(self.script.ServicesTask(), arguments)
 
 	@staticmethod
@@ -223,7 +226,7 @@ class InspectTests(ServicesCase):
 		self.assertIn(LIST.format("--state=running"), self.displays(harness))
 		self.assertIn("ssh.service", [option.value for option in harness.ui.prompts[0].options])
 		harness = self.pick(self.prepare("debian12", sudo=None), "postgresql@15-main.service")
-		self.assertEqual(self.run_task(harness, "scope=all"), ExitCode.OK, harness.output)
+		self.assertEqual(self.run_task(harness, "scope=all", "action=inspect"), ExitCode.OK, harness.output)
 		self.assertIn(LIST.format("--all"), self.displays(harness))
 		values = [option.value for option in harness.ui.prompts[0].options]
 		self.assertIn("rc-local.service", values)
@@ -269,6 +272,55 @@ class InspectTests(ServicesCase):
 		self.assertEqual(self.changes(harness), [])
 
 
+class ActionDialogTests(ServicesCase):
+	def test_the_unit_is_picked_first_and_the_action_dialog_follows_the_status(self) -> None:
+		unit = FAILED["rhel9"]
+		harness = self.pick(self.prepare(sudo=None), unit)
+		self.assertEqual(self.run_task(harness), ExitCode.OK, harness.output)
+		self.assertEqual([prompt.dialog for prompt in harness.ui.prompts], ["select", "select"])
+		self.assertIn("Which service?", harness.ui.prompts[0].text)
+		self.assertIn(f"What do you want to do with {unit}?", harness.ui.prompts[1].text)
+		shown = next(event for event in harness.log.runs() if event.text.startswith("systemctl status"))
+		first, second = harness.log.prompts("select")
+		self.assertLess(first.position, shown.position)
+		self.assertLess(shown.position, second.position, "the status is shown before the action is asked")
+		harness.ui.assert_all_used()
+
+	def test_a_normal_unit_offers_inspect_restart_and_reload(self) -> None:
+		harness = self.pick(self.prepare(sudo=None), FAILED["rhel9"])
+		self.run_task(harness)
+		self.assertEqual([option.value for option in harness.ui.prompts[1].options], ["inspect", "restart", "reload"])
+
+	def test_an_ssh_unit_is_not_offered_the_restart(self) -> None:
+		overrides = {**UnitAnswers.listing("--state=running", ["sshd.service loaded active running OpenSSH server daemon"]), **UnitAnswers.of("sshd.service")}
+		harness = self.pick(self.prepare("rhel9", overrides=overrides), "sshd.service")
+		self.assertEqual(self.run_task(harness, "scope=running"), ExitCode.OK, harness.output)
+		self.assertEqual([option.value for option in harness.ui.prompts[1].options], ["inspect", "reload"])
+
+	def test_a_preset_action_shows_no_dialog(self) -> None:
+		harness = self.pick(self.prepare(host=ServicesHost()), FAILED["rhel9"], True)
+		self.assertEqual(self.run_task(harness, "action=restart"), ExitCode.OK, harness.output)
+		self.assertEqual(len(harness.ui.prompts), 2, "the unit pick and the plan confirm only")
+		self.assertEqual([prompt.dialog for prompt in harness.ui.prompts], ["select", "confirm"])
+
+	def test_the_chosen_restart_is_planned_and_confirmed_like_the_parameter(self) -> None:
+		host = ServicesHost()
+		harness = self.pick(self.prepare(host=host), FAILED["rhel9"], True)
+		self.assertEqual(self.run_task(harness, action_dialog="restart"), ExitCode.OK, harness.output)
+		self.assertEqual(host.changes, [f"systemctl restart {FAILED['rhel9']}"])
+		self.assertEqual(len(harness.ui.texts("confirm")), 1)
+
+	def test_a_closed_action_dialog_ends_without_changes(self) -> None:
+		host = ServicesHost()
+		harness = self.pick(self.prepare(host=host), FAILED["rhel9"])
+		harness.ui.answer("select", None)
+		self.assertEqual(self.run_task(harness, action_dialog=None), ExitCode.OK, harness.output)
+		self.assertIn("no value was picked for `action`", self.text(harness))
+		self.assertEqual(host.changes, [])
+		self.assertEqual(self.changes(harness), [])
+		self.assertEqual(harness.ui.texts("confirm"), [])
+
+
 class LargeListTests(ServicesCase):
 	"""A list over the 200 options of one dialog is narrowed by part of the service name first."""
 
@@ -283,7 +335,7 @@ class LargeListTests(ServicesCase):
 	def test_a_filter_narrows_250_services_below_the_option_limit(self) -> None:
 		harness = self.prepare_large(self.rows(250, "special-a.service", "special-b.service"), "special-a.service")
 		harness.ui.answer("text", "SPECIAL").answer("select", "special-a.service")
-		self.assertEqual(self.run_task(harness, "scope=all"), ExitCode.OK, harness.output)
+		self.assertEqual(self.run_task(harness, "scope=all", "action=inspect"), ExitCode.OK, harness.output)
 		(filter_prompt,) = [prompt for prompt in harness.ui.prompts if prompt.dialog == "text"]
 		self.assertIn("252 services match", filter_prompt.text)
 		(select,) = [prompt for prompt in harness.ui.prompts if prompt.dialog == "select"]
@@ -293,7 +345,7 @@ class LargeListTests(ServicesCase):
 	def test_a_filter_that_still_matches_too_many_is_asked_again(self) -> None:
 		harness = self.prepare_large(self.rows(250), "svc249.service")
 		harness.ui.answer("text", "svc", "svc2").answer("select", "svc249.service")
-		self.assertEqual(self.run_task(harness, "scope=all"), ExitCode.OK, harness.output)
+		self.assertEqual(self.run_task(harness, "scope=all", "action=inspect"), ExitCode.OK, harness.output)
 		self.assertEqual(len([prompt for prompt in harness.ui.prompts if prompt.dialog == "text"]), 2)
 		(select,) = [prompt for prompt in harness.ui.prompts if prompt.dialog == "select"]
 		self.assertEqual(len(select.options), 50)
@@ -301,7 +353,7 @@ class LargeListTests(ServicesCase):
 	def test_the_select_never_carries_more_than_the_option_limit(self) -> None:
 		harness = self.prepare_large(self.rows(250), "svc000.service")
 		harness.ui.answer("text", "svc0").answer("select", "svc000.service")
-		self.assertEqual(self.run_task(harness, "scope=all"), ExitCode.OK, harness.output)
+		self.assertEqual(self.run_task(harness, "scope=all", "action=inspect"), ExitCode.OK, harness.output)
 		(select,) = [prompt for prompt in harness.ui.prompts if prompt.dialog == "select"]
 		self.assertEqual(len(select.options), 100)
 
@@ -329,7 +381,7 @@ class LargeListTests(ServicesCase):
 		long_name = "a" * 195 + ".service"
 		harness = self.prepare_large([*self.rows(3), f"{long_name} loaded active running Long"], "svc001.service")
 		harness.ui.answer("select", "svc001.service")
-		self.assertEqual(self.run_task(harness, "scope=all"), ExitCode.OK, harness.output)
+		self.assertEqual(self.run_task(harness, "scope=all", "action=inspect"), ExitCode.OK, harness.output)
 		(select,) = harness.ui.prompts
 		self.assertEqual([option.value for option in select.options], ["svc000.service", "svc001.service", "svc002.service"])
 		self.assertIn("1 service(s) with a unit name over 200 characters are not offered", self.text(harness))
@@ -337,7 +389,7 @@ class LargeListTests(ServicesCase):
 	def test_a_list_within_the_limit_asks_no_filter(self) -> None:
 		harness = self.prepare_large(self.rows(200), "svc007.service")
 		harness.ui.answer("select", "svc007.service")
-		self.assertEqual(self.run_task(harness, "scope=all"), ExitCode.OK, harness.output)
+		self.assertEqual(self.run_task(harness, "scope=all", "action=inspect"), ExitCode.OK, harness.output)
 		self.assertEqual([prompt.dialog for prompt in harness.ui.prompts], ["select"])
 
 

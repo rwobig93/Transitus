@@ -12,6 +12,7 @@ from typing import Any
 
 # Local packages
 from transitus_sysadmin import CommandResult, ExitCode, ResultStatus, TabFacts
+from transitus_sysadmin.params import DRY_RUN_DESCRIPTION
 from transitus_sysadmin.testing import Answer, FixtureSet, Harness, Invocation, ResultReview, ScriptLoader
 
 # endregion
@@ -588,6 +589,21 @@ class ApplyTests(unittest.TestCase):
 		self.assertEqual(run.host.applied, [])
 		self.assertEqual(run.harness.log.prompts("confirm"), [])
 		self.assertIn("dry run only", run.text)
+
+	def test_dry_run_only_is_ignored_in_report_mode_and_refused_when_given(self) -> None:
+		run = UpdatesRun(UpdatesHost("rhel9"))
+		self.assertEqual(run.run(), ExitCode.OK, run.text)
+		spec = next(spec for spec in UPDATES.UpdatesTask().parameter_spec() if spec.name == "dry_run_only")
+		self.assertEqual(spec.ignored_unless, ("mode", "apply"))
+		refused = UpdatesRun(UpdatesHost("rhel9"))
+		self.assertEqual(refused.run("dry_run_only=true"), ExitCode.REFUSED, refused.text)
+		self.assertIn("`dry_run_only` is only used when `mode` is `apply`", refused.text)
+		self.assertEqual(refused.calls, [])
+
+	def test_the_manifest_uses_the_shared_dry_run_text_and_says_report_mode_ignores_it(self) -> None:
+		source = ScriptLoader.path_of("updates").read_text(encoding="utf-8")
+		self.assertIn(f'# description = "{DRY_RUN_DESCRIPTION}"', source)
+		self.assertIn("ignores dry_run_only", source)
 
 	def test_apt_apply_is_upgrade_with_the_noninteractive_prefix_and_sudo(self) -> None:
 		run = UpdatesRun(UpdatesHost("ubuntu2404"))

@@ -11,14 +11,14 @@
 # name = "dirs"
 # type = "string"
 # label = "Folders to scan (comma separated absolute paths)"
-# description = "/etc/letsencrypt/live is read as Let's Encrypt folders; any other folder is searched two levels deep for certificate files"
+# description = "For example /etc/ssl/certs, /opt/app/tls; /etc/letsencrypt/live is read as Let's Encrypt folders, others are searched two levels deep"
 # default = "/etc/letsencrypt/live,/etc/pki/tls/certs"
 #
 # [[parameter]]
 # name = "endpoints"
 # type = "string"
 # label = "TLS endpoints to check (comma separated host:port, empty: none)"
-# description = "The connection is made from the host behind the tab, not from this machine"
+# description = "For example example.com:443, db.local:5432; the connection is made from the host behind the tab, not from this machine"
 #
 # [[parameter]]
 # name = "warn_days"
@@ -444,16 +444,17 @@ class CertExpiryTask(SysadminTask):
 		]
 
 	def probe(self, ctx: TaskContext) -> None:
-		settings = Settings(
-			folders=Targets.folders(ctx.params.require_text("dirs")),
-			endpoints=Targets.endpoints(ctx.params.text("endpoints")),
-			now=self.__now(),
-			warn_days=self.__days(ctx, "warn_days", 30),
-			critical_days=self.__days(ctx, "critical_days", 7),
-		)
+		folders = Targets.folders(ctx.params.require_text("dirs"))
+		endpoints = Targets.endpoints(ctx.params.text("endpoints"))
+		warn_days = self.__days(ctx, "warn_days", 30)
+		critical_days = self.__days(ctx, "critical_days", 7)
+		if warn_days < critical_days:
+			raise ValidationError(f"warn_days ({warn_days}) must not be below critical_days ({critical_days}): a certificate is critical before it is only a warning")
+		settings = Settings(folders, endpoints, self.__now(), warn_days, critical_days)
 		for section in self.__sections:
-			report = section.collect(ctx, settings)
-			self.__reports.append(report)
+			self.__reports.append(section.collect(ctx, settings))
+		ctx.out(SectionReport.headline(self.findings))
+		for report in self.__reports:
 			ctx.out(report.render())
 
 	def build_plan(self, ctx: TaskContext) -> Plan:
@@ -461,6 +462,7 @@ class CertExpiryTask(SysadminTask):
 		return Plan([])
 
 	def post_summary(self, ctx: TaskContext, report: RunReport) -> None:
+		report.notes.append(SectionReport.headline(self.findings))
 		certificates = self.certificates
 		counts = {status: sum(1 for item in certificates if item.status is status) for status in Status}
 		line = (

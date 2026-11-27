@@ -17,6 +17,7 @@ from transitus import TransitusClient
 # Local packages
 from transitus_sysadmin import Command, CommandResult, ExitCode, HostProbe, ResultStatus, SysadminRunner, TaskContext
 from transitus_sysadmin._binding import SdkBinding
+from transitus_sysadmin.sections import SectionReport
 from transitus_sysadmin.testing import SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, FixtureSet, Harness, ProbeOutput, ResultReview, ScriptLoader
 
 # endregion
@@ -173,6 +174,27 @@ class ReadOnlyTests(CertCase):
 		summary = self.summary(harness)
 		self.assertIn("Certificates checked: 1 (expired 0, critical 0, warning 0, ok 1)", summary)
 		self.assertIn("Findings: none", summary)
+
+	def test_the_headline_is_the_first_line_before_the_sections(self) -> None:
+		harness = self.prepare()
+		_, task = self.audit(harness)
+		headline = SectionReport.headline(task.findings)
+		self.assertNotEqual(headline, SectionReport.ALL_CLEAR)
+		index = harness.output.index(headline)
+		self.assertTrue(harness.output[index + 1].startswith("== Certificate files =="), harness.output[index + 1])
+		self.assertFalse(any(line.startswith("== Certificate files") for line in harness.output[:index]))
+		self.assertIn(headline, self.summary(harness).splitlines())
+
+	def test_a_clean_audit_leads_with_the_all_clear_headline(self) -> None:
+		rules = [
+			(r"^find /etc/pki/tls/certs ", CommandResult(0, "/etc/pki/tls/certs/ok.pem\n")),
+			(r"^openssl x509 -noout -enddate", CommandResult(0, "notAfter=Jan 10 00:00:00 2031 GMT\nsubject=CN = fine")),
+			(r"^openssl x509 -noout -checkend", CommandResult(0, "Certificate will not expire")),
+		]
+		harness = self.prepare("rhel9", rules=rules)
+		self.audit(harness, "dirs=/etc/pki/tls/certs")
+		index = harness.output.index(SectionReport.ALL_CLEAR)
+		self.assertTrue(harness.output[index + 1].startswith("== Certificate files =="), harness.output[index + 1])
 
 	def test_no_endpoint_is_probed_unless_one_is_given(self) -> None:
 		harness = self.prepare("rhel9")
@@ -347,6 +369,22 @@ class ValidationTests(CertCase):
 				code, _ = self.audit(harness, f"dirs={value}")
 				self.assertEqual(code, ExitCode.REFUSED)
 				self.assertEqual(self.reads(harness), [])
+
+	def test_a_warn_threshold_below_the_critical_threshold_is_refused_before_any_command(self) -> None:
+		harness = self.prepare("rhel9")
+		code, _ = self.audit(harness, "warn_days=5", "critical_days=10")
+		self.assertEqual(code, ExitCode.REFUSED)
+		self.assertEqual(self.reads(harness), [])
+		self.assertIn("warn_days (5) must not be below critical_days (10)", harness.output[-1])
+
+	def test_equal_thresholds_are_accepted(self) -> None:
+		harness = self.prepare("rhel9", rules=[(r"^openssl x509 -noout -checkend", CommandResult(0, "Certificate will not expire"))])
+		self.assertEqual(self.audit(harness, "warn_days=7", "critical_days=7")[0], ExitCode.OK)
+
+	def test_the_list_parameters_show_an_example_in_the_manifest(self) -> None:
+		source = ScriptLoader.path_of(SLUG).read_text(encoding="utf-8")
+		self.assertIn("/etc/ssl/certs, /opt/app/tls", source)
+		self.assertIn("example.com:443, db.local:5432", source)
 
 	def test_hostile_or_out_of_range_endpoints_are_refused_before_any_endpoint_command(self) -> None:
 		for value in ("example.com:0", "example.com:70000", "example.com", "example.com:443;id", "$(id):443", "exa mple.com:443", "-x:443", "a.b:443,"):

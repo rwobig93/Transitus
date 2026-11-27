@@ -17,6 +17,7 @@
 # name = "top_n"
 # type = "integer"
 # label = "Rows in the top lists"
+# description = "How many folders and files each top list shows"
 # default = 15
 # min = 1
 # max = 50
@@ -32,6 +33,7 @@
 # name = "big_file_mb"
 # type = "integer"
 # label = "Big file threshold (MiB)"
+# description = "Files larger than this are listed as big files"
 # default = 500
 # min = 1
 # max = 1048576
@@ -79,7 +81,7 @@ from transitus_sysadmin import (
 )
 from transitus_sysadmin.command import LONG_TIMEOUT_S, NOT_FOUND
 from transitus_sysadmin.reboot import RebootProbe, RebootState
-from transitus_sysadmin.sections import Finding, Probe, RootQuestion, Section, SectionReport, Severity
+from transitus_sysadmin.sections import Finding, Probe, RootQuestion, RootText, Section, SectionReport, Severity
 from transitus_sysadmin.validators import TerminalText
 
 # endregion
@@ -636,11 +638,13 @@ class HealthReportTask(SysadminTask):
 			wanted = [section for section in wanted if section.key != "top_usage"]
 		name = ctx.run(self.HOSTNAME)
 		self.__hostname = name.output.strip().splitlines()[0].strip() if name.ok and name.output.strip() else UNKNOWN_HOST
-		ctx.out(self.__header(ctx))
 		for index, section in enumerate(wanted, start=1):
 			ctx.progress(index / len(wanted), f"Section {index} of {len(wanted)}: {section.title}")
 			report = section.collect(ctx, scan)
 			self.__reports.append(report)
+		ctx.out(SectionReport.headline(self.findings))
+		ctx.out(self.__header(ctx))
+		for report in self.__reports:
 			ctx.out(report.render())
 
 	def build_plan(self, ctx: TaskContext) -> Plan:
@@ -664,7 +668,7 @@ class HealthReportTask(SysadminTask):
 			report.add_row("Saved to", str(self.__saved))
 		warnings = sum(1 for finding in findings if finding.severity is Severity.WARN)
 		failures = len(findings) - warnings
-		report.add_summary(f"{warnings} warning{'' if warnings == 1 else 's'}, {failures} failure{'' if failures == 1 else 's'}")
+		report.add_summary(SectionReport.headline(findings))
 		report.status_override = ResultStatus.ERROR if failures else ResultStatus.WARNING if warnings else ResultStatus.SUCCESS
 		report.add_section("Findings", "\n".join(finding.line() for finding in findings) if findings else "none")
 		for section in self.__reports:
@@ -675,12 +679,7 @@ class HealthReportTask(SysadminTask):
 		names = [section.title for section in wanted if section.needs_root]
 		if not names:
 			return False
-		question = RootQuestion(
-			self.title,
-			f"Use sudo for a fuller report? It affects: {', '.join(names)}. Without root these sections show less.",
-			declined="root was not used; some sections show less",
-			refused="root was not used, the sections ran without it",
-		)
+		question = RootQuestion(self.title, RootText.question("report", names))
 		choice = question.ask(ctx)
 		if choice.note is not None:
 			self.__notes.append(choice.note)
@@ -699,7 +698,7 @@ class HealthReportTask(SysadminTask):
 
 	def __document(self, ctx: TaskContext) -> str:
 		stamp = self.__now().strftime("%Y-%m-%d %H:%M:%S")
-		lines = [f"Health report generated {stamp}", self.__header(ctx), ""]
+		lines = [SectionReport.headline(self.findings), f"Health report generated {stamp}", self.__header(ctx), ""]
 		for report in self.__reports:
 			lines += [report.render(), ""]
 		findings = self.findings

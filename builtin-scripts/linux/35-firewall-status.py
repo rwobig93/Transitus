@@ -11,12 +11,14 @@
 # name = "show_ports"
 # type = "boolean"
 # label = "List the listening ports"
+# description = "Adds the table of listening TCP and UDP ports, with the ones bound to all addresses flagged"
 # default = true
 #
 # [[parameter]]
 # name = "with_process"
 # type = "boolean"
 # label = "Show the process of each listening port (needs root)"
+# description = "Needs sudo; if it is declined, root was not used; some output shows less (the ports are listed without process names)"
 # default = false
 """Firewall status of the Linux host behind the open SSH tab: the active firewall (firewalld, ufw, nftables or iptables) with a summary of
 its rules, and the listening TCP and UDP ports grouped by port, with the ports bound to all addresses flagged as exposed and the port of
@@ -48,7 +50,7 @@ from transitus_sysadmin import (
 	tail,
 )
 from transitus_sysadmin.command import NOT_FOUND
-from transitus_sysadmin.sections import Finding, Probe, RootQuestion, Section, SectionReport, Severity
+from transitus_sysadmin.sections import Finding, Probe, RootQuestion, RootText, Section, SectionReport, Severity
 
 # endregion
 
@@ -428,6 +430,18 @@ class FirewallStatusTask(SysadminTask):
 		return [finding for report in self.__reports for finding in report.findings]
 
 	@property
+	def all_findings(self) -> list[Finding]:
+		"""The findings of the sections plus the one about the firewall itself when none was found active (or none could be read)."""
+		findings = self.findings
+		if not self.active:
+			findings.append(
+				Finding(Severity.WARN, "firewall", f"the active firewall is unknown: {', '.join(self.__unread)} could not be read without root")
+				if self.__unread
+				else Finding(Severity.WARN, "firewall", "no active firewall was found on this host")
+			)
+		return findings
+
+	@property
 	def active(self) -> list[str]:
 		"""The active firewalls in the order they were checked; the first is the primary one."""
 		return [report.title for report in self.__reports if report.active]
@@ -452,8 +466,9 @@ class FirewallStatusTask(SysadminTask):
 		wanted = [section for section in self.__sections if show_ports or section.key != "ports"]
 		for index, section in enumerate(wanted, start=1):
 			ctx.progress(index / len(wanted), f"Checking {section.title} ({index} of {len(wanted)})")
-			report = section.collect(ctx, survey)
-			self.__reports.append(report)
+			self.__reports.append(section.collect(ctx, survey))
+		ctx.out(SectionReport.headline(self.all_findings))
+		for report in self.__reports:
 			if report.blocks:
 				ctx.out(report.render())
 
@@ -472,18 +487,12 @@ class FirewallStatusTask(SysadminTask):
 		report.notes += [f"{item.title}: {item.detail}" for item in self.__reports if item.detail]
 		for note in self.__notes:
 			report.result_note(note)
-		findings = self.findings
-		if not active:
-			findings.append(
-				Finding(Severity.WARN, "firewall", f"the active firewall is unknown: {', '.join(self.__unread)} could not be read without root")
-				if self.__unread
-				else Finding(Severity.WARN, "firewall", "no active firewall was found on this host")
-			)
+		findings = self.all_findings
 		report.notes += [finding.line() for finding in findings] if findings else ["Findings: none, no warnings or failures"]
 		report.add_row("Active firewall", ", ".join(active) if active else (unread or "none found"))
 		warnings = sum(1 for finding in findings if finding.severity is Severity.WARN)
 		failures = len(findings) - warnings
-		report.add_summary(f"{warnings} warning{'' if warnings == 1 else 's'}, {failures} failure{'' if failures == 1 else 's'}")
+		report.add_summary(SectionReport.headline(findings))
 		report.status_override = ResultStatus.ERROR if failures else ResultStatus.WARNING if warnings else ResultStatus.SUCCESS
 		report.add_section("Findings", "\n".join(finding.line() for finding in findings) if findings else "none")
 		for item in self.__reports:
@@ -495,13 +504,7 @@ class FirewallStatusTask(SysadminTask):
 		"""Asks once before sudo is used for the commands that show more with root; declining runs them as the login user."""
 		if not names:
 			return False
-		question = RootQuestion(
-			self.title,
-			f"Use sudo for a complete firewall status? It affects: {', '.join(names)}. Without root these rules and processes are not shown.",
-			declined="root was not used; some rules and process names are not shown",
-			refused="root was not used",
-		)
-		choice = question.ask(ctx)
+		choice = RootQuestion(self.title, RootText.question("firewall status", names)).ask(ctx)
 		if choice.note is not None:
 			self.__notes.append(choice.note)
 		return choice.use_root

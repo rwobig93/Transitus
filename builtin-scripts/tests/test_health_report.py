@@ -21,6 +21,7 @@ from transitus import TransitusClient
 # Local packages
 from transitus_sysadmin import Command, CommandResult, ExitCode, HostProbe, ResultStatus, SysadminRunner, TaskContext
 from transitus_sysadmin._binding import SdkBinding
+from transitus_sysadmin.sections import RootText, SectionReport
 from transitus_sysadmin.testing import DISTROS, SENTINEL, SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, FixtureSet, Harness, ProbeOutput, ResultReview, ScriptLoader
 
 # endregion
@@ -153,6 +154,20 @@ class ReadOnlyTests(HealthCase):
 		self.assertEqual(code, ExitCode.OK)
 		self.assertIn("== Summary: Host health report ==", harness.output[-1])
 		self.assertIn("Findings: none", harness.output[-1])
+
+	def test_the_headline_is_the_first_line_before_the_host_and_the_sections(self) -> None:
+		harness = self.prepare(overrides={DF: CommandResult(0, ResultTests.DF_TABLE)})
+		self.assertEqual(self.report(harness, "sections=disks,load")[0], ExitCode.OK)
+		index = harness.output.index("1 critical, 2 warnings")
+		self.assertTrue(harness.output[index + 1].startswith("Host "), harness.output[index + 1])
+		self.assertTrue(harness.output[index + 2].startswith("== Load and uptime =="), harness.output[index + 2])
+		self.assertFalse(any(line.startswith("== Load") for line in harness.output[:index]))
+
+	def test_a_clean_report_leads_with_the_all_clear_headline(self) -> None:
+		harness = self.prepare()
+		self.report(harness, "sections=load")
+		index = harness.output.index(SectionReport.ALL_CLEAR)
+		self.assertTrue(harness.output[index + 1].startswith("Host "), harness.output[index + 1])
 
 
 class SectionTests(HealthCase):
@@ -408,13 +423,18 @@ class PrivilegeTests(HealthCase):
 		self.assertIn('users:(("sshd",pid=389,fd=7))', self.text(harness))
 		self.assertEqual(len(harness.ui.texts("confirm")), 1)
 
+	def test_the_root_question_is_the_shared_wording(self) -> None:
+		harness = self.answer_root_dialogs(self.prepare())
+		self.report(harness, "sections=network,logs")
+		self.assertEqual(harness.ui.texts("confirm")[0], RootText.question("report", ["Network sockets", "Recent errors in the journal"]))
+
 	def test_declining_sudo_runs_the_sections_as_the_login_user(self) -> None:
 		harness = self.answer_root_dialogs(self.prepare(), sudo=False)
 		self.assertEqual(self.report(harness, "sections=network,logs")[0], ExitCode.OK)
 		self.assertNotIn("ss -tulnHp", self.displays(harness))
 		self.assertIn("ss -tulnH", self.displays(harness))
 		self.assertEqual([call.line for call in harness.remote.calls if call.line.startswith("command sudo")], [])
-		self.assertIn("root was not used; some sections show less", harness.output[-1])
+		self.assertIn(RootText.DECLINED, harness.output[-1])
 		self.assertIn("process names are only shown when the report runs with root", self.text(harness))
 
 	def test_a_host_without_sudo_degrades_instead_of_failing(self) -> None:
@@ -426,7 +446,7 @@ class PrivilegeTests(HealthCase):
 		code, _ = self.report(harness, "sections=network")
 		self.assertEqual(code, ExitCode.OK, harness.output)
 		self.assertIn("ss -tulnH", self.displays(harness))
-		self.assertIn("root was not used, the sections ran without it", harness.output[-1])
+		self.assertIn(f"{RootText.REFUSED}: ", harness.output[-1])
 
 	def test_a_root_login_needs_no_sudo_and_no_dialog(self) -> None:
 		harness = self.prepare(uid=0, sudo="none")
@@ -536,6 +556,7 @@ class SaveTests(HealthCase):
 		expected = folder / "health-rocky9-web01-20251021T101532.txt"
 		self.assertEqual(task.saved_path, expected)
 		content = expected.read_text(encoding="utf-8")
+		self.assertEqual(content.splitlines()[0], SectionReport.ALL_CLEAR)
 		self.assertIn("Health report generated 2025-10-21 10:15:32", content)
 		self.assertIn("Host rocky9-web01: Rocky Linux 9.4 (Blue Onyx)", content)
 		self.assertIn("Load average (1, 5, 15 min)  0.52 0.58 0.59", content)
@@ -601,7 +622,7 @@ class ResultTests(HealthCase):
 		self.assertEqual(self.report(harness, "sections=disks")[0], ExitCode.OK)
 		assert harness.result is not None
 		self.assertEqual(harness.result.status, ResultStatus.ERROR)
-		self.assertTrue((harness.result.summary or "").endswith("\n2 warnings, 1 failure"), harness.result.summary)
+		self.assertTrue((harness.result.summary or "").endswith("\n1 critical, 2 warnings"), harness.result.summary)
 		self.assertNotIn("Findings", self.rows(harness))
 		findings = harness.result.sections[0]
 		self.assertEqual(findings.title, "Findings", "the findings come first")
@@ -616,14 +637,14 @@ class ResultTests(HealthCase):
 		self.report(harness, "sections=services")
 		assert harness.result is not None
 		self.assertEqual(harness.result.status, ResultStatus.WARNING)
-		self.assertRegex(harness.result.summary or "", r"\n1 warning, 0 failures$")
+		self.assertRegex(harness.result.summary or "", r"\n1 warning$")
 
 	def test_a_clean_report_is_a_success_with_one_section_per_report_section_in_order(self) -> None:
 		harness = self.prepare()
 		self.report(harness, "sections=load,memory")
 		assert harness.result is not None
 		self.assertEqual(harness.result.status, ResultStatus.SUCCESS)
-		self.assertTrue((harness.result.summary or "").endswith("\n0 warnings, 0 failures"), harness.result.summary)
+		self.assertTrue((harness.result.summary or "").endswith("\n" + SectionReport.ALL_CLEAR), harness.result.summary)
 		self.assertEqual(self.titles(harness), ["Findings", "Load and uptime", "Memory"])
 		self.assertEqual(harness.result.sections[0].text, "none")
 		reports = harness.result.sections[1:]

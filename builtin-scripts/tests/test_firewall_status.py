@@ -15,6 +15,7 @@ from transitus import TransitusClient
 # Local packages
 from transitus_sysadmin import Command, CommandResult, ExitCode, HostProbe, ResultStatus, SysadminRunner, TaskContext
 from transitus_sysadmin._binding import SdkBinding
+from transitus_sysadmin.sections import RootText, SectionReport
 from transitus_sysadmin.testing import SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, FixtureSet, Harness, ProbeOutput, ResultReview, ScriptLoader
 
 # endregion
@@ -154,6 +155,36 @@ class ReadOnlyTests(FirewallCase):
 		self.assertEqual(code, ExitCode.OK)
 		self.assertIn("== Summary: Firewall status ==", harness.output[-1])
 		self.assertIn("Outcome: nothing to do", harness.output[-1])
+
+	def test_the_headline_is_the_first_line_before_the_sections(self) -> None:
+		harness = self.prepare()
+		harness.ui.answer("confirm", True, matching=USE_SUDO)
+		self.status(harness)
+		index = harness.output.index(SectionReport.ALL_CLEAR)
+		self.assertTrue(harness.output[index + 1].startswith("== "), harness.output[index + 1])
+		self.assertFalse(any(line.startswith("== Listening ports") for line in harness.output[:index]))
+
+	def test_the_headline_counts_the_missing_firewall_finding(self) -> None:
+		overrides = {
+			SYSTEMCTL: CommandResult(3, "inactive"),
+			command_v("ufw"): CommandResult(1, ""),
+			command_v("nft"): CommandResult(1, ""),
+			command_v("iptables"): CommandResult(1, ""),
+		}
+		harness = self.prepare("rhel9", overrides=overrides)
+		self.status(harness)
+		self.assertIn("1 warning", harness.output)
+
+	def test_the_root_question_is_the_shared_wording(self) -> None:
+		harness = self.prepare("ubuntu2404")
+		harness.ui.answer("confirm", True, matching=USE_SUDO)
+		self.status(harness, "with_process=true")
+		self.assertEqual(harness.ui.texts("confirm")[0], RootText.question("firewall status", ["ufw", "the process names"]))
+
+	def test_the_with_process_description_carries_the_declined_wording(self) -> None:
+		source = ScriptLoader.path_of(SLUG).read_text(encoding="utf-8")
+		description = next(line for line in source.splitlines() if line.startswith("# description = ") and "Needs sudo" in line)
+		self.assertIn(RootText.DECLINED, description)
 
 
 class DetectionTests(FirewallCase):
@@ -336,7 +367,7 @@ class RootTests(FirewallCase):
 		self.assertEqual(code, ExitCode.OK, harness.output)
 		self.assertEqual([call.line for call in harness.remote.calls if call.line.startswith("command sudo")], [])
 		self.assertIn("ufw: state unknown", harness.output[-1])
-		self.assertIn("root was not used; some rules and process names are not shown", harness.output[-1])
+		self.assertIn(RootText.DECLINED, harness.output[-1])
 		self.assertEqual(task.active, [])
 
 	def test_a_firewall_that_could_not_be_read_without_root_is_unknown_not_absent(self) -> None:
@@ -436,7 +467,7 @@ class ResultTests(FirewallCase):
 		rows = self.rows(harness)
 		self.assertEqual([label for label in rows if label != "Host"], ["Active firewall"])
 		self.assertEqual(rows["Active firewall"], "firewalld, nftables, iptables")
-		self.assertTrue((harness.result.summary or "").endswith("\n0 warnings, 0 failures"), harness.result.summary)
+		self.assertTrue((harness.result.summary or "").endswith("\n" + SectionReport.ALL_CLEAR), harness.result.summary)
 		sections = {section.title: section for section in harness.result.sections}
 		titles = [section.title for section in harness.result.sections if section.title in ("Findings", "firewalld", "nftables", "iptables", "Listening ports")]
 		self.assertEqual(titles, ["Findings", "firewalld", "nftables", "iptables", "Listening ports"])
@@ -458,7 +489,7 @@ class ResultTests(FirewallCase):
 		self.assertEqual(harness.result.status, ResultStatus.WARNING)
 		rows = self.rows(harness)
 		self.assertEqual(rows["Active firewall"], "none found")
-		self.assertTrue((harness.result.summary or "").endswith("\n1 warning, 0 failures"), harness.result.summary)
+		self.assertTrue((harness.result.summary or "").endswith("\n1 warning"), harness.result.summary)
 		findings = harness.result.sections[0]
 		self.assertEqual(findings.title, "Findings")
 		self.assertEqual(findings.text, "WARN [firewall] no active firewall was found on this host")

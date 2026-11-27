@@ -99,29 +99,19 @@ class ActionTests(UsersCase):
 		self.assertIn("parameter `action` is required: pass one of lock, unlock, add_to_group", run.text)
 		self.assertEqual(run.changes(), [])
 
-	def test_a_run_with_a_ui_asks_for_the_action_and_goes_on_with_the_pick(self) -> None:
-		host = self.host()
-		run = UsersRun(host)
-		run.ui.answer("select", "lock").answer("confirm", True)
-		self.assertEqual(run.run("user=carol"), ExitCode.OK, run.text)
-		(select,) = [prompt for prompt in run.ui.prompts if prompt.dialog == "select"]
-		self.assertEqual([option.value for option in select.options], ["lock", "unlock", "add_to_group"])
-		self.assertEqual(run.changes(), ["usermod -L carol"])
-		self.assertTrue(host.locked["carol"])
-
-	def test_no_action_is_assumed_when_the_dialog_is_closed(self) -> None:
+	def test_a_run_with_a_ui_does_not_ask_for_the_action_and_is_refused_naming_the_values(self) -> None:
 		run = UsersRun(self.host())
-		run.ui.answer("select", None)
-		self.assertEqual(run.run("user=carol"), ExitCode.OK, run.text)
-		self.assertEqual(run.changes(), [])
-		self.assertIn("no value was picked for `action`", run.text)
-
-	def test_a_picked_add_to_group_still_needs_the_group(self) -> None:
-		run = UsersRun(self.host())
-		run.ui.answer("select", "add_to_group")
 		self.assertEqual(run.run("user=carol"), ExitCode.REFUSED, run.text)
-		self.assertIn("parameter `group` is required when `action` is `add_to_group`", run.text)
+		self.assertIn("parameter `action` is required: pass one of lock, unlock, add_to_group", run.text)
+		self.assertEqual([prompt.dialog for prompt in run.ui.prompts], [])
 		self.assertEqual(run.changes(), [])
+
+	def test_the_action_is_a_required_choice_of_the_spec_and_the_manifest(self) -> None:
+		spec = next(spec for spec in SCRIPT.UserAccountTask().parameter_spec() if spec.name == "action")
+		self.assertTrue(spec.required)
+		self.assertEqual(spec.choices, ("lock", "unlock", "add_to_group"))
+		manifest = ScriptLoader.path_of("user-account").read_text(encoding="utf-8")
+		self.assertIn('# label = "Action"\n# description = "lock and unlock change the password lock of the user; add_to_group appends the user to a group"\n# required = true\n', manifest)
 
 	def test_a_given_action_asks_no_question(self) -> None:
 		run = self.answered(self.host(), "action=unlock", "user=bob")

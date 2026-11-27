@@ -130,6 +130,14 @@ class ParamRelationTests(unittest.TestCase):
 		self.assertIn("gated", self.parse("dry=true", "gated=x"))
 		self.assertIn("flags", self.parse("mode=remove", "flags=a"))
 
+	def test_a_missing_required_choice_names_the_allowed_values(self) -> None:
+		specs = [ParamSpec("action", ParamType.CHOICE, required=True, choices=("lock", "unlock"))]
+		for words in ([], ["action="]):
+			with self.assertRaisesRegex(ValidationError, r"parameter `action` is required: pass one of lock, unlock"):
+				ParamSet(specs).parse(words)
+		with self.assertRaisesRegex(ValidationError, r"parameter `name` is required$"):
+			ParamSet([ParamSpec("name", required=True)]).parse([])
+
 	def test_a_relation_to_an_unknown_parameter_is_a_spec_error(self) -> None:
 		with self.assertRaisesRegex(ValueError, "refers to `nope`"):
 			ParamSet([ParamSpec("a", required_when=("nope", "x"))])

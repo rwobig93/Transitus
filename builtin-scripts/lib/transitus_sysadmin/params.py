@@ -176,6 +176,8 @@ class ParamSet:
 				text = spec.default
 			if text is None:
 				if spec.required:
+					if spec.type is ParamType.CHOICE:
+						raise ValidationError(f"parameter `{name}` is required: pass one of {', '.join(spec.choices)}")
 					raise ValidationError(f"parameter `{name}` is required")
 				continue
 			values[name] = self.__convert(spec, text)

@@ -10,7 +10,8 @@
 # name = "action"
 # type = "choice"
 # label = "Action"
-# description = "lock and unlock change the password lock of the user; add_to_group appends the user to a group. Required: pick one"
+# description = "lock and unlock change the password lock of the user; add_to_group appends the user to a group"
+# required = true
 # choices = ["lock", "unlock", "add_to_group"]
 # [[parameter]]
 # name = "user"
@@ -44,7 +45,6 @@ import sys
 
 # Local packages
 from transitus_sysadmin import (
-	Choice,
 	Command,
 	Outcome,
 	ParamSpec,
@@ -58,12 +58,10 @@ from transitus_sysadmin import (
 	SysadminTask,
 	Table,
 	TaskContext,
-	ValidationError,
 	ValidatorKind,
 	require_api,
 )
 from transitus_sysadmin.accounts import ROOT, AccountState, HostReader, KeysPlan
-from transitus_sysadmin.pick import ListPicker
 
 # endregion
 
@@ -152,18 +150,15 @@ class UserAccountTask(SysadminTask):
 
 	def parameter_spec(self) -> list[ParamSpec]:
 		return [
-			ParamSpec("action", ParamType.CHOICE, choices=ACTIONS),
+			ParamSpec("action", ParamType.CHOICE, required=True, choices=ACTIONS),
 			ParamSpec("user", required=True, kind=ValidatorKind.USERNAME),
 			ParamSpec("group", kind=ValidatorKind.GROUP, required_when=("action", ADD_TO_GROUP)),
 		]
 
 	def probe(self, ctx: TaskContext) -> None:
 		params = ctx.params
-		self.__action = self.__pick_action(ctx, params.text("action"))
+		self.__action = params.require_text("action")
 		user = params.require_text("user")
-		# An action picked in the dialog has not been through the parameter check yet.
-		if self.__action == ADD_TO_GROUP and params.text("group") is None:
-			raise ValidationError(f"parameter `group` is required when `action` is `{ADD_TO_GROUP}`")
 		if self.__action == LOCK:
 			self.__refuse_lock(user, ctx.facts.user)
 		reader = HostReader(ctx)
@@ -199,15 +194,6 @@ class UserAccountTask(SysadminTask):
 		report.notes.append(f"After the change:\n{table.render()}")
 		if self.__action == LOCK:
 			report.result_note(LOCK_NOTE)
-
-	@staticmethod
-	def __pick_action(ctx: TaskContext, given: str | None) -> str:
-		"""The given action, else the one picked in the dialog; a run nobody can answer is refused naming the allowed values."""
-		options = [Choice(LOCK, "Lock the password"), Choice(UNLOCK, "Unlock the password"), Choice(ADD_TO_GROUP, "Add the user to a group")]
-		try:
-			return ListPicker.one(ctx, "action", given, options, question="What should change on the account?", title="User: lock state and groups")
-		except RefusedError as error:
-			raise RefusedError(f"parameter `action` is required: pass one of {', '.join(ACTIONS)} (`action=...`); {error}") from None
 
 	@staticmethod
 	def __refuse_lock(user: str, login: str) -> None:

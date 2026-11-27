@@ -50,22 +50,6 @@ CALL_SCOPES = {
 RUNNER_SCOPES = ("sessions:read", "tabs:read", "tabs:exec")
 BINDING_PATH = SCRIPT_ROOT.parent / "lib" / "transitus_sysadmin" / "_binding.py"
 DOCS_TABLE = SCRIPT_ROOT.parents[1] / "docs" / "user" / "builtin-scripts.md"
-# Scripts whose manifest text does not follow the shared wording yet; each per-script change removes its entry, and `test_the_legacy_manifest_list_holds_only_scripts_that_still_differ` fails on one that is already clean.
-LEGACY_MANIFEST_TEXT = frozenset(
-	{
-		"01-lvm-expand.py",
-		"02-lvm-add-disk.py",
-		"10-ad-join.py",
-		"11-ad-leave.py",
-		"20-disk-cleanup.py",
-		"21-docker-cleanup.py",
-		"30-health-report.py",
-		"31-updates.py",
-		"32-services.py",
-		"34-cert-expiry.py",
-		"35-firewall-status.py",
-	}
-)
 
 Reporter = Callable[[ast.AST | None, str], None]
 
@@ -637,8 +621,6 @@ class ScriptLintTests(unittest.TestCase):
 
 	def test_every_script_manifest_text_is_complete_and_shared(self) -> None:
 		for path in sorted(SCRIPT_ROOT.glob("*.py")):
-			if path.name in LEGACY_MANIFEST_TEXT:
-				continue
 			with self.subTest(script=path.name):
 				self.assertEqual(ManifestTextLint().check(path.read_text(encoding="utf-8"), path.name), [])
 
@@ -648,15 +630,6 @@ class ScriptLintTests(unittest.TestCase):
 		for path in paths:
 			with self.subTest(script=path.name):
 				self.assertEqual(ManifestTextLint().check(path.read_text(encoding="utf-8"), path.name), [])
-
-	def test_the_legacy_manifest_list_holds_only_scripts_that_still_differ(self) -> None:
-		names = {path.name for path in SCRIPT_ROOT.glob("*.py")}
-		self.assertEqual(sorted(LEGACY_MANIFEST_TEXT - names), [], "a script of the legacy list no longer exists")
-		for name in sorted(LEGACY_MANIFEST_TEXT & names):
-			with self.subTest(script=name):
-				self.assertNotEqual(
-					ManifestTextLint().check((SCRIPT_ROOT / name).read_text(encoding="utf-8"), name), [], "the script is clean: remove it from LEGACY_MANIFEST_TEXT"
-				)
 
 	def test_a_script_without_a_manifest_fails(self) -> None:
 		self.assertProblem(self.broken("# transitus:capabilities", "# nothing"), "no `transitus:capabilities` block")

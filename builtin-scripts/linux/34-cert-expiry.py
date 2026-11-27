@@ -24,6 +24,7 @@
 # name = "warn_days"
 # type = "integer"
 # label = "Warn when a certificate expires within (days)"
+# description = "Certificates that expire within this many days are listed as warnings; must not be below the critical days"
 # default = 30
 # min = 0
 # max = 3650
@@ -32,6 +33,7 @@
 # name = "critical_days"
 # type = "integer"
 # label = "Critical when a certificate expires within (days)"
+# description = "Certificates that expire within this many days are listed as critical; must not be above the warning days"
 # default = 7
 # min = 0
 # max = 3650

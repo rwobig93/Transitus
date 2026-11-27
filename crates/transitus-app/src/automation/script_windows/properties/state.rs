@@ -124,6 +124,13 @@ impl PropertiesWindow {
         caps.consent == ConsentState::Needed && caps.consent_review.is_some() && !self.consenting
     }
 
+    /// Whether the window offers Revoke: the script's consent is given and can be taken back,
+    /// and none is being recorded.
+    pub(super) fn offers_revoke(&self) -> bool {
+        let caps = &self.details.caps;
+        caps.consent == ConsentState::Allowed && caps.consent_revoke.is_some() && !self.consenting
+    }
+
     /// The same window saving the user's choices to `store`.
     #[must_use]
     pub fn with_store(mut self, store: Option<Arc<dyn SettingsStore>>) -> Self {

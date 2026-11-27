@@ -149,3 +149,57 @@ async fn cancelling_the_review_records_nothing() {
     assert_eq!(rig.consent("exec.lua"), ConsentState::Needed);
     assert!(!rig.triggered("exec.lua").await);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revoking_in_the_properties_window_returns_the_script_to_needed_and_stops_triggered_runs() {
+    use crate::automation::script_windows::properties::{Message as Props, PropertiesWindow};
+
+    let mut rig = Rig::new(no_tab());
+    rig.write("exec.lua", EXEC);
+    rig.write("other.lua", EXEC);
+    rig.listed().await;
+    for name in ["exec.lua", "other.lua"] {
+        let _ = rig.update(Message::Panel(panel::Message::ReviewConsent(
+            name.to_owned(),
+        )));
+        let allowed = rig.update(Message::Panel(panel::Message::AllowConsent));
+        rig.settle(allowed).await;
+    }
+    assert_eq!(rig.consent("exec.lua"), ConsentState::Allowed);
+    assert!(rig.triggered("exec.lua").await);
+
+    let details = rig.panel().details("exec.lua").expect("listed");
+    assert!(details.caps.consent_revoke.is_some());
+    let mut window = PropertiesWindow::new("exec.lua".to_owned(), details);
+    let revoking = window.update(Props::RevokeConsent);
+    let stream = iced_runtime::task::into_stream(revoking.task).expect("a task");
+    let answers: Vec<Props> = stream
+        .filter_map(|action| async move {
+            match action {
+                iced_runtime::Action::Output(message) => Some(message),
+                _ => None,
+            }
+        })
+        .collect()
+        .await;
+    let [Props::ConsentRevoked(Ok(()))] = &answers[..] else {
+        panic!("{answers:?}");
+    };
+    let done = window.update(answers[0].clone());
+    assert!(done.settings_saved);
+
+    rig.listed().await;
+    assert_eq!(rig.consent("exec.lua"), ConsentState::Needed);
+    assert!(
+        rig.panel()
+            .details("exec.lua")
+            .expect("listed")
+            .caps
+            .consent_review
+            .is_some(),
+        "the review is rebuilt"
+    );
+    assert_eq!(rig.consent("other.lua"), ConsentState::Allowed);
+    assert!(!rig.triggered("exec.lua").await, "asks again after revoke");
+    assert!(rig.triggered("other.lua").await, "other consents stay");
+}

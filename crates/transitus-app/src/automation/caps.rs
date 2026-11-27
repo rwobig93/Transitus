@@ -11,7 +11,7 @@ use transitus_script::python::PythonManifest;
 use transitus_script::rpc::Scope;
 
 use super::choices::{LoadedChoices, UserChoices};
-use super::consent_review::ConsentReview;
+use super::consent_review::{ConsentReview, ConsentRevoke};
 use super::panel;
 use super::tab_needs::ScriptTabNeeds;
 use crate::strings;
@@ -77,20 +77,25 @@ impl ConsentSource {
         engine: EngineId,
         script: &Script,
         choices: &LoadedChoices,
-    ) -> (ConsentState, Option<ConsentReview>) {
+    ) -> (ConsentState, Option<ConsentReview>, Option<ConsentRevoke>) {
         let comment = match engine {
             EngineId::Lua => "--",
             EngineId::JavaScript => "//",
-            EngineId::Python => return (ConsentState::NotRequired, None),
+            EngineId::Python => return (ConsentState::NotRequired, None, None),
         };
         match ConsentSubject::of(script, comment, self.grants.as_ref(), choices.identities()) {
-            Ok(subject) if !subject.is_required() => (ConsentState::NotRequired, None),
-            Ok(subject) if subject.is_given(&self.consents) => (ConsentState::Allowed, None),
+            Ok(subject) if !subject.is_required() => (ConsentState::NotRequired, None, None),
+            Ok(subject) if subject.is_given(&self.consents) => (
+                ConsentState::Allowed,
+                None,
+                ConsentRevoke::of(script.name(), subject, &self.consents),
+            ),
             Ok(subject) => (
                 ConsentState::Needed,
                 ConsentReview::of(script.name(), subject, &self.consents),
+                None,
             ),
-            Err(_) => (ConsentState::NotRequired, None),
+            Err(_) => (ConsentState::NotRequired, None, None),
         }
     }
 }
@@ -173,6 +178,8 @@ pub struct CapsDetails {
     pub consent: ConsentState,
     /// What allows the risky grants without a run, while consent is needed and can be given.
     pub consent_review: Option<ConsentReview>,
+    /// What takes the consent back, while it is allowed.
+    pub consent_revoke: Option<ConsentRevoke>,
     pub error: Option<String>,
     /// The manifest has not been read yet.
     pub pending: bool,
@@ -207,6 +214,7 @@ pub struct ScriptCaps {
     grant: GrantStatus,
     consent: ConsentState,
     consent_review: Option<ConsentReview>,
+    consent_revoke: Option<ConsentRevoke>,
     error: Option<String>,
     /// The manifest has not been read yet.
     pending: bool,
@@ -241,7 +249,7 @@ impl ScriptCaps {
                 caps.identity = choices.identify(&script.path);
                 caps.settings_problem = choices.problem().map(str::to_owned);
                 if let (Some(consent), None) = (consent, &caps.error) {
-                    (caps.consent, caps.consent_review) =
+                    (caps.consent, caps.consent_review, caps.consent_revoke) =
                         consent.assess(script.engine, &loaded, choices);
                 }
                 caps
@@ -440,6 +448,7 @@ impl ScriptCaps {
             grant: self.grant.clone(),
             consent: self.consent,
             consent_review: self.consent_review.clone(),
+            consent_revoke: self.consent_revoke.clone(),
             error: self.error.clone(),
             pending: self.pending,
             needs_vault: self.needs_vault(),

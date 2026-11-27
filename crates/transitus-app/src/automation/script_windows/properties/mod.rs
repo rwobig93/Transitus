@@ -75,6 +75,8 @@ pub const ALLOW_POPUP: &str = "script-properties-allow";
 pub const CONSENT_POPUP: &str = "script-properties-consent";
 /// The Review and allow button.
 pub const REVIEW_CONSENT_ID: &str = "script-properties-review-consent";
+/// The Revoke button.
+pub const REVOKE_CONSENT_ID: &str = "script-properties-revoke-consent";
 
 /// A message of a properties window.
 #[derive(Clone, Debug)]
@@ -125,6 +127,10 @@ pub enum Message {
     CancelConsent,
     /// The consent the question allowed was recorded, or why not.
     ConsentRecorded(Result<(), String>),
+    /// Revoke: takes the consent back without asking.
+    RevokeConsent,
+    /// The consent was taken back, or why not.
+    ConsentRevoked(Result<(), String>),
     /// The vault answered a confirmed Allow.
     Allowed(ScriptSecretName, Result<bool, GrantError>),
     Save,

@@ -32,6 +32,7 @@ fn caps() -> CapsDetails {
         grant: GrantStatus::Manifest,
         consent: ConsentState::NotRequired,
         consent_review: None,
+        consent_revoke: None,
         error: None,
         pending: false,
         needs_vault: false,
@@ -801,6 +802,7 @@ impl NeedsConsent {
         window_of(CapsDetails {
             consent: ConsentState::Needed,
             consent_review: Some(self.review.clone()),
+            consent_revoke: None,
             ..caps()
         })
     }
@@ -859,6 +861,67 @@ async fn review_and_allow_asks_first_and_shows_allowed_once_recorded() {
     let texts = shown(&window);
     assert!(has(&texts, strings::scripts_consent(ConsentState::Allowed)));
     assert!(!has(&texts, strings::SCRIPT_CONSENT_REVIEW));
+    assert!(has(&texts, strings::SCRIPT_CONSENT_REVOKE));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revoke_takes_the_consent_back_and_offers_review_and_allow_again() {
+    let lab = NeedsConsent::new();
+    let mut window = lab.window();
+    let _ = window.update(Message::ConsentRecorded(Ok(())));
+    lab.subject.approve(&lab.consents).expect("allowed");
+    assert!(window.offers_revoke());
+    assert!(!window.offers_consent());
+
+    let revoking = window.update(Message::RevokeConsent);
+    assert!(!window.offers_revoke(), "one revoke at a time");
+    let answers = yielded(revoking.task).await;
+    let [Message::ConsentRevoked(Ok(()))] = &answers[..] else {
+        panic!("{answers:?}");
+    };
+    let done = window.update(Message::ConsentRevoked(Ok(())));
+
+    assert!(
+        done.settings_saved,
+        "the Scripts panel reads the consents again"
+    );
+    assert!(!lab.subject.is_given(&lab.consents));
+    assert!(window.offers_consent(), "the review is rebuilt");
+    let texts = shown(&window);
+    assert!(has(&texts, strings::scripts_consent(ConsentState::Needed)));
+    assert!(has(&texts, strings::SCRIPT_CONSENT_REVIEW));
+    assert!(!has(&texts, strings::SCRIPT_CONSENT_REVOKE));
+}
+
+#[test]
+fn a_consent_that_cannot_be_revoked_says_why_and_stays_allowed() {
+    let lab = NeedsConsent::new();
+    let mut window = lab.window();
+    let _ = window.update(Message::ConsentRecorded(Ok(())));
+
+    let failed = window.update(Message::ConsentRevoked(Err("locked".to_owned())));
+
+    assert!(!failed.settings_saved);
+    let texts = shown(&window);
+    assert!(has(
+        &texts,
+        &strings::script_consent_revoke_failed("locked")
+    ));
+    assert!(has(&texts, strings::scripts_consent(ConsentState::Allowed)));
+    assert!(has(&texts, strings::SCRIPT_CONSENT_REVOKE));
+    assert!(window.offers_revoke());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revoke_does_nothing_unless_the_consent_is_allowed() {
+    let lab = NeedsConsent::new();
+    let mut window = lab.window();
+
+    let ignored = window.update(Message::RevokeConsent);
+
+    assert!(!window.offers_revoke());
+    assert!(yielded(ignored.task).await.is_empty());
+    assert!(!lab.consents.file().exists());
 }
 
 #[test]

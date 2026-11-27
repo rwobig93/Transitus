@@ -65,6 +65,7 @@ fn window(vault: Arc<dyn SecretVault>) -> PropertiesWindow {
         grant: GrantStatus::Manifest,
         consent: ConsentState::NotRequired,
         consent_review: None,
+        consent_revoke: None,
         error: None,
         pending: false,
         needs_vault: false,

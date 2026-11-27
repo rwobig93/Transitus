@@ -55,6 +55,8 @@ impl PropertiesWindow {
             Message::ConfirmConsent => return Update::task(self.confirm_consent()),
             Message::CancelConsent => self.reviewing_consent = false,
             Message::ConsentRecorded(result) => return self.consent_recorded(result),
+            Message::RevokeConsent => return Update::task(self.revoke_consent()),
+            Message::ConsentRevoked(result) => return self.consent_revoked(result),
             // Escape answers the Allow question while it is open, not the window.
             Message::Cancel if self.allowing.is_some() => self.allowing = None,
             Message::Cancel if self.reviewing_consent => self.reviewing_consent = false,
@@ -225,8 +227,9 @@ impl PropertiesWindow {
         self.consenting = false;
         match result {
             Ok(()) => {
-                self.details.caps.consent = ConsentState::Allowed;
-                self.details.caps.consent_review = None;
+                let caps = &mut self.details.caps;
+                caps.consent = ConsentState::Allowed;
+                caps.consent_revoke = caps.consent_review.take().map(|review| review.revoker());
                 Update {
                     settings_saved: true,
                     ..Update::none()
@@ -234,6 +237,44 @@ impl PropertiesWindow {
             }
             Err(err) => {
                 self.consent_error = Some(strings::script_consent_review_failed(&err));
+                Update::none()
+            }
+        }
+    }
+
+    /// Takes the consent back, off the UI thread; the answer comes back as
+    /// [`Message::ConsentRevoked`].
+    pub(super) fn revoke_consent(&mut self) -> Task<Message> {
+        if !self.offers_revoke() {
+            return Task::none();
+        }
+        let Some(revoke) = self.details.caps.consent_revoke.clone() else {
+            return Task::none();
+        };
+        self.consenting = true;
+        self.consent_error = None;
+        Task::perform(revoke.revoke_off_thread(), Message::ConsentRevoked)
+    }
+
+    /// A revoked consent shows at once, with the review that allows it again, and the Scripts
+    /// panel reads the consents again.
+    fn consent_revoked(&mut self, result: Result<(), String>) -> Update<Message> {
+        self.consenting = false;
+        match result {
+            Ok(()) => {
+                let caps = &mut self.details.caps;
+                caps.consent = ConsentState::Needed;
+                caps.consent_review = caps
+                    .consent_revoke
+                    .take()
+                    .and_then(|revoke| revoke.review());
+                Update {
+                    settings_saved: true,
+                    ..Update::none()
+                }
+            }
+            Err(err) => {
+                self.consent_error = Some(strings::script_consent_revoke_failed(&err));
                 Update::none()
             }
         }

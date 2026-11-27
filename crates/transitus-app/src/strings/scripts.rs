@@ -774,6 +774,14 @@ pub const SCRIPTS_CONSENT_MARKER_REVIEW_TIP: &str = "The script asks once before
 /// The button beside the consent state in the Properties window.
 pub const SCRIPT_CONSENT_REVIEW: &str = "Review and allow";
 
+/// The button beside the consent state in the Properties window once the permissions are allowed.
+pub const SCRIPT_CONSENT_REVOKE: &str = "Revoke";
+
+/// Taking the consent back failed.
+pub fn script_consent_revoke_failed(error: &str) -> String {
+    format!("The permissions were not revoked: {error}")
+}
+
 /// The confirming button of the consent review, as the run-time question labels it.
 pub const SCRIPT_CONSENT_REVIEW_ALLOW: &str = "Allow";
 

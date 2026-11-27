@@ -161,6 +161,14 @@ impl PropertiesWindow {
                     .on_press_maybe(self.offers_consent().then_some(Message::ReviewConsent)),
             );
         }
+        if caps.consent == ConsentState::Allowed && caps.consent_revoke.is_some() {
+            body = body.push(
+                ButtonKind::Secondary
+                    .compact(strings::SCRIPT_CONSENT_REVOKE)
+                    .id(REVOKE_CONSENT_ID)
+                    .on_press_maybe(self.offers_revoke().then_some(Message::RevokeConsent)),
+            );
+        }
         if let Some(error) = &self.consent_error {
             body = body.push(
                 text(error.as_str())

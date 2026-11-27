@@ -32,10 +32,18 @@ impl ConsentReview {
     /// The review of `subject`, recorded in `consents`; `None` when it needs no consent, has it
     /// already or has no identity a consent can be recorded for.
     pub fn of(name: String, subject: ConsentSubject, consents: &ScriptConsents) -> Option<Self> {
+        Self::of_shared(name, Arc::new(subject), consents)
+    }
+
+    fn of_shared(
+        name: String,
+        subject: Arc<ConsentSubject>,
+        consents: &ScriptConsents,
+    ) -> Option<Self> {
         (subject.is_required() && subject.is_identified() && !subject.is_given(consents)).then(
             || Self {
                 name,
-                subject: Arc::new(subject),
+                subject,
                 consents: consents.clone(),
             },
         )
@@ -44,6 +52,15 @@ impl ConsentReview {
     /// The script, then one line per kind of grant, as the run-time question lists them.
     pub fn question(&self) -> Vec<String> {
         self.subject.question()
+    }
+
+    /// What takes the consent just recorded back, for the subject this review recorded.
+    pub fn revoker(&self) -> ConsentRevoke {
+        ConsentRevoke {
+            name: self.name.clone(),
+            subject: Arc::clone(&self.subject),
+            consents: self.consents.clone(),
+        }
     }
 
     /// Records the consent to the reviewed subject. Blocks while another writer holds the
@@ -77,6 +94,68 @@ impl ConsentReview {
             on_allow,
             on_cancel,
         )
+    }
+}
+
+/// The way back from an allowed script: takes its consent out of the consent file through
+/// [`ConsentSubject::revoke`], the same lock and atomic write Allow uses, so no other script's
+/// consent is touched.
+#[derive(Clone)]
+pub struct ConsentRevoke {
+    name: String,
+    subject: Arc<ConsentSubject>,
+    consents: ScriptConsents,
+}
+
+impl ConsentRevoke {
+    /// The revoke of `subject`, whose consent `consents` hold; `None` when they do not.
+    pub fn of(name: String, subject: ConsentSubject, consents: &ScriptConsents) -> Option<Self> {
+        (subject.is_required() && subject.is_identified() && subject.is_given(consents)).then(
+            || Self {
+                name,
+                subject: Arc::new(subject),
+                consents: consents.clone(),
+            },
+        )
+    }
+
+    /// Takes the consent back. Blocks while another writer holds the config folder's lock.
+    pub fn revoke(&self) -> Result<(), String> {
+        self.subject
+            .revoke(&self.consents)
+            .map(|_| ())
+            .map_err(|err| err.message)
+    }
+
+    /// [`Self::revoke`] off the UI thread.
+    pub async fn revoke_off_thread(self) -> Result<(), String> {
+        tokio::task::spawn_blocking(move || self.revoke())
+            .await
+            .unwrap_or_else(|err| Err(err.to_string()))
+    }
+
+    /// The review that allows the same subject again, which a revoked consent needs; `None`
+    /// while the consent still holds.
+    pub fn review(&self) -> Option<ConsentReview> {
+        ConsentReview::of_shared(self.name.clone(), Arc::clone(&self.subject), &self.consents)
+    }
+}
+
+impl fmt::Debug for ConsentRevoke {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConsentRevoke")
+            .field("name", &self.name)
+            .field("subject", &self.subject)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for ConsentRevoke {
+    /// Equal when they would take the same consent out of the same file.
+    fn eq(&self, other: &Self) -> bool {
+        self.consents.file() == other.consents.file()
+            && (Arc::ptr_eq(&self.subject, &other.subject)
+                || format!("{:?}", self.subject) == format!("{:?}", other.subject))
     }
 }
 

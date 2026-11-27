@@ -1,6 +1,9 @@
 [package]
 name = "transitus-local"
-version = "0.1.0"
+version.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Local shell sessions on a pseudo terminal"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -12,7 +15,7 @@ workspace = true
 thiserror = "2.0.21"
 tokio = { version = "1.53.3", features = ["sync", "io-util", "rt", "time", "process"] }
 tracing = "0.1.44"
-transitus-proto = { version = "0.1.0", path = "../transitus-proto" }
+transitus-proto = { path = "../transitus-proto" }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31.3", features = ["user"] }

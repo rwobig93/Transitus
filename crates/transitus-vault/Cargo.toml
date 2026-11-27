@@ -1,6 +1,9 @@
 [package]
 name = "transitus-vault"
-version = "0.1.0"
+version.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Encrypted credential vault"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -28,7 +31,7 @@ serde_json = "1.0.151"
 subtle = "2.6.1"
 thiserror = "2.0.21"
 tracing = "0.1.44"
-transitus-core = { version = "0.1.0", path = "../transitus-core" }
+transitus-core = { path = "../transitus-core" }
 uuid = { version = "1.26.1", features = ["v4", "serde"] }
 zeroize = "1.9.0"
 

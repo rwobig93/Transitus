@@ -1,6 +1,9 @@
 [package]
 name = "transitus-ssh"
-version = "0.1.0"
+version.workspace = true
+rust-version.workspace = true
+publish = false
+description = "SSH client for Transitus built on russh"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -28,10 +31,10 @@ sha2 = "0.11.0"
 thiserror = "2.0.21"
 tokio = { version = "1.53.1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 tracing = "0.1.44"
-transitus-core = { version = "0.1.0", path = "../transitus-core" }
-transitus-proto = { version = "0.1.0", path = "../transitus-proto" }
-transitus-smartcard = { version = "0.1.0", path = "../transitus-smartcard" }
-transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
+transitus-core = { path = "../transitus-core" }
+transitus-proto = { path = "../transitus-proto" }
+transitus-smartcard = { path = "../transitus-smartcard" }
+transitus-vault = { path = "../transitus-vault" }
 uuid = "1.26.1"
 zeroize = "1.9.0"
 # FIDO: DER (CTAP/WebAuthn) -> SSH ECDSA signature conversion; same version ssh-key uses.
@@ -42,7 +45,7 @@ p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkc
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 # The CTAP2 stack (CTAPHID, getAssertion, PIN tokens, credential management), device enumeration
 # and the blocking runner shared with the RDP crate.
-transitus-fido = { version = "0.1.0", path = "../transitus-fido" }
+transitus-fido = { path = "../transitus-fido" }
 
 # Kerberos: system GSSAPI loaded at run time (no krb5 headers/libclang at build time).
 [target.'cfg(unix)'.dependencies]
@@ -86,5 +89,5 @@ tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "test-util"] }
 toml = "1.1.6"
 tracing-subscriber = "0.3.23"
-transitus-vault = { version = "0.1.0", path = "../transitus-vault", features = ["test-util"] }
+transitus-vault = { path = "../transitus-vault", features = ["test-util"] }
 uuid = { version = "1.26.1", features = ["v4"] }

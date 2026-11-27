@@ -1,6 +1,9 @@
 [package]
 name = "transitus-display"
-version = "0.1.0"
+version.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Protocol-neutral remote display model shared by RDP and VNC"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

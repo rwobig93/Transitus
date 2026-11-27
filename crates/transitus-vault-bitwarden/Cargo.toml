@@ -1,6 +1,9 @@
 [package]
 name = "transitus-vault-bitwarden"
-version = "0.1.0"
+version.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The Bitwarden CLI as a read-only credential source"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -22,9 +25,9 @@ doc = false
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 tracing = "0.1.44"
-transitus-core = { version = "0.1.0", path = "../transitus-core" }
-transitus-process-tree = { version = "0.1.0", path = "../transitus-process-tree" }
-transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
+transitus-core = { path = "../transitus-core" }
+transitus-process-tree = { path = "../transitus-process-tree" }
+transitus-vault = { path = "../transitus-vault" }
 uuid = { version = "1.26.1", features = ["v4"] }
 zeroize = "1.9.0"
 

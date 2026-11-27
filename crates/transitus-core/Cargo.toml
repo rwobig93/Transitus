@@ -1,6 +1,9 @@
 [package]
 name = "transitus-core"
-version = "0.1.0"
+version.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Core domain model shared across the Transitus workspace"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

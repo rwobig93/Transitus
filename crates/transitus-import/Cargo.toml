@@ -1,6 +1,9 @@
 [package]
 name = "transitus-import"
-version = "0.1.0"
+version.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Native encrypted export and import and the shared import pipeline"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -23,8 +26,8 @@ sha2 = "0.11.0"
 subtle = "2.6.1"
 thiserror = "2.0.21"
 tracing = "0.1.44"
-transitus-core = { version = "0.1.0", path = "../transitus-core" }
-transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
+transitus-core = { path = "../transitus-core" }
+transitus-vault = { path = "../transitus-vault" }
 uuid = { version = "1.26.1", features = ["v4", "serde"] }
 zeroize = "1.9.0"
 
@@ -35,5 +38,5 @@ winreg = "0.56.0"
 [dev-dependencies]
 tempfile = "3.27.0"
 # Checks that converted PuTTY host keys parse as real known_hosts lines.
-transitus-ssh = { version = "0.1.0", path = "../transitus-ssh" }
-transitus-vault = { version = "0.1.0", path = "../transitus-vault", features = ["test-util"] }
+transitus-ssh = { path = "../transitus-ssh" }
+transitus-vault = { path = "../transitus-vault", features = ["test-util"] }

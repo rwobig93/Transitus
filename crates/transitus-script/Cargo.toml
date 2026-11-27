@@ -1,6 +1,9 @@
 [package]
 name = "transitus-script"
-version = "0.1.0"
+version.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Scripting and automation API and engines for Transitus"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -17,8 +20,8 @@ thiserror = "2.0.21"
 tokio = { version = "1.53.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-util = "0.7.19"
 tracing = "0.1.44"
-transitus-core = { version = "0.1.0", path = "../transitus-core", features = ["jsonschema"] }
-transitus-process-tree = { version = "0.1.0", path = "../transitus-process-tree" }
+transitus-core = { path = "../transitus-core", features = ["jsonschema"] }
+transitus-process-tree = { path = "../transitus-process-tree" }
 uuid = { version = "1.26.1", features = ["serde"] }
 # Local JSON-RPC API: token generation, constant-time comparison and the OS keyring
 # (the versions transitus-vault uses).

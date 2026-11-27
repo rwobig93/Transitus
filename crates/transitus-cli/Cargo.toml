@@ -1,6 +1,8 @@
 [package]
 name = "transitus-cli"
-version = "0.1.0"
+version.workspace = true
+rust-version.workspace = true
+publish = false
 description = "Runs Transitus scripts from the command line, cron and Task Scheduler"
 edition.workspace = true
 license.workspace = true
@@ -34,19 +36,19 @@ rpassword = "7.5.4"
 time = { version = "0.3.55", default-features = false, features = ["std"] }
 # `signal`: Ctrl-C (and SIGTERM on Unix) cancel a run cleanly. Same version as the workspace.
 tokio = { version = "1.53.1", features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
-transitus-core = { version = "0.1.0", path = "../transitus-core" }
+transitus-core = { path = "../transitus-core" }
 # Native export and import: the same Exporter and ImportPreview the Export and Import windows use.
-transitus-import = { version = "0.1.0", path = "../transitus-import" }
-transitus-script = { version = "0.1.0", path = "../transitus-script" }
+transitus-import = { path = "../transitus-import" }
+transitus-script = { path = "../transitus-script" }
 # The profile checks a headless run's API writes make: highlight regexes and SSH algorithm names.
-transitus-ssh = { version = "0.1.0", path = "../transitus-ssh" }
-transitus-term = { version = "0.1.0", path = "../transitus-term" }
+transitus-ssh = { path = "../transitus-ssh" }
+transitus-term = { path = "../transitus-term" }
 # Unattended vault unlock: the vault a headless run or `export --with-credentials` opens with the
 # key in this account's OS keyring, and the `vault unattended` commands that manage that slot.
-transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
+transitus-vault = { path = "../transitus-vault" }
 # External credential sources a headless run attaches to the unattended vault.
-transitus-vault-bitwarden = { version = "0.1.0", path = "../transitus-vault-bitwarden" }
-transitus-vault-keepass = { version = "0.1.0", path = "../transitus-vault-keepass", optional = true }
+transitus-vault-bitwarden = { path = "../transitus-vault-bitwarden" }
+transitus-vault-keepass = { path = "../transitus-vault-keepass", optional = true }
 # The vault id `vault unattended disable --vault-id` takes; also the random pipe name of a
 # headless run's temporary local API on Windows. Same as transitus-core.
 uuid = { version = "1.26.1", features = ["v4"] }
@@ -67,4 +69,4 @@ winresource = "0.1.31"
 tempfile = "3.27.0"
 # `test-util`: in-memory keyrings for the unattended unlock tests (never the OS keyring) and
 # cheap master-password vaults; also builds a file with a credential for the import test.
-transitus-vault = { version = "0.1.0", path = "../transitus-vault", features = ["test-util"] }
+transitus-vault = { path = "../transitus-vault", features = ["test-util"] }

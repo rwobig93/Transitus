@@ -1,6 +1,9 @@
 [package]
 name = "transitus-smartcard"
-version = "0.1.0"
+version.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Shared smart card platform-access layer"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

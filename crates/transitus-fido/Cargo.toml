@@ -1,6 +1,9 @@
 [package]
 name = "transitus-fido"
-version = "0.1.0"
+version.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Shared FIDO security key transport for SSH and RDP"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

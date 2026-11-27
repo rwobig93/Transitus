@@ -1,6 +1,9 @@
 [package]
 name = "xtask"
-version = "0.1.0"
+version.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Build, test, package and release tasks for the workspace"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

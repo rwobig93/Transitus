@@ -1,6 +1,9 @@
 [package]
 name = "transitus-process-tree"
-version = "0.1.0"
+version.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Starting a program together with everything it starts"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

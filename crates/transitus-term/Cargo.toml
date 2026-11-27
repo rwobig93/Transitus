@@ -1,6 +1,9 @@
 [package]
 name = "transitus-term"
-version = "0.1.0"
+version.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Terminal grid, scrollback, reflow, selection anchors and the VT parser"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -30,7 +33,7 @@ toml = "1.1.6"
 time = { version = "0.3.55", default-features = false, features = ["std"] }
 # Osc52Policy and resolved settings for the escape-sequence policy (src/security_gate.rs)
 # and the session-logging admin policy (src/session_log.rs).
-transitus-core = { version = "0.1.0", path = "../transitus-core" }
+transitus-core = { path = "../transitus-core" }
 
 [dev-dependencies]
 tempfile = "3.27.0"

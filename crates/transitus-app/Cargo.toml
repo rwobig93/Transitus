@@ -1,6 +1,8 @@
 [package]
 name = "transitus-app"
-version = "0.1.0"
+version.workspace = true
+rust-version.workspace = true
+publish = false
 description = "Transitus terminal, serial, SSH, Telnet and RDP client (GUI)"
 edition.workspace = true
 license.workspace = true
@@ -127,36 +129,36 @@ tokio-util = "0.7.19"
 toml = "1.1.6"
 tracing = "0.1.44"
 # `transitus --run-script` (run_script.rs) runs the CLI's code.
-transitus-cli = { version = "0.1.0", path = "../transitus-cli" }
-transitus-core = { version = "0.1.0", path = "../transitus-core" }
+transitus-cli = { path = "../transitus-cli" }
+transitus-core = { path = "../transitus-core" }
 # The remote display model (framebuffer, input mapping, clipboard bridge) behind widgets::remote_display.
-transitus-display = { version = "0.1.0", path = "../transitus-display" }
+transitus-display = { path = "../transitus-display" }
 # Settings > Import and export: native export files.
-transitus-import = { version = "0.1.0", path = "../transitus-import" }
+transitus-import = { path = "../transitus-import" }
 # Renderer rebuild state the app reads (render_health).
-transitus-gpu-recovery = { version = "0.1.0", path = "../transitus-gpu-recovery" }
+transitus-gpu-recovery = { path = "../transitus-gpu-recovery" }
 # FTP and FTPS file-manager tabs (`files::ftp`).
-transitus-ftp = { version = "0.1.0", path = "../transitus-ftp" }
+transitus-ftp = { path = "../transitus-ftp" }
 # Local shell tabs (`session::transports`): the user's shell on a pseudo terminal.
-transitus-local = { version = "0.1.0", path = "../transitus-local" }
-transitus-proto = { version = "0.1.0", path = "../transitus-proto" }
-transitus-rfb = { version = "0.1.0", path = "../transitus-rfb" }
+transitus-local = { path = "../transitus-local" }
+transitus-proto = { path = "../transitus-proto" }
+transitus-rfb = { path = "../transitus-rfb" }
 # RDP sessions (rdp_session) on the IronRDP client core.
-transitus-rdp = { version = "0.1.0", path = "../transitus-rdp" }
+transitus-rdp = { path = "../transitus-rdp" }
 # The automation API host, the script host and its Lua engine (automation/).
-transitus-script = { version = "0.1.0", path = "../transitus-script" }
-transitus-serial = { version = "0.1.0", path = "../transitus-serial" }
+transitus-script = { path = "../transitus-script" }
+transitus-serial = { path = "../transitus-serial" }
 # SFTP panel: the transfer queue and `RemoteFs`; the session layer connects sessions with the same crate.
-transitus-ssh = { version = "0.1.0", path = "../transitus-ssh" }
-transitus-telnet = { version = "0.1.0", path = "../transitus-telnet" }
-transitus-term = { version = "0.1.0", path = "../transitus-term" }
+transitus-ssh = { path = "../transitus-ssh" }
+transitus-telnet = { path = "../transitus-telnet" }
+transitus-term = { path = "../transitus-term" }
 # Startup health check, `--rollback-update` and the relaunch helper in main.rs; the update service wires the service.
-transitus-update = { version = "0.1.0", path = "../transitus-update" }
-transitus-vault = { version = "0.1.0", path = "../transitus-vault" }
+transitus-update = { path = "../transitus-update" }
+transitus-vault = { path = "../transitus-vault" }
 # External credential sources: the Bitwarden CLI (a subprocess, no heavy dependencies) and, behind
 # the `keepass` feature, KeePass databases.
-transitus-vault-bitwarden = { version = "0.1.0", path = "../transitus-vault-bitwarden" }
-transitus-vault-keepass = { version = "0.1.0", path = "../transitus-vault-keepass", optional = true }
+transitus-vault-bitwarden = { path = "../transitus-vault-bitwarden" }
+transitus-vault-keepass = { path = "../transitus-vault-keepass", optional = true }
 # Session keys of restored tabs are session ids (UUIDs); same version transitus-core uses. `v4`
 # (already on through transitus-core): the run_command marker nonce.
 uuid = { version = "1.26.1", features = ["v4"] }
@@ -228,4 +230,4 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring
 # Log capture for the vault unlock tests (no password in any log line).
 tracing-subscriber = "0.3.23"
 # In-memory keyring and cheap KDF costs for vault tests (dev-only feature, see the root Cargo.toml).
-transitus-vault = { version = "0.1.0", path = "../transitus-vault", features = ["test-util"] }
+transitus-vault = { path = "../transitus-vault", features = ["test-util"] }

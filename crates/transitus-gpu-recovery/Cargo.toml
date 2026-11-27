@@ -1,6 +1,9 @@
 [package]
 name = "transitus-gpu-recovery"
-version = "0.1.0"
+version.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Process-wide graphics device loss and renderer rebuild state"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

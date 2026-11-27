@@ -62,7 +62,10 @@ pub use bound::{BoundError, BoundFailure, BoundSecrets};
 pub use builtin::{BuiltinLibrary, BuiltinRunGate, BuiltinRunsOff};
 pub use capabilities::{Capabilities, Endpoint, MANIFEST_MARKER, Manifest, PARAMETERS_MARKER};
 pub(crate) use capabilities::{check_secret_count, manifest_block};
-pub use consent::{ConsentSubject, ManifestDigest, RiskyGrants, ScriptConsents};
+pub use consent::{
+    ConsentSubject, ManifestDigest, QUESTION_CLOSING, RiskyGrants, ScriptConsents,
+    title as consent_title,
+};
 pub(crate) use engine_trait::CallSet;
 pub use engine_trait::{MAX_SCRIPT_BYTES, RunContext, Script, ScriptEngine};
 pub use grants::{GrantLookup, LoadedGrants, ScriptGrants};

@@ -779,15 +779,16 @@ pub const SCRIPT_CONSENT_REVIEW_ALLOW: &str = "Allow";
 
 /// The title of the consent review, as the run-time question words it.
 pub fn script_consent_review_title(script: &str) -> String {
-    format!("Allow the script {script}?")
+    transitus_script::host::consent_title(script)
 }
 
 /// The body of the consent review: the `question` lines the run-time question lists, then its
 /// closing advice word for word.
 pub fn script_consent_review_question(question: &[String]) -> String {
     format!(
-        "{}\n\nTransitus asks once for this manifest and again whenever it changes. Allow only a script you trust.",
-        question.join("\n")
+        "{}\n\n{}",
+        question.join("\n"),
+        transitus_script::host::QUESTION_CLOSING
     )
 }
 

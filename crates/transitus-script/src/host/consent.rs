@@ -185,6 +185,15 @@ impl ManifestDigest {
     }
 }
 
+/// The closing sentences of the consent question, shared by the run-time dialog and the review
+/// in the Properties window.
+pub const QUESTION_CLOSING: &str = "Transitus asks once for this manifest and again whenever it changes. Allow only a script you trust.";
+
+/// The title of the consent question for the script called `name`.
+pub fn title(name: &str) -> String {
+    format!("Allow the script {name}?")
+}
+
 /// The user's consents to risky manifest grants ([`RiskyGrants`]), in
 /// [`ScriptConsents::FILE_NAME`] in the config folder: per script identity, the
 /// [`ManifestDigest`] of the manifest the user allowed. A run whose manifest holds risky grants
@@ -472,13 +481,9 @@ impl ConsentCheck<'_> {
     }
 
     fn question(&self, identity: &ScriptIdentity, risky: &RiskyGrants) -> ConfirmRequest {
-        let title: String = format!("Allow the script {}?", self.script.name())
-            .chars()
-            .take(MAX_TITLE)
-            .collect();
+        let title: String = title(&self.script.name()).chars().take(MAX_TITLE).collect();
         let message = format!(
-            "{identity} asks for permissions a script cannot give itself:\n{}\n\nTransitus asks \
-             once for this manifest and again whenever it changes. Allow only a script you trust.",
+            "{identity} asks for permissions a script cannot give itself:\n{}\n\n{QUESTION_CLOSING}",
             risky.lines().join("\n")
         );
         ConfirmRequest {
@@ -586,6 +591,38 @@ mod tests {
         assert!(!consents.allows(&a, &first));
         assert!(consents.allows(&a, &second));
         assert!(consents.allows(&b, &second));
+    }
+
+    #[test]
+    fn the_question_names_the_script_and_ends_with_the_shared_closing() {
+        let dir = tempfile::tempdir().expect("dir");
+        let script = Script::new(&dir.path().join("reports.lua"), "");
+        let manifest = manifest("-- exec = [\"ping\"]");
+        let capabilities = Capabilities::grant(&manifest, dir.path()).expect("granted");
+        let consents = ScriptConsents::in_config_dir(dir.path());
+        let identity = identity("net/reports.lua");
+        let check = ConsentCheck {
+            consents: &consents,
+            script: &script,
+            identity: Some(&identity),
+            manifest: &manifest,
+            capabilities: &capabilities,
+        };
+        let risky = RiskyGrants::of(&manifest, &capabilities, dir.path());
+
+        let question = check.question(&identity, &risky);
+
+        assert_eq!(
+            question.title.as_deref(),
+            Some(title("reports.lua").as_str())
+        );
+        assert!(title("reports.lua").contains("reports.lua"));
+        assert!(
+            question
+                .message
+                .as_deref()
+                .is_some_and(|message| message.ends_with(QUESTION_CLOSING))
+        );
     }
 
     #[test]

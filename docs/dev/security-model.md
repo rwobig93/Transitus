@@ -166,6 +166,14 @@ Implemented in `crates/transitus-app/src/credential_origin.rs` and the connect p
 - `cargo-fuzz` targets cover the VT parser, protocol framing and the import parsers
 - Audit of the current pipeline: [ci-security.md](ci-security.md)
 
+## RSA and the Marvin advisory
+
+RUSTSEC-2023-0071 (Marvin timing side channel in the `rsa` crate) has no upstream fix, so `deny.toml` ignores it and the ignore is reviewed when `rsa` ships a fix or `russh` drops it.
+
+- RSA is used for SSH RSA host key verification, SSH RSA user-key signing (russh) and the RA2 VNC security type
+- Transitus signs locally and verifies server signatures, and RA2 decrypts one server-supplied ciphertext per connection, so no decryption oracle is offered to a network attacker
+- Mitigation: prefer Ed25519 keys and VNC security types other than RA2
+
 ## Incidents in other apps that the design avoids
 
 | Incident | Rule in Transitus |

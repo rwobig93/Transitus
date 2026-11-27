@@ -8055,7 +8055,6 @@ version = "0.1.0"
 dependencies = [
  "keepass",
  "tempfile",
- "thiserror 2.0.21",
  "tracing",
  "transitus-core",
  "transitus-vault",

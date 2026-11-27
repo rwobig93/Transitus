@@ -20,7 +20,8 @@
 #
 # Note: RUSTSEC-2023-0071 (rsa, Marvin timing side-channel) is a real vulnerability advisory
 # with no fixed upstream version; ignoring it was explicitly approved by the user. Drop the
-# ignore (`unused-ignored-advisory` will flag it) once rsa ships a fix. Keep the id in sync with
+# ignore (`unused-ignored-advisory` will flag it) once rsa ships a fix. Revisit when rsa ships a
+# fix or russh drops it. Keep the id in sync with
 # `fuzz/deny.toml`, which ignores the same advisory (as it does the zbus split-crate notices below).
 #
 # Only the platforms the product ships on are checked (scope.md: Windows and Linux; macOS is out
@@ -42,17 +43,23 @@ targets = [
 # off winit's sctk-adwaita (ab_glyph -> ttf-parser) is not enough, the fontdb path stays. Drop the
 # ignore (`unused-ignored-advisory` will flag it) when the dedicated iced migration item moves to
 # a release whose cosmic-text no longer pulls ttf-parser (RUSTSEC-2026-0192 recommends skrifa).
+# Review condition: the iced migration.
 #
 # zbus split crates: zvariant, zvariant_derive and zbus_names were merged into zbus 6.0 and are
 # flagged unmaintained as standalone crates (no vulnerability). zbus 5 still needs them, and it is
 # pulled by iced 0.14 (iced_winit -> mundy), ashpd and keyring (secret-service). Drop these ignores
 # (`unused-ignored-advisory` will flag them) once all three move to zbus 6.
+# Review condition: iced, ashpd and keyring move to zbus 6.
 #
 # heapless 0.7.17 (RUSTSEC-2026-0574 to 0582, unsound): pulled by iso7816 0.1 -> winscard 0.4 ->
 # sspi 0.23 -> ironrdp-connector and ironrdp-mstsgu. winscard 0.4.x still requires iso7816 ^0.1,
 # and iso7816 0.2 (heapless 0.9) needs a winscard, sspi and connector release. The affected APIs
 # are heapless collections that Transitus does not call. Drop these ignores
 # (`unused-ignored-advisory` will flag them) once heapless leaves the lock.
+# Review condition: iso7816 0.2 reaches winscard, sspi and ironrdp.
+
+# chrono (RUSTSEC-2026-0543): revisit at the iced migration or when croner, keepass and russh-sftp
+# move to jiff.
 
 [advisories]
 ignore = [
@@ -113,6 +120,8 @@ multiple-versions = "warn"
 # No `version = "*"` dependency exists in the workspace today (grepped 2026-09-28); deny so one
 # is never added silently - https://embarkstudios.github.io/cargo-deny/checks/bans/cfg.html.
 wildcards = "deny"
+# Path dependencies between unpublishable workspace members carry no version.
+allow-wildcard-paths = true
 
 # This section is considered when running `cargo deny check sources`.
 [sources]

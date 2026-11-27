@@ -124,6 +124,13 @@ impl ChildKind {
         Self::TriggerFailures,
     ];
 
+    /// Every kind ordered by its label, ignoring case.
+    pub fn sorted_by_label() -> [Self; 20] {
+        let mut kinds = Self::ALL;
+        kinds.sort_by_cached_key(|kind| kind.label().to_lowercase());
+        kinds
+    }
+
     /// What the settings call windows of this kind.
     pub fn label(self) -> &'static str {
         match self {
@@ -1056,6 +1063,22 @@ mod tests {
         assert_eq!(keys.len(), ChildKind::ALL.len());
         assert_eq!(labels.len(), ChildKind::ALL.len());
         assert!(labels.iter().all(|label| !label.is_empty()));
+    }
+
+    #[test]
+    fn sorted_by_label_lists_every_kind_once_in_label_order() {
+        let sorted = ChildKind::sorted_by_label();
+        let mut again = sorted.to_vec();
+        again.sort_by_key(|kind| kind.label().to_lowercase());
+        assert_eq!(sorted.to_vec(), again);
+        let mut ordinals: Vec<usize> = sorted.into_iter().map(ordinal).collect();
+        ordinals.sort_unstable();
+        assert_eq!(ordinals, (0..ChildKind::ALL.len()).collect::<Vec<_>>());
+        let labels: Vec<String> = sorted.iter().map(|k| k.label().to_lowercase()).collect();
+        assert!(
+            labels.windows(2).all(|pair| pair[0] < pair[1]),
+            "{labels:?}"
+        );
     }
 
     fn not_remembered(names: &[&str]) -> BTreeSet<String> {

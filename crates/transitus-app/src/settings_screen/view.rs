@@ -412,6 +412,16 @@ impl SettingsModel {
             .count()
     }
 
+    /// Whether Enable all (`remembered`) or Disable all would change any switch.
+    pub(super) fn window_memory_all_changes(&self, remembered: bool) -> bool {
+        let off = self.unremembered_windows();
+        if remembered {
+            off > 0
+        } else {
+            off < ChildKind::ALL.len()
+        }
+    }
+
     /// The Windows card of the Appearance page: one switch per kind of dialog window. A search
     /// that matches only its row leaves out the introduction.
     pub(super) fn windows_card<'a>(&'a self, scope: &CardScope) -> SectionCard<'a, Message> {

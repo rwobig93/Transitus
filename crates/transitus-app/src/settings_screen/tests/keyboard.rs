@@ -15,7 +15,8 @@ const CONTROLS: [(SettingsSection, usize); 11] = [
     // the connect bar shortcut list, the graphics backend list and the switch of every kind
     // of dialog window, then the interface and terminal font lists, the four size, line
     // height and spacing fields with their Apply buttons and the two bold switches, then the New custom theme button.
-    (SettingsSection::Appearance, 20 + ChildKind::ALL.len()),
+    // Disable all precedes the window switches; Enable all joins it once a switch is off.
+    (SettingsSection::Appearance, 21 + ChildKind::ALL.len()),
     // The local API and forwarded script secrets switches, the script folder field with its
     // Browse and Apply buttons, the result window list and the built-in scripts, built-in
     // script runs and pause switches.
@@ -686,4 +687,15 @@ fn a_policy_locked_host_key_list_is_not_a_tab_stop() {
     let protocols = SettingsSection::Protocols;
 
     assert_eq!(stops(&mut model, protocols), count(protocols) - 2);
+}
+
+#[test]
+fn enable_all_is_a_tab_stop_once_a_window_switch_is_off() {
+    let (mut model, _dir) = first_options();
+    model.update(Message::WindowMemoryToggled(ChildKind::Profiles, false));
+
+    assert_eq!(
+        stops(&mut model, SettingsSection::Appearance),
+        count(SettingsSection::Appearance) + 1
+    );
 }

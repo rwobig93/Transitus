@@ -19,6 +19,8 @@ pub(super) enum Edit {
     ConnectBarChord(ConnectBarChord),
     /// Whether windows of a kind reopen at their last size and position.
     WindowMemory(ChildKind, bool),
+    /// Every kind of window at once: `true` clears the not-remembered set, `false` fills it.
+    WindowMemoryAll(bool),
     Osc52(Osc52Policy),
     Pkcs11(Option<PathBuf>),
     ScriptLibraryDir(Option<PathBuf>),
@@ -66,7 +68,7 @@ impl Edit {
             Edit::ConnectConfirm(_) => RowId::ConnectConfirm,
             Edit::KeepaliveMissLimit(_) => RowId::KeepaliveMissLimit,
             Edit::ConnectBarChord(_) => RowId::ConnectBarChord,
-            Edit::WindowMemory(..) => RowId::WindowMemory,
+            Edit::WindowMemory(..) | Edit::WindowMemoryAll(_) => RowId::WindowMemory,
             Edit::Osc52(_) => RowId::Osc52Write,
             Edit::Pkcs11(_) => RowId::Pkcs11Module,
             Edit::ScriptLibraryDir(_) => RowId::ScriptLibraryDir,
@@ -125,6 +127,13 @@ impl Edit {
                     user.windows_not_remembered.remove(name);
                 } else {
                     user.windows_not_remembered.insert(name.to_owned());
+                }
+            }
+            Edit::WindowMemoryAll(remembered) => {
+                user.windows_not_remembered.clear();
+                if !*remembered {
+                    user.windows_not_remembered
+                        .extend(ChildKind::ALL.map(|kind| kind.key().name().to_owned()));
                 }
             }
             Edit::Osc52(policy) => user.osc52_policy = *policy,

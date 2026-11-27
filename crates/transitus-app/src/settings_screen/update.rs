@@ -209,6 +209,14 @@ impl SettingsModel {
             Message::MarkDownloadsToggled(on) => Edit::MarkDownloads(on),
             Message::ConnectBarChordSelected(chord) => Edit::ConnectBarChord(chord),
             Message::WindowMemoryToggled(kind, remembered) => Edit::WindowMemory(kind, remembered),
+            Message::WindowMemoryAll(remembered) => {
+                if !self.is_editable(RowId::WindowMemory)
+                    || !self.window_memory_all_changes(remembered)
+                {
+                    return Ok(None);
+                }
+                Edit::WindowMemoryAll(remembered)
+            }
             Message::ResultWindowSelected(setting) => Edit::ResultWindow(setting),
             Message::BuiltinScriptsToggled(enabled) => Edit::BuiltinScripts(enabled),
             Message::BuiltinScriptRunsToggled(allowed) => Edit::BuiltinScriptRuns(allowed),

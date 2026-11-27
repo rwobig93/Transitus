@@ -178,6 +178,66 @@ fn a_window_switch_saves_its_kind_and_the_row_is_never_locked() {
 }
 
 #[test]
+fn enable_all_and_disable_all_set_every_window_switch_and_persist() {
+    let (mut model, dir) = saving_model();
+    let stored = || {
+        SettingsModel::load(dir.path())
+            .effective()
+            .windows_not_remembered
+            .clone()
+    };
+
+    model.update(Message::WindowMemoryAll(false));
+    let every: std::collections::BTreeSet<String> = ChildKind::ALL
+        .iter()
+        .map(|kind| kind.key().name().to_owned())
+        .collect();
+    assert_eq!(stored(), every);
+    assert_eq!(model.unremembered_windows(), ChildKind::ALL.len());
+    assert!(!model.window_memory_all_changes(false));
+    assert!(model.window_memory_all_changes(true));
+
+    model.update(Message::WindowMemoryAll(true));
+    assert!(stored().is_empty());
+    assert!(model.window_memory_all_changes(false));
+    assert!(!model.window_memory_all_changes(true));
+}
+
+#[test]
+fn the_window_switches_are_listed_by_label() {
+    let (mut model, _dir) = saving_model();
+    model.selected = SettingsSection::Appearance;
+    let shown = view_texts(model.view(&ThemeCatalog::builtin()));
+    let card = shown
+        .iter()
+        .position(|t| t == strings::SECTION_WINDOWS)
+        .expect("the Windows card");
+    let positions: Vec<usize> = ChildKind::sorted_by_label()
+        .iter()
+        .map(|kind| {
+            card + shown[card..]
+                .iter()
+                .position(|t| t == kind.label())
+                .expect("a switch")
+        })
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{positions:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|t| t == strings::BUTTON_WINDOWS_ENABLE_ALL)
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|t| t == strings::BUTTON_WINDOWS_DISABLE_ALL)
+    );
+}
+
+#[test]
 fn the_appearance_page_renders_a_windows_card_with_one_switch_per_kind() {
     let (mut model, _dir) = saving_model();
     model.selected = SettingsSection::Appearance;

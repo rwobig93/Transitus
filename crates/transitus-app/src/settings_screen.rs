@@ -201,6 +201,8 @@ pub enum Message {
     ConnectBarChordSelected(ConnectBarChord),
     /// A window kind's switch; saved at once and applied by `WindowModes::set_window_memory`.
     WindowMemoryToggled(ChildKind, bool),
+    /// The Enable all and Disable all buttons of the window switches; saved at once.
+    WindowMemoryAll(bool),
     Osc52Selected(Osc52Policy),
     Pkcs11Edited(String),
     Pkcs11Submitted,

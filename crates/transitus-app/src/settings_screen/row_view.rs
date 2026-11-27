@@ -52,9 +52,21 @@ impl SettingsModel {
         container(cell).id(row.id.widget_id()).into()
     }
 
-    /// One remember-window switch per window kind, wrapped at most three to a line.
+    /// The Enable all and Disable all buttons above one remember-window switch per window kind,
+    /// ordered by label and wrapped at most three to a line.
     fn window_memory_view<'a>(&'a self) -> Element<'a, Message> {
-        let boxes = ChildKind::ALL.map(|kind| {
+        let bulk = |label: &'static str, remembered: bool| {
+            ButtonKind::Secondary.button(label).on_press_maybe(
+                self.window_memory_all_changes(remembered)
+                    .then_some(Message::WindowMemoryAll(remembered)),
+            )
+        };
+        let buttons = row![
+            bulk(strings::BUTTON_WINDOWS_ENABLE_ALL, true),
+            bulk(strings::BUTTON_WINDOWS_DISABLE_ALL, false),
+        ]
+        .spacing(style::SPACE_SM);
+        let boxes = ChildKind::sorted_by_label().map(|kind| {
             let remembered = !self
                 .effective
                 .windows_not_remembered
@@ -66,12 +78,12 @@ impl SettingsModel {
                     .on_toggle(move |on| Message::WindowMemoryToggled(kind, on)),
             )
         });
-        iced::widget::Row::with_children(boxes)
+        let grid = iced::widget::Row::with_children(boxes)
             .spacing(style::SPACE_MD)
             .width(WINDOW_MEMORY_BLOCK_WIDTH)
             .wrap()
-            .vertical_spacing(style::SPACE_SM)
-            .into()
+            .vertical_spacing(style::SPACE_SM);
+        column![buttons, grid].spacing(style::SPACE_SM).into()
     }
 
     /// The control of a theme, window or tooltip row.

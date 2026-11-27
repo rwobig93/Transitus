@@ -8,23 +8,23 @@
 # name = "vg"
 # type = "string"
 # label = "Volume group"
-# description = "The LVM volume group that gets the new disk. Leave empty to choose from a list (a host with one group uses it)."
+# description = "The LVM volume group that gets the new disk. Leave empty to choose from the groups of the host (a host with one group uses it)."
 # [[parameter]]
 # name = "lv"
 # type = "string"
 # label = "Logical volume"
-# description = "The name of the mounted logical volume to grow into the new disk, such as root. Leave empty to choose from a list."
+# description = "The name of the mounted logical volume to grow into the new disk, such as root. Leave empty to choose from the volumes that can grow (a group with one uses it)."
 # [[parameter]]
 # name = "grow_by"
 # type = "string"
 # label = "Grow by"
-# description = "all (every free byte of the volume group once the disk is in it), or a size to add to the logical volume such as 20G."
+# description = "all (every free byte of the volume group once the disk is in it), or a size to add to the logical volume: a number with an optional unit (K, M, G, T, P, KiB, MiB, GiB, TiB, PiB), at least 16 MiB, for example 20G, 512M or 1.5GiB."
 # default = "all"
 # [[parameter]]
 # name = "dry_run_only"
 # type = "boolean"
-# label = "Plan only"
-# description = "Show the plan and the dry-run output, then stop without changing anything."
+# label = "Dry run only"
+# description = "Show the plan and stop before anything is changed"
 # default = false
 """Adds one unused whole disk of the open SSH tab's host to an LVM volume group and grows a mounted logical volume and its filesystem
 into it. The disk is chosen from a list of the disks that are provably unused: no partitions, no signature (`wipefs -n`, `blkid -p`
@@ -86,6 +86,7 @@ from transitus_sysadmin.lvm import (
 	VgExtendStep,
 	VgInfo,
 )
+from transitus_sysadmin.pick import ListPicker
 
 # endregion
 
@@ -93,6 +94,8 @@ from transitus_sysadmin.lvm import (
 
 SLUG = "lvm-add-disk"
 BACKUP_FOLDER = "/root"
+GROW_BY_FORMS = "`all` or a size such as `20G`, `512M` or `1.5GiB`"
+GROW_BY_PATTERN = r"all|[0-9]+(?:\.[0-9]+)?(?:B|K|M|G|T|P|KiB|MiB|GiB|TiB|PiB|kB|MB|GB|TB|PB)?"
 LVM2_TOOLS = ("pvcreate", "vgextend", "lvextend")
 PROBE_TOOLS = ("wipefs", "blkid")
 LVM2_INSTALL = {
@@ -141,7 +144,7 @@ class LvmAddDiskTask(SysadminTask):
 		return [
 			ParamSpec("vg", ParamType.STRING, kind=ValidatorKind.VG_LV),
 			ParamSpec("lv", ParamType.STRING, kind=ValidatorKind.VG_LV),
-			ParamSpec("grow_by", ParamType.STRING, default="all"),
+			ParamSpec("grow_by", ParamType.STRING, default="all", pattern=GROW_BY_PATTERN, pattern_hint=GROW_BY_FORMS),
 		]
 
 	def probe(self, ctx: TaskContext) -> None:
@@ -238,10 +241,8 @@ class LvmAddDiskTask(SysadminTask):
 			ctx.out(f"Volume group: {group.name} (the only one)")
 		else:
 			options = [Choice(row.name, f"{row.name}  {SizeFormatter.format(row.size)}, {SizeFormatter.format(row.free)} free") for row in groups]
-			value = ctx.ui.select("Which volume group gets the new disk?", options, title="Add a disk to LVM")
-			group = next((row for row in groups if row.name == value), None)
-			if group is None:
-				raise CancelledError("no volume group was chosen; nothing was changed")
+			value = ListPicker.one(ctx, "vg", None, options, question="Which volume group gets the new disk?", title="Add a disk to LVM")
+			group = next(row for row in groups if row.name == value)
 		Validators.vg_lv(group.name)
 		if group.missing:
 			raise RefusedError(f"volume group {group.name} reports {group.missing} missing physical volume(s); repair or remove them before adding a disk")
@@ -283,11 +284,8 @@ class LvmAddDiskTask(SysadminTask):
 			ctx.out(f"Logical volume: {usable[0].label()} (the only one that can grow)")
 			return usable[0]
 		options = [Choice(row.lv.path, row.label()) for row in usable]
-		value = ctx.ui.select(f"Which logical volume of {group.name} should grow into the new disk?", options, title="Add a disk to LVM")
-		choice = next((row for row in usable if row.lv.path == value), None)
-		if choice is None:
-			raise CancelledError("no logical volume was chosen; nothing was changed")
-		return choice
+		value = ListPicker.one(ctx, "lv", None, options, question=f"Which logical volume of {group.name} should grow into the new disk?", title="Add a disk to LVM")
+		return next(row for row in usable if row.lv.path == value)
 
 	@staticmethod
 	def __lv_choice(lv: LvInfo, blocks: BlockTree) -> LvChoice:

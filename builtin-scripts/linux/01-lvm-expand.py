@@ -13,25 +13,20 @@
 # name = "grow_by"
 # type = "string"
 # label = "Grow by"
-# description = "all (every free byte of the volume group), or a size to add to the logical volume such as 10G. A filesystem on a plain partition always grows to the end of the disk."
+# description = "all (every free byte of the volume group), or a size to add to the logical volume: a number with an optional unit (K, M, G, T, P, KiB, MiB, GiB, TiB, PiB), at least 16 MiB, for example 10G, 512M or 1.5GiB. A filesystem on a plain partition always grows to the end of the disk."
 # default = "all"
 # [[parameter]]
 # name = "rescan"
-# type = "boolean"
+# type = "choice"
 # label = "Rescan the disk"
-# description = "Ask the kernel to re-read the disk size before growing (only when a partition or physical volume has to grow)."
-# default = true
-# [[parameter]]
-# name = "force_rescan"
-# type = "boolean"
-# label = "Rescan even if nothing is visible to grow"
-# description = "Rescan the disk although the kernel shows no new space yet, for a disk that was just enlarged in the hypervisor; run the script again afterwards."
-# default = false
+# description = "auto asks the kernel to re-read the disk size only when a partition or physical volume has to grow; always rescans even when the kernel shows no new space yet (a disk just enlarged in the hypervisor - run the script again afterwards); never skips the rescan."
+# choices = ["auto", "always", "never"]
+# default = "auto"
 # [[parameter]]
 # name = "dry_run_only"
 # type = "boolean"
-# label = "Plan only"
-# description = "Show the plan and the dry-run output, then stop without changing anything."
+# label = "Dry run only"
+# description = "Show the plan and stop before anything is changed"
 # default = false
 """Grows the disk, partition, LVM physical volume, logical volume and filesystem behind a mount point of the open SSH tab's host,
 after the hypervisor or cloud disk was enlarged. It never shrinks anything. A filesystem on a plain partition (no LVM) is grown too.
@@ -52,7 +47,6 @@ from datetime import UTC, datetime
 
 # Local packages
 from transitus_sysadmin import (
-	CancelledError,
 	Choice,
 	DistroFamily,
 	Outcome,
@@ -70,7 +64,6 @@ from transitus_sysadmin import (
 	SysadminTask,
 	Table,
 	TaskContext,
-	ValidationError,
 	ValidatorKind,
 	Validators,
 	require_api,
@@ -90,6 +83,7 @@ from transitus_sysadmin.lvm import (
 	RescanStep,
 	VgBackupStep,
 )
+from transitus_sysadmin.pick import ListPicker
 
 # endregion
 
@@ -100,6 +94,9 @@ SLUG = "lvm-expand"
 GROWPART_PACKAGES = {DistroFamily.RHEL: "cloud-utils-growpart", DistroFamily.DEBIAN: "cloud-guest-utils"}
 RPM_MANAGERS = frozenset({PackageManager.DNF5, PackageManager.DNF, PackageManager.YUM})
 BACKUP_FOLDER = "/root"
+RESCAN_CHOICES = ("auto", "always", "never")
+GROW_BY_FORMS = "`all` or a size such as `10G`, `512M` or `1.5GiB`"
+GROW_BY_PATTERN = r"all|[0-9]+(?:\.[0-9]+)?(?:B|K|M|G|T|P|KiB|MiB|GiB|TiB|PiB|kB|MB|GB|TB|PB)?"
 
 # endregion
 
@@ -117,8 +114,7 @@ class LvmExpandTask(SysadminTask):
 		self.__now = now or (lambda: datetime.now(UTC))
 		self.__state: LvmState | None = None
 		self.__grow = GrowBy()
-		self.__rescan = True
-		self.__force_rescan = False
+		self.__rescan = "auto"
 		self.__method = "growpart"
 		self.__package: tuple[str, str] | None = None
 		self.__backup_path = ""
@@ -127,17 +123,13 @@ class LvmExpandTask(SysadminTask):
 	def parameter_spec(self) -> list[ParamSpec]:
 		return [
 			ParamSpec("target", ParamType.STRING, kind=ValidatorKind.ABS_PATH),
-			ParamSpec("grow_by", ParamType.STRING, default="all"),
-			ParamSpec("rescan", ParamType.BOOLEAN, default="true"),
-			ParamSpec("force_rescan", ParamType.BOOLEAN, default="false"),
+			ParamSpec("grow_by", ParamType.STRING, default="all", pattern=GROW_BY_PATTERN, pattern_hint=GROW_BY_FORMS),
+			ParamSpec("rescan", ParamType.CHOICE, default="auto", choices=RESCAN_CHOICES),
 		]
 
 	def probe(self, ctx: TaskContext) -> None:
 		self.__grow = GrowBy.parse(ctx.params.require_text("grow_by"))
-		self.__rescan = ctx.params.flag("rescan")
-		self.__force_rescan = ctx.params.flag("force_rescan")
-		if self.__force_rescan and not self.__rescan:
-			raise ValidationError("force_rescan=true and rescan=false contradict each other; choose one")
+		self.__rescan = ctx.params.require_text("rescan")
 		target = ctx.params.text("target") or self.__choose_target(ctx)
 		ctx.progress(None, f"Reading the filesystem, partitions and volumes of {target}")
 		state = LvmStateReader(ctx.run).read(target)
@@ -161,8 +153,8 @@ class LvmExpandTask(SysadminTask):
 		growing: list[LvmStep] = []
 		if self.__package is not None:
 			steps.append(InstallPackageStep(state, any(parts_needed.values()), *self.__package))
-		if self.__rescan:
-			steps.append(RescanStep(state, self.__force_rescan or disk_grows))
+		if self.__rescan != "never":
+			steps.append(RescanStep(state, self.__rescan == "always" or disk_grows))
 		for member in partitions:
 			growing.append(PartitionGrowStep(state, parts_needed[member.device], member, self.__method))
 		for member in state.members if state.uses_lvm else ():
@@ -197,9 +189,9 @@ class LvmExpandTask(SysadminTask):
 			report.add_row("Metadata backup", backup.path)
 		if after is not None and self.__more_to_grow(after):
 			report.next_actions.append("run this script again: the kernel now shows more space to grow")
-		elif report.outcome == Outcome.NOTHING_TO_DO and self.__rescan and not self.__force_rescan:
+		elif report.outcome == Outcome.NOTHING_TO_DO and self.__rescan == "auto":
 			report.next_actions.append(
-				"if the disk was enlarged just now and its size above has not changed, the kernel may not have noticed yet; run again with force_rescan=true (and then once more)"
+				"if the disk was enlarged just now and its size above has not changed, the kernel may not have noticed yet; run again with rescan=always (and then once more)"
 			)
 
 	@staticmethod
@@ -220,10 +212,7 @@ class LvmExpandTask(SysadminTask):
 			ctx.out(f"Mount point: {offered[0].label()} (the only one that can grow)")
 			return offered[0].mountpoint
 		options = [Choice(row.mountpoint, row.label()) for row in offered]
-		value = ctx.ui.select("Which filesystem should be grown?", options, title="Grow a filesystem")
-		if value is None:
-			raise CancelledError("no mount point was chosen; nothing was changed")
-		return value
+		return ListPicker.one(ctx, "target", None, options, question="Which filesystem should be grown?", title="Grow a filesystem")
 
 	def __check_request(self, state: LvmState) -> None:
 		if not state.uses_lvm:

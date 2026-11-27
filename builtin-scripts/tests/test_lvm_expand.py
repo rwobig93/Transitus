@@ -15,15 +15,17 @@ from typing import Any, cast
 from transitus import TransitusClient
 
 # Local packages
-from transitus_sysadmin import Command, CommandResult, ExitCode, ResultStatus, SysadminRunner, ValidationError
+from transitus_sysadmin import Command, CommandResult, ExitCode, RefusedError, ResultStatus, SysadminRunner, ValidationError
 from transitus_sysadmin._binding import SdkBinding
 from transitus_sysadmin.lvm import BlockTree, GrowBy, LvmCommands, PartedDisk
+from transitus_sysadmin.params import DRY_RUN_DESCRIPTION, DRY_RUN_LABEL
 from transitus_sysadmin.testing import (
 	GIB,
 	MIB,
 	SSH_TAB,
 	Answer,
 	CommandTable,
+	FakeBinding,
 	FakeRemote,
 	FakeTransitusClient,
 	FakeUi,
@@ -38,6 +40,7 @@ from transitus_sysadmin.testing import (
 )
 
 from ._lvm_shortfall import Shortfall
+from ._manifest import ScriptManifest
 
 # endregion
 
@@ -50,6 +53,7 @@ BACKUP = f"/root/transitus-vg-rhel-{STAMP}.vg"
 RESCAN = f"sh -c '{SimulatedLvmHost.RESCAN_SCRIPT}' transitus-sh sda"
 ROOT_LV = "/dev/rhel/root"
 FIXED_NOW = datetime(2026, 10, 21, 12, 0, 0, tzinfo=UTC)
+GROW_BY_FORMS = "expected `all` or a size such as `10G`, `512M` or `1.5GiB`"
 
 # endregion
 
@@ -97,6 +101,13 @@ def mutating(harness: Harness) -> list[str]:
 
 def log_text(harness: Harness) -> str:
 	return "\n".join(harness.output)
+
+
+class UnattendedUi(FakeUi):
+	"""Dialogs of a run nobody can answer: a select is refused like the host does."""
+
+	def select(self, text: str, options: Sequence[Any], *, title: str | None = None, default: str | None = None) -> str | None:
+		raise RefusedError("this run has no dialogs")
 
 
 class LvmExpandCase(unittest.TestCase):
@@ -158,17 +169,17 @@ class GrowTests(LvmExpandCase):
 		text = log_text(harness)
 		self.assertIn("Outcome: nothing to do", text)
 		self.assertIn("Sizes now:", text)
-		self.assertIn("force_rescan=true", text)
+		self.assertIn("rescan=always", text)
 
-	def test_growth_the_kernel_has_not_seen_needs_force_rescan_and_a_second_run(self) -> None:
+	def test_growth_the_kernel_has_not_seen_needs_rescan_always_and_a_second_run(self) -> None:
 		rig = Rig()
 		rig.sim.grow_disk("sda", 10 * GIB, visible=False)
 		code, quiet = rig.run("target=/", answers=False)
 		self.assertEqual((code, mutating(quiet)), (ExitCode.OK, []))
-		self.assertIn("force_rescan=true", log_text(quiet))
+		self.assertIn("rescan=always", log_text(quiet))
 		harness = rig.session()
 		harness.ui.answer("confirm", True)
-		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), ["target=/", "force_rescan=true"])
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), ["target=/", "rescan=always"])
 		self.assertEqual(code, ExitCode.OK, log_text(harness))
 		self.assertEqual(mutating(harness), [RESCAN])
 		self.assertEqual(harness.log.prompts("text"), [])
@@ -178,17 +189,44 @@ class GrowTests(LvmExpandCase):
 		self.assertEqual(mutating(grown)[1:3], ["growpart /dev/sda 2", "partprobe /dev/sda"])
 		self.assertEqual(rig.sim.vg_free("rhel"), 0)
 
-	def test_force_rescan_with_rescan_off_contradicts_itself(self) -> None:
-		code, harness = Rig().run("rescan=false", "force_rescan=true", answers=False)
-		self.assertRefused(harness, code, "contradict")
+	def test_the_old_rescan_names_are_refused(self) -> None:
+		for argv, cause in (
+			(["force_rescan=true"], "unknown parameter `force_rescan`"),
+			(["rescan=true"], "one of auto, always, never"),
+			(["rescan=false"], "one of auto, always, never"),
+		):
+			with self.subTest(argv=argv):
+				harness = Rig().session()
+				code = harness.run(LvmExpandTask(lambda: FIXED_NOW), argv)
+				self.assertRefused(harness, code, cause)
 
-	def test_rescan_off_skips_the_rescan_step(self) -> None:
+	def test_rescan_never_skips_the_rescan_step(self) -> None:
 		rig = Rig()
 		rig.sim.grow_disk("sda", 10 * GIB)
-		code, harness = rig.run("rescan=false")
+		code, harness = rig.run("rescan=never")
 		self.assertEqual(code, ExitCode.OK, log_text(harness))
 		self.assertNotIn(RESCAN, mutating(harness))
 		self.assertEqual(rig.sim.vg_free("rhel"), 0)
+
+	def test_rescan_auto_is_the_default_and_rescans_only_when_a_layer_grows(self) -> None:
+		for argv in ([], ["rescan=auto"]):
+			with self.subTest(argv=argv):
+				rig = Rig()
+				rig.sim.grow_disk("sda", 10 * GIB)
+				code, grown = rig.run("target=/", *argv)
+				self.assertEqual(code, ExitCode.OK, log_text(grown))
+				self.assertEqual(mutating(grown)[0], RESCAN)
+				code, idle = Rig().run("target=/", *argv, answers=False)
+				self.assertEqual((code, mutating(idle)), (ExitCode.OK, []))
+				self.assertIn("rescan=always", log_text(idle))
+
+	def test_rescan_always_rescans_although_nothing_is_visible_and_stops_suggesting_it(self) -> None:
+		rig = Rig()
+		harness = rig.session()
+		harness.ui.answer("confirm", True)
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), ["target=/", "rescan=always"])
+		self.assertEqual((code, mutating(harness)), (ExitCode.OK, [RESCAN]))
+		self.assertNotIn("rescan=always", log_text(harness))
 
 	def test_a_sized_grow_adds_exactly_that_much_and_all_takes_the_rest(self) -> None:
 		rig = Rig()
@@ -502,6 +540,16 @@ class RefusalTests(LvmExpandCase):
 
 
 class ParameterTests(LvmExpandCase):
+	def test_the_manifest_uses_the_shared_dry_run_wording_and_one_rescan_choice(self) -> None:
+		manifest = ScriptManifest("lvm-expand")
+		self.assertEqual(manifest.names, ["target", "grow_by", "rescan", "dry_run_only"])
+		dry = manifest.parameter("dry_run_only")
+		self.assertEqual((dry["label"], dry["description"]), (DRY_RUN_LABEL, DRY_RUN_DESCRIPTION))
+		rescan = manifest.parameter("rescan")
+		self.assertEqual((rescan["type"], rescan["choices"], rescan["default"]), ("choice", ["auto", "always", "never"], "auto"))
+		for example in ("all", "10G", "512M", "1.5GiB"):
+			self.assertIn(example, manifest.parameter("grow_by")["description"])
+
 	def test_a_hostile_target_is_rejected_before_it_can_reach_a_command(self) -> None:
 		rig = Rig()
 		harness = rig.session()
@@ -514,10 +562,10 @@ class ParameterTests(LvmExpandCase):
 
 	def test_bad_sizes_and_unknown_parameters_are_refused(self) -> None:
 		for argv, cause in (
-			(["grow_by=-5G"], "starts with `-`"),
-			(["grow_by=banana"], "not allowed characters"),
+			(["grow_by=-5G"], GROW_BY_FORMS),
+			(["grow_by=banana"], GROW_BY_FORMS),
 			(["grow_by=1M"], "smaller than"),
-			(["grow_by=10G; rm"], "not allowed characters"),
+			(["grow_by=10G; rm"], GROW_BY_FORMS),
 			(["colour=red"], "unknown parameter"),
 			(["target=/var/../etc"], "contains `..`"),
 		):
@@ -584,13 +632,21 @@ class ChooseTargetTests(LvmExpandCase):
 		self.assertEqual(harness.log.prompts("select"), [])
 		self.assertEqual(mutating(harness)[-1], "lvextend -r -l +100%FREE /dev/rhel/var")
 
+	def test_an_unattended_run_with_several_candidates_is_refused_naming_the_parameter(self) -> None:
+		harness = self.two_volumes().session()
+		harness.ui = UnattendedUi(log=harness.log, vault=harness.vault)
+		harness.binding = FakeBinding(harness.remote, harness.ui, harness.reporter)
+		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
+		self.assertRefused(harness, code, "`target` is empty and nobody can pick it in this run")
+		self.assertIn("pass `target=...`", log_text(harness))
+
 	def test_a_cancelled_choice_changes_nothing(self) -> None:
 		rig = self.two_volumes()
 		harness = rig.session()
 		harness.ui.answer("select", None, matching=self.WHICH)
 		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
 		self.assertNotEqual(code, ExitCode.FAILED, log_text(harness))
-		self.assertIn("no mount point was chosen", log_text(harness))
+		self.assertIn("no value was picked for `target`", log_text(harness))
 		self.assertEqual(mutating(harness), [])
 		self.assertEqual(harness.log.prompts("confirm"), [])
 
@@ -640,7 +696,7 @@ class ConfirmationTests(LvmExpandCase):
 		rig.sim.grow_disk("sda", 10 * GIB, visible=False)
 		harness = rig.session()
 		harness.ui.answer("confirm", True)
-		harness.run(LvmExpandTask(lambda: FIXED_NOW), ["target=/", "force_rescan=true"])
+		harness.run(LvmExpandTask(lambda: FIXED_NOW), ["target=/", "rescan=always"])
 		self.assertFalse(harness.ui.prompts[0].danger)
 
 	def test_dry_run_only_stops_after_the_plan(self) -> None:

@@ -16,15 +16,17 @@ from typing import Any, cast
 from transitus import TransitusClient
 
 # Local packages
-from transitus_sysadmin import Command, CommandResult, ExitCode, ResultStatus, SysadminRunner, ValidationError
+from transitus_sysadmin import Command, CommandResult, ExitCode, RefusedError, ResultStatus, SysadminRunner, ValidationError
 from transitus_sysadmin._binding import SdkBinding
 from transitus_sysadmin.lvm import DiskVerdict, GrowBy, LvmCommands, UnusedDiskFinder
+from transitus_sysadmin.params import DRY_RUN_DESCRIPTION, DRY_RUN_LABEL
 from transitus_sysadmin.testing import (
 	GIB,
 	MIB,
 	SSH_TAB,
 	Answer,
 	CommandTable,
+	FakeBinding,
 	FakeRemote,
 	FakeTransitusClient,
 	FakeUi,
@@ -40,6 +42,7 @@ from transitus_sysadmin.testing import (
 )
 
 from ._lvm_shortfall import Shortfall
+from ._manifest import ScriptManifest
 
 # endregion
 
@@ -56,6 +59,7 @@ FIRST_RUN = [f"vgcfgbackup -f {BACKUP} rhel", f"pvcreate -qq {DISK}", f"vgextend
 PV_TITLE = f"Initialise {DISK} as an LVM physical volume"
 VG_TITLE = f"Add {DISK} to volume group rhel"
 WHICH_DISK = "Which disk"
+GROW_BY_FORMS = "expected `all` or a size such as `20G`, `512M` or `1.5GiB`"
 
 # endregion
 
@@ -152,6 +156,13 @@ class Patch:
 			return Answer(results[min(len(calls), len(results)) - 1], mutates=False)
 
 		return override
+
+
+class UnattendedUi(FakeUi):
+	"""Dialogs of a run nobody can answer: a select is refused like the host does."""
+
+	def select(self, text: str, options: Sequence[Any], *, title: str | None = None, default: str | None = None) -> str | None:
+		raise RefusedError("this run has no dialogs")
 
 
 class LaxUi(FakeUi):
@@ -638,14 +649,64 @@ class ResultTests(LvmAddDiskCase):
 
 
 class ParameterTests(LvmAddDiskCase):
+	def test_the_manifest_uses_the_shared_dry_run_wording_and_lists_the_size_forms(self) -> None:
+		manifest = ScriptManifest("lvm-add-disk")
+		self.assertEqual(manifest.names, ["vg", "lv", "grow_by", "dry_run_only"])
+		dry = manifest.parameter("dry_run_only")
+		self.assertEqual((dry["label"], dry["description"]), (DRY_RUN_LABEL, DRY_RUN_DESCRIPTION))
+		for example in ("all", "20G", "512M", "1.5GiB"):
+			self.assertIn(example, manifest.parameter("grow_by")["description"])
+
+	@staticmethod
+	def two_groups_with_two_volumes() -> Rig:
+		sim = SimulatedLvmHost.single_disk(20 * GIB).add_disk("sdc", 10 * GIB).add_disk("sdb", 10 * GIB)
+		sim.add_pv("sdc").add_vg("data", "sdc")
+		sim.add_lv("data", "vol", 4 * GIB, fstype="xfs", mountpoint="/data").add_lv("data", "logs", 4 * GIB, fstype="ext4", mountpoint="/logs")
+		return Rig(sim)
+
+	def test_an_empty_volume_asks_which_one_among_several_and_a_given_one_does_not(self) -> None:
+		rig = self.two_groups_with_two_volumes()
+		harness = rig.session()
+		harness.ui.answer("select", "/dev/data/logs", matching="Which logical volume")
+		rig.confirmed(harness)
+		code, harness = rig.run("vg=data", harness=harness)
+		self.assertEqual(code, ExitCode.OK, log_text(harness))
+		self.assertEqual(mutating(harness)[-1], "lvextend -r -l +100%FREE /dev/data/logs")
+		lvs = harness.ui.prompts[0]
+		self.assertEqual([option.value for option in lvs.options], ["/dev/data/vol", "/dev/data/logs"])
+		code, given = rig.run("vg=data", "lv=vol", harness=rig.confirmed(rig.session()))
+		self.assertEqual(code, ExitCode.OK, log_text(given))
+		self.assertEqual([prompt.text for prompt in given.ui.prompts if "Which logical volume" in prompt.text], [])
+
+	def test_a_closed_group_or_volume_dialog_cancels_naming_the_parameter(self) -> None:
+		for argv, asked, cause in (([], "volume group gets", "no value was picked for `vg`"), (["vg=data"], "Which logical volume", "no value was picked for `lv`")):
+			with self.subTest(argv=argv):
+				harness = self.two_groups_with_two_volumes().session()
+				harness.ui.answer("select", None, matching=asked)
+				code = harness.run(LvmAddDiskTask(lambda: FIXED_NOW), argv)
+				self.assertNotEqual(code, ExitCode.FAILED, log_text(harness))
+				self.assertIn(cause, log_text(harness))
+				self.assertEqual(mutating(harness), [])
+				self.assertEqual(harness.log.prompts("confirm"), [])
+
+	def test_an_unattended_run_with_an_empty_group_or_volume_is_refused_naming_the_parameter(self) -> None:
+		for argv, cause in (([], "`vg` is empty and nobody can pick it in this run"), (["vg=data"], "`lv` is empty and nobody can pick it in this run")):
+			with self.subTest(argv=argv):
+				harness = self.two_groups_with_two_volumes().session()
+				harness.ui = UnattendedUi(log=harness.log, vault=harness.vault)
+				harness.binding = FakeBinding(harness.remote, harness.ui, harness.reporter)
+				code = harness.run(LvmAddDiskTask(lambda: FIXED_NOW), argv)
+				self.assertRefused(harness, code, cause)
+
 	def test_hostile_and_bad_parameters_are_refused_before_they_reach_a_command(self) -> None:
 		for argv, cause in (
 			(["vg=rhel; rm -rf /"], "vg"),
 			(["vg=-ff"], "vg"),
 			(["lv=../root"], "lv"),
 			(["lv=root$(reboot)"], "lv"),
-			(["grow_by=-5G"], "starts with `-`"),
-			(["grow_by=10G; rm"], "not allowed characters"),
+			(["grow_by=-5G"], GROW_BY_FORMS),
+			(["grow_by=banana"], GROW_BY_FORMS),
+			(["grow_by=10G; rm"], GROW_BY_FORMS),
 			(["grow_by=1M"], "smaller than"),
 			(["colour=red"], "unknown parameter"),
 		):

@@ -9,12 +9,12 @@ import hashlib
 import re
 import struct
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import ClassVar
 
 # Local packages
-from transitus_sysadmin import CommandResult, ExitCode, PrivilegeMode, RunResult, SysadminRunner, SysadminTask
+from transitus_sysadmin import Choice, CommandResult, ExitCode, PrivilegeMode, RefusedError, RunResult, SysadminRunner, SysadminTask
 from transitus_sysadmin.testing import (
 	Answer,
 	CommandTable,
@@ -421,6 +421,16 @@ class SimulatedUsersHost:
 		return None
 
 	# endregion
+
+
+class UnattendedUi(FakeUi):
+	"""A run nobody can answer: every list dialog is refused like the host does."""
+
+	def select(self, text: str, options: Sequence[Choice], *, title: str | None = None, default: str | None = None) -> str | None:
+		raise RefusedError("no one can answer dialogs in this run")
+
+	def checklist(self, text: str, options: Sequence[Choice], *, title: str | None = None, minimum: int | None = None, maximum: int | None = None) -> list[str] | None:
+		raise RefusedError("no one can answer dialogs in this run")
 
 
 class HostRun:

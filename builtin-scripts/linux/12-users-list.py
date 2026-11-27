@@ -10,7 +10,7 @@
 # name = "user"
 # type = "string"
 # label = "User"
-# description = "An existing local login name; empty lists all human accounts"
+# description = "An existing local login name; leave it empty to list all human accounts"
 # pattern = "^[A-Za-z_][A-Za-z0-9_.-]{0,31}$"
 
 """Users list (12-users-list). Built on `transitus_sysadmin`: root and every account with uid 1000 or more and a login shell, with the lock state of

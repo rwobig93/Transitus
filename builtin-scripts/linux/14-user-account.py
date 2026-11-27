@@ -10,9 +10,8 @@
 # name = "action"
 # type = "choice"
 # label = "Action"
-# description = "lock and unlock change the password lock of the user; add_to_group appends the user to a group"
+# description = "lock and unlock change the password lock of the user; add_to_group appends the user to a group. Required: pick one"
 # choices = ["lock", "unlock", "add_to_group"]
-# default = "lock"
 # [[parameter]]
 # name = "user"
 # type = "string"
@@ -24,7 +23,7 @@
 # name = "group"
 # type = "string"
 # label = "Group"
-# description = "For add_to_group: an existing group; empty picks the admin group of the distribution (wheel or sudo). The user is appended, never replaced"
+# description = "Required for add_to_group: an existing group, for example wheel or sudo. The user is appended, never replaced"
 # [[parameter]]
 # name = "dry_run_only"
 # type = "boolean"
@@ -45,8 +44,8 @@ import sys
 
 # Local packages
 from transitus_sysadmin import (
+	Choice,
 	Command,
-	DistroFamily,
 	Outcome,
 	ParamSpec,
 	ParamType,
@@ -59,10 +58,12 @@ from transitus_sysadmin import (
 	SysadminTask,
 	Table,
 	TaskContext,
+	ValidationError,
 	ValidatorKind,
 	require_api,
 )
 from transitus_sysadmin.accounts import ROOT, AccountState, HostReader, KeysPlan
+from transitus_sysadmin.pick import ListPicker
 
 # endregion
 
@@ -144,29 +145,34 @@ class UserAccountTask(SysadminTask):
 	probe_needs_root = True
 
 	def __init__(self) -> None:
-		self.__action = LOCK
+		self.__action = ""
 		self.__reader: HostReader | None = None
 		self.__state: AccountState | None = None
 		self.__group = ""
 
 	def parameter_spec(self) -> list[ParamSpec]:
 		return [
-			ParamSpec("action", ParamType.CHOICE, default=LOCK, choices=ACTIONS),
+			ParamSpec("action", ParamType.CHOICE, choices=ACTIONS),
 			ParamSpec("user", required=True, kind=ValidatorKind.USERNAME),
-			ParamSpec("group", kind=ValidatorKind.GROUP),
+			ParamSpec("group", kind=ValidatorKind.GROUP, required_when=("action", ADD_TO_GROUP)),
 		]
 
 	def probe(self, ctx: TaskContext) -> None:
 		params = ctx.params
-		self.__action = params.require_text("action")
+		self.__action = self.__pick_action(ctx, params.text("action"))
 		user = params.require_text("user")
+		# An action picked in the dialog has not been through the parameter check yet.
+		if self.__action == ADD_TO_GROUP and params.text("group") is None:
+			raise ValidationError(f"parameter `group` is required when `action` is `{ADD_TO_GROUP}`")
 		if self.__action == LOCK:
 			self.__refuse_lock(user, ctx.facts.user)
 		reader = HostReader(ctx)
 		self.__reader = reader
 		self.__state = reader.state(reader.target(user), files=False)
 		if self.__action == ADD_TO_GROUP:
-			self.__group = self.__resolve_group(ctx, reader, params.text("group"))
+			self.__group = params.require_text("group")
+			if not reader.group_exists(self.__group):
+				raise RefusedError(f"the group `{self.__group}` does not exist on this host")
 
 	def build_plan(self, ctx: TaskContext) -> Plan:
 		reader, state = self.__require_probe()
@@ -194,17 +200,14 @@ class UserAccountTask(SysadminTask):
 		if self.__action == LOCK:
 			report.result_note(LOCK_NOTE)
 
-	def __resolve_group(self, ctx: TaskContext, reader: HostReader, given: str | None) -> str:
-		if given is not None:
-			if not reader.group_exists(given):
-				raise RefusedError(f"the group `{given}` does not exist on this host")
-			return given
-		order = ("sudo", "wheel") if ctx.facts.family is DistroFamily.DEBIAN else ("wheel", "sudo")
-		for name in order:
-			if reader.group_exists(name):
-				ctx.out(f"Admin group of this host: {name}")
-				return name
-		raise RefusedError("neither the group wheel nor sudo exists; name the group in the `group` parameter")
+	@staticmethod
+	def __pick_action(ctx: TaskContext, given: str | None) -> str:
+		"""The given action, else the one picked in the dialog; a run nobody can answer is refused naming the allowed values."""
+		options = [Choice(LOCK, "Lock the password"), Choice(UNLOCK, "Unlock the password"), Choice(ADD_TO_GROUP, "Add the user to a group")]
+		try:
+			return ListPicker.one(ctx, "action", given, options, question="What should change on the account?", title="User: lock state and groups")
+		except RefusedError as error:
+			raise RefusedError(f"parameter `action` is required: pass one of {', '.join(ACTIONS)} (`action=...`); {error}") from None
 
 	@staticmethod
 	def __refuse_lock(user: str, login: str) -> None:

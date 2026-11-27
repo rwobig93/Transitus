@@ -14,7 +14,7 @@ from typing import cast
 from transitus import TransitusClient
 
 # Local packages
-from transitus_sysadmin import ExitCode, ResultStatus, SysadminRunner
+from transitus_sysadmin import ExitCode, ResultStatus, SysadminRunner, ValidationError
 from transitus_sysadmin._binding import SdkBinding
 from transitus_sysadmin.testing import SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, ProbeOutput, ResultReview, ScriptLoader
 
@@ -35,6 +35,7 @@ from ._users_host import (
 	HostDir,
 	HostFile,
 	HostRun,
+	UnattendedUi,
 )
 
 # endregion
@@ -62,7 +63,7 @@ class KeyLineTests(unittest.TestCase):
 		return SCRIPT.PublicKeyLine.parse(text)
 
 	def refused(self, text: str) -> str:
-		with self.assertRaises(SCRIPT.ValidationError) as caught:
+		with self.assertRaises(ValidationError) as caught:
 			SCRIPT.PublicKeyLine.parse(text)
 		return str(caught.exception)
 
@@ -196,7 +197,7 @@ class AddKeyTests(UsersCase):
 				self.assertEqual(host.keys_of("alice").splitlines()[-1], EC1)
 		host = self.host()
 		run = UsersRun(host, login="carol")
-		run.ui.answer("select", "1").answer("confirm", True)
+		run.ui.answer("checklist", ["1"]).answer("confirm", True)
 		self.assertEqual(run.run("action=remove", "user=alice"), ExitCode.OK, run.text)
 		self.assertEqual(host.keys_of("alice"), ED1 + "\n")
 
@@ -346,7 +347,7 @@ class RefusalTests(UsersCase):
 	def test_an_add_without_a_public_key_is_refused_before_any_host_command(self) -> None:
 		run = self.run_with(self.host(), "action=add", "user=alice")
 		self.assertEqual(run.code, ExitCode.REFUSED, run.text)
-		self.assertIn("parameter `public_key` is required for `add`", run.text)
+		self.assertIn("parameter `public_key` is required when `action` is `add`", run.text)
 		self.assertEqual(run.changes(), [])
 
 	def test_the_old_action_names_are_not_accepted(self) -> None:
@@ -402,7 +403,7 @@ class RemoveKeyTests(UsersCase):
 		host = self.host()
 		host.files["/home/alice/.ssh/authorized_keys"].mode = "640"
 		run = UsersRun(host, login="carol")
-		run.ui.answer("select", "1").answer("confirm", True)
+		run.ui.answer("checklist", ["1"]).answer("confirm", True)
 		code = run.run("action=remove", "user=alice")
 		self.assertEqual(code, ExitCode.OK, run.text)
 		self.assertEqual(run.steps(), ["cp", "replace"])
@@ -413,12 +414,12 @@ class RemoveKeyTests(UsersCase):
 		self.assertEqual(host.files[f"/home/alice/.ssh/authorized_keys.transitus-bak-{STAMP}"].content, ED1 + "\n" + ED2 + "\n")
 		run.assert_clean()
 
-	def test_the_select_lists_fingerprints_with_line_numbers_and_the_confirm_is_a_danger_confirm(self) -> None:
+	def test_the_checklist_lists_fingerprints_with_line_numbers_and_the_confirm_is_a_danger_confirm(self) -> None:
 		host = self.host()
 		run = UsersRun(host)
-		run.ui.answer("select", "0").answer("confirm", True).answer("text", "REMOVE MY OWN KEY alice")
+		run.ui.answer("checklist", ["0"]).answer("confirm", True).answer("text", "REMOVE MY OWN KEY alice")
 		run.run("action=remove", "user=alice")
-		(select,) = [prompt for prompt in run.ui.prompts if prompt.dialog == "select"]
+		(select,) = [prompt for prompt in run.ui.prompts if prompt.dialog == "checklist"]
 		self.assertEqual(
 			[option.label for option in select.options], [f"line 1: {ED1_DIGEST} ED25519 256 bits alice@laptop", f"line 2: {ED2_DIGEST} ED25519 256 bits alice@workstation"]
 		)
@@ -431,7 +432,7 @@ class RemoveKeyTests(UsersCase):
 		host = self.host()
 		host.files["/home/bob/.ssh/authorized_keys"].content = RSA1 + "\n" + ED3 + "\n"
 		run = UsersRun(host)
-		run.ui.answer("select", "0").answer("confirm", True)
+		run.ui.answer("checklist", ["0"]).answer("confirm", True)
 		self.assertEqual(run.run("action=remove", "user=bob"), ExitCode.OK, run.text)
 		self.assertEqual(run.ui.prompts[-1].dialog, "confirm")
 		self.assertEqual(host.keys_of("bob"), ED3 + "\n")
@@ -448,7 +449,7 @@ class RemoveKeyTests(UsersCase):
 	def test_the_login_users_own_key_needs_a_typed_confirmation(self) -> None:
 		host = self.host()
 		run = UsersRun(host)
-		run.ui.answer("select", "0").answer("confirm", True).answer("text", "REMOVE MY OWN KEY alice")
+		run.ui.answer("checklist", ["0"]).answer("confirm", True).answer("text", "REMOVE MY OWN KEY alice")
 		self.assertEqual(run.run("action=remove", "user=alice"), ExitCode.OK, run.text)
 		(typed,) = [prompt for prompt in run.ui.prompts if prompt.dialog == "text"]
 		self.assertIn("Type REMOVE MY OWN KEY alice to go ahead", typed.text)
@@ -457,7 +458,7 @@ class RemoveKeyTests(UsersCase):
 	def test_a_dismissed_typed_confirmation_removes_nothing(self) -> None:
 		host = self.host()
 		run = UsersRun(host)
-		run.ui.answer("select", "0").answer("confirm", True).answer("text", None)
+		run.ui.answer("checklist", ["0"]).answer("confirm", True).answer("text", None)
 		self.assertEqual(run.run("action=remove", "user=alice"), ExitCode.DECLINED, run.text)
 		self.assertEqual(run.changes(), [])
 		run.log.assert_nothing_applied_after_decline()
@@ -485,9 +486,9 @@ class RemoveKeyTests(UsersCase):
 		options = f'from="10.0.0.0/8",no-pty {ED2}'
 		host.files["/home/alice/.ssh/authorized_keys"].content = f"# admin keys\n\n{ED1}\n# ci\n{options}\n{ED3}\n"
 		run = UsersRun(host)
-		run.ui.answer("select", "1").answer("confirm", True).answer("text", "REMOVE MY OWN KEY alice")
+		run.ui.answer("checklist", ["1"]).answer("confirm", True).answer("text", "REMOVE MY OWN KEY alice")
 		self.assertEqual(run.run("action=remove", "user=alice"), ExitCode.OK, run.text)
-		(select,) = [prompt for prompt in run.ui.prompts if prompt.dialog == "select"]
+		(select,) = [prompt for prompt in run.ui.prompts if prompt.dialog == "checklist"]
 		self.assertEqual([option.label.split(":")[0] for option in select.options if option.label], ["line 3", "line 5", "line 6"])
 		self.assertEqual(host.keys_of("alice"), f"# admin keys\n\n{ED1}\n# ci\n{ED3}\n")
 
@@ -503,6 +504,59 @@ class RemoveKeyTests(UsersCase):
 		run = UsersRun(host)
 		run.ui.answer("select", None)
 		self.assertEqual(run.run("action=remove", "user=bob"), ExitCode.OK, run.text)
+		self.assertEqual(run.changes(), [])
+
+	def test_a_single_key_is_picked_with_a_select_and_several_with_a_checklist(self) -> None:
+		single = UsersRun(self.host())
+		single.ui.answer("select", "0").answer("confirm", True)
+		single.run("action=remove", "user=bob")
+		self.assertEqual([prompt.dialog for prompt in single.ui.prompts], ["select", "confirm"])
+		several = UsersRun(self.host(), login="carol")
+		several.ui.answer("checklist", ["0"]).answer("confirm", True)
+		several.run("action=remove", "user=alice")
+		self.assertEqual([prompt.dialog for prompt in several.ui.prompts], ["checklist", "confirm"])
+		self.assertEqual(several.ui.prompts[0].text, "Remove which keys of alice?")
+
+	def test_several_picked_keys_are_removed_after_one_backup(self) -> None:
+		host = self.host()
+		run = UsersRun(host, login="carol")
+		run.ui.answer("checklist", ["0", "1"]).answer("confirm", True)
+		self.assertEqual(run.run("action=remove", "user=alice"), ExitCode.OK, run.text)
+		self.assertEqual(run.steps(), ["cp", "replace", "replace"])
+		self.assertEqual(host.keys_of("alice"), "")
+		self.assertEqual(host.files[f"/home/alice/.ssh/authorized_keys.transitus-bak-{STAMP}"].content, ED1 + "\n" + ED2 + "\n")
+		for body in (ED1.split(" ")[1], ED2.split(" ")[1]):
+			self.assertNotIn(body, "\n".join([run.text, *run.ui.texts()]))
+		run.assert_clean()
+
+	def test_picking_every_key_of_the_login_user_is_refused_before_the_confirmation(self) -> None:
+		run = UsersRun(self.host())
+		run.ui.answer("checklist", ["0", "1"])
+		self.assertEqual(run.run("action=remove", "user=alice"), ExitCode.REFUSED, run.text)
+		self.assertIn("removes every key of `alice`", run.text)
+		self.assertEqual(run.changes(), [])
+		self.assertEqual([prompt.dialog for prompt in run.ui.prompts], ["checklist"])
+
+	def test_a_given_public_key_selects_its_line_without_a_list(self) -> None:
+		host = self.host()
+		run = UsersRun(host, login="carol")
+		run.ui.answer("confirm", True)
+		self.assertEqual(run.run("action=remove", "user=alice", f"public_key={ED1}"), ExitCode.OK, run.text)
+		self.assertEqual([prompt.dialog for prompt in run.ui.prompts], ["confirm"])
+		self.assertEqual(host.keys_of("alice"), ED2 + "\n")
+
+	def test_a_given_public_key_that_is_not_in_the_file_is_refused(self) -> None:
+		run = self.run_with(self.host(), "action=remove", "user=alice", f"public_key={ED3}")
+		self.assertEqual(run.code, ExitCode.REFUSED, run.text)
+		self.assertIn("is not in /home/alice/.ssh/authorized_keys", run.text)
+		self.assertEqual(run.changes(), [])
+
+	def test_remove_needs_no_public_key_and_an_unattended_run_names_the_parameter(self) -> None:
+		run = UsersRun(self.host(), login="carol")
+		run.ui = UnattendedUi(log=run.log, vault=run.vault)
+		self.assertEqual(run.run("action=remove", "user=alice"), ExitCode.REFUSED, run.text)
+		self.assertIn("`public_key` is empty and nobody can pick it in this run", run.text)
+		self.assertIn("pass `public_key=...`", run.text)
 		self.assertEqual(run.changes(), [])
 
 	def test_no_file_or_no_key_means_nothing_to_remove(self) -> None:

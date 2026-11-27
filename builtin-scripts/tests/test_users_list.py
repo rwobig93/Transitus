@@ -4,6 +4,7 @@ body, files and passwords read as root, a non-default sshd key file named, and n
 # region Imports
 
 # Python native packages
+from pathlib import Path
 from types import ModuleType
 from typing import cast
 
@@ -106,6 +107,13 @@ class ListTests(UsersCase):
 		self.assertEqual(run.changes(), [])
 		self.assertEqual(run.ui.prompts, [])
 		run.assert_no_forbidden()
+
+	def test_the_user_parameter_says_that_empty_lists_every_account(self) -> None:
+		source = Path(__file__).resolve().parents[1].joinpath("linux", "12-users-list.py").read_text(encoding="utf-8")
+		self.assertIn("leave it empty to list all human accounts", source)
+		run = self.run_with(self.host(), "user=")
+		self.assertEqual(run.code, ExitCode.OK, run.text)
+		self.assertIn("Human accounts (5)", run.text)
 
 	def test_the_old_action_parameter_is_unknown(self) -> None:
 		run = self.run_with(self.host(), "action=list")

@@ -10,7 +10,7 @@
 # name = "action"
 # type = "choice"
 # label = "Action"
-# description = "add appends the public key to the user's authorized_keys; remove asks which key of the user to delete"
+# description = "add appends the public key to the user's authorized_keys; remove lists the keys of the user by fingerprint and deletes the ones you pick"
 # choices = ["add", "remove"]
 # default = "add"
 # [[parameter]]
@@ -24,7 +24,7 @@
 # name = "public_key"
 # type = "string"
 # label = "Public key (one line)"
-# description = "For add: the content of a .pub file, one line starting with the key type (ssh-ed25519, ssh-rsa, ecdsa-sha2-*, sk-*). Never paste a private key"
+# description = "Required for add: the content of a .pub file, one line starting with the key type (ssh-ed25519, ssh-rsa, ecdsa-sha2-*, sk-*). For remove: optional, the key to delete; empty lists the keys of the user by fingerprint to pick from. Never paste a private key"
 # [[parameter]]
 # name = "dry_run_only"
 # type = "boolean"
@@ -44,10 +44,10 @@ the home directory (a symlink) is refused, because root writes there."""
 
 # Python native packages
 import sys
+from collections.abc import Sequence
 
 # Local packages
 from transitus_sysadmin import (
-	CancelledError,
 	Choice,
 	Command,
 	Outcome,
@@ -62,7 +62,6 @@ from transitus_sysadmin import (
 	SysadminTask,
 	Table,
 	TaskContext,
-	ValidationError,
 	ValidatorKind,
 	Validators,
 	require_api,
@@ -70,6 +69,7 @@ from transitus_sysadmin import (
 )
 from transitus_sysadmin.accounts import KEY_FILE, SSH_DIR, Account, AccountState, Fingerprint, HostReader, KeyFileSetting, KeyLine, KeysPlan, PublicKeyLine
 from transitus_sysadmin.command import READ_TIMEOUT_S
+from transitus_sysadmin.pick import ListPicker
 
 # endregion
 
@@ -148,14 +148,13 @@ class AddKeyStep(Step):
 
 
 class RemoveKeyStep(Step):
-	"""Removes the exact chosen line (and any identical duplicate) after a backup. The login user's own keys need a typed confirmation, because the
+	"""Removes the exact chosen lines (and any identical duplicate) after one backup. The login user's own keys need a typed confirmation, because the
 	key in use may be among them."""
 
-	title = "Remove the public key from authorized_keys"
-
-	def __init__(self, state: AccountState, chosen: KeyLine, stamp: str, reader: HostReader, *, own: bool) -> None:
+	def __init__(self, state: AccountState, chosen: Sequence[KeyLine], stamp: str, reader: HostReader, *, own: bool) -> None:
 		self.state = state
-		self.chosen = chosen
+		self.chosen = tuple(chosen)
+		self.title = "Remove the public keys from authorized_keys" if len(self.chosen) > 1 else "Remove the public key from authorized_keys"
 		self.stamp = stamp
 		self.own = own
 		self.destructive = own
@@ -166,25 +165,32 @@ class RemoveKeyStep(Step):
 	def commands(self) -> list[Command]:
 		file = self.state.account.key_file
 		# Removes every line equal to "$1" from "$2": the new file starts as a full copy (owner, mode, SELinux context), is rewritten in place and renamed over.
-		replace = Command.sh(
-			'umask 077; cp --preserve=all "$2" "$3" || { rm -f "$3"; exit 1; }; grep -vxF -- "$1" "$2" > "$3"; s=$?; if [ "$s" -gt 1 ] || ! mv -f "$3" "$2"; then rm -f "$3"; exit 1; fi',
-			self.chosen.text,
-			file,
-			file + NEW_SUFFIX,
-			mutates=True,
-			needs_root=True,
-		)
-		return [Command.argv("cp", "-p", file, self.backup, mutates=True, needs_root=True), replace]
+		# One such command per distinct chosen line, after the single backup of the untouched file.
+		commands = [Command.argv("cp", "-p", file, self.backup, mutates=True, needs_root=True)]
+		for text in dict.fromkeys(line.text for line in self.chosen):
+			commands.append(
+				Command.sh(
+					'umask 077; cp --preserve=all "$2" "$3" || { rm -f "$3"; exit 1; }; grep -vxF -- "$1" "$2" > "$3"; s=$?; if [ "$s" -gt 1 ] || ! mv -f "$3" "$2"; then rm -f "$3"; exit 1; fi',
+					text,
+					file,
+					file + NEW_SUFFIX,
+					mutates=True,
+					needs_root=True,
+				)
+			)
+		return commands
 
 	def apply(self, ctx: TaskContext) -> list[Command]:
 		return self.commands()
 
 	def verify(self, ctx: TaskContext) -> bool:
 		found, _ = self.__reader.fingerprints(self.state.account.key_file)
-		return all(fingerprint.digest != self.chosen.fingerprint.digest for fingerprint in found)
+		gone = {line.fingerprint.digest for line in self.chosen}
+		return all(fingerprint.digest not in gone for fingerprint in found)
 
 	def expected(self, ctx: TaskContext) -> str:
-		return f"{self.state.account.name} no longer accepts {self.chosen.fingerprint.digest} (backup {self.backup})"
+		digests = ", ".join(dict.fromkeys(line.fingerprint.digest for line in self.chosen))
+		return f"{self.state.account.name} no longer accepts {digests} (backup {self.backup})"
 
 	def confirm_phrase(self, ctx: TaskContext) -> str:
 		return f"REMOVE MY OWN KEY {self.state.account.name}" if self.own else ""
@@ -213,17 +219,15 @@ class UserSshKeysTask(SysadminTask):
 		return [
 			ParamSpec("action", ParamType.CHOICE, default=ADD, choices=ACTIONS),
 			ParamSpec("user", required=True, kind=ValidatorKind.USERNAME),
-			ParamSpec("public_key"),
+			ParamSpec("public_key", required_when=("action", ADD)),
 		]
 
 	def probe(self, ctx: TaskContext) -> None:
 		params = ctx.params
 		self.__action = params.require_text("action")
 		user = params.require_text("user")
-		if self.__action == ADD:
-			text = params.text("public_key")
-			if text is None:
-				raise ValidationError("parameter `public_key` is required for `add`")
+		text = params.text("public_key")
+		if text is not None:
 			self.__key = PublicKeyLine.parse(text)
 		reader = HostReader(ctx)
 		self.__reader = reader
@@ -304,29 +308,48 @@ class UserSshKeysTask(SysadminTask):
 			notes.append(f"{state.account.ssh_dir} does not exist and is created (700, owner {state.account.name})")
 		if self.__selinux:
 			notes.append("SELinux enforces: restorecon -R relabels the .ssh folder afterwards")
-		notes += ["Command: " + self.__shown(command, self.__key.text, fingerprint) for command in step.commands()]
+		notes += ["Command: " + self.__shown(command, {self.__key.text: fingerprint}) for command in step.commands()]
 		return KeysPlan([step], notes=notes, danger=False)
 
 	def __plan_remove(self, ctx: TaskContext, reader: HostReader, state: AccountState) -> Plan:
 		account = state.account
 		ctx.out(Fingerprint.list_text("Keys now in " + account.key_file, state.fingerprints))
-		options = [Choice(str(index), f"line {line.number}: {line.fingerprint.describe()}") for index, line in enumerate(self.__lines)]
-		answer = ctx.ui.select(f"Remove which key of {account.name}?", options, title=self.title)
-		if answer is None:
-			raise CancelledError("no key was chosen")
-		chosen = self.__lines[int(answer)]
-		ctx.out(f"Key to remove: line {chosen.number}, {chosen.fingerprint.describe()}")
-		step = RemoveKeyStep(state, chosen, self.__stamp, reader, own=account.name == ctx.facts.user)
-		notes = ["Command: " + self.__shown(command, chosen.text, chosen.fingerprint) for command in step.commands()]
-		notes.append("Every line equal to the chosen one is removed; the backup next to the file restores it")
+		chosen = self.__chosen_lines(ctx, reader, account)
+		own = account.name == ctx.facts.user
+		if own and {line.fingerprint.digest for line in chosen} >= {line.fingerprint.digest for line in self.__lines}:
+			raise RefusedError(f"refused: that removes every key of `{account.name}`, the account this tab is logged in with; keep at least one")
+		for line in chosen:
+			ctx.out(f"Key to remove: line {line.number}, {line.fingerprint.describe()}")
+		step = RemoveKeyStep(state, chosen, self.__stamp, reader, own=own)
+		shown = {line.text: line.fingerprint for line in chosen}
+		notes = ["Command: " + self.__shown(command, shown) for command in step.commands()]
+		notes.append("Every line equal to a chosen one is removed; the backup next to the file restores them")
 		if step.own:
 			notes.append(f"{account.name} is the login user of this tab: the key in use may be the one removed, so a typed confirmation follows")
 		return KeysPlan([step], notes=notes, danger=True)
 
+	def __chosen_lines(self, ctx: TaskContext, reader: HostReader, account: Account) -> list[KeyLine]:
+		"""The lines of the given `public_key` (matched by fingerprint), else the ones picked from the keys of the user listed by fingerprint."""
+		if self.__key is not None:
+			digest = reader.fingerprint_of(self.__key).digest
+			matching = [line for line in self.__lines if line.fingerprint.digest == digest]
+			if not matching:
+				raise RefusedError(f"the given public key is not in {account.key_file}; leave `public_key` empty to pick from the keys of `{account.name}`")
+			return matching
+		options = [Choice(str(index), f"line {line.number}: {line.fingerprint.describe()}") for index, line in enumerate(self.__lines)]
+		if len(options) == 1:
+			picked: tuple[str, ...] = (ListPicker.one(ctx, "public_key", None, options, question=f"Remove the only key of {account.name}?", title=self.title),)
+		else:
+			picked = ListPicker.many(ctx, "public_key", (), options, question=f"Remove which keys of {account.name}?", title=self.title, minimum=1)
+		return [self.__lines[int(index)] for index in picked]
+
 	@staticmethod
-	def __shown(command: Command, line: str, fingerprint: Fingerprint) -> str:
-		"""The command as text with the key line replaced by its fingerprint."""
-		return command.display().replace(line, f"<key {fingerprint.digest}>")
+	def __shown(command: Command, lines: dict[str, Fingerprint]) -> str:
+		"""The command as text with every key line replaced by its fingerprint."""
+		text = command.display()
+		for line, fingerprint in lines.items():
+			text = text.replace(line, f"<key {fingerprint.digest}>")
+		return text
 
 	def __require_reader(self) -> HostReader:
 		if self.__reader is None:

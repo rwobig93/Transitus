@@ -11,7 +11,7 @@ from types import ModuleType
 from transitus_sysadmin import ExitCode, ResultStatus
 from transitus_sysadmin.testing import ScriptLoader
 
-from ._users_host import DISTROS, HostCase, HostRun
+from ._users_host import DISTROS, HostCase, HostRun, UnattendedUi
 
 # endregion
 
@@ -72,7 +72,7 @@ class RefusalTests(UsersCase):
 		for arguments in (
 			("action=lock", "user=carol"),
 			("action=unlock", "user=bob"),
-			("action=add_to_group", "user=carol"),
+			("action=add_to_group", "user=carol", "group=developers"),
 		):
 			with self.subTest(arguments=arguments[0]):
 				run = UsersRun(self.host())
@@ -89,6 +89,43 @@ class RefusalTests(UsersCase):
 				run = self.run_with(self.host(), f"action={action}", "user=carol")
 				self.assertEqual(run.code, ExitCode.REFUSED, run.text)
 				self.assertIn("one of lock, unlock, add_to_group", run.text)
+
+
+class ActionTests(UsersCase):
+	def test_an_unattended_run_without_an_action_is_refused_and_names_the_allowed_values(self) -> None:
+		run = UsersRun(self.host())
+		run.ui = UnattendedUi(log=run.log, vault=run.vault)
+		self.assertEqual(run.run("user=carol"), ExitCode.REFUSED, run.text)
+		self.assertIn("parameter `action` is required: pass one of lock, unlock, add_to_group", run.text)
+		self.assertEqual(run.changes(), [])
+
+	def test_a_run_with_a_ui_asks_for_the_action_and_goes_on_with_the_pick(self) -> None:
+		host = self.host()
+		run = UsersRun(host)
+		run.ui.answer("select", "lock").answer("confirm", True)
+		self.assertEqual(run.run("user=carol"), ExitCode.OK, run.text)
+		(select,) = [prompt for prompt in run.ui.prompts if prompt.dialog == "select"]
+		self.assertEqual([option.value for option in select.options], ["lock", "unlock", "add_to_group"])
+		self.assertEqual(run.changes(), ["usermod -L carol"])
+		self.assertTrue(host.locked["carol"])
+
+	def test_no_action_is_assumed_when_the_dialog_is_closed(self) -> None:
+		run = UsersRun(self.host())
+		run.ui.answer("select", None)
+		self.assertEqual(run.run("user=carol"), ExitCode.OK, run.text)
+		self.assertEqual(run.changes(), [])
+		self.assertIn("no value was picked for `action`", run.text)
+
+	def test_a_picked_add_to_group_still_needs_the_group(self) -> None:
+		run = UsersRun(self.host())
+		run.ui.answer("select", "add_to_group")
+		self.assertEqual(run.run("user=carol"), ExitCode.REFUSED, run.text)
+		self.assertIn("parameter `group` is required when `action` is `add_to_group`", run.text)
+		self.assertEqual(run.changes(), [])
+
+	def test_a_given_action_asks_no_question(self) -> None:
+		run = self.answered(self.host(), "action=unlock", "user=bob")
+		self.assertEqual([prompt.dialog for prompt in run.ui.prompts], ["confirm"])
 
 
 class LockTests(UsersCase):
@@ -147,11 +184,11 @@ class LockTests(UsersCase):
 
 
 class GroupTests(UsersCase):
-	def test_the_admin_group_is_wheel_on_rhel_and_suse_and_sudo_on_debian(self) -> None:
+	def test_an_admin_group_gets_the_danger_confirmation_on_every_distribution(self) -> None:
 		for distro, group in (("rhel9", "wheel"), ("sles15", "wheel"), ("debian12", "sudo"), ("ubuntu2404", "sudo")):
 			with self.subTest(distro=distro):
 				host = self.host(distro)
-				run = self.answered(host, "action=add_to_group", "user=carol")
+				run = self.answered(host, "action=add_to_group", "user=carol", f"group={group}")
 				self.assertEqual(run.code, ExitCode.OK, run.text)
 				self.assertEqual(run.changes(), [f"usermod -aG {group} carol"])
 				self.assertIn(group, host.groups["carol"])
@@ -160,16 +197,18 @@ class GroupTests(UsersCase):
 				self.assertTrue(confirm.danger)
 				run.assert_clean()
 
-	def test_suse_without_wheel_falls_back_to_sudo_and_a_host_with_neither_is_refused(self) -> None:
-		host = self.host("sles15")
-		host.group_names = {"sudo", "users", "developers"}
-		run = self.answered(host, "action=add_to_group", "user=carol")
-		self.assertEqual(run.changes(), ["usermod -aG sudo carol"])
-		host = self.host("rhel9")
-		host.group_names = {"users", "developers"}
-		refused = self.run_with(host, "action=add_to_group", "user=carol")
-		self.assertEqual(refused.code, ExitCode.REFUSED, refused.text)
-		self.assertEqual(refused.changes(), [])
+	def test_add_to_group_without_a_group_is_refused_before_any_host_command_and_names_the_action(self) -> None:
+		run = self.run_with(self.host(), "action=add_to_group", "user=carol")
+		self.assertEqual(run.code, ExitCode.REFUSED, run.text)
+		self.assertIn("parameter `group` is required when `action` is `add_to_group`", run.text)
+		self.assertEqual(run.displays(), [])
+		self.assertEqual(run.ui.prompts, [])
+
+	def test_a_group_is_not_required_for_lock_and_unlock(self) -> None:
+		for action in ("lock", "unlock"):
+			with self.subTest(action=action):
+				run = self.run_with(self.host(), f"action={action}", "user=carol", "dry_run_only=true")
+				self.assertEqual(run.code, ExitCode.OK, run.text)
 
 	def test_a_named_group_is_appended_with_a_plain_confirmation(self) -> None:
 		host = self.host()
@@ -180,10 +219,9 @@ class GroupTests(UsersCase):
 		self.assertEqual(host.groups["carol"], ["carol", "developers"])
 
 	def test_every_group_command_uses_the_append_flag(self) -> None:
-		for group in ("developers", None):
+		for group in ("developers", "sudo"):
 			host = self.host("debian12")
-			arguments = ["action=add_to_group", "user=carol"] + ([f"group={group}"] if group else [])
-			run = self.answered(host, *arguments)
+			run = self.answered(host, "action=add_to_group", "user=carol", f"group={group}")
 			for display in run.changes():
 				self.assertTrue(display.startswith("usermod -aG "), display)
 
@@ -193,15 +231,15 @@ class GroupTests(UsersCase):
 		self.assertEqual(run.code, ExitCode.REFUSED, run.text)
 		self.assertEqual(run.changes(), [])
 		member = UsersRun(host)
-		self.assertEqual(member.run("action=add_to_group", "user=alice"), ExitCode.OK, member.text)
+		self.assertEqual(member.run("action=add_to_group", "user=alice", "group=wheel"), ExitCode.OK, member.text)
 		self.assertEqual(member.changes(), [])
 		self.assertIn("nothing to do", member.text)
 
 	def test_a_dry_run_and_a_decline_change_nothing(self) -> None:
 		host = self.host()
-		dry = self.run_with(host, "action=add_to_group", "user=carol", "dry_run_only=true")
+		dry = self.run_with(host, "action=add_to_group", "user=carol", "group=developers", "dry_run_only=true")
 		self.assertEqual(dry.changes(), [])
-		declined = self.answered(host, "action=add_to_group", "user=carol", confirm=False)
+		declined = self.answered(host, "action=add_to_group", "user=carol", "group=developers", confirm=False)
 		self.assertEqual(declined.changes(), [])
 		declined.log.assert_nothing_applied_after_decline()
 		self.assertEqual(host.groups["carol"], ["carol"])

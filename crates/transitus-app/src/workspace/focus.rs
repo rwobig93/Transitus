@@ -235,8 +235,21 @@ impl Workspace {
     }
 
     /// Takes the keyboard for the display of `tab` (focusing its tile) or, when it holds it,
-    /// releases it: what the status bar's capture pill does for a tab in any tile.
+    /// releases it: what the claim chord does.
     pub(super) fn toggle_keyboard_of(&mut self, tab: TabId) -> Task<Message> {
+        let holds = self
+            .tiling
+            .tabs()
+            .find(|candidate| candidate.id() == tab)
+            .and_then(|tab| tab.content().display())
+            .is_some_and(RemoteDisplay::has_keyboard);
+        self.set_keyboard_of(tab, !holds)
+    }
+
+    /// Makes the display of `tab` (in any tile) hold the keyboard or not, whatever it did before:
+    /// what the status bar's capture pill asks for from the state it showed. A press on the pill
+    /// is outside the display, which has let go by then, so a toggle would claim it again.
+    pub(super) fn set_keyboard_of(&mut self, tab: TabId, claim: bool) -> Task<Message> {
         let Some(display) = self
             .tiling
             .tabs()
@@ -245,7 +258,10 @@ impl Workspace {
         else {
             return Task::none();
         };
-        if display.has_keyboard() {
+        if claim == display.has_keyboard() {
+            return Task::none();
+        }
+        if !claim {
             let event = self
                 .tiling
                 .tab_mut(tab)

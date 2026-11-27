@@ -93,16 +93,57 @@ fn the_capture_pill_of_an_rdp_or_vnc_tab_takes_and_releases_its_keyboard() {
     let background = display_tab(&mut app);
     let front = display_tab(&mut app);
     let pills = [
-        |tab| Message::Rdp(rdp_session::Message::Bar(tab, BarAction::ToggleKeyboard)),
-        |tab| Message::Vnc(crate::vnc::Message::ToggleKeyboard { tab }),
+        |tab: TabId, claim: bool| {
+            Message::Rdp(rdp_session::Message::Bar(
+                tab,
+                BarAction::SetKeyboard(claim),
+            ))
+        },
+        |tab: TabId, claim: bool| Message::Vnc(crate::vnc::Message::SetKeyboard { tab, claim }),
     ];
     for pill in pills {
         assert!(!holds_keyboard(&mut app, background));
-        press_pill(&mut app, pill(background));
+        press_pill(&mut app, pill(background, true));
         assert!(holds_keyboard(&mut app, background), "the pill claims");
         assert!(!holds_keyboard(&mut app, front));
 
-        press_pill(&mut app, pill(background));
+        press_pill(&mut app, pill(background, false));
         assert!(!holds_keyboard(&mut app, background), "the pill releases");
+    }
+}
+
+fn release_by_outside_press(app: &mut App, tab: TabId) {
+    let main = app.windows.main_window();
+    let _ = app
+        .windows
+        .workspace_mut(main)
+        .and_then(|workspace| workspace.display_mut(tab))
+        .and_then(RemoteDisplay::release_keyboard);
+}
+
+/// The press that reaches the pill is outside the display, so the display lets go of the
+/// keyboard before the pill's message arrives: the pill must not claim it back.
+#[test]
+fn the_capture_pill_of_a_captured_tab_releases_after_the_outside_press_already_did() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_in(&dir, LockedFields::default());
+    let tab = display_tab(&mut app);
+    let pills = [
+        |tab: TabId, claim: bool| {
+            Message::Rdp(rdp_session::Message::Bar(
+                tab,
+                BarAction::SetKeyboard(claim),
+            ))
+        },
+        |tab: TabId, claim: bool| Message::Vnc(crate::vnc::Message::SetKeyboard { tab, claim }),
+    ];
+    for pill in pills {
+        click_display(&mut app, tab);
+        assert!(holds_keyboard(&mut app, tab));
+
+        release_by_outside_press(&mut app, tab);
+        press_pill(&mut app, pill(tab, false));
+
+        assert!(!holds_keyboard(&mut app, tab), "the pill releases");
     }
 }

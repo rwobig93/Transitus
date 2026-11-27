@@ -532,13 +532,13 @@ impl App {
 
     /// The capture pill of `tab`'s status bar: its display takes the keyboard or gives it back,
     /// through the workspace message the chord and a click use, so the panels let go of it.
-    fn toggle_display_keyboard(&mut self, tab: TabId) -> Task<Message> {
+    fn set_display_keyboard(&mut self, tab: TabId, claim: bool) -> Task<Message> {
         let Some(window) = self.windows.find_tab(tab) else {
             return Task::none();
         };
         self.route_windows(window_modes::Message::Workspace(
             window,
-            workspace::Message::ToggleKeyboard(tab),
+            workspace::Message::SetKeyboard(tab, claim),
         ))
     }
 
@@ -734,8 +734,8 @@ impl App {
         if let crate::vnc::Message::Reconnect { tab } = message {
             return self.vnc_connection_action(tab, TabAction::Reconnect);
         }
-        if let crate::vnc::Message::ToggleKeyboard { tab } = message {
-            return self.toggle_display_keyboard(tab);
+        if let crate::vnc::Message::SetKeyboard { tab, claim } = message {
+            return self.set_display_keyboard(tab, claim);
         }
         self.vnc
             .update(message, &mut self.windows)
@@ -766,8 +766,8 @@ impl App {
             rdp_session::Message::Bar(tab, BarAction::Details) => {
                 return self.open_session_details(*tab);
             }
-            rdp_session::Message::Bar(tab, BarAction::ToggleKeyboard) => {
-                return self.toggle_display_keyboard(*tab);
+            rdp_session::Message::Bar(tab, BarAction::SetKeyboard(claim)) => {
+                return self.set_display_keyboard(*tab, *claim);
             }
             rdp_session::Message::Bar(tab, BarAction::Reconnect) => {
                 self.defer_tab(*tab, Deferred::RdpReconnect(*tab))

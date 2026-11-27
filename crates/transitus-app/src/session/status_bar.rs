@@ -299,9 +299,10 @@ pub enum BarAction {
     /// Open the details window with everything the session says about itself; the app owns it.
     /// It has no shortcut and [`offered_actions`] does not list it.
     Details,
-    /// Take or release the keyboard of an RDP session's display (the capture pill); the app
-    /// owns the workspace. It has no tab menu entry and [`offered_actions`] does not list it.
-    ToggleKeyboard,
+    /// Make the display of an RDP session hold the keyboard (`true`) or not (the capture pill
+    /// asks for the opposite of what it shows); the app owns the workspace. It has no tab menu
+    /// entry and [`offered_actions`] does not list it.
+    SetKeyboard(bool),
 }
 
 /// Whether the SFTP launcher offers the SFTP panel, and which way.

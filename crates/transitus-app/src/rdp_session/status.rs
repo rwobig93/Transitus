@@ -238,7 +238,7 @@ pub(super) fn segment_view(
     if let Some(captured) = keyboard {
         segment = segment.lead(remote_display::cue::view(
             captured,
-            Message::Bar(tab, BarAction::ToggleKeyboard),
+            Message::Bar(tab, BarAction::SetKeyboard(!captured)),
         ));
     }
     segment.view()

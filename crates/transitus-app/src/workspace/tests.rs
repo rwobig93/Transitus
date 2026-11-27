@@ -3156,3 +3156,30 @@ fn the_capture_pill_toggles_the_keyboard_of_a_display_in_another_tile() {
     send(&mut workspace, Message::ToggleKeyboard(tab));
     assert!(display_holds_keyboard(&mut workspace, tab));
 }
+
+/// The pill asks for the state opposite to what it showed, so a press that finds the display
+/// already in the wanted state changes nothing instead of flipping it.
+#[test]
+fn the_capture_pill_sets_the_keyboard_of_a_display_instead_of_flipping_it() {
+    let (mut workspace, tab, _, _, gained) = display_beside_terminal();
+
+    send(&mut workspace, Message::SetKeyboard(tab, false));
+    assert!(
+        !display_holds_keyboard(&mut workspace, tab),
+        "nothing to release"
+    );
+    assert!(!Message::SetKeyboard(tab, false).claims_keyboard());
+
+    assert!(Message::SetKeyboard(tab, true).claims_keyboard());
+    send(&mut workspace, Message::SetKeyboard(tab, true));
+    send(&mut workspace, Message::SetKeyboard(tab, true));
+    assert!(
+        display_holds_keyboard(&mut workspace, tab),
+        "a second claim keeps it"
+    );
+    assert_eq!(gained.get(), 1);
+
+    send(&mut workspace, Message::SetKeyboard(tab, false));
+    send(&mut workspace, Message::SetKeyboard(tab, false));
+    assert!(!display_holds_keyboard(&mut workspace, tab));
+}

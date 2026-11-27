@@ -4,8 +4,10 @@
 //! ([`KnownCertificates::check`]); the answers follow the SSH host-key policy
 //! (`transitus-ssh` `hostkey.rs`). Decision order for a presented identity:
 //! 1. Pinned fingerprint for (host, port, kind) matches: accept.
-//! 2. A different fingerprint is pinned: the identity CHANGED, even when the OS trust store
-//!    validates the new TLS certificate. Ask the [`IdentityPrompter`]
+//! 2. A different fingerprint is pinned, for the same kind or, when that kind has no pin, for
+//!    the other kind of the same host and port (a TLS server now presenting an RA2 key, or the
+//!    reverse): the identity CHANGED, even when the OS trust store validates the new TLS
+//!    certificate. Ask the [`IdentityPrompter`]
 //!    with the previous fingerprint (bounded by [`ServerTrust::with_prompt_timeout`]). Only
 //!    [`TrustDecision::AcceptAndStore`] continues, and it replaces the pin; there is no
 //!    accept-once for a changed identity, so the store and the user's decision never diverge.
@@ -64,6 +66,10 @@ pub enum IdentityKind {
     TlsCertificate,
     /// RA2/RA2ne RSA public key (fingerprint over the wire encoding: length, modulus, exponent).
     Ra2PublicKey,
+}
+
+impl IdentityKind {
+    pub const ALL: [Self; 2] = [Self::TlsCertificate, Self::Ra2PublicKey];
 }
 
 /// An identity the server presented, for the prompt UI and the error path.
@@ -368,9 +374,24 @@ impl ServerTrust {
     /// Whether a TLS certificate or an RA2 key is pinned for `host:port`: the server proved
     /// its identity to this client before.
     pub fn pins_identity(&self, host: &str, port: u16) -> bool {
-        [IdentityKind::TlsCertificate, IdentityKind::Ra2PublicKey]
+        IdentityKind::ALL
             .into_iter()
             .any(|kind| self.store.pinned(host, port, kind).is_some())
+    }
+
+    /// The pin `identity` is checked against: the one of its own kind, else one of another kind
+    /// for the same host and port. A server that proved itself with a TLS certificate and now
+    /// presents an RA2 key (or the reverse) has changed its identity; taking it as a first
+    /// contact would let an attacker turn the changed-identity refusal into the unknown-identity
+    /// question by offering the other kind.
+    fn pin_for(&self, identity: &PresentedIdentity) -> Option<Fingerprint> {
+        let (host, port) = (identity.host.as_str(), identity.port);
+        self.store.pinned(host, port, identity.kind).or_else(|| {
+            IdentityKind::ALL
+                .into_iter()
+                .filter(|kind| *kind != identity.kind)
+                .find_map(|kind| self.store.pinned(host, port, kind))
+        })
     }
 
     /// Asks the prompter whether the password may go out over `login`'s security type, within
@@ -412,11 +433,7 @@ impl ServerTrust {
         identity: PresentedIdentity,
         chain_trusted: bool,
     ) -> Result<(), RfbError> {
-        let known = KnownCertificates::from_pin(self.store.pinned(
-            &identity.host,
-            identity.port,
-            identity.kind,
-        ));
+        let known = KnownCertificates::from_pin(self.pin_for(&identity));
         // The OS store's reason travels in `identity.chain_error`.
         let os_store = || chain_trusted.then_some(()).ok_or_else(String::new);
         // The previous fingerprint the prompt shows: set only for a change.
@@ -705,6 +722,68 @@ mod tests {
             chain_error: None,
             ..identity(data)
         }
+    }
+
+    #[tokio::test]
+    async fn presenting_the_other_kind_of_identity_is_a_change_not_a_first_contact() {
+        for answer in [
+            TrustDecision::Reject,
+            TrustDecision::AcceptOnce,
+            TrustDecision::Unavailable,
+        ] {
+            let (trust, prompter, store) = scripted(answer);
+            pin_old(&store);
+            assert_eq!(
+                reason(trust.verify(vendor_identity(b"ra2", "aa-bb"), false).await),
+                UntrustedReason::Changed {
+                    pinned: Fingerprint::of(b"old")
+                },
+                "{answer:?}"
+            );
+            assert_eq!(
+                *prompter.asked.lock().unwrap(),
+                vec![Some(Fingerprint::of(b"old"))]
+            );
+            assert_eq!(
+                store.pinned("vnc.test", 5900, IdentityKind::Ra2PublicKey),
+                None
+            );
+        }
+
+        let (trust, prompter, store) = scripted(TrustDecision::AcceptAndStore);
+        pin_old(&store);
+        trust
+            .verify(vendor_identity(b"ra2", "aa-bb"), false)
+            .await
+            .unwrap();
+        trust
+            .verify(vendor_identity(b"ra2", "aa-bb"), false)
+            .await
+            .unwrap();
+        assert_eq!(prompter.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            store.pinned("vnc.test", 5900, IdentityKind::Ra2PublicKey),
+            Some(Fingerprint::of(b"ra2"))
+        );
+
+        let (trust, prompter, store) = scripted(TrustDecision::Reject);
+        store
+            .pin(
+                "vnc.test",
+                5900,
+                IdentityKind::Ra2PublicKey,
+                Fingerprint::of(b"ra2"),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            reason(trust.verify(identity(b"ca issued"), true).await),
+            UntrustedReason::Changed {
+                pinned: Fingerprint::of(b"ra2")
+            },
+            "an RA2 pin is not dropped for a certificate the OS store trusts"
+        );
+        assert_eq!(prompter.calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

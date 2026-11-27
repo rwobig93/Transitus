@@ -9,14 +9,11 @@
 //! The subscription still sees the event, because subscriptions get every event with its status.
 //! Every other event passes through untouched; the guard draws nothing and takes no focus.
 
-use std::slice;
+use iced::advanced::Shell;
+use iced::advanced::layout::Layout;
+use iced::{Element, Event, Theme, keyboard, mouse};
 
-use iced::advanced::layout::{self, Layout};
-use iced::advanced::renderer;
-use iced::advanced::widget::{Operation, Tree, Widget};
-use iced::advanced::{Clipboard, Shell, overlay};
-use iced::{Element, Event, Length, Rectangle, Size, Theme, Vector, keyboard, mouse};
-
+use super::delegate::{Delegate, DelegateBehavior};
 use crate::chrome_keys::Chord;
 
 /// Wraps `content` so the app's Alt chord never reaches it.
@@ -27,142 +24,32 @@ where
     Message: 'a,
     Renderer: iced::advanced::Renderer + 'a,
 {
-    Element::new(ChordGuard {
-        inner: content.into(),
-    })
+    Delegate::new(content.into(), AltChords).into()
 }
 
-/// The wrapper. See the module docs.
-struct ChordGuard<'a, Message, Renderer = iced::Renderer> {
-    inner: Element<'a, Message, Theme, Renderer>,
-}
+/// Captures a press of the app's Alt chord before the child sees it. See the module docs.
+struct AltChords;
 
-impl<Message, Renderer> Widget<Message, Theme, Renderer> for ChordGuard<'_, Message, Renderer>
-where
-    Renderer: iced::advanced::Renderer,
-{
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.inner)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(slice::from_ref(&self.inner));
-    }
-
-    fn size(&self) -> Size<Length> {
-        self.inner.as_widget().size()
-    }
-
-    fn size_hint(&self) -> Size<Length> {
-        self.inner.as_widget().size_hint()
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        self.inner
-            .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits)
-    }
-
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        self.inner
-            .as_widget_mut()
-            .operate(&mut tree.children[0], layout, renderer, operation);
-    }
+impl<Message, Renderer> DelegateBehavior<Message, Renderer> for AltChords {
+    type State = ();
 
     fn update(
         &mut self,
-        tree: &mut Tree,
+        _state: &mut Self::State,
         event: &Event,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &Renderer,
-        clipboard: &mut dyn Clipboard,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
         shell: &mut Shell<'_, Message>,
-        viewport: &Rectangle,
-    ) {
-        if let Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event
-            && Chord::of(key, *modifiers).is_some_and(Chord::uses_alt)
-        {
-            shell.capture_event();
-            return;
-        }
-
-        self.inner.as_widget_mut().update(
-            &mut tree.children[0],
+    ) -> bool {
+        let captured = matches!(
             event,
-            layout,
-            cursor,
-            renderer,
-            clipboard,
-            shell,
-            viewport,
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
+                if Chord::of(key, *modifiers).is_some_and(Chord::uses_alt)
         );
-    }
-
-    fn draw(
-        &self,
-        tree: &Tree,
-        renderer: &mut Renderer,
-        theme: &Theme,
-        style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        self.inner.as_widget().draw(
-            &tree.children[0],
-            renderer,
-            theme,
-            style,
-            layout,
-            cursor,
-            viewport,
-        );
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-        renderer: &Renderer,
-    ) -> mouse::Interaction {
-        self.inner.as_widget().mouse_interaction(
-            &tree.children[0],
-            layout,
-            cursor,
-            viewport,
-            renderer,
-        )
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut Tree,
-        layout: Layout<'b>,
-        renderer: &Renderer,
-        viewport: &Rectangle,
-        translation: Vector,
-    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        self.inner.as_widget_mut().overlay(
-            &mut tree.children[0],
-            layout,
-            renderer,
-            viewport,
-            translation,
-        )
+        if captured {
+            shell.capture_event();
+        }
+        captured
     }
 }
 

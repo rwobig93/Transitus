@@ -9,6 +9,7 @@ pub mod color_picker;
 pub mod connect_bar;
 pub mod connecting;
 pub mod context_menu;
+pub mod delegate;
 pub mod failure_panel;
 pub mod field_filter;
 pub mod filter_select;

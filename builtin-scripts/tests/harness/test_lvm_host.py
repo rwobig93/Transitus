@@ -252,7 +252,7 @@ class RunnerOnTheSimulatorTests(unittest.TestCase):
 		harness = Harness()
 		harness.table.add_handler(host).with_sudo_cached()
 		harness.ui.answer("confirm", False)
-		self.assertEqual(harness.run(GrowRootTask()), ExitCode.OK)
+		self.assertEqual(harness.run(GrowRootTask()), ExitCode.DECLINED)
 		self.assertEqual(host.lv_size("rhel", "root"), before)
 		harness.log.assert_nothing_applied_after_decline()
 

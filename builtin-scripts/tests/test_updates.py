@@ -575,7 +575,7 @@ class ApplyTests(unittest.TestCase):
 	def test_a_declined_confirm_applies_nothing(self) -> None:
 		for distro in DISTROS:
 			run = UpdatesRun(UpdatesHost(distro))
-			self.assertEqual(run.run("mode=apply", confirm=False), ExitCode.OK, f"{distro}: {run.text}")
+			self.assertEqual(run.run("mode=apply", confirm=False), ExitCode.DECLINED, f"{distro}: {run.text}")
 			run.harness.log.assert_pure_before_confirm()
 			run.harness.log.assert_nothing_applied_after_decline()
 			self.assertEqual(run.host.applied, [], distro)
@@ -726,7 +726,7 @@ class ResultTests(unittest.TestCase):
 
 	def test_a_declined_apply_installs_nothing_and_reports_no_installed_row(self) -> None:
 		run = UpdatesRun(UpdatesHost("debian12"))
-		self.assertEqual(run.run("mode=apply", confirm=False), ExitCode.OK, run.text)
+		self.assertEqual(run.run("mode=apply", confirm=False), ExitCode.DECLINED, run.text)
 		assert run.harness.result is not None
 		self.assertEqual(run.harness.result.status, ResultStatus.INFO)
 		self.assertRegex(self.rows(run)["Pending"], r"^\d+$", "no after value without an install")

@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 # Local packages
 from transitus_sysadmin import Command, CommandResult, ExitCode, Plan, SysadminRunner, SysadminTask, Table, TaskContext
 from transitus_sysadmin.command import NOT_FOUND
-from transitus_sysadmin.sections import Finding, Probe, RootChoice, RootQuestion, Section, SectionReport, Severity
+from transitus_sysadmin.sections import Finding, Probe, RootChoice, RootQuestion, RootText, Section, SectionReport, Severity
 
 from ._stubs import Events, StubBinding, StubRemote, StubUi, probe_output
 
@@ -49,11 +49,15 @@ class AskingTask(SysadminTask):
 	title = "Asking"
 	probe_needs_root = False
 
-	def __init__(self) -> None:
+	def __init__(self, *, shared: bool = False) -> None:
 		self.choice: RootChoice | None = None
+		self.shared = shared
 
 	def probe(self, ctx: TaskContext) -> None:
-		question = RootQuestion(self.title, QUESTION, declined="root was not used; less is shown", refused="root was not used")
+		if self.shared:
+			question = RootQuestion(self.title, QUESTION)
+		else:
+			question = RootQuestion(self.title, QUESTION, declined="root was not used; less is shown", refused="root was not used")
 		self.choice = question.ask(ctx)
 
 	def build_plan(self, ctx: TaskContext) -> Plan:
@@ -167,6 +171,36 @@ class RootQuestionTests(unittest.TestCase):
 		task, ui, _ = self.ask(uid=0)
 		self.assertEqual(task.choice, RootChoice(True))
 		self.assertEqual(ui.prompts, [])
+
+
+class HeadlineTests(unittest.TestCase):
+	def findings(self, critical: int, warnings: int) -> list[Finding]:
+		return [Finding(Severity.FAIL, "a", "x")] * critical + [Finding(Severity.WARN, "a", "y")] * warnings
+
+	def test_counts_by_severity_most_serious_first(self) -> None:
+		self.assertEqual(SectionReport.headline(self.findings(3, 2)), "3 critical, 2 warnings")
+
+	def test_one_warning_is_singular(self) -> None:
+		self.assertEqual(SectionReport.headline(self.findings(1, 1)), "1 critical, 1 warning")
+
+	def test_zero_counts_are_left_out(self) -> None:
+		self.assertEqual(SectionReport.headline(self.findings(0, 4)), "4 warnings")
+		self.assertEqual(SectionReport.headline(self.findings(2, 0)), "2 critical")
+
+	def test_no_findings_is_the_all_clear_wording(self) -> None:
+		self.assertEqual(SectionReport.headline([]), SectionReport.ALL_CLEAR)
+		self.assertEqual(SectionReport.ALL_CLEAR, "all clear, nothing to report")
+
+
+class RootTextTests(unittest.TestCase):
+	def test_the_question_names_the_subject_and_what_it_affects(self) -> None:
+		self.assertEqual(RootText.question("report", ["Journal", "Sockets"]), "Use sudo for a fuller report? It affects: Journal, Sockets. Without root these show less.")
+
+	def test_a_question_without_wording_records_the_shared_notes(self) -> None:
+		task = AskingTask(shared=True)
+		ui = StubUi(confirms=[False])
+		SysadminRunner(StubBinding(StubRemote(), ui), argv=[], out=lambda line: None).run(task)
+		self.assertEqual(task.choice, RootChoice(False, RootText.DECLINED))
 
 
 # endregion

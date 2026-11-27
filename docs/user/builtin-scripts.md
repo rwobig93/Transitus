@@ -55,6 +55,7 @@ Every script follows the same steps in this order:
 
 - A step that finds its work already done is marked `skipped`, so running a script twice is safe: the second run changes nothing
 - `dry_run_only` (named `Plan only` or `Dry run only` in the form) stops after the dry run and changes nothing
+- A script ends with exit code 0 when it is done, had nothing to do or was cancelled, 1 when a step failed, 2 when it refused before changing anything and 3 when you declined the plan or the typed phrase (nothing was changed). Transitus and `transitus-cli` show any non-zero code as a failed script run
 - Before the confirmation the script refuses to send a command that changes the host, and it checks the tab again before every change
 - A command that does not finish in time gets Ctrl-C once, and then nothing more is typed into the tab. The summary says what to check
 - The script never reboots the host. It tells you when a reboot is needed

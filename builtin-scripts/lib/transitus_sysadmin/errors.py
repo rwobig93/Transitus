@@ -24,7 +24,7 @@ class TimeLimitError(StepFailedError):
 
 
 class CancelledError(SysadminError):
-	"""The user closed a dialog or declined; nothing more is done; exit code 0."""
+	"""The user closed a dialog; nothing more is done; exit code 0."""
 
 
 class ApiVersionError(SysadminError):

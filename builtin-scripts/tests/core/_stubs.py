@@ -10,7 +10,7 @@ from typing import Any
 
 # Local packages
 from transitus import RpcError
-from transitus_sysadmin import Choice, Command, CommandResult, PrivilegeMode, Redactor, SecretRef, TabFacts
+from transitus_sysadmin import Choice, Command, CommandResult, PrivilegeMode, Redactor, RefusedError, SecretRef, TabFacts
 from transitus_sysadmin.testing import FakeReporter
 
 # endregion
@@ -100,12 +100,16 @@ class StubUi:
 		texts: Sequence[str | None] = (),
 		secrets: Sequence[bool] = (),
 		selects: Sequence[str | None] = (),
+		checklists: Sequence[list[str] | None] = (),
+		unattended: bool = False,
 		events: Events | None = None,
 	) -> None:
 		self.confirms = list(confirms)
 		self.texts = list(texts)
 		self.secrets = list(secrets)
 		self.selects = list(selects)
+		self.checklists = list(checklists)
+		self.unattended = unattended
 		self.events = events or Events()
 		self.prompts: list[tuple[str, str, dict[str, Any]]] = []
 		self.vault: dict[SecretRef, str] = {}
@@ -120,7 +124,8 @@ class StubUi:
 		return answer
 
 	def checklist(self, text: str, options: Sequence[Choice], *, title: str | None = None, minimum: int | None = None, maximum: int | None = None) -> list[str] | None:
-		raise AssertionError("unscripted checklist")
+		answer: list[str] | None = self.__next("checklist", self.checklists, text, options=options, minimum=minimum, maximum=maximum)
+		return answer
 
 	def text(self, text: str, *, title: str | None = None, pattern: str | None = None, default: str | None = None) -> str | None:
 		answer: str | None = self.__next("text", self.texts, text, pattern=pattern, default=default)
@@ -140,6 +145,8 @@ class StubUi:
 
 	def __next(self, kind: str, answers: list[Any], text: str, **details: Any) -> Any:
 		self.prompts.append((kind, text, details))
+		if self.unattended:
+			raise RefusedError("no one can answer a dialog in this run")
 		if not answers:
 			raise AssertionError(f"unscripted {kind}: {text}")
 		return answers.pop(0)

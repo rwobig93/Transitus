@@ -145,7 +145,7 @@ class JoinFlowTests(JoinCase):
 		host = SimulatedAdHost("rhel9")
 		run = AdRun(host)
 		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("confirm", False)
-		self.assertEqual(run.run(JOIN.AdJoinTask(), BASE), ExitCode.OK)
+		self.assertEqual(run.run(JOIN.AdJoinTask(), BASE), ExitCode.DECLINED)
 		run.log.assert_pure_before_confirm()
 		run.log.assert_nothing_applied_after_decline()
 		self.assertEqual(run.changes(), [])

@@ -158,7 +158,7 @@ class OrderingTests(unittest.TestCase):
 		declined = Harness()
 		declined.table.add("^cat /etc/", OK, mutates=False).add("^sh -c 'umask", OK, mutates=True).with_sudo_cached()
 		declined.ui.answer("confirm", False)
-		self.assertEqual(declined.run(WriteFileTask("a")), ExitCode.OK)
+		self.assertEqual(declined.run(WriteFileTask("a")), ExitCode.DECLINED)
 		declined.log.assert_nothing_applied_after_decline()
 		self.assertEqual([event.mutates for event in declined.log.runs() if event.mutates], [])
 

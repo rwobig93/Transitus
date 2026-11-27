@@ -2,6 +2,7 @@
 
 # Python native packages
 import unittest
+from typing import ClassVar
 
 # Local packages
 import transitus_sysadmin
@@ -91,6 +92,49 @@ class ParamSetTests(unittest.TestCase):
 	def test_an_invalid_pattern_is_a_programming_error(self) -> None:
 		with self.assertRaises(ValueError):
 			ParamSet([ParamSpec("name", pattern="(")])
+
+
+class ParamRelationTests(unittest.TestCase):
+	SPECS: ClassVar[list[ParamSpec]] = [
+		ParamSpec("mode", ParamType.CHOICE, default="list", choices=("list", "add", "remove")),
+		ParamSpec("key", ParamType.STRING, required_when=("mode", "add"), ignored_unless=("mode", "add")),
+		ParamSpec("flags", ParamType.MULTICHOICE, choices=("a", "b"), ignored_unless=("mode", "remove")),
+		ParamSpec("dry", ParamType.BOOLEAN, default="false"),
+		ParamSpec("gated", ParamType.STRING, ignored_unless=("dry", "true")),
+	]
+
+	def parse(self, *words: str) -> None:
+		ParamSet(self.SPECS).parse(list(words))
+
+	def test_a_required_when_value_passes_when_given_or_when_the_other_value_differs(self) -> None:
+		self.parse("mode=add", "key=ssh-ed25519 AAAA")
+		self.parse("mode=list")
+		self.parse()
+
+	def test_a_required_when_value_missing_names_both_parameters_and_the_value(self) -> None:
+		with self.assertRaisesRegex(ValidationError, r"parameter `key` is required when `mode` is `add`"):
+			self.parse("mode=add")
+		with self.assertRaisesRegex(ValidationError, r"parameter `key` is required when `mode` is `add`"):
+			self.parse("mode=add", "key=")
+
+	def test_an_ignored_unless_value_passes_when_the_other_value_matches_or_nothing_is_given(self) -> None:
+		self.parse("mode=remove", "flags=a,b")
+		self.parse("mode=list", "flags=")
+		self.parse("dry=true", "gated=x")
+
+	def test_a_value_that_would_be_ignored_is_refused_naming_both_parameters_and_the_value(self) -> None:
+		with self.assertRaisesRegex(ValidationError, r"parameter `flags` is only used when `mode` is `remove` \(`mode` is `list`\)"):
+			self.parse("flags=a")
+		with self.assertRaisesRegex(ValidationError, r"parameter `key` is only used when `mode` is `add` \(`mode` is `remove`\)"):
+			self.parse("mode=remove", "key=x")
+		with self.assertRaisesRegex(ValidationError, r"parameter `gated` is only used when `dry` is `true` \(`dry` is `false`\)"):
+			self.parse("gated=x")
+
+	def test_a_relation_to_an_unknown_parameter_is_a_spec_error(self) -> None:
+		with self.assertRaisesRegex(ValueError, "refers to `nope`"):
+			ParamSet([ParamSpec("a", required_when=("nope", "x"))])
+		with self.assertRaisesRegex(ValueError, "refers to `a`"):
+			ParamSet([ParamSpec("a", ignored_unless=("a", "x"))])
 
 
 class FormattingTests(unittest.TestCase):

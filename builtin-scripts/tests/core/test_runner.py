@@ -186,7 +186,7 @@ class RunnerTests(unittest.TestCase):
 	def test_declined_confirm_applies_nothing(self) -> None:
 		harness = Harness(confirms=[False])
 		step = FileStep("a")
-		self.assertEqual(harness.run(SampleTask([step])), ExitCode.OK)
+		self.assertEqual(harness.run(SampleTask([step])), ExitCode.DECLINED)
 		self.assertEqual(harness.mutating(), [])
 		self.assertFalse(step.applied)
 		self.assertIn("declined", harness.text)
@@ -313,8 +313,12 @@ class RunnerTests(unittest.TestCase):
 	def test_a_closed_typed_confirmation_applies_nothing(self) -> None:
 		harness = Harness(confirms=[True], texts=[None])
 		step = FileStep("a", destructive=True, phrase="/dev/sdb")
-		self.assertEqual(harness.run(SampleTask([step])), ExitCode.OK)
+		self.assertEqual(harness.run(SampleTask([step])), ExitCode.DECLINED)
 		self.assertEqual(harness.mutating(), [])
+
+	def test_the_exit_codes_are_stable_and_unknown_values_read_as_failed(self) -> None:
+		self.assertEqual([code.value for code in ExitCode], [0, 1, 2, 3])
+		self.assertIs(ExitCode(99), ExitCode.FAILED)
 
 	def test_a_destructive_step_without_a_phrase_is_refused(self) -> None:
 		harness = Harness(confirms=[True])

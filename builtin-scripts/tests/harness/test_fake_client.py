@@ -169,7 +169,7 @@ class FakeSdkRunTests(unittest.TestCase):
 		table = CommandTable().with_sudo_cached().add("^cat /etc/", CommandResult(0, ""), mutates=False)
 		client = FakeTransitusClient(table, FakeUi().answer("confirm", False))
 		code = SysadminRunner(SdkBinding(cast(TransitusClient, client), SSH_TAB.tab), argv=[], out=lambda text: None).run(WriteFileTask("a"))
-		self.assertEqual(code, ExitCode.OK)
+		self.assertEqual(code, ExitCode.DECLINED)
 		client.log.assert_nothing_applied_after_decline()
 
 

@@ -551,7 +551,7 @@ class ConfirmationTests(LvmAddDiskCase):
 		harness = rig.session()
 		harness.ui.answer("select", DISK).answer("confirm", False)
 		code = harness.run(LvmAddDiskTask(lambda: FIXED_NOW), [])
-		self.assertEqual(code, ExitCode.OK)
+		self.assertEqual(code, ExitCode.DECLINED)
 		self.assertEqual(mutating(harness), [])
 		harness.log.assert_nothing_applied_after_decline()
 		self.assertIn("Outcome: declined", log_text(harness))
@@ -576,7 +576,7 @@ class ConfirmationTests(LvmAddDiskCase):
 				harness = self.lax(rig.session())
 				Rig.confirmed(harness, typed=None).ui.answer("text", typed)
 				code = harness.run(LvmAddDiskTask(lambda: FIXED_NOW), [])
-				self.assertEqual(code, ExitCode.OK, log_text(harness))
+				self.assertEqual(code, ExitCode.OK if applied else ExitCode.DECLINED, log_text(harness))
 				self.assertEqual(mutating(harness), applied)
 				if not applied:
 					self.assertIn("declined", log_text(harness))

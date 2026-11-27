@@ -340,7 +340,7 @@ class DryRunTests(DiskCleanupCase):
 
 	def test_declining_the_confirmation_applies_nothing(self) -> None:
 		result = self.run_task("debian12", ["temp", "package_caches", "kernels"], confirm=False)
-		self.assertEqual(result.code, ExitCode.OK)
+		self.assertEqual(result.code, ExitCode.DECLINED)
 		result.harness.log.assert_nothing_applied_after_decline()
 		self.assertEqual(result.world.sim.applied, [])
 		self.assertIn("declined, nothing was changed", result.log)

@@ -18,6 +18,9 @@ from .validators import TerminalText, ValidatorKind, Validators
 # region Globals
 
 DRY_RUN_ONLY = "dry_run_only"
+# The one label and description of `dry_run_only` in every script manifest (the lint test compares them).
+DRY_RUN_LABEL = "Dry run only"
+DRY_RUN_DESCRIPTION = "Show the plan and stop before anything is changed"
 MAX_VALUE_CHARS = 4096
 
 # endregion
@@ -59,7 +62,9 @@ ParamValue = str | int | float | bool | tuple[str, ...]
 @dataclass(frozen=True)
 class ParamSpec:
 	"""One parameter. `default` is the text form (as the runner would pass it); `kind` checks a string with `Validators`;
-	`pattern` is a regex a string must fully match and `pattern_hint` says what it expects (shown as `expected <hint>`)."""
+	`pattern` is a regex a string must fully match and `pattern_hint` says what it expects (shown as `expected <hint>`).
+	`required_when=(param, value)` makes the parameter required while `param` has `value`; `ignored_unless=(param, value)` refuses a value given
+	while `param` has another value (the parameter would be ignored). A value is compared as text: `true`, `false`, or the comma joined entries."""
 
 	name: str
 	type: ParamType = ParamType.STRING
@@ -71,6 +76,8 @@ class ParamSpec:
 	maximum: float | None = None
 	pattern: str | None = None
 	pattern_hint: str = ""
+	required_when: tuple[str, str] | None = None
+	ignored_unless: tuple[str, str] | None = None
 
 
 class Params:
@@ -135,6 +142,10 @@ class ParamSet:
 		if len(named) != len(specs):
 			raise ValueError("parameter names must be unique")
 		named.setdefault(DRY_RUN_ONLY, ParamSpec(DRY_RUN_ONLY, ParamType.BOOLEAN, default="false"))
+		for spec in named.values():
+			for relation in (spec.required_when, spec.ignored_unless):
+				if relation is not None and (relation[0] not in named or relation[0] == spec.name):
+					raise ValueError(f"parameter `{spec.name}` refers to `{relation[0]}`, which is not another parameter of the task")
 		self.__specs = named
 		self.__patterns = {spec.name: self.__compile(spec) for spec in named.values() if spec.pattern is not None}
 
@@ -168,7 +179,33 @@ class ParamSet:
 					raise ValidationError(f"parameter `{name}` is required")
 				continue
 			values[name] = self.__convert(spec, text)
+		for spec in self.__specs.values():
+			self.__check_relations(spec, values, given)
 		return Params(values)
+
+	@staticmethod
+	def __as_text(value: ParamValue | None) -> str | None:
+		if value is None:
+			return None
+		if isinstance(value, bool):
+			return "true" if value else "false"
+		if isinstance(value, tuple):
+			return ",".join(value)
+		return str(value)
+
+	@classmethod
+	def __check_relations(cls, spec: ParamSpec, values: dict[str, ParamValue], given: Mapping[str, str]) -> None:
+		if spec.required_when is not None:
+			other, expected = spec.required_when
+			if spec.name not in values and cls.__as_text(values.get(other)) == expected:
+				raise ValidationError(f"parameter `{spec.name}` is required when `{other}` is `{expected}`")
+		if spec.ignored_unless is not None and given.get(spec.name):
+			other, expected = spec.ignored_unless
+			actual = cls.__as_text(values.get(other))
+			if actual != expected:
+				raise ValidationError(
+					f"parameter `{spec.name}` is only used when `{other}` is `{expected}` (`{other}` is `{actual if actual is not None else 'not set'}`); remove it or set `{other}={expected}`"
+				)
 
 	@staticmethod
 	def __compile(spec: ParamSpec) -> re.Pattern[str]:

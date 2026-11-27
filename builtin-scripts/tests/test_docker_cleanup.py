@@ -244,7 +244,7 @@ class SafetyTests(DockerCase):
 	def test_a_declined_confirmation_applies_nothing(self) -> None:
 		harness = self.host()
 		harness.ui.answer("checklist", DEFAULT_AREAS).answer("confirm", False)
-		self.assertEqual(self.run_task(harness), ExitCode.OK)
+		self.assertEqual(self.run_task(harness), ExitCode.DECLINED)
 		self.assertEqual(self.mutating(harness), [])
 		harness.log.assert_nothing_applied_after_decline()
 		self.assertIn("declined", self.output(harness))

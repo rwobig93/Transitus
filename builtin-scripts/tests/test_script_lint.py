@@ -14,7 +14,7 @@ from pathlib import Path
 
 # Local packages
 from transitus_sysadmin import ParamSpec, ParamType, SysadminTask
-from transitus_sysadmin.params import DRY_RUN_ONLY
+from transitus_sysadmin.params import DRY_RUN_DESCRIPTION, DRY_RUN_LABEL, DRY_RUN_ONLY
 from transitus_sysadmin.testing import ScriptLoader
 
 # endregion
@@ -49,6 +49,22 @@ CALL_SCOPES = {
 RUNNER_SCOPES = ("sessions:read", "tabs:read", "tabs:exec")
 BINDING_PATH = SCRIPT_ROOT.parent / "lib" / "transitus_sysadmin" / "_binding.py"
 DOCS_TABLE = SCRIPT_ROOT.parents[1] / "docs" / "user" / "builtin-scripts.md"
+# Scripts whose manifest text does not follow the shared wording yet; each per-script change removes its entry, and `test_the_legacy_manifest_list_holds_only_scripts_that_still_differ` fails on one that is already clean.
+LEGACY_MANIFEST_TEXT = frozenset(
+	{
+		"01-lvm-expand.py",
+		"02-lvm-add-disk.py",
+		"10-ad-join.py",
+		"11-ad-leave.py",
+		"20-disk-cleanup.py",
+		"21-docker-cleanup.py",
+		"30-health-report.py",
+		"31-updates.py",
+		"32-services.py",
+		"34-cert-expiry.py",
+		"35-firewall-status.py",
+	}
+)
 
 Reporter = Callable[[ast.AST | None, str], None]
 
@@ -377,6 +393,33 @@ class ParameterLint:
 		return tasks[0]().parameter_spec() if tasks else []
 
 
+class ManifestTextLint:
+	"""Every parameter of the `transitus:parameters` block has a label and a description, and `dry_run_only` carries the one shared label and description."""
+
+	def check(self, source: str, name: str = "script.py") -> list[str]:
+		text = ScriptLint.block(source, PARAMETERS_MARKER)
+		if text is None:
+			return []
+		try:
+			declared = tomllib.loads(text).get("parameter", [])
+		except tomllib.TOMLDecodeError:
+			return []
+		problems: list[str] = []
+		for entry in declared:
+			if not isinstance(entry, dict):
+				continue
+			key = entry.get("name")
+			for field in ("label", "description"):
+				value = entry.get(field)
+				if not isinstance(value, str) or not value.strip():
+					problems.append(f"{name}: parameter `{key}` needs a non-empty `{field}`")
+			if key == DRY_RUN_ONLY:
+				for field, shared in (("label", DRY_RUN_LABEL), ("description", DRY_RUN_DESCRIPTION)):
+					if entry.get(field) is not None and entry.get(field) != shared:
+						problems.append(f"{name}: parameter `{key}` has the {field} {entry.get(field)!r}; use {shared!r}")
+		return problems
+
+
 class DocsLint:
 	"""Compares the parameter names of each script's `transitus:parameters` block with the `Main parameters` column of the scripts table of
 	the user documentation, so the two cannot drift. The table has one row per script: script, what it does, changes things, needs root,
@@ -427,9 +470,13 @@ CLEAN = """#!/usr/bin/env python3
 # [[parameter]]
 # name = "dry_run_only"
 # type = "boolean"
+# label = "Dry run only"
+# description = "Show the plan and stop before anything is changed"
 # [[parameter]]
 # name = "mode"
 # type = "choice"
+# label = "Mode"
+# description = "How to run"
 
 import sys
 
@@ -568,6 +615,40 @@ class ScriptLintTests(unittest.TestCase):
 		self.assertProblem(DocsLint().compare(table.replace("`mode`", "`mode`, `extra`"), {"10-sample": source}), "parameter `extra` is in the docs row but not in the manifest")
 		self.assertProblem(DocsLint().compare(table, {"10-sample": source, "11-other": source}), "11-other: the scripts table has no row")
 		self.assertProblem(DocsLint().compare(table, {}), "10-sample: the scripts table has a row but there is no script")
+
+	def manifest_problems(self, source: str) -> list[str]:
+		return ManifestTextLint().check(source)
+
+	def test_a_clean_manifest_has_no_text_problems(self) -> None:
+		self.assertEqual(self.manifest_problems(CLEAN), [])
+
+	def test_a_parameter_without_a_label_or_description_is_reported(self) -> None:
+		self.assertProblem(self.manifest_problems(CLEAN.replace('# label = "Mode"\n', "")), "parameter `mode` needs a non-empty `label`")
+		self.assertProblem(self.manifest_problems(CLEAN.replace('# description = "How to run"\n', "")), "parameter `mode` needs a non-empty `description`")
+		self.assertProblem(self.manifest_problems(CLEAN.replace('# label = "Mode"', '# label = "  "')), "parameter `mode` needs a non-empty `label`")
+
+	def test_a_dry_run_label_or_description_that_differs_is_reported(self) -> None:
+		self.assertProblem(self.manifest_problems(CLEAN.replace('# label = "Dry run only"', '# label = "Plan only"')), "`dry_run_only` has the label 'Plan only'")
+		self.assertProblem(
+			self.manifest_problems(CLEAN.replace(DRY_RUN_DESCRIPTION, "Show the plan, then stop.")), "`dry_run_only` has the description 'Show the plan, then stop.'"
+		)
+		self.assertProblem(self.manifest_problems(CLEAN.replace('# label = "Dry run only"\n', "")), "parameter `dry_run_only` needs a non-empty `label`")
+
+	def test_every_script_manifest_text_is_complete_and_shared(self) -> None:
+		for path in sorted(SCRIPT_ROOT.glob("*.py")):
+			if path.name in LEGACY_MANIFEST_TEXT:
+				continue
+			with self.subTest(script=path.name):
+				self.assertEqual(ManifestTextLint().check(path.read_text(encoding="utf-8"), path.name), [])
+
+	def test_the_legacy_manifest_list_holds_only_scripts_that_still_differ(self) -> None:
+		names = {path.name for path in SCRIPT_ROOT.glob("*.py")}
+		self.assertEqual(sorted(LEGACY_MANIFEST_TEXT - names), [], "a script of the legacy list no longer exists")
+		for name in sorted(LEGACY_MANIFEST_TEXT & names):
+			with self.subTest(script=name):
+				self.assertNotEqual(
+					ManifestTextLint().check((SCRIPT_ROOT / name).read_text(encoding="utf-8"), name), [], "the script is clean: remove it from LEGACY_MANIFEST_TEXT"
+				)
 
 	def test_a_script_without_a_manifest_fails(self) -> None:
 		self.assertProblem(self.broken("# transitus:capabilities", "# nothing"), "no `transitus:capabilities` block")

@@ -436,7 +436,7 @@ class RestartTests(ServicesCase):
 	def test_a_declined_confirm_applies_nothing(self) -> None:
 		host = ServicesHost()
 		harness = self.pick(self.prepare(host=host), "httpd.service", False)
-		self.assertEqual(self.run_task(harness, "action=restart"), ExitCode.OK, harness.output)
+		self.assertEqual(self.run_task(harness, "action=restart"), ExitCode.DECLINED, harness.output)
 		self.assertEqual(host.changes, [])
 		self.assertEqual(self.changes(harness), [])
 		harness.log.assert_nothing_applied_after_decline()

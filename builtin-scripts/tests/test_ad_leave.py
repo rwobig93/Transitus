@@ -90,7 +90,7 @@ class LeaveFlowTests(LeaveCase):
 	def test_a_dismissed_typed_confirmation_applies_nothing(self) -> None:
 		host = self.joined("rhel9")
 		run, code = self.leave(host, typed=None, restore=False)
-		self.assertEqual(code, ExitCode.OK, run.text)
+		self.assertEqual(code, ExitCode.DECLINED, run.text)
 		run.log.assert_nothing_applied_after_decline()
 		self.assertEqual(run.changes(), [])
 		self.assertTrue(host.joined)
@@ -100,7 +100,7 @@ class LeaveFlowTests(LeaveCase):
 		host = self.joined("ubuntu2404")
 		run = AdRun(host)
 		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("confirm", False)
-		self.assertEqual(run.run(LEAVE.AdLeaveTask(), BASE), ExitCode.OK)
+		self.assertEqual(run.run(LEAVE.AdLeaveTask(), BASE), ExitCode.DECLINED)
 		run.log.assert_pure_before_confirm()
 		run.log.assert_nothing_applied_after_decline()
 		self.assertEqual(run.changes(), [])

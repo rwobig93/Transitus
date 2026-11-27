@@ -5,6 +5,7 @@ missing, and the one question whether to use root for a fuller report."""
 
 # Python native packages
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -35,6 +36,7 @@ __all__ = [
 	"Probe",
 	"RootChoice",
 	"RootQuestion",
+	"RootText",
 	"Section",
 	"SectionReport",
 	"Severity",
@@ -80,6 +82,8 @@ class Finding:
 class SectionReport:
 	"""What one section found: text blocks for the run log and the saved file, plus its findings."""
 
+	ALL_CLEAR = "all clear, nothing to report"
+
 	def __init__(self, key: str, title: str) -> None:
 		self.key = key
 		self.title = title
@@ -103,6 +107,16 @@ class SectionReport:
 
 	def render(self) -> str:
 		return "\n".join([f"== {self.title} ==", *self.blocks])
+
+	@staticmethod
+	def headline(findings: Sequence[Finding]) -> str:
+		"""One line of counts by severity, the most serious first and zero counts left out (`3 critical, 2 warnings`); `ALL_CLEAR` without findings."""
+		critical = sum(1 for finding in findings if finding.severity is Severity.FAIL)
+		warnings = sum(1 for finding in findings if finding.severity is Severity.WARN)
+		parts = [f"{critical} critical"] if critical else []
+		if warnings:
+			parts.append(f"{warnings} warning" if warnings == 1 else f"{warnings} warnings")
+		return ", ".join(parts) or SectionReport.ALL_CLEAR
 
 
 class Section(ABC, Generic[Settings, Report]):
@@ -147,11 +161,23 @@ class RootChoice:
 	note: str | None = None
 
 
+class RootText:
+	"""The wording every report script uses for the root question and its two notes."""
+
+	DECLINED = "root was not used; some output shows less"
+	REFUSED = "root was not used"
+
+	@staticmethod
+	def question(subject: str, affected: Sequence[str]) -> str:
+		"""The question to use sudo for a fuller `subject` (`report`), naming what it affects."""
+		return f"Use sudo for a fuller {subject}? It affects: {', '.join(affected)}. Without root these show less."
+
+
 class RootQuestion:
 	"""Asks once whether to use sudo for a fuller report. `declined` is the note recorded when the user says no, `refused` the start of the note
-	recorded when sudo is not available or not accepted (the reason follows). A login as root asks nothing."""
+	recorded when sudo is not available or not accepted (the reason follows); both default to the shared `RootText`. A login as root asks nothing."""
 
-	def __init__(self, title: str, question: str, *, declined: str, refused: str) -> None:
+	def __init__(self, title: str, question: str, *, declined: str = RootText.DECLINED, refused: str = RootText.REFUSED) -> None:
 		self.__title = title
 		self.__question = question
 		self.__declined = declined

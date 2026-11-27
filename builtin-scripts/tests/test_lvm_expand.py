@@ -606,7 +606,7 @@ class ConfirmationTests(LvmExpandCase):
 		harness = rig.session()
 		harness.ui.answer("confirm", False)
 		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
-		self.assertEqual(code, ExitCode.OK)
+		self.assertEqual(code, ExitCode.DECLINED)
 		self.assertEqual(mutating(harness), [])
 		harness.log.assert_nothing_applied_after_decline()
 		self.assertIn("Outcome: declined", log_text(harness))
@@ -618,7 +618,7 @@ class ConfirmationTests(LvmExpandCase):
 		harness = rig.session()
 		harness.ui.answer("confirm", True).answer("text", None)
 		code = harness.run(LvmExpandTask(lambda: FIXED_NOW), [])
-		self.assertEqual(code, ExitCode.OK)
+		self.assertEqual(code, ExitCode.DECLINED)
 		self.assertEqual(mutating(harness), [])
 		harness.log.assert_nothing_applied_after_decline()
 		(typed,) = harness.ui.prompts[-1:]

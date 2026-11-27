@@ -81,7 +81,7 @@ if __name__ == "__main__":
 How the runner calls a task:
 
 1. `tab_facts` - the bound tab must be a connected SSH terminal tab (a task with `mutating = True` also needs a saved SSH session)
-2. `parameter_spec` is parsed against `sys.argv` before any command runs, so a bad value ends the run (exit code 2) with nothing typed in the tab. `dry_run_only` is added to every task; `ParamSpec(pattern=..., pattern_hint=...)` checks the shape of a string
+2. `parameter_spec` is parsed against `sys.argv` before any command runs, so a bad value ends the run (exit code 2) with nothing typed in the tab. `dry_run_only` is added to every task; `ParamSpec(pattern=..., pattern_hint=...)` checks the shape of a string; `required_when=(param, value)` and `ignored_unless=(param, value)` check one parameter against another before any command runs, and the shared `dry_run_only` label and description are in `params.py` (`DRY_RUN_LABEL`, `DRY_RUN_DESCRIPTION`; the lint test compares every manifest). `pick.ListPicker` asks to pick from a list when a value is empty, `SectionReport.headline` sums findings in one line and `sections.RootText` holds the shared root-question wording
 3. `HostProbe` - one read-only batch reads the distribution, user, tools, kernel and shell. A non-POSIX shell and a family outside `supported_families` are refused
 4. `probe_needs_root = True` asks for root before `probe`; otherwise a step with `needs_root` asks when it first needs it
 5. `probe(ctx)` reads the host into attributes of the task. Read-only commands only
@@ -91,7 +91,7 @@ How the runner calls a task:
 9. `apply` and `verify` run per pending step. The first failure stops the run and marks the rest `not run`
 10. `post_summary` and the summary run after success, failure and cancel. `sudo -k` runs when this run created the credentials
 
-Exit codes: 0 done, nothing to do or declined; 1 a step failed or a time limit hit; 2 refused before or instead of changing anything
+Exit codes: 0 done, nothing to do, cancelled or stopped at a declined step; 1 a step failed or a time limit hit; 2 refused before or instead of changing anything; 3 the plan or the typed confirmation phrase was declined, nothing was changed
 
 Rules for steps and commands:
 

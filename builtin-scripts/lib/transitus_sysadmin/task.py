@@ -46,11 +46,13 @@ _REGEX_META = frozenset("\\.+*?()|[]{}^$#&-~")
 
 
 class ExitCode(IntEnum):
-	"""0: done, nothing to do or declined; 1: a step failed; 2: refused before or instead of changing anything."""
+	"""0: done, nothing to do, cancelled or stopped at a declined step; 1: a step failed; 2: refused before or instead of changing anything; 3: the user declined the plan
+	or the typed phrase, so nothing was changed."""
 
 	OK = 0
 	FAILED = 1
 	REFUSED = 2
+	DECLINED = 3
 
 	@classmethod
 	def _missing_(cls, value: object) -> "ExitCode":
@@ -540,7 +542,7 @@ class SysadminRunner:
 		if not self.__confirmed(task, plan, ctx):
 			report.outcome = Outcome.DECLINED
 			report.mark_remaining(StepStatus.DECLINED)
-			return ExitCode.OK
+			return ExitCode.DECLINED
 		guarded.allow_mutations()
 		if any(planned.step.needs_root for planned in pending):
 			privilege.ensure(guarded, ui)

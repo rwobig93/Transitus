@@ -63,8 +63,8 @@ ParamValue = str | int | float | bool | tuple[str, ...]
 class ParamSpec:
 	"""One parameter. `default` is the text form (as the runner would pass it); `kind` checks a string with `Validators`;
 	`pattern` is a regex a string must fully match and `pattern_hint` says what it expects (shown as `expected <hint>`).
-	`required_when=(param, value)` makes the parameter required while `param` has `value`; `ignored_unless=(param, value)` refuses a value given
-	while `param` has another value (the parameter would be ignored). A value is compared as text: `true`, `false`, or the comma joined entries."""
+	`required_when=(param, value)` makes the parameter required while `param` has `value`; `ignored_unless=(param, value)` drops the parameter from the
+	parsed set (it reads as not set) while `param` has another value. A value is compared as text: `true`, `false`, or the comma joined entries."""
 
 	name: str
 	type: ParamType = ParamType.STRING
@@ -180,7 +180,11 @@ class ParamSet:
 				continue
 			values[name] = self.__convert(spec, text)
 		for spec in self.__specs.values():
-			self.__check_relations(spec, values, given)
+			self.__check_required_when(spec, values)
+		checked = dict(values)
+		for spec in self.__specs.values():
+			if spec.ignored_unless is not None and self.__as_text(checked.get(spec.ignored_unless[0])) != spec.ignored_unless[1]:
+				values.pop(spec.name, None)
 		return Params(values)
 
 	@staticmethod
@@ -194,18 +198,11 @@ class ParamSet:
 		return str(value)
 
 	@classmethod
-	def __check_relations(cls, spec: ParamSpec, values: dict[str, ParamValue], given: Mapping[str, str]) -> None:
+	def __check_required_when(cls, spec: ParamSpec, values: dict[str, ParamValue]) -> None:
 		if spec.required_when is not None:
 			other, expected = spec.required_when
 			if spec.name not in values and cls.__as_text(values.get(other)) == expected:
 				raise ValidationError(f"parameter `{spec.name}` is required when `{other}` is `{expected}`")
-		if spec.ignored_unless is not None and given.get(spec.name):
-			other, expected = spec.ignored_unless
-			actual = cls.__as_text(values.get(other))
-			if actual != expected:
-				raise ValidationError(
-					f"parameter `{spec.name}` is only used when `{other}` is `{expected}` (`{other}` is `{actual if actual is not None else 'not set'}`); remove it or set `{other}={expected}`"
-				)
 
 	@staticmethod
 	def __compile(spec: ParamSpec) -> re.Pattern[str]:

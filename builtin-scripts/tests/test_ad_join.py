@@ -381,10 +381,16 @@ class ValidationTests(JoinCase):
 	def test_a_permit_entry_in_neither_form_names_both_forms(self) -> None:
 		self.assertRefusedBeforeAnyCommand([BASE, "login_policy=groups_users", "permit=admins"], "admins", "`admins` is not `group:<name>` or `user:<name>`")
 
-	def test_inconsistent_policy_parameters_are_refused_naming_both_parameters(self) -> None:
+	def test_a_groups_users_policy_without_permit_is_refused_naming_both_parameters(self) -> None:
 		self.assertRefusedBeforeAnyCommand([BASE, "login_policy=groups_users"], "groups_users", "parameter `permit` is required when `login_policy` is `groups_users`")
-		self.assertRefusedBeforeAnyCommand([BASE, "permit=user:bob"], "bob", "parameter `permit` is only used when `login_policy` is `groups_users`")
-		self.assertRefusedBeforeAnyCommand([BASE, "login_policy=all", "permit=group:dba"], "dba", "set `login_policy=groups_users`")
+
+	def test_permit_is_ignored_unless_the_policy_is_groups_users(self) -> None:
+		for argv in (["permit=user:bob"], ["login_policy=all", "permit=group:dba"]):
+			with self.subTest(argv=argv):
+				host = SimulatedAdHost("rhel9")
+				run, code = self.full_run(host, *argv)
+				self.assertEqual(code, ExitCode.OK, run.text)
+				self.assertEqual((host.permitted_groups, host.permitted_logins), ([], []))
 
 	def test_the_removed_parameters_are_unknown(self) -> None:
 		for argv in (["permit_groups=dba"], ["permit_users=bob"], ["home_pattern=/home/%u"]):

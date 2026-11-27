@@ -7,6 +7,7 @@ from typing import ClassVar
 # Local packages
 import transitus_sysadmin
 from transitus_sysadmin import ApiVersionError, ParamSet, ParamSpec, ParamType, Redactor, SizeFormatter, SizeParser, Table, ValidationError, ValidatorKind, require_api
+from transitus_sysadmin.params import Params
 
 # endregion
 
@@ -103,8 +104,8 @@ class ParamRelationTests(unittest.TestCase):
 		ParamSpec("gated", ParamType.STRING, ignored_unless=("dry", "true")),
 	]
 
-	def parse(self, *words: str) -> None:
-		ParamSet(self.SPECS).parse(list(words))
+	def parse(self, *words: str) -> Params:
+		return ParamSet(self.SPECS).parse(list(words))
 
 	def test_a_required_when_value_passes_when_given_or_when_the_other_value_differs(self) -> None:
 		self.parse("mode=add", "key=ssh-ed25519 AAAA")
@@ -122,13 +123,12 @@ class ParamRelationTests(unittest.TestCase):
 		self.parse("mode=list", "flags=")
 		self.parse("dry=true", "gated=x")
 
-	def test_a_value_that_would_be_ignored_is_refused_naming_both_parameters_and_the_value(self) -> None:
-		with self.assertRaisesRegex(ValidationError, r"parameter `flags` is only used when `mode` is `remove` \(`mode` is `list`\)"):
-			self.parse("flags=a")
-		with self.assertRaisesRegex(ValidationError, r"parameter `key` is only used when `mode` is `add` \(`mode` is `remove`\)"):
-			self.parse("mode=remove", "key=x")
-		with self.assertRaisesRegex(ValidationError, r"parameter `gated` is only used when `dry` is `true` \(`dry` is `false`\)"):
-			self.parse("gated=x")
+	def test_a_value_that_would_be_ignored_is_dropped_never_refused(self) -> None:
+		self.assertNotIn("flags", self.parse("flags=a"))
+		self.assertNotIn("key", self.parse("mode=remove", "key=x"))
+		self.assertNotIn("gated", self.parse("gated=x"))
+		self.assertIn("gated", self.parse("dry=true", "gated=x"))
+		self.assertIn("flags", self.parse("mode=remove", "flags=a"))
 
 	def test_a_relation_to_an_unknown_parameter_is_a_spec_error(self) -> None:
 		with self.assertRaisesRegex(ValueError, "refers to `nope`"):

@@ -590,15 +590,14 @@ class ApplyTests(unittest.TestCase):
 		self.assertEqual(run.harness.log.prompts("confirm"), [])
 		self.assertIn("dry run only", run.text)
 
-	def test_dry_run_only_is_ignored_in_report_mode_and_refused_when_given(self) -> None:
-		run = UpdatesRun(UpdatesHost("rhel9"))
-		self.assertEqual(run.run(), ExitCode.OK, run.text)
+	def test_dry_run_only_is_ignored_in_report_mode_whatever_it_is_set_to(self) -> None:
 		spec = next(spec for spec in UPDATES.UpdatesTask().parameter_spec() if spec.name == "dry_run_only")
 		self.assertEqual(spec.ignored_unless, ("mode", "apply"))
-		refused = UpdatesRun(UpdatesHost("rhel9"))
-		self.assertEqual(refused.run("dry_run_only=true"), ExitCode.REFUSED, refused.text)
-		self.assertIn("`dry_run_only` is only used when `mode` is `apply`", refused.text)
-		self.assertEqual(refused.calls, [])
+		for value in ("true", "false"):
+			run = UpdatesRun(UpdatesHost("rhel9"))
+			self.assertEqual(run.run(f"dry_run_only={value}"), ExitCode.OK, run.text)
+			self.assertEqual(run.host.applied, [])
+			self.assertNotIn("is only used when", run.text)
 
 	def test_the_manifest_uses_the_shared_dry_run_text_and_says_report_mode_ignores_it(self) -> None:
 		source = ScriptLoader.path_of("updates").read_text(encoding="utf-8")

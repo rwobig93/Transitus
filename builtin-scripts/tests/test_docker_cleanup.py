@@ -203,6 +203,17 @@ class AreaTests(DockerCase):
 		self.run_task(harness, "until=24")
 		self.assertEqual(self.mutating(harness), ["docker builder prune -f --filter until=24h", f"docker container prune -f --filter until=24h --filter {KEEP}"])
 
+	def test_until_zero_removes_whatever_the_age_and_adds_no_age_filter(self) -> None:
+		harness = self.host()
+		harness.ui.answer("checklist", ["containers", "unused_images", "build_cache"]).answer("confirm", True)
+		self.assertEqual(self.run_task(harness, "until=0"), ExitCode.OK, self.output(harness))
+		self.assertEqual(
+			self.mutating(harness),
+			[f"docker image prune -f -a --filter {KEEP}", "docker builder prune -f", f"docker container prune -f --filter {KEEP}"],
+		)
+		self.assertIn("of any age", self.output(harness))
+		self.assertNotIn("older than 0h", self.output(harness))
+
 	def test_nothing_to_clean_asks_nothing_and_runs_nothing(self) -> None:
 		empty = '{"Active":"0","Reclaimable":"0B","Size":"0B","TotalCount":"0","Type":"Images"}'
 		quiet = (
@@ -275,7 +286,6 @@ class SafetyTests(DockerCase):
 			"truncate_logs_over=$(id)",
 			"truncate_logs_over=1 G",
 			"truncate_logs_over=-1G",
-			"until=0",
 			"until=1.5",
 			"until=24h",
 			"until=168hours",
@@ -295,8 +305,8 @@ class SafetyTests(DockerCase):
 
 	def test_invalid_hours_are_refused_with_a_message_that_says_what_is_expected(self) -> None:
 		for argument, expected in (
-			("until=0", "expected a value from 1 to 99999"),
-			("until=-5", "expected a value from 1 to 99999"),
+			("until=100000", "expected a value from 0 to 99999"),
+			("until=-5", "expected a value from 0 to 99999"),
 			("until=24h", "expected a whole number"),
 			("until=1.5", "expected a whole number"),
 		):

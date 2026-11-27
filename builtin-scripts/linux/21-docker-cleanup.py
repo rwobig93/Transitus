@@ -17,8 +17,8 @@
 # name = "until"
 # type = "integer"
 # label = "Older than (hours)"
-# description = "Applies to stopped containers, images and build cache: only items older than this many hours are removed, for example 168 for one week"
-# min = 1
+# description = "Applies to stopped containers, images and build cache: only items older than this many hours are removed, for example 168 for one week; 0 removes everything eligible whatever its age"
+# min = 0
 # max = 99999
 # default = 168
 # [[parameter]]
@@ -640,7 +640,7 @@ class PruneCommands:
 
 	def __init__(self, access: EngineAccess, until: str) -> None:
 		self.__access = access
-		self.__until = f"until={until}"
+		self.__until = ["--filter", f"until={until}"] if until else []
 
 	def containers(self) -> Command:
 		return self.__prune("container", [], until=True)
@@ -652,7 +652,7 @@ class PruneCommands:
 		return self.__prune("image", ["-a"], until=True)
 
 	def build_cache(self) -> Command:
-		return self.__access.command("builder", "prune", "-f", "--filter", self.__until, mutates=True, timeout_s=PRUNE_TIMEOUT_S)
+		return self.__access.command("builder", "prune", "-f", *self.__until, mutates=True, timeout_s=PRUNE_TIMEOUT_S)
 
 	def networks(self) -> Command:
 		return self.__prune("network", [], until=False)
@@ -661,7 +661,7 @@ class PruneCommands:
 		return self.__prune("volume", ["--all"] if everything else [], until=False)
 
 	def __prune(self, noun: str, flags: list[str], *, until: bool) -> Command:
-		filters = ["--filter", self.__until] if until else []
+		filters = self.__until if until else []
 		return self.__access.command(noun, "prune", "-f", *flags, *filters, "--filter", KEEP_LABEL, mutates=True, timeout_s=PRUNE_TIMEOUT_S)
 
 
@@ -762,17 +762,22 @@ class DockerCleanupTask(SysadminTask):
 		self.__scope = "anonymous"
 		self.__steps: list[PruneStep] = []
 
+	def __age(self) -> str:
+		"""The age limit as it reads in a sentence: `until=0` has no limit."""
+		return f"older than {self.__until}" if self.__until else "of any age"
+
 	def parameter_spec(self) -> list[ParamSpec]:
 		return [
 			ParamSpec("engine", ParamType.CHOICE, default="auto", choices=("auto", "docker", "podman")),
-			ParamSpec("until", ParamType.INTEGER, default="168", minimum=1, maximum=UNTIL_MAX_HOURS),
+			ParamSpec("until", ParamType.INTEGER, default="168", minimum=0, maximum=UNTIL_MAX_HOURS),
 			ParamSpec("volumes_scope", ParamType.CHOICE, default="anonymous", choices=("anonymous", "all_unused")),
 			ParamSpec("truncate_logs_over", ParamType.STRING, pattern=LOG_SIZE_PATTERN, pattern_hint=LOG_SIZE_FORMS),
 		]
 
 	def probe(self, ctx: TaskContext) -> None:
 		params = ctx.params
-		self.__until = f"{params.integer('until')}h"
+		hours = params.integer("until")
+		self.__until = f"{hours}h" if hours else ""
 		self.__scope = params.require_text("volumes_scope")
 		access = EngineProbe(ctx, params.require_text("engine")).detect()
 		self.__access = access
@@ -794,7 +799,7 @@ class DockerCleanupTask(SysadminTask):
 			return DockerPlan([], notes=notes)
 		chosen = ctx.ui.checklist(
 			"Choose what to clean. Nothing is removed until you confirm the plan; running containers and anything in use are never touched, "
-			f"and anything labelled transitus.keep is kept. Candidates older than {self.__until} are removed for containers, images and build cache.",
+			f"and anything labelled transitus.keep is kept. Candidates {self.__age()} are removed for containers, images and build cache.",
 			self.__choices(offers, inventory.unavailable),
 			title=self.title,
 			minimum=1,
@@ -867,25 +872,25 @@ class DockerCleanupTask(SysadminTask):
 				(
 					Area.CONTAINERS,
 					f"Stopped containers: {len(inventory.containers)} found",
-					f"about {SizeText.show(df.reclaimable('Containers'))} reclaimable; only those older than {self.__until}",
+					f"about {SizeText.show(df.reclaimable('Containers'))} reclaimable; only those {self.__age()}",
 					True,
 				)
 			)
 		if Area.DANGLING_IMAGES in inventory.areas and inventory.images:
 			size = sum(image.size for image in inventory.images)
-			offers.append((Area.DANGLING_IMAGES, f"Dangling images: {len(inventory.images)} found", f"about {SizeText.show(size)}; only those older than {self.__until}", True))
+			offers.append((Area.DANGLING_IMAGES, f"Dangling images: {len(inventory.images)} found", f"about {SizeText.show(size)}; only those {self.__age()}", True))
 		unused = df.reclaimable("Images")
 		if Area.UNUSED_IMAGES in inventory.areas and unused > 0 and inventory.unused_image_count > len(inventory.images):
 			offers.append(
 				(
 					Area.UNUSED_IMAGES,
 					f"Unused images (-a): {inventory.unused_image_count} found",
-					f"up to {SizeText.show(unused)}, every image no container uses; only those older than {self.__until}",
+					f"up to {SizeText.show(unused)}, every image no container uses; only those {self.__age()}",
 					False,
 				)
 			)
 		if Area.BUILD_CACHE in inventory.areas and inventory.build_reclaimable > 0:
-			offers.append((Area.BUILD_CACHE, "Build cache", f"about {SizeText.show(inventory.build_reclaimable)}; only entries older than {self.__until}", True))
+			offers.append((Area.BUILD_CACHE, "Build cache", f"about {SizeText.show(inventory.build_reclaimable)}; only entries {self.__age()}", True))
 		if Area.NETWORKS in inventory.areas and inventory.networks:
 			offers.append(
 				(Area.NETWORKS, f"Unused networks: up to {len(inventory.networks)} user-defined", "only networks no container uses are removed; bridge, host and none stay", True)
@@ -912,16 +917,16 @@ class DockerCleanupTask(SysadminTask):
 		root = access.use_sudo
 		match area:
 			case Area.CONTAINERS:
-				expected = f"removes up to {len(inventory.containers)} stopped containers older than {self.__until}"
+				expected = f"removes up to {len(inventory.containers)} stopped containers {self.__age()}"
 				return PruneStep(area, "Prune stopped containers", [commands.containers()], expected, needs_root=root)
 			case Area.DANGLING_IMAGES:
-				expected = f"removes up to {len(inventory.images)} dangling images older than {self.__until}"
+				expected = f"removes up to {len(inventory.images)} dangling images {self.__age()}"
 				return PruneStep(area, "Prune dangling images", [commands.dangling_images()], expected, needs_root=root)
 			case Area.UNUSED_IMAGES:
-				expected = f"removes up to {SizeText.show(df.reclaimable('Images'))} of unused images older than {self.__until}"
+				expected = f"removes up to {SizeText.show(df.reclaimable('Images'))} of unused images {self.__age()}"
 				return PruneStep(area, "Prune all unused images", [commands.unused_images()], expected, needs_root=root)
 			case Area.BUILD_CACHE:
-				expected = f"removes up to {SizeText.show(inventory.build_reclaimable)} of build cache older than {self.__until}"
+				expected = f"removes up to {SizeText.show(inventory.build_reclaimable)} of build cache {self.__age()}"
 				return PruneStep(area, "Prune build cache", [commands.build_cache()], expected, needs_root=root)
 			case Area.NETWORKS:
 				return PruneStep(area, "Prune unused networks", [commands.networks()], "removes user-defined networks no container uses", needs_root=root)

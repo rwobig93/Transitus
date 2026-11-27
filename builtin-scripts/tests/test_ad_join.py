@@ -13,10 +13,12 @@ from transitus import TransitusClient
 # Local packages
 from transitus_sysadmin import CommandResult, ExitCode, HostProbe, ResultStatus, SysadminRunner
 from transitus_sysadmin._binding import SdkBinding
+from transitus_sysadmin.params import DRY_RUN_DESCRIPTION, DRY_RUN_LABEL
 from transitus_sysadmin.privilege import SUDO_PROMPT_REGEX
 from transitus_sysadmin.testing import SSH_TAB, Answer, CommandTable, FakeTransitusClient, FakeUi, Invocation, ProbeOutput, ResultReview
 
 from ._ad_host import DOMAIN, JOIN, STAMP, AdRun, HostFile, SimulatedAdHost
+from ._manifest import ScriptManifest
 
 # endregion
 
@@ -204,7 +206,7 @@ class RerunTests(JoinCase):
 		host = SimulatedAdHost.joined_host("rhel9")
 		run = AdRun(host)
 		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("confirm", True)
-		code = run.run(JOIN.AdJoinTask(), BASE, "login_policy=groups_users", "permit_groups=linux-admins,dba", "permit_users=carol")
+		code = run.run(JOIN.AdJoinTask(), BASE, "login_policy=groups_users", "permit=group:linux-admins,group:dba,user:carol")
 		self.assertEqual(code, ExitCode.OK, run.text)
 		self.assertEqual(
 			[change for change in run.changes() if not change.startswith("sh -c")],
@@ -299,16 +301,16 @@ class LockoutTests(JoinCase):
 	def test_a_permit_list_without_the_current_domain_user_warns(self) -> None:
 		host = SimulatedAdHost.joined_host("rhel9")
 		host.login_groups = ["domain users@corp.example.com", "dba@corp.example.com"]
-		run, code = self.dry_run(host, "login_policy=groups_users", "permit_groups=linux-admins", user="bob@corp.example.com")
+		run, code = self.dry_run(host, "login_policy=groups_users", "permit=group:linux-admins", user="bob@corp.example.com")
 		self.assertEqual(code, ExitCode.OK, run.text)
 		self.assertIn("lock yourself out", run.text)
 		self.assertRow(run, "Lockout", "warn")
 
 	def test_a_covered_or_local_user_does_not_warn(self) -> None:
 		for argv, user in (
-			(("permit_groups=dba",), "bob@corp.example.com"),
-			(("permit_users=bob",), "bob@corp.example.com"),
-			(("permit_groups=linux-admins",), "alice"),
+			(("permit=group:dba",), "bob@corp.example.com"),
+			(("permit=user:bob",), "bob@corp.example.com"),
+			(("permit=group:linux-admins",), "alice"),
 		):
 			with self.subTest(argv=argv, user=user):
 				host = SimulatedAdHost.joined_host("rhel9")
@@ -318,7 +320,7 @@ class LockoutTests(JoinCase):
 				self.assertNotIn("lock yourself out", run.text)
 
 	def test_realm_deny_never_runs(self) -> None:
-		for argv in ((), ("login_policy=groups_users", "permit_users=bob")):
+		for argv in ((), ("login_policy=groups_users", "permit=user:bob")):
 			with self.subTest(argv=argv):
 				run, code = self.full_run(SimulatedAdHost("ubuntu2404"), *argv)
 				self.assertEqual(code, ExitCode.OK, run.text)
@@ -343,19 +345,24 @@ class ValidationTests(JoinCase):
 		("probe_user", "$(id)"),
 	)
 	HOSTILE_LISTS = (
-		("permit_groups", "admins;id"),
-		("permit_groups", "$(id)"),
-		("permit_groups", "linux admins"),
-		("permit_groups", "a,b c"),
-		("permit_groups", "a,,b"),
-		("permit_users", "bob;id"),
-		("permit_users", "bob@corp.example.com"),
+		("permit", "group:admins;id"),
+		("permit", "group:$(id)"),
+		("permit", "group:linux admins"),
+		("permit", "group:a,group:b c"),
+		("permit", "group:a,,group:b"),
+		("permit", "user:bob;id"),
+		("permit", "user:bob@corp.example.com"),
+		("permit", "admins"),
+		("permit", "host:web01"),
+		("permit", "Group:admins"),
+		("permit", "group:"),
 	)
 
-	def assertRefusedBeforeAnyCommand(self, argv: list[str], value: str) -> None:
+	def assertRefusedBeforeAnyCommand(self, argv: list[str], value: str, cause: str = "") -> None:
 		run = AdRun(SimulatedAdHost("rhel9"))
 		code = run.run(JOIN.AdJoinTask(), *argv)
 		self.assertEqual(code, ExitCode.REFUSED, run.text)
+		self.assertIn(cause, run.text)
 		self.assertEqual([display for display in run.displays() if display != HostProbe.command().display()], [])
 		self.assertEqual(run.log.prompts(), [])
 		self.assertFalse(any(value in call.line for call in run.remote.calls))
@@ -371,9 +378,18 @@ class ValidationTests(JoinCase):
 			with self.subTest(name=name, value=value):
 				self.assertRefusedBeforeAnyCommand([BASE, "login_policy=groups_users", f"{name}={value}"], value)
 
-	def test_inconsistent_policy_parameters_are_refused(self) -> None:
-		self.assertRefusedBeforeAnyCommand([BASE, "login_policy=groups_users"], "groups_users")
-		self.assertRefusedBeforeAnyCommand([BASE, "permit_users=bob"], "bob")
+	def test_a_permit_entry_in_neither_form_names_both_forms(self) -> None:
+		self.assertRefusedBeforeAnyCommand([BASE, "login_policy=groups_users", "permit=admins"], "admins", "`admins` is not `group:<name>` or `user:<name>`")
+
+	def test_inconsistent_policy_parameters_are_refused_naming_both_parameters(self) -> None:
+		self.assertRefusedBeforeAnyCommand([BASE, "login_policy=groups_users"], "groups_users", "parameter `permit` is required when `login_policy` is `groups_users`")
+		self.assertRefusedBeforeAnyCommand([BASE, "permit=user:bob"], "bob", "parameter `permit` is only used when `login_policy` is `groups_users`")
+		self.assertRefusedBeforeAnyCommand([BASE, "login_policy=all", "permit=group:dba"], "dba", "set `login_policy=groups_users`")
+
+	def test_the_removed_parameters_are_unknown(self) -> None:
+		for argv in (["permit_groups=dba"], ["permit_users=bob"], ["home_pattern=/home/%u"]):
+			with self.subTest(argv=argv):
+				self.assertRefusedBeforeAnyCommand([BASE, *argv], argv[0].partition("=")[2], f"unknown parameter `{argv[0].partition('=')[0]}`")
 
 	def test_a_dn_with_spaces_inside_a_value_is_accepted(self) -> None:
 		host = SimulatedAdHost("rhel9")
@@ -409,13 +425,13 @@ class HomeDirectoryTests(JoinCase):
 class DropInTests(JoinCase):
 	def test_the_sssd_drop_in_is_0600_with_the_managed_header(self) -> None:
 		host = SimulatedAdHost("rhel9")
-		run, code = self.full_run(host, "fqdn_usernames=false", "home_pattern=/home/%u", "ad_gpo_permissive=true")
+		run, code = self.full_run(host, "fqdn_usernames=false", "ad_gpo_permissive=true")
 		self.assertEqual(code, ExitCode.OK, run.text)
 		written = host.files[JOIN.DROP_IN]
 		self.assertEqual(written.mode, "0600")
 		self.assertEqual(
 			written.content.split("\n"),
-			["# managed by transitus", "[domain/corp.example.com]", "use_fully_qualified_names = False", "fallback_homedir = /home/%u", "ad_gpo_access_control = permissive"],
+			["# managed by transitus", "[domain/corp.example.com]", "use_fully_qualified_names = False", "ad_gpo_access_control = permissive"],
 		)
 		self.assertIn("sssctl config-check", run.displays())
 		self.assertFalse(any(display.endswith("/etc/sssd/sssd.conf") and display.startswith("sh -c 'umask 077; t=") for display in run.displays()))
@@ -465,6 +481,50 @@ class DropInTests(JoinCase):
 		self.assertNotIn(TEMPORARY, host.files)
 
 
+class ManifestTests(unittest.TestCase):
+	ESSENTIALS = ("domain", "join_user", "computer_ou", "login_policy", "permit")
+
+	def test_the_essentials_come_first_and_the_rest_is_marked_advanced(self) -> None:
+		manifest = ScriptManifest("ad-join")
+		self.assertEqual(tuple(manifest.names[:5]), self.ESSENTIALS)
+		self.assertEqual(manifest.names[-1], "dry_run_only")
+		for name in manifest.names[5:-1]:
+			self.assertTrue(manifest.parameter(name)["description"].startswith("Advanced: "), name)
+		for name in self.ESSENTIALS:
+			self.assertFalse(manifest.parameter(name)["description"].startswith("Advanced:"), name)
+
+	def test_the_parameter_spec_follows_the_manifest_order_and_relates_permit_to_the_policy(self) -> None:
+		specs = JOIN.AdJoinTask().parameter_spec()
+		self.assertEqual([spec.name for spec in specs], ScriptManifest("ad-join").names)
+		permit = next(spec for spec in specs if spec.name == "permit")
+		self.assertEqual((permit.required_when, permit.ignored_unless), (("login_policy", "groups_users"),) * 2)
+
+	def test_the_dry_run_wording_is_the_shared_one(self) -> None:
+		for slug in ("ad-join", "ad-leave"):
+			with self.subTest(slug=slug):
+				dry = ScriptManifest(slug).parameter("dry_run_only")
+				self.assertEqual((dry["label"], dry["description"]), (DRY_RUN_LABEL, DRY_RUN_DESCRIPTION))
+
+
+class PermitListTests(unittest.TestCase):
+	def test_entries_split_into_groups_and_users_without_duplicates(self) -> None:
+		self.assertEqual(JOIN.PermitList.parse("group:linux-admins, user:carol,group:Linux-Admins,group:dba"), (("linux-admins", "dba"), ("carol",)))
+		self.assertEqual(JOIN.PermitList.parse(None), ((), ()))
+		self.assertEqual(JOIN.PermitList.parse("  "), ((), ()))
+
+	def test_a_bad_entry_is_refused_with_the_parameter_named(self) -> None:
+		for text, cause in (
+			("carol", "is not `group:<name>` or `user:<name>`"),
+			("group:", "has no name after"),
+			("group:a,,user:b", "an empty entry"),
+			("user:a@corp", "without spaces and without @domain"),
+		):
+			with self.subTest(text=text), self.assertRaises(JOIN.ValidationError) as caught:
+				JOIN.PermitList.parse(text)
+			self.assertIn(cause, str(caught.exception))
+			self.assertIn("parameter `permit`", str(caught.exception))
+
+
 class ParserTests(unittest.TestCase):
 	def test_the_realm_list_fixture_reads_as_joined(self) -> None:
 		host = SimulatedAdHost("sles15")
@@ -507,7 +567,7 @@ class ResultTests(JoinCase):
 		self.assertEqual(code, ExitCode.OK, plain.text)
 		self.assertNotIn("Computer account", plain.rows())
 		self.assertNotIn("Login policy", plain.rows())
-		run, code = self.full_run(SimulatedAdHost("rhel9"), "login_policy=groups_users", "permit_groups=linux-admins")
+		run, code = self.full_run(SimulatedAdHost("rhel9"), "login_policy=groups_users", "permit=group:linux-admins")
 		self.assertEqual(code, ExitCode.OK, run.text)
 		self.assertEqual(run.rows()["Login policy"], "only the listed groups and users")
 

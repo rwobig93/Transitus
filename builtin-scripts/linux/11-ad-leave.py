@@ -8,8 +8,7 @@
 # name = "domain"
 # type = "string"
 # label = "Active Directory domain to leave"
-# description = "The DNS name of the domain, such as corp.example.com"
-# required = true
+# description = "The DNS name of the domain, such as corp.example.com. Leave empty to use the one domain this host is joined to, or to choose when it is joined to several."
 # [[parameter]]
 # name = "remove_account"
 # type = "boolean"
@@ -20,11 +19,13 @@
 # name = "join_user"
 # type = "string"
 # label = "Domain account that deletes the computer account"
+# description = "Used only with the option to delete the computer account"
 # default = "Administrator"
 # [[parameter]]
 # name = "dry_run_only"
 # type = "boolean"
 # label = "Dry run only"
+# description = "Show the plan and stop before anything is changed"
 # default = false
 
 """Takes the host of the bound SSH tab out of an Active Directory domain that 10-ad-join.py joined.
@@ -43,11 +44,13 @@ from dataclasses import dataclass, field
 # Local packages
 from transitus_sysadmin import (
 	CancelledError,
+	Choice,
 	Command,
 	DistroFamily,
 	ParamSpec,
 	ParamType,
 	Plan,
+	RefusedError,
 	RunReport,
 	Step,
 	StepFailedError,
@@ -62,6 +65,7 @@ from transitus_sysadmin import (
 )
 from transitus_sysadmin.active_directory import DROP_IN, REALM_PASSWORD_PROMPT_REGEX, SUDOERS, AuthselectState, ManagedFiles, RealmList
 from transitus_sysadmin.command import LONG_TIMEOUT_S, NOT_FOUND
+from transitus_sysadmin.pick import ListPicker
 from transitus_sysadmin.validators import TerminalText
 
 # endregion
@@ -191,24 +195,25 @@ class AdLeaveTask(SysadminTask):
 
 	def parameter_spec(self) -> list[ParamSpec]:
 		return [
-			ParamSpec("domain", required=True, kind=ValidatorKind.DOMAIN),
+			ParamSpec("domain", kind=ValidatorKind.DOMAIN),
 			ParamSpec("remove_account", ParamType.BOOLEAN, default="false"),
 			ParamSpec("join_user", default="Administrator", kind=ValidatorKind.USERNAME),
 			ParamSpec("dry_run_only", ParamType.BOOLEAN, default="false"),
 		]
 
 	def probe(self, ctx: TaskContext) -> None:
-		domain = Validators.domain(ctx.params.require_text("domain"))
-		self.__domain = domain
+		given = ctx.params.text("domain")
 		state = LeaveState()
-		ctx.progress(None, f"Checking the membership of {domain}")
+		ctx.progress(None, "Reading the domains this host is joined to")
 		realms = ctx.run(Command.argv("realm", "list", mutates=False))
-		if realms.ok:
-			parsed = RealmList.parse(realms.output)
+		parsed = RealmList.parse(realms.output) if realms.ok else None
+		if parsed is None and realms.exit_code != NOT_FOUND:
+			raise StepFailedError(f"`realm list` failed (exit {realms.exit_code}): {tail(realms.output)}")
+		domain = Validators.domain(given or self.__choose_domain(ctx, parsed.joined_domains() if parsed is not None else []))
+		self.__domain = domain
+		if parsed is not None:
 			state.joined = parsed.joined_to(domain)
 			state.other_domains = [name for name in parsed.joined_domains() if name != domain.lower()]
-		elif realms.exit_code != NOT_FOUND:
-			raise StepFailedError(f"`realm list` failed (exit {realms.exit_code}): {tail(realms.output)}")
 		ctx.progress(None, "Reading the files the join manages")
 		state.drop_in = ManagedFiles.read(ctx, DROP_IN)
 		state.sudoers = ManagedFiles.read(ctx, SUDOERS)
@@ -261,6 +266,18 @@ class AdLeaveTask(SysadminTask):
 		if ctx.facts.family in MANUAL_PAM:
 			report.next_actions.append(f"if domain users no longer log in here, turn off home directory creation: `{MANUAL_PAM[ctx.facts.family]}`")
 		report.next_actions.append("log in with a local account in a second SSH session before you close this one")
+
+	@staticmethod
+	def __choose_domain(ctx: TaskContext, joined: list[str]) -> str:
+		"""The only joined domain, one picked from several, or a refusal when the host is joined to none."""
+		if not joined:
+			raise RefusedError("this host is not joined to any domain, so there is nothing to leave; pass `domain=...` to clean up after a domain that was left by hand")
+		if len(joined) == 1:
+			ctx.out(f"Domain: {joined[0]} (the only one this host is joined to)")
+			return joined[0]
+		return ListPicker.one(
+			ctx, "domain", None, [Choice(name, name) for name in joined], question="Which domain should this host leave?", title="Leave an Active Directory domain"
+		)
 
 	def __require(self) -> LeaveState:
 		if self.__state is None:

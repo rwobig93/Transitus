@@ -22,62 +22,56 @@
 # label = "OU of the computer account"
 # description = "Such as OU=Linux Servers,DC=corp,DC=example,DC=com; empty for the default Computers container"
 # [[parameter]]
-# name = "computer_name"
-# type = "string"
-# label = "Computer account name"
-# description = "At most 15 characters; empty for the host name"
-# max_length = 15
-# [[parameter]]
 # name = "login_policy"
 # type = "choice"
 # label = "Who may log in"
+# description = "all lets every domain user log in; groups_users lets only the groups and users listed in permit"
 # choices = ["all", "groups_users"]
 # default = "all"
 # [[parameter]]
-# name = "permit_groups"
+# name = "permit"
 # type = "string"
-# label = "Domain groups that may log in"
-# description = "Comma-separated group names without spaces or @domain (login_policy groups_users)"
+# label = "Domain groups and users that may log in"
+# description = "Comma-separated entries group:<name> or user:<name>, names without spaces or @domain, for example group:linux-admins,user:carol; required with login_policy groups_users and refused otherwise"
 # [[parameter]]
-# name = "permit_users"
+# name = "computer_name"
 # type = "string"
-# label = "Domain users that may log in"
-# description = "Comma-separated user names without @domain (login_policy groups_users)"
-# [[parameter]]
-# name = "fqdn_usernames"
-# type = "boolean"
-# label = "Log in with user@domain names"
-# default = true
-# [[parameter]]
-# name = "home_pattern"
-# type = "choice"
-# label = "Home directory of a domain user"
-# choices = ["/home/%u@%d", "/home/%u", "/home/%d/%u"]
-# default = "/home/%u@%d"
-# [[parameter]]
-# name = "mkhomedir"
-# type = "boolean"
-# label = "Create home directories at the first login"
-# default = true
+# label = "Computer account name"
+# description = "Advanced: at most 15 characters; empty for the host name"
+# max_length = 15
 # [[parameter]]
 # name = "sudo_group"
 # type = "string"
 # label = "Domain group that may use sudo"
-# description = "One group name without spaces; empty for none"
+# description = "Advanced: one group name without spaces; empty for none"
+# [[parameter]]
+# name = "mkhomedir"
+# type = "boolean"
+# label = "Create home directories at the first login"
+# description = "Advanced: set up PAM so that the home directory of a domain user is created at the first login"
+# default = true
+# [[parameter]]
+# name = "fqdn_usernames"
+# type = "boolean"
+# label = "Log in with user@domain names"
+# description = "Advanced: true keeps user@domain names (safe with several domains); false allows short user names"
+# default = true
 # [[parameter]]
 # name = "ad_gpo_permissive"
 # type = "boolean"
 # label = "Log GPO access decisions instead of enforcing them"
+# description = "Advanced: SSSD enforces the group policy access rules of the domain, which can deny the SSH login of a domain user; true only logs those decisions (a weaker setting)"
 # default = false
 # [[parameter]]
 # name = "probe_user"
 # type = "string"
 # label = "Domain user to look up after the join"
-# description = "Checked with getent and id; empty to skip"
+# description = "Advanced: checked with getent and id; empty to skip"
 # [[parameter]]
 # name = "dry_run_only"
 # type = "boolean"
 # label = "Dry run only"
+# description = "Show the plan and stop before anything is changed"
 # default = false
 
 """Joins the host of the bound SSH tab to an Active Directory domain with realmd and SSSD.
@@ -95,6 +89,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import ClassVar
 
 # Local packages
 from transitus_sysadmin import (
@@ -227,6 +222,33 @@ class NameList:
 		return tuple(names)
 
 
+class PermitList:
+	"""The `permit` parameter: comma separated `group:<name>` and `user:<name>` entries, split into the groups and the users."""
+
+	FORMS = "`group:<name>` or `user:<name>`"
+	PREFIXES: ClassVar[dict[str, ValidatorKind]] = {"group:": ValidatorKind.GROUP, "user:": ValidatorKind.USERNAME}
+
+	@classmethod
+	def parse(cls, text: str | None) -> tuple[tuple[str, ...], tuple[str, ...]]:
+		"""The groups and the users of the entries; an entry in neither form, an empty entry or an invalid name is refused."""
+		if text is None or not text.strip():
+			return (), ()
+		names: dict[str, list[str]] = {prefix: [] for prefix in cls.PREFIXES}
+		for item in text.split(","):
+			entry = item.strip()
+			if not entry:
+				raise ValidationError("parameter `permit`: an empty entry in the list")
+			prefix = next((known for known in cls.PREFIXES if entry.startswith(known)), None)
+			if prefix is None:
+				raise ValidationError(f"parameter `permit`: `{TerminalText.preview(entry)}` is not {cls.FORMS}")
+			name = entry[len(prefix) :].strip()
+			if not name:
+				raise ValidationError(f"parameter `permit`: `{entry}` has no name after `{prefix}`")
+			names[prefix].append(name)
+		groups, users = (NameList.parse(",".join(names[prefix]), kind, "permit") for prefix, kind in cls.PREFIXES.items())
+		return groups, users
+
+
 @dataclass(frozen=True)
 class JoinSettings:
 	"""The checked parameters of a join."""
@@ -239,7 +261,6 @@ class JoinSettings:
 	permit_groups: tuple[str, ...]
 	permit_users: tuple[str, ...]
 	fqdn_usernames: bool
-	home_pattern: str
 	mkhomedir: bool
 	sudo_group: str | None
 	ad_gpo_permissive: bool
@@ -262,12 +283,7 @@ class JoinSettings:
 		if len(sudo_groups) > 1:
 			raise ValidationError("parameter `sudo_group`: one group only")
 		policy = LoginPolicy(params.require_text("login_policy"))
-		groups = NameList.parse(params.text("permit_groups"), ValidatorKind.GROUP, "permit_groups")
-		users = NameList.parse(params.text("permit_users"), ValidatorKind.USERNAME, "permit_users")
-		if policy is LoginPolicy.GROUPS_USERS and not (groups or users):
-			raise ValidationError("login_policy groups_users needs permit_groups or permit_users")
-		if policy is LoginPolicy.ALL and (groups or users):
-			raise ValidationError("permit_groups and permit_users need login_policy groups_users")
+		groups, users = PermitList.parse(params.text("permit"))
 		ou = params.text("computer_ou")
 		probe_user = params.text("probe_user")
 		return cls(
@@ -279,7 +295,6 @@ class JoinSettings:
 			permit_groups=groups,
 			permit_users=users,
 			fqdn_usernames=params.flag("fqdn_usernames"),
-			home_pattern=params.require_text("home_pattern"),
 			mkhomedir=params.flag("mkhomedir"),
 			sudo_group=sudo_groups[0] if sudo_groups else None,
 			ad_gpo_permissive=params.flag("ad_gpo_permissive"),
@@ -291,7 +306,6 @@ class JoinSettings:
 			MANAGED_HEADER,
 			f"[domain/{self.section}]",
 			f"use_fully_qualified_names = {'True' if self.fqdn_usernames else 'False'}",
-			f"fallback_homedir = {self.home_pattern}",
 		]
 		if self.ad_gpo_permissive:
 			lines.append("ad_gpo_access_control = permissive")
@@ -883,7 +897,7 @@ class SssdDropInStep(JoinStep):
 	def expected(self, ctx: TaskContext) -> str:
 		names = "user@domain names" if self.settings.fqdn_usernames else "short names"
 		gpo = ", GPO access permissive" if self.settings.ad_gpo_permissive else ""
-		return f"{DROP_IN} (0600): {names}, home {self.settings.home_pattern}{gpo}"
+		return f"{DROP_IN} (0600): {names}{gpo}"
 
 
 class SudoersStep(JoinStep):
@@ -924,18 +938,17 @@ class AdJoinTask(SysadminTask):
 		self.__lockout: str | None = None
 
 	def parameter_spec(self) -> list[ParamSpec]:
+		groups_users = ("login_policy", LoginPolicy.GROUPS_USERS.value)
 		return [
 			ParamSpec("domain", required=True, kind=ValidatorKind.DOMAIN),
 			ParamSpec("join_user", default="Administrator", kind=ValidatorKind.USERNAME),
 			ParamSpec("computer_ou", kind=ValidatorKind.DN),
-			ParamSpec("computer_name", kind=ValidatorKind.HOSTNAME),
 			ParamSpec("login_policy", ParamType.CHOICE, default="all", choices=("all", "groups_users")),
-			ParamSpec("permit_groups"),
-			ParamSpec("permit_users"),
-			ParamSpec("fqdn_usernames", ParamType.BOOLEAN, default="true"),
-			ParamSpec("home_pattern", ParamType.CHOICE, default="/home/%u@%d", choices=("/home/%u@%d", "/home/%u", "/home/%d/%u")),
-			ParamSpec("mkhomedir", ParamType.BOOLEAN, default="true"),
+			ParamSpec("permit", required_when=groups_users, ignored_unless=groups_users),
+			ParamSpec("computer_name", kind=ValidatorKind.HOSTNAME),
 			ParamSpec("sudo_group", kind=ValidatorKind.GROUP),
+			ParamSpec("mkhomedir", ParamType.BOOLEAN, default="true"),
+			ParamSpec("fqdn_usernames", ParamType.BOOLEAN, default="true"),
 			ParamSpec("ad_gpo_permissive", ParamType.BOOLEAN, default="false"),
 			ParamSpec("probe_user", kind=ValidatorKind.USERNAME),
 			ParamSpec("dry_run_only", ParamType.BOOLEAN, default="false"),
@@ -1031,7 +1044,7 @@ class AdJoinTask(SysadminTask):
 			return None
 		return (
 			f"you are logged in as the domain account {TerminalText.preview(user)}, which the new login policy does not cover: "
-			"add it to permit_users or permit_groups, or you may lock yourself out after this session"
+			"add it to permit as user:<name> or group:<name>, or you may lock yourself out after this session"
 		)
 
 

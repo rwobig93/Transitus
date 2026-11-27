@@ -5,17 +5,19 @@ the computer-account password and a join-then-leave round trip."""
 
 # Python native packages
 import unittest
-from typing import cast
+from collections.abc import Sequence
+from typing import Any, cast
 
 # Non-native packages
 from transitus import TransitusClient
 
 # Local packages
-from transitus_sysadmin import ExitCode, ResultStatus, SysadminRunner
+from transitus_sysadmin import ExitCode, RefusedError, ResultStatus, SysadminRunner
 from transitus_sysadmin._binding import SdkBinding
 from transitus_sysadmin.testing import SSH_TAB, CommandTable, FakeTransitusClient, FakeUi, ProbeOutput, ResultReview
 
-from ._ad_host import DOMAIN, JOIN, LEAVE, AdRun, HostFile, SimulatedAdHost
+from ._ad_host import DOMAIN, JOIN, LEAVE, OTHER_DOMAIN, AdRun, HostFile, RecordingUi, SimulatedAdHost
+from ._manifest import ScriptManifest
 
 # endregion
 
@@ -42,14 +44,16 @@ class LeaveCase(unittest.TestCase):
 			host.add_record("sssd", "with-silent-lastlog")
 		return host
 
-	def leave(self, host: SimulatedAdHost, *argv: str, typed: str | None = DOMAIN, restore: bool = True, remove_secret: str | None = None) -> tuple[AdRun, ExitCode]:
+	def leave(
+		self, host: SimulatedAdHost, *argv: str, typed: str | None = DOMAIN, restore: bool = True, remove_secret: str | None = None, domain: bool = True
+	) -> tuple[AdRun, ExitCode]:
 		run = AdRun(host)
 		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("confirm", True).answer("text", typed)
 		if remove_secret is not None:
 			run.ui.answer("secret", remove_secret, matching=REMOVE_DIALOG)
 		if restore:
 			run.ui.answer("confirm", True, matching="^Select the authselect profile")
-		code = run.run(LEAVE.AdLeaveTask(), BASE, *argv)
+		code = run.run(LEAVE.AdLeaveTask(), *([BASE] if domain else []), *argv)
 		return run, code
 
 
@@ -138,6 +142,79 @@ class LeaveFlowTests(LeaveCase):
 		self.assertTrue(host.joined)
 		self.assertFalse(any(display.startswith("realm leave") for display in run.displays()))
 		self.assertEqual(run.changes(), [])
+
+
+class UnattendedUi(RecordingUi):
+	"""Dialogs of a run nobody can answer: a select is refused like the host does."""
+
+	def select(self, text: str, options: Sequence[Any], *, title: str | None = None, default: str | None = None) -> str | None:
+		raise RefusedError("this run has no dialogs")
+
+
+class DomainChoiceTests(LeaveCase):
+	def test_the_manifest_leaves_the_domain_optional(self) -> None:
+		manifest = ScriptManifest("ad-leave")
+		self.assertEqual(manifest.names, ["domain", "remove_account", "join_user", "dry_run_only"])
+		self.assertFalse(manifest.parameter("domain").get("required", False))
+		self.assertFalse(next(spec for spec in LEAVE.AdLeaveTask().parameter_spec() if spec.name == "domain").required)
+
+	def test_the_only_joined_domain_is_used_without_asking(self) -> None:
+		host = SimulatedAdHost.with_realms(1)
+		run, code = self.leave(host, restore=False, domain=False)
+		self.assertEqual(code, ExitCode.OK, run.text)
+		self.assertEqual(run.log.prompts("select"), [])
+		self.assertIn(f"Domain: {DOMAIN} (the only one this host is joined to)", run.text)
+		self.assertEqual(run.changes()[0], f"realm leave {DOMAIN}")
+		self.assertFalse(host.joined)
+		self.assertIn("Type corp.example.com to go ahead", next(prompt.text for prompt in run.ui.prompts if prompt.dialog == "text"))
+
+	def test_several_joined_domains_ask_which_one_and_only_that_one_is_left(self) -> None:
+		host = SimulatedAdHost.with_realms(2)
+		run = AdRun(host)
+		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("select", DOMAIN, matching="Which domain").answer("confirm", True).answer("text", DOMAIN)
+		self.assertEqual(run.run(LEAVE.AdLeaveTask()), ExitCode.OK, run.text)
+		(asked,) = [prompt for prompt in run.ui.prompts if prompt.dialog == "select"]
+		self.assertEqual([option.value for option in asked.options], [DOMAIN, OTHER_DOMAIN])
+		self.assertEqual(run.changes()[0], f"realm leave {DOMAIN}")
+		self.assertFalse(host.joined)
+		self.assertIn(f"also joined to {OTHER_DOMAIN}", run.text)
+		run.ui.assert_all_used()
+
+	def test_a_given_domain_skips_the_list_even_with_several_joined(self) -> None:
+		run, code = self.leave(SimulatedAdHost.with_realms(2), restore=False)
+		self.assertEqual(code, ExitCode.OK, run.text)
+		self.assertEqual(run.log.prompts("select"), [])
+
+	def test_a_closed_domain_dialog_cancels_and_changes_nothing(self) -> None:
+		host = SimulatedAdHost.with_realms(2)
+		run = AdRun(host)
+		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG).answer("select", None, matching="Which domain")
+		code = run.run(LEAVE.AdLeaveTask())
+		self.assertNotEqual(code, ExitCode.FAILED, run.text)
+		self.assertIn("no value was picked for `domain`", run.text)
+		self.assertEqual(run.changes(), [])
+		self.assertEqual(run.log.prompts("confirm"), [])
+		self.assertTrue(host.joined)
+
+	def test_an_unattended_run_with_several_joined_domains_is_refused_naming_the_parameter(self) -> None:
+		host = SimulatedAdHost.with_realms(2)
+		run = AdRun(host)
+		run.ui = UnattendedUi(log=run.log, vault=run.vault)
+		run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG)
+		self.assertEqual(run.run(LEAVE.AdLeaveTask()), ExitCode.REFUSED, run.text)
+		self.assertIn("`domain` is empty and nobody can pick it in this run", run.text)
+		self.assertIn("pass `domain=...`", run.text)
+		self.assertEqual(run.changes(), [])
+		self.assertTrue(host.joined)
+
+	def test_a_host_joined_to_nothing_is_refused_without_a_list_when_no_domain_is_given(self) -> None:
+		for host in (SimulatedAdHost.with_realms(0), SimulatedAdHost("rhel9")):
+			with self.subTest(realmd_installed=host.packages_installed):
+				run = AdRun(host)
+				run.ui.answer("secret", SUDO_SECRET, matching=SUDO_DIALOG)
+				self.assertEqual(run.run(LEAVE.AdLeaveTask()), ExitCode.REFUSED, run.text)
+				self.assertIn("this host is not joined to any domain", run.text)
+				self.assertEqual((run.changes(), run.log.prompts("select"), run.log.prompts("confirm")), ([], [], []))
 
 
 class ManagedFileTests(LeaveCase):
@@ -230,7 +307,7 @@ class ResultTests(LeaveCase):
 	def test_the_probe_reports_its_reads_in_order(self) -> None:
 		run, _ = self.leave(self.joined("rhel9"))
 		messages = [message for _, message in run.progress]
-		wanted = [f"Checking the membership of {DOMAIN}", "Reading the files the join manages"]
+		wanted = ["Reading the domains this host is joined to", "Reading the files the join manages"]
 		self.assertEqual([message for message in messages if message in wanted], wanted)
 
 	def test_the_computer_account_password_never_reaches_the_result(self) -> None:

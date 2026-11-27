@@ -36,6 +36,7 @@ from transitus_sysadmin.testing import (
 JOIN: ModuleType = ScriptLoader.load("ad-join")
 LEAVE: ModuleType = ScriptLoader.load("ad-leave")
 DOMAIN = "corp.example.com"
+OTHER_DOMAIN = "other.example.org"
 STAMP = "20261021-101500"
 SRV_NAME = f"_ldap._tcp.dc._msdcs.{DOMAIN}"
 FAMILIES = {"rhel9": "rhel", "fedora41": "rhel", "ubuntu2404": "debian", "debian12": "debian", "sles15": "suse"}
@@ -110,7 +111,17 @@ class SimulatedAdHost:
 		"""A host 10-ad-join.py joined with the defaults (drop-in written, home directories on)."""
 		host = cls(distro, packages_installed=True, joined=True, oddjobd_enabled=True, pam_mkhomedir=True)
 		host.authselect_features = [*host.authselect_features, "with-mkhomedir"]
-		host.files[JOIN.DROP_IN] = HostFile("\n".join([JOIN.MANAGED_HEADER, f"[domain/{DOMAIN}]", "use_fully_qualified_names = True", "fallback_homedir = /home/%u@%d"]), "0600")
+		host.files[JOIN.DROP_IN] = HostFile("\n".join([JOIN.MANAGED_HEADER, f"[domain/{DOMAIN}]", "use_fully_qualified_names = True"]), "0600")
+		return host
+
+	@classmethod
+	def with_realms(cls, count: int, distro: str = "rhel9") -> "SimulatedAdHost":
+		"""A host whose `realm list` shows `count` joined realms: none (realmd installed, nothing joined), one (`DOMAIN`) or two (`DOMAIN` and `other.example.org`)."""
+		if count not in (0, 1, 2):
+			raise ValueError("the simulator shows no, one or two realms")
+		host = cls.joined_host(distro) if count else cls(distro, packages_installed=True)
+		if count == 2:
+			host.other_domain = OTHER_DOMAIN
 		return host
 
 	def add_record(self, profile: str | None, *features: str, stamp: str = STAMP) -> str:
@@ -373,7 +384,7 @@ class SimulatedAdHost:
 			return None
 		if self.config_check_ok:
 			return self.__done(0, "Issues identified by validators: 0\n", False)
-		return self.__done(1, "Issues identified by validators: 1\n[rule/allowed_domain_options]: Attribute 'fallback_homedir' is not allowed\n", False)
+		return self.__done(1, "Issues identified by validators: 1\n[rule/allowed_domain_options]: Attribute 'use_fully_qualified_names' is not allowed\n", False)
 
 	# endregion
 

@@ -58,3 +58,7 @@ This local hook is a convenience, not the enforcement mechanism: server-side pus
 ## Checks before you push
 
 The checks to run before a push, the code conventions and the documentation rules are in [Contributing, developer guide](docs/dev/contributing.md)
+
+## Community
+
+Everyone who takes part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Report a vulnerability by email as described in the [Security policy](SECURITY.md), never in a public issue. Bug reports, feature requests and merge requests start from the templates in [`.gitlab/`](.gitlab/)

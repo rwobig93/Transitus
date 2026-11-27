@@ -52,7 +52,7 @@ keepass = ["dep:transitus-vault-keepass"]
 [package.metadata.deb]
 name = "transitus"
 maintainer = "Rick Wobig <rickwobig93@gmail.com>"
-copyright = "2026, Rick Wobig"
+copyright = "2026, Rick Wobig and Transitus Contributors"
 license-file = ["../../LICENSE", "0"]
 extended-description = "Transitus is a terminal, serial, SSH, Telnet and RDP client."
 # $auto cannot resolve $ORIGIN for the bundled python-runtime, so its libraries are listed by hand.

@@ -60,6 +60,10 @@ The full walk-through is the [Quickstart](docs/user/quickstart.md). In short:
 
 The complete list is the [documentation index](docs/README.md)
 
+## Contributing and community
+
+Read [Contributing](CONTRIBUTING.md) before you open a merge request, and follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report a vulnerability by email as described in the [Security policy](SECURITY.md)
+
 ## License
 
 Transitus is released under the [MIT License](LICENSE). Packages include `THIRD-PARTY-NOTICES`, the licenses of the components they bundle, described in [Build](docs/dev/build.md#third-party-notices)

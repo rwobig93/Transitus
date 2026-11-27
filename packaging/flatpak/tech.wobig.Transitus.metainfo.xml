@@ -6,7 +6,7 @@
   <name>Transitus</name>
   <summary>Terminal, serial, SSH, Telnet, VNC and RDP client</summary>
   <developer id="tech.wobig">
-    <name>Rick Wobig</name>
+    <name>Rick Wobig and Transitus Contributors</name>
   </developer>
   <description>
     <p>Transitus is a connection manager for terminal-style and remote desktop sessions: SSH, SFTP, Telnet, serial ports, local shells, VNC and RDP, with an encrypted credential vault and scripting in Lua, JavaScript and Python.</p>

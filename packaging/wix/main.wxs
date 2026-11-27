@@ -49,7 +49,7 @@
     <Package
         Name="Transitus"
         UpgradeCode="6f6e2f1a-6b0d-4f0e-9a7a-2f2f6e6f9c11"
-        Manufacturer="Rick Wobig"
+        Manufacturer="Rick Wobig and Transitus Contributors"
         Language="1033"
         Codepage="1252"
         Version="$(var.Version)"
@@ -74,7 +74,7 @@
 
         <SummaryInformation
             Keywords="Installer"
-            Manufacturer="Rick Wobig"
+            Manufacturer="Rick Wobig and Transitus Contributors"
             Description="Transitus terminal, serial, SSH, Telnet and RDP client installer" />
 
         <MajorUpgrade

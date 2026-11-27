@@ -141,6 +141,28 @@ fn lines_are_sorted_by_scope_within_each_group_with_unscoped_last() {
 }
 
 #[test]
+fn breaking_footer_text_follows_its_entry_and_a_footerless_breaking_entry_has_none() {
+    let repo = init_repo();
+    let path = repo.path();
+    commit(
+        path,
+        "feat(vault)!: change wrap format\n\nBREAKING CHANGE: re-wrap old vaults\nbefore upgrading",
+    );
+    commit(path, "fix(app)!: drop the flag");
+    commit(path, "feat: plain");
+    annotated_tag(path, "v1.0.0");
+    let notes = release_notes(path, "v1.0.0").replace("\r\n", "\n");
+
+    assert!(
+        notes.contains(
+            "- *(vault)* [**breaking**] Change wrap format\n  Upgrade: re-wrap old vaults before upgrading\n"
+        ),
+        "{notes}"
+    );
+    assert_eq!(notes.matches("Upgrade:").count(), 1, "{notes}");
+}
+
+#[test]
 fn first_release_notes_cover_history_up_to_the_tag_only() {
     let repo = seeded_repo();
     let notes = release_notes(repo.path(), "v0.1.0");

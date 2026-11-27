@@ -4,12 +4,10 @@
 # Pinned tool version: git-cliff v2.14.2 (see `ci/linux/Dockerfile`'s `GIT_CLIFF_VERSION`
 # ARG; both must be bumped together).
 #
-# Pre-1.0 bump rule (decided D2): while the
-# workspace's major version is 0, a `!`-flagged breaking commit and a `feat` commit both
-# bump MINOR (unbounded, e.g. `0.57.0` is a fine outcome); `fix`/`perf`/`refactor`/`revert`
-# bump PATCH; every other Conventional Commit type (`docs`/`chore`/`ci`/`test`/`build`/
-# `style`) triggers no release. `1-8`'s tagging job relies on this same rule via
-# `xtask version next`.
+# Bump rule: a `!`-flagged breaking commit bumps MAJOR and a `feat` commit bumps MINOR;
+# `fix`/`perf`/`refactor`/`revert` bump PATCH; every other Conventional Commit type
+# (`docs`/`chore`/`ci`/`test`/`build`/`style`) triggers no release. The tagging job relies
+# on this same rule via `xtask version next`.
 #
 # KNOWN LIMITATION, proven by `xtask/tests/version_fixtures.rs`: git-cliff's own
 # `[bump]` engine (the `next_version` crate) treats a bare `BREAKING CHANGE:` footer as
@@ -20,8 +18,8 @@
 # `custom_major_increment_regex` being header-only. `xtask version next` therefore does
 # NOT call `git-cliff --bumped-version`; it reimplements the header-`!`-only bump rule
 # directly in Rust (see `xtask/src/commands/version.rs`) and is the sole source of truth
-# for `1-8`'s tag job. This `[bump]` section is kept for parity/documentation and for a
-# developer running `git-cliff` directly, but 1-5's commit-lint already rejects bare
+# for the tag job. This `[bump]` section is kept for parity/documentation and for a
+# developer running `git-cliff` directly, but commit-lint already rejects bare
 # `BREAKING CHANGE:` footers on `main`, so this divergence never surfaces there.
 
 [changelog]
@@ -54,6 +52,9 @@ body = """
         - {% if commit.scope %}*({{ commit.scope }})* {% endif %}\
             {% if commit.breaking %}[**breaking**] {% endif %}\
             {{ commit.message | upper_first }}\
+            {% if commit.breaking and commit.breaking_description and commit.breaking_description != commit.message %}\
+                {{ "\n" }}  Upgrade: {{ commit.breaking_description | replace(from="\n", to=" ") | trim }}\
+            {% endif %}\
     {% endfor %}
 {% endfor %}
 """

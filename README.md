@@ -2,9 +2,6 @@
 
 Transitus is a terminal and remote desktop client for Windows and Linux. It keeps your SSH, Telnet, serial, RDP, VNC and file-transfer connections in one folder tree and opens them as tabs and tiles in a single window
 
-> [!note]
-> Transitus is pre-1.0: breaking changes are possible, and some features are only partly available
-
 ![The Transitus main window: the session tree on the left, a terminal tab in the middle and the panel tabs along the bottom, in the dark theme](docs/assets/screenshots/main-dark.png)
 
 ## What you can do
@@ -23,7 +20,7 @@ See the [screenshots](docs/user/screenshots.md) for the app running
 
 ## Install
 
-Download a package for your system from the [releases page](https://gitlab.wobig.tech/applications/transitus/-/releases). Packages are for x86_64
+Download a package for your system from the [releases page](https://gitlab.wobig.tech/applications/transitus/-/releases). Packages are for x86_64 Windows and x86_64 Linux (a distribution with glibc 2.39 or newer, such as Ubuntu 24.04)
 
 | System | Package | Install |
 | --- | --- | --- |
@@ -31,12 +28,12 @@ Download a package for your system from the [releases page](https://gitlab.wobig
 | Windows, no installer | `transitus-<version>-windows-x86_64.zip` | Extract it anywhere writable and run `transitus.exe` |
 | Debian and Ubuntu | `transitus-<version>-linux-x86_64.deb` | `sudo apt install ./transitus-<version>-linux-x86_64.deb` |
 | Other Linux | `transitus-<version>-linux-x86_64.AppImage` | `chmod +x` the file and run it |
-| Linux, Flatpak | `transitus.flatpak` bundle | See [Install Transitus as a Flatpak](docs/admin/flatpak.md) |
 | Other Linux, no installer | `transitus-<version>-linux-x86_64.tar.gz` | Extract it and run `transitus` |
 
 - The Windows programs are not signed with a code-signing certificate, so Windows SmartScreen may warn on first run. See [SmartScreen and signing](docs/admin/smartscreen-and-signing.md)
 - The AppImage and the tarball need an XDG desktop portal (for example `xdg-desktop-portal-gtk`) or `zenity` for the open and save dialogs. The deb pulls one in
 - `transitus-cli`, the command-line client, is installed next to `transitus`
+- A Flatpak is not published as a release asset; you can build one yourself, see [Install Transitus as a Flatpak](docs/admin/flatpak.md)
 - Updates, install types and how to go back a version: [Updates](docs/user/updates.md). Silent and managed installs: [Deploy Transitus](docs/admin/deployment.md)
 
 ## Get started
@@ -59,6 +56,10 @@ The full walk-through is the [Quickstart](docs/user/quickstart.md). In short:
 | Developers | [Build, test and package](docs/dev/build.md) and [Contributing](docs/dev/contributing.md) |
 
 The complete list is the [documentation index](docs/README.md)
+
+## Changelog
+
+Release notes for every version are on the [releases page](https://gitlab.wobig.tech/applications/transitus/-/releases). They are generated from the commit messages when a version is tagged, and a breaking change carries its upgrade steps. The repository has no `CHANGELOG.md`
 
 ## Contributing and community
 

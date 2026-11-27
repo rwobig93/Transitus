@@ -13,9 +13,7 @@ This page describes how releases are cut, signed and published, how to set the p
    - `<version>` - pushes one annotated tag `v<version>` on the pipeline's commit using `RELEASE_TOKEN`
 4. The tag push starts a tag pipeline: `package:windows:release` and `package:linux:release` (the same scripts the MR ran, on the same runners), then `merge-sha256sums`, `release-notes`, `sign-manifest` and `publish-release`
 
-Which commits are releasable, and the pre-1.0 bump rule, is defined in [`xtask/src/commands/version.rs`](../../xtask/src/commands/version.rs)
-
-A Maintainer can also cut a release by pushing a `vX.Y.Z` tag by hand; the tag pipeline is identical
+Which commits are releasable, and how each bumps the version, is defined in [`xtask/src/commands/version.rs`](../../xtask/src/commands/version.rs)
 
 ## Pipelines
 
@@ -46,15 +44,20 @@ Workflow rules and job rules live in [`.gitlab-ci.yml`](../../.gitlab-ci.yml) an
 
 ## Versions
 
-Versions come from Conventional Commits, and only the header counts: a `!` before the colon is the one breaking-change signal, and a `BREAKING CHANGE:` footer without it is rejected by [commit lint](../../CONTRIBUTING.md#breaking-changes). While the major version is 0:
+Versions come from Conventional Commits, and only the header counts: a `!` before the colon is the one breaking-change signal, and a `BREAKING CHANGE:` footer without it is rejected by [commit lint](../../CONTRIBUTING.md#breaking-changes). Each commit since the last tag bumps the version as follows, and the highest bump wins:
 
 | Commit type | Next version |
 | --- | --- |
-| `!` (any type), `feat` | Minor bump, for example `0.3.1` to `0.4.0` |
-| `fix`, `perf`, `refactor`, `revert` | Patch bump |
+| `!` (any type) | Major bump, for example `1.4.2` to `2.0.0` |
+| `feat` | Minor bump, for example `1.4.2` to `1.5.0` |
+| `fix`, `perf`, `refactor`, `revert` | Patch bump, for example `1.4.2` to `1.4.3` |
 | `docs`, `chore`, `ci`, `test`, `build`, `style` | No release |
 
-With no `v*` tag yet, the first release is `0.1.0`. From 1.0 on, `!` bumps the major and `feat` the minor. Preview the next version with `cargo xtask version next`; its output is the version, or `<version> (no release)`. A built package takes its version from `--version`, else `CI_COMMIT_TAG`, else `0.0.0-dev`, so a local build is never mistaken for a release. `cargo xtask changelog` and `cargo xtask release-notes --tag vX.Y.Z` render the notes with git-cliff, using [`cliff.toml`](../../cliff.toml); lines are sorted by scope within each group, unscoped lines last
+Preview the next version with `cargo xtask version next`; its output is the version, or `<version> (no release)`. A built package takes its version from `--version`, else `CI_COMMIT_TAG`, else `0.0.0-dev`, so a local build is never mistaken for a release. `cargo xtask changelog` and `cargo xtask release-notes --tag vX.Y.Z` render the notes with git-cliff, using [`cliff.toml`](../../cliff.toml); lines are sorted by scope within each group, unscoped lines last. A breaking entry is followed by the text of its `BREAKING CHANGE:` footer, so the notes carry the upgrade steps
+
+### The 1.0.0 release
+
+The release is made like any other, by a merge request. The release merge request carries a `chore(release)!: 1.0.0` commit, and its `!` makes `xtask version next` compute `1.0.0` from the `0.x` tags. After the merge, the `main` pipeline's `tag-release` pushes `v1.0.0` and the tag pipeline builds, signs and publishes the release. Nothing is tagged by hand
 
 ## Pipeline jobs
 
@@ -117,7 +120,7 @@ Both secret keys are held offline by the maintainer. `sign-manifest` refuses to 
 
 ## One-time setup
 
-Settings 1 to 8 were completed by the maintainer on 2026-09-28. Settings 9, 11, 12, 14 and 15 (environment scopes, merge settings and package protection) are open, and the pipeline design relies on them. Confirm each setting with [Verify the setup](#verify-the-setup) before a release
+Settings 1 to 8 were completed by the maintainer on 2026-09-28. Settings 9, 11, 12, 14 and 15 (environment scopes, merge settings and package protection) were applied by the owner before the 1.0.0 release, and the pipeline design relies on them. Confirm each setting with [Verify the setup](#verify-the-setup) before a release
 
 | # | Setting | Expected state | Status |
 |---|---|---|---|
@@ -129,13 +132,13 @@ Settings 1 to 8 were completed by the maintainer on 2026-09-28. Settings 9, 11, 
 | 6 | Protected branch | `main` | Completed 2026-09-28 |
 | 7 | Runners | The `general` and `windows` runners may run jobs on protected refs | Completed 2026-09-28 |
 | 8 | `CI_JOB_TOKEN` allowlist | Enabled, limited to this project | Completed 2026-09-28 |
-| 9 | Environment scopes | `RELEASE_TOKEN` scope `release-tagging`; `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD` scope `release-signing` | **Open** |
+| 9 | Environment scopes | `RELEASE_TOKEN` scope `release-tagging`; `MINISIGN_SECRET_KEY_B64` and `MINISIGN_KEY_PASSWORD` scope `release-signing` | Applied by the owner before release |
 | 10 | CI image | `ci/linux/Dockerfile` rebuilt with minisign and glab, pushed, and its digest set as `CI_LINUX_IMAGE` in `.gitlab-ci.yml` ([build-image.md](../../ci/linux/build-image.md)) | Completed - v0.1.0 to v0.3.0 were signed and published with it |
-| 11 | Merge method | **Settings > Merge requests > Merge method**: Fast-forward merge, so `main` only ever receives the tree its MR pipeline tested | **Open** (merge commit when last checked, 2026-10-14) |
-| 12 | Merge checks | **Pipelines must succeed** on, **Skipped pipelines are considered successful** off, so a `[ci skip]` push cannot merge untested | Pipelines must succeed: on. Skipped pipelines: **allowed** when last checked, 2026-10-14 |
+| 11 | Merge method | **Settings > Merge requests > Merge method**: Fast-forward merge, so `main` only ever receives the tree its MR pipeline tested | Applied by the owner before release |
+| 12 | Merge checks | **Pipelines must succeed** on, **Skipped pipelines are considered successful** off, so a `[ci skip]` push cannot merge untested | Applied by the owner before release |
 | 13 | Maximum artifacts size | At least 250 MB (an administrator setting, in MB, on the project, group or instance), because `package:linux` uploads deb, AppImage and tarball together (about 170 MB) | Raised by the owner on 2026-10-15; the project and group API values were `null` (inherited from the instance, which a project token cannot read), so the first `package:linux` upload is the confirmation |
-| 14 | Generic package protection | **Settings > Packages and registries > Package registry > Protected packages**: a rule for package name `transitus`, type generic, minimum access level to push **Maintainer**, to delete **Maintainer** or higher, so a Developer or a merge request pipeline `CI_JOB_TOKEN` cannot add or remove release files | **Open** (decided, not yet applied) |
-| 15 | Duplicate generic packages | Top-level group **Settings > Packages and registries > Package registry > Allow duplicates** off, and no exception regex that matches `transitus`, so a second upload under a release asset name is refused | **Open** (decided, not yet applied) |
+| 14 | Generic package protection | **Settings > Packages and registries > Package registry > Protected packages**: a rule for package name `transitus`, type generic, minimum access level to push **Maintainer**, to delete **Maintainer** or higher, so a Developer or a merge request pipeline `CI_JOB_TOKEN` cannot add or remove release files | Applied by the owner before release |
+| 15 | Duplicate generic packages | Top-level group **Settings > Packages and registries > Package registry > Allow duplicates** off, and no exception regex that matches `transitus`, so a second upload under a release asset name is refused | Applied by the owner before release |
 
 The `release-tagger` token's expiry date is the maintainer's to track; rotate it before it lapses or `tag-release` fails with an authentication error
 

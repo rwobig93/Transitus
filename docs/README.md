@@ -112,6 +112,7 @@ Policy comes from the registry key `HKLM\Software\Policies\Transitus` on Windows
 | [Build, test and package](dev/build.md) | Toolchain, xtask, tests, packages, third-party notices |
 | [Contributing](dev/contributing.md), [CONTRIBUTING.md](../CONTRIBUTING.md) | Workflow, checks, conventions, commit messages |
 | [Release process](dev/release-process.md) | Versioning, tagging, signing, publishing, signed release notes |
+| [Compatibility promise](dev/compatibility.md) | What stays stable across 1.x, how breaking changes are made, what is not covered |
 
 ### Design and security
 

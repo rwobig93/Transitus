@@ -54,8 +54,9 @@ Every script follows the same steps in this order:
 | Summary | Outcome, a table of the steps with their time, before and after numbers, a reboot note and the manual actions that remain |
 
 - A step that finds its work already done is marked `skipped`, so running a script twice is safe: the second run changes nothing
-- `dry_run_only` (named `Plan only` or `Dry run only` in the form) stops after the dry run and changes nothing
-- A script ends with exit code 0 when it is done, had nothing to do or was cancelled, 1 when a step failed, 2 when it refused before changing anything and 3 when you declined the plan or the typed phrase (nothing was changed). Transitus and `transitus-cli` show any non-zero code as a failed script run
+- `dry_run_only` (named `Dry run only` in the form) stops after the dry run and changes nothing. A script that only reads (`12`, `30`, `34`, `35`) has no such parameter, and `31-updates` uses it only with `mode=apply`
+- A parameter that does not apply to the other values you chose (`permit` unless `login_policy=groups_users`, `dry_run_only` in `31-updates` report mode) is dropped without a message, so a form that sends every field still works. A required one that is missing, or a value that does not fit, ends the run with exit code 2 before any command
+- A script ends with exit code 0 when it is done, had nothing to do or was cancelled, 1 when a step failed, 2 when it refused before changing anything and 3 when you declined the plan or the typed phrase (nothing was changed). Transitus shows code 3 of a built-in script as `Declined - nothing was changed`, and `transitus-cli run-script builtin:...` exits with 9 for it, see [exit codes](cli-reference.md#exit-codes). Every other non-zero code is a failed run, and a script of your own that exits with 3 is still a failure
 - Before the confirmation the script refuses to send a command that changes the host, and it checks the tab again before every change
 - A command that does not finish in time gets Ctrl-C once, and then nothing more is typed into the tab. The summary says what to check
 - The script never reboots the host. It tells you when a reboot is needed
@@ -104,15 +105,15 @@ The scripts read `/etc/os-release` and handle three families
 
 | Script | What it does | Changes things | Needs root | Main parameters | Systems |
 | --- | --- | --- | --- | --- | --- |
-| `01-lvm-expand` | Rescans the disk and grows the partition, LVM physical volume, logical volume and filesystem behind a mount point after the disk was enlarged | Yes | Yes | `target`, `grow_by`, `rescan`, `force_rescan`, `dry_run_only` | RHEL, Debian, SUSE |
+| `01-lvm-expand` | Rescans the disk and grows the partition, LVM physical volume, logical volume and filesystem behind a mount point after the disk was enlarged | Yes | Yes | `target`, `grow_by`, `rescan`, `dry_run_only` | RHEL, Debian, SUSE |
 | `02-lvm-add-disk` | Adds one blank whole disk to a volume group and grows a mounted logical volume into it | Yes | Yes | `vg`, `lv`, `grow_by`, `dry_run_only` | RHEL, Debian, SUSE |
-| `10-ad-join` | Joins the host to an Active Directory domain with `realmd` and SSSD | Yes | Yes | `domain`, `join_user`, `computer_ou`, `computer_name`, `login_policy`, `permit_groups`, `permit_users`, `fqdn_usernames`, `home_pattern`, `mkhomedir`, `sudo_group`, `ad_gpo_permissive`, `probe_user`, `dry_run_only` | RHEL, Debian, SUSE |
+| `10-ad-join` | Joins the host to an Active Directory domain with `realmd` and SSSD | Yes | Yes | `domain`, `join_user`, `computer_ou`, `login_policy`, `permit`, `computer_name`, `sudo_group`, `mkhomedir`, `fqdn_usernames`, `ad_gpo_permissive`, `probe_user`, `dry_run_only` | RHEL, Debian, SUSE |
 | `11-ad-leave` | Leaves the domain and removes what the join script wrote | Yes | Yes | `domain`, `remove_account`, `join_user`, `dry_run_only` | RHEL, Debian, SUSE |
 | `12-users-list` | Lists the human accounts with lock state, groups and key fingerprints | No | Yes, to read key files | `user` | RHEL, Debian, SUSE |
 | `13-user-ssh-keys` | Adds or removes one public key of an existing user | Yes | Yes | `action`, `user`, `public_key`, `dry_run_only` | RHEL, Debian, SUSE |
 | `14-user-account` | Locks or unlocks an existing user, or adds the user to a group | Yes | Yes | `action`, `user`, `group`, `dry_run_only` | RHEL, Debian, SUSE |
 | `20-disk-cleanup` | Frees space from temp files, package caches, the journal, rotated logs, old kernels, core dumps, caches and orphan packages | Yes | Yes (user cache area: no) | `tmp_age_days`, `journal_keep`, `journal_time`, `log_age_days`, `kernels_keep`, `dry_run_only` | RHEL, Debian, SUSE |
-| `21-docker-cleanup` | Prunes stopped containers, images, networks, volumes and build cache of Docker or Podman, and can empty big container logs | Yes | Only when the login user cannot use Docker, and for logs | `engine`, `until`, `volumes_scope`, `log_threshold`, `truncate_logs`, `dry_run_only` | Any Linux with Docker or Podman |
+| `21-docker-cleanup` | Prunes stopped containers, images, networks, volumes and build cache of Docker or Podman, and can empty big container logs | Yes | Only when the login user cannot use Docker, and for logs | `engine`, `until`, `volumes_scope`, `truncate_logs_over`, `dry_run_only` | Any Linux with Docker or Podman |
 | `30-health-report` | Reports load, memory, disks and inodes, failed units, sockets, journal errors, logins, reboot-needed, time sync and the biggest disk consumers | No | Optional, asked once | `sections`, `top_n`, `scan_root`, `big_file_mb`, `save_dir` | RHEL, Debian, SUSE, others with a note |
 | `31-updates` | Lists pending and security updates; in `apply` mode installs them | `apply` mode only | Yes | `mode`, `scope`, `refresh`, `dry_run_only` | RHEL, Debian, SUSE |
 | `32-services` | Lists systemd services, shows the status and journal of one, and can restart or reload it | `restart` and `reload` only | Only to change | `scope`, `action`, `log_lines`, `dry_run_only` | RHEL, Debian, SUSE |
@@ -123,6 +124,207 @@ The full parameter list of each script, with defaults, is in its Scripts panel f
 
 The commands each script types into the tab, per script, are in [Commands the built-in scripts run](builtin-scripts-commands.md)
 
+### Numbers
+
+The number groups the scripts by task: `01`-`02` storage, `10`-`14` identity and users, `20`-`21` cleanup, `30`-`35` reports and operations. The numbers have gaps on purpose, and `33` is unused (see [Changed in this release](#changed-in-this-release)). The identity of a script is `builtin:linux/<file>` and never changes, so a button, a schedule or a command line that names it keeps working
+
+## Parameters and examples
+
+Run any script from the Scripts panel with **Run (Prompt All)**, or name its parameters on the command line with `--arg name=value`. Unattended runs (`--non-interactive`, scheduled) must pass every value a script would otherwise ask for
+
+### 01-lvm-expand
+
+| Parameter | Label | Default | Accepted |
+| --- | --- | --- | --- |
+| `target` | Mount point | empty: pick | A mount point such as `/` or `/var` |
+| `grow_by` | Grow by | `all` | `all`, or a size of at least 16 MiB such as `10G`, `512M`, `1.5GiB` |
+| `rescan` | Rescan the disk | `auto` | `auto` (only when a partition or physical volume has to grow), `always`, `never` |
+| `dry_run_only` | Dry run only | off | `true`, `false` |
+
+```bash
+transitus-cli run-script builtin:linux/01-lvm-expand.py --tab "web01" --arg target=/var --arg grow_by=10G --arg rescan=always
+```
+
+### 02-lvm-add-disk
+
+| Parameter | Label | Default | Accepted |
+| --- | --- | --- | --- |
+| `vg` | Volume group | empty: pick (one group is used) | A volume group name |
+| `lv` | Logical volume | empty: pick (one volume is used) | A mounted logical volume name such as `root` |
+| `grow_by` | Grow by | `all` | `all`, or a size of at least 16 MiB such as `20G` |
+| `dry_run_only` | Dry run only | off | `true`, `false` |
+
+```bash
+transitus-cli run-script builtin:linux/02-lvm-add-disk.py --tab "db01" --arg vg=vg_data --arg lv=data --arg grow_by=all
+```
+
+### 10-ad-join
+
+The form lists the essentials first (`domain` to `permit`) and the rest with an `Advanced:` prefix in their description
+
+| Parameter | Label | Default | Accepted |
+| --- | --- | --- | --- |
+| `domain` | Active Directory domain | required | A DNS name such as `corp.example.com` |
+| `join_user` | Domain account that joins the host | `Administrator` | An account name. Its password is asked for after you confirm |
+| `computer_ou` | OU of the computer account | empty: default Computers container | A distinguished name such as `OU=Linux Servers,DC=corp,DC=example,DC=com` |
+| `login_policy` | Who may log in | `all` | `all`, `groups_users` |
+| `permit` | Domain groups and users that may log in | empty | `group:<name>` and `user:<name>` entries separated by commas, such as `group:linux-admins,user:carol`. Required with `login_policy=groups_users`, dropped otherwise |
+| `computer_name` | Computer account name | empty: the host name | Up to 15 characters |
+| `sudo_group` | Domain group that may use sudo | empty: none | One group name |
+| `mkhomedir` | Create home directories at the first login | on | `true`, `false` |
+| `fqdn_usernames` | Log in with user@domain names | on | `true` keeps `user@domain`, `false` allows short names |
+| `ad_gpo_permissive` | Log GPO access decisions instead of enforcing them | off | `true` only logs the decisions (a weaker setting) |
+| `probe_user` | Domain user to look up after the join | empty: skip | A user name |
+| `dry_run_only` | Dry run only | off | `true`, `false` |
+
+```bash
+transitus-cli run-script builtin:linux/10-ad-join.py --tab "app01" --arg domain=corp.example.com --arg login_policy=groups_users --arg permit=group:linux-admins,user:carol
+```
+
+### 11-ad-leave
+
+| Parameter | Label | Default | Accepted |
+| --- | --- | --- | --- |
+| `domain` | Active Directory domain to leave | empty: the one joined domain | A DNS name. Empty with several joined domains opens a picker, with none the run is refused |
+| `remove_account` | Also delete the computer account in the domain | off | `true`, `false`. Asks for the domain password after you confirm |
+| `join_user` | Domain account that deletes the computer account | `Administrator` | An account name, used only with `remove_account` |
+| `dry_run_only` | Dry run only | off | `true`, `false` |
+
+```bash
+transitus-cli run-script builtin:linux/11-ad-leave.py --tab "app01" --arg remove_account=true --arg join_user=svc-join
+```
+
+### 12-users-list
+
+| Parameter | Label | Default | Accepted |
+| --- | --- | --- | --- |
+| `user` | User | empty: all human accounts | An existing local login name |
+
+```bash
+transitus-cli run-script builtin:linux/12-users-list.py --tab "web01"
+```
+
+### 13-user-ssh-keys
+
+| Parameter | Label | Default | Accepted |
+| --- | --- | --- | --- |
+| `action` | Action | `add` | `add`, `remove` |
+| `user` | User | required | An existing local login name |
+| `public_key` | Public key (one line) | empty | One `.pub` line (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-*`, `sk-*`). Required for `add`. For `remove` it selects the key to delete, and empty lists the keys of the user by fingerprint to pick from. Removing every key of the login user is refused |
+| `dry_run_only` | Dry run only | off | `true`, `false` |
+
+```bash
+transitus-cli run-script builtin:linux/13-user-ssh-keys.py --tab "web01" --arg action=add --arg user=carol --arg "public_key=ssh-ed25519 AAAA... carol@laptop"
+```
+
+### 14-user-account
+
+| Parameter | Label | Default | Accepted |
+| --- | --- | --- | --- |
+| `action` | Action | required, no default | `lock`, `unlock`, `add_to_group`. A missing value ends the run with `parameter action is required` |
+| `user` | User | required | An existing local login name |
+| `group` | Group | empty | An existing group. Required for `add_to_group`, and never chosen for you |
+| `dry_run_only` | Dry run only | off | `true`, `false` |
+
+```bash
+transitus-cli run-script builtin:linux/14-user-account.py --tab "web01" --arg action=add_to_group --arg user=carol --arg group=wheel
+```
+
+### 20-disk-cleanup
+
+| Parameter | Label | Default | Accepted |
+| --- | --- | --- | --- |
+| `tmp_age_days` | Temp file age (days) | `10` | 1 to 3650. `/var/tmp` uses three times as many |
+| `journal_keep` | Journal size to keep | `200M` | A size such as `500M` |
+| `journal_time` | Journal age to keep | `2weeks` | A number with `s`, `m`, `h`, `days`, `weeks`, `months` or `years` |
+| `log_age_days` | Log and user cache age (days) | `30` | 1 to 3650 |
+| `kernels_keep` | Kernels to keep | `2` | 2 to 50 |
+| `dry_run_only` | Dry run only | off | `true`, `false` |
+
+```bash
+transitus-cli run-script builtin:linux/20-disk-cleanup.py --tab "web01" --arg tmp_age_days=7 --arg journal_keep=500M --arg dry_run_only=true
+```
+
+### 21-docker-cleanup
+
+| Parameter | Label | Default | Accepted |
+| --- | --- | --- | --- |
+| `engine` | Container engine | `auto` | `auto` (Docker, else Podman), `docker`, `podman` |
+| `until` | Older than (hours) | `168` | 0 to 99999 whole hours. `0` removes everything eligible whatever its age |
+| `volumes_scope` | Volumes to prune | `anonymous` | `anonymous`, `all_unused` (needs the typed phrase) |
+| `truncate_logs_over` | Truncate container logs over | empty: off | A size such as `100M`. Lists the logs over it and truncates the ones you pick (rootful Docker only) |
+| `dry_run_only` | Dry run only | off | `true`, `false` |
+
+```bash
+transitus-cli run-script builtin:linux/21-docker-cleanup.py --tab "ci01" --arg until=24 --arg truncate_logs_over=100M
+```
+
+### 30-health-report
+
+| Parameter | Label | Default | Accepted |
+| --- | --- | --- | --- |
+| `sections` | Sections | all ten | Any of `load`, `memory`, `disks`, `services`, `network`, `logs`, `logins`, `reboot`, `time`, `top_usage` |
+| `top_n` | Rows in the top lists | `15` | 1 to 50 |
+| `scan_root` | Folder the disk usage scan starts at | `/` | An absolute path on the host |
+| `big_file_mb` | Big file threshold (MiB) | `500` | 1 to 1048576 |
+| `save_dir` | Save the report in this folder on your machine | empty: do not save | An absolute path of an existing folder on your machine |
+
+```bash
+transitus-cli run-script builtin:linux/30-health-report.py --tab "web01" --arg sections=load,memory,disks
+```
+
+### 31-updates
+
+| Parameter | Label | Default | Accepted |
+| --- | --- | --- | --- |
+| `mode` | What to do | `report` | `report` (lists, changes nothing), `apply` (installs after you confirm) |
+| `scope` | Which updates | `all` | `all`, `security` |
+| `refresh` | Refresh the package metadata first | on | `true`, `false` |
+| `dry_run_only` | Dry run only | off | `true`, `false`. Used only with `mode=apply`, dropped in report mode |
+
+```bash
+transitus-cli run-script builtin:linux/31-updates.py --tab "web01" --arg mode=apply --arg scope=security --arg dry_run_only=true
+```
+
+### 32-services
+
+| Parameter | Label | Default | Accepted |
+| --- | --- | --- | --- |
+| `scope` | Which services to list | `failed` | `failed`, `running`, `all` |
+| `action` | What to do with the picked service | empty: asked after the pick | `inspect`, `restart`, `reload`. SSH units are offered `inspect` and `reload` only. An unattended run must pass it |
+| `log_lines` | Journal lines to show | `30` | 5 to 200 |
+| `dry_run_only` | Dry run only | off | `true`, `false` |
+
+```bash
+transitus-cli run-script builtin:linux/32-services.py --tab "web01" --arg scope=running --arg action=inspect
+```
+
+### 34-cert-expiry
+
+| Parameter | Label | Default | Accepted |
+| --- | --- | --- | --- |
+| `dirs` | Folders to scan | `/etc/letsencrypt/live,/etc/pki/tls/certs` | Comma separated absolute paths |
+| `endpoints` | TLS endpoints to check | empty: none | Comma separated `host:port`, checked from the host behind the tab |
+| `warn_days` | Warn when a certificate expires within (days) | `30` | 0 to 3650, not below `critical_days` |
+| `critical_days` | Critical when a certificate expires within (days) | `7` | 0 to 3650, not above `warn_days` |
+
+```bash
+transitus-cli run-script builtin:linux/34-cert-expiry.py --tab "web01" --arg endpoints=example.com:443 --arg warn_days=45
+```
+
+### 35-firewall-status
+
+| Parameter | Label | Default | Accepted |
+| --- | --- | --- | --- |
+| `show_ports` | List the listening ports | on | `true`, `false` |
+| `with_process` | Show the process of each listening port | off | `true`, `false`. Needs root; when `sudo` is declined the ports are listed without process names |
+
+```bash
+transitus-cli run-script builtin:linux/35-firewall-status.py --tab "web01" --arg with_process=true
+```
+
+The reports `30-health-report`, `34-cert-expiry` and `35-firewall-status` lead with a headline such as `1 critical, 2 warnings` or `all clear, nothing to report`. When you decline `sudo`, `30` and `35` say that root was not used and that some output shows less
+
 ## Inventory sync scripts
 
 Two more built-in scripts do not work on a host: `inventory/inventory_netbox.py` and `inventory/inventory_nautobot.py` read the devices of a NetBox or Nautobot server and keep a folder tree of sessions in step with them. They need no tab and no sudo, and they list their changes until you turn on `apply`. Run them as `transitus-cli run-script builtin:inventory/inventory_netbox.py`, see [Sync sessions from NetBox or Nautobot](inventory-sync.md) for the token, the parameters and scheduling. Like the other built-in scripts they run only while **Allow running built-in scripts** is on, and **Copy to my library** is the way to change one
@@ -130,6 +332,24 @@ Two more built-in scripts do not work on a host: `inventory/inventory_netbox.py`
 ## Changed in this release
 
 `33-users-ssh-keys` was replaced by three scripts: `12-users-list` (list), `13-user-ssh-keys` (`add`, `remove`) and `14-user-account` (`lock`, `unlock`, `add_to_group`). The behaviour, the safety rules and the typed phrase are unchanged, but nothing is migrated. Vault allowed-script lists, script secrets, schedules, triggers, button bars and command-line calls that name `33-users-ssh-keys` must be pointed at the new scripts by hand, and `action=add_key` and `action=remove_key` are now `action=add` and `action=remove`
+
+### Renamed parameters
+
+No aliases exist: an old name is refused as an unknown parameter, so change schedules, button bars and command lines by hand
+
+| Script | Old | New |
+| --- | --- | --- |
+| `01-lvm-expand` | `force_rescan=true` | `rescan=always` |
+| `01-lvm-expand` | `rescan=true`, `rescan=false` | `rescan=auto`, `rescan=never` (`true` and `false` are refused) |
+| `10-ad-join` | `permit_groups`, `permit_users` | `permit=group:<name>,user:<name>` |
+| `10-ad-join` | `home_pattern` | removed |
+| `13-user-ssh-keys` | `action=add_key`, `action=remove_key` | `action=add`, `action=remove` |
+| `14-user-account` | `action` had a default | `action` is required |
+| `21-docker-cleanup` | `truncate_logs=true` with `log_threshold=100M` | `truncate_logs_over=100M` (empty is off) |
+| `21-docker-cleanup` | `until=168h` | `until=168` (whole hours, `0` is no age limit) |
+| `32-services` | `action` defaulted to `inspect` | `action` is asked after the pick, an unattended run passes it |
+
+Other changes: `11-ad-leave` no longer needs `domain` when the host is joined to one domain, and `14-user-account` no longer picks `wheel` or `sudo` for you
 
 ## Limits
 

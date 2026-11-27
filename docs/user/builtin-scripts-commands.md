@@ -8,7 +8,7 @@ Every command goes through one shell line in the tab, shaped like `command env L
 
 ## 01-lvm-expand
 
-Grows each layer that is behind, from the disk up: rescan, partition, physical volume, logical volume, filesystem. A layer that is already grown is skipped. `grow_by` is `all` (every free byte of the volume group) or a size to add to the logical volume, such as `10G`. `force_rescan=true` rescans the disk even when the kernel shows nothing to grow yet (a disk just enlarged in the hypervisor); run the script again afterwards
+Grows each layer that is behind, from the disk up: rescan, partition, physical volume, logical volume, filesystem. A layer that is already grown is skipped. `grow_by` is `all` (every free byte of the volume group) or a size to add to the logical volume, such as `10G`. `rescan=auto` (the default) rescans the disk only when a partition or physical volume has to grow, `rescan=always` rescans even when the kernel shows nothing to grow yet (a disk just enlarged in the hypervisor; run the script again afterwards) and `rescan=never` skips the rescan
 
 It stops with exit code 2 and changes nothing for layouts it cannot grow with certainty: LUKS, software RAID, multipath, thin or stacked LVM, MBR logical partitions, btrfs or ZFS without LVM, a degraded array, a volume group with a missing physical volume, and a volume over more than one disk
 
@@ -42,7 +42,7 @@ The commands are the same on every family. A host without `pvcreate` is refused 
 
 ## 10-ad-join
 
-Runs a preflight table first (host name, DNS and SRV records, clock offset, ports to the domain controller, current membership) with pass, warn and fail rows, then the plan. The join password is asked for after you confirm
+Runs a preflight table first (host name, DNS and SRV records, clock offset, ports to the domain controller, current membership) with pass, warn and fail rows, then the plan. The join password is asked for after you confirm. `permit` is read only with `login_policy=groups_users` and is required then
 
 | Phase | Commands | Families |
 | --- | --- | --- |
@@ -55,12 +55,14 @@ Runs a preflight table first (host name, DNS and SRV records, clock offset, port
 | Home directories | `authselect enable-feature with-mkhomedir` or `authselect select sssd with-mkhomedir`, then `systemctl enable --now oddjobd.service` | RHEL |
 | | `pam-auth-update --enable mkhomedir` | Debian |
 | | `pam-config -a --mkhomedir` | SUSE |
-| Who may log in | `realm permit -R <realm> --all`, or `realm permit -R <realm> -g <groups>` and `realm permit -R <realm> <users>` | All |
+| Who may log in | `realm permit -R <realm> --all`, or with `login_policy=groups_users` `realm permit -R <realm> -g <groups>` and `realm permit -R <realm> <users>` from the entries of `permit` | All |
 | SSSD drop-in | Writes `/etc/sssd/conf.d/50-transitus.conf` (0600), checks it with `sssctl config-check`, removes it again when the check fails, then `systemctl restart sssd.service` and `sss_cache -E` | All |
 | Sudo group | Writes `/etc/sudoers.d/transitus-ad` through a temporary file checked with `visudo -cf` | All |
 | Verify | `getent passwd` and `id` for `probe_user`, `klist -k`, `systemctl is-active sssd.service` | All |
 
 ## 11-ad-leave
+
+With `domain` empty the script uses the one realm the host is joined to, offers a pick when there are several and refuses when there is none
 
 | Phase | Commands | Families |
 | --- | --- | --- |
@@ -108,8 +110,9 @@ Works with Docker or Podman, found with `command -v`. If the login user cannot r
 | Anonymous volumes | `docker volume prune -f --filter label!=transitus.keep` |
 | All unused volumes | `docker volume prune -f --all --filter label!=transitus.keep`, after the typed `DELETE <n> VOLUMES` and a second read of the volume list |
 | Build cache | `docker builder prune -f --filter until=<until>` |
-| Container logs (`truncate_logs`) | `stat -c '%s %n' <logs>`, then `truncate -s 0 <log>` for each log over `log_threshold` under the Docker root, as root |
+| Container logs (`truncate_logs_over`) | `stat -c '%s %n' <logs>`, then `truncate -s 0 <log>` for each log you pick over `truncate_logs_over` under the Docker root, as root. Off while the parameter is empty |
 
+- `<until>` is the `until` parameter in hours, written `<n>h` (`168h` for the default). With `until=0` the age filter is left out and everything eligible is removed whatever its age
 - Docker before version 23 and Podman grey out the volume area: their `volume prune` would remove named volumes too
 - Podman has no build cache area. Its stopped containers, images and networks are offered when `podman <noun> prune --help` names `--filter` and `label` (Podman 4.3, 4.9 and 5.8 do; the age filter `until` works on container and image prune although the help never lists it), otherwise that area is greyed out with the reason
 - Log truncation is offered for rootful Docker only
@@ -136,7 +139,7 @@ The network, logs and top usage sections show more with root. One question asks 
 
 ## 31-updates
 
-`mode=report` (the default) lists the pending updates, flags security ones and held-back packages, and says whether a reboot is needed. It refreshes the package metadata first unless `refresh` is off. `mode=apply` installs them after the plan is confirmed. `scope=security` limits the install to security updates. The script never reboots the host and never restarts services; the package manager has 30 minutes
+`mode=report` (the default) lists the pending updates, flags security ones and held-back packages, and says whether a reboot is needed. It refreshes the package metadata first unless `refresh` is off. `mode=apply` installs them after the plan is confirmed. `scope=security` limits the install to security updates. `dry_run_only` applies to `mode=apply` only and is dropped in report mode. The script never reboots the host and never restarts services; the package manager has 30 minutes
 
 | Phase | Commands | Families |
 | --- | --- | --- |
@@ -154,7 +157,7 @@ A locked package manager fails the step and shows who holds the lock. A host tha
 
 ## 32-services
 
-`action=inspect` (the default) lists the services of the chosen `scope`, lets you pick one, and shows its state, its status text and the last `log_lines` of its journal. It changes nothing and uses no `sudo`. `restart` and `reload` show the units that depend on the one you picked, ask to confirm, run the change and then poll `systemctl is-active` up to three times, two seconds apart
+Without `action`, the script asks what to do once you picked the unit (a run that cannot ask must pass `action=`). `action=inspect` lists the services of the chosen `scope`, lets you pick one, and shows its state, its status text and the last `log_lines` of its journal. It changes nothing and uses no `sudo`. `restart` and `reload` show the units that depend on the one you picked, ask to confirm, run the change and then poll `systemctl is-active` up to three times, two seconds apart
 
 - Restarting an `ssh` or `sshd` unit (service or socket, or an alias of one) is refused: use `action=reload`, which first runs `sshd -t` and stops when it fails
 - Restarting a network or firewall unit (NetworkManager, `systemd-networkd`, `networking`, `wicked`, `firewalld`, `ufw`, `nftables`, `iptables` and similar) asks for a second confirmation, because the SSH connection you work over may drop
@@ -166,7 +169,7 @@ The commands are the same on every family: `systemctl list-units --type=service`
 
 ## 12-users-list
 
-Read-only. Lists the human accounts (root and every account with uid 1000 or more and a login shell), or the one named in `user`, with the lock state of the password, the groups and the fingerprints of the keys in `authorized_keys`. Key bodies are never printed. Keys are read only for accounts whose home folder is under `/home` or is `/root`, because the key files are read as root; an account with another home (for example `/var/backups`) is listed without keys
+Read-only. Lists the human accounts (root and every account with uid 1000 or more and a login shell), or the one named in `user` (empty lists all), with the lock state of the password, the groups and the fingerprints of the keys in `authorized_keys`. Key bodies are never printed. Keys are read only for accounts whose home folder is under `/home` or is `/root`, because the key files are read as root; an account with another home (for example `/var/backups`) is listed without keys
 
 | Phase | Commands |
 | --- | --- |
@@ -185,7 +188,7 @@ Works on existing local users only. It never creates or deletes users, never set
 | `add` | `install -d -m 700` and `install -m 600` for a new `.ssh` or `authorized_keys`, then an exact-line append (a second run skips), and `restorecon -R <.ssh>` on a host with SELinux |
 | `remove` | `cp -p` of `authorized_keys` to a backup next to it, then a rewrite without the chosen line that keeps owner, mode and SELinux context |
 
-The commands are the same on every family. Keys are managed only for accounts whose home folder is under `/home` or is `/root`, because the files are written as root; an account with another home (for example `/var/backups`) is refused. The public key must be one valid line that `ssh-keygen` accepts. A `.ssh` folder or `authorized_keys` file that is a symbolic link leaving the home folder is refused. Removing a key carries the danger flag, and removing a key of the login user needs the typed phrase. The script edits the standard `~/.ssh/authorized_keys`: it first reads the file sshd really uses (`sshd -T -C user=<user>,host=localhost,addr=127.0.0.1`) and refuses when that is not `.ssh/authorized_keys` (optionally with `.ssh/authorized_keys2`), naming the setting so you can edit that file by hand. When `sshd -T` is missing or fails, the script goes on with the standard file and says in the next steps that `sshd_config` was not read
+The commands are the same on every family. Keys are managed only for accounts whose home folder is under `/home` or is `/root`, because the files are written as root; an account with another home (for example `/var/backups`) is refused. The public key must be one valid line that `ssh-keygen` accepts. A `.ssh` folder or `authorized_keys` file that is a symbolic link leaving the home folder is refused. With `remove`, `public_key` names the key to delete, and empty offers the keys of the user by fingerprint to pick from. Removing every key of the login user is refused. Removing a key carries the danger flag, and removing a key of the login user needs the typed phrase. The script edits the standard `~/.ssh/authorized_keys`: it first reads the file sshd really uses (`sshd -T -C user=<user>,host=localhost,addr=127.0.0.1`) and refuses when that is not `.ssh/authorized_keys` (optionally with `.ssh/authorized_keys2`), naming the setting so you can edit that file by hand. When `sshd -T` is missing or fails, the script goes on with the standard file and says in the next steps that `sshd_config` was not read
 
 ## 14-user-account
 
@@ -194,13 +197,13 @@ Works on existing local users only. It never creates or deletes users and never 
 | Action | Commands |
 | --- | --- |
 | `lock`, `unlock` | `usermod -L <user>`, `usermod -U <user>` |
-| `add_to_group` | `usermod -aG <group> <user>`; an empty `group` picks `wheel` or `sudo` by family |
+| `add_to_group` | `usermod -aG <group> <user>`; `group` is required and never chosen for you |
 
 The commands are the same on every family. `root` and the login user of the tab are never locked, and locking changes the password only, so key logins continue. Locking an account and adding a user to a privileged group (`wheel`, `sudo`, `root`, `admin`, `docker`, `lxd`) carry the danger flag
 
 ## 34-cert-expiry
 
-Read-only. Lists the certificates in `dirs` (by default `/etc/letsencrypt/live` and `/etc/pki/tls/certs`, searched two levels deep) and the TLS certificate each `host:port` of `endpoints` presents, sorted by expiry. A certificate expiring within `warn_days` is a warning and within `critical_days` is critical. Private keys are excluded by name, and `/etc/ssl/private` is refused
+Read-only. Lists the certificates in `dirs` (by default `/etc/letsencrypt/live` and `/etc/pki/tls/certs`, searched two levels deep) and the TLS certificate each `host:port` of `endpoints` presents, sorted by expiry. A certificate expiring within `warn_days` is a warning and within `critical_days` is critical; `warn_days` below `critical_days` is refused. Private keys are excluded by name, and `/etc/ssl/private` is refused
 
 | Phase | Commands |
 | --- | --- |

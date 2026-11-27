@@ -633,6 +633,17 @@ class SafetyTests(DiskCleanupCase):
 				self.assertIn("journal_time", result.log)
 				self.assertFalse(any(command.startswith(("find", "journalctl", "du", "df")) for command in result.commands))
 
+	def test_the_journal_limit_errors_quote_the_accepted_forms(self) -> None:
+		for argument, expected in (
+			("journal_keep=1 G", "parameter `journal_keep`: expected a number with an optional unit (B, K"),
+			("journal_keep=5X", "kB, MB, GB, TB, PB), such as 500M or 1.5G"),
+			("journal_time=2fortnights", "parameter `journal_time`: expected a number and one of s, m, h, days, weeks, months, years, such as 2weeks"),
+		):
+			with self.subTest(argument=argument):
+				result = self.run_task("debian12", None, argv=[argument], confirm=None)
+				self.assertEqual(result.code, ExitCode.REFUSED)
+				self.assertIn(expected, result.log)
+
 	def test_out_of_range_numbers_are_refused(self) -> None:
 		for argument in ("kernels_keep=1", "kernels_keep=0", "tmp_age_days=0", "log_age_days=-3", "tmp_age_days=ten"):
 			with self.subTest(argument=argument):
@@ -788,6 +799,15 @@ class StaticChecksTests(unittest.TestCase):
 		specs = {spec.name for spec in module.DiskCleanupTask().parameter_spec()}
 		self.assertEqual(names, specs | {"dry_run_only"})
 		self.assertTrue(all("default" in parameter for parameter in declared["parameter"]))
+
+	def test_the_description_names_every_area_of_the_docs_and_the_journal_labels_carry_an_example(self) -> None:
+		block = ScriptLint.block(self.SCRIPT.read_text(encoding="utf-8"), "transitus:parameters")
+		declared = tomllib.loads(block or "")
+		for area in ("temp files", "package caches", "the journal", "rotated logs", "old kernels", "core dumps", "caches", "orphan packages"):
+			self.assertIn(area, declared["description"])
+		labels = {parameter["name"]: parameter["label"] for parameter in declared["parameter"]}
+		self.assertIn("500M", labels["journal_keep"])
+		self.assertIn("2weeks", labels["journal_time"])
 
 	def test_the_script_declares_a_mutating_task_that_needs_root_to_probe(self) -> None:
 		task = ScriptLoader.load(SLUG).DiskCleanupTask()

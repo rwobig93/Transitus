@@ -1,7 +1,7 @@
 # transitus:capabilities
 # api = ["sessions:read", "tabs:read", "tabs:exec", "ui:prompt", "tabs:write"]
 # transitus:parameters
-# description = "Measures what can be reclaimed from temp files, journal, logs, caches and old kernels, then deletes the areas you tick"
+# description = "Measures what can be reclaimed from temp files, package caches, the journal, rotated logs, old kernels, core dumps, caches and orphan packages, then deletes the areas you tick"
 # ask = "missing"
 # result_window = "auto"
 # [[parameter]]
@@ -15,15 +15,15 @@
 # [[parameter]]
 # name = "journal_keep"
 # type = "string"
-# label = "Journal size to keep"
-# description = "Archived journal files are removed until the journal is at most this big, such as 200M"
+# label = "Journal size to keep (for example 500M)"
+# description = "Archived journal files are removed until the journal is at most this big: a number with an optional unit (B, K, M, G, T, P, KiB, MiB, GiB, TiB, PiB, kB, MB, GB, TB, PB), such as 500M"
 # default = "200M"
 # pattern = "^[0-9]+(\\.[0-9]+)?(B|K|M|G|T|P|KiB|MiB|GiB|TiB|PiB|kB|MB|GB|TB|PB)?$"
 # [[parameter]]
 # name = "journal_time"
 # type = "string"
-# label = "Journal age to keep"
-# description = "Archived journal files older than this are removed, such as 2weeks (s, m, h, days, weeks, months, years)"
+# label = "Journal age to keep (for example 2weeks)"
+# description = "Archived journal files older than this are removed: a number and one of s, m, h, days, weeks, months, years, such as 2weeks"
 # default = "2weeks"
 # pattern = "^[0-9]+(s|m|h|days|weeks|months|years)$"
 # [[parameter]]
@@ -46,7 +46,7 @@
 # name = "dry_run_only"
 # type = "boolean"
 # label = "Dry run only"
-# description = "Measure and show what would be deleted, then stop"
+# description = "Show the plan and stop before anything is changed"
 # default = false
 
 """Disk cleanup: measures what can be reclaimed per area, lets the user tick the areas (the labels carry the measured sizes), shows the
@@ -116,6 +116,9 @@ ROW_NAMES = 3
 ROW_NAMES_CHARS = 90
 MAX_USER_UID = 60000
 JOURNAL_TIME = re.compile(r"[0-9]{1,6}(?:s|m|h|days|weeks|months|years)")
+JOURNAL_SIZE = r"[0-9]+(?:\.[0-9]+)?(?:B|K|M|G|T|P|KiB|MiB|GiB|TiB|PiB|kB|MB|GB|TB|PB)?"
+JOURNAL_SIZE_FORMS = "a number with an optional unit (B, K, M, G, T, P, KiB, MiB, GiB, TiB, PiB, kB, MB, GB, TB, PB), such as 500M or 1.5G"
+JOURNAL_TIME_FORMS = "a number and one of s, m, h, days, weeks, months, years, such as 2weeks"
 KERNEL_ID = re.compile(r"[0-9][A-Za-z0-9._+~-]*")
 HOME_PATH = re.compile(r"/home/[^/]+(?:/[^/]+)?")
 DEBIAN_KERNEL_PACKAGE = re.compile(r"ii\s+linux-image-(?:unsigned-)?(?P<id>[0-9][A-Za-z0-9._+~-]*)")
@@ -139,12 +142,15 @@ class JournalSettings:
 
 	@staticmethod
 	def size(text: str) -> str:
-		return Validators.size(text)
+		try:
+			return Validators.size(text)
+		except ValidationError:
+			raise ValidationError(f"parameter `journal_keep`: expected {JOURNAL_SIZE_FORMS}") from None
 
 	@staticmethod
 	def time(text: str) -> str:
 		if JOURNAL_TIME.fullmatch(text) is None:
-			raise ValidationError("parameter `journal_time`: expected a number and one of s, m, h, days, weeks, months, years, such as 2weeks")
+			raise ValidationError(f"parameter `journal_time`: expected {JOURNAL_TIME_FORMS}")
 		return text
 
 
@@ -1099,8 +1105,8 @@ class DiskCleanupTask(SysadminTask):
 	def parameter_spec(self) -> list[ParamSpec]:
 		return [
 			ParamSpec("tmp_age_days", ParamType.INTEGER, default=str(DEFAULT_TMP_DAYS), minimum=1, maximum=3650),
-			ParamSpec("journal_keep", ParamType.STRING, default=DEFAULT_JOURNAL_KEEP, kind=ValidatorKind.SIZE),
-			ParamSpec("journal_time", ParamType.STRING, default=DEFAULT_JOURNAL_TIME),
+			ParamSpec("journal_keep", ParamType.STRING, default=DEFAULT_JOURNAL_KEEP, pattern=JOURNAL_SIZE, pattern_hint=JOURNAL_SIZE_FORMS),
+			ParamSpec("journal_time", ParamType.STRING, default=DEFAULT_JOURNAL_TIME, pattern=JOURNAL_TIME.pattern, pattern_hint=JOURNAL_TIME_FORMS),
 			ParamSpec("log_age_days", ParamType.INTEGER, default=str(DEFAULT_LOG_DAYS), minimum=1, maximum=3650),
 			ParamSpec("kernels_keep", ParamType.INTEGER, default=str(DEFAULT_KEEP_KERNELS), minimum=2, maximum=50),
 		]

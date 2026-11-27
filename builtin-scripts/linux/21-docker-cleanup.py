@@ -15,11 +15,12 @@
 # default = "auto"
 # [[parameter]]
 # name = "until"
-# type = "string"
-# label = "Only older than (hours)"
-# description = "Applies to stopped containers, images and build cache, for example 168h for one week"
-# pattern = "^[0-9]{1,5}h$"
-# default = "168h"
+# type = "integer"
+# label = "Older than (hours)"
+# description = "Applies to stopped containers, images and build cache: only items older than this many hours are removed, for example 168 for one week"
+# min = 1
+# max = 99999
+# default = 168
 # [[parameter]]
 # name = "volumes_scope"
 # type = "choice"
@@ -28,23 +29,16 @@
 # choices = ["anonymous", "all_unused"]
 # default = "anonymous"
 # [[parameter]]
-# name = "log_threshold"
+# name = "truncate_logs_over"
 # type = "string"
-# label = "Container log size threshold"
-# description = "Logs larger than this are listed when truncate_logs is on, for example 100M"
-# pattern = "^[0-9]+(\\.[0-9]+)?(B|K|M|G|T|P|KiB|MiB|GiB|TiB|PiB|kB|MB|GB|TB|PB)?$"
-# default = "100M"
-# [[parameter]]
-# name = "truncate_logs"
-# type = "boolean"
-# label = "Offer container log truncation"
-# description = "Lists json-file and local container logs over the threshold and truncates the ones you pick (rootful Docker only)"
-# default = false
+# label = "Truncate container logs over (for example 100M)"
+# description = "Lists json-file and local container logs larger than this size and truncates the ones you pick (rootful Docker only); empty keeps log truncation off"
+# pattern = "^([0-9]+(\\.[0-9]+)?(B|K|M|G|T|P|KiB|MiB|GiB|TiB|PiB|kB|MB|GB|TB|PB)?)?$"
 # [[parameter]]
 # name = "dry_run_only"
 # type = "boolean"
 # label = "Dry run only"
-# description = "Show the plan and stop before anything is removed"
+# description = "Show the plan and stop before anything is changed"
 # default = false
 
 """Docker and Podman cleanup (21-docker-cleanup). Built on `transitus_sysadmin`: every value that reaches a command is validated, every
@@ -101,7 +95,9 @@ BUILTIN_NETWORKS = frozenset({"bridge", "host", "none"})
 # Docker 23 (API 1.42) made `volume prune` remove anonymous volumes only and added `--all`; older versions remove every unused volume.
 MIN_SELECTIVE_VOLUME_MAJOR = 23
 ANONYMOUS_VOLUME = re.compile(r"[0-9a-f]{64}")
-UNTIL_PATTERN = r"[0-9]{1,5}h"
+UNTIL_MAX_HOURS = 99999
+LOG_SIZE_PATTERN = r"[0-9]+(?:\.[0-9]+)?(?:B|K|M|G|T|P|KiB|MiB|GiB|TiB|PiB|kB|MB|GB|TB|PB)?"
+LOG_SIZE_FORMS = "a size such as 100M or 1G (units B, K, M, G, T, P, KiB, MiB, GiB, TiB, PiB, kB, MB, GB, TB, PB); empty keeps log truncation off"
 RECLAIMED_LINE = re.compile(r"^(?:Total reclaimed space|Total):[ \t]*(?P<size>[0-9]+(?:\.[0-9]+)?[ ]?[A-Za-z]*)[ \t\r]*$", re.MULTILINE)
 VERSION_LINE = re.compile(r"^[0-9]+\.[0-9]+[^\s]*$")
 STAT_LINE = re.compile(r"^(?P<size>[0-9]+) (?P<path>/\S+)$")
@@ -541,10 +537,10 @@ class LogScanner:
 class InventoryReader:
 	"""The read-only preview: sizes from `system df`, the candidates of each area from `ps`, `images`, `volume ls`, `network ls` and `builder du`."""
 
-	def __init__(self, ctx: TaskContext, access: EngineAccess, *, truncate_logs: bool, log_threshold: int) -> None:
+	def __init__(self, ctx: TaskContext, access: EngineAccess, *, log_threshold: int | None) -> None:
+		"""`log_threshold` is the size above which a container log is offered for truncation; `None` keeps log truncation off."""
 		self.__ctx = ctx
 		self.__access = access
-		self.__truncate_logs = truncate_logs
 		self.__log_threshold = log_threshold
 		self.__support = PruneSupport(ctx, access)
 
@@ -590,13 +586,13 @@ class InventoryReader:
 			areas.add(Area.BUILD_CACHE)
 		else:
 			unavailable.append(HiddenArea((Area.BUILD_CACHE,), "Build cache", "podman has no verified build cache prune"))
-		if self.__truncate_logs and access.can_truncate_logs:
+		if self.__log_threshold is not None and access.can_truncate_logs:
 			scanner = LogScanner(self.__ctx, access, self.__log_threshold)
 			logs = scanner.scan()
 			areas.add(Area.LOGS)
 			if scanner.skipped:
 				notes.append(f"{scanner.skipped} container log(s) were skipped: their path is not under the Docker root directory")
-		elif self.__truncate_logs:
+		elif self.__log_threshold is not None:
 			unavailable.append(HiddenArea((Area.LOGS,), "Container logs", "log truncation is only offered for rootful Docker", "are"))
 		unavailable += self.__support.hidden
 		return Inventory(df, containers, images, volumes, networks, build, logs, [*(hidden.note for hidden in unavailable), *notes], unavailable, areas)
@@ -769,20 +765,20 @@ class DockerCleanupTask(SysadminTask):
 	def parameter_spec(self) -> list[ParamSpec]:
 		return [
 			ParamSpec("engine", ParamType.CHOICE, default="auto", choices=("auto", "docker", "podman")),
-			ParamSpec("until", ParamType.STRING, default="168h", pattern=UNTIL_PATTERN, pattern_hint="a whole number of hours such as 168h"),
+			ParamSpec("until", ParamType.INTEGER, default="168", minimum=1, maximum=UNTIL_MAX_HOURS),
 			ParamSpec("volumes_scope", ParamType.CHOICE, default="anonymous", choices=("anonymous", "all_unused")),
-			ParamSpec("log_threshold", ParamType.STRING, default="100M", kind=ValidatorKind.SIZE),
-			ParamSpec("truncate_logs", ParamType.BOOLEAN, default="false"),
+			ParamSpec("truncate_logs_over", ParamType.STRING, pattern=LOG_SIZE_PATTERN, pattern_hint=LOG_SIZE_FORMS),
 		]
 
 	def probe(self, ctx: TaskContext) -> None:
 		params = ctx.params
-		self.__until = params.require_text("until")
+		self.__until = f"{params.integer('until')}h"
 		self.__scope = params.require_text("volumes_scope")
 		access = EngineProbe(ctx, params.require_text("engine")).detect()
 		self.__access = access
 		ctx.out(f"Engine: {access.label}")
-		reader = InventoryReader(ctx, access, truncate_logs=params.flag("truncate_logs"), log_threshold=SizeParser.parse(params.require_text("log_threshold")))
+		over = params.text("truncate_logs_over")
+		reader = InventoryReader(ctx, access, log_threshold=None if over is None else SizeParser.parse(Validators.size(over)))
 		self.__before = DfSnapshot.read(ctx, access)
 		ctx.out(f"{access.engine} system df (before):\n{self.__before.table()}")
 		self.__inventory = reader.read(self.__before)

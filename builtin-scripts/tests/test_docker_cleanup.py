@@ -200,7 +200,7 @@ class AreaTests(DockerCase):
 	def test_the_until_parameter_reaches_the_age_filters(self) -> None:
 		harness = self.host()
 		harness.ui.answer("checklist", ["containers", "build_cache"]).answer("confirm", True)
-		self.run_task(harness, "until=24h")
+		self.run_task(harness, "until=24")
 		self.assertEqual(self.mutating(harness), ["docker builder prune -f --filter until=24h", f"docker container prune -f --filter until=24h --filter {KEEP}"])
 
 	def test_nothing_to_clean_asks_nothing_and_runs_nothing(self) -> None:
@@ -271,11 +271,20 @@ class SafetyTests(DockerCase):
 			"until=1d",
 			"until=-5h",
 			"until=$(id)h",
-			"log_threshold=1G;reboot",
-			"log_threshold=$(id)",
+			"truncate_logs_over=1G;reboot",
+			"truncate_logs_over=$(id)",
+			"truncate_logs_over=1 G",
+			"truncate_logs_over=-1G",
+			"until=0",
+			"until=1.5",
+			"until=24h",
+			"until=168hours",
+			"until=100000",
 			"volumes_scope=everything",
 			"engine=rkt",
-			"until=1234567h",
+			"until=1234567",
+			"log_threshold=1G",
+			"truncate_logs=true",
 		):
 			with self.subTest(argument=argument):
 				harness = self.host()
@@ -284,10 +293,46 @@ class SafetyTests(DockerCase):
 				self.assertFalse(any(call.display.startswith(("docker", "sh -c 'command -v")) for call in harness.remote.calls))
 				self.assertEqual(harness.ui.prompts, [])
 
+	def test_invalid_hours_are_refused_with_a_message_that_says_what_is_expected(self) -> None:
+		for argument, expected in (
+			("until=0", "expected a value from 1 to 99999"),
+			("until=-5", "expected a value from 1 to 99999"),
+			("until=24h", "expected a whole number"),
+			("until=1.5", "expected a whole number"),
+		):
+			with self.subTest(argument=argument):
+				harness = self.host()
+				self.assertEqual(self.run_task(harness, argument), ExitCode.REFUSED)
+				self.assertIn(f"parameter `until`: {expected}", self.output(harness))
+
+	def test_the_removed_parameter_names_are_unknown(self) -> None:
+		for argument in ("log_threshold=1G", "truncate_logs=true"):
+			with self.subTest(argument=argument):
+				harness = self.host()
+				self.assertEqual(self.run_task(harness, argument), ExitCode.REFUSED)
+				self.assertIn(f"unknown parameter `{argument.split('=')[0]}`", self.output(harness))
+				self.assertIn("truncate_logs_over", self.output(harness))
+
+	def test_an_empty_truncate_logs_over_keeps_log_truncation_off_and_a_size_turns_it_on(self) -> None:
+		off = self.host()
+		off.ui.answer("checklist", ["containers"]).answer("confirm", True)
+		self.assertEqual(self.run_task(off, "truncate_logs_over="), ExitCode.OK)
+		self.assertNotIn("logs", self.offered(off))
+		self.assertFalse(any(call.display.startswith(("docker inspect", "stat ", "truncate")) for call in off.remote.calls))
+		on = self.host()
+		on.ui.answer("checklist", ["containers"]).answer("confirm", True)
+		self.assertEqual(self.run_task(on, "truncate_logs_over=100M"), ExitCode.OK)
+		self.assertIn("logs", self.offered(on))
+
+	def test_a_bad_log_size_names_the_accepted_forms(self) -> None:
+		harness = self.host()
+		self.assertEqual(self.run_task(harness, "truncate_logs_over=1 G"), ExitCode.REFUSED)
+		self.assertIn("parameter `truncate_logs_over`: expected a size such as 100M or 1G", self.output(harness))
+
 	def test_the_age_value_is_the_only_text_in_a_filter(self) -> None:
 		harness = self.host()
 		harness.ui.answer("checklist", DEFAULT_AREAS).answer("confirm", True)
-		self.run_task(harness, "until=48h")
+		self.run_task(harness, "until=48")
 		for line in self.mutating(harness):
 			self.assertRegex(line, r"^docker [a-z]+ prune -f( --filter (until=48h|'label!=transitus\.keep'))+$")
 
@@ -368,7 +413,7 @@ class LogTests(DockerCase):
 	def test_only_json_file_and_local_logs_over_the_threshold_are_truncated(self) -> None:
 		harness = self.host()
 		harness.ui.answer("checklist", ["logs"]).answer("confirm", True)
-		self.assertEqual(self.run_task(harness, "truncate_logs=true"), ExitCode.OK)
+		self.assertEqual(self.run_task(harness, "truncate_logs_over=100M"), ExitCode.OK)
 		self.assertEqual(self.mutating(harness), [f"truncate -s 0 {WEB_LOG}", f"truncate -s 0 {DB_LOG}"])
 		truncates = [call.line for call in harness.remote.calls if call.mutates]
 		self.assertTrue(all(line.startswith("command sudo -n env ") for line in truncates))
@@ -378,7 +423,7 @@ class LogTests(DockerCase):
 	def test_a_higher_threshold_leaves_the_smaller_log_alone(self) -> None:
 		harness = self.host()
 		harness.ui.answer("checklist", ["logs"]).answer("confirm", True)
-		self.run_task(harness, "truncate_logs=true", "log_threshold=1G")
+		self.run_task(harness, "truncate_logs_over=1G")
 		self.assertEqual(self.mutating(harness), [f"truncate -s 0 {WEB_LOG}"])
 
 	def test_without_truncate_logs_no_log_command_runs(self) -> None:
@@ -392,7 +437,7 @@ class LogTests(DockerCase):
 		outside = f"/web json-file /srv/data/containers/{WEB_ID}/{WEB_ID}-json.log\n/db local /var/lib/docker/containers/{DB_ID}/../../../etc/shadow\n"
 		harness = self.host(rules=[(re.compile(r"^docker inspect --format"), CommandResult(0, outside))])
 		harness.ui.answer("checklist", None)
-		self.run_task(harness, "truncate_logs=true")
+		self.run_task(harness, "truncate_logs_over=100M")
 		self.assertNotIn("logs", self.offered(harness))
 		self.assertFalse(any(call.display.startswith(("stat ", "truncate")) for call in harness.remote.calls))
 		self.assertIn("skipped", self.output(harness))
@@ -402,14 +447,14 @@ class LogTests(DockerCase):
 		forged = f"/web json-file /var/lib/docker/containers/{other}/{other}-json.log\n/db json-file /var/lib/docker/containers/{WEB_ID}/{DB_ID}-json.log\n"
 		harness = self.host(rules=[(re.compile(r"^docker inspect --format"), CommandResult(0, forged))])
 		harness.ui.answer("checklist", None)
-		self.run_task(harness, "truncate_logs=true")
+		self.run_task(harness, "truncate_logs_over=100M")
 		self.assertNotIn("logs", self.offered(harness))
 		self.assertFalse(any(call.display.startswith("truncate") for call in harness.remote.calls))
 
 	def test_the_daemon_json_is_only_printed_never_written(self) -> None:
 		harness = self.host()
 		harness.ui.answer("checklist", ["logs"]).answer("confirm", True)
-		self.run_task(harness, "truncate_logs=true")
+		self.run_task(harness, "truncate_logs_over=100M")
 		self.assertFalse(any("daemon.json" in call.line for call in harness.remote.calls))
 		text = self.output(harness)
 		self.assertIn("/etc/docker/daemon.json", text)
@@ -420,7 +465,7 @@ class LogTests(DockerCase):
 	def test_the_plan_names_every_log_file(self) -> None:
 		harness = self.host()
 		harness.ui.answer("checklist", ["logs"]).answer("confirm", False)
-		self.run_task(harness, "truncate_logs=true")
+		self.run_task(harness, "truncate_logs_over=100M")
 		self.assertIn(WEB_LOG, self.output(harness))
 		self.assertIn(DB_LOG, self.output(harness))
 
@@ -442,7 +487,7 @@ class LogTests(DockerCase):
 			]
 		)
 		harness.ui.answer("checklist", None)
-		self.run_task(harness, "truncate_logs=true")
+		self.run_task(harness, "truncate_logs_over=100M")
 		self.assertGreater(len(stats), 1)
 		self.assertTrue(all(len(line) < 1500 for line in stats))
 		prompt = next(prompt for prompt in harness.ui.prompts if prompt.dialog == "checklist")
@@ -454,7 +499,7 @@ class PrivilegeTests(DockerCase):
 		stems = tuple("info-rootless" if stem == "info-rootful" else stem for stem in PREVIEW)
 		harness = self.host(stems=stems)
 		harness.ui.answer("checklist", ["containers", "networks"]).answer("confirm", True)
-		self.assertEqual(self.run_task(harness, "truncate_logs=true"), ExitCode.OK)
+		self.assertEqual(self.run_task(harness, "truncate_logs_over=100M"), ExitCode.OK)
 		self.assertNotIn("logs", self.offered(harness))
 		self.assertFalse(any(call.line.startswith("command sudo") for call in harness.remote.calls))
 		self.assertFalse(any(call.display.startswith(("docker inspect", "stat ", "truncate")) for call in harness.remote.calls))
@@ -481,7 +526,7 @@ class PrivilegeTests(DockerCase):
 	def test_root_runs_docker_without_a_sudo_prefix(self) -> None:
 		harness = self.host(uid=0)
 		harness.ui.answer("checklist", ["containers", "logs"]).answer("confirm", True)
-		self.assertEqual(self.run_task(harness, "truncate_logs=true"), ExitCode.OK)
+		self.assertEqual(self.run_task(harness, "truncate_logs_over=100M"), ExitCode.OK)
 		self.assertFalse(any(call.line.startswith("command sudo") for call in harness.remote.calls))
 		self.assertEqual(len(self.mutating(harness)), 3)
 
@@ -608,7 +653,7 @@ class ReclaimedTests(DockerCase):
 	def test_log_truncation_reports_the_size_found_at_preview(self) -> None:
 		harness = self.host()
 		harness.ui.answer("checklist", ["logs"]).answer("confirm", True)
-		self.run_task(harness, "truncate_logs=true")
+		self.run_task(harness, "truncate_logs_over=100M")
 		self.assertRegex(self.output(harness), r"logs\s+2\.8 GB\s+estimated from the log size at preview")
 
 
@@ -635,7 +680,7 @@ class ResultTests(DockerCase):
 	def test_the_recommended_log_options_are_a_result_note(self) -> None:
 		harness = self.host()
 		harness.ui.answer("checklist", ["logs"]).answer("confirm", True)
-		self.run_task(harness, "truncate_logs=true")
+		self.run_task(harness, "truncate_logs_over=100M")
 		assert harness.result is not None
 		notes = next(section for section in harness.result.sections if section.title == "Notes")
 		self.assertIn("Recommended /etc/docker/daemon.json", notes.text or "")
@@ -654,7 +699,7 @@ class ResultTests(DockerCase):
 		ids = [f"{number:012x}" for number in range(1, 46)]
 		harness = self.host(rules=[(re.compile(r"^docker ps -aq"), CommandResult(0, "\n".join(ids) + "\n")), (re.compile(r"^docker inspect --format"), CommandResult(0, ""))])
 		harness.ui.answer("checklist", None)
-		self.run_task(harness, "truncate_logs=true")
+		self.run_task(harness, "truncate_logs_over=100M")
 		steps = [(fraction, message) for fraction, message in harness.progress if message is not None and message.startswith("Inspecting containers")]
 		self.assertEqual(steps, [(1 / 3, "Inspecting containers (batch 1 of 3)"), (2 / 3, "Inspecting containers (batch 2 of 3)"), (1.0, "Inspecting containers (batch 3 of 3)")])
 

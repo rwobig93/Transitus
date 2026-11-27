@@ -1,12 +1,11 @@
 //! `xtask version <action>`.
 //!
-//! ## Pre-1.0 bump rule
+//! ## Bump rule
 //!
-//! While the workspace's current major version is `0`, both a `!`-flagged breaking
-//! commit and a `feat` commit bump MINOR (unbounded - e.g. `0.57.0` is a fine outcome);
-//! `fix`, `perf`, `refactor` and `revert` bump PATCH; every other Conventional Commit
-//! type (`docs`, `chore`, `ci`, `test`, `build`, `style`) contributes no release. Once
-//! major reaches `1` or above, `!` bumps MAJOR and `feat` bumps MINOR as usual.
+//! A `!`-flagged breaking commit bumps MAJOR and a `feat` commit bumps MINOR; `fix`,
+//! `perf`, `refactor` and `revert` bump PATCH; every other Conventional Commit type
+//! (`docs`, `chore`, `ci`, `test`, `build`, `style`) contributes no release. The same
+//! rule applies at every major version, so a `!` commit on `0.x` releases `1.0.0`.
 //!
 //! This rule is reimplemented directly in Rust below rather than delegated to
 //! git-cliff's own `--bumped-version` (see `cliff.toml`'s `KNOWN LIMITATION` note):
@@ -104,14 +103,8 @@ impl SimpleVersion {
         })
     }
 
-    /// Bumps this version by `level`, applying the pre-1.0 major-to-minor remap
-    /// when this version's major is `0`.
+    /// Bumps this version by `level`.
     fn bump(self, level: BumpLevel) -> Self {
-        let level = if self.major == 0 && level == BumpLevel::Major {
-            BumpLevel::Minor
-        } else {
-            level
-        };
         match level {
             BumpLevel::Major => Self {
                 major: self.major + 1,
@@ -189,7 +182,7 @@ fn commit_headers_since(repo: &Path, since_tag: Option<&str>) -> Result<Vec<Stri
     Ok(log.lines().map(str::to_string).collect())
 }
 
-/// Computes the next version for `repo`, per the pre-1.0 bump rule documented above.
+/// Computes the next version for `repo`, per the bump rule documented above.
 fn compute_next_version(repo: &Path) -> Result<NextVersion> {
     let Some(tag) = latest_tag(repo)? else {
         return Ok(NextVersion::Release(SimpleVersion::FIRST_RELEASE));
@@ -275,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn bump_remaps_major_to_minor_below_1_0() {
+    fn bump_major_releases_1_0_0_from_0_x() {
         let v = SimpleVersion {
             major: 0,
             minor: 4,
@@ -284,8 +277,8 @@ mod tests {
         assert_eq!(
             v.bump(BumpLevel::Major),
             SimpleVersion {
-                major: 0,
-                minor: 5,
+                major: 1,
+                minor: 0,
                 patch: 0
             }
         );

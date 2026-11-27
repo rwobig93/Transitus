@@ -1,4 +1,4 @@
-//! Fixture-repo proof for `xtask version next`'s pre-1.0 bump rule and for the
+//! Fixture-repo proof for `xtask version next`'s bump rule and for the
 //! `cliff.toml` `KNOWN LIMITATION` note.
 //!
 //! Each test builds a throwaway `git init` repository under a `tempfile::TempDir`,
@@ -111,13 +111,23 @@ fn feat_bang_bumps_major_when_current_major_at_least_1() {
 }
 
 #[test]
-fn feat_bang_bumps_minor_when_current_major_is_zero() {
+fn feat_bang_bumps_major_when_current_major_is_zero() {
     let repo = init_repo();
     commit(repo.path(), "feat: initial release");
     tag(repo.path(), "v0.3.4");
     commit(repo.path(), "feat!: incompatible change");
 
-    assert_eq!(xtask_version_next(repo.path()), "0.4.0");
+    assert_eq!(xtask_version_next(repo.path()), "1.0.0");
+}
+
+#[test]
+fn feat_bang_releases_1_0_0_from_0_18_0() {
+    let repo = init_repo();
+    commit(repo.path(), "feat: initial release");
+    tag(repo.path(), "v0.18.0");
+    commit(repo.path(), "feat!: incompatible change");
+
+    assert_eq!(xtask_version_next(repo.path()), "1.0.0");
 }
 
 /// Proves the header-only breaking-change rule: a bare `BREAKING CHANGE:` footer

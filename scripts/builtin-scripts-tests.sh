@@ -85,7 +85,7 @@ if [ "$typecheck" = 1 ] || [ "$lint" = 1 ]; then
         (
             cd builtin-scripts
             shopt -s nullglob
-            "$venv_python" -m mypy --strict --python-version 3.11 --cache-dir "$work/mypy-cache" lib/transitus_sysadmin tests linux/*.py
+            "$venv_python" -m mypy --strict --python-version 3.11 --cache-dir "$work/mypy-cache" lib/transitus_sysadmin tests linux/*.py inventory/*.py
         )
     fi
     if [ "$lint" = 1 ]; then

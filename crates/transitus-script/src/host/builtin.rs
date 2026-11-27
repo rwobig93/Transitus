@@ -199,6 +199,19 @@ mod tests {
     }
 
     #[test]
+    fn the_inventory_scripts_of_the_repository_resolve_by_their_identity() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../builtin-scripts");
+        let library = BuiltinLibrary::new(root);
+
+        for name in [
+            "builtin:inventory/inventory_netbox.py",
+            "builtin:inventory/inventory_nautobot.py",
+        ] {
+            assert!(library.resolve(name).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
     fn helper_and_test_folders_and_underscore_files_do_not_resolve() {
         let (_dir, library) = tree();
 

@@ -1,4 +1,4 @@
-//! Stages the built-in scripts (`builtin-scripts/linux/*.py`) as `builtin-scripts/linux/`
+//! Stages the built-in scripts (`builtin-scripts/{linux,inventory}/*.py`) as `builtin-scripts/<folder>/`
 //! next to the binaries (or in `lib/transitus/` for the deb and the AppImage), where
 //! `BuiltinLibrary::installed` in crates/transitus-script looks for them. The helper package
 //! the scripts import ships through [`super::python_client`]; `lib/`, `tests/`, `fixtures/`,
@@ -12,12 +12,12 @@ use std::path::Path;
 /// The staged directory, and the source directory of the same name at the workspace root.
 pub const DIR: &str = "builtin-scripts";
 
-/// The only source subdirectory that ships.
-const SCRIPTS: &str = "linux";
+/// The source subdirectories that ship.
+const SCRIPTS: [&str; 2] = ["linux", "inventory"];
 
-/// Copies the Python scripts below `builtin-scripts/linux/` into
-/// `staging_dir/builtin-scripts/linux/`, replacing any prior contents. A source folder without
-/// scripts stages an empty `linux/` folder; a workspace without `builtin-scripts/` is an error.
+/// Copies the Python scripts below each of `builtin-scripts/{linux,inventory}/` into the same
+/// folder of `staging_dir/builtin-scripts/`, replacing any prior contents. A source folder
+/// without scripts stages an empty folder; a workspace without `builtin-scripts/` is an error.
 pub fn stage(workspace_root: &Path, staging_dir: &Path) -> Result<()> {
     let source = workspace_root.join(DIR);
     if !source.is_dir() {
@@ -28,15 +28,19 @@ pub fn stage(workspace_root: &Path, staging_dir: &Path) -> Result<()> {
         fs::remove_dir_all(&dest)
             .with_context(|| format!("failed to clear stale `{}`", dest.display()))?;
     }
-    let dest = dest.join(SCRIPTS);
-    let scripts = source.join(SCRIPTS);
-    if !scripts.is_dir() {
-        return fs::create_dir_all(&dest)
-            .with_context(|| format!("failed to create `{}`", dest.display()));
+    for folder in SCRIPTS {
+        let dest = dest.join(folder);
+        let scripts = source.join(folder);
+        if !scripts.is_dir() {
+            fs::create_dir_all(&dest)
+                .with_context(|| format!("failed to create `{}`", dest.display()))?;
+            continue;
+        }
+        StageTree::new(&scripts)
+            .only(|relative| relative.extension().is_some_and(|ext| ext == "py"))
+            .copy_to(&dest)?;
     }
-    StageTree::new(&scripts)
-        .only(|relative| relative.extension().is_some_and(|ext| ext == "py"))
-        .copy_to(&dest)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -69,10 +73,12 @@ mod tests {
     }
 
     #[test]
-    fn only_the_linux_scripts_are_staged_and_a_stale_copy_is_replaced() {
+    fn only_the_linux_and_inventory_scripts_are_staged_and_a_stale_copy_is_replaced() {
         let workspace = tempfile::tempdir().unwrap();
         for file in [
             "builtin-scripts/linux/a.py",
+            "builtin-scripts/inventory/inventory_x.py",
+            "builtin-scripts/inventory/readme.md",
             "builtin-scripts/linux/notes.txt",
             "builtin-scripts/linux/__pycache__/a.cpython-312.pyc",
             "builtin-scripts/linux/b.pyc",
@@ -91,8 +97,8 @@ mod tests {
 
         assert_eq!(
             files(&stage_dir.path().join(DIR)),
-            ["linux/a.py"],
-            "only linux/*.py ships and old.py is gone"
+            ["inventory/inventory_x.py", "linux/a.py"],
+            "only linux/*.py and inventory/*.py ship and old.py is gone"
         );
     }
 
@@ -105,16 +111,18 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_without_linux_scripts_stages_an_empty_folder() {
+    fn a_folder_without_scripts_stages_empty_folders() {
         let workspace = tempfile::tempdir().unwrap();
         write(workspace.path(), "builtin-scripts/pyproject.toml");
         let stage_dir = tempfile::tempdir().unwrap();
 
         stage(workspace.path(), stage_dir.path()).unwrap();
 
-        let staged = stage_dir.path().join("builtin-scripts/linux");
-        assert!(staged.is_dir());
-        assert!(files(&staged).is_empty());
+        for folder in SCRIPTS {
+            let staged = stage_dir.path().join("builtin-scripts").join(folder);
+            assert!(staged.is_dir(), "{folder}");
+            assert!(files(&staged).is_empty(), "{folder}");
+        }
     }
 
     #[test]
@@ -124,13 +132,20 @@ mod tests {
 
         stage(&root, stage_dir.path()).unwrap();
 
-        let expected: Vec<String> = files(&root.join("builtin-scripts/linux"))
-            .into_iter()
-            .filter(|file| file.ends_with(".py") && !file.contains("__pycache__"))
-            .collect();
+        for folder in SCRIPTS {
+            let expected: Vec<String> = files(&root.join(DIR).join(folder))
+                .into_iter()
+                .filter(|file| file.ends_with(".py") && !file.contains("__pycache__"))
+                .collect();
+            assert_eq!(
+                files(&stage_dir.path().join(DIR).join(folder)),
+                expected,
+                "{folder}"
+            );
+        }
         assert_eq!(
-            files(&stage_dir.path().join("builtin-scripts/linux")),
-            expected
+            files(&stage_dir.path().join("builtin-scripts/inventory")),
+            ["inventory_nautobot.py", "inventory_netbox.py"]
         );
     }
 

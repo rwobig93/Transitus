@@ -1,12 +1,16 @@
 # transitus:capabilities
 # api = ["sessions:read", "sessions:write", "vault:list", "secrets:read"]
-# secrets = ["nautobot"]
+# secrets = ["netbox"]
 # transitus:parameters
+# description = "Sync the sessions and folders of this profile with the NetBox inventory (preview first, then apply)"
+# ask = "missing"
+# result_window = "auto"
+#
 # [[parameter]]
 # name = "url"
 # type = "string"
-# label = "Nautobot URL"
-# description = "Base URL of the server, for example https://nautobot.example.net"
+# label = "NetBox URL"
+# description = "Base URL of the server, for example https://netbox.example.net"
 # required = true
 # [[parameter]]
 # name = "auth_file"
@@ -18,7 +22,7 @@
 # type = "string"
 # label = "Token secret"
 # description = "Name of the vault script secret that holds the API token; the manifest secrets line must list it"
-# default = "nautobot"
+# default = "netbox"
 # [[parameter]]
 # name = "root"
 # type = "string"
@@ -78,7 +82,7 @@
 # name = "copy_tags"
 # type = "boolean"
 # label = "Copy tags"
-# description = "Put the tags of the device or virtual machine on the session as nautobot:<tag name>, and keep them in step on later runs"
+# description = "Put the tags of the device or virtual machine on the session as netbox:<tag name>, and keep them in step on later runs"
 # default = true
 # [[parameter]]
 # name = "use_vault_field"
@@ -111,7 +115,7 @@
 # description = "Without it the script only reports what it would change"
 # default = false
 
-"""Keeps a folder tree of saved sessions in step with the devices of a Nautobot server.
+"""Keeps a folder tree of saved sessions in step with the devices of a NetBox server.
 
 The rules (parameters, folder tree, ownership, output) are in docs/user/inventory-sync-reference.md. A run without `apply=true` only reports.
 
@@ -150,7 +154,7 @@ if TYPE_CHECKING:
 
 Row = dict[str, Any]
 
-SOURCE = "nautobot"
+SOURCE = "netbox"
 PAGE_SIZE = 200
 REQUEST_TIMEOUT = 30
 LABELS_PER_LOOKUP = 256
@@ -265,7 +269,7 @@ class Settings:
 
 	url: str
 	auth_file: str = ""
-	auth_name: str = "nautobot"
+	auth_name: str = "netbox"
 	root: str = ""
 	sync_devices: bool = True
 	sync_vms: bool = True
@@ -288,7 +292,7 @@ class Settings:
 		values = dict(argument.split("=", 1) for argument in arguments if "=" in argument)
 		url = values.get("url", "").strip()
 		if not url:
-			raise UsageError("url is required, for example url=https://nautobot.example.net")
+			raise UsageError("url is required, for example url=https://netbox.example.net")
 		if urlsplit(url).scheme not in ("http", "https") or not urlsplit(url).hostname:
 			raise UsageError("url must start with http:// or https:// and name a host")
 		insecure_http = values.get("insecure_http", "").strip().lower() == "true"
@@ -422,10 +426,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class InventoryClient:
-	"""Reads lists of the Nautobot REST API over HTTPS with the token; the token stays in this object."""
+	"""Reads lists of the NetBox REST API over HTTPS with the token; the token stays in this object."""
 
 	def __init__(self, base_url: str, token: str) -> None:
-		self.__authorization = f"Token {token}"
+		# Version 2 tokens (NetBox 4.5 and later) start with nbt_ and are sent as a Bearer token, every other token as a Token
+		scheme = "Bearer" if token.startswith("nbt_") else "Token"
+		self.__authorization = f"{scheme} {token}"
 		self.__base_url = base_url
 		self.__opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl.create_default_context()), _NoRedirect)
 
@@ -433,7 +439,7 @@ class InventoryClient:
 		"""Every row of a list, read page by page with an offset computed from the rows read so far."""
 		rows: list[Row] = []
 		while True:
-			page = self.__get(path, {**(query or {}), "depth": "1", "limit": str(PAGE_SIZE), "offset": str(len(rows))})
+			page = self.__get(path, {**(query or {}), "limit": str(PAGE_SIZE), "offset": str(len(rows))})
 			results = page["results"]
 			rows.extend(results)
 			if not results or len(rows) >= page["count"]:
@@ -481,7 +487,6 @@ class DesiredTree:
 		self.__settings = settings
 		self.devices: list[Device] = []
 		self.skipped: list[str] = []
-		self.__clusters: dict[str, Row] = {}
 
 	@classmethod
 	def read(cls, settings: Settings, client: InventoryClient) -> Self:
@@ -493,8 +498,6 @@ class DesiredTree:
 			for row in client.rows("/api/dcim/devices/", query):
 				tree.__add(row, "device", locations, racks)
 		if settings.sync_vms:
-			# A virtual machine has no location of its own; it is the location of its cluster
-			tree.__clusters = {str(row["id"]): row for row in client.rows("/api/virtualization/clusters/")}
 			for row in client.rows("/api/virtualization/virtual-machines/", query):
 				tree.__add(row, "vm", locations, {})
 		return tree
@@ -512,19 +515,14 @@ class DesiredTree:
 			self.skipped.append(f"{name}: it has no primary IP")
 			return
 		role = (row.get("role") or row.get("device_role") or {}).get("name")
-		place = [part for part in self.__location_chain(self.__location(row, kind), locations) if part]
+		site = (row.get("site") or {}).get("name")
+		place = [part for part in (site, *self.__location_chain(row.get("location"), locations)) if part]
 		self.__append(row, kind, name, place, role, address, racks, self.__protocol(row))
-
-	def __location(self, row: Row, kind: Literal["device", "vm"]) -> Row | None:
-		if kind == "device":
-			return cast("Row | None", row.get("location"))
-		cluster = row.get("cluster") or {}
-		return cast("Row | None", (self.__clusters.get(str(cluster.get("id"))) or cluster).get("location"))
 
 	def __append(
 		self, row: Row, kind: Literal["device", "vm"], name: str, place: list[str], role: str | None, address: str | None, racks: Mapping[str, Row], protocol: str | None
 	) -> None:
-		"""Adds the object below its location, or below the unknown location folder when it has none, then its role and the folder of its kind."""
+		"""Adds the object below its site and location, or below the unknown location folder when it has none, then its role and the folder of its kind."""
 		settings = self.__settings
 		if not place and settings.unknown_location_folder:
 			place = [settings.unknown_location_folder]

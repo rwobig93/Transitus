@@ -428,6 +428,8 @@ pub struct App {
     system_motion: SystemMotion,
     /// The pulse of the application name's glow.
     glow: updates::GlowPulse,
+    /// Whether a timer is already out that polls a pending title bar name click again.
+    name_click_timer: bool,
     /// Multi-line pastes under review, one popup in the window of each tab.
     paste_reviews: PasteReviews,
     /// A close of tabs a script run holds, waiting for the user to confirm it.

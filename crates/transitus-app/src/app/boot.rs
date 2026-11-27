@@ -419,6 +419,7 @@ impl App {
             toolbar_focused: false,
             system_motion: SystemMotion::default(),
             glow: updates::GlowPulse::default(),
+            name_click_timer: false,
             paste_reviews: PasteReviews::default(),
             pending_close: None,
             auto_close: auto_close::AutoClose::default(),

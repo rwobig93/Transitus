@@ -113,7 +113,10 @@ impl App {
                 self.route_chord(window, chord)
             }
             Message::ConnectBar(message) => self.route_connect_bar(message),
-            Message::NameClickDue => self.poll_name_click(),
+            Message::NameClickDue => {
+                self.name_click_timer = false;
+                self.poll_name_click()
+            }
             Message::ToolbarFocused(focused) => {
                 self.toolbar_focused = focused;
                 self.after_windows_changed()
@@ -480,6 +483,11 @@ impl App {
         match self.windows.take_name_click(now) {
             crate::title_bar::NameClick::None => {}
             crate::title_bar::NameClick::Pending(wait) => {
+                // The timer already out polls again; every windows message passes here meanwhile.
+                if self.name_click_timer {
+                    return Task::none();
+                }
+                self.name_click_timer = true;
                 return Task::perform(tokio::time::sleep(wait), |()| Message::NameClickDue);
             }
             crate::title_bar::NameClick::Ready => {

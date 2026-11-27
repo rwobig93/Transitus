@@ -194,3 +194,24 @@ fn update_now_in_settings_opens_the_update_window() {
     assert_eq!(update_windows(&app).len(), 1);
     assert!(app.updates.window_open());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pending_name_click_starts_one_timer_however_many_messages_follow() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_in(&dir, LockedFields::default());
+    let main = app.windows.main_window();
+    let bar = |message| Message::Windows(window_modes::Message::TitleBar(main, message));
+
+    let _ = app.update(bar(title_bar::Message::Pressed));
+    let clicked = app.update(bar(title_bar::Message::NameReleased));
+    assert!(app.name_click_timer, "the click waits on a timer");
+    let later = app.update(bar(title_bar::Message::Released));
+    assert_eq!(
+        clicked.units(),
+        later.units() + 1,
+        "a later message adds no second timer"
+    );
+
+    let _ = app.update(Message::NameClickDue);
+    assert!(app.name_click_timer, "still inside the delay: a new timer");
+}

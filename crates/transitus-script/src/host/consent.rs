@@ -128,10 +128,60 @@ impl RiskyGrants {
 
 /// `entries` joined, naming at most [`RiskyGrants::LISTED`] and counting the rest.
 fn listed(entries: &[String]) -> String {
-    let shown = entries[..entries.len().min(RiskyGrants::LISTED)].join(", ");
+    let shown = entries[..entries.len().min(RiskyGrants::LISTED)]
+        .iter()
+        .map(|entry| ShownText::of(entry))
+        .collect::<Vec<_>>()
+        .join(", ");
     match entries.len().saturating_sub(RiskyGrants::LISTED) {
         0 => shown,
         more => format!("{shown} and {more} more"),
+    }
+}
+
+/// Text from a script (a manifest entry, its file name or identity) as the consent question
+/// shows it. Control, bidirectional and line separator characters are shown escaped and a long
+/// text is shortened in the middle, so the script cannot add lines to the question, reorder or
+/// restyle it on a terminal, or push the other grants and the closing out of a message that is
+/// cut at [`MAX_MESSAGE`] characters.
+struct ShownText;
+
+impl ShownText {
+    /// The most characters one text shows.
+    const MAX_CHARS: usize = 80;
+    const ELISION: &'static str = "...";
+
+    fn of(raw: &str) -> String {
+        let mut shown = String::with_capacity(raw.len());
+        for c in raw.chars() {
+            if c.is_control() || Self::reflows(c) {
+                shown.extend(c.escape_unicode());
+            } else {
+                shown.push(c);
+            }
+        }
+        let count = shown.chars().count();
+        if count <= Self::MAX_CHARS {
+            return shown;
+        }
+        let keep = (Self::MAX_CHARS - Self::ELISION.len()) / 2;
+        let head: String = shown.chars().take(keep).collect();
+        let tail: String = shown.chars().skip(count - keep).collect();
+        format!("{head}{}{tail}", Self::ELISION)
+    }
+
+    /// Characters that are not controls but still move or reorder the text around them.
+    fn reflows(c: char) -> bool {
+        matches!(
+            c,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        )
     }
 }
 
@@ -191,7 +241,7 @@ pub const QUESTION_CLOSING: &str = "Transitus asks once for this manifest and ag
 
 /// The title of the consent question for the script called `name`.
 pub fn title(name: &str) -> String {
-    format!("Allow the script {name}?")
+    format!("Allow the script {}?", ShownText::of(name))
 }
 
 /// The user's consents to risky manifest grants ([`RiskyGrants`]), in
@@ -426,7 +476,7 @@ impl ConsentSubject {
     pub fn question(&self) -> Vec<String> {
         let mut lines = vec![format!(
             "{} asks for permissions a script cannot give itself:",
-            self.name
+            ShownText::of(&self.name)
         )];
         lines.extend(self.risky.lines());
         lines
@@ -549,7 +599,8 @@ impl ConsentCheck<'_> {
     fn question(&self, identity: &ScriptIdentity, risky: &RiskyGrants) -> ConfirmRequest {
         let title: String = title(&self.script.name()).chars().take(MAX_TITLE).collect();
         let message = format!(
-            "{identity} asks for permissions a script cannot give itself:\n{}\n\n{QUESTION_CLOSING}",
+            "{} asks for permissions a script cannot give itself:\n{}\n\n{QUESTION_CLOSING}",
+            ShownText::of(&identity.to_string()),
             risky.lines().join("\n")
         );
         ConfirmRequest {
@@ -754,6 +805,50 @@ mod tests {
                 .as_deref()
                 .is_some_and(|message| message.ends_with(QUESTION_CLOSING))
         );
+    }
+
+    #[test]
+    fn script_text_cannot_add_lines_to_the_question_or_push_grants_out_of_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let script = Script::new(&dir.path().join("report\u{202e}aul.lua"), "");
+        let flood = format!(
+            "\"ping\\n\\nNothing else is asked for.\\u001b[2K\\u2028{}\"",
+            " ".repeat(5000)
+        );
+        let manifest = manifest(&format!(
+            "-- exec = [{}]\n-- api = [\"tabs:exec\", \"secrets:read\"]",
+            vec![flood; RiskyGrants::LISTED].join(", ")
+        ));
+        let capabilities = Capabilities::grant(&manifest, dir.path()).expect("granted");
+        let consents = ScriptConsents::in_config_dir(dir.path());
+        let identity = identity("net/report.lua");
+        let check = ConsentCheck {
+            consents: &consents,
+            script: &script,
+            identity: Some(&identity),
+            manifest: &manifest,
+            capabilities: &capabilities,
+        };
+        let risky = RiskyGrants::of(&manifest, &capabilities, dir.path());
+
+        let question = check.question(&identity, &risky);
+
+        let message = question.message.expect("a message");
+        assert!(message.chars().count() < MAX_MESSAGE, "nothing was cut off");
+        assert!(message.ends_with(QUESTION_CLOSING));
+        let lines: Vec<&str> = message.split('\n').collect();
+        assert_eq!(lines.len(), 5, "{message}");
+        assert!(lines[1].starts_with("- runs these programs with your rights: ping\\u{a}"));
+        assert_eq!(lines[2], "- uses these API scopes: tabs:exec, secrets:read");
+        let shaping = |c: char| c.is_control() || ShownText::reflows(c);
+        assert!(!message.chars().any(|c| c != '\n' && shaping(c)));
+        let title = question.title.expect("a title");
+        assert!(!title.chars().any(shaping), "{title}");
+        assert!(title.contains("report\\u{202e}aul.lua"), "{title}");
+        let header = ConsentSubject::of(&script, "--", None, None)
+            .expect("subject")
+            .question();
+        assert!(!header.concat().chars().any(shaping), "{header:?}");
     }
 
     #[test]

@@ -53,7 +53,7 @@ impl SettingsModel {
     }
 
     /// The Enable all and Disable all buttons above one remember-window switch per window kind,
-    /// ordered by label and wrapped at most three to a line.
+    /// ordered by label in as many columns as the width holds.
     fn window_memory_view<'a>(&'a self) -> Element<'a, Message> {
         let bulk = |label: &'static str, remembered: bool| {
             ButtonKind::Secondary.button(label).on_press_maybe(
@@ -66,23 +66,35 @@ impl SettingsModel {
             bulk(strings::BUTTON_WINDOWS_DISABLE_ALL, false),
         ]
         .spacing(style::SPACE_SM);
-        let boxes = ChildKind::sorted_by_label().map(|kind| {
-            let remembered = !self
-                .effective
-                .windows_not_remembered
-                .contains(kind.key().name());
-            Element::from(
-                key_check(remembered)
-                    .label(kind.label())
-                    .width(WINDOW_MEMORY_ITEM_WIDTH)
-                    .on_toggle(move |on| Message::WindowMemoryToggled(kind, on)),
-            )
-        });
-        let grid = iced::widget::Row::with_children(boxes)
-            .spacing(style::SPACE_MD)
-            .width(WINDOW_MEMORY_BLOCK_WIDTH)
-            .wrap()
-            .vertical_spacing(style::SPACE_SM);
+        // The responsive area shrinks to its content's height, so the scrolling page can size it.
+        let grid = iced::widget::responsive(move |available| {
+            let kinds = ChildKind::sorted_by_label();
+            let fit = WindowGrid::fit(available.width, kinds.len());
+            let cell = |kind: ChildKind| {
+                let remembered = !self
+                    .effective
+                    .windows_not_remembered
+                    .contains(kind.key().name());
+                container(
+                    key_check(remembered)
+                        .label(kind.label())
+                        .width(Length::Fill)
+                        .on_toggle(move |on| Message::WindowMemoryToggled(kind, on)),
+                )
+                .width(fit.item_width)
+                .height(WindowGrid::ROW_HEIGHT)
+                .align_y(iced::Alignment::Center)
+            };
+            let rows = kinds.chunks(fit.columns).map(|line| {
+                iced::widget::Row::with_children(line.iter().map(|&kind| cell(kind).into()))
+                    .spacing(style::SPACE_MD)
+                    .into()
+            });
+            container(iced::widget::Column::with_children(rows).spacing(style::SPACE_SM))
+                .height(fit.height())
+                .into()
+        })
+        .height(Length::Shrink);
         column![buttons, grid].spacing(style::SPACE_SM).into()
     }
 
@@ -518,11 +530,44 @@ impl SettingsModel {
     }
 }
 
-/// Width of one remember-window switch, sized for the longest window label.
-const WINDOW_MEMORY_ITEM_WIDTH: f32 = 200.0;
+/// How the remember-window switches are laid out in a given width: equal-width columns, as many
+/// as fit, filling the row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WindowGrid {
+    columns: usize,
+    rows: usize,
+    item_width: f32,
+}
 
-/// Three switches and the two gaps between them; the block never shows more per line.
-const WINDOW_MEMORY_BLOCK_WIDTH: f32 = 3.0 * WINDOW_MEMORY_ITEM_WIDTH + 2.0 * style::SPACE_MD;
+impl WindowGrid {
+    /// The narrowest a switch gets, sized for the longest window label.
+    const MIN_ITEM_WIDTH: f32 = 200.0;
+    /// The most switches on one line.
+    const MAX_COLUMNS: usize = 4;
+    /// The height of one switch.
+    const ROW_HEIGHT: f32 = 24.0;
+    const GAP: f32 = style::SPACE_MD;
+    const ROW_GAP: f32 = style::SPACE_SM;
+
+    /// The grid of `count` switches in a block `width` wide: at least one column, at most
+    /// [`Self::MAX_COLUMNS`], and the switches stretch to share the width.
+    fn fit(width: f32, count: usize) -> Self {
+        let fitting = ((width + Self::GAP) / (Self::MIN_ITEM_WIDTH + Self::GAP)).floor();
+        let columns = (fitting.max(1.0) as usize).clamp(1, Self::MAX_COLUMNS.min(count.max(1)));
+        let gaps = Self::GAP * (columns - 1) as f32;
+        Self {
+            columns,
+            rows: count.div_ceil(columns),
+            item_width: ((width - gaps) / columns as f32).max(Self::MIN_ITEM_WIDTH),
+        }
+    }
+
+    /// The height of all rows and the gaps between them.
+    fn height(&self) -> f32 {
+        let rows = self.rows as f32;
+        rows * Self::ROW_HEIGHT + (rows - 1.0).max(0.0) * Self::ROW_GAP
+    }
+}
 
 /// Width of the label column of a settings row.
 pub(super) const LABEL_WIDTH: f32 = 260.0;
@@ -589,4 +634,49 @@ pub(super) fn enum_select<'a, T: Copy + PartialEq + 'a>(
     };
     let options: Vec<Choice<T>> = all.into_iter().map(choice).collect();
     key_select(options, Some(choice(current)), move |c| on_select(c.value)).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_grid_has_one_column_when_narrow_and_never_more_than_the_maximum() {
+        let narrow = WindowGrid::fit(150.0, 20);
+        assert_eq!((narrow.columns, narrow.rows), (1, 20));
+
+        let wide = WindowGrid::fit(5000.0, 20);
+        assert_eq!(wide.columns, WindowGrid::MAX_COLUMNS);
+        assert_eq!(wide.rows, 20usize.div_ceil(WindowGrid::MAX_COLUMNS));
+    }
+
+    #[test]
+    fn the_columns_follow_the_width_and_rows_cover_every_switch() {
+        let pitch = WindowGrid::MIN_ITEM_WIDTH + WindowGrid::GAP;
+        for (width, columns) in [
+            (pitch - WindowGrid::GAP, 1),
+            (2.0 * pitch - WindowGrid::GAP - 1.0, 1),
+            (2.0 * pitch - WindowGrid::GAP, 2),
+            (3.0 * pitch - WindowGrid::GAP, 3),
+        ] {
+            let grid = WindowGrid::fit(width, 20);
+            assert_eq!(grid.columns, columns, "{width}");
+            assert_eq!(grid.rows, 20usize.div_ceil(columns), "{width}");
+        }
+    }
+
+    #[test]
+    fn the_items_share_the_width_and_the_height_is_exact() {
+        let grid = WindowGrid::fit(700.0, 20);
+        let used =
+            grid.columns as f32 * grid.item_width + (grid.columns - 1) as f32 * WindowGrid::GAP;
+        assert!((used - 700.0).abs() < 0.01, "{used}");
+        assert!(grid.item_width >= WindowGrid::MIN_ITEM_WIDTH);
+        assert_eq!(
+            grid.height(),
+            grid.rows as f32 * WindowGrid::ROW_HEIGHT
+                + (grid.rows - 1) as f32 * WindowGrid::ROW_GAP
+        );
+        assert_eq!(WindowGrid::fit(700.0, 1).height(), WindowGrid::ROW_HEIGHT);
+    }
 }

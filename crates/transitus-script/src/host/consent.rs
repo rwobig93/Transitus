@@ -216,11 +216,12 @@ struct ConsentFile {
     consent: Vec<ConsentRecord>,
 }
 
-#[derive(Serialize, Deserialize)]
+/// One consent: the script and the [`ManifestDigest`] (as hex) of the manifest allowed for it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ConsentRecord {
-    script: ScriptIdentity,
-    manifest: String,
+pub struct ConsentRecord {
+    pub script: ScriptIdentity,
+    pub manifest: String,
 }
 
 impl ScriptConsents {
@@ -292,6 +293,50 @@ impl ScriptConsents {
         records.drain(..excess);
         let text = toml::to_string(&ConsentFile { consent: records }).map_err(io::Error::other)?;
         AtomicWriter::write(&self.file, text.as_bytes()).map_err(io::Error::other)
+    }
+
+    /// Takes back the consent of `identity`; whether the script had one. Under the same lock
+    /// and atomic write as [`ScriptConsents::allow`], and the file is written only when a
+    /// record goes: a file that cannot be read is an error and stays as it is, so no other
+    /// script loses its consent.
+    pub fn revoke(&self, identity: &ScriptIdentity) -> io::Result<bool> {
+        let dir = self.file.parent().unwrap_or_else(|| Path::new("."));
+        ensure_private_dir(dir)?;
+        let _lock = FileLock::acquire_timeout(dir, Self::LOCK_TIMEOUT).map_err(io::Error::other)?;
+        let records = self.read().map_err(|err| {
+            io::Error::other(format!(
+                "the consent file {} cannot be read: {err}",
+                self.file.display()
+            ))
+        })?;
+        let before = records.len();
+        let kept: Vec<ConsentRecord> = records
+            .into_iter()
+            .filter(|(script, _)| script != identity)
+            .map(|(script, manifest)| ConsentRecord { script, manifest })
+            .collect();
+        if kept.len() == before {
+            return Ok(false);
+        }
+        let text = toml::to_string(&ConsentFile { consent: kept }).map_err(io::Error::other)?;
+        AtomicWriter::write(&self.file, text.as_bytes()).map_err(io::Error::other)?;
+        Ok(true)
+    }
+
+    /// Every consent in file order (oldest first), read under the lock the writers hold. A
+    /// missing, unreadable or invalid file holds none.
+    pub fn records(&self) -> io::Result<Vec<ConsentRecord>> {
+        let dir = self.file.parent().unwrap_or_else(|| Path::new("."));
+        if !dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let _lock = FileLock::acquire_timeout(dir, Self::LOCK_TIMEOUT).map_err(io::Error::other)?;
+        Ok(self
+            .read()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(script, manifest)| ConsentRecord { script, manifest })
+            .collect())
     }
 
     /// The consents in file order (oldest first); none for a missing file.
@@ -385,6 +430,27 @@ impl ConsentSubject {
         )];
         lines.extend(self.risky.lines());
         lines
+    }
+
+    /// Takes back the user's consent to the script, whatever its manifest holds now; whether it
+    /// had one. A script without an identity never had one to take back.
+    pub fn revoke(&self, consents: &ScriptConsents) -> Result<bool, ApiError> {
+        let Some(identity) = &self.identity else {
+            return Err(ApiError::denied(format!(
+                "{} is outside the script library and the built-in scripts, so it has no \
+                 consent to take back",
+                self.name
+            )));
+        };
+        consents.revoke(identity).map_err(|err| {
+            ApiError::new(
+                ErrorKind::Storage,
+                format!(
+                    "the consent could not be taken back from {}: {err}",
+                    consents.file().display()
+                ),
+            )
+        })
     }
 
     /// Records the user's consent. A script without an identity (outside the script library and
@@ -591,6 +657,71 @@ mod tests {
         assert!(!consents.allows(&a, &first));
         assert!(consents.allows(&a, &second));
         assert!(consents.allows(&b, &second));
+    }
+
+    #[test]
+    fn a_revoked_consent_is_gone_and_the_others_stay() {
+        let dir = tempfile::tempdir().expect("dir");
+        let consents = ScriptConsents::in_config_dir(&dir.path().join("config"));
+        let a = identity("net/a.lua");
+        let b = identity("net/b.lua");
+        let digest = ManifestDigest::of(&manifest("-- exec = [\"ping\"]"));
+        assert!(!consents.revoke(&a).expect("revoke from nothing"));
+        consents.allow(&a, &digest).expect("allow a");
+        consents.allow(&b, &digest).expect("allow b");
+
+        assert!(consents.revoke(&a).expect("revoke"));
+
+        assert!(!consents.allows(&a, &digest));
+        assert!(consents.allows(&b, &digest));
+        assert!(!consents.revoke(&a).expect("revoke again"));
+        assert!(consents.allows(&b, &digest));
+    }
+
+    #[test]
+    fn a_revoke_that_cannot_read_the_file_keeps_it_as_it_is() {
+        let dir = tempfile::tempdir().expect("dir");
+        let consents = ScriptConsents::in_config_dir(dir.path());
+        let text = "[[consent]]\nscript = \"a.lua\"\nmanifest = \"abc\"\nextra = 1\n";
+        fs::write(consents.file(), text).expect("write");
+
+        let result = consents.revoke(&identity("a.lua"));
+
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(consents.file()).expect("read"), text);
+    }
+
+    #[test]
+    fn the_records_list_every_consent_with_its_digest() {
+        let dir = tempfile::tempdir().expect("dir");
+        let consents = ScriptConsents::in_config_dir(&dir.path().join("config"));
+        let a = identity("net/a.lua");
+        let b = identity("net/b.lua");
+        let first = ManifestDigest::of(&manifest("-- exec = [\"ping\"]"));
+        let second = ManifestDigest::of(&manifest("-- exec = [\"powershell\"]"));
+        assert!(consents.records().expect("empty").is_empty());
+
+        consents.allow(&a, &first).expect("allow a");
+        consents.allow(&b, &second).expect("allow b");
+        let both: Vec<(ScriptIdentity, String)> = consents
+            .records()
+            .expect("records")
+            .into_iter()
+            .map(|record| (record.script, record.manifest))
+            .collect();
+        consents.revoke(&a).expect("revoke");
+        let rest = consents.records().expect("records");
+
+        assert_eq!(
+            both,
+            [
+                (a, first.as_str().to_owned()),
+                (b.clone(), second.as_str().to_owned())
+            ]
+        );
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].script, b);
+        assert_eq!(rest[0].manifest, second.as_str());
     }
 
     #[test]

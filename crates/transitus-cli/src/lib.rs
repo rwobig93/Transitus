@@ -100,11 +100,11 @@ use transitus_script::host::{LogSink, LogStream};
 
 pub use args::{
     ApproveArgs, Command, CommandLine, DisableArgs, EnableArgs, ExportArgs, ExportCategory,
-    ForgetHostArgs, ImportArgs, OnConflict, Protocol, RunScriptArgs, ScriptAction, ScriptArg,
-    ScriptArgs, StatusArgs, UnattendedAction, VaultAction, VaultArgs,
+    ForgetHostArgs, ImportArgs, OnConflict, Protocol, RevokeArgs, RunScriptArgs, ScriptAction,
+    ScriptArg, ScriptArgs, StatusArgs, UnattendedAction, VaultAction, VaultArgs,
 };
 pub use audit::{AuditEvent, AuditResult, AuditedExternal, AuditedSecret, VaultAudit};
-pub use consent::{ConsentPrompt, ConsentScope, ScriptApproval};
+pub use consent::{ConsentPrompt, ConsentScope, ScriptApproval, ScriptRevocation};
 pub use detach::Invocation;
 pub use entry_scripts::EntryScripts;
 pub use environment::{
@@ -244,11 +244,12 @@ fn vault(args: &VaultArgs) -> Result<Exit, Failure> {
     }
 }
 
-/// `script approve`: asks on the terminal and records the consent.
+/// `script approve` asks on the terminal and records the consent; `script revoke` takes it back.
 fn script(args: &ScriptArgs) -> Result<Exit, Failure> {
     let env = Environment::system()?;
     match &args.command {
         ScriptAction::Approve(approve) => ScriptApproval::new(approve, &env).run(),
+        ScriptAction::Revoke(revoke) => ScriptRevocation::new(revoke, &env).run(),
     }
 }
 

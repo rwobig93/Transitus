@@ -1,6 +1,6 @@
 //! Consent to a script's risky manifest grants from the command line: the scope a run checks
-//! it in, the question a terminal is asked before a headless run, and `script approve` for
-//! runs nobody attends (cron, Task Scheduler).
+//! it in, the question a terminal is asked before a headless run, `script approve` for runs
+//! nobody attends (cron, Task Scheduler) and `script revoke` to take a consent back.
 
 use std::path::PathBuf;
 
@@ -11,7 +11,7 @@ use transitus_script::host::{
 };
 use transitus_script::python::PythonRunner;
 
-use crate::args::ApproveArgs;
+use crate::args::{ApproveArgs, RevokeArgs};
 use crate::builtin::BuiltinScripts;
 use crate::environment::{Environment, Paths};
 use crate::exit::{Exit, Failure};
@@ -95,24 +95,13 @@ impl<'a> ScriptApproval<'a> {
     /// Shows what the script asks for and records the consent after the user confirms it on a
     /// terminal; nothing is recorded without that.
     pub fn run(&self) -> Result<Exit, Failure> {
-        let paths = self.env.paths_for(self.args.data_dir.as_deref());
-        let label = self.args.label();
-        let path = match self.args.builtin_name() {
-            Some(name) => BuiltinScripts::new(&self.env.builtin).resolve(name)?,
-            None => self.args.script.clone(),
-        };
-        let script = Script::load(&path).map_err(|err| Failure::usage(err.message))?;
-        let comment = Self::comment_prefix(&script)?;
-        let effective = paths
-            .config
-            .join(settings::SETTINGS_FILE_NAME)
-            .is_file()
-            .then(|| settings::load_effective(&paths.config))
-            .transpose()
-            .map_err(|err| Failure::internal(format!("the settings cannot be read: {err}")))?
-            .map(|(effective, _, _)| effective);
-        let library = library_root(&paths, effective.as_ref());
-        let scope = ConsentScope::new(self.env, &paths, library, &label);
+        let target = ScriptTarget::resolve(self.args, self.env)?;
+        let ScriptTarget {
+            label,
+            script,
+            comment,
+            scope,
+        } = target;
         let consents = scope.consents();
         let console = self.env.console.as_ref();
 
@@ -144,6 +133,83 @@ impl<'a> ScriptApproval<'a> {
             "approved {label} as it is now; a change to its manifest needs approval again"
         ));
         Ok(Exit::Success)
+    }
+}
+
+/// `script revoke <script>`: takes back the consent given to the script.
+pub struct ScriptRevocation<'a> {
+    args: &'a RevokeArgs,
+    env: &'a Environment,
+}
+
+impl<'a> ScriptRevocation<'a> {
+    pub fn new(args: &'a RevokeArgs, env: &'a Environment) -> Self {
+        Self { args, env }
+    }
+
+    /// Removes the script's consent, whatever its manifest holds now, and says whether there
+    /// was one.
+    pub fn run(&self) -> Result<Exit, Failure> {
+        let ScriptTarget {
+            label,
+            script,
+            comment,
+            scope,
+        } = ScriptTarget::resolve(self.args, self.env)?;
+        let console = self.env.console.as_ref();
+        let Some(comment) = comment else {
+            console.say(&format!(
+                "{label} is a Python script; Python scripts are not held to consent"
+            ));
+            return Ok(Exit::Success);
+        };
+        let removed = scope
+            .subject(&script, comment)?
+            .revoke(&scope.consents())
+            .map_err(|err| Failure::new(Exit::Refused, err.message))?;
+        console.say(&if removed {
+            format!("revoked the consent to {label}; it needs approval again")
+        } else {
+            format!("{label} had no consent to revoke")
+        });
+        Ok(Exit::Success)
+    }
+}
+
+/// The script one consent command names, with what its consent is looked up by.
+struct ScriptTarget {
+    label: String,
+    script: Script,
+    comment: Option<&'static str>,
+    scope: ConsentScope,
+}
+
+impl ScriptTarget {
+    fn resolve(args: &ApproveArgs, env: &Environment) -> Result<Self, Failure> {
+        let paths = env.paths_for(args.data_dir.as_deref());
+        let label = args.label();
+        let path = match args.builtin_name() {
+            Some(name) => BuiltinScripts::new(&env.builtin).resolve(name)?,
+            None => args.script.clone(),
+        };
+        let script = Script::load(&path).map_err(|err| Failure::usage(err.message))?;
+        let comment = Self::comment_prefix(&script)?;
+        let effective = paths
+            .config
+            .join(settings::SETTINGS_FILE_NAME)
+            .is_file()
+            .then(|| settings::load_effective(&paths.config))
+            .transpose()
+            .map_err(|err| Failure::internal(format!("the settings cannot be read: {err}")))?
+            .map(|(effective, _, _)| effective);
+        let library = library_root(&paths, effective.as_ref());
+        let scope = ConsentScope::new(env, &paths, library, &label);
+        Ok(Self {
+            label,
+            script,
+            comment,
+            scope,
+        })
     }
 
     /// The comment prefix of the script's language, or `None` for Python, whose runs consent

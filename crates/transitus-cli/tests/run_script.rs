@@ -16,7 +16,7 @@ use tempfile::TempDir;
 use transitus_cli::{
     Command, CommandLine, Console, Environment, Exit, Failure, FixedPolicy, HeadlessHost,
     InstalledBackends, KeySources, Output, Paths, RunScriptArgs, ScriptAction, ScriptApproval,
-    ScriptRun, SourcePolicy, StoreLock, SystemConsole,
+    ScriptRevocation, ScriptRun, SourcePolicy, StoreLock, SystemConsole,
 };
 use transitus_core::broadcast::SendTarget;
 use transitus_core::logging::Secret;
@@ -1883,10 +1883,40 @@ impl Lab {
         else {
             unreachable!("script was given")
         };
-        let ScriptAction::Approve(approve) = args.command;
+        let ScriptAction::Approve(approve) = args.command else {
+            unreachable!("approve was given")
+        };
         let mut env = self.environment();
         env.console = Box::new(console.clone());
         ScriptApproval::new(&approve, &env).run()
+    }
+
+    /// `script revoke <script>`, with what the console said.
+    fn revoke(&self, script: &Path) -> (Result<Exit, Failure>, String) {
+        let data = self.data().to_string_lossy().into_owned();
+        let script = script.to_string_lossy();
+        let line = [
+            "transitus-cli",
+            "script",
+            "revoke",
+            &script,
+            "--data-dir",
+            &data,
+        ];
+        let Command::Script(args) = CommandLine::try_parse_from(line)
+            .expect("arguments")
+            .command
+        else {
+            unreachable!("script was given")
+        };
+        let ScriptAction::Revoke(revoke) = args.command else {
+            unreachable!("revoke was given")
+        };
+        let console = Answering::new(false, &[]);
+        let mut env = self.environment();
+        env.console = Box::new(console.clone());
+        let result = ScriptRevocation::new(&revoke, &env).run();
+        (result, console.said())
     }
 
     /// As [`Lab::run_from`] on a terminal that `console` answers.
@@ -1992,6 +2022,28 @@ fn approving_records_a_consent_a_later_unattended_run_honours_until_the_manifest
     let (changed, changed_log) = lab.run(&borrowed(&line));
     assert_ne!(changed, Exit::Success, "{changed_log}");
     assert!(changed_log.contains("script approve"), "{changed_log}");
+}
+
+#[test]
+fn revoking_takes_back_only_that_scripts_consent_and_a_later_unattended_run_fails() {
+    let lab = Lab::new();
+    let ping = lab.script("ping.lua", PING_SCRIPT);
+    let other = lab.script("other.lua", PING_SCRIPT);
+    support::approve(&lab.data(), None, &ping);
+    support::approve(&lab.data(), None, &other);
+
+    let (revoked, said) = lab.revoke(&ping);
+    let (again, again_said) = lab.revoke(&ping);
+    let (exit, log) = lab.run(&borrowed(&lab.headless_line(&ping)));
+    let (other_exit, other_log) = lab.run(&borrowed(&lab.headless_line(&other)));
+
+    assert_eq!(revoked.expect("revoked"), Exit::Success);
+    assert!(said.contains("revoked"), "{said}");
+    assert_eq!(again.expect("nothing to revoke"), Exit::Success);
+    assert!(again_said.contains("no consent to revoke"), "{again_said}");
+    assert_ne!(exit, Exit::Success, "{log}");
+    assert!(log.contains("script approve"), "{log}");
+    assert_eq!(other_exit, Exit::Success, "{other_log}");
 }
 
 #[test]

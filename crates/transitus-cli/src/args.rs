@@ -73,6 +73,12 @@ pub enum ScriptAction {
     ///
     /// Asks for confirmation on a terminal. Any change to the manifest needs approval again.
     Approve(ApproveArgs),
+
+    /// Take back the consent given to a script
+    ///
+    /// Asks for nothing. The script asks again on its next attended run, and an unattended run
+    /// fails until you approve it again.
+    Revoke(RevokeArgs),
 }
 
 #[derive(Clone, Debug, Args)]
@@ -99,6 +105,9 @@ impl ApproveArgs {
             .map_or_else(|| self.script.display().to_string(), str::to_owned)
     }
 }
+
+/// `script revoke` names its script the way `script approve` does.
+pub type RevokeArgs = ApproveArgs;
 
 #[derive(Clone, Debug, Args)]
 pub struct VaultArgs {

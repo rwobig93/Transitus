@@ -144,6 +144,8 @@ A Lua or JavaScript script whose manifest asks for grants that reach beyond its 
 
 `transitus-cli script approve SCRIPT` shows what the script asks for and asks for confirmation on a terminal. It takes the script as `run-script` does, a file or `builtin:<name>`, and `--data-dir DIR` for a run on `DIR`. Run it once for each script before its first scheduled run, and again after you change the script's manifest. The answers are the ones the window keeps in `script-consent.toml`, so a script you allowed there is allowed here. A script that asks for no such grant needs no approval
 
+`transitus-cli script revoke SCRIPT` takes the consent back. It takes the same script argument and `--data-dir` as `script approve`, asks nothing and says whether it removed a consent. The script then asks again on its next attended run and an unattended run fails until you approve it again. Other scripts keep their consent
+
 ## Exit codes
 
 | Code | Meaning | Typical cause |

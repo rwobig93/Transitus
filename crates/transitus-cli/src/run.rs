@@ -218,6 +218,10 @@ impl<'a> ScriptRun<'a> {
         let supervised = supervised?;
         let exit = Outcome {
             failed: supervised.result.is_err(),
+            declined: supervised
+                .result
+                .as_ref()
+                .is_err_and(|error| error.declined),
             timer_fired: supervised.timer_fired,
             elapsed: supervised.elapsed,
             timeout: self.args.timeout(),
@@ -726,6 +730,8 @@ struct Supervised {
 /// The facts that decide a run's [`Exit`].
 struct Outcome {
     failed: bool,
+    /// The failure is a built-in script's decline.
+    declined: bool,
     timer_fired: bool,
     elapsed: Duration,
     timeout: Duration,
@@ -746,6 +752,8 @@ impl Outcome {
             Exit::TimedOut
         } else if self.gui_lost {
             Exit::Connection
+        } else if self.declined {
+            Exit::Declined
         } else {
             Exit::ScriptFailed
         }
@@ -814,6 +822,7 @@ mod tests {
     fn failed() -> Outcome {
         Outcome {
             failed: true,
+            declined: false,
             timer_fired: false,
             elapsed: Duration::from_secs(1),
             timeout: TIMEOUT,
@@ -869,6 +878,20 @@ mod tests {
             ..failed()
         };
         assert_eq!(outcome.classify(), Exit::Interrupted);
+    }
+
+    #[test]
+    fn a_declined_failure_is_declined_but_never_hides_a_timeout() {
+        let declined = Outcome {
+            declined: true,
+            ..failed()
+        };
+        assert_eq!(declined.classify(), Exit::Declined);
+        let timed_out = Outcome {
+            timer_fired: true,
+            ..declined
+        };
+        assert_eq!(timed_out.classify(), Exit::TimedOut);
     }
 
     #[test]

@@ -132,6 +132,7 @@ pub fn script_run_result(state: ScriptRunState) -> &'static str {
         ScriptRunState::Succeeded => "Finished successfully",
         ScriptRunState::Failed => "Failed",
         ScriptRunState::Cancelled => "Cancelled by you",
+        ScriptRunState::Declined => "Declined - nothing was changed",
     }
 }
 

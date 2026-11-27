@@ -816,6 +816,23 @@ mod tests {
     }
 
     #[test]
+    fn a_declined_run_is_neutral_and_shows_no_error() {
+        let (mut panel, _, mut window) = started();
+        line(&mut panel, LogStream::Error, "a note on stderr");
+        panel.on_run_event(ID, RunEvent::Declined);
+        window.sync(&panel);
+
+        let texts = shown(&window);
+
+        assert!(has(
+            &texts,
+            strings::script_run_result(ScriptRunState::Declined)
+        ));
+        assert_eq!(pill(&window).0, PillKind::Inactive);
+        assert!(!has(&texts, "a note on stderr"), "no error card: {texts:?}");
+    }
+
+    #[test]
     fn a_running_run_counts_the_time_and_has_no_end() {
         let (panel, clock, mut window) = started();
         let texts = shown(&window);

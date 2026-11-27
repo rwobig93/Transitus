@@ -323,6 +323,7 @@ fn a_run_thread_that_panics_still_reports_its_end() {
             run: RunId(4),
             events,
             succeeded: false,
+            declined: false,
         };
         panic!("an engine bug");
     });

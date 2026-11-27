@@ -159,6 +159,7 @@ A Lua or JavaScript script whose manifest asks for grants that reach beyond its 
 | `6` | Refused by policy | A Python script while the local API is turned off in the settings or by the administrator policy; a `builtin:` script while **Allow running built-in scripts** is off; `import --apply-settings` while Transitus is running; `vault unattended enable` as root, or when the administrator policy forbids unattended vault unlock |
 | `7` | Internal error | The Transitus folders, the settings or a background run could not be set up; a store that cannot be read or written |
 | `8` | Vault unavailable | The vault cannot be opened without a prompt: there is no vault, unattended unlock is off or forbidden by the administrator policy, the keyring of this account is not reachable or holds no key for the vault; for `vault unattended enable` and `disable` also a wrong master password. The message says which |
+| `9` | Declined | A `builtin:` script that asked for confirmation (its plan, or a typed phrase) and was declined; nothing was changed. A user script exiting with `3` is still exit code `1` |
 | `130` | Interrupted | Ctrl-C, or a termination signal on Linux. A second Ctrl-C ends the CLI at once. Also `vault unattended enable` answered with anything but the confirmation phrase |
 
 The codes are stable; wrapper scripts may branch on them

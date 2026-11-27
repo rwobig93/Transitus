@@ -162,6 +162,8 @@ pub enum RunEvent {
     Finished {
         succeeded: bool,
     },
+    /// The run ended because the user declined a built-in script's plan; nothing was changed.
+    Declined,
 }
 
 #[derive(Clone, Debug)]
@@ -1714,8 +1716,11 @@ impl Automation {
                     run: id,
                     events,
                     succeeded: false,
+                    declined: false,
                 };
-                end.succeeded = scripts.run(request).is_ok();
+                let result = scripts.run(request);
+                end.succeeded = result.is_ok();
+                end.declined = result.is_err_and(|error| error.declined);
             })
             .map_err(|err| strings::scripts_start_error(&err));
         if let Err(err) = spawned {
@@ -1837,6 +1842,7 @@ impl Automation {
                     .unwrap_or(strings::TRIGGER_RUN_FAILED),
             ),
             ScriptRunState::Cancelled => TriggerOutcome::failed(strings::TRIGGER_RUN_CANCELLED),
+            ScriptRunState::Declined => TriggerOutcome::failed(strings::TRIGGER_RUN_DECLINED),
             ScriptRunState::Succeeded | ScriptRunState::Running => TriggerOutcome::Succeeded,
         };
         let failure = match (&outcome, ended.state) {
@@ -1918,6 +1924,7 @@ impl EndedRun {
         let state = match event {
             RunEvent::Finished { succeeded: true } => ScriptRunState::Succeeded,
             RunEvent::Finished { succeeded: false } => ScriptRunState::Failed,
+            RunEvent::Declined => ScriptRunState::Declined,
             RunEvent::Line(..) => ScriptRunState::Running,
         };
         Self { state, error: None }
@@ -1937,12 +1944,17 @@ struct RunEnd {
     run: RunId,
     events: mpsc::UnboundedSender<Event>,
     succeeded: bool,
+    declined: bool,
 }
 
 impl Drop for RunEnd {
     fn drop(&mut self) {
-        let finished = RunEvent::Finished {
-            succeeded: self.succeeded,
+        let finished = if self.declined {
+            RunEvent::Declined
+        } else {
+            RunEvent::Finished {
+                succeeded: self.succeeded,
+            }
         };
         let _ = self.events.send(Event::Run(self.run, finished));
     }

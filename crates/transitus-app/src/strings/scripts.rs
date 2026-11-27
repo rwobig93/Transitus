@@ -53,6 +53,8 @@ pub enum ScriptRunState {
     Succeeded,
     Failed,
     Cancelled,
+    /// A built-in script ended because the user declined its plan; nothing was changed.
+    Declined,
 }
 
 pub const SCRIPTS_HISTORY_TITLE: &str = "Script Run History";
@@ -60,6 +62,7 @@ pub const SCRIPTS_RUNNING: &str = "Running";
 pub const SCRIPTS_RUN_FINISHED: &str = "Finished";
 pub const SCRIPTS_RUN_FAILED: &str = "Failed";
 pub const SCRIPTS_RUN_CANCELLED: &str = "Cancelled";
+pub const SCRIPTS_RUN_DECLINED: &str = "Declined";
 
 /// A run in the history list: its number, when it started and the script.
 pub fn scripts_run_item(number: u64, started: &str, name: &str) -> String {
@@ -537,6 +540,7 @@ pub fn trigger_run_label(trigger: &transitus_core::model::TriggerKindId) -> Stri
 pub const TRIGGER_RUN_FAILED: &str = "The script stopped with an error";
 /// How a triggered run that was cancelled is recorded.
 pub const TRIGGER_RUN_CANCELLED: &str = "The run was cancelled";
+pub const TRIGGER_RUN_DECLINED: &str = "The run was declined";
 
 // Script triggers: the Schedule section of the properties window and the drawer marker
 

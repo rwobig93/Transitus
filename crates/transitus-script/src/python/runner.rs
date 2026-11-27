@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::Value;
+use transitus_core::model::ScriptIdentity;
 
 use super::interpreter::{Interpreter, PythonConfig, unavailable};
 use super::manifest::PythonManifest;
@@ -167,7 +168,7 @@ impl PythonRunner {
         .run(child)?;
         // The tree is gone before the token is revoked and the run directory deleted.
         drop(tree);
-        watched.outcome(&dir)
+        watched.outcome(&dir, run.identity)
     }
 
     /// Who the run's token speaks for: the script's name, the run's origin, the identity the
@@ -332,7 +333,7 @@ impl Watch<'_> {
 impl Watched {
     /// The run's result, in the shared error shape: the runner's own stop first, then a
     /// JSON-RPC error the script let escape (with the server's kind), then the exit status.
-    fn outcome(self, dir: &RunDir) -> Result<(), ScriptError> {
+    fn outcome(self, dir: &RunDir, identity: Option<&ScriptIdentity>) -> Result<(), ScriptError> {
         if let Some(ended) = self.ended {
             return Err(ended.to_error());
         }
@@ -341,6 +342,12 @@ impl Watched {
         }
         if let Some(error) = dir.read(RESULT_FILE).and_then(|text| rpc_error(&text)) {
             return Err(error);
+        }
+        if declined(&self.status, identity) {
+            return Err(ScriptError::declined(
+                EngineId::Python,
+                "declined - nothing was changed",
+            ));
         }
         if super::exit_breach(&self.status) == Some(Breach::CpuTime) {
             return Err(cpu_time_error());
@@ -365,6 +372,15 @@ impl Watched {
             message,
         ))
     }
+}
+
+/// The exit code a built-in script ends with after the user declined its plan or confirmation.
+const DECLINED_EXIT: i32 = 3;
+
+/// Whether `status` is a built-in script's decline. Any other script may use the code for
+/// anything, so it stays a script error.
+pub(super) fn declined(status: &ExitStatus, identity: Option<&ScriptIdentity>) -> bool {
+    status.code() == Some(DECLINED_EXIT) && identity.is_some_and(ScriptIdentity::is_builtin)
 }
 
 /// The error the bootstrap wrote for an uncaught `transitus.RpcError`.
@@ -424,4 +440,58 @@ fn io_failure(err: std::io::Error) -> ScriptError {
     failure(unavailable(format!(
         "the Python run could not be set up: {err}"
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exited(code: i32) -> ExitStatus {
+        #[cfg(windows)]
+        {
+            std::os::windows::process::ExitStatusExt::from_raw(code as u32)
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::process::ExitStatusExt::from_raw(code << 8)
+        }
+    }
+
+    fn result_of(code: i32, identity: &str) -> Result<(), ScriptError> {
+        let dir = RunDir::create().expect("run dir");
+        let identity = ScriptIdentity::parse(identity).expect("identity");
+        Watched {
+            status: exited(code),
+            ended: None,
+            last_error: None,
+        }
+        .outcome(&dir, Some(&identity))
+    }
+
+    #[test]
+    fn a_builtin_script_exiting_3_is_declined() {
+        let error = result_of(3, "builtin:linux/disk.py").expect_err("declined");
+
+        assert!(error.declined, "{error}");
+    }
+
+    #[test]
+    fn a_library_script_exiting_3_is_a_script_error() {
+        let error = result_of(3, "network/sync.py").expect_err("failed");
+
+        assert!(!error.declined, "{error}");
+        assert_eq!(error.message, "the script exited with code 3");
+    }
+
+    #[test]
+    fn a_builtin_script_failing_otherwise_is_a_script_error() {
+        let error = result_of(1, "builtin:linux/disk.py").expect_err("failed");
+
+        assert!(!error.declined, "{error}");
+    }
+
+    #[test]
+    fn a_run_without_an_identity_never_counts_as_declined() {
+        assert!(!declined(&exited(3), None));
+    }
 }

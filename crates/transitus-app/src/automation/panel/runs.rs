@@ -41,6 +41,7 @@ pub(crate) fn status_pill<'a, M: Clone + 'a>(
         ScriptRunState::Succeeded => Pill::new(PillKind::Success, strings::SCRIPTS_RUN_FINISHED),
         ScriptRunState::Failed => Pill::new(PillKind::Danger, strings::SCRIPTS_RUN_FAILED),
         ScriptRunState::Cancelled => Pill::new(PillKind::Warning, strings::SCRIPTS_RUN_CANCELLED),
+        ScriptRunState::Declined => Pill::new(PillKind::Inactive, strings::SCRIPTS_RUN_DECLINED),
     }
 }
 

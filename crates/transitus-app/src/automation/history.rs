@@ -197,6 +197,11 @@ impl RunHistory {
                 run.finished = Some(now);
                 run.progress = None;
             }
+            RunEvent::Declined => {
+                run.state = ScriptRunState::Declined;
+                run.finished = Some(now);
+                run.progress = None;
+            }
         }
     }
 
@@ -359,6 +364,19 @@ mod tests {
         assert_eq!(state(2), ScriptRunState::Cancelled);
         assert_eq!(state(3), ScriptRunState::Succeeded, "it finished anyway");
         assert_eq!(state(4), ScriptRunState::Succeeded);
+    }
+
+    #[test]
+    fn a_declined_end_is_neither_failed_nor_cancelled() {
+        let (mut history, _) = history();
+        start(&mut history, 1);
+        history.request_cancel(RunId(1));
+
+        history.apply(RunId(1), RunEvent::Declined);
+
+        let run = history.get(RunId(1)).expect("run");
+        assert_eq!(run.state, ScriptRunState::Declined);
+        assert!(run.finished.is_some());
     }
 
     #[test]

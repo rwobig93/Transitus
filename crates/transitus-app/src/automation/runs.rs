@@ -65,7 +65,7 @@ impl Automation {
         event: RunEvent,
         panel: Option<&mut ScriptsPanel>,
     ) -> Outcome {
-        let finished = matches!(event, RunEvent::Finished { .. });
+        let finished = matches!(event, RunEvent::Finished { .. } | RunEvent::Declined);
         let mut ended = EndedRun::of(&event);
         let mut reread = Task::none();
         if let Some(panel) = panel {

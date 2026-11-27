@@ -30,12 +30,15 @@ pub enum Exit {
     /// The vault cannot be opened: there is none, the master password is wrong, unattended
     /// unlock is off, or this account's keyring is unreachable or holds no key for it.
     VaultUnavailable,
+    /// A built-in script ended because the user declined its plan or confirmation; nothing was
+    /// changed.
+    Declined,
     /// Ctrl-C or a termination signal stopped the run; `vault unattended enable` cancelled.
     Interrupted,
 }
 
 impl Exit {
-    pub const ALL: [Exit; 10] = [
+    pub const ALL: [Exit; 11] = [
         Exit::Success,
         Exit::ScriptFailed,
         Exit::Usage,
@@ -45,6 +48,7 @@ impl Exit {
         Exit::Refused,
         Exit::Internal,
         Exit::VaultUnavailable,
+        Exit::Declined,
         Exit::Interrupted,
     ];
 
@@ -59,6 +63,7 @@ impl Exit {
             Exit::Refused => 6,
             Exit::Internal => 7,
             Exit::VaultUnavailable => 8,
+            Exit::Declined => 9,
             Exit::Interrupted => 130,
         }
     }
@@ -74,6 +79,7 @@ impl Exit {
             Exit::Refused => "refused by policy",
             Exit::Internal => "internal error",
             Exit::VaultUnavailable => "vault unavailable",
+            Exit::Declined => "declined",
             Exit::Interrupted => "interrupted",
         }
     }
@@ -137,5 +143,6 @@ mod tests {
         assert_eq!(Exit::Success.code(), 0);
         assert_eq!(Exit::TimedOut.to_string(), "3 (timed out)");
         assert_eq!(Exit::VaultUnavailable.to_string(), "8 (vault unavailable)");
+        assert_eq!(Exit::Declined.to_string(), "9 (declined)");
     }
 }

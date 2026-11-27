@@ -131,6 +131,11 @@ pub struct ScriptError {
     pub message: String,
     /// Innermost frame first; empty when the engine has no stack to report.
     pub frames: Vec<Frame>,
+    /// The user declined the script's plan or confirmation, so nothing was changed. Not part
+    /// of the API schema: only a built-in script's own exit reports it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(skip)]
+    pub declined: bool,
 }
 
 impl ScriptError {
@@ -140,6 +145,15 @@ impl ScriptError {
             kind,
             message: message.into(),
             frames: Vec::new(),
+            declined: false,
+        }
+    }
+
+    /// A built-in script's end after the user declined it.
+    pub fn declined(engine: EngineId, message: impl Into<String>) -> Self {
+        Self {
+            declined: true,
+            ..Self::new(engine, ErrorKind::Script, message)
         }
     }
 

@@ -34,6 +34,7 @@
 //! Close) and Enter or Space presses them. The OS shortcuts for windows keep working.
 
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use iced::mouse::Interaction;
 use iced::widget::{column, container, image, mouse_area, row, space, stack, text, tooltip};
@@ -145,17 +146,42 @@ impl Command {
     }
 }
 
+/// How long a click on the app name waits for a second click. The bar maximizes on a double
+/// click, and the first click of it must not already have started an update check.
+pub const NAME_CLICK_DELAY: Duration = Duration::from_millis(500);
+
+/// Where a click on the app name stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameClick {
+    /// No click is waiting.
+    None,
+    /// A click waits for a possible second one for this much longer.
+    Pending(Duration),
+    /// The click stood alone and is reported (once).
+    Ready,
+}
+
 /// The press on a drag area that becomes a drag once the pointer moves. There is one pointer, so
 /// at most one window has one.
 #[derive(Debug, Default)]
 pub struct Grip {
     armed: Option<window::Id>,
-    name_clicked: bool,
+    name_clicked: Option<Instant>,
 }
 
 impl Grip {
     /// Applies a title bar message of `window`; the command for its window, if any.
     pub fn update(&mut self, window: window::Id, message: Message) -> Option<Command> {
+        self.update_at(window, message, Instant::now())
+    }
+
+    /// [`Self::update`] with the time of the message.
+    pub fn update_at(
+        &mut self,
+        window: window::Id,
+        message: Message,
+        now: Instant,
+    ) -> Option<Command> {
         match message {
             Message::Pressed => {
                 self.armed = Some(window);
@@ -173,12 +199,15 @@ impl Grip {
                 None
             }
             Message::NameReleased => {
-                self.name_clicked |= self.armed == Some(window);
+                if self.armed == Some(window) {
+                    self.name_clicked = Some(now);
+                }
                 self.armed = None;
                 None
             }
             Message::ToggleMaximize => {
                 self.armed = None;
+                self.name_clicked = None;
                 Some(Command::ToggleMaximize)
             }
             Message::Minimize => Some(Command::Minimize),
@@ -188,10 +217,19 @@ impl Grip {
         }
     }
 
-    /// Whether the app name was clicked (pressed and released without the pointer moving) since
-    /// the last call.
-    pub fn take_name_click(&mut self) -> bool {
-        std::mem::take(&mut self.name_clicked)
+    /// Whether the app name was clicked (pressed and released without the pointer moving) and no
+    /// second click followed within [`NAME_CLICK_DELAY`]; reported once.
+    pub fn take_name_click(&mut self, now: Instant) -> NameClick {
+        let Some(at) = self.name_clicked else {
+            return NameClick::None;
+        };
+        let due = at + NAME_CLICK_DELAY;
+        if now >= due {
+            self.name_clicked = None;
+            NameClick::Ready
+        } else {
+            NameClick::Pending(due - now)
+        }
     }
 
     /// Whether a press on `window`'s drag area waits for the pointer to move.
@@ -1195,12 +1233,18 @@ mod tests {
     fn a_release_on_the_name_is_a_click_only_while_the_press_has_not_become_a_drag() {
         let (window, other) = (window::Id::unique(), window::Id::unique());
         let mut grip = Grip::default();
-        assert!(!grip.take_name_click(), "nothing before a press");
+        let now = Instant::now();
+        let later = now + NAME_CLICK_DELAY;
+        assert_eq!(
+            grip.take_name_click(later),
+            NameClick::None,
+            "nothing before a press"
+        );
 
-        let _ = grip.update(window, Message::Pressed);
-        assert!(grip.update(window, Message::NameReleased).is_none());
-        assert!(grip.take_name_click());
-        assert!(!grip.take_name_click(), "taken once");
+        let _ = grip.update_at(window, Message::Pressed, now);
+        assert!(grip.update_at(window, Message::NameReleased, now).is_none());
+        assert_eq!(grip.take_name_click(later), NameClick::Ready);
+        assert_eq!(grip.take_name_click(later), NameClick::None, "taken once");
         assert!(!grip.is_armed(window), "released");
 
         let _ = grip.update(window, Message::Pressed);
@@ -1209,14 +1253,73 @@ mod tests {
             Some(Command::Drag)
         ));
         let _ = grip.update(window, Message::NameReleased);
-        assert!(!grip.take_name_click(), "a drag is no click");
+        assert_eq!(
+            grip.take_name_click(later),
+            NameClick::None,
+            "a drag is no click"
+        );
 
         let _ = grip.update(window, Message::NameReleased);
-        assert!(!grip.take_name_click(), "a release without a press");
+        assert_eq!(
+            grip.take_name_click(later),
+            NameClick::None,
+            "a release without a press"
+        );
 
         let _ = grip.update(other, Message::Pressed);
         let _ = grip.update(window, Message::NameReleased);
-        assert!(!grip.take_name_click(), "the press was in another window");
+        assert_eq!(
+            grip.take_name_click(later),
+            NameClick::None,
+            "the press was in another window"
+        );
+    }
+
+    #[test]
+    fn a_click_on_the_name_waits_out_the_double_click_interval() {
+        let window = window::Id::unique();
+        let mut grip = Grip::default();
+        let start = Instant::now();
+        let half = NAME_CLICK_DELAY / 2;
+
+        let _ = grip.update_at(window, Message::Pressed, start);
+        let _ = grip.update_at(window, Message::NameReleased, start);
+        assert_eq!(grip.take_name_click(start + half), NameClick::Pending(half));
+        assert_eq!(
+            grip.take_name_click(start + half),
+            NameClick::Pending(half),
+            "polling early does not consume it"
+        );
+        assert_eq!(
+            grip.take_name_click(start + NAME_CLICK_DELAY),
+            NameClick::Ready
+        );
+        assert_eq!(
+            grip.take_name_click(start + NAME_CLICK_DELAY),
+            NameClick::None
+        );
+    }
+
+    #[test]
+    fn a_double_click_on_the_name_maximizes_without_a_click() {
+        let window = window::Id::unique();
+        let mut grip = Grip::default();
+        let start = Instant::now();
+        let half = NAME_CLICK_DELAY / 2;
+
+        let _ = grip.update_at(window, Message::Pressed, start);
+        let _ = grip.update_at(window, Message::NameReleased, start);
+        let _ = grip.update_at(window, Message::Pressed, start + half);
+        assert!(matches!(
+            grip.update_at(window, Message::ToggleMaximize, start + half),
+            Some(Command::ToggleMaximize)
+        ));
+        let _ = grip.update_at(window, Message::NameReleased, start + half);
+
+        assert_eq!(
+            grip.take_name_click(start + NAME_CLICK_DELAY * 2),
+            NameClick::None
+        );
     }
 
     #[test]

@@ -266,6 +266,9 @@ pub enum Message {
     ConnectBar(connect_bar::Message),
     /// Keyboard focus entered or left the toolbar (connect bar and icon buttons).
     ToolbarFocused(bool),
+    /// The wait after a click on the title bar's app name is over: it counts if no double click
+    /// followed.
+    NameClickDue,
     /// Opens the details window of a tab, or brings the open one forward.
     OpenSessionDetails(TabId),
     /// The content of a session details window.

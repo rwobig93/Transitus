@@ -113,6 +113,7 @@ impl App {
                 self.route_chord(window, chord)
             }
             Message::ConnectBar(message) => self.route_connect_bar(message),
+            Message::NameClickDue => self.poll_name_click(),
             Message::ToolbarFocused(focused) => {
                 self.toolbar_focused = focused;
                 self.after_windows_changed()
@@ -472,6 +473,25 @@ impl App {
         }
     }
 
+    /// Requests the update check a click on the title bar's app name asks for once no double
+    /// click can follow; while one still can, a timer polls again.
+    fn poll_name_click(&mut self) -> Task<Message> {
+        let now = std::time::Instant::now();
+        match self.windows.take_name_click(now) {
+            crate::title_bar::NameClick::None => {}
+            crate::title_bar::NameClick::Pending(wait) => {
+                return Task::perform(tokio::time::sleep(wait), |()| Message::NameClickDue);
+            }
+            crate::title_bar::NameClick::Ready => {
+                if self.updates.is_up_to_date() {
+                    let outcome = self.updates.request_check(now);
+                    tracing::debug!(?outcome, "title bar check requested");
+                }
+            }
+        }
+        Task::none()
+    }
+
     fn route_windows(&mut self, message: window_modes::Message) -> Task<Message> {
         // A properties, credentials or profiles window's own close button asks about unsaved
         // changes first, as the OS close button does; the main, a workspace and the import and
@@ -507,15 +527,19 @@ impl App {
         };
         let blur = self.blur_after(&message);
         let task = self.windows.update(message, &mut self.settings);
-        if self.windows.take_name_click() && self.updates.is_up_to_date() {
-            let outcome = self.updates.request_check(std::time::Instant::now());
-            tracing::debug!(?outcome, "title bar check requested");
-        }
+        let name_click = self.poll_name_click();
         if self.windows.is_shutting_down() {
             self.automation.stop_local_api();
         }
         let sessions = self.after_windows_changed();
-        Task::batch([claimed, left, blur, task.map(Message::Windows), sessions])
+        Task::batch([
+            claimed,
+            left,
+            blur,
+            task.map(Message::Windows),
+            name_click,
+            sessions,
+        ])
     }
 
     /// Takes the keyboard from the toolbar, as a click into the workspace does for a panel: a

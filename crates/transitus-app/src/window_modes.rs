@@ -102,7 +102,7 @@ use crate::monitor_windows::{self, MonitorGroup, MonitorWindows};
 use crate::monitors;
 use crate::settings_screen::SettingsModel;
 use crate::strings;
-use crate::title_bar::{self, Command, Grip, TitleBar};
+use crate::title_bar::{self, Command, Grip, NameClick, TitleBar};
 use crate::widgets::action_bar::FullscreenChange;
 use crate::widgets::remote_display::{self, RemoteDisplay};
 use crate::widgets::script_hold::ScriptHold;
@@ -949,9 +949,9 @@ impl WindowModes {
             .then(|| TitleBar::new(self.registry.is_maximized(id), self.grip.is_armed(id)))
     }
 
-    /// Whether the app name in a title bar was clicked since the last call.
-    pub fn take_name_click(&mut self) -> bool {
-        self.grip.take_name_click()
+    /// Where a click on the app name in a title bar stands at `now`.
+    pub fn take_name_click(&mut self, now: std::time::Instant) -> NameClick {
+        self.grip.take_name_click(now)
     }
 
     /// Switches who draws the title bars, for the open windows and the next ones.

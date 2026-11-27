@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use iced::widget::{column, container, row, space, text, text_editor};
+use iced::widget::{column, container, responsive, row, space, text, text_editor};
 use iced::{Alignment, Element, Font, Length, Task, window};
 
 use crate::dialogs::ModalKeys;
@@ -39,9 +39,11 @@ const TEXT_INSET: f32 = 4.0 * style::SPACE_SM + 10.0;
 /// A glyph's width as a share of the font size, rounded up so the estimate errs high.
 const GLYPH_WIDTH_RATIO: f32 = 0.6;
 
-/// How many characters of the text of a section fit one row at the narrowest window.
-const CHARS_PER_ROW: usize =
-    ((MIN_WINDOW_WIDTH - TEXT_INSET) / (style::TEXT_BASE * GLYPH_WIDTH_RATIO)) as usize;
+/// How many characters of the text of a section fit one row in a window `width` wide, never
+/// fewer than at the narrowest window.
+fn chars_per_row(width: f32) -> usize {
+    ((width.max(MIN_WINDOW_WIDTH) - TEXT_INSET) / (style::TEXT_BASE * GLYPH_WIDTH_RATIO)) as usize
+}
 
 /// The rows `text` takes when each row holds `chars_per_row` characters: every logical line
 /// takes at least one row and one more for each further `chars_per_row` characters.
@@ -55,8 +57,8 @@ fn visual_rows(text: &str, chars_per_row: usize) -> usize {
 }
 
 /// The height of the text of a section: tall enough for its wrapped rows, up to the cap.
-fn text_height(text: &str) -> f32 {
-    let rows = visual_rows(text, CHARS_PER_ROW) as f32;
+fn text_height(text: &str, chars_per_row: usize) -> f32 {
+    let rows = visual_rows(text, chars_per_row) as f32;
     (rows * LINE_HEIGHT + 2.0 * style::SPACE_SM).min(SECTION_MAX_HEIGHT)
 }
 
@@ -215,21 +217,25 @@ impl SessionDetailsWindows {
             .padding(style::SPACE_SM)
             .width(Length::Fill)
             .style(style::bar);
-        let sections = shown
-            .sections
-            .iter()
-            .enumerate()
-            .fold(column![].spacing(style::SPACE_SM), |all, (at, section)| {
-                all.push(Self::section_view(at, section))
-            });
         let page = column![
             container(WindowHeader::new(strings::SESSION_DETAILS_TITLE))
                 .padding(style::SPACE_SM)
                 .width(Length::Fill),
-            container(style::scroll(sections))
-                .padding(style::SPACE_SM)
-                .width(Length::Fill)
-                .height(Length::Fill),
+            responsive(move |size| {
+                let per_row = chars_per_row(size.width);
+                let sections = shown
+                    .sections
+                    .iter()
+                    .enumerate()
+                    .fold(column![].spacing(style::SPACE_SM), |all, (at, section)| {
+                        all.push(Self::section_view(at, section, per_row))
+                    });
+                container(style::scroll(sections))
+                    .padding(style::SPACE_SM)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            }),
             buttons
         ]
         .height(Length::Fill);
@@ -240,7 +246,7 @@ impl SessionDetailsWindows {
     }
 
     /// One section: its heading with the Copy button, and its text tall enough for its lines.
-    fn section_view(at: usize, section: &Section) -> Element<'_, Message> {
+    fn section_view(at: usize, section: &Section, chars_per_row: usize) -> Element<'_, Message> {
         let heading = text(section.heading).size(style::TEXT_SM);
         let heading = if section.danger {
             heading.style(text::danger)
@@ -252,7 +258,7 @@ impl SessionDetailsWindows {
         } else {
             strings::SESSION_DETAILS_COPY
         };
-        let height = text_height(section.shown.text());
+        let height = text_height(section.shown.text(), chars_per_row);
         column![
             row![
                 heading,
@@ -346,6 +352,18 @@ mod tests {
     }
 
     #[test]
+    fn a_wider_window_fits_more_characters_per_row_and_never_a_taller_section() {
+        let value = "h".repeat(500);
+        let narrow = chars_per_row(MIN_WINDOW_WIDTH);
+        let wide = chars_per_row(1000.0);
+
+        assert!(wide > narrow);
+        assert_eq!(chars_per_row(MIN_WINDOW_WIDTH - 100.0), narrow);
+        assert!(visual_rows(&value, wide) < visual_rows(&value, narrow));
+        assert!(text_height(&value, wide) <= text_height(&value, narrow));
+    }
+
+    #[test]
     fn a_long_single_line_value_grows_the_section_within_the_cap() {
         let mut windows = SessionDetailsWindows::default();
         let window = window::Id::unique();
@@ -360,7 +378,7 @@ mod tests {
         let long = &windows.open[&window].sections
             [position(&windows, window, strings::SESSION_DETAILS_CONNECTION)];
 
-        let height = text_height(long.shown.text());
+        let height = text_height(long.shown.text(), chars_per_row(MIN_WINDOW_WIDTH));
 
         assert!(height > LINE_HEIGHT + 2.0 * style::SPACE_SM);
         assert!(height <= SECTION_MAX_HEIGHT);

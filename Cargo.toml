@@ -31,6 +31,8 @@ members = [
 edition = "2024"
 license = "MIT"
 repository = "https://gitlab.wobig.tech/applications/transitus"
+version = "0.1.0"
+rust-version = "1.99.1"
 
 # A crate that needs `unsafe` (for example mlock handling or GPU shader
 # buffers) must add a crate-level `#![allow(unsafe_code)]` with a
@@ -45,12 +47,12 @@ all = "warn"
 # `crate/feature` pairs that must only ever be enabled from `[dev-dependencies]`
 # (or a target-specific `[target.'cfg(..)'.dev-dependencies]`). Cargo has no
 # built-in way to restrict a feature to dev-dependencies, so `cargo xtask lint`
-# enforces this list itself (2-8) - see
+# enforces this list itself - see
 # `xtask/src/commands/lint/dev_only_features.rs`.
 [workspace.metadata.transitus]
-dev-only-features = ["transitus-vault/test-util", "keepass/save_kdbx4", "transitus-app/screenshots", "transitus-app/gpu-fault-injection"]
+dev-only-features = ["transitus-vault/test-util", "keepass/save_kdbx4", "transitus-app/screenshots", "transitus-app/gpu-fault-injection", "transitus-app/e2e-update-hooks"]
 
-# 14-2: cryoglyph 0.1.0 (iced_wgpu 0.14) with lru 0.18.2 to clear RUSTSEC-2026-0253; no 0.16.x
+# cryoglyph 0.1.0 (iced_wgpu 0.14) with lru 0.18.2 to clear RUSTSEC-2026-0253; no 0.16.x
 # lru has the fix. Remove with vendor/ once iced depends on a cryoglyph release that requires
 # lru >= 0.18.2 (the iced migration or a cryoglyph 0.1.x; see vendor/cryoglyph/Cargo.toml).
 [patch.crates-io]
@@ -61,11 +63,17 @@ cryoglyph = { path = "vendor/cryoglyph" }
 iced_wgpu = { path = "vendor/iced_wgpu" }
 iced_winit = { path = "vendor/iced_winit" }
 
+# Unwinding stays enabled: catch_unwind guards (panic boundaries in the app, core, rdp and gpu recovery) rely on it.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
 # Dependencies build without debug info to keep target/ small; workspace crates keep full debug info.
 [profile.dev.package."*"]
 debug = false
 
-# 25-13: `cargo xtask package` runs as a debug build and hashes and deflates whole packages
+# `cargo xtask package` runs as a debug build and hashes and deflates whole packages
 # (32 MiB scratch input, before: tar.gz 13.1 s, zip 13.5 s, sha256 2.5 s). The hash and
 # compression crates xtask resolves build optimised; this adds a little to the first build.
 # A bare name covers every resolved version (sha2 0.10 and 0.11, miniz_oxide 0.8 and 0.9).

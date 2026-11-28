@@ -2,6 +2,7 @@
 -- api = ["sessions:read", "tabs:read", "tabs:write", "tabs:exec", "tabs:any"]
 -- filesystem = ["output"]
 -- transitus:parameters
+-- description = "Run one command on every session of a folder and save what each printed"
 -- [[parameter]]
 -- name = "folder"
 -- type = "string"
@@ -12,6 +13,7 @@
 -- name = "command"
 -- type = "string"
 -- label = "Command"
+-- description = "Command to run on every session of the folder"
 -- default = "uname -a"
 -- [[parameter]]
 -- name = "prompt"
@@ -23,6 +25,7 @@
 -- name = "timeout"
 -- type = "integer"
 -- label = "Timeout in seconds"
+-- description = "Seconds to wait for the command to finish on each session, 1 to 3600"
 -- default = 30
 -- min = 1
 -- max = 3600

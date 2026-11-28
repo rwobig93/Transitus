@@ -1,5 +1,7 @@
 # transitus:capabilities
 # api = ["ui:prompt"]
+# transitus:parameters
+# description = "Ask which checks to run and for a few settings, then print the answers"
 
 """Asks which checks to run and for a few settings, then prints the answers.
 

@@ -2,6 +2,7 @@
 -- api = ["sessions:read", "sessions:write"]
 -- filesystem = ["data"]
 -- transitus:parameters
+-- description = "Create one session per host of a CSV file"
 -- [[parameter]]
 -- name = "csv"
 -- type = "string"

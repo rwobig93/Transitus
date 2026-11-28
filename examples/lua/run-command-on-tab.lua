@@ -1,6 +1,7 @@
 -- transitus:capabilities
 -- api = ["tabs:exec"]
 -- transitus:parameters
+-- description = "Run one command on a terminal tab and print the result"
 -- [[parameter]]
 -- name = "tab"
 -- type = "integer"
@@ -11,11 +12,13 @@
 -- name = "command"
 -- type = "string"
 -- label = "Command"
+-- description = "Command to run on the tab"
 -- default = "uname -a"
 -- [[parameter]]
 -- name = "timeout"
 -- type = "integer"
 -- label = "Timeout in seconds"
+-- description = "Seconds to wait for the command to finish, 1 to 600"
 -- default = 30
 -- min = 1
 -- max = 600

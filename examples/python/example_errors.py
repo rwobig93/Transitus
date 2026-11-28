@@ -1,5 +1,7 @@
 # transitus:capabilities
 # api = ["sessions:read"]
+# transitus:parameters
+# description = "Show how a script handles a server error"
 
 """Shows how a script handles a server error: a missing session raises `NotFoundError`, and every server error is an `RpcError` with a `kind`.
 

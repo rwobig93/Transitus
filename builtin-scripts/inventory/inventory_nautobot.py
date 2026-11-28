@@ -60,7 +60,7 @@
 # name = "include_tags"
 # type = "string"
 # label = "Include tags"
-# description = "Comma-separated tags; a device or virtual machine needs at least one. Empty takes everything"
+# description = "Comma-separated tags; a device or virtual machine needs at least one. Empty takes everything."
 # [[parameter]]
 # name = "exclude_tags"
 # type = "string"
@@ -94,7 +94,7 @@
 # name = "vault_field"
 # type = "string"
 # label = "Vault custom field"
-# description = "Key of the custom field that holds the vault credential label, as defined on the server (no custom_fields. prefix); a dotted path such as vault.entry reads a nested value"
+# description = "Key of the custom field that holds the vault credential label, as defined on the server (without the custom_fields prefix); a dotted path such as vault.entry reads a nested value"
 # default = "transitus_vault_entry"
 # [[parameter]]
 # name = "insecure_http"
@@ -107,7 +107,7 @@
 # type = "string"
 # label = "Protocol rules"
 # multiline = true
-# description = "One rule per line: PROTOCOL: keys => values, for example Rdp: role,tag => windows. Regexes match a whole value in any case; the first matching rule wins, no match gives SSH. Empty keeps every protocol"
+# description = "One rule per line: PROTOCOL: keys => values, for example Rdp: role,tag => windows. Regexes match a whole value in any case; the first match wins, no match gives SSH. Empty keeps every protocol."
 # [[parameter]]
 # name = "apply"
 # type = "boolean"

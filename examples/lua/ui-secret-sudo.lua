@@ -1,6 +1,7 @@
 -- transitus:capabilities
 -- api = ["ui:prompt", "tabs:exec"]
 -- transitus:parameters
+-- description = "Run a command as root on an SSH tab, asking for the sudo password in a masked dialog"
 -- [[parameter]]
 -- name = "tab"
 -- type = "integer"
@@ -11,11 +12,13 @@
 -- name = "command"
 -- type = "string"
 -- label = "Command to run as root"
+-- description = "Command to run as root with sudo"
 -- default = "id -un"
 -- [[parameter]]
 -- name = "timeout"
 -- type = "integer"
 -- label = "Timeout in seconds"
+-- description = "Seconds to wait for the command to finish, 1 to 600"
 -- default = 60
 -- min = 1
 -- max = 600

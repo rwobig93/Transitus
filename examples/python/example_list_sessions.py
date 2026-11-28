@@ -1,5 +1,7 @@
 # transitus:capabilities
 # api = ["sessions:read"]
+# transitus:parameters
+# description = "Print every saved session of a running Transitus instance"
 
 """Prints every saved session of a running Transitus instance.
 

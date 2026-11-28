@@ -888,3 +888,149 @@ fn the_inventory_fixtures_carry_the_tags_the_sync_tests_expect_on_the_sessions()
         );
     }
 }
+
+/// The text rules of a script manifest: a label or description is one line in sentence case, a
+/// single sentence has no final period, and a text of several sentences ends each with one.
+struct ManifestText;
+
+impl ManifestText {
+    fn problems(text: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        if text.trim().is_empty() {
+            return vec!["is empty".to_owned()];
+        }
+        if text != text.trim() || text.contains(['\n', '\r']) {
+            found.push("is not one trimmed line".to_owned());
+        }
+        let sentences: Vec<&str> = text.split(". ").collect();
+        for sentence in &sentences {
+            if !sentence
+                .chars()
+                .next()
+                .is_some_and(|first| first.is_uppercase() || first.is_ascii_digit())
+            {
+                found.push(format!("has the sentence `{sentence}` without a capital"));
+            }
+        }
+        match (sentences.len() > 1, text.ends_with('.')) {
+            (false, true) => found.push("is one sentence and has a final period".to_owned()),
+            (true, false) => found.push("has several sentences and no final period".to_owned()),
+            _ => {}
+        }
+        found
+    }
+
+    /// The problems of every label, description and script description of `source`, named after
+    /// `file` and the parameter.
+    fn check(file: &str, source: &str, comment: &str) -> Vec<String> {
+        let parameters = Parameters::parse(source, comment)
+            .unwrap_or_else(|err| panic!("{file}: {}", err.message));
+        let mut found = Vec::new();
+        let mut report = |what: String, text: Option<&str>, sentences_allowed: bool| match text {
+            None => found.push(format!("{file}: {what} is missing")),
+            Some(text) => {
+                for problem in Self::problems(text) {
+                    found.push(format!("{file}: {what} {problem}"));
+                }
+                if !sentences_allowed && text.ends_with('.') {
+                    found.push(format!("{file}: {what} ends with a period"));
+                }
+            }
+        };
+        report(
+            "the script description".to_owned(),
+            parameters.description(),
+            true,
+        );
+        for name in parameters.names() {
+            let field = parameters.field(name).expect("a declared parameter");
+            report(
+                format!("the label of parameter `{name}`"),
+                field.label.as_deref(),
+                false,
+            );
+            report(
+                format!("the description of parameter `{name}`"),
+                field.description.as_deref(),
+                true,
+            );
+        }
+        found
+    }
+}
+
+/// Every example script on disk with the comment prefix of its language.
+fn example_files() -> Vec<(String, &'static str)> {
+    let mut files = Vec::new();
+    for (folder, extension, comment) in [
+        ("lua", ".lua", "--"),
+        ("js", ".js", "//"),
+        ("python", ".py", "#"),
+    ] {
+        for entry in std::fs::read_dir(example_path(folder)).expect("read the examples folder") {
+            let name = entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned();
+            if name.ends_with(extension) {
+                files.push((format!("{folder}/{name}"), comment));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+#[test]
+fn every_example_and_inventory_manifest_describes_the_script_and_each_parameter() {
+    let mut problems = Vec::new();
+    for (file, comment) in example_files() {
+        let source = std::fs::read_to_string(example_path(&file)).expect("read");
+        problems.extend(ManifestText::check(&file, &source, comment));
+    }
+    for file in INVENTORY_SCRIPTS {
+        let source = std::fs::read_to_string(builtin_script_path(file)).expect("read");
+        problems.extend(ManifestText::check(file, &source, "#"));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn the_manifest_text_rules_report_what_they_enforce() {
+    let source = |body: &str| format!("# transitus:parameters\n{body}");
+    let broken = source(
+        "# description = \"lower case.\"\n# [[parameter]]\n# name = \"a\"\n# type = \"string\"\n",
+    );
+    let found = ManifestText::check("x.py", &broken, "#").join("\n");
+
+    assert!(
+        found.contains("x.py: the script description has the sentence"),
+        "{found}"
+    );
+    assert!(
+        found.contains("x.py: the label of parameter `a` is missing"),
+        "{found}"
+    );
+    assert!(
+        found.contains("x.py: the description of parameter `a` is missing"),
+        "{found}"
+    );
+    assert!(
+        ManifestText::check("x.py", "", "#")
+            .join("\n")
+            .contains("the script description is missing")
+    );
+    assert!(
+        ManifestText::problems("One sentence.")
+            .join("")
+            .contains("final period")
+    );
+    assert!(
+        ManifestText::problems("One. Two")
+            .join("")
+            .contains("no final period")
+    );
+    assert!(ManifestText::problems("One. Two.").is_empty());
+    assert!(ManifestText::problems("One sentence").is_empty());
+}

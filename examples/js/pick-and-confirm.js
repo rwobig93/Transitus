@@ -1,5 +1,7 @@
 // transitus:capabilities
 // api = ["ui:prompt"]
+// transitus:parameters
+// description = "Ask where a release should go and confirm before doing it"
 
 // Asks where a release should go and then asks for a confirmation, the way a script checks with
 // the user before it does something it cannot undo. It is granted no files, programs, endpoints

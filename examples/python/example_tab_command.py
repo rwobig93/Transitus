@@ -1,5 +1,7 @@
 # transitus:capabilities
 # api = ["tabs:exec"]
+# transitus:parameters
+# description = "Run uname -a on the tab the run is bound to and print the result"
 
 """Runs `uname -a` on the tab the run is bound to and prints the exit status and the output.
 

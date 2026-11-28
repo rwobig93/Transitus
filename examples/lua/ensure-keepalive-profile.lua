@@ -1,15 +1,18 @@
 -- transitus:capabilities
 -- api = ["sessions:read", "profiles:write"]
 -- transitus:parameters
+-- description = "Create a keepalive profile unless one with that name exists"
 -- [[parameter]]
 -- name = "name"
 -- type = "string"
 -- label = "Profile name"
+-- description = "Name of the keepalive profile to create"
 -- default = "Keepalive"
 -- [[parameter]]
 -- name = "seconds"
 -- type = "integer"
 -- label = "Seconds between probes"
+-- description = "Seconds between keepalive probes, 1 to 86400"
 -- default = 30
 -- min = 1
 -- max = 86400

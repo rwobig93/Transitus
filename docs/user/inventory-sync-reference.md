@@ -21,7 +21,7 @@ The names are the same for both products. A script declares them in its `transit
 | `device_folder` | empty | Name of a folder to create below the role folder of each device. Empty puts devices directly in the role folder |
 | `vm_folder` | empty | Name of a folder to create below the role folder of each virtual machine. Empty puts them directly in the role folder |
 | `unknown_location_folder` | `Unknown` | Name of the folder for a device or virtual machine with no site or location. Empty puts it at the top of the tree |
-| `include_tags` | empty | Comma-separated tags; a device or virtual machine needs at least one. Empty takes everything |
+| `include_tags` | empty | Comma-separated tags; a device or virtual machine needs at least one. Empty takes everything. |
 | `exclude_tags` | empty | Comma-separated tags; a device or virtual machine with any of them is left out |
 | `require_ip` | on | Leave out devices and virtual machines without a primary IP. Also sent to the server as `has_primary_ip=true` |
 | `rack_info` | on | Keep the session description in step with the device's rack |

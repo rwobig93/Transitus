@@ -1,6 +1,7 @@
 // transitus:capabilities
 // api = ["sessions:read", "sessions:write"]
 // transitus:parameters
+// description = "Point the matching sessions at a jump host, previewing the changes first"
 // [[parameter]]
 // name = "jump"
 // type = "string"

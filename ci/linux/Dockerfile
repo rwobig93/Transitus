@@ -64,7 +64,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 #   lint.yml, test.yml in https://github.com/iced-rs/iced). winit/wgpu load Wayland, X11,
 #   Vulkan and GL at runtime via dlopen, not at link time, so no -dev packages for those are
 #   needed to compile or run iced's (tiny-skia-backed) test suite. This is a deliberate
-#   deviation from the plan's assumed wayland/vulkan/x11/fontconfig/GL -dev list; if a later
+#   deviation from the usual wayland/vulkan/x11/fontconfig/GL -dev list; if a later
 #   task needs to actually open a window (e.g. an xvfb smoke test), add runtime (non -dev)
 #   packages then.
 # - file: gap discovered while verifying the AppImage packager end-to-end - appimagetool

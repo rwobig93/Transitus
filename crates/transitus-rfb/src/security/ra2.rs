@@ -133,7 +133,7 @@ impl Ra2Variant {
         if self.wide() { 32 } else { 20 }
     }
 
-    /// Session keys (client-to-server, server-to-client) per module doc item 4.
+    /// Session keys (client-to-server, server-to-client) as the module doc describes (key derivation).
     pub(crate) fn session_keys(
         self,
         server_random: &[u8],
@@ -502,7 +502,7 @@ fn bad_key() -> RfbError {
     RfbError::SecurityHandshakeFailed("RA2 session key has an invalid length".into())
 }
 
-/// The RA2 AES-EAX layer over a byte stream (module doc item 5). Reads never pull more bytes
+/// The RA2 AES-EAX layer over a byte stream (the module doc's message framing). Reads never pull more bytes
 /// from `inner` than the current frame needs, so [`Self::into_inner`] can hand the stream back
 /// at a message boundary (RA2ne).
 pub struct Ra2Stream<S> {

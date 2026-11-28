@@ -1,5 +1,5 @@
 # Pinned python-build-standalone interpreter bundled into every package kind
-# (1-7 step 7a) for 8-7's Python script runner to invoke at runtime. Neither
+# for the Python script runner to invoke at runtime. Neither
 # the GUI (`transitus`) nor the CLI (`transitus-cli`) binary links or invokes
 # this interpreter directly.
 #

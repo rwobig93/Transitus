@@ -1,6 +1,6 @@
 # Config for `cargo about generate` (xtask third-party-notices / xtask package).
 #
-# Mirrors deny.toml's [licenses] allow-list (1-1); MPL-2.0 is accepted globally
+# Mirrors deny.toml's [licenses] allow-list; MPL-2.0 is accepted globally
 # here rather than per-crate (cargo-about's `accepted` list is not scoped per
 # crate the way deny.toml's `[[licenses.exceptions]]` is) because deny.toml's
 # own comment records that `serialport` is the only MPL-2.0 dependency in the
@@ -15,12 +15,12 @@ accepted = [
     "Zlib",
     "Unicode-3.0",
     "MPL-2.0",
-    # 4-1: same additions as deny.toml's allow-list (iced 0.14's dependency tree).
+    # Same additions as deny.toml's allow-list (iced 0.14's dependency tree).
     "BSL-1.0",
     "CC0-1.0",
 ]
 
-# 11-4: scope the dependency graph like deny.toml's [graph] does (the platforms the product
+# Scope the dependency graph like deny.toml's [graph] does (the platforms the product
 # ships on, and no dev-dependencies) so the notices list what is distributed. Without this,
 # cargo-about also resolves crates that are never built into a release and fails on their
 # licenses: jpeg-encoder (a transitus-rfb test dependency, "AND IJG") and webpki-root-certs
@@ -34,7 +34,7 @@ targets = [
 ]
 ignore-dev-dependencies = true
 
-# 53-09: the Unlicense of portpicker (sspi `network_client`, for the RD Gateway transport), for
+# The Unlicense of portpicker (sspi `network_client`, for the RD Gateway transport), for
 # that crate only, like its deny.toml exception.
 [portpicker]
 accepted = ["Unlicense"]

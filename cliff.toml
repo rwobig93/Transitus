@@ -72,9 +72,11 @@ filter_unconventional = true
 require_conventional = false
 split_commits = false
 commit_preprocessors = []
-protect_breaking_commits = false
+protect_breaking_commits = true
 # Assigns commits to changelog groups; anything not matched here is dropped from the
-# visible release notes (docs/chore/ci/test/build/style are intentionally skipped).
+# visible release notes. docs/chore/ci/test/build/style commits are skipped unless they are
+# breaking (`!` or a `BREAKING CHANGE` footer): `protect_breaking_commits` keeps those despite
+# the skip rules and files them under a group named after their type (e.g. "Chore").
 commit_parsers = [
     { message = "^feat", group = "<!-- 0 -->Features" },
     { message = "^fix", group = "<!-- 1 -->Bug Fixes" },

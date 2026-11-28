@@ -55,7 +55,7 @@ Versions come from Conventional Commits, and only the header counts: a `!` befor
 | `fix`, `perf`, `refactor`, `revert` | Patch bump, for example `1.4.2` to `1.4.3` |
 | `docs`, `chore`, `ci`, `test`, `build`, `style` | No release |
 
-Preview the next version with `cargo xtask version next`; its output is the version, or `<version> (no release)`. A built package takes its version from `--version`, else `CI_COMMIT_TAG`, else `0.0.0-dev`, so a local build is never mistaken for a release. `cargo xtask changelog` and `cargo xtask release-notes --tag vX.Y.Z` render the notes with git-cliff, using [`cliff.toml`](../../cliff.toml); lines are sorted by scope within each group, unscoped lines last. A breaking entry is followed by the text of its `BREAKING CHANGE:` footer, so the notes carry the upgrade steps
+Preview the next version with `cargo xtask version next`; its output is the version, or `<version> (no release)`. A built package takes its version from `--version`, else `CI_COMMIT_TAG`, else `0.0.0-dev`, so a local build is never mistaken for a release. `cargo xtask changelog` and `cargo xtask release-notes --tag vX.Y.Z` render the notes with git-cliff, using [`cliff.toml`](../../cliff.toml); lines are sorted by scope within each group, unscoped lines last. A breaking commit of any type is kept (a skipped type such as `chore` appears in a group named after its type). A breaking entry is followed by the text of its `BREAKING CHANGE:` footer, so the notes carry the upgrade steps
 
 ### The 1.0.0 release
 

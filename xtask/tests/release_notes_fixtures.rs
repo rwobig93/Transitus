@@ -200,3 +200,26 @@ fn output_flag_writes_the_same_notes_to_a_file() {
     let written = std::fs::read_to_string(&out).expect("notes file was not written");
     assert_eq!(written, release_notes(repo.path(), "v0.2.0"));
 }
+
+#[test]
+fn breaking_commits_of_skipped_types_are_kept_and_other_skipped_types_stay_out() {
+    let repo = init_repo();
+    let path = repo.path();
+    commit(path, "feat: plain");
+    commit(path, "chore: quiet chore");
+    commit(path, "docs: quiet docs");
+    commit(
+        path,
+        "chore(release)!: 2.0.0\n\nBREAKING CHANGE: re-allow the vault secret",
+    );
+    annotated_tag(path, "v2.0.0");
+    let notes = release_notes(path, "v2.0.0").replace("\r\n", "\n");
+
+    assert!(
+        notes
+            .contains("- *(release)* [**breaking**] 2.0.0\n  Upgrade: re-allow the vault secret\n"),
+        "{notes}"
+    );
+    assert!(!notes.contains("Quiet chore"), "{notes}");
+    assert!(!notes.contains("Quiet docs"), "{notes}");
+}

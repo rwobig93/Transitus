@@ -11,6 +11,8 @@
 //! runs without the state lock held, so [`CredentialSource::lock`] never waits on it; an
 //! unlock or reload that finishes after a lock is discarded.
 
+#![warn(clippy::unwrap_used, clippy::expect_used)]
+
 mod database;
 mod file;
 mod header;

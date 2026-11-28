@@ -4,7 +4,7 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <name>Transitus</name>
-  <summary>Terminal, serial, SSH, Telnet, VNC and RDP client</summary>
+  <summary>Terminal and remote desktop client for SSH, Telnet, serial, RDP, VNC and file transfer</summary>
   <developer id="tech.wobig">
     <name>Rick Wobig and Transitus Contributors</name>
   </developer>

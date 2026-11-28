@@ -2,7 +2,7 @@
 <!-- English (en-US) strings for transitus.admx. Install into the en-US folder next to it. -->
 <policyDefinitionResources xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" revision="1.0" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
   <displayName>Transitus</displayName>
-  <description>Administrative settings for the Transitus terminal, serial, SSH, Telnet, RDP and VNC client.</description>
+  <description>Administrative settings for the Transitus terminal and remote desktop client.</description>
   <resources>
     <stringTable>
       <string id="SUPPORTED_Transitus">Transitus builds that read the admin policy</string>

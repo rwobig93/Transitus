@@ -269,6 +269,9 @@ pub enum Message {
     /// The wait after a click on the title bar's app name is over: it counts if no double click
     /// followed.
     NameClickDue,
+    /// Once per second while the Settings update row shows the check cooldown: refreshes the row
+    /// so the note goes when the cooldown ends.
+    CooldownTick,
     /// Opens the details window of a tab, or brings the open one forward.
     OpenSessionDetails(TabId),
     /// The content of a session details window.
@@ -1658,6 +1661,7 @@ impl App {
             self.scripts_tick_subscription(),
             self.exit_tick_subscription(),
             self.glow_subscription(),
+            self.cooldown_subscription(),
             iced::time::every(RENDER_HEALTH_POLL).map(Message::RenderHealthTick),
         ])
     }
@@ -1743,6 +1747,21 @@ impl App {
     fn glow_subscription(&self) -> Subscription<Message> {
         if self.glow_pulses() {
             iced::time::every(updates::GlowPulse::TICK).map(Message::GlowTick)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    /// Whether the Settings window is open and shows the check cooldown note at `now`.
+    fn cooldown_tick_wanted(&self, now: std::time::Instant) -> bool {
+        self.settings_window().is_some() && self.updates.is_cooling_down(now)
+    }
+
+    /// Refreshes the Settings update row once a second while its cooldown note shows, so the
+    /// note goes at the deadline without a message from the user.
+    fn cooldown_subscription(&self) -> Subscription<Message> {
+        if self.cooldown_tick_wanted(std::time::Instant::now()) {
+            iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::CooldownTick)
         } else {
             Subscription::none()
         }

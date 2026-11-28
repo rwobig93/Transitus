@@ -747,7 +747,12 @@ impl SettingsModel {
 
     /// Refreshes the Updates section from the live update service.
     pub fn sync_updates(&mut self, updates: &Updates) {
-        let cooling = updates.is_cooling_down(std::time::Instant::now());
+        self.sync_updates_at(updates, std::time::Instant::now());
+    }
+
+    /// [`Self::sync_updates`] as of `now`.
+    fn sync_updates_at(&mut self, updates: &Updates, now: std::time::Instant) {
+        let cooling = updates.is_cooling_down(now);
         self.set_updates(UpdateInfo::read(updates.control()).with_cooldown(cooling));
     }
 

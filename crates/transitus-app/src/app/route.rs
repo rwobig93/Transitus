@@ -117,6 +117,12 @@ impl App {
                 self.name_click_timer = false;
                 self.poll_name_click()
             }
+            Message::CooldownTick => {
+                if self.settings_window().is_some() {
+                    self.settings.sync_updates(&self.updates);
+                }
+                Task::none()
+            }
             Message::ToolbarFocused(focused) => {
                 self.toolbar_focused = focused;
                 self.after_windows_changed()

@@ -195,6 +195,36 @@ fn update_now_in_settings_opens_the_update_window() {
     assert!(app.updates.window_open());
 }
 
+#[test]
+fn the_cooldown_tick_runs_only_while_settings_is_open_and_the_cooldown_lasts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut app = app_in(&dir, LockedFields::default());
+    let data = dir.path().join("update-data");
+    std::fs::create_dir_all(&data).expect("data dir");
+    app.updates = Updates::faked(
+        transitus_update::UpdateStatus::UpToDate,
+        crate::test_support::PortableDir::paths_in(&data),
+    );
+    let start = std::time::Instant::now();
+    let after = start + updates::CHECK_COOLDOWN;
+    assert_eq!(
+        app.updates.request_check(start),
+        updates::CheckRequest::Started
+    );
+
+    assert!(!app.cooldown_tick_wanted(start), "settings is closed");
+    let _ = app.update(Message::OpenSettings);
+    assert!(app.cooldown_tick_wanted(start));
+    assert!(!app.cooldown_tick_wanted(after), "the cooldown is over");
+
+    let window = app.settings_window().expect("settings window");
+    close_window(&mut app, window);
+    assert!(
+        !app.cooldown_tick_wanted(start),
+        "settings was closed again"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pending_name_click_starts_one_timer_however_many_messages_follow() {
     let dir = tempfile::tempdir().expect("tempdir");

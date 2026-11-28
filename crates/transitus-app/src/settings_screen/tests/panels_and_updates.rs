@@ -1010,6 +1010,31 @@ fn check_now_is_disabled_with_a_note_during_the_cooldown() {
 }
 
 #[test]
+fn the_cooldown_note_goes_when_the_synced_clock_passes_the_deadline() {
+    use crate::updates::{CHECK_COOLDOWN, Updates};
+
+    let (mut model, dir) = model_with(LockedFields::default());
+    let data = dir.path().join("update-data");
+    std::fs::create_dir_all(&data).expect("data dir");
+    let mut updates = Updates::faked(
+        UpdateStatus::UpToDate,
+        crate::test_support::PortableDir::paths_in(&data),
+    );
+    let start = std::time::Instant::now();
+    updates.request_check(start);
+
+    model.sync_updates_at(&updates, start);
+    let row = find(&model, RowId::UpdateCheckNow);
+    assert_eq!(row.state, RowState::Disabled);
+    assert_eq!(row.status, Some(strings::UPDATE_CHECK_COOLDOWN));
+
+    model.sync_updates_at(&updates, start + CHECK_COOLDOWN);
+    let row = find(&model, RowId::UpdateCheckNow);
+    assert_eq!(row.state, RowState::Editable);
+    assert_eq!(row.status, None);
+}
+
+#[test]
 fn a_finished_check_leaves_the_button_usable_again() {
     for status in [
         UpdateStatus::Idle { last_check: None },

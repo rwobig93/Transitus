@@ -206,6 +206,10 @@ impl HighlightProfile {
 
     /// The bundled network gear profile (interface state, errors, warnings,
     /// IPv4/IPv6 and MAC addresses).
+    #[expect(
+        clippy::expect_used,
+        reason = "the bundled profile is compile-time data covered by a unit test"
+    )]
     pub fn network_gear() -> Self {
         Self::from_toml(BUNDLED_NETWORK_GEAR).expect("bundled network_gear.toml is valid")
     }

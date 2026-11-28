@@ -45,6 +45,8 @@
 //! wide. The crate uses the non-CJK `unicode-width` rule because a terminal
 //! cannot know the user's font; a wide mode would be a separate setting.
 
+#![warn(clippy::unwrap_used, clippy::expect_used)]
+
 pub mod cell;
 pub mod grid;
 pub mod highlight;

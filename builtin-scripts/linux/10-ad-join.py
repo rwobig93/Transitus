@@ -32,7 +32,7 @@
 # name = "permit"
 # type = "string"
 # label = "Domain groups and users that may log in"
-# description = "Comma-separated entries group:<name> or user:<name>, names without spaces or @domain, for example group:linux-admins,user:carol; required with login_policy groups_users and refused otherwise"
+# description = "Comma-separated entries group:<name> or user:<name>, names without spaces or @domain, for example group:linux-admins,user:carol; required with login_policy groups_users and ignored otherwise"
 # [[parameter]]
 # name = "computer_name"
 # type = "string"

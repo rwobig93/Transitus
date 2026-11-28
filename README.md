@@ -9,7 +9,7 @@ Transitus is a terminal and remote desktop client for Windows and Linux. It keep
 See the [screenshots](docs/user/screenshots.md) for the app running
 
 - **Connect to anything:** SSH, Telnet, serial, RDP, VNC and a local shell - see [Sessions](docs/user/sessions.md) and [Remote desktop](docs/user/remote-desktop.md)
-- **Open connections fast:** press Alt+R for the [connect bar](docs/user/sessions.md#connect-bar) and type a saved name or `user@host:port`
+- **Open connections fast:** press Alt+R for the [connect bar](docs/user/sessions.md#connect-bar) and type a saved name or `user@host:port`, optionally after `protocol>`
 - **Organise:** nested [folders](docs/user/folders.md), [protocol profiles](docs/user/profiles.md#protocol-profiles) and [tabs and tiles](docs/user/tiling.md)
 - **Transfer files:** an [SFTP, SCP and FTP file browser](docs/user/sftp.md) with a resumable transfer queue
 - **Work faster:** [send one line to several sessions](docs/user/broadcast.md) and click [button bars](docs/user/button-bars.md)

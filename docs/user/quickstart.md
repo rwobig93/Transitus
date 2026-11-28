@@ -25,7 +25,7 @@ Done when the tab shows your shell prompt. More: [Local shell](sessions.md#local
 | Workspace (middle) | Your open sessions as tabs and [tiles](tiling.md), side by side if you split them |
 | Tabs along the bottom edge | The Extensibility drawer: **Send to sessions**, **Button bars**, **Scripts**, **Open SFTP** and one tab per open SFTP panel. Click a tab to open its panel, Esc closes it; with **Send to sessions** active the bar also holds a target list, a text box and **Send**; the **Send to sessions** and **Button bars** panels have a **Close on action** switch in their header |
 | Toolbar (top) | The [connect bar](sessions.md#connect-bar), the vault buttons, the **View** menu (the eye icon, Ctrl+Shift+M) and **Settings** (Ctrl+Shift+P) |
-| Status bar (bottom) | The state of the active session, a pill that opens the session's warnings in their own window, and update notices. Hide it from the [View menu](window-modes.md#view-menu) |
+| Status bar (bottom) | The state of the active session, pills that open the session's warnings in their own window or show update notices and script failures, and the **Details** button at the far right. Right-click a pill to dismiss it. Hide it from the [View menu](window-modes.md#view-menu) |
 
 Every keyboard shortcut is listed in **View** > **Keyboard shortcuts**
 

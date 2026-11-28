@@ -95,15 +95,15 @@ A connection that was up and is lost is reconnected with the same number of atte
 
 Until the desktop appears, the tab shows the connection state. When the session cannot connect, ends or is disconnected, the tab shows why with two buttons:
 
-- **Retry** reconnects with the credential and the vault password, without a dialog when the credential has a username; after a refused sign-in it opens the connect dialog and asks for the password
+- **Retry** reconnects with the credential and the vault password, without a dialog when the credential has a username; it reads the vault again on every press, so a password you corrected there is used. When the credential is the one the server just refused, Retry opens the connect dialog and asks for the password instead, so a wrong password is never sent twice
 - **Edit credentials** opens the connect dialog and always asks for the password. A password typed there is used for this connection only; the vault entry does not change. After an [RD Gateway](#rd-gateway) refused its sign-in, both buttons ask for the gateway account instead
 
 While Transitus reconnects after a lost connection, the tab shows the attempt number and **Cancel**, which stops reconnecting. Each attempt reads the saved session again, so edits made while disconnected apply. When an edit needs your input (a changed credential, a locked vault, a password to type, a setting the policy forbids, another host or port, another RD Gateway) or the session was deleted or changed protocol, the tab stops and offers **Reconnect**, which is the only way to move the tab to another host or port. A changed jump route to the same host and port is followed, and its jump host questions or the certificate or identity question can still be asked. Tab moves between the buttons and Enter or Space presses the focused one
 
 Transitus never retries a refused sign-in on its own, so a wrong password cannot lock your account through repeated attempts:
 
-- The server refused the user name or password, the account's access, or the license: the tab says **Sign-in failed**, and every retry asks for the password again until a connection succeeds
-- The RD Gateway refused its account, or its connection or resource policy refused you: the tab says **Sign-in failed** and asks you to check the gateway account, and every retry asks for it again until a connection succeeds
+- The server refused the user name or password, the account's access, or the license: the tab says **Sign-in failed**, and **Retry** asks for the password again for as long as the credential is the refused one. A credential you edited in the vault reconnects without asking; the tab remembers the refused credentials until a connection succeeds
+- The RD Gateway refused its account, or its connection or resource policy refused you: the tab says **Sign-in failed** and asks you to check the gateway account, and **Retry** asks for it again for as long as the gateway credential is the refused one; an edited gateway credential reconnects without asking
 - The server closed the connection before it showed a desktop: some servers do this after a wrong password, so the tab asks you to check the user name and password and does not reconnect
 
 ### Server certificates
@@ -271,7 +271,7 @@ For a server with several screens, **Split screens** shows one screen per window
 | --- | --- | --- |
 | RDP connection fails at once | The server does not offer NLA | Enable NLA on the server. Turning it off in the session is a last resort and exposes the logon screen |
 | An RDP or VNC failure shows only a short sentence | The tab keeps to one plain sentence | Choose **Details** on the failure for the complete error, and **Copy** to keep it |
-| RDP tab shows **Sign-in failed** | The server refused the user name, the password or the account's access | Choose **Edit credentials** and type the correct password. Update the vault entry in the credential manager if it is wrong there |
+| RDP tab shows **Sign-in failed** | The server refused the user name, the password or the account's access | Choose **Edit credentials** and type the correct password, or fix the vault entry in the credential manager and choose **Retry** |
 | Pasting into the remote desktop does nothing | Clipboard is Off, or an administrator turned it off | Enable a direction in the session, if policy allows |
 | Shared folder is not shared, with a notice | The folder is gone, is not a folder, or is a whole disk | Pick another folder |
 | No security key prompt appears in the remote session | The row is off in the session, an administrator turned it off, or the server does not allow WebAuthn redirection | Turn on **Security keys and Windows Hello (WebAuthn)** in the session, check the warnings pill, and ask the server administrator to allow redirection (the policy "Do not allow WebAuthn redirection" must not be enabled) |

@@ -68,7 +68,7 @@ The first icon button in the row at the top of the Sessions panel is the pin. It
 
 An auto-hidden list leaves a blank bar at the left edge. By default, point at any part of the bar and the list opens over the sessions without taking the keyboard from the session you are typing in. Move the pointer off the list and it closes. Click inside the list, press F6 or click its tab to keep it open: it then stays until you press Escape, click outside it or move the keyboard elsewhere. Drag the list's right edge to change its width. Pointing is optional: F6 opens and focuses the list and Escape closes it. Set **Session list opens on** to **Click** under **Panels & tabs** in [Settings](settings.md) and pointing opens nothing: a click on the bar or its tab opens the list and gives it the keyboard, and a second click closes it
 
-Opening a session collapses an unpinned session list in every window mode, so the session you opened is not covered; a pinned list stays open
+By default, opening a session collapses an unpinned session list in every window mode, so the session you opened is not covered; a pinned list stays open. The **Collapse session list on open** switch in [Settings](settings.md) turns this off, and an administrator can lock it
 
 The **View** menu in the toolbar can hide the session list altogether, rail and tab included; see [View menu](window-modes.md#view-menu). Hidden is different from auto-hidden: nothing of the list is drawn and F6 skips it
 
@@ -104,7 +104,7 @@ Names have at most 128 characters and no control characters. The tree shows each
 
 ### Quick connect
 
-The [connect bar](sessions.md#connect-bar) in the toolbar opens an ad hoc connection without saving anything. Choose SSH, Telnet, RDP, VNC, SFTP or FTP, type `host`, `host:port` or `user@host:port` (IPv6 as `[2001:db8::1]:2222`), and choose **Connect**. The default ports are 22 (SSH, SFTP), 23 (Telnet), 3389 (RDP), 5900 (VNC) and 21 (FTP). A quick connect starts from the default profile of its protocol, see [Inherited settings](sessions.md#inherited-settings). A quick connect that you want to keep has to be recreated as a saved session
+The [connect bar](sessions.md#connect-bar) in the toolbar opens an ad hoc connection without saving anything. Choose SSH, Telnet, RDP, VNC, SFTP or FTP, type `host`, `host:port` or `user@host:port` (IPv6 as `[2001:db8::1]:2222`), and choose **Connect**. Start the entry with `protocol>` (`ssh`, `telnet`, `rdp`, `vnc`, `sftp`, `ftp`, `ftps` or `local`), for example `rdp>host`, to pick the protocol without the list; the [connect bar](sessions.md#connect-bar) lists the rules. The default ports are 22 (SSH, SFTP), 23 (Telnet), 3389 (RDP), 5900 (VNC) and 21 (FTP). A quick connect starts from the default profile of its protocol, see [Inherited settings](sessions.md#inherited-settings). A quick connect that you want to keep has to be recreated as a saved session
 
 ### Changes from outside
 

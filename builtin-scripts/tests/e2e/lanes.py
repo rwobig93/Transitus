@@ -20,6 +20,17 @@ from .lane_base import Lane, LaneContext
 # region Classes
 
 
+class ReportText:
+	"""Lines the reports of the scripts lead with."""
+
+	# The severity headline: counts by severity (`1 critical, 2 warnings`) or the all-clear text.
+	HEADLINE = re.compile(r"^(all clear, nothing to report|\d+ critical(, \d+ warnings?)?|\d+ warnings?)$", re.MULTILINE)
+
+	@classmethod
+	def has_headline(cls, output: str) -> bool:
+		return cls.HEADLINE.search(output) is not None
+
+
 class ReadonlyLane(Lane):
 	"""Reports that need no systemd: they exit 0 and never run a mutating command."""
 
@@ -35,6 +46,7 @@ class ReadonlyLane(Lane):
 		report = ctx.run_script("health-report", [f"sections={','.join(self.SECTIONS)}"])
 		ctx.expect_run(report, "health-report", outcome="nothing to do")
 		ctx.expect(not report.mutated, "health-report ran a mutating command")
+		ctx.expect(ReportText.has_headline(report.output), "health-report: no severity headline (`N critical, N warnings` or `all clear, nothing to report`)")
 		for heading in self.HEADINGS:
 			ctx.expect(heading in report.output, f"health-report: no `{heading}` section")
 		ctx.expect(re.search(r"^Mem\s+\d", report.output, re.MULTILINE) is not None, "health-report: the memory table has no Mem row")
@@ -46,6 +58,7 @@ class ReadonlyLane(Lane):
 			firewall = ctx.run_script("firewall-status")
 			ctx.expect(firewall.code is ExitCode.OK, f"firewall-status: exit code {firewall.code.name}, expected OK")
 			ctx.expect(not firewall.mutated, "firewall-status ran a mutating command")
+			ctx.expect(ReportText.has_headline(firewall.output), "firewall-status: no severity headline")
 			ctx.expect("Active firewall: none" in firewall.output, "firewall-status: a container has no firewall, but the report names one")
 
 
@@ -83,6 +96,10 @@ class CleanupLane(Lane):
 		before = self.__cache_kib(ctx, roots)
 		ctx.expect(before > 0, "the package cache is empty before the run; the lane has nothing to clean")
 		ui = ExecUi(tick=frozenset({"temp", "package_caches", "rotated_logs"}))
+		declined = ctx.run_script("disk-cleanup", [], ExecUi(accept=False, tick=ui.tick))
+		ctx.expect_run(declined, "disk-cleanup (plan declined)", outcome="declined, nothing was changed", code=ExitCode.DECLINED)
+		ctx.expect(not declined.mutated, "disk-cleanup ran a mutating command although the plan was declined")
+		ctx.expect(all(ctx.exists(path) for path in self.DELETED), "disk-cleanup deleted a file although the plan was declined")
 		run = ctx.run_script("disk-cleanup", [], ui)
 		ctx.expect_run(run, "disk-cleanup", outcome="applied")
 		for path in self.DELETED:
@@ -127,11 +144,19 @@ class UsersLane(Lane):
 		ctx.expect(not second.mutated, "the second add ran a mutating command")
 		listed = ctx.run_script("users-list", [])
 		ctx.expect(listed.code is ExitCode.OK and self.USER in listed.output and "SHA256:" in listed.output, "list does not show the user with a key fingerprint")
-		removed = ctx.run_script("user-ssh-keys", ["action=remove", f"user={self.USER}"])
+		# Without `public_key` the key to remove is picked: the only key of the account is offered as a select.
+		removed = ctx.run_script("user-ssh-keys", ["action=remove", f"user={self.USER}"], ExecUi(selects=["0"]))
 		ctx.expect_run(removed, "user-ssh-keys remove", outcome="applied")
+		ctx.expect(len(removed.ui.asked("select")) == 1, "user-ssh-keys remove: the key was not picked from a select dialog")
 		ctx.expect(ctx.sh(f"grep -cxF '{key}' {home}/.ssh/authorized_keys || true").strip() == "0", "the key is still in authorized_keys")
 		ctx.expect(self.__mode(ctx, f"{home}/.ssh/authorized_keys") == "600", "authorized_keys lost mode 600 on removal")
 		ctx.expect(self.__status(ctx) == "P", f"the account is not usable before locking ({self.__status(ctx)})")
+		missing = ctx.run_script("user-account", [f"user={self.USER}"])
+		ctx.expect(missing.code is ExitCode.REFUSED and not missing.mutated, f"user-account without action: exit code {missing.code.name}, expected REFUSED and no change")
+		ctx.expect("parameter `action` is required: pass one of lock, unlock, add_to_group" in missing.output, "user-account without action: the refusal does not name the choices")
+		root = ctx.run_script("user-account", ["action=lock", "user=root"])
+		ctx.expect(root.code is ExitCode.REFUSED and not root.mutated, f"user-account lock root: exit code {root.code.name}, expected REFUSED and no change")
+		ctx.expect("refused: `root` is never locked by this script" in root.output, "user-account lock root: the refusal text is missing")
 		locked = ctx.run_script("user-account", ["action=lock", f"user={self.USER}"])
 		ctx.expect_run(locked, "user-account lock", outcome="applied")
 		ctx.expect(self.__status(ctx) == "L", f"passwd -S does not show the account locked ({self.__status(ctx)})")
@@ -166,6 +191,13 @@ class CertsLane(Lane):
 		ctx.expect("Certificates checked: 2 (expired 0, critical 1, warning 0, ok 1)" in run.output, "cert-expiry: expected one critical and one ok certificate")
 		soon = re.search(r"^.*e2e-soon.*$", run.output, re.MULTILINE)
 		ctx.expect(soon is not None and "critical" in soon.group(0).lower(), "cert-expiry: the 3-day certificate is not classed critical")
+		ctx.expect(re.search(r"^1 critical$", run.output, re.MULTILINE) is not None, "cert-expiry: the report does not lead with the headline `1 critical`")
+		clear = ctx.run_script("cert-expiry", ["dirs=/etc/pki/e2e", "warn_days=1", "critical_days=0"])
+		ctx.expect(clear.code is ExitCode.OK and ReportText.has_headline(clear.output), "cert-expiry with narrow limits: no headline")
+		ctx.expect("all clear, nothing to report" in clear.output, "cert-expiry with narrow limits: the 3-day certificate is still flagged")
+		refused = ctx.run_script("cert-expiry", ["dirs=/etc/pki/e2e", "warn_days=3", "critical_days=9"])
+		ctx.expect(refused.code is ExitCode.REFUSED and not refused.mutated, f"cert-expiry with warn_days below critical_days: exit code {refused.code.name}, expected REFUSED")
+		ctx.expect("warn_days (3) must not be below critical_days (9)" in refused.output, "cert-expiry: the warn_days refusal text is missing")
 
 
 class LoopVolume:
@@ -308,12 +340,14 @@ class DockerLane(Lane):
 			"docker create --name e2e-created e2e/base /busybox true && docker create --label transitus.keep=1 --name e2e-kept e2e/base /busybox true && "
 			"docker network create e2e-unused && docker volume create e2e-named && docker run --name e2e-anonymous -v /e2e-anonymous e2e/base /busybox true && docker rm e2e-anonymous"
 		)
+		bad = ctx.run_script("docker-cleanup", ["until=0h"])
+		ctx.expect(bad.code is ExitCode.REFUSED and not bad.mutated, f"docker-cleanup with until=0h: exit code {bad.code.name}, expected REFUSED (hours are a whole number)")
 		dangling = self.__lines(ctx, "docker images -q --filter dangling=true")
 		ctx.expect(len(dangling) == 1, f"the seeded state has {len(dangling)} dangling images, expected 1")
 		volumes_before = self.__lines(ctx, "docker volume ls -q")
 		anonymous = [name for name in volumes_before if name != "e2e-named"]
 		modern = int(ctx.sh("docker version --format '{{.Server.Version}}'").split(".")[0]) >= 23
-		run = ctx.run_script("docker-cleanup", ["until=0h"], ExecUi(tick=self.AREAS))
+		run = ctx.run_script("docker-cleanup", ["until=0"], ExecUi(tick=self.AREAS))
 		ctx.expect_run(run, "docker-cleanup", outcome="applied")
 		containers = self.__lines(ctx, "docker ps -a --format '{{.Names}}'")
 		ctx.expect(sorted(containers) == ["e2e-kept", "e2e-running"], f"docker-cleanup: containers left are {containers}, expected the running and the labelled one")
@@ -329,7 +363,7 @@ class DockerLane(Lane):
 			ctx.expect("Unused volumes are hidden" in run.output and set(anonymous) <= set(volumes), "docker-cleanup: an old Docker must not prune volumes")
 		ctx.expect(self.__lines(ctx, "docker inspect -f '{{.State.Running}}' e2e-running") == ["true"], "docker-cleanup: the running container stopped")
 		# The labelled container is still listed as a candidate (the label only narrows the prune), so the second run is not a no-op.
-		again = ctx.run_script("docker-cleanup", ["until=0h"], ExecUi(tick=self.AREAS))
+		again = ctx.run_script("docker-cleanup", ["until=0"], ExecUi(tick=self.AREAS))
 		ctx.expect(again.code is ExitCode.OK, f"docker-cleanup (second run): exit code {again.code.name}")
 		ctx.expect(
 			sorted(self.__lines(ctx, "docker ps -a --format '{{.Names}}'")) == ["e2e-kept", "e2e-running"],
@@ -341,6 +375,105 @@ class DockerLane(Lane):
 		return ctx.sh(command).split()
 
 
+class UpdatesLane(Lane):
+	"""`31-updates` in `apply` mode installs what the image has pending: the dry run and a declined plan change nothing, the confirmed plan
+	installs, and the next run finds nothing in scope. It changes the packages of the container, so it is not a default lane."""
+
+	name = "updates"
+	scripts = ("updates",)
+	packages = ("core", "procps")
+	default = False
+
+	PENDING = re.compile(r"(\d+) pending package updates")
+
+	def run(self, ctx: LaneContext) -> None:
+		report = ctx.run_script("updates", ["mode=report", "dry_run_only=true"])
+		ctx.expect(report.code is ExitCode.OK and not report.mutated, f"updates (report): exit code {report.code.name}, expected OK without a change")
+		found = self.PENDING.search(report.output)
+		ctx.expect(found is not None, "updates (report): the output names no count of pending updates")
+		pending = int(found.group(1)) if found else 0
+		if "held back" in report.output:
+			# Only `dist-upgrade` installs a held-back update and the script never runs it, so nothing is left for the apply to do.
+			pending = 0
+		if pending == 0:
+			idle = ctx.run_script("updates", ["mode=apply"])
+			ctx.expect_run(idle, "updates (apply, nothing pending)", outcome="nothing to do")
+			ctx.expect(not idle.mutated, "updates (apply, nothing pending) ran a mutating command")
+			return
+		dry = ctx.run_script("updates", ["mode=apply", "dry_run_only=true"])
+		ctx.expect_run(dry, "updates (dry run)", outcome="dry run only, nothing was changed")
+		ctx.expect(not dry.mutated, "updates (dry run) ran a mutating command")
+		declined = ctx.run_script("updates", ["mode=apply"], ExecUi(accept=False))
+		ctx.expect_run(declined, "updates (plan declined)", outcome="declined, nothing was changed", code=ExitCode.DECLINED)
+		ctx.expect(not declined.mutated, "updates ran a mutating command although the plan was declined")
+		ui = ExecUi()
+		applied = ctx.run_script("updates", ["mode=apply"], ui)
+		ctx.expect_run(applied, "updates (apply)", outcome="applied")
+		ctx.expect(applied.mutated, "updates (apply) ran no mutating command")
+		ctx.expect(len(ui.asked("confirm")) == 1, f"updates (apply): the plan was confirmed {len(ui.asked('confirm'))} times, expected once")
+		again = ctx.run_script("updates", ["mode=apply"])
+		ctx.expect_run(again, "updates (second apply)", outcome="nothing to do")
+		ctx.expect(not again.mutated, "updates (second apply) ran a mutating command")
+
+
+class ServicesLane(Lane):
+	"""`32-services` on a host that runs systemd as PID 1: the unit is picked and the action asked in dialogs, or `action` is given. A
+	restart starts a new main process, a reload keeps it and runs the unit's `ExecReload`, a declined plan changes nothing and the SSH
+	unit is never restarted."""
+
+	name = "services"
+	scripts = ("services",)
+	systemd = True
+	default = False
+	distros = ("debian12", "ubuntu2404", "rocky9")
+
+	UNIT = "e2e-demo.service"
+	SSH_UNIT = "sshd.service"
+	RELOADS = "/run/e2e-demo-reloads"
+
+	def run(self, ctx: LaneContext) -> None:
+		self.__units(ctx)
+		unit = ["scope=running"]
+		inspect = ctx.run_script("services", unit, ExecUi(selects=[self.UNIT, "inspect"]))
+		ctx.expect_run(inspect, "services inspect (dialog)", outcome="nothing to do")
+		ctx.expect(not inspect.mutated, "services inspect ran a mutating command")
+		ctx.expect(f"== {self.UNIT}: active (running)" in inspect.output, "services inspect: the unit status is not shown")
+		ctx.expect(len(inspect.ui.asked("select")) == 2, "services inspect: expected a unit pick and an action question")
+		pid = self.__pid(ctx)
+		declined = ctx.run_script("services", unit, ExecUi(selects=[self.UNIT, "restart"], accept=False))
+		ctx.expect_run(declined, "services restart (plan declined)", outcome="declined, nothing was changed", code=ExitCode.DECLINED)
+		ctx.expect(self.__pid(ctx) == pid, "services restart: the unit was restarted although the plan was declined")
+		dry = ctx.run_script("services", [*unit, "action=restart", "dry_run_only=true"], ExecUi(selects=[self.UNIT]))
+		ctx.expect_run(dry, "services restart (dry run)", outcome="dry run only, nothing was changed")
+		ctx.expect(self.__pid(ctx) == pid, "services restart: the unit was restarted by a dry run")
+		restart = ctx.run_script("services", unit, ExecUi(selects=[self.UNIT, "restart"]))
+		ctx.expect_run(restart, "services restart (dialog)", outcome="applied")
+		restarted = self.__pid(ctx)
+		ctx.expect(restarted not in ("", "0", pid), f"services restart: the main process is {restarted}, was {pid}")
+		ctx.expect(ctx.sh(f"systemctl is-active {self.UNIT}").strip() == "active", "services restart: the unit is not active afterwards")
+		reload = ctx.run_script("services", [*unit, "action=reload"], ExecUi(selects=[self.UNIT]))
+		ctx.expect_run(reload, "services reload (action given)", outcome="applied")
+		ctx.expect(len(reload.ui.asked("select")) == 1, "services reload: `action` was given, so only the unit is picked")
+		ctx.expect(self.__pid(ctx) == restarted, "services reload: the main process changed")
+		ctx.expect(ctx.sh(f"wc -l < {self.RELOADS}").strip() == "1", "services reload: ExecReload did not run exactly once")
+		ssh = ctx.run_script("services", [*unit, "action=restart"], ExecUi(selects=[self.SSH_UNIT]))
+		ctx.expect(ssh.code is ExitCode.REFUSED and not ssh.mutated, f"services restart of the SSH unit: exit code {ssh.code.name}, expected REFUSED without a change")
+		ctx.expect("is the SSH service: restarting it would cut this tab's own session" in ssh.output, "services restart of the SSH unit: the refusal text is missing")
+		offered = ctx.run_script("services", unit, ExecUi(selects=[self.SSH_UNIT, "inspect"]))
+		action = offered.ui.asked("select")[1]
+		ctx.expect("restart" not in action.options and "reload" in action.options, "services: the SSH unit must not be offered a restart")
+
+	def __units(self, ctx: LaneContext) -> None:
+		body = f'[Service]\nExecStart=/bin/sleep infinity\nExecReload=/bin/sh -c "echo reloaded >> {self.RELOADS}"\n'
+		ctx.sh(
+			f"printf '{body}' > /etc/systemd/system/{self.UNIT} && printf '{body}' > /etc/systemd/system/{self.SSH_UNIT} && "
+			f"systemctl daemon-reload && systemctl start {self.UNIT} {self.SSH_UNIT}"
+		)
+
+	def __pid(self, ctx: LaneContext) -> str:
+		return ctx.sh(f"systemctl show -p MainPID --value {self.UNIT}").strip()
+
+
 # endregion
 
-LANES: dict[str, Lane] = {lane.name: lane for lane in (ReadonlyLane(), CleanupLane(), UsersLane(), CertsLane(), LvmLane(), DockerLane())}
+LANES: dict[str, Lane] = {lane.name: lane for lane in (ReadonlyLane(), CleanupLane(), UsersLane(), CertsLane(), UpdatesLane(), ServicesLane(), LvmLane(), DockerLane())}

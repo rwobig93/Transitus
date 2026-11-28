@@ -112,12 +112,14 @@ class LaneContext:
 
 class Lane(ABC):
 	"""One group of checks. `scripts` are the slugs it runs; `packages` the logical groups installed first; `distros` limits where it runs;
-	`default` lanes run when no `--lane` is given."""
+	`default` lanes run when no `--lane` is given. A `systemd` lane runs
+	in a privileged container whose PID 1 is systemd."""
 
 	name: str = ""
 	scripts: tuple[str, ...] = ()
 	packages: tuple[str, ...] = ("core",)
 	privileged: bool = False
+	systemd: bool = False
 	volumes: tuple[str, ...] = ()
 	default: bool = True
 	distros: tuple[str, ...] | None = None
@@ -137,6 +139,9 @@ class Lane(ABC):
 
 	def prepare(self, container: Container) -> None:
 		"""Installs the prerequisites; a lane overrides this when it needs more than packages."""
+		if container.systemd:
+			container.wait_for_systemd()
+			return
 		container.install(*self.packages)
 
 	def teardown(self, container: Container) -> None:

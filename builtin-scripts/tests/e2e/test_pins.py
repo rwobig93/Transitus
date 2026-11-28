@@ -12,7 +12,10 @@ import unittest
 from pathlib import Path
 
 # Local packages
-from .containers import SCRIPT_PATH, ImageTable
+from transitus_sysadmin import CommandResult
+
+from .containers import SCRIPT_PATH, Container, ImageTable
+from .exec_remote import Docker
 from .lanes import LANES
 
 # endregion
@@ -103,6 +106,29 @@ class ListingTests(unittest.TestCase):
 			self.assertTrue(lane.scripts, lane.name)
 			for slug in lane.scripts:
 				self.assertRegex(slug, SLUG)
+
+	def test_a_systemd_lane_is_privileged_and_not_a_default_lane(self) -> None:
+		systemd = [lane for lane in LANES.values() if lane.systemd]
+		self.assertTrue(systemd)
+		for lane in systemd:
+			self.assertFalse(lane.default, lane.name)
+
+	def test_a_systemd_container_installs_systemd_and_becomes_its_init(self) -> None:
+		calls: list[tuple[str, ...]] = []
+
+		class Recorder(Docker):
+			def run(self, *args: str, timeout_s: float | None = None, check: bool = False) -> CommandResult:
+				calls.append(args)
+				return CommandResult(0, "")
+
+		for key in ("debian12", "rocky9", "leap"):
+			calls.clear()
+			Container(Recorder(), ImageTable.read().distro(key), "run", "services", systemd=True).start()
+			args = calls[0]
+			self.assertIn("--privileged", args, key)
+			self.assertIn("--tmpfs", args, key)
+			self.assertTrue(args[-1].endswith("&& exec /sbin/init"), key)
+			self.assertIn("systemd", args[-1], key)
 
 	def test_the_pending_scripts_are_only_ones_whose_wave_has_not_landed_yet(self) -> None:
 		# A typo in a lane's slug would otherwise leave the lane pending for good.

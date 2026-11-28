@@ -77,7 +77,7 @@ class LaneDriver:
 		if pending and len(pending) == len(lane.scripts):
 			return LaneResult(key, lane.name, "pending", pending=pending)
 		began = time.monotonic()
-		container = Container(self.docker, self.images.distro(key), self.run_id, lane.name, privileged=lane.privileged, volumes=lane.volumes)
+		container = Container(self.docker, self.images.distro(key), self.run_id, lane.name, privileged=lane.privileged, volumes=lane.volumes, systemd=lane.systemd)
 		result = LaneResult(key, lane.name, "ok", pending=pending)
 		context: LaneContext | None = None
 		try:

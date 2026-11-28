@@ -70,6 +70,7 @@ class Packages:
 			"debian": ["lvm2", "xfsprogs", "e2fsprogs", "parted", "cloud-guest-utils"],
 			"suse": ["lvm2", "xfsprogs", "e2fsprogs", "parted", "growpart", "util-linux-systemd"],
 		},
+		"systemd": {"rhel": ["systemd"], "debian": ["systemd", "systemd-sysv"], "suse": ["systemd"]},
 		"docker": {"rhel": [], "debian": ["docker.io", "iproute2", "procps", "busybox-static", "iptables", "ca-certificates"], "suse": []},
 	}
 
@@ -108,19 +109,35 @@ class ImageTable:
 class Container:
 	"""One throwaway container of a distro. It is labelled with the run id, so the shell wrapper can remove it when the driver is killed."""
 
-	def __init__(self, docker: Docker, distro: Distro, run_id: str, lane: str, *, privileged: bool = False, volumes: Sequence[str] = ()) -> None:
+	def __init__(self, docker: Docker, distro: Distro, run_id: str, lane: str, *, privileged: bool = False, volumes: Sequence[str] = (), systemd: bool = False) -> None:
 		self.docker = docker
 		self.distro = distro
-		self.privileged = privileged
+		self.privileged = privileged or systemd
 		self.volumes = tuple(volumes)
+		self.systemd = systemd
 		self.name = f"transitus-e2e-{distro.key}-{lane}-{secrets.token_hex(3)}"
 		self.__run_id = run_id
 		self.started = False
 
 	def start(self) -> None:
 		flags = (["--privileged"] if self.privileged else []) + [word for volume in self.volumes for word in ("-v", volume)]
-		self.docker.run("run", "-d", "--label", f"{LABEL}={self.__run_id}", "--name", self.name, *flags, self.distro.reference, "sleep", "infinity", check=True)
+		command = ["sleep", "infinity"]
+		if self.systemd:
+			# The images ship no systemd: the first process installs it and then becomes the init (`exec` keeps PID 1). /run and /tmp are
+			# tmpfs mounts, as systemd expects.
+			flags += ["--tmpfs", "/run", "--tmpfs", "/tmp"]
+			command = ["sh", "-c", f"{self.distro.install_line('systemd')} && exec /sbin/init"]
+		self.docker.run("run", "-d", "--label", f"{LABEL}={self.__run_id}", "--name", self.name, *flags, self.distro.reference, *command, check=True)
 		self.started = True
+
+	def wait_for_systemd(self, timeout_s: float = INSTALL_TIMEOUT_S) -> None:
+		"""Waits until the init this container installed has finished booting (`running`, or `degraded` when a unit of the image failed)."""
+		script = (
+			f"for i in $(seq 1 {int(timeout_s // 2)}); do "
+			'case "$(systemctl is-system-running 2>/dev/null)" in running|degraded) exit 0;; esac; sleep 2; done; '
+			"systemctl is-system-running; exit 1"
+		)
+		self.sh(script, timeout_s=timeout_s + 30)
 
 	def remove(self) -> None:
 		"""Removes the container with its anonymous volumes."""

@@ -96,11 +96,12 @@ class ExecRemote:
 
 @dataclass
 class Dialog:
-	"""One question the task asked and what the script answered."""
+	"""One question the task asked, the values it offered (selects and checklists) and what the script answered."""
 
 	kind: str
 	text: str
 	answer: Any
+	options: tuple[str, ...] = ()
 
 
 @dataclass
@@ -124,7 +125,7 @@ class ExecUi:
 	def select(self, text: str, options: Sequence[Choice], *, title: str | None = None, default: str | None = None) -> str | None:
 		del title
 		answer = self.selects.pop(0) if self.selects else (default if default is not None else next((option.value for option in options if not option.disabled), None))
-		return self.__note("select", text, answer)
+		return self.__note("select", text, answer, tuple(option.value for option in options))
 
 	def checklist(self, text: str, options: Sequence[Choice], *, title: str | None = None, minimum: int | None = None, maximum: int | None = None) -> list[str] | None:
 		del title, minimum, maximum
@@ -134,7 +135,7 @@ class ExecUi:
 			answer = [option.value for option in options if option.value in self.tick and not option.disabled]
 		else:
 			answer = [option.value for option in options if option.checked and not option.disabled]
-		return self.__note("checklist", text, answer)
+		return self.__note("checklist", text, answer, tuple(option.value for option in options))
 
 	def text(self, text: str, *, title: str | None = None, pattern: str | None = None, default: str | None = None) -> str | None:
 		del title
@@ -153,8 +154,8 @@ class ExecUi:
 	def asked(self, kind: str) -> list[Dialog]:
 		return [dialog for dialog in self.dialogs if dialog.kind == kind]
 
-	def __note(self, kind: str, text: str, answer: _Answer) -> _Answer:
-		self.dialogs.append(Dialog(kind, text, answer))
+	def __note(self, kind: str, text: str, answer: _Answer, options: tuple[str, ...] = ()) -> _Answer:
+		self.dialogs.append(Dialog(kind, text, answer, options))
 		return answer
 
 

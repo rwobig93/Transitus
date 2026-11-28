@@ -127,6 +127,12 @@ class ExecUiTests(unittest.TestCase):
 		self.assertEqual([(dialog.kind, dialog.answer) for dialog in ui.dialogs], [("confirm", True), ("text", None)])
 		self.assertEqual(len(ui.asked("confirm")), 1)
 
+	def test_the_offered_values_of_a_select_and_a_checklist_are_recorded(self) -> None:
+		ui = ExecUi()
+		ui.select("Pick", [Choice("a"), Choice("b")])
+		ui.checklist("Tick", [Choice("c")])
+		self.assertEqual([dialog.options for dialog in ui.dialogs], [("a", "b"), ("c",)])
+
 	def test_a_secret_is_never_given(self) -> None:
 		self.assertIsNone(ExecUi().secret("sudo password"))
 

@@ -12,8 +12,9 @@
 #   --check-pins        check that every image reference carries @sha256:<digest>, then stop
 #   --verbose           print the run log of every script run, not only of failed lanes
 #
-# The lvm and docker lanes need `docker run --privileged` (loop devices, device-mapper, a nested Docker daemon), which CI does not
-# grant; run them once per release. Every container is labelled and removed on exit, also after Ctrl-C, unless --keep.
+# The lvm, docker and services lanes need `docker run --privileged` (loop devices, device-mapper, a nested Docker daemon, systemd as PID 1),
+# which CI does not grant; the updates lane installs the pending package updates of the image. Run these four once per release.
+# Every container is labelled and removed on exit, also after Ctrl-C, unless --keep.
 #
 # The driver is Python 3.11+. Without one on this host (Windows), it runs inside the CI Python image read from ci/script-examples.yml,
 # with the Docker client installed and /var/run/docker.sock mounted.
@@ -31,7 +32,7 @@ IMAGES=(
     "ubuntu2404=public.ecr.aws/docker/library/ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac"
     "leap=registry.opensuse.org/opensuse/leap:15.6@sha256:e4d84bbc5e0fa0df64381e95ad7ea8e3867cc34f3b1d174e9948d0f559d223e2"
 )
-LANES=(readonly cleanup users certs lvm docker)
+LANES=(readonly cleanup users certs updates services lvm docker)
 DEFAULT_LANES=(readonly cleanup users certs)
 LABEL="transitus-e2e"
 CLEANUP_FILE="/run/transitus-e2e-cleanup.sh"

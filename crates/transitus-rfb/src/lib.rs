@@ -35,6 +35,7 @@
 //! therefore no `NOTICE` file in this crate - see the crate root's third-
 //! party notices tooling (`xtask third-party-notices`) for dependency
 //! license attribution instead.
+#![warn(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod client;
 pub mod decoder;

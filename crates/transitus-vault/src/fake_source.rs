@@ -1,7 +1,7 @@
 //! An in-memory [`CredentialSource`] for tests, here and in dependent crates (feature
 //! `test-util`).
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use transitus_core::logging::Secret;
 use uuid::Uuid;
@@ -52,7 +52,7 @@ impl FakeSource {
     }
 
     fn inner(&self) -> MutexGuard<'_, FakeState> {
-        self.state.lock().expect("fake source state")
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Adds a password item; returns its id.

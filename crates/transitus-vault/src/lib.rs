@@ -28,6 +28,8 @@
 //! `cargo xtask lint` fails any workspace member that enables it elsewhere (root
 //! `Cargo.toml`'s `[workspace.metadata.transitus].dev-only-features`).
 
+#![warn(clippy::unwrap_used, clippy::expect_used)]
+
 mod aead;
 mod codec;
 mod dek;

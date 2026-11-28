@@ -25,7 +25,7 @@
 # name = "login_policy"
 # type = "choice"
 # label = "Who may log in"
-# description = "all lets every domain user log in; groups_users lets only the groups and users listed in permit"
+# description = "Use all to let every domain user log in, or groups_users to let only the groups and users listed in permit"
 # choices = ["all", "groups_users"]
 # default = "all"
 # [[parameter]]

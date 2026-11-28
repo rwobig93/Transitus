@@ -8,14 +8,14 @@
 # name = "mode"
 # type = "choice"
 # label = "What to do"
-# description = "report lists the pending updates, changes nothing and ignores dry_run_only; apply installs them after you confirm the plan"
+# description = "Report lists the pending updates, changes nothing and ignores dry_run_only; apply installs them after you confirm the plan"
 # choices = ["report", "apply"]
 # default = "report"
 # [[parameter]]
 # name = "scope"
 # type = "choice"
 # label = "Which updates"
-# description = "all, or only the security updates"
+# description = "Every pending update, or only the security updates"
 # choices = ["all", "security"]
 # default = "all"
 # [[parameter]]

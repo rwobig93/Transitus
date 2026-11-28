@@ -9,7 +9,7 @@
 # name = "scope"
 # type = "choice"
 # label = "Which services to list"
-# description = "failed units, running units or every loaded service; you pick the unit from the list"
+# description = "Failed units, running units or every loaded service; you pick the unit from the list"
 # choices = ["failed", "running", "all"]
 # default = "failed"
 #

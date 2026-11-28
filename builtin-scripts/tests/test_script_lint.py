@@ -187,8 +187,6 @@ class ScriptLint:
 			report(None, "the script description is one trimmed line")
 		elif len(description) > MAX_DESCRIPTION:
 			report(None, f"the script description is {len(description)} characters; at most {MAX_DESCRIPTION}")
-		elif description.endswith("."):
-			report(None, "the script description has no trailing period")
 
 	def __parameters(self, source: str, report: "Reporter") -> None:
 		text = self.block(source, PARAMETERS_MARKER)
@@ -399,6 +397,9 @@ class ManifestTextLint:
 		except tomllib.TOMLDecodeError:
 			return []
 		problems = [f"{name}: the parameters block has the unknown key `{unknown}`" for unknown in sorted(set(block) - self.BLOCK_KEYS)]
+		script_description = block.get("description")
+		if isinstance(script_description, str) and script_description.strip():
+			problems += [f"{name}: the script description {problem}" for problem in self.sentence_problems(script_description, True)]
 		for entry in declared:
 			if not isinstance(entry, dict):
 				continue
@@ -407,11 +408,32 @@ class ManifestTextLint:
 				value = entry.get(field)
 				if not isinstance(value, str) or not value.strip():
 					problems.append(f"{name}: parameter `{key}` needs a non-empty `{field}`")
+				else:
+					problems += [f"{name}: the {field} of parameter `{key}` {problem}" for problem in self.sentence_problems(value, field == "description")]
 			if key == DRY_RUN_ONLY:
 				for field, shared in (("label", DRY_RUN_LABEL), ("description", DRY_RUN_DESCRIPTION)):
 					if entry.get(field) is not None and entry.get(field) != shared:
 						problems.append(f"{name}: parameter `{key}` has the {field} {entry.get(field)!r}; use {shared!r}")
 		return problems + self.limits(declared, name)
+
+	@staticmethod
+	def sentence_problems(text: str, sentences_allowed: bool) -> list[str]:
+		"""A text is one trimmed line whose sentences start with a capital; a single sentence has no final period and several sentences each end with one.
+		A label (`sentences_allowed` false) is never more than one sentence."""
+		problems: list[str] = []
+		if text != text.strip() or "\n" in text or "\r" in text:
+			problems.append("is not one trimmed line")
+		sentences = text.split(". ")
+		for sentence in sentences:
+			if not sentence[:1] or not (sentence[0].isupper() or sentence[0].isdigit()):
+				problems.append(f"has the sentence `{sentence}` without a capital")
+		if len(sentences) > 1 and not sentences_allowed:
+			problems.append("has several sentences")
+		elif len(sentences) > 1 and not text.endswith("."):
+			problems.append("has several sentences and no final period")
+		elif len(sentences) == 1 and text.endswith("."):
+			problems.append("is one sentence and has a final period")
+		return problems
 
 	@classmethod
 	def limits(cls, declared: list[object], name: str) -> list[str]:
@@ -687,9 +709,9 @@ class ScriptLintTests(unittest.TestCase):
 		self.assertProblem(self.manifest_problems(CLEAN.replace('# label = "Mode"', '# label = "  "')), "parameter `mode` needs a non-empty `label`")
 
 	def test_text_longer_than_the_app_accepts_is_reported(self) -> None:
-		self.assertProblem(self.manifest_problems(CLEAN.replace('"How to run"', f'"{"d" * 201}"')), "parameter `mode` has a description of 201 characters; at most 200")
+		self.assertProblem(self.manifest_problems(CLEAN.replace('"How to run"', f'"{"D" * 201}"')), "parameter `mode` has a description of 201 characters; at most 200")
 		self.assertProblem(self.manifest_problems(CLEAN.replace('"Mode"', f'"{"l" * 201}"')), "parameter `mode` has a label of 201 characters")
-		self.assertEqual(self.manifest_problems(CLEAN.replace('"How to run"', f'"{"d" * 200}"')), [])
+		self.assertEqual(self.manifest_problems(CLEAN.replace('"How to run"', f'"{"D" * 200}"')), [])
 
 	CHOICE = '# type = "choice"\n# choices = ["a", "b"]'
 
@@ -723,6 +745,30 @@ class ScriptLintTests(unittest.TestCase):
 		)
 		self.assertProblem(self.manifest_problems(CLEAN.replace('# label = "Dry run only"\n', "")), "parameter `dry_run_only` needs a non-empty `label`")
 
+	def test_manifest_text_sentence_rules_are_reported_for_every_text(self) -> None:
+		script = '# description = "Sample script for the lint rules"'
+		label = '# label = "Mode"'
+		description = '# description = "How to run"'
+		cases = (
+			(script, '# description = "Ends with a period."', "script description is one sentence and has a final period"),
+			(script, '# description = "One. Two"', "script description has several sentences and no final period"),
+			(script, '# description = "One. two."', "script description has the sentence `two.` without a capital"),
+			(script, '# description = "lower case"', "script description has the sentence `lower case` without a capital"),
+			(label, '# label = "Mode."', "label of parameter `mode` is one sentence and has a final period"),
+			(label, '# label = "mode"', "label of parameter `mode` has the sentence `mode` without a capital"),
+			(label, '# label = "Mode. Other."', "label of parameter `mode` has several sentences"),
+			(description, '# description = "How to run."', "description of parameter `mode` is one sentence and has a final period"),
+			(description, '# description = "How to run. Then stop"', "description of parameter `mode` has several sentences and no final period"),
+			(description, '# description = "How to run. then stop."', "description of parameter `mode` has the sentence `then stop.` without a capital"),
+			(description, '# description = "how to run"', "description of parameter `mode` has the sentence `how to run` without a capital"),
+			(description, '# description = " How to run"', "description of parameter `mode` is not one trimmed line"),
+			(description, '# description = "How to run\\nnow"', "description of parameter `mode` is not one trimmed line"),
+		)
+		for old, new, text in cases:
+			with self.subTest(text=text):
+				self.assertProblem(self.manifest_problems(CLEAN.replace(old, new)), text)
+		self.assertEqual(self.manifest_problems(CLEAN.replace(script, '# description = "One. Two."').replace(description, '# description = "Run it. 2 modes exist."')), [])
+
 	def test_every_script_manifest_text_is_complete_and_shared(self) -> None:
 		for path in sorted(SCRIPT_ROOT.glob("*.py")):
 			with self.subTest(script=path.name):
@@ -752,8 +798,7 @@ class ScriptLintTests(unittest.TestCase):
 		self.assertProblem(self.broken(line, '# description = "  "'), "non-empty `description`")
 		self.assertProblem(self.broken(line, '# description = " padded"'), "one trimmed line")
 		self.assertProblem(self.broken(line, '# description = "two\\nlines"'), "one trimmed line")
-		self.assertProblem(self.broken(line, f'# description = "{"d" * 201}"'), "at most 200")
-		self.assertProblem(self.broken(line, '# description = "Ends with a period."'), "trailing period")
+		self.assertProblem(self.broken(line, f'# description = "{"D" * 201}"'), "at most 200")
 		self.assertEqual(self.broken(line, f'# description = "{"d" * 200}"'), [])
 
 	def test_a_script_without_a_parameters_block_fails(self) -> None:

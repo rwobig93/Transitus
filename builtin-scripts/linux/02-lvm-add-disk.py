@@ -18,7 +18,7 @@
 # name = "grow_by"
 # type = "string"
 # label = "Grow by"
-# description = "all (every free byte of the volume group once the disk is in it) or a size to add to the logical volume, such as 20G or 512M (K to P, at least 16 MiB)."
+# description = "Use all (every free byte of the volume group once the disk is in it) or a size to add to the logical volume, such as 20G or 512M (K to P, at least 16 MiB)"
 # default = "all"
 # [[parameter]]
 # name = "dry_run_only"

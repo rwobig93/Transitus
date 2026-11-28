@@ -112,7 +112,7 @@ class ActionTests(UsersCase):
 		self.assertEqual(spec.choices, ("lock", "unlock", "add_to_group"))
 		manifest = ScriptLoader.path_of("user-account").read_text(encoding="utf-8")
 		self.assertIn(
-			'# label = "Action"\n# description = "lock and unlock change the password lock of the user; add_to_group appends the user to a group"\n# required = true\n', manifest
+			'# label = "Action"\n# description = "Lock and unlock change the password lock of the user; add_to_group appends the user to a group"\n# required = true\n', manifest
 		)
 
 	def test_a_given_action_asks_no_question(self) -> None:

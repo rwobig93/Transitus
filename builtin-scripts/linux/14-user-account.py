@@ -10,7 +10,7 @@
 # name = "action"
 # type = "choice"
 # label = "Action"
-# description = "lock and unlock change the password lock of the user; add_to_group appends the user to a group"
+# description = "Lock and unlock change the password lock of the user; add_to_group appends the user to a group"
 # required = true
 # choices = ["lock", "unlock", "add_to_group"]
 # [[parameter]]
@@ -24,7 +24,7 @@
 # name = "group"
 # type = "string"
 # label = "Group"
-# description = "Required for add_to_group: an existing group, for example wheel or sudo. The user is appended, never replaced"
+# description = "Required for add_to_group: an existing group, for example wheel or sudo. The user is appended, never replaced."
 # [[parameter]]
 # name = "dry_run_only"
 # type = "boolean"

@@ -10,7 +10,7 @@
 # name = "action"
 # type = "choice"
 # label = "Action"
-# description = "add appends the public key to the user's authorized_keys; remove lists the keys of the user by fingerprint and deletes the ones you pick"
+# description = "Add appends the public key to the user's authorized_keys; remove lists the keys of the user by fingerprint and deletes the ones you pick"
 # choices = ["add", "remove"]
 # default = "add"
 # [[parameter]]
@@ -24,7 +24,7 @@
 # name = "public_key"
 # type = "string"
 # label = "Public key (one line)"
-# description = "Required for add: a .pub line (ssh-ed25519, ssh-rsa, ecdsa-sha2-*, sk-*). For remove: optional, the key to delete; empty lists the keys by fingerprint to pick. Never paste a private key"
+# description = "Required for add: a .pub line (ssh-ed25519, ssh-rsa, ecdsa-sha2-*, sk-*). For remove: optional, the key to delete; empty lists the keys by fingerprint to pick. Never paste a private key."
 # [[parameter]]
 # name = "dry_run_only"
 # type = "boolean"

@@ -10,7 +10,7 @@
 # name = "engine"
 # type = "choice"
 # label = "Container engine"
-# description = "auto uses docker when it is installed, else podman"
+# description = "Auto uses docker when it is installed, else podman"
 # choices = ["auto", "docker", "podman"]
 # default = "auto"
 # [[parameter]]
@@ -25,7 +25,7 @@
 # name = "volumes_scope"
 # type = "choice"
 # label = "Volumes to prune"
-# description = "anonymous: unused anonymous volumes only; all_unused: also named unused volumes (asks you to type a confirmation that lists them)"
+# description = "Anonymous: unused anonymous volumes only; all_unused: also named unused volumes (asks you to type a confirmation that lists them)"
 # choices = ["anonymous", "all_unused"]
 # default = "anonymous"
 # [[parameter]]

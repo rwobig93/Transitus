@@ -61,7 +61,7 @@ Start with the [Quickstart](user/quickstart.md) for your first connection, then 
 | [Command line reference](user/cli-reference.md) | Every option, parameter, exit code and log format |
 | [Built-in scripts](user/builtin-scripts.md) | Ready-made sysadmin scripts for SSH tabs |
 | [Commands the built-in scripts run](user/builtin-scripts-commands.md) | The command lines each built-in script types into the tab |
-| [Sync sessions from NetBox or Nautobot](user/inventory-sync.md) | Run the inventory sync scripts, store the token, schedule them |
+| [Sync sessions from NetBox or Nautobot](user/inventory-sync.md) | Run the built-in inventory sync scripts, store the token, schedule them |
 | [Inventory sync conventions](user/inventory-sync-reference.md) | Parameters, token sources, folder tree and ownership rules |
 
 ## Administrators

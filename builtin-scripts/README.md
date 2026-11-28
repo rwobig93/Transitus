@@ -8,7 +8,8 @@ The scripts in `linux/` ship with every package, run through the Scripts panel o
 
 ## Where things live
 
-- `linux/` - the scripts, one file per task, named `NN-slug.py` (two digits, lowercase words with hyphens). `0x` is storage, `1x` identity, `2x` cleanup, `3x` audit and reports. The package stages `linux/*.py` only, so a new file there is shipped without a packaging change (`xtask/src/commands/package/builtin_scripts.rs`)
+- `linux/` - the scripts, one file per task, named `NN-slug.py` (two digits, lowercase words with hyphens). `0x` is storage, `1x` identity, `2x` cleanup, `3x` audit and reports. The package stages `linux/*.py` and `inventory/*.py`, so a new file in either is shipped without a packaging change (`xtask/src/commands/package/builtin_scripts.rs`)
+- `inventory/` - the NetBox and Nautobot inventory sync scripts (`inventory_netbox.py`, `inventory_nautobot.py`), run as `builtin:inventory/<file>`. Each is self-contained: it uses only the `transitus` client, not `transitus_sysadmin`, and has its own tests in `sdk/python/tests/test_inventory_sync.py`. The package stages `inventory/*.py` too
 - `lib/transitus_sysadmin/` - the helper, staged next to the `transitus` client in `python-client`. `task.py` holds `SysadminTask` and `SysadminRunner` (the flow), `plan.py` the `Step` and `Plan` types, `command.py` `Command`, `privilege.py` the sudo handling, `facts.py` the probe, `params.py` the parameters, `validators.py` the input checks, `lvm.py` the disk-grow steps shared by `01-lvm-expand` and `02-lvm-add-disk`, `_binding.py` the only module that talks to the SDK. `testing.py` holds the test doubles and is not staged
 - `tests/` - `core/` tests the helper, `harness/` tests the doubles, `e2e/` is the container lane, `fixtures/` holds recorded and authored command output, `test_<script>.py` tests one script, `test_script_lint.py` lints every script
 - `pyproject.toml` - ruff and mypy settings

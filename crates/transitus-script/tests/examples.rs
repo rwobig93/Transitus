@@ -781,6 +781,8 @@ fn the_inventory_sync_guide_uses_only_names_the_scripts_and_the_command_line_dec
             );
             secrets.push(secret.as_str().to_owned());
         }
+        assert!(guide.text.contains(&format!("builtin:{file}")), "{file}");
+        assert!(guide.text.contains(&format!("builtin:{file}")), "{file}");
     }
 
     for (name, value) in &given {

@@ -8,7 +8,7 @@ A script can run by itself while Transitus is open: at app start, when the vault
 
 This sets up the NetBox sync (see [Sync sessions from NetBox or Nautobot](inventory-sync.md)) to run after the first vault unlock of each day
 
-1. Open **Properties** for `example_sync_netbox.py` in the **Scripts** panel
+1. Open **Properties** for `inventory_netbox.py` in the **Built-in** group of the **Scripts** panel
 2. Under **Behaviors**, give the required parameters a **Default value**, for example `url`. An automatic run cannot ask, so a required parameter without a default stops it
 3. Bind the token parameter to your script secret under **Vault secret**, see [Bind a secret parameter to a script secret](scripting.md#bind-a-secret-parameter-to-a-script-secret)
 4. Under **Schedule**, check **First unlock of the day**

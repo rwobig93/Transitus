@@ -123,6 +123,10 @@ The full parameter list of each script, with defaults, is in its Scripts panel f
 
 The commands each script types into the tab, per script, are in [Commands the built-in scripts run](builtin-scripts-commands.md)
 
+## Inventory sync scripts
+
+Two more built-in scripts do not work on a host: `inventory/inventory_netbox.py` and `inventory/inventory_nautobot.py` read the devices of a NetBox or Nautobot server and keep a folder tree of sessions in step with them. They need no tab and no sudo, and they list their changes until you turn on `apply`. Run them as `transitus-cli run-script builtin:inventory/inventory_netbox.py`, see [Sync sessions from NetBox or Nautobot](inventory-sync.md) for the token, the parameters and scheduling. Like the other built-in scripts they run only while **Allow running built-in scripts** is on, and **Copy to my library** is the way to change one
+
 ## Changed in this release
 
 `33-users-ssh-keys` was replaced by three scripts: `12-users-list` (list), `13-user-ssh-keys` (`add`, `remove`) and `14-user-account` (`lock`, `unlock`, `add_to_group`). The behaviour, the safety rules and the typed phrase are unchanged, but nothing is migrated. Vault allowed-script lists, script secrets, schedules, triggers, button bars and command-line calls that name `33-users-ssh-keys` must be pointed at the new scripts by hand, and `action=add_key` and `action=remove_key` are now `action=add` and `action=remove`
@@ -160,4 +164,5 @@ The commands each script types into the tab, per script, are in [Commands the bu
 - [Scripting](scripting.md) for parameters, capabilities and tab binding
 - [Command line reference](cli-reference.md#built-in-scripts) for `builtin:` names and `--tab`
 - [Deployment](../admin/deployment.md#built-in-scripts) for where the folder lands
+- [Sync sessions from NetBox or Nautobot](inventory-sync.md) for the inventory sync scripts
 - [Built-in scripts: developer guide](../../builtin-scripts/README.md) to add a script and run its tests

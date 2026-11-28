@@ -2,28 +2,24 @@
 
 Audience: users
 
-Two example scripts read the devices of a NetBox or Nautobot server and keep a folder tree of SSH sessions in step with them: one session per device, in folders for its location and role. A run only reports what it would change until you turn on `apply`, and it never changes a folder or session it did not create. The parameters, folder tree and ownership rules are in [Inventory sync conventions](inventory-sync-reference.md); this page is how to run them
+Two built-in scripts read the devices of a NetBox or Nautobot server and keep a folder tree of SSH sessions in step with them: one session per device, in folders for its location and role. A run only reports what it would change until you turn on `apply`, and it never changes a folder or session it did not create. The parameters, folder tree and ownership rules are in [Inventory sync conventions](inventory-sync-reference.md); this page is how to run them
 
 ## Before you start
 
-- Transitus with the local automation API on (it is on by default; the scripts are Python, see [Scripting](scripting.md#languages)). A run is refused with exit code 6 when the API is off
+- Transitus with the local automation API on (it is on by default; the scripts are Python, see [Scripting](scripting.md#languages)). A run is refused with exit code 6 when the API is off, and so is a `builtin:` run while **Settings > Automation > Allow running built-in scripts** is off
 - An API token for the server that can read devices, virtual machines, locations and racks. Create a read-only one in NetBox or Nautobot
 - Optional: a custom field on the devices that holds the label of a vault credential, so each new session signs in with it. Its key is `transitus_vault_entry` unless you set `vault_field`. Enter the key exactly as defined on the server, not its label. A dotted path such as `vault.entry` reads a nested value. Turn the lookup off with `use_vault_field=false`, see [Credential lookup](inventory-sync-reference.md#credential-lookup)
 
-## Get the scripts
+## The scripts
 
-The scripts are examples, not part of the install. Download the one for your server from the [examples folder of the repository](https://gitlab.wobig.tech/applications/transitus/-/tree/main/examples/python):
+The scripts are built in: they ship with Transitus, so there is nothing to download, copy or install with pip. They are read-only and appear in the **Scripts** panel and the button bar editor while **Enable built-in scripts** is on. They run from the panel, a button or `transitus-cli` only while **Settings > Automation > Allow running built-in scripts** is on (it is by default), see [Built-in scripts](builtin-scripts.md)
 
-| Server | File |
-| --- | --- |
-| NetBox | `example_sync_netbox.py` |
-| Nautobot | `example_sync_nautobot.py` |
+| Server | Script | Name for `transitus-cli` |
+| --- | --- | --- |
+| NetBox | `inventory_netbox.py` | `builtin:inventory/inventory_netbox.py` |
+| Nautobot | `inventory_nautobot.py` | `builtin:inventory/inventory_nautobot.py` |
 
-1. Copy the file into your scripts folder: `%LOCALAPPDATA%\Transitus\scripts` on Windows, `~/.local/share/Transitus/scripts` on Linux, or the folder in **Settings > Automation > Script folder**
-2. Open it in an editor. Change the defaults at the top and the tree to your needs. If you store the token under another name than `netbox` or `nautobot`, list that name in the `secrets` line of the manifest
-3. In the **Scripts** panel choose **Refresh**. The script appears in the list. There is nothing to install with pip: the Python client ships with Transitus
-
-The copy is yours. A newer version in the repository is never applied to it, so compare the two when you update Transitus
+To change a script (the defaults at the top, the tree, the `secrets` line of the manifest), choose **Copy to my library** in its **Properties**. The copy is yours: edit it and run it from your own list. A newer built-in version is never applied to it, so compare the two when you update Transitus. A copy is a new script with a new identity, so allow it again for a script secret, see [The script's identity](scripting.md#the-scripts-identity)
 
 ## Store the API token
 
@@ -35,12 +31,12 @@ Use this for runs from the window, and for scheduled runs of an account with [un
 
 1. Open **Credentials** (the key icon in the toolbar) and choose the **Script secrets** tab
 2. Choose **New**. Set **Name** to `netbox` (or `nautobot`), paste the token into the masked **Value** and save
-3. Under **Allowed scripts** add the sync script, from **Add from library** or with **Add by path** and **Browse**. A script that is not listed there cannot read the secret
+3. Under **Allowed scripts** add the sync script with **Add from library** (type `inventory`), it is listed as `builtin:inventory/inventory_netbox.py` or `builtin:inventory/inventory_nautobot.py`. A script that is not listed there cannot read the secret
 
 [Script secrets](vault.md#script-secrets) has the details. Three more things must agree before the script can read the secret:
 
-- The manifest of the script lists the name in its `secrets` line. The examples list `netbox` or `nautobot`
-- The script keeps its place in the scripts folder. Renaming or moving it changes its identity, so allow it again, see [The script's identity](scripting.md#the-scripts-identity)
+- The manifest of the script lists the name in its `secrets` line. The built-in scripts list `netbox` or `nautobot`; to use another name, copy the script to your library and change the line
+- The script keeps its identity. A built-in script has the same one on every run; a copy in your library is a different script and must be allowed on its own, see [The script's identity](scripting.md#the-scripts-identity)
 - Your administrator does not forbid script secrets (the `ForbidScriptSecrets` [policy](../admin/policy-reference.md)). With the policy on, use a token file
 
 A locked vault asks you to unlock it when you start the run from the window. A scheduled run has nobody to ask, see [Run on a schedule](#run-on-a-schedule)
@@ -105,20 +101,20 @@ Make a second button that adds `apply=true` for the real run. Tick **Ask for val
 
 ## Run from the command line
 
-Run the dry run first. It prints what it would do and changes nothing:
+Run the dry run first. It prints what it would do and changes nothing. The examples use NetBox; for Nautobot use `builtin:inventory/inventory_nautobot.py` and `auth_name=nautobot`:
 
 ```bash
-transitus-cli run-script ~/.local/share/Transitus/scripts/example_sync_netbox.py --arg url=https://netbox.example.net --arg auth_name=netbox
+transitus-cli run-script builtin:inventory/inventory_netbox.py --arg url=https://netbox.example.net --arg auth_name=netbox
 ```
 
 ```powershell
-transitus-cli run-script "$env:LOCALAPPDATA\Transitus\scripts\example_sync_netbox.py" --arg url=https://netbox.example.net --arg auth_name=netbox
+transitus-cli run-script builtin:inventory/inventory_netbox.py --arg url=https://netbox.example.net --arg auth_name=netbox
 ```
 
 Add `--arg apply=true` to save the changes. To read the token from a file, replace `auth_name` with `auth_file`:
 
 ```bash
-transitus-cli run-script ~/.local/share/Transitus/scripts/example_sync_netbox.py --arg url=https://netbox.example.net --arg auth_file="$HOME/.config/netbox-token" --arg apply=true --log ~/netbox-sync.log --timeout 900
+transitus-cli run-script builtin:inventory/inventory_netbox.py --arg url=https://netbox.example.net --arg auth_file="$HOME/.config/netbox-token" --arg apply=true --log ~/netbox-sync.log --timeout 900
 ```
 
 Check how the run ended:
@@ -159,7 +155,7 @@ This works only while Transitus is open and the vault is unlocked. Use cron or a
 ### Cron
 
 ```text
-0 2 * * * /usr/bin/transitus-cli run-script "$HOME/.local/share/Transitus/scripts/example_sync_netbox.py" --headless --arg url=https://netbox.example.net --arg auth_file="$HOME/.config/netbox-token" --arg apply=true --timeout 900 --log "$HOME/.local/share/Transitus/logs/netbox-sync.log"
+0 2 * * * /usr/bin/transitus-cli run-script builtin:inventory/inventory_netbox.py --headless --arg url=https://netbox.example.net --arg auth_file="$HOME/.config/netbox-token" --arg apply=true --timeout 900 --log "$HOME/.local/share/Transitus/logs/netbox-sync.log"
 ```
 
 ### systemd user timer
@@ -172,7 +168,7 @@ Description=Sync Transitus sessions from NetBox
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/transitus-cli run-script %h/.local/share/Transitus/scripts/example_sync_netbox.py --headless --arg url=https://netbox.example.net --arg auth_name=netbox --arg apply=true --timeout 900 --log %h/.local/share/Transitus/logs/netbox-sync.log
+ExecStart=/usr/bin/transitus-cli run-script builtin:inventory/inventory_netbox.py --headless --arg url=https://netbox.example.net --arg auth_name=netbox --arg apply=true --timeout 900 --log %h/.local/share/Transitus/logs/netbox-sync.log
 ```
 
 Save `~/.config/systemd/user/transitus-netbox-sync.timer`:
@@ -201,7 +197,7 @@ Build the action with the paths of your install, then register the task as in [S
 
 ```powershell
 $cli = "$env:LOCALAPPDATA\Programs\Transitus\transitus-cli.exe"
-$action = New-ScheduledTaskAction -Execute $cli -Argument "run-script `"$env:LOCALAPPDATA\Transitus\scripts\example_sync_netbox.py`" --headless --arg url=https://netbox.example.net --arg auth_file=`"$env:USERPROFILE\netbox-token.txt`" --arg apply=true --timeout 900 --log `"$env:LOCALAPPDATA\Transitus\logs\netbox-sync.log`""
+$action = New-ScheduledTaskAction -Execute $cli -Argument "run-script builtin:inventory/inventory_netbox.py --headless --arg url=https://netbox.example.net --arg auth_file=`"$env:USERPROFILE\netbox-token.txt`" --arg apply=true --timeout 900 --log `"$env:LOCALAPPDATA\Transitus\logs\netbox-sync.log`""
 ```
 
 The `S4U` task of that guide can read the token file. To use a script secret instead, store the account password with the task, turn on unattended unlock for the account and replace the `auth_file` argument with `--arg auth_name=netbox`

@@ -94,6 +94,10 @@ pub struct ReleaseSource {
 }
 
 impl ReleaseSource {
+    #[expect(
+        clippy::expect_used,
+        reason = "OFFICIAL_LATEST_RELEASE_URL is a pinned literal covered by the check tests"
+    )]
     pub fn official() -> Self {
         Self {
             latest_release_url: Url::parse(OFFICIAL_LATEST_RELEASE_URL)
@@ -112,6 +116,7 @@ impl ReleaseSource {
     }
 
     #[cfg(feature = "e2e-test-hooks")]
+    #[expect(clippy::expect_used, reason = "UNCONFIGURED_URL is a pinned literal")]
     pub(crate) fn for_build() -> Self {
         Self::from_e2e_env().unwrap_or_else(|err| {
             tracing::warn!(error = %err, "e2e hooks build without a usable release URL: checks fail");

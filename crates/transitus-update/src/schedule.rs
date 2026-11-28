@@ -50,6 +50,10 @@ pub struct UpdateScheduler {
 }
 
 impl UpdateScheduler {
+    #[expect(
+        clippy::expect_used,
+        reason = "a failed thread spawn means the OS is out of resources and the check cannot run"
+    )]
     pub fn start<F>(checker: Arc<UpdateChecker>, initial_delay: Duration, on_result: F) -> Self
     where
         F: Fn(UpdateCheckResult) + Send + 'static,
@@ -88,6 +92,10 @@ impl UpdateScheduler {
     ///
     /// The due time is read again after every wait, so a check made meanwhile pushes the next one
     /// out instead of adding one.
+    #[expect(
+        clippy::expect_used,
+        reason = "a failed thread spawn means the OS is out of resources and the schedule cannot run"
+    )]
     pub fn start_due<D, F>(min_delay: Duration, until_due: D, on_due: F) -> Self
     where
         D: Fn() -> Duration + Send + 'static,

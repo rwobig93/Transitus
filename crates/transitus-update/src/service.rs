@@ -86,6 +86,10 @@ impl UpdateService {
     /// previous run, resumes an install deferred or postponed by it, and starts the background
     /// schedule. `observer` receives every [`UpdateEvent`] in order on a thread of its own,
     /// starting with the current status.
+    #[expect(
+        clippy::expect_used,
+        reason = "a failed thread spawn means the OS is out of resources and the service cannot run"
+    )]
     pub fn start(
         config: UpdateServiceConfig,
         sessions: impl SessionActivity + 'static,

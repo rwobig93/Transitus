@@ -184,7 +184,8 @@ impl CheckReport {
             install_kind: self.install_kind_word(),
             error_class: self.error_class.map(CheckErrorClass::as_str),
         };
-        serde_json::to_string(&line).expect("the report serializes")
+        // The line holds only strings and options, which always serialize.
+        serde_json::to_string(&line).unwrap_or_default()
     }
 }
 

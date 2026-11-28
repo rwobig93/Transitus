@@ -9,6 +9,11 @@
 //! Also public with the `e2e-test-hooks` feature, for the release server of the
 //! end-to-end update test; never part of a release build.
 
+#![allow(
+    clippy::expect_used,
+    reason = "test support: a failed bind or a poisoned request log should abort the test"
+)]
+
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};

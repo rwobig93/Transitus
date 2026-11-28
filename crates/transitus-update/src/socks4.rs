@@ -219,10 +219,12 @@ impl<In: Transport> Connector<In> for Socks4UserId {
         chained: Option<In>,
     ) -> Result<Option<Self::Out>, Error> {
         let proxy = details.config.proxy();
-        let Some(user) = Self::user_id(proxy, details.uri).filter(|_| chained.is_none()) else {
+        let Some((proxy, user)) = proxy
+            .zip(Self::user_id(proxy, details.uri))
+            .filter(|_| chained.is_none())
+        else {
             return Ok(chained.map(Either::A));
         };
-        let proxy = proxy.expect("a user id comes from a proxy");
         let target = Self::target(details, proxy)?;
         let mut stream = Self::open(details, proxy)?;
         let wait = details.timeout.not_zero().map(|after| *after);

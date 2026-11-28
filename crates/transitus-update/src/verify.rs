@@ -163,6 +163,10 @@ impl fmt::Debug for TrustedKeys {
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the embedded release keys are compiled in and decoded by the verify tests"
+)]
 fn decode_key(pub_file: &str) -> PublicKey {
     PublicKey::decode(pub_file.trim_start_matches('\u{feff}'))
         .expect("an embedded minisign public key is valid (checked by the verify tests)")

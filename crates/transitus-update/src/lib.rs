@@ -9,6 +9,8 @@
 //! anything not strictly newer, checks the package's SHA-256 and installs it for the detected
 //! [`InstallKind`]. [`AutoInstallGate`] decides between notify-only and automatic installs.
 
+#![warn(clippy::unwrap_used, clippy::expect_used)]
+
 mod check;
 mod manifest;
 mod proxy;

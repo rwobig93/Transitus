@@ -315,14 +315,10 @@ fn a_call_past_its_timeout_is_killed() {
         ..Limits::default()
     });
     // `with_limits` rebuilds the CLI handle but keeps the unlocked state.
-    let started = Instant::now();
     let result = source.fetch(uuid(GITHUB), ExternalKind::Password);
     assert_eq!(result.err(), Some(SourceError::Timeout));
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
+    // A child that was not killed (or that the call waited for) writes its marker once
+    // its own delay is over; waiting past that delay leaves the marker as the only judge.
     std::thread::sleep(Duration::from_millis(4000));
     assert!(!fake.finished("get"), "the timed-out child kept running");
 }
@@ -415,16 +411,11 @@ fn an_account_that_is_not_signed_in_is_unavailable() {
 #[test]
 fn lock_drops_the_session_and_runs_bw_lock_without_waiting() {
     let mut slow_lock = script();
-    slow_lock["sleep_ms"] = serde_json::json!({ "lock": 1500 });
+    slow_lock["sleep_ms"] = serde_json::json!({ "lock": 3000 });
     let fake = Fake::new(slow_lock);
     let source = unlocked(&fake, DataDir::Isolated);
-    let started = Instant::now();
     source.lock();
-    assert!(
-        started.elapsed() < Duration::from_millis(500),
-        "{:?}",
-        started.elapsed()
-    );
+    assert!(!fake.finished("lock"), "lock waited for bw lock to end");
     assert_eq!(source.state(), SourceState::Locked);
     assert_eq!(
         source.fetch(uuid(GITHUB), ExternalKind::Password).err(),

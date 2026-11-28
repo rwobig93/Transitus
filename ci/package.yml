@@ -226,6 +226,11 @@ smoke:appimage:
   needs:
     - job: package:linux
       artifacts: true
+  # The AppImage leaves out the libraries a desktop provides (libasound is not bundled), so the
+  # bare container installs it, as a desktop host would have it.
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends libasound2t64
   script:
     - bash scripts/ci/smoke-linux.sh appimage target/package/dist/transitus-*.AppImage
 
@@ -264,6 +269,11 @@ smoke:appimage:release:
   needs:
     - job: package:linux:release
       artifacts: true
+  # The AppImage leaves out the libraries a desktop provides (libasound is not bundled), so the
+  # bare container installs it, as a desktop host would have it.
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends libasound2t64
   script:
     - bash scripts/ci/smoke-linux.sh appimage target/package/dist/transitus-*.AppImage
 

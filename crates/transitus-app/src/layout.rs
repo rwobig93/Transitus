@@ -870,7 +870,7 @@ mod tests {
         let state = ConnectionState::Connected;
         let long = "Panel layout notice  |  ".to_owned() + &"notice ".repeat(80);
         let segment = || Some(crate::session::status_bar::view(&status, &state));
-        for window in [900.0, 700.0, 520.0] {
+        for window in [900.0, 700.0, 520.0, 480.0] {
             let bare = placed_status(StatusBar::new("Notice".into()), window);
             assert!(
                 status_separators(&bare).is_empty(),
@@ -992,7 +992,7 @@ mod tests {
         let status = crowded_status();
         let state = ConnectionState::Connected;
         let long = "Panel layout notice  |  ".to_owned() + &"notice ".repeat(80);
-        for window in [900.0, 700.0, 520.0] {
+        for window in [900.0, 700.0, 520.0, 480.0] {
             for notice in [long.as_str(), ""] {
                 let bar = StatusBar::new(notice.to_owned())
                     .session(Some(crate::session::status_bar::view(&status, &state)))
@@ -1066,7 +1066,7 @@ mod tests {
     #[test]
     fn a_long_notice_ends_at_or_left_of_the_warnings_pill() {
         let long = "Panel layout notice  |  ".to_owned() + &"notice ".repeat(80);
-        for window in [900.0, 700.0, 520.0] {
+        for window in [900.0, 700.0, 520.0, 480.0] {
             let placed =
                 placed_status(StatusBar::new(long.clone()).warnings(Some(pill(3))), window);
             let pill = bounds_of(&placed, "layout-test-pill");

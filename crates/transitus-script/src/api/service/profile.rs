@@ -29,7 +29,9 @@ impl Api {
                 )
             }
             Request::SetDefaultProfile(p) => to_json(self.store.set_default_profile(p.kind, p.id)?),
-            _ => unreachable!("dispatch_profile is only given profile requests"),
+            _ => Err(ApiError::invalid(
+                "the request does not belong to this method group",
+            )),
         }
     }
 }

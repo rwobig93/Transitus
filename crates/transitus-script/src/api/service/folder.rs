@@ -20,7 +20,9 @@ impl Api {
             Request::RenameFolder(p) => to_json(self.store.rename_folder(p.id, p.name)?),
             Request::MoveFolder(p) => to_json(self.store.move_folder(p.id, p.parent)?),
             Request::DeleteFolder(p) => to_json(self.store.delete_folder(p.id)?),
-            _ => unreachable!("dispatch_folder is only given folder requests"),
+            _ => Err(ApiError::invalid(
+                "the request does not belong to this method group",
+            )),
         }
     }
 }

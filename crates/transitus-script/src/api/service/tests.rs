@@ -21,6 +21,7 @@ use crate::api::text::{ReadTextSpec, TextPage};
 use crate::api::validators::ProfileValidators;
 use crate::api::{BroadcastCaller, LocalShellAccess, TabHolder, VaultAccess};
 
+mod dispatch_groups;
 mod export;
 mod forwards;
 mod import;

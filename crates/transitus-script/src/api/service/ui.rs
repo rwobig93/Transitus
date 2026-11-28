@@ -23,7 +23,9 @@ impl Api {
             Request::Input(p) => self.ask(UiPrompt::Input(p), origin, cancel).await,
             Request::Form(p) => self.ask(UiPrompt::Form(p), origin, cancel).await,
             Request::Secret(p) => self.ask(UiPrompt::Secret(p), origin, cancel).await,
-            _ => unreachable!("dispatch_ui is only given ui requests"),
+            _ => Err(ApiError::invalid(
+                "the request does not belong to this method group",
+            )),
         }
     }
 }

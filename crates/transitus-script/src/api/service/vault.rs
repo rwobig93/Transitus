@@ -62,7 +62,9 @@ impl Api {
                     .map_err(|err| caller.refusal(err, &p.name))?;
                 to_json(ScriptSecretSaved { created })
             }
-            _ => unreachable!("dispatch_vault is only given vault requests"),
+            _ => Err(ApiError::invalid(
+                "the request does not belong to this method group",
+            )),
         }
     }
 }

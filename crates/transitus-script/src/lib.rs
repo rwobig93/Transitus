@@ -1,6 +1,8 @@
 //! Scripting and automation: the language-neutral automation API model that the Lua and
 //! JavaScript engines and the JSON-RPC server adapt.
 
+#![warn(clippy::unwrap_used, clippy::expect_used)]
+
 pub mod api;
 pub mod host;
 pub mod js;

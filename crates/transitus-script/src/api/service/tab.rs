@@ -81,7 +81,9 @@ impl Api {
                 let call = host.invoke_button_with(p.tab, p.bar, p.button, answers, vault);
                 to_json(live(cancel, call).await?)
             }
-            _ => unreachable!("dispatch_tab is only given tab requests"),
+            _ => Err(ApiError::invalid(
+                "the request does not belong to this method group",
+            )),
         }
     }
 }

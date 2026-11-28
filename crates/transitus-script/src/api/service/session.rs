@@ -32,7 +32,9 @@ impl Api {
                 self.store.connectable(p.id)?;
                 to_json(live(cancel, host.connect(p.id)).await?)
             }
-            _ => unreachable!("dispatch_session is only given session requests"),
+            _ => Err(ApiError::invalid(
+                "the request does not belong to this method group",
+            )),
         }
     }
 }

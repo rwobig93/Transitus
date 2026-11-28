@@ -14,7 +14,18 @@ use crate::tab_choice::TabChoice;
 
 /// Run Transitus scripts from a terminal, cron or Windows Task Scheduler
 #[derive(Debug, Parser)]
-#[command(name = "transitus-cli", version = RELEASE_VERSION_TEXT)]
+#[command(
+    name = "transitus-cli",
+    version = RELEASE_VERSION_TEXT,
+    about = "Run Transitus scripts from a terminal, cron or Windows Task Scheduler",
+    long_about = "Run Transitus scripts and manage Transitus data from a terminal, cron or Windows \
+Task Scheduler.\n\n\
+A script runs against the running Transitus when there is one, otherwise headless against the \
+saved sessions. The exit code tells a wrapper what happened: 0 success, 1 script failed, 2 usage \
+error, 3 timed out, 4 store busy, 5 connection failed, 6 refused by policy, 7 internal error, \
+8 vault unavailable, 9 declined, 130 interrupted.\n\n\
+Every option, exit code and log format is described in docs/user/cli-reference.md."
+)]
 pub struct CommandLine {
     #[command(subcommand)]
     pub command: Command,
@@ -588,6 +599,41 @@ pub struct ImportArgs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
+
+    fn undocumented(command: &clap::Command, path: &str, found: &mut Vec<String>) {
+        for arg in command.get_arguments() {
+            let generated = matches!(arg.get_id().as_str(), "help" | "version");
+            if !generated
+                && !arg.is_hide_set()
+                && arg.get_help().is_none()
+                && arg.get_long_help().is_none()
+            {
+                found.push(format!("{path} argument `{}`", arg.get_id()));
+            }
+        }
+        for sub in command.get_subcommands() {
+            if sub.get_name() == "help" {
+                continue;
+            }
+            let sub_path = format!("{path} {}", sub.get_name());
+            if sub.get_about().is_none() && sub.get_long_about().is_none() {
+                found.push(format!("{sub_path} (subcommand)"));
+            }
+            undocumented(sub, &sub_path, found);
+        }
+    }
+
+    #[test]
+    fn every_command_and_argument_has_help_text() {
+        let root = CommandLine::command();
+        let mut found = Vec::new();
+        if root.get_about().is_none() || root.get_long_about().is_none() {
+            found.push("transitus-cli needs both about and long_about".to_owned());
+        }
+        undocumented(&root, "transitus-cli", &mut found);
+        assert!(found.is_empty(), "missing help text: {found:#?}");
+    }
 
     fn parse(args: &[&str]) -> Result<RunScriptArgs, clap::Error> {
         let line = ["transitus-cli", "run-script"].iter().chain(args);

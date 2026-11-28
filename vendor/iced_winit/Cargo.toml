@@ -111,7 +111,7 @@ version = "2"
 version = "0.1"
 
 [dependencies.transitus-gpu-recovery]
-version = "0.1.0"
+version = "1.0.0"
 path = "../../crates/transitus-gpu-recovery"
 
 [dependencies.window_clipboard]

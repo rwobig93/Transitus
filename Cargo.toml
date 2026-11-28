@@ -31,7 +31,7 @@ members = [
 edition = "2024"
 license = "MIT"
 repository = "https://gitlab.wobig.tech/applications/transitus"
-version = "0.1.0"
+version = "1.0.0"
 rust-version = "1.99.1"
 
 # A crate that needs `unsafe` (for example mlock handling or GPU shader

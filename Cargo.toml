@@ -64,9 +64,9 @@ iced_wgpu = { path = "vendor/iced_wgpu" }
 iced_winit = { path = "vendor/iced_winit" }
 
 # Unwinding stays enabled: catch_unwind guards (panic boundaries in the app, core, rdp and gpu recovery) rely on it.
+# The default codegen units stay: one unit nearly tripled the package jobs (Windows ~48 of its 50 minutes).
 [profile.release]
 lto = "thin"
-codegen-units = 1
 strip = "debuginfo"
 
 # Dependencies build without debug info to keep target/ small; workspace crates keep full debug info.

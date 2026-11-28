@@ -1,0 +1,16 @@
+credentials:write
+export:write
+import:write
+profiles:write
+secrets:read
+secrets:write
+sessions:read
+sessions:write
+tabs:any
+tabs:exec
+tabs:forward
+tabs:local
+tabs:read
+tabs:write
+ui:prompt
+vault:list

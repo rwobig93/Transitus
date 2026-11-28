@@ -1,0 +1,334 @@
+api.version
+api.version result.major
+api.version result.minor
+broadcast.send
+broadcast.send params.keys
+broadcast.send params.line_ending
+broadcast.send params.target
+broadcast.send params.text
+broadcast.send result.tabs
+button_bars.invoke
+button_bars.invoke params.answers
+button_bars.invoke params.bar
+button_bars.invoke params.button
+button_bars.invoke params.tab
+button_bars.invoke params.use_defaults
+button_bars.list
+export.write
+export.write params.categories
+export.write params.force
+export.write params.passphrase
+export.write params.path
+export.write result.counts
+export.write result.path
+folders.create
+folders.create params.name
+folders.create params.parent
+folders.create result.id
+folders.create result.name
+folders.create result.parent
+folders.delete
+folders.delete params.id
+folders.list
+folders.move
+folders.move params.id
+folders.move params.parent
+folders.move result.id
+folders.move result.name
+folders.move result.parent
+folders.rename
+folders.rename params.id
+folders.rename params.name
+folders.rename result.id
+folders.rename result.name
+folders.rename result.parent
+import.apply
+import.apply params.apply_settings
+import.apply params.categories
+import.apply params.conflicts
+import.apply params.mode
+import.apply params.passphrase
+import.apply params.path
+import.apply result.applied
+import.apply result.conflicts
+import.apply result.counts
+import.apply result.credentials_not_imported
+import.apply result.locked
+import.apply result.script_changes
+import.apply result.settings_applied
+import.apply result.settings_changes
+profiles.create
+profiles.create params.kind
+profiles.create params.profile
+profiles.delete
+profiles.delete params.id
+profiles.delete params.kind
+profiles.delete params.replacement
+profiles.delete params.use_default
+profiles.delete result.reassigned
+profiles.get
+profiles.get params.id
+profiles.get params.kind
+profiles.get_default
+profiles.get_default params.kind
+profiles.list
+profiles.list params.kind
+profiles.set_default
+profiles.set_default params.id
+profiles.set_default params.kind
+profiles.update
+profiles.update params.id
+profiles.update params.kind
+profiles.update params.profile
+run.info
+run.info result.any_tab
+run.info result.attended
+run.info result.label
+run.info result.tab
+run.set_progress
+run.set_progress params.fraction
+run.set_progress params.message
+run.set_result
+run.set_result params.rows
+run.set_result params.sections
+run.set_result params.status
+run.set_result params.summary
+secrets.get
+secrets.get params.name
+secrets.get result.value
+secrets.set
+secrets.set params.name
+secrets.set params.value
+secrets.set result.created
+sessions.connect
+sessions.connect params.id
+sessions.connect result.id
+sessions.connect result.kind
+sessions.connect result.local_shell
+sessions.connect result.session
+sessions.connect result.state
+sessions.connect result.title
+sessions.create
+sessions.create params.accent
+sessions.create params.description
+sessions.create params.folder
+sessions.create params.name
+sessions.create params.notes
+sessions.create params.protocol
+sessions.create params.protocol_profile
+sessions.create params.scripts_read_blocked
+sessions.create params.tags
+sessions.create result.accent
+sessions.create result.description
+sessions.create result.folder
+sessions.create result.id
+sessions.create result.name
+sessions.create result.notes
+sessions.create result.protocol
+sessions.create result.protocol_profile
+sessions.create result.scripts_read_blocked
+sessions.create result.tags
+sessions.delete
+sessions.delete params.id
+sessions.get
+sessions.get params.id
+sessions.get result.accent
+sessions.get result.description
+sessions.get result.folder
+sessions.get result.id
+sessions.get result.name
+sessions.get result.notes
+sessions.get result.protocol
+sessions.get result.protocol_profile
+sessions.get result.scripts_read_blocked
+sessions.get result.tags
+sessions.get_effective
+sessions.get_effective params.id
+sessions.get_effective result.device
+sessions.get_effective result.host
+sessions.get_effective result.id
+sessions.get_effective result.name
+sessions.get_effective result.notices
+sessions.get_effective result.parent
+sessions.get_effective result.protocol
+sessions.get_effective result.settings
+sessions.get_effective result.sources
+sessions.list
+sessions.list params.folder
+sessions.move
+sessions.move params.folder
+sessions.move params.id
+sessions.move result.accent
+sessions.move result.description
+sessions.move result.folder
+sessions.move result.id
+sessions.move result.name
+sessions.move result.notes
+sessions.move result.protocol
+sessions.move result.protocol_profile
+sessions.move result.scripts_read_blocked
+sessions.move result.tags
+sessions.update
+sessions.update params.session
+sessions.update result.accent
+sessions.update result.description
+sessions.update result.folder
+sessions.update result.id
+sessions.update result.name
+sessions.update result.notes
+sessions.update result.protocol
+sessions.update result.protocol_profile
+sessions.update result.scripts_read_blocked
+sessions.update result.tags
+tabs.add_forward
+tabs.add_forward params.forward
+tabs.add_forward params.tab
+tabs.add_forward result.destination
+tabs.add_forward result.id
+tabs.add_forward result.kind
+tabs.add_forward result.listen
+tabs.add_forward result.port
+tabs.disconnect
+tabs.disconnect params.tab
+tabs.forwards
+tabs.forwards params.tab
+tabs.list
+tabs.read_screen
+tabs.read_screen params.tab
+tabs.read_screen result.cursor_column
+tabs.read_screen result.cursor_row
+tabs.read_screen result.lines
+tabs.read_scrollback
+tabs.read_scrollback params.lines
+tabs.read_scrollback params.tab
+tabs.read_text
+tabs.read_text params.from_line
+tabs.read_text params.include_screen
+tabs.read_text params.join_wrapped
+tabs.read_text params.max_bytes
+tabs.read_text params.max_lines
+tabs.read_text params.tab
+tabs.read_text result.first_line
+tabs.read_text result.lines
+tabs.read_text result.lost_lines
+tabs.read_text result.next_line
+tabs.read_text result.oldest_line
+tabs.read_text result.truncated
+tabs.remove_forward
+tabs.remove_forward params.id
+tabs.remove_forward params.tab
+tabs.run_command
+tabs.run_command params.command
+tabs.run_command params.max_output_bytes
+tabs.run_command params.mode
+tabs.run_command params.secret_input
+tabs.run_command params.shell
+tabs.run_command params.strip_ansi
+tabs.run_command params.tab
+tabs.run_command params.timeout_ms
+tabs.run_command result.completed_by
+tabs.run_command result.exit_status
+tabs.run_command result.mode
+tabs.run_command result.signal
+tabs.run_command result.stderr
+tabs.run_command result.stdout
+tabs.run_command result.truncated
+tabs.send_keys
+tabs.send_keys params.keys
+tabs.send_keys params.tab
+tabs.send_keys result.skipped
+tabs.send_text
+tabs.send_text params.tab
+tabs.send_text params.text
+tabs.send_text result.skipped
+tabs.wait_for
+tabs.wait_for params.pattern
+tabs.wait_for params.regex
+tabs.wait_for params.tab
+tabs.wait_for params.timeout_ms
+tabs.wait_for result.text
+ui.checklist
+ui.checklist params.max
+ui.checklist params.message
+ui.checklist params.min
+ui.checklist params.options
+ui.checklist params.tab
+ui.checklist params.timeout_ms
+ui.checklist params.title
+ui.checklist result.submitted
+ui.checklist result.values
+ui.choose
+ui.choose params.buttons
+ui.choose params.default
+ui.choose params.message
+ui.choose params.tab
+ui.choose params.timeout_ms
+ui.choose params.title
+ui.choose result.submitted
+ui.choose result.value
+ui.confirm
+ui.confirm params.danger
+ui.confirm params.default
+ui.confirm params.message
+ui.confirm params.no_label
+ui.confirm params.tab
+ui.confirm params.timeout_ms
+ui.confirm params.title
+ui.confirm params.yes_label
+ui.confirm result.confirmed
+ui.form
+ui.form params.fields
+ui.form params.message
+ui.form params.submit_label
+ui.form params.tab
+ui.form params.timeout_ms
+ui.form params.title
+ui.form result.submitted
+ui.form result.values
+ui.input
+ui.input params.default
+ui.input params.label
+ui.input params.max_length
+ui.input params.message
+ui.input params.multiline
+ui.input params.pattern
+ui.input params.placeholder
+ui.input params.tab
+ui.input params.timeout_ms
+ui.input params.title
+ui.input result.submitted
+ui.input result.value
+ui.secret
+ui.secret params.confirm
+ui.secret params.label
+ui.secret params.max_length
+ui.secret params.message
+ui.secret params.min_length
+ui.secret params.tab
+ui.secret params.timeout_ms
+ui.secret params.title
+ui.secret result.handle
+ui.secret result.submitted
+ui.select
+ui.select params.default
+ui.select params.filter
+ui.select params.message
+ui.select params.options
+ui.select params.tab
+ui.select params.timeout_ms
+ui.select params.title
+ui.select result.submitted
+ui.select result.value
+vault.clear_tags
+vault.clear_tags params.id
+vault.clear_tags result.id
+vault.clear_tags result.tags
+vault.find
+vault.find params.labels
+vault.find result.matches
+vault.list
+vault.set_tags
+vault.set_tags params.id
+vault.set_tags params.tags
+vault.set_tags result.id
+vault.set_tags result.tags

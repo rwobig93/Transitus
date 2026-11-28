@@ -1,0 +1,6 @@
+consent
+consent[].manifest
+consent[].script
+file script-consent.toml
+identity prefix builtin:
+identity prefix file:

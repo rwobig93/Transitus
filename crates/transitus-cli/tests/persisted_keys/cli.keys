@@ -1,0 +1,111 @@
+exit 0
+exit 1
+exit 130
+exit 2
+exit 3
+exit 4
+exit 5
+exit 6
+exit 7
+exit 8
+exit 9
+transitus-cli export
+transitus-cli export --category
+transitus-cli export --data-dir
+transitus-cli export --force
+transitus-cli export --lock-wait
+transitus-cli export --passphrase-stdin
+transitus-cli export --with-credentials
+transitus-cli export <file>
+transitus-cli export category=bar-assignments
+transitus-cli export category=broadcast-groups
+transitus-cli export category=button-bars
+transitus-cli export category=color-profiles
+transitus-cli export category=folders-and-sessions
+transitus-cli export category=highlight-profiles
+transitus-cli export category=keepalive-profiles
+transitus-cli export category=protocol-profiles
+transitus-cli export category=settings
+transitus-cli export category=ssh-config-profiles
+transitus-cli export force=false
+transitus-cli export force=true
+transitus-cli export passphrase_stdin=false
+transitus-cli export passphrase_stdin=true
+transitus-cli export with_credentials=false
+transitus-cli export with_credentials=true
+transitus-cli forget-host
+transitus-cli forget-host --data-dir
+transitus-cli forget-host --dry-run
+transitus-cli forget-host --lock-wait
+transitus-cli forget-host --port
+transitus-cli forget-host --protocol
+transitus-cli forget-host --yes
+transitus-cli forget-host <host>
+transitus-cli forget-host dry_run=false
+transitus-cli forget-host dry_run=true
+transitus-cli forget-host protocol=ftps
+transitus-cli forget-host protocol=rdp
+transitus-cli forget-host protocol=ssh
+transitus-cli forget-host protocol=vnc
+transitus-cli forget-host yes=false
+transitus-cli forget-host yes=true
+transitus-cli import
+transitus-cli import --apply
+transitus-cli import --apply-settings
+transitus-cli import --data-dir
+transitus-cli import --lock-wait
+transitus-cli import --make-defaults
+transitus-cli import --on-conflict
+transitus-cli import --passphrase-stdin
+transitus-cli import <file>
+transitus-cli import apply=false
+transitus-cli import apply=true
+transitus-cli import apply_settings=false
+transitus-cli import apply_settings=true
+transitus-cli import make_defaults=false
+transitus-cli import make_defaults=true
+transitus-cli import on_conflict=rename
+transitus-cli import on_conflict=skip
+transitus-cli import passphrase_stdin=false
+transitus-cli import passphrase_stdin=true
+transitus-cli run-script
+transitus-cli run-script --allow-import
+transitus-cli run-script --arg
+transitus-cli run-script --ask
+transitus-cli run-script --data-dir
+transitus-cli run-script --detach
+transitus-cli run-script --headless
+transitus-cli run-script --lock-wait
+transitus-cli run-script --log
+transitus-cli run-script --non-interactive
+transitus-cli run-script --tab
+transitus-cli run-script --timeout
+transitus-cli run-script <script>
+transitus-cli run-script allow_import=false
+transitus-cli run-script allow_import=true
+transitus-cli run-script ask=false
+transitus-cli run-script ask=true
+transitus-cli run-script detach=false
+transitus-cli run-script detach=true
+transitus-cli run-script headless=false
+transitus-cli run-script headless=true
+transitus-cli run-script non_interactive=false
+transitus-cli run-script non_interactive=true
+transitus-cli script
+transitus-cli script approve
+transitus-cli script approve --data-dir
+transitus-cli script approve <script>
+transitus-cli script revoke
+transitus-cli script revoke --data-dir
+transitus-cli script revoke <script>
+transitus-cli vault
+transitus-cli vault unattended
+transitus-cli vault unattended disable
+transitus-cli vault unattended disable --data-dir
+transitus-cli vault unattended disable --lock-wait
+transitus-cli vault unattended disable --vault-id
+transitus-cli vault unattended enable
+transitus-cli vault unattended enable --data-dir
+transitus-cli vault unattended enable --lock-wait
+transitus-cli vault unattended status
+transitus-cli vault unattended status --data-dir

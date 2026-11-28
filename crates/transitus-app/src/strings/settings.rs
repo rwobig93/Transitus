@@ -83,7 +83,8 @@ pub const LABEL_TITLE_REPORT: &str = "Window title report";
 pub const LABEL_TERMINAL_REPLIES: &str = "Terminal replies";
 pub const LABEL_HYPERLINKS: &str = "Hyperlinks";
 pub const LABEL_PKCS11_MODULE: &str = "PKCS#11 module path";
-pub const DESC_PKCS11_MODULE: &str = "The smart card module used for SSH authentication. Empty discovers it automatically";
+pub const DESC_PKCS11_MODULE: &str =
+    "The smart card module used for SSH authentication. Empty discovers it automatically";
 
 // Settings screen: controls and hints
 pub const PKCS11_PLACEHOLDER: &str = "Auto-discover";
@@ -624,8 +625,7 @@ pub fn about_platform(os: &str, arch: &str) -> String {
 
 // Allowed scripts: the Automation card that lists and revokes script consents
 pub const SECTION_ALLOWED_SCRIPTS: &str = "Allowed scripts";
-pub const ALLOWED_SCRIPTS_INTRO: &str =
-    "Scripts you allowed to use grants that reach beyond their own folder. Revoke asks again on the next run";
+pub const ALLOWED_SCRIPTS_INTRO: &str = "Scripts you allowed to use grants that reach beyond their own folder. Revoke asks again on the next run";
 pub const NO_ALLOWED_SCRIPTS: &str = "No scripts are allowed to run without asking";
 pub const BUTTON_REVOKE_SCRIPT: &str = "Revoke";
 pub const ALLOWED_SCRIPT_NOT_FOUND: &str = "The script file was not found";

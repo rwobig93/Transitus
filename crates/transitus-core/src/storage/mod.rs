@@ -26,11 +26,11 @@ pub use pins::{
     EndpointPinFile, EndpointPinStore, Fingerprint, MemoryEndpointPins, PinFile, PinFileError,
     ServerPinLine,
 };
+#[cfg(feature = "fuzzing")]
+pub use store::fuzzing;
 pub use store::{
     LoadError, Loaded, SingletonStore, StoreError, StoredEntity, TypedStore, Versioned,
 };
-#[cfg(feature = "fuzzing")]
-pub use store::fuzzing;
 pub use watch::{StoreChange, StoreWatcher};
 
 use std::io;

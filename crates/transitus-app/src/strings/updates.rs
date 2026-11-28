@@ -51,10 +51,13 @@ pub const LABEL_UPDATE_RELEASES: &str = "Release notes";
 pub const BUTTON_UPDATE_RELEASES: &str = "Release notes";
 pub const DESC_UPDATE_INSTALL_TYPE: &str = "How this copy of Transitus was installed, which decides whether it can update itself. Detected, not a choice";
 pub const DESC_UPDATE_MODE: &str = "Notify only tells you when an update is available. Automatic installs it in the daily window set below";
-pub const DESC_UPDATE_WINDOW_START: &str = "When the daily install window opens, in your local time";
+pub const DESC_UPDATE_WINDOW_START: &str =
+    "When the daily install window opens, in your local time";
 pub const DESC_UPDATE_WINDOW_END: &str = "When the daily install window closes, in your local time. A window that ends before it starts runs past midnight";
-pub const DESC_UPDATE_WINDOW_DAYS: &str = "The days the install window applies to. At least one day stays selected";
-pub const DESC_UPDATE_INTERVAL: &str = "How many hours pass between background checks. Only an administrator sets it";
+pub const DESC_UPDATE_WINDOW_DAYS: &str =
+    "The days the install window applies to. At least one day stays selected";
+pub const DESC_UPDATE_INTERVAL: &str =
+    "How many hours pass between background checks. Only an administrator sets it";
 pub const DESC_UPDATE_CHECKS: &str = "Looks for updates on a schedule. Check now always works";
 pub const DESC_UPDATE_RELEASES: &str = "Opens the list of releases and their changelogs in your web browser. It is a link, not an update check";
 pub const UPDATES_OFF_BY_ADMIN: &str = "Updates are turned off by your administrator";
